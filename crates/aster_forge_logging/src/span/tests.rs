@@ -139,3 +139,19 @@ fn none_and_current_outside_a_span_are_disabled() {
     assert!(Span::none().is_disabled());
     CapturedLogs::new().capture(|| assert!(Span::current().is_disabled()));
 }
+
+/// `record!` takes a temporary span, such as the current one.
+#[test]
+fn record_into_the_current_span() {
+    let logs = CapturedLogs::new();
+    logs.capture(|| {
+        let span = crate::span!(DEBUG, "task_run", outcome = _);
+        let _entered = span.enter();
+        crate::record!(Span::current(), outcome = "done");
+        crate::debug!("finished");
+    });
+    assert_eq!(
+        logs.events()[0].spans[0].fields,
+        [("outcome", "done".to_owned())]
+    );
+}

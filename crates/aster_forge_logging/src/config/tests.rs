@@ -84,7 +84,7 @@ fn a_full_section_round_trips() {
         config.outputs[3],
         file("logs/once.log", Rotation::Never, None)
     );
-    assert_eq!(config.outputs[4], OutputConfig::Log);
+    assert_eq!(config.outputs[4], OutputConfig::Log {});
 
     let round_trip = serde_json::to_string(&config).expect("serializes");
     assert_eq!(parse(&round_trip).expect("parses back"), config);
@@ -102,6 +102,7 @@ fn unknown_values_and_keys_are_refused_at_parse() {
         r#"{"file": "logs/aster.log", "enable_rotation": true, "max_backups": 5}"#,
         r#"{"outputs": [{"kind": "console", "format": "jsno"}]}"#,
         r#"{"outputs": [{"kind": "syslog"}]}"#,
+        r#"{"outputs": [{"kind": "log", "format": "json"}]}"#,
         r#"{"outputs": [{"kind": "console", "path": "x.log"}]}"#,
         r#"{"outputs": [{"kind": "file"}]}"#,
         r#"{"outputs": [{"kind": "file", "path": "a.log", "rotation": "weekly"}]}"#,
@@ -208,7 +209,7 @@ fn valid_sections_pass() {
         file("logs/a.log", Rotation::Daily, Some(files(1))),
         file("logs/b.log", Rotation::Never, None),
         file("b.log", Rotation::Hourly, Some(Retention::All)),
-        OutputConfig::Log,
+        OutputConfig::Log {},
     ]);
     config
         .targets
@@ -224,7 +225,7 @@ fn an_output_not_compiled_in_names_its_feature() {
             format: LogFormat::Text,
         },
         file("a.log", Rotation::Daily, None),
-        OutputConfig::Log,
+        OutputConfig::Log {},
     ];
     for output in outputs {
         let result = with_outputs(vec![output.clone()]).validate();
@@ -254,7 +255,7 @@ fn an_output_not_compiled_in_names_its_feature() {
         .is_compiled(),
         cfg!(feature = "fmt")
     );
-    assert_eq!(OutputConfig::Log.is_compiled(), cfg!(feature = "log"));
+    assert_eq!(OutputConfig::Log {}.is_compiled(), cfg!(feature = "log"));
 }
 
 /// Module paths: identifier segments joined by `::`.

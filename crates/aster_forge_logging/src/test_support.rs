@@ -167,7 +167,7 @@ where
         if let Some(span) = ctx.span(id)
             && let Some(stored) = span.extensions_mut().get_mut::<SpanFields>()
         {
-            stored.0.extend(fields.fields);
+            stored.record(fields.fields);
         }
     }
 

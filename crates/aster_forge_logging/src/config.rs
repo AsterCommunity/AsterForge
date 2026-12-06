@@ -86,8 +86,9 @@ pub enum OutputConfig {
         retention: Option<Retention>,
     },
     /// Forwards to a `log::Log` implementation such as `fast_log` (feature `log`), given to
-    /// [`Logging::log_target`](crate::Logging) in code.
-    Log,
+    /// [`Logging::log_target`](crate::Logging) in code. It takes no other key; a struct variant,
+    /// so a stray key (`format`) is refused like everywhere else in the section.
+    Log {},
 }
 
 impl OutputConfig {
@@ -97,7 +98,7 @@ impl OutputConfig {
         match self {
             Self::Console { .. } => "console",
             Self::File { .. } => "file",
-            Self::Log => "log",
+            Self::Log {} => "log",
         }
     }
 
@@ -106,7 +107,7 @@ impl OutputConfig {
     pub const fn feature(&self) -> &'static str {
         match self {
             Self::Console { .. } | Self::File { .. } => "fmt",
-            Self::Log => "log",
+            Self::Log {} => "log",
         }
     }
 
@@ -115,7 +116,7 @@ impl OutputConfig {
     pub const fn is_compiled(&self) -> bool {
         match self {
             Self::Console { .. } | Self::File { .. } => cfg!(feature = "fmt"),
-            Self::Log => cfg!(feature = "log"),
+            Self::Log {} => cfg!(feature = "log"),
         }
     }
 }
@@ -230,7 +231,7 @@ impl LoggingConfig {
                 });
             }
             match output {
-                OutputConfig::Console { .. } | OutputConfig::Log => {
+                OutputConfig::Console { .. } | OutputConfig::Log {} => {
                     if seen_kinds.contains(&output.kind()) {
                         return Err(LoggingConfigError::DuplicateOutput {
                             output: output.kind(),

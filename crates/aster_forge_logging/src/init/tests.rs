@@ -70,7 +70,7 @@ fn an_invalid_rust_log_is_refused() {
         LoggingConfig::default()
     } else {
         LoggingConfig {
-            outputs: vec![OutputConfig::Log],
+            outputs: vec![OutputConfig::Log {}],
             ..LoggingConfig::default()
         }
     };
@@ -140,7 +140,7 @@ fn an_unopenable_file_is_refused() {
 #[test]
 fn the_log_target_must_match_the_section() {
     let log_only = LoggingConfig {
-        outputs: vec![OutputConfig::Log],
+        outputs: vec![OutputConfig::Log {}],
         ..LoggingConfig::default()
     };
     assert!(matches!(
@@ -269,7 +269,7 @@ fn an_installed_log_logger_is_refused() {
 #[cfg(feature = "log")]
 fn log_only() -> LoggingConfig {
     LoggingConfig {
-        outputs: vec![OutputConfig::Log],
+        outputs: vec![OutputConfig::Log {}],
         ..LoggingConfig::default()
     }
 }

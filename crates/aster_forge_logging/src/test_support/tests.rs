@@ -87,3 +87,25 @@ impl std::future::Future for YieldOnce {
         }
     }
 }
+
+/// A field recorded again replaces its value: an event before the record keeps the old value,
+/// one after sees only the new one.
+#[test]
+fn a_recorded_field_replaces_its_value() {
+    let logs = CapturedLogs::new();
+    logs.capture(|| {
+        let span = crate::span!(DEBUG, "batch", rows = 0_u32, outcome = _);
+        let _entered = span.enter();
+        crate::debug!("started");
+        crate::record!(span, rows = 1_u32);
+        crate::record!(span, outcome = "partial");
+        crate::record!(span, rows = 2_u32);
+        crate::debug!("finished");
+    });
+    let events = logs.events();
+    assert_eq!(events[0].spans[0].fields, [("rows", "0".to_owned())]);
+    assert_eq!(
+        events[1].spans[0].fields,
+        [("rows", "2".to_owned()), ("outcome", "partial".to_owned())]
+    );
+}

@@ -38,3 +38,16 @@ impl Visit for Fields {
 /// A span's fields, stored in its registry extensions when the span is created.
 #[derive(Debug, Default)]
 pub(crate) struct SpanFields(pub(crate) Vec<(&'static str, String)>);
+
+impl SpanFields {
+    /// Applies a later `record`: a field recorded again replaces its value in place, a deferred
+    /// field recorded the first time is appended.
+    pub(crate) fn record(&mut self, fields: Vec<(&'static str, String)>) {
+        for (name, value) in fields {
+            match self.0.iter_mut().find(|(existing, _)| *existing == name) {
+                Some((_, stored)) => *stored = value,
+                None => self.0.push((name, value)),
+            }
+        }
+    }
+}

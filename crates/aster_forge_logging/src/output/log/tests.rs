@@ -152,3 +152,25 @@ fn log_target_debug() {
         "LogTarget::Installed"
     );
 }
+
+/// A span field recorded twice is forwarded once, with its last value.
+#[test]
+fn a_recorded_field_replaces_its_value() {
+    let sink = Lines::new(log::LevelFilter::Trace);
+    tracing::subscriber::with_default(forwarding(&sink, LevelFilter::Info), || {
+        let span = crate::span!(INFO, "batch", rows = 0_u32);
+        let _entered = span.enter();
+        crate::info!("started");
+        crate::record!(span, rows = 1_u32);
+        crate::record!(span, rows = 2_u32);
+        crate::info!("finished");
+    });
+    let target = module_path!();
+    assert_eq!(
+        sink.lines(),
+        [
+            format!("INFO {target} batch: started batch.rows=0"),
+            format!("INFO {target} batch: finished batch.rows=2"),
+        ]
+    );
+}

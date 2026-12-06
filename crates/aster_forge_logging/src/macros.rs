@@ -189,6 +189,9 @@ macro_rules! span {
 /// ```
 /// let span = aster_forge_logging::span!(TRACE, "db_row_lock", outcome = _);
 /// aster_forge_logging::record!(span, outcome = "found");
+/// // A temporary works too.
+/// let _entered = span.enter();
+/// aster_forge_logging::record!(aster_forge_logging::Span::current(), outcome = "updated");
 /// ```
 #[macro_export]
 macro_rules! record {
@@ -209,7 +212,9 @@ macro_rules! record {
 macro_rules! __record {
     ($span:expr, $name:ident, $value:expr) => {{
         $crate::__check_name!($name);
-        let span = $crate::__private::tracing_span(&$span);
+        // Bound first, so a temporary such as `Span::current()` lives through the record.
+        let span = &$span;
+        let span = $crate::__private::tracing_span(span);
         if !span.is_disabled() {
             span.record(::core::stringify!($name), $value);
         }

@@ -218,7 +218,7 @@ impl Outputs {
                 Ok(())
             }
             #[cfg(feature = "log")]
-            OutputConfig::Log => {
+            OutputConfig::Log {} => {
                 let target = self
                     .log_target
                     .take()

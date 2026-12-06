@@ -66,11 +66,17 @@ record!(span, outcome = "committed");
 
 ## Cargo 接入
 
+产品选输出（默认 `fmt`）：
+
 ```toml
 [dependencies]
-# 产品：选输出
 aster_forge_logging = { git = "https://github.com/AsterCommunity/AsterForge" }
-# Forge crate 和库：只用 API，不选输出
+```
+
+Forge crate 和库只用 API，不选输出：
+
+```toml
+[dependencies]
 aster_forge_logging = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false }
 ```
 
@@ -105,7 +111,7 @@ retention = 7                      # 保留的滚动文件数，或 "all"；默�
 - `level`、`format`、`rotation` 是枚举，写错的值在解析时就被拒绝；未知键也被拒绝，所以旧形状（顶层的 `format`、`file`、`enable_rotation`、`max_backups`）加载失败而不是被悄悄忽略。
 - `LoggingConfig::validate()` 检查其余规则：至少一个输出；输出的 feature 已编译（错误里写明要开哪个 feature）；控制台和 `log` 输出各最多一个；文件路径不重复且以 UTF-8 文件名结尾；`retention` 只能配合滚动；`targets` 的键是模块路径。
 - 产品根配置直接嵌入 `LoggingConfig`，打开 `aster_forge_config` 的 `logging` feature，`load_config` 就在加载时跑这些规则（见 [aster_forge_config](/crates/aster_forge_config/#配置段校验契约)）。
-- 滚动文件名把日期放在主名和扩展名之间：`logs/aster.log` → `logs/aster.2026-12-06.log`。清理按 tracing-appender 的规则删除同目录下以主名开头、以扩展名结尾的旧文件（这里是 `aster*log`），所以日志目录里不要放会撞上这个前缀和后缀的其他文件。
+- 滚动文件名把日期放在主名和扩展名之间：`logs/aster.log` → `logs/aster.2026-12-06.log`（按小时滚动是 `aster.2026-12-06-13.log`，UTC）。清理只删除同一目录下名字恰好是 `<主名>.<日期>.<扩展名>`、且日期按滚动格式能解析的普通文件，按日期保留最新的 `retention` 个；`aster.backup.log`、`aster.log.bak`、日期非法的文件、子目录和其他目录都不会动。启动时清理一次，之后每过一个滚动边界后的第一次写入再清理。tracing-appender 自带的清理是关闭的，它按前缀和后缀匹配，会误删邻居文件。
 
 ### 过滤和 `RUST_LOG`
 

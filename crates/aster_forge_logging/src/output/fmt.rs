@@ -10,6 +10,7 @@ use tracing_appender::rolling;
 use super::BoxedLayer;
 use crate::config::DEFAULT_RETENTION;
 use crate::{LogFormat, LoggingConfigError, LoggingInitError, Retention, Rotation};
+use cleanup::{RetainedAppender, RotatedName};
 
 /// Standard output. Text is coloured only when stdout is a terminal.
 pub(crate) fn console(format: LogFormat) -> (BoxedLayer, WorkerGuard) {
@@ -35,40 +36,45 @@ pub(crate) fn file(
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let builder = rolling::Builder::new();
-    let builder = match rotation {
-        Rotation::Never => builder
+    let error = |source: std::io::Error| LoggingInitError::File {
+        path: PathBuf::from(path),
+        source,
+    };
+    let Some(name) = RotatedName::new(file_name, rotation) else {
+        let appender = rolling::Builder::new()
             .rotation(rolling::Rotation::NEVER)
-            .filename_prefix(file_name),
-        Rotation::Hourly | Rotation::Daily => {
-            let builder = builder.rotation(if rotation == Rotation::Hourly {
-                rolling::Rotation::HOURLY
-            } else {
-                rolling::Rotation::DAILY
-            });
-            // `aster.log` rotates to `aster.<date>.log`; a name without an extension gets
-            // `<name>.<date>`.
-            let builder = match file_name.rsplit_once('.') {
-                Some((stem, extension)) if !stem.is_empty() => {
-                    builder.filename_prefix(stem).filename_suffix(extension)
-                }
-                _ => builder.filename_prefix(file_name),
-            };
-            match retention.unwrap_or(DEFAULT_RETENTION) {
-                Retention::All => builder,
-                Retention::Files(files) => {
-                    builder.max_log_files(usize::try_from(files.get()).unwrap_or(usize::MAX))
-                }
-            }
-        }
+            .filename_prefix(file_name)
+            .build(directory)
+            .map_err(|init| error(std::io::Error::other(init)))?;
+        let (writer, guard) = tracing_appender::non_blocking(appender);
+        return Ok((layer(format, writer, false), guard));
+    };
+    // `aster.log` rotates to `aster.<date>.log`; a name without an extension gets
+    // `<name>.<date>`. tracing-appender's own pruning stays off (no `max_log_files`): it would
+    // match neighbouring files, so `cleanup` is the one retention path.
+    let builder = rolling::Builder::new()
+        .rotation(if rotation == Rotation::Hourly {
+            rolling::Rotation::HOURLY
+        } else {
+            rolling::Rotation::DAILY
+        })
+        .filename_prefix(name.stem());
+    let builder = match name.extension() {
+        Some(extension) => builder.filename_suffix(extension),
+        None => builder,
     };
     let appender = builder
         .build(directory)
-        .map_err(|error| LoggingInitError::File {
-            path: PathBuf::from(path),
-            source: std::io::Error::other(error),
-        })?;
-    let (writer, guard) = tracing_appender::non_blocking(appender);
+        .map_err(|init| error(std::io::Error::other(init)))?;
+    let (writer, guard) = match retention.unwrap_or(DEFAULT_RETENTION) {
+        Retention::All => tracing_appender::non_blocking(appender),
+        Retention::Files(files) => {
+            let keep = usize::try_from(files.get()).unwrap_or(usize::MAX);
+            let retained = RetainedAppender::open(appender, directory.to_path_buf(), name, keep)
+                .map_err(error)?;
+            tracing_appender::non_blocking(retained)
+        }
+    };
     Ok((layer(format, writer, false), guard))
 }
 
@@ -84,6 +90,8 @@ fn layer(format: LogFormat, writer: NonBlocking, ansi: bool) -> BoxedLayer {
         LogFormat::Json => Box::new(layer.json()),
     }
 }
+
+mod cleanup;
 
 #[cfg(test)]
 pub(crate) mod tests;

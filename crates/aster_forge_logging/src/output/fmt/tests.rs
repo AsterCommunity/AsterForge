@@ -137,19 +137,26 @@ fn json_lines_parse() {
     assert_eq!(line["fields"]["attempt"], 2);
 }
 
-/// Retention keeps the newest N rotated files and deletes only this output's own files.
+/// Retention keeps the newest N rotated files by their date and leaves every other file alone,
+/// including ones that share the stem and extension.
 #[test]
 fn retention_prunes_only_this_outputs_old_files() {
     let temp = TempDir::new("retention");
     for old in [
-        "aster.2020-01-01.log",
-        "aster.2020-01-02.log",
         "aster.2020-01-03.log",
+        "aster.2020-01-02.log",
+        "aster.2020-01-01.log",
     ] {
         std::fs::write(temp.path().join(old), "old\n").expect("old file");
     }
-    std::fs::write(temp.path().join("unrelated.txt"), "keep\n").expect("neighbour");
-    std::fs::write(temp.path().join("aster.notes"), "keep\n").expect("neighbour");
+    for neighbour in [
+        "unrelated.txt",
+        "aster.notes",
+        "aster.backup.log",
+        "aster.log.bak",
+    ] {
+        std::fs::write(temp.path().join(neighbour), "keep\n").expect("neighbour");
+    }
     let retention = Retention::Files(std::num::NonZeroU32::new(2).expect("positive"));
     let (layer, guard) = file(
         &temp.path().join("aster.log"),
@@ -160,19 +167,17 @@ fn retention_prunes_only_this_outputs_old_files() {
     .expect("file output");
     drop((layer, guard));
     let names = file_names(temp.path());
-    assert!(names.contains(&"unrelated.txt".to_owned()), "{names:?}");
-    assert!(names.contains(&"aster.notes".to_owned()), "{names:?}");
-    let kept: Vec<_> = names
-        .iter()
-        .filter(|name| {
-            name.starts_with("aster.")
-                && Path::new(name)
-                    .extension()
-                    .is_some_and(|extension| extension == "log")
-        })
-        .collect();
-    // The new file plus the newest old one.
-    assert_eq!(kept.len(), 2, "{names:?}");
+    for kept in [
+        "unrelated.txt",
+        "aster.notes",
+        "aster.backup.log",
+        "aster.log.bak",
+        "aster.2020-01-03.log",
+    ] {
+        assert!(names.contains(&kept.to_owned()), "{kept} in {names:?}");
+    }
+    // Today's file plus the newest old one: 4 neighbours + 2 rotated.
+    assert_eq!(names.len(), 6, "{names:?}");
 }
 
 /// A file that cannot be created is an error naming the path, for both rotation modes.

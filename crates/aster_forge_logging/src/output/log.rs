@@ -27,7 +27,7 @@ use crate::visit::{Fields, SpanFields};
 ///     fn flush(&self) {}
 /// }
 ///
-/// let config = LoggingConfig { outputs: vec![OutputConfig::Log], ..LoggingConfig::default() };
+/// let config = LoggingConfig { outputs: vec![OutputConfig::Log {}], ..LoggingConfig::default() };
 /// let logging = Logging::from_config(&config).log_target(LogTarget::Logger(Box::new(Stderr)));
 /// // `logging.init()?` installs it, once per process.
 /// # drop(logging);
@@ -120,7 +120,7 @@ where
         if let Some(span) = ctx.span(id)
             && let Some(stored) = span.extensions_mut().get_mut::<SpanFields>()
         {
-            stored.0.extend(fields.fields);
+            stored.record(fields.fields);
         }
     }
 
