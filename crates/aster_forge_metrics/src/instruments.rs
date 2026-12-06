@@ -601,7 +601,10 @@ impl MetricHandle {
     fn diagnose(&self, result: MetricResult<()>) {
         if let Err(error) = result {
             self.inner.failures.fetch_add(1, Ordering::Relaxed);
-            tracing::debug!(%error, "metric observation skipped");
+            aster_forge_logging::debug!(
+                error = &error as &dyn std::error::Error,
+                "metric observation skipped"
+            );
         }
     }
 }

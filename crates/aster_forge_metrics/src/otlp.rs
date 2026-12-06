@@ -331,7 +331,7 @@ impl PushMetricExporter for HttpExporter {
                 .inner
                 .failures
                 .fetch_add(1, Ordering::Relaxed);
-            tracing::warn!("OTLP metrics export failed");
+            aster_forge_logging::warn!("OTLP metrics export failed");
         }
         std::future::ready(
             result.map_err(|_| OTelSdkError::InternalFailure("OTLP metrics export failed".into())),

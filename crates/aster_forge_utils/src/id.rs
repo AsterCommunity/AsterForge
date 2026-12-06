@@ -58,7 +58,7 @@ where
         match try_candidate(candidate).await? {
             UniqueUuidAttempt::Accepted(value) => return Ok(value),
             UniqueUuidAttempt::Collision => {
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     value_name,
                     attempt,
                     candidate = %candidate,

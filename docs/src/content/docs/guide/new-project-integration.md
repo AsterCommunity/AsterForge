@@ -379,7 +379,7 @@ let entry = system_config_store.find(key).await?;
 
 ```rust
 let presented = entry.map(|entry| {
-    entry.present(|error| tracing::warn!(%error, "invalid stored config value"))
+    entry.present(|error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid stored config value"))
 });
 ```
 
@@ -425,7 +425,7 @@ config_sync
         move |message| {
             let state = state.clone();
             async move {
-                tracing::debug!(keys = ?message.keys, "remote config reload");
+                aster_forge_logging::debug!(keys = ?message.keys, "remote config reload");
                 state.runtime_config().reload(state.reader_db()).await?;
                 Ok(())
             }

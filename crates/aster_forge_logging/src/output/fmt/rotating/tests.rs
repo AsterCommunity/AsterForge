@@ -191,6 +191,10 @@ fn rotation_keeps_exactly_keep_files_around_the_open_one() {
 /// in the same way; the logic is platform independent.
 #[cfg(unix)]
 #[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "a skipped case says why on the test's stderr"
+)]
 fn an_unopenable_next_file_keeps_writing_the_open_one_until_it_opens() {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -323,6 +327,10 @@ fn opening_creates_the_directory_and_reports_failure() {
 /// the clock steps back; the open file keeps every write meanwhile.
 #[cfg(unix)]
 #[test]
+#[expect(
+    clippy::print_stderr,
+    reason = "a skipped case says why on the test's stderr"
+)]
 fn a_failure_is_reported_once_per_newer_period() {
     use std::os::unix::fs::PermissionsExt as _;
 

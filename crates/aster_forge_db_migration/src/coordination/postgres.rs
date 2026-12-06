@@ -58,7 +58,10 @@ where
     // Explicit close releases the session lock on success/error. Cancellation
     // drops the private pool as well; this session never returns to the writer pool.
     if let Err(close_error) = dedicated.close().await {
-        tracing::warn!(%close_error, "failed to close dedicated PostgreSQL migration connection");
+        aster_forge_logging::warn!(
+            close_error = &close_error as &dyn std::error::Error,
+            "failed to close dedicated PostgreSQL migration connection"
+        );
     }
     result
 }

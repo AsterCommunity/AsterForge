@@ -20,7 +20,7 @@ title: "aster_forge_logging"
 use aster_forge_logging::{debug, warn};
 
 debug!(backend = "sqlite", max_connections, "SQLite PRAGMAs applied");
-warn!(mail_outbox_id, %error, "mail delivery failed; scheduled retry");
+warn!(mail_outbox_id, error = &error as &dyn std::error::Error, "mail delivery failed; scheduled retry");
 ```
 
 五个级别宏 `error!`、`warn!`、`info!`、`debug!`、`trace!` 的语法刻意收窄：
@@ -31,10 +31,12 @@ warn!(mail_outbox_id, %error, "mail delivery failed; scheduled retry");
 | `name = %value` | `Display` |
 | `name = ?value` | `Debug` |
 | `name`、`%name`、`?name` | `name = name` 的简写 |
+| `error = &e as &dyn std::error::Error` | 错误和它的 source 链 |
 
 - 字段在前，最后是**必填**的字符串字面量消息，消息里不能有 `{` 或 `}`：值一律放字段。
 - 字段名是一个标识符，没有点号名、没有字符串名。
 - 没有 `target:`、`parent:`、`name:` 覆盖；target 永远是调用处的模块路径，产品按它过滤。
+- 错误一律写成 `error = &e as &dyn std::error::Error`，不写 `%e`、`?e` 或 `e.to_string()`（#307 R6）：`%e` 只打印最外层的 `Display`，按 R2 包装的原因就丢了。text 输出把 source 链写成 `error=<Display> error.sources=[<原因>, …]`；JSON 输出在 `fields` 里写 `"error": "<Display>"`，有原因时再写 `"error.sources": ["<原因>", …]`（由近到远）；`log` 输出和测试捕获的值与 text 输出相同。只有产品自己的、只实现了 `Display` 的错误例外（mail 的 deliver 错误：在 debug 级转义记录）。
 
 span 框住一个工作单元：
 
@@ -110,7 +112,8 @@ retention = 7                      # 保留的滚动文件数，或 "all"；默�
 - 整段省略等于 `level = "info"` 加一个 text 控制台输出。
 - `level`、`format`、`rotation` 是枚举，写错的值在解析时就被拒绝；未知键也被拒绝，所以旧形状（顶层的 `format`、`file`、`enable_rotation`、`max_backups`）加载失败而不是被悄悄忽略。
 - `LoggingConfig::validate()` 检查其余规则：至少一个输出；输出的 feature 已编译（错误里写明要开哪个 feature）；每种输出（控制台、文件、`log`）最多一个（`DuplicateOutput`）：服务只写一个日志文件，所以不存在两个文件输出互相覆盖或一个的清理删掉另一个的文件的问题；文件路径以 UTF-8 文件名结尾且文件名不以 `.` 结尾；`retention` 只能配合滚动；`targets` 的键是模块路径。
-- 产品根配置直接嵌入 `LoggingConfig`，打开 `aster_forge_config` 的 `logging` feature，`load_config` 就在加载时跑这些规则（见 [aster_forge_config](/crates/aster_forge_config/#配置段校验契约)）。
+- 产品根配置直接嵌入 `LoggingConfig`，`load_config` 就在加载时跑这些规则，不需要 `aster_forge_config` 的任何 feature（见 [aster_forge_config](/crates/aster_forge_config/#配置段校验契约)）。
+- 被拒绝的 `targets` 键和 `RUST_LOG` 指令按位置指出，不回显输入（#307 R3）：`LoggingConfigError::InvalidTarget { position, problem }`（键按排序后的位置，从 1 开始）、`RustLogError::InvalidDirective { position, problem }`（逗号分隔的第几条，从 1 开始，空指令也计数），`problem` 是 `ModulePathProblem` / `DirectiveProblem`。
 - 滚动文件名把日期放在主名和扩展名之间：`logs/aster.log` → `logs/aster.2026-12-06.log`（按小时滚动是 `aster.2026-12-06-13.log`，UTC）。清理只删除同一目录下名字恰好是 `<主名>.<日期>.<扩展名>`、且日期按滚动格式能解析的普通文件，保留当前打开的文件（按记录下来的确切文件名排除，无论日期，时钟回拨到更新的文件之后也不会删它），其余按日期取最新的补满 `retention` 个；`aster.backup.log`、`aster.log.bak`、日期非法的文件、子目录和其他目录都不会动。启动时清理一次，之后每次轮转成功后再清理。
 - 轮转由 Forge 自己做（`output/fmt/rotating.rs`）：每个周期的文件由它自己打开并记下确切路径，文件名和 tracing-appender 0.2.5 的滚动 appender 逐字节相同，所以它以前写的文件照样被识别和清理。到了滚动边界，第一次写入去打开下一个周期的文件；打不开（权限、只读等）就继续写当前文件，每个失败的周期在 stderr 报一次（时钟回拨回到更早的周期不会重复报），之后每次写入都重试（写入在 non-blocking 的后台线程上，失败的 `open` 不拖慢请求线程，问题修好后下一条日志就恢复轮转），这期间不清理。带日期的文件如果是符号链接就拒绝打开：它可能指向本输出的另一个带日期文件，清理按名字匹配会把正在写的那个删掉。时钟回拨时继续写当前文件，直到时钟再次越过边界。tracing-appender 自带的滚动和清理都不用：它自己读时钟选文件，打不开新文件时悄悄继续写旧文件；它的清理按前缀和后缀匹配，会误删邻居文件。
 
@@ -134,7 +137,7 @@ let _logging = aster_forge_logging::Logging::from_config(&config.logging).init()
 | --- | --- |
 | `Config` | 配置段不合规 |
 | `RustLog` | `RUST_LOG` 无效 |
-| `File` | 文件或目录无法创建、打开 |
+| `File` | 文件或目录无法创建、打开；文本固定为 "cannot open the log file"，路径在 `path` 字段，原因是 `source` |
 | `SubscriberInstalled` | 已有全局 tracing subscriber |
 | `LogLoggerInstalled` | 已有全局 `log` logger，桥装不上 |
 | `LogTargetMissing` / `LogTargetUnused` / `LogLoggerMissing` | `log` 输出与 `LogTarget` 不匹配（feature `log`） |
@@ -168,7 +171,18 @@ assert!(!logs.text().contains("secret-value"));
 - 捕获只作用于 `capture` 的闭包或 `capture_future` 的 future，不装全局 subscriber，测试可以并行。
 - 捕获所有级别，所以能证明某个值在 TRACE 也不出现。
 - `events()` 给结构化的级别、target、消息、字段和外层 span；`text()` 每个事件一行。
-- 测试不需要依赖 `tracing` 或 `tracing-subscriber`。
+- 测试不需要依赖 `tracing` 或 `tracing-subscriber`。原来的 `aster_forge_test::logs::CapturedLogs`（feature `logs`）已删除（#295 L2），换成这里的 `CapturedLogs::new()`。
+- `text()` 的格式是 `LEVEL target span{field=value}: message field=value`，字符串字段不加引号；错误字段带 `error.sources=[..]`，所以脱敏测试也能看到原因链里的文本。
+
+## 约束
+
+Forge 内部只有这一套日志 API，按“编译器 > clippy > CI”的顺序约束：
+
+- 编译器：除 `aster_forge_logging` 外没有 crate 依赖 `tracing`、`tracing-subscriber`、`log` 等，`tracing::…` 根本解析不了；本 crate 不 re-export 它们。
+- clippy：根目录 `clippy.toml` 的 `disallowed-macros` 列出 `tracing` 和 `log` 的事件、span 宏和 `instrument`，但不列门面展开到的 `tracing::event!`、`tracing::span!`、`tracing::enabled!`：clippy 在调用方报告别的 crate 宏展开里的禁用宏，列上它们会让每个门面调用都报错，本 crate 里的 `#[expect]` 也管不到调用方（实测）。workspace lint `print_stdout`、`print_stderr`、`dbg_macro` 为 deny；确实要打印的测试、示例、bench 写 `#[expect(.., reason)]`。
+- CI：`scripts/ci/check-logging-deps.py` 用 `cargo metadata` 拒绝本 crate 以外的直接日志依赖（dev-dependency 也算，例外要写明为什么 `CapturedLogs` 不够用）、在普通依赖上选输出或 `test-support`、任何地方打开 `tracing/log-always`，以及本 crate 以外的源码里出现 `aster_forge_logging::__`。
+
+产品不受 Forge 的 clippy 配置约束。建议产品也只通过 `aster_forge_logging` 记日志：去掉自己的 `tracing` 依赖，把同样的 `disallowed-macros` 和三个 print lint 加到自己的 clippy 配置里（后续由 aster-automation 的共享契约下发）。
 
 ## 参考项目
 

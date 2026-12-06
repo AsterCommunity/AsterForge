@@ -147,3 +147,29 @@ fn a_recorded_field_replaces_its_value() {
         [("rows", "2".to_owned()), ("outcome", "partial".to_owned())]
     );
 }
+
+#[derive(Debug, thiserror::Error)]
+#[error("the lease store failed")]
+struct Outer(#[source] std::io::Error);
+
+/// An error field renders as the text output does: its `Display`, then the source chain, so a
+/// redaction test sees a cause's text too.
+#[test]
+fn an_error_field_renders_its_sources() {
+    let logs = CapturedLogs::new();
+    logs.capture(|| {
+        let error = Outer(std::io::Error::other("connection reset"));
+        crate::warn!(
+            error = &error as &dyn std::error::Error,
+            "lease renewal failed"
+        );
+        let alone = std::io::Error::other("refused");
+        crate::warn!(error = &alone as &dyn std::error::Error, "no cause");
+    });
+    let events = logs.events();
+    assert_eq!(
+        events[0].field("error"),
+        Some("the lease store failed error.sources=[connection reset]")
+    );
+    assert_eq!(events[1].field("error"), Some("refused"));
+}

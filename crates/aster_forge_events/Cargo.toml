@@ -36,6 +36,7 @@ redis = ["dep:redis", "dep:aster_forge_redis"]
 
 [dependencies]
 async-trait.workspace = true
+aster_forge_logging.workspace = true
 aster_forge_utils = { workspace = true }
 futures.workspace = true
 aster_forge_redis = { workspace = true, optional = true }
@@ -43,7 +44,6 @@ redis = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tokio-util.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
 aster_forge_test = { workspace = true, features = ["redis"] }
