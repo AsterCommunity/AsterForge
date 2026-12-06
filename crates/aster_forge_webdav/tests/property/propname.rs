@@ -1,0 +1,321 @@
+//! PROPFIND `propname`: RFC 4918 §9.1 returns property names only, so the provider is asked for
+//! exactly the value groups some name depends on, and the response bytes stay fixed.
+
+use super::*;
+
+/// A product snapshot that only answers the value groups the requirements selected, as a product
+/// that honors `DavLivePropertyRequirements` would. A name that silently read an unselected group
+/// would vanish from the response and break the golden bodies below.
+struct GatedValues {
+    values: Values,
+    locks: Vec<aster_forge_webdav::DavLockXml>,
+    requirements: DavLivePropertyRequirements,
+}
+
+impl DavLivePropertyValueSnapshot for GatedValues {
+    fn metadata(&self) -> DavLivePropertyMetadata<'_> {
+        if self.requirements.metadata {
+            self.values.metadata()
+        } else {
+            DavLivePropertyMetadata::default()
+        }
+    }
+
+    fn active_locks(&self) -> &[aster_forge_webdav::DavLockXml] {
+        if self.requirements.locks {
+            &self.locks
+        } else {
+            &[]
+        }
+    }
+
+    fn dead_properties(&self) -> &[DavProp] {
+        if self.requirements.dead_properties {
+            self.values.dead_properties()
+        } else {
+            &[]
+        }
+    }
+
+    fn quota(&self) -> Option<DavQuotaSnapshot> {
+        self.requirements
+            .quota
+            .then(|| self.values.quota())
+            .flatten()
+    }
+
+    fn current_principal(&self) -> Option<DavCurrentPrincipal<'_>> {
+        self.requirements
+            .current_principal
+            .then(|| self.values.current_principal())
+            .flatten()
+    }
+
+    fn sync_token(&self) -> Option<&str> {
+        self.requirements
+            .sync_token
+            .then(|| self.values.sync_token())
+            .flatten()
+    }
+
+    fn add_member_href(&self) -> Option<&str> {
+        self.requirements
+            .add_member
+            .then(|| self.values.add_member_href())
+            .flatten()
+    }
+
+    fn extension_value(&self, property: DavLiveProperty) -> Option<&DavXmlElement> {
+        self.requirements
+            .extension_values
+            .then(|| self.values.extension_value(property))
+            .flatten()
+    }
+}
+
+struct GatedProvider {
+    values: Values,
+    calls: Mutex<Vec<DavLivePropertyRequirements>>,
+}
+
+impl GatedProvider {
+    fn new(values: Values) -> Self {
+        Self {
+            values,
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn calls(&self) -> Vec<DavLivePropertyRequirements> {
+        self.calls.lock().expect("calls").clone()
+    }
+}
+
+impl DavLivePropertyProvider for GatedProvider {
+    type Values = GatedValues;
+
+    fn live_property_values(
+        &self,
+        _path: &aster_forge_webdav::DavPath,
+        requirements: DavLivePropertyRequirements,
+    ) -> impl std::future::Future<Output = Result<Self::Values, DavBackendError>> {
+        self.calls.lock().expect("calls").push(requirements);
+        std::future::ready(Ok(GatedValues {
+            values: self.values.clone(),
+            locks: vec![aster_forge_webdav::DavLockXml {
+                token: "urn:uuid:propname-lock".to_owned(),
+                owner: None,
+                timeout: Some(Duration::from_mins(2)),
+                shared: false,
+                deep: false,
+                root_href: "/documents/".to_owned(),
+            }],
+            requirements,
+        }))
+    }
+}
+
+fn propname_item(
+    provider: &GatedProvider,
+    snapshot: &DavCapabilitySnapshot,
+) -> aster_forge_webdav::DavMultiStatusItem {
+    let path = aster_forge_webdav::DavPath::new("/documents/").expect("path");
+    futures::executor::block_on(build_live_propfind_item_with_provider(
+        provider,
+        &path,
+        "/documents/".to_owned(),
+        snapshot,
+        &DavPropfindRequest::PropName,
+        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+    ))
+    .expect("propname item")
+}
+
+fn propname_body(snapshot: &DavCapabilitySnapshot, values: Values) -> String {
+    let provider = GatedProvider::new(values);
+    let item = propname_item(&provider, snapshot);
+    let response = property_multistatus_response(vec![item]).expect("multistatus");
+    let DavResponseBody::Bytes(body) = response.body else {
+        panic!("propname multistatus is a byte body");
+    };
+    String::from_utf8(body.to_vec()).expect("UTF-8 multistatus")
+}
+
+fn extension_collection() -> DavCapabilitySnapshot {
+    snapshot_for(
+        DavResourceState::Collection,
+        &[
+            DavExtensionPackage::AccessControl,
+            DavExtensionPackage::VersionControl,
+            DavExtensionPackage::CollectionSync,
+        ],
+    )
+}
+
+fn extension_values() -> Values {
+    Values {
+        extensions: vec![
+            (
+                DavLiveProperty::Comment,
+                dav_property_text_element(&dav_property("comment"), "project files"),
+            ),
+            (
+                DavLiveProperty::Owner,
+                dav_property_text_element(&dav_property("owner"), "alice"),
+            ),
+        ],
+        ..Values::default()
+    }
+}
+
+fn snapshot_without_class1() -> DavCapabilitySnapshot {
+    plan_capabilities(DavCapabilityDeclaration::new(
+        DavResourceState::Collection,
+        DavMethodSet::from_methods(&[DavMethod::Options, DavMethod::Propfind]),
+    ))
+    .expect("non-DAV collection snapshot")
+}
+
+#[test]
+fn propname_bodies_match_the_golden_responses() {
+    let infinite_quota = Values {
+        quota: Some(DavQuotaSnapshot {
+            used_bytes: 400,
+            available_bytes: None,
+        }),
+        ..Values::default()
+    };
+    for (fixture, snapshot, values, expected) in [
+        (
+            "every value group",
+            live_snapshot(),
+            Values::default(),
+            GOLDEN_EVERY_VALUE_GROUP,
+        ),
+        (
+            "infinite quota",
+            live_snapshot(),
+            infinite_quota,
+            GOLDEN_INFINITE_QUOTA,
+        ),
+        (
+            "class-1 file",
+            snapshot_for(DavResourceState::File, &[]),
+            Values::default(),
+            GOLDEN_CLASS1_FILE,
+        ),
+        (
+            "extension values",
+            extension_collection(),
+            extension_values(),
+            GOLDEN_EXTENSION_VALUES,
+        ),
+        (
+            "no class 1",
+            snapshot_without_class1(),
+            Values::default(),
+            GOLDEN_WITHOUT_CLASS1,
+        ),
+    ] {
+        assert_eq!(propname_body(&snapshot, values), expected, "{fixture}");
+    }
+}
+
+const GOLDEN_EVERY_VALUE_GROUP: &str = concat!(
+    r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/documents/</D:href>"#,
+    r#"<D:propstat>"#,
+    r#"<D:prop>"#,
+    r#"<D:creationdate/>"#,
+    r#"<D:displayname/>"#,
+    r#"<D:getcontenttype/>"#,
+    r#"<D:getetag/>"#,
+    r#"<D:getlastmodified/>"#,
+    r#"<D:lockdiscovery/>"#,
+    r#"<D:resourcetype/>"#,
+    r#"<D:supportedlock/>"#,
+    r#"<D:comment/>"#,
+    r#"<D:supported-method-set/>"#,
+    r#"<D:supported-live-property-set/>"#,
+    r#"<D:supported-report-set/>"#,
+    r#"<D:supported-query-grammar-set/>"#,
+    r#"<D:quota-available-bytes/>"#,
+    r#"<D:quota-used-bytes/>"#,
+    r#"<D:sync-token/>"#,
+    r#"<D:current-user-principal/>"#,
+    r#"<D:add-member/>"#,
+    r#"<x:color xmlns:x="urn:test"/>"#,
+    r#"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
+);
+const GOLDEN_INFINITE_QUOTA: &str = concat!(
+    r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/documents/</D:href>"#,
+    r#"<D:propstat>"#,
+    r#"<D:prop>"#,
+    r#"<D:creationdate/>"#,
+    r#"<D:displayname/>"#,
+    r#"<D:getcontenttype/>"#,
+    r#"<D:getetag/>"#,
+    r#"<D:getlastmodified/>"#,
+    r#"<D:lockdiscovery/>"#,
+    r#"<D:resourcetype/>"#,
+    r#"<D:supportedlock/>"#,
+    r#"<D:comment/>"#,
+    r#"<D:supported-method-set/>"#,
+    r#"<D:supported-live-property-set/>"#,
+    r#"<D:supported-report-set/>"#,
+    r#"<D:supported-query-grammar-set/>"#,
+    r#"<D:quota-used-bytes/>"#,
+    r#"<D:sync-token/>"#,
+    r#"<D:current-user-principal/>"#,
+    r#"<D:add-member/>"#,
+    r#"<x:color xmlns:x="urn:test"/>"#,
+    r#"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
+);
+const GOLDEN_CLASS1_FILE: &str = concat!(
+    r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/documents/</D:href>"#,
+    r#"<D:propstat>"#,
+    r#"<D:prop>"#,
+    r#"<D:creationdate/>"#,
+    r#"<D:displayname/>"#,
+    r#"<D:getcontenttype/>"#,
+    r#"<D:getetag/>"#,
+    r#"<D:getlastmodified/>"#,
+    r#"<D:lockdiscovery/>"#,
+    r#"<D:resourcetype/>"#,
+    r#"<D:supportedlock/>"#,
+    r#"<x:color xmlns:x="urn:test"/>"#,
+    r#"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
+);
+const GOLDEN_EXTENSION_VALUES: &str = concat!(
+    r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/documents/</D:href>"#,
+    r#"<D:propstat>"#,
+    r#"<D:prop>"#,
+    r#"<D:creationdate/>"#,
+    r#"<D:displayname/>"#,
+    r#"<D:getcontenttype/>"#,
+    r#"<D:getetag/>"#,
+    r#"<D:getlastmodified/>"#,
+    r#"<D:lockdiscovery/>"#,
+    r#"<D:resourcetype/>"#,
+    r#"<D:supportedlock/>"#,
+    r#"<D:owner/>"#,
+    r#"<D:comment/>"#,
+    r#"<D:supported-method-set/>"#,
+    r#"<D:supported-live-property-set/>"#,
+    r#"<D:supported-report-set/>"#,
+    r#"<D:sync-token/>"#,
+    r#"<x:color xmlns:x="urn:test"/>"#,
+    r#"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
+);
+const GOLDEN_WITHOUT_CLASS1: &str = concat!(
+    r#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/documents/</D:href>"#,
+    r#"<D:propstat>"#,
+    r#"<D:prop>"#,
+    r#"<D:creationdate/>"#,
+    r#"<D:displayname/>"#,
+    r#"<D:getcontenttype/>"#,
+    r#"<D:getetag/>"#,
+    r#"<D:getlastmodified/>"#,
+    r#"<D:resourcetype/>"#,
+    r#"<x:color xmlns:x="urn:test"/>"#,
+    r#"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
+);

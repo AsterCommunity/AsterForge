@@ -230,5 +230,7 @@ mod boundaries;
 mod discovery;
 #[path = "property/propfind.rs"]
 mod propfind;
+#[path = "property/propname.rs"]
+mod propname;
 #[path = "property/values.rs"]
 mod values;
