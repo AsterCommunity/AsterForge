@@ -315,9 +315,10 @@ use cleanup::{
 };
 use ordering::{
     concurrent_starts_have_one_winner, overlapping_starts_in_opposite_orders_queue,
-    separate_starts_in_one_order_queue, separate_starts_in_opposite_orders_can_deadlock,
-    the_clock_is_read_after_the_lock,
+    separate_starts_in_one_order_queue,
 };
+#[cfg(feature = "database-container-tests")]
+use ordering::{separate_starts_in_opposite_orders_can_deadlock, the_clock_is_read_after_the_lock};
 use periods::{
     a_clock_stepping_back_waits_at_most_the_period, a_cooldown_ends_exactly_at_the_microsecond,
     a_cooldown_refuses_until_the_period_ends, a_rollback_leaves_no_cooldown,

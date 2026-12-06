@@ -410,10 +410,11 @@ use cleanup::{
     database_errors_hide_driver_text, delete_expired_honours_the_limit,
     delete_expired_spares_a_re_issue_from_a_lagging_clock, revocation_removes_tokens,
 };
+#[cfg(feature = "database-container-tests")]
+use concurrency::the_clock_is_read_after_the_lock;
 use concurrency::{
     a_consumer_holds_the_row_against_a_re_issue, a_re_issue_fences_a_waiting_consumer,
     concurrent_consumers_have_one_winner, concurrent_issues_all_complete,
-    the_clock_is_read_after_the_lock,
 };
 use expiry::{
     account_subjects_need_their_account_held, codes_count_attempts,

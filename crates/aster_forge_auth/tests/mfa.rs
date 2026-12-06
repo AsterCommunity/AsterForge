@@ -548,9 +548,13 @@ use budget::{
     a_failed_write_rolls_back_its_earlier_writes, a_full_budget_map_is_not_admitted,
     an_exhausted_budget_never_touches_the_store, each_budget_fallback_applies_while_redis_is_down,
 };
+#[cfg(feature = "database-container-tests")]
 use locking::{
-    a_first_enrolment_reads_the_clock_after_its_insert, compared_columns_are_byte_exact,
-    confirmation_reads_the_clock_after_the_lock_wait, recovery_codes_alone_are_no_totp_factor,
+    a_first_enrolment_reads_the_clock_after_its_insert,
+    confirmation_reads_the_clock_after_the_lock_wait,
+};
+use locking::{
+    compared_columns_are_byte_exact, recovery_codes_alone_are_no_totp_factor,
     the_spent_step_is_bound_to_the_secret_read,
 };
 use recovery::{
