@@ -147,8 +147,7 @@ fn plan_download_response_with_mode(
         }
     }
 
-    let range = if conditional.range == DavRangeEvaluation::Skip
-        || !if_range_matches(headers, etag)
+    let range = if conditional.range == DavRangeEvaluation::Skip || !if_range_matches(headers, etag)
     {
         DavRangeSelection::Full
     } else {

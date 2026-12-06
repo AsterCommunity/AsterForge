@@ -68,7 +68,10 @@ fn run_cancelled_after_commit(
     request: DavMutationRequest,
     enumerator: &Enumerator,
     pause_at: usize,
-) -> (aster_forge_webdav::DavMutationOutcome, Vec<DavMutationCommand>) {
+) -> (
+    aster_forge_webdav::DavMutationOutcome,
+    Vec<DavMutationCommand>,
+) {
     let (port, committed, resume) = PausingPort::new(pause_at);
     let cancellation = DavCancellationToken::new();
     let execution = execute_recursive_mutation(

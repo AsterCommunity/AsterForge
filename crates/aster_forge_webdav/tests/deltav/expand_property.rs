@@ -459,7 +459,7 @@ fn rfc3253_3_8_expands_hrefs_inside_a_structured_value_and_keeps_its_structure()
     assert_eq!(
         nested
             .get_child_ns("href", "DAV:")
-            .and_then(|href| href.text())
+            .and_then(aster_forge_xml::ElementRef::text)
             .as_deref(),
         Some("/principals/alice")
     );
@@ -467,7 +467,7 @@ fn rfc3253_3_8_expands_hrefs_inside_a_structured_value_and_keeps_its_structure()
     assert_eq!(
         owner
             .get_child_ns("note", "urn:x")
-            .and_then(|note| note.text())
+            .and_then(aster_forge_xml::ElementRef::text)
             .as_deref(),
         Some("kept")
     );
@@ -478,7 +478,7 @@ fn rfc3253_3_8_expands_hrefs_inside_a_structured_value_and_keeps_its_structure()
     assert!(
         missing
             .get_child_ns("status", "DAV:")
-            .and_then(|status| status.text())
+            .and_then(aster_forge_xml::ElementRef::text)
             .is_some_and(|status| status.contains("404")),
         "{xml}"
     );

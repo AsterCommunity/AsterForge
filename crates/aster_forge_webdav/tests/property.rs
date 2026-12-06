@@ -222,6 +222,8 @@ fn property_element<'a>(
         .expect("property element")
 }
 
+#[path = "property/advertised.rs"]
+mod advertised;
 #[path = "property/boundaries.rs"]
 mod boundaries;
 #[path = "property/discovery.rs"]
@@ -230,5 +232,3 @@ mod discovery;
 mod propfind;
 #[path = "property/values.rs"]
 mod values;
-#[path = "property/advertised.rs"]
-mod advertised;

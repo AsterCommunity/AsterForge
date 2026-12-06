@@ -2808,6 +2808,36 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **`aster_forge_webdav` protocol fixes against RFC 4918, RFC 3253 and RFC 9110 (#337)** — no
+  API changes; what products observe:
+  - `execute_recursive_mutation` reports a step that committed with its real status (RFC 4918
+    §9.6, §13). If cancellation arrived while the last step's commit was in flight, a DELETE
+    that succeeded used to come back as a 207 listing the deleted resource with 503. The
+    executor now takes the next step before checking cancellation, so cancellation only stops
+    steps that have not run.
+  - A file replacing a collection (`Overwrite: T`, RFC 4918 §9.8.4, §9.9.3) gets
+    `DavMutationCommand::destination` set to the member's non-collection path (`/to`, not
+    `/to/`, and `/dst/same`, not `/dst/same/`). Replacing the mount root with a file stops with
+    `DavMutationStop::Backend` before any step runs.
+  - `DAV:supported-report-set` and `DAV:supported-live-property-set` list only what the
+    capability snapshot allows (RFC 3253 §3.1.4, §3.1.5): a Versionable resource no longer
+    advertises `version-tree` or `checked-in`. The same snapshot gate now applies to the
+    extension properties PROPFIND `propname` lists.
+  - `live_property_requirements` no longer asks for lock records for `DAV:supportedlock`,
+    which the snapshot's locking capability decides (RFC 4918 §15.10). Products stop loading
+    locks for a PROPFIND that asks only for it.
+  - `If-Range` with an HTTP-date always evaluates false (RFC 9110 §13.1.5 with §8.8.2.2): the
+    planner knows only the modification time, never that the representation did not change
+    twice within that second, so the date is weak and the full `200` representation is sent.
+    A matching date used to return `206`. Strong entity-tags behave as before.
+  - `DAV:expand-property` with nested `DAV:property` elements replaces every `DAV:href` in a
+    structured value with a `DAV:response` and keeps the rest of the value (RFC 3253 §3.8). It
+    used to answer such a property with `403` and no value.
+  - The `multipart/byteranges` stream yields (`Pending`, after waking itself) on an empty part
+    chunk instead of polling the part again within the same poll.
+  - `DavCapabilitySnapshot::{methods, supported_methods, supports, dispatches}` and
+    `DavCapabilityDeclaration::methods` now document what each set contains.
+
 - **`aster_forge_mail` keeps the SMTP password and mail content out of `Debug` output (#307)** —
   `MailRuntimeSettings` now writes its `Debug` by hand: `smtp_password` shows as
   `Some(<redacted>)` when a password is set (by the same trim rule as `is_ready_for_delivery`)

@@ -33,7 +33,12 @@ fn advertised_names(snapshot: &DavCapabilitySnapshot, property: &str) -> Vec<Str
         .child_elements()
         .map(|supported| {
             let wrapper = supported.child_elements().next().expect("wrapper");
-            wrapper.child_elements().next().expect("typed child").name.clone()
+            wrapper
+                .child_elements()
+                .next()
+                .expect("typed child")
+                .name
+                .clone()
         })
         .collect::<Vec<_>>();
     names.sort_unstable();
@@ -61,8 +66,14 @@ fn rfc3253_3_1_5_supported_report_set_lists_only_reports_the_snapshot_allows() {
         );
     }
     let versionable = advertised_names(&versioning_snapshot(Versionable), "supported-report-set");
-    assert!(!versionable.contains(&"version-tree".to_owned()), "{versionable:?}");
-    assert!(versionable.contains(&"expand-property".to_owned()), "{versionable:?}");
+    assert!(
+        !versionable.contains(&"version-tree".to_owned()),
+        "{versionable:?}"
+    );
+    assert!(
+        versionable.contains(&"expand-property".to_owned()),
+        "{versionable:?}"
+    );
 }
 
 /// The RFC 4918 properties every class 1 resource resolves as live.
@@ -103,12 +114,26 @@ fn rfc3253_3_1_4_supported_live_property_set_lists_only_properties_the_snapshot_
             "{state:?}"
         );
     }
-    let versionable =
-        advertised_names(&versioning_snapshot(Versionable), "supported-live-property-set");
-    assert!(!versionable.contains(&"checked-in".to_owned()), "{versionable:?}");
-    let checked_in = advertised_names(&versioning_snapshot(CheckedIn), "supported-live-property-set");
-    assert!(checked_in.contains(&"checked-in".to_owned()), "{checked_in:?}");
-    assert!(!checked_in.contains(&"checked-out".to_owned()), "{checked_in:?}");
+    let versionable = advertised_names(
+        &versioning_snapshot(Versionable),
+        "supported-live-property-set",
+    );
+    assert!(
+        !versionable.contains(&"checked-in".to_owned()),
+        "{versionable:?}"
+    );
+    let checked_in = advertised_names(
+        &versioning_snapshot(CheckedIn),
+        "supported-live-property-set",
+    );
+    assert!(
+        checked_in.contains(&"checked-in".to_owned()),
+        "{checked_in:?}"
+    );
+    assert!(
+        !checked_in.contains(&"checked-out".to_owned()),
+        "{checked_in:?}"
+    );
 }
 
 /// RFC 4918 §15.10: `DAV:supportedlock` lists the lock capabilities of the resource, which the
@@ -149,5 +174,8 @@ fn rfc4918_15_10_supportedlock_follows_the_locking_capability() {
     assert_eq!(scopes, ["exclusive", "shared"]);
 
     let class1 = snapshot_for(DavResourceState::File, &[]);
-    assert!(advertised_names(&class1, "supportedlock").is_empty());
+    assert_eq!(
+        advertised_names(&class1, "supportedlock"),
+        Vec::<String>::new()
+    );
 }

@@ -41,8 +41,8 @@ fn multipart_stream_yields_on_empty_chunks_instead_of_spinning() {
         .expect("stream body")
         .stream;
 
-    let wakes = Arc::new(CountingWaker(AtomicUsize::new(0)));
-    let waker = futures::task::waker(Arc::clone(&wakes));
+    let wake_count = Arc::new(CountingWaker(AtomicUsize::new(0)));
+    let waker = futures::task::waker(Arc::clone(&wake_count));
     let mut context = Context::from_waker(&waker);
     assert!(matches!(
         stream.as_mut().poll_next(&mut context),
@@ -52,7 +52,7 @@ fn multipart_stream_yields_on_empty_chunks_instead_of_spinning() {
         let polls = source.polls.load(Ordering::SeqCst);
         assert!(stream.as_mut().poll_next(&mut context).is_pending());
         assert_eq!(source.polls.load(Ordering::SeqCst) - polls, 1);
-        assert_eq!(wakes.0.load(Ordering::SeqCst), empty);
+        assert_eq!(wake_count.0.load(Ordering::SeqCst), empty);
     }
 
     let body = futures::executor::block_on(stream.collect::<Vec<_>>())

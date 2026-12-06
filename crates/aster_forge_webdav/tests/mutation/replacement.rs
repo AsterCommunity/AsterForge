@@ -96,5 +96,5 @@ fn file_cannot_replace_the_mount_root() {
     ));
 
     assert_eq!(outcome.stop, Some(DavMutationStop::Backend));
-    assert!(port.commands().is_empty());
+    assert_eq!(port.commands(), Vec::<DavMutationCommand>::new());
 }

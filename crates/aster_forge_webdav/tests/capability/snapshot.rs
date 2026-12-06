@@ -265,3 +265,37 @@ fn unmapped_targets_keep_allow_narrow_while_dispatching_not_found_methods() {
         "OPTIONS, PUT, MKCOL, LOCK, UNLOCK"
     );
 }
+
+/// The three method sets, as their docs describe them: `methods` is what this principal may use
+/// and `Allow` renders; `supported_methods` adds every method the advertised packages define for
+/// the target's state (RFC 3253 §3.1.3 `DAV:supported-method-set`); `dispatches` is `methods`
+/// plus the unmapped-target methods.
+#[test]
+fn method_sets_follow_their_documented_definitions() {
+    let mut versioned = declaration(
+        DavResourceState::File,
+        &[DavMethod::Options, DavMethod::Propfind],
+    );
+    versioned.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::VersionControl]);
+    versioned.versioning = DavVersioningCapabilities {
+        state: DavVersioningState::CheckedIn,
+        ..DavVersioningCapabilities::default()
+    };
+    let snapshot = plan_capabilities(versioned).expect("versioned snapshot");
+    // REPORT comes from the version-control package; this principal is not allowed to use it.
+    assert!(snapshot.supports(DavMethod::Report));
+    assert!(snapshot.supported_methods().contains(DavMethod::Report));
+    assert!(!snapshot.allows(DavMethod::Report));
+    assert!(!snapshot.dispatches(DavMethod::Report));
+    assert!(snapshot.supports(DavMethod::Propfind) && snapshot.allows(DavMethod::Propfind));
+    assert_eq!(snapshot.allow_header(), "OPTIONS, PROPFIND");
+
+    let unmapped = plan_capabilities(declaration(
+        DavResourceState::Unmapped,
+        &[DavMethod::Options],
+    ))
+    .expect("unmapped snapshot");
+    assert!(unmapped.dispatches(DavMethod::Delete));
+    assert!(!unmapped.allows(DavMethod::Delete));
+    assert!(!unmapped.supports(DavMethod::Delete));
+}
