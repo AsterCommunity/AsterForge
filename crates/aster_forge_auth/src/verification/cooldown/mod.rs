@@ -5,15 +5,17 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use aster_forge_db::DbError;
-use aster_forge_db::lock::LockingSelect as _;
+use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::lock::{self, Ensured, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
-use aster_forge_utils::time::{Clock, storable, stored_now};
+use aster_forge_db::transaction::InTransaction;
+use aster_forge_utils::time::storable;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, TimeDelta, Utc};
-use sea_orm::sea_query::{Expr, OnConflict};
+use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait as _, Condition, ConnectionTrait, DatabaseConnection, EntityTrait as _,
-    QueryFilter as _, QueryOrder as _, QuerySelect as _, Set,
+    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
+    QueryOrder as _, QuerySelect as _, Set,
 };
 
 use super::cleanup::delete_fenced;
@@ -104,8 +106,9 @@ pub enum CooldownDecision {
 /// mfa → **cooldown** → token → identity) inside the product's
 /// [`with_auth_transaction`](crate::with_auth_transaction) call; anonymous requests use it
 /// without an account. It locks its rows first, in digest order, and reads the clock after the
-/// locks, so a start that waited decides at the time it ran. Times have microsecond precision
-/// (the shared [`aster_forge_utils::time`] check).
+/// locks (an [`aster_forge_db::clock::StoreClock`], which reads only with a lock witness, #286),
+/// so a start that waited decides at the time it ran. Times have microsecond precision (the
+/// shared [`aster_forge_utils::time`] check).
 ///
 /// It is a `ForgeStore` of the auth domain: built only from a `ForgeReady` whose verified set
 /// contains its table (`verification::migrations()` extended). The table holds at most one row
@@ -123,6 +126,7 @@ pub enum CooldownDecision {
 #[derive(Clone)]
 pub struct CooldownStore {
     db: DatabaseConnection,
+    clock: StoreClock,
     key: CooldownKey,
 }
 
@@ -143,10 +147,8 @@ impl ForgeStore for CooldownStore {
     }
 
     fn assemble(proof: Verified<Self>, key: CooldownKey) -> Self {
-        Self {
-            db: proof.into_connection(),
-            key,
-        }
+        let (db, clock) = proof.into_parts();
+        Self { db, clock, key }
     }
 }
 
@@ -177,27 +179,25 @@ fn rows(purpose: &VerificationPurpose, digests: &[String]) -> Condition {
 /// there is none, or else changes nothing, either way holding the row's exclusive lock
 /// (`PostgreSQL`, `MySQL`; on `SQLite` the transaction holds the writer lock from
 /// `BEGIN IMMEDIATE`, #255). No shared lock is ever upgraded.
-async fn ensure_locked(
-    db: &impl ConnectionTrait,
+async fn ensure_locked<'t>(
+    db: &'t impl InTransaction,
     purpose: &VerificationPurpose,
     digest: &str,
-) -> Result<()> {
+) -> Result<Ensured<'t>> {
     let placeholder = cooldown::ActiveModel {
         purpose: Set(purpose.as_str().to_owned()),
         subject_digest: Set(digest.to_owned()),
         available_at: Set(DateTime::UNIX_EPOCH),
     };
-    cooldown::Entity::insert(placeholder)
-        .on_conflict(
-            OnConflict::columns([cooldown::Column::Purpose, cooldown::Column::SubjectDigest])
-                .update_column(cooldown::Column::Purpose)
-                .to_owned(),
-        )
-        .exec_without_returning(db)
-        .await
-        .map_err(database)?;
+    let ensured = lock::ensure_locked(
+        db,
+        placeholder,
+        [cooldown::Column::Purpose, cooldown::Column::SubjectDigest],
+    )
+    .await
+    .map_err(database)?;
     aster_forge_db::pause_point!("verification_cooldowns.locked");
-    Ok(())
+    Ok(ensured)
 }
 
 impl CooldownStore {
@@ -209,7 +209,7 @@ impl CooldownStore {
     /// again at `t0 + period`.
     ///
     /// It locks this call's rows in digest order, so concurrent calls over overlapping subject
-    /// sets, listed in any order, queue instead of deadlocking; then it reads `clock`. A subject
+    /// sets, listed in any order, queue instead of deadlocking; then it reads the clock. A subject
     /// listed twice counts once. Call it before issuing what it guards, in the same transaction:
     /// returning an error from the callback afterwards rolls the start back.
     ///
@@ -235,7 +235,6 @@ impl CooldownStore {
     pub async fn try_start_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Cooldown, H>,
-        clock: &dyn Clock,
         purpose: &VerificationPurpose,
         subjects: &[CooldownSubject<'_>],
         period: CooldownPeriod,
@@ -263,22 +262,35 @@ impl CooldownStore {
         digests.dedup();
 
         let db = txn.transaction();
-        for digest in &digests {
-            ensure_locked(db, purpose, digest).await?;
+        // `subjects` is not empty, so neither are the digests: the last ensure is the witness the
+        // clock reads after, once every row is locked.
+        let Some((last, earlier)) = digests.split_last() else {
+            return Err(invalid(
+                CooldownField::Subjects,
+                VerificationFieldProblem::Empty,
+            ));
+        };
+        for digest in earlier {
+            // The witness goes; the row stays locked until the transaction ends.
+            let _ = ensure_locked(db, purpose, digest).await?;
         }
+        let all_locked = ensure_locked(db, purpose, last).await?;
         // A locking read: `MySQL`'s snapshot cannot hide a start committed while this waited.
         let current = cooldown::Entity::find()
             .filter(rows(purpose, &digests))
             .all_for_update(db)
             .await
             .map_err(database)?;
-        let now = stored_now(clock).map_err(|_| CooldownStoreError::Clock)?;
+        let now = self
+            .clock
+            .now(&all_locked)
+            .map_err(|_| CooldownStoreError::Clock)?;
 
         // Stored ends minus a reading: negative once a cooldown ended, and longer than the
         // period after the clock stepped back, so the wait is clamped to `1..=period`.
         let wait = current
             .iter()
-            .map(|row| row.available_at - now)
+            .map(|row| row.row().available_at - now)
             .max()
             .unwrap_or(TimeDelta::zero());
         if wait > TimeDelta::zero() {
@@ -310,8 +322,13 @@ impl CooldownStore {
     ///
     /// [`CooldownStoreError::Clock`] and [`CooldownStoreError::Database`]; batches deleted
     /// before an error stay deleted.
-    pub async fn delete_expired(&self, clock: &dyn Clock, limit: NonZeroU32) -> Result<u64> {
-        let now = stored_now(clock).map_err(|_| CooldownStoreError::Clock)?;
+    pub async fn delete_expired(&self, limit: NonZeroU32) -> Result<u64> {
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::RowLocksOf(
+                "a cooldown start that locked a cooldown before it ended",
+            ))
+            .map_err(|_| CooldownStoreError::Clock)?;
         delete_fenced::<cooldown::Entity, (String, String, DateTime<Utc>)>(
             &self.db,
             limit,

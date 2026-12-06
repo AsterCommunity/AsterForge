@@ -114,8 +114,13 @@ async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsE
     .await
 }
 
-async fn ready_store(database: &TestDatabase) -> VerificationTokenStore {
-    let ready = migrate(&database.db).await.expect("migrate");
+/// The store over a migrated database, reading `clock` (each call migrates again, which finds
+/// nothing to run, so a test can have stores on several clocks).
+async fn ready_store(database: &TestDatabase, clock: Arc<dyn Clock>) -> VerificationTokenStore {
+    let ready = migrate(&database.db)
+        .await
+        .expect("migrate")
+        .with_clock(clock);
     VerificationTokenStore::connect_with(&ready, key()).expect("store")
 }
 
@@ -158,14 +163,12 @@ async fn account_subject(db: &DatabaseConnection, account: AccountId) -> Verific
 async fn issue_link(
     db: &DatabaseConnection,
     store: &VerificationTokenStore,
-    clock: &ManualClock,
     account: AccountId,
     purpose: &VerificationPurpose,
     target: Option<&VerificationTarget>,
 ) -> IssuedLink {
     as_account!(db, account, |subject, token| store.issue_link_in(
         &token,
-        clock,
         purpose,
         &subject,
         target,
@@ -177,13 +180,11 @@ async fn issue_link(
 async fn issue_code(
     db: &DatabaseConnection,
     store: &VerificationTokenStore,
-    clock: &ManualClock,
     account: AccountId,
     attempts: u8,
 ) -> IssuedCode {
     as_account!(db, account, |subject, token| store.issue_code_in(
         &token,
-        clock,
         &EMAIL_CODE,
         &subject,
         None,
@@ -196,31 +197,25 @@ async fn issue_code(
 async fn confirm_link(
     db: &DatabaseConnection,
     store: &VerificationTokenStore,
-    clock: &ManualClock,
     purpose: &VerificationPurpose,
     secret: &str,
 ) -> Option<aster_forge_auth::verification::VerificationRecord> {
     let secret = LinkSecret::parse(secret)?;
-    let found = store
-        .find_link(clock, purpose, &secret)
-        .await
-        .expect("find")?;
+    let found = store.find_link(purpose, &secret).await.expect("find")?;
     let account = found.subject().account().expect("an account link");
     as_account!(db, account, |_subject, token| store
-        .consume_link_in(&token, clock, found))
+        .consume_link_in(&token, found))
     .expect("consume link")
 }
 
 async fn consume_code(
     db: &DatabaseConnection,
     store: &VerificationTokenStore,
-    clock: &ManualClock,
     account: AccountId,
     input: &str,
 ) -> CodeVerdict {
     as_account!(db, account, |subject, token| store.consume_code_in(
         &token,
-        clock,
         &EMAIL_CODE,
         &subject,
         input
@@ -241,11 +236,10 @@ fn wrong(code: &str) -> String {
 
 async fn attempts_left(
     store: &VerificationTokenStore,
-    clock: &ManualClock,
     subject: &VerificationSubject,
 ) -> Option<u8> {
     store
-        .find_pending(clock, &EMAIL_CODE, subject)
+        .find_pending(&EMAIL_CODE, subject)
         .await
         .expect("pending")
         .map(|pending| pending.attempts_left())
@@ -339,8 +333,7 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
     );
     assert_eq!(<VerificationTokenStore as ForgeStore>::DOMAIN, DOMAIN);
     let store = VerificationTokenStore::connect_with(&ready, key()).expect("store");
-    let clock = ManualClock::at(T0);
-    issue_link(&database.db, &store, &clock, ALICE, &RESET, None).await;
+    issue_link(&database.db, &store, ALICE, &RESET, None).await;
     let rerun = migrate(&database.db).await.expect("rerun");
     VerificationTokenStore::connect_with(&rerun, key()).expect("store again");
     assert_eq!(row_count(&database.db).await, 1, "the rerun kept the data");
@@ -353,13 +346,13 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
 /// secret.
 async fn links_are_single_use_and_never_stored(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let target = VerificationTarget::new("new@example.com")
         .and_then(|target| target.with_binding("old@example.com"))
         .expect("target");
-    let issued = issue_link(db, &store, &clock, ALICE, &EMAIL_CHANGE, Some(&target)).await;
+    let issued = issue_link(db, &store, ALICE, &EMAIL_CHANGE, Some(&target)).await;
     assert_eq!(issued.expires_at(), at(T0 + 600));
     let secret = issued.secret().expose().to_owned();
     for text in stored_text(db).await {
@@ -369,7 +362,7 @@ async fn links_are_single_use_and_never_stored(backend: Backend) {
     assert!(!format!("{issued:?}").contains(&secret));
 
     let pending = store
-        .find_pending(&*clock, &EMAIL_CHANGE, &account_subject(db, ALICE).await)
+        .find_pending(&EMAIL_CHANGE, &account_subject(db, ALICE).await)
         .await
         .expect("pending")
         .expect("a live link");
@@ -379,7 +372,7 @@ async fn links_are_single_use_and_never_stored(backend: Backend) {
     assert_eq!(pending.target(), Some(&target));
 
     clock.advance(5);
-    let record = confirm_link(db, &store, &clock, &EMAIL_CHANGE, &secret)
+    let record = confirm_link(db, &store, &EMAIL_CHANGE, &secret)
         .await
         .expect("consumed");
     assert_eq!(record.purpose(), &EMAIL_CHANGE);
@@ -389,14 +382,14 @@ async fn links_are_single_use_and_never_stored(backend: Backend) {
     assert_eq!(record.issued_at(), at(T0));
     assert_eq!(record.expires_at(), at(T0 + 600));
     assert!(
-        confirm_link(db, &store, &clock, &EMAIL_CHANGE, &secret)
+        confirm_link(db, &store, &EMAIL_CHANGE, &secret)
             .await
             .is_none(),
         "used once"
     );
     assert!(
         store
-            .find_pending(&*clock, &EMAIL_CHANGE, record.subject())
+            .find_pending(&EMAIL_CHANGE, record.subject())
             .await
             .expect("pending")
             .is_none()
@@ -408,10 +401,10 @@ async fn links_are_single_use_and_never_stored(backend: Backend) {
 /// once.
 async fn codes_are_keyed_and_single_use(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
-    let issued = issue_code(db, &store, &clock, ALICE, 5).await;
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
+    let issued = issue_code(db, &store, ALICE, 5).await;
     let code = issued.code().to_owned();
     assert_eq!(code.len(), 6);
     assert_eq!(
@@ -437,12 +430,12 @@ async fn codes_are_keyed_and_single_use(backend: Backend) {
     for text in stored_text(db).await {
         assert_ne!(text, code, "the code is stored in clear");
     }
-    let CodeVerdict::Accepted(record) = consume_code(db, &store, &clock, ALICE, &code).await else {
+    let CodeVerdict::Accepted(record) = consume_code(db, &store, ALICE, &code).await else {
         panic!("the right code is accepted");
     };
     assert_eq!(record.issue_id(), issued.issue_id());
     assert_eq!(
-        consume_code(db, &store, &clock, ALICE, &code).await,
+        consume_code(db, &store, ALICE, &code).await,
         CodeVerdict::Rejected,
         "used once"
     );
@@ -453,72 +446,68 @@ async fn codes_are_keyed_and_single_use(backend: Backend) {
 /// the re-issue consumes nothing, and a token of the other kind replaces either.
 async fn issuing_again_supersedes(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
 
-    let first = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
+    let first = issue_link(db, &store, ALICE, &RESET, None).await;
     let first_secret = first.secret().clone();
     let found_first = store
-        .find_link(&*clock, &RESET, &first_secret)
+        .find_link(&RESET, &first_secret)
         .await
         .expect("find")
         .expect("live");
-    let second = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
+    let second = issue_link(db, &store, ALICE, &RESET, None).await;
     assert_ne!(first.issue_id(), second.issue_id());
     assert!(
         store
-            .find_link(&*clock, &RESET, &first_secret)
+            .find_link(&RESET, &first_secret)
             .await
             .expect("find")
             .is_none(),
         "the old link stopped verifying"
     );
     // Found before the re-issue: the fence refuses it, and the new link is untouched.
-    let fenced = as_account!(db, ALICE, |_subject, token| store.consume_link_in(
-        &token,
-        &*clock,
-        found_first
-    ))
+    let fenced = as_account!(db, ALICE, |_subject, token| store
+        .consume_link_in(&token, found_first))
     .expect("consume");
     assert!(fenced.is_none(), "a found link does not consume a re-issue");
     assert!(
-        confirm_link(db, &store, &clock, &RESET, second.secret().expose())
+        confirm_link(db, &store, &RESET, second.secret().expose())
             .await
             .is_some()
     );
 
-    let first_code = issue_code(db, &store, &clock, ALICE, 5).await;
-    let second_code = issue_code(db, &store, &clock, ALICE, 5).await;
+    let first_code = issue_code(db, &store, ALICE, 5).await;
+    let second_code = issue_code(db, &store, ALICE, 5).await;
     assert_ne!(
         second_code.code(),
         first_code.code(),
         "a new code never repeats the superseded one"
     );
     assert_eq!(
-        consume_code(db, &store, &clock, ALICE, first_code.code()).await,
+        consume_code(db, &store, ALICE, first_code.code()).await,
         CodeVerdict::Rejected,
         "the old code stopped verifying"
     );
     assert!(matches!(
-        consume_code(db, &store, &clock, ALICE, second_code.code()).await,
+        consume_code(db, &store, ALICE, second_code.code()).await,
         CodeVerdict::Accepted(_)
     ));
 
     // A link and a code of one purpose and subject replace each other.
     let link = as_account!(db, ALICE, |subject, token| store.issue_link_in(
         &token,
-        &*clock,
         &EMAIL_CODE,
         &subject,
         None,
         ttl(600)
     ))
     .expect("link");
-    let code = issue_code(db, &store, &clock, ALICE, 5).await;
+    let code = issue_code(db, &store, ALICE, 5).await;
     assert!(
         store
-            .find_link(&*clock, &EMAIL_CODE, link.secret())
+            .find_link(&EMAIL_CODE, link.secret())
             .await
             .expect("find")
             .is_none(),
@@ -526,7 +515,6 @@ async fn issuing_again_supersedes(backend: Backend) {
     );
     as_account!(db, ALICE, |subject, token| store.issue_link_in(
         &token,
-        &*clock,
         &EMAIL_CODE,
         &subject,
         None,
@@ -534,7 +522,7 @@ async fn issuing_again_supersedes(backend: Backend) {
     ))
     .expect("link");
     assert_eq!(
-        consume_code(db, &store, &clock, ALICE, code.code()).await,
+        consume_code(db, &store, ALICE, code.code()).await,
         CodeVerdict::Rejected,
         "a link replaced the code"
     );
@@ -544,18 +532,18 @@ async fn issuing_again_supersedes(backend: Backend) {
 /// After consumption, issuing again gives a working token.
 async fn a_consumed_token_is_issued_again(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
-    let first = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
+    let first = issue_link(db, &store, ALICE, &RESET, None).await;
     assert!(
-        confirm_link(db, &store, &clock, &RESET, first.secret().expose())
+        confirm_link(db, &store, &RESET, first.secret().expose())
             .await
             .is_some()
     );
     clock.advance(1);
-    let again = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
-    let record = confirm_link(db, &store, &clock, &RESET, again.secret().expose())
+    let again = issue_link(db, &store, ALICE, &RESET, None).await;
+    let record = confirm_link(db, &store, &RESET, again.secret().expose())
         .await
         .expect("the new link works");
     assert_eq!(record.issued_at(), at(T0 + 1));
@@ -566,27 +554,26 @@ async fn a_consumed_token_is_issued_again(backend: Backend) {
 /// nothing of the right subject's code.
 async fn purpose_and_subject_bind_tokens(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
-    let link = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
+    let link = issue_link(db, &store, ALICE, &RESET, None).await;
     assert!(
         store
-            .find_link(&*clock, &EMAIL_CHANGE, link.secret())
+            .find_link(&EMAIL_CHANGE, link.secret())
             .await
             .expect("find")
             .is_none(),
         "another purpose"
     );
-    let code = issue_code(db, &store, &clock, ALICE, 1).await;
+    let code = issue_code(db, &store, ALICE, 1).await;
     assert_eq!(
-        consume_code(db, &store, &clock, BOB, code.code()).await,
+        consume_code(db, &store, BOB, code.code()).await,
         CodeVerdict::Rejected,
         "another subject"
     );
     let other_purpose = as_account!(db, ALICE, |subject, token| store.consume_code_in(
         &token,
-        &*clock,
         &RESET,
         &subject,
         code.code()
@@ -595,7 +582,7 @@ async fn purpose_and_subject_bind_tokens(backend: Backend) {
     assert_eq!(other_purpose, CodeVerdict::Rejected, "another purpose");
     assert!(
         matches!(
-            consume_code(db, &store, &clock, ALICE, code.code()).await,
+            consume_code(db, &store, ALICE, code.code()).await,
             CodeVerdict::Accepted(_)
         ),
         "the single attempt was not spent by the other subject or purpose"
@@ -607,13 +594,12 @@ async fn purpose_and_subject_bind_tokens(backend: Backend) {
 /// refused before anything is written. Flow subjects work without an account.
 async fn account_subjects_need_their_account_held(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let alice = account_subject(db, ALICE).await;
     let error = as_account!(db, BOB, |_bob, token| store.issue_link_in(
         &token,
-        &*clock,
         &RESET,
         &alice,
         None,
@@ -626,7 +612,6 @@ async fn account_subjects_need_their_account_held(backend: Backend) {
     );
     let error = anonymous!(db, |token| store.issue_code_in(
         &token,
-        &*clock,
         &EMAIL_CODE,
         &alice,
         None,
@@ -636,20 +621,20 @@ async fn account_subjects_need_their_account_held(backend: Backend) {
     assert!(matches!(error, VerificationStoreError::AccountNotHeld));
     assert_eq!(row_count(db).await, 0, "nothing written");
 
-    let link = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
+    let link = issue_link(db, &store, ALICE, &RESET, None).await;
     let found = store
-        .find_link(&*clock, &RESET, link.secret())
+        .find_link(&RESET, link.secret())
         .await
         .expect("find")
         .expect("live");
-    let error = anonymous!(db, |token| store.consume_link_in(&token, &*clock, found))
-        .expect_err("no account");
+    let error =
+        anonymous!(db, |token| store.consume_link_in(&token, found)).expect_err("no account");
     assert!(matches!(error, VerificationStoreError::AccountNotHeld));
     for refused in [
-        anonymous!(db, |token| store.revoke_in(&token, &*clock, &RESET, &alice)).map(|_| ()),
+        anonymous!(db, |token| store.revoke_in(&token, &RESET, &alice)).map(|_| ()),
         anonymous!(db, |token| store.revoke_subject_in(&token, &alice)).map(|_| ()),
         anonymous!(db, |token| store
-            .consume_code_in(&token, &*clock, &RESET, &alice, "123456"))
+            .consume_code_in(&token, &RESET, &alice, "123456"))
         .map(|_| ()),
     ] {
         assert!(matches!(
@@ -658,7 +643,7 @@ async fn account_subjects_need_their_account_held(backend: Backend) {
         ));
     }
     assert!(
-        confirm_link(db, &store, &clock, &RESET, link.secret().expose())
+        confirm_link(db, &store, &RESET, link.secret().expose())
             .await
             .is_some(),
         "the refusals left the link live"
@@ -668,7 +653,6 @@ async fn account_subjects_need_their_account_held(backend: Backend) {
     let flow = VerificationSubject::flow(&[9; 32]);
     let code = anonymous!(db, |token| store.issue_code_in(
         &token,
-        &*clock,
         &EMAIL_CODE,
         &flow,
         None,
@@ -677,7 +661,6 @@ async fn account_subjects_need_their_account_held(backend: Backend) {
     .expect("issue");
     let verdict = anonymous!(db, |token| store.consume_code_in(
         &token,
-        &*clock,
         &EMAIL_CODE,
         &flow,
         code.code()
@@ -692,50 +675,50 @@ async fn account_subjects_need_their_account_held(backend: Backend) {
 /// `expires_at - 1` is live and `expires_at` is dead, for links and codes.
 async fn tokens_expire_exactly_at_expires_at(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
-    let link = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
+    let link = issue_link(db, &store, ALICE, &RESET, None).await;
     clock.set(T0 + 599);
     let found = store
-        .find_link(&*clock, &RESET, link.secret())
+        .find_link(&RESET, link.secret())
         .await
         .expect("find")
         .expect("live at expires_at - 1");
     clock.set(T0 + 600);
     assert!(
         store
-            .find_link(&*clock, &RESET, link.secret())
+            .find_link(&RESET, link.secret())
             .await
             .expect("find")
             .is_none(),
         "dead at expires_at"
     );
     let late = as_account!(db, ALICE, |_subject, token| store
-        .consume_link_in(&token, &*clock, found))
+        .consume_link_in(&token, found))
     .expect("consume");
     assert!(late.is_none(), "found in time, consumed too late");
     clock.set(T0);
-    let link = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
+    let link = issue_link(db, &store, ALICE, &RESET, None).await;
     clock.set(T0 + 599);
     assert!(
-        confirm_link(db, &store, &clock, &RESET, link.secret().expose())
+        confirm_link(db, &store, &RESET, link.secret().expose())
             .await
             .is_some()
     );
 
     clock.set(T0);
-    let code = issue_code(db, &store, &clock, ALICE, 5).await;
+    let code = issue_code(db, &store, ALICE, 5).await;
     clock.set(T0 + 600);
     assert_eq!(
-        consume_code(db, &store, &clock, ALICE, code.code()).await,
+        consume_code(db, &store, ALICE, code.code()).await,
         CodeVerdict::Rejected
     );
     clock.set(T0);
-    let code = issue_code(db, &store, &clock, ALICE, 5).await;
+    let code = issue_code(db, &store, ALICE, 5).await;
     clock.set(T0 + 599);
     assert!(matches!(
-        consume_code(db, &store, &clock, ALICE, code.code()).await,
+        consume_code(db, &store, ALICE, code.code()).await,
         CodeVerdict::Accepted(_)
     ));
     database.cleanup().await;
@@ -746,17 +729,17 @@ async fn tokens_expire_exactly_at_expires_at(backend: Backend) {
 /// issue only keeps it live longer (until the clock reaches `expires_at` again), never panics.
 async fn tokens_expire_at_the_microsecond_and_survive_a_backward_step(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     clock.advance_micros(250_000);
-    let link = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
+    let link = issue_link(db, &store, ALICE, &RESET, None).await;
     let expires_at = at(T0 + 600) + chrono::TimeDelta::microseconds(250_000);
     assert_eq!(link.expires_at(), expires_at);
     clock.advance(-3_600);
     assert!(
         store
-            .find_link(&*clock, &RESET, link.secret())
+            .find_link(&RESET, link.secret())
             .await
             .expect("find")
             .is_some(),
@@ -766,7 +749,7 @@ async fn tokens_expire_at_the_microsecond_and_survive_a_backward_step(backend: B
     clock.advance_micros(249_999);
     assert!(
         store
-            .find_link(&*clock, &RESET, link.secret())
+            .find_link(&RESET, link.secret())
             .await
             .expect("find")
             .is_some(),
@@ -775,7 +758,7 @@ async fn tokens_expire_at_the_microsecond_and_survive_a_backward_step(backend: B
     clock.advance_micros(1);
     assert!(
         store
-            .find_link(&*clock, &RESET, link.secret())
+            .find_link(&RESET, link.secret())
             .await
             .expect("find")
             .is_none(),
@@ -788,12 +771,11 @@ async fn tokens_expire_at_the_microsecond_and_survive_a_backward_step(backend: B
 /// callback's error rolls the issue back.
 async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let capped = as_account!(db, ALICE, |subject, token| store.issue_link_in(
         &token,
-        &*clock,
         &RESET,
         &subject,
         None,
@@ -803,13 +785,12 @@ async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
     assert_eq!(capped.expires_at(), at(T0 + 100));
     clock.set(T0 + 100);
     assert!(
-        confirm_link(db, &store, &clock, &RESET, capped.secret().expose())
+        confirm_link(db, &store, &RESET, capped.secret().expose())
             .await
             .is_none()
     );
     let code = as_account!(db, ALICE, |subject, token| store.issue_code_in(
         &token,
-        &*clock,
         &EMAIL_CODE,
         &subject,
         None,
@@ -821,7 +802,6 @@ async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
     let rows = row_count(db).await;
     let error = as_account!(db, BOB, |subject, token| store.issue_link_in(
         &token,
-        &*clock,
         &RESET,
         &subject,
         None,
@@ -847,62 +827,58 @@ async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
 /// spends one attempt; a rolled-back miss spends nothing.
 async fn codes_count_attempts(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let alice = account_subject(db, ALICE).await;
 
-    let code = issue_code(db, &store, &clock, ALICE, 3).await;
+    let code = issue_code(db, &store, ALICE, 3).await;
     for left in [2, 1] {
         assert_eq!(
-            consume_code(db, &store, &clock, ALICE, &wrong(code.code())).await,
+            consume_code(db, &store, ALICE, &wrong(code.code())).await,
             CodeVerdict::Rejected
         );
-        assert_eq!(attempts_left(&store, &clock, &alice).await, Some(left));
+        assert_eq!(attempts_left(&store, &alice).await, Some(left));
     }
     assert!(matches!(
-        consume_code(db, &store, &clock, ALICE, code.code()).await,
+        consume_code(db, &store, ALICE, code.code()).await,
         CodeVerdict::Accepted(_)
     ));
 
-    let code = issue_code(db, &store, &clock, ALICE, 3).await;
+    let code = issue_code(db, &store, ALICE, 3).await;
     for _ in 0..3 {
         assert_eq!(
-            consume_code(db, &store, &clock, ALICE, &wrong(code.code())).await,
+            consume_code(db, &store, ALICE, &wrong(code.code())).await,
             CodeVerdict::Rejected
         );
     }
+    assert_eq!(attempts_left(&store, &alice).await, None, "exhausted");
     assert_eq!(
-        attempts_left(&store, &clock, &alice).await,
-        None,
-        "exhausted"
-    );
-    assert_eq!(
-        consume_code(db, &store, &clock, ALICE, code.code()).await,
+        consume_code(db, &store, ALICE, code.code()).await,
         CodeVerdict::Rejected,
         "the right code after max misses"
     );
 
-    let code = issue_code(db, &store, &clock, ALICE, 2).await;
+    let code = issue_code(db, &store, ALICE, 2).await;
     for malformed in ["12345", "abcdef"] {
         assert_eq!(
-            consume_code(db, &store, &clock, ALICE, malformed).await,
+            consume_code(db, &store, ALICE, malformed).await,
             CodeVerdict::Rejected
         );
     }
     assert_eq!(
-        consume_code(db, &store, &clock, ALICE, code.code()).await,
+        consume_code(db, &store, ALICE, code.code()).await,
         CodeVerdict::Rejected,
         "two malformed inputs spent both attempts"
     );
 
-    let code = issue_code(db, &store, &clock, ALICE, 1).await;
+    let code = issue_code(db, &store, ALICE, 1).await;
     let rolled_back = with_auth_transaction(db, async |auth| {
         let held = auth.account_locked(ALICE);
         let subject = VerificationSubject::account_of(&held)?;
         let token = held.advance::<Token>();
         let verdict = store
-            .consume_code_in(&token, &*clock, &EMAIL_CODE, &subject, &wrong(code.code()))
+            .consume_code_in(&token, &EMAIL_CODE, &subject, &wrong(code.code()))
             .await?;
         assert_eq!(verdict, CodeVerdict::Rejected);
         Err::<(), _>(VerificationStoreError::Clock)
@@ -910,12 +886,12 @@ async fn codes_count_attempts(backend: Backend) {
     .await;
     assert!(rolled_back.is_err());
     assert_eq!(
-        attempts_left(&store, &clock, &alice).await,
+        attempts_left(&store, &alice).await,
         Some(1),
         "the rollback restored it"
     );
     assert!(matches!(
-        consume_code(db, &store, &clock, ALICE, code.code()).await,
+        consume_code(db, &store, ALICE, code.code()).await,
         CodeVerdict::Accepted(_)
     ));
     database.cleanup().await;
@@ -927,12 +903,11 @@ async fn codes_count_attempts(backend: Backend) {
 async fn race_consume(
     db: DatabaseConnection,
     store: VerificationTokenStore,
-    clock: Arc<ManualClock>,
     secret: Option<LinkSecret>,
     code: String,
 ) -> Outcome<bool> {
     let found = match &secret {
-        Some(secret) => store.find_link(&*clock, &RESET, secret).await?,
+        Some(secret) => store.find_link(&RESET, secret).await?,
         None => None,
     };
     let won = with_auth_transaction(&db, async |auth| {
@@ -940,14 +915,11 @@ async fn race_consume(
         let subject = VerificationSubject::account_of(&held)?;
         let token = held.advance::<Token>();
         match found {
-            Some(found) => Ok(store
-                .consume_link_in(&token, &*clock, found)
-                .await?
-                .is_some()),
+            Some(found) => Ok(store.consume_link_in(&token, found).await?.is_some()),
             None if secret.is_some() => Ok(false),
             None => Ok(matches!(
                 store
-                    .consume_code_in(&token, &*clock, &EMAIL_CODE, &subject, &code)
+                    .consume_code_in(&token, &EMAIL_CODE, &subject, &code)
                     .await?,
                 CodeVerdict::Accepted(_)
             )),
@@ -962,10 +934,10 @@ async fn race_consume(
 /// exactly one wins, and no contender fails (on `SQLite` they wait for the write lock).
 async fn concurrent_consumers_have_one_winner(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = ManualClock::at(T0);
-    let link = issue_link(&database.db, &store, &clock, ALICE, &RESET, None).await;
-    let code = issue_code(&database.db, &store, &clock, ALICE, 20).await;
+    let store = ready_store(&database, clock.clone()).await;
+    let link = issue_link(&database.db, &store, ALICE, &RESET, None).await;
+    let code = issue_code(&database.db, &store, ALICE, 20).await;
     for secret in [Some(link.secret().clone()), None] {
         let barrier = Arc::new(tokio::sync::Barrier::new(8));
         let tasks: Vec<_> = database
@@ -973,16 +945,15 @@ async fn concurrent_consumers_have_one_winner(backend: Backend) {
             .await
             .into_iter()
             .map(|db| {
-                let (store, clock, barrier, secret, code) = (
+                let (store, barrier, secret, code) = (
                     store.clone(),
-                    clock.clone(),
                     barrier.clone(),
                     secret.clone(),
                     code.code().to_owned(),
                 );
                 tokio::spawn(async move {
                     barrier.wait().await;
-                    race_consume(db, store, clock, secret, code).await
+                    race_consume(db, store, secret, code).await
                 })
             })
             .collect();
@@ -1001,20 +972,19 @@ async fn concurrent_consumers_have_one_winner(backend: Backend) {
 /// does not exist yet): all complete, with no deadlock, and exactly one link is live.
 async fn concurrent_issues_all_complete(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
     let tasks: Vec<_> = database
         .independent_connections(8)
         .await
         .into_iter()
         .map(|db| {
-            let (store, clock, barrier) = (store.clone(), clock.clone(), barrier.clone());
+            let (store, barrier) = (store.clone(), barrier.clone());
             tokio::spawn(async move {
                 barrier.wait().await;
                 let issued = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
                     &token,
-                    &*clock,
                     &RESET,
                     &subject,
                     None,
@@ -1032,7 +1002,7 @@ async fn concurrent_issues_all_complete(backend: Backend) {
     let mut live = 0;
     for link in &issued {
         if store
-            .find_link(&*clock, &RESET, link.secret())
+            .find_link(&RESET, link.secret())
             .await
             .expect("find")
             .is_some()
@@ -1045,15 +1015,10 @@ async fn concurrent_issues_all_complete(backend: Backend) {
     database.cleanup().await;
 }
 
-/// The issue in `db`'s own transaction, holding ALICE, reading `clock`.
-async fn issue_task(
-    db: DatabaseConnection,
-    store: VerificationTokenStore,
-    clock: Arc<dyn Clock>,
-) -> Outcome<IssuedLink> {
+/// The issue in `db`'s own transaction, holding ALICE, reading `store`'s clock.
+async fn issue_task(db: DatabaseConnection, store: VerificationTokenStore) -> Outcome<IssuedLink> {
     let issued = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
         &token,
-        &*clock,
         &RESET,
         &subject,
         None,
@@ -1096,16 +1061,10 @@ async fn wait_for_lock(database: &TestDatabase, task: &impl Fn() -> bool) {
 #[cfg(feature = "database-container-tests")]
 async fn the_clock_is_read_after_the_lock(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    issue_link(
-        &database.db,
-        &store,
-        &ManualClock::at(T0),
-        ALICE,
-        &RESET,
-        None,
-    )
-    .await;
+    let store = ready_store(&database, ManualClock::at(T0)).await;
+    issue_link(&database.db, &store, ALICE, &RESET, None).await;
+    let clock = Arc::new(LockAwareClock::new(T0, T0 + 7));
+    let waiting = ready_store(&database, clock.clone()).await;
     let mut connections = database.independent_connections(2).await;
     let waiter = connections.pop().expect("waiter");
     let holder = connections.pop().expect("holder");
@@ -1120,8 +1079,7 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         ))
         .await
         .expect("lock the row");
-    let clock = Arc::new(LockAwareClock::new(T0, T0 + 7));
-    let issue = tokio::spawn(issue_task(waiter, store.clone(), clock.clone()));
+    let issue = tokio::spawn(issue_task(waiter, waiting));
     // Until the issue waits for the lock, or reads the clock while it is held (reported below);
     // never either is a failure, before the lock is released.
     let mut observed = false;
@@ -1152,15 +1110,9 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         at(T0 + 7 + 600),
         "the clock is read after the lock wait"
     );
-    let record = confirm_link(
-        &database.db,
-        &store,
-        &ManualClock::at(T0 + 7),
-        &RESET,
-        issued.secret().expose(),
-    )
-    .await
-    .expect("the issue is live");
+    let record = confirm_link(&database.db, &store, &RESET, issued.secret().expose())
+        .await
+        .expect("the issue is live");
     assert_eq!(record.issued_at(), at(T0 + 7));
     holder.close().await.expect("close");
     database.cleanup().await;
@@ -1172,21 +1124,13 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
 /// consumer's write would spend the new token.
 async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let old = VerificationTarget::new("old@example.com").expect("target");
     let new = VerificationTarget::new("new@example.com").expect("target");
-    let first = issue_link(
-        &database.db,
-        &store,
-        &clock,
-        ALICE,
-        &EMAIL_CHANGE,
-        Some(&old),
-    )
-    .await;
+    let first = issue_link(&database.db, &store, ALICE, &EMAIL_CHANGE, Some(&old)).await;
     let found = store
-        .find_link(&*clock, &EMAIL_CHANGE, first.secret())
+        .find_link(&EMAIL_CHANGE, first.secret())
         .await
         .expect("find")
         .expect("live");
@@ -1195,10 +1139,10 @@ async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
     let locked = scenario.arm("verification_tokens.locked").expect("arm");
 
     let consumer_db = connections.remove(0);
-    let (consumer_store, consumer_clock) = (store.clone(), clock.clone());
+    let consumer_store = store.clone();
     let consumer = scenario.spawn("consumer", async move {
         let record = as_account!(&consumer_db, ALICE, |_subject, token| consumer_store
-            .consume_link_in(&token, &*consumer_clock, found));
+            .consume_link_in(&token, found));
         consumer_db.close().await.expect("close");
         record
     });
@@ -1206,12 +1150,11 @@ async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
 
     locked.pass(1);
     let issuer_db = connections.remove(0);
-    let (issuer_store, issuer_clock, issuer_target) = (store.clone(), clock.clone(), new.clone());
+    let (issuer_store, issuer_target) = (store.clone(), new.clone());
     let issuer = scenario.spawn("issuer", async move {
         let issued = as_account!(&issuer_db, ALICE, |subject, token| issuer_store
             .issue_link_in(
                 &token,
-                &*issuer_clock,
                 &EMAIL_CHANGE,
                 &subject,
                 Some(&issuer_target),
@@ -1236,7 +1179,6 @@ async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
     let record = confirm_link(
         &database.db,
         &store,
-        &clock,
         &EMAIL_CHANGE,
         second.secret().expose(),
     )
@@ -1251,11 +1193,11 @@ async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
 /// re-issued link stays live.
 async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = ManualClock::at(T0);
-    let first = issue_link(&database.db, &store, &clock, ALICE, &RESET, None).await;
+    let store = ready_store(&database, clock.clone()).await;
+    let first = issue_link(&database.db, &store, ALICE, &RESET, None).await;
     let found = store
-        .find_link(&*clock, &RESET, first.secret())
+        .find_link(&RESET, first.secret())
         .await
         .expect("find")
         .expect("live");
@@ -1263,21 +1205,14 @@ async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_tokens.locked").expect("arm");
 
-    let issuer = scenario.spawn(
-        "issuer",
-        issue_task(
-            connections.remove(0),
-            store.clone(),
-            clock.clone() as Arc<dyn Clock>,
-        ),
-    );
+    let issuer = scenario.spawn("issuer", issue_task(connections.remove(0), store.clone()));
     let issuer_holds = locked.reached().await.expect("the issuer holds the row");
     locked.pass(1);
     let consumer_db = connections.remove(0);
-    let (consumer_store, consumer_clock) = (store.clone(), clock.clone());
+    let consumer_store = store.clone();
     let consumer = scenario.spawn("consumer", async move {
         let record = as_account!(&consumer_db, ALICE, |_subject, token| consumer_store
-            .consume_link_in(&token, &*consumer_clock, found));
+            .consume_link_in(&token, found));
         consumer_db.close().await.expect("close");
         record
     });
@@ -1296,15 +1231,9 @@ async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
         "the fence refused the superseded issue"
     );
     assert!(
-        confirm_link(
-            &database.db,
-            &store,
-            &clock,
-            &RESET,
-            second.secret().expose()
-        )
-        .await
-        .is_some(),
+        confirm_link(&database.db, &store, &RESET, second.secret().expose())
+            .await
+            .is_some(),
         "the re-issue was not spent"
     );
     database.cleanup().await;
@@ -1316,36 +1245,36 @@ async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
 /// removes every token of a subject and no other.
 async fn revocation_removes_tokens(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
-    let reset = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
-    issue_link(db, &store, &clock, ALICE, &EMAIL_CHANGE, None).await;
-    issue_code(db, &store, &clock, ALICE, 5).await;
-    let bob = issue_link(db, &store, &clock, BOB, &RESET, None).await;
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
+    let reset = issue_link(db, &store, ALICE, &RESET, None).await;
+    issue_link(db, &store, ALICE, &EMAIL_CHANGE, None).await;
+    issue_code(db, &store, ALICE, 5).await;
+    let bob = issue_link(db, &store, BOB, &RESET, None).await;
 
     let revoked = as_account!(db, ALICE, |subject, token| store
-        .revoke_in(&token, &*clock, &RESET, &subject))
+        .revoke_in(&token, &RESET, &subject))
     .expect("revoke");
     assert!(revoked, "a live token was revoked");
     assert!(
         store
-            .find_link(&*clock, &RESET, reset.secret())
+            .find_link(&RESET, reset.secret())
             .await
             .expect("find")
             .is_none()
     );
     let again = as_account!(db, ALICE, |subject, token| store
-        .revoke_in(&token, &*clock, &RESET, &subject))
+        .revoke_in(&token, &RESET, &subject))
     .expect("revoke");
     assert!(!again, "nothing left to revoke");
     assert!(
-        confirm_link(db, &store, &clock, &RESET, bob.secret().expose())
+        confirm_link(db, &store, &RESET, bob.secret().expose())
             .await
             .is_some()
     );
     let spent = as_account!(db, BOB, |subject, token| store
-        .revoke_in(&token, &*clock, &RESET, &subject))
+        .revoke_in(&token, &RESET, &subject))
     .expect("revoke");
     assert!(!spent, "a consumed token is not live");
 
@@ -1358,7 +1287,7 @@ async fn revocation_removes_tokens(backend: Backend) {
         0,
         "Bob's consumed row went with revoke_in"
     );
-    issue_link(db, &store, &clock, BOB, &RESET, None).await;
+    issue_link(db, &store, BOB, &RESET, None).await;
     let removed = as_account!(db, ALICE, |subject, token| store
         .revoke_subject_in(&token, &subject))
     .expect("revoke subject");
@@ -1371,9 +1300,9 @@ async fn revocation_removes_tokens(backend: Backend) {
 /// 256, and never a live one.
 async fn delete_expired_honours_the_limit(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     // 260 expired tokens (one per flow subject, issued a second apart) and one live one.
     let flow_of = |index: u16| {
         let mut digest = [0_u8; 32];
@@ -1384,7 +1313,6 @@ async fn delete_expired_honours_the_limit(backend: Backend) {
         let flow = flow_of(index);
         anonymous!(db, |token| store.issue_link_in(
             &token,
-            &*clock,
             &RESET,
             &flow,
             None,
@@ -1393,16 +1321,10 @@ async fn delete_expired_honours_the_limit(backend: Backend) {
         .expect("issue");
         clock.advance(1);
     }
-    let live = issue_link(db, &store, &clock, ALICE, &RESET, None).await;
+    let live = issue_link(db, &store, ALICE, &RESET, None).await;
     clock.set(T0 + 260 + 9);
     let limit = |n| NonZeroU32::new(n).expect("limit");
-    assert_eq!(
-        store
-            .delete_expired(&*clock, limit(2))
-            .await
-            .expect("delete"),
-        2
-    );
+    assert_eq!(store.delete_expired(limit(2)).await.expect("delete"), 2);
     // The two oldest went: the third flow's token is the oldest left.
     let oldest_left = flow_of(2);
     let pending = db
@@ -1420,25 +1342,19 @@ async fn delete_expired_honours_the_limit(backend: Backend) {
         .expect("subject");
     assert_eq!(pending, oldest_left.as_str());
     assert_eq!(
-        store
-            .delete_expired(&*clock, limit(257))
-            .await
-            .expect("delete"),
+        store.delete_expired(limit(257)).await.expect("delete"),
         257,
         "more than one batch"
     );
     assert_eq!(
-        store
-            .delete_expired(&*clock, limit(1000))
-            .await
-            .expect("delete"),
+        store.delete_expired(limit(1000)).await.expect("delete"),
         1,
         "the last expired row; the live one stays"
     );
     assert_eq!(row_count(db).await, 1);
     assert!(
         store
-            .find_link(&*clock, &RESET, live.secret())
+            .find_link(&RESET, live.secret())
             .await
             .expect("find")
             .is_some()
@@ -1451,15 +1367,16 @@ async fn delete_expired_honours_the_limit(backend: Backend) {
 /// also past by the deleter's clock): the delete matches the issue it selected, not the time.
 async fn delete_expired_spares_a_re_issue_from_a_lagging_clock(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let issuer_clock = ManualClock::at(T0);
+    let store = ready_store(&database, issuer_clock.clone()).await;
+    let deleter_store = ready_store(&database, ManualClock::at(T0 + 20)).await;
     let db = &database.db;
     let flow = VerificationSubject::flow(&[0x5e; 32]);
-    let issue_at = |seconds: i64| {
+    let issue = || {
         let (store, flow) = (store.clone(), flow.clone());
         async move {
             anonymous!(db, |token| store.issue_link_in(
                 &token,
-                &*ManualClock::at(seconds),
                 &RESET,
                 &flow,
                 None,
@@ -1468,16 +1385,13 @@ async fn delete_expired_spares_a_re_issue_from_a_lagging_clock(backend: Backend)
             .expect("issue")
         }
     };
-    issue_at(T0).await;
+    issue().await;
     let scenario = Scenario::new();
     let selected = scenario
         .arm("verification_cleanup.expired_selected")
         .expect("arm");
-    let deleter_store = store.clone();
     let deleter = scenario.spawn("deleter", async move {
-        deleter_store
-            .delete_expired(&*ManualClock::at(T0 + 20), NonZeroU32::MIN)
-            .await
+        deleter_store.delete_expired(NonZeroU32::MIN).await
     });
     let paused = selected
         .reached()
@@ -1485,7 +1399,8 @@ async fn delete_expired_spares_a_re_issue_from_a_lagging_clock(backend: Backend)
         .expect("the deleter selected the expired token");
     // Another instance, its clock 15 s behind: the new link expires at T0 + 15, before the
     // deleter's T0 + 20, but it is live where it was issued.
-    let reissued = issue_at(T0 + 5).await;
+    issuer_clock.set(T0 + 5);
+    let reissued = issue().await;
     paused.release();
     assert_eq!(
         deleter.join().await.expect("deleter").expect("delete"),
@@ -1494,7 +1409,7 @@ async fn delete_expired_spares_a_re_issue_from_a_lagging_clock(backend: Backend)
     );
     assert!(
         store
-            .find_link(&*ManualClock::at(T0 + 5), &RESET, reissued.secret())
+            .find_link(&RESET, reissued.secret())
             .await
             .expect("find")
             .is_some(),
@@ -1507,8 +1422,8 @@ async fn delete_expired_spares_a_re_issue_from_a_lagging_clock(backend: Backend)
 /// `source()` is the classified `DbError`.
 async fn database_errors_hide_driver_text(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     database
         .db
         .execute_unprepared(&format!("DROP TABLE {TABLE}"))
@@ -1516,7 +1431,7 @@ async fn database_errors_hide_driver_text(backend: Backend) {
         .expect("drop");
     let secret = LinkSecret::parse(&"A".repeat(43)).expect("secret");
     let error = store
-        .find_link(&*clock, &RESET, &secret)
+        .find_link(&RESET, &secret)
         .await
         .expect_err("no table");
     assert_eq!(

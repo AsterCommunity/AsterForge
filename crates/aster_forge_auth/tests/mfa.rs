@@ -17,7 +17,6 @@ mod database_support;
 
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use aster_forge_auth::mfa::{
@@ -220,26 +219,16 @@ macro_rules! committed {
 }
 
 /// Adopts [`FIXED`] as `account`'s active secret: an enrolled account whose codes are known.
-async fn adopt_fixed(
-    db: &DatabaseConnection,
-    store: &MfaStore,
-    account: AccountId,
-    clock: &TestClock,
-) {
+async fn adopt_fixed(db: &DatabaseConnection, store: &MfaStore, account: AccountId) {
     let enabled = chrono::DateTime::from_timestamp(T0, 0).expect("time");
     in_txn!(db, account, |auth| store
-        .adopt_totp_secret_in(&auth, clock, FIXED, enabled, None))
+        .adopt_totp_secret_in(&auth, FIXED, enabled, None))
     .expect("adopt");
 }
 
-async fn stage(
-    db: &DatabaseConnection,
-    store: &MfaStore,
-    account: AccountId,
-    clock: &TestClock,
-) -> TotpEnrollment {
+async fn stage(db: &DatabaseConnection, store: &MfaStore, account: AccountId) -> TotpEnrollment {
     in_txn!(db, account, |auth| store
-        .stage_totp_in(&auth, clock, "Aster", "alice"))
+        .stage_totp_in(&auth, "Aster", "alice"))
     .expect("stage")
 }
 
@@ -248,11 +237,10 @@ async fn confirm(
     store: &MfaStore,
     account: AccountId,
     budget: &SecondFactorBudget,
-    clock: &TestClock,
     code: &str,
 ) -> SecondFactorOutcome {
     in_txn!(db, account, |auth| store
-        .confirm_totp_in(&auth, budget, clock, code))
+        .confirm_totp_in(&auth, budget, code))
     .expect("confirm")
 }
 
@@ -261,11 +249,10 @@ async fn verify(
     store: &MfaStore,
     account: AccountId,
     budget: &SecondFactorBudget,
-    clock: &TestClock,
     code: &str,
 ) -> SecondFactorOutcome {
     in_txn!(db, account, |auth| store
-        .verify_totp_in(&auth, budget, clock, code))
+        .verify_totp_in(&auth, budget, code))
     .expect("verify")
 }
 
@@ -274,11 +261,10 @@ async fn use_code(
     store: &MfaStore,
     account: AccountId,
     budget: &SecondFactorBudget,
-    clock: &TestClock,
     code: &str,
 ) -> SecondFactorOutcome {
     in_txn!(db, account, |auth| store
-        .use_recovery_code_in(&auth, budget, clock, code))
+        .use_recovery_code_in(&auth, budget, code))
     .expect("use recovery code")
 }
 
@@ -309,18 +295,15 @@ async fn race(
     db: DatabaseConnection,
     store: MfaStore,
     budget: Arc<SecondFactorBudget>,
-    clock: Arc<TestClock>,
     code: String,
     recovery: bool,
 ) -> Result<SecondFactorOutcome, RaceError> {
     with_auth_transaction(&db, async |auth| {
         let auth = auth.account_locked(ALICE).advance::<Mfa>();
         if recovery {
-            store
-                .use_recovery_code_in(&auth, &budget, &*clock, &code)
-                .await
+            store.use_recovery_code_in(&auth, &budget, &code).await
         } else {
-            store.verify_totp_in(&auth, &budget, &*clock, &code).await
+            store.verify_totp_in(&auth, &budget, &code).await
         }
         .map_err(RaceError::Store)
     })
@@ -342,22 +325,20 @@ async fn race(
 /// either.
 async fn exactly_one_winner(database: &TestDatabase, store: &MfaStore, code: &str, recovery: bool) {
     let budget = Arc::new(ample().await);
-    let clock = TestClock::at(T0 + 2 * STEP);
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
     let connections = database.independent_connections(8).await;
     let tasks: Vec<_> = connections
         .into_iter()
         .map(|db| {
-            let (store, budget, clock, barrier, code) = (
+            let (store, budget, barrier, code) = (
                 store.clone(),
                 budget.clone(),
-                clock.clone(),
                 barrier.clone(),
                 code.to_owned(),
             );
             tokio::spawn(async move {
                 barrier.wait().await;
-                let result = race(db.clone(), store, budget, clock, code, recovery).await;
+                let result = race(db.clone(), store, budget, code, recovery).await;
                 db.close().await.expect("close");
                 result
             })
@@ -389,18 +370,23 @@ async fn enrol(
     account: AccountId,
     clock: &TestClock,
 ) -> String {
-    let enrollment = stage(db, store, account, clock).await;
+    let enrollment = stage(db, store, account).await;
     let secret = enrollment.secret_base32().to_owned();
     let code = code_at(&secret, clock.now());
     assert_eq!(
-        confirm(db, store, account, &ample().await, clock, &code).await,
+        confirm(db, store, account, &ample().await, &code).await,
         SecondFactorOutcome::Accepted
     );
     secret
 }
 
-async fn ready_store(database: &TestDatabase) -> MfaStore {
-    let ready = migrate_mfa(&database.db).await.expect("migrate");
+/// The store over a migrated database, reading `clock` (each call migrates again, which finds
+/// nothing to run, so a test can have stores on several clocks).
+async fn ready_store(database: &TestDatabase, clock: Arc<dyn Clock>) -> MfaStore {
+    let ready = migrate_mfa(&database.db)
+        .await
+        .expect("migrate")
+        .with_clock(clock);
     MfaStore::connect_with(&ready, keys()).expect("store")
 }
 
@@ -653,18 +639,18 @@ async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
 /// confirming code cannot be replayed at login.
 async fn totp_window_edges_and_replay(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
     // The confirming code (a random secret) is spent: it cannot log in.
-    let clock = TestClock::at(T0);
     let staged = enrol(db, &store, BOB, &clock).await;
     assert_eq!(
-        verify(db, &store, BOB, &budget, &clock, &code_at(&staged, T0)).await,
+        verify(db, &store, BOB, &budget, &code_at(&staged, T0)).await,
         SecondFactorOutcome::Rejected
     );
 
-    adopt_fixed(db, &store, ALICE, &clock).await;
+    adopt_fixed(db, &store, ALICE).await;
     clock.set(T0 + 10 * STEP + 7);
     let s = clock.now() / STEP;
     let at = |step: i64| raw_code_at(FIXED, step * STEP);
@@ -688,7 +674,7 @@ async fn totp_window_edges_and_replay(backend: Backend) {
         (s + 1, SecondFactorOutcome::Rejected),
     ] {
         assert_eq!(
-            verify(db, &store, ALICE, &budget, &clock, &at(step)).await,
+            verify(db, &store, ALICE, &budget, &at(step)).await,
             expected,
             "step {} relative to {s}",
             step - s
@@ -701,7 +687,7 @@ async fn totp_window_edges_and_replay(backend: Backend) {
         .flat_map(|digit| [digit, ' '])
         .collect();
     assert_eq!(
-        verify(db, &store, ALICE, &budget, &clock, &spaced).await,
+        verify(db, &store, ALICE, &budget, &spaced).await,
         SecondFactorOutcome::Accepted
     );
     clock.set(T0 + 30 * STEP);
@@ -713,7 +699,7 @@ async fn totp_window_edges_and_replay(backend: Backend) {
         wrong_code(FIXED, clock.now()),
     ] {
         assert_eq!(
-            verify(db, &store, ALICE, &budget, &clock, &rejected).await,
+            verify(db, &store, ALICE, &budget, &rejected).await,
             SecondFactorOutcome::Rejected,
             "{rejected:?}"
         );
@@ -728,21 +714,21 @@ async fn totp_window_edges_and_replay(backend: Backend) {
 async fn shared_digits_are_not_accepted_again_when_the_window_moves(backend: Backend) {
     const FIRST: i64 = 62_075_368;
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
-    let clock = TestClock::at(T0);
-    adopt_fixed(db, &store, ALICE, &clock).await;
+    adopt_fixed(db, &store, ALICE).await;
     assert_eq!(raw_code_at(FIXED, FIRST * STEP), "235522");
     assert_eq!(raw_code_at(FIXED, (FIRST + 1) * STEP), "235522");
     clock.set(FIRST * STEP + 29);
     assert_eq!(
-        verify(db, &store, ALICE, &budget, &clock, "235522").await,
+        verify(db, &store, ALICE, &budget, "235522").await,
         SecondFactorOutcome::Accepted
     );
     clock.set((FIRST + 2) * STEP);
     assert_eq!(
-        verify(db, &store, ALICE, &budget, &clock, "235522").await,
+        verify(db, &store, ALICE, &budget, "235522").await,
         SecondFactorOutcome::Rejected,
         "replayed for the later step after the window moved"
     );
@@ -753,7 +739,8 @@ async fn shared_digits_are_not_accepted_again_when_the_window_moves(backend: Bac
 /// expired. No row, no staged secret and a wrong code are all `Rejected`.
 async fn enrolment_expires_exactly_at_300_seconds(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
     assert_eq!(TOTP_ENROLLMENT_TTL, Duration::from_mins(5));
@@ -763,8 +750,8 @@ async fn enrolment_expires_exactly_at_300_seconds(backend: Backend) {
         (301, SecondFactorOutcome::Rejected),
     ] {
         let account = AccountId::new(100 + after);
-        let clock = TestClock::at(T0);
-        let enrollment = stage(db, &store, account, &clock).await;
+        clock.set(T0);
+        let enrollment = stage(db, &store, account).await;
         assert_eq!(
             enrollment.expires_at().timestamp(),
             T0 + 300,
@@ -773,31 +760,30 @@ async fn enrolment_expires_exactly_at_300_seconds(backend: Backend) {
         clock.set(T0 + after);
         let code = code_at(enrollment.secret_base32(), clock.now());
         assert_eq!(
-            confirm(db, &store, account, &budget, &clock, &code).await,
+            confirm(db, &store, account, &budget, &code).await,
             expected,
             "{after} s after staging"
         );
     }
-    let clock = TestClock::at(T0);
     // Nothing staged, nothing enrolled.
     assert_eq!(
-        confirm(db, &store, BOB, &budget, &clock, &wrong_code(FIXED, T0)).await,
+        confirm(db, &store, BOB, &budget, &wrong_code(FIXED, T0)).await,
         SecondFactorOutcome::Rejected
     );
     assert_eq!(
-        verify(db, &store, BOB, &budget, &clock, &raw_code_at(FIXED, T0)).await,
+        verify(db, &store, BOB, &budget, &raw_code_at(FIXED, T0)).await,
         SecondFactorOutcome::Rejected
     );
     // Staged but not confirmed: login has no active secret.
-    let enrollment = stage(db, &store, BOB, &clock).await;
+    let enrollment = stage(db, &store, BOB).await;
     let code = code_at(enrollment.secret_base32(), T0);
     assert_eq!(
-        verify(db, &store, BOB, &budget, &clock, &code).await,
+        verify(db, &store, BOB, &budget, &code).await,
         SecondFactorOutcome::Rejected
     );
     let wrong = wrong_code(&secret_bytes(enrollment.secret_base32()), T0);
     assert_eq!(
-        confirm(db, &store, BOB, &budget, &clock, &wrong).await,
+        confirm(db, &store, BOB, &budget, &wrong).await,
         SecondFactorOutcome::Rejected
     );
     let status = store.status(BOB).await.expect("status");
@@ -809,25 +795,17 @@ async fn enrolment_expires_exactly_at_300_seconds(backend: Backend) {
 /// Re-enrolling keeps the active secret until the new one is confirmed, then replaces it.
 async fn re_enrolment_replaces_the_secret_only_when_confirmed(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
-    let clock = TestClock::at(T0);
     // The old secret is the fixed one, so its codes are known.
-    adopt_fixed(db, &store, ALICE, &clock).await;
+    adopt_fixed(db, &store, ALICE).await;
     clock.set(T0 + 2 * STEP);
-    let new = stage(db, &store, ALICE, &clock).await;
+    let new = stage(db, &store, ALICE).await;
     let new_key = secret_bytes(new.secret_base32());
     assert_eq!(
-        verify(
-            db,
-            &store,
-            ALICE,
-            &budget,
-            &clock,
-            &raw_code_at(FIXED, clock.now())
-        )
-        .await,
+        verify(db, &store, ALICE, &budget, &raw_code_at(FIXED, clock.now())).await,
         SecondFactorOutcome::Accepted,
         "the old secret works while the new one is staged"
     );
@@ -838,7 +816,6 @@ async fn re_enrolment_replaces_the_secret_only_when_confirmed(backend: Backend) 
             &store,
             ALICE,
             &budget,
-            &clock,
             &raw_code_at(&new_key, clock.now())
         )
         .await,
@@ -857,28 +834,12 @@ async fn re_enrolment_replaces_the_secret_only_when_confirmed(backend: Backend) 
         .expect("a step without a collision");
     clock.set(later);
     assert_eq!(
-        verify(
-            db,
-            &store,
-            ALICE,
-            &budget,
-            &clock,
-            &raw_code_at(FIXED, later)
-        )
-        .await,
+        verify(db, &store, ALICE, &budget, &raw_code_at(FIXED, later)).await,
         SecondFactorOutcome::Rejected,
         "the old secret is gone"
     );
     assert_eq!(
-        verify(
-            db,
-            &store,
-            ALICE,
-            &budget,
-            &clock,
-            &raw_code_at(&new_key, later)
-        )
-        .await,
+        verify(db, &store, ALICE, &budget, &raw_code_at(&new_key, later)).await,
         SecondFactorOutcome::Accepted
     );
     let status = store.status(ALICE).await.expect("status");
@@ -894,10 +855,10 @@ async fn re_enrolment_replaces_the_secret_only_when_confirmed(backend: Backend) 
 /// open: `SecretUnreadable`, never `Accepted`.
 async fn secrets_are_bound_to_their_account_and_slot(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
-    let clock = TestClock::at(T0);
     let secret = enrol(db, &store, ALICE, &clock).await;
     enrol(db, &store, BOB, &clock).await;
     let alice = envelope_of(db, ALICE).await;
@@ -916,7 +877,6 @@ async fn secrets_are_bound_to_their_account_and_slot(backend: Backend) {
     let error = in_txn!(db, BOB, |auth| store.verify_totp_in(
         &auth,
         &budget,
-        &*clock,
         &code_at(&secret, clock.now())
     ))
     .expect_err("another account's envelope");
@@ -926,7 +886,7 @@ async fn secrets_are_bound_to_their_account_and_slot(backend: Backend) {
     );
 
     // A staged (pending) envelope moved into the active slot.
-    let pending = stage(db, &store, ALICE, &clock).await;
+    let pending = stage(db, &store, ALICE).await;
     db.execute_raw(Statement::from_sql_and_values(
         backend,
         format!(
@@ -939,7 +899,6 @@ async fn secrets_are_bound_to_their_account_and_slot(backend: Backend) {
     let error = in_txn!(db, ALICE, |auth| store.verify_totp_in(
         &auth,
         &budget,
-        &*clock,
         &code_at(pending.secret_base32(), clock.now())
     ))
     .expect_err("pending envelope in the active slot");
@@ -954,11 +913,14 @@ async fn secrets_are_bound_to_their_account_and_slot(backend: Backend) {
 /// new key when it accepts a code; afterwards the new key alone opens them.
 async fn key_rotation_reseals_on_acceptance(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let ready = migrate_mfa(&database.db).await.expect("migrate");
+    let clock = TestClock::at(T0);
+    let ready = migrate_mfa(&database.db)
+        .await
+        .expect("migrate")
+        .with_clock(clock.clone());
     let db = &database.db;
     let (old_key, new_key) = (MasterKey::generate(), MasterKey::generate());
     let old = MfaStore::connect_with(&ready, MfaSecretKeys::new(old_key.clone())).expect("store");
-    let clock = TestClock::at(T0);
     let budget = ample().await;
     let secret = enrol(db, &old, ALICE, &clock).await;
     let sealed_with_old = envelope_of(db, ALICE).await;
@@ -969,7 +931,6 @@ async fn key_rotation_reseals_on_acceptance(backend: Backend) {
     let error = in_txn!(db, ALICE, |auth| new_only.verify_totp_in(
         &auth,
         &budget,
-        &*clock,
         &code_at(&secret, clock.now())
     ))
     .expect_err("the new key alone cannot open it yet");
@@ -987,7 +948,6 @@ async fn key_rotation_reseals_on_acceptance(backend: Backend) {
             &rotating,
             ALICE,
             &budget,
-            &clock,
             &code_at(&secret, clock.now())
         )
         .await,
@@ -1005,7 +965,6 @@ async fn key_rotation_reseals_on_acceptance(backend: Backend) {
             &new_only,
             ALICE,
             &budget,
-            &clock,
             &code_at(&secret, clock.now())
         )
         .await,
@@ -1018,8 +977,10 @@ async fn key_rotation_reseals_on_acceptance(backend: Backend) {
 /// exactly one is accepted.
 async fn concurrent_verifications_of_one_code_have_one_winner(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    adopt_fixed(&database.db, &store, ALICE, &TestClock::at(T0)).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    adopt_fixed(&database.db, &store, ALICE).await;
+    clock.set(T0 + 2 * STEP);
     exactly_one_winner(&database, &store, &raw_code_at(FIXED, T0 + 2 * STEP), false).await;
     database.cleanup().await;
 }
@@ -1028,7 +989,8 @@ async fn concurrent_verifications_of_one_code_have_one_winner(backend: Backend) 
 /// is adopted as the active secret and verifies; a secret of the wrong size is refused.
 async fn a_product_secret_is_adopted(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let drive_secret = aster_forge_crypto::decrypt_secret(
         b"forge-secret-envelope-test-master-key",
@@ -1037,11 +999,9 @@ async fn a_product_secret_is_adopted(backend: Backend) {
         "v1:AAECAwQFBgcICQoL:pt1VIrNAcBeWaV0OT5oopWy1VJSEeAF3WeFu3yRJ_EE",
     )
     .expect("AsterDrive's fixture");
-    let clock = TestClock::at(T0);
     let enabled = chrono::DateTime::from_timestamp(T0 - 86_400, 0).expect("time");
     in_txn!(db, ALICE, |auth| store.adopt_totp_secret_in(
         &auth,
-        &*clock,
         &drive_secret,
         enabled,
         None
@@ -1053,7 +1013,6 @@ async fn a_product_secret_is_adopted(backend: Backend) {
             &store,
             ALICE,
             &ample().await,
-            &clock,
             &raw_code_at(&drive_secret, T0)
         )
         .await,
@@ -1066,7 +1025,6 @@ async fn a_product_secret_is_adopted(backend: Backend) {
     for length in [15, 65] {
         let error = committed!(db, BOB, |auth| store.adopt_totp_secret_in(
             &auth,
-            &*clock,
             &vec![1_u8; length],
             enabled,
             None
@@ -1097,10 +1055,10 @@ async fn a_product_secret_is_adopted(backend: Backend) {
 /// current window is refused, with nothing written.
 async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0 + 7);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
-    let clock = TestClock::at(T0 + 7);
     let enabled = chrono::DateTime::from_timestamp(T0 - 86_400, 0).expect("time");
     let current = TotpStep::containing(clock.now()).expect("after 1970");
     // The product accepted the code of the current step, then the import runs.
@@ -1108,27 +1066,26 @@ async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
     let next = raw_code_at(FIXED, clock.now() + STEP);
     in_txn!(db, ALICE, |auth| store.adopt_totp_secret_in(
         &auth,
-        &*clock,
         FIXED,
         enabled,
         Some(current)
     ))
     .expect("adopt with the product's mark");
     assert_eq!(
-        verify(db, &store, ALICE, &budget, &clock, &accepted).await,
+        verify(db, &store, ALICE, &budget, &accepted).await,
         SecondFactorOutcome::Rejected,
         "the code the product accepted is spent"
     );
     assert_eq!(
-        verify(db, &store, ALICE, &budget, &clock, &next).await,
+        verify(db, &store, ALICE, &budget, &next).await,
         SecondFactorOutcome::Accepted
     );
     // Without a mark the replay marker starts empty.
     in_txn!(db, BOB, |auth| store
-        .adopt_totp_secret_in(&auth, &*clock, FIXED, enabled, None))
+        .adopt_totp_secret_in(&auth, FIXED, enabled, None))
     .expect("adopt without a mark");
     assert_eq!(
-        verify(db, &store, BOB, &budget, &clock, &accepted).await,
+        verify(db, &store, BOB, &budget, &accepted).await,
         SecondFactorOutcome::Accepted
     );
     // The last step of the window is a valid mark; one after it is not.
@@ -1136,21 +1093,19 @@ async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
     let last = TotpStep::new(current.get() + 1).expect("step");
     in_txn!(db, carol, |auth| store.adopt_totp_secret_in(
         &auth,
-        &*clock,
         FIXED,
         enabled,
         Some(last)
     ))
     .expect("the window's last step");
     assert_eq!(
-        verify(db, &store, carol, &budget, &clock, &next).await,
+        verify(db, &store, carol, &budget, &next).await,
         SecondFactorOutcome::Rejected
     );
     let dave = AccountId::new(10);
     let after = TotpStep::new(current.get() + 2).expect("step");
     let error = committed!(db, dave, |auth| store.adopt_totp_secret_in(
         &auth,
-        &*clock,
         FIXED,
         enabled,
         Some(after)
@@ -1181,15 +1136,15 @@ async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
 /// `Clock`, with nothing written.
 async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let secret = [3_u8; 20];
     let first = chrono::DateTime::from_timestamp_micros(-30_610_224_000_000_000).expect("time");
     let last = chrono::DateTime::from_timestamp_micros(253_402_300_799_499_999).expect("time");
     for (account, at) in [(ALICE, first), (BOB, last)] {
         in_txn!(db, account, |auth| store
-            .adopt_totp_secret_in(&auth, &*clock, &secret, at, None))
+            .adopt_totp_secret_in(&auth, &secret, at, None))
         .expect("a bound is stored");
         assert_eq!(
             store.status(account).await.expect("status").totp_enabled_at,
@@ -1201,7 +1156,7 @@ async fn timestamps_stay_in_the_stored_range(backend: Backend) {
         last + chrono::Duration::microseconds(1),
     ] {
         let error = committed!(db, AccountId::new(9), |auth| store
-            .adopt_totp_secret_in(&auth, &*clock, &secret, at, None))
+            .adopt_totp_secret_in(&auth, &secret, at, None))
         .expect_err("outside the stored range");
         assert!(
             matches!(
@@ -1221,7 +1176,7 @@ async fn timestamps_stay_in_the_stored_range(backend: Backend) {
         .expect("leap second")
         .and_utc();
     let error = committed!(db, AccountId::new(9), |auth| store
-        .adopt_totp_secret_in(&auth, &*clock, &secret, leap, None))
+        .adopt_totp_secret_in(&auth, &secret, leap, None))
     .expect_err("inside a leap second");
     assert!(
         matches!(
@@ -1237,39 +1192,31 @@ async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     // microsecond later is `Clock`.
     let ttl = chrono::TimeDelta::from_std(TOTP_ENROLLMENT_TTL).expect("ttl");
     clock.0.set(LATEST_STORABLE - ttl);
-    let enrollment = stage(db, &store, AccountId::new(12), &clock).await;
+    let enrollment = stage(db, &store, AccountId::new(12)).await;
     assert_eq!(enrollment.expires_at(), LATEST_STORABLE);
     clock.0.advance(chrono::TimeDelta::microseconds(1));
     let error = committed!(db, AccountId::new(13), |auth| store
-        .stage_totp_in(&auth, &*clock, "Aster", "alice"))
+        .stage_totp_in(&auth, "Aster", "alice"))
     .expect_err("one microsecond too late");
     assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
     // A whole-second clock: the latest second to stage expires at 9999-12-31T23:59:59Z.
     let last_second = 253_402_300_799;
     let latest = last_second - 300;
     clock.set(latest);
-    let enrollment = stage(db, &store, AccountId::new(10), &clock).await;
+    let enrollment = stage(db, &store, AccountId::new(10)).await;
     assert_eq!(enrollment.expires_at().timestamp(), last_second);
     // Review regression (local round 2): confirming later is not a clock error, up to the last
     // second every backend stores; the staged secret is simply confirmable until it expires.
     clock.set(latest + 299);
     let code = code_at(enrollment.secret_base32(), clock.now());
     assert_eq!(
-        confirm(
-            db,
-            &store,
-            AccountId::new(10),
-            &ample().await,
-            &clock,
-            &code
-        )
-        .await,
+        confirm(db, &store, AccountId::new(10), &ample().await, &code).await,
         SecondFactorOutcome::Accepted
     );
     for too_late_or_early in [latest + 1, last_second + 1, -1] {
         clock.set(too_late_or_early);
         let error = committed!(db, AccountId::new(11), |auth| store
-            .stage_totp_in(&auth, &*clock, "Aster", "alice"))
+            .stage_totp_in(&auth, "Aster", "alice"))
         .expect_err("clock out of range");
         assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
     }
@@ -1286,9 +1233,9 @@ async fn timestamps_stay_in_the_stored_range(backend: Backend) {
 /// Labels are checked before anything is read or written.
 async fn invalid_labels_write_nothing(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let long = "x".repeat(256);
     for (issuer, label, field, problem) in [
         ("", "alice", MfaField::Issuer, MfaFieldProblem::Empty),
@@ -1312,9 +1259,8 @@ async fn invalid_labels_write_nothing(backend: Backend) {
             MfaFieldProblem::TooLong { max_bytes: 255 },
         ),
     ] {
-        let error = committed!(db, ALICE, |auth| store
-            .stage_totp_in(&auth, &*clock, issuer, label))
-        .expect_err("invalid label");
+        let error = committed!(db, ALICE, |auth| store.stage_totp_in(&auth, issuer, label))
+            .expect_err("invalid label");
         assert!(
             matches!(&error, MfaStoreError::InvalidEntry { field: f, problem: p } if *f == field && *p == problem),
             "{error:?}"
@@ -1334,7 +1280,6 @@ async fn invalid_labels_write_nothing(backend: Backend) {
     );
     in_txn!(db, ALICE, |auth| store.stage_totp_in(
         &auth,
-        &*clock,
         &"x".repeat(255),
         "alice"
     ))
@@ -1348,13 +1293,12 @@ async fn invalid_labels_write_nothing(backend: Backend) {
 /// invalidates the old set.
 async fn recovery_codes_are_single_use_and_per_account(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
-    let clock = TestClock::at(T0);
-    let codes = in_txn!(db, ALICE, |auth| store
-        .replace_recovery_codes_in(&auth, &*clock, 10))
-    .expect("codes");
+    let codes =
+        in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 10)).expect("codes");
     let codes: Vec<String> = codes.codes().into_iter().map(str::to_owned).collect();
     assert_eq!(
         store
@@ -1366,27 +1310,27 @@ async fn recovery_codes_are_single_use_and_per_account(backend: Backend) {
     );
 
     assert_eq!(
-        use_code(db, &store, BOB, &budget, &clock, &codes[0]).await,
+        use_code(db, &store, BOB, &budget, &codes[0]).await,
         SecondFactorOutcome::Rejected,
         "never for another account"
     );
     assert_eq!(
-        use_code(db, &store, ALICE, &budget, &clock, &codes[0]).await,
+        use_code(db, &store, ALICE, &budget, &codes[0]).await,
         SecondFactorOutcome::Accepted
     );
     assert_eq!(
-        use_code(db, &store, ALICE, &budget, &clock, &codes[0]).await,
+        use_code(db, &store, ALICE, &budget, &codes[0]).await,
         SecondFactorOutcome::Rejected,
         "at most once"
     );
     let typed = codes[1].to_lowercase().replace('-', " ");
     assert_eq!(
-        use_code(db, &store, ALICE, &budget, &clock, &typed).await,
+        use_code(db, &store, ALICE, &budget, &typed).await,
         SecondFactorOutcome::Accepted
     );
     for malformed in ["", "not-a-code", "ABCD-EFGH-2345-678"] {
         assert_eq!(
-            use_code(db, &store, ALICE, &budget, &clock, malformed).await,
+            use_code(db, &store, ALICE, &budget, malformed).await,
             SecondFactorOutcome::Rejected
         );
     }
@@ -1399,15 +1343,12 @@ async fn recovery_codes_are_single_use_and_per_account(backend: Backend) {
         8
     );
 
-    let fresh = in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(
-        &auth,
-        &*clock,
-        MAX_RECOVERY_CODES
-    ))
+    let fresh = in_txn!(db, ALICE, |auth| store
+        .replace_recovery_codes_in(&auth, MAX_RECOVERY_CODES))
     .expect("codes");
     assert_eq!(fresh.codes().len(), 32);
     assert_eq!(
-        use_code(db, &store, ALICE, &budget, &clock, &codes[2]).await,
+        use_code(db, &store, ALICE, &budget, &codes[2]).await,
         SecondFactorOutcome::Rejected,
         "replaced"
     );
@@ -1426,21 +1367,18 @@ async fn recovery_codes_are_single_use_and_per_account(backend: Backend) {
 /// account's code rows (hash and whether used) are exactly the ones before it.
 async fn recovery_code_counts_are_1_to_32(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = TestClock::at(T0);
-    let all = in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(
-        &auth,
-        &*clock,
-        MAX_RECOVERY_CODES
-    ))
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
+    let all = in_txn!(db, ALICE, |auth| store
+        .replace_recovery_codes_in(&auth, MAX_RECOVERY_CODES))
     .expect("codes");
     assert_eq!(all.codes().len(), 32);
     let before = recovery_rows(db, ALICE).await;
     assert_eq!(before.len(), 32);
     for count in [0, MAX_RECOVERY_CODES + 1] {
         let error = committed!(db, ALICE, |auth| store
-            .replace_recovery_codes_in(&auth, &*clock, count))
+            .replace_recovery_codes_in(&auth, count))
         .expect_err("count out of range");
         assert!(
             matches!(
@@ -1467,9 +1405,7 @@ async fn recovery_code_counts_are_1_to_32(backend: Backend) {
         32,
         "a refused count changes nothing"
     );
-    let one = in_txn!(db, BOB, |auth| store
-        .replace_recovery_codes_in(&auth, &*clock, 1))
-    .expect("one");
+    let one = in_txn!(db, BOB, |auth| store.replace_recovery_codes_in(&auth, 1)).expect("one");
     assert_eq!(one.codes().len(), 1);
     database.cleanup().await;
 }
@@ -1478,10 +1414,10 @@ async fn recovery_code_counts_are_1_to_32(backend: Backend) {
 /// exactly one succeeds.
 async fn concurrent_recovery_code_use_has_one_winner(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let codes = in_txn!(&database.db, ALICE, |auth| store
-        .replace_recovery_codes_in(&auth, &*clock, 3))
+        .replace_recovery_codes_in(&auth, 3))
     .expect("codes");
     exactly_one_winner(&database, &store, codes.codes()[0], true).await;
     assert_eq!(
@@ -1498,13 +1434,13 @@ async fn concurrent_recovery_code_use_has_one_winner(backend: Backend) {
 /// Deleting an account's factors removes its rows only.
 async fn deleting_an_account_removes_its_factors_only(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     for account in [ALICE, BOB] {
         enrol(db, &store, account, &clock).await;
         let codes = in_txn!(db, account, |auth| store
-            .replace_recovery_codes_in(&auth, &*clock, 4))
+            .replace_recovery_codes_in(&auth, 4))
         .expect("codes");
         assert_eq!(codes.codes().len(), 4);
     }
@@ -1540,26 +1476,25 @@ async fn deleting_an_account_removes_its_factors_only(backend: Backend) {
 /// together or not at all.
 async fn a_rolled_back_check_spends_nothing(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
-    let clock = TestClock::at(T0);
     let secret = enrol(db, &store, ALICE, &clock).await;
-    let codes = in_txn!(db, ALICE, |auth| store
-        .replace_recovery_codes_in(&auth, &*clock, 2))
-    .expect("codes");
+    let codes =
+        in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 2)).expect("codes");
     clock.set(T0 + 2 * STEP);
     let code = code_at(&secret, clock.now());
     // Both checks succeed, then the product's own step fails: the callback's error rolls back.
     let error = with_auth_transaction(db, async |auth| {
         let auth = auth.account_locked(ALICE).advance::<Mfa>();
         assert_eq!(
-            store.verify_totp_in(&auth, &budget, &*clock, &code).await?,
+            store.verify_totp_in(&auth, &budget, &code).await?,
             SecondFactorOutcome::Accepted
         );
         assert_eq!(
             store
-                .use_recovery_code_in(&auth, &budget, &*clock, codes.codes()[0])
+                .use_recovery_code_in(&auth, &budget, codes.codes()[0])
                 .await?,
             SecondFactorOutcome::Accepted
         );
@@ -1569,11 +1504,11 @@ async fn a_rolled_back_check_spends_nothing(backend: Backend) {
     .expect_err("rolled back");
     assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
     assert_eq!(
-        verify(db, &store, ALICE, &budget, &clock, &code).await,
+        verify(db, &store, ALICE, &budget, &code).await,
         SecondFactorOutcome::Accepted
     );
     assert_eq!(
-        use_code(db, &store, ALICE, &budget, &clock, codes.codes()[0]).await,
+        use_code(db, &store, ALICE, &budget, codes.codes()[0]).await,
         SecondFactorOutcome::Accepted
     );
     database.cleanup().await;
@@ -1583,37 +1518,34 @@ async fn a_rolled_back_check_spends_nothing(backend: Backend) {
 /// commits what it spent, and an error rolls it back.
 async fn with_auth_transaction_commits_or_rolls_back(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
-    let clock = TestClock::at(T0);
-    adopt_fixed(db, &store, ALICE, &clock).await;
-    let codes = in_txn!(db, ALICE, |auth| store
-        .replace_recovery_codes_in(&auth, &*clock, 2))
-    .expect("codes");
+    adopt_fixed(db, &store, ALICE).await;
+    let codes =
+        in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 2)).expect("codes");
     let recovery = codes.codes()[0].to_owned();
     clock.set(T0 + 2 * STEP);
     let code = raw_code_at(FIXED, clock.now());
 
     let outcome = with_auth_transaction(db, async |auth| {
         let mfa = auth.account_locked(ALICE).advance::<Mfa>();
-        let outcome = store.verify_totp_in(&mfa, &budget, &*clock, &code).await?;
+        let outcome = store.verify_totp_in(&mfa, &budget, &code).await?;
         Ok::<_, MfaStoreError>(outcome)
     })
     .await
     .expect("committed");
     assert_eq!(outcome, SecondFactorOutcome::Accepted);
     assert_eq!(
-        verify(db, &store, ALICE, &budget, &clock, &code).await,
+        verify(db, &store, ALICE, &budget, &code).await,
         SecondFactorOutcome::Rejected,
         "the committed step is spent"
     );
 
     let error = with_auth_transaction(db, async |auth| {
         let mfa = auth.account_locked(ALICE).advance::<Mfa>();
-        let used = store
-            .use_recovery_code_in(&mfa, &budget, &*clock, &recovery)
-            .await?;
+        let used = store.use_recovery_code_in(&mfa, &budget, &recovery).await?;
         assert_eq!(used, SecondFactorOutcome::Accepted);
         // A later failure: the transaction rolls back.
         Err::<(), _>(MfaStoreError::Clock)
@@ -1622,7 +1554,7 @@ async fn with_auth_transaction_commits_or_rolls_back(backend: Backend) {
     .expect_err("the callback failed");
     assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
     assert_eq!(
-        use_code(db, &store, ALICE, &budget, &clock, &recovery).await,
+        use_code(db, &store, ALICE, &budget, &recovery).await,
         SecondFactorOutcome::Accepted,
         "the rolled-back use spent nothing"
     );
@@ -1636,13 +1568,12 @@ async fn with_auth_transaction_commits_or_rolls_back(backend: Backend) {
 /// apart. And with both tables dropped, a limited attempt still answers: it never queries.
 async fn an_exhausted_budget_never_touches_the_store(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let secret = enrol(db, &store, ALICE, &clock).await;
-    let codes = in_txn!(db, ALICE, |auth| store
-        .replace_recovery_codes_in(&auth, &*clock, 2))
-    .expect("codes");
+    let codes =
+        in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 2)).expect("codes");
     let recovery = codes.codes()[0].to_owned();
 
     // The budget's own clock, so refilling it does not move the TOTP window.
@@ -1669,18 +1600,18 @@ async fn an_exhausted_budget_never_touches_the_store(backend: Backend) {
     let wrong = wrong_code(&secret_bytes(&secret), clock.now());
     for _ in 0..2 {
         assert_eq!(
-            verify(db, &store, ALICE, &login, &clock, &wrong).await,
+            verify(db, &store, ALICE, &login, &wrong).await,
             SecondFactorOutcome::Rejected
         );
     }
     assert_eq!(
-        verify(db, &store, ALICE, &login, &clock, &code).await,
+        verify(db, &store, ALICE, &login, &code).await,
         SecondFactorOutcome::Limited {
             retry_after: Duration::from_mins(1)
         }
     );
     assert_eq!(
-        use_code(db, &store, ALICE, &login, &clock, &recovery).await,
+        use_code(db, &store, ALICE, &login, &recovery).await,
         SecondFactorOutcome::Limited {
             retry_after: Duration::from_mins(1)
         }
@@ -1696,22 +1627,22 @@ async fn an_exhausted_budget_never_touches_the_store(backend: Backend) {
     );
     // Another account and another scope have their own budgets.
     assert_eq!(
-        verify(db, &store, BOB, &login, &clock, &wrong).await,
+        verify(db, &store, BOB, &login, &wrong).await,
         SecondFactorOutcome::Rejected
     );
     assert_eq!(
-        use_code(db, &store, ALICE, &sensitive, &clock, "AAAA-AAAA-AAAA-AAAA").await,
+        use_code(db, &store, ALICE, &sensitive, "AAAA-AAAA-AAAA-AAAA").await,
         SecondFactorOutcome::Rejected
     );
     // Refilled: the code the limited attempt carried is still unspent.
     budget_clock.advance(60);
     assert_eq!(
-        verify(db, &store, ALICE, &login, &clock, &code).await,
+        verify(db, &store, ALICE, &login, &code).await,
         SecondFactorOutcome::Accepted
     );
     budget_clock.advance(60);
     assert_eq!(
-        use_code(db, &store, ALICE, &login, &clock, &recovery).await,
+        use_code(db, &store, ALICE, &login, &recovery).await,
         SecondFactorOutcome::Accepted
     );
 
@@ -1719,13 +1650,13 @@ async fn an_exhausted_budget_never_touches_the_store(backend: Backend) {
     execute(db, &format!("DROP TABLE {RECOVERY_TABLE}")).await;
     execute(db, &format!("DROP TABLE {TOTP_TABLE}")).await;
     assert_eq!(
-        verify(db, &store, ALICE, &login, &clock, &code).await,
+        verify(db, &store, ALICE, &login, &code).await,
         SecondFactorOutcome::Limited {
             retry_after: Duration::from_mins(1)
         }
     );
     assert_eq!(
-        use_code(db, &store, ALICE, &login, &clock, &recovery).await,
+        use_code(db, &store, ALICE, &login, &recovery).await,
         SecondFactorOutcome::Limited {
             retry_after: Duration::from_mins(1)
         }
@@ -1737,20 +1668,20 @@ async fn an_exhausted_budget_never_touches_the_store(backend: Backend) {
 /// not touched (the tables are gone). Neither account has a factor, so any code is `Rejected`.
 async fn a_full_budget_map_is_not_admitted(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let cache: Arc<dyn CacheBackend> = Arc::new(
         MemoryCache::new(60, CacheMetrics::disabled()).with_gcra_capacity(NonZeroUsize::MIN),
     );
     let budget = budget_on(cache, &clock, 5, 60, "com.example.test.mfa-login").await;
     assert_eq!(
-        verify(db, &store, ALICE, &budget, &clock, "000000").await,
+        verify(db, &store, ALICE, &budget, "000000").await,
         SecondFactorOutcome::Rejected
     );
     execute(db, &format!("DROP TABLE {TOTP_TABLE}")).await;
     let error = in_txn!(db, BOB, |auth| store
-        .verify_totp_in(&auth, &budget, &*clock, "000000"))
+        .verify_totp_in(&auth, &budget, "000000"))
     .expect_err("the map is full");
     assert!(
         matches!(
@@ -1847,22 +1778,20 @@ async fn inject_fault(database: &TestDatabase, fault: Fault) {
 /// that committed on a store error would keep the first write and fail here.
 async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
-    let clock = TestClock::at(T0);
     let secret = enrol(db, &store, ALICE, &clock).await;
-    let codes = in_txn!(db, ALICE, |auth| store
-        .replace_recovery_codes_in(&auth, &*clock, 3))
-    .expect("codes");
+    let codes =
+        in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 3)).expect("codes");
 
     inject_fault(&database, Fault::CodeInsertAfterOldCodesDeleted).await;
-    let error = in_txn!(db, ALICE, |auth| store
-        .replace_recovery_codes_in(&auth, &*clock, 3))
-    .expect_err("the insert fails after the delete");
+    let error = in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 3))
+        .expect_err("the insert fails after the delete");
     assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
     assert_eq!(
-        use_code(db, &store, ALICE, &budget, &clock, codes.codes()[0]).await,
+        use_code(db, &store, ALICE, &budget, codes.codes()[0]).await,
         SecondFactorOutcome::Accepted,
         "the old codes survived the failed replacement"
     );
@@ -1873,15 +1802,7 @@ async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
     assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
     clock.set(T0 + 2 * STEP);
     assert_eq!(
-        verify(
-            db,
-            &store,
-            ALICE,
-            &budget,
-            &clock,
-            &code_at(&secret, clock.now())
-        )
-        .await,
+        verify(db, &store, ALICE, &budget, &code_at(&secret, clock.now())).await,
         SecondFactorOutcome::Accepted,
         "the factor survived the failed delete"
     );
@@ -1968,9 +1889,9 @@ impl CacheBackend for RedisDown {
 /// once Redis is back).
 async fn each_budget_fallback_applies_while_redis_is_down(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let secret = enrol(db, &store, ALICE, &clock).await;
     let down = |fallback| {
         let clock = clock.clone();
@@ -1996,7 +1917,7 @@ async fn each_budget_fallback_applies_while_redis_is_down(backend: Backend) {
     let code = code_at(&secret, clock.now());
     let refusing = down(GcraFallback::Refuse).await;
     let error = in_txn!(db, ALICE, |auth| store
-        .verify_totp_in(&auth, &refusing, &*clock, &code))
+        .verify_totp_in(&auth, &refusing, &code))
     .expect_err("Refuse admits nothing while Redis is down");
     assert!(
         matches!(
@@ -2010,13 +1931,13 @@ async fn each_budget_fallback_applies_while_redis_is_down(backend: Backend) {
 
     let local = down(GcraFallback::Local).await;
     assert_eq!(
-        verify(db, &store, ALICE, &local, &clock, &code).await,
+        verify(db, &store, ALICE, &local, &code).await,
         SecondFactorOutcome::Accepted,
         "Local checks, and the refused attempt spent nothing"
     );
     assert!(
         matches!(
-            verify(db, &store, ALICE, &local, &clock, &code).await,
+            verify(db, &store, ALICE, &local, &code).await,
             SecondFactorOutcome::Limited { .. }
         ),
         "the local bucket (burst 1) limits"
@@ -2053,10 +1974,10 @@ impl Clock for AdmittedSignal {
 #[cfg(feature = "database-container-tests")]
 async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let staging = TestClock::at(T0);
-    let enrollment = stage(db, &store, ALICE, &staging).await;
+    let store = ready_store(&database, staging.clone()).await;
+    let db = &database.db;
+    let enrollment = stage(db, &store, ALICE).await;
     let code = code_at(enrollment.secret_base32(), T0 + 299);
 
     let mut connections = database.independent_connections(2).await;
@@ -2065,6 +1986,7 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
     let holding = hold_the_factor_lock(&holder).await;
     // 299 s after staging while the lock is held, 300 s once it is released.
     let clock = Arc::new(LockAwareClock::new(T0 + 299, T0 + 300));
+    let waiting = ready_store(&database, clock.clone()).await;
 
     let admitted = Arc::new(tokio::sync::Notify::new());
     let limiter = GcraLimiter::new(memory(), RedisEvictionPolicy::RequireNoEviction)
@@ -2082,10 +2004,10 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
         GcraFallback::Local,
     );
     let mut confirmation = tokio::spawn({
-        let (store, clock, waiter) = (store.clone(), clock.clone(), waiter.clone());
+        let (store, waiter) = (waiting, waiter.clone());
         async move {
             in_txn!(&waiter, ALICE, |auth| store
-                .confirm_totp_in(&auth, &budget, &*clock, &code))
+                .confirm_totp_in(&auth, &budget, &code))
         }
     });
     tokio::select! {
@@ -2112,6 +2034,94 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
     );
     holder.close().await.expect("close");
     waiter.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// D1 for a first enrolment (#286): with no factor row to lock, the stage inserts an empty one and
+/// reads the clock only once that insert holds the row. Another transaction holds an uncommitted
+/// insert of the same row; the stage waits for it (seen in the lock-wait view), and its enrolment
+/// expires 300 s after the time after the wait. Before #286 the stage found no row, read the clock
+/// at once and inserted afterwards, so the wait came after the reading.
+#[cfg(feature = "database-container-tests")]
+async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let clock = Arc::new(LockAwareClock::new(T0, T0 + 50));
+    let store = ready_store(&database, clock.clone()).await;
+    let mut connections = database.independent_connections(2).await;
+    let waiter = connections.pop().expect("waiter");
+    let holder = connections.pop().expect("holder");
+    let holding = aster_forge_db::transaction::begin(&holder)
+        .await
+        .expect("begin");
+    holding
+        .execute_unprepared(&format!(
+            "INSERT INTO {TOTP_TABLE} (account_id, updated_at) \
+             VALUES ({ALICE}, '1970-01-01 00:00:00')"
+        ))
+        .await
+        .expect("an uncommitted factor row");
+    let staging = tokio::spawn({
+        let (store, waiter) = (store.clone(), waiter.clone());
+        async move {
+            in_txn!(&waiter, ALICE, |auth| store
+                .stage_totp_in(&auth, "Aster", "alice"))
+        }
+    });
+    wait_until_blocked(&database, &clock).await;
+    clock.release();
+    aster_forge_db::transaction::rollback(holding)
+        .await
+        .expect("roll back");
+    let enrollment = staging.await.expect("task").expect("stage");
+    assert_eq!(
+        clock.reads_while_held(),
+        0,
+        "the clock is not read while the insert waits"
+    );
+    assert_eq!(
+        enrollment.expires_at().timestamp(),
+        T0 + 50 + 300,
+        "the enrolment is dated after the wait"
+    );
+    holder.close().await.expect("close");
+    waiter.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Recovery codes need the clock, so the first ones lock an empty factor row (#286): it is no
+/// TOTP factor or enrolment, for the status or for the removal.
+async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
+    let codes =
+        in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 2)).expect("codes");
+    assert_eq!(codes.codes().len(), 2);
+    assert_eq!(
+        store.status(ALICE).await.expect("status"),
+        MfaStatus {
+            totp_enabled_at: None,
+            totp_enrollment_staged: false,
+            recovery_codes_remaining: 2
+        }
+    );
+    assert_eq!(
+        in_txn!(db, ALICE, |auth| store.delete_account_in(&auth)).expect("delete"),
+        MfaRemoval {
+            totp_factor: false,
+            recovery_codes: 2
+        }
+    );
+    stage(db, &store, BOB).await;
+    assert_eq!(
+        in_txn!(db, BOB, |auth| store.delete_account_in(&auth)).expect("delete"),
+        MfaRemoval {
+            totp_factor: true,
+            recovery_codes: 0
+        },
+        "a staged enrolment counts"
+    );
     database.cleanup().await;
 }
 
@@ -2153,7 +2163,7 @@ async fn wait_until_blocked(database: &TestDatabase, clock: &LockAwareClock) {
 /// the exact envelope.
 async fn compared_columns_are_byte_exact(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let _store = ready_store(&database).await;
+    let _store = ready_store(&database, TestClock::at(T0)).await;
     let db = &database.db;
     let at = "'2026-01-01 00:00:00'";
     for hash in ["abc", "ABC", "abc "] {
@@ -2199,56 +2209,48 @@ async fn compared_columns_are_byte_exact(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A clock that, the one time the verification reads it (after the active secret was read under
-/// the MFA lock, before the conditional update), replaces that secret in the same transaction,
-/// as a re-enrolment slipping in between the read and the update would.
-struct ReplaceSecretOnRead<'t> {
-    txn: &'t aster_forge_db::transaction::TransactionRef<'t>,
-    at: i64,
-    replaced: std::sync::atomic::AtomicBool,
-}
-
-impl Clock for ReplaceSecretOnRead<'_> {
-    fn now(&self) -> DateTime<Utc> {
-        if !self.replaced.swap(true, Ordering::SeqCst) {
-            tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(self.txn.execute_unprepared(&format!(
-                    "UPDATE {TOTP_TABLE} SET secret_envelope = 'replaced' \
-                     WHERE account_id = {ALICE}"
-                )))
-            })
-            .expect("replace the secret");
-        }
-        unix(self.at)
-    }
-}
-
 /// The verification spends a step only of the secret it checked the code against: its
 /// conditional update is bound to the envelope read under the lock. A code that matched the old
 /// secret, when that secret was replaced between the read and the update, is `Rejected` and
 /// spends nothing (an update bound only to the account and step would accept it). Runs on every
-/// backend: the replacement happens inside the verification's own transaction, at the clock read
-/// between the two statements.
+/// backend: the verification pauses after matching the code (`mfa_totp.verify.matched`), and the
+/// replacement runs in its own transaction, between the two statements.
 async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let budget = ample().await;
-    let clock = TestClock::at(T0);
-    adopt_fixed(db, &store, ALICE, &clock).await;
+    adopt_fixed(db, &store, ALICE).await;
     let at = T0 + 2 * STEP;
+    clock.set(at);
     let code = raw_code_at(FIXED, at);
-    let outcome = with_auth_transaction(db, async |auth| {
-        let auth = auth.account_locked(ALICE).advance::<Mfa>();
-        let clock = ReplaceSecretOnRead {
-            txn: auth.transaction(),
-            at,
-            replaced: std::sync::atomic::AtomicBool::new(false),
-        };
-        store.verify_totp_in(&auth, &budget, &clock, &code).await
-    })
-    .await
-    .expect("verify");
+    let scenario = aster_forge_db::interleave::Scenario::new();
+    let matched = scenario.arm("mfa_totp.verify.matched").expect("arm");
+    let verifying = scenario.spawn("verify", {
+        let (db, store) = (db.clone(), store.clone());
+        async move {
+            with_auth_transaction(&db, async |auth| {
+                let auth = auth.account_locked(ALICE).advance::<Mfa>();
+                let replace = async {
+                    let paused = matched.reached().await.expect("the code matched");
+                    auth.transaction()
+                        .execute_unprepared(&format!(
+                            "UPDATE {TOTP_TABLE} SET secret_envelope = 'replaced' \
+                             WHERE account_id = {ALICE}"
+                        ))
+                        .await
+                        .expect("replace the secret");
+                    paused.release();
+                };
+                let (outcome, ()) =
+                    tokio::join!(store.verify_totp_in(&auth, &budget, &code), replace);
+                outcome
+            })
+            .await
+        }
+    });
+    let outcome = verifying.join().await.expect("join").expect("verify");
     assert_eq!(
         outcome,
         SecondFactorOutcome::Rejected,
@@ -2289,6 +2291,7 @@ async fn contract(backend: Backend) {
     recovery_code_counts_are_1_to_32(backend).await;
     concurrent_recovery_code_use_has_one_winner(backend).await;
     deleting_an_account_removes_its_factors_only(backend).await;
+    recovery_codes_alone_are_no_totp_factor(backend).await;
     a_rolled_back_check_spends_nothing(backend).await;
     with_auth_transaction_commits_or_rolls_back(backend).await;
     an_exhausted_budget_never_touches_the_store(backend).await;
@@ -2311,6 +2314,7 @@ async fn sqlite_mfa() {
 async fn postgres_mfa() {
     contract(Backend::Postgres).await;
     confirmation_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
+    a_first_enrolment_reads_the_clock_after_its_insert(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -2318,4 +2322,5 @@ async fn postgres_mfa() {
 async fn mysql_mfa() {
     contract(Backend::MySql).await;
     confirmation_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
+    a_first_enrolment_reads_the_clock_after_its_insert(Backend::MySql).await;
 }

@@ -129,8 +129,13 @@ async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsE
     .await
 }
 
-async fn ready_store(database: &TestDatabase) -> CooldownStore {
-    let ready = migrate(&database.db).await.expect("migrate");
+/// The store over a migrated database, reading `clock` (each call migrates again, which finds
+/// nothing to run, so a test can have stores on several clocks).
+async fn ready_store(database: &TestDatabase, clock: Arc<dyn Clock>) -> CooldownStore {
+    let ready = migrate(&database.db)
+        .await
+        .expect("migrate")
+        .with_clock(clock);
     CooldownStore::connect_with(&ready, key()).expect("store")
 }
 
@@ -141,7 +146,6 @@ type Outcome<T> = Result<T, CooldownStoreError>;
 async fn start_holding(
     db: &DatabaseConnection,
     store: &CooldownStore,
-    clock: &dyn Clock,
     holder: Option<AccountId>,
     purpose: &VerificationPurpose,
     subjects: &[CooldownSubject<'_>],
@@ -151,12 +155,12 @@ async fn start_holding(
         if let Some(account) = holder {
             let cooling = auth.account_locked(account).advance::<Cooldown>();
             store
-                .try_start_in(&cooling, clock, purpose, subjects, period)
+                .try_start_in(&cooling, purpose, subjects, period)
                 .await
         } else {
             let cooling = auth.advance::<Cooldown>();
             store
-                .try_start_in(&cooling, clock, purpose, subjects, period)
+                .try_start_in(&cooling, purpose, subjects, period)
                 .await
         }
     })
@@ -167,12 +171,11 @@ async fn start_holding(
 async fn start(
     db: &DatabaseConnection,
     store: &CooldownStore,
-    clock: &dyn Clock,
     purpose: &VerificationPurpose,
     subjects: &[CooldownSubject<'_>],
     period: CooldownPeriod,
 ) -> CooldownDecision {
-    start_holding(db, store, clock, None, purpose, subjects, period)
+    start_holding(db, store, None, purpose, subjects, period)
         .await
         .expect("start")
 }
@@ -274,16 +277,15 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
     assert_eq!(<CooldownStore as ForgeStore>::DOMAIN, DOMAIN);
     let store = CooldownStore::connect_with(&ready, key()).expect("store");
     let alice = address("alice@example.com");
-    let clock = ManualClock::at(T0);
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
-        start(&database.db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(&database.db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
     let rerun = migrate(&database.db).await.expect("rerun");
     let store = CooldownStore::connect_with(&rerun, key()).expect("store again");
     assert_eq!(
-        start(&database.db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(&database.db, &store, &RESET, &subjects, period(60)).await,
         cooling(60),
         "the rerun kept the data"
     );
@@ -297,14 +299,14 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
 /// second cooldown ends at `t0 + 120`, not 60 seconds after the last refusal.
 async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
-    let clock = ManualClock::at(T0);
     let decide = async |at: i64| {
         clock.set(at);
-        start(db, &store, &*clock, &RESET, &subjects, period(60)).await
+        start(db, &store, &RESET, &subjects, period(60)).await
     };
     assert_eq!(decide(T0).await, CooldownDecision::Started);
     assert_eq!(decide(T0).await, cooling(60));
@@ -330,28 +332,28 @@ async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
 /// change) the answer is capped at the new period, while the stored end stays.
 async fn retry_after_stays_within_the_period(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
-    let clock = ManualClock::at(T0);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(600)).await,
+        start(db, &store, &RESET, &subjects, period(600)).await,
         CooldownDecision::Started
     );
     clock.set(T0 + 1);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(10)).await,
+        start(db, &store, &RESET, &subjects, period(10)).await,
         cooling(10)
     );
     clock.set(T0 + 599);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(10)).await,
+        start(db, &store, &RESET, &subjects, period(10)).await,
         cooling(1)
     );
     clock.set(T0 + 600);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(10)).await,
+        start(db, &store, &RESET, &subjects, period(10)).await,
         CooldownDecision::Started
     );
     database.cleanup().await;
@@ -362,31 +364,31 @@ async fn retry_after_stays_within_the_period(backend: Backend) {
 /// at it.
 async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
-    let clock = ManualClock::at(T0);
     clock.advance_micros(500_000);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
     clock.advance_micros(59_400_000);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(db, &store, &RESET, &subjects, period(60)).await,
         cooling(1),
         "0.6 s left rounds up"
     );
     clock.advance_micros(599_999);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(db, &store, &RESET, &subjects, period(60)).await,
         cooling(1),
         "one microsecond left"
     );
     clock.advance_micros(1);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started,
         "exactly at the end"
     );
@@ -398,29 +400,29 @@ async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend) {
 /// The cooldown ends when the clock reaches the stored end again.
 async fn a_clock_stepping_back_waits_at_most_the_period(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
-    let clock = ManualClock::at(T0);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
     clock.advance(-3_600);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(db, &store, &RESET, &subjects, period(60)).await,
         cooling(60),
         "an hour behind: clamped to the period"
     );
     clock.set(T0 + 59);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(db, &store, &RESET, &subjects, period(60)).await,
         cooling(1)
     );
     clock.set(T0 + 60);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
     database.cleanup().await;
@@ -429,16 +431,16 @@ async fn a_clock_stepping_back_waits_at_most_the_period(backend: Backend) {
 /// A start whose transaction rolls back (the send failed) leaves no cooldown.
 async fn a_rollback_leaves_no_cooldown(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
-    let clock = ManualClock::at(T0);
     let rolled_back: Result<(), aster_forge_db::DbError> =
         with_auth_transaction(db, async |auth| {
             let cooling = auth.advance::<Cooldown>();
             let decision = store
-                .try_start_in(&cooling, &*clock, &RESET, &subjects, period(60))
+                .try_start_in(&cooling, &RESET, &subjects, period(60))
                 .await
                 .expect("start");
             assert_eq!(decision, CooldownDecision::Started);
@@ -448,7 +450,7 @@ async fn a_rollback_leaves_no_cooldown(backend: Backend) {
     assert!(rolled_back.is_err());
     assert_eq!(row_count(db).await, 0);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        start(db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
     database.cleanup().await;
@@ -458,9 +460,9 @@ async fn a_rollback_leaves_no_cooldown(backend: Backend) {
 /// flow are not cooling down.
 async fn purposes_and_subjects_are_independent(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let alice = address("alice@example.com");
     let bob = address("bob@example.com");
     let alice_account = account_subject(db, ALICE).await;
@@ -468,19 +470,11 @@ async fn purposes_and_subjects_are_independent(backend: Backend) {
     let flow = flow(1);
     let alice_address = [CooldownSubject::Address(&alice)];
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &alice_address, period(60)).await,
+        start(db, &store, &RESET, &alice_address, period(60)).await,
         CooldownDecision::Started
     );
     assert_eq!(
-        start(
-            db,
-            &store,
-            &*clock,
-            &EMAIL_CHANGE,
-            &alice_address,
-            period(60)
-        )
-        .await,
+        start(db, &store, &EMAIL_CHANGE, &alice_address, period(60)).await,
         CooldownDecision::Started,
         "another purpose"
     );
@@ -489,7 +483,7 @@ async fn purposes_and_subjects_are_independent(backend: Backend) {
         CooldownSubject::Subject(&flow),
     ] {
         assert_eq!(
-            start(db, &store, &*clock, &RESET, &[subject], period(60)).await,
+            start(db, &store, &RESET, &[subject], period(60)).await,
             CooldownDecision::Started,
             "{subject:?}"
         );
@@ -499,7 +493,6 @@ async fn purposes_and_subjects_are_independent(backend: Backend) {
             start_holding(
                 db,
                 &store,
-                &*clock,
                 Some(account),
                 &RESET,
                 &[CooldownSubject::Subject(subject)],
@@ -511,7 +504,7 @@ async fn purposes_and_subjects_are_independent(backend: Backend) {
         );
     }
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &alice_address, period(60)).await,
+        start(db, &store, &RESET, &alice_address, period(60)).await,
         cooling(60),
         "the first one still runs"
     );
@@ -523,16 +516,15 @@ async fn purposes_and_subjects_are_independent(backend: Backend) {
 /// holds only its keyed digest: no address bytes, and not its plain SHA-256.
 async fn addresses_cool_down_without_an_account_and_are_never_stored(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let spelled = address("  Alice@Example.COM");
     let canonical = address("alice@example.com");
     assert_eq!(
         start(
             db,
             &store,
-            &*clock,
             &RESET,
             &[CooldownSubject::Address(&spelled)],
             period(60)
@@ -544,7 +536,6 @@ async fn addresses_cool_down_without_an_account_and_are_never_stored(backend: Ba
         start(
             db,
             &store,
-            &*clock,
             &RESET,
             &[CooldownSubject::Address(&canonical)],
             period(60)
@@ -576,16 +567,15 @@ async fn addresses_cool_down_without_an_account_and_are_never_stored(backend: Ba
 /// none is `AccountNotHeld`, and nothing is written.
 async fn account_subjects_need_their_account_held(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let alice = account_subject(db, ALICE).await;
     let other = address("other@example.com");
     for holder in [Some(BOB), None] {
         let refused = start_holding(
             db,
             &store,
-            &*clock,
             holder,
             &RESET,
             &[
@@ -605,7 +595,6 @@ async fn account_subjects_need_their_account_held(backend: Backend) {
         start_holding(
             db,
             &store,
-            &*clock,
             Some(ALICE),
             &RESET,
             &[CooldownSubject::Subject(&alice)],
@@ -623,9 +612,9 @@ async fn account_subjects_need_their_account_held(backend: Backend) {
 /// is refused.
 async fn several_subjects_start_all_or_nothing(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     let a = address("a@example.com");
     let b = address("b@example.com");
     let c = address("c@example.com");
@@ -635,7 +624,7 @@ async fn several_subjects_start_all_or_nothing(backend: Backend) {
         CooldownSubject::Subject(&flow),
     ];
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &a_and_flow, period(60)).await,
+        start(db, &store, &RESET, &a_and_flow, period(60)).await,
         CooldownDecision::Started
     );
     clock.set(T0 + 20);
@@ -643,7 +632,6 @@ async fn several_subjects_start_all_or_nothing(backend: Backend) {
         start(
             db,
             &store,
-            &*clock,
             &RESET,
             &[CooldownSubject::Address(&b)],
             period(60)
@@ -656,7 +644,6 @@ async fn several_subjects_start_all_or_nothing(backend: Backend) {
         start(
             db,
             &store,
-            &*clock,
             &RESET,
             &[
                 CooldownSubject::Address(&c),
@@ -674,7 +661,7 @@ async fn several_subjects_start_all_or_nothing(backend: Backend) {
     assert_eq!(row_count(db).await, 4);
     assert_eq!(
         store
-            .delete_expired(&*clock, NonZeroU32::new(10).expect("limit"))
+            .delete_expired(NonZeroU32::new(10).expect("limit"))
             .await
             .expect("delete"),
         1,
@@ -684,7 +671,6 @@ async fn several_subjects_start_all_or_nothing(backend: Backend) {
         start(
             db,
             &store,
-            &*clock,
             &RESET,
             &[CooldownSubject::Address(&c)],
             period(60)
@@ -695,16 +681,16 @@ async fn several_subjects_start_all_or_nothing(backend: Backend) {
     clock.set(T0 + 60);
     let twice = [CooldownSubject::Address(&a), CooldownSubject::Address(&a)];
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &twice, period(60)).await,
+        start(db, &store, &RESET, &twice, period(60)).await,
         CooldownDecision::Started
     );
     clock.set(T0 + 61);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &a_and_flow, period(60)).await,
+        start(db, &store, &RESET, &a_and_flow, period(60)).await,
         cooling(59),
         "a restarted at t0 + 60; the flow had ended"
     );
-    let empty = start_holding(db, &store, &*clock, None, &RESET, &[], period(60)).await;
+    let empty = start_holding(db, &store, None, &RESET, &[], period(60)).await;
     assert!(
         matches!(
             empty,
@@ -722,14 +708,14 @@ async fn several_subjects_start_all_or_nothing(backend: Backend) {
 /// nothing is started; a cooldown ending exactly at the last storable second starts.
 async fn the_clock_stays_within_what_backends_store(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = ManualClock::at(-1);
+    let store = ready_store(&database, clock.clone()).await;
     let db = &database.db;
     let a = address("a@example.com");
     let b = address("b@example.com");
     let refused = start_holding(
         db,
         &store,
-        &*ManualClock::at(-1),
         None,
         &RESET,
         &[CooldownSubject::Address(&a)],
@@ -740,11 +726,11 @@ async fn the_clock_stays_within_what_backends_store(backend: Backend) {
         matches!(refused, Err(CooldownStoreError::Clock)),
         "{refused:?}"
     );
+    clock.set(STORED_MAX - 60);
     assert_eq!(
         start(
             db,
             &store,
-            &*ManualClock::at(STORED_MAX - 60),
             &RESET,
             &[CooldownSubject::Address(&a)],
             period(60)
@@ -752,10 +738,10 @@ async fn the_clock_stays_within_what_backends_store(backend: Backend) {
         .await,
         CooldownDecision::Started
     );
+    clock.set(STORED_MAX - 59);
     let refused = start_holding(
         db,
         &store,
-        &*ManualClock::at(STORED_MAX - 59),
         None,
         &RESET,
         &[CooldownSubject::Address(&b)],
@@ -776,22 +762,21 @@ async fn the_clock_stays_within_what_backends_store(backend: Backend) {
 /// starts, the others refuse, and none fails (on `SQLite` they wait for the write lock).
 async fn concurrent_starts_have_one_winner(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
     let tasks: Vec<_> = database
         .independent_connections(8)
         .await
         .into_iter()
         .map(|db| {
-            let (store, clock, barrier) = (store.clone(), clock.clone(), barrier.clone());
+            let (store, barrier) = (store.clone(), barrier.clone());
             tokio::spawn(async move {
                 barrier.wait().await;
                 let alice = address("alice@example.com");
                 let decision = start_holding(
                     &db,
                     &store,
-                    &*clock,
                     None,
                     &RESET,
                     &[CooldownSubject::Address(&alice)],
@@ -845,14 +830,14 @@ async fn wait_for_lock(database: &TestDatabase, task: &impl Fn() -> bool) {
 /// second would lock the other row first, and the first would deadlock on it once released.
 async fn overlapping_starts_in_opposite_orders_queue(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let mut connections = database.independent_connections(2).await;
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_cooldowns.locked").expect("arm");
 
     let spawn = |label: &str, db: DatabaseConnection, reversed: bool| {
-        let (store, clock) = (store.clone(), clock.clone());
+        let store = store.clone();
         scenario.spawn(label, async move {
             let a = address("a@example.com");
             let flow = flow(1);
@@ -863,8 +848,7 @@ async fn overlapping_starts_in_opposite_orders_queue(backend: Backend) {
             if reversed {
                 subjects.reverse();
             }
-            let decision =
-                start_holding(&db, &store, &*clock, None, &RESET, &subjects, period(60)).await;
+            let decision = start_holding(&db, &store, None, &RESET, &subjects, period(60)).await;
             db.close().await.expect("close");
             decision
         })
@@ -896,7 +880,6 @@ async fn overlapping_starts_in_opposite_orders_queue(backend: Backend) {
 async fn start_in_two_calls(
     db: DatabaseConnection,
     store: CooldownStore,
-    clock: Arc<ManualClock>,
     first: u16,
     second: u16,
 ) -> Outcome<[CooldownDecision; 2]> {
@@ -908,7 +891,6 @@ async fn start_in_two_calls(
             *decision = store
                 .try_start_in(
                     &cooling,
-                    &*clock,
                     &RESET,
                     &[CooldownSubject::Subject(subject)],
                     period(60),
@@ -928,21 +910,21 @@ async fn start_in_two_calls(
 /// `PostgreSQL` and `MySQL`); both finish, and the second finds both cooldowns running.
 async fn separate_starts_in_one_order_queue(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let mut connections = database.independent_connections(2).await;
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_cooldowns.locked").expect("arm");
     let first = scenario.spawn(
         "first",
-        start_in_two_calls(connections.remove(0), store.clone(), clock.clone(), 1, 2),
+        start_in_two_calls(connections.remove(0), store.clone(), 1, 2),
     );
     let first_holds = locked.reached().await.expect("the first holds flow 1");
     // The first's flow 2 and both of the second's rows go through.
     locked.pass(3);
     let second = scenario.spawn(
         "second",
-        start_in_two_calls(connections.remove(0), store.clone(), clock.clone(), 1, 2),
+        start_in_two_calls(connections.remove(0), store.clone(), 1, 2),
     );
     #[cfg(feature = "database-container-tests")]
     wait_for_lock(&database, &|| second.is_finished()).await;
@@ -967,21 +949,21 @@ async fn separate_starts_in_one_order_queue(backend: Backend) {
 #[cfg(feature = "database-container-tests")]
 async fn separate_starts_in_opposite_orders_can_deadlock(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     let mut connections = database.independent_connections(2).await;
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_cooldowns.locked").expect("arm");
     let first = scenario.spawn(
         "first",
-        start_in_two_calls(connections.remove(0), store.clone(), clock.clone(), 1, 2),
+        start_in_two_calls(connections.remove(0), store.clone(), 1, 2),
     );
     let first_holds = locked.reached().await.expect("the first holds flow 1");
     // The second's flow 2, and the survivor's last row, go through.
     locked.pass(3);
     let second = scenario.spawn(
         "second",
-        start_in_two_calls(connections.remove(0), store.clone(), clock.clone(), 2, 1),
+        start_in_two_calls(connections.remove(0), store.clone(), 2, 1),
     );
     wait_for_lock(&database, &|| second.is_finished()).await;
     first_holds.release();
@@ -1021,13 +1003,13 @@ async fn separate_starts_in_opposite_orders_can_deadlock(backend: Backend) {
 #[cfg(feature = "database-container-tests")]
 async fn the_clock_is_read_after_the_lock(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let manual = ManualClock::at(T0);
+    let store = ready_store(&database, manual.clone()).await;
     let alice = address("alice@example.com");
     assert_eq!(
         start(
             &database.db,
             &store,
-            &*ManualClock::at(T0),
             &RESET,
             &[CooldownSubject::Address(&alice)],
             period(60)
@@ -1046,13 +1028,12 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         .await
         .expect("lock the row");
     let clock = Arc::new(LockAwareClock::new(T0 + 30, T0 + 67));
-    let (task_store, task_clock) = (store.clone(), clock.clone());
+    let task_store = ready_store(&database, clock.clone()).await;
     let starting = tokio::spawn(async move {
         let alice = address("alice@example.com");
         let decision = start_holding(
             &waiter,
             &task_store,
-            &*task_clock,
             None,
             &RESET,
             &[CooldownSubject::Address(&alice)],
@@ -1092,11 +1073,11 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         CooldownDecision::Started,
         "the clock is read after the lock wait"
     );
+    manual.set(T0 + 67 + 59);
     assert_eq!(
         start(
             &database.db,
             &store,
-            &*ManualClock::at(T0 + 67 + 59),
             &RESET,
             &[CooldownSubject::Address(&alice)],
             period(60)
@@ -1115,9 +1096,9 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
 /// 256, and never a running one.
 async fn delete_expired_honours_the_limit(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
-    let db = &database.db;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let db = &database.db;
     // 260 cooldowns (one per flow, started a second apart) that end, and one that runs.
     for index in 0..260 {
         let flow = flow(index);
@@ -1125,7 +1106,6 @@ async fn delete_expired_honours_the_limit(backend: Backend) {
             start(
                 db,
                 &store,
-                &*clock,
                 &RESET,
                 &[CooldownSubject::Subject(&flow)],
                 period(10)
@@ -1138,40 +1118,28 @@ async fn delete_expired_honours_the_limit(backend: Backend) {
     let alice = address("alice@example.com");
     let running = [CooldownSubject::Address(&alice)];
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &running, period(60)).await,
+        start(db, &store, &RESET, &running, period(60)).await,
         CooldownDecision::Started
     );
     clock.set(T0 + 259 + 10);
     let limit = |n| NonZeroU32::new(n).expect("limit");
-    assert_eq!(
-        store
-            .delete_expired(&*clock, limit(2))
-            .await
-            .expect("delete"),
-        2
-    );
+    assert_eq!(store.delete_expired(limit(2)).await.expect("delete"), 2);
     // The two oldest went (ending at t0 + 10 and t0 + 11): the third flow's is the oldest left.
     assert_eq!(ended_by(&database, T0 + 11).await, 0);
     assert_eq!(ended_by(&database, T0 + 12).await, 1);
     assert_eq!(
-        store
-            .delete_expired(&*clock, limit(257))
-            .await
-            .expect("delete"),
+        store.delete_expired(limit(257)).await.expect("delete"),
         257,
         "more than one batch"
     );
     assert_eq!(
-        store
-            .delete_expired(&*clock, limit(1000))
-            .await
-            .expect("delete"),
+        store.delete_expired(limit(1000)).await.expect("delete"),
         1,
         "the last ended row; the running ones stay"
     );
     assert_eq!(row_count(db).await, 1);
     assert_eq!(
-        start(db, &store, &*clock, &RESET, &running, period(60)).await,
+        start(db, &store, &RESET, &running, period(60)).await,
         cooling(51),
         "still running"
     );
@@ -1183,33 +1151,23 @@ async fn delete_expired_honours_the_limit(backend: Backend) {
 /// still before the cleanup's `now`): the delete is fenced on the `available_at` it selected.
 async fn a_restart_during_cleanup_survives_clock_skew(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
+    let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
+    let cleanup_store = ready_store(&database, ManualClock::at(T0 + 100)).await;
     let db = &database.db;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
-        start(
-            db,
-            &store,
-            &*ManualClock::at(T0),
-            &RESET,
-            &subjects,
-            period(10)
-        )
-        .await,
+        start(db, &store, &RESET, &subjects, period(10)).await,
         CooldownDecision::Started
     );
     let scenario = Scenario::new();
     let selected = scenario
         .arm("verification_cleanup.expired_selected")
         .expect("arm");
-    let cleanup_store = store.clone();
     let cleanup = scenario.spawn("cleanup", async move {
         cleanup_store
-            .delete_expired(
-                &*ManualClock::at(T0 + 100),
-                NonZeroU32::new(10).expect("limit"),
-            )
+            .delete_expired(NonZeroU32::new(10).expect("limit"))
             .await
     });
     let cleanup_paused = selected
@@ -1218,16 +1176,9 @@ async fn a_restart_during_cleanup_survives_clock_skew(backend: Backend) {
         .expect("the cleanup selected the row");
     // Another instance, its clock 50 seconds behind the cleanup's, restarts the cooldown: it
     // ends at t0 + 60, before the cleanup's now (t0 + 100).
+    clock.set(T0 + 50);
     assert_eq!(
-        start(
-            db,
-            &store,
-            &*ManualClock::at(T0 + 50),
-            &RESET,
-            &subjects,
-            period(10)
-        )
-        .await,
+        start(db, &store, &RESET, &subjects, period(10)).await,
         CooldownDecision::Started
     );
     cleanup_paused.release();
@@ -1236,16 +1187,9 @@ async fn a_restart_during_cleanup_survives_clock_skew(backend: Backend) {
         0,
         "the restarted row is not the one it selected"
     );
+    clock.set(T0 + 55);
     assert_eq!(
-        start(
-            db,
-            &store,
-            &*ManualClock::at(T0 + 55),
-            &RESET,
-            &subjects,
-            period(10)
-        )
-        .await,
+        start(db, &store, &RESET, &subjects, period(10)).await,
         cooling(5),
         "the restarted cooldown still runs"
     );
@@ -1256,8 +1200,8 @@ async fn a_restart_during_cleanup_survives_clock_skew(backend: Backend) {
 /// `source()` is the classified `DbError`.
 async fn database_errors_hide_driver_text(backend: Backend) {
     let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database).await;
     let clock = ManualClock::at(T0);
+    let store = ready_store(&database, clock.clone()).await;
     database
         .db
         .execute_unprepared(&format!("DROP TABLE {TABLE}"))
@@ -1268,7 +1212,6 @@ async fn database_errors_hide_driver_text(backend: Backend) {
         start_holding(
             &database.db,
             &store,
-            &*clock,
             None,
             &RESET,
             &[CooldownSubject::Address(&alice)],
@@ -1277,7 +1220,7 @@ async fn database_errors_hide_driver_text(backend: Backend) {
         .await
         .expect_err("no table"),
         store
-            .delete_expired(&*clock, NonZeroU32::new(1).expect("limit"))
+            .delete_expired(NonZeroU32::new(1).expect("limit"))
             .await
             .expect_err("no table"),
     ];
