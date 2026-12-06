@@ -29,7 +29,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 - 产品希望在 SMTP 已接受邮件后，对 `mark_sent` 做共享重试。
 - 产品希望复用 `MailRecipient` / `MailMessage` 这类不带发送语义的数据模型。
 - 产品希望复用统一的 SMTP 发送实现和内存测试 sender。
-- 产品希望用注册式方式维护模板变量，并复用 HTML escape、placeholder 替换和 text fallback 生成。
+- 产品希望用注册式方式维护模板变量，并复用 placeholder 替换和 text fallback 生成（HTML escape 直接用 `aster_forge_utils::html::escape_html`）。
 - 产品希望复用 SMTP host/port、sender address/name、mail security、模板 subject/body 的规范化规则。
 - 产品希望复用统一的 SMTP runtime settings 结构和“是否可投递”判定。
 
@@ -536,7 +536,6 @@ let message = MailMessage {
 - `RenderedMail`
 - `render_template(subject_template, html_template, placeholders)`
 - `render_placeholders(template, values)`（单遍扫描替换：值里出现的 `{{key}}` 不会被二次展开，未知或未闭合的 token 保持字面）
-- `escape_html(value)`
 - `html_to_text(html)`（head/script/style/title 内容剔除，闭合标签弹到最近匹配项以容错误嵌套；HTML 实体单遍解码，`&amp;` 最后处理避免双重解码）
 
 Forge 不定义任何产品模板 code，也不解析产品 payload。产品侧把自己的模板注册成静态定义：
@@ -630,7 +629,8 @@ let catalog = MailTemplateCatalog::from_registrars(&[
 渲染时只把机械层交给 Forge：
 
 ```rust
-use aster_forge_mail::{TemplatePlaceholderSet, escape_html, render_template};
+use aster_forge_mail::{TemplatePlaceholderSet, render_template};
+use aster_forge_utils::html::escape_html;
 
 let placeholders = TemplatePlaceholderSet::new(
     vec![("username", "Alice".to_string())],
@@ -664,7 +664,7 @@ Forge 测试覆盖：
 - SMTP TLS（`tests/smtp_tls.rs` 和 `sender::tests::tls_handshake`，在 `rustls-aws-lc-rs`、`rustls-ring`、`native-tls` 和不开后端四种构建下各跑一遍）：明文设置在每种构建下都能投递；不开后端时，要求 TLS 的设置（STARTTLS 和 465）在连接之前以 `Tls(TlsNotCompiled)` 失败；有后端时 STARTTLS 设置从不退回明文，服务器不提供 STARTTLS 就不发信；rustls 下不受信任的证书让握手失败，用 crate 自己的 TLS 参数加上测试根证书能完成握手并投递，全程没有人安装 provider；
 - `scripts/test-http-crypto-features.py aster_forge_mail`：每个后端单独、以及不开后端都能编译，各自只带自己的 TLS 栈（rustls 下 lettre 带 `webpki-roots`、不带 `rustls-tls`），混用后端（http rustls + mail native-tls）能编译，混用 provider 编译失败，默认构建没有 ring；
 - 模板 registry 的变量组生成；
-- placeholder 渲染、HTML escape 和 text fallback。
+- placeholder 渲染（HTML values 由调用方 escape）和 text fallback。
 
 产品测试仍然应该覆盖：
 

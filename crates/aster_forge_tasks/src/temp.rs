@@ -1,22 +1,31 @@
-//! Temporary directory helpers for background task artifacts.
+//! Temporary directory layout and helpers for background task artifacts.
 //!
-//! Task workers often write intermediate files under a token-scoped directory. These helpers keep
-//! the shared directory layout and cleanup behavior in Forge while products keep ownership of when
-//! a task is allowed to create or delete artifacts.
+//! Task workers often write intermediate files under a token-scoped directory. This module owns
+//! that layout (`<temp_root>/tasks/<task_id>/<processing_token>`) together with the prepare and
+//! cleanup mechanics, while products keep ownership of when a task is allowed to create or delete
+//! artifacts. Generic best-effort cleanup lives in `aster_forge_utils::fs`.
+
+use aster_forge_utils::fs::cleanup_temp_dir;
+use aster_forge_utils::paths::join_path;
 
 use crate::{Result, TaskCoreError, TaskLease};
 
-/// Cleans a temporary directory tree, logging failures instead of returning them.
-///
-/// Missing directories are accepted. `DirectoryNotEmpty` is retried because some platforms and
-/// filesystem watchers can briefly create files while a recursive removal is in progress.
-pub async fn cleanup_temp_dir(path: &str) {
-    aster_forge_utils::fs::cleanup_temp_dir(path).await;
+/// Returns the temporary directory for every artifact of one persisted task id.
+#[must_use]
+pub fn task_temp_dir(temp_root: &str, task_id: i64) -> String {
+    join_path(temp_root, &format!("tasks/{task_id}"))
 }
 
-/// Cleans the short-lived runtime temporary directory under `temp_root`.
-pub async fn cleanup_runtime_temp_root(temp_root: &str) {
-    aster_forge_utils::fs::cleanup_runtime_temp_root(temp_root).await;
+/// Returns the temporary directory for one task processing lease.
+///
+/// The processing token keeps artifacts from separate leases isolated when an old worker wakes up
+/// after a newer lease has already started.
+#[must_use]
+pub fn task_token_temp_dir(temp_root: &str, lease: TaskLease) -> String {
+    join_path(
+        &task_temp_dir(temp_root, lease.task_id),
+        &lease.processing_token.to_string(),
+    )
 }
 
 /// Prepares the token-scoped temporary directory for one claimed task lease.
@@ -31,11 +40,7 @@ pub async fn prepare_task_temp_dir_in_root(temp_root: &str, lease: TaskLease) ->
         "preparing background task temp dir"
     );
     cleanup_task_temp_dir_for_lease_in_root(temp_root, lease).await?;
-    let task_temp_dir = aster_forge_utils::paths::task_token_temp_dir(
-        temp_root,
-        lease.task_id,
-        lease.processing_token,
-    );
+    let task_temp_dir = task_token_temp_dir(temp_root, lease);
     tokio::fs::create_dir_all(&task_temp_dir)
         .await
         .map_err(|error| TaskCoreError::io(format!("create task temp dir: {error}")))?;
@@ -61,12 +66,7 @@ pub async fn cleanup_task_temp_dir_for_lease_in_root(
         processing_token = lease.processing_token,
         "cleaning background task temp dir for lease"
     );
-    cleanup_temp_dir(&aster_forge_utils::paths::task_token_temp_dir(
-        temp_root,
-        lease.task_id,
-        lease.processing_token,
-    ))
-    .await;
+    cleanup_temp_dir(task_token_temp_dir(temp_root, lease)).await;
     Ok(())
 }
 
@@ -77,7 +77,7 @@ pub async fn cleanup_task_temp_dir_for_lease_in_root(
 /// Returns [`TaskCoreError`] when the task path is invalid or cleanup fails.
 pub async fn cleanup_task_temp_dir_for_task_in_root(temp_root: &str, task_id: i64) -> Result<()> {
     tracing::debug!(task_id, "cleaning background task temp dir in root");
-    cleanup_temp_dir(&aster_forge_utils::paths::task_temp_dir(temp_root, task_id)).await;
+    cleanup_temp_dir(task_temp_dir(temp_root, task_id)).await;
     Ok(())
 }
 
@@ -86,11 +86,13 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use aster_forge_utils::fs::cleanup_temp_dir;
+
     use crate::TaskLease;
 
     use super::{
-        cleanup_runtime_temp_root, cleanup_task_temp_dir_for_lease_in_root,
-        cleanup_task_temp_dir_for_task_in_root, cleanup_temp_dir, prepare_task_temp_dir_in_root,
+        cleanup_task_temp_dir_for_lease_in_root, cleanup_task_temp_dir_for_task_in_root,
+        prepare_task_temp_dir_in_root, task_temp_dir, task_token_temp_dir,
     };
 
     static TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -103,27 +105,25 @@ mod tests {
         ))
     }
 
-    #[tokio::test]
-    async fn cleanup_temp_dir_removes_directory_tree() {
-        let path = unique_temp_path("cleanup");
-        let nested = path.join("nested");
-        tokio::fs::create_dir_all(&nested).await.unwrap();
-        tokio::fs::write(nested.join("payload.txt"), b"temporary")
-            .await
-            .unwrap();
-
-        cleanup_temp_dir(path.to_str().unwrap()).await;
-
-        assert!(!path.exists());
+    fn assert_no_double_slash(path: &str) {
+        assert!(
+            !path.contains("//"),
+            "path should not contain double slashes: {path}"
+        );
     }
 
-    #[tokio::test]
-    async fn cleanup_temp_dir_tolerates_missing_directory() {
-        let path = unique_temp_path("missing-cleanup");
+    #[test]
+    fn task_temp_dir_does_not_emit_double_slashes() {
+        let dir = task_temp_dir("data/.tmp///", 42);
+        assert_eq!(dir, "data/.tmp/tasks/42");
+        assert_no_double_slash(&dir);
+    }
 
-        cleanup_temp_dir(path.to_str().unwrap()).await;
-
-        assert!(!path.exists());
+    #[test]
+    fn task_token_temp_dir_nests_under_task_root() {
+        let path = task_token_temp_dir("data/.tmp///", TaskLease::new(42, 7));
+        assert_eq!(path, "data/.tmp/tasks/42/7");
+        assert_no_double_slash(&path);
     }
 
     #[tokio::test]
@@ -135,15 +135,16 @@ mod tests {
             .await
             .expect("task temp dir should be prepared");
 
+        assert_eq!(prepared, task_token_temp_dir(root.to_str().unwrap(), lease));
         assert!(PathBuf::from(&prepared).is_dir());
-        cleanup_temp_dir(root.to_str().unwrap()).await;
+        cleanup_temp_dir(&root).await;
     }
 
     #[tokio::test]
     async fn cleanup_task_temp_dir_for_lease_removes_only_token_dir() {
         let root = unique_temp_path("lease-cleanup");
         let lease = TaskLease::new(42, 7);
-        let keep = aster_forge_utils::paths::task_token_temp_dir(root.to_str().unwrap(), 42, 8);
+        let keep = task_token_temp_dir(root.to_str().unwrap(), TaskLease::new(42, 8));
         let remove = prepare_task_temp_dir_in_root(root.to_str().unwrap(), lease)
             .await
             .expect("task temp dir should be prepared");
@@ -155,7 +156,7 @@ mod tests {
 
         assert!(!PathBuf::from(remove).exists());
         assert!(PathBuf::from(&keep).is_dir());
-        cleanup_temp_dir(root.to_str().unwrap()).await;
+        cleanup_temp_dir(&root).await;
     }
 
     #[tokio::test]
@@ -170,28 +171,7 @@ mod tests {
             .await
             .expect("task cleanup should succeed");
 
-        assert!(
-            !PathBuf::from(aster_forge_utils::paths::task_temp_dir(
-                root.to_str().unwrap(),
-                42
-            ))
-            .exists()
-        );
-        cleanup_temp_dir(root.to_str().unwrap()).await;
-    }
-
-    #[tokio::test]
-    async fn cleanup_runtime_temp_root_removes_runtime_namespace_only() {
-        let root = unique_temp_path("runtime-cleanup");
-        let runtime = aster_forge_utils::paths::runtime_temp_dir(root.to_str().unwrap());
-        let keep = root.join("tasks");
-        tokio::fs::create_dir_all(&runtime).await.unwrap();
-        tokio::fs::create_dir_all(&keep).await.unwrap();
-
-        cleanup_runtime_temp_root(root.to_str().unwrap()).await;
-
-        assert!(!PathBuf::from(runtime).exists());
-        assert!(keep.is_dir());
-        cleanup_temp_dir(root.to_str().unwrap()).await;
+        assert!(!PathBuf::from(task_temp_dir(root.to_str().unwrap(), 42)).exists());
+        cleanup_temp_dir(&root).await;
     }
 }

@@ -427,12 +427,6 @@ pub fn render_placeholders(template: &str, values: &[(&'static str, String)]) ->
     rendered
 }
 
-/// Escapes text for insertion into HTML templates.
-#[must_use]
-pub fn escape_html(value: &str) -> String {
-    aster_forge_utils::html::escape_html(value)
-}
-
 /// Converts simple HTML email content into a plain-text fallback.
 #[must_use]
 pub fn html_to_text(html: &str) -> String {
@@ -615,9 +609,10 @@ mod tests {
     use super::{
         MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition,
         MailTemplateRegistry, MailTemplateRegistryError, TemplatePlaceholderSet,
-        TemplateVariableSpec, escape_html, html_to_text, render_placeholders, render_template,
+        TemplateVariableSpec, html_to_text, render_placeholders, render_template,
     };
     use crate::MailTemplateCode;
+    use aster_forge_utils::html::escape_html;
 
     const WELCOME: MailTemplateCode = MailTemplateCode::new("welcome");
     const PASSWORD_RESET: MailTemplateCode = MailTemplateCode::new("password_reset");

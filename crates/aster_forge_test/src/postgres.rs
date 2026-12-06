@@ -9,7 +9,7 @@ use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use testcontainers::core::{ContainerAsync, ContainerRequest, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
+use testcontainers::{GenericImage, ImageExt, runners::AsyncRunner};
 
 const POSTGRES_TEST_SHM_SIZE_BYTES: u64 = 1024 * 1024 * 1024;
 const POSTGRES_CONTAINER_SERVICE: &str = "postgres-shm-1g";
@@ -45,6 +45,7 @@ impl PostgresTestContainer {
     /// Panics when shared state, container startup, port discovery, readiness, stale-database
     /// cleanup, or connection shutdown fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
+        crate::reap::reap_orphaned_containers(suite).await;
         let lock = ContainerStateLock::acquire(suite, "postgres");
         let mut state = lock.load();
         let stale_resources = state.prune_stale_during_current_execution();
@@ -312,10 +313,11 @@ async fn start_postgres_container_with_retry(
 }
 
 fn postgres_container_request(suite: &TestContainerSuite) -> ContainerRequest<GenericImage> {
-    GenericImage::new("postgres", "16")
-        .with_exposed_port(IntoContainerPort::tcp(5432))
-        .with_container_name(suite.container_name(POSTGRES_CONTAINER_SERVICE))
-        .with_reuse(ReuseDirective::Always)
+    suite
+        .reusable_container(
+            GenericImage::new("postgres", "16").with_exposed_port(IntoContainerPort::tcp(5432)),
+            POSTGRES_CONTAINER_SERVICE,
+        )
         .with_shm_size(POSTGRES_TEST_SHM_SIZE_BYTES)
         .with_env_var("POSTGRES_USER", "postgres")
         .with_env_var("POSTGRES_PASSWORD", "postgres")

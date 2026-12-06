@@ -1056,6 +1056,33 @@ cutover: stop old instances before the new one migrates. (#139)
   `retry::is_retryable_sea_orm_error` retried it, `DbError::from` made it the non-retryable
   `DbError::DatabaseOperation`. It is now `DbError::DatabaseConnection` (retryable), also from
   `transaction::begin` and `transaction::rollback`.
+- **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,
+  #183)** — no behaviour change, only paths. Removed, with their replacements:
+  - `aster_forge_utils::paths::temp_file_path(temp_dir, name)` →
+    `aster_forge_utils::paths::join_path(temp_dir, name)`: it was a one-line alias.
+  - `aster_forge_utils::paths::render_runtime_relative_path` is no longer public (it is
+    `pub(crate)`, used only by `resolve_config_relative_path`); no replacement is needed.
+  - `aster_forge_utils::paths::upload_temp_dir`, `upload_chunk_path` and
+    `upload_assembled_path`: removed without replacement. They encoded one product's
+    multipart-upload layout; the product builds it with `aster_forge_utils::paths::join_path`.
+  - `aster_forge_utils::paths::task_temp_dir(temp_root, task_id)` →
+    `aster_forge_tasks::task_temp_dir(temp_root, task_id)`, and
+    `aster_forge_utils::paths::task_token_temp_dir(temp_root, task_id, processing_token)` →
+    `aster_forge_tasks::task_token_temp_dir(temp_root, lease: TaskLease)`. The task temp layout
+    now lives next to the prepare/cleanup helpers in `aster_forge_tasks`.
+  - `aster_forge_tasks::cleanup_temp_dir` → `aster_forge_utils::fs::cleanup_temp_dir`, and
+    `aster_forge_tasks::cleanup_runtime_temp_root` →
+    `aster_forge_utils::fs::cleanup_runtime_temp_root`.
+  - `aster_forge_mail::escape_html` (`template::escape_html`) →
+    `aster_forge_utils::html::escape_html`.
+  - The module `aster_forge_config::avatar` is removed: `DEFAULT_GRAVATAR_BASE_URL`,
+    `normalize_gravatar_base_url_config_value` and `gravatar_base_url_or_default` →
+    `aster_forge_utils::avatar::{DEFAULT_GRAVATAR_BASE_URL,
+    normalize_gravatar_base_url_config_value, gravatar_base_url_or_default}`.
+    `normalize_gravatar_base_url_config_value` now returns `UtilsError::InvalidValue` (same
+    message) instead of `ConfigCoreError::InvalidValue`; the product maps it where it registers
+    its config key, as it already does for
+    `aster_forge_utils::url::normalize_public_site_origins_config_value`.
 - **No direct system clock reads: `Clock` in tasks, runtime, config and audit, and a clippy ban
   on `Utc::now`, `Local::now` and `SystemTime::now` (breaking, #273)** — tasks, runtime and
   config still read the system clock directly, and a few unique names came from it:
@@ -2135,6 +2162,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **Test containers of a deleted checkout are removed (breaking for `aster_forge_test`, #298)**
+  — every reusable suite container now records its checkout directory and suite in the
+  `com.astercosm.forge.test.checkout` and `com.astercosm.forge.test.suite` labels, and each
+  shared container's `start` first removes, with their anonymous volumes, the labelled
+  `aster-test-*` containers whose checkout no longer exists (one Docker list call; containers
+  without the label, checkouts that exist or can't be checked are never touched; concurrent
+  suites treat an already removed container as removed). Deleted worktrees used to leave their
+  containers running until the Docker VM ran out of memory (#288). New:
+  `TestContainerSuite::reusable_container` (name, reuse and labels for a product's own image),
+  `TestContainerSuite::checkout` and `reap::reap_orphaned_containers`. Migration: remove the
+  unlabelled containers of older versions once with the command in the `aster_forge_test`
+  documentation; until then `start` panics in a checkout that still has one, naming it, because
+  its labelled replacement needs the same name.
 - **Scheduled tasks are identified by a validated `ScheduledTaskKey` with an unambiguous id
   (breaking, #223)** — the persisted id was `format!("{namespace}:{task_name}")` over two
   unchecked strings, so `("a:b", "c")` and `("a", "b:c")` shared one row, and an over-long

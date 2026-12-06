@@ -137,8 +137,8 @@ pub use store::{
     ScheduledTaskStoreError,
 };
 pub use temp::{
-    cleanup_runtime_temp_root, cleanup_task_temp_dir_for_lease_in_root,
-    cleanup_task_temp_dir_for_task_in_root, cleanup_temp_dir, prepare_task_temp_dir_in_root,
+    cleanup_task_temp_dir_for_lease_in_root, cleanup_task_temp_dir_for_task_in_root,
+    prepare_task_temp_dir_in_root, task_temp_dir, task_token_temp_dir,
 };
 #[cfg(feature = "runtime")]
 pub use wakeup::TaskWakeup;
