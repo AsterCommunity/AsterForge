@@ -4,13 +4,6 @@
 
 use aster_forge_db_migration::MigrationLockOptions;
 use aster_forge_test::temp::{TestTempDir, sqlite_database_url};
-#[cfg(feature = "database-container-tests")]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-#[cfg(feature = "database-container-tests")]
-use aster_forge_utils::time::Clock;
-#[cfg(feature = "database-container-tests")]
-use chrono::{DateTime, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection};
 #[cfg(feature = "database-container-tests")]
 use sea_orm::{ConnectionTrait as _, Statement};
@@ -196,51 +189,4 @@ impl MigratorTrait for NoProduct {
 
 pub fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-auth-test")
-}
-
-/// A store clock for lock-wait tests, on the one `Clock` trait (#219): it reads `while_held`
-/// until [`Self::release`] and `after` (whole Unix seconds) from then on, so the time a store
-/// records shows which side of the lock it read the clock on. It counts reads made before the
-/// release (a store that reads after its lock makes none while another transaction holds the
-/// lock).
-#[cfg(feature = "database-container-tests")]
-pub struct LockAwareClock {
-    while_held: i64,
-    after: i64,
-    held: AtomicBool,
-    reads_while_held: AtomicUsize,
-}
-
-#[cfg(feature = "database-container-tests")]
-impl LockAwareClock {
-    pub fn new(while_held: i64, after: i64) -> Self {
-        Self {
-            while_held,
-            after,
-            held: AtomicBool::new(true),
-            reads_while_held: AtomicUsize::new(0),
-        }
-    }
-
-    /// The lock is released: reads return `after` from now on.
-    pub fn release(&self) {
-        self.held.store(false, Ordering::SeqCst);
-    }
-
-    pub fn reads_while_held(&self) -> usize {
-        self.reads_while_held.load(Ordering::SeqCst)
-    }
-}
-
-#[cfg(feature = "database-container-tests")]
-impl Clock for LockAwareClock {
-    fn now(&self) -> DateTime<Utc> {
-        let seconds = if self.held.load(Ordering::SeqCst) {
-            self.reads_while_held.fetch_add(1, Ordering::SeqCst);
-            self.while_held
-        } else {
-            self.after
-        };
-        DateTime::from_timestamp(seconds, 0).unwrap_or(DateTime::<Utc>::MIN_UTC)
-    }
 }

@@ -2,8 +2,9 @@
 //!
 //! This crate contains framework-neutral `SeaORM` helpers: connection setup, retry policy, offset
 //! pagination, full-text search query helpers, whitelisted sorting, transaction wrappers with
-//! outcome-aware side effects and read snapshots, backend-aware row locking, and the per-backend
-//! bind-parameter limit that batch statements are split by.
+//! outcome-aware side effects and read snapshots, backend-aware row locking with the lock
+//! witnesses a store's clock reads after (`lock`, `clock`), and the per-backend bind-parameter
+//! limit that batch statements are split by.
 //! Product migrations, entities, and repository-specific query logic intentionally remain outside
 //! this crate.
 #![cfg_attr(
@@ -32,6 +33,7 @@ compile_error!(
 );
 
 pub mod bind_limit;
+pub mod clock;
 pub mod connection;
 
 #[cfg(any(test, feature = "test-support"))]

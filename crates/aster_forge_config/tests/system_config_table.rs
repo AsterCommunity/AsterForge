@@ -21,6 +21,9 @@
 mod adoption;
 mod common;
 #[cfg(feature = "database-container-tests")]
+#[path = "system_config_table/inserted_rows.rs"]
+mod inserted_rows;
+#[cfg(feature = "database-container-tests")]
 #[path = "system_config_table/interleavings.rs"]
 mod interleavings;
 
@@ -1662,6 +1665,7 @@ async fn sqlite_system_config_table() {
 async fn postgres_system_config_table() {
     every_scenario(Backend::Postgres).await;
     interleavings::interleavings(Backend::Postgres).await;
+    inserted_rows::inserted_rows(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -1669,6 +1673,7 @@ async fn postgres_system_config_table() {
 async fn mysql_system_config_table() {
     every_scenario(Backend::MySql).await;
     interleavings::interleavings(Backend::MySql).await;
+    inserted_rows::inserted_rows(Backend::MySql).await;
 }
 
 /// The store's domain is the set's: the one constant.

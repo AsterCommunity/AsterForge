@@ -10,17 +10,16 @@
 
 use aster_forge_auth::AuthTxn;
 use aster_forge_auth::stage::Identity;
-use aster_forge_db::lock::LockingSelect as _;
+use aster_forge_db::lock::{LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
-use aster_forge_utils::time::Clock;
-use chrono::DateTime;
-use sea_orm::sea_query::{Expr, OnConflict};
-use sea_orm::{ColumnTrait as _, EntityTrait as _, NotSet, QueryFilter as _, Set, TryInsertResult};
+use chrono::{DateTime, TimeDelta};
+use sea_orm::sea_query::Expr;
+use sea_orm::{ColumnTrait as _, EntityTrait as _, NotSet, QueryFilter as _, Set};
 
 use super::super::types::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::super::{
-    ExternalAuthField, ExternalAuthStoreError, Result, check_text, database, identity, read_clock,
+    ExternalAuthField, ExternalAuthStoreError, Result, check_text, database, identity,
 };
 use super::{ExternalIdentity, ExternalIdentityStore};
 
@@ -100,22 +99,24 @@ pub(crate) enum SignIn {
 impl ExternalIdentityStore {
     /// Links `new` to the account the transaction holds.
     ///
-    /// One `INSERT … ON CONFLICT DO NOTHING` (`ON DUPLICATE KEY UPDATE id = id` on `MySQL`) on all
-    /// three unique keys. When it inserted, the clock is read and the link time recorded; when a
-    /// key was taken, each key is read back with a lock to name the owner (never inferred from
-    /// affected-row counts, which differ by backend). A concurrent link of the same key waits for
-    /// the other transaction and then finds its row.
+    /// One insert that writes nothing when a key is taken ([`insert_locked`]:
+    /// `INSERT … ON CONFLICT DO NOTHING`, `ON DUPLICATE KEY UPDATE id = id` on `MySQL`) on all
+    /// three unique keys. When it inserted, the clock is read and the link time recorded
+    /// ([`aster_forge_db::lock::Inserted::stamp`]); when a key was taken, each key is read back
+    /// with a lock to name the owner (never inferred from affected-row counts, which differ by
+    /// backend). A concurrent link of the same key waits for the other transaction and then finds
+    /// its row.
     ///
     /// # Errors
     ///
     /// [`ExternalAuthStoreError::InvalidEntry`] for a snapshot over 255 bytes or with a control
-    /// character (nothing written); [`ExternalAuthStoreError::Clock`];
-    /// [`ExternalAuthStoreError::Database`], which is classified retryable when the row that took
-    /// a key was gone by the read-back. Return it from the callback so the transaction rolls back.
+    /// character (nothing written); [`ExternalAuthStoreError::AfterInsert`] once the row was
+    /// written; [`ExternalAuthStoreError::Database`], which is classified retryable when the row
+    /// that took a key was gone by the read-back. Return it from the callback so the transaction
+    /// rolls back.
     pub(crate) async fn link_in(
         &self,
         txn: &AuthTxn<'_, Identity>,
-        clock: &dyn Clock,
         new: NewIdentity<'_>,
     ) -> Result<LinkOutcome> {
         new.profile.check()?;
@@ -135,31 +136,25 @@ impl ExternalIdentityStore {
             last_login_at: Set(None),
         };
         // No conflict target: a taken key of any of the three unique indexes inserts nothing.
-        let inserted = identity::Entity::insert(row)
-            .on_conflict(
-                OnConflict::new()
-                    .do_nothing_on([identity::Column::Id])
-                    .to_owned(),
-            )
-            .try_insert()
-            .exec(db)
-            .await
-            .map_err(database)?;
+        let inserted = insert_locked(db, row).await.map_err(database)?;
         aster_forge_db::pause_point!("external_auth_identities.link.inserted");
-        let TryInsertResult::Inserted(result) = inserted else {
+        let Some(inserted) = inserted else {
             return taken(db, account, new).await;
         };
-        let now = read_clock(clock)?;
-        identity::Entity::update_many()
-            .col_expr(identity::Column::CreatedAt, Expr::value(now))
-            .col_expr(identity::Column::UpdatedAt, Expr::value(now))
-            .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
-            .filter(identity::Column::Id.eq(result.last_insert_id))
-            .exec(db)
+        let id = *inserted.key();
+        let [now, _, _] = inserted
+            .stamp(
+                &self.clock,
+                [
+                    (identity::Column::CreatedAt, TimeDelta::zero()),
+                    (identity::Column::UpdatedAt, TimeDelta::zero()),
+                    (identity::Column::LastLoginAt, TimeDelta::zero()),
+                ],
+            )
             .await
-            .map_err(database)?;
+            .map_err(ExternalAuthStoreError::AfterInsert)?;
         Ok(LinkOutcome::Linked(ExternalIdentity {
-            id: super::IdentityId::new(result.last_insert_id),
+            id: super::IdentityId::new(id),
             account: txn.account(),
             provider: new.provider,
             namespace: new.namespace.clone(),
@@ -185,7 +180,6 @@ impl ExternalIdentityStore {
     pub(crate) async fn sign_in_in<H>(
         &self,
         txn: &AuthTxn<'_, Identity, H>,
-        clock: &dyn Clock,
         found: &ExternalIdentity,
         provider: ProviderId,
         profile: ProfileSnapshot<'_>,
@@ -203,13 +197,17 @@ impl ExternalIdentityStore {
         // Ids are never reused (sequences, `AUTOINCREMENT`; the legacy import moves the sequence
         // past the ids it keeps) and no write changes a row's account or key: the row with the
         // found id is the identity as found, or it is gone.
-        let Some(row) = row else {
+        let LockedOne::Found(row) = row else {
             return Ok(SignIn::NotLinked);
         };
-        if row.provider_id != provider.get() {
+        if row.row().provider_id != provider.get() {
             return Ok(SignIn::ProviderMismatch);
         }
-        let now = read_clock(clock)?;
+        let now = self
+            .clock
+            .now(&row)
+            .map_err(|_| ExternalAuthStoreError::Clock)?;
+        let row = row.into_row();
         let mut update = identity::Entity::update_many()
             .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
             .col_expr(identity::Column::UpdatedAt, Expr::value(now));
@@ -238,7 +236,8 @@ async fn taken(db: &impl InTransaction, account: i64, new: NewIdentity<'_>) -> R
         .one_for_update(db)
         .await
         .map_err(database)?;
-    if let Some(row) = by_identity {
+    if let LockedOne::Found(row) = by_identity {
+        let row = row.into_row();
         return Ok(
             if row.account_id == account && row.provider_id == new.provider.get() {
                 LinkOutcome::AlreadyThisAccount(ExternalIdentity::from(row))
@@ -253,7 +252,7 @@ async fn taken(db: &impl InTransaction, account: i64, new: NewIdentity<'_>) -> R
         .one_for_update(db)
         .await
         .map_err(database)?;
-    if by_provider_subject.is_some() {
+    if matches!(by_provider_subject, LockedOne::Found(_)) {
         return Ok(LinkOutcome::IdentityTaken);
     }
     let by_slot = identity::Entity::find()
@@ -262,7 +261,7 @@ async fn taken(db: &impl InTransaction, account: i64, new: NewIdentity<'_>) -> R
         .one_for_update(db)
         .await
         .map_err(database)?;
-    if by_slot.is_some() {
+    if matches!(by_slot, LockedOne::Found(_)) {
         return Ok(LinkOutcome::ProviderSlotTaken);
     }
     // A key was taken when the insert ran and is free now: its row was deleted in between. The

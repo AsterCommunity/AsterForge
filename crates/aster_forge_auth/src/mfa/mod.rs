@@ -39,7 +39,7 @@
 //!     let flow = auth.account_locked(account).advance::<Flow>();
 //!     lock_login_flow(flow.transaction(), &flow_token).await?; // the product's flow row
 //!     let mfa = flow.advance::<Mfa>();
-//!     let outcome = store.verify_totp_in(&mfa, &login_budget, &SystemClock, &code).await?;
+//!     let outcome = store.verify_totp_in(&mfa, &login_budget, &code).await?;
 //!     if outcome == SecondFactorOutcome::Accepted {
 //!         consume_login_flow(mfa.transaction(), &flow_token).await?;
 //!     }

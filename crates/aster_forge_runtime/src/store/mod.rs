@@ -16,11 +16,13 @@
 //! rejects the transaction when its [`RuntimeLeaseFence`] has been superseded, which is how
 //! destructive leased tasks guard their writes against a stalled former leader.
 
-use aster_forge_db::lock::LockingSelect;
+use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::lock::{LockedOne, LockingSelect};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set, sea_query::Expr,
@@ -46,6 +48,10 @@ pub enum RuntimeLeaseStoreError {
     /// retire the lease id (all its holders stopped) before it can be reused.
     #[error("runtime lease generation is exhausted")]
     GenerationExhausted,
+    /// The store's clock reads a time no backend stores
+    /// ([`aster_forge_utils::time::stored_now`]; [`RuntimeLeaseDbStore::current_holder`] only).
+    #[error("the runtime lease store's clock reads an unstorable time")]
+    Clock(#[source] TimestampProblem),
     /// A database operation failed. The driver's text stays in the source, with Forge's
     /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
     #[error("the runtime lease database operation failed")]
@@ -95,6 +101,8 @@ pub enum RuntimeLeaseStoreError {
 #[derive(Clone, Debug)]
 pub struct RuntimeLeaseDbStore {
     db: DatabaseConnection,
+    /// Read by [`Self::current_holder`] only; the lease writes take the supervisor's `now`.
+    clock: StoreClock,
 }
 
 impl ForgeStore for RuntimeLeaseDbStore {
@@ -106,9 +114,8 @@ impl ForgeStore for RuntimeLeaseDbStore {
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
-        Self {
-            db: proof.into_connection(),
-        }
+        let (db, clock) = proof.into_parts();
+        Self { db, clock }
     }
 }
 
@@ -149,6 +156,10 @@ impl RuntimeLeaseDbStore {
             .one_for_update(txn)
             .await
             .map_err(DbError::from)?;
+        let current = match current {
+            LockedOne::Found(row) => Some(row.into_row()),
+            LockedOne::Absent => None,
+        };
         match current {
             Some(row)
                 if row.owner_id == fence.owner_id.as_str()
@@ -163,7 +174,8 @@ impl RuntimeLeaseDbStore {
         }
     }
 
-    /// Who holds the lease `lease_id` at `now`: its owner, the generation of
+    /// Who holds the lease `lease_id` now, by the store's clock (the one set on
+    /// the `ForgeReady` it was connected from): its owner, the generation of
     /// that owner's acquisition and the stored expiry.
     ///
     /// - `None` when no row exists (the lease was never acquired).
@@ -182,18 +194,21 @@ impl RuntimeLeaseDbStore {
     /// fence. Its answer can be stale as soon as it returns (a takeover or
     /// release may land right after), so it serves discovery (which instance to
     /// route to) and never guards a write; guarded writes call
-    /// [`check_fence_in`](Self::check_fence_in) with their own fence. `now` is
-    /// the caller's clock, like the other store methods'.
+    /// [`check_fence_in`](Self::check_fence_in) with their own fence. The
+    /// reading is taken first and waits for nothing (`WaitBound::NoLock`).
     ///
     /// # Errors
     ///
-    /// Returns [`RuntimeLeaseStoreError::Database`] when the row cannot be read.
+    /// Returns [`RuntimeLeaseStoreError::Clock`] for an unstorable reading and
+    /// [`RuntimeLeaseStoreError::Database`] when the row cannot be read.
     pub async fn current_holder(
         &self,
         lease_id: &str,
-        now: DateTime<Utc>,
     ) -> Result<Option<RuntimeLeaseOwner>, RuntimeLeaseStoreError> {
-        let now = stored_timestamp(now);
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(RuntimeLeaseStoreError::Clock)?;
         let row = Entity::find_by_id(lease_id.to_owned())
             .one(&self.db)
             .await

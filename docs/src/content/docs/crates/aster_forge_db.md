@@ -643,27 +643,74 @@ let page = transaction::with_read_snapshot(handles.reader(), async |snapshot| {
 - 快照保证只读查询的结果对应某一个已提交状态，不保证响应发出时仍是最新状态。回调若先写入再读取（SQLite 允许），
   会读到自己尚未提交的写入；结束时的 rollback 撤销的是数据库里的写入，不会从回调返回值里移除它，所以快照内只做读取。
 
-### 加锁读取
+### 加锁读取与锁见证
 
-模块：`lock`（`LockingSelect`）
+模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`insert_locked`、`ensure_locked`、`touch_one_for_update`）
 
 写入的前置条件（存在性、归属、状态、唯一性）要在写事务内加锁读取并复查。`LockingSelect` 按后端选择写法，
-调用点不再 `match` 后端：
+调用点不再 `match` 后端；它只接受 `&impl InTransaction`（#256），在连接池上调用编译不过：
 
 ```rust
-use aster_forge_db::lock::LockingSelect;
+use aster_forge_db::lock::{LockedOne, LockingSelect};
 
-let user = user::Entity::find_by_id(id).one_for_update(txn).await?;
+let LockedOne::Found(user) = user::Entity::find_by_id(id).one_for_update(txn).await? else {
+    return Err(NotFound); // 没有匹配的行：什么也没锁住
+};
 let rows = item::Entity::find().filter(item::Column::OwnerId.eq(owner)).all_for_update(txn).await?;
+let owner = user.row(); // 或 user.into_row()
 ```
 
 - PostgreSQL/MySQL 生成 `SELECT ... FOR UPDATE`。SQLite 没有行锁，查询保持原样：Forge 的 SQLite
   写事务从 BEGIN 起持有数据库写锁（`BEGIN IMMEDIATE`，见[事务](#事务)），与同一文件上的所有其他写者互斥，
   包括其他写池和其他进程。
-- 只在写事务上调用。SQLite 下它本身不加锁，互斥来自写事务在 BEGIN 时拿到的写锁；在只读句柄或读快照里加锁读取
-  什么也保护不了。
+- 只在写事务上调用。SQLite 下它本身不加锁，互斥来自写事务在 BEGIN 时拿到的写锁；在读快照里加锁读取什么也保护不了。
+  事务的类型不记录它怎样开始：写事务一律经 `transaction` 开始（共享 clippy 清单禁止 `TransactionTrait::begin`）；
+  `_in` 方法收到的调用方事务可能以 `DEFERRED` 开始时，用 `touch_one_for_update`（SQLite 上先做一次不改值的 `UPDATE`
+  拿写锁，再读）。
 - 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。需要自己组装查询时用
   `for_update_on(backend)`。
+
+**锁见证（#286）**：加锁语句的结果是借用事务的见证，不能从连接池构造，也不能活过事务：
+
+| 见证 | 来源 | 是否 `Held` |
+| --- | --- | --- |
+| `Locked<'t, M>` | `one_for_update` 找到的行（`LockedOne::Found`）、`all_for_update` 的每一行、`touch_one_for_update` | 是 |
+| `LockedOne::Absent` | 没有匹配的行 | 否：PostgreSQL 上 `FOR UPDATE` 没匹配就什么也没锁 |
+| `Locked<'t, M>`（ensure） | `ensure_locked(txn, placeholder, [key 列])`：`INSERT … ON CONFLICT (key) DO UPDATE SET key₀ = 表.key₀`（不改值），插入占位行或碰一下已有行，再按 key 加锁读出这一行；占位行占了别的行的另一个唯一键时在所有后端都报错，不改任何行（MySQL 的 `ON DUPLICATE KEY` 匹配任意唯一键，所以不能写 `key₀ = VALUES(key₀)`，那会把别的行改成占位行的 key） | 是 |
+| `Inserted<'t, E>` | `insert_locked(txn, row)`：写入成功的行（插入持有该行的锁直到事务结束）；`None` 表示某个唯一键已被占用，什么也没写，事务可以继续 | 否：只能经 `Inserted::stamp` 读时钟 |
+
+`insert_locked` 不让被占用的键中止事务：PostgreSQL 和 SQLite 用 `ON CONFLICT DO NOTHING`；MySQL 上生成主键的表用
+`ON DUPLICATE KEY UPDATE id = id` 加生成的 id（0 表示冲突，冲突行被排他锁住），给定主键的表用普通 `INSERT`，
+重复键错误只回滚这条语句。不用 `ON DUPLICATE KEY UPDATE` 判断给定主键的表：sqlx 设置了 `CLIENT_FOUND_ROWS`，
+插入和未改值的匹配影响行数都是 1。给定主键的表在 MySQL 上冲突时留下 InnoDB 的**共享**锁，之后不要再对那一行加锁，
+并发调用方会各自等待升级而死锁。
+
+`Inserted::stamp(&clock, [(列, 偏移); N])` 在插入之后读一次时钟，把每列设为读数加偏移（`TimeDelta::zero()`
+是读数本身，有效期是过期时间），一条 `UPDATE`，返回写入的值。`Inserted` 持有插入它的那个事务，`UPDATE` 就在那里执行：
+调用方没有事务可选，别的事务或别的数据库里同键的行不会被改写（传另一个事务的写法不能编译）。失败是它自己的 `StampError`
+（`Clock(TimestampProblem)`、`Database(DbError)`、`RowGone`：事务在插入和 stamp 之间删掉了这行或改了它的键）：
+**行已经写入**，调用方必须回滚；被提交的行
+保留插入时的占位时间（Unix epoch），已过期。领域错误把它包成一个变体（`ExternalAuthStoreError::AfterInsert`、
+`SystemConfigStoreError::AfterInsert`），不能冒充「什么也没写」的变体。
+
+### Store 的时钟：`StoreClock`
+
+模块：`clock`（`StoreClock`、`WaitBound`；`test-support` 下另有 `LockAwareClock`）
+
+store 方法先加锁、再检查时间（过期、冷却、claim 截止时间）时，时钟必须在锁之后读（D1）：锁之前的读数漏掉了等锁的时间，
+插入会记下过时的时间而少活一段，消费会拿过时的 `now` 比较并接受等待期间已过期的行。这条规则写在类型里：
+
+- store 只持有 `StoreClock`，它没有公开构造函数、没有 `Deref`、也没有取出内部时钟的方法；只能读：
+  - `now(&held)`：需要一个 `Held` 见证（`Locked`，来自加锁读或 `ensure_locked`），即已持有的锁；
+  - `Inserted::stamp`：插入行的那次读取；
+  - `now_unlocked(WaitBound)`：没有锁在前的读取（普通读、清理、单条带条件的更新、提交之后），`WaitBound` 在代码里写明
+    之后的语句可能等什么：`NoLock`，或 `RowLocksOf("…")`（读数可能比写入早那段等待，比较要在这种过时下仍然正确，
+    例如清理只删按读数已过期的行）。
+- 读数是存储形式（`aster_forge_utils::time::stored_now`：微秒、在三种后端都能存的范围内、不早于 Unix epoch），
+  失败返回 `TimestampProblem`，store 映射成自己的 `Clock` 错误。
+- 产品自己的时钟读取不受影响：产品从不持有 `StoreClock`。
+
+把读取挪到锁之前就编译不过：`clock.now()` 少参数（E0061），`clock.now(txn)` 不是 `Held`（E0277）。
 
 ### Clippy 禁用清单
 
@@ -725,6 +772,10 @@ store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在
 - `S::connect(&ready)` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
   不在就返回 `StoreNotReady`，点名 store、它的领域和缺少的表或列（启动时就失败）。所以持有 store 就证明它的表检查过，
   store 的方法不再检查 schema，也没有“已验证”标志位。
+- `ForgeReady` 还带着所有 store 共用的时钟（#286）：默认 `SystemClock`，`ready.with_clock(Arc<dyn Clock>)` 换成产品
+  自己的时钟或测试的 `ManualClock`（在连接任何 store 之前设一次；`ForgeReady` 可以 clone，clone 保留当时的时钟）。
+  `assemble` 收到的 `Verified<Self>` 经 `into_parts()` 交出 `(DatabaseConnection, StoreClock)`；不读时间的 store
+  丢掉时钟（`let (db, _clock) = proof.into_parts();`），读时间的 store 只经 `StoreClock` 读，方法不再接收时钟参数。
 
 ```rust
 // 纯运行时消费方：
@@ -792,6 +843,11 @@ let others = OtherDbStore::connect(&ready)?;
   只给这次测试命令设置 `ASTER_FORGE_ALLOW_TEST_SUPPORT_IN_RELEASE=1`。
 - 读快照与加锁读取在 PostgreSQL/MySQL 上用 `database-container-tests` 真实验证：快照看不到并发提交，
   `FOR UPDATE` 阻塞并发写者，SERIALIZABLE 下提交时的 `40001` 被识别为已回滚。
+- 锁见证在三种后端上由 `tests/lock_witness.rs`（集合 `lock-witness`）验证：被占用的主键和次级唯一键都返回 `None` 且事务
+  继续，给定主键和生成主键的表都覆盖（MySQL 的 `CLIENT_FOUND_ROWS` 陷阱），未提交的插入、ensure 的行和加锁读到的行都让
+  另一个事务等到锁超时。
+- 领域 store 的 D1 交错测试用 `clock::LockAwareClock`（`test-support`）：锁被另一个事务持有时读到 `while_held`、释放后读到
+  `after`，并统计释放前的读取次数；store 应在锁之后读，所以释放前读取为 0、记录的是 `after`。
 
 ## 参考项目
 

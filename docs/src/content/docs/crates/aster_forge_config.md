@@ -376,6 +376,8 @@ system_config_store.ensure_defaults().await?;
 
 store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出来的 store 读 reader。需要和产品数据一起提交的写入只有 `_in` 形式，类型上要求事务。
 
+**时间**（#286）：store 构造时从 `ForgeReady` 得到时钟（`StoreClock`），只在锁之后读。新插入的行（新 key 的 upsert、每个默认值）先以 epoch 作为 `updated_at` 写入，插入持有该行之后再读时钟补上时间（`Inserted::stamp`）：等过另一个事务插入同一 key 的写入，时间记在等待之后；补时间失败返回 `SystemConfigStoreError::AfterInsert`（行已写入，回滚事务）。更新已有行时在 `Locked` 见证之后读时钟，读数不可存返回 `SystemConfigStoreError::Clock`。`ensure_system_value_if_missing` 仍用 `Utc::now()`（#273 处理）。
+
 **写入**。`SystemConfigUpsert { key, value, visibility, sensitivity, updated_by }`：registry 里的 key 按 registry 的元数据写成 system 行，`visibility` 被忽略；其他 key 是 `string` 类型的 custom 行，`visibility` 为 `None` 时保留原值（新行为 `private`）。`sensitivity`（#172 D6）只对 custom key 有效：对 system key 设置返回 `SensitivityOnSystemKey`；只能加不能去，对已敏感的行传 `NotSensitive` 返回 `SensitivityRemoval`，`None` 保留原值（新行为不敏感）。
 
 **锁**（#172 D3）。配置行就是锁的载体：注册开关、签名密钥、并发上限、登录方式这类决策都依赖某个配置值，在同一个事务里先 `lock_key_in` 再按返回的值决策，第二个持锁者会等第一个提交，然后读到它提交的值。PostgreSQL / MySQL 用 `SELECT … FOR UPDATE`；SQLite 没有行锁，Forge 的写事务以 `BEGIN IMMEDIATE` 开始（`aster_forge_db::transaction`），事务从 `BEGIN` 起就持有数据库写锁，另一个写者（本进程或另一个进程）在自己的 `BEGIN` 上按 `busy_timeout` 等待；`lock_key_in` 另外对这一行做一次无变化的 `UPDATE`，不依赖事务怎样开始。等锁超时返回 `SystemConfigStoreError::Database`，其 `database_error_kind()` 是 `LockTimeout`，可重试。行不存在返回 `KeyNotFound`。不另设命名锁原语。所有 `_in` 方法（`lock_key_in`、`upsert_in`、`delete_custom_in`、`rewrite_value_in`）的事务参数是 `txn: &impl aster_forge_db::transaction::InTransaction`：自己持有的事务传 `&txn`，`with_transaction` 回调里传 `txn`。

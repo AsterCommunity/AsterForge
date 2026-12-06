@@ -246,7 +246,12 @@ Unicode segmentation 策略。
 
 ### time
 
-Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 机制都接收 `&dyn Clock`（每次调用传入）或 `Arc<dyn Clock>`（长期持有），不直接调 `Utc::now()`，测试和产品因此都能注入时间。auth（JWT、refresh、登录退避、MFA、验证 token、冷却）、cache（GCRA）、mail（`dispatch_due`）和 external_auth（身份与登录流程表）都用它；各 crate 原来的 `aster_forge_auth::Clock`、`GcraClock`、`MailOutboxClock` 已删除，没有别名。
+Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 机制都经 `Clock` 读时间，不直接调 `Utc::now()`，测试和产品因此都能注入时间。按拿到时钟的方式分两类：
+
+- **store**（auth 的 MFA、验证 token、冷却，mail 的 `dispatch_due`，external_auth 的身份与登录流程表，config，runtime 租约）：方法不接收时钟参数。产品在 `ForgeReady::with_clock(Arc<dyn Clock>)` 设一次（默认 `SystemClock`），store 构造时经 `Verified::into_parts()` 拿到 `aster_forge_db::clock::StoreClock`，只能凭锁见证读，或无锁读时写明 `WaitBound`（#286）。
+- **其余机制**仍直接接收时钟：auth 的 JWT、refresh、登录退避在构造时持有 `Arc<dyn Clock>`；cache 的 GCRA（`GcraLimiter::with_clock(Arc<dyn Clock>)`，后端的 GCRA 操作每次调用传 `&dyn Clock`）。
+
+各 crate 原来的 `aster_forge_auth::Clock`、`GcraClock`、`MailOutboxClock` 已删除，没有别名。
 
 主要 API：
 
@@ -254,7 +259,7 @@ Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 
 - `SystemClock`：读系统时钟，生产传它。系统时间超出 chrono 范围时饱和到 `MIN_UTC`/`MAX_UTC`；早于 1970 的时间照实返回，不会像 `Utc::now()` 那样 panic。
 - `ManualClock`（`test-support`）：测试手动设置和移动的时钟，clone 之间共享时间。`new(at)`、`set(at)`、`advance(TimeDelta)`；`advance` 接受负值，用来模拟时钟往回跳。
 - `storable(at) -> Result<DateTime<Utc>, TimestampProblem>`：store 写入不是直接来自 `Clock` 的时间（产品传入的时间，或由读数推出的时间如 `now + ttl`）之前的唯一校验，所有 store 共用。
-- `stored_now(clock) -> Result<DateTime<Utc>, TimestampProblem>`：store 读时钟的唯一入口，等于对读数做 `storable`，再拒绝早于 Unix epoch 的读数（`BeforeUnixEpoch`：store 用 epoch 标记从未用过或已过期的行，TOTP 按 Unix 秒计步）。store 把问题映射成自己的 `Clock` 错误。
+- `stored_now(clock) -> Result<DateTime<Utc>, TimestampProblem>`：读数的存储形式，等于对读数做 `storable`，再拒绝早于 Unix epoch 的读数；store 不直接调用它，而是经 `aster_forge_db::clock::StoreClock`（#286：锁之后凭见证读，或无锁读时写明 `WaitBound`）拿到这种形式的读数（`BeforeUnixEpoch`：store 用 epoch 标记从未用过或已过期的行，TOTP 按 Unix 秒计步）。`now` / `now_unlocked` 的读数有问题时，store 把它映射成自己的 `Clock` 错误；刚插入的行由 `Inserted::stamp` 读时钟，这时**行已经写入**，失败是 `StampError`，store 把它包成 `SystemConfigStoreError::AfterInsert`、`ExternalAuthStoreError::AfterInsert`，不是 `Clock`，调用方必须回滚事务（硬要提交，行保留 epoch 占位时间，已过期）。
 - `LATEST_STORABLE`：`storable` 接受的最晚时间 `9999-12-31T23:59:59.499999Z`；由读数推出、可以封顶的时间（mail 的 claim 截止时间、retry 时间）封顶在这里。
 
 **`Clock` 的保证**（写在 trait 上，`SystemClock` 和 `ManualClock` 都遵守，产品自己的实现也必须遵守）：

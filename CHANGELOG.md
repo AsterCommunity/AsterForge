@@ -65,10 +65,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `ManualClock::new(DateTime::from_timestamp(s, 0)?)`.
   - cache: `GcraLimiter::with_clock` and `CacheBackend::gcra_acquire` take the utils `Clock`
     (`Arc<dyn Clock>` and `&dyn Clock`); forwarding wrappers change the parameter type.
-  - mail: `MailOutboxStore::dispatch_due` takes `&dyn Clock`; pass
-    `&aster_forge_utils::time::SystemClock`.
-  - auth's MFA, verification token and cooldown stores and external_auth's identity and flow
-    stores take the same `&dyn Clock` per call. Their stored times have microsecond precision,
+  - stores (mail's `dispatch_due`, auth's MFA, verification token and cooldown stores,
+    external_auth's identity and flow stores, config, runtime's `current_holder`) read the clock
+    set once on `ForgeReady`, only after a lock (#286, under **Changed**). Their stored times have
+    microsecond precision,
     as in the other Forge tables (MFA counts TOTP steps in the reading's whole seconds). A
     cooldown's `retry_after` rounds the wait up to whole seconds and stays clamped to the period,
     also after the clock stepped back.
@@ -76,8 +76,9 @@ cutover: stop old instances before the new one migrates. (#139)
   truncates a timestamp to microseconds and refuses one inside a leap second or outside
   `1000-01-01T00:00:00Z` to `LATEST_STORABLE` (`9999-12-31T23:59:59.499999Z`, `MySQL`'s
   documented `DATETIME` range, the strictest of the three backends) with a `TimestampProblem`;
-  `stored_now(clock)` is the one way a store reads a `Clock` (`storable`, and not before the
-  Unix epoch: `BeforeUnixEpoch`). Every store uses them, replacing their private checks:
+  `stored_now(clock)` is how a reading is checked (`storable`, and not before the Unix epoch:
+  `BeforeUnixEpoch`); stores get readings in that form from `aster_forge_db::clock::StoreClock`
+  (#286). Every store uses them, replacing their private checks:
   - mail: a request time inside a leap second or outside the range is
     `MailOutboxFieldProblem::Timestamp(TimestampProblem)`, refused before the write instead of
     failing in the database. `dispatch_due` relies on the `Clock` guarantee for leap seconds; a
@@ -1007,6 +1008,61 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Store clocks read only after a lock: lock witnesses and `StoreClock` (breaking, #286, #256)**
+  — a store method that locks a row and then checks time (an expiry, a cooldown, a claim
+  deadline) must read the clock after the lock ("D1"), or a wait for the lock is missing from the
+  reading. That was a convention, and it slipped three times; it is now in the types, in
+  `aster_forge_db`:
+  - `lock::LockingSelect::one_for_update` / `all_for_update` take `&impl InTransaction` (a pool
+    no longer compiles, #256) and return lock witnesses that borrow the transaction:
+    `LockedOne::{Found(Locked<'t, M>), Absent}` and `Vec<Locked<'t, M>>` (`row()`,
+    `into_row()`). `Absent` is no witness (`FOR UPDATE` that matches nothing locks nothing on
+    `PostgreSQL`). New: `lock::insert_locked(txn, row) -> Option<Inserted<'t, E>>` (`None`: a
+    unique key was taken, nothing written, the transaction goes on), whose
+    `Inserted::stamp(&clock, [(column, offset); N])` is the one clock read for an inserted row,
+    written in the transaction the witness keeps (no transaction to pass, so never a same-key row
+    elsewhere), and fails with its own `lock::StampError` ("a row was written: roll back";
+    `RowGone` when the transaction deleted or rekeyed the row first); `lock::ensure_locked`
+    (an upsert placeholder that changes no existing row, then the row read under its lock, as
+    `Locked`; a placeholder that takes another unique key is refused on every backend);
+    `lock::touch_one_for_update` (locks with a no-op `UPDATE` on `SQLite`, also in a `DEFERRED`
+    transaction). `Locked` implements the sealed `lock::Held`.
+  - `clock::StoreClock` is the only clock a store holds: `now(&held)` needs a `Held` witness,
+    `now_unlocked(WaitBound)` names what an unlocked reading may wait for
+    (`WaitBound::NoLock`, `RowLocksOf("…")`); both return the stored form
+    (`Result<DateTime<Utc>, TimestampProblem>`). It has no public constructor, no `Deref` and no
+    accessor for the clock inside: a reading moved above its lock no longer compiles.
+  - Stores get it once: `ForgeReady` carries the product's clock (`SystemClock` unless
+    `ForgeReady::with_clock(Arc<dyn Clock>)` sets another; `ForgeReady` is now `Clone`), and
+    `Verified::into_parts()` returns `(DatabaseConnection, StoreClock)`;
+    `Verified::into_connection` is removed. Test support: `clock::LockAwareClock` (feature
+    `test-support`) for lock-wait interleavings.
+  - The per-call clock parameters are removed: `MfaStore::{stage_totp_in, confirm_totp_in,
+    verify_totp_in, replace_recovery_codes_in, use_recovery_code_in, adopt_totp_secret_in}`,
+    `VerificationTokenStore::{issue_link_in, issue_code_in, find_link, consume_link_in,
+    consume_code_in, find_pending, revoke_in, delete_expired}`,
+    `CooldownStore::{try_start_in, delete_expired}`, `MailOutboxStore::dispatch_due` and
+    `RuntimeLeaseDbStore::current_holder` (which loses `now`). New errors:
+    `SystemConfigStoreError::{Clock, AfterInsert}`, `ExternalAuthStoreError::AfterInsert`,
+    `RuntimeLeaseStoreError::Clock`.
+  - Fixed reads before an insert: `SystemConfigStore::upsert_in` / `upsert` dated a new key's row
+    before its insert, and `ensure_defaults` dated every seed with one reading before its loop, so
+    a row whose insert waited for another transaction was dated before the wait; MFA's first
+    enrolment (no factor row yet) read the clock before inserting the row. MFA writes that need
+    the time and find no factor row now lock an empty one (no secret, no enrolment), so an account
+    that only ever had recovery codes has one, and `MfaRemoval::totp_factor` reports whether a
+    secret or a staged enrolment was removed. For the same reason `adopt_totp_secret_in` refuses
+    a `last_used_step` after the current window with the new
+    `MfaStoreError::AdoptedStepAfterTheWindow`, returned after that lock (roll back; committed
+    anyway, only the empty row stays), instead of `InvalidEntry { AdoptedLastUsedStep,
+    AfterTheWindow }`; `MfaField::AdoptedLastUsedStep` and `MfaFieldProblem::AfterTheWindow` are
+    removed, and `InvalidEntry` still means nothing was written.
+  - Migration for products: start stores from the `ForgeReady` as before (add
+    `.with_clock(clock)` where tests inject one), and drop the clock argument from the calls
+    above; repository code that called `one_for_update` / `all_for_update` on a generic
+    `C: ConnectionTrait` takes `&impl InTransaction` and matches `LockedOne` (AsterDrive's
+    repositories). A `ForgeStore` implementation calls `proof.into_parts()`.
+
 - **Cloud files: `IdempotencyKey` is renamed `RemoteIdempotencyKey` (breaking, #281)** —
   `aster_forge_cloud_files_core::IdempotencyKey` is removed, with no alias, in favour of
   `RemoteIdempotencyKey`, next to `RemoteReconciliationKey`. Its rules are unchanged: any
@@ -1028,9 +1084,10 @@ cutover: stop old instances before the new one migrates. (#139)
   lock from `BEGIN IMMEDIATE` on `SQLite`), owner and generation must both match, expiry is not
   checked, `RuntimeLeaseFenceError::Superseded { held, current }` otherwise. It is an inherent
   method, not part of the backend-neutral `RuntimeLeaseStore` trait, because the transaction type
-  belongs to `aster_forge_db`. New: `RuntimeLeaseDbStore::current_holder(lease_id, now)` returns
-  who holds the lease at `now` as `Option<RuntimeLeaseOwner>`: `None` without a row, and `None`
-  once `expires_at <= now` (the takeover boundary, so also for a released lease), otherwise the
+  belongs to `aster_forge_db`. New: `RuntimeLeaseDbStore::current_holder(lease_id)` returns
+  who holds the lease now, by the store's clock (#286), as `Option<RuntimeLeaseOwner>`: `None`
+  without a row, and `None` once `expires_at <= now` (the takeover boundary, so also for a
+  released lease), otherwise the
   stored owner, generation and expiry. It is a plain read on the store's pool: no lock, no wait
   for a guarded transaction, not a fence. `RuntimeLeaseOwner` gains `generation` (the
   acquisition's generation), which standby results now carry too. Migration: call

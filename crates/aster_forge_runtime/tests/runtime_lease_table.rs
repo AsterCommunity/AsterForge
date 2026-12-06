@@ -32,6 +32,7 @@ use aster_forge_runtime::{
     migrations,
 };
 use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, Utc};
 use common::{Backend, NoProduct, TestDatabase, lock, migrate_runtime};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -124,6 +125,30 @@ async fn count_rows(db: &DatabaseConnection, table: &str) -> i64 {
     .expect("row")
     .try_get_by_index::<i64>(0)
     .expect("count value")
+}
+
+/// A store over `db` whose clock reads `now` (#286): what `current_holder` reads.
+async fn store_reading(db: &DatabaseConnection, now: DateTime<Utc>) -> RuntimeLeaseDbStore {
+    let ready = SchemaPreflight::new(db)
+        .require::<RuntimeLeaseDbStore>()
+        .run()
+        .await
+        .expect("preflight")
+        .with_clock(std::sync::Arc::new(ManualClock::new(now)));
+    RuntimeLeaseDbStore::connect(&ready).expect("store")
+}
+
+/// Who holds `lease` when the store's clock reads `now`.
+async fn holder_at(
+    db: &DatabaseConnection,
+    lease: &str,
+    now: DateTime<Utc>,
+) -> Option<RuntimeLeaseOwner> {
+    store_reading(db, now)
+        .await
+        .current_holder(lease)
+        .await
+        .expect("current_holder reads")
 }
 
 /// The runtime set plus a product table for guarded writes.
@@ -350,12 +375,7 @@ async fn acquire_fence_takeover_release(backend: Backend) {
 async fn current_holder_follows_expiry_takeover_and_release(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = migrated(&database).await;
-    let holder = async |now: DateTime<Utc>| {
-        store
-            .current_holder(LEASE, now)
-            .await
-            .expect("current_holder reads")
-    };
+    let holder = async |now: DateTime<Utc>| holder_at(&database.db, LEASE, now).await;
     let given = utc("2026-06-01T12:00:00.123456789Z");
     let stored = utc("2026-06-01T12:00:00.123456Z");
     assert_eq!(holder(given).await, None, "no row, no holder");
@@ -372,10 +392,7 @@ async fn current_holder_follows_expiry_takeover_and_release(backend: Backend) {
     };
     assert_eq!(holder(given).await, Some(node_a.clone()));
     assert_eq!(
-        store
-            .current_holder("forge.lease.other", given)
-            .await
-            .expect("current_holder reads"),
+        holder_at(&database.db, "forge.lease.other", given).await,
         None,
         "another lease id has no holder"
     );

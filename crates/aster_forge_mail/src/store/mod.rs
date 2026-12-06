@@ -12,13 +12,14 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use aster_forge_db::lock::LockingSelect as _;
+use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use aster_forge_utils::time::{Clock, LATEST_STORABLE, TimestampProblem, storable, stored_now};
+use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem, storable};
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{
     ActiveEnum, ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait,
@@ -88,8 +89,9 @@ pub enum MailOutboxStoreError {
     /// caller reused a key for two requests.
     #[error("the mail outbox idempotency key is already used by a different request")]
     IdempotencyConflict,
-    /// The dispatch clock read a time no backend stores the same way (a [`Clock`] that breaks
-    /// its contract, or a host clock outside the years 1000 to 9999). The step that read it wrote
+    /// The dispatch clock read a time no backend stores the same way (a
+    /// [`Clock`](aster_forge_utils::time::Clock) that breaks its contract, or a host clock
+    /// outside the years 1000 to 9999). The step that read it wrote
     /// nothing; earlier steps of the same pass (claims, deliveries, marks) stand, so a claimed
     /// row may stay processing until it is taken over.
     #[error("the mail outbox dispatch clock read an unstorable time")]
@@ -349,10 +351,9 @@ fn stored_request_time(field: MailOutboxField, instant: DateTime<Utc>) -> Result
     })
 }
 
-/// A dispatch clock reading as stored ([`stored_now`]), or [`MailOutboxStoreError::Clock`].
-fn stored_clock_reading(clock: &dyn Clock) -> Result<DateTime<Utc>> {
-    stored_now(clock).map_err(MailOutboxStoreError::Clock)
-}
+/// What a mark's single fenced `UPDATE` may wait for after the clock was read: a takeover's
+/// claim transaction holding the same row.
+const MARK_WAIT: WaitBound = WaitBound::RowLocksOf("a dispatcher's claim of the same row");
 
 /// A [`MailOutboxCreate`] that passed validation and holds the values the row will hold, so the
 /// entry built from it equals a later read of the row on every backend, and its request digest.
@@ -457,6 +458,8 @@ impl StoredMailOutbox {
 #[derive(Clone, Debug)]
 pub struct MailOutboxStore {
     db: DatabaseConnection,
+    /// The dispatch clock: read after the claim's row lock, or with the wait it may precede.
+    clock: StoreClock,
     /// This process's runtime instance, written to `claimed_by` by every claim.
     instance: RuntimeId,
 }
@@ -473,8 +476,10 @@ impl ForgeStore for MailOutboxStore {
     }
 
     fn assemble(proof: Verified<Self>, instance: RuntimeId) -> Self {
+        let (db, clock) = proof.into_parts();
         Self {
-            db: proof.into_connection(),
+            db,
+            clock,
             instance,
         }
     }
@@ -551,14 +556,15 @@ impl MailOutboxStore {
     /// of the row's own delivery marks it sent (a `deliver` returning `Ok(())` without sending is
     /// a failed attempt), and the sent subject reaches `on_sent`.
     ///
-    /// Every step reads `clock` when it runs, after the step before it finished: the listing,
-    /// each claim and each sent/retry/failed mark. A row is due when `next_attempt_at <= now`. A
+    /// Every step reads the store's clock (the one set on the `ForgeReady` it was connected
+    /// from) when it runs, after the step before it finished: the listing, each claim (after its
+    /// row lock) and each sent/retry/failed mark. A row is due when `next_attempt_at <= now`. A
     /// claim records its deadline, `claim_stale_at = now + config.processing_stale(window)` with
     /// the window of the claiming dispatcher's own sender (`sender.send_timeout()`), and a
     /// processing row can be taken over when `claim_stale_at <= now`: the claimant's window
     /// decides, so a dispatcher with a shorter send timeout never takes over a claim whose
-    /// longer-running delivery may still be sending. Production passes
-    /// [`SystemClock`](aster_forge_utils::time::SystemClock). A [`Clock`] reads whole
+    /// longer-running delivery may still be sending. Production uses
+    /// [`SystemClock`](aster_forge_utils::time::SystemClock). A clock reads whole
     /// microseconds outside any leap second, the values every backend stores the same way, so the
     /// claimed row that `deliver` receives equals a fresh read of it; a reading no backend stores
     /// fails the step with [`MailOutboxStoreError::Clock`].
@@ -580,7 +586,6 @@ impl MailOutboxStore {
     /// when the clock reads a time no backend stores.
     pub async fn dispatch_due<E, Deliver, DeliverFut, OnSent, OnSentFut, OnFailed, OnFailedFut>(
         &self,
-        clock: &dyn Clock,
         config: &MailOutboxDispatchConfig,
         sender: &Arc<dyn MailSender>,
         mut deliver: Deliver,
@@ -599,26 +604,32 @@ impl MailOutboxStore {
         // Every timestamp the store writes is at microsecond precision and outside a leap
         // second, so the claimed row that delivery receives equals the stored row on every
         // backend.
-        let clock_now = || stored_clock_reading(clock).map_err(E::from);
+        let clock_now = |bound| {
+            self.clock
+                .now_unlocked(bound)
+                .map_err(|problem| E::from(MailOutboxStoreError::Clock(problem)))
+        };
         crate::dispatch_mail_outbox(
             config,
             sender,
             |batch_size| async move {
-                self.list_claimable(clock_now()?, batch_size)
+                self.list_claimable(clock_now(WaitBound::NoLock)?, batch_size)
                     .await
                     .map_err(E::from)
             },
             |listed, processing_stale| async move {
-                self.try_claim(listed, clock, processing_stale)
+                self.try_claim(listed, processing_stale)
                     .await
                     .map_err(E::from)
             },
             |delivery| deliver(delivery.map(MailOutboxEntry::from)),
             |fence, _attempt| async move {
-                self.mark_sent(fence, clock_now()?).await.map_err(E::from)
+                self.mark_sent(fence, clock_now(MARK_WAIT)?)
+                    .await
+                    .map_err(E::from)
             },
             |fence, attempt_count, retry_delay_secs, error_message| async move {
-                let now = clock_now()?;
+                let now = clock_now(MARK_WAIT)?;
                 // The delay is the retry policy's (at most 30 minutes) or 0, so only a reading
                 // within that of the stored range's end can pass it: the retry is capped there,
                 // like a claim deadline, instead of failing the write or overflowing.
@@ -630,7 +641,7 @@ impl MailOutboxStore {
                     .map_err(E::from)
             },
             |fence, attempt_count, error_message| async move {
-                self.mark_failed(fence, attempt_count, clock_now()?, &error_message)
+                self.mark_failed(fence, attempt_count, clock_now(MARK_WAIT)?, &error_message)
                     .await
                     .map_err(E::from)
             },
@@ -661,19 +672,19 @@ impl MailOutboxStore {
     /// dispatcher claimed or changed the row since it was listed.
     ///
     /// The claim locks the row first (`FOR UPDATE` on `PostgreSQL` and `MySQL`; `BEGIN
-    /// IMMEDIATE` holds the writer lock on `SQLite`) and reads `clock` only then: a claim delayed
+    /// IMMEDIATE` holds the writer lock on `SQLite`) and reads the clock only then: a claim delayed
     /// by a lock wait (or by waiting for a pooled connection) records its claim time and deadline
     /// from when it took effect, never from before the wait, which would end the window early
     /// and let another dispatcher take the row over while this one still sends. The window left
-    /// is read from `clock` again after the commit.
+    /// is read from the clock again after the commit.
     pub(crate) async fn try_claim(
         &self,
         listed: Model,
-        clock: &dyn Clock,
         processing_stale: std::time::Duration,
     ) -> Result<Option<MailOutboxClaim<Model, ClaimFence>>> {
         let state_version = next_state_version(listed.state_version);
         let instance = &self.instance;
+        let clock = &self.clock;
         let claimed = aster_forge_db::transaction::with_transaction(&self.db, async |txn| {
             let locked = Entity::find()
                 .filter(Column::Id.eq(listed.id))
@@ -682,10 +693,10 @@ impl MailOutboxStore {
                 .await
                 .map_err(database)?;
             aster_forge_db::pause_point!("mail_outbox_claim.locked");
-            if locked.is_none() {
+            let LockedOne::Found(locked) = locked else {
                 return Ok(None);
-            }
-            let now = stored_clock_reading(clock)?;
+            };
+            let now = clock.now(&locked).map_err(MailOutboxStoreError::Clock)?;
             let claim_stale_at = claim_deadline(now, processing_stale);
             let result = Entity::update_many()
                 .col_expr(
@@ -720,9 +731,13 @@ impl MailOutboxStore {
         // A clock that stepped back after the commit reads a window longer than the claim's; one
         // that reads past the deadline leaves none. Neither panics: `to_std` refuses a negative
         // difference, which counts as no window left.
-        let window_left = (claim_stale_at - stored_clock_reading(clock)?)
-            .to_std()
-            .unwrap_or_default();
+        let window_left = (claim_stale_at
+            - self
+                .clock
+                .now_unlocked(WaitBound::NoLock)
+                .map_err(MailOutboxStoreError::Clock)?)
+        .to_std()
+        .unwrap_or_default();
         // The version matched, so every other column still holds what the listing read.
         let fence = ClaimFence {
             id: listed.id,

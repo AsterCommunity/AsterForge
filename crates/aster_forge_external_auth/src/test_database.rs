@@ -3,7 +3,6 @@
 //! `database-container-tests`), the migrated stores, and hand-set clocks.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
@@ -271,11 +270,13 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, Forge
     .await
 }
 
-/// Both stores over a migrated database.
+/// Both stores over a migrated database, reading `clock` (each call migrates again, which finds
+/// nothing to run, so a test can have stores on several clocks).
 pub(crate) async fn stores(
     db: &DatabaseConnection,
+    clock: Arc<dyn Clock>,
 ) -> (ExternalIdentityStore, ExternalAuthFlowStore) {
-    let ready = migrate(db).await.expect("migrate");
+    let ready = migrate(db).await.expect("migrate").with_clock(clock);
     (
         ExternalIdentityStore::connect(&ready).expect("identity store"),
         ExternalAuthFlowStore::connect(&ready).expect("flow store"),
@@ -311,45 +312,5 @@ impl SecondsClock {
 impl Clock for SecondsClock {
     fn now(&self) -> DateTime<Utc> {
         self.0.now()
-    }
-}
-
-/// A clock for lock-wait tests, on the one `Clock` trait (#219): it reads `while_held` until
-/// [`Self::release`] and `after` (whole Unix seconds) from then on, so a stored time shows which
-/// side of the lock it was read on, and it counts reads made before the release.
-pub(crate) struct LockAwareClock {
-    while_held: i64,
-    after: i64,
-    held: AtomicBool,
-    reads_while_held: AtomicUsize,
-}
-
-impl LockAwareClock {
-    pub(crate) fn new(while_held: i64, after: i64) -> Arc<Self> {
-        Arc::new(Self {
-            while_held,
-            after,
-            held: AtomicBool::new(true),
-            reads_while_held: AtomicUsize::new(0),
-        })
-    }
-
-    pub(crate) fn release(&self) {
-        self.held.store(false, Ordering::SeqCst);
-    }
-
-    pub(crate) fn reads_while_held(&self) -> usize {
-        self.reads_while_held.load(Ordering::SeqCst)
-    }
-}
-
-impl Clock for LockAwareClock {
-    fn now(&self) -> DateTime<Utc> {
-        unix(if self.held.load(Ordering::SeqCst) {
-            self.reads_while_held.fetch_add(1, Ordering::SeqCst);
-            self.while_held
-        } else {
-            self.after
-        })
     }
 }

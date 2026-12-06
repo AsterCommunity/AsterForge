@@ -277,7 +277,6 @@ pub async fn dispatch_due_with(
 ) -> Result<aster_forge_mail::DispatchStats> {
     store
         .dispatch_due(
-            &aster_forge_utils::time::SystemClock,
             &MAIL_OUTBOX_DISPATCH_CONFIG,
             mail_sender,
             |delivery| async move {

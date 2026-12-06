@@ -96,6 +96,7 @@ utoipa = { workspace = true, optional = true }
 aster_forge_db = { workspace = true, features = ["test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
+aster_forge_utils = { workspace = true, features = ["test-support"] }
 uuid = { workspace = true, features = ["v4"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 serde_json.workspace = true

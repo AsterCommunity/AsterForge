@@ -8,7 +8,7 @@ use aster_forge_db::DbError;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use aster_forge_utils::time::{LATEST_STORABLE, ManualClock};
+use aster_forge_utils::time::{Clock as _, LATEST_STORABLE, ManualClock, SystemClock};
 use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter, sea_query::Expr};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use std::sync::{
@@ -41,9 +41,32 @@ fn instance() -> aster_forge_utils::id::RuntimeId {
     aster_forge_utils::id::RuntimeId::generate()
 }
 
+/// A store and the clock it reads (#286), which a test sets per step; it starts at the system
+/// time.
+struct Clocked {
+    store: MailOutboxStore,
+    clock: ManualClock,
+}
+
+impl std::ops::Deref for Clocked {
+    type Target = MailOutboxStore;
+
+    fn deref(&self) -> &MailOutboxStore {
+        &self.store
+    }
+}
+
+impl Clocked {
+    /// The store, its clock set to `now`.
+    fn at(&self, now: DateTime<Utc>) -> &MailOutboxStore {
+        self.clock.set(now);
+        &self.store
+    }
+}
+
 /// One in-memory `SQLite` database (a single connection, so every handle sees it) migrated by
 /// this domain's entries, and the store connected from it.
-async fn sqlite_store() -> MailOutboxStore {
+async fn sqlite_store() -> Clocked {
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.max_connections(1);
     let db = Database::connect(options)
@@ -56,7 +79,11 @@ async fn sqlite_store() -> MailOutboxStore {
     )
     .await
     .expect("the mail migrations run");
-    MailOutboxStore::connect_with(&ready, instance()).expect("the store connects")
+    let clock = ManualClock::new(SystemClock.now());
+    let store =
+        MailOutboxStore::connect_with(&ready.with_clock(Arc::new(clock.clone())), instance())
+            .expect("the store connects");
+    Clocked { store, clock }
 }
 
 /// Unwraps the entry of an outcome that must have queued a new row.
@@ -322,9 +349,10 @@ fn claim_window() -> std::time::Duration {
 }
 
 /// Claims `row` at `now` for [`CLAIM_WINDOW`], expecting the claim to succeed.
-async fn claim(store: &MailOutboxStore, row: Model, now: DateTime<Utc>) -> (Model, ClaimFence) {
+async fn claim(store: &Clocked, row: Model, now: DateTime<Utc>) -> (Model, ClaimFence) {
     let MailOutboxClaim { row, fence, .. } = store
-        .try_claim(row, &ManualClock::new(now), claim_window())
+        .at(now)
+        .try_claim(row, claim_window())
         .await
         .expect("claim should query")
         .expect("the row should be claimed");
@@ -369,7 +397,8 @@ async fn a_claim_returns_the_row_as_claimed_once() {
 
     assert!(
         store
-            .try_claim(snapshot, &ManualClock::new(now), claim_window())
+            .at(now)
+            .try_claim(snapshot, claim_window())
             .await
             .expect("duplicate claim should query")
             .is_none(),
@@ -415,7 +444,8 @@ async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
 
     assert!(
         store
-            .try_claim(stale_listing, &ManualClock::new(now), claim_window())
+            .at(now)
+            .try_claim(stale_listing, claim_window())
             .await
             .expect("claim should query")
             .is_none(),
@@ -657,9 +687,10 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
     let sent_context = Arc::new(Mutex::new(None::<(MailOutboxDispatchContext, String)>));
     let sent_context_for_hook = sent_context.clone();
 
+    // The pass runs at `now`, five seconds after the row is due, whatever the run's speed.
     let stats = store
+        .at(now)
         .dispatch_due(
-            &aster_forge_utils::time::SystemClock,
             &config,
             &sender,
             move |delivery| {
@@ -727,8 +758,8 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
     let config = dispatch_config();
 
     let stats = store
+        .at(now)
         .dispatch_due(
-            &aster_forge_utils::time::SystemClock,
             &config,
             &crate::memory_sender(),
             |_delivery| async {

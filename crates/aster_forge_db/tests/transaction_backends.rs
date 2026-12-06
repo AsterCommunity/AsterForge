@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
-use aster_forge_db::lock::LockingSelect;
+use aster_forge_db::lock::{LockedOne, LockingSelect};
 use aster_forge_db::transaction::test_support::fail_commit;
 use aster_forge_db::transaction::{
     TransactionEffects, TransactionOutcome, with_effects, with_read_snapshot, with_transaction,
@@ -135,11 +135,14 @@ async fn assert_locked_reads_serialize(db: &DatabaseConnection, set_short_timeou
 
     let holder = with_transaction(db, async |txn| {
         phase.enter("holder locking row 1");
-        let row = lock_row::Entity::find_by_id(1)
+        let LockedOne::Found(row) = lock_row::Entity::find_by_id(1)
             .one_for_update(txn)
             .await
             .map_err(DbError::from)?
-            .ok_or_else(|| DbError::database_operation("row 1 missing"))?;
+        else {
+            return Err(DbError::database_operation("row 1 missing"));
+        };
+        let row = row.into_row();
         locked.notify_one();
         phase.enter("holder waiting for the contender");
         contender_done.notified().await;
@@ -162,6 +165,7 @@ async fn assert_locked_reads_serialize(db: &DatabaseConnection, set_short_timeou
             lock_row::Entity::find_by_id(1)
                 .one_for_update(txn)
                 .await
+                .map(|row| matches!(row, LockedOne::Found(_)))
                 .map_err(DbError::from)
         })
         .await;
@@ -188,10 +192,14 @@ async fn assert_locked_reads_serialize(db: &DatabaseConnection, set_short_timeou
     );
 
     let after = with_transaction(db, async |txn| {
-        lock_row::Entity::find_by_id(1)
+        match lock_row::Entity::find_by_id(1)
             .one_for_update(txn)
             .await
-            .map_err(DbError::from)
+            .map_err(DbError::from)?
+        {
+            LockedOne::Found(row) => Ok::<_, DbError>(Some(row.into_row())),
+            LockedOne::Absent => Ok(None),
+        }
     })
     .await
     .expect("locked read should succeed once the holder committed")

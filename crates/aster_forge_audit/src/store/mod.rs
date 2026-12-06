@@ -520,9 +520,8 @@ impl ForgeStore for AuditLogStore {
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
-        Self {
-            db: proof.into_connection(),
-        }
+        let (db, _clock) = proof.into_parts();
+        Self { db }
     }
 }
 

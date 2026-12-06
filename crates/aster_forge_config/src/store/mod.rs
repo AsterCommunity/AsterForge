@@ -22,14 +22,16 @@
 
 use aster_forge_api::CursorSlice;
 use aster_forge_db::DbError;
-use aster_forge_db::lock::LockingSelect;
+use aster_forge_db::clock::StoreClock;
+use aster_forge_db::lock::{self, Inserted, Locked, LockedOne, StampError};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::{self, InTransaction};
-use chrono::{DateTime, Utc};
+use aster_forge_utils::time::TimestampProblem;
+use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection,
-    EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult,
+    ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult,
 };
 
 use crate::registry::ConfigSeedRecord;
@@ -87,6 +89,15 @@ pub enum SystemConfigStoreError {
     /// The registry's defaults are invalid (a normalizer or dependency validator rejected one).
     #[error("the config registry's defaults are invalid")]
     InvalidRegistry(#[source] ConfigCoreError),
+    /// The clock, read under the row's lock for an update, reads a time no backend stores
+    /// ([`aster_forge_utils::time::stored_now`]). Nothing was written by that step.
+    #[error("the clock is outside the range the system config store can write")]
+    Clock(#[source] TimestampProblem),
+    /// **A row was written**, then setting its `updated_at` failed ([`StampError`]). Return the
+    /// error so the transaction rolls back; a row committed anyway keeps its placeholder time,
+    /// the Unix epoch.
+    #[error("a system config row was written, then setting its time failed")]
+    AfterInsert(#[source] StampError),
     /// A database operation failed. The driver's text stays in the source, with Forge's
     /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
     #[error("the system config database operation failed")]
@@ -211,6 +222,8 @@ impl SystemConfigStoreConfig {
 #[derive(Clone, Debug)]
 pub struct SystemConfigStore {
     db: DatabaseConnection,
+    /// Read only after a lock ([`StoreClock`]): an inserted row's or a locked row's `updated_at`.
+    clock: StoreClock,
     config: SystemConfigStoreConfig,
 }
 
@@ -223,10 +236,8 @@ impl ForgeStore for SystemConfigStore {
     }
 
     fn assemble(proof: Verified<Self>, config: SystemConfigStoreConfig) -> Self {
-        Self {
-            db: proof.into_connection(),
-            config,
-        }
+        let (db, clock) = proof.into_parts();
+        Self { db, clock, config }
     }
 }
 
@@ -330,10 +341,10 @@ impl SystemConfigStore {
         txn: &impl InTransaction,
         key: &str,
     ) -> Result<SystemConfigEntry> {
-        lock_row(txn, key)
-            .await?
-            .map(Model::into_entry)
-            .ok_or_else(|| key_not_found(key))
+        match lock_row(txn, key).await? {
+            LockedOne::Found(row) => Ok(row.into_row().into_entry()),
+            LockedOne::Absent => Err(key_not_found(key)),
+        }
     }
 
     /// Writes one storage value in the product's transaction and returns the row.
@@ -353,7 +364,7 @@ impl SystemConfigStore {
         txn: &impl InTransaction,
         request: SystemConfigUpsert<'_>,
     ) -> Result<SystemConfigEntry> {
-        upsert_row(txn, self.config.registry, request).await
+        upsert_row(txn, &self.clock, self.config.registry, request).await
     }
 
     /// [`Self::upsert_in`] in a transaction of its own on the store's connection.
@@ -362,9 +373,9 @@ impl SystemConfigStore {
     ///
     /// As [`Self::upsert_in`].
     pub async fn upsert(&self, request: SystemConfigUpsert<'_>) -> Result<SystemConfigEntry> {
-        let registry = self.config.registry;
+        let (clock, registry) = (&self.clock, self.config.registry);
         transaction::with_transaction(&self.db, async |txn| {
-            upsert_row(txn, registry, request).await
+            upsert_row(txn, clock, registry, request).await
         })
         .await
     }
@@ -377,9 +388,10 @@ impl SystemConfigStore {
     /// [`SystemConfigStoreError::SystemKeyDeletionForbidden`] for a system row, and
     /// [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn delete_custom_in(&self, txn: &impl InTransaction, key: &str) -> Result<()> {
-        let existing = lock_row(txn, key)
-            .await?
-            .ok_or_else(|| key_not_found(key))?;
+        let LockedOne::Found(existing) = lock_row(txn, key).await? else {
+            return Err(key_not_found(key));
+        };
+        let existing = existing.into_row();
         aster_forge_db::pause_point!("system_config_delete.after_lock");
         if existing.source == ConfigSource::System {
             return Err(SystemConfigStoreError::SystemKeyDeletionForbidden {
@@ -411,9 +423,10 @@ impl SystemConfigStore {
         key: &str,
         rewrite: impl FnOnce(&str) -> Option<String>,
     ) -> Result<bool> {
-        let Some(existing) = lock_row(txn, key).await? else {
+        let LockedOne::Found(existing) = lock_row(txn, key).await? else {
             return Ok(false);
         };
+        let existing = existing.into_row();
         aster_forge_db::pause_point!("system_config_rewrite.after_lock");
         let Some(value) = rewrite(&existing.value) else {
             return Ok(false);
@@ -439,13 +452,13 @@ impl SystemConfigStore {
     /// [`SystemConfigStoreError::InvalidRegistry`] when the registry's defaults do not
     /// normalize, and [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn ensure_defaults(&self) -> Result<SeedReport> {
-        let config = self.config;
+        let (clock, config) = (&self.clock, self.config);
         let seeds = config
             .registry
             .default_seed_records()
             .map_err(SystemConfigStoreError::InvalidRegistry)?;
         let report = transaction::with_transaction(&self.db, async |txn| {
-            ensure_defaults_in(txn, config, seeds).await
+            ensure_defaults_in(txn, clock, config, seeds).await
         })
         .await?;
         // Logged after the commit: a rolled-back seeding changed nothing.
@@ -496,62 +509,64 @@ async fn find_model<C: ConnectionTrait>(db: &C, key: &str) -> Result<Option<Mode
 }
 
 /// Locks the row with `key` until `txn` ends and returns it as read under the lock (see
-/// [`SystemConfigStore::lock_key_in`]); `None` when no row has the key.
-async fn lock_row(txn: &impl InTransaction, key: &str) -> Result<Option<Model>> {
-    if txn.get_database_backend() == DatabaseBackend::Sqlite {
-        let updated = Entity::update_many()
-            .col_expr(Column::Key, Expr::col(Column::Key))
-            .filter(Column::Key.eq(key))
-            .exec(txn)
-            .await
-            .map_err(database)?
-            .rows_affected;
-        if updated == 0 {
-            return Ok(None);
-        }
-        find_model(txn, key).await
-    } else {
-        Entity::find()
-            .filter(Column::Key.eq(key))
-            .one_for_update(txn)
-            .await
-            .map_err(database)
-    }
+/// [`SystemConfigStore::lock_key_in`]): on `SQLite` a no-op `UPDATE` first, so the lock holds
+/// whatever way the caller's transaction began.
+async fn lock_row<'t>(txn: &'t impl InTransaction, key: &str) -> Result<LockedOne<'t, Model>> {
+    lock::touch_one_for_update::<Entity>(
+        txn,
+        Condition::all().add(Column::Key.eq(key)),
+        Column::Key,
+    )
+    .await
+    .map_err(database)
 }
 
-/// What [`insert_or_lock`] found.
-enum InsertOrLock {
-    /// The row was inserted.
-    Inserted,
-    /// A row with the key existed; it is locked until the transaction ends.
-    Locked(Model),
+/// What [`insert_or_lock`] found: either way the row is locked until the transaction ends.
+enum InsertOrLock<'t> {
+    /// The row was inserted, with the epoch as its `updated_at` until it is stamped.
+    Inserted(Inserted<'t, Entity>),
+    /// A row with the key existed.
+    Locked(Locked<'t, Model>),
 }
 
 /// Inserts `row` unless its key exists, in which case it locks the existing row. A row deleted
 /// between the insert attempt and the lock (a concurrent delete that held it) gets one more
-/// insert attempt.
-async fn insert_or_lock(
-    txn: &impl InTransaction,
+/// insert attempt. `row` carries the epoch as `updated_at`: the clock is read only once this
+/// returns, after the insert or the lock (D1).
+async fn insert_or_lock<'t>(
+    txn: &'t impl InTransaction,
     row: impl Fn() -> ActiveModel,
     key: &str,
-) -> Result<InsertOrLock> {
+) -> Result<InsertOrLock<'t>> {
     for _ in 0..2 {
-        if insert_do_nothing(txn, row()).await? {
-            return Ok(InsertOrLock::Inserted);
+        if let Some(inserted) = lock::insert_locked(txn, row()).await.map_err(database)? {
+            return Ok(InsertOrLock::Inserted(inserted));
         }
-        if let Some(existing) = lock_row(txn, key).await? {
+        if let LockedOne::Found(existing) = lock_row(txn, key).await? {
             return Ok(InsertOrLock::Locked(existing));
         }
     }
     Err(key_not_found(key))
 }
 
+/// Sets the `updated_at` of a row [`insert_or_lock`] inserted from a reading taken now, after
+/// the insert.
+async fn stamp(clock: &StoreClock, inserted: Inserted<'_, Entity>) -> Result<()> {
+    inserted
+        .stamp(clock, [(Column::UpdatedAt, TimeDelta::zero())])
+        .await
+        .map_err(SystemConfigStoreError::AfterInsert)?;
+    Ok(())
+}
+
 async fn upsert_row(
     txn: &impl InTransaction,
+    clock: &StoreClock,
     registry: &'static ConfigRegistry,
     request: SystemConfigUpsert<'_>,
 ) -> Result<SystemConfigEntry> {
-    let now = Utc::now();
+    // A placeholder: an inserted row gets its time from `stamp`, after the insert.
+    let now = DateTime::UNIX_EPOCH;
     let definition = registry.get(request.key);
     if definition.is_some() && request.sensitivity.is_some() {
         return Err(SystemConfigStoreError::SensitivityOnSystemKey {
@@ -581,7 +596,8 @@ async fn upsert_row(
         )
     };
     let existing = match insert_or_lock(txn, new_row, request.key).await? {
-        InsertOrLock::Inserted => {
+        InsertOrLock::Inserted(inserted) => {
+            stamp(clock, inserted).await?;
             return find_model(txn, request.key)
                 .await?
                 .map(Model::into_entry)
@@ -590,6 +606,11 @@ async fn upsert_row(
         InsertOrLock::Locked(existing) => existing,
     };
     aster_forge_db::pause_point!("system_config_upsert.after_lock");
+    // Read under the lock: a writer that waited never stamps a time before the one it follows.
+    let now = clock
+        .now(&existing)
+        .map_err(SystemConfigStoreError::Clock)?;
+    let existing = existing.into_row();
     let custom = definition.is_none() && existing.source == ConfigSource::Custom;
     if !custom && request.sensitivity.is_some() {
         return Err(SystemConfigStoreError::SensitivityOnSystemKey {
@@ -611,14 +632,14 @@ async fn upsert_row(
             active.is_sensitive = Set(true);
         }
     }
-    // Taken under the lock: a writer that waited never stamps a time before the one it follows.
-    active.updated_at = Set(Utc::now());
+    active.updated_at = Set(now);
     active.updated_by = Set(request.updated_by);
     Ok(active.update(txn).await.map_err(database)?.into_entry())
 }
 
 async fn ensure_defaults_in(
     txn: &impl InTransaction,
+    clock: &StoreClock,
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
 ) -> Result<SeedReport> {
@@ -635,20 +656,21 @@ async fn ensure_defaults_in(
     };
 
     let mut inserted = 0;
-    let now = Utc::now();
     for seed in seeds {
         let Some(definition) = config.registry.get(&seed.key) else {
             // Seeds come from the registry, so every seed key is registered.
             continue;
         };
-        let existing =
-            match insert_or_lock(txn, || seed_row(seed.clone(), now), definition.key).await? {
-                InsertOrLock::Inserted => {
-                    inserted += 1;
-                    continue;
-                }
-                InsertOrLock::Locked(existing) => existing,
-            };
+        // Each seed reads the clock after its own insert: a seed that waited for another
+        // transaction's insert of its key is dated after that wait.
+        let existing = match insert_or_lock(txn, || seed_row(seed.clone()), definition.key).await? {
+            InsertOrLock::Inserted(row) => {
+                stamp(clock, row).await?;
+                inserted += 1;
+                continue;
+            }
+            InsertOrLock::Locked(existing) => existing.into_row(),
+        };
         // Only the registry's metadata changes; the stored value stays. Sensitivity is only ever
         // added: a sensitive row (a custom row the registry took over, on this run or an earlier
         // one) stays sensitive, so a redacted value never starts showing.
@@ -715,7 +737,8 @@ fn system_row(
     }
 }
 
-fn seed_row(seed: ConfigSeedRecord, now: DateTime<Utc>) -> ActiveModel {
+/// A seed's row, dated at the epoch until it is stamped after its insert.
+fn seed_row(seed: ConfigSeedRecord) -> ActiveModel {
     ActiveModel {
         key: Set(seed.key),
         value: Set(seed.value),
@@ -727,7 +750,7 @@ fn seed_row(seed: ConfigSeedRecord, now: DateTime<Utc>) -> ActiveModel {
         namespace: Set(String::new()),
         category: Set(seed.category),
         description: Set(seed.description),
-        updated_at: Set(now),
+        updated_at: Set(DateTime::UNIX_EPOCH),
         updated_by: Set(None),
         ..Default::default()
     }

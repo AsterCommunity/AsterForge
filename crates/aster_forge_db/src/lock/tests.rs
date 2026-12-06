@@ -1,0 +1,199 @@
+use std::sync::Arc;
+
+use aster_forge_utils::time::ManualClock;
+use chrono::DateTime;
+use sea_orm::{
+    ColumnTrait as _, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait,
+    QueryTrait,
+};
+
+use super::{LockedOne, LockingSelect, supports_row_locks, touch_one_for_update};
+use crate::clock::StoreClock;
+
+pub(crate) mod item {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "lock_items")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub value: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+fn sql(backend: DatabaseBackend) -> String {
+    item::Entity::find_by_id(1)
+        .for_update_on(backend)
+        .build(backend)
+        .to_string()
+}
+
+pub(crate) async fn sqlite(schema: &str) -> DatabaseConnection {
+    let db = crate::Database::connect(&crate::connection::DatabaseConfig {
+        url: "sqlite::memory:".into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .open()
+    .await
+    .expect("sqlite memory database should connect")
+    .writer()
+    .clone();
+    db.execute_unprepared(schema)
+        .await
+        .expect("fixture should be created");
+    db
+}
+
+const ITEMS: &str = "CREATE TABLE lock_items (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);
+     INSERT INTO lock_items (id, value) VALUES (1, 10), (2, 20);";
+
+#[test]
+fn row_locking_backends_select_for_update() {
+    for backend in [DatabaseBackend::Postgres, DatabaseBackend::MySql] {
+        assert!(supports_row_locks(backend));
+        assert!(sql(backend).ends_with("FOR UPDATE"), "{}", sql(backend));
+    }
+}
+
+#[test]
+fn sqlite_query_is_left_unchanged() {
+    assert!(!supports_row_locks(DatabaseBackend::Sqlite));
+    let locked = sql(DatabaseBackend::Sqlite);
+    let plain = item::Entity::find_by_id(1)
+        .build(DatabaseBackend::Sqlite)
+        .to_string();
+    assert_eq!(locked, plain);
+    assert!(!locked.contains("FOR UPDATE"));
+}
+
+/// A found row is a witness the clock reads after; an absent one is `Absent`; every row of
+/// `all_for_update` is one.
+#[tokio::test]
+async fn sqlite_locked_reads_return_witnesses_inside_a_write_transaction() {
+    let db = sqlite(ITEMS).await;
+    let clock = StoreClock::new(Arc::new(ManualClock::new(
+        DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
+    )));
+    let (value, now, absent, all) = crate::transaction::with_transaction(&db, async |txn| {
+        let LockedOne::Found(one) = item::Entity::find_by_id(2).one_for_update(txn).await? else {
+            panic!("row 2 exists");
+        };
+        let now = clock.now(&one);
+        let absent = matches!(
+            item::Entity::find_by_id(3).one_for_update(txn).await?,
+            LockedOne::Absent
+        );
+        let all = item::Entity::find().all_for_update(txn).await?;
+        let all: Vec<i64> = all.iter().map(|locked| locked.row().value).collect();
+        Ok::<_, crate::DbError>((one.into_row().value, now, absent, all))
+    })
+    .await
+    .expect("locked reads should succeed on SQLite");
+
+    assert_eq!(value, 20);
+    assert_eq!(now.expect("stored").timestamp(), 1_800_000_000);
+    assert!(absent);
+    assert_eq!(all, [10, 20]);
+}
+
+/// The touch-then-read lock finds the row without changing it, and reports a key nobody holds
+/// as `Absent`.
+#[tokio::test]
+async fn sqlite_touch_locks_existing_rows_only() {
+    let db = sqlite(ITEMS).await;
+    let (found, absent) = crate::transaction::with_transaction(&db, async |txn| {
+        let found = touch_one_for_update::<item::Entity>(
+            txn,
+            Condition::all().add(item::Column::Id.eq(1)),
+            item::Column::Value,
+        )
+        .await?;
+        let absent = touch_one_for_update::<item::Entity>(
+            txn,
+            Condition::all().add(item::Column::Id.eq(9)),
+            item::Column::Value,
+        )
+        .await?;
+        Ok::<_, crate::DbError>((
+            match found {
+                LockedOne::Found(row) => Some(row.into_row()),
+                LockedOne::Absent => None,
+            },
+            matches!(absent, LockedOne::Absent),
+        ))
+    })
+    .await
+    .expect("touch");
+    assert_eq!(found, Some(item::Model { id: 1, value: 10 }));
+    assert!(absent);
+}
+
+/// In a transaction that began `DEFERRED`, the touch takes `SQLite`'s writer lock: a second
+/// writer on another pool fails at its `BEGIN IMMEDIATE` until the first ends. A plain read
+/// there would lock nothing.
+#[tokio::test]
+async fn sqlite_touch_takes_the_writer_lock_in_a_deferred_transaction() {
+    let directory = aster_forge_test::temp::TestTempDir::new("lock-touch");
+    let url = aster_forge_test::temp::sqlite_database_url(directory.join("touch.db"));
+    let impatient = |url: String| async move {
+        let mut options = sea_orm::ConnectOptions::new(url);
+        options.max_connections(1).map_sqlx_sqlite_opts(|options| {
+            options.busy_timeout(std::time::Duration::from_millis(50))
+        });
+        sea_orm::Database::connect(options).await.expect("sqlite")
+    };
+    let first = impatient(url.clone()).await;
+    let second = impatient(url).await;
+    first.execute_unprepared(ITEMS).await.expect("fixture");
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a DEFERRED transaction is the case under test"
+    )]
+    let deferred = sea_orm::TransactionTrait::begin(&first)
+        .await
+        .expect("begin");
+    let read = item::Entity::find_by_id(1)
+        .one_for_update(&deferred)
+        .await
+        .expect("plain read");
+    assert!(matches!(read, LockedOne::Found(_)));
+    drop(read);
+    let unlocked = crate::transaction::begin(&second).await;
+    let txn = unlocked.expect("a DEFERRED read holds no writer lock");
+    crate::transaction::rollback(txn).await.expect("rollback");
+
+    let LockedOne::Found(row) = touch_one_for_update::<item::Entity>(
+        &deferred,
+        Condition::all().add(item::Column::Id.eq(1)),
+        item::Column::Value,
+    )
+    .await
+    .expect("touch") else {
+        panic!("row 1 exists");
+    };
+    let error = crate::transaction::begin(&second)
+        .await
+        .expect_err("the touch holds the writer lock");
+    assert_eq!(
+        error.database_error_kind(),
+        Some(crate::DatabaseErrorKind::LockTimeout),
+        "{error}"
+    );
+    drop(row);
+    crate::transaction::rollback(deferred)
+        .await
+        .expect("rollback");
+    crate::transaction::begin(&second)
+        .await
+        .expect("free after the first ended");
+    first.close().await.expect("close");
+    second.close().await.expect("close");
+}

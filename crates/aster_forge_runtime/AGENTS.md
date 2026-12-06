@@ -23,6 +23,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Required startup failure stops later startup work. Optional failure continues but must appear in the report.
 - Health checks need scope, requirement, timeout, and panic/error isolation. Details and metrics labels remain low-cardinality.
 - Lease acquisition, renewal, loss, and cancellation require owner and fence semantics. Losing the lease stops the corresponding worker group.
+- `current_holder` reads the store's own clock (`StoreClock::now_unlocked(WaitBound::NoLock)`, #286); the lease writes take the supervisor's `now` until #273 moves them.
 - Store writes never read the row back after the write (#211): the first acquisition is one `INSERT` (only a duplicate key takes the takeover path), and nothing after it touches the database. Timestamps are truncated to microseconds before they are written or compared, so all three backends agree.
 - Buffered writers must not lose records, double-schedule flushes, or await while holding locks across batch, delay, overflow, and shutdown paths.
 - Signal handlers, task cancellation, and resource shutdown must tolerate idempotent calls.

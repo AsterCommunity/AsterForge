@@ -32,7 +32,8 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
           vec![TableSpec::of::<thing::Entity>()]
       }
       fn assemble(proof: Verified<Self>, (): ()) -> Self {
-          Self { db: proof.into_connection() }
+          let (db, _clock) = proof.into_parts();
+          Self { db }
       }
   }
   ```
@@ -41,6 +42,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Retry only errors backed by driver evidence and safe replay semantics. Do not blindly replay non-idempotent writes or work that already produced external side effects.
 - Transaction diagnostics capture the real caller before entering async execution, preserve operation ancestry, and report phase/outcome/timing without raw callback errors or SQL. A dropped future has unknown durable outcome; observability must not alter transaction or retry control flow.
 - Every write transaction begins through `transaction::begin` (`with_transaction`, `with_transaction_retry`, `with_effects` use it), which starts `SQLite` transactions with `BEGIN IMMEDIATE`; read snapshots stay deferred and read-only. Don't add another write-transaction entry point that skips it.
+- A store reads the wall clock only through the `StoreClock` it gets from `Verified::into_parts` (the clock set once on `ForgeReady`, #286): `now(&held)` after a lock witness (`Locked`, from a locking read or `ensure_locked`), `Inserted::stamp` for a row it just inserted (it runs in the transaction the `Inserted` keeps, so never give it a transaction parameter; its failure is a `StampError`: a row was written), or `now_unlocked(WaitBound)` where no lock precedes the reading. Never give a store method a `Clock` parameter or a `Clock` field, never add a `StoreClock` constructor, `Deref` or accessor, never make `LockedOne::Absent` or `Inserted` a `Held`, and never build a witness outside `lock`. `one_for_update` / `all_for_update` take `&impl InTransaction`. `ensure_locked` must never change an existing row (on `MySQL`, `ON DUPLICATE KEY` matches any unique key, so the update is `key₀ = table.key₀`, never `VALUES(key₀)`, and the locking read by `key` refuses a placeholder that took another key). `insert_locked` must never let a taken key end the transaction (no plain `INSERT` on `PostgreSQL`) and must never decide insert-or-conflict from `MySQL`'s affected rows on a table with a given key (sqlx sets `CLIENT_FOUND_ROWS`); `tests/lock_witness.rs` (set `lock-witness`) pins both on every backend.
 - A function that must run inside the caller's transaction (every `_in` method, the lease fence) takes `txn: &impl InTransaction`. `InTransaction` stays sealed to `DatabaseTransaction` and `TransactionRef`; `TransactionRef` never gains `TransactionTrait`, `TransactionSession`, `Deref` or an accessor for the transaction it borrows.
 - Product errors from transaction callbacks return unchanged. Begin, commit, and rollback failures define the Forge DB boundary, and rollback failure must not replace the original callback error.
 - Query helpers accept allowlisted columns or typed inputs, never arbitrary field strings that can be concatenated into SQL.

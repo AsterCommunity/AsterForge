@@ -1,4 +1,5 @@
-//! `aster_forge_auth_totp_factors`: one row per account with a TOTP factor or an enrolment.
+//! `aster_forge_auth_totp_factors`: one row per account that used MFA, the account's MFA lock: a
+//! TOTP factor, an enrolment, or neither (only recovery codes).
 
 use sea_orm::entity::prelude::*;
 

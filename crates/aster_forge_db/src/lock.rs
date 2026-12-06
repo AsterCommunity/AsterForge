@@ -1,4 +1,5 @@
-//! Backend-independent exclusive row locking for reads inside write transactions.
+//! Backend-independent exclusive row locking inside write transactions, and the lock witnesses
+//! a [`StoreClock`](crate::clock::StoreClock) reads after (#286).
 //!
 //! A write that depends on a row it read must lock that row in the same
 //! transaction, otherwise a concurrent writer can change it between the read
@@ -17,15 +18,140 @@
 //!
 //! [`LockingSelect`] chooses the right form from the connection's backend, so
 //! repository code expresses the intent once instead of matching on the
-//! backend at every call site.
+//! backend at every call site. It takes `&impl InTransaction`: on a pool, each
+//! statement commits on its own and a row lock ends with its statement, so a
+//! pool does not compile:
 //!
-//! Call these methods only on a write transaction. On `SQLite` they lock
-//! nothing by themselves; the exclusion comes from the writer lock the
-//! transaction took at BEGIN, so a locked read on a read-only handle or in a
-//! read snapshot protects nothing.
+//! ```compile_fail,E0277
+//! use aster_forge_db::lock::LockingSelect as _;
+//! async fn unlocked<E: sea_orm::EntityTrait>(db: &sea_orm::DatabaseConnection) {
+//!     let _ = E::find().one_for_update(db).await;
+//! }
+//! ```
+//!
+//! On `SQLite` a locking read locks nothing by itself; the exclusion comes from the
+//! writer lock the transaction took at `BEGIN IMMEDIATE`, so a locked read in a read snapshot
+//! (also a `DatabaseTransaction`) protects nothing. Nothing in the transaction's type records how
+//! it began: begin write transactions through [`crate::transaction`] (the shared clippy contract
+//! refuses `TransactionTrait::begin`), or lock with [`touch_one_for_update`] where a caller's
+//! transaction may have begun `DEFERRED`.
+//!
+//! # Witnesses
+//!
+//! What a statement locked is returned as a witness that borrows the transaction, so it can
+//! neither be built from a pool nor outlive the transaction whose lock it stands for:
+//!
+//! - [`Locked`]: a row a locking read returned ([`LockingSelect::one_for_update`],
+//!   [`LockingSelect::all_for_update`], [`touch_one_for_update`]), or the row [`ensure_locked`]
+//!   inserted as a placeholder or found, then read under its lock. A read that matched nothing
+//!   returns [`LockedOne::Absent`], which is not a witness: `FOR UPDATE` that matches no row locks
+//!   nothing on `PostgreSQL`. To read time for an absent row, insert it first.
+//! - [`Inserted`]: a row [`insert_locked`] wrote (the insert holds its row's lock until the
+//!   transaction ends). It is read only through [`Inserted::stamp`], which reads the clock, sets
+//!   the row's times and reports a failure as a [`StampError`]: a row was written by then.
+//!
+//! [`Locked`] is [`Held`]: what
+//! [`StoreClock::now`](crate::clock::StoreClock::now) asks for. A witness cannot outlive its
+//! transaction:
+//!
+//! ```compile_fail,E0505
+//! use aster_forge_db::lock::{LockedOne, LockingSelect as _};
+//! async fn escape<E: sea_orm::EntityTrait>(db: &sea_orm::DatabaseConnection) {
+//!     let txn = aster_forge_db::transaction::begin(db).await.unwrap();
+//!     let locked = E::find().one_for_update(&txn).await.unwrap();
+//!     aster_forge_db::transaction::commit(txn).await.unwrap();
+//!     drop(locked);
+//! }
+//! ```
+//!
+//! and only this module makes one:
+//!
+//! ```compile_fail,E0451
+//! fn forge(row: u32) -> aster_forge_db::lock::Locked<'static, u32> {
+//!     aster_forge_db::lock::Locked { row, txn: std::marker::PhantomData }
+//! }
+//! ```
+//!
+//! ```compile_fail,E0277
+//! struct Mine;
+//! impl aster_forge_db::lock::Held for Mine {}
+//! ```
 
-use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, EntityTrait, QuerySelect, Select};
 use std::future::Future;
+use std::marker::PhantomData;
+
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    Condition, DatabaseBackend, DbErr, EntityTrait, QueryFilter as _, QuerySelect, Select,
+};
+
+use crate::transaction::InTransaction;
+
+mod insert;
+
+pub use insert::{Inserted, StampError, ensure_locked, insert_locked};
+
+/// A lock this transaction holds: what [`StoreClock::now`](crate::clock::StoreClock::now) needs
+/// before it reads the clock.
+///
+/// Sealed: implemented by [`Locked`] only, which only this module builds.
+pub trait Held: sealed::Held {}
+
+mod sealed {
+    pub trait Held {}
+}
+
+/// A row this transaction locked and read under the lock: `SELECT ... FOR UPDATE` on
+/// `PostgreSQL` and `MySQL`, the writer lock of `BEGIN IMMEDIATE` on `SQLite` (see the
+/// [module documentation](self)). It borrows the transaction (`'t`), so it ends with it.
+#[derive(Debug)]
+#[must_use]
+pub struct Locked<'t, M> {
+    row: M,
+    txn: PhantomData<&'t ()>,
+}
+
+impl<M> Locked<'_, M> {
+    const fn new(row: M) -> Self {
+        Self {
+            row,
+            txn: PhantomData,
+        }
+    }
+
+    /// The row as read under the lock.
+    #[must_use]
+    pub const fn row(&self) -> &M {
+        &self.row
+    }
+
+    /// The row, giving up the witness: read the clock first.
+    #[must_use]
+    pub fn into_row(self) -> M {
+        self.row
+    }
+}
+
+impl<M> sealed::Held for Locked<'_, M> {}
+impl<M> Held for Locked<'_, M> {}
+
+/// What a locking read of at most one row found.
+#[derive(Debug)]
+#[must_use]
+pub enum LockedOne<'t, M> {
+    /// The row, locked until the transaction ends.
+    Found(Locked<'t, M>),
+    /// No row matched, and nothing is locked: `PostgreSQL` locks no gap, so this is no witness
+    /// for a clock reading. A path that writes the row inserts it ([`insert_locked`],
+    /// [`ensure_locked`]) and reads the clock after that.
+    Absent,
+}
+
+impl<M> LockedOne<'_, M> {
+    fn of(row: Option<M>) -> Self {
+        row.map_or(Self::Absent, |row| Self::Found(Locked::new(row)))
+    }
+}
 
 /// Exclusive row locking that adapts to the connection's backend.
 ///
@@ -36,27 +162,28 @@ pub trait LockingSelect<E: EntityTrait>: Sized {
     #[must_use]
     fn for_update_on(self, backend: DatabaseBackend) -> Self;
 
-    /// Loads at most one row and locks it for the rest of the transaction.
+    /// Loads at most one row and locks it for the rest of the transaction `txn`; the witness
+    /// borrows `txn`.
     ///
     /// # Errors
     ///
     /// Returns the driver error when the query fails, including a lock-wait
     /// timeout or deadlock, which [`crate::database_error_kind`] classifies.
-    fn one_for_update<C: ConnectionTrait>(
+    fn one_for_update<T: InTransaction>(
         self,
-        db: &C,
-    ) -> impl Future<Output = Result<Option<E::Model>, DbErr>> + Send;
+        txn: &T,
+    ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send;
 
-    /// Loads all matching rows and locks them for the rest of the transaction.
+    /// Loads all matching rows and locks them for the rest of the transaction `txn`.
     ///
     /// # Errors
     ///
     /// Returns the driver error when the query fails, including a lock-wait
     /// timeout or deadlock, which [`crate::database_error_kind`] classifies.
-    fn all_for_update<C: ConnectionTrait>(
+    fn all_for_update<T: InTransaction>(
         self,
-        db: &C,
-    ) -> impl Future<Output = Result<Vec<E::Model>, DbErr>> + Send;
+        txn: &T,
+    ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send;
 }
 
 impl<E: EntityTrait> LockingSelect<E> for Select<E> {
@@ -72,19 +199,53 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         }
     }
 
-    fn one_for_update<C: ConnectionTrait>(
+    fn one_for_update<T: InTransaction>(
         self,
-        db: &C,
-    ) -> impl Future<Output = Result<Option<E::Model>, DbErr>> + Send {
-        self.for_update_on(db.get_database_backend()).one(db)
+        txn: &T,
+    ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send {
+        let query = self.for_update_on(txn.get_database_backend());
+        async move { Ok(LockedOne::of(query.one(txn).await?)) }
     }
 
-    fn all_for_update<C: ConnectionTrait>(
+    fn all_for_update<T: InTransaction>(
         self,
-        db: &C,
-    ) -> impl Future<Output = Result<Vec<E::Model>, DbErr>> + Send {
-        self.for_update_on(db.get_database_backend()).all(db)
+        txn: &T,
+    ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send {
+        let query = self.for_update_on(txn.get_database_backend());
+        async move { Ok(query.all(txn).await?.into_iter().map(Locked::new).collect()) }
     }
+}
+
+/// Locks the row of `E` that `filter` names (a unique key: at most one row) and reads it under
+/// the lock, also in a transaction that began `DEFERRED` on `SQLite` (a caller's transaction a
+/// `_in` method cannot vouch for).
+///
+/// On `SQLite` it first writes the row without changing it (`UPDATE … SET touch = touch`),
+/// which takes the database's writer lock whatever the transaction's begin mode, then reads the
+/// row; a touch that matched nothing is [`LockedOne::Absent`]. On `PostgreSQL` and `MySQL` it is
+/// [`LockingSelect::one_for_update`].
+///
+/// # Errors
+///
+/// Returns the driver error when a statement fails, including a lock-wait timeout or deadlock.
+pub async fn touch_one_for_update<E: EntityTrait>(
+    txn: &impl InTransaction,
+    filter: Condition,
+    touch: E::Column,
+) -> Result<LockedOne<'_, E::Model>, DbErr> {
+    if supports_row_locks(txn.get_database_backend()) {
+        return E::find().filter(filter).one_for_update(txn).await;
+    }
+    let touched = E::update_many()
+        .col_expr(touch, Expr::col(touch))
+        .filter(filter.clone())
+        .exec(txn)
+        .await?
+        .rows_affected;
+    if touched == 0 {
+        return Ok(LockedOne::Absent);
+    }
+    Ok(LockedOne::of(E::find().filter(filter).one(txn).await?))
 }
 
 /// Whether the backend takes row locks with `SELECT ... FOR UPDATE`.
@@ -94,81 +255,4 @@ pub fn supports_row_locks(backend: DatabaseBackend) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{LockingSelect, supports_row_locks};
-    use sea_orm::{ConnectionTrait, DatabaseBackend, EntityTrait, QueryTrait};
-
-    pub(crate) mod item {
-        use sea_orm::entity::prelude::*;
-
-        #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
-        #[sea_orm(table_name = "lock_items")]
-        pub struct Model {
-            #[sea_orm(primary_key)]
-            pub id: i64,
-            pub value: i64,
-        }
-
-        #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
-        pub enum Relation {}
-
-        impl ActiveModelBehavior for ActiveModel {}
-    }
-
-    fn sql(backend: DatabaseBackend) -> String {
-        item::Entity::find_by_id(1)
-            .for_update_on(backend)
-            .build(backend)
-            .to_string()
-    }
-
-    #[test]
-    fn row_locking_backends_select_for_update() {
-        for backend in [DatabaseBackend::Postgres, DatabaseBackend::MySql] {
-            assert!(supports_row_locks(backend));
-            assert!(sql(backend).ends_with("FOR UPDATE"), "{}", sql(backend));
-        }
-    }
-
-    #[test]
-    fn sqlite_query_is_left_unchanged() {
-        assert!(!supports_row_locks(DatabaseBackend::Sqlite));
-        let locked = sql(DatabaseBackend::Sqlite);
-        let plain = item::Entity::find_by_id(1)
-            .build(DatabaseBackend::Sqlite)
-            .to_string();
-        assert_eq!(locked, plain);
-        assert!(!locked.contains("FOR UPDATE"));
-    }
-
-    #[tokio::test]
-    async fn sqlite_locked_reads_return_rows_inside_a_write_transaction() {
-        let db = crate::Database::connect(&crate::connection::DatabaseConfig {
-            url: "sqlite::memory:".into(),
-            pool_size: 1,
-            retry_count: 0,
-        })
-        .open()
-        .await
-        .expect("sqlite memory database should connect")
-        .writer()
-        .clone();
-        db.execute_unprepared(
-            "CREATE TABLE lock_items (id INTEGER PRIMARY KEY, value INTEGER NOT NULL);
-             INSERT INTO lock_items (id, value) VALUES (1, 10), (2, 20);",
-        )
-        .await
-        .expect("fixture should be created");
-
-        let (one, all) = crate::transaction::with_transaction(&db, async |txn| {
-            let one = item::Entity::find_by_id(2).one_for_update(txn).await?;
-            let all = item::Entity::find().all_for_update(txn).await?;
-            Ok::<_, crate::DbError>((one, all))
-        })
-        .await
-        .expect("locked reads should succeed on SQLite");
-
-        assert_eq!(one.map(|row| row.value), Some(20));
-        assert_eq!(all.len(), 2);
-    }
-}
+mod tests;
