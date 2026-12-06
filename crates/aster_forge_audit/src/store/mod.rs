@@ -92,7 +92,6 @@ impl std::fmt::Display for AuditLogField {
 
 /// Why an [`AuditLogField`] was refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum AuditLogFieldProblem {
     /// The value is empty or only whitespace.
     Empty,
@@ -130,7 +129,6 @@ impl std::fmt::Display for AuditLogFieldProblem {
 /// field and the rule, [`Self::IdempotencyConflict`] names no key, and [`Self::Database`] keeps
 /// the driver error as its `source()`.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum AuditLogStoreError {
     /// A request value was refused before the database was touched. Retrying the same request
     /// fails the same way.

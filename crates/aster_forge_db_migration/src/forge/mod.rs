@@ -192,7 +192,10 @@ impl ForgeMigrations {
                 }
                 let name = format!("{}/{entry}", set.domain);
                 if entries.iter().any(|planned| planned.name == name) {
-                    return Err(ForgeMigrationsAssemblyError::DuplicateEntry(name));
+                    return Err(ForgeMigrationsAssemblyError::DuplicateEntry {
+                        domain: set.domain.clone(),
+                        entry: entry.to_owned(),
+                    });
                 }
                 entries.push(PlannedEntry {
                     name,
@@ -235,9 +238,14 @@ pub enum ForgeMigrationsAssemblyError {
         /// The entry's name.
         entry: String,
     },
-    /// Two entries share one recorded name.
-    #[error("the Forge migration entry `{0}` is declared twice")]
-    DuplicateEntry(String),
+    /// One domain declares the same entry twice (one recorded name `<domain>/<entry>`).
+    #[error("the Forge migration entry `{entry}` of domain `{domain}` is declared twice")]
+    DuplicateEntry {
+        /// The entry's domain.
+        domain: ReverseDns,
+        /// The entry's name, which passed the entry name rule.
+        entry: String,
+    },
 }
 
 /// The checked sets: every entry under its recorded name, in run order, and every declared table.
@@ -833,7 +841,10 @@ mod tests {
             .expect("m1 twice");
         assert_eq!(
             error,
-            ForgeMigrationsAssemblyError::DuplicateEntry("com.example.one/m1".to_owned())
+            ForgeMigrationsAssemblyError::DuplicateEntry {
+                domain: ONE,
+                entry: "m1".to_owned()
+            }
         );
         // The same entry name under two domains is two names.
         let names = names(

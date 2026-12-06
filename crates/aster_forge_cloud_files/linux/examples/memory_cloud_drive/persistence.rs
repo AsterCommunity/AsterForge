@@ -724,18 +724,18 @@ impl MemoryWritebackStore {
             ));
         }
         let operation_id = OperationId::new(format!("content-upload-op-{:020}", generation.get()))
-            .map_err(|error| {
+            .map_err(|_| {
                 store_error(
                     CloudFilesStoreErrorKind::InvalidTransition,
-                    error.to_string(),
+                    "synthetic upload operation id was invalid",
                 )
             })?;
         let remote_idempotency_key =
             RemoteIdempotencyKey::new(format!("content-upload-key-{:020}", generation.get()))
-                .map_err(|error| {
+                .map_err(|_| {
                     store_error(
                         CloudFilesStoreErrorKind::InvalidTransition,
-                        error.to_string(),
+                        "synthetic upload idempotency key was invalid",
                     )
                 })?;
         let intent = ContentUploadIntent::new(
@@ -744,19 +744,19 @@ impl MemoryWritebackStore {
             ContentCacheKey::new(key.clone(), base_revision.clone()),
             snapshot.clone(),
             ContentLeaseId::new(format!("content-upload-lease-{:020}", generation.get())).map_err(
-                |error| {
+                |_| {
                     store_error(
                         CloudFilesStoreErrorKind::InvalidTransition,
-                        error.to_string(),
+                        "synthetic upload lease id was invalid",
                     )
                 },
             )?,
             binding.generation,
         )
-        .map_err(|error| {
+        .map_err(|_| {
             store_error(
                 CloudFilesStoreErrorKind::InvalidTransition,
-                error.to_string(),
+                "synthetic upload intent was invalid",
             )
         })?;
         if state.uploads.contains_key(&operation_id)
@@ -810,10 +810,10 @@ fn write_durable_document(
     state_file: &Path,
     document: &DurableWritebackDocument,
 ) -> StoreResult<()> {
-    let bytes = serialize_state_document(document).map_err(|error| {
+    let bytes = serialize_state_document(document).map_err(|_| {
         store_error(
             CloudFilesStoreErrorKind::PersistenceFailure,
-            format!("serialize synthetic writeback state: {error}"),
+            "serialize synthetic writeback state",
         )
     })?;
     let parent = state_file.parent().ok_or_else(|| {
@@ -824,5 +824,10 @@ fn write_durable_document(
     })?;
     aster_forge_utils::state_directory::StateDirectory::open(parent)
         .and_then(|directory| directory.atomic_write("writeback.json", &bytes))
-        .map_err(|error| store_error(CloudFilesStoreErrorKind::PersistenceFailure, format!("persist synthetic writeback state: {error}")))
+        .map_err(|_| {
+            store_error(
+                CloudFilesStoreErrorKind::PersistenceFailure,
+                "persist synthetic writeback state",
+            )
+        })
 }

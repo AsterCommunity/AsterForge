@@ -92,9 +92,10 @@ pub use shutdown::{
     wait_for_termination_signal,
 };
 pub use startup::{
-    RuntimeTempDirError, StartupCoordinator, StartupPhaseFailurePolicy, StartupPhaseOutcome,
-    StartupPhaseReport, StartupPhaseStatus, StartupReport, create_runtime_temp_dir_guard,
-    ensure_runtime_temp_dir, run_optional_startup_phase, run_required_startup_phase,
+    RuntimeTempDirError, RuntimeTempScopeProblem, StartupCoordinator, StartupPhaseFailurePolicy,
+    StartupPhaseOutcome, StartupPhaseReport, StartupPhaseStatus, StartupReport,
+    create_runtime_temp_dir_guard, ensure_runtime_temp_dir, run_optional_startup_phase,
+    run_required_startup_phase,
 };
 #[cfg(feature = "store")]
 pub use store::{DOMAIN, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError};
