@@ -227,7 +227,7 @@ struct HttpExporter {
     client: reqwest::blocking::Client,
     diagnostics: OtlpExportDiagnostics,
     /// Every interval exports again, so a collector outage warns once (#294).
-    export_failing: crate::edge::FailureEdge,
+    export_failing: aster_forge_logging::FailureEdge,
 }
 
 impl HttpExporter {
@@ -253,7 +253,7 @@ impl HttpExporter {
             config,
             client,
             diagnostics,
-            export_failing: crate::edge::FailureEdge::default(),
+            export_failing: aster_forge_logging::FailureEdge::default(),
         })
     }
 

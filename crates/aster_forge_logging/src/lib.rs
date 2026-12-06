@@ -47,6 +47,8 @@
 //! | P6 | **TRACE:** per iteration, phase, statement, probe or poll. A hot path logs at TRACE only. |
 //! | P7 | **A new event starts at DEBUG.** Promoting it to INFO or WARN takes the O(1) or edge-trigger argument in review. |
 //!
+//! [`FailureEdge`] tracks the failure run of P3: every Forge crate uses it instead of its own flag.
+//!
 //! By situation:
 //!
 //! | Situation | Level |
@@ -106,6 +108,7 @@
 #[doc(hidden)]
 pub mod __private;
 mod config;
+mod failure_edge;
 pub mod fields;
 mod filter;
 mod init;
@@ -123,6 +126,7 @@ pub use config::{
     DEFAULT_RETENTION, LogFormat, LoggingConfig, LoggingConfigError, ModulePathProblem,
     OutputConfig, Retention, Rotation,
 };
+pub use failure_edge::FailureEdge;
 pub use filter::{DirectiveProblem, RustLogError};
 pub use init::{Logging, LoggingGuard, LoggingInitError};
 pub use level::{Level, LevelFilter, UnknownLevel};
