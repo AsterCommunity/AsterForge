@@ -198,11 +198,11 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 - `count_active()`：统计 pending/retry row。
 - `dispatch_due(config, sender, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `sender: &Arc<dyn MailSender>` 是这轮所有投递使用的 sender，它的 `send_timeout()` 限定每次投递并决定接管窗口。
-  - `clock: &dyn aster_forge_utils::time::Clock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemClock`。
+  - 时间来源是 store 的时钟：构造 store 的 `ForgeReady` 带的时钟（默认 `SystemClock`，测试用 `ready.with_clock(..)` 注入 `ManualClock`），`dispatch_due` 不接收时钟参数（#286）。
   - 列出、每次 claim、每次 sent/retry/failed 标记都在执行时读取它，也就是等上一步完成之后才读。claim 在一个事务里先锁住这一行（PostgreSQL / MySQL 用 `FOR UPDATE`，SQLite 由 `BEGIN IMMEDIATE` 持有写锁），拿到锁之后才读时钟：被锁等待（或等连接池）拖住的 claim，claim 时间和截止时间都从它真正生效时算，不会从等待之前算，否则窗口会提前结束，别的 dispatcher 可能在本 dispatcher 还在发送时接管这一行。
   - claim 提交后再读一次时钟，得到窗口剩余（`MailOutboxClaim::window_left` = 截止时间 − 这次读数，已过则为 0）。剩余不够一个完整的发送超时，dispatcher 就不开始 `deliver`，而是释放这次 claim、不发送：写一个立即到期的 retry 标记，`attempt_count` 不变，错误说明原因，计入 `DispatchStats::retried`。
   - 到期条件是 `next_attempt_at <= now`；claim 写入截止时间 `claim_stale_at = now + config.processing_stale(sender.send_timeout())`（认领这一行的 dispatcher 自己的窗口），processing 行在 `claim_stale_at <= now` 时可被接管；retry 时间从同一时钟算起。
-  - 测试传 `ManualClock` 即可在“恰好到期”和“恰好可接管”处做确定性断言。时钟往回走（NTP 跳变、虚拟机迁移）时，比较的都是存储的时间戳，只会推迟：retry 行不会提前 claim，processing 行不会提前被接管；`window_left` 为负时按 0 计。
+  - 测试给 `ForgeReady` 注入 `ManualClock`、在每轮之前设定时间，即可在“恰好到期”和“恰好可接管”处做确定性断言。时钟往回走（NTP 跳变、虚拟机迁移）时，比较的都是存储的时间戳，只会推迟：retry 行不会提前 claim，processing 行不会提前被接管；`window_left` 为负时按 0 计。
 - claim 和标记以行上的 `state_version` 为 fence（#204）。每次 claim 和每次 sent/retry/failed 标记都在同一条条件 `UPDATE` 里把版本推进一格，并且只在行仍是自己读到的版本时才写：
   - claim 只在行仍可 claim、且自列出以来没被改过时成功，所以 `deliver` 和 hook 拿到的是 claim 之后的行（`Processing`、当前的 `attempt_count`），不是列出时的快照。列出之后被别的 dispatcher 处理过的行，这一轮直接跳过。
   - 标记（包括 `mark_sent` 的每次重试）只在行仍带着本次 claim 的版本时才写。claim 过期后被别的 dispatcher 接管时，旧 claim 的标记一行都不写，接管者的结果保留；这一轮把它计入 `DispatchStats::claims_lost`，不调用 `on_sent` / `on_failed`。

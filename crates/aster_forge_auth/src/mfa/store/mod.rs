@@ -5,7 +5,7 @@ use std::time::Duration;
 use aster_forge_crypto::{CryptoError, MasterKey, SecretContext, SecretSealer};
 use aster_forge_db::DbError;
 use aster_forge_db::clock::StoreClock;
-use aster_forge_db::lock::{self, Ensured, LockedOne, LockingSelect as _};
+use aster_forge_db::lock::{self, Locked, LockedOne, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::time::{TimestampProblem, storable};
@@ -413,7 +413,10 @@ async fn lock_factor(
 
 /// Locks the account's factor row, inserting an empty one (no secret, no enrolment, updated at
 /// the epoch) when there is none: the lock of a write that needs the time either way.
-async fn ensure_factor(db: &impl InTransaction, account: AccountId) -> Result<Ensured<'_>> {
+async fn ensure_factor(
+    db: &impl InTransaction,
+    account: AccountId,
+) -> Result<Locked<'_, totp_factor::Model>> {
     let placeholder = totp_factor::ActiveModel {
         account_id: Set(account.get()),
         secret_envelope: Set(None),

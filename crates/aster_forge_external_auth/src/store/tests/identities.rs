@@ -508,6 +508,9 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (store, _) = stores(&database.db, SecondsClock::at(T0)).await;
     let found = linked(&database.db, &store, ALICE, GITHUB, (ISSUER, "a")).await;
+    // The waiter's store, built before anything holds a lock.
+    let clock = Arc::new(LockAwareClock::new(T0 + 1, T0 + 9));
+    let (waiting, _) = stores(&database.db, clock.clone()).await;
     let mut connections = database.racing_connections(2).await;
     let (waiter, holder) = (
         connections.pop().expect("one"),
@@ -523,8 +526,6 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
         ))
         .await
         .expect("hold the row");
-    let clock = Arc::new(LockAwareClock::new(T0 + 1, T0 + 9));
-    let (waiting, _) = stores(&database.db, clock.clone()).await;
     let signing = tokio::spawn({
         let (store, found) = (waiting, found.clone());
         async move { sign_in(&waiter, &store, &found, GITHUB, ProfileSnapshot::default()).await }

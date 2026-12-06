@@ -1021,9 +1021,10 @@ cutover: stop old instances before the new one migrates. (#139)
     unique key was taken, nothing written, the transaction goes on), whose
     `Inserted::stamp(txn, &clock, [(column, offset); N])` is the one clock read for an inserted
     row and fails with its own `lock::StampError` ("a row was written: roll back"); `lock::ensure_locked`
-    (an upsert placeholder, `Ensured<'t>`); `lock::touch_one_for_update` (locks with a no-op
-    `UPDATE` on `SQLite`, also in a `DEFERRED` transaction). `Locked` and `Ensured` implement the
-    sealed `lock::Held`.
+    (an upsert placeholder that changes no existing row, then the row read under its lock, as
+    `Locked`; a placeholder that takes another unique key is refused on every backend);
+    `lock::touch_one_for_update` (locks with a no-op `UPDATE` on `SQLite`, also in a `DEFERRED`
+    transaction). `Locked` implements the sealed `lock::Held`.
   - `clock::StoreClock` is the only clock a store holds: `now(&held)` needs a `Held` witness,
     `now_unlocked(WaitBound)` names what an unlocked reading may wait for
     (`WaitBound::NoLock`, `RowLocksOf("…")`); both return the stored form

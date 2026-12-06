@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{StoreClock, WaitBound};
-use aster_forge_db::lock::{self, Ensured, LockingSelect as _};
+use aster_forge_db::lock::{self, Locked};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::time::storable;
@@ -178,12 +178,13 @@ fn rows(purpose: &VerificationPurpose, digests: &[String]) -> Condition {
 /// Ensure-and-lock for one row: inserts a placeholder whose cooldown ended at the epoch when
 /// there is none, or else changes nothing, either way holding the row's exclusive lock
 /// (`PostgreSQL`, `MySQL`; on `SQLite` the transaction holds the writer lock from
-/// `BEGIN IMMEDIATE`, #255). No shared lock is ever upgraded.
+/// `BEGIN IMMEDIATE`, #255), and returns the row as read under it: a locking read, so `MySQL`'s
+/// snapshot cannot hide a start committed while this waited. No shared lock is ever upgraded.
 async fn ensure_locked<'t>(
     db: &'t impl InTransaction,
     purpose: &VerificationPurpose,
     digest: &str,
-) -> Result<Ensured<'t>> {
+) -> Result<Locked<'t, cooldown::Model>> {
     let placeholder = cooldown::ActiveModel {
         purpose: Set(purpose.as_str().to_owned()),
         subject_digest: Set(digest.to_owned()),
@@ -270,27 +271,23 @@ impl CooldownStore {
                 VerificationFieldProblem::Empty,
             ));
         };
+        // Each row is read under its own lock, which it keeps until the transaction ends.
+        let mut current = Vec::with_capacity(digests.len());
         for digest in earlier {
-            // The witness goes; the row stays locked until the transaction ends.
-            let _ = ensure_locked(db, purpose, digest).await?;
+            current.push(ensure_locked(db, purpose, digest).await?.into_row());
         }
         let all_locked = ensure_locked(db, purpose, last).await?;
-        // A locking read: `MySQL`'s snapshot cannot hide a start committed while this waited.
-        let current = cooldown::Entity::find()
-            .filter(rows(purpose, &digests))
-            .all_for_update(db)
-            .await
-            .map_err(database)?;
         let now = self
             .clock
             .now(&all_locked)
             .map_err(|_| CooldownStoreError::Clock)?;
+        current.push(all_locked.into_row());
 
         // Stored ends minus a reading: negative once a cooldown ended, and longer than the
         // period after the clock stepped back, so the wait is clamped to `1..=period`.
         let wait = current
             .iter()
-            .map(|row| row.row().available_at - now)
+            .map(|row| row.available_at - now)
             .max()
             .unwrap_or(TimeDelta::zero());
         if wait > TimeDelta::zero() {

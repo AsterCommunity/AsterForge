@@ -12,7 +12,7 @@
 //! [`Clock`]. A [`StoreClock`] reads only:
 //!
 //! - [`StoreClock::now`], given a [`Held`] lock witness: a [`Locked`](crate::lock::Locked) row
-//!   from a locking read, or an [`Ensured`](crate::lock::Ensured) row from an upsert;
+//!   from a locking read or an ensure-and-lock ([`ensure_locked`](crate::lock::ensure_locked));
 //! - [`Inserted::stamp`](crate::lock::Inserted::stamp), for a row the transaction just inserted;
 //! - [`StoreClock::now_unlocked`], for a reading no lock precedes, with the [`WaitBound`] that
 //!   names what the statements after it may wait for.

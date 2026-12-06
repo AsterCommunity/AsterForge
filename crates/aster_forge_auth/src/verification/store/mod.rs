@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{StoreClock, WaitBound};
-use aster_forge_db::lock::{self, Ensured, LockedOne, LockingSelect as _};
+use aster_forge_db::lock::{self, Locked, LockedOne, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::time::{TimestampProblem, storable};
@@ -353,13 +353,13 @@ fn live(row: &token::Model, now: DateTime<Utc>) -> bool {
 
 /// Ensure-and-lock: inserts a dead placeholder row when there is none, or else changes nothing,
 /// either way holding the row's exclusive lock (`PostgreSQL`, `MySQL`; on `SQLite` the
-/// transaction holds the writer lock from `BEGIN IMMEDIATE`). No shared lock is ever upgraded, so
-/// concurrent issuers queue instead of deadlocking.
+/// transaction holds the writer lock from `BEGIN IMMEDIATE`), and returns the row as read under
+/// it. No shared lock is ever upgraded, so concurrent issuers queue instead of deadlocking.
 async fn ensure_locked<'t>(
     db: &'t impl InTransaction,
     purpose: &VerificationPurpose,
     subject: &VerificationSubject,
-) -> Result<Ensured<'t>> {
+) -> Result<Locked<'t, token::Model>> {
     let placeholder = token::ActiveModel {
         subject: Set(subject.as_str().to_owned()),
         purpose: Set(purpose.as_str().to_owned()),
@@ -503,20 +503,8 @@ impl VerificationTokenStore {
         check_holder(txn, issue.subject)?;
         let db = txn.transaction();
         let ensured = ensure_locked(db, issue.purpose, issue.subject).await?;
-        let previous = if issue.kind == CODE {
-            // Locked by the ensure above: this read is current.
-            match token::Entity::find()
-                .filter(key(issue.subject, issue.purpose))
-                .one_for_update(db)
-                .await
-                .map_err(database)?
-            {
-                LockedOne::Found(row) => Some(row.into_row().token_hash),
-                LockedOne::Absent => None,
-            }
-        } else {
-            None
-        };
+        // Read under the ensure's lock: the superseded token, or the placeholder just inserted.
+        let previous = (issue.kind == CODE).then(|| ensured.row().token_hash.clone());
         let (token_hash, secret) = secret(previous.as_deref());
         let now = self.clock.now(&ensured).map_err(clock_error)?;
         let expires_at = expiry(now, issue.lifetime)?;

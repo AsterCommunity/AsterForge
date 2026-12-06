@@ -687,7 +687,9 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
     let sent_context = Arc::new(Mutex::new(None::<(MailOutboxDispatchContext, String)>));
     let sent_context_for_hook = sent_context.clone();
 
+    // The pass runs at `now`, five seconds after the row is due, whatever the run's speed.
     let stats = store
+        .at(now)
         .dispatch_due(
             &config,
             &sender,
@@ -756,6 +758,7 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
     let config = dispatch_config();
 
     let stats = store
+        .at(now)
         .dispatch_due(
             &config,
             &crate::memory_sender(),

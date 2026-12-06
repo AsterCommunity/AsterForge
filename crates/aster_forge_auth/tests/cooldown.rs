@@ -275,7 +275,10 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
         [TOKEN_TABLE, TABLE]
     );
     assert_eq!(<CooldownStore as ForgeStore>::DOMAIN, DOMAIN);
-    let store = CooldownStore::connect_with(&ready, key()).expect("store");
+    // One clock that does not move, so the rerun's answer does not depend on the run's speed.
+    let clock = ManualClock::at(T0);
+    let store =
+        CooldownStore::connect_with(&ready.with_clock(clock.clone()), key()).expect("store");
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
@@ -283,7 +286,7 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
         CooldownDecision::Started
     );
     let rerun = migrate(&database.db).await.expect("rerun");
-    let store = CooldownStore::connect_with(&rerun, key()).expect("store again");
+    let store = CooldownStore::connect_with(&rerun.with_clock(clock), key()).expect("store again");
     assert_eq!(
         start(&database.db, &store, &RESET, &subjects, period(60)).await,
         cooling(60),

@@ -11,7 +11,7 @@ use sea_orm::{
     sea_query::IntoValueTuple as _,
 };
 
-use super::{Held, sealed};
+use super::{Locked, LockedOne, LockingSelect as _};
 use crate::clock::StoreClock;
 use crate::transaction::InTransaction;
 use crate::{DatabaseErrorKind, DbError, database_error_kind};
@@ -60,10 +60,10 @@ pub struct Inserted<'t, E: EntityTrait> {
 /// # Errors
 ///
 /// Returns the driver error of any other failure.
-pub async fn insert_locked<'t, A>(
-    txn: &'t impl InTransaction,
+pub async fn insert_locked<A>(
+    txn: &impl InTransaction,
     row: A,
-) -> Result<Option<Inserted<'t, A::Entity>>, DbErr>
+) -> Result<Option<Inserted<'_, A::Entity>>, DbErr>
 where
     A: ActiveModelTrait + Send,
 {
@@ -168,48 +168,61 @@ pub enum StampError {
     NotInTransaction,
 }
 
-/// A row [`ensure_locked`] made sure exists, locked until the transaction ends: inserted as the
-/// placeholder, or found and touched without a change. It borrows the transaction (`'t`).
-///
-/// It carries no row: read it with [`LockingSelect::one_for_update`](super::LockingSelect) under
-/// the lock it stands for.
-#[derive(Debug)]
-#[must_use]
-pub struct Ensured<'t> {
-    txn: PhantomData<&'t ()>,
-}
-
-impl sealed::Held for Ensured<'_> {}
-impl Held for Ensured<'_> {}
-
 /// Ensure-and-lock: inserts `placeholder` when no row has its `key` (the columns of one unique
-/// key, in index order), or else touches the existing row without changing it; either way the
-/// row is locked until the transaction ends, and the [`Ensured`] witness says so.
+/// key, in index order), or else touches the existing row without changing it, then reads that
+/// row under its lock and returns it as [`Locked`]: the witness of a row that now exists, locked
+/// until the transaction ends.
 ///
-/// One upsert, `INSERT … ON CONFLICT (key) DO UPDATE SET key₀ = excluded.key₀`
-/// (`ON DUPLICATE KEY UPDATE key₀ = VALUES(key₀)` on `MySQL`): the update locks the row it
-/// touches, and no shared lock is ever upgraded, so concurrent callers queue instead of
-/// deadlocking. A placeholder is a dead row (expired, unused) that the caller then overwrites
-/// under the lock; return any later error so the transaction rolls back, or the commit keeps it.
+/// One upsert, `INSERT … ON CONFLICT (key) DO UPDATE SET key₀ = table.key₀` (`ON DUPLICATE KEY
+/// UPDATE key₀ = table.key₀` on `MySQL`): the update locks the row it touches and changes nothing, and no
+/// shared lock is ever upgraded, so concurrent callers queue instead of deadlocking. Then one
+/// locking read by `key`. A placeholder that takes **another** unique key of an existing row is
+/// refused on every backend and changes no row: `PostgreSQL` and `SQLite` fail the upsert (the
+/// conflict target is `key` only); `MySQL`'s `ON DUPLICATE KEY` matches any unique key, so it
+/// touches that other row without changing it, and the read by `key` then finds nothing.
+///
+/// A placeholder is a dead row (expired, unused) that the caller then overwrites under the lock;
+/// return any later error so the transaction rolls back, or the commit keeps it.
 ///
 /// # Errors
 ///
-/// Returns the driver error when the statement fails.
-pub async fn ensure_locked<'t, A, const N: usize>(
-    txn: &'t impl InTransaction,
+/// The driver error of a failed statement (on `PostgreSQL` a unique-key conflict outside `key`
+/// aborts the transaction), and [`DbErr::RecordNotFound`] when the placeholder took another
+/// unique key on `MySQL`, or when `placeholder` does not set every column of `key`.
+pub async fn ensure_locked<A, const N: usize>(
+    txn: &impl InTransaction,
     placeholder: A,
     key: [<A::Entity as EntityTrait>::Column; N],
-) -> Result<Ensured<'t>, DbErr>
+) -> Result<Locked<'_, <A::Entity as EntityTrait>::Model>, DbErr>
 where
     A: ActiveModelTrait + Send,
 {
     const { assert!(N > 0, "a unique key has at least one column") };
+    let mut row = Condition::all();
+    for column in key {
+        let Some(value) = placeholder.get(column).into_value() else {
+            return Err(DbErr::RecordNotFound(
+                "ensure_locked: the placeholder does not set every key column".to_owned(),
+            ));
+        };
+        row = row.add(column.eq(value));
+    }
     let touched = key[0];
     A::Entity::insert(placeholder)
-        .on_conflict(OnConflict::columns(key).update_column(touched).to_owned())
+        .on_conflict(
+            OnConflict::columns(key)
+                // Qualified: unqualified, `PostgreSQL` cannot tell the row from `excluded`.
+                .value(touched, Expr::col((A::Entity::default(), touched)))
+                .to_owned(),
+        )
         .exec_without_returning(txn)
         .await?;
-    Ok(Ensured { txn: PhantomData })
+    match A::Entity::find().filter(row).one_for_update(txn).await? {
+        LockedOne::Found(row) => Ok(row),
+        LockedOne::Absent => Err(DbErr::RecordNotFound(
+            "ensure_locked: the placeholder takes another unique key of an existing row".to_owned(),
+        )),
+    }
 }
 
 #[cfg(test)]

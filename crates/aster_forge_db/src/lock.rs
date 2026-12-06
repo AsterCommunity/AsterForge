@@ -42,16 +42,15 @@
 //! neither be built from a pool nor outlive the transaction whose lock it stands for:
 //!
 //! - [`Locked`]: a row a locking read returned ([`LockingSelect::one_for_update`],
-//!   [`LockingSelect::all_for_update`], [`touch_one_for_update`]). A read that matched nothing
+//!   [`LockingSelect::all_for_update`], [`touch_one_for_update`]), or the row [`ensure_locked`]
+//!   inserted as a placeholder or found, then read under its lock. A read that matched nothing
 //!   returns [`LockedOne::Absent`], which is not a witness: `FOR UPDATE` that matches no row locks
 //!   nothing on `PostgreSQL`. To read time for an absent row, insert it first.
 //! - [`Inserted`]: a row [`insert_locked`] wrote (the insert holds its row's lock until the
 //!   transaction ends). It is read only through [`Inserted::stamp`], which reads the clock, sets
 //!   the row's times and reports a failure as a [`StampError`]: a row was written by then.
-//! - [`Ensured`]: a row [`ensure_locked`] inserted as a placeholder or found and touched, locked
-//!   either way.
 //!
-//! [`Locked`] and [`Ensured`] are [`Held`]: what
+//! [`Locked`] is [`Held`]: what
 //! [`StoreClock::now`](crate::clock::StoreClock::now) asks for. A witness cannot outlive its
 //! transaction:
 //!
@@ -90,12 +89,12 @@ use crate::transaction::InTransaction;
 
 mod insert;
 
-pub use insert::{Ensured, Inserted, StampError, ensure_locked, insert_locked};
+pub use insert::{Inserted, StampError, ensure_locked, insert_locked};
 
 /// A lock this transaction holds: what [`StoreClock::now`](crate::clock::StoreClock::now) needs
 /// before it reads the clock.
 ///
-/// Sealed: implemented by [`Locked`] and [`Ensured`] only, which only this module builds.
+/// Sealed: implemented by [`Locked`] only, which only this module builds.
 pub trait Held: sealed::Held {}
 
 mod sealed {
@@ -148,7 +147,7 @@ pub enum LockedOne<'t, M> {
     Absent,
 }
 
-impl<'t, M> LockedOne<'t, M> {
+impl<M> LockedOne<'_, M> {
     fn of(row: Option<M>) -> Self {
         row.map_or(Self::Absent, |row| Self::Found(Locked::new(row)))
     }
@@ -163,16 +162,17 @@ pub trait LockingSelect<E: EntityTrait>: Sized {
     #[must_use]
     fn for_update_on(self, backend: DatabaseBackend) -> Self;
 
-    /// Loads at most one row and locks it for the rest of the transaction `txn`.
+    /// Loads at most one row and locks it for the rest of the transaction `txn`; the witness
+    /// borrows `txn`.
     ///
     /// # Errors
     ///
     /// Returns the driver error when the query fails, including a lock-wait
     /// timeout or deadlock, which [`crate::database_error_kind`] classifies.
-    fn one_for_update<'t, T: InTransaction>(
+    fn one_for_update<T: InTransaction>(
         self,
-        txn: &'t T,
-    ) -> impl Future<Output = Result<LockedOne<'t, E::Model>, DbErr>> + Send;
+        txn: &T,
+    ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send;
 
     /// Loads all matching rows and locks them for the rest of the transaction `txn`.
     ///
@@ -180,10 +180,10 @@ pub trait LockingSelect<E: EntityTrait>: Sized {
     ///
     /// Returns the driver error when the query fails, including a lock-wait
     /// timeout or deadlock, which [`crate::database_error_kind`] classifies.
-    fn all_for_update<'t, T: InTransaction>(
+    fn all_for_update<T: InTransaction>(
         self,
-        txn: &'t T,
-    ) -> impl Future<Output = Result<Vec<Locked<'t, E::Model>>, DbErr>> + Send;
+        txn: &T,
+    ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send;
 }
 
 impl<E: EntityTrait> LockingSelect<E> for Select<E> {
@@ -199,18 +199,18 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         }
     }
 
-    fn one_for_update<'t, T: InTransaction>(
+    fn one_for_update<T: InTransaction>(
         self,
-        txn: &'t T,
-    ) -> impl Future<Output = Result<LockedOne<'t, E::Model>, DbErr>> + Send {
+        txn: &T,
+    ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send {
         let query = self.for_update_on(txn.get_database_backend());
         async move { Ok(LockedOne::of(query.one(txn).await?)) }
     }
 
-    fn all_for_update<'t, T: InTransaction>(
+    fn all_for_update<T: InTransaction>(
         self,
-        txn: &'t T,
-    ) -> impl Future<Output = Result<Vec<Locked<'t, E::Model>>, DbErr>> + Send {
+        txn: &T,
+    ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send {
         let query = self.for_update_on(txn.get_database_backend());
         async move { Ok(query.all(txn).await?.into_iter().map(Locked::new).collect()) }
     }
@@ -228,11 +228,11 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
 /// # Errors
 ///
 /// Returns the driver error when a statement fails, including a lock-wait timeout or deadlock.
-pub async fn touch_one_for_update<'t, E: EntityTrait>(
-    txn: &'t impl InTransaction,
+pub async fn touch_one_for_update<E: EntityTrait>(
+    txn: &impl InTransaction,
     filter: Condition,
     touch: E::Column,
-) -> Result<LockedOne<'t, E::Model>, DbErr> {
+) -> Result<LockedOne<'_, E::Model>, DbErr> {
     if supports_row_locks(txn.get_database_backend()) {
         return E::find().filter(filter).one_for_update(txn).await;
     }

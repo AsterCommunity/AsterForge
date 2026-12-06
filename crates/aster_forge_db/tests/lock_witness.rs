@@ -4,7 +4,7 @@
 //! for. `SQLite` always; `PostgreSQL` and `MySQL` with `database-container-tests`.
 
 use aster_forge_db::DbError;
-use aster_forge_db::lock::insert_locked;
+use aster_forge_db::lock::{ensure_locked, insert_locked};
 use aster_forge_db::transaction::with_transaction;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, NotSet, Set};
 
@@ -127,6 +127,36 @@ async fn taken_keys_write_nothing_and_keep_the_transaction(db: &DatabaseConnecti
     );
 }
 
+/// An ensure whose placeholder takes another unique key of an existing row is refused and changes
+/// no row, on every backend: `MySQL`'s `ON DUPLICATE KEY` matches any unique key, and an update
+/// of the key column there would have moved the other row to the placeholder's key.
+async fn an_ensure_never_rewrites_another_row(db: &DatabaseConnection) {
+    with_transaction(db, async |txn| {
+        drop(insert_locked(txn, keyed_row("owner", "shared")).await?);
+        Ok::<_, DbError>(())
+    })
+    .await
+    .expect("the owner row");
+    let refused = with_transaction(db, async |txn| {
+        drop(ensure_locked(txn, keyed_row("other", "shared"), [keyed::Column::Key]).await?);
+        Ok::<_, DbError>(())
+    })
+    .await;
+    assert!(
+        refused.is_err(),
+        "a placeholder taking another row's unique key is refused"
+    );
+    let rows: Vec<(String, String)> = keyed::Entity::find()
+        .all(db)
+        .await
+        .expect("rows")
+        .into_iter()
+        .filter(|row| row.alias == "shared")
+        .map(|row| (row.key, row.alias))
+        .collect();
+    assert_eq!(rows, [("owner".to_owned(), "shared".to_owned())]);
+}
+
 #[tokio::test]
 async fn sqlite_taken_keys_write_nothing() {
     let db = sea_orm::Database::connect("sqlite::memory:")
@@ -134,6 +164,7 @@ async fn sqlite_taken_keys_write_nothing() {
         .expect("sqlite");
     create_tables(&db).await;
     taken_keys_write_nothing_and_keep_the_transaction(&db).await;
+    an_ensure_never_rewrites_another_row(&db).await;
     db.close().await.expect("close");
 }
 
@@ -241,6 +272,7 @@ mod containers {
         let contender = database.connect().await;
         super::create_tables(&db).await;
         super::taken_keys_write_nothing_and_keep_the_transaction(&db).await;
+        super::an_ensure_never_rewrites_another_row(&db).await;
         witnesses_are_locks(&db, &contender, "SET LOCAL lock_timeout = '200ms'").await;
         contender.close().await.expect("close");
         db.close().await.expect("close");
@@ -266,6 +298,7 @@ mod containers {
             .expect("mysql");
         super::create_tables(&db).await;
         super::taken_keys_write_nothing_and_keep_the_transaction(&db).await;
+        super::an_ensure_never_rewrites_another_row(&db).await;
         witnesses_are_locks(&db, &contender, "SET SESSION innodb_lock_wait_timeout = 1").await;
         contender.close().await.expect("close");
         db.close().await.expect("close");

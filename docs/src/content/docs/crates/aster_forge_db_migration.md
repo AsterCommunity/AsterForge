@@ -36,7 +36,7 @@ let ready = run_product_migrations::<Migrator>(
     &MigrationLockOptions::new("aster_product:database_migrations"),
 )
 .await?;
-// 可选：store 读的时钟（默认 SystemClock；测试注入 ManualClock）。store 只在锁之后读它（#286）。
+// 可选：store 读的时钟（默认 SystemClock；测试注入 ManualClock）。store 凭锁见证读它，无锁读时写明 WaitBound（#286）。
 let ready = ready.with_clock(clock.clone());
 ```
 

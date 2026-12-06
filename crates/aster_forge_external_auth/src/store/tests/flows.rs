@@ -365,6 +365,10 @@ async fn concurrent_callbacks_have_one_winner(backend: Backend) {
 async fn a_callback_reads_the_clock_after_the_lock(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (_, store) = stores(&database.db, SecondsClock::at(T0)).await;
+    // The waiter's store, built before anything holds a lock.
+    let expires = T0 + i64::from(LOGIN_TTL);
+    let clock = Arc::new(LockAwareClock::new(expires - 1, expires));
+    let (_, waiting) = stores(&database.db, clock.clone()).await;
     let (state, binding) = (StateHash::of("waited"), browser());
     start(&database.db, &store, new_login(&state, &binding))
         .await
@@ -384,9 +388,6 @@ async fn a_callback_reads_the_clock_after_the_lock(backend: Backend) {
         ))
         .await
         .expect("hold the row");
-    let expires = T0 + i64::from(LOGIN_TTL);
-    let clock = Arc::new(LockAwareClock::new(expires - 1, expires));
-    let (_, waiting) = stores(&database.db, clock.clone()).await;
     let consuming = tokio::spawn({
         let (state, binding) = (state.clone(), binding.clone());
         async move { consume_login(&waiter, &waiting, &state, &binding).await }
@@ -478,6 +479,9 @@ async fn login_expiry_has_microsecond_precision(backend: Backend) {
 async fn a_login_insert_reads_the_clock_after_the_insert(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (_, store) = stores(&database.db, SecondsClock::at(T0)).await;
+    // The waiter's store, built before anything holds a lock.
+    let clock = Arc::new(LockAwareClock::new(T0, T0 + 60));
+    let (_, waiting) = stores(&database.db, clock.clone()).await;
     let (state, binding) = (StateHash::of("contended"), browser());
     let mut connections = database.racing_connections(2).await;
     let (waiter_db, holder_db) = (
@@ -491,8 +495,6 @@ async fn a_login_insert_reads_the_clock_after_the_insert(backend: Backend) {
         async move { start_rolled_back(&holder_db, &store, new_login(&state, &binding)).await }
     });
     let holder_paused = inserted.reached().await.expect("the holder inserted");
-    let clock = Arc::new(LockAwareClock::new(T0, T0 + 60));
-    let (_, waiting) = stores(&database.db, clock.clone()).await;
     let waiter = scenario.spawn("waiter", {
         let (state, binding) = (state.clone(), binding.clone());
         async move { start(&waiter_db, &waiting, new_login(&state, &binding)).await }
@@ -822,6 +824,9 @@ async fn pending_expiry_has_microsecond_precision(backend: Backend) {
 async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (_, store) = stores(&database.db, SecondsClock::at(T0)).await;
+    // The waiter's store, built before anything holds a lock.
+    let clock = Arc::new(LockAwareClock::new(T0, T0 + 60));
+    let (_, waiting) = stores(&database.db, clock.clone()).await;
     let origin = consumed_origin(&database.db, &store, "origin").await;
     let flow = FlowHash::of("contended-pending");
     let mut connections = database.racing_connections(2).await;
@@ -836,8 +841,6 @@ async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
         async move { insert_pending(&holder_db, &store, &origin, &flow, true).await }
     });
     let holder_paused = inserted.reached().await.expect("the holder inserted");
-    let clock = Arc::new(LockAwareClock::new(T0, T0 + 60));
-    let (_, waiting) = stores(&database.db, clock.clone()).await;
     let waiter = scenario.spawn("waiter", {
         let (origin, flow) = (origin.clone(), flow.clone());
         async move { insert_pending(&waiter_db, &waiting, &origin, &flow, false).await }

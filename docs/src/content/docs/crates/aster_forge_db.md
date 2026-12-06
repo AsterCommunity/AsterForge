@@ -676,7 +676,7 @@ let owner = user.row(); // 或 user.into_row()
 | --- | --- | --- |
 | `Locked<'t, M>` | `one_for_update` 找到的行（`LockedOne::Found`）、`all_for_update` 的每一行、`touch_one_for_update` | 是 |
 | `LockedOne::Absent` | 没有匹配的行 | 否：PostgreSQL 上 `FOR UPDATE` 没匹配就什么也没锁 |
-| `Ensured<'t>` | `ensure_locked(txn, placeholder, [key 列])`：`INSERT … ON CONFLICT (key) DO UPDATE SET key₀ = excluded.key₀`，插入占位行或碰一下已有行，两种情况都持有行锁 | 是 |
+| `Locked<'t, M>`（ensure） | `ensure_locked(txn, placeholder, [key 列])`：`INSERT … ON CONFLICT (key) DO UPDATE SET key₀ = 表.key₀`（不改值），插入占位行或碰一下已有行，再按 key 加锁读出这一行；占位行占了别的行的另一个唯一键时在所有后端都报错，不改任何行（MySQL 的 `ON DUPLICATE KEY` 匹配任意唯一键，所以不能写 `key₀ = VALUES(key₀)`，那会把别的行改成占位行的 key） | 是 |
 | `Inserted<'t, E>` | `insert_locked(txn, row)`：写入成功的行（插入持有该行的锁直到事务结束）；`None` 表示某个唯一键已被占用，什么也没写，事务可以继续 | 否：只能经 `Inserted::stamp` 读时钟 |
 
 `insert_locked` 不让被占用的键中止事务：PostgreSQL 和 SQLite 用 `ON CONFLICT DO NOTHING`；MySQL 上生成主键的表用
@@ -699,7 +699,7 @@ store 方法先加锁、再检查时间（过期、冷却、claim 截止时间�
 插入会记下过时的时间而少活一段，消费会拿过时的 `now` 比较并接受等待期间已过期的行。这条规则写在类型里：
 
 - store 只持有 `StoreClock`，它没有公开构造函数、没有 `Deref`、也没有取出内部时钟的方法；只能读：
-  - `now(&held)`：需要一个 `Held` 见证（`Locked`、`Ensured`），即已持有的锁；
+  - `now(&held)`：需要一个 `Held` 见证（`Locked`，来自加锁读或 `ensure_locked`），即已持有的锁；
   - `Inserted::stamp`：插入行的那次读取；
   - `now_unlocked(WaitBound)`：没有锁在前的读取（普通读、清理、单条带条件的更新、提交之后），`WaitBound` 在代码里写明
     之后的语句可能等什么：`NoLock`，或 `RowLocksOf("…")`（读数可能比写入早那段等待，比较要在这种过时下仍然正确，
