@@ -17,6 +17,7 @@ Forge XML 负责：
 - 正确处理 default namespace、prefix shadowing、undeclaration 和 attribute namespace。
 - 统一限制输入字节、深度、元素、属性、文本和事件数量。
 - 默认拒绝 DTD、自定义 entity、多个 root、尾部垃圾和非法编码。
+- 按 XML 1.0 和 Namespaces in XML 1.0 拒绝：expanded name 相同的属性（§6.3，含两个 prefix 绑定同一 namespace）、root 外的 CDATA/字符引用/非 `S` 空白（§2.1、§2.8 `Misc`）、不在文档开头或重复出现的 XML declaration（§2.8）、含 `--` 或以 `-` 结尾的 comment（§2.5）。scanner、DOM 和 stream reader 规则一致。
 - 对任意 `BufRead` 做有界流式读取，并允许直接跳过或只保留选中的 subtree。
 - 对任意 `Write` 直接生成 XML，并检查 document state、namespace binding、名称、字符、深度、属性数和输出字节上限。
 - 通过 `is_valid_xml_local_name` 复用同一 XML 1.0 `NCName` 字符规则，供静态协议 descriptor
@@ -136,7 +137,7 @@ assert_eq!(output, br#"<D:multistatus xmlns:D="DAV:"><D:response><D:href>/files/
 - `get_child` / `get_child_ns`：按 local name 和 namespace 查询直接子元素。
 - `attributes` / `attribute` / `attribute_ns`：按 qualified name 或 namespace 查询属性。
 - `parent`：访问 parent element。
-- `descendants`：非递归深度优先遍历，包含当前元素。
+- `descendants`：非递归深度优先（前序）遍历，第一个元素就是当前元素本身。
 - `text`：拼接直接 Text 和 CDATA；单节点返回 borrowed `Cow`。
 - `raw_xml`：返回精确原始 subtree bytes。
 
@@ -178,7 +179,7 @@ let method = xml_root_local_name(body, XmlSafetyPolicy::untrusted())?;
 ## 错误边界
 
 - `XmlError::Safety`：输入越过 `XmlSafetyPolicy`。
-- `XmlError::InvalidXml(XmlSyntaxError)`：底层 XML 结构错误。`problem()` 返回 `XmlSyntaxProblem`；quick-xml 的原始错误只在 `raw()` 里，它会引用文档里的名字和文本，不要写日志。
+- `XmlError::InvalidXml(XmlSyntaxError)`：底层 XML 结构错误。`problem()` 返回 `XmlSyntaxProblem`，其中 `DuplicateAttribute`、`ContentOutsideRoot`、`MisplacedDeclaration`、`CommentDoubleHyphen` 各自对应一条被违反的 well-formedness 规则；quick-xml 的原始错误只在 `raw()` 里，它会引用文档里的名字和文本，不要写日志。
 - `XmlError::InvalidData(XmlDataProblem)`：writer state、name、namespace 或 XML value 不合法。
 - `XmlError::Io`：reader/writer 的底层 I/O 失败，`io::Error` 是 `source()`。
 
@@ -197,6 +198,7 @@ let method = xml_root_local_name(body, XmlSafetyPolicy::untrusted())?;
 - mixed content、所有 node kind、parent/sibling link 和 text join。
 - default namespace、shadowing、undeclaration、namespaced attribute。
 - DTD/entity、多个 root、尾部垃圾、非法 UTF-8 和每一种 limit 边界。
+- well-formedness 规则在 scanner、`BorrowedDocument`、`OwnedDocument` 和 `XmlStreamReader` 上逐条拒绝（`tests/well_formedness.rs`）。
 - WebDAV dead property / LOCK owner subtree exact bytes。
 - 20,000 层 parse、traversal 和 drop 不依赖递归 destructor。
 - 100,000 response streaming walk 和 selective capture 不构造整棵 DOM。

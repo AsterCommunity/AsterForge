@@ -2850,6 +2850,29 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **`aster_forge_xml` rejects four documents XML 1.0 and Namespaces in XML forbid (breaking,
+  #338)** — the scanner (`validate_xml_input`, `xml_root_local_name`), the documents
+  (`BorrowedDocument`, `OwnedDocument`, `ValidatedXml`) and `XmlStreamReader` accepted them all.
+  Each rejection is `XmlError::InvalidXml` with a new `XmlSyntaxProblem` naming the rule; the
+  scanner still reports `XmlSafetyError::Malformed`.
+  - `DuplicateAttribute` (Namespaces §6.3, XML §3.1): two attributes with one expanded name,
+    including `a:x` and `b:x` with `a` and `b` bound to one namespace name (compared after
+    attribute-value normalization). quick-xml's same-qualified-name duplicate, formerly
+    `Attribute`, is this variant too.
+  - `ContentOutsideRoot` (XML §2.1 `document`, §2.8 `Misc`): CDATA, a character or entity
+    reference, or any character other than the four `S` whitespace characters before or after
+    the root. Text outside the root used to be judged by `char::is_whitespace`, so U+00A0 or
+    U+2003 passed; non-whitespace text there was `XmlSafetyError::Malformed` and is now this
+    variant.
+  - `MisplacedDeclaration` (XML §2.8 `prolog`): an XML declaration that is not the first thing in
+    the document (after an optional byte order mark), so also a second one. One inside or after
+    the root, formerly `XmlSafetyError::Malformed`, is this variant too.
+  - `CommentDoubleHyphen` (XML §2.5 `Comment`): a comment containing `--` or ending with `-`.
+  Migration: products that match `XmlSyntaxProblem` exhaustively add the four arms; products that
+  matched `XmlSafetyError::Malformed` from a document or the stream reader for text outside the
+  root match `ContentOutsideRoot`. `ElementRef::descendants` is unchanged; its docs now say it
+  yields the element itself first.
+
 - **`aster_forge_mail` keeps the SMTP password and mail content out of `Debug` output (#307)** —
   `MailRuntimeSettings` now writes its `Debug` by hand: `smtp_password` shows as
   `Some(<redacted>)` when a password is set (by the same trim rule as `is_ready_for_delivery`)
