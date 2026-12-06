@@ -1,4 +1,4 @@
-//! Planning every package on applicable resources, DeltaV dependencies and DASL discovery.
+//! Planning every package on applicable resources, `DeltaV` dependencies and DASL discovery.
 
 use super::*;
 

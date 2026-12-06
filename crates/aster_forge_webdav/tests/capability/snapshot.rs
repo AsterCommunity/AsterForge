@@ -1,4 +1,4 @@
-//! One capability snapshot behind OPTIONS, 405 responses, dispatch and DeltaV discovery.
+//! One capability snapshot behind OPTIONS, 405 responses, dispatch and `DeltaV` discovery.
 
 use super::*;
 
