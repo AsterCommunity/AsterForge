@@ -60,9 +60,10 @@ cutover: stop old instances before the new one migrates. (#139)
   triggered for real in `aster_forge_db`'s new test set `connection-lost`. It is not a transient
   locking conflict and `DbError::is_retryable()` stays `false` for it: the statement in flight may
   have run, so `with_retry` must not replay a non-idempotent autocommit write. A `COMMIT` whose
-  answer is lost stays `DbError::CommitOutcomeUnknown { kind: Some(ConnectionLost) }` (measured
-  on `MySQL`); on `PostgreSQL` `transaction::commit` finds the connection gone before it sends
-  `COMMIT` and returns a known failure with this kind. Products whose `match` on
+  answer is lost stays `DbError::CommitOutcomeUnknown { kind: Some(ConnectionLost) }` on both
+  backends (measured on `MySQL`). Only when a `PostgreSQL` session ended before the commit does
+  `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
+  failure is known, with this kind. Products whose `match` on
   `DatabaseErrorKind` is exhaustive add the arm.
 - **The audit writer retries a lost connection (#288)** — `AuditWriter` classifies a
   `ConnectionLost` batch failure as `WriteFailureClass::Retryable`: every entry carries its

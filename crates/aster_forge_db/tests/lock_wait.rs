@@ -284,6 +284,31 @@ async fn an_attempt_that_succeeds_does_not_contend(fixture: &Fixture) {
     );
 }
 
+/// Case 8: a session that never waits fails the wait at its 30-second deadline, even with a
+/// contender that never finishes, with the evidence in the message.
+async fn a_session_that_never_waits_times_out(fixture: &Fixture) {
+    let (_idle, session) = fixture.session().await;
+    let mut never = std::pin::pin!(std::future::pending::<()>());
+    let started = Instant::now();
+    let panic = std::panic::AssertUnwindSafe(wait_for_lock_waiter(
+        &fixture.observer,
+        &[session],
+        &mut never,
+        "an idle session",
+    ))
+    .catch_unwind()
+    .await
+    .expect_err("the session never waits");
+    assert!(started.elapsed() < Duration::from_secs(60));
+    let message = panic.downcast_ref::<String>().expect("a message");
+    for expected in [
+        "an idle session: not every session waited within 30s",
+        "== while pending, 5s in ==\nexpected to wait:",
+    ] {
+        assert!(message.contains(expected), "{expected:?} in:\n{message}");
+    }
+}
+
 /// A pool of several connections has no one session, and short waits would reach one of them.
 async fn a_pool_of_several_connections_is_refused(fixture: &Fixture) {
     let error = Session::of(&fixture.observer)
@@ -307,6 +332,7 @@ async fn probe(fixture: &Fixture) {
     a_contender_that_finishes_first_fails_with_evidence(fixture).await;
     short_lock_waits_make_a_contender_fail_fast(fixture).await;
     an_attempt_that_succeeds_does_not_contend(fixture).await;
+    a_session_that_never_waits_times_out(fixture).await;
     assert_ne!(fixture.backend(), DatabaseBackend::Sqlite);
 }
 

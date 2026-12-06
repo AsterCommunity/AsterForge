@@ -53,6 +53,10 @@ const SNAPSHOT_AFTER: Duration = Duration::from_secs(5);
 /// without [`short_lock_waits`] still waits.
 const VISIBLE_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long one [`LockEvidence`] query may take before it is recorded as timed out, so a stuck
+/// observer cannot hold a failing test past its bounds.
+const EVIDENCE_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The server session of a pool of exactly one connection: `pg_backend_pid()` on `PostgreSQL`,
 /// `CONNECTION_ID()` on `MySQL`.
 ///
@@ -199,6 +203,9 @@ pub async fn wait_for_lock_waiter<F>(
         "{what}: no session to observe (SQLite has none; skip the probe there)"
     );
     let started = Instant::now();
+    // A deadline of its own, so a probe query that never returns cannot hold the wait open.
+    let deadline = tokio::time::sleep(VISIBLE_WAIT_TIMEOUT);
+    tokio::pin!(deadline);
     let mut pending: Option<LockEvidence> = None;
     let missed = loop {
         let waiting = async {
@@ -207,17 +214,14 @@ pub async fn wait_for_lock_waiter<F>(
         };
         tokio::select! {
             output = &mut *contender => break Missed::Finished(format!("{output:?}")),
+            () = &mut deadline => break Missed::TimedOut,
             waiting = waiting => match waiting {
                 Ok(true) => return,
                 Ok(false) => {}
                 Err(error) => break Missed::ProbeFailed(error),
             },
         }
-        let elapsed = started.elapsed();
-        if elapsed >= VISIBLE_WAIT_TIMEOUT {
-            break Missed::TimedOut;
-        }
-        if pending.is_none() && elapsed >= SNAPSHOT_AFTER {
+        if pending.is_none() && started.elapsed() >= SNAPSHOT_AFTER {
             pending = Some(LockEvidence::capture(observer, sessions).await);
         }
     };
@@ -238,7 +242,8 @@ async fn all_waiting(observer: &DatabaseConnection, sessions: &[Session]) -> Res
 }
 
 /// What the server shows about locks and sessions right now, for a failure message. Every column
-/// is read as text, and a query that fails is recorded instead of failing the capture.
+/// is read as text, and a query that fails, or takes more than 5 s, is recorded instead of
+/// failing the capture.
 ///
 /// - `PostgreSQL`: the observer's database and session, and every session of the database with
 ///   its state, wait event, blocking sessions (`pg_blocking_pids`) and query.
@@ -288,11 +293,16 @@ impl LockEvidence {
         }
         for sql in queries {
             let _ = write!(evidence, "\n-- {sql}");
-            match observer
-                .query_all_raw(Statement::from_string(backend, *sql))
-                .await
+            match tokio::time::timeout(
+                EVIDENCE_QUERY_TIMEOUT,
+                observer.query_all_raw(Statement::from_string(backend, *sql)),
+            )
+            .await
             {
-                Ok(rows) => {
+                Err(_) => {
+                    let _ = write!(evidence, "\n  timed out after {EVIDENCE_QUERY_TIMEOUT:?}");
+                }
+                Ok(Ok(rows)) => {
                     for row in rows {
                         let text = row
                             .try_get_by_index::<Option<String>>(0)
@@ -300,7 +310,7 @@ impl LockEvidence {
                         let _ = write!(evidence, "\n  {text}");
                     }
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     let _ = write!(evidence, "\n  error: {error}");
                 }
             }
@@ -324,14 +334,14 @@ impl fmt::Display for LockEvidence {
 
 /// The transactions section of `SHOW ENGINE INNODB STATUS`, or what went wrong reading it.
 async fn innodb_transactions(observer: &DatabaseConnection) -> String {
-    let status = observer
-        .query_one_raw(Statement::from_string(
-            DatabaseBackend::MySql,
-            "SHOW ENGINE INNODB STATUS",
-        ))
-        .await
-        .map(|row| row.and_then(|row| row.try_get::<String>("", "Status").ok()));
-    match status {
+    let query = observer.query_one_raw(Statement::from_string(
+        DatabaseBackend::MySql,
+        "SHOW ENGINE INNODB STATUS",
+    ));
+    let Ok(status) = tokio::time::timeout(EVIDENCE_QUERY_TIMEOUT, query).await else {
+        return format!("timed out after {EVIDENCE_QUERY_TIMEOUT:?}");
+    };
+    match status.map(|row| row.and_then(|row| row.try_get::<String>("", "Status").ok())) {
         Ok(Some(status)) => {
             status
                 .split_once("TRANSACTIONS\n------------")

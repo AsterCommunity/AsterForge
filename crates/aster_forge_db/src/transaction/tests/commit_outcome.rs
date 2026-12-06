@@ -60,10 +60,7 @@ fn a_connection_failure_at_the_boundary_is_a_connection_error() {
     let error = database_operation_with_context(&refused, "begin transaction");
     assert!(matches!(error, DbError::DatabaseConnection(_)), "{error:?}");
     assert!(error.is_retryable());
-    assert!(
-        error.to_string().contains("begin transaction: "),
-        "{error}"
-    );
+    assert!(error.to_string().contains("begin transaction: "), "{error}");
     let custom = sea_orm::DbErr::Custom("rollback refused".to_owned());
     let error = database_operation_with_context(&custom, "rollback transaction");
     assert!(matches!(error, DbError::DatabaseOperation(_)), "{error:?}");

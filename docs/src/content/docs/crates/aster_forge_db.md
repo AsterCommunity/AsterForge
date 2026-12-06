@@ -234,7 +234,8 @@ db_handles.close().await?;
   `ConnectionReset`、`ConnectionAborted`、`BrokenPipe`、`NotConnected`，不看消息文本），以及服务器结束会话：
   PostgreSQL SQLSTATE `57P01`（`admin_shutdown`，如 `pg_terminate_backend`）/`57P02`/`57P03`，MySQL `1053`
   （服务器关闭中）和 `4031`（超过 `wait_timeout` 被断开）。每个 MySQL 错误号都由 `tests/connection_lost.rs`
-  （测试集 `connection-lost`）真实触发；没触发过的错误号不加。
+  （测试集 `connection-lost`）真实触发，没触发过的错误号不加；PostgreSQL 的 `57P01` 也在那里触发，`57P02`/`57P03`
+  按 SQLSTATE 定义归类。
 
 分类读取驱动提供的错误号、SQLSTATE 或 SQLx 的跨后端 `ErrorKind`，不匹配本地化的错误文本。`DbErr::sql_err()`
 只覆盖常见唯一键和外键约束；deadlock 等其他错误仍应通过 `RuntimeErr::SqlxError`
@@ -248,10 +249,11 @@ db_handles.close().await?;
   `DbErr::Conn` 映射为 `DbError::DatabaseConnection`（`is_retryable()` 为真），两层判断一致。
 - `ConnectionLost` 不可重试（不在 `is_transient_locking()` 里，`DbError::is_retryable()` 也不算）：连接断在
   语句中途时，语句可能已经执行，`with_retry` 重放 autocommit 的非幂等写入会写两次。写入幂等的调用方自己决定
-  重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）把它归为 `Retryable`。断在 `COMMIT`
-  上时结果未知：MySQL 上是 `CommitOutcomeUnknown { kind: Some(ConnectionLost) }`；PostgreSQL 上
-  `transaction::commit` 先探测事务是否已中止，探测就失败了，`COMMIT` 没有发出，返回已知失败
-  （`DatabaseOperationClassified { kind: ConnectionLost }`）。
+  重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）把它归为 `Retryable`。`COMMIT` 已经发出
+  后连接断开，两种后端都是结果未知：`CommitOutcomeUnknown { kind: Some(ConnectionLost) }`（MySQL 上实测），
+  服务器可能已经提交，调用方不能按已回滚处理。只有一种情况是已知失败：PostgreSQL 上 `transaction::commit`
+  发出 `COMMIT` 前先探测事务是否已中止，会话在此之前已被结束时探测就失败，`COMMIT` 没有发出，返回
+  `DatabaseOperationClassified { kind: ConnectionLost }`（`pg_terminate_backend` 后实测）。
 - 语句执行失败只在分类为 `Deadlock`/`SerializationFailure`/`LockTimeout` 时可重试
   （`DatabaseErrorKind::is_transient_locking()`）。
 - 未分类错误不可重试：没有驱动证据证明操作以可安全重放的方式失败，应立刻让调用方看到
