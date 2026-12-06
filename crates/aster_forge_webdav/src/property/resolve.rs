@@ -249,9 +249,10 @@ fn add_requirement(
         | DavLiveProperty::GetEtag
         | DavLiveProperty::GetLastModified
         | DavLiveProperty::ResourceType => requirements.metadata = true,
-        DavLiveProperty::LockDiscovery | DavLiveProperty::SupportedLock => {
-            requirements.locks = true;
-        }
+        DavLiveProperty::LockDiscovery => requirements.locks = true,
+        // RFC 4918 §15.10: supportedlock lists the lock capabilities of the resource, which the
+        // snapshot's locking capability decides; it needs no lock record.
+        DavLiveProperty::SupportedLock => {}
         DavLiveProperty::QuotaAvailableBytes | DavLiveProperty::QuotaUsedBytes => {
             requirements.quota |= snapshot.supports_extension(DavExtensionPackage::Quota);
         }
@@ -270,6 +271,9 @@ fn add_requirement(
     }
 }
 
+/// Visits the live properties of this target: the base RFC 4918 properties, then each extension
+/// property the snapshot allows. A package's descriptor lists every property it can define; the
+/// snapshot drops those the target's state excludes (RFC 3253 §3.1.4: only supported properties).
 pub(super) fn for_each_catalog_property(
     snapshot: &DavCapabilitySnapshot,
     mut visit: impl FnMut(DavLiveProperty) -> Result<(), DavLivePropertyError>,
@@ -279,7 +283,9 @@ pub(super) fn for_each_catalog_property(
     }
     for package in snapshot.extensions().iter() {
         for property in package.descriptor().live_properties {
-            visit(*property)?;
+            if snapshot.supports_live_property(*property) {
+                visit(*property)?;
+            }
         }
     }
     Ok(())

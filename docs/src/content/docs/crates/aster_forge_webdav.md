@@ -57,6 +57,11 @@ entity、URL 或 method 集反推。`DavAutoVersion` 描述 checked-in mutation 
 `plan_capabilities` 用这些 facts 同时裁剪 method support、`supported-live-property-set` 和
 `supported-report-set`：versionable resource 只开放 `expand-property`，checked-in/out 和 immutable
 version 才开放 `version-tree`，immutable version 不开放 `VERSION-CONTROL`。
+`supported-report-set` 和 `supported-live-property-set` 只列出 snapshot 实际放行的 report 与 live
+property（RFC 3253 §3.1.4、§3.1.5），package descriptor 中被当前状态裁掉的项不会出现。
+`supportedlock` 由 snapshot 的锁能力决定（RFC 4918 §15.10），读取它不要求产品提供 lock 记录；
+`supported_methods()` 是允许的方法加上已广告 package 在当前状态下定义的方法，`Allow` 只渲染
+`methods()`。
 
 typed catalog 还包含 WebDAV ACL（[RFC 3744](https://www.rfc-editor.org/rfc/rfc3744.html)）、
 SEARCH（[RFC 5323](https://www.rfc-editor.org/rfc/rfc5323.html)）、Quota（[RFC 4331](https://www.rfc-editor.org/rfc/rfc4331.html)）、
@@ -154,6 +159,8 @@ match request {
 property lookup 和 href traversal 前检查 `DavCancellation`；产品 deadline 使用同一 cancellation
 source。executor 维护 active href 集检测循环，区分 missing property、missing nested href、backend
 failure、depth/resource/property/output limit 和 cancellation，不把持久化错误文本写进 DAV body。
+带 nested `DAV:property` 时，值中的每个 `DAV:href`（包括结构化值内部的）都替换为 `DAV:response`，
+其余元素、属性和文本原样保留；不含 href 的值原样返回（RFC 3253 §3.8）。
 
 version-tree backend 返回 `DavVersionReportItem` 和 ordered `DavVersionProperty`。Forge 只输出请求
 中的 properties；未提供的 requested property 进入 `404 propstat`，backend classification 进入对应
@@ -324,7 +331,8 @@ range 永远走普通 `206`，多个 raw range 才允许生成 `multipart/bytera
 所有 hard limits 在 backend 打开前生效。multipart `open_download` 会先为每个最终 segment
 调用一次 `DavDownloadSource::open_range`，核对每个 stream 的精确长度，再返回一个增量 framing
 stream；它不会把 representation 拼成完整 `Vec<u8>`。short read、过读或中途 backend error
-会直接结束响应流，不补零，也不会伪造 closing boundary。客户端取消时，尚未消费的 backend
+会直接结束响应流，不补零，也不会伪造 closing boundary。空 chunk 不会在同一次 poll 内反复
+轮询 backend：stream 唤醒自身并返回 `Pending`，避免持续空 chunk 时空转。客户端取消时，尚未消费的 backend
 streams 会随 transport stream 一起释放。
 
 PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声明能力后使用 `DavRandomWriteSystem` 或产品自己的原子 staging/session adapter。LOCK 创建空 lock-null resource 时，`ensure_lock_target_exists` 同时接收资源 backend 和顺序 write backend，并以 `finish` 作为创建提交点。
@@ -426,7 +434,9 @@ HTTP conditional planner 以 [RFC 9110 Section 13.2.2](https://www.rfc-editor.or
 2. 没有 `If-Match` 时执行 `If-Unmodified-Since`。
 3. `If-None-Match`，使用弱比较；GET/HEAD 匹配返回 `304`，其他方法返回 `412`。
 4. GET/HEAD 且没有 `If-None-Match` 时执行 `If-Modified-Since`。
-5. 只有 GET 且前置条件会得到 `200` 时，才继续评估 `Range` / `If-Range`。
+5. 只有 GET 且前置条件会得到 `200` 时，才继续评估 `Range` / `If-Range`。HTTP-date 形式的 `If-Range`
+   一律视为弱 validator（RFC 9110 §13.1.5、§8.8.2.2：planner 只知道修改时间，无法确认同一秒内没有
+   两次修改），因此忽略 `Range` 并返回完整表示；只有强 entity-tag 精确匹配才返回 `206`。
 
 日期字段遵循 RFC 9110 Section 13.1.3 和 13.1.4：非法 HTTP-date、日期列表或产品未提供
 修改时间时忽略对应日期条件。Entity-tag 列表遵循 RFC 9110 Section 5.6.1.2：接收端容忍
@@ -506,7 +516,10 @@ cursor 内容。
 深度 PROPFIND 和自定义遍历可以直接使用 `DavTraversalBudget`。递归 COPY、MOVE、DELETE 则使用
 `execute_recursive_mutation`：Forge 持有受 hard limit 约束的工作队列和 collection frame，负责
 稳定分页、post-order collection finalization、失败子树剪枝、兄弟继续、取消检查，以及 visited、
-queued work、failure、depth 和 completed mutation 计数。目录 entry、工作队列和 failure `Vec`
+queued work、failure、depth 和 completed mutation 计数。取消只在仍有待执行步骤时生效：executor
+先取出下一步再检查取消，已提交的最后一步按真实状态报告，不会被改报为 503（RFC 4918 §9.6、§13）。
+文件替换 collection 时，先删除该 collection，再把文件写到同一成员的非 collection 路径
+（`/to/` 对应 `/to`，RFC 4918 §9.8.4）。目录 entry、工作队列和 failure `Vec`
 都有显式上限；精确上限可执行，上限加一会产生 typed stop，不会继续无界增长。
 
 产品实现 `DavMutationPort`，但不向 Forge 暴露 ORM transaction 类型。每个 `execute` 调用就是

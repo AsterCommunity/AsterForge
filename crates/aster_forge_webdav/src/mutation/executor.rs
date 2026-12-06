@@ -106,14 +106,28 @@ where
         (
             DavMutationOperation::Copy | DavMutationOperation::Move,
             DavResourceKind::File,
-            Some(destination),
+            Some(collection),
             Some(DavResourceKind::Collection),
-        ) => Work::ReplaceWithFile {
-            source: request.source,
-            destination,
-            depth: 0,
-            parent: None,
-        },
+        ) => {
+            // The mount root has no non-collection path, so a file cannot replace it.
+            let Some(file) = collection.member_path() else {
+                return DavMutationOutcome {
+                    operation,
+                    request_target,
+                    destination_existed,
+                    failures,
+                    stop: Some(DavMutationStop::Backend),
+                    progress: budget.progress(),
+                };
+            };
+            Work::ReplaceWithFile {
+                source: request.source,
+                collection,
+                file,
+                depth: 0,
+                parent: None,
+            }
+        }
         (
             DavMutationOperation::Copy | DavMutationOperation::Move,
             DavResourceKind::File,
@@ -155,14 +169,14 @@ where
     let mut frames = Vec::new();
 
     while stop.is_none() {
-        if let Err(error) = budget.checkpoint(cancellation) {
-            stop = Some(stop_from_traversal(error));
-            break;
-        }
-        let Some(item) = work.pop() else {
-            break;
+        let item = match next_work(&mut work, &mut budget, cancellation) {
+            NextWork::Run(item) => item,
+            NextWork::Drained => break,
+            NextWork::Stopped(reason) => {
+                stop = Some(reason);
+                break;
+            }
         };
-        budget.complete_work();
 
         match item {
             Work::TransferFile {
@@ -210,7 +224,8 @@ where
             }
             Work::ReplaceWithFile {
                 source,
-                destination,
+                collection,
+                file,
                 depth,
                 parent,
             } => {
@@ -221,7 +236,7 @@ where
                 });
                 let next = [
                     Work::DeleteNode {
-                        path: destination.clone(),
+                        path: collection,
                         is_collection: true,
                         role: DavMutationTargetRole::Destination,
                         depth,
@@ -229,7 +244,7 @@ where
                     },
                     Work::FinalizeFileReplacement {
                         source,
-                        destination,
+                        file,
                         depth,
                         frame,
                     },
@@ -463,7 +478,7 @@ where
             }
             Work::FinalizeFileReplacement {
                 source,
-                destination,
+                file,
                 depth,
                 frame,
             } => {
@@ -485,7 +500,7 @@ where
                     step: step_kind,
                     role: DavMutationTargetRole::Destination,
                     source,
-                    destination: Some(destination),
+                    destination: Some(file),
                 };
                 if let Err(error) = apply_step(
                     port,
@@ -538,6 +553,36 @@ where
         stop,
         progress: budget.progress(),
     }
+}
+
+/// What the executor does next.
+enum NextWork {
+    /// Run this step; nothing has committed it yet.
+    Run(Work),
+    /// Every queued step has run: the outcome is final, whatever cancellation says now.
+    Drained,
+    /// Stop before running a pending step.
+    Stopped(DavMutationStop),
+}
+
+/// Takes the next step, observing cancellation only while a step is still pending.
+///
+/// RFC 4918 §9.6 and §13: a step that committed is reported with its real status. Taking the
+/// step before the checkpoint means cancellation can only stop work that has not run; it can
+/// never relabel the last committed step of a drained queue as cancelled.
+fn next_work<C: DavCancellation>(
+    work: &mut Vec<Work>,
+    budget: &mut DavTraversalBudget,
+    cancellation: &C,
+) -> NextWork {
+    let Some(item) = work.pop() else {
+        return NextWork::Drained;
+    };
+    if let Err(error) = budget.checkpoint(cancellation) {
+        return NextWork::Stopped(stop_from_traversal(error));
+    }
+    budget.complete_work();
+    NextWork::Run(item)
 }
 
 async fn apply_step<P: DavMutationPort>(

@@ -7,7 +7,6 @@ use std::time::SystemTime;
 use aster_forge_utils::http_range::{
     HttpByteRange, HttpRangeError, parse_byte_ranges, parse_single_byte_range,
 };
-use aster_forge_utils::http_validators::{http_date_epoch_seconds, parse_http_date};
 use bytes::Bytes;
 use http::header::{
     ACCEPT_RANGES, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, IF_RANGE, RANGE,
@@ -148,8 +147,7 @@ fn plan_download_response_with_mode(
         }
     }
 
-    let range = if conditional.range == DavRangeEvaluation::Skip
-        || !if_range_matches(headers, etag, last_modified)
+    let range = if conditional.range == DavRangeEvaluation::Skip || !if_range_matches(headers, etag)
     {
         DavRangeSelection::Full
     } else {
@@ -485,7 +483,7 @@ fn multipart_boundary() -> String {
     )
 }
 
-fn if_range_matches(headers: &HeaderMap, etag: Option<&str>, last_modified: SystemTime) -> bool {
+fn if_range_matches(headers: &HeaderMap, etag: Option<&str>) -> bool {
     let Some(value) = headers.get(IF_RANGE) else {
         return true;
     };
@@ -500,8 +498,11 @@ fn if_range_matches(headers: &HeaderMap, etag: Option<&str>, last_modified: Syst
     {
         return strong_if_range_etag_matches(raw, etag);
     }
-    parse_http_date(raw)
-        .is_ok_and(|date| http_date_epoch_seconds(date) == http_date_epoch_seconds(last_modified))
+    // RFC 9110 §13.1.5: an HTTP-date that is not a strong validator makes the condition false.
+    // §8.8.2.2: an origin server may treat Last-Modified as strong only if it reliably knows the
+    // representation did not change twice within that second. The planner has only the
+    // modification time, so a date is always weak here and the full representation is sent.
+    false
 }
 
 fn strong_if_range_etag_matches(candidate: &str, current: Option<&str>) -> bool {

@@ -103,6 +103,7 @@ struct MultipartDownloadSource {
     opens: Mutex<VecDeque<Result<MultipartStreamSpec, DavBackendErrorKind>>>,
     ranges: Mutex<Vec<aster_forge_utils::http_range::HttpByteRange>>,
     dropped_streams: Arc<AtomicUsize>,
+    polls: Arc<AtomicUsize>,
 }
 
 impl MultipartDownloadSource {
@@ -111,6 +112,7 @@ impl MultipartDownloadSource {
             opens: Mutex::new(opens.into()),
             ranges: Mutex::new(Vec::new()),
             dropped_streams: Arc::new(AtomicUsize::new(0)),
+            polls: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -122,6 +124,7 @@ impl MultipartDownloadSource {
 struct DropTrackedStream {
     chunks: VecDeque<Result<Bytes, DavBackendErrorKind>>,
     dropped_streams: Arc<AtomicUsize>,
+    polls: Arc<AtomicUsize>,
     pending_polls: usize,
 }
 
@@ -130,6 +133,7 @@ impl Stream for DropTrackedStream {
 
     fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
+        this.polls.fetch_add(1, Ordering::SeqCst);
         if this.pending_polls != 0 {
             this.pending_polls -= 1;
             context.waker().wake_by_ref();
@@ -241,6 +245,7 @@ impl DavDownloadSource for MultipartDownloadSource {
         let stream = DropTrackedStream {
             chunks: open.chunks,
             dropped_streams: Arc::clone(&self.dropped_streams),
+            polls: Arc::clone(&self.polls),
             pending_polls: open.pending_polls,
         };
         std::future::ready(Ok(DavOpenedDownload::new(

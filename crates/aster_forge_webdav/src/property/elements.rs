@@ -47,8 +47,15 @@ pub(super) fn supported_report_set(
     requested: &DavRequestedProperty,
 ) -> DavXmlElement {
     let mut root = dav_property_name_element(requested);
+    // RFC 3253 §3.1.5: only the reports the resource supports, which the snapshot's REPORT gate
+    // decides; a package descriptor lists every report the package can define.
     for package in snapshot.extensions().iter() {
-        for report in package.descriptor().reports {
+        for report in package
+            .descriptor()
+            .reports
+            .iter()
+            .filter(|report| snapshot.supports_report(**report))
+        {
             let mut supported = dav_element("supported-report");
             let mut report_element = dav_element("report");
             report_element

@@ -102,7 +102,11 @@ impl Stream for DavMultipartStream {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(Some(Ok(chunk))) => {
                             if chunk.is_empty() {
-                                continue;
+                                // An empty chunk is progress without bytes. Polling the part
+                                // again here would spin inside this poll for as long as the part
+                                // keeps sending empty chunks, so yield and ask to be polled again.
+                                context.waker().wake_by_ref();
+                                return Poll::Pending;
                             }
                             let chunk_length = chunk.len() as u64;
                             if chunk_length > part.expected_length - part.seen {

@@ -274,9 +274,12 @@ fn expand_property_reports_non_href_nested_values_and_bounds_output_bytes() {
         DavReportLimits::default(),
         &DavCancellationToken::new(),
     ))
-    .expect("unexpandable property remains property-scoped");
+    .expect("a value without hrefs has nothing to expand");
     let xml = body_text(&response);
-    assert!(xml.contains("HTTP/1.1 403 Forbidden"), "{xml}");
+    // RFC 3253 §3.8: only DAV:href elements are replaced, so a value without any is returned as
+    // it is.
+    assert!(!xml.contains("403"), "{xml}");
+    assert!(xml.contains("not-an-href-set"), "{xml}");
     assert!(xml.contains("HTTP/1.1 200 OK"), "{xml}");
     assert!(xml.contains("still-returned"), "{xml}");
 
@@ -399,4 +402,85 @@ fn expand_property_failures_map_before_response_start() {
     let response = expand_property_error_response(&multistatus_backend)
         .expect("Multi-Status backend response");
     assert_eq!(response.status, StatusCode::LOCKED);
+}
+
+/// RFC 3253 §3.8: with nested DAV:property elements "every DAV:href in the value of the
+/// corresponding property is replaced by a DAV:response element"; the rest of the value, its
+/// other elements, attributes and text, stays as it was.
+#[test]
+fn rfc3253_3_8_expands_hrefs_inside_a_structured_value_and_keeps_its_structure() {
+    let request = expand_request(
+        br#"<D:expand-property xmlns:D="DAV:"><D:property name="owner"><D:property name="displayname"/></D:property></D:expand-property>"#,
+    );
+    let owner = DavXmlElement::parse(
+        br#"<D:owner xmlns:D="DAV:" xmlns:x="urn:x"><x:info kind="principal"><D:href>/principals/alice</D:href></x:info><x:note>kept</x:note><D:href>/principals/missing</D:href></D:owner>"#,
+    )
+    .expect("owner value");
+    let mut provider = ExpandProvider::default();
+    provider.set(
+        "/doc",
+        "owner",
+        Ok(Some(DavExpandPropertyValue::Element(owner))),
+    );
+    provider.set(
+        "/principals/alice",
+        "displayname",
+        Ok(Some(DavExpandPropertyValue::Element(
+            dav_property_text_element(&dav_property("displayname"), "Alice"),
+        ))),
+    );
+    provider.set(
+        "/principals/missing",
+        "displayname",
+        Err(DavBackendError::new(DavBackendErrorKind::NotFound)),
+    );
+    let response = block_on(execute_expand_property(
+        &provider,
+        "/doc",
+        &request,
+        DavReportLimits::default(),
+        &DavCancellationToken::new(),
+    ))
+    .expect("expanded response");
+    let xml = body_text(&response);
+    let document = BorrowedDocument::parse(xml.as_bytes()).expect("well-formed response");
+    let owner = document
+        .root()
+        .descendants()
+        .find(|element| element.name() == "owner")
+        .expect("owner property");
+
+    let info = owner.get_child_ns("info", "urn:x").expect("structure kept");
+    assert_eq!(info.attribute("kind"), Some("principal"));
+    let nested = info
+        .get_child_ns("response", "DAV:")
+        .expect("the href inside info became a response");
+    assert!(info.get_child_ns("href", "DAV:").is_none(), "{xml}");
+    assert_eq!(
+        nested
+            .get_child_ns("href", "DAV:")
+            .and_then(aster_forge_xml::ElementRef::text)
+            .as_deref(),
+        Some("/principals/alice")
+    );
+    assert!(xml.contains("Alice"), "{xml}");
+    assert_eq!(
+        owner
+            .get_child_ns("note", "urn:x")
+            .and_then(aster_forge_xml::ElementRef::text)
+            .as_deref(),
+        Some("kept")
+    );
+    let missing = owner
+        .get_child_ns("response", "DAV:")
+        .expect("the direct href became a response");
+    assert!(owner.get_child_ns("href", "DAV:").is_none(), "{xml}");
+    assert!(
+        missing
+            .get_child_ns("status", "DAV:")
+            .and_then(aster_forge_xml::ElementRef::text)
+            .is_some_and(|status| status.contains("404")),
+        "{xml}"
+    );
+    assert!(!xml.contains("403"), "{xml}");
 }

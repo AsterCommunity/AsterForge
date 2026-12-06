@@ -2,6 +2,69 @@
 
 use super::*;
 
+struct CountingWaker(AtomicUsize);
+
+impl futures::task::ArcWake for CountingWaker {
+    fn wake_by_ref(arc_self: &Arc<Self>) {
+        arc_self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// An empty chunk carries no bytes, so the multipart stream must not answer it by polling the
+/// part again inside the same `poll_next`: a part that keeps yielding empty chunks would spin
+/// forever and starve the executor. Each empty chunk costs one inner poll, then the stream
+/// yields `Pending` after asking to be woken.
+#[test]
+fn multipart_stream_yields_on_empty_chunks_instead_of_spinning() {
+    const EMPTY_CHUNKS: usize = 64;
+    let mut headers = HeaderMap::new();
+    headers.insert(RANGE, HeaderValue::from_static("bytes=0-2,10-11"));
+    let plan = plan_download_response_with_multi_range(
+        &headers,
+        false,
+        20,
+        "text/plain",
+        None,
+        representation_time(),
+        generous_multi_range_policy(),
+    )
+    .expect("multipart plan");
+    let mut first = vec![b"".as_slice(); EMPTY_CHUNKS];
+    first.push(b"abc");
+    let source = MultipartDownloadSource::new(vec![
+        Ok(MultipartStreamSpec::bytes(3, &first)),
+        Ok(MultipartStreamSpec::bytes(2, &[b"", b"de"])),
+    ]);
+    let path = DavPath::new("/video.mp4").expect("path");
+    let mut stream = futures::executor::block_on(open_download(&source, &path, plan.body))
+        .expect("backend opens")
+        .expect("stream body")
+        .stream;
+
+    let wake_count = Arc::new(CountingWaker(AtomicUsize::new(0)));
+    let waker = futures::task::waker(Arc::clone(&wake_count));
+    let mut context = Context::from_waker(&waker);
+    assert!(matches!(
+        stream.as_mut().poll_next(&mut context),
+        Poll::Ready(Some(Ok(_)))
+    ));
+    for empty in 1..=EMPTY_CHUNKS {
+        let polls = source.polls.load(Ordering::SeqCst);
+        assert!(stream.as_mut().poll_next(&mut context).is_pending());
+        assert_eq!(source.polls.load(Ordering::SeqCst) - polls, 1);
+        assert_eq!(wake_count.0.load(Ordering::SeqCst), empty);
+    }
+
+    let body = futures::executor::block_on(stream.collect::<Vec<_>>())
+        .into_iter()
+        .map(|chunk| chunk.expect("no stream error"))
+        .flat_map(|chunk| chunk.to_vec())
+        .collect::<Vec<_>>();
+    let body = String::from_utf8(body).expect("UTF-8 body");
+    assert!(body.starts_with("abc"), "{body}");
+    assert!(body.contains("de\r\n--"), "{body}");
+}
+
 #[test]
 fn planned_download_opens_full_and_range_sources_with_exact_lengths() {
     futures::executor::block_on(async {

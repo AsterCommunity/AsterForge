@@ -953,3 +953,8 @@ fn directory_page_limit_accepts_exact_and_stops_at_plus_one() {
         assert_eq!(plus_one.progress.completed_mutations, 0);
     });
 }
+
+#[path = "mutation/committed.rs"]
+mod committed;
+#[path = "mutation/replacement.rs"]
+mod replacement;

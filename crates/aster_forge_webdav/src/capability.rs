@@ -281,7 +281,8 @@ pub struct DavCapabilityDeclaration {
     pub resource: DavResourceState,
     /// RFC 3253 facts projected for the request target.
     pub versioning: DavVersioningCapabilities,
-    /// Methods allowed for this principal and target. Package implementation methods are derived.
+    /// Methods allowed for this principal and target. The advertised packages' own methods are not
+    /// added here; the snapshot derives them into `supported_methods`.
     pub methods: DavMethodSet,
     /// Locking compliance advertised for the target.
     pub locking: DavLockingCapability,

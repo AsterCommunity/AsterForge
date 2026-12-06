@@ -42,13 +42,17 @@ impl DavCapabilitySnapshot {
         &self.declaration
     }
 
-    /// Returns the methods allowed for this principal and target.
+    /// Returns the methods allowed for this principal and target, the declaration's method set.
+    /// `Allow` renders this set.
     #[must_use]
     pub const fn methods(&self) -> DavMethodSet {
         self.declaration.methods
     }
 
-    /// Returns the methods the provider's static profile implements.
+    /// Returns the methods the target supports: the allowed [`methods`](Self::methods) plus
+    /// every method the advertised extension packages define for this resource and versioning
+    /// state, whether or not this principal may use it. `DAV:supported-method-set` renders this
+    /// set (RFC 3253 §3.1.3).
     #[must_use]
     pub const fn supported_methods(&self) -> DavMethodSet {
         self.supported_methods
@@ -60,13 +64,15 @@ impl DavCapabilitySnapshot {
         self.methods().contains(method)
     }
 
-    /// Returns whether the method is implemented by the provider's static profile.
+    /// Returns whether [`supported_methods`](Self::supported_methods) contains the method.
     #[must_use]
     pub const fn supports(&self, method: DavMethod) -> bool {
         self.supported_methods.contains(method)
     }
 
-    /// Returns whether the protocol engine should dispatch this method for target-state handling.
+    /// Returns whether the protocol engine dispatches this method: the allowed
+    /// [`methods`](Self::methods), plus GET, HEAD, DELETE, COPY, MOVE, PROPFIND and PROPPATCH on
+    /// an unmapped target, so their handlers can answer 404 without `Allow` advertising them.
     #[must_use]
     pub const fn dispatches(&self, method: DavMethod) -> bool {
         self.dispatch_methods.contains(method)
