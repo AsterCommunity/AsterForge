@@ -33,10 +33,10 @@ impl MemoryWritebackStore {
                 "synthetic content upload disappeared",
             )
         })?;
-        let status = transition(record).map_err(|error| {
+        let status = transition(record).map_err(|_| {
             store_error(
                 CloudFilesStoreErrorKind::InvalidTransition,
-                error.to_string(),
+                "synthetic upload transition was invalid",
             )
         })?;
         let write_status = match status {
@@ -277,10 +277,10 @@ impl ContentUploadStore for MemoryWritebackStore {
                     item.metadata_revision().clone(),
                     content.clone(),
                 )
-                .map_err(|error| {
+                .map_err(|_| {
                     store_error(
                         CloudFilesStoreErrorKind::InvalidTransition,
-                        format!("merge synthetic upload metadata: {error}"),
+                        "merge synthetic upload metadata",
                     )
                 })?;
                 let (_, inode_record, intent) = created.into_parts();
@@ -296,10 +296,10 @@ impl ContentUploadStore for MemoryWritebackStore {
                 "synthetic content upload disappeared",
             )
         })?;
-        let status = upload.mark_metadata_reconciled().map_err(|error| {
+        let status = upload.mark_metadata_reconciled().map_err(|_| {
             store_error(
                 CloudFilesStoreErrorKind::InvalidTransition,
-                error.to_string(),
+                "synthetic upload metadata reconciliation was invalid",
             )
         })?;
         let write_status = match status {

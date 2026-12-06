@@ -2,6 +2,7 @@
 //! one database on the shared `PostgreSQL` and `MySQL` test containers (feature
 //! `database-container-tests`). [`TestDatabase::cleanup`] drops it.
 
+#[cfg(feature = "database-container-tests")]
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::ForgeReady;
 use aster_forge_db_migration::ForgeMigrationsError;
