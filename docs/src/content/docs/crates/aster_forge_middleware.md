@@ -477,7 +477,7 @@ Forge 只做产品无关的 CSRF 机制：
 - `Origin` / `Referer` / `Sec-Fetch-Site` 来源校验。
 - 请求 source header 长度上限和 origin 规范化。
 
-产品侧负责把 `CsrfErrorKind` 映射到自己的错误码、HTTP response 和审计字段。例如 Drive 可以映射到 `ApiErrorCode::AuthCsrfCookieMissing`，Yggdrasil 可以映射到自己的 `AsterError::auth_csrf_missing()`。
+产品侧负责把 `CsrfErrorKind` 映射到自己的错误码、HTTP response 和审计字段。`CsrfError::message()` 和 `CorsMiddlewareError::message()` 返回固定的 `&'static str`，不含 header 值、token 或配置的名字；超长的 source header 另由 `CsrfError::max_bytes()` 给出上限（#307）。例如 Drive 可以映射到 `ApiErrorCode::AuthCsrfCookieMissing`，Yggdrasil 可以映射到自己的 `AsterError::auth_csrf_missing()`。
 
 推荐接入方式：
 

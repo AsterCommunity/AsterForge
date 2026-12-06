@@ -128,7 +128,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Schema:R2": 1,
     # plan 5 (redis, cache, events)
     # plan 6 (the remaining crates, one PR per domain)
-    "crates/aster_forge_cloud_files/windows/src/error.rs:WindowsCloudFilesError::Native:R2": 1,
     "crates/aster_forge_config/src/error.rs:ConfigCoreError::Json:R2": 1,
     "crates/aster_forge_config/src/generated_secrets.rs:GeneratedSecretsError::DirectorySync:R2": 1,
     "crates/aster_forge_config/src/generated_secrets.rs:GeneratedSecretsError::Io:R2": 1,
@@ -153,8 +152,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_cache/src/limiter.rs:GcraStartupError::RedisVersionUnsupported:R3": 1,
     # plan 6 (the remaining crates, one PR per domain)
     "crates/aster_forge_api/src/error.rs:ApiError:R3": 1,
-    "crates/aster_forge_cloud_files/core/src/store.rs:CloudFilesStoreError:R3": 1,
-    "crates/aster_forge_cloud_files/linux/src/namespace.rs:LinuxNamespaceMutationStoreError:R3": 1,
     "crates/aster_forge_config/src/error.rs:ConfigCoreError::InvalidValue:R3": 1,
     "crates/aster_forge_config/src/error.rs:ConfigCoreError::Store:R3": 1,
     "crates/aster_forge_config/src/error.rs:ConfigCoreError::UnknownKey:R3": 1,
@@ -169,9 +166,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_external_auth/src/error.rs:ExternalAuthError::Validation:R3": 1,
     "crates/aster_forge_file_classification/src/lib.rs:FileClassificationError:R3": 1,
     "crates/aster_forge_http/src/reqwest_client.rs:BufferedHttpError::ResponseBody:R3": 1,
-    "crates/aster_forge_metrics/src/instruments.rs:MetricError::InvalidConfiguration:R3": 1,
-    "crates/aster_forge_middleware/src/shared/cors.rs:CorsMiddlewareError:R3": 1,
-    "crates/aster_forge_middleware/src/shared/csrf.rs:CsrfError:R3": 1,
     "crates/aster_forge_storage_core/src/lib.rs:StorageCoreError::InvalidObjectKey:R3": 1,
     "crates/aster_forge_storage_core/src/s3_config.rs:S3ConfigError::InvalidEndpoint:R3": 1,
     "crates/aster_forge_tasks/src/error.rs:TaskCoreError::Codec:R3": 1,
@@ -182,8 +176,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_utils/src/lib.rs:UtilsError::NumericConversion:R3": 1,
     "crates/aster_forge_utils/src/net.rs:TrustedProxyError::InvalidAddress:R3": 1,
     "crates/aster_forge_utils/src/net.rs:TrustedProxyError::InvalidNetwork:R3": 1,
-    "crates/aster_forge_webdav/src/deltav.rs:DavExpandPropertyError::Cycle:R3": 1,
-    "crates/aster_forge_webdav/src/deltav.rs:DavReportPlanError::UnknownType:R3": 1,
     "crates/aster_forge_xml/src/error.rs:XmlError::InvalidData:R3": 1,
     "crates/aster_forge_xml/src/error.rs:XmlError::InvalidXml:R3": 1,
     # R4, Debug over a driver error or a secret.

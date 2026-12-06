@@ -1098,6 +1098,31 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_middleware`, `aster_forge_metrics`, `aster_forge_cloud_files`, `aster_forge_webdav`:
+  typed errors without message strings (breaking, #307)** — these errors carried rendered text
+  (a source-header label and limit, a config error's text, adapter context, client-sent names),
+  and the Windows CFAPI error printed its source twice. Now:
+  - `CsrfError` and `CorsMiddlewareError` hold a fixed `&'static str` message and are `Copy`;
+    `message()` returns `&'static str`. An oversized CSRF source header is reported as
+    "Origin header is too long (more than N bytes)" with `CsrfError::max_bytes()`; an invalid CSRF
+    header name or CORS `Origin` no longer carries the parser's text.
+  - `MetricError::InvalidConfiguration(String)` → `InvalidConfiguration { field: &'static str,
+    problem: MetricConfigProblem }` (the setting path and the rule, never the value); a
+    configuration or identity refused by its own `ValidatableConfig` is the new
+    `Config(Arc<ConfigCoreError>)`, with the configuration error as its source. `MetricError` no
+    longer derives `PartialEq`/`Eq` (match on the variants).
+  - `CloudFilesStoreError::new` and `LinuxNamespaceMutationStoreError::new` take a fixed
+    `&'static str` context (`context()` returns it); both errors are `Copy`.
+  - `WindowsCloudFilesError::Native` displays "a CFAPI operation failed" and keeps the Windows
+    error only as its source.
+  - `DavReportPlanError::UnknownType` and `DavExpandPropertyError::Cycle` keep the client's name,
+    namespace and href as fields but no longer print them.
+
+  Product adoption: none needed for Drive's and Yggdrasil's CSRF/CORS mappings (`message()` still
+  returns text, now `&'static str`). A product `ObservabilityConfigSource::validate` that wrapped
+  a config error as `InvalidConfiguration(error.to_string())` returns
+  `MetricError::Config(Arc::new(error))`. Product cloud-files stores pass fixed context text to
+  `CloudFilesStoreError::new`/`LinuxNamespaceMutationStoreError::new`.
 - **One Redis unavailability check; Redis errors are typed sources with fixed text (breaking,
   #307)** — the only structured Redis classifier was private to `aster_forge_cache`, events and
   config flattened Redis errors to `String`, and several errors printed their source twice or
