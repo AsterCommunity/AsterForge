@@ -1014,8 +1014,10 @@ cutover: stop old instances before the new one migrates. (#139)
   a SQLite older than 3.35 (the bundled libsqlite3 is newer). Every build with
   `aster_forge_db_migration` already had it, through sea-orm-migration's dependency on sea-orm's
   default features; a build of `aster_forge_db` without migrations (its own tests, runtime-only
-  consumers of a domain `store`) now takes the same path. Results are unchanged: a conflicting
-  insert is still `RecordNotInserted`, a missing row still `RecordNotUpdated`. Migration: none.
+  consumers of a domain `store`) now takes the same path. Results are unchanged (a conflicting
+  insert is still `RecordNotInserted`, an update of a missing row fails as before); the update
+  returns the row as the statement wrote it, without later changes an `AFTER UPDATE` trigger
+  makes. Migration: none.
 - **An invalid `trusted_proxies` entry refuses startup (breaking, #296)** — an entry that was
   neither an IP address nor a CIDR network used to be skipped after a warning, and the service
   started without that proxy in its trusted set, so every client behind it resolved to the
