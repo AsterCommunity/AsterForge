@@ -21,7 +21,6 @@ pub struct AccountPublicId(Uuid);
 
 /// Why a value is not an [`AccountPublicId`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum AccountPublicIdError {
     /// The text is not a UUID in canonical form: lowercase, hyphenated, no braces or prefix.
     #[error("account public id is not a canonical lowercase hyphenated UUID")]

@@ -64,17 +64,14 @@ aster_forge_http = { git = "https://github.com/AsterCommunity/AsterForge", featu
 ## 读取有界响应体
 
 ```rust
-let body = aster_forge_http::read_reqwest_body_limited(
-    response,
-    "WOPI discovery response",
-    1024 * 1024,
-    ProductError::upstream,
-)
-.await?;
+let body = aster_forge_http::read_reqwest_body_limited(response, 1024 * 1024)
+    .await
+    .map_err(ProductError::upstream)?;
 ```
 
-`map_error` 让调用方保留自己的错误边界。错误消息只描述上下文和大小限制，不包含
-响应正文。
+错误是类型化的 `ResponseBodyError`（#307）：`TooLarge { limit }` 表示声明或实际的正文超过上限，
+`Read(reqwest::Error)` 表示读流中断（source 里的 reqwest 错误已去掉请求 URL）。`Display` 是固定文本，
+不包含响应正文；调用方按变体映射到自己的错误边界，不解析文本。
 
 ## 执行 buffered HTTP 请求
 
@@ -90,6 +87,10 @@ let response = aster_forge_http::execute_reqwest_buffered_limited(
 该 helper 适合要求 `http::Request<Vec<u8>>` / `http::Response<Vec<u8>>` adapter 的协议库，
 例如 `openidconnect::AsyncHttpClient`。调用方传入由 `HttpClient::builder()` 装配的
 `HttpClient`：factory 禁止自动 redirect，timeout 等其余策略由产品显式配置。
+
+失败是 `BufferedHttpError`：`Transport`（请求无法转换或发送）、`ResponseTooLarge { limit }`（正文超过上限）、
+`ResponseBody`（读流中断）、`ResponseBuild`（无法重建响应）。超限和读流中断是两个变体，调用方据此区分
+"响应不可用"和"请求没有完成"（#307）。
 
 ## 测试要求
 

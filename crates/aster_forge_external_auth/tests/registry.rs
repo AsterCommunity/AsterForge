@@ -9,7 +9,8 @@ use aster_forge_external_auth::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthError, ExternalAuthProfile,
     ExternalAuthProtocol, ExternalAuthProviderConfig, ExternalAuthProviderDescriptor,
     ExternalAuthProviderDriver, ExternalAuthProviderKind, ExternalAuthProviderOptions,
-    ExternalAuthProviderRegistry, ExternalAuthProviderTestResult, Result, default_registry,
+    ExternalAuthProviderRegistry, ExternalAuthProviderTestResult, ProviderFailure, ProviderProblem,
+    ProviderStep, Result, default_registry,
 };
 use async_trait::async_trait;
 
@@ -67,9 +68,7 @@ impl ExternalAuthProviderDriver for StaticProviderDriver {
         _provider: &ExternalAuthProviderConfig,
         _redirect_uri: &str,
     ) -> Result<ExternalAuthAuthorizationStart> {
-        Err(ExternalAuthError::internal_error(
-            "integration test driver does not start authorization",
-        ))
+        Err(unreachable_provider(ProviderStep::Discovery))
     }
 
     async fn exchange_callback(
@@ -77,19 +76,21 @@ impl ExternalAuthProviderDriver for StaticProviderDriver {
         _provider: &ExternalAuthProviderConfig,
         _callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
-        Err(ExternalAuthError::internal_error(
-            "integration test driver does not exchange callbacks",
-        ))
+        Err(unreachable_provider(ProviderStep::TokenExchange))
     }
 
     async fn test_provider(
         &self,
         _provider: &ExternalAuthProviderConfig,
     ) -> Result<ExternalAuthProviderTestResult> {
-        Err(ExternalAuthError::internal_error(
-            "integration test driver does not test providers",
-        ))
+        Err(unreachable_provider(ProviderStep::Discovery))
     }
+}
+
+/// The test driver talks to no provider: every flow fails as a request that did not complete,
+/// built through the public constructor a driver outside Forge uses.
+fn unreachable_provider(step: ProviderStep) -> ExternalAuthError {
+    ProviderFailure::new(step, ProviderProblem::Request).into()
 }
 
 fn provider_config(
@@ -238,7 +239,10 @@ fn builtin_registry_covers_feature_enabled_provider_descriptors() {
             let error = registry
                 .ensure_provider_supported(kind)
                 .expect_err("disabled provider kind should be rejected");
-            assert!(error.to_string().contains("is not registered"));
+            assert!(
+                matches!(error, ExternalAuthError::DriverNotRegistered { kind: found } if found == kind),
+                "{error:?}"
+            );
         }
     }
 }
@@ -411,9 +415,19 @@ fn empty_registry_allows_external_driver_and_validates_provider_configs() {
         .validate_provider_config(&mismatched_protocol)
         .expect_err("protocol mismatch should be rejected");
     assert!(
-        error.to_string().contains(
-            "external auth provider 'oidc' is configured with protocol 'oauth2' but driver expects 'oidc'"
-        )
+        matches!(
+            error,
+            ExternalAuthError::ProtocolMismatch {
+                kind: ExternalAuthProviderKind::Oidc,
+                configured: ExternalAuthProtocol::OAuth2,
+                expected: ExternalAuthProtocol::Oidc,
+            }
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "external auth provider oidc is configured with protocol oauth2 but its driver uses oidc"
     );
 
     let unsupported = provider_config(
@@ -424,7 +438,15 @@ fn empty_registry_allows_external_driver_and_validates_provider_configs() {
         .driver_for_provider(&unsupported)
         .err()
         .expect("unsupported provider kind should be rejected");
-    assert!(error.to_string().contains("generic_oauth2"));
+    assert!(
+        matches!(
+            error,
+            ExternalAuthError::DriverNotRegistered {
+                kind: ExternalAuthProviderKind::GenericOAuth2
+            }
+        ),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -439,9 +461,13 @@ fn external_registration_hook_does_not_silently_replace_existing_provider() {
             .err()
             .expect("external OIDC driver should not replace built-in OIDC");
         assert!(
-            error
-                .to_string()
-                .contains("external auth provider driver 'oidc' is already registered")
+            matches!(
+                error,
+                ExternalAuthError::DriverAlreadyRegistered {
+                    kind: ExternalAuthProviderKind::Oidc
+                }
+            ),
+            "{error:?}"
         );
     }
 
@@ -460,22 +486,27 @@ fn external_registration_rejects_descriptor_kind_mismatch() {
     let add_error = registry
         .add(StaticProviderDriver::mismatched())
         .expect_err("add should reject mismatched descriptor metadata");
-    assert!(
-        add_error.to_string().contains(
-            "external auth provider driver 'oidc' returned descriptor for 'generic_oauth2'"
-        )
-    );
+    assert!(is_descriptor_mismatch(&add_error), "{add_error:?}");
     assert!(!registry.contains(ExternalAuthProviderKind::Oidc));
 
     let register_error = registry
         .register(StaticProviderDriver::mismatched())
         .expect_err("register should reject mismatched descriptor metadata");
     assert!(
-        register_error.to_string().contains(
-            "external auth provider driver 'oidc' returned descriptor for 'generic_oauth2'"
-        )
+        is_descriptor_mismatch(&register_error),
+        "{register_error:?}"
     );
     assert!(!registry.contains(ExternalAuthProviderKind::Oidc));
+}
+
+fn is_descriptor_mismatch(error: &ExternalAuthError) -> bool {
+    matches!(
+        error,
+        ExternalAuthError::DriverDescriptorMismatch {
+            kind: ExternalAuthProviderKind::Oidc,
+            described: ExternalAuthProviderKind::GenericOAuth2,
+        }
+    )
 }
 
 #[test]
