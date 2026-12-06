@@ -22,16 +22,19 @@ pub async fn dispatch_due_with(
             &MAIL_OUTBOX_DISPATCH_CONFIG,
             mail_sender,
             deliver_one,
-            |context, attempt_count, subject| async move {
-                tracing::info!(
+            // The subject and the recipient are message content and personal data: log the
+            // row id and template code, never them.
+            |context, attempt_count, _subject| async move {
+                aster_forge_logging::info!(
                     mail_outbox_id = context.id,
+                    template_code = %context.template_code,
                     attempt_count,
-                    subject,
                     "mail sent"
                 );
             },
+            // `error_message` is Forge's fixed description (kind and SMTP reply code).
             |context, attempt_count, error_message| async move {
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     mail_outbox_id = context.id,
                     attempt_count,
                     error = %error_message,
@@ -82,10 +85,8 @@ pub mod runtime {
                 mail_sender: state.mail_sender.clone(),
             },
             |resources| async move {
-                super::dispatch_due_with(&resources.store, &resources.mail_sender)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                super::dispatch_due_with(&resources.store, &resources.mail_sender).await?;
+                Ok(())
             },
         )
     }

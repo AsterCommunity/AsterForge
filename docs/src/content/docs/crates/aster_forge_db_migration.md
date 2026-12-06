@@ -69,12 +69,23 @@ pub fn migrations() -> ForgeMigrationSet {
 }
 
 // m20261204_000001_audit_logs.rs
-pub(super) const ENTRY: CreateForgeTable =
-    CreateForgeTable::new("m20261204_000001_audit_logs", names::TABLE, create, indexes);
+pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
+    "m20261204_000001_audit_logs",
+    ForgeTableName::new(names::TABLE),
+    create,
+    &[
+        ForgeIndex::new(names::IDEMPOTENCY_KEY_INDEX, &[names::IDEMPOTENCY_KEY]).unique(),
+        ForgeIndex::new(names::CREATED_AT_INDEX, &[names::CREATED_AT]),
+    ],
+);
 
 // m20270110_000002_audit_logs_origin.rs（示意）
-pub(super) const ENTRY: AddForgeColumns =
-    AddForgeColumns::new("m20270110_000002_audit_logs_origin", names::TABLE, columns, indexes);
+pub(super) const ENTRY: AddForgeColumns = AddForgeColumns::new(
+    "m20270110_000002_audit_logs_origin",
+    ForgeTableName::new(names::TABLE),
+    columns,
+    &[ForgeIndex::new(names::ORIGIN_INDEX, &[names::ORIGIN_ID])],
+);
 
 fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
     vec![
@@ -83,19 +94,16 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
         AddedColumn::nullable(names::ORIGIN_AT, ddl::timestamp_type(backend)),
     ]
 }
-
-fn indexes() -> Vec<AddedIndex> {
-    vec![AddedIndex::new(names::ORIGIN_INDEX, &[names::ORIGIN_ID])]
-}
 ```
 
 - 表规格直接取 store 的 `ForgeStore::tables()`，所以集合声明的表和 store 需要的表不会对不上；这些就是执行后要校验的表。
-- 建表条目用本 crate 的 `CreateForgeTable`（`IF NOT EXISTS` 建表，再按名称检查后建索引）和冻结的 `ddl::{timestamp, binary_key, index}` helper。
-- 给已有的表加列用 `AddForgeColumns`，它**只能表达扩张**，由类型保证：列只能是 `AddedColumn::nullable(名, 类型)` 或 `AddedColumn::with_default(名, 类型, 常量)`（`NOT NULL DEFAULT 常量`，旧版本写入时不带这一列也会落到默认值）；索引只能是非唯一的 `AddedIndex::new(名, 列)`；没有删除、改名、改类型的写法，也没有唯一、主键、自增。按后端不同的类型用 `ddl::timestamp_type(backend)`、`ddl::binary_key_type(backend, 长度)`。每一列都先查 `has_column`、每个索引先查 `has_index`，中途中断后重跑会补完（MySQL 没有 `ADD COLUMN IF NOT EXISTS`，DDL 也不在事务里）。`SQLite` 只接受常量、非 NULL 的默认值；MySQL 的 `TEXT`、`BLOB` 不能有字面默认值，带默认值的列用 `varchar`。收缩类的步骤（删列、收紧约束）以后需要时另立条目类型。
+- 建表条目用本 crate 的 `CreateForgeTable`（`IF NOT EXISTS` 建表，再按名称检查后建索引）和冻结的 `ddl::{timestamp, binary_key}` helper。
+- 表名和索引名**在编译期检查**：条目的表名是 `ForgeTableName::new(names::TABLE)`，索引是 `ForgeIndex::new(名, 列)`（唯一索引加 `.unique()`），两者的构造函数都是 `const fn`，断言 `aster_forge_` / `idx_aster_forge_` 前缀和 PostgreSQL 的 63 字节上限（表名连同 PostgreSQL 生成的 `<表>_pkey` 计算，所以表名最长 58 字节；索引至少一列，每个列名也不超过 63 字节）。`ENTRY` 是 `const`，名称不合规就是编译错误；条目的索引是 `&'static [ForgeIndex]`，只能在常量表达式里写出来，所以每个索引名也在编译期检查。没有接受 `&str` 的旧写法。
+- 给已有的表加列用 `AddForgeColumns`，它**只能表达扩张**，由类型保证：列只能是 `AddedColumn::nullable(名, 类型)` 或 `AddedColumn::with_default(名, 类型, 常量)`（`NOT NULL DEFAULT 常量`，旧版本写入时不带这一列也会落到默认值）；索引是 `ForgeIndex::new(名, 列)`，`.unique()` 的索引在编译期被 `AddForgeColumns::new` 拒绝（已有数据或旧版本的写入可能违反唯一约束）；没有删除、改名、改类型的写法，也没有唯一、主键、自增。按后端不同的类型用 `ddl::timestamp_type(backend)`、`ddl::binary_key_type(backend, 长度)`。每一列都先查 `has_column`、每个索引先查 `has_index`，中途中断后重跑会补完（MySQL 没有 `ADD COLUMN IF NOT EXISTS`，DDL 也不在事务里）。`SQLite` 只接受常量、非 NULL 的默认值；MySQL 的 `TEXT`、`BLOB` 不能有字面默认值，带默认值的列用 `varchar`。收缩类的步骤（删列、收紧约束）以后需要时另立条目类型。
 - 其他 DDL 的条目直接实现 `MigrationTrait`。
 - 条目名只能是 `[a-z][a-z0-9_]*`、最长 126 字节（不含 `/`，所以 `<领域>/<条目名>` 只有一种拆法），同一个集合里不能重名。序号在领域内从 `000001` 起算。
 - 领域 crate 依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`，不选 TLS 后端。数据库 TLS 后端由产品在 `aster_forge_db_migration`（或 `aster_forge_db`）上选：`rustls-aws-lc-rs`（默认）、`rustls-ring` 或 `native-tls`，原样转发给 `aster_forge_db`，见 [aster_forge_db 的数据库 TLS 后端](/crates/aster_forge_db/#数据库-tls-后端)。
-- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（前缀与 63 字节上限，建表和加列两种条目都适用）、`test_support::assert_expand_only(&ENTRY)`（加列条目渲染出的 DDL 在每个后端上都只是扩张：可空或非 NULL 常量默认值，没有唯一、主键、自增、生成列、外键、检查约束，索引不唯一；用来兜住借 `ColumnType::custom` 夹带约束的写法）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `test_support::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
+- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（条目的构造器运行时才生成的名称不超过 63 字节：列名，以及 PostgreSQL 按列生成的 `<表>_<列>_seq`、`<表>_<列>_key` 和建表语句里内联声明的索引、外键；表名、前缀和条目的索引名已在编译期检查。建表和加列两种条目都适用）、`test_support::assert_expand_only(&ENTRY)`（加列条目渲染出的 DDL 在每个后端上都只是扩张：可空或非 NULL 常量默认值，没有唯一、主键、自增、生成列、外键、检查约束，索引不唯一；用来兜住借 `ColumnType::custom` 夹带约束的写法）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `test_support::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
 
 ### 结构：migration 是历史，entity 是当前状态
 
@@ -149,13 +157,13 @@ let ready = run_product_migrations::<Migrator>(
 | current | 记录的条目都属于扩展进来的集合 | 运行缺失的条目 |
 | unknown | 记录了扩展进来的集合里没有的条目（更新的 Forge、另一条发布线，或这次没有扩展的领域；也包括改用领域前缀之前的旧条目名，它们未发布，不做迁移） | 什么都不运行，返回 `ForgeMigrationsError::UnknownHistory`，提示从受支持的发布线升级、扩展缺失的领域或恢复备份 |
 
-`run_product_migrations` 的错误都是 `ForgeMigrationsError`，每个变体对应一个步骤：
+`run_product_migrations` 的错误都是 `ForgeMigrationsError`，每个变体对应一个步骤。`Display` 只写步骤，原因是类型化的 `source()`（#305）；驱动失败是 `aster_forge_db::DriverError`，只打印阶段、错误码和分类，不带驱动文本。迁移自己的错误文本（失败语句的驱动消息、产品 migration 的 `DbErr`、被拒绝的旧表导入，例如键冲突）由 `ForgeMigrationsError::operator_detail()`（`MigrationLockError` 也有）给出：返回 `aster_forge_utils::error::OperatorDetail<'_>`，通过 `Display` 输出整条错误链和驱动原文。它**只给启动时的运维人员看（控制台或启动日志），绝不能返回给客户端、HTTP 响应、API 错误体或任何面向用户的地方**，里面可能有 SQL 片段、值和连接信息。启动迁移失败时，把它打到 stderr 或启动日志，再以非零状态退出（模板 `aster-service-actix` 的 `report_migration_failure` 就是这样做的）。各步骤：
 
 - `Assembly(ForgeMigrationsAssemblyError)`：集合组装错误（`DuplicateDomain`、`InvalidEntryName`、`DuplicateEntry`），在访问数据库之前返回。
 - `UnknownHistory(UnknownForgeMigrations { unknown })`：见上表。
-- `History(DbErr)`：读取历史失败。
-- `Lock(DbErr)`：获取或释放锁、提交迁移失败。
-- `ForgeEntries(DbErr)` / `ProductMigrations(DbErr)`：Forge 条目或产品 migration 失败。只有整次运行在一个外层事务里时才整体回滚：SQLite，以及默认设置下的 PostgreSQL。PostgreSQL 用 `MigrationLockOptions::with_postgres_transaction(false)` 关掉外层事务时，以及 MySQL（DDL 逐条自动提交）上，失败之前已完成的条目会保留并记录在历史里，下次启动只跑剩下的；恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）确认实际状态。
+- `History(DriverError)`：读取历史失败。
+- `Lock(MigrationLockError)`：获取或释放锁、开启或提交迁移事务失败。`MigrationLockError::Timeout` 表示另一个实例在整个等待时间内都持有迁移锁（MySQL 的 `GET_LOCK` 等满 `mysql_timeout_seconds`，SQLite 的 `BEGIN IMMEDIATE` 等满 busy timeout），产品可以据此提示“另一个实例正在迁移”。
+- `ForgeEntries(DriverError)` / `ProductMigrations(DriverError)`：Forge 条目或产品 migration 失败。只有整次运行在一个外层事务里时才整体回滚：SQLite，以及默认设置下的 PostgreSQL。PostgreSQL 用 `MigrationLockOptions::with_postgres_transaction(false)` 关掉外层事务时，以及 MySQL（DDL 逐条自动提交）上，失败之前已完成的条目会保留并记录在历史里，下次启动只跑剩下的；恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）确认实际状态。
 - `Pending(ForgeMigrationsPending { not_applied })`：校验历史时发现未应用的条目。
 - `Schema(SchemaCheckError)`：表结构校验发现缺口（例如迁移后被手工删掉的列），或读不了 catalog。
 
@@ -192,7 +200,7 @@ let ready = run_product_migrations::<Migrator>(
 
 - 每条都建出表的最终形状和全部索引，**每一步**都幂等：表用 `IF NOT EXISTS`，索引按名称检查。MySQL 没有事务性 DDL，中途失败后整条从头重跑。`down` 删除表，只给本地开发用。
 - 只做扩张（expand-only），按滚动部署安全的标准编写：只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract，跨两个版本完成。**滚动部署的支持范围**：Forge 发布 1.0 正式版之后，才保证 Forge 条目可以滚动部署；产品则从它自己的首个正式版开始保证。在此之前，某次发版可能要求所有实例一起升级（采用 `aster_forge_` 表的这次就是），会在 release notes 里写明。
-- 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；由单元测试检查，名称按长度选定，不依赖截断（`test_support::assert_forge_identifiers`）。
+- 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；名称按长度选定，不依赖截断。表名（连同 `<表>_pkey`）、前缀和条目的索引名在编译期检查（`ForgeTableName`、`ForgeIndex`）；构造器运行时才生成的列名和 PostgreSQL 按列派生的名称（`<表>_<列>_seq` 等）由单元测试检查（`test_support::assert_forge_identifiers`）。
 - 每个追加条目的 Forge 发版都会在 CHANGELOG 的 **Migrations** 中写明。Forge 在 1.0 把自己的列表压成一个 baseline，规则与产品相同：更早的历史按 unknown 拒绝。
 - schema 检查是启动预检：`run_product_migrations`（或只读写的组件用 `SchemaPreflight`）校验每个已 extend 领域的表和列，一次报全缺口，返回 `ForgeReady`；每个领域 store 都是 `ForgeStore`，再用 `S::connect(&ready)` / `S::connect_with(&ready, config)` 构造（如 `RuntimeLeaseDbStore::connect(&ready)`），领域没有被校验时在构造这一步失败。表或列缺失因此在启动时暴露，store 的方法里不检查 schema，也没有首次操作时才返回的 `SchemaOutdated` 这类错误。
 
@@ -218,11 +226,14 @@ Forge 表有、旧行没有的列用 `DerivedColumn { column, value }` 描述，
 - `DerivedValue::PrefixedText { prefix, from }`：`prefix` 加旧列 `from` 的文本（例如幂等键 `legacy:<id>`），由数据库在 `INSERT … SELECT` 里计算。它可以是唯一键的一部分：冲突检查在任何写入之前就比较它，已导入的行也必须带着同一个值。
 - `DerivedValue::ComputedBytes { from, compute }`：数据库不能在所有后端上算出的值（SQLite 没有 SHA-256），由 `compute(&QueryResult)` 从旧行的 `from` 列算出。在拷贝事务里、插入之前对要插入的每一行算好（算失败就在任何写入之前拒绝），插入之后在同一事务里写入，所以没有已提交的行缺这个值。它不能是键，也不对中断后已导入的行做比较（它们在那次事务里已经写好）。需要单列整数主键。
 
+列名按后端比较带引号标识符的规则比较，所有检查（旧表的列、派生列的查找）用同一个规则：PostgreSQL 逐字节比较（`"ACTION"` 和 `action` 是两列，旧表多出的大小写变体算作导入会丢掉的列）；SQLite 和 MySQL 忽略 ASCII 大小写（配置的 `USER_ID` 对应旧表的 `user_id`）。
+
 `run(manager)` 的步骤：
 
 1. **先检查，再修改**，失败时返回类型化的 `LegacyImportError`：
+   - `ForgeTable`：源表名以 `aster_forge_` 开头（任何后端上都忽略 ASCII 大小写比较），也就是 `from_table` 指向了某张 Forge 表（本导入的目标或别的领域的表）。所有 Forge 表都带这个前缀，产品的旧表都不带，所以 `run` 和 `discard` 都在任何修改之前拒绝，否则导入后删源表就删掉了一张 Forge 表；
    - `TargetMissing`：Forge 没有先运行；
-   - `ShapeMismatch { missing, unexpected }`：源表缺少映射的列，或有导入会丢掉的列；
+   - `ShapeMismatch { missing, unexpected }`：源表缺少映射的列，或有导入会丢掉的列（`missing` 用配置的拼写，`unexpected` 用旧表自己的拼写）；
    - `DuplicateKeys { key, values }`：旧表里有按字节比较重复的唯一键（Forge 的 key 列按字节比较；旧表丢了唯一索引或用了不按字节比较的 collation 时可能出现；`PrefixedText` 派生列按派生出的值比较），列出每个重复的值；
    - `Conflicts { key, rows }`：旧行在唯一键上（包括 `PrefixedText` 派生列）与 Forge 表中另一行冲突，或主键相同而内容（含派生的文本）不同。
 2. **一个事务内、服务端** `INSERT … SELECT`（行不经过应用；只有 `ComputedBytes` 要读的列经过）：先算好 `ComputedBytes` 的值，插入主键还不在 Forge 表里的旧行，再写入算好的值。同一事务内核对插入数 = 应缺数、且每条旧行都已存在，否则回滚（`CountMismatch` / `Incomplete`）。PostgreSQL 上把主键序列推到导入的 id 之后。
@@ -231,7 +242,7 @@ Forge 表有、旧行没有的列用 `DerivedColumn { column, value }` 描述，
    - 完成后重跑，发现没有旧表（`NoLegacyTable`）；
    - 在复制和删除之间中断后重跑，发现行都已存在，只删表（`Imported { inserted: 0, already_present }`）。
 
-全新安装时，旧 migration 建出空表，导入什么也不搬，直接删掉它们。短期状态（租约、登录流程、待用 token）不导入：用 `discard(manager)` 只删除旧表。`runtime_leases` 推荐 discard。错误可直接 `?` 成 `DbErr`。
+全新安装时，旧 migration 建出空表，导入什么也不搬，直接删掉它们。短期状态（租约、登录流程、待用 token）不导入：用 `discard(manager)` 只删除旧表。`runtime_leases` 推荐 discard。错误可直接 `?` 成 `DbErr`：语句失败（`LegacyImportError::Database(DriverError)`）交回驱动原本的 `DbErr`，其他拒绝变成 `DbErr::Migration`。
 
 采用版本需要硬切换：旧实例读写旧表，新实例迁移之前必须全部停止。
 
@@ -260,7 +271,7 @@ aster_forge_db_migration = {
   `cargo tree -e features -i aster_forge_db`
   ```
 
-- 一个后端都不开也能编译；数据库 URL 在配置校验时被 `DbError::BackendNotCompiled` 拒绝。没编进的后端的连接交给 `with_migration_lock` 时，返回 unsupported backend 的 `DbErr`。
+- 一个后端都不开也能编译；数据库 URL 在配置校验时被 `DbError::BackendNotCompiled` 拒绝。没编进的后端的连接交给 `with_migration_lock` 时，返回 `MigrationLockError::UnsupportedBackend { backend }`。
 - 领域 crate 依赖这个 crate 时 `default-features = false`，不开后端；它们的测试在 dev-dependencies 里像产品一样选后端。
 
 **已知上游限制**：sea-orm-migration 2.0.4 依赖 sea-orm 时没有写 `default-features = false`，所以任何带这个 crate 的构建都会带上 sea-orm 的默认 feature（`with-json`、`with-uuid`、`with-time`、`with-rust_decimal`、`stream`、`sqlite-use-returning-for-3_35`）和 `schema-sync`（sea-schema）。实测多 14 个 crate、每个二进制大 0.18 到 0.39 MB；行为上的影响只有 SQLite 的 `RETURNING`，而 `aster_forge_db` 的 `sqlite` feature 已经显式开启它，有没有 migration 都一样。Forge 不用 `[patch]` 绕过：`[patch]` 只对 Forge 自己的 workspace 生效，测试会和产品构建不一致。
@@ -313,7 +324,7 @@ let options = aster_forge_db_migration::MigrationLockOptions::new(
 .with_mysql_timeout_seconds(300);
 ```
 
-MySQL namespace 必须为 1 到 64 字节且不得包含 NUL。timeout 必须能转换为有符号 64 位整数。非法配置会在打开事务前返回 `DbErr`。
+MySQL namespace 必须为 1 到 64 字节且不得包含 NUL。timeout 必须能转换为有符号 64 位整数。非法配置在访问数据库前返回 `MigrationLockError::InvalidOptions(MigrationLockOptionsProblem)`（`NamespaceLength`、`NamespaceContainsNul`、`MysqlTimeoutOutOfRange`）。
 
 ## Schema helper
 
@@ -378,7 +389,19 @@ aster_forge_db_migration::execute_sqlite_statements(
 
 ## 错误边界
 
-Callback 失败且清理成功时，原始 callback `DbErr` 会保持不变。锁申请、锁释放、commit 和 rollback 失败属于基础设施错误，由产品启动边界映射成产品日志或退出错误。Callback 与 MySQL lock release 同时失败时，返回错误会同时保留两部分信息。
+`with_migration_lock` 返回 `MigrationLockError`：
+
+| 变体 | 含义 |
+| --- | --- |
+| `InvalidOptions(MigrationLockOptionsProblem)` | 选项不合法，没有访问数据库 |
+| `UnsupportedBackend { backend }` | 这个构建没有该后端的迁移锁 |
+| `Timeout` | 另一个实例在整个等待时间内持有迁移锁 |
+| `NotHeld` | MySQL `RELEASE_LOCK` 发现锁不属于迁移会话 |
+| `UnexpectedResult { step }` | 锁查询没有返回行、返回 `NULL` 或类型不对 |
+| `Database(DriverError)` | 连接锁会话、锁语句、开启或提交迁移事务失败 |
+| `Migration(DriverError)` | callback 失败；`driver()` 是 callback 原样返回的 `DbErr` |
+
+Callback 失败时回滚失败只记日志，返回的仍是 callback 的错误。Callback 与 MySQL lock release 同时失败时返回 callback 的错误，release 失败记 warn 日志；随后关闭专用会话会释放锁。这些错误由产品启动边界映射成产品日志或退出错误，不使用文本匹配。
 
 产品不需要再包一层只做透传的 migration helper。只有注入稳定 lock key、选择 migration history 分支、记录产品指标或映射产品启动错误时，才保留产品侧 adapter。
 

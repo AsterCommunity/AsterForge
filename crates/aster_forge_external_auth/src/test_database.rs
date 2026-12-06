@@ -3,7 +3,6 @@
 //! `database-container-tests`), the migrated stores, and hand-set clocks.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db_migration::{
@@ -12,9 +11,9 @@ use aster_forge_db_migration::{
 use aster_forge_test::temp::{TestTempDir, sqlite_database_url};
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
-use sea_orm::{
-    ConnectOptions, ConnectionTrait as _, Database, DatabaseBackend, DatabaseConnection, Statement,
-};
+#[cfg(feature = "database-container-tests")]
+use sea_orm::ConnectionTrait as _;
+use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use crate::ExternalIdentityStore;
@@ -61,15 +60,22 @@ fn unique(prefix: &str) -> String {
     format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
 }
 
+/// A pool of exactly one connection to a container database.
+#[cfg(feature = "database-container-tests")]
+async fn one_connection(url: &str) -> DatabaseConnection {
+    let mut options = ConnectOptions::new(url);
+    options.max_connections(1);
+    Database::connect(options)
+        .await
+        .expect("a one-connection pool")
+}
+
 fn sqlite_options(directory: &TestTempDir) -> ConnectOptions {
     // One connection per pool: the store's writer pool on `SQLite` is a single connection.
     let mut options = ConnectOptions::new(sqlite_database_url(directory.join("external.db")));
     options.max_connections(1);
     options
 }
-
-/// How long a writer of [`TestDatabase::impatient_sqlite_pool`] waits for `SQLite`'s writer lock.
-pub(crate) const IMPATIENT_BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 
 impl TestDatabase {
     pub(crate) async fn new(backend: Backend) -> Self {
@@ -118,14 +124,12 @@ impl TestDatabase {
         }
     }
 
-    pub(crate) fn backend(&self) -> DatabaseBackend {
-        self.db.get_database_backend()
-    }
-
     /// `n` connections for transactions that race. On `PostgreSQL` and `MySQL` they are
-    /// independent pools, so the transactions really run at once and wait on row locks. On
-    /// `SQLite` they share the one-connection writer pool, as the stores' writer does in a
-    /// product, so the transactions run one after another.
+    /// independent pools of exactly one connection each, so the transactions really run at once
+    /// and wait on row locks, and a test observes a contender's wait through its session
+    /// (`aster_forge_db::lock_wait::Session::of`). On `SQLite` they share the one-connection
+    /// writer pool, as the stores' writer does in a product, so the transactions run one after
+    /// another.
     pub(crate) async fn racing_connections(&self, n: usize) -> Vec<DatabaseConnection> {
         let mut connections = Vec::with_capacity(n);
         for _ in 0..n {
@@ -135,11 +139,11 @@ impl TestDatabase {
                     self.db.clone()
                 }
                 #[cfg(feature = "database-container-tests")]
-                Owner::Postgres(_, database) => database.connect().await,
+                Owner::Postgres(_, database) => one_connection(database.url()).await,
                 #[cfg(feature = "database-container-tests")]
-                Owner::MySql(container, name) => Database::connect(container.database_url(name))
-                    .await
-                    .expect("another mysql connection"),
+                Owner::MySql(container, name) => {
+                    one_connection(&container.database_url(name)).await
+                }
             });
         }
         connections
@@ -164,66 +168,6 @@ impl TestDatabase {
             #[cfg(feature = "database-container-tests")]
             _ => self.racing_connections(n).await,
         }
-    }
-
-    /// Another one-connection writer pool on this `SQLite` file, like
-    /// [`Self::independent_connections`], whose busy timeout is [`IMPATIENT_BUSY_TIMEOUT`]: a
-    /// transaction that meets a held writer lock fails with a lock timeout soon instead of waiting,
-    /// so a test sees where it contends without a sleep. Only on `SQLite`.
-    pub(crate) async fn impatient_sqlite_pool(&self) -> DatabaseConnection {
-        match &self.owner {
-            Owner::Sqlite(directory) => {
-                let mut options = sqlite_options(directory);
-                options
-                    .map_sqlx_sqlite_opts(|options| options.busy_timeout(IMPATIENT_BUSY_TIMEOUT));
-                Database::connect(options)
-                    .await
-                    .expect("an impatient sqlite pool")
-            }
-            #[cfg(feature = "database-container-tests")]
-            _ => panic!("an impatient writer pool exists only on SQLite"),
-        }
-    }
-
-    /// The sessions of this database waiting for a row lock right now (`pg_stat_activity` on
-    /// `PostgreSQL`, `performance_schema.data_lock_waits` on `MySQL`). `SQLite` has no row locks.
-    pub(crate) async fn lock_waiters(&self) -> i64 {
-        let query = match self.backend() {
-            DatabaseBackend::Postgres => {
-                "SELECT COUNT(*) FROM pg_stat_activity \
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'"
-            }
-            DatabaseBackend::MySql => {
-                "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
-                 JOIN performance_schema.data_locks l \
-                 ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
-                 WHERE l.OBJECT_SCHEMA = DATABASE()"
-            }
-            other => panic!("no lock-wait view for {other:?}"),
-        };
-        self.db
-            .query_one_raw(Statement::from_string(self.backend(), query))
-            .await
-            .expect("lock-wait view")
-            .expect("one row")
-            .try_get_by_index(0)
-            .expect("count")
-    }
-
-    /// Returns once another session waits for a row lock; panics if `finished` turns true first
-    /// or nobody ever waits. Only on `PostgreSQL` and `MySQL`.
-    pub(crate) async fn wait_for_lock_waiter(&self, finished: impl Fn() -> bool) {
-        for _ in 0..3_000 {
-            if self.lock_waiters().await > 0 {
-                return;
-            }
-            assert!(
-                !finished(),
-                "the contender finished without waiting for the lock"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("the contender never waited for the row lock");
     }
 
     pub(crate) async fn cleanup(self) {

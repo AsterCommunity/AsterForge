@@ -34,6 +34,8 @@ extern crate self as aster_forge_config;
 ///
 /// A Forge config type gets its implementation from the `aster_forge_config` feature named after
 /// its crate: `aster_forge_db::DatabaseConfigInput` needs `db`.
+/// `aster_forge_logging::LoggingConfig` has it in every build, as config logs through
+/// `aster_forge_logging` anyway.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a validated configuration section",
     label = "this field's type does not implement `ValidatableConfig`",
@@ -107,6 +109,13 @@ where
     doc = "struct Root { database: aster_forge_db::DatabaseConfigInput }",
     doc = "```"
 )]
+///
+/// `aster_forge_logging::LoggingConfig` is a section in every build:
+///
+/// ```
+/// #[derive(aster_forge_config::ValidateConfig)]
+/// struct Root { logging: aster_forge_logging::LoggingConfig }
+/// ```
 pub use aster_forge_config_macros::ValidateConfig;
 
 #[cfg(feature = "db")]
@@ -114,6 +123,7 @@ mod database;
 mod error;
 #[cfg(feature = "generated-secrets")]
 pub mod generated_secrets;
+mod logging;
 #[cfg(feature = "migrations")]
 mod migrations;
 mod notification;
@@ -124,7 +134,7 @@ mod store;
 mod system_config;
 mod value;
 
-pub use error::{ConfigCoreError, Result};
+pub use error::{ConfigCoreError, ConfigNotificationError, Result};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 #[cfg(feature = "redis-pubsub")]

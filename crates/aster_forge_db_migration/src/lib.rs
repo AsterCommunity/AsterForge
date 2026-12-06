@@ -25,6 +25,7 @@ mod coordination;
 mod forge;
 mod index;
 pub mod legacy;
+mod operator_detail;
 mod schema;
 mod search;
 #[cfg(any(test, feature = "test-support"))]
@@ -33,12 +34,15 @@ pub mod test_support;
 /// The proof [`run_product_migrations`] returns, re-exported for products that build their
 /// stores from it.
 pub use aster_forge_db::schema::ForgeReady;
-pub use coordination::{MigrationFuture, MigrationLockOptions, with_migration_lock};
+pub use coordination::{
+    MigrationFuture, MigrationLockError, MigrationLockOptions, MigrationLockOptionsProblem,
+    MigrationLockStep, with_migration_lock,
+};
 pub use forge::ddl;
 pub use forge::{
-    AddForgeColumns, AddedColumn, AddedIndex, CreateForgeTable, FORGE_ENTRY_NAME_MAX_LEN,
-    FORGE_MIGRATION_TABLE, ForgeHistory, ForgeMigrationSet, ForgeMigrations,
-    ForgeMigrationsAssemblyError, ForgeMigrationsError, ForgeMigrationsPending,
+    AddForgeColumns, AddedColumn, CreateForgeTable, FORGE_ENTRY_NAME_MAX_LEN,
+    FORGE_MIGRATION_TABLE, ForgeHistory, ForgeIndex, ForgeMigrationSet, ForgeMigrations,
+    ForgeMigrationsAssemblyError, ForgeMigrationsError, ForgeMigrationsPending, ForgeTableName,
     UnknownForgeMigrations, inspect_forge_history, run_product_migrations,
     verify_forge_migrations_applied,
 };

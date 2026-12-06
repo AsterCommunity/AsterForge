@@ -116,10 +116,7 @@ fn register_database_shutdown(
             None,
             db_handles,
             |db_handles| async move {
-                db_handles
-                    .close()
-                    .await
-                    .map_err(|error| error.to_string())?;
+                db_handles.close().await?;
                 Ok(())
             },
         );
@@ -150,11 +147,14 @@ pub fn database_health_options() -> HealthCheckOptions {
 pub async fn check_database_component(db: &DatabaseConnection) -> HealthComponentReport {
     match ping_database(db).await {
         Ok(()) => {
-            tracing::debug!("database health check succeeded");
+            aster_forge_logging::debug!("database health check succeeded");
             HealthComponentReport::healthy(DATABASE_HEALTH_CHECK, "database ping succeeded")
         }
         Err(error) => {
-            tracing::debug!(error = %error, "database health check failed");
+            aster_forge_logging::debug!(
+                error = &error as &dyn std::error::Error,
+                "database health check failed"
+            );
             HealthComponentReport::unhealthy(
                 DATABASE_HEALTH_CHECK,
                 format!("database ping failed: {error}"),

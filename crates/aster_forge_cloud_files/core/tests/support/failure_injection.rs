@@ -51,7 +51,7 @@ impl FailureInjector {
         if should_fail {
             return Err(CloudFilesStoreError::new(
                 CloudFilesStoreErrorKind::PersistenceFailure,
-                format!("injected crash at {point:?}"),
+                "injected crash",
             ));
         }
         Ok(())

@@ -5,12 +5,9 @@
 //! their API error model, which test email copy they send, and how deliveries are audited.
 
 use std::any::Any;
-use std::error::Error;
-use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use aster_forge_tls::TlsNotCompiled;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use async_trait::async_trait;
 use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
@@ -26,6 +23,12 @@ use lettre::{Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executo
 use tokio::time::timeout;
 
 use crate::{MailMessage, MailRecipient, MailRuntimeSettings, RenderedMail};
+
+mod error;
+
+pub use error::{
+    MailAddressRole, MailDeliveryError, MailSettingsProblem, SmtpFailure, SmtpFailureKind,
+};
 
 /// The longest one delivery through a [`MailSender`] may run ([`MailSender::send_timeout`]).
 ///
@@ -81,55 +84,6 @@ pub enum MailSendTimeoutError {
     },
 }
 
-/// Error returned by shared mail senders.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MailDeliveryError {
-    /// Required runtime mail settings are missing.
-    NotConfigured(String),
-    /// The message envelope or body is invalid.
-    InvalidMessage(String),
-    /// SMTP transport configuration failed.
-    Config(String),
-    /// SMTP transport attempted delivery and failed.
-    Delivery(String),
-    /// Local sender state failed.
-    Internal(String),
-    /// The settings require TLS (`encryption_enabled`), but this crate was built without an SMTP
-    /// TLS backend; the source names the feature to enable. Nothing was sent.
-    Tls(TlsNotCompiled),
-    /// An outbox delivery was sent after the dispatcher ended its claim (its `deliver` had
-    /// returned or run past the send timeout). Nothing was sent: the row is handled by its next
-    /// claim.
-    ClaimEnded,
-}
-
-impl fmt::Display for MailDeliveryError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotConfigured(message)
-            | Self::InvalidMessage(message)
-            | Self::Config(message)
-            | Self::Delivery(message)
-            | Self::Internal(message) => formatter.write_str(message),
-            Self::Tls(_) => {
-                formatter.write_str("the SMTP settings require TLS, which this build lacks")
-            }
-            Self::ClaimEnded => {
-                formatter.write_str("the mail outbox claim ended before the send started")
-            }
-        }
-    }
-}
-
-impl Error for MailDeliveryError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Tls(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-
 /// Result type returned by shared mail senders.
 pub type MailSendResult<T> = std::result::Result<T, MailDeliveryError>;
 
@@ -177,35 +131,30 @@ pub struct MemoryMailSender {
 impl MemoryMailSender {
     /// Returns all messages captured by this sender.
     pub fn messages(&self) -> Vec<MailMessage> {
-        match self.outbox.lock() {
-            Ok(outbox) => outbox.clone(),
-            Err(error) => {
-                tracing::error!(%error, "memory mail sender lock poisoned");
-                Vec::new()
-            }
-        }
+        let Ok(outbox) = self.outbox.lock() else {
+            aster_forge_logging::error!("memory mail sender lock poisoned");
+            return Vec::new();
+        };
+        outbox.clone()
     }
 
     /// Returns the last captured message.
     pub fn last_message(&self) -> Option<MailMessage> {
-        match self.outbox.lock() {
-            Ok(outbox) => outbox.last().cloned(),
-            Err(error) => {
-                tracing::error!(%error, "memory mail sender lock poisoned");
-                None
-            }
-        }
+        let Ok(outbox) = self.outbox.lock() else {
+            aster_forge_logging::error!("memory mail sender lock poisoned");
+            return None;
+        };
+        outbox.last().cloned()
     }
 }
 
 #[async_trait]
 impl MailSender for MemoryMailSender {
     async fn send(&self, message: MailMessage) -> MailSendResult<()> {
+        // Nothing panics while the lock is held, so a poisoned list is still consistent.
         self.outbox
             .lock()
-            .map_err(|error| {
-                MailDeliveryError::Internal(format!("memory mail sender poisoned: {error}"))
-            })?
+            .unwrap_or_else(PoisonError::into_inner)
             .push(message);
         Ok(())
     }
@@ -251,14 +200,10 @@ where
         let settings = (self.settings_provider)();
         validate_runtime_settings(&settings)?;
 
-        let to_address = message.to.address.clone();
-        let subject = message.subject.clone();
-        tracing::debug!(
+        aster_forge_logging::debug!(
             smtp_host = %settings.smtp_host,
             smtp_port = settings.smtp_port,
             encryption_enabled = settings.encryption_enabled,
-            to = ?to_address,
-            subject = ?subject,
             timeout_secs = self.timeout.get().as_secs(),
             "mail: preparing runtime SMTP delivery"
         );
@@ -267,41 +212,35 @@ where
         let mailer = build_transport(&settings)?;
         match timeout(self.timeout.get(), mailer.send(email)).await {
             Ok(Ok(_)) => {
-                tracing::debug!(
+                aster_forge_logging::debug!(
                     smtp_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
-                    to = ?to_address,
-                    subject = ?subject,
                     timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery completed"
                 );
                 Ok(())
             }
             Ok(Err(error)) => {
-                tracing::debug!(
+                let failure = SmtpFailure::new(error);
+                aster_forge_logging::debug!(
                     smtp_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
-                    to = ?to_address,
-                    subject = ?subject,
-                    error = %error,
+                    error = &failure as &dyn std::error::Error,
                     timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery failed"
                 );
-                Err(MailDeliveryError::Delivery(error.to_string()))
+                Err(MailDeliveryError::Smtp(failure))
             }
             Err(_) => {
-                tracing::debug!(
+                aster_forge_logging::debug!(
                     smtp_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
-                    to = ?to_address,
-                    subject = ?subject,
                     timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery timed out"
                 );
-                Err(MailDeliveryError::Delivery(format!(
-                    "mail delivery timed out after {} seconds",
-                    self.timeout.get().as_secs()
-                )))
+                Err(MailDeliveryError::TimedOut {
+                    timeout: self.timeout,
+                })
             }
         }
     }
@@ -344,12 +283,7 @@ pub(crate) async fn send_rendered(
         address: settings.from_address.clone(),
         display_name: (!settings.from_name.is_empty()).then_some(settings.from_name.clone()),
     };
-    tracing::debug!(
-        from = ?from.address,
-        to = ?to.address,
-        subject = ?rendered.subject,
-        "mail: dispatching rendered message through configured sender"
-    );
+    aster_forge_logging::debug!("mail: dispatching rendered message through configured sender");
 
     mail_sender
         .send(MailMessage {
@@ -366,12 +300,12 @@ pub(crate) async fn send_rendered(
 fn validate_runtime_settings(settings: &MailRuntimeSettings) -> MailSendResult<()> {
     if !settings.is_configured() {
         return Err(MailDeliveryError::NotConfigured(
-            "mail service is not configured".to_string(),
+            MailSettingsProblem::Missing,
         ));
     }
     if !settings.is_ready_for_delivery() {
         return Err(MailDeliveryError::NotConfigured(
-            "mail SMTP username and password must both be set or both be empty".to_string(),
+            MailSettingsProblem::PartialCredentials,
         ));
     }
     Ok(())
@@ -390,7 +324,7 @@ fn smtp_auth_enabled(settings: &MailRuntimeSettings) -> bool {
 fn build_transport(
     settings: &MailRuntimeSettings,
 ) -> MailSendResult<AsyncSmtpTransport<Tokio1Executor>> {
-    tracing::debug!(
+    aster_forge_logging::debug!(
         smtp_host = %settings.smtp_host,
         smtp_port = settings.smtp_port,
         encryption_enabled = settings.encryption_enabled,
@@ -427,7 +361,7 @@ fn with_tls(
     settings: &MailRuntimeSettings,
 ) -> MailSendResult<AsyncSmtpTransportBuilder> {
     let parameters = tls_parameters(&settings.smtp_host)
-        .map_err(|error| MailDeliveryError::Config(error.to_string()))?;
+        .map_err(|error| MailDeliveryError::Smtp(SmtpFailure::new(error)))?;
     Ok(transport.tls(if settings.smtp_port == 465 {
         Tls::Wrapper(parameters)
     } else {
@@ -445,7 +379,7 @@ fn with_tls(
     _transport: AsyncSmtpTransportBuilder,
     _settings: &MailRuntimeSettings,
 ) -> MailSendResult<AsyncSmtpTransportBuilder> {
-    Err(MailDeliveryError::Tls(TlsNotCompiled {
+    Err(MailDeliveryError::Tls(aster_forge_tls::TlsNotCompiled {
         krate: "aster_forge_mail",
         what: "SMTP encryption (`encryption_enabled`)",
     }))
@@ -483,8 +417,8 @@ fn tls_parameters(host: &str) -> Result<TlsParameters, lettre::transport::smtp::
 
 fn build_lettre_message(message: MailMessage) -> MailSendResult<Message> {
     let message_id = message.message_id();
-    let from = mailbox(message.from)?;
-    let to = mailbox(message.to)?;
+    let from = mailbox(message.from, MailAddressRole::Sender)?;
+    let to = mailbox(message.to, MailAddressRole::Recipient)?;
 
     let builder = Message::builder().from(from).to(to);
     // Without a key no `Message-ID` is set and the relay adds its own, as before.
@@ -503,14 +437,14 @@ fn build_lettre_message(message: MailMessage) -> MailSendResult<Message> {
                         .body(message.html_body),
                 ),
         )
-        .map_err(|error| MailDeliveryError::Config(error.to_string()))
+        .map_err(|error| MailDeliveryError::Message(Arc::new(error)))
 }
 
-fn mailbox(recipient: MailRecipient) -> MailSendResult<Mailbox> {
+fn mailbox(recipient: MailRecipient, role: MailAddressRole) -> MailSendResult<Mailbox> {
     let address = recipient
         .address
         .parse::<Address>()
-        .map_err(|error| MailDeliveryError::InvalidMessage(error.to_string()))?;
+        .map_err(|source| MailDeliveryError::InvalidAddress { role, source })?;
     Ok(Mailbox::new(recipient.display_name, address))
 }
 
@@ -519,6 +453,7 @@ mod tests {
     mod message_id;
     mod security_regressions;
     mod send_timeout;
+    mod smtp_failures;
     #[cfg(any(
         feature = "rustls-aws-lc-rs",
         feature = "rustls-ring",
@@ -652,14 +587,17 @@ mod tests {
             .await
             .unwrap_err();
 
-        assert_eq!(
-            err,
-            MailDeliveryError::NotConfigured("mail service is not configured".to_string())
+        assert!(
+            matches!(
+                err,
+                MailDeliveryError::NotConfigured(super::MailSettingsProblem::Missing)
+            ),
+            "{err:?}"
         );
     }
     #[tokio::test]
     async fn rendered_dispatch_escapes_log_fields_without_changing_the_message() {
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let sender = crate::memory_sender();
         let mut config = settings();
         config.from_address = "sender\nFORGED_SENDER".into();
@@ -686,8 +624,9 @@ mod tests {
             "{text}"
         );
         assert_eq!(text.lines().count(), 1, "{text}");
+        // The sender, recipient and subject are personal data and are not logged at all (#295).
         for marker in ["FORGED_SENDER", "FORGED_RECIPIENT", "FORGED_SUBJECT"] {
-            assert!(text.contains(&format!("\\n{marker}")), "{text}");
+            assert!(!text.contains(marker), "{text}");
         }
         let message = crate::memory_sender_ref(&sender)
             .and_then(MemoryMailSender::last_message)
@@ -699,7 +638,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_recipient_and_subject_cannot_create_extra_log_records() {
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let sender = SmtpMailSender::new(settings, MailSendTimeout::DEFAULT);
         let result = logs
             .capture_future(sender.send(MailMessage {
@@ -721,7 +660,8 @@ mod tests {
         let text = logs.text();
         assert!(text.contains("mail: preparing"), "{text}");
         assert_eq!(text.lines().count(), 1, "{text}");
-        assert!(text.contains("\\nFORGED_RECIPIENT"));
-        assert!(text.contains("\\nFORGED_SUBJECT"));
+        // The recipient and subject are not logged at all (#295).
+        assert!(!text.contains("FORGED_RECIPIENT"), "{text}");
+        assert!(!text.contains("FORGED_SUBJECT"), "{text}");
     }
 }

@@ -8,10 +8,13 @@ struct StandbyStore {
 }
 #[async_trait::async_trait]
 impl RuntimeLeaseStore for StandbyStore {
-    type Error = String;
-    async fn try_acquire(&self, _: RuntimeLeaseClaim<'_>) -> Result<RuntimeLeaseAcquire, String> {
+    type Error = std::io::Error;
+    async fn try_acquire(
+        &self,
+        _: RuntimeLeaseClaim<'_>,
+    ) -> Result<RuntimeLeaseAcquire, std::io::Error> {
         if self.fail.load(Ordering::Acquire) {
-            Err("database unavailable".to_string())
+            Err(std::io::Error::other("database unavailable"))
         } else {
             Ok(RuntimeLeaseAcquire::Standby { owner: None })
         }
@@ -20,13 +23,16 @@ impl RuntimeLeaseStore for StandbyStore {
         &self,
         _: &aster_forge_runtime::RuntimeLeaseFence,
         _: Duration,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, std::io::Error> {
         if self.stall_renewal.load(Ordering::Acquire) {
             std::future::pending::<()>().await;
         }
         Ok(false)
     }
-    async fn release(&self, _: &aster_forge_runtime::RuntimeLeaseFence) -> Result<(), String> {
+    async fn release(
+        &self,
+        _: &aster_forge_runtime::RuntimeLeaseFence,
+    ) -> Result<(), std::io::Error> {
         Ok(())
     }
 }

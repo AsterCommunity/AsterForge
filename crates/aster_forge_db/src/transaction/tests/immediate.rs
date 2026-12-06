@@ -2,8 +2,9 @@
 //!
 //! Each test opens two writer pools on one WAL file, as two processes (or a product with two
 //! pools) would; one pool's single connection would serialize them before BEGIN and prove
-//! nothing. A pool whose busy timeout is zero shows where a writer contends: it fails at once
-//! instead of waiting, so no test sleeps or races.
+//! nothing. A pool with short lock waits (`lock_wait::short_lock_waits`, a 50 ms busy timeout)
+//! shows where a writer contends: it fails soon instead of waiting on, so no test sleeps or
+//! races.
 
 use super::super::{begin, begin_read_snapshot, commit, rollback, with_read_snapshot};
 use super::super::{with_effects, with_transaction};
@@ -26,7 +27,7 @@ async fn writer_pool(database: &SqliteTestDatabase) -> DatabaseConnection {
     .clone()
 }
 
-/// Two writer pools on one file; the second fails at once on a held writer lock.
+/// Two writer pools on one file; the second soon fails on a held writer lock.
 async fn two_writers(scope: &str) -> (SqliteTestDatabase, DatabaseConnection, DatabaseConnection) {
     let database = SqliteTestDatabase::new(scope);
     let holder = writer_pool(&database).await;
@@ -38,10 +39,9 @@ async fn two_writers(scope: &str) -> (SqliteTestDatabase, DatabaseConnection, Da
         .await
         .expect("fixture should be created");
     let impatient = writer_pool(&database).await;
-    impatient
-        .execute_unprepared("PRAGMA busy_timeout=0;")
+    crate::lock_wait::short_lock_waits(&impatient)
         .await
-        .expect("busy timeout should be set");
+        .expect("short lock waits");
     (database, holder, impatient)
 }
 
@@ -53,7 +53,11 @@ async fn value<C: ConnectionTrait>(db: &C) -> Result<i64, DbError> {
         ))
         .await
         .map_err(DbError::from)?
-        .ok_or_else(|| DbError::database_operation("the counter row is missing"))?;
+        .ok_or_else(|| {
+            DbError::from(sea_orm::DbErr::Custom(
+                "the counter row is missing".to_owned(),
+            ))
+        })?;
     row.try_get_by_index(0).map_err(DbError::from)
 }
 
@@ -151,7 +155,7 @@ async fn a_waiting_writer_runs_after_the_holder_commits() {
 /// Regression: in WAL mode a deferred transaction that read, then wrote after another writer
 /// committed in between, failed with `SQLITE_BUSY_SNAPSHOT` (no busy wait) and lost the
 /// transaction. Holding the writer lock from BEGIN, the other writer is the one that waits (here,
-/// with no busy timeout, it fails at once and writes nothing), and the transaction commits the
+/// with short lock waits, it soon fails and writes nothing), and the transaction commits the
 /// value it computed from its read.
 #[tokio::test]
 async fn a_write_after_a_read_never_meets_a_newer_snapshot() {
@@ -249,11 +253,13 @@ async fn nested_transactions_stay_savepoints() {
             7,
             "the savepoint released into the outer"
         );
-        Err::<(), _>(DbError::database_operation("outer rolls back"))
+        Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(
+            "outer rolls back".to_owned(),
+        )))
     })
     .await
     .expect_err("the outer transaction fails");
-    assert!(matches!(error, DbError::DatabaseOperation(_)), "{error:?}");
+    assert!(matches!(error, DbError::Driver(_)), "{error:?}");
     assert_eq!(value(&holder).await.expect("read"), 0);
 
     with_transaction(&holder, async |outer| {

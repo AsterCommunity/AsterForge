@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use aster_forge_db::DatabaseErrorKind;
 use aster_forge_runtime::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
-    BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy,
+    BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy, PhaseError,
     RecordAdmission, RecordError, RuntimeComponentBundle, RuntimeComponentBundleRegistration,
     RuntimeComponentKind, RuntimeComponentRegistry, StartupPhaseFailurePolicy, WriteFailure,
     WriteFailureClass, runtime_component,
@@ -450,6 +451,14 @@ fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreErro
             WriteFailureClass::UnknownCommit
         }
         AuditLogStoreError::Database(error) if error.is_retryable() => WriteFailureClass::Retryable,
+        // A connection lost mid-batch (a database restart or failover) may have stored some of
+        // the batch. Every entry carries its idempotency key, so the replay stores the rest and
+        // finds the stored ones; `is_retryable` leaves this to callers whose writes are idempotent.
+        AuditLogStoreError::Database(error)
+            if error.database_error_kind() == Some(DatabaseErrorKind::ConnectionLost) =>
+        {
+            WriteFailureClass::Retryable
+        }
         // A conflict is a product bug (one key for two entries): retrying cannot fix it.
         AuditLogStoreError::Database(_)
         | AuditLogStoreError::InvalidEntry { .. }
@@ -485,7 +494,8 @@ pub fn audit_writer_component(
                         writer
                             .start()
                             .await
-                            .map_err(|state| format!("audit writer cannot start from {state:?}"))
+                            .map_err(|state| AuditWriterPhaseError::NotStartable { state })?;
+                        Ok(())
                     }
                 },
             )
@@ -496,25 +506,60 @@ pub fn audit_writer_component(
     })
 }
 
+/// Why an audit writer runtime phase ([`audit_writer_component`]) failed.
+///
+/// Carries counts and failure classes only, never record contents or database text. The shutdown
+/// report keeps it as the failed phase's error; reach it with `downcast_ref`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AuditWriterPhaseError {
+    /// The startup phase found the writer already started or stopped.
+    #[error("audit writer cannot start from state {state:?}")]
+    NotStartable {
+        /// Writer state when startup ran.
+        state: BufferedWriterState,
+    },
+    /// The drain timeout does not fit the monotonic clock, so the writer stopped without
+    /// draining. The worker was joined; the database dependency may close.
+    #[error("audit drain timeout exceeds clock range; {remaining} records remain, worker joined")]
+    DrainTimeoutOutOfRange {
+        /// Records still unconfirmed after the worker stopped.
+        remaining: usize,
+    },
+    /// Records remained unconfirmed after the drain. The worker was joined and the database
+    /// dependency may close; reconcile retained records before any replay.
+    #[error("audit drain incomplete; {remaining} records remain, worker joined")]
+    DrainIncomplete {
+        /// Records still unconfirmed after the worker stopped.
+        remaining: usize,
+        /// Whether the drain budget ran out.
+        deadline_elapsed: bool,
+        /// Class of the failure blocking the batch lane, if any.
+        batch_failure: Option<WriteFailureClass>,
+        /// Class of the failure blocking the overflow record, if any.
+        direct_failure: Option<WriteFailureClass>,
+    },
+}
+
 // The component's timeout is internal: dropping an externally timed phase could close the
 // database while its worker is still alive. Even an unrepresentable deadline must stop/join.
-async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), String> {
+async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), PhaseError> {
     let now = Instant::now();
     let deadline = now.checked_add(timeout);
     let report = writer.stop(deadline.unwrap_or(now)).await;
     let remaining = report.snapshot.queued + report.snapshot.direct_pending;
     if deadline.is_none() {
-        return Err(format!(
-            "audit drain timeout exceeds clock range; remaining={remaining}; worker joined, database dependency may close"
-        ));
+        return Err(AuditWriterPhaseError::DrainTimeoutOutOfRange { remaining }.into());
     }
     if remaining == 0 {
         return Ok(());
     }
-    Err(format!(
-        "audit drain incomplete: remaining={remaining}, deadline_elapsed={}, batch_failure={:?}, direct_failure={:?}; worker joined, database dependency may close; reconcile retained records before replay",
-        report.deadline_elapsed, report.snapshot.batch_failure, report.snapshot.direct_failure
-    ))
+    Err(AuditWriterPhaseError::DrainIncomplete {
+        remaining,
+        deadline_elapsed: report.deadline_elapsed,
+        batch_failure: report.snapshot.batch_failure.map(|failure| failure.class),
+        direct_failure: report.snapshot.direct_failure.map(|failure| failure.class),
+    }
+    .into())
 }
 
 /// Composes owned writer startup, product lifecycle hooks, and mandatory shutdown drain.
@@ -536,9 +581,9 @@ pub fn audit_component_with_writer<T, StartFn, StartFut, ShutdownFn, ShutdownFut
 where
     T: Clone + Send + 'static,
     StartFn: FnOnce(T) -> StartFut + Send + Sync + 'static,
-    StartFut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    StartFut: std::future::Future<Output = Result<(), PhaseError>> + Send + 'static,
     ShutdownFn: FnOnce(T) -> ShutdownFut + Send + Sync + 'static,
-    ShutdownFut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    ShutdownFut: std::future::Future<Output = Result<(), PhaseError>> + Send + 'static,
 {
     let owner = audit_writer_component(writer, drain_timeout);
     let start = crate::server_start_audit_component(resources.clone(), record_server_start);
@@ -558,7 +603,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aster_forge_db::{DatabaseErrorKind, DbError};
+    use aster_forge_db::DbError;
     use aster_forge_runtime::WriteFailureCause;
     use aster_forge_utils::idempotency_key::IdempotencyKey;
 
@@ -581,9 +626,10 @@ mod tests {
         let failure = WriteFailure {
             class: WriteFailureClass::Permanent,
             cause: WriteFailureCause::Persistence(std::sync::Arc::new(
-                AuditLogStoreError::Database(DbError::database_operation(
-                    "duplicate key value violates unique constraint: (entity_name)=(alice-secret)",
-                )),
+                AuditLogStoreError::Database(DbError::from(sea_orm::DbErr::Custom(
+                    "duplicate key value violates unique constraint: (entity_name)=(alice-secret)"
+                        .to_owned(),
+                ))),
             )),
         };
         let error = AuditRecordError::DirectFailed(failure);
@@ -598,10 +644,19 @@ mod tests {
         let WriteFailureCause::Persistence(cause) = failure.cause else {
             panic!("the original failure stays reachable");
         };
-        // The store error's own text hides the driver's; the driver error is its source.
+        // The store error's own text hides the driver's, and so does its source (#305): only the
+        // never-log accessor returns the driver text.
         assert_eq!(cause.to_string(), "the audit log database operation failed");
-        let source = std::error::Error::source(&*cause).expect("driver error as source");
-        assert!(source.to_string().contains("alice-secret"), "{source}");
+        let source = std::error::Error::source(&*cause).expect("the DbError as source");
+        assert!(!source.to_string().contains("alice-secret"), "{source}");
+        assert!(
+            !format!("{source:?}").contains("alice-secret"),
+            "{source:?}"
+        );
+        let AuditLogStoreError::Database(DbError::Driver(driver)) = &*cause else {
+            panic!("expected a driver error");
+        };
+        assert!(driver.driver().to_string().contains("alice-secret"));
     }
 
     /// Validation errors name the field and the rule, never the value: each over-limit field in
@@ -683,7 +738,9 @@ mod tests {
             aster_forge_runtime::RecordError::Full(record.clone()),
             aster_forge_runtime::RecordError::Invalid {
                 item: record.clone(),
-                error: AuditLogStoreError::Database(DbError::database_operation("alice")),
+                error: AuditLogStoreError::Database(DbError::from(sea_orm::DbErr::Custom(
+                    "alice".to_owned(),
+                ))),
             },
         ] {
             let error = AuditRecordError::from_rejection(rejection);
@@ -694,15 +751,25 @@ mod tests {
         }
     }
 
+    /// A `COMMIT` whose connection broke: the outcome is unknown, classified as a lost
+    /// connection.
+    fn lost_commit() -> DbError {
+        DbError::CommitOutcomeUnknown(aster_forge_db::DriverError::new(
+            aster_forge_db::DriverStage::Commit,
+            sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(
+                sea_orm::sqlx::Error::Io(std::io::ErrorKind::BrokenPipe.into()),
+            ))),
+        ))
+    }
+
     #[test]
     fn retains_native_classification_and_unknown_commit_has_priority() {
-        let retry = classify_failure(AuditLogStoreError::Database(
-            DbError::database_operation_classified("deadlock", DatabaseErrorKind::Deadlock),
-        ));
+        let retry = classify_failure(AuditLogStoreError::Database(DbError::Inferred {
+            kind: DatabaseErrorKind::Deadlock,
+            what: "deadlock",
+        }));
         assert_eq!(retry.class, WriteFailureClass::Retryable);
-        let unknown = classify_failure(AuditLogStoreError::Database(
-            DbError::commit_outcome_unknown("response lost", Some(DatabaseErrorKind::Deadlock)),
-        ));
+        let unknown = classify_failure(AuditLogStoreError::Database(lost_commit()));
         assert_eq!(unknown.class, WriteFailureClass::UnknownCommit);
         let WriteFailureCause::Persistence(error) = unknown.cause else {
             panic!("original error missing")
@@ -713,11 +780,11 @@ mod tests {
         assert!(error.commit_outcome_is_unknown());
         assert_eq!(
             error.database_error_kind(),
-            Some(DatabaseErrorKind::Deadlock)
+            Some(DatabaseErrorKind::ConnectionLost)
         );
         assert_eq!(
-            classify_failure(AuditLogStoreError::Database(DbError::non_retryable(
-                "invalid record"
+            classify_failure(AuditLogStoreError::Database(DbError::from(
+                sea_orm::DbErr::Custom("invalid record".to_owned())
             )))
             .class,
             WriteFailureClass::Permanent
@@ -735,5 +802,51 @@ mod tests {
             classify_failure(AuditLogStoreError::IdempotencyConflict).class,
             WriteFailureClass::Permanent
         );
+    }
+
+    /// A lost connection is retried (each entry's idempotency key makes the replay safe), unless
+    /// it lost a COMMIT, which stays an unknown commit; an unclassified driver error stays
+    /// permanent (#288).
+    #[test]
+    fn a_lost_connection_is_retryable_but_a_lost_commit_stays_unknown() {
+        let lost = classify_failure(AuditLogStoreError::Database(DbError::from(
+            sea_orm::DbErr::Query(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(
+                sea_orm::sqlx::Error::Io(std::io::ErrorKind::UnexpectedEof.into()),
+            ))),
+        )));
+        assert_eq!(lost.class, WriteFailureClass::Retryable);
+        let WriteFailureCause::Persistence(error) = lost.cause else {
+            panic!("original error missing")
+        };
+        let AuditLogStoreError::Database(error) = &*error else {
+            panic!("database error expected")
+        };
+        assert!(!error.is_retryable(), "the writer opts in, not DbError");
+        assert_eq!(
+            classify_failure(AuditLogStoreError::Database(lost_commit())).class,
+            WriteFailureClass::UnknownCommit
+        );
+        assert_eq!(
+            classify_failure(AuditLogStoreError::Database(DbError::from(
+                sea_orm::DbErr::Custom("connection lost".to_owned())
+            )))
+            .class,
+            WriteFailureClass::Permanent,
+            "message text never classifies"
+        );
+        for kind in [
+            DatabaseErrorKind::UniqueConstraint,
+            DatabaseErrorKind::ForeignKeyConstraint,
+        ] {
+            assert_eq!(
+                classify_failure(AuditLogStoreError::Database(DbError::Inferred {
+                    kind,
+                    what: "constraint"
+                }))
+                .class,
+                WriteFailureClass::Permanent,
+                "{kind:?}"
+            );
+        }
     }
 }

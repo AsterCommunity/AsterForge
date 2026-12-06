@@ -4,16 +4,20 @@
 //! responsible for recording audit events, stopping background tasks, flushing
 //! buffers, and closing database or network handles in their preferred order.
 
+use std::error::Error;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-type ShutdownFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+use crate::{PhaseError, PhasePanicked};
+
+type ShutdownFuture = Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>>;
 type ShutdownPhaseFn = dyn FnMut() -> ShutdownFuture + Send;
 
 /// Termination signal observed by the runtime.
@@ -40,31 +44,49 @@ impl TerminationSignal {
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeSignalError {
     /// Failed to install or await a process signal handler.
-    #[error("failed to install termination signal handler: {0}")]
-    Install(String),
+    #[error("failed to install termination signal handler")]
+    Install(#[source] std::io::Error),
 }
 
 /// Final status for one shutdown phase.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// A failed phase keeps the error it returned (or [`PhasePanicked`]), shared so the report stays
+/// `Clone`. Reach the original type with `downcast_ref` on [`Self::error`].
+#[derive(Debug, Clone)]
 pub enum ShutdownPhaseStatus {
     /// The phase completed successfully.
     Succeeded,
-    /// The phase returned an error string.
-    Failed(String),
+    /// The phase returned an error or panicked.
+    Failed(Arc<dyn Error + Send + Sync>),
     /// The phase exceeded its timeout.
     TimedOut,
 }
 
 impl ShutdownPhaseStatus {
+    /// Returns whether this phase completed successfully.
+    #[must_use]
+    pub const fn is_success(&self) -> bool {
+        matches!(self, Self::Succeeded)
+    }
+
     /// Returns whether this phase did not complete successfully.
     #[must_use]
     pub const fn is_failure(&self) -> bool {
-        !matches!(self, Self::Succeeded)
+        !self.is_success()
+    }
+
+    /// Returns the phase error, or `None` when the phase succeeded or timed out.
+    #[must_use]
+    pub fn error(&self) -> Option<&(dyn Error + Send + Sync + 'static)> {
+        match self {
+            Self::Failed(error) => Some(error.as_ref()),
+            Self::Succeeded | Self::TimedOut => None,
+        }
     }
 }
 
 /// Report for one executed shutdown phase.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ShutdownPhaseReport {
     /// Stable phase name.
     pub name: &'static str,
@@ -75,7 +97,7 @@ pub struct ShutdownPhaseReport {
 }
 
 /// Aggregate report for a shutdown run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct ShutdownReport {
     /// Phase reports in execution order.
     pub phases: Vec<ShutdownPhaseReport>,
@@ -91,16 +113,45 @@ impl ShutdownReport {
     /// Returns whether any phase failed or timed out.
     #[must_use]
     pub fn has_failures(&self) -> bool {
-        self.phases.iter().any(|phase| phase.status.is_failure())
+        self.first_failure().is_some()
+    }
+
+    /// Returns the first phase that failed or timed out, in execution order.
+    pub(crate) fn first_failure(&self) -> Option<&ShutdownPhaseReport> {
+        self.phases.iter().find(|phase| phase.status.is_failure())
+    }
+}
+
+/// Logs the result of one shutdown phase.
+pub(crate) fn log_shutdown_phase_status(
+    name: &'static str,
+    duration: Duration,
+    status: &ShutdownPhaseStatus,
+) {
+    match status {
+        ShutdownPhaseStatus::Succeeded => {
+            aster_forge_logging::info!(phase = name, ?duration, "shutdown phase completed");
+        }
+        ShutdownPhaseStatus::Failed(error) => {
+            aster_forge_logging::error!(
+                phase = name,
+                ?duration,
+                error = error.as_ref() as &dyn Error,
+                "shutdown phase failed"
+            );
+        }
+        ShutdownPhaseStatus::TimedOut => {
+            aster_forge_logging::error!(phase = name, ?duration, "shutdown phase timed out");
+        }
     }
 }
 
 /// Logs the aggregate result of a shutdown run.
 pub fn log_shutdown_report(report: &ShutdownReport) {
     if report.has_failures() {
-        tracing::warn!("shutdown completed with one or more failed phases");
+        aster_forge_logging::warn!("shutdown completed with one or more failed phases");
     } else {
-        tracing::info!("shutdown complete");
+        aster_forge_logging::info!("shutdown complete");
     }
 }
 
@@ -117,7 +168,7 @@ pub(crate) async fn run_shutdown_phase<F, Fut>(
 ) -> ShutdownPhaseStatus
 where
     F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<(), String>>,
+    Fut: Future<Output = Result<(), PhaseError>>,
 {
     // The timeout must be INSIDE the unwind boundary: expiry drops the pending phase future,
     // and a panicking cancellation destructor must not bypass later drain/close phases. Await
@@ -127,18 +178,18 @@ where
         match timeout {
             Some(duration) => match tokio::time::timeout(duration, future).await {
                 Ok(Ok(())) => ShutdownPhaseStatus::Succeeded,
-                Ok(Err(error)) => ShutdownPhaseStatus::Failed(error),
+                Ok(Err(error)) => ShutdownPhaseStatus::Failed(Arc::from(error)),
                 Err(_) => ShutdownPhaseStatus::TimedOut,
             },
             None => match future.await {
                 Ok(()) => ShutdownPhaseStatus::Succeeded,
-                Err(error) => ShutdownPhaseStatus::Failed(error),
+                Err(error) => ShutdownPhaseStatus::Failed(Arc::from(error)),
             },
         }
     })
     .catch_unwind()
     .await
-    .unwrap_or_else(|_| ShutdownPhaseStatus::Failed("shutdown phase panicked".to_owned()))
+    .unwrap_or_else(|_| ShutdownPhaseStatus::Failed(Arc::new(PhasePanicked)))
 }
 
 /// Ordered shutdown phase coordinator.
@@ -168,7 +219,7 @@ impl ShutdownCoordinator {
     ) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.phases.push(RegisteredShutdownPhase {
             name,
@@ -188,21 +239,11 @@ impl ShutdownCoordinator {
         let mut reports = Vec::with_capacity(self.phases.len());
 
         for phase in &mut self.phases {
-            tracing::info!(phase = phase.name, "starting shutdown phase");
+            aster_forge_logging::info!(phase = phase.name, "starting shutdown phase");
             let started_at = Instant::now();
             let status = run_shutdown_phase(phase.timeout, &mut phase.phase).await;
             let duration = started_at.elapsed();
-            match &status {
-                ShutdownPhaseStatus::Succeeded => {
-                    tracing::info!(phase = phase.name, ?duration, "shutdown phase completed");
-                }
-                ShutdownPhaseStatus::Failed(error) => {
-                    tracing::error!(phase = phase.name, ?duration, %error, "shutdown phase failed");
-                }
-                ShutdownPhaseStatus::TimedOut => {
-                    tracing::error!(phase = phase.name, ?duration, "shutdown phase timed out");
-                }
-            }
+            log_shutdown_phase_status(phase.name, duration, &status);
             reports.push(ShutdownPhaseReport {
                 name: phase.name,
                 status,
@@ -234,7 +275,7 @@ impl ShutdownCoordinator {
 /// terminate before delivering a signal.
 pub async fn wait_for_termination_signal() -> Result<TerminationSignal, RuntimeSignalError> {
     let signal = wait_for_signal_impl().await?;
-    tracing::info!(
+    aster_forge_logging::info!(
         signal = signal.as_str(),
         "received termination signal, shutting down gracefully..."
     );
@@ -256,7 +297,10 @@ where
 {
     tokio::spawn(async move {
         if let Err(error) = wait_for_termination_signal().await {
-            tracing::error!(%error, "shutdown signal listener failed");
+            aster_forge_logging::error!(
+                error = &error as &dyn Error,
+                "shutdown signal listener failed"
+            );
         }
         shutdown_token.cancel();
         on_signal().await;
@@ -267,10 +311,8 @@ where
 async fn wait_for_signal_impl() -> Result<TerminationSignal, RuntimeSignalError> {
     use tokio::signal::unix::{SignalKind, signal};
 
-    let mut sigint = signal(SignalKind::interrupt())
-        .map_err(|error| RuntimeSignalError::Install(error.to_string()))?;
-    let mut sigterm = signal(SignalKind::terminate())
-        .map_err(|error| RuntimeSignalError::Install(error.to_string()))?;
+    let mut sigint = signal(SignalKind::interrupt()).map_err(RuntimeSignalError::Install)?;
+    let mut sigterm = signal(SignalKind::terminate()).map_err(RuntimeSignalError::Install)?;
 
     tokio::select! {
         _ = sigint.recv() => Ok(TerminationSignal::Interrupt),
@@ -282,7 +324,7 @@ async fn wait_for_signal_impl() -> Result<TerminationSignal, RuntimeSignalError>
 async fn wait_for_signal_impl() -> Result<TerminationSignal, RuntimeSignalError> {
     tokio::signal::ctrl_c()
         .await
-        .map_err(|error| RuntimeSignalError::Install(error.to_string()))?;
+        .map_err(RuntimeSignalError::Install)?;
     Ok(TerminationSignal::Interrupt)
 }
 
@@ -305,7 +347,7 @@ mod tests {
         let mut coordinator = ShutdownCoordinator::new();
         coordinator
             .phase("tasks", None, || async { Ok(()) })
-            .phase("audit", None, || async { Err("flush failed".to_string()) })
+            .phase("audit", None, || async { Err("flush failed".into()) })
             .phase("db", None, || async { Ok(()) });
 
         let report = coordinator.run().await;
@@ -313,12 +355,12 @@ mod tests {
         assert_eq!(coordinator.len(), 3);
         assert!(report.has_failures());
         assert_eq!(report.phases[0].name, "tasks");
-        assert_eq!(report.phases[0].status, ShutdownPhaseStatus::Succeeded);
-        assert_eq!(
-            report.phases[1].status,
-            ShutdownPhaseStatus::Failed("flush failed".to_string())
-        );
-        assert_eq!(report.phases[2].status, ShutdownPhaseStatus::Succeeded);
+        assert!(report.phases[0].status.is_success());
+        assert!(matches!(
+            &report.phases[1].status,
+            ShutdownPhaseStatus::Failed(error) if error.to_string() == "flush failed"
+        ));
+        assert!(report.phases[2].status.is_success());
     }
 
     #[test]
@@ -334,7 +376,9 @@ mod tests {
         super::log_shutdown_report(&super::ShutdownReport::new(vec![
             super::ShutdownPhaseReport {
                 name: "database",
-                status: ShutdownPhaseStatus::Failed("close failed".to_string()),
+                status: ShutdownPhaseStatus::Failed(std::sync::Arc::new(std::io::Error::other(
+                    "close failed",
+                ))),
                 duration: Duration::from_millis(1),
             },
         ]));
@@ -351,7 +395,11 @@ mod tests {
         let report = coordinator.run().await;
 
         assert!(report.has_failures());
-        assert_eq!(report.phases[0].status, ShutdownPhaseStatus::TimedOut);
+        assert!(matches!(
+            report.phases[0].status,
+            ShutdownPhaseStatus::TimedOut
+        ));
+        assert!(report.phases[0].status.error().is_none());
     }
 
     #[tokio::test]
@@ -364,7 +412,7 @@ mod tests {
                 if handle == Some("resource") {
                     Ok(())
                 } else {
-                    Err("resource already consumed".to_string())
+                    Err("resource already consumed".into())
                 }
             }
         });
@@ -372,7 +420,7 @@ mod tests {
         let report = coordinator.run().await;
 
         assert!(!report.has_failures());
-        assert_eq!(report.phases[0].status, ShutdownPhaseStatus::Succeeded);
+        assert!(report.phases[0].status.is_success());
     }
 
     #[test]

@@ -32,7 +32,7 @@ mod tls;
 pub use builder::{HttpClientBuildError, HttpClientBuilder, HttpClientSettings, HttpProxySetting};
 pub use client::{HttpClient, HttpObservation, HttpObserver, HttpOutcome, HttpRequestBuilder};
 pub use reqwest_client::{BufferedHttpError, execute_reqwest_buffered_limited};
-pub use response_body::read_reqwest_body_limited;
+pub use response_body::{ResponseBodyError, read_reqwest_body_limited};
 pub use tls::require_tls;
 
 #[cfg(test)]

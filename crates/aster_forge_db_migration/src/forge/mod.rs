@@ -52,6 +52,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use aster_forge_db::schema::{ForgeReady, ReverseDns, SchemaCheckError, TableSpec, verify};
+use aster_forge_db::{DriverError, DriverStage};
 
 use sea_orm_migration::MigratorTraitSelf;
 use sea_orm_migration::async_trait::async_trait;
@@ -60,15 +61,21 @@ use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseExecutor, DynIden, Statement,
 };
 
-use crate::coordination::{MigrationLockOptions, with_migration_lock};
+use crate::coordination::{MigrationLockError, MigrationLockOptions, with_migration_lock};
+use aster_forge_utils::error::OperatorDetail;
 
 mod add_columns;
 pub mod ddl;
+pub(crate) mod identifier;
 
-pub use add_columns::{AddForgeColumns, AddedColumn, AddedIndex};
+pub use add_columns::{AddForgeColumns, AddedColumn};
+pub use identifier::{ForgeIndex, ForgeTableName};
 
 /// History table of the Forge migrations, next to the product's `seaql_migrations`.
 pub const FORGE_MIGRATION_TABLE: &str = "aster_forge_migrations";
+
+/// The history table follows the Forge table rules, checked at compile time.
+const _: ForgeTableName = ForgeTableName::new(FORGE_MIGRATION_TABLE);
 
 /// Maximum length in bytes of an entry name, the part after `<domain>/`. With a domain of at
 /// most 128 bytes the recorded name stays within the 255-byte `version` column.
@@ -314,11 +321,15 @@ pub struct UnknownForgeMigrations {
 }
 
 /// Failure of [`run_product_migrations`], [`inspect_forge_history`] or
-/// [`verify_forge_migrations_applied`]; each variant names the step that failed.
+/// [`verify_forge_migrations_applied`]; each variant names the step that failed, and the cause is
+/// its typed source. A migration's own error (a failed statement, a product migration's
+/// `DbErr`, a refused legacy import) is a [`DriverError`], which prints only its stage, codes and
+/// kind: its `driver()` returns the raw error for an operator console, never for a log or a
+/// client.
 #[derive(Debug, thiserror::Error)]
 pub enum ForgeMigrationsError {
     /// Assembling the migration sets failed; nothing touched the database.
-    #[error("assembling the Forge migration sets failed: {0}")]
+    #[error("assembling the Forge migration sets failed")]
     Assembly(#[from] ForgeMigrationsAssemblyError),
     /// Inspecting the history found entries this build does not know. Nothing was migrated.
     #[error(
@@ -337,24 +348,38 @@ pub enum ForgeMigrationsError {
     )]
     Pending(ForgeMigrationsPending),
     /// Reading the Forge migration history failed.
-    #[error("reading the Forge migration history failed: {0}")]
-    History(#[source] DbErr),
-    /// Taking or releasing the migration lock, or committing the migrations, failed.
-    #[error("the migration lock or its transaction failed: {0}")]
-    Lock(#[source] DbErr),
+    #[error("reading the Forge migration history failed")]
+    History(#[source] DriverError),
+    /// Taking or releasing the migration lock, or committing the migrations, failed;
+    /// [`MigrationLockError::Timeout`] when another instance held the lock for the whole wait.
+    #[error("the migration lock or its transaction failed")]
+    Lock(#[source] MigrationLockError),
     /// Running the extended Forge entries failed. The whole run is rolled back only when it runs
     /// in one outer transaction (`SQLite`, and `PostgreSQL` unless
     /// `MigrationLockOptions::with_postgres_transaction(false)`); otherwise, and on `MySQL`,
     /// entries completed before the failure stay applied and recorded.
-    #[error("running the Forge migrations failed: {0}")]
-    ForgeEntries(#[source] DbErr),
+    #[error("running the Forge migrations failed")]
+    ForgeEntries(#[source] DriverError),
     /// Running the product's own migrations failed. Rolled back as for
     /// [`Self::ForgeEntries`]: only inside one outer transaction.
-    #[error("running the product migrations failed: {0}")]
-    ProductMigrations(#[source] DbErr),
+    #[error("running the product migrations failed")]
+    ProductMigrations(#[source] DriverError),
     /// Verifying the extended domains' tables found gaps, or could not read the catalog.
-    #[error("verifying the Forge schema failed: {0}")]
+    #[error("verifying the Forge schema failed")]
     Schema(#[source] SchemaCheckError),
+}
+
+impl ForgeMigrationsError {
+    /// The full diagnostic, with the migration's own message: the failed statement's error, a
+    /// product migration's `DbErr`, a refused legacy import. `Display` and `Debug` leave it out.
+    ///
+    /// **For the operator at startup only (the console or the startup log). Never return it to a
+    /// client, an HTTP response, an API error body or any user-facing surface: it may contain SQL
+    /// fragments, values and connection details.**
+    #[must_use]
+    pub fn operator_detail(&self) -> OperatorDetail<'_> {
+        crate::operator_detail::operator_detail(self)
+    }
 }
 
 /// Classifies the Forge migration history against the entries of `forge`, without changing
@@ -379,9 +404,9 @@ async fn classify<C>(db: &C, plan: &ForgePlan) -> Result<ForgeHistory, ForgeMigr
 where
     C: ConnectionTrait,
 {
-    let recorded = recorded_forge_migrations(db)
-        .await
-        .map_err(ForgeMigrationsError::History)?;
+    let recorded = recorded_forge_migrations(db).await.map_err(|error| {
+        ForgeMigrationsError::History(DriverError::new(DriverStage::Operation, error))
+    })?;
     if recorded.is_empty() {
         return Ok(ForgeHistory::Empty);
     }
@@ -448,8 +473,8 @@ where
         .collect()
 }
 
-/// Steps of [`run_product_migrations`] that can fail with a bare `DbErr` inside the lock; the
-/// error is attributed to the last step reached.
+/// Steps of [`run_product_migrations`] whose `DbErr` the lock reports as
+/// [`MigrationLockError::Migration`]; the error is attributed to the last step reached.
 const STEP_LOCK: u8 = 0;
 const STEP_FORGE_ENTRIES: u8 = 1;
 const STEP_PRODUCT_MIGRATIONS: u8 = 2;
@@ -472,8 +497,8 @@ const STEP_FINISH: u8 = 3;
 /// statement anyway). The returned proof is for `db`, the pool that was checked.
 ///
 /// Products keep their existing lock namespace (and `PostgreSQL` key) in `options`. Concurrent instances
-/// serialize on the lock. Each step logs through `tracing`. It never repairs or creates tables
-/// outside migration entries and never touches the product's tables.
+/// serialize on the lock. Each step logs through `aster_forge_logging`. It never repairs or creates
+/// tables outside migration entries and never touches the product's tables.
 ///
 /// # Errors
 ///
@@ -488,7 +513,7 @@ where
     M: MigratorTrait + 'static,
 {
     let plan = forge.plan()?;
-    tracing::info!(
+    aster_forge_logging::info!(
         entries = plan.entries.len(),
         tables = plan.tables.len(),
         "forge migrations assembled"
@@ -503,23 +528,23 @@ where
                 Ok(ForgeHistory::Current { pending }) => pending.len(),
                 Err(error) => return Ok(Err(error)),
             };
-            tracing::info!(pending, "forge migration history inspected");
+            aster_forge_logging::info!(pending, "forge migration history inspected");
             reached.store(STEP_FORGE_ENTRIES, Ordering::Relaxed);
             plan.up(reborrow(&executor), None).await?;
-            tracing::info!(applied = pending, "forge migrations applied");
+            aster_forge_logging::info!(applied = pending, "forge migrations applied");
             reached.store(STEP_PRODUCT_MIGRATIONS, Ordering::Relaxed);
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the product migration step of the entry point that the lint redirects to"
             )]
             M::up(reborrow(&executor), None).await?;
-            tracing::info!("product migrations applied");
+            aster_forge_logging::info!("product migrations applied");
             reached.store(STEP_FINISH, Ordering::Relaxed);
             // Still under the lock: the history check sees exactly the state these runs produced.
             if let Err(error) = verify_applied(&executor, &plan).await {
                 return Ok(Err(error));
             }
-            tracing::info!("forge migration history verified");
+            aster_forge_logging::info!("forge migration history verified");
             Ok(Ok(plan.tables))
         })
     })
@@ -527,19 +552,20 @@ where
     let tables = match result {
         Ok(Ok(tables)) => tables,
         Ok(Err(error)) => return Err(error),
-        Err(error) => {
+        Err(MigrationLockError::Migration(error)) => {
             return Err(match step.load(Ordering::Relaxed) {
                 STEP_FORGE_ENTRIES => ForgeMigrationsError::ForgeEntries(error),
                 STEP_PRODUCT_MIGRATIONS => ForgeMigrationsError::ProductMigrations(error),
-                _ => ForgeMigrationsError::Lock(error),
+                _ => ForgeMigrationsError::Lock(MigrationLockError::Migration(error)),
             });
         }
+        Err(error) => return Err(ForgeMigrationsError::Lock(error)),
     };
     // After the commit, on the pool the stores use: the proof is for the pool that was checked.
     let ready = verify(db, tables)
         .await
         .map_err(ForgeMigrationsError::Schema)?;
-    tracing::info!(tables = ready.tables().len(), "forge schema verified");
+    aster_forge_logging::info!(tables = ready.tables().len(), "forge schema verified");
     Ok(ready)
 }
 
@@ -593,30 +619,35 @@ where
 /// it to its set with [`ForgeMigrationSet::entry`]:
 ///
 /// ```ignore
-/// pub(super) const ENTRY: CreateForgeTable =
-///     CreateForgeTable::new("m20261204_000001_audit_logs", names::TABLE, create, indexes);
+/// pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
+///     "m20261204_000001_audit_logs",
+///     ForgeTableName::new(names::TABLE),
+///     create,
+///     &[ForgeIndex::new(names::CREATED_AT_INDEX, &[names::CREATED_AT])],
+/// );
 /// ```
 ///
-/// `create` must be `IF NOT EXISTS`; `indexes` returns each index with its name, and an index is
-/// created only when no index of that name exists (`MySQL` has no `CREATE INDEX IF NOT EXISTS`),
-/// so a rerun after an interrupted first run completes the entry.
+/// The table and index names are checked as the entry constant is evaluated, at compile time
+/// ([`ForgeTableName`], [`ForgeIndex`]). `create` must be `IF NOT EXISTS`; an index is created
+/// only when no index of its name exists (`MySQL` has no `CREATE INDEX IF NOT EXISTS`), so a rerun
+/// after an interrupted first run completes the entry.
 #[derive(Clone, Copy)]
 pub struct CreateForgeTable {
     name: &'static str,
-    table: &'static str,
+    table: ForgeTableName,
     create: fn(DatabaseBackend) -> TableCreateStatement,
-    indexes: fn() -> Vec<(&'static str, IndexCreateStatement)>,
+    indexes: &'static [ForgeIndex],
 }
 
 impl CreateForgeTable {
-    /// The entry `name` (persistent once released), creating `table` with `create` and then the
-    /// named `indexes`.
+    /// The entry `name` (persistent once released), creating `table` with `create` and then
+    /// `indexes`, in order.
     #[must_use]
     pub const fn new(
         name: &'static str,
-        table: &'static str,
+        table: ForgeTableName,
         create: fn(DatabaseBackend) -> TableCreateStatement,
-        indexes: fn() -> Vec<(&'static str, IndexCreateStatement)>,
+        indexes: &'static [ForgeIndex],
     ) -> Self {
         Self {
             name,
@@ -629,7 +660,7 @@ impl CreateForgeTable {
     /// The table the entry creates.
     #[must_use]
     pub const fn table(&self) -> &'static str {
-        self.table
+        self.table.as_str()
     }
 
     /// The table's create statement for `backend`.
@@ -638,10 +669,17 @@ impl CreateForgeTable {
         (self.create)(backend)
     }
 
-    /// The table's indexes, each with its name.
+    /// The table's indexes, in the order they are created.
     #[must_use]
-    pub fn index_statements(&self) -> Vec<(&'static str, IndexCreateStatement)> {
-        (self.indexes)()
+    pub const fn indexes(&self) -> &'static [ForgeIndex] {
+        self.indexes
+    }
+
+    /// The `CREATE INDEX` statement for `index` on the entry's table (`IF NOT EXISTS` where the
+    /// backend has it).
+    #[must_use]
+    pub fn index_statement(&self, index: &ForgeIndex) -> IndexCreateStatement {
+        index.statement(self.table)
     }
 }
 
@@ -659,9 +697,9 @@ impl MigrationTrait for CreateForgeTable {
             .await?;
         // `MySQL` has no `CREATE INDEX IF NOT EXISTS`: check each index by name, so a rerun after
         // an interrupted first run completes it.
-        for (name, index) in self.index_statements() {
-            if !manager.has_index(self.table, name).await? {
-                manager.create_index(index).await?;
+        for index in self.indexes {
+            if !manager.has_index(self.table(), index.name()).await? {
+                manager.create_index(self.index_statement(index)).await?;
             }
         }
         Ok(())
@@ -671,7 +709,7 @@ impl MigrationTrait for CreateForgeTable {
         manager
             .drop_table(
                 Table::drop()
-                    .table(Alias::new(self.table))
+                    .table(Alias::new(self.table()))
                     .if_exists()
                     .to_owned(),
             )

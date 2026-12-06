@@ -56,7 +56,6 @@ tikv-jemallocator = "0.7"
 tokio = "1"
 tokio-util = "0.7"
 toml = "1.1"
-tracing = "0.1.44"
 utoipa = "6.0.0"
 utoipa-swagger-ui = "10.0.2"
 {{crate_name}}_migration = { path = "crates/{{crate_name}}_migration" }
@@ -147,6 +146,8 @@ aster_forge_audit = { workspace = true, features = ["store"] }
 aster_forge_cache = { workspace = true, features = ["memory", "redis", "runtime-component"] }
 aster_forge_config = { workspace = true, features = ["db", "redis-pubsub"] }
 aster_forge_db.workspace = true
+# `ForgeMigrationsError::operator_detail` for the startup migration failure report.
+aster_forge_db_migration.workspace = true
 aster_forge_logging.workspace = true
 aster_forge_mail = { workspace = true, features = ["runtime-component", "store"] }
 aster_forge_metrics = { workspace = true, features = ["cache", "db"] }
@@ -174,14 +175,12 @@ tikv-jemallocator = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["fs", "macros", "rt-multi-thread", "time"] }
 tokio-util.workspace = true
 toml.workspace = true
-tracing.workspace = true
 utoipa = { workspace = true, features = ["actix_extras"], optional = true }
 utoipa-swagger-ui = { workspace = true, features = ["actix-web", "vendored"], optional = true }
 {{crate_name}}_migration.workspace = true
 
 [dev-dependencies]
 aster_forge_crypto = { workspace = true, features = ["password"] }
-aster_forge_db_migration.workspace = true
 aster_forge_test.workspace = true
 sea-orm-migration = { workspace = true, features = ["runtime-tokio"] }
 testcontainers = { workspace = true, features = ["reusable-containers"] }

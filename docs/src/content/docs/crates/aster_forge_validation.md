@@ -182,7 +182,7 @@ let stored = serde_json::to_string(&normalized)?;
 
 `ValidationError` 的契约：
 
-- **`Display` 默认日志安全**：`{error}`、`%error`、`to_string()` 与 `message()` 只由字段标签和固定上限组成，不嵌入被校验的输入（邮箱、域名、文件名、非法字符本身都不会出现）。`Debug` 同样不含输入。因此 `tracing::warn!(error = %error)` 在输入是个人数据时也安全，产品不需要逐个调用点审查。
+- **`Display` 默认日志安全**：`{error}`、`%error`、`to_string()` 与 `message()` 只由字段标签和固定上限组成，不嵌入被校验的输入（邮箱、域名、文件名、非法字符本身都不会出现）。`Debug` 同样不含输入。因此 `aster_forge_logging::warn!(error = &error as &dyn std::error::Error, ..)` 在输入是个人数据时也安全，产品不需要逐个调用点审查。
 - **`kind()`**：`ValidationErrorKind` 闭集，`ALL` 可枚举，serde 序列化为稳定的 snake_case 编码：`empty`、`too_short`、`too_long`、`control_char`、`whitespace`、`non_ascii`、`forbidden_char`、`reserved_name`、`malformed`。聚合、告警和错误分类以它为输入，不要匹配消息文本。
 - **`field()`**：出错字段的标签，从不包含值。内置标签：`email`、`email policy domain`、`name`、`blob key`；display helper 使用调用方传入的 `field_name`。
 - **`with_input()` / `input()`**：显式附带原始输入，仅供 UI / 管理端向提交者展示“哪一项坏了”。附带后 `Display`、`Debug` 仍然不含输入；`input()` 是唯一可能暴露个人数据的访问器，不要写进日志。`EmailPolicyList::from_items()`（配置写入路径）会把出错条目附带在错误上；`from_items_lossy()` 回调本来就单独拿到条目，不附带。

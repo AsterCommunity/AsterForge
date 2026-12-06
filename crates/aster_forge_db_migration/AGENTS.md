@@ -106,13 +106,18 @@ as authoritative for migration coordination and schema helpers.
   name): MySQL has no transactional DDL, so an entry that failed halfway runs again from the start.
   It is portable across SQLite, PostgreSQL and MySQL.
 - Every identifier Forge creates (tables, columns, indexes, constraints, triggers, and the names
-  PostgreSQL derives) fits PostgreSQL's 63-byte limit; a unit test checks it. Choose short names
-  deliberately; never rely on truncation.
+  PostgreSQL derives) fits PostgreSQL's 63-byte limit. Choose short names deliberately; never rely
+  on truncation. The table and index names an entry declares are checked at compile time: entries
+  take `ForgeTableName::new(..)` (`aster_forge_` prefix, `<table>_pkey` within 63 bytes) and a
+  `&'static [ForgeIndex]` (`idx_aster_forge_` prefix, 63 bytes), both `const fn`s asserting in the
+  `const ENTRY`; never add a `&str` overload. What the builders produce at run time (column names,
+  `<table>_<column>_seq`, `<table>_<column>_key`, inline indexes and foreign keys) stays with
+  `test_support::assert_forge_identifiers`, which each domain's migration test runs.
 - Entries are **expand-only** and written to be safe for rolling deploys: new tables, nullable
   columns or columns with a default, and indexes. After a release, a new column on a Forge table is
   an `AddForgeColumns` entry appended to the set (never an edit of a shipped entry, never a
   hand-written `MigrationTrait`): `AddedColumn::nullable` / `AddedColumn::with_default(constant)`
-  and non-unique `AddedIndex` are the only shapes it can express, and the domain's tests run
+  and non-unique `ForgeIndex` (a unique one fails the build) are the only shapes it can express, and the domain's tests run
   `test_support::assert_expand_only` and `assert_forge_identifiers` on it. Support policy: rolling deploys are guaranteed
   only from Forge 1.0 on, and for a product only from its first stable release; before that a Forge
   or product release may require upgrading all instances together, and must say so in its release

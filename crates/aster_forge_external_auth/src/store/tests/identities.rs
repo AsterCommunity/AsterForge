@@ -9,6 +9,7 @@ use std::sync::Arc;
 use aster_forge_auth::stage::{Identity, NoAccount};
 use aster_forge_auth::{AccountId, AuthTxn, with_auth_transaction};
 use aster_forge_db::interleave::Scenario;
+use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use chrono::DateTime;
@@ -483,14 +484,14 @@ async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
         async move { unlink(&unlinker, &store, ALICE, found.id).await }
     });
     let paused = deleted.reached().await.expect("unlink holds the row");
-    let signing = tokio::spawn({
+    let session = Session::of(&signer).await.unwrap();
+    let mut signing = tokio::spawn({
         let (store, found) = (store.clone(), found.clone());
         async move { sign_in(&signer, &store, &found, GITHUB, ProfileSnapshot::default()).await }
     });
-    if backend != Backend::Sqlite {
-        database
-            .wait_for_lock_waiter(|| signing.is_finished())
-            .await;
+    // `SQLite` has no session to observe (its racing connections share the writer pool).
+    if let Some(session) = session {
+        wait_for_lock_waiter(&database.db, &[session], &mut signing, "sign-in waits").await;
     }
     paused.release();
     assert!(unlinking.join().await.expect("join").expect("unlink"));
@@ -526,13 +527,12 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
         ))
         .await
         .expect("hold the row");
-    let signing = tokio::spawn({
+    let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
+    let mut signing = tokio::spawn({
         let (store, found) = (waiting, found.clone());
         async move { sign_in(&waiter, &store, &found, GITHUB, ProfileSnapshot::default()).await }
     });
-    database
-        .wait_for_lock_waiter(|| signing.is_finished())
-        .await;
+    wait_for_lock_waiter(&database.db, &[session], &mut signing, "sign-in waits").await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await
@@ -623,6 +623,7 @@ async fn a_waiting_link_reads_the_winner(backend: Backend) {
     });
     let paused = inserted.reached().await.expect("first inserted");
     inserted.pass(1);
+    let session = Session::of(&second).await.unwrap();
     let loser = scenario.spawn("second", {
         let store = store.clone();
         async move {
@@ -637,8 +638,11 @@ async fn a_waiting_link_reads_the_winner(backend: Backend) {
             .await
         }
     });
-    if backend != Backend::Sqlite {
-        database.wait_for_lock_waiter(|| loser.is_finished()).await;
+    // Joined in a task of its own, so the probe can poll it as the contender.
+    let mut loser = tokio::spawn(loser.join());
+    // `SQLite` has no session to observe (its racing connections share the writer pool).
+    if let Some(session) = session {
+        wait_for_lock_waiter(&database.db, &[session], &mut loser, "link waits").await;
     }
     paused.release();
     assert!(matches!(
@@ -646,7 +650,7 @@ async fn a_waiting_link_reads_the_winner(backend: Backend) {
         LinkOutcome::Linked(_)
     ));
     assert_eq!(
-        loser.join().await.expect("join").expect("second"),
+        loser.await.expect("task").expect("join").expect("second"),
         LinkOutcome::IdentityTaken
     );
     database.cleanup().await;
@@ -799,7 +803,7 @@ async fn deletes_replace_the_cascades(backend: Backend) {
 }
 
 /// D6: with the table dropped at runtime, a database error's `Display` has no driver text and its
-/// `source()` is the classified `DbError`.
+/// `source()` is the classified `DbError`, whose `Debug` and chain print none either (#261).
 async fn database_errors_hide_driver_text(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (store, _) = stores(&database.db, SecondsClock::at(T0)).await;
@@ -818,6 +822,8 @@ async fn database_errors_hide_driver_text(backend: Backend) {
     );
     let source = std::error::Error::source(&error).expect("source");
     assert!(source.downcast_ref::<aster_forge_db::DbError>().is_some());
+    let shown = rendered(&error);
+    assert!(!shown.contains(TABLE), "{shown}");
     database.cleanup().await;
 }
 
@@ -859,4 +865,16 @@ async fn postgres_identities() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_identities() {
     contract(Backend::MySql).await;
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

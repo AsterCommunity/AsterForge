@@ -1,6 +1,6 @@
 //! Regressions at the SMTP/message dependency boundary for lettre 0.11.24.
 use crate::{
-    MailMessage, MailRecipient,
+    MailAddressRole, MailMessage, MailRecipient,
     sender::{build_lettre_message, mailbox},
 };
 use lettre::transport::smtp::{
@@ -44,10 +44,13 @@ fn quoted_local_parts_and_hostile_display_names_preserve_the_recipient() {
             Some("\r"),
             Some("\n"),
         ] {
-            let recipient = mailbox(MailRecipient {
-                address: address.into(),
-                display_name: name.map(str::to_owned),
-            })
+            let recipient = mailbox(
+                MailRecipient {
+                    address: address.into(),
+                    display_name: name.map(str::to_owned),
+                },
+                MailAddressRole::Recipient,
+            )
             .unwrap();
             assert_eq!(recipient.email.to_string(), address);
             let text = recipient.to_string();

@@ -14,6 +14,8 @@ title: "aster_forge_events"
   `aster_forge_redis` 上选一次（`rustls-aws-lc-rs` 默认，或 `rustls-ring`、`native-tls`），cache、events、config 共用这一个选择（#166）。没有 TLS 后端时，
   `rediss://` 在构造时返回 `RedisEventBusError::Open(RedisClientError::Tls(TlsNotCompiled))`。
 
+`RedisEventBusError` 的 `Display` 是固定文本（#307）：`Open(RedisClientError)` 是构造失败；`Publish(RedisDriverError)`、`Subscribe(RedisDriverError)` 是连接或命令失败，source 是 `aster_forge_redis::RedisDriverError`，只打印 kind 和错误码，不带 URL、密码或 Redis 回复。要判断 Redis 是否不可达，用 `RedisDriverError::is_unavailable()`，不要解析文本；`EmptyTopic`、`StreamEnded` 没有 source。
+
 
 ```toml
 aster_forge_events = { git = "https://github.com/AsterCommunity/AsterForge", features = ["redis"] }

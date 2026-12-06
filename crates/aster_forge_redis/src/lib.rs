@@ -21,7 +21,9 @@
 //! The crate also owns what those crates used to repeat: turning a [`RedisEndpoint`] (a complete
 //! URL, or a base URL plus raw credentials) into a [`redis::Client`], and building a
 //! [`ConnectionManager`] with explicit timeouts and reconnect limits ([`RedisConnectionPolicy`]).
-//! Errors never contain the URL or the credentials.
+//! Errors never contain the URL or the credentials: a redis-rs error is kept as a
+//! [`RedisDriverError`], which prints only its kind and code and owns the one Redis
+//! unavailability check ([`RedisDriverError::is_unavailable`]) cache, events and config share.
 #![cfg_attr(
     not(test),
     deny(
@@ -49,7 +51,10 @@ compile_error!(
 
 use std::time::Duration;
 
+mod driver_error;
+
 use aster_forge_tls::TlsNotCompiled;
+pub use driver_error::RedisDriverError;
 pub use redis;
 pub use redis::aio::ConnectionManager;
 
@@ -89,25 +94,24 @@ impl std::fmt::Debug for RedisEndpoint {
     }
 }
 
-/// Why a Redis client or connection could not be built. `Display` never shows the URL or the
-/// credentials.
+/// Why a Redis client or connection could not be built. Neither `Display` nor `Debug` shows the
+/// URL or the credentials, and every source is safe to log.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum RedisClientError {
     /// The base URL and credentials could not be combined (no host, userinfo already present,
-    /// or a scheme that takes no credentials). The message names the rule, not the values.
-    #[error("invalid Redis endpoint: {0}")]
-    InvalidEndpoint(String),
+    /// or a scheme that takes no credentials). The source names the rule, not the values.
+    #[error("invalid Redis endpoint")]
+    InvalidEndpoint(#[source] aster_forge_utils::UtilsError),
     /// redis-rs rejected the URL.
     #[error("invalid Redis connection URL")]
-    InvalidUrl(#[source] redis::RedisError),
+    InvalidUrl(#[source] RedisDriverError),
     /// The endpoint requires TLS (`rediss://`, `valkeys://`), but this crate was built without a
     /// TLS backend; the source names the feature to enable. Nothing connected.
     #[error("the Redis endpoint requires TLS, which this build lacks")]
     Tls(#[source] TlsNotCompiled),
     /// The initial connection failed or timed out.
     #[error("the Redis connection could not be established")]
-    Connect(#[source] redis::RedisError),
+    Connect(#[source] RedisDriverError),
 }
 
 /// URL schemes that redis-rs serves over TLS, with what [`TlsNotCompiled`] says required TLS.
@@ -136,7 +140,7 @@ pub fn client(endpoint: &RedisEndpoint) -> Result<redis::Client, RedisClientErro
             password.as_deref(),
             "Redis base URL",
         )
-        .map_err(|error| RedisClientError::InvalidEndpoint(error.to_string()))?
+        .map_err(RedisClientError::InvalidEndpoint)?
         .into(),
     };
     if !TLS_COMPILED && let Some(what) = tls_scheme(&url) {
@@ -145,7 +149,7 @@ pub fn client(endpoint: &RedisEndpoint) -> Result<redis::Client, RedisClientErro
             what,
         }));
     }
-    redis::Client::open(url).map_err(RedisClientError::InvalidUrl)
+    redis::Client::open(url).map_err(|error| RedisClientError::InvalidUrl(error.into()))
 }
 
 /// What requires TLS when `url` starts with a TLS scheme, if it does. Like the URL parser, it
@@ -193,7 +197,7 @@ pub async fn connection_manager(
         .set_number_of_retries(policy.reconnect_retries);
     ConnectionManager::new_with_config(client, config)
         .await
-        .map_err(RedisClientError::Connect)
+        .map_err(|error| RedisClientError::Connect(error.into()))
 }
 
 #[cfg(test)]

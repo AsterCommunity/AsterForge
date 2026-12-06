@@ -38,3 +38,45 @@ disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests); for elapsed time use std::time::Instant" },
   # END aster-automation managed block
 ]
+
+# Forge-local (not managed by aster-automation): library error types are thiserror enums and
+# structs, never erased reports (#307, root AGENTS.md "Error types"). Products may use anyhow
+# or eyre in their binaries; Forge crates may not.
+disallowed-types = [
+  { path = "anyhow::Error", reason = "Forge error types are typed thiserror errors (#307); add a variant with a #[source] instead" },
+  { path = "eyre::Report", reason = "Forge error types are typed thiserror errors (#307); add a variant with a #[source] instead" },
+]
+
+
+# Forge-local (not managed by aster-automation): aster_forge_logging is the only logging API
+# (#295). Its level, span and enabled macros expand to `tracing::event!`, `tracing::span!` and
+# `tracing::enabled!`, so those three are not listed: clippy reports a disallowed macro inside
+# another crate's expansion at the caller, which would flag every facade call (measured: an
+# `#[allow]` or `#[expect]` in aster_forge_logging does not reach the caller's crate). No Forge
+# crate can name them anyway: none but aster_forge_logging depends on `tracing`
+# (scripts/ci/check-logging-deps.py), and `aster_forge_logging::__private` is refused there too.
+# These entries catch a `tracing` or `log` macro reached any other way, for example through a
+# dependency that re-exports it. `allow-invalid`: most crates cannot resolve these paths, by design.
+disallowed-macros = [
+  { path = "tracing::trace", reason = "use aster_forge_logging::trace! (#295)", allow-invalid = true },
+  { path = "tracing::debug", reason = "use aster_forge_logging::debug! (#295)", allow-invalid = true },
+  { path = "tracing::info", reason = "use aster_forge_logging::info! (#295)", allow-invalid = true },
+  { path = "tracing::warn", reason = "use aster_forge_logging::warn! (#295)", allow-invalid = true },
+  { path = "tracing::error", reason = "use aster_forge_logging::error! (#295)", allow-invalid = true },
+  { path = "tracing::trace_span", reason = "use aster_forge_logging::span!(TRACE, ..) (#295)", allow-invalid = true },
+  { path = "tracing::debug_span", reason = "use aster_forge_logging::span!(DEBUG, ..) (#295)", allow-invalid = true },
+  { path = "tracing::info_span", reason = "use aster_forge_logging::span!(INFO, ..) (#295)", allow-invalid = true },
+  { path = "tracing::warn_span", reason = "use aster_forge_logging::span!(WARN, ..) (#295)", allow-invalid = true },
+  { path = "tracing::error_span", reason = "use aster_forge_logging::span!(ERROR, ..) (#295)", allow-invalid = true },
+  { path = "tracing::event_enabled", reason = "use aster_forge_logging::enabled! (#295)", allow-invalid = true },
+  { path = "tracing::span_enabled", reason = "use aster_forge_logging::enabled! (#295)", allow-invalid = true },
+  { path = "tracing::instrument", reason = "use an explicit aster_forge_logging::span! and Instrument::instrument (#295)", allow-invalid = true },
+  { path = "tracing_attributes::instrument", reason = "use an explicit aster_forge_logging::span! and Instrument::instrument (#295)", allow-invalid = true },
+  { path = "log::log", reason = "use aster_forge_logging's level macros (#295)", allow-invalid = true },
+  { path = "log::trace", reason = "use aster_forge_logging::trace! (#295)", allow-invalid = true },
+  { path = "log::debug", reason = "use aster_forge_logging::debug! (#295)", allow-invalid = true },
+  { path = "log::info", reason = "use aster_forge_logging::info! (#295)", allow-invalid = true },
+  { path = "log::warn", reason = "use aster_forge_logging::warn! (#295)", allow-invalid = true },
+  { path = "log::error", reason = "use aster_forge_logging::error! (#295)", allow-invalid = true },
+  { path = "log::log_enabled", reason = "use aster_forge_logging::enabled! (#295)", allow-invalid = true },
+]

@@ -6,25 +6,78 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Shared tracing subscriber setup for Aster services"
+description = "The logging facade, outputs and LoggingConfig for Aster services"
 readme = "README.md"
 keywords = ["logging", "tracing", "subscriber", "diagnostics"]
 categories = ["development-tools"]
 publish = true
 
 [package.metadata.aster-forge]
-layer = "L1"
-same-layer-deps = ["aster_forge_config"]
+layer = "L0"
+
+# CI test sets (RFC 0002). The generic set runs the default `fmt` output; its doctests (the
+# compile-fail checks of the macros and `Sensitive`) run here.
+[[package.metadata.aster-forge.test]]
+name = "doctests"
+checks = ["doctest"]
+
+# The `log` output alone, as a product forwarding to a `log::Log` (fast_log and similar) builds it:
+# no `fmt`, `json`, `ansi` or `tracing-appender`.
+[[package.metadata.aster-forge.test]]
+name = "log-output"
+no-default-features = true
+features = ["log"]
+checks = ["test", "doctest", "clippy"]
+
+# No output compiled: a configured output is refused at validation, naming the feature.
+[[package.metadata.aster-forge.test]]
+name = "no-outputs"
+no-default-features = true
+checks = ["test", "doctest", "clippy"]
+
+# Log capture for other crates' tests, built as they build it.
+[[package.metadata.aster-forge.test]]
+name = "test-support"
+no-default-features = true
+features = ["test-support"]
+checks = ["clippy", "doc"]
+
+[package.metadata.docs.rs]
+features = ["fmt", "log", "test-support"]
+
+[features]
+# The product selects outputs once; Forge crates depend with `default-features = false`.
+default = ["fmt"]
+# The tracing-subscriber fmt output: text or JSON, to stdout or a (rolling) file, non-blocking.
+fmt = [
+    "dep:serde_json",
+    "dep:tracing-appender",
+    "tracing-subscriber/ansi",
+    "tracing-subscriber/fmt",
+    "tracing-subscriber/json",
+    "tracing-subscriber/tracing-log",
+]
+# Forwards every event, with its span scope, to a `log::Log` implementation.
+log = ["log/kv"]
+# Log capture for tests (`test_support`); dev-dependencies only.
+test-support = []
 
 [dependencies]
-aster_forge_config.workspace = true
+log.workspace = true
+pin-project-lite.workspace = true
 serde.workspace = true
-tracing-appender.workspace = true
-tracing-subscriber.workspace = true
+serde_json = { workspace = true, optional = true }
+thiserror.workspace = true
+tracing = { workspace = true, features = ["std"] }
+tracing-appender = { workspace = true, optional = true }
+tracing-log.workspace = true
+tracing-subscriber = { workspace = true, features = ["registry", "std"] }
 
 [dev-dependencies]
-aster_forge_test = { workspace = true }
 serde_json.workspace = true
+# `log` as actix turns it on: before the first dispatcher, tracing logs a disabled span's fields
+# through `log` (tests/span_before_dispatcher.rs).
+tracing = { workspace = true, features = ["log"] }
 
 [lints]
 workspace = true

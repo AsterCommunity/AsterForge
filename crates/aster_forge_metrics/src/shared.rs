@@ -488,7 +488,7 @@ async fn system_metrics_updater_task(
         });
         if task.await.is_err() {
             recorder.provider.record_collection_failure();
-            tracing::warn!("system metrics sampler failed");
+            aster_forge_logging::warn!("system metrics sampler failed");
         }
     }
 }
@@ -505,7 +505,10 @@ fn sample_system_metrics(
             Ok(initialized) => *system = Some(initialized),
             Err(error) => {
                 recorder.provider.record_collection_failure();
-                tracing::warn!(%error, "system metrics sampler initialization failed; retrying next interval");
+                aster_forge_logging::warn!(
+                    error = &error as &dyn std::error::Error,
+                    "system metrics sampler initialization failed; retrying next interval"
+                );
             }
         }
     }
@@ -620,10 +623,10 @@ mod tests {
             .unwrap();
         let provider = builder.build().unwrap();
         let recorder = InfrastructureMetricsRecorder::new(provider.clone()).unwrap();
-        assert_eq!(
+        assert!(matches!(
             provider.force_flush(Duration::from_secs(1)).await,
             Err(crate::MetricError::Export)
-        );
+        ));
         assert_eq!(diagnostics.snapshot().failures, 1);
         recorder.metrics.process_cpu_time.set(&[], f64::NAN);
         for count in 1..=2 {
@@ -643,10 +646,10 @@ mod tests {
             assert!(output.contains(&format!("aster_observability_failures_total{{component=\"metrics\",operation=\"collect\"}} {count}")));
             assert!(!output.contains("127.0.0.1"));
         }
-        assert_eq!(
+        assert!(matches!(
             provider.shutdown(Duration::from_secs(1)).await,
             Err(crate::MetricError::Shutdown)
-        );
+        ));
     }
 
     #[tokio::test]

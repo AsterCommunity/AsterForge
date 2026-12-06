@@ -5,7 +5,7 @@
 //! login-flow secrets. Product crates still own callback URL construction, local email validation,
 //! persisted provider rows, API error codes, and account-linking policy.
 
-use crate::{ExternalAuthError, ExternalAuthProtocol, Result};
+use crate::{ExternalAuthError, ExternalAuthFieldProblem as Problem, ExternalAuthProtocol, Result};
 
 /// Default scopes used when a provider or request does not specify its own scope list.
 pub const DEFAULT_SCOPES: &str = "openid email profile";
@@ -24,22 +24,22 @@ pub const DEFAULT_EXTERNAL_AUTH_IDENTITY_NAMESPACE_MAX_LEN: usize = 512;
 pub fn normalize_provider_key(value: &str) -> Result<String> {
     let key = value.trim().to_ascii_lowercase();
     if key.len() < 2 || key.len() > 64 {
-        return Err(ExternalAuthError::validation_error(
-            "external auth provider key must be 2-64 characters",
+        return Err(ExternalAuthError::invalid(
+            "key",
+            Problem::LengthOutOfRange {
+                min_bytes: 2,
+                max_bytes: 64,
+            },
         ));
     }
     if !key
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
     {
-        return Err(ExternalAuthError::validation_error(
-            "external auth provider key may only contain lowercase letters, numbers and hyphens",
-        ));
+        return Err(ExternalAuthError::invalid("key", Problem::NotKeyCharacters));
     }
     if key.starts_with('-') || key.ends_with('-') {
-        return Err(ExternalAuthError::validation_error(
-            "external auth provider key cannot start or end with '-'",
-        ));
+        return Err(ExternalAuthError::invalid("key", Problem::EdgeHyphen));
     }
     Ok(key)
 }
@@ -49,17 +49,20 @@ pub fn normalize_provider_key(value: &str) -> Result<String> {
 /// # Errors
 ///
 /// Returns [`ExternalAuthError`] when the provider input violates its format, length, or protocol contract.
-pub fn normalize_required_field(value: &str, field: &str, max_len: usize) -> Result<String> {
+pub fn normalize_required_field(
+    value: &str,
+    field: &'static str,
+    max_len: usize,
+) -> Result<String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(ExternalAuthError::validation_error(format!(
-            "{field} is required"
-        )));
+        return Err(ExternalAuthError::invalid(field, Problem::Empty));
     }
     if trimmed.len() > max_len {
-        return Err(ExternalAuthError::validation_error(format!(
-            "{field} exceeds {max_len} bytes"
-        )));
+        return Err(ExternalAuthError::invalid(
+            field,
+            Problem::TooLong { max_bytes: max_len },
+        ));
     }
     Ok(trimmed.to_string())
 }
@@ -69,16 +72,20 @@ pub fn normalize_required_field(value: &str, field: &str, max_len: usize) -> Res
 /// # Errors
 ///
 /// Returns [`ExternalAuthError`] when the provider input violates its format, length, or protocol contract.
-pub fn normalize_optional_claim(value: Option<String>, field: &str) -> Result<Option<String>> {
+pub fn normalize_optional_claim(
+    value: Option<String>,
+    field: &'static str,
+) -> Result<Option<String>> {
     match value {
         Some(value) => {
             let trimmed = value.trim();
             if trimmed.is_empty() {
                 Ok(None)
             } else if trimmed.len() > 128 {
-                Err(ExternalAuthError::validation_error(format!(
-                    "{field} exceeds 128 bytes"
-                )))
+                Err(ExternalAuthError::invalid(
+                    field,
+                    Problem::TooLong { max_bytes: 128 },
+                ))
             } else {
                 Ok(Some(trimmed.to_string()))
             }
@@ -105,9 +112,16 @@ pub fn normalize_scopes_with_default(
         if scope.is_empty() || !seen.insert(scope) {
             continue;
         }
-        if scope.chars().any(char::is_control) || scope.len() > 128 {
-            return Err(ExternalAuthError::validation_error(
-                "invalid external auth scope",
+        if scope.chars().any(char::is_control) {
+            return Err(ExternalAuthError::invalid(
+                "scopes",
+                Problem::ContainsControl,
+            ));
+        }
+        if scope.len() > 128 {
+            return Err(ExternalAuthError::invalid(
+                "scopes",
+                Problem::TooLong { max_bytes: 128 },
             ));
         }
         scopes.push(scope.to_string());
@@ -127,14 +141,14 @@ pub fn normalize_scopes(value: Option<&str>, protocol: ExternalAuthProtocol) -> 
     normalize_scopes_with_default(value, DEFAULT_SCOPES, protocol)
 }
 
-fn parse_external_auth_url(value: &str, context: &str) -> Result<url::Url> {
-    aster_forge_utils::url::parse_url(value, context)
-        .map_err(|error| ExternalAuthError::validation_error(error.to_string()))
+fn parse_external_auth_url(value: &str, field: &'static str) -> Result<url::Url> {
+    url::Url::parse(value)
+        .map_err(|error| ExternalAuthError::invalid(field, Problem::NotUrl(error)))
 }
 
 fn normalize_optional_url(
     value: Option<String>,
-    field: &str,
+    field: &'static str,
     max_len: usize,
 ) -> Result<Option<String>> {
     let Some(value) = value else {
@@ -145,21 +159,17 @@ fn normalize_optional_url(
         return Ok(None);
     }
     if trimmed.len() > max_len {
-        return Err(ExternalAuthError::validation_error(format!(
-            "{field} exceeds {max_len} bytes"
-        )));
+        return Err(ExternalAuthError::invalid(
+            field,
+            Problem::TooLong { max_bytes: max_len },
+        ));
     }
-    let parse_context = format!("invalid external auth {field}");
-    let parsed = parse_external_auth_url(trimmed, &parse_context)?;
+    let parsed = parse_external_auth_url(trimmed, field)?;
     if !aster_forge_utils::url::is_https_or_loopback_http(&parsed) {
-        return Err(ExternalAuthError::validation_error(format!(
-            "external auth {field} must use HTTPS, except localhost"
-        )));
+        return Err(ExternalAuthError::invalid(field, Problem::NotHttps));
     }
     if parsed.fragment().is_some() {
-        return Err(ExternalAuthError::validation_error(format!(
-            "external auth {field} cannot include fragment"
-        )));
+        return Err(ExternalAuthError::invalid(field, Problem::HasFragment));
     }
     Ok(Some(trimmed.to_string()))
 }
@@ -178,28 +188,29 @@ pub fn normalize_icon_url_input(value: Option<String>, max_len: usize) -> Result
         return Ok(None);
     }
     if trimmed.len() > max_len {
-        return Err(ExternalAuthError::validation_error(format!(
-            "icon_url exceeds {max_len} bytes"
-        )));
+        return Err(ExternalAuthError::invalid(
+            "icon_url",
+            Problem::TooLong { max_bytes: max_len },
+        ));
     }
     if trimmed.chars().any(char::is_whitespace) {
-        return Err(ExternalAuthError::validation_error(
-            "external auth icon_url cannot contain whitespace",
+        return Err(ExternalAuthError::invalid(
+            "icon_url",
+            Problem::ContainsWhitespace,
         ));
     }
     if trimmed.starts_with('/') && !trimmed.starts_with("//") {
         return Ok(Some(trimmed.to_string()));
     }
-    let parsed = parse_external_auth_url(trimmed, "invalid external auth icon_url")?;
+    let parsed = parse_external_auth_url(trimmed, "icon_url")?;
     if !aster_forge_utils::url::is_https_or_loopback_http(&parsed) {
-        return Err(ExternalAuthError::validation_error(
-            "external auth icon_url must be a root-relative path or HTTPS URL, except localhost",
+        return Err(ExternalAuthError::invalid(
+            "icon_url",
+            Problem::NotPathOrHttps,
         ));
     }
     if parsed.fragment().is_some() {
-        return Err(ExternalAuthError::validation_error(
-            "external auth icon_url cannot include fragment",
-        ));
+        return Err(ExternalAuthError::invalid("icon_url", Problem::HasFragment));
     }
     Ok(Some(trimmed.to_string()))
 }
@@ -216,17 +227,13 @@ pub fn normalize_issuer_url_input(
 ) -> Result<Option<String>> {
     let Some(issuer) = normalize_optional_url(value, "issuer_url", max_len)? else {
         if required {
-            return Err(ExternalAuthError::validation_error(
-                "issuer_url is required",
-            ));
+            return Err(ExternalAuthError::invalid("issuer_url", Problem::Empty));
         }
         return Ok(None);
     };
-    let parsed = parse_external_auth_url(&issuer, "invalid external auth issuer_url")?;
+    let parsed = parse_external_auth_url(&issuer, "issuer_url")?;
     if parsed.query().is_some() {
-        return Err(ExternalAuthError::validation_error(
-            "external auth issuer_url cannot include query or fragment",
-        ));
+        return Err(ExternalAuthError::invalid("issuer_url", Problem::HasQuery));
     }
     Ok(Some(issuer.trim_end_matches('/').to_string()))
 }
@@ -238,21 +245,17 @@ pub fn normalize_issuer_url_input(
 /// Returns [`ExternalAuthError`] when the provider input violates its format, length, or protocol contract.
 pub fn normalize_manual_endpoint_input(
     value: Option<String>,
-    field: &str,
+    field: &'static str,
     required: bool,
     supported: bool,
     max_len: usize,
 ) -> Result<Option<String>> {
     let endpoint = normalize_optional_url(value, field, max_len)?;
     if endpoint.is_some() && !supported {
-        return Err(ExternalAuthError::validation_error(format!(
-            "{field} is not supported for this external auth provider kind"
-        )));
+        return Err(ExternalAuthError::invalid(field, Problem::NotSupported));
     }
     if endpoint.is_none() && required {
-        return Err(ExternalAuthError::validation_error(format!(
-            "{field} is required"
-        )));
+        return Err(ExternalAuthError::invalid(field, Problem::Empty));
     }
     Ok(endpoint)
 }
@@ -279,9 +282,10 @@ pub fn normalize_allowed_domains(value: Option<Vec<String>>) -> Result<Option<St
                 .chars()
                 .any(|c| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.'))
         {
-            return Err(ExternalAuthError::validation_error(format!(
-                "invalid external auth allowed domain '{raw}'"
-            )));
+            return Err(ExternalAuthError::invalid(
+                "allowed_domains",
+                Problem::NotDomain,
+            ));
         }
         if seen.insert(domain.clone()) {
             domains.push(domain);
@@ -290,11 +294,8 @@ pub fn normalize_allowed_domains(value: Option<Vec<String>>) -> Result<Option<St
     if domains.is_empty() {
         return Ok(None);
     }
-    serde_json::to_string(&domains).map(Some).map_err(|error| {
-        ExternalAuthError::internal_error(format!(
-            "failed to serialize external auth allowed domains: {error}"
-        ))
-    })
+    // A `Value` renders without a fallible serializer.
+    Ok(Some(serde_json::Value::from(domains).to_string()))
 }
 
 /// Parses a stored allow-list JSON string into domain entries.
@@ -310,11 +311,8 @@ pub fn parse_allowed_domains(raw: Option<&str>) -> Result<Vec<String>> {
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
-    serde_json::from_str::<Vec<String>>(trimmed).map_err(|error| {
-        ExternalAuthError::state_error(format!(
-            "failed to parse external auth allowed domains: {error}"
-        ))
-    })
+    serde_json::from_str::<Vec<String>>(trimmed)
+        .map_err(|error| ExternalAuthError::stored("allowed_domains", Problem::json(&error)))
 }
 
 /// Returns whether an email address is allowed by a stored allow-list JSON string.
@@ -360,13 +358,15 @@ pub fn normalize_return_path(value: Option<&str>, max_len: usize) -> Result<Stri
         || value.contains('\\')
         || value.chars().any(char::is_control)
     {
-        return Err(ExternalAuthError::validation_error(
-            "invalid external auth return_path",
+        return Err(ExternalAuthError::invalid(
+            "return_path",
+            Problem::NotRootRelativePath,
         ));
     }
     if value.len() > max_len {
-        return Err(ExternalAuthError::validation_error(
-            "external auth return_path is too long",
+        return Err(ExternalAuthError::invalid(
+            "return_path",
+            Problem::TooLong { max_bytes: max_len },
         ));
     }
     Ok(value.to_string())
@@ -380,135 +380,22 @@ pub fn normalize_return_path(value: Option<&str>, max_len: usize) -> Result<Stri
 pub fn normalize_flow_token(value: &str, max_len: usize) -> Result<String> {
     let token = value.trim();
     if token.is_empty() {
-        return Err(ExternalAuthError::validation_error(
-            "external auth flow_token is required",
+        return Err(ExternalAuthError::invalid("flow_token", Problem::Empty));
+    }
+    if token.len() > max_len {
+        return Err(ExternalAuthError::invalid(
+            "flow_token",
+            Problem::TooLong { max_bytes: max_len },
         ));
     }
-    if token.len() > max_len || token.chars().any(char::is_whitespace) {
-        return Err(ExternalAuthError::validation_error(
-            "invalid external auth flow_token",
+    if token.chars().any(char::is_whitespace) {
+        return Err(ExternalAuthError::invalid(
+            "flow_token",
+            Problem::ContainsWhitespace,
         ));
     }
     Ok(token.to_string())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn provider_key_is_lowercase_hyphenated_identifier() {
-        assert_eq!(normalize_provider_key(" GitHub ").unwrap(), "github");
-        assert_eq!(
-            normalize_provider_key("microsoft-work").unwrap(),
-            "microsoft-work"
-        );
-        assert!(normalize_provider_key("-bad").is_err());
-        assert!(normalize_provider_key("bad_underscore").is_err());
-    }
-
-    #[test]
-    fn scopes_are_deduplicated_and_oidc_scopes_include_openid() {
-        assert_eq!(
-            normalize_scopes_with_default(
-                Some("email profile email"),
-                "",
-                ExternalAuthProtocol::OAuth2
-            )
-            .unwrap(),
-            "email profile"
-        );
-        assert_eq!(
-            normalize_scopes_with_default(Some("email"), "", ExternalAuthProtocol::Oidc).unwrap(),
-            "openid email"
-        );
-    }
-
-    #[test]
-    fn icon_url_allows_root_relative_and_https_or_loopback_http() {
-        assert_eq!(
-            normalize_icon_url_input(Some("/assets/icon.svg".to_string()), 2048).unwrap(),
-            Some("/assets/icon.svg".to_string())
-        );
-        assert!(
-            normalize_icon_url_input(Some("http://localhost/icon.svg".to_string()), 2048).is_ok()
-        );
-        assert!(
-            normalize_icon_url_input(Some("//cdn.example.com/icon.svg".to_string()), 2048).is_err()
-        );
-        assert!(
-            normalize_icon_url_input(Some("http://example.com/icon.svg".to_string()), 2048)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn issuer_url_rejects_query_and_strips_trailing_slash() {
-        assert_eq!(
-            normalize_issuer_url_input(Some("https://id.example.com/".to_string()), true, 512)
-                .unwrap(),
-            Some("https://id.example.com".to_string())
-        );
-        assert!(
-            normalize_issuer_url_input(Some("https://id.example.com/?x=1".to_string()), true, 512)
-                .is_err()
-        );
-        assert!(normalize_issuer_url_input(None, true, 512).is_err());
-    }
-
-    #[test]
-    fn allowed_domains_are_normalized_and_deduplicated() {
-        assert_eq!(
-            normalize_allowed_domains(Some(vec![
-                " Example.COM ".to_string(),
-                "@example.com".to_string(),
-                "sub.example.com".to_string(),
-            ]))
-            .unwrap()
-            .as_deref(),
-            Some(r#"["example.com","sub.example.com"]"#)
-        );
-        assert!(email_domain_allowed(Some(r#"["example.com"]"#), "user@example.com").unwrap());
-        assert!(!email_domain_allowed(Some(r#"["example.com"]"#), "user@test.com").unwrap());
-    }
-
-    #[test]
-    fn return_path_and_flow_token_reject_unsafe_values() {
-        assert_eq!(normalize_return_path(None, 2048).unwrap(), "/");
-        assert_eq!(
-            normalize_return_path(Some("/dashboard?tab=auth"), 2048).unwrap(),
-            "/dashboard?tab=auth"
-        );
-        assert!(normalize_return_path(Some("//evil.example.com"), 2048).is_err());
-        assert!(normalize_return_path(Some("/bad\\path"), 2048).is_err());
-        // Control characters (CR/LF, TAB, NUL) must not pass: products may emit
-        // the stored path into redirects or logs where they become injection
-        // primitives. The scopes/claims/provider-key normalizers already reject
-        // `char::is_control`; return_path must match.
-        assert!(normalize_return_path(Some("/ok\r\nhttps://evil.example.com"), 2048).is_err());
-        assert!(normalize_return_path(Some("/tab\ttab"), 2048).is_err());
-        assert!(normalize_return_path(Some("/nul\0byte"), 2048).is_err());
-
-        assert_eq!(normalize_flow_token(" token ", 128).unwrap(), "token");
-        assert!(normalize_flow_token("bad token", 128).is_err());
-    }
-
-    #[test]
-    fn state_and_token_hash_use_sha256_hex() {
-        assert_eq!(state_hash("state").len(), 64);
-        assert_eq!(state_hash("state"), token_hash("state"));
-    }
-    #[test]
-    #[ignore = "controlled before/after CPU measurement"]
-    fn measure_scope_workload() {
-        let input: String = (0..20_000)
-            .map(|i| format!("scope{i} "))
-            .collect::<Vec<_>>()
-            .concat();
-        let start = std::time::Instant::now();
-        let output =
-            super::normalize_scopes(Some(&input), super::ExternalAuthProtocol::OAuth2).unwrap();
-        assert_eq!(output.split_whitespace().count(), 20_000);
-        println!("auth_scopes_us={}", start.elapsed().as_micros());
-    }
-}
+mod tests;

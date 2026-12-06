@@ -102,6 +102,9 @@ aster_forge_api = { workspace = true, optional = true }
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_events = { workspace = true }
+# Config logs through it, and `LoggingConfig` is a section (`ValidatableConfig`). Never a logging
+# output: the product selects them (#295).
+aster_forge_logging.workspace = true
 # Only to recognize a missing Redis TLS backend in notifier errors; no TLS feature (#166).
 aster_forge_redis = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
@@ -116,7 +119,6 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tokio-util.workspace = true
 toml_edit = { workspace = true, optional = true }
-tracing.workspace = true
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -125,8 +127,11 @@ utoipa = { workspace = true, optional = true }
 aster_forge_db = { workspace = true, features = ["test-support"] }
 # The backends the tests run on, selected as a product does (#293).
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
+# The console output, as a product would select one, so a default section validates; the log
+# capture for the tests that assert on events.
+aster_forge_logging = { workspace = true, features = ["fmt", "test-support"] }
 aster_forge_redis.workspace = true
-aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres", "redis"] }
+aster_forge_test = { workspace = true, features = ["mysql", "postgres", "redis"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 uuid.workspace = true

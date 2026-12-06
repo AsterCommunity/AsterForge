@@ -177,10 +177,12 @@ let method = xml_root_local_name(body, XmlSafetyPolicy::untrusted())?;
 
 ## 错误边界
 
-- `Error::Safety`：输入越过 `XmlSafetyPolicy`。
-- `Error::InvalidXml`：底层 XML 结构错误。
-- `Error::InvalidData`：writer state、name、namespace 或 XML value 不合法。
-- `Error::Io`：reader/writer 的底层 I/O 失败。
+- `XmlError::Safety`：输入越过 `XmlSafetyPolicy`。
+- `XmlError::InvalidXml(XmlSyntaxError)`：底层 XML 结构错误。`problem()` 返回 `XmlSyntaxProblem`；quick-xml 的原始错误只在 `raw()` 里，它会引用文档里的名字和文本，不要写日志。
+- `XmlError::InvalidData(XmlDataProblem)`：writer state、name、namespace 或 XML value 不合法。
+- `XmlError::Io`：reader/writer 的底层 I/O 失败，`io::Error` 是 `source()`。
+
+所有 `Display` 都是固定文本，不含文档里的名字、值或文本（#307）。
 
 产品 API 层负责映射成 WebDAV/WOPI/对象存储协议响应和面向用户的文案。
 

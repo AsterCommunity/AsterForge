@@ -1,8 +1,9 @@
 //! Test support for the crates that own Forge tables (feature `test-support`, dev-dependencies
 //! only): the checks every domain runs on its own migration entries.
 //!
-//! - [`assert_forge_identifiers`]: every identifier an entry ([`ForgeEntry`]) creates carries the
-//!   Forge prefix and fits `PostgreSQL`'s 63-byte limit.
+//! - [`assert_forge_identifiers`]: every identifier an entry's ([`ForgeEntry`]) builders produce at
+//!   run time (columns, and the names `PostgreSQL` derives from them) fits `PostgreSQL`'s 63-byte
+//!   limit; table and index names are checked at compile time (`ForgeTableName`, `ForgeIndex`).
 //! - [`assert_expand_only`]: an `AddForgeColumns` entry renders only expand steps.
 //! - [`assert_schema_equals_entities`]: a database migrated by the domain's entries has exactly
 //!   the schema its entities describe, plus the declared indexes and byte-wise keys (the entities

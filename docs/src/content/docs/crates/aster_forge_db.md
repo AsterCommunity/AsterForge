@@ -72,8 +72,8 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 
 ### 测试专用 feature 与 release 构建
 
-`test-support`（`database-container-tests` 也会隐式开启它）把活的 `pause_point!`、`interleave` 场景 API 和
-`fail_commit` 提交失败注入编进二进制，只能在 `[dev-dependencies]` 里开启。若产品在普通 `[dependencies]` 里开启，
+`test-support`（`database-container-tests` 也会隐式开启它）把活的 `pause_point!`、`interleave` 场景 API、
+`fail_commit` 提交失败注入和锁等待探针 `lock_wait`（见「测试要求」）编进二进制，只能在 `[dev-dependencies]` 里开启。若产品在普通 `[dependencies]` 里开启，
 Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `aster_forge_db` 的 `build.rs` 直接拒绝构建：
 
 - **检测条件**：feature 开启（`CARGO_FEATURE_TEST_SUPPORT`）**且** Cargo 的 `PROFILE` 为 `release`。`PROFILE`
@@ -176,7 +176,8 @@ let mut db = aster_forge_db::Database::connect(&database).open().await?;
 `base_url`、username/password 的结构化输入。结构化输入再次序列化时只保留 `base_url`，
 不会输出原始凭据。
 SQLite 继续使用完整 URL 模式，路径和 reader/writer pool 行为不变。结构化配置错误在进入
-retry loop 前返回 non-retryable `DbError`。`DatabaseUrl` 的 `Debug` 会脱敏，但产品仍然不能
+retry loop 前返回不重试的 `DbError::Config(DbConfigProblem)`：`EmptyUrl`、`BaseUrl`（base URL
+接不了凭据，原因在 `source()` 里，不含 URL 本身）、`ZeroPoolSize`。`DatabaseUrl` 的 `Debug` 会脱敏，但产品仍然不能
 记录解析后含凭据的 URL 或把它放进 health detail。
 
 使用 `aster_forge_runtime::AsterRuntime` component 模式的产品用 `aster_forge_runtime` 的 `db` feature 把数据库句柄注册成 runtime component（`aster_forge_runtime::database_component_after(...)`，见 `aster_forge_runtime` 文档“数据库组件”）。生命周期适配器在 runtime 一侧，这样 L0 的 db 不依赖 runtime（RFC 0001，#180）。
@@ -197,14 +198,19 @@ db_handles.close().await?;
 
 模块：`retry`
 
-重试分三层，按优先级从高到低：
+重试分两层：
 
 - 多语句事务：`transaction::with_transaction_retry`（见「事务」一节）。它重放完整
   `begin -> callback -> commit` 并分类 commit 结果，是唯一对事务安全的重试层。
-- 幂等单语句（读取、upsert、按主键删除）：`with_sea_orm_retry` /
-  `with_sea_orm_retry_timeout`。**禁止用在多语句事务内**：deadlock 会回滚整个事务，
-  事后逐语句重跑会落在 autocommit 上，产生部分写入。
-- crate 内部 `DbError` 工作流（连接启动等）：`with_retry`。
+- 连接启动和幂等单语句（读取、upsert、按主键删除）：`with_retry(operation, &config,
+  attempt_timeout, || async { ... })`，只重试 `DbError::is_retryable()` 为真的错误。
+  **禁止用在多语句事务内**：deadlock 会回滚整个事务，事后逐语句重跑会落在 autocommit 上，
+  产生部分写入。`operation` 是写进重试日志和 `DbError::Timeout` 的 `&'static str`。
+  `attempt_timeout` 为 `Some` 时，超时的一次尝试被丢弃并重试；最后一次也超时就返回
+  `DbError::Timeout { operation, attempt_timeout }`。只给超时后继续运行或已经生效也安全的工作设超时。
+
+这是唯一的单语句重试 API：`with_sea_orm_retry`、`with_sea_orm_retry_timeout`、
+`is_retryable_sea_orm_error` 和 `DbError::RetryExhausted` 已删除（#305），预算用完时返回最后一次的错误。
 
 `RetryConfig` 是唯一的重试配置类型，通过画像构造再按需覆盖字段：
 
@@ -229,22 +235,65 @@ db_handles.close().await?;
 - `LockTimeout`：MySQL `1205`、PostgreSQL SQLSTATE `55P03`、SQLite `BUSY`(5)/`LOCKED`(6)
   家族（按扩展结果码低字节匹配，覆盖 `BUSY_SNAPSHOT` 等扩展码）；
 - `UniqueConstraint`：SQLx `ErrorKind::UniqueViolation`；
-- `ForeignKeyConstraint`：SQLx `ErrorKind::ForeignKeyViolation`。
+- `ForeignKeyConstraint`：SQLx `ErrorKind::ForeignKeyViolation`；
+- `ConnectionLost`（#288）：连接断了。SQLx 的 I/O 错误按 `std::io::Error::kind()` 判断（`UnexpectedEof`、
+  `ConnectionReset`、`ConnectionAborted`、`BrokenPipe`、`NotConnected`，不看消息文本），以及服务器结束会话：
+  PostgreSQL SQLSTATE `57P01`（`admin_shutdown`，如 `pg_terminate_backend`）/`57P02`/`57P03`，MySQL `1053`
+  （服务器关闭中）和 `4031`（超过 `wait_timeout` 被断开）。每个 MySQL 错误号都由 `tests/connection_lost.rs`
+  （测试集 `connection-lost`）真实触发，没触发过的错误号不加；PostgreSQL 的 `57P01` 也在那里触发，`57P02`/`57P03`
+  按 SQLSTATE 定义归类。
 
 分类读取驱动提供的错误号、SQLSTATE 或 SQLx 的跨后端 `ErrorKind`，不匹配本地化的错误文本。`DbErr::sql_err()`
 只覆盖常见唯一键和外键约束；deadlock 等其他错误仍应通过 `RuntimeErr::SqlxError`
 下钻到驱动错误。Forge 只提供分类，不会替产品决定是否重跑事务。
 
-从 `sea_orm::DbErr` 构造 `DbError` 时统一走 `DbError::from`（自动携带分类），不要用 `DbError::database_operation`——后者会丢弃分类，让上层重试判断退化为"未分类错误不可重试"。store helper、health check ping 和 PRAGMA 设置都遵循这条规则；只有携带产品自定义消息（无对应驱动错误）时才用 `database_operation`。
+从 `sea_orm::DbErr` 构造 `DbError` 时统一走 `DbError::from`：得到 `DbError::Driver(DriverError)`，阶段是
+`DriverStage::Operation`（`DbErr::Conn`、`DbErr::ConnectionAcquire` 是 `DriverStage::Connect`），分类自动带上。
+store 自己从数据库的返回推断出的冲突（插入时键被占、随后读不到那一行）没有驱动错误，用
+`DbError::Inferred { kind, what }`：`kind` 按驱动会给的分类填，`what` 是 store 写死的固定文本。
+
+### 驱动错误不进文本（#305、#261）
+
+驱动的错误文本会带出连接 URL（含凭据）、SQL 片段和约束拒绝的值（MySQL 的 duplicate entry）。`DbError`
+因此不保存文本：驱动失败是 `DriverError`，它持有原始 `sea_orm::DbErr` 和从中读出的结构化信号：
+
+- `stage()`：`Connect`（没拿到连接：连接或从池取连接失败，语句没执行）、`Begin`、`Operation`、`Commit`、`Rollback`、`Close`；
+- `kind()`：`database_error_kind` 的分类；
+- `code()`：`DriverCode::SqlState`（PostgreSQL）、`MySql(错误号)`、`Sqlite(扩展结果码)`、`Io(io::ErrorKind)`。
+
+`Display` 和 `Debug` 只打印这些信号和 Forge 起的驱动错误类别名，例如
+`database operation failed (database error, mysql error 1062, unique constraint)`；`source()` 是 `None`，
+链渲染器打不出驱动文本。原始错误只能通过 `driver()` 取，文档写明 **永远不要记日志、不要返回给客户端**。
+连接错误不再靠字符串替换脱敏：`connection.rs` 里替换 URL 和 userinfo 的代码已删除，驱动文本根本不进入
+`Display`、`Debug` 和日志。
+
+| `DbError` 变体 | 含义 | `is_retryable()` |
+| --- | --- | --- |
+| `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
+| `CommitOutcomeUnknown(DriverError)` | commit 失败且无证据证明已回滚，可能已提交 | 否 |
+| `Timeout { operation, attempt_timeout }` | `with_retry` 的每次尝试都超时 | 否 |
+| `Inferred { kind, what }` | store 推断出的冲突 | `kind` 是瞬时锁冲突时为真 |
+| `Config(DbConfigProblem)` | 连接前拒绝的配置 | 否 |
+| `ReaderAlreadyAttached` | `attach_reader` 调了两次 | 否 |
+| `Tls(TlsNotCompiled)`、`UnsupportedUrlScheme { scheme }`、`BackendNotCompiled { backend, feature }` | 连接前拒绝的 URL | 否 |
 
 所有重试层的可重试判断都从 `database_error_kind` 派生，任何一层都不读取错误消息文本：
 
-- 连接获取失败（`ConnectionAcquire`/`Conn`）始终可重试——语句还没执行，重放不会重复。
+- 连接获取失败（`ConnectionAcquire`/`Conn`）始终可重试——语句还没执行，重放不会重复。`DriverError::new`
+  把 `DbErr::Conn` 和 `DbErr::ConnectionAcquire` 一律记为 `DriverStage::Connect`（`is_retryable()` 为真），
+  不论发生在连接、`transaction::begin` 还是 `rollback`。
+- `ConnectionLost` 不可重试（不在 `is_transient_locking()` 里，`DbError::is_retryable()` 也不算）：连接断在
+  语句中途时，语句可能已经执行，`with_retry` 重放 autocommit 的非幂等写入会写两次。写入幂等的调用方自己决定
+  重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）把它归为 `Retryable`。`COMMIT` 已经发出
+  后连接断开，两种后端都是结果未知：`CommitOutcomeUnknown`，其 `DriverError::kind()` 为 `ConnectionLost`（MySQL 上实测），
+  服务器可能已经提交，调用方不能按已回滚处理。只有一种情况是已知失败：PostgreSQL 上 `transaction::commit`
+  发出 `COMMIT` 前先探测事务是否已中止，会话在此之前已被结束时探测就失败，`COMMIT` 没有发出，返回
+  `Driver`，阶段为 `Commit`、分类为 `ConnectionLost`（`pg_terminate_backend` 后实测）。
 - 语句执行失败只在分类为 `Deadlock`/`SerializationFailure`/`LockTimeout` 时可重试
   （`DatabaseErrorKind::is_transient_locking()`）。
 - 未分类错误不可重试：没有驱动证据证明操作以可安全重放的方式失败，应立刻让调用方看到
-  失败。`DbError::is_retryable()` 遵循同一规则；连接启动路径把连接失败映射为
-  `DbError::DatabaseConnection`，PRAGMA 等设置步骤走 `DbError::from` 自动分类，
+  失败。`DbError::is_retryable()` 遵循同一规则；连接启动路径把连接失败记为
+  `DriverStage::Connect`，PRAGMA 等设置步骤走 `DbError::from` 自动分类，
   因此启动重试只覆盖连接失败和 SQLite 瞬时锁竞争。
 
 ```rust
@@ -759,12 +808,12 @@ SeaORM 危险入口的禁用清单包括：直接开事务（`TransactionTrait::
 调用者需要稳定业务 operation 时，把**包含 helper 调用的外层 async block**放进静态 operation span：
 
 ```rust
-use tracing::Instrument;
+use aster_forge_logging::{Instrument, span};
 async {
     transaction::with_transaction(db, async |txn| {
         repository::claim(txn).await
     }).await
-}.instrument(tracing::trace_span!("storage_claim", operation = "quota_claim")).await
+}.instrument(span!(TRACE, "storage_claim", operation = "quota_claim")).await
 ```
 
 用 `RUST_LOG=info,aster_forge_db::transaction=trace` 定向开启阶段日志；无需把全局 SQL/SDK 调为 DEBUG。
@@ -816,8 +865,8 @@ let others = OtherDbStore::connect(&ready)?;
   会话上 `SET` / `USE`。
 - `verify` 失败返回 `SchemaCheckError::{SchemaOutdated, Catalog}`；preflight 返回
   `SchemaPreflightError::{DuplicateStore, Check}`，同一个 store 被 require 两次时在任何 catalog 查询之前就报
-  `DuplicateStore`。`SchemaOutdated::gaps()` 是 `SchemaGap` 列表；`Catalog` 的文案不带驱动错误文本（驱动错误在
-  `source()` 里）。
+  `DuplicateStore`。`SchemaOutdated::gaps()` 是 `SchemaGap` 列表；`Catalog` 的 `source()` 是 `DbError`，
+  它的 `Display`、`Debug` 都不带驱动错误文本。
 - store 在启动时构造一次，之后复用或 clone（clone 共享连接池），不要每个请求构造。
 - 每张 Forge 自有表的 store 都是 `ForgeStore`，表、store 和迁移集合都在拥有它的领域 crate 里：
 
@@ -834,7 +883,7 @@ let others = OtherDbStore::connect(&ready)?;
 
 ## 错误边界
 
-`DbError` 表达共享数据库基础设施失败，包括连接、关闭、重试耗尽、查询 helper 参数错误和事务边界失败。产品侧应该在启动、service 或协议边界映射成自己的错误类型。
+`DbError` 表达共享数据库基础设施失败，包括连接、关闭、超时、配置拒绝和事务边界失败。产品侧应该在启动、service 或协议边界映射成自己的错误类型。`DbError` 的 `Display`、`Debug` 和整条 `source()` 链都不含驱动文本，可以记日志；但脱敏之后它仍是内部错误：阶段、类别、SQLSTATE 或错误码只给日志看，不能出现在任何面向用户的地方。产品把 `DbError` 以及其他所有 Forge 错误映射成自己面向客户端的文案，5xx 响应只带通用文案（相关产品侧问题见 AsterYggdrasil#149）。
 
 推荐边界：
 
@@ -844,6 +893,7 @@ let others = OtherDbStore::connect(&ready)?;
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
 - 数据库 URL 写的后端没有编进来时，`DbError::BackendNotCompiled { backend, feature }` 在配置校验阶段返回，不重试；产品启动时按配置错误处理，直接拒绝启动。
 - 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
+- 产品的 `From<DbError>` 按变体映射：`Driver` / `CommitOutcomeUnknown` / `Timeout` / `Inferred` 是内部错误（`is_retryable()`、`database_error_kind()` 决定重试和冲突语义），`Config`、`Tls`、`UnsupportedUrlScheme`、`BackendNotCompiled` 是启动配置错误，`ReaderAlreadyAttached` 是产品 bug。不要调用 `DriverError::driver()` 拼文案。
 
 ## 测试要求
 
@@ -853,7 +903,10 @@ let others = OtherDbStore::connect(&ready)?;
   URL 保留字符，并同时断言连接错误和 debug 输出不泄露 secret。
 - 产品 repository 要覆盖 token fence、状态转换和并发保护。
 - 错误分类至少覆盖 MySQL `1213`/`1205`、PostgreSQL `40P01`/`40001`/`55P03`、SQLite
-  `BUSY`/`LOCKED` 家族（含扩展结果码）、unique/FK 约束和非驱动/普通业务错误不误判。
+  `BUSY`/`LOCKED` 家族（含扩展结果码）、unique/FK 约束和非驱动/普通业务错误不误判；`ConnectionLost` 的 I/O
+  错误种类、`57P01`–`57P03`、`1053`/`4031` 在单元测试里覆盖，真实断连（`pg_terminate_backend`、
+  `KILL CONNECTION`、`wait_timeout`、对一次性 MySQL 容器执行 `SHUTDOWN`）在 `tests/connection_lost.rs`
+  （测试集 `connection-lost`）里断言下一条语句和随后的提交。
 - 事务重试测试要验证每次重试都会重新 begin，回调失败会 rollback，达到上限后返回最后一个
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。
@@ -867,6 +920,25 @@ let others = OtherDbStore::connect(&ready)?;
 - 锁见证在三种后端上由 `tests/lock_witness.rs`（集合 `lock-witness`）验证：被占用的主键和次级唯一键都返回 `None` 且事务
   继续，给定主键和生成主键的表都覆盖（MySQL 的 `CLIENT_FOUND_ROWS` 陷阱），未提交的插入、ensure 的行和加锁读到的行都让
   另一个事务等到锁超时。
+- 锁等待测试只用 `lock_wait`（`test-support`，#270），不要自己写探针：
+  - 竞争者用**只有一个连接的连接池**，在竞争开始前取 `Session::of`（`SQLite` 返回 `None`），再用
+    `wait_for_lock_waiter(observer, &[session], &mut contender, what)` 等到服务器显示它在等锁；多个竞争者各用一个
+    连接池、一起等。`Session::of` 和 `short_lock_waits` 拒绝多连接的池。竞争者是 future 本身或它的
+    `JoinHandle`；`Scenario` 任务用 `tokio::spawn(task.join())` 包一层。竞争者先结束、或 30 秒内没等锁时
+    panic，消息带 5 秒时和失败时的 `LockEvidence`（等待关系、锁、会话列表，MySQL 还有 `SHOW ENGINE INNODB
+    STATUS` 的事务段）。
+  - MySQL 上只读 `performance_schema.data_lock_waits`（行锁）和状态为 `PENDING` 的 `metadata_locks`
+    （`LOCK TABLES`、DDL），经 `threads.PROCESSLIST_ID` 关联；不读 `information_schema.innodb_trx` 或
+    `sys.innodb_lock_waits`：它们背后的缓存只有距上次读取超过 100 ms 才刷新，20 ms 一次的轮询会一直看到第一次
+    的快照，错过之后才开始的等待。`scripts/ci/check-lock-wait-views.py` 拒绝在模块之外的 `.rs` 文件里出现这些视图。
+    实测（MySQL 8.4 / PG 16，20 ms 轮询，竞争者在轮询开始后 0/300/600 ms 才开始等）：`data_lock_waits` 第
+    27/326/621 ms 看到，`innodb_trx` 和 `sys.innodb_lock_waits` 一直看不到；`metadata_locks` 看到 `LOCK TABLES`
+    的等待（27/330/609 ms），PostgreSQL `pg_stat_activity` 看到行锁（5/332/615 ms）和表锁（30/330/623 ms）。
+  - 需要竞争者快速失败时用 `short_lock_waits`（SQLite `busy_timeout` 50 ms，PostgreSQL `lock_timeout` 50 ms，
+    MySQL 同时设 `innodb_lock_wait_timeout` 和 `lock_wait_timeout` 为 1 秒，分别管行锁和元数据锁）加
+    `assert_contends`（必须是可重试的 `LockTimeout`，成功也算失败）。SQLite 在 `BEGIN IMMEDIATE` 处竞争，用
+    这一对断言。事务级的 `SET LOCAL` 留在测试里。
+  - `tests/lock_wait.rs`（测试集 `lock-wait`）在 PostgreSQL/MySQL 上验证探针，SQLite 部分在模块单元测试里。
 - 领域 store 的 D1 交错测试用 `clock::LockAwareClock`（`test-support`）：锁被另一个事务持有时读到 `while_held`、释放后读到
   `after`，并统计释放前的读取次数；store 应在锁之后读，所以释放前读取为 0、记录的是 `after`。
 

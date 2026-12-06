@@ -135,6 +135,7 @@ runtime-component = [
 # Never a database TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
+aster_forge_logging.workspace = true
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_tasks = { workspace = true, optional = true }
 # `TlsNotCompiled` in every build; a provider only through the rustls features.
@@ -152,7 +153,7 @@ serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
-tracing.workspace = true
+# `std`: errors are logged as `&dyn std::error::Error` (#307).
 utoipa = { workspace = true, optional = true }
 
 [lints]
@@ -164,7 +165,8 @@ workspace = true
 aster_forge_db = { workspace = true, features = ["test-support"] }
 # The backends the tests run on, selected as a product does (#293).
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
-aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
+aster_forge_logging = { workspace = true, features = ["test-support"] }
+aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 # Tests read the system time directly; the library reads only an injected `Clock`.
 chrono = { workspace = true, features = ["clock"] }

@@ -48,7 +48,6 @@ pub(crate) enum Admission {
 
 /// Why the budget gave no decision. The attempt is not admitted and the store is not touched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum SecondFactorBudgetError {
     /// The cache's bucket map is full of live buckets (see `GcraRefusal::CapacityExhausted`).
     #[error("the second-factor budget refused the attempt: the bucket map is full")]

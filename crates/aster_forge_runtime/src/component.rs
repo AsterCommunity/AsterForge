@@ -16,14 +16,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use crate::shutdown::run_shutdown_phase;
+use crate::shutdown::{log_shutdown_phase_status, run_shutdown_phase};
 use crate::{
     HealthCheckDescriptor, HealthCheckOptions, HealthCheckRegistry, HealthCheckScope,
-    HealthComponentReport, ShutdownPhaseReport, ShutdownPhaseStatus, ShutdownReport,
-    StartupCoordinator, StartupPhaseFailurePolicy, StartupReport, SystemHealthReport,
+    HealthComponentReport, PhaseError, ShutdownPhaseReport, ShutdownReport, StartupCoordinator,
+    StartupPhaseFailurePolicy, StartupReport, SystemHealthReport,
 };
 
-type RuntimeShutdownFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+type RuntimeShutdownFuture = Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>>;
 type RuntimeShutdownPhaseFn = dyn FnMut() -> RuntimeShutdownFuture + Send;
 
 /// Product-owned runtime component bundle.
@@ -244,7 +244,7 @@ impl RuntimeComponentRegistry {
     ) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.component(component_name)
             .kind(kind)
@@ -277,7 +277,7 @@ impl RuntimeComponentRegistry {
     ) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.component(component_name)
             .kind(kind)
@@ -298,7 +298,7 @@ impl RuntimeComponentRegistry {
     where
         T: Send + 'static,
         F: FnOnce(T) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.component(component_name)
             .kind(kind)
@@ -448,34 +448,11 @@ impl RuntimeComponentRegistry {
         let mut reports = Vec::with_capacity(self.shutdown.len());
         for index in self.shutdown_order() {
             let registered = &mut self.shutdown[index];
-            tracing::info!(phase = registered.phase_name, "starting shutdown phase");
+            aster_forge_logging::info!(phase = registered.phase_name, "starting shutdown phase");
             let started_at = std::time::Instant::now();
             let status = run_shutdown_phase(registered.timeout, &mut registered.phase).await;
             let duration = started_at.elapsed();
-            match &status {
-                ShutdownPhaseStatus::Succeeded => {
-                    tracing::info!(
-                        phase = registered.phase_name,
-                        ?duration,
-                        "shutdown phase completed"
-                    );
-                }
-                ShutdownPhaseStatus::Failed(error) => {
-                    tracing::error!(
-                        phase = registered.phase_name,
-                        ?duration,
-                        %error,
-                        "shutdown phase failed"
-                    );
-                }
-                ShutdownPhaseStatus::TimedOut => {
-                    tracing::error!(
-                        phase = registered.phase_name,
-                        ?duration,
-                        "shutdown phase timed out"
-                    );
-                }
-            }
+            log_shutdown_phase_status(registered.phase_name, duration, &status);
             reports.push(ShutdownPhaseReport {
                 name: registered.phase_name,
                 status,
@@ -529,7 +506,7 @@ impl RuntimeComponentRegistry {
             return;
         }
         if !visiting.insert(component_name) {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 component = component_name,
                 "runtime component dependency cycle detected during shutdown ordering"
             );
@@ -612,7 +589,7 @@ impl RuntimeComponentBuilder<'_> {
     ) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.registry
             .startup
@@ -675,13 +652,13 @@ impl RuntimeComponentBuilder<'_> {
     ) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         let component_name = self.descriptor_mut().name;
         if self.registry.shutdown.iter().any(|registered| {
             registered.component_name == component_name && registered.phase_name == phase_name
         }) {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 component = component_name,
                 phase = phase_name,
                 "duplicate shutdown phase registration"
@@ -717,7 +694,7 @@ impl RuntimeComponentBuilder<'_> {
     where
         T: Send + 'static,
         F: FnOnce(T) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         let mut value = Some(value);
         let mut phase = Some(phase);
@@ -852,7 +829,7 @@ mod tests {
                     let order = Arc::clone(&order);
                     async move {
                         order.lock().unwrap().push("database");
-                        Err("close failed".to_string())
+                        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))?
                     }
                 }
             });
@@ -871,10 +848,14 @@ mod tests {
 
         assert_eq!(order.lock().unwrap().as_slice(), ["tasks", "database"]);
         assert!(report.has_failures());
-        assert_eq!(report.phases[0].status, ShutdownPhaseStatus::Succeeded);
+        assert!(report.phases[0].status.is_success());
+        let ShutdownPhaseStatus::Failed(error) = &report.phases[1].status else {
+            panic!("database close should fail");
+        };
+        let error = error.downcast_ref::<std::io::Error>();
         assert_eq!(
-            report.phases[1].status,
-            ShutdownPhaseStatus::Failed("close failed".to_string())
+            error.map(std::io::Error::kind),
+            Some(std::io::ErrorKind::BrokenPipe)
         );
         assert_eq!(
             registry
@@ -1057,33 +1038,13 @@ mod tests {
         );
     }
 
-    #[derive(Clone)]
-    struct SharedLogBuffer(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for SharedLogBuffer {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
     #[tokio::test]
     async fn duplicate_shutdown_phase_registration_warns_and_still_runs_both() {
         let order = Arc::new(Mutex::new(Vec::new()));
-        let buffer = SharedLogBuffer(Arc::new(Mutex::new(Vec::new())));
-        let writer = buffer.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(move || writer.clone())
-            .with_ansi(false)
-            .without_time()
-            .finish();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
 
         let mut registry = RuntimeComponentRegistry::new();
-        tracing::subscriber::with_default(subscriber, || {
+        logs.capture(|| {
             let mut component = registry.component("audit");
             for run in [1_u8, 2] {
                 component.shutdown("audit_flush", None, {
@@ -1099,8 +1060,7 @@ mod tests {
             }
         });
 
-        let logs = String::from_utf8(buffer.0.lock().unwrap().clone())
-            .expect("log output should be valid UTF-8");
+        let logs = logs.text();
         assert!(
             logs.contains("duplicate shutdown phase registration"),
             "expected duplicate registration warning, got: {logs}"

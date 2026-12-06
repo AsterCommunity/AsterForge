@@ -28,7 +28,6 @@ impl std::fmt::Display for CooldownField {
 ///
 /// A running cooldown is never an error: it is [`super::CooldownDecision::CoolingDown`].
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum CooldownStoreError {
     /// A request value was refused; nothing was written.
     #[error("{field} {problem}")]

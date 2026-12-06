@@ -83,11 +83,13 @@ async fn lent_statements_roll_back_with_the_owner() {
 
     let error = with_transaction(&db, async |txn| {
         insert_in(&TransactionRef::new(txn), 1).await?;
-        Err::<(), _>(DbError::database_operation("the owner rolls back"))
+        Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(
+            "the owner rolls back".to_owned(),
+        )))
     })
     .await
     .expect_err("rolled back");
 
-    assert!(matches!(error, DbError::DatabaseOperation(_)), "{error:?}");
+    assert!(matches!(error, DbError::Driver(_)), "{error:?}");
     assert_eq!(ids(&db).await, Vec::<i64>::new());
 }

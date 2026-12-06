@@ -711,7 +711,7 @@ async fn gcra_permission_errors_are_command_errors_and_refused_checks_stop_the_l
             Err(GcraStartupError::RedisCheckRefused {
                 command: "INFO server",
                 error,
-            }) => assert!(error.contains("no permissions"), "{error}"),
+            }) => assert_refused_without_echo(&error),
             Err(other) => panic!("an ACL-denied INFO must refuse the limiter, got {other:?}"),
             Ok(_) => panic!("an ACL-denied INFO must refuse the limiter"),
         }
@@ -820,12 +820,15 @@ async fn the_redis_eviction_setting_is_checked_against_a_real_redis() {
     .await
     {
         Err(error @ GcraStartupError::RedisEvictionUnsafe { .. }) => {
-            assert_eq!(
-                error,
-                GcraStartupError::RedisEvictionUnsafe {
-                    maxmemory: 64 * 1024 * 1024,
-                    policy: "allkeys-lru".to_string()
-                }
+            assert!(
+                matches!(
+                    &error,
+                    GcraStartupError::RedisEvictionUnsafe {
+                        maxmemory: 67_108_864,
+                        policy,
+                    } if policy == "allkeys-lru"
+                ),
+                "{error:?}"
             );
             assert!(
                 error
@@ -838,7 +841,7 @@ async fn the_redis_eviction_setting_is_checked_against_a_real_redis() {
         Ok(_) => panic!("the default must refuse an evicting Redis"),
     }
 
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let accepted = logs
         .capture_future(GcraLimiter::new(
             std::sync::Arc::clone(&cache),
@@ -877,7 +880,7 @@ async fn an_acl_denying_info_memory_stops_only_require_no_eviction() {
             .expect("Redis cache should connect"),
     );
 
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let accepted = logs
         .capture_future(GcraLimiter::new(
             std::sync::Arc::clone(&cache),
@@ -897,7 +900,7 @@ async fn an_acl_denying_info_memory_stops_only_require_no_eviction() {
         Err(GcraStartupError::RedisCheckRefused {
             command: "INFO memory",
             error,
-        }) => assert!(error.contains("no permissions"), "{error}"),
+        }) => assert_refused_without_echo(&error),
         Err(other) => panic!("require_no_eviction must refuse to start, got {other:?}"),
         Ok(_) => panic!("require_no_eviction must not start without INFO memory"),
     }
@@ -942,4 +945,21 @@ async fn a_refused_pexpireat_still_leaves_an_expiring_bucket() {
         "the written bucket still expires: {ttl}"
     );
     drop_acl_user(&mut conn, &user).await;
+}
+
+/// Redis refused an `INFO` with `NOPERM`: the limiter's error carries the driver error as a
+/// source that names only the kind and code, never Redis's reply.
+fn assert_refused_without_echo(error: &aster_forge_redis::RedisDriverError) {
+    assert_eq!(
+        error.kind(),
+        redis::ErrorKind::Server(redis::ServerErrorKind::NoPerm)
+    );
+    assert!(!error.is_unavailable());
+    assert!(
+        error.redis_error().to_string().contains("no permissions"),
+        "{:?}",
+        error.redis_error()
+    );
+    let text = format!("{error} {error:?}");
+    assert!(!text.contains("no permissions"), "{text}");
 }

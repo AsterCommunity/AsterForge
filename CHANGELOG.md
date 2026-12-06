@@ -49,6 +49,90 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **A lost connection is `DatabaseErrorKind::ConnectionLost` (breaking, #288)** — `database_error_kind`
+  returned `None` for every driver error that was not a database error, so a socket the server
+  closed (`expected to read 4 bytes, got 0 bytes at EOF`) and a terminated `PostgreSQL` backend
+  (`57P01`) were unclassified, and the audit writer dropped the batch it was flushing during a
+  database restart or failover as a permanent failure. The new kind covers the driver's I/O errors
+  by `std::io::Error::kind()` alone (`UnexpectedEof`, `ConnectionReset`, `ConnectionAborted`,
+  `BrokenPipe`, `NotConnected`), `PostgreSQL` SQLSTATEs `57P01`, `57P02` and `57P03`, and `MySQL`
+  `1053` (server shutdown) and `4031` (disconnected after `wait_timeout`); each `MySQL` number is
+  triggered for real in `aster_forge_db`'s new test set `connection-lost`. It is not a transient
+  locking conflict and `DbError::is_retryable()` stays `false` for it: the statement in flight may
+  have run, so `with_retry` must not replay a non-idempotent autocommit write. A `COMMIT` whose
+  answer is lost stays `DbError::CommitOutcomeUnknown` with the kind `ConnectionLost` on both
+  backends (measured on `MySQL`). Only when a `PostgreSQL` session ended before the commit does
+  `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
+  failure is known, with this kind. Products whose `match` on
+  `DatabaseErrorKind` is exhaustive add the arm.
+- **The audit writer retries a lost connection (#288)** — `AuditWriter` classifies a
+  `ConnectionLost` batch failure as `WriteFailureClass::Retryable`: every entry carries its
+  idempotency key, so the replay stores what the lost statement did not and finds what it did. A
+  lost `COMMIT` stays `UnknownCommit`.
+- **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
+  `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
+  `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
+  contender, and panics with `LockEvidence` if the contender finishes first or never waits),
+  `LockEvidence::capture`, `short_lock_waits` (`SQLite` `busy_timeout` 50 ms, `PostgreSQL`
+  `lock_timeout` 50 ms, `MySQL` both `innodb_lock_wait_timeout` and `lock_wait_timeout` 1 s) and
+  `assert_contends` (a retryable `LockTimeout`; a success fails). On `MySQL` it reads only
+  `performance_schema.data_lock_waits` and pending `metadata_locks` by thread: the hand-written
+  probes it replaces in config, runtime, tasks, auth and external_auth read
+  `information_schema.innodb_trx` or counted waiters per database, and `InnoDB`'s cache behind
+  `innodb_trx` never showed a wait that started after the first 20 ms poll (the CI flake of
+  #270). runtime's and tasks' short waits set only `lock_wait_timeout`, so a row lock waited
+  50 s. `scripts/ci/check-lock-wait-views.py` (in "Format and workspace policies") refuses
+  `innodb_trx`, `innodb_lock_waits` and `data_lock_waits` in any other `.rs` file. New test set
+  `lock-wait`.
+- **`aster_forge_logging` is the L0 logging facade (breaking, #295)** — the crate moves to L0 and
+  no longer depends on `aster_forge_config`; `tracing` stays its internal event bus and is not
+  re-exported.
+  - API: the level macros `error!`, `warn!`, `info!`, `debug!` and `trace!` (fields
+    `name = value`, `name = %display`, `name = ?debug` or the shorthand `name`, `%name`, `?name`,
+    then a required string-literal message), `span!`, `record!`, `enabled!`, `Span`,
+    `Instrument` (`instrument`, `in_current_span`, `with_current_dispatch`), the redacting
+    `Sensitive<T>` (no `Display`, no `Hash`, not a field value) and the shared field names in
+    `fields`. A field name on `fields::DENIED` (raw identifiers included, so `r#token` is refused
+    like `token`; `message` too, as it is the event body) and a message with `{` or `}` fail to
+    compile; a disabled level evaluates no field, and a disabled `span!` returns `Span::none()`
+    without evaluating its fields even before the first dispatcher is installed with
+    `tracing/log` on.
+  - `LoggingConfig` changes shape: `level` is a `LevelFilter` enum, per-module levels move to
+    `targets`, and `format`, `file`, `enable_rotation` and `max_backups` are replaced by
+    `outputs`, a list of `{ kind = "console", format }`, `{ kind = "file", path, format,
+    rotation, retention }` and `{ kind = "log" }`. Unknown keys are refused, so a section in the
+    old shape fails at load. `LoggingConfig::validate()` returns `LoggingConfigError`;
+    `aster_forge_config`'s new `logging` feature implements `ValidatableConfig` with it, and the
+    implementation in `aster_forge_logging` is gone.
+  - `init_logging(&config) -> LoggingInitResult` is replaced by
+    `Logging::from_config(&config).init() -> Result<LoggingGuard, LoggingInitError>`, with no
+    alias. Startup now fails where it used to warn: an unopenable log file (no stdout fallback),
+    an invalid `RUST_LOG`, and an already-installed subscriber or `log` logger.
+    `LoggingInitResult::warning` is removed; a valid `RUST_LOG` replaces `level` and `targets`
+    and is reported once at INFO after start.
+  - Filters use `target=level` semantics only, in config and in `RUST_LOG`: no span or field
+    directives and no regular expressions.
+  - File retention deletes only files named exactly `<stem>.<date>.<ext>` with a date valid for
+    the rotation, oldest first, and never the file the output has open, even after the clock
+    steps back behind newer files; tracing-appender's own pruning, which also matched neighbours
+    such as `aster.backup.log`, is off. Forge rotates the files itself, with the same names
+    tracing-appender's rolling appender gave them: when the next period's file cannot be opened,
+    the output keeps writing the current file, reports it on stderr once per failing period,
+    retries on later writes and prunes nothing until the rotation succeeds. A dated file that is
+    a symbolic link is refused, as retention could not tell it from its target.
+  - `validate()` allows at most one output of each kind (console, file, log): a second file
+    output is refused with `DuplicateOutput`, like a second console. A file name ending in `.` is
+    refused (`FilePath`).
+  - Outputs are cargo features: `fmt` (default: text or JSON to stdout or a rotating file) and
+    `log` (forwards each event with its span scope to a `log::Log`; `LogTarget::Logger` for a
+    logger handed over, `LogTarget::Installed` for one installed globally, such as `fast_log`).
+    `log`-only crates are bridged with `tracing-log`. Forge crates depend with
+    `default-features = false`.
+  - The new `test-support` feature provides `test_support::CapturedLogs`, scoped capture with
+    structured events.
+  - The workspace `tracing-subscriber` dependency no longer enables features; crates name the
+    ones they use. `templates/aster-service-actix` uses the new section and `init`.
+
 - **One wall clock for Forge (breaking, #219)** — `aster_forge_utils::time` holds the one
   `Clock` trait (`fn now(&self) -> chrono::DateTime<Utc>`), `SystemClock` and, behind the new
   test-only feature `test-support`, `ManualClock` (`new`/`set`/`advance`; a negative `advance`
@@ -420,8 +504,8 @@ cutover: stop old instances before the new one migrates. (#139)
   entry for a new column on an existing Forge table, next to `CreateForgeTable`, with its DDL
   frozen in the entry's module. Only expand steps can be written: `AddedColumn::nullable(name,
   type)` and `AddedColumn::with_default(name, type, constant)` (`NOT NULL DEFAULT`, which an old
-  writer's insert falls back to), and the non-unique `AddedIndex::new(name, columns)`; there is no
-  unique, primary-key, auto-increment, drop, rename or retype form. Each column is added only
+  writer's insert falls back to), and non-unique `ForgeIndex`es (a unique one fails the build);
+  there is no unique, primary-key, auto-increment, drop, rename or retype form. Each column is added only
   when `has_column` is false and each index only when `has_index` is false, so a rerun after an
   interrupted first run completes the entry. `ddl::timestamp_type` and `ddl::binary_key_type`
   give the backend's type for an added column. `test_support::assert_expand_only` checks the
@@ -803,9 +887,15 @@ cutover: stop old instances before the new one migrates. (#139)
     `AUTO_INCREMENT` ids of 0 on MySQL (a statement-scoped
     `NO_AUTO_VALUE_ON_ZERO`), drops the legacy table last, and is idempotent
     (`NoLegacyTable`, `Imported { inserted, already_present }`). Column names
-    are compared exactly on PostgreSQL, so a quoted case variant of an
-    expected column is refused as unexpected rather than dropped with the
-    table.
+    are compared as the backend compares quoted identifiers, in every check
+    (the legacy table's columns, derived-column lookups): exactly on
+    PostgreSQL, so a quoted case variant of an expected column is refused as
+    unexpected rather than dropped with the table, and without ASCII case on
+    SQLite and MySQL, so an upper-case configured name maps its lower-case
+    column. A source whose name starts with `aster_forge_` (in any case, on
+    every backend) is a Forge table and refused with `ForgeTable` by `run`
+    and `discard` before anything changes, since dropping it would drop a
+    Forge table (#287).
   - `.discard(manager)` drops short-lived state (leases, login flows, pending
     tokens) without importing it.
   The module is marked `TODO(v1.0.0)`: it is deleted once AsterDrive (0.9.0
@@ -1008,6 +1098,392 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Every Forge crate logs through `aster_forge_logging` (breaking, #295)** — the L0 facade from
+  #295's first part is now the only logging API in Forge; no crate but `aster_forge_logging`
+  depends on `tracing`, `tracing-subscriber` or `log`.
+  - alloc, auth, cache, config, db, db_migration, events, external_auth, mail, metrics,
+    middleware, runtime, tasks and utils call its level macros, `span!` and `Instrument` instead
+    of `tracing`'s, and depend on it with `default-features = false` (alloc and auth keep it
+    optional behind `jemalloc-stats`, `login-backoff` and `mfa`). The L0 same-layer edges
+    `utils`, `alloc`, `db` and `db_migration → logging` are registered in RFC 0001.
+  - Values leave log messages and become fields (`ttl_secs`, `panic_message`, `task`), dotted
+    field names become flat ones (`task.name` → `task`), and fields on the redaction denylist are
+    renamed or removed. Leaks fixed: the request span of `aster_forge_middleware`'s actix and
+    axum request-id middleware records the matched route pattern as `route` (`"unmatched"`
+    without one) instead of the raw `path`, which can carry tokens; `SmtpMailSender` and
+    `send_rendered` no longer log the recipient, sender or subject; config's runtime readers
+    (`read_positive_u64` and the others) no longer log the refused raw value. Renamed: utils'
+    temp-file cleanup `path` → `temp_path` / `temp_dir`, generated secrets' `path` →
+    `config_file`.
+  - Every error is logged as `error = &e as &dyn std::error::Error` (#307 R6), so all outputs
+    carry its cause chain: the JSON output adds `"<field>.sources": [..]`, nearest cause first,
+    and otherwise writes the object tracing-subscriber's `json()` writes; the text output, the
+    `log` output and the test capture render `<field>.sources=[..]` in the value. Only mail's
+    product deliver error, which is `Display`-only and may hold personal data, stays escaped
+    at debug level. To log with the chain, these generic errors are now bounded
+    `std::error::Error + 'static`: `aster_forge_mail::dispatch_mail_outbox`, `retry_mark_sent`
+    and `MailOutboxStore::dispatch_due`'s `E`; `aster_forge_events::EventSubscriptionSource::Error`,
+    `aster_forge_runtime::RuntimeLeaseStore::Error` and
+    `aster_forge_tasks::ScheduledTaskStore::Error` (also `Send + Sync`); and
+    `aster_forge_runtime::run_required_startup_phase`'s `E`. `aster_forge_alloc`'s
+    `jemalloc-stats` enables `tikv-jemalloc-ctl/use_std` for the same reason.
+  - `aster_forge_test::logs` and its `logs` feature are removed, with no alias: capture with
+    `aster_forge_logging::test_support::CapturedLogs::new()` (feature `test-support`, in
+    dev-dependencies). Its `text()` is one line per event, `LEVEL target span{..}: message
+    field=value`, with string fields unquoted; `events()` gives the structured fields.
+  - `aster_forge_config` loses its `logging` feature: config logs through `aster_forge_logging`
+    anyway, so `ValidatableConfig` for `LoggingConfig` is always implemented.
+  - `aster_forge_logging`'s own errors no longer echo input (#307 R2, R3):
+    `LoggingConfigError::Target { target }` → `InvalidTarget { position, problem:
+    ModulePathProblem }`, `RustLogError::Directive { directive }` → `InvalidDirective { position,
+    problem: DirectiveProblem }` (1-based positions), and `LoggingInitError::File`'s text is
+    "cannot open the log file", its path a field and the io error its source.
+  - Enforcement: `scripts/ci/check-logging-deps.py` (Rust CI, "Format and workspace policies")
+    refuses a direct `tracing`, `tracing-subscriber`, `log` or other `tracing-*` dependency
+    outside `aster_forge_logging` (dev-dependencies included), a logging output or
+    `test-support` selected outside dev-dependencies, `tracing/log-always` anywhere, and
+    `aster_forge_logging::__` in any other source; `clippy.toml` gains a Forge-local
+    `disallowed-macros` list of the `tracing` and `log` macros (not `tracing::event`, `span`
+    and `enabled`, which the facade expands to and clippy would flag at every caller); the
+    workspace denies `print_stdout`, `print_stderr` and `dbg_macro`.
+  - Product adoption: drop `logging` from `aster_forge_config`'s features (Cargo refuses an
+    unknown feature); replace `aster_forge_test::logs::CapturedLogs::default()` with
+    `aster_forge_logging::test_support::CapturedLogs::new()` and update text assertions to its
+    format (unquoted strings; `span{..}:` after the target); implement `std::error::Error` for
+    the error types passed to the APIs above. Forge's clippy configuration does not reach
+    products; the recommended shape, which `templates/aster-service-actix` now follows, is to
+    log only through `aster_forge_logging`'s macros and drop the product's own `tracing`
+    dependency, then adopt the same `disallowed-macros` entries and print lints (to be
+    distributed through aster-automation's shared clippy contract).
+
+- **`aster_forge_external_auth`: typed errors without message strings; invalid stored provider
+  options fail (breaking, #307)** — every `ExternalAuthError` variant carried rendered text, which
+  included provider replies and reqwest errors (whose text names the request URL; QQ's carries the
+  access token). Now:
+  - `ExternalAuthError` variants: `InvalidInput { field: &'static str, problem }` (a refused
+    provider setting or submitted value), `DriverNotRegistered { kind }`,
+    `DriverAlreadyRegistered { kind }`, `DriverDescriptorMismatch { kind, described }`,
+    `ProtocolMismatch { kind, configured, expected }`, `Provider(ProviderFailure)`,
+    `InvalidStored { field: &'static str, problem }` (missing or malformed flow state, provider
+    options or allowed domains), `HttpClient(HttpClientBuildError)` (features `oauth2`/`oidc`) and
+    `Tls`. `Validation`, `Config`, `InvalidCredentials`, `State` and `Internal` are removed, with
+    their constructors (`validation_error`, `config_error`, `auth_invalid_credentials`,
+    `state_error`, `internal_error`, and the compatibility constructor `database_operation`), the
+    `MapExternalAuthErr` trait and `From<ValidationError>` (unused; it flattened the kind and
+    field). `Display` is fixed text with code-chosen field names, kinds, protocols and HTTP
+    status codes only.
+  - `ExternalAuthFieldProblem` is now always available (no longer behind `store`), is shared by
+    `InvalidInput`, `InvalidStored` and `ExternalAuthStoreError::InvalidEntry`, and gains the
+    URL, key, domain, path, Microsoft and JSON problems; no longer `#[non_exhaustive]`.
+  - `ProviderFailure` (new): the step (`ProviderStep`: discovery, JWKS, token exchange, ID token,
+    userinfo, emails, openid), the problem (`ProviderProblem`, with the HTTP status and the RFC
+    6749 `OAuth2ErrorCode`), and, behind never-log accessors, the provider's sanitized reply
+    (`reply()`) and the underlying error (`raw()`). `Display` and `Debug` show only the step, the
+    problem, the status and the code; it has no `source()`. `ProviderStep::is_discovery()` says
+    whether the configuration (not the sign-in) is at fault. A driver outside Forge builds one with
+    `ProviderFailure::new(step, problem)` and `.into()`.
+  - `normalize_required_field`, `normalize_optional_claim` and `normalize_manual_endpoint_input`
+    take the field as `&'static str`.
+  - `parse_external_auth_provider_options` returns `Result`: an empty value is no options, and a
+    value that does not decode is `InvalidStored { field: "options", problem: NotJson { line,
+    column } }` instead of a warning and the default options (fail fast: a Microsoft provider
+    whose stored tenant is corrupted no longer falls back to its legacy issuer URL or to the
+    `common` tenant).
+  - `ExternalAuthStoreError` is no longer `#[non_exhaustive]`; the token response types no longer
+    derive `Debug`.
+
+  Product adoption: Drive's and Yggdrasil's `From<ExternalAuthError>` match the new variants
+  (`InvalidInput` → validation, or configuration when a stored provider setting is refused
+  during a sign-in; `Provider` → unavailable when `problem()` is `Request`, otherwise validation
+  when `step().is_discovery()` and invalid credentials for the sign-in steps; `InvalidStored` →
+  their stored-state
+  error; `Driver*` → configuration), and their tests build typed errors instead of calling the
+  removed constructors; Drive's `ProfileDriver` test double returns
+  `ProviderFailure::new(..).into()` instead of `auth_invalid_credentials`; Drive's
+  `parse_external_auth_provider_options` calls handle the `Result`; Yggdrasil's
+  `normalize_required_field`/`normalize_optional_claim` wrappers take `&'static str`.
+- **`aster_forge_http`: an oversized response body is its own error (breaking, #307)** —
+  `BufferedHttpError::ResponseBody(String)` covered both a body over the limit and an interrupted
+  stream, as text. Now `ResponseTooLarge { limit }` is the oversized body and
+  `ResponseBody(reqwest::Error)` is only a read failure (the reqwest error, without its URL, is the
+  source). `read_reqwest_body_limited(response, max_bytes)` drops its `context` and `map_error`
+  parameters and returns the typed `ResponseBodyError` (`TooLarge { limit }`, `Read`), which
+  converts into `BufferedHttpError`. `aster_forge_external_auth` classifies both paths the same
+  way: an oversized discovery, JWKS or token response is `ProviderProblem::InvalidResponse`
+  (OIDC discovery reported it as `Request` before), an interrupted one is `Request`.
+
+  Product adoption: Drive's `read_reqwest_body_limited` calls (WOPI discovery, the OSS/OBS/COS/
+  Kodo/Azure CORS helpers, COS media metadata) drop the context argument and map
+  `ResponseBodyError` with `map_err` instead of passing a `String` mapper.
+- **`aster_forge_auth` error and problem enums are exhaustive (breaking, #307)** —
+  `AccountPublicIdError`, `SecondFactorBudgetError`, `MfaFieldProblem`, `MfaStoreError`,
+  `CooldownStoreError`, `VerificationFieldProblem` and `VerificationStoreError` are no longer
+  `#[non_exhaustive]` (R7): a new variant is a breaking change, and products drop their wildcard
+  arms.
+- **`aster_forge_crypto`, `aster_forge_process`, `aster_forge_storage_core`,
+  `aster_forge_file_classification`, `aster_forge_xml`: typed errors without message strings
+  (breaking, #307)** — these errors carried rendered text (object keys, S3 endpoints, XML names
+  and the XML parser's message, which quote input), or were not `std::error::Error` at all. Now:
+  - `CryptoError`: `PasswordHash(String)` → `MalformedPasswordHash(LibraryError)` (the PHC
+    parser's error as the source), `InvalidPasswordHashParams(LibraryError)`,
+    `UnsupportedPasswordHash(UnsupportedPasswordHash)` (`Algorithm`, `Version`, `MissingSalt`,
+    `MissingOutput`, `KeyIdOrData`) and `PasswordHashing(LibraryError)`;
+    `PasswordHashPolicy(String)` → `InvalidPasswordHashPolicy { field, problem:
+    PasswordHashPolicyProblem }` (`OutOfRange { min, max }`, `BelowArgon2Minimum`,
+    `ExceedsVerificationLimit { actual, maximum }`, `Argon2Rejected`);
+    `MessageAuthentication(String)` → `MessageAuthentication(LibraryError)`. `LibraryError` is
+    `Box<dyn Error + Send + Sync>`, so the variants stay the same with every feature set. The
+    constructors `password_hash`, `password_hash_policy` and `message_authentication` are
+    removed. `MasterKeyProblem` is no longer `#[non_exhaustive]`.
+  - `ProcessFailure` implements `std::error::Error` and `Display` (fixed text; `Spawn` and `Wait`
+    keep their `io::Error` as the source). `CapturedOutput::read_error` is
+    `Option<io::ErrorKind>` instead of the error's text, like `ProcessOutcome::stdin_error`.
+  - `StorageCoreError::InvalidObjectKey(String)` → `InvalidObjectKey(ObjectKeyProblem)`
+    (`ParentSegment`, `DrivePrefix`, `NamespaceRoot`); the error is `Copy`.
+  - `S3ConfigError` implements `std::error::Error`; `InvalidEndpoint(String)` →
+    `InvalidEndpoint(S3EndpointProblem)` (`HasFragment`, `NotUri`, `MissingScheme`,
+    `NotHttpScheme`, `MissingHost`, `HasQuery`); neither shows the endpoint.
+  - `FileClassificationError` is an enum: `InvalidInput { field, problem:
+    FileClassificationProblem }` (`Empty`, `TooLong { max_chars }`, `InvalidCharacters`,
+    `TooMany { max }`, `UnknownCategory`); `new` and `message()` are removed (its `Display` reads as
+    the old messages).
+  - `XmlError` is written with `thiserror`: `Safety` is transparent, `Io` is "XML I/O failed" with
+    the `io::Error` as its source (neither repeats its source any more);
+    `InvalidXml(String)` → `InvalidXml(XmlSyntaxError)`, whose `Display` and `Debug` show only its
+    `XmlSyntaxProblem` and whose `raw()` returns the XML parser's error (never log it: it quotes
+    the document); `InvalidData(String)` → `InvalidData(XmlDataProblem)`.
+
+  Product adoption: Drive's `From<FileClassificationError>` maps `error.to_string()` instead of
+  `message()`. Yggdrasil's `From<StorageCoreError>` for `TextureStoreError` keeps working through
+  `to_string()`, and its `map_s3_config_error` maps `InvalidEndpoint(problem)` (to the problem's
+  text or a fixed message) instead of the removed message. AsterACME reads
+  `CapturedOutput::read_error` as an `io::ErrorKind` (its `Display` still prints), and can keep a
+  `ProcessFailure` as the source of its reload error instead of converting it to `io::Error`.
+- **`aster_forge_middleware`, `aster_forge_metrics`, `aster_forge_cloud_files`, `aster_forge_webdav`:
+  typed errors without message strings (breaking, #307)** — these errors carried rendered text
+  (a source-header label and limit, a config error's text, adapter context, client-sent names),
+  and the Windows CFAPI error printed its source twice. Now:
+  - `CsrfError` and `CorsMiddlewareError` hold a fixed `&'static str` message and are `Copy`;
+    `message()` returns `&'static str`. An oversized CSRF source header is reported as
+    "Origin header is too long (more than N bytes)" with `CsrfError::max_bytes()`; an invalid CSRF
+    header name or CORS `Origin` no longer carries the parser's text.
+  - `MetricError::InvalidConfiguration(String)` → `InvalidConfiguration { field: &'static str,
+    problem: MetricConfigProblem }` (the setting path and the rule, never the value); a
+    configuration or identity refused by its own `ValidatableConfig` is the new
+    `Config(Arc<ConfigCoreError>)`, with the configuration error as its source. `MetricError` no
+    longer derives `PartialEq`/`Eq` (match on the variants).
+  - `CloudFilesStoreError::new` and `LinuxNamespaceMutationStoreError::new` take a fixed
+    `&'static str` context (`context()` returns it); both errors are `Copy`.
+  - `WindowsCloudFilesError::Native` displays "a CFAPI operation failed" and keeps the Windows
+    error only as its source.
+  - `DavReportPlanError::UnknownType` and `DavExpandPropertyError::Cycle` keep the client's name,
+    namespace and href as fields but no longer print them.
+
+  Product adoption: none needed for Drive's and Yggdrasil's CSRF/CORS mappings (`message()` still
+  returns text, now `&'static str`). A product `ObservabilityConfigSource::validate` that wrapped
+  a config error as `InvalidConfiguration(error.to_string())` returns
+  `MetricError::Config(Arc::new(error))`. Product cloud-files stores pass fixed context text to
+  `CloudFilesStoreError::new`/`LinuxNamespaceMutationStoreError::new`.
+- **One Redis unavailability check; Redis errors are typed sources with fixed text (breaking,
+  #307)** — the only structured Redis classifier was private to `aster_forge_cache`, events and
+  config flattened Redis errors to `String`, and several errors printed their source twice or
+  carried Redis's own text (which can quote URL values and command arguments). Now:
+  - `aster_forge_redis::RedisDriverError` (new) holds a `redis::RedisError`. Its `Display` and
+    `Debug` show only the kind and the server's code word, it has no `source()`, and
+    `redis_error()` returns the raw error, never to be logged. `is_unavailable()` is the one
+    Redis unavailability check (the cache's former private `redis_error_indicates_unavailability`,
+    same semantics); cache, events and config use it.
+  - `RedisClientError`: `InvalidEndpoint(String)` → `InvalidEndpoint(UtilsError)` (a source,
+    `Display` "invalid Redis endpoint"); `InvalidUrl` and `Connect` hold `RedisDriverError`
+    instead of `redis::RedisError`; no longer `#[non_exhaustive]`.
+  - `CacheError`: `InvalidConfiguration(String)` → `InvalidConfiguration { field, problem:
+    CacheConfigProblem }` (`UnknownBackend`, or `BackendNotCompiled { feature }` for `redis`
+    without the feature); `RedisConnection(String)` and `From<redis::RedisError>` are removed
+    (nothing produced them); `RedisHealthCheck(String)` → `RedisHealthCheck(RedisDriverError)`
+    (feature `redis`); `RedisClient` no longer prints its source.
+  - `GcraStartupError`: `RedisCheckRefused` and `RedisUnavailable` hold `error:
+    RedisDriverError` (a source, feature `redis`) instead of text; a timed-out startup `INFO` is
+    the new `RedisTimedOut { command, timeout_ms }` instead of `RedisUnavailable` with
+    "timed out" text; no longer `PartialEq`, `Eq` or `#[non_exhaustive]` (match it instead).
+  - `RedisEventBusError`: `Publish(String)` and `Subscribe(String)` →
+    `Publish(RedisDriverError)` and `Subscribe(RedisDriverError)`; `Open` no longer prints its
+    source.
+  - `ConfigCoreError::Notification(String)` → `Notification(ConfigNotificationError)`, with
+    `Display` "config notification failed"; `ConfigNotificationError` (new) passes the
+    transport's error through: `Channel(broadcast::error::RecvError)` or, with `redis-pubsub`,
+    `Redis(RedisEventBusError)`. `ConfigCoreError::notification(message)` is removed: a test
+    notifier fails with `ConfigNotificationError::Channel(RecvError::Closed).into()`.
+  - Log lines for these errors (cache command errors and circuit openings, the startup fallback
+    to memory, the GCRA `INFO memory` warning) record `error = &e as &dyn Error` and no longer
+    contain Redis's reply text.
+
+  Product adoption: Drive's and Yggdrasil's `ConfigCoreError::Notification(message)` mapping
+  arms take the typed error (map it without its text); Drive's test notifier and its fake
+  `CacheError::RedisHealthCheck("…")` build typed errors; anything that matched on the removed
+  text uses `RedisDriverError::is_unavailable()` or the variants.
+- **`aster_forge_mail`: typed delivery errors; permanent SMTP failures are not retried
+  (breaking, #307)** — `MailDeliveryError` no longer carries message strings, and no longer
+  derives `PartialEq`/`Eq` (it stays `Clone`). Its variants are `NotConfigured(MailSettingsProblem)`
+  (`Missing`, `PartialCredentials`), `InvalidAddress { role: MailAddressRole, source:
+  AddressError }`, `Message(Arc<lettre::error::Error>)`, `Smtp(SmtpFailure)`, `TimedOut {
+  timeout: MailSendTimeout }`, `Tls(TlsNotCompiled)`, `ClaimEnded` and `NotSent`; `Config`,
+  `Delivery`, `Internal` and `InvalidMessage` are removed (a poisoned `MemoryMailSender` now
+  recovers instead of failing). `Display` is fixed text with at most an SMTP reply code or the
+  timeout in milliseconds: never server text, an address or a subject. `SmtpFailure` keeps
+  lettre's error inside: `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
+  Timeout, Tls, Protocol, Connection}`, from lettre's reply code and flags, never its text;
+  530/534/535/538 are `Authentication`), `reply_code()`, and `raw()`, documented never to be
+  logged; it has no `source()`. `MailDeliveryError::is_permanent()` is the one classifier: an
+  SMTP 5yz refusal other than authentication, or an unparsable recipient.
+  `MailOutboxRetryPolicy::delivery_failure_decision(attempt_count, &MailDeliveryError)`
+  replaces the `impl AsRef<str>` form and fails a permanent failure at once; others keep the
+  backoff and the attempt budget. The dispatcher decides on the claim's own send error, which
+  `MailOutboxDelivery::send` records, not on what `deliver` returns; a `deliver` that ends
+  without sending, with `Ok(())` or its own error, is `NotSent`, and the product's error is
+  logged at debug level (escaped) instead of stored. `last_error` and `on_failed` now receive that fixed
+  description (for example `the SMTP server refused the mail permanently (reply 550)` or
+  `mail delivery timed out after 15000 ms`) instead of lettre's or the product's text; the column
+  type is unchanged. Warn and error outbox logs no longer include the recipient address, and
+  failures are logged as `error = &e as &dyn std::error::Error`. `StoredMailPayload`'s `Debug`
+  shows only its length. The retry policy moves to `outbox/retry.rs` (same public paths).
+  Migration: match the new variants (or use `to_string()`, now safe to show) in
+  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`; a custom
+  `MailSender` returns `MailDeliveryError::TimedOut` or `Smtp` instead of `Delivery(text)`.
+- **`DbErr::Conn` and `DbErr::ConnectionAcquire` are retryable connection failures (breaking,
+  #288)** — `DbError::from` mapped `sea_orm::DbErr::Conn` (connecting, or a connection the pool
+  could not hand out) and `DbErr::ConnectionAcquire` (the pool timed out or was closed) to a
+  non-retryable operation error, while the statement-level classifier retried them. No statement
+  ran, so both are now the connect stage (`DbError::Driver` at `DriverStage::Connect`, #305), for
+  which `DbError::is_retryable()` is `true`, also from `transaction::begin` and
+  `transaction::rollback`.
+- **`DbError` keeps the driver error inside a redacting `DriverError` (breaking, #305, #261)** —
+  `DbError` flattened the driver error to text in five `String` variants
+  (`DatabaseConnection`, `DatabaseOperation`, `DatabaseOperationClassified`,
+  `CommitOutcomeUnknown { message, kind }`, `NonRetryable`), so its `Display` and `Debug` printed
+  driver text (SQL fragments, the value a `MySQL` unique key rejected, connection details), the
+  13 store errors deriving `Debug` over it printed it too, and the chain ended there. A driver
+  failure is now `DbError::Driver(DriverError)` or `DbError::CommitOutcomeUnknown(DriverError)`.
+  `DriverError` holds the `sea_orm::DbErr` and the signals read from it: `stage()`
+  (`DriverStage::{Connect, Begin, Operation, Commit, Rollback, Close}`), `kind()`
+  (`database_error_kind`) and `code()` (`DriverCode::{SqlState, MySql, Sqlite, Io}`). Its
+  `Display` and `Debug` print only those, for example
+  `database operation failed (database error, mysql error 1062, unique constraint)`; `source()` is
+  `None`; `driver()` (and `into_driver()`) return the raw error and are documented "never log".
+  `DbError::from(DbErr)` is `Driver` at the operation stage. A store's inferred conflict (a key
+  taken, then its row gone) is `DbError::Inferred { kind, what }` with fixed text, replacing
+  `database_operation_classified(text, kind)`. The constructors `database_connection`,
+  `database_operation`, `database_operation_classified`, `commit_outcome_unknown` and
+  `non_retryable` are gone. Connection errors are no longer redacted by string replacement: no
+  driver text reaches `Display`, `Debug` or a log line. `DatabaseErrorKind` implements
+  `Display`. Products rewrite their `From<DbError>` by variant (Drive and Yggdrasil
+  `src/errors.rs`) and read classification through `is_retryable()`,
+  `database_error_kind()` and `commit_outcome_is_unknown()`, never the text.
+- **Typed database configuration refusals (breaking, #305)** — `DatabaseConfig::validate`,
+  `DatabaseConfigInput::{validate, resolve}` and `Database::open` returned
+  `DbError::NonRetryable(text)` for an empty URL, a base URL that cannot take the credentials and
+  a zero `pool_size`. They return `DbError::Config(DbConfigProblem::{EmptyUrl, BaseUrl,
+  ZeroPoolSize})`; `BaseUrl`'s source says why without echoing the URL. A second
+  `DbHandles::attach_reader` is `DbError::ReaderAlreadyAttached`.
+- **One retry API (breaking, #305)** — `with_sea_orm_retry`, `with_sea_orm_retry_timeout` and
+  `is_retryable_sea_orm_error` (over `DbErr`) disagreed with `with_retry` (over `DbError`) and are
+  removed, and so is `DbError::RetryExhausted`. `retry::with_retry(operation, &config,
+  attempt_timeout, attempt)` retries exactly what `DbError::is_retryable()` allows; an attempt
+  that runs past `attempt_timeout` is retried, and the last one ends in the typed
+  `DbError::Timeout { operation, attempt_timeout }` instead of `DbErr::Custom` text. The budget
+  spent returns the last attempt's error.
+- **Typed migration lock errors (breaking, #305)** — `with_migration_lock` returned `DbErr`,
+  with its refusals and `MySQL`'s lock timeout as `DbErr::Custom` text. It returns
+  `MigrationLockError`: `InvalidOptions(MigrationLockOptionsProblem::{NamespaceLength,
+  NamespaceContainsNul, MysqlTimeoutOutOfRange})`, `UnsupportedBackend { backend }`, `Timeout`
+  (another instance held the lock for the whole wait: `MySQL`'s `GET_LOCK`, or `SQLite`'s
+  `BEGIN IMMEDIATE` for the busy timeout), `NotHeld`, `UnexpectedResult { step }`,
+  `Database(DriverError)` and `Migration(DriverError)` (the callback's error). When the callback
+  and the `MySQL` lock release both fail, the callback's error is returned and the release error
+  logged (closing the session releases the lock) instead of one concatenated text.
+  `ForgeMigrationsError::{History, ForgeEntries, ProductMigrations}` wrap a `DriverError` and
+  `Lock` a `MigrationLockError`, and no variant repeats its source in `Display` any more, so a
+  product can say "another instance holds the migration lock"
+  (`ForgeMigrationsError::Lock(MigrationLockError::Timeout)`). The migration's own message (a
+  failed statement's error, a product migration's `DbErr`, a refused legacy import) is in neither
+  error's `Display` or `Debug`; `ForgeMigrationsError::operator_detail()` and
+  `MigrationLockError::operator_detail()` return the new shared
+  `aster_forge_utils::error::OperatorDetail<'_>` (one type for every startup error that has an
+  operator view; `OperatorDetail::new(&error).revealing(reveal)` builds it), whose `Display` renders
+  the whole chain with it, for the operator at startup only (console or startup log, never a
+  client response). The template prints it to stderr when its startup migrations fail and exits
+  non-zero. `LegacyImportError::Database`
+  wraps a `DriverError`; `From<LegacyImportError> for DbErr` still hands a failed statement's
+  driver error back to the migration.
+- **Runtime phases return typed errors instead of strings (breaking, #307)** — every startup and
+  shutdown phase returned `Result<(), String>`, so each registration flattened its error with
+  `to_string()` and the `source()` chain stopped at the phase. A phase now returns
+  `Result<(), aster_forge_runtime::PhaseError>`, where `PhaseError` is
+  `Box<dyn std::error::Error + Send + Sync + 'static>`: any error converts with `?`, and the
+  runtime adds the phase name. Breaking changes:
+  - `aster_forge_runtime`: `StartupCoordinator::{required, optional, phase}`,
+    `ShutdownCoordinator::phase`, `RuntimeComponentRegistry::{component_startup,
+    component_shutdown, component_shutdown_once}`, `RuntimeComponentBuilder::{startup, shutdown,
+    shutdown_once}`, `ShutdownResourceComponent::new` and
+    `shutdown_resource_component{,_after}` take futures of `Result<(), PhaseError>`.
+    `run_optional_startup_phase` takes any `E: Into<PhaseError>` (was `E: Display`).
+  - `StartupPhaseStatus::{Failed, SkippedAfterFailure}` and `ShutdownPhaseStatus::Failed` hold
+    the phase's error as `Arc<dyn Error + Send + Sync>` (was `String`); `status.error()` returns
+    it for `downcast_ref`. A panicking phase records the new `PhasePanicked` (was the strings
+    "startup phase panicked" / "shutdown phase panicked"). New `ShutdownPhaseStatus::is_success`.
+  - `AsterRuntimeError`, `StartupPhaseStatus`, `StartupPhaseReport`, `StartupReport`,
+    `StartupPhaseOutcome`, `ShutdownPhaseStatus`, `ShutdownPhaseReport` and `ShutdownReport` no
+    longer implement `PartialEq`/`Eq`; match the variant and inspect `source()` or
+    `status.error()` instead. They stay `Clone`.
+  - `AsterRuntimeError::Startup` gains `phase` (the failed required phase) and `source`;
+    `AsterRuntimeError::Shutdown` gains `phase` (the first failed or timed-out phase) and
+    `source` (`None` on a timeout). `Display` is fixed text naming the phase; the phase's error is
+    `source()` with its original type. `ComponentGraph` no longer repeats its source in
+    `Display`.
+  - `RuntimeSignalError::Install` carries the `io::Error` as its source (was `String`), and
+    `RuntimeTempDirError::Io` no longer repeats it in `Display`.
+  - `aster_forge_audit`: `audit_component`, `shutdown_audit_component`,
+    `server_start_audit_component`, `server_shutdown_audit_component`,
+    `audit_manager_component` and `audit_component_with_writer` take futures of
+    `Result<(), PhaseError>`. The writer's phases fail with the new `AuditWriterPhaseError`
+    (`NotStartable`, `DrainTimeoutOutOfRange`, `DrainIncomplete` with counts and failure classes,
+    no record contents) instead of formatted strings.
+  - `aster_forge_mail`: `mail_outbox_component` takes a drain future of `Result<(), PhaseError>`.
+
+  Product adoption: every phase closure drops `.map_err(|e| e.to_string())` and returns its
+  error with `?` (`store.flush().await?; Ok(())`). Tests that compared statuses or runtime errors
+  with `assert_eq!` match the variant and check `status.error()` or `source()`, and log
+  `AsterRuntimeError` as `error = &e as &dyn std::error::Error` to keep the phase's cause.
+- **Forge table and index names are checked at compile time (breaking, follow-up of #287)** —
+  `aster_forge_db_migration::ForgeTableName::new` and `ForgeIndex::new` are `const fn`s that
+  assert the Forge prefix (`aster_forge_`, `idx_aster_forge_`) and PostgreSQL's 63-byte limit
+  (a table counting its `<table>_pkey`, so at most 58 bytes; an index has at least one column,
+  each within 63 bytes). `CreateForgeTable::new` and `AddForgeColumns::new` take a
+  `ForgeTableName` and a `&'static [ForgeIndex]` instead of `&str` and an index function, so a
+  bad name in an entry's `const ENTRY` is a compile error, and `AddForgeColumns::new` refuses a
+  unique index the same way. `AddedIndex`, `CreateForgeTable::index_statements` and
+  `ddl::index` are removed, with no aliases; `CreateForgeTable::indexes()` and
+  `index_statement(&ForgeIndex)` match `AddForgeColumns`. `test_support::assert_forge_identifiers`
+  now checks only what the builders produce at run time: column names, `<table>_<column>_seq`,
+  `<table>_<column>_key`, and inline indexes and foreign keys. Migration for a domain entry:
+  `CreateForgeTable::new(NAME, ForgeTableName::new(names::TABLE), create, &[ForgeIndex::new(
+  names::X_INDEX, &[names::X]).unique(), ...])`, and delete its `fn indexes()`. The DDL every
+  entry creates is unchanged.
+
+- **`aster_forge_xml::Error` is renamed `XmlError` (breaking, #307)** — the variants
+  (`Safety`, `InvalidXml`, `InvalidData`, `Io`) and their behaviour are unchanged, with no alias.
+  Products replace `aster_forge_xml::Error` (and imports such as `Error as XmlError`) with
+  `aster_forge_xml::XmlError`. The workspace now denies `clippy::error_impl_error`, so no Forge
+  error type is named `Error` again.
+- **One convention for Forge error types (#307)** — the root `AGENTS.md` section "Error types"
+  defines R1–R8: fixed lowercase `Display` text without input or driver text, typed sources that
+  `Display` does not repeat, no message `String` fields, raw driver and provider errors only
+  behind a redacting newtype with a never-log accessor, one fact-stating classifier per crate,
+  errors logged as `&dyn Error`, no `#[non_exhaustive]` on error enums before 1.0, and boxed
+  runtime phase errors. Rust CI's "Format and workspace policies" job runs the new
+  `scripts/ci/check-error-types.py` for R2, R3, R4, R6 and R7; its exception list holds the
+  154 current violations, which the follow-up PRs of #307 remove, and only shrinks. `clippy.toml`
+  disallows `anyhow::Error` and `eyre::Report` in Forge crates. No API changes beyond the
+  `XmlError` rename; products are not affected by the guard.
 - **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,
   #183)** — no behaviour change, only paths. Removed, with their replacements:
   - `aster_forge_utils::paths::temp_file_path(temp_dir, name)` →
@@ -2113,6 +2589,28 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **`aster_forge_mail` keeps the SMTP password and mail content out of `Debug` output (#307)** —
+  `MailRuntimeSettings` now writes its `Debug` by hand: `smtp_password` shows as
+  `Some(<redacted>)` when a password is set (by the same trim rule as `is_ready_for_delivery`)
+  and `None` otherwise; every other field is unchanged. `MailMessage` shows its envelope and
+  idempotency key with the subject and both bodies as `<redacted>`, `RenderedMail` shows all
+  three as `<redacted>`, and `TemplatePlaceholderSet` lists its keys with each value as
+  `<redacted>`, since rendered mail can carry one-time codes and links. No API change; only the
+  `Debug` text differs.
+
+- **Test containers of a deleted checkout are removed (breaking for `aster_forge_test`, #298)**
+  — every reusable suite container now records its checkout directory and suite in the
+  `com.astercosm.forge.test.checkout` and `com.astercosm.forge.test.suite` labels, and each
+  shared container's `start` first removes, with their anonymous volumes, the labelled
+  `aster-test-*` containers whose checkout no longer exists (one Docker list call; containers
+  without the label, checkouts that exist or can't be checked are never touched; concurrent
+  suites treat an already removed container as removed). Deleted worktrees used to leave their
+  containers running until the Docker VM ran out of memory (#288). New:
+  `TestContainerSuite::reusable_container` (name, reuse and labels for a product's own image),
+  `TestContainerSuite::checkout` and `reap::reap_orphaned_containers`. Migration: remove the
+  unlabelled containers of older versions once with the command in the `aster_forge_test`
+  documentation; until then `start` panics in a checkout that still has one, naming it, because
+  its labelled replacement needs the same name.
 - **Scheduled tasks are identified by a validated `ScheduledTaskKey` with an unambiguous id
   (breaking, #223)** — the persisted id was `format!("{namespace}:{task_name}")` over two
   unchecked strings, so `("a:b", "c")` and `("a", "b:c")` shared one row, and an over-long

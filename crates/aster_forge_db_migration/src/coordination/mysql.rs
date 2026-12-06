@@ -3,44 +3,61 @@
 
 use std::sync::Arc;
 
+use aster_forge_db::{DriverError, DriverStage};
 use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseConnection, DatabaseExecutor, DbBackend, DbErr, RuntimeErr, Statement,
 };
 
-use super::{MigrationFuture, MigrationLockOptions};
+use super::{
+    MigrationFuture, MigrationLockError, MigrationLockOptions, MigrationLockOptionsProblem,
+    MigrationLockStep, lock_session,
+};
 
 pub(super) async fn run_migration<T, F>(
     database: &DatabaseConnection,
     options: &MigrationLockOptions,
     operation: F,
-) -> Result<T, DbErr>
+) -> Result<T, MigrationLockError>
 where
     F: for<'a> FnOnce(DatabaseExecutor<'a>) -> MigrationFuture<'a, T>,
 {
     let dedicated_database = create_mysql_migration_connection(database).await?;
     acquire_mysql_lock(&dedicated_database, options).await?;
-    let operation_result = operation((&dedicated_database).into()).await;
+    let operation_result = operation((&dedicated_database).into())
+        .await
+        .map_err(|error| {
+            MigrationLockError::Migration(DriverError::new(DriverStage::Operation, error))
+        });
     let release_result = release_mysql_lock(&dedicated_database, options).await;
 
     let result = match (operation_result, release_result) {
         (Ok(value), Ok(())) => Ok(value),
-        (Err(error), Ok(())) => Err(error),
         (Ok(_), Err(release_error)) => Err(release_error),
-        (Err(operation_error), Err(release_error)) => Err(DbErr::Custom(format!(
-            "migration operation failed: {operation_error}; additionally failed to release \
-             the MySQL migration lock: {release_error}"
-        ))),
+        (Err(error), Ok(())) => Err(error),
+        // The migration's own error is the one to report; closing the session below releases
+        // the lock anyway.
+        (Err(error), Err(release_error)) => {
+            aster_forge_logging::warn!(
+                error = &release_error as &dyn std::error::Error,
+                "failed to release the MySQL migration lock after the migration failed"
+            );
+            Err(error)
+        }
     };
 
     if let Err(close_error) = dedicated_database.close().await {
-        tracing::warn!(%close_error, "failed to close dedicated MySQL migration connection");
+        let close_error = DriverError::new(DriverStage::Close, close_error);
+        aster_forge_logging::warn!(
+            close_error = &close_error as &dyn std::error::Error,
+            "failed to close dedicated MySQL migration connection"
+        );
     }
     result
 }
 
 async fn create_mysql_migration_connection(
     database: &DatabaseConnection,
-) -> Result<DatabaseConnection, DbErr> {
+) -> Result<DatabaseConnection, MigrationLockError> {
     let source_pool = database.get_mysql_connection_pool();
     let connect_options = source_pool.connect_options();
     let dedicated_pool = source_pool
@@ -55,52 +72,49 @@ async fn create_mysql_migration_connection(
         .after_release(|_, _| Box::pin(async { Ok(true) }))
         .connect_with((*connect_options).clone())
         .await
-        .map_err(|error| DbErr::Conn(RuntimeErr::SqlxError(Arc::new(error))))?;
+        .map_err(|error| DbErr::Conn(RuntimeErr::SqlxError(Arc::new(error))))
+        .map_err(lock_session(DriverStage::Connect))?;
     Ok(dedicated_pool.into())
 }
 
 async fn acquire_mysql_lock(
     connection: &DatabaseConnection,
     options: &MigrationLockOptions,
-) -> Result<(), DbErr> {
-    let timeout = i64::try_from(options.mysql_timeout_seconds).map_err(|_| {
-        DbErr::Custom("MySQL migration lock timeout exceeds signed 64-bit range".to_string())
-    })?;
+) -> Result<(), MigrationLockError> {
+    let timeout = options
+        .mysql_timeout()
+        .ok_or(MigrationLockError::InvalidOptions(
+            MigrationLockOptionsProblem::MysqlTimeoutOutOfRange,
+        ))?;
     let acquired = mysql_lock_query_result(
         connection,
         "SELECT GET_LOCK(?, ?)",
         [options.namespace.clone().into(), timeout.into()],
-        "acquire",
+        MigrationLockStep::Acquire,
     )
     .await?;
     if acquired {
         Ok(())
     } else {
-        Err(DbErr::Custom(format!(
-            "timed out after {} seconds waiting for MySQL migration lock '{}'",
-            options.mysql_timeout_seconds, options.namespace
-        )))
+        Err(MigrationLockError::Timeout)
     }
 }
 
 async fn release_mysql_lock(
     connection: &DatabaseConnection,
     options: &MigrationLockOptions,
-) -> Result<(), DbErr> {
+) -> Result<(), MigrationLockError> {
     let released = mysql_lock_query_result(
         connection,
         "SELECT RELEASE_LOCK(?)",
         [options.namespace.clone().into()],
-        "release",
+        MigrationLockStep::Release,
     )
     .await?;
     if released {
         Ok(())
     } else {
-        Err(DbErr::Custom(format!(
-            "MySQL migration lock '{}' was not owned by the migration connection",
-            options.namespace
-        )))
+        Err(MigrationLockError::NotHeld)
     }
 }
 
@@ -108,8 +122,8 @@ async fn mysql_lock_query_result<C, const N: usize>(
     connection: &C,
     sql: &str,
     values: [sea_orm_migration::sea_orm::Value; N],
-    operation: &str,
-) -> Result<bool, DbErr>
+    step: MigrationLockStep,
+) -> Result<bool, MigrationLockError>
 where
     C: ConnectionTrait,
 {
@@ -119,29 +133,20 @@ where
             sql,
             values,
         ))
-        .await?
-        .ok_or_else(|| {
-            DbErr::Custom(format!(
-                "MySQL migration lock {operation} query returned no rows"
-            ))
-        })?;
+        .await
+        .map_err(lock_session(DriverStage::Operation))?
+        .ok_or(MigrationLockError::UnexpectedResult { step })?;
 
-    if let Ok(value) = row.try_get_by_index::<Option<i64>>(0) {
-        return value.map(|value| value == 1).ok_or_else(|| {
-            DbErr::Custom(format!(
-                "MySQL migration lock {operation} query returned NULL"
-            ))
-        });
-    }
-    if let Ok(value) = row.try_get_by_index::<Option<i32>>(0) {
-        return value.map(|value| value == 1).ok_or_else(|| {
-            DbErr::Custom(format!(
-                "MySQL migration lock {operation} query returned NULL"
-            ))
-        });
-    }
-
-    Err(DbErr::Custom(format!(
-        "failed to decode MySQL migration lock {operation} result"
-    )))
+    // `GET_LOCK` and `RELEASE_LOCK` return 1, 0 or `NULL`; the driver decodes the integer as
+    // `BIGINT` or `INT` depending on the server version.
+    let value = match row.try_get_by_index::<Option<i64>>(0) {
+        Ok(value) => value,
+        Err(_) => row
+            .try_get_by_index::<Option<i32>>(0)
+            .map(|value| value.map(i64::from))
+            .map_err(|_| MigrationLockError::UnexpectedResult { step })?,
+    };
+    value
+        .map(|value| value == 1)
+        .ok_or(MigrationLockError::UnexpectedResult { step })
 }

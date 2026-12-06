@@ -139,9 +139,10 @@ impl ExternalAuthProviderConfig {
         self.issuer_url
             .as_deref()
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                ExternalAuthError::validation_error("external auth provider missing issuer_url")
-            })
+            .ok_or(ExternalAuthError::invalid(
+                "issuer_url",
+                crate::ExternalAuthFieldProblem::Empty,
+            ))
     }
 }
 

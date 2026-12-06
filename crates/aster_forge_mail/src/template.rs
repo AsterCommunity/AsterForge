@@ -10,9 +10,12 @@ use std::error::Error;
 use std::fmt;
 
 use crate::MailTemplateCode;
+use crate::redacted::Redacted;
 
 /// Rendered mail bodies produced from a template and placeholder values.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints none of them: rendered content can carry one-time codes and links.
+#[derive(Clone, PartialEq, Eq)]
 pub struct RenderedMail {
     /// Rendered message subject.
     pub subject: String,
@@ -20,6 +23,22 @@ pub struct RenderedMail {
     pub text_body: String,
     /// Rendered HTML body.
     pub html_body: String,
+}
+
+impl fmt::Debug for RenderedMail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            subject: _,
+            text_body: _,
+            html_body: _,
+        } = self;
+        formatter
+            .debug_struct("RenderedMail")
+            .field("subject", &Redacted)
+            .field("text_body", &Redacted)
+            .field("html_body", &Redacted)
+            .finish()
+    }
 }
 
 /// Variable metadata exposed to product admin UIs.
@@ -346,10 +365,35 @@ where
 }
 
 /// Placeholder values for a render pass.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` lists the placeholder keys but never their values, which can be one-time codes and
+/// links.
+#[derive(Clone, PartialEq, Eq)]
 pub struct TemplatePlaceholderSet {
     text_values: Vec<(&'static str, String)>,
     html_values: Vec<(&'static str, String)>,
+}
+
+impl fmt::Debug for TemplatePlaceholderSet {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("TemplatePlaceholderSet")
+            .field("text_values", &RedactedValues(&self.text_values))
+            .field("html_values", &RedactedValues(&self.html_values))
+            .finish()
+    }
+}
+
+/// Placeholder pairs as `{key: <redacted>, ..}`.
+struct RedactedValues<'a>(&'a [(&'static str, String)]);
+
+impl fmt::Debug for RedactedValues<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_map()
+            .entries(self.0.iter().map(|(key, _)| (key, Redacted)))
+            .finish()
+    }
 }
 
 impl TemplatePlaceholderSet {
@@ -798,6 +842,28 @@ mod tests {
     }
 
     #[test]
+    fn rendered_mail_and_placeholder_debug_hide_the_values() {
+        let placeholders = TemplatePlaceholderSet::new(
+            vec![("code", "314159".to_string())],
+            vec![("link", "https://example.com/?token=s3cr3t-link".to_string())],
+        );
+        let rendered = render_template("Code {{code}}", "<a>{{link}}</a>", &placeholders);
+        assert_eq!(
+            format!("{placeholders:?}"),
+            "TemplatePlaceholderSet { text_values: {\"code\": <redacted>}, \
+             html_values: {\"link\": <redacted>} }"
+        );
+        assert_eq!(
+            format!("{rendered:?}"),
+            "RenderedMail { subject: <redacted>, text_body: <redacted>, html_body: <redacted> }"
+        );
+        for debug in [format!("{placeholders:#?}"), format!("{rendered:#?}")] {
+            assert!(!debug.contains("314159"), "{debug}");
+            assert!(!debug.contains("s3cr3t-link"), "{debug}");
+        }
+    }
+
+    #[test]
     fn render_placeholders_keeps_unknown_and_unterminated_tokens_literal() {
         let rendered = render_placeholders(
             "Hi {{username}}, {{unknown}} and {{unterminated",
@@ -841,6 +907,10 @@ mod tests {
     }
     #[test]
     #[ignore = "controlled before/after CPU measurement"]
+    #[expect(
+        clippy::print_stdout,
+        reason = "timing probe: prints the duration for a run with --nocapture"
+    )]
     fn measure_ignored_tag_workload() {
         let html = format!(
             "{}{}{}<p>visible</p>",

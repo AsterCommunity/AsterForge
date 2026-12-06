@@ -29,10 +29,17 @@ pub fn load() -> Result<super::AppConfig> {
             )
             .build()?
             .try_deserialize::<super::AppConfig>()?;
+        // The logging section is checked as written: resolving a path against the config
+        // directory would turn `logs/` into a file path the check no longer refuses.
+        // `load_config` checks every section again after normalization.
+        config
+            .logging
+            .validate()
+            .map_err(|error| AppError::Config(error.to_string()))?;
         normalize_paths(&mut config, &path)?;
         Ok(config)
     })?;
-    tracing::info!(path = %path.display(), "loaded configuration file");
+    aster_forge_logging::info!(config_file = %path.display(), "loaded configuration file");
     Ok(loaded)
 }
 
@@ -88,16 +95,23 @@ fn normalize_paths(config: &mut super::AppConfig, config_path: &Path) -> Result<
         &config.server.temp_dir,
     )
     .map_err(|error| AppError::Config(error.to_string()))?;
-    config.logging.file = if config.logging.file.is_empty() {
-        String::new()
-    } else {
-        aster_forge_utils::paths::resolve_config_relative_path(
-            &base_dir,
-            &config_dir,
-            &config.logging.file,
-        )
-        .map_err(|error| AppError::Config(error.to_string()))?
-    };
+    for output in &mut config.logging.outputs {
+        if let aster_forge_logging::OutputConfig::File { path, .. } = output {
+            let relative = path.to_str().ok_or_else(|| {
+                AppError::Config(format!(
+                    "logging file output path `{}` is not UTF-8",
+                    path.display()
+                ))
+            })?;
+            *path = aster_forge_utils::paths::resolve_config_relative_path(
+                &base_dir,
+                &config_dir,
+                relative,
+            )
+            .map_err(|error| AppError::Config(error.to_string()))?
+            .into();
+        }
+    }
     let database_url = config
         .database
         .url

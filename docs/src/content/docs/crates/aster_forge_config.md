@@ -47,6 +47,11 @@ error[E0277]: `DatabaseConfigInput` is not a validated configuration section
           `aster_forge_db::DatabaseConfigInput` needs `aster_forge_config/db`
 ```
 
+产品的 `[logging]` 段不需要 feature：config 本身就通过 `aster_forge_logging` 记日志，所以
+`aster_forge_logging::LoggingConfig` 在每个构建里都实现了 `ValidatableConfig`（#295 L2 删掉了原来的 `logging` feature），加载时调用
+`LoggingConfig::validate()`（至少一个输出、输出的 feature 已编译、不重复、文件路径以文件名结尾、`retention` 只配合滚动、
+`targets` 的键是模块路径），见 [aster_forge_logging](/crates/aster_forge_logging/#配置)。
+
 `aster_forge_config` 提供 Aster 服务的运行时配置公共内核。它负责配置定义注册、结构化值转换、存储字符串验证、默认值 seed 记录生成、定义元数据覆盖、展示脱敏、审计字符串转换、运行时快照 reload diff，以及可选的 Redis reload pub/sub 通知。
 
 它不负责管理 API、前端配置页、翻译文案、业务 normalizer 的具体规则，也不负责把配置变更写入审计。系统配置表 `aster_forge_system_config` 也归这个 crate（feature `store` / `migrations`，见[系统配置表](#系统配置表)）；产品仓库只需要把自己的配置项注册进 Forge registry，并在产品边界绑定 registry、权限和审计语义。
@@ -289,7 +294,7 @@ let saved = aster_forge_db::transaction::with_transaction(
             saved.value_type,
             normalized.clone(),
             saved.is_sensitive,
-            |error| tracing::warn!(%error, "invalid config audit value"),
+            |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid config audit value"),
         );
         write_config_audit(txn, actor, &saved, &audit_value).await?;
         Ok(saved)
@@ -383,7 +388,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 | `UnregisteredSystemKey { key }` | `ensure_system_value_if_missing` 的 key 不在 registry 里（产品接线错误） |
 | `SensitivityOnSystemKey { key }`、`SensitivityRemoval { key }` | `upsert*` 的 `sensitivity` 被拒绝 |
 | `InvalidRegistry(ConfigCoreError)` | `ensure_defaults` 时 registry 的默认值不能通过 normalizer 或依赖校验 |
-| `Database(DbError)` | 数据库失败；驱动错误和重试分类在 `source()` 里，`Display` 不带驱动文本 |
+| `Database(DbError)` | 数据库失败；`DbError` 是 `source()`，带重试分类；`Display`、`Debug` 和整条链都不带驱动文本（#305） |
 
 ```rust
 fn map_store_error(error: aster_forge_config::SystemConfigStoreError) -> ProductError {
@@ -452,7 +457,7 @@ let value = aster_forge_config::present_config_value(
     value_type,
     stored_value,
     is_sensitive,
-    |error| tracing::warn!(%error, "invalid stored config value"),
+    |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid stored config value"),
 );
 ```
 
@@ -472,7 +477,7 @@ let audit_value = aster_forge_config::config_value_audit_string(
     value_type,
     stored_value,
     is_sensitive,
-    |error| tracing::warn!(%error, "invalid stored config value"),
+    |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid stored config value"),
 );
 ```
 
@@ -799,7 +804,7 @@ Forge 返回 `ConfigCoreError`。产品侧应该在 service/API 边界映射为�
 
 - `InvalidValue` 通常映射为 400 validation error。
 - `UnknownKey` 可以映射为 404 或 400，取决于产品 API 语义。
-- `Store` 和 `Notification` 通常是内部错误或服务不可用。
+- `Store` 和 `Notification` 通常是内部错误或服务不可用。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是原样透传的传输层错误（#307）：`Channel(RecvError)`（内存 notifier 的 broadcast 通道关闭或订阅者落后），或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::Channel(RecvError::Closed).into()`。
 - `Json` 通常是 validation error，除非发生在内部序列化路径。
 
 不要把 Forge 的错误类型直接暴露成产品公开 API contract。

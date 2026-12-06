@@ -64,20 +64,21 @@ pub enum CloudFilesStoreErrorKind {
 }
 
 /// Product-neutral store failure with adapter-owned diagnostic context.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+///
+/// The context is fixed text the adapter chose (`"missing write session"`), never a path, a
+/// key or a driver message: it appears in `Display`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("cloud-files store {kind:?}: {context}")]
 pub struct CloudFilesStoreError {
     kind: CloudFilesStoreErrorKind,
-    context: String,
+    context: &'static str,
 }
 
 impl CloudFilesStoreError {
-    /// Creates a classified persistence error.
-    pub fn new(kind: CloudFilesStoreErrorKind, context: impl Into<String>) -> Self {
-        Self {
-            kind,
-            context: context.into(),
-        }
+    /// Creates a classified persistence error with fixed context text.
+    #[must_use]
+    pub const fn new(kind: CloudFilesStoreErrorKind, context: &'static str) -> Self {
+        Self { kind, context }
     }
 
     /// Returns the stable error classification.
@@ -88,8 +89,8 @@ impl CloudFilesStoreError {
 
     /// Returns implementation diagnostic context. Product layers map user-visible text.
     #[must_use]
-    pub fn context(&self) -> &str {
-        &self.context
+    pub const fn context(&self) -> &'static str {
+        self.context
     }
 }
 

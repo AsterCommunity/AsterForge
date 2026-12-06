@@ -16,7 +16,9 @@ use crate::syntax::{
     XML_NAMESPACE_URI, map_quick_xml_error_at, split_qualified_name, validate_namespace_binding,
     validate_qualified_name,
 };
-use crate::{Error, ParseOptions, XmlSafetyError, XmlSafetyPolicy};
+use crate::{
+    ParseOptions, XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError, XmlSyntaxProblem,
+};
 
 const OWNED_VALUE_OFFSET: u64 = u64::MAX;
 
@@ -25,7 +27,7 @@ const OWNED_VALUE_OFFSET: u64 = u64::MAX;
 pub struct NodeId(NonZeroU32);
 
 impl NodeId {
-    fn from_index(index: usize) -> Result<Self, Error> {
+    fn from_index(index: usize) -> Result<Self, XmlError> {
         let value = usize_to_u32(index, "XML node index")
             .ok()
             .and_then(|index| index.checked_add(1))
@@ -43,12 +45,14 @@ impl NodeId {
 struct ScopeId(NonZeroU32);
 
 impl ScopeId {
-    fn from_index(index: usize) -> Result<Self, Error> {
+    fn from_index(index: usize) -> Result<Self, XmlError> {
         let value = usize_to_u32(index, "XML namespace scope index")
             .ok()
             .and_then(|index| index.checked_add(1))
             .and_then(NonZeroU32::new)
-            .ok_or_else(|| Error::InvalidXml("too many namespace scopes".into()))?;
+            .ok_or(XmlSyntaxError::new(XmlSyntaxProblem::TooMany {
+                what: "namespace scopes",
+            }))?;
         Ok(Self(value))
     }
 
@@ -237,7 +241,7 @@ impl<S: AsRef<[u8]>> XmlDocument<S> {
     ///
     /// Returns an error when the source violates the default safety policy, is malformed, or
     /// contains invalid XML data or encoding.
-    pub fn parse(source: S) -> Result<Self, Error> {
+    pub fn parse(source: S) -> Result<Self, XmlError> {
         Self::parse_with_options(source, &ParseOptions::default())
     }
 
@@ -247,7 +251,7 @@ impl<S: AsRef<[u8]>> XmlDocument<S> {
     ///
     /// Returns an error when `options` is invalid, the source exceeds a configured limit, or the
     /// XML is malformed or has invalid data or encoding.
-    pub fn parse_with_options(source: S, options: &ParseOptions) -> Result<Self, Error> {
+    pub fn parse_with_options(source: S, options: &ParseOptions) -> Result<Self, XmlError> {
         options.safety.validate()?;
         if source.as_ref().len() > options.safety.max_input_bytes {
             return Err(XmlSafetyError::InputTooLarge.into());
@@ -331,7 +335,7 @@ impl<S: AsRef<[u8]>> XmlDocument<S> {
     /// # Errors
     ///
     /// Returns an I/O error when the destination rejects the write.
-    pub fn write_original<W: Write>(&self, mut writer: W) -> Result<(), Error> {
+    pub fn write_original<W: Write>(&self, mut writer: W) -> Result<(), XmlError> {
         writer.write_all(self.source())?;
         Ok(())
     }
@@ -368,7 +372,7 @@ impl XmlDocument<Arc<[u8]>> {
     ///
     /// Returns an error when reading fails or the input violates the default XML safety and
     /// well-formedness contract.
-    pub fn from_reader<R: Read>(reader: R) -> Result<Self, Error> {
+    pub fn from_reader<R: Read>(reader: R) -> Result<Self, XmlError> {
         Self::from_reader_with_options(reader, &ParseOptions::default())
     }
 
@@ -381,7 +385,7 @@ impl XmlDocument<Arc<[u8]>> {
     pub fn from_reader_with_options<R: Read>(
         reader: R,
         options: &ParseOptions,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, XmlError> {
         options.safety.validate()?;
         let read_limit = options.safety.max_input_bytes.saturating_add(1);
         let read_limit = usize_to_u64(read_limit, "XML reader byte limit").unwrap_or(u64::MAX);
@@ -405,7 +409,7 @@ impl ValidatedXml {
     /// # Errors
     ///
     /// Returns an error when the bytes violate the default XML safety or well-formedness contract.
-    pub fn new(bytes: impl Into<Arc<[u8]>>) -> Result<Self, Error> {
+    pub fn new(bytes: impl Into<Arc<[u8]>>) -> Result<Self, XmlError> {
         Self::with_policy(bytes, XmlSafetyPolicy::untrusted())
     }
 
@@ -418,7 +422,7 @@ impl ValidatedXml {
     pub fn with_policy(
         bytes: impl Into<Arc<[u8]>>,
         policy: XmlSafetyPolicy,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, XmlError> {
         let source = bytes.into();
         let document =
             XmlDocument::parse_with_options(source, &ParseOptions::new().safety_policy(policy))?;
@@ -431,7 +435,7 @@ impl ValidatedXml {
     ///
     /// Returns an error when reading fails or the input violates the default XML safety or
     /// well-formedness contract.
-    pub fn from_reader<R: Read>(reader: R) -> Result<Self, Error> {
+    pub fn from_reader<R: Read>(reader: R) -> Result<Self, XmlError> {
         let document = OwnedDocument::from_reader(reader)?;
         Ok(Self(Arc::new(document)))
     }
@@ -855,7 +859,7 @@ impl<'a> DocumentBuilder<'a> {
         }
     }
 
-    fn parse(&mut self) -> Result<(), Error> {
+    fn parse(&mut self) -> Result<(), XmlError> {
         let mut reader = Reader::from_reader(self.source);
         reader.config_mut().trim_text(false);
         reader.config_mut().check_end_names = true;
@@ -885,8 +889,8 @@ impl<'a> DocumentBuilder<'a> {
                 Event::End(_) => self.end_element(event_end)?,
                 Event::Text(text) => {
                     let raw = text.as_ref();
-                    let value =
-                        unescape(raw).map_err(|error| Error::InvalidXml(error.to_string()))?;
+                    let value = unescape(raw)
+                        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
                     self.text_node(value, false)?;
                 }
                 Event::CData(text) => self.text_node(Cow::Borrowed(text.as_ref()), true)?,
@@ -907,7 +911,7 @@ impl<'a> DocumentBuilder<'a> {
                 Event::GeneralRef(reference) => {
                     let value = if let Some(character) = reference
                         .resolve_char_ref()
-                        .map_err(|error| Error::InvalidXml(error.to_string()))?
+                        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?
                     {
                         Cow::Owned(character.to_string())
                     } else {
@@ -954,7 +958,7 @@ impl<'a> DocumentBuilder<'a> {
         start: &BytesStart<'a>,
         source_start: u64,
         source_end: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<(), XmlError> {
         self.check_element()?;
         let id = self.build_element(reader, start, source_start, source_end)?;
         self.open.push(id);
@@ -967,7 +971,7 @@ impl<'a> DocumentBuilder<'a> {
         start: &BytesStart<'a>,
         source_start: u64,
         source_end: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<(), XmlError> {
         self.check_element()?;
         self.build_element(reader, start, source_start, source_end)?;
         if self.open.is_empty() {
@@ -976,7 +980,7 @@ impl<'a> DocumentBuilder<'a> {
         Ok(())
     }
 
-    fn end_element(&mut self, source_end: u64) -> Result<(), Error> {
+    fn end_element(&mut self, source_end: u64) -> Result<(), XmlError> {
         let id = self.open.pop().ok_or(XmlSafetyError::Malformed)?;
         let NodeKind::Element(element) = &mut self.nodes[id.index()].kind else {
             return Err(XmlSafetyError::Malformed.into());
@@ -998,7 +1002,7 @@ impl<'a> DocumentBuilder<'a> {
         start: &BytesStart<'a>,
         source_start: u64,
         source_end: u64,
-    ) -> Result<NodeId, Error> {
+    ) -> Result<NodeId, XmlError> {
         if self.open.is_empty() && self.root_complete {
             return Err(XmlSafetyError::Malformed.into());
         }
@@ -1020,14 +1024,15 @@ impl<'a> DocumentBuilder<'a> {
             if attribute_count > self.options.safety.max_attributes_per_element {
                 return Err(XmlSafetyError::TooManyAttributes.into());
             }
-            let attribute = attribute.map_err(|error| Error::InvalidXml(error.to_string()))?;
+            let attribute =
+                attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             let name = attribute.key.as_ref();
             validate_qualified_name(name)?;
             if name == "xmlns" || name.starts_with("xmlns:") {
                 let namespace_prefix = name.strip_prefix("xmlns:").unwrap_or("");
                 let uri = attribute
                     .normalized_value(XmlVersion::Explicit1_0)
-                    .map_err(|error| Error::InvalidXml(error.to_string()))?;
+                    .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
                 validate_namespace_binding(namespace_prefix, &uri)?;
                 let prefix_value = if namespace_prefix.is_empty() {
                     ValueRef::source(0, 0)
@@ -1077,7 +1082,8 @@ impl<'a> DocumentBuilder<'a> {
 
         let attribute_start = arena_len(self.attributes.len(), "attributes")?;
         for attribute in start.attributes() {
-            let attribute = attribute.map_err(|error| Error::InvalidXml(error.to_string()))?;
+            let attribute =
+                attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             let name = attribute.key.as_ref();
             if name == "xmlns" || name.starts_with("xmlns:") {
                 continue;
@@ -1094,7 +1100,7 @@ impl<'a> DocumentBuilder<'a> {
             }
             let value = attribute
                 .normalized_value(XmlVersion::Explicit1_0)
-                .map_err(|error| Error::InvalidXml(error.to_string()))?;
+                .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             let qualified_name = self.source_value(name)?;
             let value = self.cow_value(value)?;
             self.attributes.push(AttributeData {
@@ -1119,7 +1125,7 @@ impl<'a> DocumentBuilder<'a> {
         Ok(id)
     }
 
-    fn check_element(&mut self) -> Result<(), Error> {
+    fn check_element(&mut self) -> Result<(), XmlError> {
         let depth = self
             .open
             .len()
@@ -1138,7 +1144,7 @@ impl<'a> DocumentBuilder<'a> {
         Ok(())
     }
 
-    fn count_event(&mut self) -> Result<(), Error> {
+    fn count_event(&mut self) -> Result<(), XmlError> {
         self.event_count = self
             .event_count
             .checked_add(1)
@@ -1149,7 +1155,7 @@ impl<'a> DocumentBuilder<'a> {
         Ok(())
     }
 
-    fn text_node(&mut self, value: Cow<'_, str>, cdata: bool) -> Result<(), Error> {
+    fn text_node(&mut self, value: Cow<'_, str>, cdata: bool) -> Result<(), XmlError> {
         self.text_bytes = self
             .text_bytes
             .checked_add(value.len())
@@ -1183,14 +1189,14 @@ impl<'a> DocumentBuilder<'a> {
         Ok(())
     }
 
-    fn push_content(&mut self, kind: NodeKind) -> Result<(), Error> {
+    fn push_content(&mut self, kind: NodeKind) -> Result<(), XmlError> {
         if self.open.is_empty() {
             return Ok(());
         }
         self.push_node(kind).map(|_| ())
     }
 
-    fn push_node(&mut self, kind: NodeKind) -> Result<NodeId, Error> {
+    fn push_node(&mut self, kind: NodeKind) -> Result<NodeId, XmlError> {
         let id = NodeId::from_index(self.nodes.len())?;
         let parent = self.open.last().copied();
         self.nodes.push(ArenaNode {
@@ -1211,13 +1217,13 @@ impl<'a> DocumentBuilder<'a> {
         Ok(id)
     }
 
-    fn source_value(&self, value: &str) -> Result<ValueRef, Error> {
+    fn source_value(&self, value: &str) -> Result<ValueRef, XmlError> {
         let source_start = self.source.as_ptr() as usize;
         let value_start = value.as_ptr() as usize;
         let offset = value_start
             .checked_sub(source_start)
             .filter(|offset| offset.saturating_add(value.len()) <= self.source.len())
-            .ok_or_else(|| Error::InvalidXml("borrowed value is outside XML source".into()))?;
+            .ok_or(XmlSyntaxError::new(XmlSyntaxProblem::OutsideSource))?;
         Ok(ValueRef::source(
             usize_to_u64(offset, "XML value offset").map_err(|_| XmlSafetyError::InputTooLarge)?,
             usize_to_u32(value.len(), "XML value length")
@@ -1225,7 +1231,7 @@ impl<'a> DocumentBuilder<'a> {
         ))
     }
 
-    fn cow_value(&mut self, value: Cow<'_, str>) -> Result<ValueRef, Error> {
+    fn cow_value(&mut self, value: Cow<'_, str>) -> Result<ValueRef, XmlError> {
         match value {
             Cow::Borrowed(value) => self.source_value(value),
             Cow::Owned(value) => {
@@ -1248,8 +1254,9 @@ impl<'a> DocumentBuilder<'a> {
     }
 }
 
-fn arena_len(length: usize, label: &str) -> Result<u32, Error> {
-    usize_to_u32(length, label).map_err(|_| Error::InvalidXml(format!("too many {label}")))
+fn arena_len(length: usize, label: &'static str) -> Result<u32, XmlError> {
+    usize_to_u32(length, label)
+        .map_err(|_| XmlSyntaxError::new(XmlSyntaxProblem::TooMany { what: label }).into())
 }
 
 fn stored_index(value: u32, label: &str) -> usize {

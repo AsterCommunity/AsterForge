@@ -58,7 +58,9 @@ async fn read_group(db: &DatabaseConnection, user: i64) -> Result<String, DbErro
             [user.into()],
         ))
         .await?
-        .ok_or_else(|| DbError::database_operation("user has no policy row"))?;
+        .ok_or_else(|| {
+            DbError::from(sea_orm::DbErr::Custom("user has no policy row".to_owned()))
+        })?;
     Ok(row.try_get_by_index(0)?)
 }
 

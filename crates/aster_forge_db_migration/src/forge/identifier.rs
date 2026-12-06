@@ -1,0 +1,217 @@
+//! The names a Forge entry declares, checked when they are built: [`ForgeTableName`] and
+//! [`ForgeIndex`]. Their constructors are `const fn`s that assert the Forge prefix and
+//! `PostgreSQL`'s 63-byte identifier limit, and every entry is a `const` item, so a name that breaks
+//! a rule fails the build.
+
+use sea_orm_migration::prelude::*;
+
+#[cfg(test)]
+mod tests;
+
+/// `PostgreSQL`'s identifier limit in bytes (`MySQL`'s is 64): every identifier a Forge entry
+/// creates, or makes `PostgreSQL` derive, fits it. Names are chosen to fit; nothing may rely on
+/// `PostgreSQL` silently truncating a longer one.
+pub(crate) const FORGE_IDENTIFIER_MAX_LEN: usize = 63;
+
+/// The prefix of every Forge table.
+const TABLE_PREFIX: &str = "aster_forge_";
+/// The prefix of every index a Forge entry names.
+const INDEX_PREFIX: &str = "idx_aster_forge_";
+/// The suffix of the primary key constraint `PostgreSQL` names after the table.
+const PRIMARY_KEY_SUFFIX: &str = "_pkey";
+
+/// The name of a Forge table, checked when it is built: it starts with `aster_forge_`, and it and
+/// the primary key constraint `PostgreSQL` names after it (`<table>_pkey`) fit 63 bytes, so the
+/// table name is at most 58 bytes. Built in a `const` item (every entry is one), a name that
+/// breaks a rule is a compile error; built at run time it panics.
+///
+/// ```
+/// use aster_forge_db_migration::ForgeTableName;
+///
+/// const TABLE: ForgeTableName = ForgeTableName::new("aster_forge_audit_logs");
+/// assert_eq!(TABLE.as_str(), "aster_forge_audit_logs");
+/// ```
+///
+/// A table without the Forge prefix does not compile:
+///
+/// ```compile_fail
+/// use aster_forge_db_migration::ForgeTableName;
+///
+/// const TABLE: ForgeTableName = ForgeTableName::new("audit_logs");
+/// ```
+///
+/// Nor does one whose `<table>_pkey` exceeds 63 bytes (59 + 5):
+///
+/// ```compile_fail
+/// use aster_forge_db_migration::ForgeTableName;
+///
+/// const TABLE: ForgeTableName =
+///     ForgeTableName::new("aster_forge_01234567890123456789012345678901234567890123456");
+/// ```
+///
+/// Sequences and column-level unique constraints `PostgreSQL` names after a column
+/// (`<table>_<column>_seq`, `<table>_<column>_key`) depend on the columns the entry's create
+/// statement builds at run time; `test_support::assert_forge_identifiers` checks those.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ForgeTableName(&'static str);
+
+impl ForgeTableName {
+    /// `name`, checked as the type says.
+    ///
+    /// # Panics
+    ///
+    /// When `name` lacks the `aster_forge_` prefix or `<name>_pkey` exceeds 63 bytes: a compile
+    /// error in a `const` item.
+    #[must_use]
+    pub const fn new(name: &'static str) -> Self {
+        assert!(
+            starts_with(name, TABLE_PREFIX) && name.len() > TABLE_PREFIX.len(),
+            "a Forge table name starts with `aster_forge_`"
+        );
+        assert!(
+            name.len() + PRIMARY_KEY_SUFFIX.len() <= FORGE_IDENTIFIER_MAX_LEN,
+            "a Forge table name and its `<table>_pkey` fit PostgreSQL's 63 bytes"
+        );
+        Self(name)
+    }
+
+    /// The name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+/// An index a Forge entry creates: its name and its columns, checked when it is built. The name
+/// starts with `idx_aster_forge_` and fits 63 bytes, and there is at least one column, each
+/// fitting 63 bytes. Entries take their indexes as a `&'static` slice, which outside a `const`
+/// item only a constant expression can be, so every index of an entry is checked at compile time.
+///
+/// ```
+/// use aster_forge_db_migration::ForgeIndex;
+///
+/// const INDEXES: &[ForgeIndex] = &[
+///     ForgeIndex::new("idx_aster_forge_audit_logs_key", &["idempotency_key"]).unique(),
+///     ForgeIndex::new("idx_aster_forge_audit_logs_created_at", &["created_at"]),
+/// ];
+/// assert!(INDEXES[0].is_unique());
+/// ```
+///
+/// An index without the Forge prefix does not compile:
+///
+/// ```compile_fail
+/// use aster_forge_db_migration::ForgeIndex;
+///
+/// const INDEX: ForgeIndex = ForgeIndex::new("idx_audit_logs_created_at", &["created_at"]);
+/// ```
+///
+/// Nor does one over 63 bytes:
+///
+/// ```compile_fail
+/// use aster_forge_db_migration::ForgeIndex;
+///
+/// const INDEX: ForgeIndex = ForgeIndex::new(
+///     "idx_aster_forge_0123456789012345678901234567890123456789012345678",
+///     &["created_at"],
+/// );
+/// ```
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ForgeIndex {
+    name: &'static str,
+    columns: &'static [&'static str],
+    unique: bool,
+}
+
+impl ForgeIndex {
+    /// A non-unique index `name` on `columns`, in order.
+    ///
+    /// # Panics
+    ///
+    /// When `name` lacks the `idx_aster_forge_` prefix or exceeds 63 bytes, or `columns` is
+    /// empty or names a column over 63 bytes: a compile error in a `const` item.
+    #[must_use]
+    pub const fn new(name: &'static str, columns: &'static [&'static str]) -> Self {
+        assert!(
+            starts_with(name, INDEX_PREFIX) && name.len() > INDEX_PREFIX.len(),
+            "a Forge index name starts with `idx_aster_forge_`"
+        );
+        assert!(
+            name.len() <= FORGE_IDENTIFIER_MAX_LEN,
+            "a Forge index name fits PostgreSQL's 63 bytes"
+        );
+        assert!(!columns.is_empty(), "a Forge index has a column");
+        let mut column = 0;
+        while column < columns.len() {
+            assert!(
+                !columns[column].is_empty() && columns[column].len() <= FORGE_IDENTIFIER_MAX_LEN,
+                "a Forge index column name fits PostgreSQL's 63 bytes"
+            );
+            column += 1;
+        }
+        Self {
+            name,
+            columns,
+            unique: false,
+        }
+    }
+
+    /// The same index, unique. An [`crate::AddForgeColumns`] entry refuses it (at compile time):
+    /// a unique index over existing rows can fail on old data or reject an old writer's insert.
+    #[must_use]
+    pub const fn unique(self) -> Self {
+        Self {
+            unique: true,
+            ..self
+        }
+    }
+
+    /// The index name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// The indexed columns, in order.
+    #[must_use]
+    pub const fn columns(&self) -> &'static [&'static str] {
+        self.columns
+    }
+
+    /// Whether the index is unique.
+    #[must_use]
+    pub const fn is_unique(&self) -> bool {
+        self.unique
+    }
+
+    /// The `CREATE INDEX` statement on `table` (`IF NOT EXISTS` where the backend has it).
+    pub(crate) fn statement(&self, table: ForgeTableName) -> IndexCreateStatement {
+        let mut statement = Index::create();
+        statement
+            .name(self.name)
+            .table(Alias::new(table.as_str()))
+            .if_not_exists();
+        for column in self.columns {
+            statement.col(Alias::new(*column));
+        }
+        if self.unique {
+            statement.unique();
+        }
+        statement
+    }
+}
+
+/// `name` starts with `prefix`, byte for byte (`str::starts_with` is not a `const fn`).
+const fn starts_with(name: &str, prefix: &str) -> bool {
+    let (name, prefix) = (name.as_bytes(), prefix.as_bytes());
+    if name.len() < prefix.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < prefix.len() {
+        if name[index] != prefix[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}

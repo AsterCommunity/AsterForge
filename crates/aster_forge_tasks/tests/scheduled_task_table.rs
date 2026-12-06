@@ -1090,17 +1090,6 @@ async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
     database.cleanup().await;
 }
 
-/// The session setting that ends lock waits quickly.
-fn short_lock_waits(backend: Backend) -> &'static str {
-    match backend {
-        Backend::Sqlite => "PRAGMA busy_timeout = 50",
-        #[cfg(feature = "database-container-tests")]
-        Backend::Postgres => "SET lock_timeout = '50ms'",
-        #[cfg(feature = "database-container-tests")]
-        Backend::MySql => "SET SESSION lock_wait_timeout = 1",
-    }
-}
-
 /// Statements that lock every reader out of the catalog table on one connection, and the one
 /// that lets them back in.
 fn reader_lock(backend: Backend) -> (&'static [&'static str], &'static str) {
@@ -1137,8 +1126,7 @@ async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: Backend) {
     migrate_tasks(&database.db).await.expect("migrate");
     // The store gets one connection whose lock waits end quickly, the locker another.
     let store_db = database.second_connection().await;
-    store_db
-        .execute_unprepared(short_lock_waits(backend))
+    aster_forge_db::lock_wait::short_lock_waits(&store_db)
         .await
         .expect("short lock waits");
     let store = preflight_store(&store_db).await;

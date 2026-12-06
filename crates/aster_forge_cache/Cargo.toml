@@ -40,6 +40,7 @@ runtime-component = ["dep:aster_forge_runtime"]
 
 [dependencies]
 aster_forge_config.workspace = true
+aster_forge_logging.workspace = true
 aster_forge_utils.workspace = true
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_redis = { workspace = true, optional = true }
@@ -53,11 +54,12 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
-tracing.workspace = true
+# `std` records errors as `&dyn Error` (their source chain) in log fields.
 
 [dev-dependencies]
+aster_forge_logging = { workspace = true, features = ["test-support"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
-aster_forge_test = { workspace = true, features = ["logs", "redis"] }
+aster_forge_test = { workspace = true, features = ["redis"] }
 criterion.workspace = true
 futures.workspace = true
 testcontainers.workspace = true
