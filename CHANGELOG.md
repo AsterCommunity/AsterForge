@@ -1139,8 +1139,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `std::error::Error + 'static`: `aster_forge_mail::dispatch_mail_outbox`, `retry_mark_sent`
     and `MailOutboxStore::dispatch_due`'s `E`; `aster_forge_events::EventSubscriptionSource::Error`,
     `aster_forge_runtime::RuntimeLeaseStore::Error` and
-    `aster_forge_tasks::ScheduledTaskStore::Error` (also `Send + Sync`); and
-    `aster_forge_runtime::run_required_startup_phase`'s `E`. `aster_forge_alloc`'s
+    `aster_forge_tasks::ScheduledTaskStore::Error` (also `Send + Sync`).
+    `aster_forge_runtime::run_required_startup_phase` takes `E: Into<PhaseError>` (below,
+    #307). `aster_forge_alloc`'s
     `jemalloc-stats` enables `tikv-jemalloc-ctl/use_std` for the same reason.
   - `aster_forge_test::logs` and its `logs` feature are removed, with no alias: capture with
     `aster_forge_logging::test_support::CapturedLogs::new()` (feature `test-support`, in
@@ -1441,6 +1442,9 @@ cutover: stop old instances before the new one migrates. (#139)
     shutdown_once}`, `ShutdownResourceComponent::new` and
     `shutdown_resource_component{,_after}` take futures of `Result<(), PhaseError>`.
     `run_optional_startup_phase` takes any `E: Into<PhaseError>` (was `E: Display`).
+    `run_required_startup_phase` takes any `E: Into<PhaseError>` too (was `E: Display`, then
+    `E: std::error::Error + 'static`, which a `PhaseError` is not) and returns the failure as
+    `PhaseError` (was `E`): reach the product's own type with `downcast`.
   - `StartupPhaseStatus::{Failed, SkippedAfterFailure}` and `ShutdownPhaseStatus::Failed` hold
     the phase's error as `Arc<dyn Error + Send + Sync>` (was `String`); `status.error()` returns
     it for `downcast_ref`. A panicking phase records the new `PhasePanicked` (was the strings

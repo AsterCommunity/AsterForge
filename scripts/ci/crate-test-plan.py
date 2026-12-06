@@ -80,11 +80,7 @@ BATCHED_OS = ("macos",)
 
 # Feature-gated targets that no set runs yet. Each entry names the phase or issue adding its set;
 # an entry whose target is covered (or gone) fails the guard, so this list only shrinks.
-UNCOVERED = {
-    ("aster_forge_db", "credentialed_databases"): "TODO(RFC-0002 phase 2, #171): database container set",
-    ("aster_forge_db", "forge_store_backends"): "TODO(RFC-0002 phase 2, #171): database container set",
-    ("aster_forge_db", "transaction_backends"): "TODO(RFC-0002 phase 2, #171): database container set",
-}
+UNCOVERED: dict[tuple[str, str], str] = {}
 
 
 def config(package: dict) -> dict:

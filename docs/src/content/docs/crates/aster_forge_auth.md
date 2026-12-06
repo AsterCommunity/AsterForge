@@ -37,7 +37,7 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", defau
 
 `verify_password` 是等待语义，账号敏感验证的默认选择：已知账号与未知标识符的虚拟验证（dummy burn）共用同一排队行为，响应时间不泄露账号是否存在。`try_verify_password` 在池满时立即返回 `Busy`，只适用于响应时间不泄露账号信息的固定凭据检查（例如 metrics Basic auth 共享密码）；把它用于登录或 dummy burn 路径会让攻击者用并发请求制造饱和并凭响应时间探测账号存在性（AsterYggdrasil PR #14 的实际教训）。
 
-可选 `login-backoff` feature 引入 `aster_forge_cache`（产品自己选择 memory/Redis 后端）、`aster_forge_crypto/sha256` 和 `aster_forge_logging`，不用的产品不会拉入这些依赖；它不依赖 HTTP 框架或 `aster_forge_middleware`。
+可选 `login-backoff` feature 引入 `aster_forge_cache`（产品自己选择 memory/Redis 后端）和 `aster_forge_crypto/sha256`，不用的产品不会拉入这些依赖；它不依赖 HTTP 框架或 `aster_forge_middleware`。auth 自己直接依赖 `aster_forge_logging` 只在 `login-backoff` 和 `mfa` 下发生，但 `aster_forge_logging` 总在依赖树里：auth 始终依赖的 `aster_forge_utils` 总是依赖它。
 
 默认内核不引入 HTTP 框架、SeaORM、Redis、OpenAPI 或产品实体。
 
