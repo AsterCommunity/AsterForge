@@ -454,11 +454,7 @@ pub async fn run_recorded_task_iteration<
         Ok(outcome) => outcome,
         Err(panic) => {
             let panic_message = panic_payload_message(&panic);
-            aster_forge_logging::error!(
-                task = task_name,
-                panic_message = %panic_message,
-                "background task panicked"
-            );
+            aster_forge_logging::error!(task = task_name, "background task panicked");
             panic_outcome(panic_message)
         }
     };

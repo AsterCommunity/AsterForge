@@ -1113,6 +1113,35 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_logging`: a level policy, a field vocabulary the macros enforce, and a longer
+  denylist (breaking, #294)** — the crate docs now carry the level policy every Forge crate follows
+  (return or log, never both; WARN edge-triggered when the cause can repeat; INFO O(1) per process
+  or outage and never "nothing happened"; TRACE only on hot paths; new events start at DEBUG; span
+  levels), and `fields` the shared names for operations, phases, secondary errors, reconnects,
+  durations and the backend host.
+  - `fields::DENIED` adds `redirect_uri`, `authorization_url`, `origin`, `referer`, `user_agent`,
+    `ip_address`, `display_name`, `preferred_username`, `panic_message`, `cache_key`,
+    `limiter_key` and `dedupe_key`; a field with one of these names no longer compiles.
+    `aster_forge_tasks`' panic events (background task, scheduled task and its outcome recorder)
+    drop their `panic_message` field: a panic payload stays private (`aster_forge_panic`).
+  - The level macros, `span!` and `record!` refuse an alias of a shared name, naming the canonical
+    field in the compile error (`fields::ALIASES`: `kind` → `task_kind`, `attempt_count` →
+    `attempt`, `count` → a plural noun, `user_id` → `account_id`, `target`, `host` and
+    `smtp_host` → `endpoint_host`, `duration` and `elapsed` → `elapsed_ms`, ...), a name ending
+    in `_secs` or `_seconds` (`fields::REFUSED_DURATION_SUFFIXES`: durations are `<name>_ms`,
+    `u64`), and `?` on a classification (`fields::CLASSIFICATIONS`: `outcome`, `reason`,
+    `decision`, `error_kind`, `backend`, `operation`, ...; log `as_str()`). Forge call sites not
+    yet migrated are exempt per crate until their crate's follow-up renames them; every other
+    caller, products included, is checked now.
+  - One credential-stripped backend host may be logged, as `endpoint_host` (host only), the
+    single exception to "configuration values are never logged".
+  - `aster_forge_utils::numbers::duration_to_u64_millis_saturating` is the one conversion from a
+    `Duration` to a `*_ms` value (truncated, saturating at `u64::MAX`); the private
+    `duration_millis_u64` copies in `aster_forge_db`, `aster_forge_cache` and
+    `aster_forge_config` are gone.
+  - Product adoption: rename fields the macros now refuse as the compile error says; log a
+    classification as `name = value.as_str()`; convert durations with the utils helper.
+
 - **Every Forge crate logs through `aster_forge_logging` (breaking, #295)** — the L0 facade from
   #295's first part is now the only logging API in Forge; no crate but `aster_forge_logging`
   depends on `tracing`, `tracing-subscriber` or `log`.
