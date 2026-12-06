@@ -8,8 +8,10 @@
 //! makes product task systems smaller while preserving the product-owned persistence boundary.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
+use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
@@ -196,7 +198,7 @@ pub trait ClaimedTaskExecutionStore<Task, Kind>: TaskHeartbeatStore + Clone + Se
 }
 
 /// Configuration for the shared claimed-task execution lifecycle.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone)]
 pub struct ClaimedTaskExecutionConfig<LeaseExpiresFn, RetryDelayFn> {
     /// In-memory timeout used by task code to stop unsafe stale workers.
     pub renewal_timeout: Duration,
@@ -206,6 +208,20 @@ pub struct ClaimedTaskExecutionConfig<LeaseExpiresFn, RetryDelayFn> {
     pub lease_expires_at: LeaseExpiresFn,
     /// Computes automatic retry delay in seconds from the new attempt count.
     pub retry_delay_secs: RetryDelayFn,
+    /// The product's clock: it dates heartbeats, retry times and permanent failures.
+    pub clock: Arc<dyn Clock>,
+}
+
+impl<LeaseExpiresFn, RetryDelayFn> std::fmt::Debug
+    for ClaimedTaskExecutionConfig<LeaseExpiresFn, RetryDelayFn>
+{
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ClaimedTaskExecutionConfig")
+            .field("renewal_timeout", &self.renewal_timeout)
+            .field("heartbeat_interval", &self.heartbeat_interval)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Runs a claimed task batch using the shared lifecycle and aggregates counters.
@@ -240,6 +256,7 @@ where
     run_claimed_task_batch(claimed_tasks, sort_key, |(task, lease)| {
         let store = store.clone();
         let shutdown_token = shutdown_token.clone();
+        let config = config.clone();
         async move { process_claimed_task(store, task, lease, shutdown_token, config).await }
     })
     .await
@@ -276,6 +293,7 @@ where
             heartbeat_stop.clone(),
             config.heartbeat_interval,
             config.lease_expires_at,
+            config.clock.clone(),
         );
         let heartbeat_cancel_guard = heartbeat_stop.clone().drop_guard();
 
@@ -300,7 +318,15 @@ where
                 }
                 Err(error) => Err(Store::Error::from(error)),
             };
-            complete_claimed_task(&store, &task, lease, task_result, config.retry_delay_secs).await
+            complete_claimed_task(
+                &store,
+                &task,
+                lease,
+                task_result,
+                config.retry_delay_secs,
+                &*config.clock,
+            )
+            .await
         }
         .await;
         drop(heartbeat_cancel_guard);
@@ -329,6 +355,7 @@ async fn complete_claimed_task<Store, Task, Kind, RetryDelayFn>(
     lease: TaskLease,
     task_result: std::result::Result<(), Store::Error>,
     retry_delay_secs: RetryDelayFn,
+    clock: &dyn Clock,
 ) -> std::result::Result<TaskDispatchOutcome, Store::Error>
 where
     Store: ClaimedTaskExecutionStore<Task, Kind>,
@@ -390,7 +417,7 @@ where
                 retry_class.should_auto_retry() && attempt_count < task.max_attempts();
 
             if should_auto_retry {
-                let retry_at = retry_at(Utc::now(), retry_delay_secs(attempt_count));
+                let retry_at = retry_at(clock.now(), retry_delay_secs(attempt_count));
                 let retried = store
                     .mark_task_retry(
                         task,
@@ -427,7 +454,7 @@ where
                 store.record_task_transition(task, "retry");
                 Ok(TaskDispatchOutcome::retried())
             } else {
-                let finished_at = Utc::now();
+                let finished_at = clock.now();
                 let failed = store
                     .mark_task_failed(
                         task,
@@ -769,6 +796,8 @@ mod tests {
                 }
                 OutcomeWrite::Commit => {}
             }
+            // Dated by the injected clock.
+            assert_eq!(failure.finished_at, test_start());
             state.failed += 1;
             state.last_failed_steps = failure.failed_steps_json.map(str::to_string);
             Ok(true)
@@ -778,8 +807,16 @@ mod tests {
             &self,
             _task: &TestTask,
             _lease: TaskLease,
-            _retry: TaskRetryUpdate<'_>,
+            retry: TaskRetryUpdate<'_>,
         ) -> std::result::Result<bool, Self::Error> {
+            // Dated by the injected clock, plus the product's delay for the new attempt count.
+            assert_eq!(
+                retry.retry_at,
+                retry_at(
+                    test_start(),
+                    default_task_retry_delay_secs(retry.attempt_count)
+                )
+            );
             let mut state = self.state();
             match state.retry_write {
                 OutcomeWrite::Cancel => {
@@ -815,12 +852,18 @@ mod tests {
     type TestExecutionConfig =
         ClaimedTaskExecutionConfig<fn(DateTime<Utc>) -> DateTime<Utc>, fn(i32) -> i64>;
 
+    /// The time the test clock reads.
+    fn test_start() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
+    }
+
     fn config() -> TestExecutionConfig {
         ClaimedTaskExecutionConfig {
             renewal_timeout: Duration::from_mins(1),
             heartbeat_interval: Duration::from_mins(1),
             lease_expires_at: |now| task_lease_expires_at(now, 60),
             retry_delay_secs: default_task_retry_delay_secs,
+            clock: std::sync::Arc::new(aster_forge_utils::time::ManualClock::new(test_start())),
         }
     }
 

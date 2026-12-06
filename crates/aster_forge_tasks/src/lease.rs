@@ -383,7 +383,7 @@ mod tests {
 
     #[test]
     fn lease_timing_helpers_match_yggdrasil_and_drive_policy() {
-        let now = Utc::now();
+        let now = chrono::DateTime::<Utc>::from_timestamp(1_800_000_000, 0).expect("a valid time");
 
         assert_eq!(
             task_lease_expires_at(now, 60),
@@ -581,6 +581,9 @@ mod tests {
             stop.clone(),
             Duration::from_millis(10),
             |now| crate::task_lease_expires_at(now, 60),
+            std::sync::Arc::new(aster_forge_utils::time::ManualClock::new(
+                chrono::DateTime::UNIX_EPOCH,
+            )),
         );
         entered.notified().await;
         let error = tokio::time::timeout(Duration::from_secs(1), context.stop_requested())

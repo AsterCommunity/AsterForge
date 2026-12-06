@@ -4,11 +4,21 @@
 //! the reusable coordination contract here: products register catalog entries, a store atomically
 //! claims due firings, and the runner records one panic-protected execution before advancing the
 //! next due timestamp. The database implementation is `ScheduledTaskDbStore` (feature `store`).
+//!
+//! # Time
+//!
+//! The store dates catalog rows and claims from its own clock (`ScheduledTaskDbStore`: the clock
+//! set on its `ForgeReady`); requests carry no time. The runner reads the product's
+//! [`Clock`] it is given for what it measures itself: when a body started and finished, which
+//! the outcome hook records and the completion stores, and the next due time derived from the
+//! finish. Products pass the same clock to both.
 
 use std::future::Future;
 use std::marker::PhantomData;
+use std::sync::Arc;
 use std::time::Duration;
 
+use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
 use tokio_util::sync::CancellationToken;
@@ -30,8 +40,6 @@ pub struct ScheduledTaskCatalogEntry<'a> {
     pub key: &'a ScheduledTaskKey,
     /// Operator-facing display name.
     pub display_name: &'a str,
-    /// First due timestamp used when inserting a new catalog row.
-    pub first_run_at: DateTime<Utc>,
 }
 
 /// Request to atomically claim one due scheduled task firing.
@@ -41,9 +49,8 @@ pub struct ScheduledTaskClaimRequest<'a> {
     pub key: &'a ScheduledTaskKey,
     /// The claiming process's runtime id.
     pub owner_id: &'a RuntimeId,
-    /// Current timestamp.
-    pub now: DateTime<Utc>,
-    /// Claim TTL. Another runtime may reclaim after this duration.
+    /// Claim TTL, from the store's reading when it claims. Another runtime may reclaim after
+    /// this duration.
     pub claim_ttl: Duration,
 }
 
@@ -82,19 +89,21 @@ pub struct ScheduledTaskCompletion {
 pub struct ScheduledTaskClaimRenewal<'a> {
     /// Owned claim to renew.
     pub claim: &'a ScheduledTaskClaim,
-    /// Renewal timestamp.
-    pub now: DateTime<Utc>,
-    /// Fresh claim TTL applied from `now`.
+    /// Fresh claim TTL, applied from the store's reading when it renews.
     pub claim_ttl: Duration,
 }
 
 /// Persistence contract used by scheduled task runners.
+///
+/// The store reads the current time from its own clock when it serves a call; only a
+/// completion carries a time, the runner's [`ScheduledTaskCompletion::finished_at`].
 #[async_trait::async_trait]
 pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// Store error type.
     type Error: std::fmt::Display + Send + Sync + 'static;
 
-    /// Ensures one scheduled task is present in the catalog.
+    /// Ensures one scheduled task is present in the catalog. A task the catalog does not hold
+    /// yet is due at once: its first due time is the store's reading.
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
@@ -125,7 +134,6 @@ pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     async fn release_scheduled_task_claim(
         &self,
         claim: &ScheduledTaskClaim,
-        now: DateTime<Utc>,
     ) -> std::result::Result<bool, Self::Error>;
 
     /// Completes a claimed firing and advances the next due timestamp.
@@ -157,6 +165,8 @@ pub struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn
     pub state: State,
     /// Scheduled task store.
     pub store: Store,
+    /// The product's clock: when the body started and finished, and from that the next due time.
+    pub clock: Arc<dyn Clock>,
     /// Product callbacks for execution, panic conversion, and recording.
     pub hooks: RecordedTaskHooks<TaskFn, PanicFn, RecordFn>,
 }
@@ -184,6 +194,7 @@ pub struct LeasedScheduledRuntimeConfig<
     owner_id: RuntimeId,
     lease_store: LeaseStore,
     schedule_store: ScheduleStore,
+    clock: Arc<dyn Clock>,
     claim_ttl: Duration,
     lease_ttl: Duration,
     lease_renew_interval: Duration,
@@ -207,10 +218,12 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
     /// `com.astercosm.drive` and `com.astercosm.drive.background-tasks`, so a malformed value
     /// fails to compile. `owner_id` is the process's runtime id, generated once at startup
     /// ([`RuntimeId::generate`]) and shared with every store that records the instance (the mail
-    /// outbox's `claimed_by`): it owns the lease and every scheduled task claim.
+    /// outbox's `claimed_by`): it owns the lease and every scheduled task claim. `clock` is the
+    /// product's clock, the one set on the `ForgeReady` the stores were connected from: the
+    /// runner dates each body's start and finish with it.
     #[expect(
         clippy::too_many_arguments,
-        reason = "every argument is required: the group's identity, its stores and its product callbacks"
+        reason = "every argument is required: the group's identity, its stores, its clock and its product callbacks"
     )]
     pub fn new<RecordFut>(
         namespace: ReverseDns,
@@ -218,6 +231,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
         owner_id: RuntimeId,
         lease_store: LeaseStore,
         schedule_store: ScheduleStore,
+        clock: Arc<dyn Clock>,
         state: State,
         panic_outcome: PanicFn,
         record_outcome: RecordFn,
@@ -235,6 +249,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
             owner_id,
             lease_store,
             schedule_store,
+            clock,
             claim_ttl: Duration::from_mins(2),
             lease_ttl: aster_forge_runtime::DEFAULT_RUNTIME_LEASE_TTL,
             lease_renew_interval: Duration::from_secs(10),
@@ -340,6 +355,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
             owner_id,
             lease_store: self.lease_store,
             schedule_store: self.schedule_store,
+            clock: self.clock,
             claim_ttl: self.claim_ttl,
             state: self.state,
             panic_outcome: self.panic_outcome,
@@ -354,6 +370,7 @@ struct LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, Re
     owner_id: RuntimeId,
     lease_store: LeaseStore,
     schedule_store: ScheduleStore,
+    clock: Arc<dyn Clock>,
     claim_ttl: Duration,
     state: State,
     panic_outcome: PanicFn,
@@ -377,6 +394,7 @@ pub struct ScheduledRuntimeTaskGroup<'a, Name, State, Store, PanicFn, RecordFn, 
     shutdown_token: CancellationToken,
     state: State,
     store: Store,
+    clock: Arc<dyn Clock>,
     panic_outcome: PanicFn,
     record_outcome: RecordFn,
     _name: std::marker::PhantomData<Name>,
@@ -467,6 +485,7 @@ where
                 shutdown_token: self.shutdown_token.clone(),
                 state: self.state.clone(),
                 store: self.store.clone(),
+                clock: self.clock.clone(),
                 hooks: RecordedTaskHooks::new(
                     task_fn,
                     self.panic_outcome.clone(),
@@ -532,6 +551,7 @@ async fn run_leased_scheduled_runtime_tasks<
         owner_id,
         lease_store,
         schedule_store,
+        clock,
         claim_ttl,
         state,
         panic_outcome,
@@ -558,6 +578,7 @@ async fn run_leased_scheduled_runtime_tasks<
                 shutdown_token: group_shutdown_token,
                 state: state.clone(),
                 store: schedule_store.clone(),
+                clock: clock.clone(),
                 panic_outcome: panic_outcome.clone(),
                 record_outcome: record_outcome.clone(),
                 _name: std::marker::PhantomData,
@@ -680,7 +701,6 @@ pub async fn run_scheduled_claim_renewal_loop<Store>(
             _ = ticker.tick() => {
                 let renewal = ScheduledTaskClaimRenewal {
                     claim: &claim,
-                    now: Utc::now(),
                     claim_ttl,
                 };
                 let result = tokio::select! {
@@ -742,13 +762,11 @@ async fn run_scheduled_periodic_iteration<
     RecordFut: Future<Output = ()> + Send + 'static,
     Outcome: Send + 'static,
 {
-    let now = Utc::now();
     if let Err(error) = task
         .store
         .ensure_scheduled_task(ScheduledTaskCatalogEntry {
             key: &task.key,
             display_name: task.display_name,
-            first_run_at: now,
         })
         .await
     {
@@ -771,7 +789,6 @@ async fn run_scheduled_periodic_iteration<
         .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &task.key,
             owner_id: &task.owner_id,
-            now,
             claim_ttl: task.claim_ttl,
         })
         .await
@@ -793,11 +810,7 @@ async fn run_scheduled_periodic_iteration<
     // firing back so the next leader can claim it without waiting for the
     // claim to expire.
     if task.shutdown_token.is_cancelled() {
-        match task
-            .store
-            .release_scheduled_task_claim(&claim, Utc::now())
-            .await
-        {
+        match task.store.release_scheduled_task_claim(&claim).await {
             Ok(true) => tracing::info!(
                 task.name = task.key.name().as_str(),
                 "scheduled task claimed after its runtime was cancelled; claim released"
@@ -824,7 +837,7 @@ async fn run_scheduled_periodic_iteration<
         renewal_stop.clone(),
     ));
 
-    let started_at = Utc::now();
+    let started_at = task.clock.now();
     let outcome = match std::panic::AssertUnwindSafe((task.hooks.task_fn)(task.state.clone()))
         .catch_unwind()
         .await
@@ -839,7 +852,7 @@ async fn run_scheduled_periodic_iteration<
             (task.hooks.panic_outcome)(panic_message)
         }
     };
-    let finished_at = Utc::now();
+    let finished_at = task.clock.now();
 
     renewal_stop.cancel();
     if let Err(error) = renewal_handle.await {
@@ -949,6 +962,17 @@ mod tests {
             .expect("a valid runtime id")
     }
 
+    /// The wall-clock time the test clocks start at.
+    pub(super) fn test_start() -> chrono::DateTime<Utc> {
+        Utc.timestamp_opt(1_800_000_000, 0)
+            .single()
+            .expect("a valid time")
+    }
+
+    fn test_clock() -> Arc<dyn aster_forge_utils::time::Clock> {
+        Arc::new(aster_forge_utils::time::ManualClock::new(test_start()))
+    }
+
     fn test_key() -> ScheduledTaskKey {
         ScheduledTaskKey::new(
             ReverseDns::new("com.astercosm.test"),
@@ -1010,8 +1034,7 @@ mod tests {
         async fn renew(
             &self,
             _fence: &aster_forge_runtime::RuntimeLeaseFence,
-            _now: chrono::DateTime<Utc>,
-            _expires_at: chrono::DateTime<Utc>,
+            _ttl: std::time::Duration,
         ) -> Result<bool, Self::Error> {
             Ok(true)
         }
@@ -1019,7 +1042,6 @@ mod tests {
         async fn release(
             &self,
             _fence: &aster_forge_runtime::RuntimeLeaseFence,
-            _now: chrono::DateTime<Utc>,
         ) -> Result<(), Self::Error> {
             self.released.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -1081,12 +1103,13 @@ mod tests {
             {
                 token.cancel();
             }
+            let now = test_start();
             Ok(Some(ScheduledTaskClaim {
                 key: request.key.clone(),
                 owner_id: request.owner_id.clone(),
-                scheduled_at: request.now,
-                claimed_at: request.now,
-                claim_expires_at: request.now,
+                scheduled_at: now,
+                claimed_at: now,
+                claim_expires_at: now,
             }))
         }
 
@@ -1108,7 +1131,6 @@ mod tests {
         async fn release_scheduled_task_claim(
             &self,
             claim: &ScheduledTaskClaim,
-            _now: chrono::DateTime<Utc>,
         ) -> Result<bool, Self::Error> {
             self.released_claims
                 .lock()
@@ -1163,6 +1185,7 @@ mod tests {
             shutdown_token: shutdown.clone(),
             state: (),
             store,
+            clock: test_clock(),
             hooks: RecordedTaskHooks::new(
                 move |()| {
                     let ran = ran_for_task.clone();
@@ -1212,6 +1235,7 @@ mod tests {
             shutdown_token: shutdown.clone(),
             state: (),
             store,
+            clock: test_clock(),
             hooks: RecordedTaskHooks::new(
                 move |()| {
                     let ran = ran_for_task.clone();
@@ -1270,6 +1294,7 @@ mod tests {
             shutdown_token: shutdown.clone(),
             state: (),
             store,
+            clock: test_clock(),
             hooks: RecordedTaskHooks::new(
                 move |()| {
                     let ran = ran_for_task.clone();
@@ -1323,6 +1348,7 @@ mod tests {
             shutdown_token: shutdown.clone(),
             state: (),
             store,
+            clock: test_clock(),
             hooks: RecordedTaskHooks::new(
                 move |()| async move {
                     panic!("scheduled body failed");
@@ -1375,6 +1401,7 @@ mod tests {
             shutdown_token: shutdown.clone(),
             state: (),
             store,
+            clock: test_clock(),
             hooks: RecordedTaskHooks::new(
                 move |()| {
                     let shutdown = shutdown.clone();
@@ -1413,6 +1440,7 @@ mod tests {
             instance.clone(),
             lease_store,
             schedule_store,
+            test_clock(),
             (),
             |_| "panic",
             {
@@ -1627,6 +1655,7 @@ mod tests {
             shutdown_token: shutdown.clone(),
             state: (),
             store,
+            clock: test_clock(),
             hooks: RecordedTaskHooks::new(
                 move |()| {
                     let renewals = renewals_for_task.clone();
@@ -1707,19 +1736,14 @@ mod status_tests {
         async fn renew(
             &self,
             _: &aster_forge_runtime::RuntimeLeaseFence,
-            _: DateTime<Utc>,
-            _: DateTime<Utc>,
+            _: Duration,
         ) -> Result<bool, String> {
             if self.stall_renewal.load(Ordering::Acquire) {
                 std::future::pending::<()>().await;
             }
             Ok(false)
         }
-        async fn release(
-            &self,
-            _: &aster_forge_runtime::RuntimeLeaseFence,
-            _: DateTime<Utc>,
-        ) -> Result<(), String> {
+        async fn release(&self, _: &aster_forge_runtime::RuntimeLeaseFence) -> Result<(), String> {
             Ok(())
         }
     }
@@ -1735,12 +1759,10 @@ mod status_tests {
             },
             status: Some(status.clone()),
         };
-        let now = Utc::now();
         let claim = RuntimeLeaseClaim {
             lease_id: "scheduler",
             owner_id: &super::tests::owner("standby"),
-            now,
-            expires_at: now + chrono::Duration::seconds(30),
+            ttl: Duration::from_secs(30),
         };
         assert!(store.try_acquire(claim).await.is_err());
         assert!(!status.ready());
@@ -1755,7 +1777,7 @@ mod status_tests {
             owner_id: super::tests::owner("standby"),
             generation: 1,
         };
-        assert!(!store.renew(&fence, now, now).await.unwrap());
+        assert!(!store.renew(&fence, Duration::from_secs(30)).await.unwrap());
         assert!(!status.ready());
         store.try_acquire(claim).await.unwrap();
         assert!(status.ready());
@@ -1766,7 +1788,7 @@ mod status_tests {
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(1),
-                store.renew(&fence, now, now)
+                store.renew(&fence, Duration::from_secs(30))
             )
             .await
             .is_err(),
@@ -1799,11 +1821,10 @@ impl<S: aster_forge_runtime::RuntimeLeaseStore> aster_forge_runtime::RuntimeLeas
     async fn renew(
         &self,
         fence: &aster_forge_runtime::RuntimeLeaseFence,
-        now: DateTime<Utc>,
-        expires_at: DateTime<Utc>,
+        ttl: Duration,
     ) -> Result<bool, Self::Error> {
         let mut unsettled = UnsettledRenewal(self.status.as_ref());
-        let result = self.inner.renew(fence, now, expires_at).await;
+        let result = self.inner.renew(fence, ttl).await;
         unsettled.0 = None;
         if let Some(status) = &self.status {
             status.observe_available(matches!(result, Ok(true)));
@@ -1813,8 +1834,7 @@ impl<S: aster_forge_runtime::RuntimeLeaseStore> aster_forge_runtime::RuntimeLeas
     async fn release(
         &self,
         fence: &aster_forge_runtime::RuntimeLeaseFence,
-        now: DateTime<Utc>,
     ) -> Result<(), Self::Error> {
-        self.inner.release(fence, now).await
+        self.inner.release(fence).await
     }
 }

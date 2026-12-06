@@ -152,6 +152,9 @@ async fn execute(store: Store, attempt: i32, canceled: bool) -> Result<TaskDispa
             heartbeat_interval: Duration::from_mins(1),
             lease_expires_at: |now| task_lease_expires_at(now, 60),
             retry_delay_secs: default_task_retry_delay_secs,
+            clock: std::sync::Arc::new(aster_forge_utils::time::ManualClock::new(
+                chrono::DateTime::UNIX_EPOCH,
+            )),
         },
     )
     .await

@@ -4,6 +4,7 @@ use std::future::Future;
 use std::time::Duration;
 use tracing::Instrument;
 
+use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt};
 
@@ -126,7 +127,9 @@ where
         .collect()
 }
 
-/// Claims due tasks while keeping selection and fenced updates inside the product store.
+/// Claims due tasks while keeping selection and fenced updates inside the product store. The
+/// request's timing comes from `clock` (the product's); a store that waits for a quota lock
+/// re-times it with [`TaskClaimRequest::at`].
 /// # Errors
 /// Returns storage errors or rejects an invalid/duplicate/over-capacity store result.
 pub async fn claim_due_for_lane<Store, Task, Kind, Lane, LaneFn>(
@@ -135,6 +138,7 @@ pub async fn claim_due_for_lane<Store, Task, Kind, Lane, LaneFn>(
     available_slots: usize,
     processing_stale_secs: i64,
     task_lane: LaneFn,
+    clock: &dyn Clock,
 ) -> std::result::Result<Vec<(Task, TaskLease)>, Store::Error>
 where
     Store: TaskClaimStore<Task, Kind, Lane>,
@@ -155,7 +159,7 @@ where
             tracing::trace!(reason = "local_capacity", "lane claim skipped");
             return Ok(Vec::new());
         }
-        let now = Utc::now();
+        let now = clock.now();
         let request = TaskClaimRequest {
             lane: lane_config,
             max_claim,
@@ -487,6 +491,17 @@ mod tests {
         drain_dispatcher, run_claimed_task_batch, run_with_concurrency_limit,
     };
     use crate::TaskRecord;
+    use aster_forge_utils::time::ManualClock;
+    use chrono::{DateTime, TimeDelta, Utc};
+
+    /// The time every test claim is requested at.
+    fn test_start() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
+    }
+
+    fn test_clock() -> ManualClock {
+        ManualClock::new(test_start())
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum TestLane {
@@ -551,6 +566,9 @@ mod tests {
             request: super::TaskClaimRequest<TestKind, TestLane>,
         ) -> crate::Result<Vec<(TestTask, crate::TaskLease)>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
+            // Timed by the injected clock, with a 60-second processing window.
+            assert_eq!(request.now, test_start());
+            assert_eq!(request.stale_before, test_start() - TimeDelta::seconds(60));
             let available = request
                 .lane
                 .cluster_limit
@@ -610,9 +628,16 @@ mod tests {
             cluster_limit: Some(2),
         };
 
-        let claimed = claim_due_for_lane(&store, lane_config, 2, 60, |_| TestLane::Default)
-            .await
-            .expect("claim should succeed");
+        let claimed = claim_due_for_lane(
+            &store,
+            lane_config,
+            2,
+            60,
+            |_| TestLane::Default,
+            &test_clock(),
+        )
+        .await
+        .expect("claim should succeed");
 
         assert_eq!(claimed.len(), 1);
         assert_eq!(claimed[0].0.id, 42);
@@ -638,9 +663,16 @@ mod tests {
             cluster_limit: Some(2),
         };
 
-        let claimed = claim_due_for_lane(&store, lane_config, 2, 60, |_| TestLane::Default)
-            .await
-            .expect("claim should succeed");
+        let claimed = claim_due_for_lane(
+            &store,
+            lane_config,
+            2,
+            60,
+            |_| TestLane::Default,
+            &test_clock(),
+        )
+        .await
+        .expect("claim should succeed");
 
         assert!(claimed.is_empty());
     }
@@ -952,7 +984,7 @@ mod tests {
             },
         ] {
             assert!(
-                claim_due_for_lane(&store, lane, 2, 60, |_| TestLane::Default)
+                claim_due_for_lane(&store, lane, 2, 60, |_| TestLane::Default, &test_clock())
                     .await
                     .is_err()
             );
@@ -974,10 +1006,17 @@ mod tests {
                 cluster_limit: None,
             };
             assert!(
-                claim_due_for_lane(&store, lane, slots, 60, |_| TestLane::Default)
-                    .await
-                    .unwrap()
-                    .is_empty()
+                claim_due_for_lane(
+                    &store,
+                    lane,
+                    slots,
+                    60,
+                    |_| TestLane::Default,
+                    &test_clock()
+                )
+                .await
+                .unwrap()
+                .is_empty()
             );
         }
         assert_eq!(store.calls.load(Ordering::SeqCst), 0);
@@ -1000,7 +1039,7 @@ mod tests {
             limit: 1,
             cluster_limit: None,
         };
-        let error = claim_due_for_lane(&store, lane, 1, 60, |_| TestLane::Default)
+        let error = claim_due_for_lane(&store, lane, 1, 60, |_| TestLane::Default, &test_clock())
             .await
             .unwrap_err();
         assert_eq!(store.calls.load(Ordering::SeqCst), 1);
@@ -1009,7 +1048,7 @@ mod tests {
 
     #[test]
     fn request_timing_saturates_and_token_overflow_is_checked() {
-        let now = chrono::Utc::now();
+        let now = test_start();
         let request = super::TaskClaimRequest {
             lane: TaskLaneConfig {
                 lane: TestLane::Default,

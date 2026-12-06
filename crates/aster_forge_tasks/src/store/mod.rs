@@ -8,11 +8,20 @@
 //! `ForgeReady`. The name keeps the `Db` suffix because [`ScheduledTaskStore`] is the
 //! backend-neutral contract; this is its database implementation. Product crates still own task
 //! names, intervals, execution bodies, and outcome records.
+//!
+//! The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
+//! call, before the call's statements. Every write is one autocommitted statement that takes no
+//! lock first, so no lock witness precedes the reading: it is [`StoreClock::now_unlocked`] with
+//! [`WaitBound::RowLocksOf`] the other single-statement writes of the same row, which hold its
+//! lock only for their own statement.
 
 use std::time::Duration;
 
 use aster_forge_db::DbError;
+use aster_forge_db::clock::{StoreClock, WaitBound};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
+use chrono::{DateTime, Utc};
 use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set, sea_query::Expr,
 };
@@ -102,9 +111,14 @@ pub enum ScheduledTaskStoreError {
         /// Why it was refused.
         problem: ScheduledTaskFieldProblem,
     },
-    /// The claim TTL added to the request time leaves the timestamp range.
+    /// The claim TTL added to the store's reading passes the latest time every backend stores
+    /// ([`LATEST_STORABLE`]).
     #[error("scheduled task claim expiry overflows the timestamp range")]
     ClaimExpiryOverflow,
+    /// The store's clock reads a time no backend stores
+    /// ([`aster_forge_utils::time::stored_now`]). Nothing was written.
+    #[error("the scheduled task store's clock reads an unstorable time")]
+    Clock(#[source] TimestampProblem),
     /// A database operation failed. The driver's text stays in the source, with Forge's
     /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
     #[error("the scheduled task database operation failed")]
@@ -149,6 +163,7 @@ type Result<T> = std::result::Result<T, ScheduledTaskStoreError>;
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskDbStore {
     db: DatabaseConnection,
+    clock: StoreClock,
 }
 
 impl ForgeStore for ScheduledTaskDbStore {
@@ -160,8 +175,8 @@ impl ForgeStore for ScheduledTaskDbStore {
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
-        let (db, _clock) = proof.into_parts();
-        Self { db }
+        let (db, clock) = proof.into_parts();
+        Self { db, clock }
     }
 }
 
@@ -193,9 +208,8 @@ impl ScheduledTaskStore for ScheduledTaskDbStore {
     async fn release_scheduled_task_claim(
         &self,
         claim: &ScheduledTaskClaim,
-        now: chrono::DateTime<chrono::Utc>,
     ) -> std::result::Result<bool, Self::Error> {
-        self.release_claim(claim, now).await
+        self.release_claim(claim).await
     }
 
     async fn complete_scheduled_task(
@@ -207,9 +221,20 @@ impl ScheduledTaskStore for ScheduledTaskDbStore {
 }
 
 impl ScheduledTaskDbStore {
+    /// The reading a call is dated with, taken before its statements (see the
+    /// [module documentation](self)).
+    fn reading(&self) -> Result<DateTime<Utc>> {
+        self.clock
+            .now_unlocked(WaitBound::RowLocksOf(
+                "a single-statement ensure, claim, renewal, release or completion of the same task",
+            ))
+            .map_err(ScheduledTaskStoreError::Clock)
+    }
+
     /// Ensures one product scheduled task is present in the catalog.
     async fn ensure_task(&self, entry: ScheduledTaskCatalogEntry<'_>) -> Result<()> {
-        ensure_task(&self.db, entry).await
+        validate_catalog_entry(entry)?;
+        ensure_task(&self.db, entry, self.reading()?).await
     }
 
     /// Attempts to claim one due scheduled task firing.
@@ -217,12 +242,14 @@ impl ScheduledTaskDbStore {
         &self,
         request: ScheduledTaskClaimRequest<'_>,
     ) -> Result<Option<ScheduledTaskClaim>> {
-        claim_due(&self.db, request).await
+        validate_claim_request(request)?;
+        claim_due(&self.db, request, self.reading()?).await
     }
 
     /// Renews an owned claim while the task body is still running.
     async fn renew_claim(&self, renewal: ScheduledTaskClaimRenewal<'_>) -> Result<bool> {
-        renew_claim(&self.db, renewal).await
+        validate_renewal(&renewal)?;
+        renew_claim(&self.db, renewal, self.reading()?).await
     }
 
     /// Releases an owned claim whose task body never started.
@@ -231,12 +258,8 @@ impl ScheduledTaskDbStore {
     /// owner id, claim timestamp) and keeps `next_run_at`, so the same firing
     /// is immediately claimable again; a claim another runtime took over is
     /// left alone. Returns whether the claim was released.
-    async fn release_claim(
-        &self,
-        claim: &ScheduledTaskClaim,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool> {
-        release_claim(&self.db, claim, now).await
+    async fn release_claim(&self, claim: &ScheduledTaskClaim) -> Result<bool> {
+        release_claim(&self.db, claim, self.reading()?).await
     }
 
     /// Completes a claimed firing and advances the next due timestamp.
@@ -253,21 +276,26 @@ impl ScheduledTaskDbStore {
 /// of that read after the autocommitted insert reported a catalogued task as failed (#211), and
 /// the scheduled runtime skipped that tick. Nothing reads the row back now: no caller needs the
 /// row (`ensure_scheduled_task` returns `()`), so nothing after the insert touches the database.
-async fn ensure_task(db: &DatabaseConnection, entry: ScheduledTaskCatalogEntry<'_>) -> Result<()> {
-    validate_catalog_entry(entry)?;
+///
+/// A new row is due at `now`, the store's reading.
+async fn ensure_task(
+    db: &DatabaseConnection,
+    entry: ScheduledTaskCatalogEntry<'_>,
+    now: DateTime<Utc>,
+) -> Result<()> {
     let task_id = entry.key.id();
     let inserted = Entity::insert(ActiveModel {
         task_id: Set(task_id.clone()),
         namespace: Set(entry.key.namespace().as_str().to_owned()),
         task_name: Set(entry.key.name().as_str().to_owned()),
         display_name: Set(entry.display_name.to_string()),
-        next_run_at: Set(entry.first_run_at),
+        next_run_at: Set(now),
         claim_owner_id: Set(None),
         claim_expires_at: Set(None),
         last_claimed_at: Set(None),
         last_finished_at: Set(None),
-        created_at: Set(entry.first_run_at),
-        updated_at: Set(entry.first_run_at),
+        created_at: Set(now),
+        updated_at: Set(now),
     })
     .exec_without_returning(db)
     .await;
@@ -279,7 +307,7 @@ async fn ensure_task(db: &DatabaseConnection, entry: ScheduledTaskCatalogEntry<'
             aster_forge_db::pause_point!("scheduled_task_ensure.after_insert");
             Ok(())
         }
-        Err(insert_error) => refresh_existing_task(db, task_id, entry, insert_error).await,
+        Err(insert_error) => refresh_existing_task(db, task_id, entry, now, insert_error).await,
     }
 }
 
@@ -289,6 +317,7 @@ async fn refresh_existing_task(
     db: &DatabaseConnection,
     task_id: String,
     entry: ScheduledTaskCatalogEntry<'_>,
+    now: DateTime<Utc>,
     insert_error: sea_orm::DbErr,
 ) -> Result<()> {
     let existing = Entity::find_by_id(task_id.clone())
@@ -307,7 +336,7 @@ async fn refresh_existing_task(
             Column::DisplayName,
             Expr::value(entry.display_name.to_string()),
         )
-        .col_expr(Column::UpdatedAt, Expr::value(entry.first_run_at))
+        .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::TaskId.eq(task_id))
         .exec(db)
         .await
@@ -318,8 +347,8 @@ async fn refresh_existing_task(
 async fn claim_due(
     db: &DatabaseConnection,
     request: ScheduledTaskClaimRequest<'_>,
+    now: DateTime<Utc>,
 ) -> Result<Option<ScheduledTaskClaim>> {
-    validate_claim_request(request)?;
     let task_id = request.key.id();
     let Some(existing) = Entity::find_by_id(task_id.clone())
         .one(db)
@@ -329,29 +358,29 @@ async fn claim_due(
         return Ok(None);
     };
 
-    if existing.next_run_at > request.now {
+    if existing.next_run_at > now {
         return Ok(None);
     }
-    if is_claim_fresh(&existing, request.now) {
+    if is_claim_fresh(&existing, now) {
         return Ok(None);
     }
 
-    let claim_expires_at = claim_expiry(request.now, request.claim_ttl)?;
+    let claim_expires_at = claim_expiry(now, request.claim_ttl)?;
     let claim_available = Condition::any()
         .add(Column::ClaimOwnerId.is_null())
         .add(Column::ClaimExpiresAt.is_null())
-        .add(Column::ClaimExpiresAt.lte(request.now));
+        .add(Column::ClaimExpiresAt.lte(now));
     let update = Entity::update_many()
         .col_expr(
             Column::ClaimOwnerId,
             Expr::value(Some(request.owner_id.as_str())),
         )
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
-        .col_expr(Column::LastClaimedAt, Expr::value(Some(request.now)))
-        .col_expr(Column::UpdatedAt, Expr::value(request.now))
+        .col_expr(Column::LastClaimedAt, Expr::value(Some(now)))
+        .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::TaskId.eq(task_id.clone()))
         .filter(Column::NextRunAt.eq(existing.next_run_at))
-        .filter(Column::NextRunAt.lte(request.now))
+        .filter(Column::NextRunAt.lte(now))
         .filter(claim_available)
         .exec(db)
         .await
@@ -365,7 +394,7 @@ async fn claim_due(
         key: request.key.clone(),
         owner_id: request.owner_id.clone(),
         scheduled_at: existing.next_run_at,
-        claimed_at: request.now,
+        claimed_at: now,
         claim_expires_at,
     }))
 }
@@ -373,14 +402,14 @@ async fn claim_due(
 async fn renew_claim(
     db: &DatabaseConnection,
     renewal: ScheduledTaskClaimRenewal<'_>,
+    now: DateTime<Utc>,
 ) -> Result<bool> {
-    validate_renewal(&renewal)?;
-    let claim_expires_at = claim_expiry(renewal.now, renewal.claim_ttl)?;
+    let claim_expires_at = claim_expiry(now, renewal.claim_ttl)?;
     // The owner + claim-timestamp predicate matches completion: a firing another
     // runtime reclaimed (new owner or newer last_claimed_at) can never be revived.
     let update = Entity::update_many()
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
-        .col_expr(Column::UpdatedAt, Expr::value(renewal.now))
+        .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::TaskId.eq(renewal.claim.key.id()))
         .filter(Column::ClaimOwnerId.eq(renewal.claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(renewal.claim.claimed_at))
@@ -394,7 +423,7 @@ async fn renew_claim(
 async fn release_claim(
     db: &DatabaseConnection,
     claim: &ScheduledTaskClaim,
-    now: chrono::DateTime<chrono::Utc>,
+    now: DateTime<Utc>,
 ) -> Result<bool> {
     let update = Entity::update_many()
         .col_expr(Column::ClaimOwnerId, Expr::value(Option::<String>::None))
@@ -447,15 +476,14 @@ fn is_claim_fresh(model: &Model, now: chrono::DateTime<chrono::Utc>) -> bool {
     )
 }
 
-/// `now + claim_ttl`; a TTL that leaves the timestamp range (in `chrono` or after the addition)
-/// is [`ScheduledTaskStoreError::ClaimExpiryOverflow`].
-fn claim_expiry(
-    now: chrono::DateTime<chrono::Utc>,
-    claim_ttl: Duration,
-) -> Result<chrono::DateTime<chrono::Utc>> {
+/// `now + claim_ttl`, truncated to microseconds; a TTL that passes [`LATEST_STORABLE`] (or
+/// `chrono`'s range) is [`ScheduledTaskStoreError::ClaimExpiryOverflow`].
+fn claim_expiry(now: DateTime<Utc>, claim_ttl: Duration) -> Result<DateTime<Utc>> {
     chrono::Duration::from_std(claim_ttl)
         .ok()
         .and_then(|ttl| now.checked_add_signed(ttl))
+        .filter(|expiry| *expiry <= LATEST_STORABLE)
+        .map(|expiry| chrono::SubsecRound::trunc_subsecs(expiry, 6))
         .ok_or(ScheduledTaskStoreError::ClaimExpiryOverflow)
 }
 

@@ -15,6 +15,7 @@ mod common;
 
 use std::time::Duration;
 
+use aster_forge_db::ForgeReady;
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
 };
@@ -32,6 +33,7 @@ use aster_forge_tasks::{
     ScheduledTaskStoreError, legacy, migrations,
 };
 use aster_forge_utils::reverse_dns::{REVERSE_DNS_MAX_LEN, ReverseDns};
+use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, Utc};
 use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_tasks};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -45,22 +47,51 @@ const LEGACY_NAMESPACE: &str = "aster_forge";
 const RENAMES: &[NamespaceRename] = &[NamespaceRename::new(LEGACY_NAMESPACE, NAMESPACE)];
 const CLAIM_TTL: Duration = Duration::from_secs(30);
 
-fn entry(first_run_at: DateTime<Utc>) -> ScheduledTaskCatalogEntry<'static> {
-    ScheduledTaskCatalogEntry {
-        key: &KEY,
-        display_name: "Cleanup",
-        first_run_at,
+/// A store and the clock set on the `ForgeReady` it was connected from. Every call reads the
+/// clock, so a test sets it to the time the call happens at ([`Tasks::at`]); clones share the
+/// store's pool and the clock.
+#[derive(Clone)]
+struct Tasks {
+    store: ScheduledTaskDbStore,
+    clock: ManualClock,
+}
+
+impl Tasks {
+    fn connect(ready: &ForgeReady) -> Self {
+        let clock = ManualClock::new(at(0, 0));
+        let ready = ready.clone().with_clock(std::sync::Arc::new(clock.clone()));
+        Self {
+            store: ScheduledTaskDbStore::connect(&ready).expect("store"),
+            clock,
+        }
+    }
+
+    /// The store, its clock set to `at`.
+    fn at(&self, at: DateTime<Utc>) -> &ScheduledTaskDbStore {
+        self.clock.set(at);
+        &self.store
     }
 }
 
-fn request(
-    owner_id: &aster_forge_utils::id::RuntimeId,
-    now: DateTime<Utc>,
-) -> ScheduledTaskClaimRequest<'_> {
+impl std::ops::Deref for Tasks {
+    type Target = ScheduledTaskDbStore;
+
+    fn deref(&self) -> &ScheduledTaskDbStore {
+        &self.store
+    }
+}
+
+fn entry() -> ScheduledTaskCatalogEntry<'static> {
+    ScheduledTaskCatalogEntry {
+        key: &KEY,
+        display_name: "Cleanup",
+    }
+}
+
+fn request(owner_id: &aster_forge_utils::id::RuntimeId) -> ScheduledTaskClaimRequest<'_> {
     ScheduledTaskClaimRequest {
         key: &KEY,
         owner_id,
-        now,
         claim_ttl: CLAIM_TTL,
     }
 }
@@ -112,9 +143,8 @@ async fn column(db: &DatabaseConnection, task_id: &str, name: &str) -> Option<St
     .expect("text")
 }
 
-async fn store_on(database: &TestDatabase) -> ScheduledTaskDbStore {
-    ScheduledTaskDbStore::connect(&migrate_tasks(&database.db).await.expect("migrate"))
-        .expect("store")
+async fn store_on(database: &TestDatabase) -> Tasks {
+    Tasks::connect(&migrate_tasks(&database.db).await.expect("migrate"))
 }
 
 // --- Startup contract -------------------------------------------------------------------------
@@ -132,9 +162,10 @@ async fn the_tasks_set_makes_the_store_ready(backend: Backend) {
             .collect::<Vec<_>>(),
         [TABLE]
     );
-    let store = ScheduledTaskDbStore::connect(&ready).expect("store");
+    let store = Tasks::connect(&ready);
     store
-        .ensure_scheduled_task(entry(Utc::now()))
+        .at(at(0, 0))
+        .ensure_scheduled_task(entry())
         .await
         .expect("write");
     let preflight = SchemaPreflight::new(&database.db)
@@ -276,22 +307,23 @@ async fn unknown_tasks_history_is_refused(backend: Backend) {
 // --- Facade -----------------------------------------------------------------------------------
 
 /// Ensure, claim, renew, release, claim again, complete: each step through the trait, each fence
-/// checked on both sides. Sub-microsecond `now` values exercise the backends' timestamp precision
-/// in the claim-timestamp predicate.
+/// checked on both sides. Microsecond `now` values exercise the backends' timestamp precision in
+/// the claim-timestamp predicate.
 async fn the_store_round_trip(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = store_on(&database).await;
-    let now = Utc::now();
+    let now = at(0, 123_456);
     store
-        .ensure_scheduled_task(entry(now))
+        .at(now)
+        .ensure_scheduled_task(entry())
         .await
         .expect("catalog row");
-    // Ensuring again keeps the schedule and only refreshes the display name.
+    // Ensuring again, an hour later, keeps the schedule and only refreshes the display name.
     store
+        .at(now + chrono::Duration::hours(1))
         .ensure_scheduled_task(ScheduledTaskCatalogEntry {
             display_name: "Cleanup v2",
-            first_run_at: now + chrono::Duration::hours(1),
-            ..entry(now)
+            ..entry()
         })
         .await
         .expect("refresh");
@@ -305,7 +337,8 @@ async fn the_store_round_trip(backend: Backend) {
     );
 
     let claim = store
-        .claim_scheduled_task(request(&owner("runtime-a"), now))
+        .at(now)
+        .claim_scheduled_task(request(&owner("runtime-a")))
         .await
         .expect("claim")
         .expect("due");
@@ -314,7 +347,8 @@ async fn the_store_round_trip(backend: Backend) {
     assert_eq!(claim.claimed_at, now);
     assert!(
         store
-            .claim_scheduled_task(request(&owner("runtime-b"), now))
+            .at(now)
+            .claim_scheduled_task(request(&owner("runtime-b")))
             .await
             .expect("claim")
             .is_none(),
@@ -326,13 +360,15 @@ async fn the_store_round_trip(backend: Backend) {
     // Release: a stale release leaves the live claim; the owner's release keeps the firing due.
     assert!(
         !store
-            .release_scheduled_task_claim(&wrong_owner, now)
+            .at(now)
+            .release_scheduled_task_claim(&wrong_owner)
             .await
             .expect("release")
     );
     assert!(
         store
-            .claim_scheduled_task(request(&owner("runtime-b"), now))
+            .at(now)
+            .claim_scheduled_task(request(&owner("runtime-b")))
             .await
             .expect("claim")
             .is_none(),
@@ -340,22 +376,22 @@ async fn the_store_round_trip(backend: Backend) {
     );
     assert!(
         store
-            .release_scheduled_task_claim(&claim, now)
+            .at(now)
+            .release_scheduled_task_claim(&claim)
             .await
             .expect("release")
     );
     let taken = store
-        .claim_scheduled_task(request(
-            &owner("runtime-b"),
-            now + chrono::Duration::seconds(1),
-        ))
+        .at(now + chrono::Duration::seconds(1))
+        .claim_scheduled_task(request(&owner("runtime-b")))
         .await
         .expect("claim")
         .expect("released firing is claimable at once");
     assert_eq!(taken.scheduled_at, claim.scheduled_at, "next_run_at kept");
     assert!(
         !store
-            .release_scheduled_task_claim(&claim, now)
+            .at(now)
+            .release_scheduled_task_claim(&claim)
             .await
             .expect("release"),
         "the old owner's late release cannot clear the new claim"
@@ -368,7 +404,7 @@ async fn the_store_round_trip(backend: Backend) {
 /// Renewal: a stale owner or claim timestamp matches nothing; the owner renews. Returns the
 /// claim with the wrong owner, for the release checks.
 async fn renew_only_the_current_claim(
-    store: &ScheduledTaskDbStore,
+    store: &Tasks,
     claim: &ScheduledTaskClaim,
     now: DateTime<Utc>,
 ) -> ScheduledTaskClaim {
@@ -379,9 +415,9 @@ async fn renew_only_the_current_claim(
     for stale in [&wrong_owner, &wrong_time] {
         assert!(
             !store
+                .at(now + chrono::Duration::seconds(10))
                 .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
                     claim: stale,
-                    now: now + chrono::Duration::seconds(10),
                     claim_ttl: CLAIM_TTL,
                 })
                 .await
@@ -390,9 +426,9 @@ async fn renew_only_the_current_claim(
     }
     assert!(
         store
+            .at(now + chrono::Duration::seconds(10))
             .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
                 claim,
-                now: now + chrono::Duration::seconds(10),
                 claim_ttl: CLAIM_TTL,
             })
             .await
@@ -404,7 +440,7 @@ async fn renew_only_the_current_claim(
 /// Completion: only the current claim completes, and only by advancing the schedule; the
 /// firing is due again exactly at the next run.
 async fn complete_only_the_current_claim(
-    store: &ScheduledTaskDbStore,
+    store: &Tasks,
     superseded: &ScheduledTaskClaim,
     taken: ScheduledTaskClaim,
     now: DateTime<Utc>,
@@ -447,10 +483,8 @@ async fn complete_only_the_current_claim(
     );
     assert!(
         store
-            .claim_scheduled_task(request(
-                &owner("runtime-a"),
-                now + chrono::Duration::minutes(30)
-            ))
+            .at(now + chrono::Duration::minutes(30))
+            .claim_scheduled_task(request(&owner("runtime-a")))
             .await
             .expect("claim")
             .is_none(),
@@ -458,10 +492,8 @@ async fn complete_only_the_current_claim(
     );
     assert!(
         store
-            .claim_scheduled_task(request(
-                &owner("runtime-a"),
-                now + chrono::Duration::hours(1)
-            ))
+            .at(now + chrono::Duration::hours(1))
+            .claim_scheduled_task(request(&owner("runtime-a")))
             .await
             .expect("claim")
             .is_some(),
@@ -475,9 +507,14 @@ async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = store_on(&database).await;
     let now = at(0, 250_000);
-    store.ensure_scheduled_task(entry(now)).await.expect("row");
+    store
+        .at(now)
+        .ensure_scheduled_task(entry())
+        .await
+        .expect("row");
     let claim = store
-        .claim_scheduled_task(request(&owner("runtime-a"), now))
+        .at(now)
+        .claim_scheduled_task(request(&owner("runtime-a")))
         .await
         .expect("claim")
         .expect("due");
@@ -485,16 +522,15 @@ async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
     assert_eq!(expiry, now + chrono::Duration::seconds(30));
     assert!(
         store
-            .claim_scheduled_task(request(
-                &owner("runtime-b"),
-                expiry - chrono::Duration::microseconds(1)
-            ))
+            .at(expiry - chrono::Duration::microseconds(1))
+            .claim_scheduled_task(request(&owner("runtime-b")))
             .await
             .expect("claim")
             .is_none()
     );
     let taken: ScheduledTaskClaim = store
-        .claim_scheduled_task(request(&owner("runtime-b"), expiry))
+        .at(expiry)
+        .claim_scheduled_task(request(&owner("runtime-b")))
         .await
         .expect("claim")
         .expect("expired claim is reclaimable");
@@ -529,10 +565,10 @@ async fn catalog_limits_and_distinct_keys(backend: Backend) {
     ];
     for key in &keys {
         store
+            .at(at(60, 999_999))
             .ensure_scheduled_task(ScheduledTaskCatalogEntry {
                 key,
                 display_name: &long("Display ", 191),
-                first_run_at: at(60, 999_999),
             })
             .await
             .expect("ensure task");
@@ -549,10 +585,10 @@ async fn catalog_limits_and_distinct_keys(backend: Backend) {
             Some(key.name().as_str())
         );
         let claim = store
+            .at(at(61, 0))
             .claim_scheduled_task(ScheduledTaskClaimRequest {
                 key,
                 owner_id: &owner("runtime-a"),
-                now: at(61, 0),
                 claim_ttl: CLAIM_TTL,
             })
             .await
@@ -640,9 +676,9 @@ async fn adoption_on_a_fresh_install(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let ready = adopt(&database.db).await.expect("fresh install");
     assert!(!has_table(&database.db, "scheduled_tasks").await);
-    ScheduledTaskDbStore::connect(&ready)
-        .expect("store")
-        .ensure_scheduled_task(entry(Utc::now()))
+    Tasks::connect(&ready)
+        .at(at(0, 0))
+        .ensure_scheduled_task(entry())
         .await
         .expect("write");
     database.cleanup().await;
@@ -713,7 +749,7 @@ async fn adoption_keeps_the_next_run(backend: Backend) {
         next_run,
     )
     .await;
-    let store = ScheduledTaskDbStore::connect(&adopt(db).await.expect("adopt")).expect("store");
+    let store = Tasks::connect(&adopt(db).await.expect("adopt"));
     assert!(!has_table(db, "scheduled_tasks").await);
     assert_eq!(count_rows(db, TABLE).await, 1);
     assert_eq!(
@@ -722,16 +758,15 @@ async fn adoption_keeps_the_next_run(backend: Backend) {
     );
     assert!(
         store
-            .claim_scheduled_task(request(
-                &owner("runtime-a"),
-                next_run - chrono::Duration::microseconds(1)
-            ))
+            .at(next_run - chrono::Duration::microseconds(1))
+            .claim_scheduled_task(request(&owner("runtime-a")))
             .await
             .expect("claim")
             .is_none()
     );
     let claim = store
-        .claim_scheduled_task(request(&owner("runtime-a"), next_run))
+        .at(next_run)
+        .claim_scheduled_task(request(&owner("runtime-a")))
         .await
         .expect("claim")
         .expect("due at the imported next run");
@@ -949,15 +984,14 @@ async fn adoption_resumes_after_the_rename(backend: Backend) {
 // --- The insert (#211) --------------------------------------------------------------------------
 
 /// A store over `db`, verified by the preflight a runtime-only consumer runs.
-async fn preflight_store(db: &DatabaseConnection) -> ScheduledTaskDbStore {
-    ScheduledTaskDbStore::connect(
+async fn preflight_store(db: &DatabaseConnection) -> Tasks {
+    Tasks::connect(
         &SchemaPreflight::new(db)
             .require::<ScheduledTaskDbStore>()
             .run()
             .await
             .expect("preflight"),
     )
-    .expect("store")
 }
 
 /// The catalog row of [`KEY`], read the way `ActiveModel::insert` read it back after its insert.
@@ -1014,12 +1048,14 @@ async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
     let store = preflight_store(handles.writer()).await;
     log.take();
     store
-        .ensure_scheduled_task(entry(at(0, 0)))
+        .at(at(0, 0))
+        .ensure_scheduled_task(entry())
         .await
         .expect("ensure");
     assert_eq!(log.take(), [DbQueryKind::Insert], "the first ensure");
     store
-        .ensure_scheduled_task(entry(at(60, 0)))
+        .at(at(60, 0))
+        .ensure_scheduled_task(entry())
         .await
         .expect("ensure again");
     assert_eq!(
@@ -1028,9 +1064,10 @@ async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
         "an unchanged task"
     );
     store
+        .at(at(60, 0))
         .ensure_scheduled_task(ScheduledTaskCatalogEntry {
             display_name: "Cleanup v2",
-            ..entry(at(60, 0))
+            ..entry()
         })
         .await
         .expect("refresh");
@@ -1113,7 +1150,7 @@ async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: Backend) {
         .expect("arm");
     let writer = store.clone();
     let ensure = scenario.spawn("ensure", async move {
-        writer.ensure_scheduled_task(entry(at(0, 0))).await
+        writer.at(at(0, 0)).ensure_scheduled_task(entry()).await
     });
     let paused = after_insert
         .reached()
@@ -1140,7 +1177,8 @@ async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: Backend) {
     );
     // An ensure fails with the same error.
     let blocked = store
-        .ensure_scheduled_task(entry(at(0, 0)))
+        .at(at(0, 0))
+        .ensure_scheduled_task(entry())
         .await
         .expect_err("readers are locked out");
     let ScheduledTaskStoreError::Database(blocked) = blocked else {

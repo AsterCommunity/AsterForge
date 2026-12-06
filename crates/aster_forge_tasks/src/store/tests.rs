@@ -2,7 +2,9 @@
 //! methods (the stored row is read through the crate-private entity). The startup contract and
 //! the facade run on every backend in `tests/scheduled_task_table.rs`.
 
-use chrono::{Duration as ChronoDuration, TimeZone, Utc};
+use std::sync::Arc;
+
+use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection, EntityTrait};
 
 use aster_forge_db::schema::ForgeStore;
@@ -18,6 +20,7 @@ use crate::{
     ScheduledTaskCompletion, ScheduledTaskKey, ScheduledTaskName, ScheduledTaskStore,
 };
 use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::time::ManualClock;
 
 static KEY: ScheduledTaskKey = ScheduledTaskKey::new(
     ReverseDns::new("com.astercosm.yggdrasil"),
@@ -33,9 +36,33 @@ impl MigratorTrait for NoProduct {
     }
 }
 
+/// A store and the clock set on the `ForgeReady` it was connected from. Every call reads the
+/// clock, so a test sets it to the time the call happens at ([`Tasks::at`]).
+#[derive(Clone)]
+struct Tasks {
+    store: ScheduledTaskDbStore,
+    clock: ManualClock,
+}
+
+impl Tasks {
+    /// The store, its clock set to `at`.
+    fn at(&self, at: DateTime<Utc>) -> &ScheduledTaskDbStore {
+        self.clock.set(at);
+        &self.store
+    }
+}
+
+impl std::ops::Deref for Tasks {
+    type Target = ScheduledTaskDbStore;
+
+    fn deref(&self) -> &ScheduledTaskDbStore {
+        &self.store
+    }
+}
+
 /// One in-memory `SQLite` database (a single connection, so every handle sees it) migrated by
-/// this domain's entries, and the store connected from the result.
-async fn sqlite_store() -> ScheduledTaskDbStore {
+/// this domain's entries, and the store connected from the result with a [`ManualClock`].
+async fn sqlite_store() -> Tasks {
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.max_connections(1);
     let db = Database::connect(options)
@@ -44,15 +71,18 @@ async fn sqlite_store() -> ScheduledTaskDbStore {
     store_on(&db).await
 }
 
-async fn store_on(db: &DatabaseConnection) -> ScheduledTaskDbStore {
+async fn store_on(db: &DatabaseConnection) -> Tasks {
+    let clock = ManualClock::new(Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap());
     let ready = run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(crate::migrations()),
         &MigrationLockOptions::new("aster-forge-tasks-store-test"),
     )
     .await
-    .expect("the tasks migrations run");
-    ScheduledTaskDbStore::connect(&ready).expect("the store connects")
+    .expect("the tasks migrations run")
+    .with_clock(Arc::new(clock.clone()));
+    let store = ScheduledTaskDbStore::connect(&ready).expect("the store connects");
+    Tasks { store, clock }
 }
 
 /// The stored catalog row of [`KEY`].
@@ -64,11 +94,10 @@ async fn stored_task(store: &ScheduledTaskDbStore) -> Model {
         .expect("the task row should exist")
 }
 
-fn entry(first_run_at: chrono::DateTime<Utc>) -> ScheduledTaskCatalogEntry<'static> {
+fn entry() -> ScheduledTaskCatalogEntry<'static> {
     ScheduledTaskCatalogEntry {
         key: &KEY,
         display_name: "Audit cleanup",
-        first_run_at,
     }
 }
 
@@ -78,7 +107,8 @@ async fn the_migrated_table_takes_the_first_entry() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert into the migrated table");
 
@@ -92,12 +122,11 @@ async fn the_migrated_table_takes_the_first_entry() {
 #[tokio::test]
 async fn ensure_task_rejects_invalid_display_names() {
     let store = sqlite_store().await;
-    let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
     let empty = store
         .ensure_task(ScheduledTaskCatalogEntry {
             display_name: " ",
-            ..entry(now)
+            ..entry()
         })
         .await
         .expect_err("an empty display name is rejected");
@@ -116,7 +145,7 @@ async fn ensure_task_rejects_invalid_display_names() {
     let too_long = store
         .ensure_task(ScheduledTaskCatalogEntry {
             display_name: "x".repeat(192).as_str(),
-            ..entry(now)
+            ..entry()
         })
         .await
         .expect_err("a 192-byte display name is rejected");
@@ -130,7 +159,7 @@ async fn ensure_task_rejects_invalid_display_names() {
     store
         .ensure_task(ScheduledTaskCatalogEntry {
             display_name: "x".repeat(191).as_str(),
-            ..entry(now)
+            ..entry()
         })
         .await
         .expect("a 191-byte display name fits");
@@ -142,24 +171,31 @@ async fn ensure_task_inserts_and_refreshes_display_name_without_resetting_schedu
     let first_run_at = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
     store
-        .ensure_task(entry(first_run_at))
+        .at(first_run_at)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
     let inserted = stored_task(&store).await;
     assert_eq!(inserted.task_id, "com.astercosm.yggdrasil:audit-cleanup");
     assert_eq!(inserted.next_run_at, first_run_at);
 
+    assert_eq!(inserted.created_at, first_run_at);
+    assert_eq!(inserted.updated_at, first_run_at);
+
+    let refreshed_at = first_run_at + ChronoDuration::hours(1);
     store
+        .at(refreshed_at)
         .ensure_task(ScheduledTaskCatalogEntry {
             display_name: "Audit cleanup v2",
-            first_run_at: first_run_at + ChronoDuration::hours(1),
-            ..entry(first_run_at)
+            ..entry()
         })
         .await
         .expect("scheduled task should refresh");
     let refreshed = stored_task(&store).await;
     assert_eq!(refreshed.display_name, "Audit cleanup v2");
     assert_eq!(refreshed.next_run_at, first_run_at);
+    assert_eq!(refreshed.created_at, first_run_at);
+    assert_eq!(refreshed.updated_at, refreshed_at);
 }
 
 #[tokio::test]
@@ -167,15 +203,16 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
 
     let claim = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -184,10 +221,10 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
     assert_eq!(claim.scheduled_at, now);
 
     let blocked = store
+        .at(now + ChronoDuration::seconds(1))
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-b"),
-            now: now + ChronoDuration::seconds(1),
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -195,10 +232,10 @@ async fn claim_due_claims_once_until_completion_or_expiry() {
     assert!(blocked.is_none());
 
     let reclaimed = store
+        .at(now + ChronoDuration::seconds(31))
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-b"),
-            now: now + ChronoDuration::seconds(31),
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -212,15 +249,16 @@ async fn claim_due_blocks_duplicate_fresh_claim_from_same_owner() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
 
     let first = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -229,10 +267,10 @@ async fn claim_due_blocks_duplicate_fresh_claim_from_same_owner() {
     assert_eq!(first.owner_id, owner("runtime-a"));
 
     let duplicate = store
+        .at(now + ChronoDuration::seconds(1))
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now: now + ChronoDuration::seconds(1),
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -245,15 +283,16 @@ async fn claim_due_skips_not_due_and_rejects_zero_ttl() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now + ChronoDuration::minutes(5)))
+        .at(now + ChronoDuration::minutes(5))
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
 
     let not_due = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -261,10 +300,10 @@ async fn claim_due_skips_not_due_and_rejects_zero_ttl() {
     assert!(not_due.is_none());
 
     let zero_ttl = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::ZERO,
         })
         .await
@@ -287,14 +326,15 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -314,10 +354,10 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
     );
 
     let second = store
+        .at(now + ChronoDuration::minutes(30))
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now: now + ChronoDuration::minutes(30),
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -330,14 +370,15 @@ async fn complete_claim_requires_matching_owner_and_claim_timestamp() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -376,14 +417,15 @@ async fn complete_claim_rejects_next_run_that_does_not_advance_schedule() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -417,14 +459,15 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -434,9 +477,9 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
     // Renew near the end of the original window: expiry moves to now+55.
     assert!(
         store
+            .at(now + ChronoDuration::seconds(25))
             .renew_claim(ScheduledTaskClaimRenewal {
                 claim: &claim,
-                now: now + ChronoDuration::seconds(25),
                 claim_ttl: std::time::Duration::from_secs(30),
             })
             .await
@@ -445,10 +488,10 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
 
     // Past the original expiry, the renewed claim still blocks other runtimes.
     let blocked = store
+        .at(now + ChronoDuration::seconds(40))
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-b"),
-            now: now + ChronoDuration::seconds(40),
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -457,10 +500,10 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
 
     // Past the renewed expiry, the firing is reclaimable again.
     let reclaimed = store
+        .at(now + ChronoDuration::seconds(56))
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-b"),
-            now: now + ChronoDuration::seconds(56),
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -474,18 +517,19 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
     let (runtime_a, runtime_b) = (owner("runtime-a"), owner("runtime-b"));
-    let request = |owner_id, now| ScheduledTaskClaimRequest {
+    let request = |owner_id| ScheduledTaskClaimRequest {
         key: &KEY,
         owner_id,
-        now,
         claim_ttl: std::time::Duration::from_secs(30),
     };
     let claim = store
-        .claim_due(request(&runtime_a, now))
+        .at(now)
+        .claim_due(request(&runtime_a))
         .await
         .expect("claim should succeed")
         .expect("task should be due");
@@ -495,18 +539,19 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     let mut wrong_claim_time = claim.clone();
     wrong_claim_time.claimed_at += ChronoDuration::seconds(1);
     for stale in [&wrong_owner, &wrong_claim_time] {
-        assert!(!store.release_claim(stale, now).await.expect("release"));
+        assert!(!store.at(now).release_claim(stale).await.expect("release"));
     }
     assert!(
         store
-            .claim_due(request(&runtime_b, now))
+            .at(now)
+            .claim_due(request(&runtime_b))
             .await
             .expect("claim")
             .is_none(),
         "a stale release must not clear the live claim"
     );
 
-    assert!(store.release_claim(&claim, now).await.expect("release"));
+    assert!(store.at(now).release_claim(&claim).await.expect("release"));
     let row = Entity::find_by_id(claim.key.id())
         .one(&store.db)
         .await
@@ -517,13 +562,14 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     // Another runtime claims the same firing at once, long before the old
     // claim's 30s TTL would have expired.
     let taken = store
-        .claim_due(request(&runtime_b, now + ChronoDuration::seconds(1)))
+        .at(now + ChronoDuration::seconds(1))
+        .claim_due(request(&runtime_b))
         .await
         .expect("claim")
         .expect("released firing is claimable");
     assert_eq!(taken.scheduled_at, claim.scheduled_at);
     // The old owner's late release cannot clear the new claim.
-    assert!(!store.release_claim(&claim, now).await.expect("release"));
+    assert!(!store.at(now).release_claim(&claim).await.expect("release"));
 }
 
 /// Delegates to the DB store and cancels the runner's token during the
@@ -565,9 +611,8 @@ impl ScheduledTaskStore for CancelDuringClaim {
     async fn release_scheduled_task_claim(
         &self,
         claim: &crate::ScheduledTaskClaim,
-        now: chrono::DateTime<Utc>,
     ) -> Result<bool, Self::Error> {
-        self.inner.release_scheduled_task_claim(claim, now).await
+        self.inner.release_scheduled_task_claim(claim).await
     }
 
     async fn complete_scheduled_task(
@@ -587,6 +632,8 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
     use tokio_util::sync::CancellationToken;
 
     let store = sqlite_store().await;
+    // The runners date bodies with the product's clock, the one the store reads.
+    let clock = store.clock.clone();
     let runs: Arc<std::sync::Mutex<Vec<&'static str>>> = Arc::default();
 
     let task =
@@ -603,6 +650,7 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
                 shutdown_token: shutdown.clone(),
                 state: (),
                 store,
+                clock: Arc::new(clock.clone()),
                 hooks: RecordedTaskHooks::new(
                     move |()| {
                         let runs = runs.clone();
@@ -632,7 +680,7 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
         "runtime-a",
         shutdown_a.clone(),
         CancelDuringClaim {
-            inner: store.clone(),
+            inner: store.store.clone(),
             token: shutdown_a,
         },
         completed_a.clone(),
@@ -652,7 +700,7 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
         CancellationToken::new(),
         // Same wrapper type; its token is a throwaway, so B is not cancelled.
         CancelDuringClaim {
-            inner: store.clone(),
+            inner: store.store.clone(),
             token: CancellationToken::new(),
         },
         completed_b.clone(),
@@ -670,14 +718,15 @@ async fn renew_claim_requires_matching_owner_and_claim_timestamp() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -688,9 +737,9 @@ async fn renew_claim_requires_matching_owner_and_claim_timestamp() {
     wrong_owner.owner_id = owner("runtime-b");
     assert!(
         !store
+            .at(now + ChronoDuration::seconds(10))
             .renew_claim(ScheduledTaskClaimRenewal {
                 claim: &wrong_owner,
-                now: now + ChronoDuration::seconds(10),
                 claim_ttl: std::time::Duration::from_secs(30),
             })
             .await
@@ -701,9 +750,9 @@ async fn renew_claim_requires_matching_owner_and_claim_timestamp() {
     wrong_claim_time.claimed_at += ChronoDuration::seconds(1);
     assert!(
         !store
+            .at(now + ChronoDuration::seconds(10))
             .renew_claim(ScheduledTaskClaimRenewal {
                 claim: &wrong_claim_time,
-                now: now + ChronoDuration::seconds(10),
                 claim_ttl: std::time::Duration::from_secs(30),
             })
             .await
@@ -716,14 +765,15 @@ async fn renew_claim_after_expiry_without_contestation_revives_claim() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -735,9 +785,9 @@ async fn renew_claim_after_expiry_without_contestation_revives_claim() {
     // abandoning the firing to a duplicate execution.
     assert!(
         store
+            .at(now + ChronoDuration::seconds(40))
             .renew_claim(ScheduledTaskClaimRenewal {
                 claim: &claim,
-                now: now + ChronoDuration::seconds(40),
                 claim_ttl: std::time::Duration::from_secs(30),
             })
             .await
@@ -750,14 +800,15 @@ async fn renew_claim_rejects_zero_ttl() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
-        .ensure_task(entry(now))
+        .at(now)
+        .ensure_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
+        .at(now)
         .claim_due(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
-            now,
             claim_ttl: std::time::Duration::from_secs(30),
         })
         .await
@@ -765,9 +816,9 @@ async fn renew_claim_rejects_zero_ttl() {
         .expect("task should be due");
 
     let error = store
+        .at(now + ChronoDuration::seconds(10))
         .renew_claim(ScheduledTaskClaimRenewal {
             claim: &claim,
-            now: now + ChronoDuration::seconds(10),
             claim_ttl: std::time::Duration::ZERO,
         })
         .await
@@ -779,6 +830,76 @@ async fn renew_claim_rejects_zero_ttl() {
             problem: ScheduledTaskFieldProblem::Zero,
         }
     ));
+}
+
+/// Every call reads the store's own clock: a reading no backend stores is refused before anything
+/// is written, and a claim whose expiry would pass the latest storable time is refused too.
+#[tokio::test]
+async fn calls_read_the_store_clock_and_refuse_an_unstorable_time() {
+    use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
+
+    let store = sqlite_store().await;
+    let before_epoch = DateTime::UNIX_EPOCH - ChronoDuration::microseconds(1);
+    let refused = store
+        .at(before_epoch)
+        .ensure_task(entry())
+        .await
+        .expect_err("a pre-epoch reading");
+    assert!(matches!(
+        refused,
+        ScheduledTaskStoreError::Clock(TimestampProblem::BeforeUnixEpoch)
+    ));
+    assert!(
+        Entity::find_by_id(KEY.id())
+            .one(&store.db)
+            .await
+            .expect("query")
+            .is_none(),
+        "nothing was written"
+    );
+
+    let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
+    store
+        .at(now)
+        .ensure_task(entry())
+        .await
+        .expect("scheduled task should insert");
+    let runtime_a = owner("runtime-a");
+    let request = |claim_ttl| ScheduledTaskClaimRequest {
+        key: &KEY,
+        owner_id: &runtime_a,
+        claim_ttl,
+    };
+    assert!(matches!(
+        store
+            .at(before_epoch)
+            .claim_due(request(std::time::Duration::from_secs(30)))
+            .await,
+        Err(ScheduledTaskStoreError::Clock(
+            TimestampProblem::BeforeUnixEpoch
+        ))
+    ));
+    // At the last storable microsecond nothing is left for a claim of one more.
+    let latest = (LATEST_STORABLE - now).to_std().expect("a positive span");
+    assert!(matches!(
+        store
+            .at(now)
+            .claim_due(request(latest + std::time::Duration::from_micros(1)))
+            .await,
+        Err(ScheduledTaskStoreError::ClaimExpiryOverflow)
+    ));
+    let claim = store
+        .at(now)
+        .claim_due(request(latest))
+        .await
+        .expect("a claim expiring at the latest storable time")
+        .expect("due");
+    assert_eq!(claim.claimed_at, now);
+    assert_eq!(claim.claim_expires_at, LATEST_STORABLE);
+    assert_eq!(
+        stored_task(&store).await.claim_expires_at,
+        Some(LATEST_STORABLE)
+    );
 }
 
 /// A database failure keeps Forge's classification as the source, and the display text names

@@ -9,8 +9,10 @@
 use std::any::Any;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
 use std::time::Duration;
 
+use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
 use rand::RngExt;
@@ -310,6 +312,8 @@ pub struct PeriodicTask<Name, State, IntervalFn, TaskFn, PanicFn, RecordFn> {
     pub shutdown_token: CancellationToken,
     /// Product runtime state passed to callbacks.
     pub state: State,
+    /// The product's clock, which dates each iteration's start and finish.
+    pub clock: Arc<dyn Clock>,
     /// Product callbacks for execution, panic conversion, and recording.
     pub hooks: RecordedTaskHooks<TaskFn, PanicFn, RecordFn>,
 }
@@ -351,6 +355,7 @@ pub async fn run_periodic_task<
         jitter_cap,
         shutdown_token,
         state,
+        clock,
         hooks,
     } = task;
     let RecordedTaskHooks {
@@ -369,6 +374,7 @@ pub async fn run_periodic_task<
         &task_fn,
         &panic_outcome,
         &record_outcome,
+        &*clock,
     )
     .instrument(tracing::info_span!("bg_task", task.name = task_name))
     .await;
@@ -392,13 +398,15 @@ pub async fn run_periodic_task<
             &task_fn,
             &panic_outcome,
             &record_outcome,
+            &*clock,
         )
         .instrument(tracing::info_span!("bg_task", task.name = task_name))
         .await;
     }
 }
 
-/// Runs one panic-protected task iteration and records its outcome.
+/// Runs one panic-protected task iteration and records its outcome, with its start and finish as
+/// `clock` reads them.
 pub async fn run_recorded_task_iteration<
     Name,
     State,
@@ -415,6 +423,7 @@ pub async fn run_recorded_task_iteration<
     task_fn: &TaskFn,
     panic_outcome: &PanicFn,
     record_outcome: &RecordFn,
+    clock: &dyn Clock,
 ) where
     Name: Copy + Send + 'static,
     State: Clone + Send + Sync + 'static,
@@ -426,7 +435,7 @@ pub async fn run_recorded_task_iteration<
     RecordFut: Future<Output = ()> + Send,
     Outcome: Send + 'static,
 {
-    let started_at = Utc::now();
+    let started_at = clock.now();
     let outcome = match AssertUnwindSafe(task_fn(state.clone()))
         .catch_unwind()
         .await
@@ -438,7 +447,7 @@ pub async fn run_recorded_task_iteration<
             panic_outcome(panic_message)
         }
     };
-    let finished_at = Utc::now();
+    let finished_at = clock.now();
 
     record_outcome(state, name, started_at, finished_at, outcome).await;
 }
@@ -613,6 +622,7 @@ mod tests {
         RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
         RuntimeLeaseStore,
     };
+    use aster_forge_utils::time::ManualClock;
     use std::time::Duration;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -757,17 +767,12 @@ mod tests {
         async fn renew(
             &self,
             _fence: &RuntimeLeaseFence,
-            _now: DateTime<Utc>,
-            _expires_at: DateTime<Utc>,
+            _ttl: Duration,
         ) -> Result<bool, Self::Error> {
             Ok(true)
         }
 
-        async fn release(
-            &self,
-            _fence: &RuntimeLeaseFence,
-            _now: DateTime<Utc>,
-        ) -> Result<(), Self::Error> {
+        async fn release(&self, _fence: &RuntimeLeaseFence) -> Result<(), Self::Error> {
             Ok(())
         }
     }
@@ -845,15 +850,33 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
+    /// The wall-clock time the test clocks start at.
+    fn test_start() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
+    }
+
+    fn test_clock() -> Arc<dyn aster_forge_utils::time::Clock> {
+        Arc::new(ManualClock::new(test_start()))
+    }
+
+    /// The start and finish come from the injected clock, read before and after the body.
     #[tokio::test]
     async fn recorded_iteration_records_success() {
         let recorded = Arc::new(AtomicUsize::new(0));
+        let clock = ManualClock::new(test_start());
+        let body_clock = clock.clone();
 
         run_recorded_task_iteration(
             TestTaskName::Cleanup,
             "cleanup",
             (),
-            &|()| async { TestOutcome::Succeeded },
+            &move |()| {
+                let clock = body_clock.clone();
+                async move {
+                    clock.advance(chrono::TimeDelta::seconds(5));
+                    TestOutcome::Succeeded
+                }
+            },
             &TestOutcome::Failed,
             &{
                 let recorded = recorded.clone();
@@ -861,12 +884,14 @@ mod tests {
                     let recorded = recorded.clone();
                     async move {
                         assert_eq!(name, TestTaskName::Cleanup);
-                        assert!(finished_at >= started_at);
+                        assert_eq!(started_at, test_start());
+                        assert_eq!(finished_at, test_start() + chrono::TimeDelta::seconds(5));
                         assert_eq!(outcome, TestOutcome::Succeeded);
                         recorded.fetch_add(1, Ordering::SeqCst);
                     }
                 }
             },
+            &clock,
         )
         .await;
 
@@ -900,6 +925,7 @@ mod tests {
                     }
                 }
             },
+            &*test_clock(),
         )
         .await;
 
@@ -929,6 +955,7 @@ mod tests {
             jitter_cap: None,
             shutdown_token,
             state: (),
+            clock: test_clock(),
             hooks: RecordedTaskHooks::new(
                 task_fn,
                 TestOutcome::Failed,
