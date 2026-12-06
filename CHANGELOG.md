@@ -420,8 +420,8 @@ cutover: stop old instances before the new one migrates. (#139)
   entry for a new column on an existing Forge table, next to `CreateForgeTable`, with its DDL
   frozen in the entry's module. Only expand steps can be written: `AddedColumn::nullable(name,
   type)` and `AddedColumn::with_default(name, type, constant)` (`NOT NULL DEFAULT`, which an old
-  writer's insert falls back to), and the non-unique `AddedIndex::new(name, columns)`; there is no
-  unique, primary-key, auto-increment, drop, rename or retype form. Each column is added only
+  writer's insert falls back to), and non-unique `ForgeIndex`es (a unique one fails the build);
+  there is no unique, primary-key, auto-increment, drop, rename or retype form. Each column is added only
   when `has_column` is false and each index only when `has_index` is false, so a rerun after an
   interrupted first run completes the entry. `ddl::timestamp_type` and `ddl::binary_key_type`
   give the backend's type for an added column. `test_support::assert_expand_only` checks the
@@ -1007,6 +1007,22 @@ cutover: stop old instances before the new one migrates. (#139)
     being reissued.
 
 ### Changed
+
+- **Forge table and index names are checked at compile time (breaking, follow-up of #287)** —
+  `aster_forge_db_migration::ForgeTableName::new` and `ForgeIndex::new` are `const fn`s that
+  assert the Forge prefix (`aster_forge_`, `idx_aster_forge_`) and PostgreSQL's 63-byte limit
+  (a table counting its `<table>_pkey`, so at most 58 bytes; an index has at least one column,
+  each within 63 bytes). `CreateForgeTable::new` and `AddForgeColumns::new` take a
+  `ForgeTableName` and a `&'static [ForgeIndex]` instead of `&str` and an index function, so a
+  bad name in an entry's `const ENTRY` is a compile error, and `AddForgeColumns::new` refuses a
+  unique index the same way. `AddedIndex`, `CreateForgeTable::index_statements` and
+  `ddl::index` are removed, with no aliases; `CreateForgeTable::indexes()` and
+  `index_statement(&ForgeIndex)` match `AddForgeColumns`. `test_support::assert_forge_identifiers`
+  now checks only what the builders produce at run time: column names, `<table>_<column>_seq`,
+  `<table>_<column>_key`, and inline indexes and foreign keys. Migration for a domain entry:
+  `CreateForgeTable::new(NAME, ForgeTableName::new(names::TABLE), create, &[ForgeIndex::new(
+  names::X_INDEX, &[names::X]).unique(), ...])`, and delete its `fn indexes()`. The DDL every
+  entry creates is unchanged.
 
 - **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,
   #183)** — no behaviour change, only paths. Removed, with their replacements:

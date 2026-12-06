@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_system_config` and its indexes. A later change is a new entry.
 
-use aster_forge_db_migration::CreateForgeTable;
-use aster_forge_db_migration::ddl::{binary_key, index, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -9,8 +9,12 @@ use super::names;
 
 pub(super) const NAME: &str = "m20261204_000001_system_config";
 
-pub(super) const ENTRY: CreateForgeTable =
-    CreateForgeTable::new(NAME, names::TABLE, create, indexes);
+pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
+    NAME,
+    ForgeTableName::new(names::TABLE),
+    create,
+    &[ForgeIndex::new(names::KEY_UNIQUE_INDEX, &[names::KEY]).unique()],
+);
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
     let string = |column: &'static str, length: u32| {
@@ -56,13 +60,4 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .null(),
         )
         .to_owned()
-}
-
-fn indexes() -> Vec<(&'static str, IndexCreateStatement)> {
-    vec![(
-        names::KEY_UNIQUE_INDEX,
-        index(names::KEY_UNIQUE_INDEX, names::TABLE, &[names::KEY])
-            .unique()
-            .to_owned(),
-    )]
 }

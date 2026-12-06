@@ -69,12 +69,23 @@ pub fn migrations() -> ForgeMigrationSet {
 }
 
 // m20261204_000001_audit_logs.rs
-pub(super) const ENTRY: CreateForgeTable =
-    CreateForgeTable::new("m20261204_000001_audit_logs", names::TABLE, create, indexes);
+pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
+    "m20261204_000001_audit_logs",
+    ForgeTableName::new(names::TABLE),
+    create,
+    &[
+        ForgeIndex::new(names::IDEMPOTENCY_KEY_INDEX, &[names::IDEMPOTENCY_KEY]).unique(),
+        ForgeIndex::new(names::CREATED_AT_INDEX, &[names::CREATED_AT]),
+    ],
+);
 
 // m20270110_000002_audit_logs_origin.rs（示意）
-pub(super) const ENTRY: AddForgeColumns =
-    AddForgeColumns::new("m20270110_000002_audit_logs_origin", names::TABLE, columns, indexes);
+pub(super) const ENTRY: AddForgeColumns = AddForgeColumns::new(
+    "m20270110_000002_audit_logs_origin",
+    ForgeTableName::new(names::TABLE),
+    columns,
+    &[ForgeIndex::new(names::ORIGIN_INDEX, &[names::ORIGIN_ID])],
+);
 
 fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
     vec![
@@ -83,19 +94,16 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
         AddedColumn::nullable(names::ORIGIN_AT, ddl::timestamp_type(backend)),
     ]
 }
-
-fn indexes() -> Vec<AddedIndex> {
-    vec![AddedIndex::new(names::ORIGIN_INDEX, &[names::ORIGIN_ID])]
-}
 ```
 
 - 表规格直接取 store 的 `ForgeStore::tables()`，所以集合声明的表和 store 需要的表不会对不上；这些就是执行后要校验的表。
-- 建表条目用本 crate 的 `CreateForgeTable`（`IF NOT EXISTS` 建表，再按名称检查后建索引）和冻结的 `ddl::{timestamp, binary_key, index}` helper。
-- 给已有的表加列用 `AddForgeColumns`，它**只能表达扩张**，由类型保证：列只能是 `AddedColumn::nullable(名, 类型)` 或 `AddedColumn::with_default(名, 类型, 常量)`（`NOT NULL DEFAULT 常量`，旧版本写入时不带这一列也会落到默认值）；索引只能是非唯一的 `AddedIndex::new(名, 列)`；没有删除、改名、改类型的写法，也没有唯一、主键、自增。按后端不同的类型用 `ddl::timestamp_type(backend)`、`ddl::binary_key_type(backend, 长度)`。每一列都先查 `has_column`、每个索引先查 `has_index`，中途中断后重跑会补完（MySQL 没有 `ADD COLUMN IF NOT EXISTS`，DDL 也不在事务里）。`SQLite` 只接受常量、非 NULL 的默认值；MySQL 的 `TEXT`、`BLOB` 不能有字面默认值，带默认值的列用 `varchar`。收缩类的步骤（删列、收紧约束）以后需要时另立条目类型。
+- 建表条目用本 crate 的 `CreateForgeTable`（`IF NOT EXISTS` 建表，再按名称检查后建索引）和冻结的 `ddl::{timestamp, binary_key}` helper。
+- 表名和索引名**在编译期检查**：条目的表名是 `ForgeTableName::new(names::TABLE)`，索引是 `ForgeIndex::new(名, 列)`（唯一索引加 `.unique()`），两者的构造函数都是 `const fn`，断言 `aster_forge_` / `idx_aster_forge_` 前缀和 PostgreSQL 的 63 字节上限（表名连同 PostgreSQL 生成的 `<表>_pkey` 计算，所以表名最长 58 字节；索引至少一列，每个列名也不超过 63 字节）。`ENTRY` 是 `const`，名称不合规就是编译错误；条目的索引是 `&'static [ForgeIndex]`，只能在常量表达式里写出来，所以每个索引名也在编译期检查。没有接受 `&str` 的旧写法。
+- 给已有的表加列用 `AddForgeColumns`，它**只能表达扩张**，由类型保证：列只能是 `AddedColumn::nullable(名, 类型)` 或 `AddedColumn::with_default(名, 类型, 常量)`（`NOT NULL DEFAULT 常量`，旧版本写入时不带这一列也会落到默认值）；索引是 `ForgeIndex::new(名, 列)`，`.unique()` 的索引在编译期被 `AddForgeColumns::new` 拒绝（已有数据或旧版本的写入可能违反唯一约束）；没有删除、改名、改类型的写法，也没有唯一、主键、自增。按后端不同的类型用 `ddl::timestamp_type(backend)`、`ddl::binary_key_type(backend, 长度)`。每一列都先查 `has_column`、每个索引先查 `has_index`，中途中断后重跑会补完（MySQL 没有 `ADD COLUMN IF NOT EXISTS`，DDL 也不在事务里）。`SQLite` 只接受常量、非 NULL 的默认值；MySQL 的 `TEXT`、`BLOB` 不能有字面默认值，带默认值的列用 `varchar`。收缩类的步骤（删列、收紧约束）以后需要时另立条目类型。
 - 其他 DDL 的条目直接实现 `MigrationTrait`。
 - 条目名只能是 `[a-z][a-z0-9_]*`、最长 126 字节（不含 `/`，所以 `<领域>/<条目名>` 只有一种拆法），同一个集合里不能重名。序号在领域内从 `000001` 起算。
 - 领域 crate 依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`，不选 TLS 后端。数据库 TLS 后端由产品在 `aster_forge_db_migration`（或 `aster_forge_db`）上选：`rustls-aws-lc-rs`（默认）、`rustls-ring` 或 `native-tls`，原样转发给 `aster_forge_db`，见 [aster_forge_db 的数据库 TLS 后端](/crates/aster_forge_db/#数据库-tls-后端)。
-- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（前缀与 63 字节上限，建表和加列两种条目都适用）、`test_support::assert_expand_only(&ENTRY)`（加列条目渲染出的 DDL 在每个后端上都只是扩张：可空或非 NULL 常量默认值，没有唯一、主键、自增、生成列、外键、检查约束，索引不唯一；用来兜住借 `ColumnType::custom` 夹带约束的写法）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `test_support::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
+- feature `test-support`（只用于 dev-dependencies）提供每个领域都要跑的检查：`test_support::assert_forge_identifiers(&ENTRY)`（条目的构造器运行时才生成的名称不超过 63 字节：列名，以及 PostgreSQL 按列生成的 `<表>_<列>_seq`、`<表>_<列>_key` 和建表语句里内联声明的索引、外键；表名、前缀和条目的索引名已在编译期检查。建表和加列两种条目都适用）、`test_support::assert_expand_only(&ENTRY)`（加列条目渲染出的 DDL 在每个后端上都只是扩张：可空或非 NULL 常量默认值，没有唯一、主键、自增、生成列、外键、检查约束，索引不唯一；用来兜住借 `ColumnType::custom` 夹带约束的写法）和 `test_support::assert_schema_equals_entities(&migrated, &expected, [EntityTable::of::<Entity>().index(..).binary_key(..)])`（schema 等于 entity），以及它所基于的 `test_support::capture_schema`（单张表的 `SchemaCapture`）。entity 是 crate 私有的，所以后者写成领域 crate 的单元测试，在三个后端上跑。
 
 ### 结构：migration 是历史，entity 是当前状态
 
@@ -192,7 +200,7 @@ let ready = run_product_migrations::<Migrator>(
 
 - 每条都建出表的最终形状和全部索引，**每一步**都幂等：表用 `IF NOT EXISTS`，索引按名称检查。MySQL 没有事务性 DDL，中途失败后整条从头重跑。`down` 删除表，只给本地开发用。
 - 只做扩张（expand-only），按滚动部署安全的标准编写：只会新增表、nullable 或带默认值的列和索引。删除、改名、收窄类型、无默认值的 `NOT NULL` 走 expand/contract，跨两个版本完成。**滚动部署的支持范围**：Forge 发布 1.0 正式版之后，才保证 Forge 条目可以滚动部署；产品则从它自己的首个正式版开始保证。在此之前，某次发版可能要求所有实例一起升级（采用 `aster_forge_` 表的这次就是），会在 release notes 里写明。
-- 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；由单元测试检查，名称按长度选定，不依赖截断（`test_support::assert_forge_identifiers`）。
+- 每个后端行为一致。Forge 创建的每个标识符（表、列、索引、约束、PostgreSQL 自动生成的 `<表>_pkey` 和 `<表>_id_seq`）都不超过 PostgreSQL 的 63 字节，也就满足 MySQL 的 64；名称按长度选定，不依赖截断。表名（连同 `<表>_pkey`）、前缀和条目的索引名在编译期检查（`ForgeTableName`、`ForgeIndex`）；构造器运行时才生成的列名和 PostgreSQL 按列派生的名称（`<表>_<列>_seq` 等）由单元测试检查（`test_support::assert_forge_identifiers`）。
 - 每个追加条目的 Forge 发版都会在 CHANGELOG 的 **Migrations** 中写明。Forge 在 1.0 把自己的列表压成一个 baseline，规则与产品相同：更早的历史按 unknown 拒绝。
 - schema 检查是启动预检：`run_product_migrations`（或只读写的组件用 `SchemaPreflight`）校验每个已 extend 领域的表和列，一次报全缺口，返回 `ForgeReady`；每个领域 store 都是 `ForgeStore`，再用 `S::connect(&ready)` / `S::connect_with(&ready, config)` 构造（如 `RuntimeLeaseDbStore::connect(&ready)`），领域没有被校验时在构造这一步失败。表或列缺失因此在启动时暴露，store 的方法里不检查 schema，也没有首次操作时才返回的 `SchemaOutdated` 这类错误。
 

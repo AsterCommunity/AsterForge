@@ -64,11 +64,17 @@ use crate::coordination::{MigrationLockOptions, with_migration_lock};
 
 mod add_columns;
 pub mod ddl;
+mod identifier;
 
-pub use add_columns::{AddForgeColumns, AddedColumn, AddedIndex};
+pub use add_columns::{AddForgeColumns, AddedColumn};
+pub(crate) use identifier::FORGE_IDENTIFIER_MAX_LEN;
+pub use identifier::{ForgeIndex, ForgeTableName};
 
 /// History table of the Forge migrations, next to the product's `seaql_migrations`.
 pub const FORGE_MIGRATION_TABLE: &str = "aster_forge_migrations";
+
+/// The history table follows the Forge table rules, checked at compile time.
+const _: ForgeTableName = ForgeTableName::new(FORGE_MIGRATION_TABLE);
 
 /// Maximum length in bytes of an entry name, the part after `<domain>/`. With a domain of at
 /// most 128 bytes the recorded name stays within the 255-byte `version` column.
@@ -593,30 +599,35 @@ where
 /// it to its set with [`ForgeMigrationSet::entry`]:
 ///
 /// ```ignore
-/// pub(super) const ENTRY: CreateForgeTable =
-///     CreateForgeTable::new("m20261204_000001_audit_logs", names::TABLE, create, indexes);
+/// pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
+///     "m20261204_000001_audit_logs",
+///     ForgeTableName::new(names::TABLE),
+///     create,
+///     &[ForgeIndex::new(names::CREATED_AT_INDEX, &[names::CREATED_AT])],
+/// );
 /// ```
 ///
-/// `create` must be `IF NOT EXISTS`; `indexes` returns each index with its name, and an index is
-/// created only when no index of that name exists (`MySQL` has no `CREATE INDEX IF NOT EXISTS`),
-/// so a rerun after an interrupted first run completes the entry.
+/// The table and index names are checked as the entry constant is evaluated, at compile time
+/// ([`ForgeTableName`], [`ForgeIndex`]). `create` must be `IF NOT EXISTS`; an index is created
+/// only when no index of its name exists (`MySQL` has no `CREATE INDEX IF NOT EXISTS`), so a rerun
+/// after an interrupted first run completes the entry.
 #[derive(Clone, Copy)]
 pub struct CreateForgeTable {
     name: &'static str,
-    table: &'static str,
+    table: ForgeTableName,
     create: fn(DatabaseBackend) -> TableCreateStatement,
-    indexes: fn() -> Vec<(&'static str, IndexCreateStatement)>,
+    indexes: &'static [ForgeIndex],
 }
 
 impl CreateForgeTable {
-    /// The entry `name` (persistent once released), creating `table` with `create` and then the
-    /// named `indexes`.
+    /// The entry `name` (persistent once released), creating `table` with `create` and then
+    /// `indexes`, in order.
     #[must_use]
     pub const fn new(
         name: &'static str,
-        table: &'static str,
+        table: ForgeTableName,
         create: fn(DatabaseBackend) -> TableCreateStatement,
-        indexes: fn() -> Vec<(&'static str, IndexCreateStatement)>,
+        indexes: &'static [ForgeIndex],
     ) -> Self {
         Self {
             name,
@@ -629,7 +640,7 @@ impl CreateForgeTable {
     /// The table the entry creates.
     #[must_use]
     pub const fn table(&self) -> &'static str {
-        self.table
+        self.table.as_str()
     }
 
     /// The table's create statement for `backend`.
@@ -638,10 +649,17 @@ impl CreateForgeTable {
         (self.create)(backend)
     }
 
-    /// The table's indexes, each with its name.
+    /// The table's indexes, in the order they are created.
     #[must_use]
-    pub fn index_statements(&self) -> Vec<(&'static str, IndexCreateStatement)> {
-        (self.indexes)()
+    pub const fn indexes(&self) -> &'static [ForgeIndex] {
+        self.indexes
+    }
+
+    /// The `CREATE INDEX` statement for `index` on the entry's table (`IF NOT EXISTS` where the
+    /// backend has it).
+    #[must_use]
+    pub fn index_statement(&self, index: &ForgeIndex) -> IndexCreateStatement {
+        index.statement(self.table)
     }
 }
 
@@ -659,9 +677,9 @@ impl MigrationTrait for CreateForgeTable {
             .await?;
         // `MySQL` has no `CREATE INDEX IF NOT EXISTS`: check each index by name, so a rerun after
         // an interrupted first run completes it.
-        for (name, index) in self.index_statements() {
-            if !manager.has_index(self.table, name).await? {
-                manager.create_index(index).await?;
+        for index in self.indexes {
+            if !manager.has_index(self.table(), index.name()).await? {
+                manager.create_index(self.index_statement(index)).await?;
             }
         }
         Ok(())
@@ -671,7 +689,7 @@ impl MigrationTrait for CreateForgeTable {
         manager
             .drop_table(
                 Table::drop()
-                    .table(Alias::new(self.table))
+                    .table(Alias::new(self.table()))
                     .if_exists()
                     .to_owned(),
             )

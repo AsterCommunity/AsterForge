@@ -35,7 +35,7 @@ use aster_forge_crypto::MasterKey;
 use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap, TableSpec};
 use aster_forge_db_migration::{
-    CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsError,
+    CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsError, ForgeTableName,
     run_product_migrations,
 };
 use aster_forge_utils::time::{Clock, LATEST_STORABLE, ManualClock, TimestampProblem};
@@ -551,17 +551,19 @@ mod auth_domain {
             .to_owned()
     }
 
+    const PROBE: CreateForgeTable = CreateForgeTable::new(
+        "m20261203_000001_probe",
+        ForgeTableName::new("aster_forge_auth_probe"),
+        create,
+        &[],
+    );
+
     pub(super) fn set() -> ForgeMigrationSet {
         ForgeMigrationSet::new(
             ReverseDns::new("com.astercosm.forge.auth"),
             vec![TableSpec::of::<probe::Entity>()],
         )
-        .entry(CreateForgeTable::new(
-            "m20261203_000001_probe",
-            "aster_forge_auth_probe",
-            create,
-            Vec::new,
-        ))
+        .entry(PROBE)
     }
 }
 

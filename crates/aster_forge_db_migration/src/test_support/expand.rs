@@ -21,8 +21,8 @@ const FORBIDDEN: &[(&str, &str)] = &[
 /// Asserts that `entry` only expands its table, on every backend, read from the DDL it renders:
 /// each added column is nullable or `NOT NULL` with a non-null default, and declares no unique key,
 /// primary key, auto-increment, identity, generation, foreign key or check. [`AddForgeColumns`]
-/// cannot build anything else, and its indexes are never unique ([`crate::AddedIndex`] has no unique
-/// form); this catches a column type that smuggles a constraint (`ColumnType::custom("… NOT
+/// cannot build anything else, and its indexes are never unique ([`AddForgeColumns::new`] refuses a
+/// unique [`crate::ForgeIndex`] at compile time); this catches a column type that smuggles a constraint (`ColumnType::custom("… NOT
 /// NULL")`) and a `NULL` default.
 ///
 /// # Panics
@@ -108,9 +108,9 @@ mod tests {
     use sea_orm_migration::sea_orm::DatabaseBackend;
 
     use super::assert_expand_only;
-    use crate::{AddForgeColumns, AddedColumn, AddedIndex};
+    use crate::{AddForgeColumns, AddedColumn, ForgeIndex, ForgeTableName};
 
-    const TABLE: &str = "aster_forge_t";
+    const TABLE: ForgeTableName = ForgeTableName::new("aster_forge_t");
 
     fn safe(backend: DatabaseBackend) -> Vec<AddedColumn> {
         vec![
@@ -123,21 +123,15 @@ mod tests {
         ]
     }
 
-    fn status_index() -> Vec<AddedIndex> {
-        vec![AddedIndex::new("idx_aster_forge_t_status", &["status"])]
-    }
-
-    fn no_indexes() -> Vec<AddedIndex> {
-        Vec::new()
-    }
+    const STATUS_INDEX: &[ForgeIndex] = &[ForgeIndex::new("idx_aster_forge_t_status", &["status"])];
 
     #[test]
     fn nullable_and_constant_defaults_are_expand_steps() {
-        assert_expand_only(&AddForgeColumns::new("m1", TABLE, safe, status_index));
+        assert_expand_only(&AddForgeColumns::new("m1", TABLE, safe, STATUS_INDEX));
     }
 
     fn rejected(columns: fn(DatabaseBackend) -> Vec<AddedColumn>) -> bool {
-        let entry = AddForgeColumns::new("m1", TABLE, columns, no_indexes);
+        let entry = AddForgeColumns::new("m1", TABLE, columns, &[]);
         std::panic::catch_unwind(|| assert_expand_only(&entry)).is_err()
     }
 
@@ -206,38 +200,5 @@ mod tests {
             ColumnType::String(StringLen::N(32)),
             "UNIQUE NOT NULL CHECK"
         )]));
-    }
-
-    #[test]
-    fn identifiers_of_an_add_entry_are_checked() {
-        let entry = AddForgeColumns::new("m1", TABLE, safe, status_index);
-        crate::test_support::assert_forge_identifiers(&entry);
-        let bad_index = AddForgeColumns::new("m1", TABLE, safe, || {
-            vec![AddedIndex::new("idx_product_status", &["status"])]
-        });
-        assert!(
-            std::panic::catch_unwind(|| crate::test_support::assert_forge_identifiers(&bad_index))
-                .is_err()
-        );
-        let long = AddForgeColumns::new(
-            "m1",
-            TABLE,
-            |_| {
-                vec![AddedColumn::nullable(
-                    "a_column_name_that_is_far_too_long_for_postgres_and_mysql_identifiers",
-                    ColumnType::Text,
-                )]
-            },
-            no_indexes,
-        );
-        assert!(
-            std::panic::catch_unwind(|| crate::test_support::assert_forge_identifiers(&long))
-                .is_err()
-        );
-        let product = AddForgeColumns::new("m1", "product_t", safe, no_indexes);
-        assert!(
-            std::panic::catch_unwind(|| crate::test_support::assert_forge_identifiers(&product))
-                .is_err()
-        );
     }
 }

@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_runtime_leases`. A later change is a new entry.
 
-use aster_forge_db_migration::CreateForgeTable;
 use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::{CreateForgeTable, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -10,7 +10,7 @@ use super::names;
 pub(super) const NAME: &str = "m20261204_000001_runtime_leases";
 
 pub(super) const ENTRY: CreateForgeTable =
-    CreateForgeTable::new(NAME, names::TABLE, create, Vec::new);
+    CreateForgeTable::new(NAME, ForgeTableName::new(names::TABLE), create, &[]);
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()
