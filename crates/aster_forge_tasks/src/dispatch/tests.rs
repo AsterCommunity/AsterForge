@@ -25,6 +25,14 @@ enum TestLane {
     Default,
 }
 
+impl crate::DispatchLane for TestLane {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TestKind {
     Example,
@@ -599,4 +607,105 @@ fn request_timing_saturates_and_token_overflow_is_checked() {
         }])
         .is_err()
     );
+}
+
+/// A claim failure `claim_due_for_lane` returns is logged at DEBUG only: the caller reports it
+/// (#294 P1), so nothing here is a WARN or an ERROR.
+#[tokio::test]
+async fn returned_claim_failures_log_at_debug_only() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    struct FailingStore;
+    #[async_trait::async_trait]
+    impl TaskClaimStore<TestTask, TestKind, TestLane> for FailingStore {
+        type Error = crate::TaskCoreError;
+        async fn claim(
+            &self,
+            _: super::TaskClaimRequest<TestKind, TestLane>,
+        ) -> crate::Result<Vec<(TestTask, crate::TaskLease)>> {
+            Err(crate::TaskCoreError::ProcessingTokenOverflow { task_id: 7 })
+        }
+    }
+    struct MismatchedLeaseStore;
+    #[async_trait::async_trait]
+    impl TaskClaimStore<TestTask, TestKind, TestLane> for MismatchedLeaseStore {
+        type Error = crate::TaskCoreError;
+        async fn claim(
+            &self,
+            _: super::TaskClaimRequest<TestKind, TestLane>,
+        ) -> crate::Result<Vec<(TestTask, crate::TaskLease)>> {
+            let task = TestTask {
+                id: 42,
+                kind: TestKind::Example,
+                processing_token: 7,
+            };
+            Ok(vec![(task, crate::TaskLease::new(999, 8))])
+        }
+    }
+    let lane = TaskLaneConfig {
+        lane: TestLane::Default,
+        kinds: TEST_KINDS,
+        limit: 2,
+        cluster_limit: None,
+    };
+
+    let logs = CapturedLogs::new();
+    let (failed, rejected) = logs
+        .capture_future(async {
+            (
+                claim_due_for_lane(
+                    &FailingStore,
+                    lane,
+                    2,
+                    60,
+                    |_| TestLane::Default,
+                    &test_clock(),
+                )
+                .await,
+                claim_due_for_lane(
+                    &MismatchedLeaseStore,
+                    lane,
+                    2,
+                    60,
+                    |_| TestLane::Default,
+                    &test_clock(),
+                )
+                .await,
+            )
+        })
+        .await;
+    assert!(failed.is_err());
+    assert!(matches!(
+        rejected,
+        Err(crate::TaskCoreError::InvalidClaim { task_id: 42 })
+    ));
+
+    let events = logs.events();
+    assert!(
+        events
+            .iter()
+            .all(|event| matches!(event.level, Level::Debug | Level::Trace)),
+        "{}",
+        logs.text()
+    );
+    let store_failed = events
+        .iter()
+        .find(|event| event.message == "lane claim store failed")
+        .expect("the store failure is logged");
+    assert_eq!(store_failed.field("error_kind"), Some("claim_store_error"));
+    assert_eq!(store_failed.spans[0].name, "lane_claim");
+    assert!(
+        store_failed.spans[0]
+            .fields
+            .contains(&("lane", "default".to_owned())),
+        "{:?}",
+        store_failed.spans
+    );
+    let contract = events
+        .iter()
+        .find(|event| event.message == "lane claim contract rejected")
+        .expect("the rejection is logged");
+    assert_eq!(contract.level, Level::Debug);
+    assert_eq!(contract.field("task_id"), Some("42"));
 }

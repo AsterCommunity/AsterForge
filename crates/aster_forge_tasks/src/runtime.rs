@@ -10,9 +10,10 @@ use std::any::Any;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aster_forge_logging::Instrument;
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
@@ -34,6 +35,18 @@ pub enum BackgroundTaskDispatchTrigger {
     Timer,
     /// Product wakeup signal, usually emitted after enqueueing a task.
     Wakeup,
+}
+
+impl BackgroundTaskDispatchTrigger {
+    /// Returns the stable lowercase name logged as `trigger`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Startup => "startup",
+            Self::Timer => "timer",
+            Self::Wakeup => "wakeup",
+        }
+    }
 }
 
 /// Activity summary returned by one dispatch iteration.
@@ -81,6 +94,19 @@ impl BackgroundTaskDispatchIteration {
     #[must_use]
     pub const fn failed_to_dispatch(self) -> bool {
         self.failed
+    }
+
+    /// Returns the stable lowercase name logged as the iteration's `outcome`: `"failed"`,
+    /// `"active"` or `"idle"`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        if self.failed {
+            "failed"
+        } else if self.has_activity {
+            "active"
+        } else {
+            "idle"
+        }
     }
 }
 
@@ -214,7 +240,7 @@ impl BackgroundTasks {
             handles.abort_all();
             aster_forge_logging::warn!(
                 aborted,
-                grace_secs = shutdown_grace.as_secs(),
+                grace_ms = duration_to_u64_millis_saturating(shutdown_grace),
                 "background tasks did not stop before the shutdown grace period; aborting remaining workers"
             );
             drain_task_handles(&mut handles).await;
@@ -379,11 +405,6 @@ pub async fn run_periodic_task<
         &record_outcome,
         &*clock,
     )
-    .instrument(aster_forge_logging::span!(
-        INFO,
-        "bg_task",
-        task = task_name
-    ))
     .await;
 
     loop {
@@ -407,17 +428,12 @@ pub async fn run_periodic_task<
             &record_outcome,
             &*clock,
         )
-        .instrument(aster_forge_logging::span!(
-            INFO,
-            "bg_task",
-            task = task_name
-        ))
         .await;
     }
 }
 
 /// Runs one panic-protected task iteration and records its outcome, with its start and finish as
-/// `clock` reads them.
+/// `clock` reads them. The iteration runs inside a `periodic_task` span named by `task_name`.
 pub async fn run_recorded_task_iteration<
     Name,
     State,
@@ -446,21 +462,35 @@ pub async fn run_recorded_task_iteration<
     RecordFut: Future<Output = ()> + Send,
     Outcome: Send + 'static,
 {
-    let started_at = clock.now();
-    let outcome = match AssertUnwindSafe(task_fn(state.clone()))
-        .catch_unwind()
-        .await
-    {
-        Ok(outcome) => outcome,
-        Err(panic) => {
-            let panic_message = panic_payload_message(&panic);
-            aster_forge_logging::error!(task = task_name, "background task panicked");
-            panic_outcome(panic_message)
-        }
-    };
-    let finished_at = clock.now();
+    async {
+        let started_at = clock.now();
+        let started = Instant::now();
+        let (outcome, result) = match AssertUnwindSafe(task_fn(state.clone()))
+            .catch_unwind()
+            .await
+        {
+            Ok(outcome) => (outcome, "completed"),
+            Err(panic) => {
+                let panic_message = panic_payload_message(&panic);
+                aster_forge_logging::error!("background task panicked");
+                (panic_outcome(panic_message), "panicked")
+            }
+        };
+        let finished_at = clock.now();
+        aster_forge_logging::debug!(
+            outcome = result,
+            elapsed_ms = duration_to_u64_millis_saturating(started.elapsed()),
+            "periodic task iteration finished"
+        );
 
-    record_outcome(state, name, started_at, finished_at, outcome).await;
+        record_outcome(state, name, started_at, finished_at, outcome).await;
+    }
+    .instrument(aster_forge_logging::span!(
+        INFO,
+        "periodic_task",
+        task = task_name
+    ))
+    .await;
 }
 
 /// Runs a wakeable dispatch loop with adaptive idle backoff.
@@ -490,13 +520,11 @@ pub async fn run_dispatch_worker<State, BaseFn, MaxFn, WakeFn, WakeFut, Dispatch
     if shutdown_token.is_cancelled() {
         return;
     }
-    let iteration = dispatch_iteration(state.clone(), shutdown_token.clone())
-        .instrument(aster_forge_logging::span!(
-            INFO,
-            "bg_task",
-            task = task_name
-        ))
-        .await;
+    let iteration = run_dispatch_iteration(
+        task_name,
+        dispatch_iteration(state.clone(), shutdown_token.clone()),
+    )
+    .await;
     backoff.record_iteration(
         BackgroundTaskDispatchTrigger::Startup,
         iteration,
@@ -518,13 +546,11 @@ pub async fn run_dispatch_worker<State, BaseFn, MaxFn, WakeFn, WakeFut, Dispatch
             break;
         }
 
-        let iteration = dispatch_iteration(state.clone(), shutdown_token.clone())
-            .instrument(aster_forge_logging::span!(
-                INFO,
-                "bg_task",
-                task = task_name
-            ))
-            .await;
+        let iteration = run_dispatch_iteration(
+            task_name,
+            dispatch_iteration(state.clone(), shutdown_token.clone()),
+        )
+        .await;
         backoff.record_iteration(
             trigger,
             iteration,
@@ -532,6 +558,39 @@ pub async fn run_dispatch_worker<State, BaseFn, MaxFn, WakeFn, WakeFut, Dispatch
             max_interval_fn(&state),
         );
     }
+}
+
+/// Runs one dispatch iteration inside its `periodic_task` span and logs how it ended.
+async fn run_dispatch_iteration(
+    task_name: &'static str,
+    iteration: impl Future<Output = BackgroundTaskDispatchIteration>,
+) -> BackgroundTaskDispatchIteration {
+    async {
+        let started = Instant::now();
+        let iteration = iteration.await;
+        let elapsed_ms = duration_to_u64_millis_saturating(started.elapsed());
+        // An idle poll repeats every interval: TRACE (#294 P6).
+        if iteration.has_activity() || iteration.failed_to_dispatch() {
+            aster_forge_logging::debug!(
+                outcome = iteration.as_str(),
+                elapsed_ms,
+                "periodic task iteration finished"
+            );
+        } else {
+            aster_forge_logging::trace!(
+                outcome = iteration.as_str(),
+                elapsed_ms,
+                "periodic task iteration finished"
+            );
+        }
+        iteration
+    }
+    .instrument(aster_forge_logging::span!(
+        INFO,
+        "periodic_task",
+        task = task_name
+    ))
+    .await
 }
 
 /// Returns a periodic delay with bounded positive jitter.

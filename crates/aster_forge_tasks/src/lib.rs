@@ -76,8 +76,8 @@ pub use consumer::{
 };
 pub use dedupe::scheduled_task_dedupe_key;
 pub use dispatch::{
-    ClaimableTaskRecord, ClaimedTask, DispatchStats, TaskClaimCandidate, TaskClaimRequest,
-    TaskClaimStore, TaskDispatchOutcome, TaskLaneConfig, available_lane_capacity,
+    ClaimableTaskRecord, ClaimedTask, DispatchLane, DispatchStats, TaskClaimCandidate,
+    TaskClaimRequest, TaskClaimStore, TaskDispatchOutcome, TaskLaneConfig, available_lane_capacity,
     claim_due_for_lane, claim_limit_to_u64, dispatch_lanes, drain_dispatcher,
     run_claimed_task_batch, run_with_concurrency_limit, task_claim_candidates,
 };

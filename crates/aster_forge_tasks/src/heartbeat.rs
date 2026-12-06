@@ -36,8 +36,9 @@ impl From<bool> for TaskHeartbeatOutcome {
 /// Product storage adapter used by the generic heartbeat loop.
 #[async_trait::async_trait]
 pub trait TaskHeartbeatStore: Send + Sync {
-    /// Product error type returned by heartbeat storage operations.
-    type Error: From<TaskCoreError> + std::fmt::Display + Send;
+    /// Product error type returned by heartbeat storage operations; a failed heartbeat logs it
+    /// with its source chain.
+    type Error: From<TaskCoreError> + std::error::Error + Send + 'static;
 
     /// Attempts to persist one heartbeat renewal for the given lease.
     ///
@@ -123,6 +124,9 @@ where
 
 /// Evaluates one persisted heartbeat result and updates the in-memory lease guard.
 ///
+/// A store failure is edge-triggered per lease (#294 P3): the first failure of a run is a WARN,
+/// repeats are DEBUG, and the first renewal after it is an INFO.
+///
 /// # Errors
 ///
 /// Returns an error when the heartbeat loses its lease or the store operation fails.
@@ -131,16 +135,24 @@ pub fn evaluate_heartbeat_result<Error>(
     result: std::result::Result<TaskHeartbeatOutcome, Error>,
 ) -> std::result::Result<(), Error>
 where
-    Error: From<TaskCoreError> + std::fmt::Display,
+    Error: From<TaskCoreError> + std::error::Error + 'static,
 {
     let lease = lease_guard.lease();
     match result {
         Ok(TaskHeartbeatOutcome::Renewed) => {
             lease_guard.record_renewed();
+            if lease_guard.heartbeat_failures().recovered() {
+                aster_forge_logging::info!(
+                    task_id = lease.task_id,
+                    processing_token = lease.processing_token,
+                    "background task heartbeat recovered"
+                );
+            }
             Ok(())
         }
         Ok(TaskHeartbeatOutcome::Lost) => {
-            aster_forge_logging::info!(
+            // The execution reports the stop (`reason = "lease_lost"`) when it sees the error.
+            aster_forge_logging::debug!(
                 task_id = lease.task_id,
                 processing_token = lease.processing_token,
                 "background task lease lost; stopping outdated worker"
@@ -150,13 +162,23 @@ where
         Ok(TaskHeartbeatOutcome::CancellationRequested) => {
             Err(lease_guard.mark_cancel_requested().into())
         }
-        Err(_error) => {
-            aster_forge_logging::warn!(
-                task_id = lease.task_id,
-                processing_token = lease.processing_token,
-                error_kind = "heartbeat_store_error",
-                "background task heartbeat update failed; continuing and retrying next heartbeat"
-            );
+        Err(error) => {
+            let error = &error as &dyn std::error::Error;
+            if lease_guard.heartbeat_failures().failed() {
+                aster_forge_logging::warn!(
+                    task_id = lease.task_id,
+                    processing_token = lease.processing_token,
+                    error,
+                    "background task heartbeat update failed; retrying next heartbeat"
+                );
+            } else {
+                aster_forge_logging::debug!(
+                    task_id = lease.task_id,
+                    processing_token = lease.processing_token,
+                    error,
+                    "background task heartbeat update failed; retrying next heartbeat"
+                );
+            }
             lease_guard.ensure_active().map_err(Error::from)
         }
     }
@@ -274,6 +296,57 @@ mod tests {
             Err(TaskCoreError::ProcessingTokenOverflow { task_id: 7 }),
         )
         .expect("transient error should keep lease alive before timeout");
+    }
+
+    /// A heartbeat outage of one lease logs one WARN with the error, DEBUG repeats, and one INFO
+    /// at the next renewal; each clone of the guard shares the run.
+    #[test]
+    fn heartbeat_failures_are_edge_triggered_per_lease() {
+        use aster_forge_logging::Level;
+        use aster_forge_logging::test_support::CapturedLogs;
+
+        const FAILED: &str = "background task heartbeat update failed; retrying next heartbeat";
+        let guard = TaskLeaseGuard::new(TaskLease::new(7, 2), Duration::from_mins(1));
+        let logs = CapturedLogs::new();
+        logs.capture(|| {
+            for _ in 0..3 {
+                // Each heartbeat sees a clone of the guard; clones share one run.
+                let guard = guard.clone();
+                evaluate_heartbeat_result(
+                    &guard,
+                    Err(TaskCoreError::ProcessingTokenOverflow { task_id: 7 }),
+                )
+                .expect("a transient failure keeps the lease");
+            }
+            evaluate_heartbeat_result(
+                &guard,
+                Ok::<_, TaskCoreError>(TaskHeartbeatOutcome::Renewed),
+            )
+            .expect("renewed");
+            evaluate_heartbeat_result(
+                &guard,
+                Ok::<_, TaskCoreError>(TaskHeartbeatOutcome::Renewed),
+            )
+            .expect("renewed");
+        });
+        let events = logs.events();
+        let failures = events
+            .iter()
+            .filter(|event| event.message == FAILED)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            failures.iter().map(|event| event.level).collect::<Vec<_>>(),
+            [Level::Warn, Level::Debug, Level::Debug],
+            "{}",
+            logs.text()
+        );
+        assert!(failures[0].field("error").is_some(), "{:?}", failures[0]);
+        let recovered = events
+            .iter()
+            .filter(|event| event.message == "background task heartbeat recovered")
+            .collect::<Vec<_>>();
+        assert_eq!(recovered.len(), 1, "{}", logs.text());
+        assert_eq!(recovered[0].level, Level::Info);
     }
 
     #[test]

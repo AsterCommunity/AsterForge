@@ -147,7 +147,7 @@ pub fn database_health_options() -> HealthCheckOptions {
 pub async fn check_database_component(db: &DatabaseConnection) -> HealthComponentReport {
     match ping_database(db).await {
         Ok(()) => {
-            aster_forge_logging::debug!("database health check succeeded");
+            aster_forge_logging::trace!("database health check succeeded");
             HealthComponentReport::healthy(DATABASE_HEALTH_CHECK, "database ping succeeded")
         }
         Err(error) => {

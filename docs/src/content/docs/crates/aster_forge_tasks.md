@@ -297,14 +297,26 @@ RUST_LOG=info,aster_forge_tasks=trace cargo run -p aster_forge_tasks --features 
 RUST_LOG=info,aster_forge_tasks=trace,aster_forge_db::transaction=trace
 ```
 
-- INFO：consumer 启动、容量变化、drain/cancel/stop；`consumer_id` 为每次 runner 独立 UUID。
-- DEBUG：通知发送/接收、成功领取的 task ID/kind/lease generation、handler 开始/完成及结果。
-- TRACE：startup/timer/notification/completion/refill 原因、退避秒数、本地 active/reserved/available、
-  claim sequence、claim start/end/count/耗时。空队列轮询不在 INFO/DEBUG 刷屏。
-- ERROR/WARN：仅有界失败类别、控制阶段和耗时，不写 callback/SDK 原始错误。
+- INFO：consumer 启动、容量变化、stop，以及一次故障后 claim 恢复；`consumer_id` 为每次 runner 独立 UUID。
+- DEBUG：draining、成功领取的 task ID/`task_kind`/processing token、handler 完成及结果、重试或失败的决定
+  （`decision`、`max_attempts`、`retry_class`、`retry_delay_ms`）、开始前已取消、周期任务迭代结束。
+- TRACE：通知发送/接收、startup/timer/notification/completion/refill 原因、退避毫秒数、本地
+  active/reserved/available、claim sequence、claim start/end/count/耗时、handler 开始。空队列轮询不在
+  INFO/DEBUG 刷屏。
+- WARN：边沿触发（#294 P3）——一次故障里 claim、heartbeat（按 lease）和 scheduled task tick（按任务）
+  第一次失败记 WARN，重复记 DEBUG，恢复记 INFO；drain 超时进入取消阶段（`executing`、
+  `drain_timeout_ms`）；lease 丢失或续约超时导致 worker 停止、忽略已执行的旧 worker。仅有界失败类别、
+  控制阶段和耗时，不写 callback/SDK 原始错误；heartbeat 的错误以 `&dyn Error` 记录。
+- `claim_due_for_lane` 返回的失败（store 错误、claim 契约被拒）只记 DEBUG，由调用方报告，不会和
+  consumer 的 WARN 重复。
 
 spawn 出来的 claim、execution、release 和 heartbeat 保留父 consumer span 和 subscriber；
-同一 consumer 的 `claim_sequence` 关联 claim 与后续执行，execution span 包含 task identity。
+同一 consumer 的 `claim_sequence` 关联 claim 与后续执行，`task_execution` span 包含 `task_id`、`task_kind`、
+`processing_token`、`attempt` 和 consumer 测得的 `queue_delay_ms`。周期 worker 的迭代在 `periodic_task`
+span 里，scheduled task 的 tick 在 `scheduled_task` span 里。
+
+lane 是产品的 enum，实现 `DispatchLane`（`as_str()` 返回静态 `snake_case` 名），`claim_due_for_lane`
+把它记为 `lane` 字段，不打印 `Debug`。
 handler 返回与权威成功确认仍是两个阶段；drop 记录 outcome unknown，不能伪称取消或成功。
 日志中的高基数 ID 只用于关联，不会自动注入 metrics label。
 
@@ -337,7 +349,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 
 - `ExecutableTaskRecord::cancellation_requested()`：接管时已取消的快照不调用 handler。
 - `ClaimedTaskExecutionStore::confirm_task_succeeded`：在权威数据库确认同 task ID、同 processing token 的 Succeeded；处理函数返回 Ok 本身不足以报告成功。心跳持续到取消确认和结果处理完成，成功终态无需继续允许 heartbeat 更新 Processing 行。
-- `TaskHeartbeatStore` 返回 `TaskHeartbeatOutcome::{Renewed, Lost, CancellationRequested}`。
+- `TaskHeartbeatStore` 返回 `TaskHeartbeatOutcome::{Renewed, Lost, CancellationRequested}`；它的 `Error` 实现 `std::error::Error + 'static`，heartbeat 失败时连同 source 链记录。
 - execution store 实现 typed cancellation 分类和同 token 的 `cancel_task_if_requested`。
 - `mark_task_retry`、`mark_task_failed` 和 `release_task_for_shutdown` 必须在**同一条 fenced CAS 或同一事务**中检查 task ID、processing token、可执行状态及没有持久化取消请求。事务方案必须通过共享行锁或等价机制串行化取消与结果写入；只检查 token，或读取取消后无条件写入，均不符合契约。产品用 `Canceling` 表达取消时，写入条件必须排除该状态；用独立取消字段时，必须同时检查该字段。
 - handler 在有副作用的边界调用 `ensure_active()`，等待 I/O 时选择 `stop_requested()`；
@@ -432,7 +444,7 @@ scheduled task claim    -> 防多个实例同时运行同一个计划触发点
 
 请求路径触发后台生成（配合 `202 + Retry-After` 端点）时，同一目标会被反复请求。`ensure_active_task` 固化“查最新任务 → 按状态派发 → 必要时入队 → 唤醒”的契约；任务表、查询和插入仍归产品，通过两个闭包注入，唤醒也是闭包（通常是 `|| wakeup.notify()`），不需要 `runtime` feature，也不装箱 future。
 
-产品为自己的 row 实现 `LifecycleTaskRecord`，用穷举 `match` 把产品状态映射到 `TaskLifecycleState`（产品新增状态时编译失败，直到明确归类）：
+产品为自己的 row 实现 `LifecycleTaskRecord`，用穷举 `match` 把产品状态映射到 `TaskLifecycleState`（产品新增状态时编译失败，直到明确归类）。row 还要实现 `TaskRecord<Kind>`：ensure 的结果以 DEBUG 记录 `task_kind` 和 `outcome`，从不记录 dedupe key 或目标。映射示例：
 
 ```rust
 impl aster_forge_tasks::LifecycleTaskRecord for background_task::Model {

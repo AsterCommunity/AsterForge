@@ -828,3 +828,62 @@ async fn startup_discovers_enqueue_before_subscription_without_notification() {
     stop.cancel();
     runner.await.unwrap().unwrap();
 }
+
+/// An outage of N failed claims logs one WARN, N - 1 DEBUG repeats and one INFO when claims
+/// succeed again (#294 P3).
+#[tokio::test(start_paused = true)]
+async fn repeated_claim_failures_warn_once_and_recovery_logs_info() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    const FAILED: &str = "task consumer claim failed; retrying with backoff";
+    let logs = CapturedLogs::new();
+    let (store, _) = Store::new(&[], 1);
+    store.failing.store(true, Ordering::Release);
+    let stop = CancellationToken::new();
+    let status = TaskRuntimeStatus::default();
+    let (report, ()) = logs
+        .capture_future(async {
+            tokio::join!(
+                run_task_consumer(store.clone(), stop.clone(), config(), status.clone()),
+                async {
+                    for _ in 0..3 {
+                        store.claiming.notified().await;
+                    }
+                    store.failing.store(false, Ordering::Release);
+                    while !status.ready() {
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                    }
+                    stop.cancel();
+                }
+            )
+        })
+        .await;
+    let report = report.unwrap();
+    assert!(report.claim_errors >= 3, "{report:?}");
+
+    let events = logs.events();
+    let failures = events
+        .iter()
+        .filter(|event| event.message == FAILED)
+        .map(|event| event.level)
+        .collect::<Vec<_>>();
+    assert_eq!(failures.len(), report.claim_errors, "{}", logs.text());
+    assert_eq!(failures[0], Level::Warn, "{}", logs.text());
+    assert!(
+        failures[1..].iter().all(|level| *level == Level::Debug),
+        "{}",
+        logs.text()
+    );
+    let recoveries = events
+        .iter()
+        .filter(|event| event.message == "task consumer claims recovered")
+        .collect::<Vec<_>>();
+    assert_eq!(recoveries.len(), 1, "{}", logs.text());
+    assert_eq!(recoveries[0].level, Level::Info);
+    assert!(
+        !logs.text().contains("database unavailable"),
+        "the product error is classified, not logged: {}",
+        logs.text()
+    );
+}

@@ -41,6 +41,8 @@ fn memory(
 mod admission;
 #[path = "buffered_lifecycle/flush_scope.rs"]
 mod flush_scope;
+#[path = "buffered_lifecycle/logging.rs"]
+mod logging;
 #[path = "buffered_lifecycle/panics.rs"]
 mod panics;
 #[path = "buffered_lifecycle/shutdown.rs"]
