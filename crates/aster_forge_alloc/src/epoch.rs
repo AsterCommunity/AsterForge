@@ -1,9 +1,9 @@
 //! The jemalloc stats epoch refresh and its edge-triggered failure report.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use aster_forge_logging::FailureEdge;
 
-/// Whether the last epoch refresh failed. Process-wide like the jemalloc epoch it tracks.
-static FAILING: AtomicBool = AtomicBool::new(false);
+/// Whether epoch refreshes are failing. Process-wide like the jemalloc epoch it tracks.
+static FAILING: FailureEdge = FailureEdge::new();
 
 /// Advances the jemalloc epoch so the following stats reads are current.
 pub(crate) fn refresh() {
@@ -12,21 +12,21 @@ pub(crate) fn refresh() {
 
 /// Logs an epoch refresh result, edge-triggered: `stats()` runs on every metrics scrape, so a
 /// persistent failure warns once, repeats are DEBUG and the first success after it is INFO.
-fn report<T, E: std::error::Error + 'static>(failing: &AtomicBool, result: Result<T, E>) {
+fn report<T, E: std::error::Error + 'static>(failing: &FailureEdge, result: Result<T, E>) {
     match result {
         Ok(_) => {
-            if failing.swap(false, Ordering::Relaxed) {
+            if failing.recovered() {
                 aster_forge_logging::info!("jemalloc stats epoch refresh recovered");
             }
         }
         Err(error) => {
-            if failing.swap(true, Ordering::Relaxed) {
-                aster_forge_logging::debug!(
+            if failing.failed() {
+                aster_forge_logging::warn!(
                     error = &error as &dyn std::error::Error,
                     "failed to refresh jemalloc stats epoch; stats may be stale"
                 );
             } else {
-                aster_forge_logging::warn!(
+                aster_forge_logging::debug!(
                     error = &error as &dyn std::error::Error,
                     "failed to refresh jemalloc stats epoch; stats may be stale"
                 );
