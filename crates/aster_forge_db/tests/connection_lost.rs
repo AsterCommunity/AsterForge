@@ -1,0 +1,340 @@
+//! Lost connections against real servers (#288): a session the server ends, mid-transaction, is
+//! [`DatabaseErrorKind::ConnectionLost`] on the next statement, and the commit after it reports
+//! what is known about the outcome. Each `MySQL` error number `database_error_kind` maps to
+//! `ConnectionLost` is triggered here for real.
+
+#![cfg(feature = "database-container-tests")]
+
+use std::time::{Duration, Instant};
+
+use aster_forge_db::lock_wait::Session;
+use aster_forge_db::transaction::{self, begin};
+use aster_forge_db::{DatabaseErrorKind, DbError};
+use aster_forge_test::mysql::MysqlTestContainer;
+use aster_forge_test::postgres::PostgresTestContainer;
+use aster_forge_test::suite::TestContainerSuite;
+use sea_orm::{
+    ConnectOptions, ConnectionTrait as _, Database, DatabaseConnection, DbErr, RuntimeErr,
+};
+
+fn suite() -> TestContainerSuite {
+    TestContainerSuite::new("asterforge-db-connection-lost")
+}
+
+/// A pool of exactly one connection, so the session the test ends is the one it uses.
+async fn one_connection(url: &str) -> DatabaseConnection {
+    let mut options = ConnectOptions::new(url);
+    options.max_connections(1).min_connections(1);
+    Database::connect(options).await.expect("connect")
+}
+
+/// The `MySQL` error number in a driver error, if the server sent one.
+fn mysql_number(error: &DbErr) -> Option<u16> {
+    let (DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error))) =
+        error
+    else {
+        return None;
+    };
+    error
+        .as_database_error()?
+        .try_downcast_ref::<sea_orm::sqlx::mysql::MySqlDatabaseError>()
+        .map(sea_orm::sqlx::mysql::MySqlDatabaseError::number)
+}
+
+/// The `PostgreSQL` SQLSTATE in a driver error, if the server sent one.
+fn postgres_code(error: &DbErr) -> Option<String> {
+    let (DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error))) =
+        error
+    else {
+        return None;
+    };
+    error
+        .as_database_error()?
+        .code()
+        .map(std::borrow::Cow::into_owned)
+}
+
+/// The I/O error kind in a driver error, if the socket failed.
+fn io_kind(error: &DbErr) -> Option<std::io::ErrorKind> {
+    let (DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error))) =
+        error
+    else {
+        return None;
+    };
+    match error.as_ref() {
+        sea_orm::sqlx::Error::Io(io) => Some(io.kind()),
+        _ => None,
+    }
+}
+
+async fn scalar(db: &impl sea_orm::ConnectionTrait, sql: &str) -> Result<i64, DbErr> {
+    db.query_one_raw(sea_orm::Statement::from_string(
+        db.get_database_backend(),
+        sql,
+    ))
+    .await?
+    .ok_or_else(|| DbErr::Custom("no row".to_owned()))?
+    .try_get_by_index::<i64>(0)
+}
+
+/// The next statement's error is a lost connection, and not one `DbError` retries.
+fn assert_lost(error: DbErr) {
+    let error = DbError::from(error);
+    assert_eq!(
+        error.database_error_kind(),
+        Some(DatabaseErrorKind::ConnectionLost),
+        "{error:?}"
+    );
+    assert!(!error.is_retryable(), "{error:?}");
+}
+
+/// `COMMIT` on the lost connection is sent and its answer lost: the outcome is unknown, classified
+/// as a lost connection.
+async fn assert_commit_outcome_unknown(txn: sea_orm::DatabaseTransaction) {
+    let error = transaction::commit(txn)
+        .await
+        .expect_err("the session is gone");
+    assert!(
+        matches!(
+            error,
+            DbError::CommitOutcomeUnknown {
+                kind: Some(DatabaseErrorKind::ConnectionLost),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    assert!(!error.is_retryable());
+}
+
+/// Waits until `observer` no longer sees `session`: the server has closed it.
+async fn wait_until_gone(observer: &DatabaseConnection, sql: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while scalar(observer, sql).await.expect("session count") > 0 {
+        assert!(Instant::now() < deadline, "the session never ended: {sql}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// `pg_terminate_backend` ends the session in its transaction. The next statement fails with
+/// SQLSTATE `57P01` (`admin_shutdown`), a lost connection that is not retryable. The commit then
+/// never sends `COMMIT`: `transaction::commit` first checks that the transaction is not aborted,
+/// that check fails on the dead connection, and the commit is a known failure (the server rolled
+/// the transaction back when it ended the session), not an unknown outcome.
+#[tokio::test]
+async fn postgres_a_terminated_session_is_a_lost_connection() {
+    let container = PostgresTestContainer::start(&suite()).await;
+    let database = container.create_database("connection_lost").await;
+    let observer = database.connect().await;
+    let victim = one_connection(database.url()).await;
+    let session = Session::of(&victim).await.expect("session").expect("pg");
+    let txn = begin(&victim).await.expect("begin");
+    txn.execute_unprepared("SELECT 1").await.expect("alive");
+
+    let terminated = scalar(
+        &observer,
+        &format!(
+            "SELECT CAST(pg_terminate_backend({}) AS INTEGER)::bigint",
+            session.id()
+        ),
+    )
+    .await
+    .expect("terminate");
+    assert_eq!(terminated, 1);
+    wait_until_gone(
+        &observer,
+        &format!(
+            "SELECT COUNT(*)::bigint FROM pg_stat_activity WHERE pid = {}",
+            session.id()
+        ),
+    )
+    .await;
+
+    let lost = txn
+        .execute_unprepared("SELECT 1")
+        .await
+        .expect_err("the session is gone");
+    assert_eq!(postgres_code(&lost).as_deref(), Some("57P01"), "{lost:?}");
+    assert_lost(lost);
+
+    let commit = transaction::commit(txn)
+        .await
+        .expect_err("nothing to commit");
+    assert!(!commit.commit_outcome_is_unknown(), "{commit:?}");
+    assert_eq!(
+        commit.database_error_kind(),
+        Some(DatabaseErrorKind::ConnectionLost),
+        "{commit:?}"
+    );
+    assert!(!commit.is_retryable(), "{commit:?}");
+
+    victim.close().await.expect("close");
+    observer.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The `MySQL` database for one test, created and dropped by its root connection.
+struct MysqlDatabase {
+    container: MysqlTestContainer,
+    root: DatabaseConnection,
+    name: String,
+}
+
+impl MysqlDatabase {
+    async fn new() -> Self {
+        let container = MysqlTestContainer::start(&suite()).await;
+        let name = format!("connection_lost_{}", uuid::Uuid::new_v4().simple());
+        container.remember_resource(&name);
+        let root = Database::connect(container.root_url())
+            .await
+            .expect("mysql root");
+        root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+            .await
+            .expect("database");
+        Self {
+            container,
+            root,
+            name,
+        }
+    }
+
+    fn url(&self) -> String {
+        self.container.database_url(&self.name)
+    }
+
+    async fn cleanup(self) {
+        self.root
+            .execute_unprepared(&format!("DROP DATABASE `{}`", self.name))
+            .await
+            .expect("drop");
+        self.root.close().await.expect("close");
+        self.container.forget_resource(&self.name);
+    }
+}
+
+/// `KILL CONNECTION` ends the session in its transaction. `MySQL` sends nothing: the next
+/// statement reads end of file on the socket (`UnexpectedEof`), a lost connection that is not
+/// retryable, and the `COMMIT` after it has an unknown outcome, classified as a lost connection.
+#[tokio::test]
+async fn mysql_a_killed_session_is_a_lost_connection() {
+    let database = MysqlDatabase::new().await;
+    let victim = one_connection(&database.url()).await;
+    let session = Session::of(&victim).await.expect("session").expect("mysql");
+    let txn = begin(&victim).await.expect("begin");
+    txn.execute_unprepared("SELECT 1").await.expect("alive");
+
+    database
+        .root
+        .execute_unprepared(&format!("KILL CONNECTION {}", session.id()))
+        .await
+        .expect("kill");
+    wait_until_gone(
+        &database.root,
+        &format!(
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.processlist WHERE id = {}",
+            session.id()
+        ),
+    )
+    .await;
+
+    let lost = txn
+        .execute_unprepared("SELECT 1")
+        .await
+        .expect_err("the session is gone");
+    assert_eq!(mysql_number(&lost), None, "{lost:?}");
+    assert_eq!(
+        io_kind(&lost),
+        Some(std::io::ErrorKind::UnexpectedEof),
+        "{lost:?}"
+    );
+    assert_lost(lost);
+    assert_commit_outcome_unknown(txn).await;
+
+    victim.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A session idle past its `wait_timeout` is closed by the server, which first sends error
+/// `4031` (`ER_CLIENT_INTERACTION_TIMEOUT`): the next statement reads it.
+#[tokio::test]
+async fn mysql_an_idle_timeout_is_a_lost_connection() {
+    let database = MysqlDatabase::new().await;
+    let victim = one_connection(&database.url()).await;
+    let session = Session::of(&victim).await.expect("session").expect("mysql");
+    let txn = begin(&victim).await.expect("begin");
+    txn.execute_unprepared("SET SESSION wait_timeout = 1")
+        .await
+        .expect("short wait timeout");
+    wait_until_gone(
+        &database.root,
+        &format!(
+            "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.processlist WHERE id = {}",
+            session.id()
+        ),
+    )
+    .await;
+
+    let lost = txn
+        .execute_unprepared("SELECT 1")
+        .await
+        .expect_err("the server closed the session");
+    assert_eq!(mysql_number(&lost), Some(4031), "{lost:?}");
+    assert_lost(lost);
+    assert_commit_outcome_unknown(txn).await;
+
+    victim.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// `SHUTDOWN` on a throwaway server (never the suite's shared one, which other tests use): the
+/// server sends `1053` (`ER_SERVER_SHUTDOWN`) to a session idle in its transaction, which the
+/// next statement reads.
+#[tokio::test]
+async fn mysql_a_server_shutdown_is_a_lost_connection() {
+    use testcontainers::core::{IntoContainerPort, WaitFor};
+    use testcontainers::runners::AsyncRunner;
+    use testcontainers::{GenericImage, ImageExt};
+
+    let container = GenericImage::new("mysql", "8.4")
+        .with_exposed_port(3306.tcp())
+        .with_wait_for(WaitFor::message_on_stderr(
+            "port: 3306  MySQL Community Server",
+        ))
+        .with_env_var("MYSQL_ROOT_PASSWORD", "rootpass")
+        .start()
+        .await
+        .expect("a throwaway MySQL server");
+    let port = container
+        .get_host_port_ipv4(3306.tcp())
+        .await
+        .expect("port");
+    let url = format!("mysql://root:rootpass@127.0.0.1:{port}/mysql");
+    let root = one_connection(&url).await;
+    let victim = one_connection(&url).await;
+    let sentinel = one_connection(&url).await;
+    let txn = begin(&victim).await.expect("begin");
+    txn.execute_unprepared("SELECT 1").await.expect("alive");
+    let watch = begin(&sentinel).await.expect("begin");
+
+    root.execute_unprepared("SHUTDOWN").await.expect("shutdown");
+    // `SHUTDOWN` answers before the server closes its sessions, and once the server has exited the
+    // port proxy resets the socket, discarding the error the server sent. So the victim reads
+    // right after another session idle in a transaction, the sentinel, has been closed: the server
+    // closes all its sessions in one pass.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while watch.execute_unprepared("SELECT 1").await.is_ok() {
+        assert!(
+            Instant::now() < deadline,
+            "the server never closed its sessions"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let lost = txn
+        .execute_unprepared("SELECT 1")
+        .await
+        .expect_err("the server shut down");
+    assert_eq!(mysql_number(&lost), Some(1053), "{lost:?}");
+    assert_lost(lost);
+    assert_commit_outcome_unknown(txn).await;
+    drop(container);
+}
