@@ -17,6 +17,24 @@ impl LifecycleTaskRecord for Row {
     }
 }
 
+impl crate::TaskRecord<&'static str> for Row {
+    fn id(&self) -> i64 {
+        self.id
+    }
+
+    fn kind(&self) -> &'static str {
+        "thumbnail"
+    }
+
+    fn payload_json(&self) -> &'static str {
+        "{}"
+    }
+
+    fn result_json(&self) -> Option<&str> {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StoreError {
     Lookup,

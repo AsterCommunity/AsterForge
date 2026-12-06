@@ -701,3 +701,48 @@ async fn success_confirmation_failure_joins_heartbeat_without_reporting_success(
     tokio::time::sleep(Duration::from_mins(2)).await;
     assert_eq!(store.state().heartbeat_touches, touches);
 }
+
+/// A refused retry or failure update is a stale worker (WARN) only when no cancellation won the
+/// race; a cancellation that committed first is acknowledged without a warning.
+#[tokio::test]
+async fn refused_outcome_updates_warn_only_for_a_stale_worker() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    async fn warnings(write: OutcomeWrite, retry: bool) -> Vec<String> {
+        let error = if retry { "retry" } else { "never" };
+        let store = TestStore::with_results(vec![Err(TestError::Business(error.to_string()))]);
+        if retry {
+            store.state().retry_write = write;
+        } else {
+            store.state().failed_write = write;
+        }
+        let attempts = if retry { 0 } else { 2 };
+        let logs = CapturedLogs::new();
+        logs.capture_future(process_claimed_task(
+            store,
+            task(7, attempts, 3),
+            TaskLease::new(7, 2),
+            CancellationToken::new(),
+            config(),
+        ))
+        .await
+        .unwrap();
+        logs.events()
+            .into_iter()
+            .filter(|event| event.level == Level::Warn)
+            .map(|event| event.message)
+            .collect()
+    }
+
+    assert_eq!(warnings(OutcomeWrite::Cancel, true).await, [] as [&str; 0]);
+    assert_eq!(warnings(OutcomeWrite::Cancel, false).await, [] as [&str; 0]);
+    assert_eq!(
+        warnings(OutcomeWrite::Stale, true).await,
+        ["background task lease moved before retry state update; ignoring stale worker"]
+    );
+    assert_eq!(
+        warnings(OutcomeWrite::Stale, false).await,
+        ["background task lease moved before failure state update; ignoring stale worker"]
+    );
+}

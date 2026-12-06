@@ -8,8 +8,9 @@ use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::syntax::{
-    XML_NAMESPACE_URI, map_quick_xml_error_at, split_qualified_name, validate_namespace_binding,
-    validate_qualified_name,
+    XML_NAMESPACE_URI, check_declaration_is_first, check_text_outside_root,
+    check_unique_expanded_names, configure_reader, content_outside_root, map_quick_xml_error_at,
+    split_qualified_name, validate_namespace_binding, validate_qualified_name,
 };
 use crate::{DEFAULT_XML_MAX_DEPTH, XmlError, XmlSafetyError, XmlSyntaxError};
 
@@ -257,9 +258,6 @@ impl ScanState {
         if self.text_bytes > policy.max_text_bytes {
             return Err(XmlSafetyError::TextTooLarge.into());
         }
-        if self.frames.is_empty() && !text.chars().all(char::is_whitespace) {
-            return Err(XmlSafetyError::Malformed.into());
-        }
         Ok(())
     }
 
@@ -282,7 +280,7 @@ fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlE
     }
 
     let mut reader = Reader::from_reader(bytes);
-    reader.config_mut().trim_text(false);
+    configure_reader(reader.config_mut());
     let mut state = ScanState::default();
 
     loop {
@@ -321,20 +319,22 @@ fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlE
             }
             Event::Text(text) => {
                 let raw = text.as_ref();
+                if state.frames.is_empty() {
+                    check_text_outside_root(raw)?;
+                }
                 let value =
                     unescape(raw).map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
                 state.count_text(value.as_ref(), options.safety)?;
+            }
+            Event::CData(_) | Event::GeneralRef(_) if state.frames.is_empty() => {
+                return Err(content_outside_root());
             }
             Event::CData(text) => state.count_text(text.as_ref(), options.safety)?,
             Event::GeneralRef(reference) => {
                 let value = decode_reference(&reference)?;
                 state.count_text(value.as_ref(), options.safety)?;
             }
-            Event::Decl(_) => {
-                if state.root_name.is_some() || !state.frames.is_empty() || state.root_complete {
-                    return Err(XmlSafetyError::Malformed.into());
-                }
-            }
+            Event::Decl(_) => check_declaration_is_first(state.events == 1)?,
             Event::DocType(_) => {
                 if options.safety.reject_doctype {
                     return Err(XmlSafetyError::ExternalEntity.into());
@@ -400,20 +400,20 @@ fn scan_element(
     {
         return Err(XmlSafetyError::Malformed.into());
     }
+    let mut expanded_names = Vec::new();
     for attribute in start.attributes() {
         let attribute = attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-        let name = attribute.key.as_ref();
+        let name = attribute.key.0;
         if name == "xmlns" || name.starts_with("xmlns:") {
             continue;
         }
-        let (prefix, _) = split_qualified_name(name);
-        if let Some(prefix) = prefix
-            && prefix != "xml"
-            && state.namespace(prefix).is_none()
-        {
-            return Err(XmlSafetyError::Malformed.into());
+        let (prefix, local_name) = split_qualified_name(name);
+        if let Some(prefix) = prefix {
+            let namespace = state.namespace(prefix).ok_or(XmlSafetyError::Malformed)?;
+            expanded_names.push((namespace, local_name));
         }
     }
+    check_unique_expanded_names(&mut expanded_names)?;
 
     if state.root_name.is_none() {
         state.root_name = Some(local_name.to_owned());

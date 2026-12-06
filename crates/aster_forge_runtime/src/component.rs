@@ -16,10 +16,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use crate::shutdown::{log_shutdown_phase_status, run_shutdown_phase};
+use crate::shutdown::run_logged_shutdown_phase;
 use crate::{
     HealthCheckDescriptor, HealthCheckOptions, HealthCheckRegistry, HealthCheckScope,
-    HealthComponentReport, PhaseError, ShutdownPhaseReport, ShutdownReport, StartupCoordinator,
+    HealthComponentReport, PhaseError, ShutdownReport, StartupCoordinator,
     StartupPhaseFailurePolicy, StartupReport, SystemHealthReport,
 };
 
@@ -161,6 +161,15 @@ pub enum RuntimeComponentGraphError {
         /// The components on the cycle, the first repeated at the end.
         cycle: Vec<&'static str>,
     },
+    /// One component registered the same shutdown phase name twice, almost always a duplicated
+    /// registration. The second registration was refused.
+    #[error("runtime component '{component}' registered shutdown phase '{phase}' twice")]
+    DuplicateShutdownPhase {
+        /// Component that registered the phase.
+        component: &'static str,
+        /// The phase name registered twice.
+        phase: &'static str,
+    },
 }
 
 struct RuntimeComponentShutdownPhase {
@@ -177,6 +186,8 @@ pub struct RuntimeComponentRegistry {
     startup: StartupCoordinator,
     health: HealthCheckRegistry,
     shutdown: Vec<RuntimeComponentShutdownPhase>,
+    /// The first registration refused while registering, reported by [`Self::validate`].
+    registration_error: Option<RuntimeComponentGraphError>,
 }
 
 impl RuntimeComponentRegistry {
@@ -360,12 +371,16 @@ impl RuntimeComponentRegistry {
         self.startup.run().await
     }
 
-    /// Validates that the component dependency graph is resolvable.
+    /// Validates the registrations and that the component dependency graph is resolvable.
     ///
     /// # Errors
     ///
-    /// Returns an error when a dependency is missing or the component graph contains a cycle.
+    /// Returns an error when a registration was refused (a component registered the same
+    /// shutdown phase twice), a dependency is missing, or the component graph contains a cycle.
     pub fn validate(&self) -> Result<(), RuntimeComponentGraphError> {
+        if let Some(error) = &self.registration_error {
+            return Err(error.clone());
+        }
         let descriptor_by_name = self
             .components
             .iter()
@@ -446,16 +461,14 @@ impl RuntimeComponentRegistry {
         let mut reports = Vec::with_capacity(self.shutdown.len());
         for index in self.shutdown_order() {
             let registered = &mut self.shutdown[index];
-            aster_forge_logging::info!(phase = registered.phase_name, "starting shutdown phase");
-            let started_at = std::time::Instant::now();
-            let status = run_shutdown_phase(registered.timeout, &mut registered.phase).await;
-            let duration = started_at.elapsed();
-            log_shutdown_phase_status(registered.phase_name, duration, &status);
-            reports.push(ShutdownPhaseReport {
-                name: registered.phase_name,
-                status,
-                duration,
-            });
+            reports.push(
+                run_logged_shutdown_phase(
+                    registered.phase_name,
+                    registered.timeout,
+                    &mut registered.phase,
+                )
+                .await,
+            );
         }
 
         ShutdownReport::new(reports)
@@ -640,8 +653,9 @@ impl RuntimeComponentBuilder<'_> {
     /// A component may register multiple shutdown phases; they run in registration
     /// order, after the shutdown phases of the component's dependencies. Registering
     /// the same phase name twice for one component is almost always a duplicated
-    /// registration accident, so it is reported with a warning, but every registered
-    /// phase still runs.
+    /// registration accident, so the second registration is refused:
+    /// [`RuntimeComponentRegistry::validate`] (and so `AsterRuntimeBuilder::build`) returns
+    /// [`RuntimeComponentGraphError::DuplicateShutdownPhase`] and the runtime does not start.
     pub fn shutdown<F, Fut>(
         &mut self,
         phase_name: &'static str,
@@ -656,11 +670,13 @@ impl RuntimeComponentBuilder<'_> {
         if self.registry.shutdown.iter().any(|registered| {
             registered.component_name == component_name && registered.phase_name == phase_name
         }) {
-            aster_forge_logging::warn!(
-                component = component_name,
-                phase = phase_name,
-                "duplicate shutdown phase registration"
+            self.registry.registration_error.get_or_insert(
+                RuntimeComponentGraphError::DuplicateShutdownPhase {
+                    component: component_name,
+                    phase: phase_name,
+                },
             );
+            return self;
         }
         self.registry.shutdown.push(RuntimeComponentShutdownPhase {
             component_name,

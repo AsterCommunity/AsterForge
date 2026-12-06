@@ -1,6 +1,8 @@
 //! Shared XML syntax and parser error classification.
 
-use crate::{XmlError, XmlSafetyError, XmlSyntaxError};
+use quick_xml::reader::Config;
+
+use crate::{XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
 pub(crate) const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
 pub(crate) const XMLNS_NAMESPACE_URI: &str = "http://www.w3.org/2000/xmlns/";
@@ -108,6 +110,58 @@ pub fn is_valid_xml_namespace_name(uri: &str) -> bool {
         }
     }
     true
+}
+
+/// Applies the reader checks every parser in this crate enables.
+pub(crate) fn configure_reader(config: &mut Config) {
+    config.trim_text(false);
+    // XML 1.0 §2.5 `Comment`: a comment contains no `--` and does not end with `-`. quick-xml
+    // checks this only on request.
+    config.check_comments = true;
+}
+
+/// XML 1.0 §2.1 `document ::= prolog element Misc*`, with §2.8 `Misc ::= Comment | PI | S` and
+/// §2.3 `S ::= (#x20 | #x9 | #xD | #xA)+`: outside the root element the only character data is
+/// literal whitespace. `char::is_whitespace` is wider than `S` and must not be used here.
+pub(crate) fn check_text_outside_root(raw: &str) -> Result<(), XmlError> {
+    if raw
+        .bytes()
+        .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        Ok(())
+    } else {
+        Err(content_outside_root())
+    }
+}
+
+/// XML 1.0 §2.1 and §2.8 `Misc`: CDATA and references never appear outside the root element.
+pub(crate) fn content_outside_root() -> XmlError {
+    XmlSyntaxError::new(XmlSyntaxProblem::ContentOutsideRoot).into()
+}
+
+/// XML 1.0 §2.8 `prolog ::= XMLDecl? Misc* (doctypedecl Misc*)?`: the XML declaration, if
+/// present, is the first event of the document, so it appears at most once.
+pub(crate) fn check_declaration_is_first(is_first_event: bool) -> Result<(), XmlError> {
+    if is_first_event {
+        Ok(())
+    } else {
+        Err(XmlSyntaxError::new(XmlSyntaxProblem::MisplacedDeclaration).into())
+    }
+}
+
+/// Namespaces in XML 1.0 §6.3: no element has two attributes with the same expanded name.
+///
+/// `names` holds the `(namespace name, local name)` of each prefixed attribute, with the namespace
+/// name after attribute-value normalization (Namespaces in XML 1.0 §2.3 compares those strings).
+/// Unprefixed attributes are in no namespace, so they can only collide by qualified name, which
+/// quick-xml already rejects (XML 1.0 §3.1 Unique Att Spec).
+pub(crate) fn check_unique_expanded_names<N: Ord>(names: &mut [N]) -> Result<(), XmlError> {
+    names.sort_unstable();
+    if names.windows(2).any(|pair| pair[0] == pair[1]) {
+        Err(XmlSyntaxError::new(XmlSyntaxProblem::DuplicateAttribute).into())
+    } else {
+        Ok(())
+    }
 }
 
 pub(crate) fn map_quick_xml_error(error: quick_xml::Error) -> XmlError {
