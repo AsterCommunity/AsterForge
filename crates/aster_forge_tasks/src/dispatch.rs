@@ -4,11 +4,21 @@ use aster_forge_logging::Instrument;
 use std::future::Future;
 use std::time::Duration;
 
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt};
 
 use crate::{TaskCoreError, TaskLease, TaskRecord, task_lease_expires_at};
+
+/// A product's dispatch lane enum, named in logs by a static name.
+///
+/// Forge logs the lane a claim runs for as `lane`, a classification field whose value is a static
+/// `snake_case` string (`aster_forge_logging::fields`), never the enum's `Debug` output.
+pub trait DispatchLane: Copy + Eq + std::fmt::Debug + Send + Sync + 'static {
+    /// The lane's stable `snake_case` name, such as `"thumbnail"`.
+    fn as_str(self) -> &'static str;
+}
 
 /// Product-owned dispatch lane configuration.
 ///
@@ -145,13 +155,13 @@ where
     Store: TaskClaimStore<Task, Kind, Lane>,
     Task: ClaimableTaskRecord<Kind> + Send + Sync,
     Kind: Copy + Eq + std::fmt::Debug + std::fmt::Display + Send + Sync + 'static,
-    Lane: Copy + Eq + std::fmt::Debug + Send + Sync + 'static,
+    Lane: DispatchLane,
     LaneFn: Fn(Kind) -> Lane,
 {
     let span = aster_forge_logging::span!(
         TRACE,
         "lane_claim",
-        lane = ?lane_config.lane,
+        lane = lane_config.lane.as_str(),
         local_limit = lane_config.limit,
         available_slots
     );
@@ -172,13 +182,16 @@ where
         }
         .at(now);
         let started = std::time::Instant::now();
-        let claimed = match store.claim(request).await {
+        let result = store.claim(request).await;
+        let elapsed_ms = duration_to_u64_millis_saturating(started.elapsed());
+        let claimed = match result {
             Ok(claimed) => {
-                aster_forge_logging::trace!(elapsed_seconds = started.elapsed().as_secs_f64(), claimed = claimed.len(), "lane claim store returned");
+                aster_forge_logging::trace!(elapsed_ms, claimed = claimed.len(), "lane claim store returned");
                 claimed
             },
             Err(error) => {
-                aster_forge_logging::warn!(elapsed_seconds = started.elapsed().as_secs_f64(), error_kind = "claim_store_error", "lane claim store failed");
+                // Returned to the caller, which decides how to report it (#294 P1).
+                aster_forge_logging::debug!(elapsed_ms, error_kind = "claim_store_error", "lane claim store failed");
                 return Err(error);
             }
         };
@@ -193,7 +206,9 @@ where
                 || task.processing_token().checked_add(1) != Some(lease.processing_token)
                 || !seen.insert(task.id())
             {
-                aster_forge_logging::warn!(
+                // Returned to the caller (#294 P1).
+                aster_forge_logging::debug!(
+                    task_id = task.id(),
                     reason = "invalid_claim",
                     "lane claim contract rejected"
                 );
@@ -201,7 +216,7 @@ where
             }
         }
         for (task, lease) in &claimed {
-            aster_forge_logging::debug!(task_id = task.id(), kind = %task.kind(), processing_token = lease.processing_token, "task lease claimed");
+            aster_forge_logging::debug!(task_id = task.id(), task_kind = %task.kind(), processing_token = lease.processing_token, "task lease claimed");
         }
         Ok(claimed)
     }.instrument(span).await
@@ -350,7 +365,7 @@ where
     CountFut: Future<Output = std::result::Result<u64, Error>>,
 {
     let mut total = DispatchStats::default();
-    aster_forge_logging::debug!("draining background task dispatcher");
+    aster_forge_logging::trace!("draining background task dispatcher");
 
     for _ in 0..max_rounds {
         let stats = dispatch_due().await?;
@@ -361,7 +376,7 @@ where
         }
 
         if count_processing().await? == 0 {
-            aster_forge_logging::debug!(
+            aster_forge_logging::trace!(
                 "background task drain finished because no tasks are processing"
             );
             break;

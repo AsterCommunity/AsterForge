@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use aster_forge_logging::FailureEdge;
 use tokio::time::Instant;
 
 use tokio_util::sync::CancellationToken;
@@ -41,6 +42,8 @@ pub struct TaskLeaseGuard {
     shutdown_token: Option<CancellationToken>,
     state: Arc<Mutex<TaskLeaseGuardState>>,
     control_stop: CancellationToken,
+    /// The heartbeat's failure run for this lease (#294 P3).
+    heartbeat_failures: Arc<FailureEdge>,
 }
 
 #[derive(Debug)]
@@ -66,6 +69,7 @@ impl TaskLeaseGuard {
             renewal_timeout,
             shutdown_token: None,
             control_stop: CancellationToken::new(),
+            heartbeat_failures: Arc::default(),
             state: Arc::new(Mutex::new(TaskLeaseGuardState {
                 last_renewed_at: Instant::now(),
                 termination: None,
@@ -175,6 +179,11 @@ impl TaskLeaseGuard {
         let state = self.lock_state();
         self.renewal_timeout
             .saturating_sub(state.last_renewed_at.elapsed())
+    }
+
+    /// The heartbeat's failure run for this lease, shared by every clone of the guard.
+    pub(crate) fn heartbeat_failures(&self) -> &FailureEdge {
+        &self.heartbeat_failures
     }
 
     fn lock_state(&self) -> MutexGuard<'_, TaskLeaseGuardState> {

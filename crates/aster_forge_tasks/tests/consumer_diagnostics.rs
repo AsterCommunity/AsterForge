@@ -87,7 +87,7 @@ async fn spawned_claims_keep_identity_trigger_timing_and_safe_error_classificati
         "task consumer claim started",
         "claim_sequence=1",
         "trigger=startup",
-        "elapsed_seconds=",
+        "elapsed_ms=",
         "error_kind=database_unavailable",
     ] {
         assert!(text.contains(field), "missing {field}: {text}");

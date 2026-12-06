@@ -51,6 +51,7 @@
 use std::future::Future;
 use std::time::Duration;
 
+use aster_forge_logging::{FailureEdge, Instrument as _};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::LATEST_STORABLE;
 use chrono::{DateTime, Utc};
@@ -323,18 +324,56 @@ pub trait RuntimeLeaseStore: Send + Sync + 'static {
 /// local deadline, the workload is cancelled and stopped before the supervisor
 /// returns to standby mode. `start_workload` receives the workload's
 /// cancellation token and the [`RuntimeLeaseFence`] of this acquisition.
+///
+/// The supervisor runs inside a `runtime_lease` span carrying `lease_id` and `owner_id`, and the
+/// `generation` of this process's latest acquisition once it has one. Acquisition failures are
+/// edge-triggered: the first of a run is a WARN, repeats are DEBUG, and the first acquisition
+/// attempt that reaches the store again is an INFO.
 pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, StopFut>(
     store: Store,
     config: RuntimeLeaseConfig,
     shutdown_token: CancellationToken,
-    mut start_workload: StartFn,
-    mut stop_workload: StopFn,
+    start_workload: StartFn,
+    stop_workload: StopFn,
 ) where
     Store: RuntimeLeaseStore,
     StartFn: FnMut(CancellationToken, RuntimeLeaseFence) -> Workload + Send,
     StopFn: FnMut(Workload) -> StopFut + Send,
     StopFut: Future<Output = ()> + Send,
 {
+    let span = aster_forge_logging::span!(
+        INFO,
+        "runtime_lease",
+        lease_id = %config.lease_id,
+        owner_id = %config.owner_id,
+        generation = _
+    );
+    supervise_runtime_lease(
+        store,
+        config,
+        shutdown_token,
+        start_workload,
+        stop_workload,
+        span.clone(),
+    )
+    .instrument(span)
+    .await;
+}
+
+async fn supervise_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
+    store: Store,
+    config: RuntimeLeaseConfig,
+    shutdown_token: CancellationToken,
+    mut start_workload: StartFn,
+    mut stop_workload: StopFn,
+    span: aster_forge_logging::Span,
+) where
+    Store: RuntimeLeaseStore,
+    StartFn: FnMut(CancellationToken, RuntimeLeaseFence) -> Workload + Send,
+    StopFn: FnMut(Workload) -> StopFut + Send,
+    StopFut: Future<Output = ()> + Send,
+{
+    let acquire_failures = FailureEdge::new();
     while !shutdown_token.is_cancelled() {
         let sent_at = tokio::time::Instant::now();
         let claim = RuntimeLeaseClaim {
@@ -343,14 +382,23 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
             ttl: config.effective_ttl(),
         };
 
-        match store.try_acquire(claim).await {
-            Ok(RuntimeLeaseAcquire::Acquired { generation }) => {
-                aster_forge_logging::info!(
-                    lease_id = %config.lease_id,
-                    owner_id = %config.owner_id,
-                    generation,
-                    "runtime lease acquired"
-                );
+        let acquire = match store.try_acquire(claim).await {
+            Ok(acquire) => {
+                if acquire_failures.recovered() {
+                    aster_forge_logging::info!("runtime lease acquisition recovered");
+                }
+                acquire
+            }
+            Err(error) => {
+                log_acquire_failure(&acquire_failures, &error);
+                sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token).await;
+                continue;
+            }
+        };
+        match acquire {
+            RuntimeLeaseAcquire::Acquired { generation } => {
+                aster_forge_logging::record!(span, generation = generation);
+                aster_forge_logging::info!("runtime lease acquired");
                 let fence = RuntimeLeaseFence {
                     lease_id: config.lease_id.clone(),
                     owner_id: config.owner_id.clone(),
@@ -366,9 +414,6 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
                     .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
                 {
                     aster_forge_logging::warn!(
-                        lease_id = %config.lease_id,
-                        owner_id = %config.owner_id,
-                        generation,
                         "runtime lease acquisition returned after its local deadline; releasing it and backing off"
                     );
                     // Release (bounded, best effort) so a persistently slow
@@ -382,14 +427,10 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
                     {
                         Ok(Ok(())) => {}
                         Ok(Err(error)) => aster_forge_logging::warn!(
-                            lease_id = %config.lease_id,
-                            owner_id = %config.owner_id,
                             error = &error as &dyn std::error::Error,
                             "failed to release a late runtime lease acquisition"
                         ),
                         Err(_) => aster_forge_logging::warn!(
-                            lease_id = %config.lease_id,
-                            owner_id = %config.owner_id,
                             "releasing a late runtime lease acquisition timed out"
                         ),
                     }
@@ -408,37 +449,56 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
                 )
                 .await;
             }
-            Ok(RuntimeLeaseAcquire::Standby { owner }) => {
+            RuntimeLeaseAcquire::Standby { owner } => {
+                // Every standby interval for the node's whole life: TRACE.
                 if let Some(owner) = owner {
-                    aster_forge_logging::debug!(
-                        lease_id = %config.lease_id,
-                        owner_id = %config.owner_id,
+                    aster_forge_logging::trace!(
                         active_owner_id = %owner.owner_id,
+                        active_generation = owner.generation,
                         active_expires_at = %owner.expires_at,
                         "runtime lease held by another owner"
                     );
                 }
                 sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token).await;
             }
-            Err(error) => {
-                aster_forge_logging::warn!(
-                    lease_id = %config.lease_id,
-                    owner_id = %config.owner_id,
-                    error = &error as &dyn std::error::Error,
-                    "runtime lease acquisition failed"
-                );
-                sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token).await;
-            }
         }
     }
 }
 
+/// Logs one acquisition failure, edge-triggered (#294 P3): the first of a run at WARN, repeats
+/// at DEBUG.
+fn log_acquire_failure(acquire_failures: &FailureEdge, error: &(dyn std::error::Error + 'static)) {
+    if acquire_failures.failed() {
+        aster_forge_logging::warn!(
+            error,
+            "runtime lease acquisition failed; retrying after the standby interval"
+        );
+    } else {
+        aster_forge_logging::debug!(
+            error,
+            "runtime lease acquisition failed; retrying after the standby interval"
+        );
+    }
+}
+
 /// Why an owned lease stopped.
+#[derive(Clone, Copy)]
 enum OwnedLeaseExit {
     Shutdown,
     DeadlinePassed,
     Lost,
     RenewFailed,
+}
+
+impl OwnedLeaseExit {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shutdown => "shutdown",
+            Self::DeadlinePassed => "deadline_passed",
+            Self::Lost => "lost",
+            Self::RenewFailed => "renew_failed",
+        }
+    }
 }
 
 async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
@@ -463,20 +523,13 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
         // Shutdown is the cooperative path and renewal errors were already logged.
         OwnedLeaseExit::Shutdown | OwnedLeaseExit::RenewFailed => {}
         OwnedLeaseExit::DeadlinePassed => aster_forge_logging::warn!(
-            lease_id = %fence.lease_id,
-            owner_id = %fence.owner_id,
-            generation = fence.generation,
             "runtime lease local deadline passed before renewal succeeded; stopping workload"
         ),
-        OwnedLeaseExit::Lost => aster_forge_logging::warn!(
-            lease_id = %fence.lease_id,
-            owner_id = %fence.owner_id,
-            generation = fence.generation,
-            "runtime lease ownership lost"
-        ),
+        OwnedLeaseExit::Lost => aster_forge_logging::warn!("runtime lease ownership lost"),
     }
     workload_token.cancel();
     stop_workload(workload).await;
+    aster_forge_logging::debug!(exit = exit.as_str(), "runtime lease workload stopped");
 
     // Shutdown may also arrive while the workload is stopping after a lost
     // deadline or renewal; release then too, so a renewal that succeeded
@@ -490,8 +543,6 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
 async fn release_on_shutdown<Store: RuntimeLeaseStore>(store: &Store, fence: &RuntimeLeaseFence) {
     if let Err(error) = store.release(fence).await {
         aster_forge_logging::warn!(
-            lease_id = %fence.lease_id,
-            owner_id = %fence.owner_id,
             error = &error as &dyn std::error::Error,
             "failed to release runtime lease during shutdown"
         );
@@ -540,21 +591,13 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
                 }
                 deadline = config.local_deadline(sent_at);
                 next_send = sent_at.checked_add(renew_interval);
-                aster_forge_logging::trace!(
-                    lease_id = %fence.lease_id,
-                    owner_id = %fence.owner_id,
-                    generation = fence.generation,
-                    "runtime lease renewed"
-                );
+                aster_forge_logging::trace!("runtime lease renewed");
             }
             Ok(false) => return OwnedLeaseExit::Lost,
             Err(error) => {
                 aster_forge_logging::warn!(
-                    lease_id = %fence.lease_id,
-                    owner_id = %fence.owner_id,
-                    generation = fence.generation,
                     error = &error as &dyn std::error::Error,
-                    "runtime lease renewal failed"
+                    "runtime lease renewal failed; stopping workload"
                 );
                 return OwnedLeaseExit::RenewFailed;
             }

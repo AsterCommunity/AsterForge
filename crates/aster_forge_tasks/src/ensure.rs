@@ -7,6 +7,8 @@
 
 use std::future::Future;
 
+use crate::TaskRecord;
+
 /// Product-neutral lifecycle state of a persisted background task.
 ///
 /// Products map their own status enum into this set with an exhaustive `match`, so a new product
@@ -80,6 +82,17 @@ pub enum EnsuredTask<T> {
 }
 
 impl<T> EnsuredTask<T> {
+    /// Returns the stable lowercase name of the outcome, logged as `outcome`.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Enqueued(_) => "enqueued",
+            Self::AlreadyActive(_) => "already_active",
+            Self::PreviouslyFailed(_) => "previously_failed",
+            Self::DedupeKeyHeld(_) => "dedupe_key_held",
+        }
+    }
+
     /// Returns the task row the outcome was decided on.
     pub fn task(&self) -> &T {
         match self {
@@ -142,7 +155,8 @@ impl<T> EnsuredTask<T> {
 /// see and fix the key lifecycle; it never re-enqueues to work around a held key.
 ///
 /// Product tables, task kinds, display names, dedupe-key naming, payloads, lanes and retry
-/// policy stay in the product. Errors from the injected operations are returned unchanged.
+/// policy stay in the product. Errors from the injected operations are returned unchanged. The
+/// outcome is logged at DEBUG with the task's kind, never its dedupe key or target.
 ///
 /// # Operations
 ///
@@ -159,7 +173,30 @@ impl<T> EnsuredTask<T> {
 ///
 /// Returns the error of `find_latest` or `enqueue` unchanged. `enqueue` is not called when the
 /// lookup fails.
-pub async fn ensure_active_task<T, E, Find, FindFuture, Enqueue, EnqueueFuture, Wake>(
+pub async fn ensure_active_task<T, Kind, E, Find, FindFuture, Enqueue, EnqueueFuture, Wake>(
+    find_latest: Find,
+    enqueue: Enqueue,
+    wake: Wake,
+) -> Result<EnsuredTask<T>, E>
+where
+    T: LifecycleTaskRecord + TaskRecord<Kind>,
+    Kind: std::fmt::Display,
+    Find: FnOnce() -> FindFuture,
+    FindFuture: Future<Output = Result<Option<T>, E>>,
+    Enqueue: FnOnce() -> EnqueueFuture,
+    EnqueueFuture: Future<Output = Result<TaskEnqueueOutcome<T>, E>>,
+    Wake: FnOnce(),
+{
+    let ensured = decide_ensured_task(find_latest, enqueue, wake).await?;
+    aster_forge_logging::debug!(
+        task_kind = %ensured.task().kind(),
+        outcome = ensured.as_str(),
+        "active task ensured"
+    );
+    Ok(ensured)
+}
+
+async fn decide_ensured_task<T, E, Find, FindFuture, Enqueue, EnqueueFuture, Wake>(
     find_latest: Find,
     enqueue: Enqueue,
     wake: Wake,

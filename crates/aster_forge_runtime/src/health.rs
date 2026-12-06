@@ -711,10 +711,10 @@ async fn run_registered_check(check: &RegisteredHealthCheck) -> HealthComponentR
         let future = (check.check)();
         match check.options.timeout {
             Some(timeout) => match tokio::time::timeout(timeout, future).await {
-                Ok(component) => component,
-                Err(_) => timeout_component(check.name, check.options.requirement, timeout),
+                Ok(component) => Ok(component),
+                Err(_) => Err(timeout),
             },
-            None => future.await,
+            None => Ok(future.await),
         }
     })
     .catch_unwind()
@@ -722,19 +722,37 @@ async fn run_registered_check(check: &RegisteredHealthCheck) -> HealthComponentR
     let duration = started.elapsed();
 
     match outcome {
-        Ok(component) => {
+        Ok(Ok(component)) => {
             if component.duration.is_some() {
                 component
             } else {
                 component.with_duration(duration)
             }
         }
-        Err(_) => runtime_failure_component(
-            check.name,
-            check.options.requirement,
-            "health check panicked",
-        )
-        .with_duration(duration),
+        Ok(Err(timeout)) => {
+            aster_forge_logging::debug!(
+                check = check.name,
+                outcome = "timed_out",
+                elapsed_ms = saturating_duration_millis(duration),
+                "health check did not finish in time"
+            );
+            timeout_component(check.name, check.options.requirement, timeout)
+                .with_duration(duration)
+        }
+        Err(_) => {
+            aster_forge_logging::debug!(
+                check = check.name,
+                outcome = "panicked",
+                elapsed_ms = saturating_duration_millis(duration),
+                "health check panicked"
+            );
+            runtime_failure_component(
+                check.name,
+                check.options.requirement,
+                "health check panicked",
+            )
+            .with_duration(duration)
+        }
     }
 }
 
@@ -764,7 +782,7 @@ fn duration_seconds(duration: Duration) -> f64 {
 }
 
 fn saturating_duration_millis(duration: Duration) -> u64 {
-    aster_forge_utils::numbers::u128_to_u64_saturating(duration.as_millis())
+    aster_forge_utils::numbers::duration_to_u64_millis_saturating(duration)
 }
 
 fn duration_millis_display_value(duration_millis: u64) -> String {

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use aster_forge_logging::Instrument;
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
@@ -117,6 +118,18 @@ impl TaskRuntimeStatus {
     pub(crate) fn observe_available(&self, available: bool) {
         self.0.initialized.store(true, Ordering::Release);
         self.0.claim_failed.store(!available, Ordering::Release);
+    }
+
+    /// Records a failed claim: `true` when it starts a failure run, logged at WARN (#294 P3);
+    /// `false` for a repeat, logged at DEBUG.
+    fn record_claim_failure(&self) -> bool {
+        !self.0.claim_failed.swap(true, Ordering::AcqRel)
+    }
+
+    /// Records a successful claim: `true` when it ends a failure run, logged at INFO.
+    fn record_claim_success(&self) -> bool {
+        self.0.initialized.store(true, Ordering::Release);
+        self.0.claim_failed.swap(false, Ordering::AcqRel)
     }
 
     /// Reports whether the runner is ready to claim work: running, initialized, not draining,
@@ -250,8 +263,8 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
             self.consumer.idle_max_interval(),
         );
         aster_forge_logging::trace!(
-            ?trigger,
-            poll_delay_seconds = delay.as_secs_f64(),
+            trigger = trigger.as_str(),
+            poll_delay_ms = duration_to_u64_millis_saturating(delay),
             "task consumer next poll"
         );
         self.next_poll = Instant::now() + delay;
@@ -322,7 +335,9 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
             }
         };
         let reserved = batch.reserved;
-        self.status.observe_available(true);
+        if self.status.record_claim_success() {
+            aster_forge_logging::info!("task consumer claims recovered");
+        }
         // Re-read dynamic limits after the I/O completes; a limit may have fallen meanwhile.
         let available = reserved.min(
             self.consumer
@@ -350,11 +365,13 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
                 let scheduled = Instant::now();
                 self.executing.spawn(
                     async move {
-                        aster_forge_logging::debug!(
-                            queue_delay_seconds = scheduled.elapsed().as_secs_f64(),
-                            "task consumer execution started"
-                        );
-                        runner.execute(task, cancellation).await
+                        let queue_delay_ms = duration_to_u64_millis_saturating(scheduled.elapsed());
+                        aster_forge_logging::trace!("task consumer execution started");
+                        crate::execution::with_queue_delay(
+                            queue_delay_ms,
+                            runner.execute(task, cancellation),
+                        )
+                        .await
                     }
                     .in_current_span()
                     .with_current_dispatch(),
@@ -386,8 +403,17 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
 
     fn failed_claim(&mut self, error_kind: &'static str) {
         self.report.claim_errors += 1;
-        self.status.0.claim_failed.store(true, Ordering::Release);
-        aster_forge_logging::warn!(error_kind, "task consumer claim failed");
+        if self.status.record_claim_failure() {
+            aster_forge_logging::warn!(
+                error_kind,
+                "task consumer claim failed; retrying with backoff"
+            );
+        } else {
+            aster_forge_logging::debug!(
+                error_kind,
+                "task consumer claim failed; retrying with backoff"
+            );
+        }
         self.record_iteration(
             BackgroundTaskDispatchTrigger::Timer,
             BackgroundTaskDispatchIteration::failed(),
@@ -434,7 +460,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
                     let result = runner.claim(available).await;
                     aster_forge_logging::trace!(
                         available,
-                        elapsed_seconds = started.elapsed().as_secs_f64(),
+                        elapsed_ms = duration_to_u64_millis_saturating(started.elapsed()),
                         outcome = if result.is_ok() { "returned" } else { "error" },
                         "task consumer claim finished"
                     );
@@ -551,7 +577,7 @@ async fn run_consumer_loop<C: TaskConsumer>(
         tokio::select! {
             biased;
             () = stop_claiming.cancelled(), if !runtime.phase.stopping() => {
-                aster_forge_logging::info!("task consumer draining");
+                aster_forge_logging::debug!("task consumer draining");
                 runtime.status.0.draining.store(true, Ordering::Release);
                 runtime.phase = ConsumerPhase::Draining(Instant::now() + runtime.config.drain_timeout);
             }
@@ -559,7 +585,12 @@ async fn run_consumer_loop<C: TaskConsumer>(
                 if let Some(deadline) = deadline { tokio::time::sleep_until(deadline).await; }
             }, if deadline.is_some() => {
                 if matches!(runtime.phase, ConsumerPhase::Draining(_)) {
-                    aster_forge_logging::info!("task consumer cancellation phase");
+                    // The drain deadline passed with work still running: handlers are cancelled.
+                    aster_forge_logging::warn!(
+                        executing = runtime.executing.len(),
+                        drain_timeout_ms = duration_to_u64_millis_saturating(runtime.config.drain_timeout),
+                        "task consumer drain timed out; cancelling running tasks"
+                    );
                     runtime.cancellation.cancel();
                     runtime.phase = ConsumerPhase::Cancelling(Instant::now() + runtime.config.cancellation_timeout);
                 } else {
@@ -581,7 +612,7 @@ async fn run_consumer_loop<C: TaskConsumer>(
                 runtime.poll();
             }
             _ = wakeup.changed(), if !runtime.phase.stopping() && runtime.claiming.is_empty() => {
-                aster_forge_logging::debug!(trigger = "notification", "task consumer awakened");
+                aster_forge_logging::trace!(trigger = "notification", "task consumer awakened");
                 runtime.record_iteration(BackgroundTaskDispatchTrigger::Wakeup, BackgroundTaskDispatchIteration::idle());
                 runtime.next_poll = Instant::now();
                 runtime.next_trigger = "notification";

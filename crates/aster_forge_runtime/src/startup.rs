@@ -13,6 +13,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use aster_forge_logging::Instrument as _;
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use futures::FutureExt;
 
 use crate::{PhaseError, PhasePanicked};
@@ -113,6 +115,30 @@ pub enum StartupPhaseFailurePolicy {
     Optional,
 }
 
+impl StartupPhaseFailurePolicy {
+    /// Returns the stable lowercase name logged as the `policy` of a `startup_phase` span.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Required => "required",
+            Self::Optional => "optional",
+        }
+    }
+}
+
+/// The span every startup phase runs in: it frames the phase's own events and Forge's.
+fn startup_phase_span(
+    name: &'static str,
+    policy: StartupPhaseFailurePolicy,
+) -> aster_forge_logging::Span {
+    aster_forge_logging::span!(
+        INFO,
+        "startup_phase",
+        phase = name,
+        policy = policy.as_str()
+    )
+}
+
 /// Final status for one startup phase.
 ///
 /// A failed phase keeps the error it returned (or [`PhasePanicked`]), shared so the report stays
@@ -184,7 +210,9 @@ pub struct StartupPhaseOutcome<T> {
 /// This helper is useful for startup steps that construct resources such as database handles,
 /// runtime config snapshots, cache backends, driver registries, or application state. The phase
 /// returns any error that converts into [`PhaseError`] (a product or Forge error, or a
-/// [`PhaseError`] itself), like [`run_optional_startup_phase`]; Forge logs it with its chain.
+/// [`PhaseError`] itself), like [`run_optional_startup_phase`]. The phase runs inside a
+/// `startup_phase` span. A failure is returned, not logged above DEBUG: the caller decides how to
+/// report it.
 ///
 /// # Errors
 ///
@@ -199,41 +227,46 @@ where
     Fut: Future<Output = Result<T, E>>,
     E: Into<PhaseError>,
 {
-    aster_forge_logging::info!(phase = name, "starting startup phase");
-    let started_at = Instant::now();
-    match phase().await {
-        Ok(value) => {
-            let duration = started_at.elapsed();
-            aster_forge_logging::info!(phase = name, ?duration, "startup phase completed");
-            Ok(StartupPhaseOutcome {
-                value,
-                report: StartupPhaseReport {
-                    name,
-                    failure_policy: StartupPhaseFailurePolicy::Required,
-                    status: StartupPhaseStatus::Succeeded,
-                    duration,
-                },
-            })
-        }
-        Err(error) => {
-            let duration = started_at.elapsed();
-            let error = error.into();
-            aster_forge_logging::error!(
-                phase = name,
-                ?duration,
-                error = error.as_ref() as &dyn std::error::Error,
-                "startup phase failed"
-            );
-            Err(error)
+    let policy = StartupPhaseFailurePolicy::Required;
+    async move {
+        aster_forge_logging::debug!("starting startup phase");
+        let started_at = Instant::now();
+        let result = phase().await;
+        let duration = started_at.elapsed();
+        let elapsed_ms = duration_to_u64_millis_saturating(duration);
+        match result {
+            Ok(value) => {
+                aster_forge_logging::info!(elapsed_ms, "startup phase completed");
+                Ok(StartupPhaseOutcome {
+                    value,
+                    report: StartupPhaseReport {
+                        name,
+                        failure_policy: policy,
+                        status: StartupPhaseStatus::Succeeded,
+                        duration,
+                    },
+                })
+            }
+            Err(error) => {
+                let error = error.into();
+                aster_forge_logging::debug!(
+                    elapsed_ms,
+                    error = error.as_ref() as &dyn Error,
+                    "required startup phase failed; returning the error"
+                );
+                Err(error)
+            }
         }
     }
+    .instrument(startup_phase_span(name, policy))
+    .await
 }
 
 /// Runs one optional startup phase and returns its report.
 ///
 /// Optional phase failures are logged and represented as
 /// [`StartupPhaseStatus::SkippedAfterFailure`] with the original error, but the error does not
-/// abort startup.
+/// abort startup. The phase runs inside a `startup_phase` span.
 pub async fn run_optional_startup_phase<F, Fut, E>(
     name: &'static str,
     phase: F,
@@ -243,40 +276,45 @@ where
     Fut: Future<Output = Result<(), E>>,
     E: Into<PhaseError>,
 {
-    aster_forge_logging::info!(phase = name, "starting startup phase");
-    let started_at = Instant::now();
-    let status = match phase().await {
-        Ok(()) => StartupPhaseStatus::Succeeded,
-        Err(error) => StartupPhaseStatus::SkippedAfterFailure(Arc::from(error.into())),
-    };
-    let duration = started_at.elapsed();
-    log_startup_phase_status(name, duration, &status);
+    let policy = StartupPhaseFailurePolicy::Optional;
+    async move {
+        aster_forge_logging::debug!("starting startup phase");
+        let started_at = Instant::now();
+        let status = match phase().await {
+            Ok(()) => StartupPhaseStatus::Succeeded,
+            Err(error) => StartupPhaseStatus::SkippedAfterFailure(Arc::from(error.into())),
+        };
+        let duration = started_at.elapsed();
+        log_startup_phase_status(duration, &status);
 
-    StartupPhaseReport {
-        name,
-        failure_policy: StartupPhaseFailurePolicy::Optional,
-        status,
-        duration,
+        StartupPhaseReport {
+            name,
+            failure_policy: policy,
+            status,
+            duration,
+        }
     }
+    .instrument(startup_phase_span(name, policy))
+    .await
 }
 
-fn log_startup_phase_status(name: &'static str, duration: Duration, status: &StartupPhaseStatus) {
+/// Logs a phase's status inside its `startup_phase` span, which carries the phase name.
+fn log_startup_phase_status(duration: Duration, status: &StartupPhaseStatus) {
+    let elapsed_ms = duration_to_u64_millis_saturating(duration);
     match status {
         StartupPhaseStatus::Succeeded => {
-            aster_forge_logging::info!(phase = name, ?duration, "startup phase completed");
+            aster_forge_logging::info!(elapsed_ms, "startup phase completed");
         }
         StartupPhaseStatus::SkippedAfterFailure(error) => {
             aster_forge_logging::warn!(
-                phase = name,
-                ?duration,
+                elapsed_ms,
                 error = error.as_ref() as &dyn Error,
                 "optional startup phase failed; continuing startup"
             );
         }
         StartupPhaseStatus::Failed(error) => {
             aster_forge_logging::error!(
-                phase = name,
-                ?duration,
+                elapsed_ms,
                 error = error.as_ref() as &dyn Error,
                 "startup phase failed"
             );
@@ -386,21 +424,27 @@ impl StartupCoordinator {
         let mut reports = Vec::with_capacity(self.phases.len());
 
         for phase in &mut self.phases {
-            aster_forge_logging::info!(phase = phase.name, "starting startup phase");
-            let started_at = Instant::now();
-            let result = AssertUnwindSafe(async { (phase.phase)().await })
-                .catch_unwind()
-                .await
-                .unwrap_or_else(|_| Err(PhasePanicked.into()));
-            let duration = started_at.elapsed();
-            let status = match result {
-                Ok(()) => StartupPhaseStatus::Succeeded,
-                Err(error) if phase.failure_policy == StartupPhaseFailurePolicy::Optional => {
-                    StartupPhaseStatus::SkippedAfterFailure(Arc::from(error))
-                }
-                Err(error) => StartupPhaseStatus::Failed(Arc::from(error)),
-            };
-            log_startup_phase_status(phase.name, duration, &status);
+            let span = startup_phase_span(phase.name, phase.failure_policy);
+            let (status, duration) = async {
+                aster_forge_logging::debug!("starting startup phase");
+                let started_at = Instant::now();
+                let result = AssertUnwindSafe(async { (phase.phase)().await })
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| Err(PhasePanicked.into()));
+                let duration = started_at.elapsed();
+                let status = match result {
+                    Ok(()) => StartupPhaseStatus::Succeeded,
+                    Err(error) if phase.failure_policy == StartupPhaseFailurePolicy::Optional => {
+                        StartupPhaseStatus::SkippedAfterFailure(Arc::from(error))
+                    }
+                    Err(error) => StartupPhaseStatus::Failed(Arc::from(error)),
+                };
+                log_startup_phase_status(duration, &status);
+                (status, duration)
+            }
+            .instrument(span)
+            .await;
 
             let should_abort = matches!(status, StartupPhaseStatus::Failed(_));
             reports.push(StartupPhaseReport {

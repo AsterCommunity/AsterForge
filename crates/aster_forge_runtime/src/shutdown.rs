@@ -11,6 +11,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use aster_forge_logging::Instrument as _;
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use futures::FutureExt;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -122,26 +124,56 @@ impl ShutdownReport {
     }
 }
 
-/// Logs the result of one shutdown phase.
-pub(crate) fn log_shutdown_phase_status(
+/// Runs one shutdown phase inside its `shutdown_phase` span and logs its result there; both
+/// shutdown executors use it.
+pub(crate) async fn run_logged_shutdown_phase<F, Fut>(
     name: &'static str,
-    duration: Duration,
-    status: &ShutdownPhaseStatus,
-) {
+    timeout: Option<Duration>,
+    phase: F,
+) -> ShutdownPhaseReport
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<(), PhaseError>>,
+{
+    let span = aster_forge_logging::span!(
+        INFO,
+        "shutdown_phase",
+        phase = name,
+        timeout_ms = timeout.map(duration_to_u64_millis_saturating)
+    );
+    async {
+        aster_forge_logging::debug!("starting shutdown phase");
+        let started_at = Instant::now();
+        let status = run_shutdown_phase(timeout, phase).await;
+        let duration = started_at.elapsed();
+        log_shutdown_phase_status(duration, &status);
+        ShutdownPhaseReport {
+            name,
+            status,
+            duration,
+        }
+    }
+    .instrument(span)
+    .await
+}
+
+/// Logs the result of one shutdown phase inside its `shutdown_phase` span, which carries the
+/// phase name and timeout.
+fn log_shutdown_phase_status(duration: Duration, status: &ShutdownPhaseStatus) {
+    let elapsed_ms = duration_to_u64_millis_saturating(duration);
     match status {
         ShutdownPhaseStatus::Succeeded => {
-            aster_forge_logging::info!(phase = name, ?duration, "shutdown phase completed");
+            aster_forge_logging::info!(elapsed_ms, "shutdown phase completed");
         }
         ShutdownPhaseStatus::Failed(error) => {
             aster_forge_logging::error!(
-                phase = name,
-                ?duration,
+                elapsed_ms,
                 error = error.as_ref() as &dyn Error,
                 "shutdown phase failed"
             );
         }
         ShutdownPhaseStatus::TimedOut => {
-            aster_forge_logging::error!(phase = name, ?duration, "shutdown phase timed out");
+            aster_forge_logging::error!(elapsed_ms, "shutdown phase timed out");
         }
     }
 }
@@ -162,10 +194,7 @@ struct RegisteredShutdownPhase {
 }
 
 /// Applies the same timeout and unwind boundary to both shutdown executors.
-pub(crate) async fn run_shutdown_phase<F, Fut>(
-    timeout: Option<Duration>,
-    phase: F,
-) -> ShutdownPhaseStatus
+async fn run_shutdown_phase<F, Fut>(timeout: Option<Duration>, phase: F) -> ShutdownPhaseStatus
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<(), PhaseError>>,
@@ -239,16 +268,8 @@ impl ShutdownCoordinator {
         let mut reports = Vec::with_capacity(self.phases.len());
 
         for phase in &mut self.phases {
-            aster_forge_logging::info!(phase = phase.name, "starting shutdown phase");
-            let started_at = Instant::now();
-            let status = run_shutdown_phase(phase.timeout, &mut phase.phase).await;
-            let duration = started_at.elapsed();
-            log_shutdown_phase_status(phase.name, duration, &status);
-            reports.push(ShutdownPhaseReport {
-                name: phase.name,
-                status,
-                duration,
-            });
+            reports
+                .push(run_logged_shutdown_phase(phase.name, phase.timeout, &mut phase.phase).await);
         }
 
         ShutdownReport::new(reports)
