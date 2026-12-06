@@ -396,7 +396,7 @@ fn policy_refusals_name_the_value_and_the_rule() {
         PasswordHashWorkFactor::new(8, 0, 1, 32),
         Err(CryptoError::InvalidPasswordHashPolicy {
             field: "work_factor",
-            problem: PasswordHashPolicyProblem::Argon2(_),
+            problem: PasswordHashPolicyProblem::Argon2Rejected,
         })
     ));
     assert!(matches!(

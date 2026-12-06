@@ -38,7 +38,7 @@ aster_forge_file_classification = { git = "https://github.com/AsterCommunity/Ast
 
 - `FileCategory`
 - `FileClassification`
-- `FileClassificationError`
+- `FileClassificationError`：`InvalidInput { field, problem: FileClassificationProblem }`，`Display` 不含输入值（#307）
 - `MAX_EXTENSION_LEN`
 - `MAX_EXTENSION_FILTERS`
 - `FILE_CLASSIFICATION_STORAGE_LEN`

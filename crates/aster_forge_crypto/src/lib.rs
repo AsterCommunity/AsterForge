@@ -48,9 +48,7 @@ pub use sealer::{OpenedSecret, SecretContext, SecretSealer};
 #[cfg(feature = "secret-envelope")]
 pub use secret_envelope::{decrypt_secret, encrypt_secret};
 
-pub use error::CryptoError;
-#[cfg(feature = "password")]
-pub use error::{PasswordHashPolicyProblem, UnsupportedPasswordHash};
+pub use error::{CryptoError, LibraryError, PasswordHashPolicyProblem, UnsupportedPasswordHash};
 
 /// Result type returned by `aster_forge_crypto` helpers.
 pub type Result<T> = std::result::Result<T, CryptoError>;

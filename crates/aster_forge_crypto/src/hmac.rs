@@ -92,8 +92,8 @@ pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> Result<String> {
 }
 
 fn keyed<M: Mac + KeyInit>(key: &[u8], data: &[u8]) -> Result<M> {
-    let mut mac =
-        <M as KeyInit>::new_from_slice(key).map_err(CryptoError::MessageAuthentication)?;
+    let mut mac = <M as KeyInit>::new_from_slice(key)
+        .map_err(|error| CryptoError::MessageAuthentication(error.into()))?;
     mac.update(data);
     Ok(mac)
 }

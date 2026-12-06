@@ -2,7 +2,6 @@
 
 use super::*;
 
-#[cfg(feature = "password")]
 #[test]
 fn password_hash_errors_have_fixed_text() {
     assert_eq!(
@@ -10,7 +9,7 @@ fn password_hash_errors_have_fixed_text() {
         "the stored password hash is not supported: the algorithm is not argon2id"
     );
     assert_eq!(
-        CryptoError::InvalidPasswordHashParams(argon2::password_hash::Error::ParamsInvalid)
+        CryptoError::InvalidPasswordHashParams(argon2::password_hash::Error::ParamsInvalid.into())
             .to_string(),
         "the stored password hash has invalid Argon2 parameters"
     );
@@ -24,10 +23,9 @@ fn password_hash_errors_have_fixed_text() {
     );
 }
 
-#[cfg(feature = "password")]
 #[test]
 fn library_errors_are_sources_not_text() {
-    let error = CryptoError::PasswordHashing(argon2::password_hash::Error::OutOfMemory);
+    let error = CryptoError::PasswordHashing(argon2::password_hash::Error::OutOfMemory.into());
     assert_eq!(error.to_string(), "password hashing failed");
     assert!(std::error::Error::source(&error).is_some());
 }

@@ -101,7 +101,7 @@ impl PasswordHashWorkFactor {
             self.parallelism,
             Some(self.output_length),
         )
-        .map_err(|error| policy_error("work_factor", PasswordHashPolicyProblem::Argon2(error)))
+        .map_err(|_| policy_error("work_factor", PasswordHashPolicyProblem::Argon2Rejected))
     }
 }
 
@@ -310,7 +310,7 @@ pub fn hash_password_with_policy(password: &str, policy: &PasswordHashPolicy) ->
     password_hasher(policy.work_factor)?
         .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
-        .map_err(CryptoError::PasswordHashing)
+        .map_err(|error| CryptoError::PasswordHashing(error.into()))
 }
 
 /// Verifies a password with the default policy.
@@ -339,7 +339,8 @@ pub fn verify_password_with_policy(
     hash: &str,
     policy: &PasswordHashPolicy,
 ) -> Result<PasswordHashVerification> {
-    let parsed = PasswordHash::new(hash).map_err(CryptoError::MalformedPasswordHash)?;
+    let parsed = PasswordHash::new(hash)
+        .map_err(|error| CryptoError::MalformedPasswordHash(error.into()))?;
     let params = validate_stored_password_hash(&parsed, policy.verification_limits)?;
     let needs_rehash = password_hash_needs_rehash(&parsed, &params, policy.work_factor)?;
 
@@ -352,7 +353,7 @@ pub fn verify_password_with_policy(
             is_valid: false,
             needs_rehash: false,
         }),
-        Err(error) => Err(CryptoError::PasswordHashing(error)),
+        Err(error) => Err(CryptoError::PasswordHashing(error.into())),
     }
 }
 
@@ -369,7 +370,8 @@ fn password_hasher(work_factor: PasswordHashWorkFactor) -> Result<Argon2<'static
 /// # Errors
 /// Returns an error for malformed, unsupported or over-budget password verifiers.
 pub fn validate_password_hash(hash: &str, limits: PasswordHashVerificationLimits) -> Result<()> {
-    let parsed = PasswordHash::new(hash).map_err(CryptoError::MalformedPasswordHash)?;
+    let parsed = PasswordHash::new(hash)
+        .map_err(|error| CryptoError::MalformedPasswordHash(error.into()))?;
     validate_stored_password_hash(&parsed, limits).map(|_| ())
 }
 
@@ -390,7 +392,8 @@ fn validate_stored_password_hash(
         return Err(unsupported(UnsupportedPasswordHash::MissingOutput));
     }
 
-    let params = Params::try_from(parsed).map_err(CryptoError::InvalidPasswordHashParams)?;
+    let params = Params::try_from(parsed)
+        .map_err(|error| CryptoError::InvalidPasswordHashParams(error.into()))?;
     if !params.keyid().is_empty() || !params.data().is_empty() {
         return Err(unsupported(UnsupportedPasswordHash::KeyIdOrData));
     }

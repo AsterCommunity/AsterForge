@@ -1,4 +1,12 @@
 //! [`CryptoError`]: typed failures of the crypto helpers, with fixed `Display` text (#307).
+//!
+//! The variants are the same with every feature set, so a product's exhaustive match does not
+//! depend on the features it enables. That is why the library errors of the optional `argon2`
+//! and `hmac` dependencies are kept as type-erased sources ([`LibraryError`]).
+
+/// A library error kept as a `source()`: Argon2's PHC or hashing error, or the HMAC key error.
+/// Their `Display` is fixed library text; none quotes a password, a hash or a key.
+pub type LibraryError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 /// Errors produced by cryptographic helper functions.
 ///
@@ -6,31 +14,24 @@
 /// a stored hash, a key or a tag.
 #[derive(Debug, thiserror::Error)]
 pub enum CryptoError {
-    /// A stored password hash is not a PHC string (feature `password`). The source is the PHC
-    /// parser's reason.
-    #[cfg(feature = "password")]
+    /// A stored password hash is not a PHC string. The source is the PHC parser's reason.
     #[error("the stored password hash is malformed")]
-    MalformedPasswordHash(#[source] argon2::password_hash::phc::Error),
+    MalformedPasswordHash(#[source] LibraryError),
 
-    /// A stored password hash's Argon2 parameters do not parse (feature `password`).
-    #[cfg(feature = "password")]
+    /// A stored password hash's Argon2 parameters do not parse. The source is Argon2's reason.
     #[error("the stored password hash has invalid Argon2 parameters")]
-    InvalidPasswordHashParams(#[source] argon2::password_hash::Error),
+    InvalidPasswordHashParams(#[source] LibraryError),
 
-    /// A stored password hash is well-formed but not one this crate verifies (feature
-    /// `password`).
-    #[cfg(feature = "password")]
+    /// A stored password hash is well-formed but not one this crate verifies.
     #[error("the stored password hash is not supported: {0}")]
     UnsupportedPasswordHash(UnsupportedPasswordHash),
 
     /// The Argon2 implementation failed while hashing, or while verifying for a reason other than
-    /// a wrong password (feature `password`).
-    #[cfg(feature = "password")]
+    /// a wrong password. The source is Argon2's error.
     #[error("password hashing failed")]
-    PasswordHashing(#[source] argon2::password_hash::Error),
+    PasswordHashing(#[source] LibraryError),
 
-    /// A password-hash policy value is refused (feature `password`).
-    #[cfg(feature = "password")]
+    /// A password-hash policy value is refused.
     #[error("invalid password hash policy {field}: {problem}")]
     InvalidPasswordHashPolicy {
         /// The value: `output_length`, `max_output_length`, `verification_limits`,
@@ -51,11 +52,10 @@ pub enum CryptoError {
         maximum: u64,
     },
 
-    /// The HMAC implementation refused the key (feature `hmac`; HMAC accepts keys of any length,
-    /// so this does not happen with the algorithms of [`crate::HmacAlgorithm`]).
-    #[cfg(feature = "hmac")]
+    /// The HMAC implementation refused the key. HMAC accepts keys of any length, so this does not
+    /// happen with the algorithms of `HmacAlgorithm` (feature `hmac`).
     #[error("the HMAC key was refused")]
-    MessageAuthentication(#[source] hmac::digest::InvalidLength),
+    MessageAuthentication(#[source] LibraryError),
 
     /// A message authentication tag does not match the data and key.
     #[error("message authentication tag mismatch")]
@@ -88,7 +88,6 @@ pub enum CryptoError {
 
 /// Why a well-formed stored password hash is not supported
 /// ([`CryptoError::UnsupportedPasswordHash`]).
-#[cfg(feature = "password")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnsupportedPasswordHash {
     /// The algorithm is not `argon2id`.
@@ -103,7 +102,6 @@ pub enum UnsupportedPasswordHash {
     KeyIdOrData,
 }
 
-#[cfg(feature = "password")]
 impl std::fmt::Display for UnsupportedPasswordHash {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
@@ -117,7 +115,6 @@ impl std::fmt::Display for UnsupportedPasswordHash {
 }
 
 /// Why a password-hash policy value was refused ([`CryptoError::InvalidPasswordHashPolicy`]).
-#[cfg(feature = "password")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasswordHashPolicyProblem {
     /// A length is outside the range the PHC encoding accepts.
@@ -137,11 +134,10 @@ pub enum PasswordHashPolicyProblem {
         /// The verification limit.
         maximum: u64,
     },
-    /// Argon2 refuses the parameters.
-    Argon2(argon2::Error),
+    /// Argon2 refuses the parameters (a cost below its minimum or above its maximum).
+    Argon2Rejected,
 }
 
-#[cfg(feature = "password")]
 impl std::fmt::Display for PasswordHashPolicyProblem {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -155,10 +151,10 @@ impl std::fmt::Display for PasswordHashPolicyProblem {
                     "{actual} exceeds the verification limit {maximum}"
                 )
             }
-            Self::Argon2(error) => write!(formatter, "Argon2 refuses it ({error})"),
+            Self::Argon2Rejected => formatter.write_str("is refused by Argon2"),
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "password"))]
 mod tests;
