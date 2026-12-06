@@ -249,7 +249,10 @@ async fn a_stamp_never_rewrites_the_same_key_elsewhere() {
         .await
         .expect("read")
         .expect("my row");
-    assert_eq!((mine.created_at, mine.expires_at), (at(T0), DateTime::UNIX_EPOCH));
+    assert_eq!(
+        (mine.created_at, mine.expires_at),
+        (at(T0), DateTime::UNIX_EPOCH)
+    );
     let theirs = keyed::Entity::find_by_id("k".to_owned())
         .one(&other)
         .await
@@ -267,7 +270,9 @@ async fn a_stamp_after_the_row_is_deleted_is_row_gone() {
         let inserted = insert_locked(txn, keyed_row("k", "k"))
             .await?
             .expect("fresh");
-        keyed::Entity::delete_by_id("k".to_owned()).exec(txn).await?;
+        keyed::Entity::delete_by_id("k".to_owned())
+            .exec(txn)
+            .await?;
         Ok::<_, crate::DbError>(
             inserted
                 .stamp(&clock, [(keyed::Column::CreatedAt, TimeDelta::zero())])
