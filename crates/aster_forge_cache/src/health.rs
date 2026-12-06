@@ -164,9 +164,7 @@ mod tests {
             if self.healthy {
                 Ok(())
             } else {
-                Err(crate::CacheError::RedisHealthCheck(
-                    "cache probe failed".to_string(),
-                ))
+                Err(crate::CacheError::RedisHealthCheckTimeout { timeout_ms: 250 })
             }
         }
 

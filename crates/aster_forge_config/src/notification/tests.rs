@@ -33,7 +33,7 @@ async fn wait_for_subscriber(notifier: &InMemoryConfigNotifier) {
 }
 
 pub(super) enum SubscribeStep {
-    Fail(&'static str),
+    Fail,
     Channel(broadcast::Sender<ConfigChangeEvent>),
     Pending,
 }
@@ -71,7 +71,10 @@ impl ConfigChangeNotifier for ScriptedConfigNotifier {
             .pop_front()
             .unwrap_or(SubscribeStep::Pending);
         match step {
-            SubscribeStep::Fail(message) => Err(ConfigCoreError::notification(message)),
+            SubscribeStep::Fail => Err(crate::ConfigNotificationError::Channel(
+                broadcast::error::RecvError::Closed,
+            )
+            .into()),
             SubscribeStep::Channel(sender) => {
                 Ok(super::ConfigNotification::new(sender.subscribe()))
             }
@@ -352,53 +355,6 @@ fn redis_config_sync_backend_requires_feature() {
     );
 }
 
-/// The Redis TLS backend is the product's choice on `aster_forge_redis`; without one, a
-/// `rediss://` config sync endpoint fails at construction naming the features to enable. Which
-/// branch runs depends on the build (no backend in this crate's own sets, one in workspace
-/// builds).
-#[cfg(feature = "redis-pubsub")]
-#[test]
-fn a_tls_redis_endpoint_needs_the_products_redis_tls_backend() {
-    let endpoint = "rediss://cache.example:6380";
-    let result = crate::RedisConfigChangeNotifier::from_url(endpoint, "aster:config");
-    match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())) {
-        Ok(_) => {
-            result.expect("a TLS backend is compiled in");
-        }
-        Err(aster_forge_redis::RedisClientError::Tls(_)) => {
-            let Err(error) = result else {
-                panic!("rediss:// without a TLS backend must be refused");
-            };
-            let message = error.to_string();
-            for needle in [
-                "requires TLS",
-                "`rediss://`",
-                "`rustls-aws-lc-rs`",
-                "`native-tls`",
-                "aster_forge_redis",
-            ] {
-                assert!(message.contains(needle), "{message}");
-            }
-        }
-        Err(other) => panic!("{other:?}"),
-    }
-}
-
-/// A rejected Redis URL never reaches the error text: only the missing-TLS hint is appended
-/// from the source chain, and redis-rs quotes configuration values in its details.
-#[cfg(feature = "redis-pubsub")]
-#[test]
-fn a_rejected_redis_url_stays_out_of_the_error() {
-    let Err(error) = crate::RedisConfigChangeNotifier::from_url(
-        "redis://cache.example/?protocol=leaked-value",
-        "aster:config",
-    ) else {
-        panic!("an invalid protocol must be refused");
-    };
-    let text = format!("{error} {error:?}");
-    assert!(!text.contains("leaked-value"), "{text}");
-}
-
 #[tokio::test]
 async fn config_sync_runtime_publishes_namespaced_reload_messages() {
     let notifier = Arc::new(InMemoryConfigNotifier::default());
@@ -549,7 +505,7 @@ async fn reload_handler_filters_namespace_and_origin() {
 async fn reload_supervisor_recovers_from_initial_subscribe_failures_and_reconciles() {
     let (sender, _) = broadcast::channel(8);
     let notifier = Arc::new(ScriptedConfigNotifier::new([
-        SubscribeStep::Fail("redis unavailable"),
+        SubscribeStep::Fail,
         SubscribeStep::Channel(sender.clone()),
     ]));
     let shutdown = CancellationToken::new();
@@ -751,7 +707,7 @@ async fn stable_subscription_resets_reconnect_attempt_sequence() {
     let (first_sender, _) = broadcast::channel(8);
     let (second_sender, _) = broadcast::channel(8);
     let notifier = Arc::new(ScriptedConfigNotifier::new([
-        SubscribeStep::Fail("initial outage"),
+        SubscribeStep::Fail,
         SubscribeStep::Channel(first_sender.clone()),
         SubscribeStep::Channel(second_sender.clone()),
     ]));
@@ -969,9 +925,7 @@ async fn reload_supervisor_keeps_subscription_after_reconcile_error() {
 
 #[tokio::test]
 async fn reload_supervisor_shutdown_interrupts_reconnect_backoff() {
-    let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Fail(
-        "redis unavailable",
-    )]));
+    let notifier = Arc::new(ScriptedConfigNotifier::new([SubscribeStep::Fail]));
     let shutdown = CancellationToken::new();
     let observer = Arc::new(TestConnectionObserver::default());
     let worker_shutdown = shutdown.clone();

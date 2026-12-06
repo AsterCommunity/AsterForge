@@ -1,0 +1,127 @@
+//! The notification error chain: typed sources, nothing secret in any link.
+
+use tokio::sync::broadcast;
+
+use super::{ConfigChangeNotifier, InMemoryConfigNotifier};
+
+/// The Redis TLS backend is the product's choice on `aster_forge_redis`; without one, a
+/// `rediss://` config sync endpoint fails at construction naming the features to enable. Which
+/// branch runs depends on the build (no backend in this crate's own sets, one in workspace
+/// builds).
+#[cfg(feature = "redis-pubsub")]
+#[test]
+fn a_tls_redis_endpoint_needs_the_products_redis_tls_backend() {
+    let endpoint = "rediss://cache.example:6380";
+    let result = crate::RedisConfigChangeNotifier::from_url(endpoint, "aster:config");
+    match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())) {
+        Ok(_) => {
+            result.expect("a TLS backend is compiled in");
+        }
+        Err(aster_forge_redis::RedisClientError::Tls(_)) => {
+            let Err(error) = result else {
+                panic!("rediss:// without a TLS backend must be refused");
+            };
+            assert!(
+                matches!(
+                    &error,
+                    crate::ConfigCoreError::Notification(crate::ConfigNotificationError::Redis(
+                        aster_forge_events::RedisEventBusError::Open(
+                            aster_forge_redis::RedisClientError::Tls(_)
+                        )
+                    ))
+                ),
+                "{error:?}"
+            );
+            let message = error_chain(&error);
+            for needle in [
+                "requires TLS",
+                "`rediss://`",
+                "`rustls-aws-lc-rs`",
+                "`native-tls`",
+                "aster_forge_redis",
+            ] {
+                assert!(message.contains(needle), "{message}");
+            }
+        }
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// A rejected Redis URL never reaches the error text: only the missing-TLS hint is appended
+/// from the source chain, and redis-rs quotes configuration values in its details.
+#[cfg(feature = "redis-pubsub")]
+#[test]
+fn a_rejected_redis_url_stays_out_of_the_error() {
+    let Err(error) = crate::RedisConfigChangeNotifier::from_url(
+        "redis://cache.example/?protocol=leaked-value",
+        "aster:config",
+    ) else {
+        panic!("an invalid protocol must be refused");
+    };
+    let text = format!("{} {error:?}", error_chain(&error));
+    assert!(!text.contains("leaked-value"), "{text}");
+}
+
+/// The whole source chain as one line, the way a chain-rendering logger prints it.
+#[cfg(feature = "redis-pubsub")]
+fn error_chain(error: &crate::ConfigCoreError) -> String {
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(next) = source {
+        text.push_str(": ");
+        text.push_str(&next.to_string());
+        source = next.source();
+    }
+    text
+}
+
+/// A Redis failure reaches `ConfigCoreError` as a typed source: the event-bus error, then the
+/// driver error, which says Redis is unavailable and shows neither the URL nor the password.
+#[cfg(feature = "redis-pubsub")]
+#[tokio::test]
+async fn an_unreachable_redis_keeps_typed_sources_without_the_password() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let notifier = crate::RedisConfigChangeNotifier::from_credentials(
+        &format!("redis://127.0.0.1:{port}/0"),
+        None,
+        Some("hunter2"),
+        "aster:config",
+    )
+    .unwrap();
+    let Err(error) = notifier.subscribe().await else {
+        panic!("nothing listens on port {port}");
+    };
+    assert_eq!(error.to_string(), "config notification failed");
+    let source = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<crate::ConfigNotificationError>())
+        .expect("the notification error is the source");
+    let crate::ConfigNotificationError::Redis(aster_forge_events::RedisEventBusError::Subscribe(
+        driver,
+    )) = source
+    else {
+        panic!("{source:?}");
+    };
+    assert!(driver.is_unavailable(), "{driver:?}");
+    let chain = format!("{} {error:?}", error_chain(&error));
+    assert!(!chain.contains("hunter2"), "{chain}");
+    assert!(chain.contains("redis driver error (kind Io)"), "{chain}");
+}
+
+/// The in-memory channel's own error is the source, passed through unchanged.
+#[tokio::test]
+async fn a_closed_in_memory_channel_is_the_typed_source() {
+    let notifier = InMemoryConfigNotifier::new(1);
+    let mut subscription = notifier.subscribe().await.unwrap();
+    drop(notifier);
+    let error = subscription.recv().await.expect_err("every sender is gone");
+    assert_eq!(error.to_string(), "config notification failed");
+    let source = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<crate::ConfigNotificationError>())
+        .expect("the notification error is the source");
+    assert!(matches!(
+        source,
+        crate::ConfigNotificationError::Channel(broadcast::error::RecvError::Closed)
+    ));
+}

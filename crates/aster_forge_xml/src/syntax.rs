@@ -1,11 +1,11 @@
 //! Shared XML syntax and parser error classification.
 
-use crate::{Error, XmlSafetyError};
+use crate::{XmlError, XmlSafetyError};
 
 pub(crate) const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
 pub(crate) const XMLNS_NAMESPACE_URI: &str = "http://www.w3.org/2000/xmlns/";
 
-pub(crate) fn validate_qualified_name(name: &str) -> Result<(Option<&str>, &str), Error> {
+pub(crate) fn validate_qualified_name(name: &str) -> Result<(Option<&str>, &str), XmlError> {
     let (prefix, local) = split_qualified_name(name);
     if !valid_name(local)
         || prefix.is_some_and(|prefix| !valid_name(prefix))
@@ -64,7 +64,7 @@ fn is_name_char(character: char) -> bool {
         || ('\u{203F}'..='\u{2040}').contains(&character)
 }
 
-pub(crate) fn validate_namespace_binding(prefix: &str, uri: &str) -> Result<(), Error> {
+pub(crate) fn validate_namespace_binding(prefix: &str, uri: &str) -> Result<(), XmlError> {
     if prefix == "xmlns"
         || uri == XMLNS_NAMESPACE_URI
         || (prefix == "xml" && uri != XML_NAMESPACE_URI)
@@ -110,13 +110,13 @@ pub fn is_valid_xml_namespace_name(uri: &str) -> bool {
     true
 }
 
-pub(crate) fn map_quick_xml_error(error: quick_xml::Error) -> Error {
+pub(crate) fn map_quick_xml_error(error: quick_xml::Error) -> XmlError {
     match error {
         quick_xml::Error::Namespace(quick_xml::name::NamespaceError::TooManyBindings(_)) => {
             XmlSafetyError::TooManyNamespaces.into()
         }
         quick_xml::Error::Encoding(_) => XmlSafetyError::InvalidEncoding.into(),
-        error => Error::InvalidXml(error.to_string()),
+        error => XmlError::InvalidXml(error.to_string()),
     }
 }
 
@@ -128,7 +128,7 @@ pub(crate) fn map_quick_xml_error_at(
     error_position: usize,
     input: &[u8],
     reject_doctype: bool,
-) -> Error {
+) -> XmlError {
     if reject_doctype
         && matches!(
             error,

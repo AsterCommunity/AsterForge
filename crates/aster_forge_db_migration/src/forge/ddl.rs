@@ -1,4 +1,4 @@
-//! Column and index helpers for the DDL of Forge entries ([`crate::CreateForgeTable`],
+//! Column helpers for the DDL of Forge entries ([`crate::CreateForgeTable`],
 //! [`crate::AddForgeColumns`]), in this crate and in the domain crates that own their tables.
 //! Frozen like the entries: a change here would change what released entries create, so a new
 //! shape is a new helper.
@@ -61,19 +61,4 @@ pub fn binary_key_type(backend: DatabaseBackend, length: u32) -> ColumnType {
 /// entity side (`EntityTable::binary_key`).
 pub(crate) fn mysql_binary_key(length: u32) -> String {
     format!("varchar({length}) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")
-}
-
-/// A non-unique index `name` on `columns` of `table` (`IF NOT EXISTS` where the backend has it).
-#[must_use]
-pub fn index(
-    name: &'static str,
-    table: &'static str,
-    columns: &[&'static str],
-) -> IndexCreateStatement {
-    let mut index = Index::create();
-    index.name(name).table(Alias::new(table)).if_not_exists();
-    for column in columns {
-        index.col(Alias::new(*column));
-    }
-    index.clone()
 }

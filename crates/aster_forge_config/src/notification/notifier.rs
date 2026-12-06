@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
-use crate::{ConfigCoreError, Result};
+use crate::{ConfigNotificationError, Result};
 
 #[cfg(feature = "redis-pubsub")]
 use super::message::decode_config_reload_transport_payload;
@@ -37,19 +37,19 @@ impl ConfigNotification {
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigCoreError`] when the notifier subscription cannot receive or decode the next event.
+    /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the notifier subscription cannot receive the next event.
     pub async fn recv(&mut self) -> Result<ConfigChangeEvent> {
         match &mut self.receiver {
             ConfigNotificationReceiver::InMemory(receiver) => receiver
                 .recv()
                 .await
-                .map_err(|error| ConfigCoreError::notification(error.to_string())),
+                .map_err(|error| ConfigNotificationError::Channel(error).into()),
             #[cfg(feature = "redis-pubsub")]
             ConfigNotificationReceiver::Redis(subscription) => loop {
                 let payload = subscription
                     .receive()
                     .await
-                    .map_err(|error| ConfigCoreError::notification(error.to_string()))?;
+                    .map_err(ConfigNotificationError::Redis)?;
                 match decode_config_reload_transport_payload(&payload) {
                     Ok(event) => return Ok(event),
                     Err(error) => {
@@ -114,19 +114,7 @@ impl ConfigChangeNotifier for InMemoryConfigNotifier {
 #[cfg(feature = "redis-pubsub")]
 mod redis_transport {
     use super::{ConfigChangeNotifier, ConfigNotification, ConfigReloadMessage};
-    use crate::{ConfigCoreError, Result};
-
-    /// The notification error for a Redis endpoint that could not be opened. A missing TLS
-    /// backend adds the shared error, which names the feature to enable and holds no
-    /// configuration value; other driver details may quote the URL, so they stay out.
-    fn open_error(error: &aster_forge_events::RedisEventBusError) -> ConfigCoreError {
-        match error {
-            aster_forge_events::RedisEventBusError::Open(
-                aster_forge_redis::RedisClientError::Tls(missing),
-            ) => ConfigCoreError::notification(format!("{error}: {missing}")),
-            other => ConfigCoreError::notification(other.to_string()),
-        }
-    }
+    use crate::{ConfigNotificationError, Result};
 
     /// Redis pub/sub publisher for configuration reload messages.
     #[derive(Clone)]
@@ -146,10 +134,10 @@ mod redis_transport {
         ///
         /// # Errors
         ///
-        /// Returns [`ConfigCoreError`] when the Redis endpoint, credentials, or notifier connection is invalid.
+        /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the Redis endpoint or credentials are invalid.
         pub fn from_url(url: &str, channel: impl Into<String>) -> Result<Self> {
             let bus = aster_forge_events::RedisEventBus::from_url(url, channel)
-                .map_err(|error| open_error(&error))?;
+                .map_err(ConfigNotificationError::Redis)?;
             Ok(Self { bus })
         }
 
@@ -157,7 +145,7 @@ mod redis_transport {
         ///
         /// # Errors
         ///
-        /// Returns [`ConfigCoreError`] when the Redis endpoint, credentials, or notifier connection is invalid.
+        /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the Redis endpoint or credentials are invalid.
         pub fn from_credentials(
             base_url: &str,
             username: Option<&str>,
@@ -167,7 +155,7 @@ mod redis_transport {
             let bus = aster_forge_events::RedisEventBus::from_credentials(
                 base_url, username, password, channel,
             )
-            .map_err(|error| open_error(&error))?;
+            .map_err(ConfigNotificationError::Redis)?;
             Ok(Self { bus })
         }
     }
@@ -179,7 +167,7 @@ mod redis_transport {
             self.bus
                 .publish(payload)
                 .await
-                .map_err(|error| ConfigCoreError::notification(error.to_string()))
+                .map_err(|error| ConfigNotificationError::Redis(error).into())
         }
 
         async fn subscribe(&self) -> Result<ConfigNotification> {
@@ -187,7 +175,7 @@ mod redis_transport {
                 .bus
                 .subscribe()
                 .await
-                .map_err(|error| ConfigCoreError::notification(error.to_string()))?;
+                .map_err(ConfigNotificationError::Redis)?;
             Ok(ConfigNotification::from_redis(subscription))
         }
     }

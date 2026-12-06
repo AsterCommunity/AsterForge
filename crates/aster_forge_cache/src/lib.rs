@@ -55,15 +55,19 @@ pub use redis_cache::RedisCache;
 /// Result type returned by cache operations.
 pub type Result<T> = std::result::Result<T, CacheError>;
 
-/// Errors returned by cache construction and health checks.
+/// Errors returned by cache construction and health checks. `Display` is fixed text: it never
+/// shows a configuration value, a URL or Redis's own text, and a Redis failure is a
+/// [`RedisDriverError`](aster_forge_redis::RedisDriverError) source that prints only its kind.
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
-    /// Cache backend configuration is invalid or unsupported.
-    #[error("invalid cache configuration: {0}")]
-    InvalidConfiguration(String),
-    /// Redis could not be reached or initialized.
-    #[error("redis cache connection: {0}")]
-    RedisConnection(String),
+    /// The cache configuration was refused before any backend was built.
+    #[error("invalid cache configuration: {field} {problem}")]
+    InvalidConfiguration {
+        /// The configuration field, for example `backend`.
+        field: &'static str,
+        /// Why it was refused.
+        problem: CacheConfigProblem,
+    },
     /// Redis is temporarily unavailable and the local fallback circuit is open.
     #[error("redis cache is in fallback mode for another {remaining_ms}ms")]
     RedisFallbackMode {
@@ -75,11 +79,13 @@ pub enum CacheError {
     /// ([`RedisClientError::Tls`](aster_forge_redis::RedisClientError::Tls)),
     /// or a failed first connection.
     #[cfg(feature = "redis")]
-    #[error("redis cache endpoint: {0}")]
+    #[error("redis cache endpoint could not be opened")]
     RedisClient(#[source] aster_forge_redis::RedisClientError),
-    /// Redis health check returned an error.
-    #[error("redis cache health check: {0}")]
-    RedisHealthCheck(String),
+    /// Redis answered the health check with an error. Whether it means an outage is
+    /// [`RedisDriverError::is_unavailable`](aster_forge_redis::RedisDriverError::is_unavailable).
+    #[cfg(feature = "redis")]
+    #[error("redis cache health check failed")]
+    RedisHealthCheck(#[source] aster_forge_redis::RedisDriverError),
     /// Redis health check timed out.
     #[error("redis cache health check timed out after {timeout_ms}ms")]
     RedisHealthCheckTimeout {
@@ -88,17 +94,24 @@ pub enum CacheError {
     },
 }
 
+/// Why [`CacheError::InvalidConfiguration`] refused a field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CacheConfigProblem {
+    /// The backend name is neither `memory` nor `redis`.
+    #[error("names an unknown backend")]
+    UnknownBackend,
+    /// The backend exists, but this build was compiled without the feature it needs.
+    #[error("names a backend this build lacks (enable the `{feature}` feature)")]
+    BackendNotCompiled {
+        /// The `aster_forge_cache` feature to enable.
+        feature: &'static str,
+    },
+}
+
 #[cfg(feature = "redis")]
 impl From<aster_forge_redis::RedisClientError> for CacheError {
     fn from(value: aster_forge_redis::RedisClientError) -> Self {
         Self::RedisClient(value)
-    }
-}
-
-#[cfg(feature = "redis")]
-impl From<redis::RedisError> for CacheError {
-    fn from(value: redis::RedisError) -> Self {
-        Self::RedisConnection(value.to_string())
     }
 }
 
@@ -541,9 +554,15 @@ async fn construct_cache(
             tracing::info!("cache backend: memory (ttl={}s)", config.default_ttl);
             Ok(create_memory_cache(config.default_ttl, metrics.clone()))
         }
-        backend => Err(CacheError::InvalidConfiguration(format!(
-            "unsupported cache backend '{backend}'"
-        ))),
+        #[cfg(not(feature = "redis"))]
+        "redis" => Err(CacheError::InvalidConfiguration {
+            field: "backend",
+            problem: CacheConfigProblem::BackendNotCompiled { feature: "redis" },
+        }),
+        _ => Err(CacheError::InvalidConfiguration {
+            field: "backend",
+            problem: CacheConfigProblem::UnknownBackend,
+        }),
     }
 }
 
@@ -555,7 +574,7 @@ fn fall_back_to_memory(
     metrics: CacheMetrics,
 ) -> Arc<dyn CacheBackend> {
     tracing::warn!(
-        error = %error,
+        error = error as &dyn std::error::Error,
         "cache backend construction failed; falling back to memory cache"
     );
     metrics.record(CacheEvent::StartupFellBackToMemory);
@@ -751,9 +770,46 @@ mod tests {
         };
 
         assert!(
-            error
-                .to_string()
-                .contains("unsupported cache backend 'unknown'")
+            matches!(
+                error,
+                CacheError::InvalidConfiguration {
+                    field: "backend",
+                    problem: super::CacheConfigProblem::UnknownBackend,
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "invalid cache configuration: backend names an unknown backend"
+        );
+    }
+
+    /// `redis` in a build without the feature names the feature, not an unknown backend.
+    #[cfg(all(feature = "memory", not(feature = "redis")))]
+    #[tokio::test]
+    async fn a_redis_backend_without_the_feature_names_the_feature() {
+        let Err(error) = super::create_cache_with_policy(
+            &CacheConfig {
+                backend: " Redis ".to_string(),
+                ..CacheConfig::default()
+            },
+            CacheBackendFailurePolicy::ReturnError,
+            crate::CacheMetrics::disabled(),
+        )
+        .await
+        else {
+            panic!("redis without the feature must be refused");
+        };
+        assert!(
+            matches!(
+                error,
+                CacheError::InvalidConfiguration {
+                    field: "backend",
+                    problem: super::CacheConfigProblem::BackendNotCompiled { feature: "redis" },
+                }
+            ),
+            "{error:?}"
         );
     }
 
@@ -783,8 +839,15 @@ mod tests {
         );
         assert_eq!(
             error.to_string(),
-            "redis cache endpoint: invalid Redis connection URL"
+            "redis cache endpoint could not be opened"
         );
+        let source = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<aster_forge_redis::RedisClientError>())
+            .expect("the client error is the source");
+        assert!(matches!(
+            source,
+            aster_forge_redis::RedisClientError::InvalidUrl(_)
+        ));
     }
 
     #[cfg(feature = "redis")]
@@ -852,24 +915,42 @@ mod tests {
     #[test]
     fn cache_error_display_messages_are_stable() {
         assert_eq!(
-            CacheError::InvalidConfiguration("bad backend".to_string()).to_string(),
-            "invalid cache configuration: bad backend"
-        );
-        assert_eq!(
-            CacheError::RedisConnection("refused".to_string()).to_string(),
-            "redis cache connection: refused"
+            CacheError::InvalidConfiguration {
+                field: "backend",
+                problem: super::CacheConfigProblem::BackendNotCompiled { feature: "redis" },
+            }
+            .to_string(),
+            "invalid cache configuration: backend names a backend this build lacks (enable the \
+             `redis` feature)"
         );
         assert_eq!(
             CacheError::RedisFallbackMode { remaining_ms: 25 }.to_string(),
             "redis cache is in fallback mode for another 25ms"
         );
         assert_eq!(
-            CacheError::RedisHealthCheck("PONG missing".to_string()).to_string(),
-            "redis cache health check: PONG missing"
-        );
-        assert_eq!(
             CacheError::RedisHealthCheckTimeout { timeout_ms: 250 }.to_string(),
             "redis cache health check timed out after 250ms"
         );
+    }
+
+    /// The health check keeps the driver error as a typed source whose text is only its kind,
+    /// even when Redis's reply quotes a key.
+    #[cfg(feature = "redis")]
+    #[test]
+    fn a_health_check_error_keeps_a_safe_driver_source() {
+        let error = CacheError::RedisHealthCheck(
+            redis::make_extension_error(
+                "WRONGTYPE".to_owned(),
+                Some("key user:alice@example.com".to_owned()),
+            )
+            .into(),
+        );
+        assert_eq!(error.to_string(), "redis cache health check failed");
+        let source = std::error::Error::source(&error)
+            .and_then(|source| source.downcast_ref::<aster_forge_redis::RedisDriverError>())
+            .expect("the driver error is the source");
+        assert!(!source.is_unavailable());
+        let text = format!("{error} {error:?} {source}");
+        assert!(!text.contains("alice"), "{text}");
     }
 }

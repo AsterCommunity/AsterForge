@@ -111,7 +111,14 @@ default_ttl = 3600
 
 `create_cache_with_policy()` 让调用方显式决定 backend 构造失败时的行为，并返回 `Result<Arc<dyn CacheBackend>>`：
 
-- `CacheBackendFailurePolicy::ReturnError`：保留 Redis 连接错误或未知 backend 配置错误，由产品启动层映射和处理。
+- `CacheBackendFailurePolicy::ReturnError`：保留 Redis 连接错误或配置错误，由产品启动层映射和处理。
+
+`CacheError` 的 `Display` 是固定文本，不含配置值、URL 或 Redis 自己的文本（#307）：
+
+- `InvalidConfiguration { field, problem }`：`field` 是字段名（目前只有 `backend`），`problem` 是 `CacheConfigProblem::UnknownBackend`（既不是 `memory` 也不是 `redis`）或 `BackendNotCompiled { feature }`（`redis` 但没开 `redis` feature）。
+- `RedisClient(RedisClientError)`：endpoint 打不开（URL、凭据、TLS 后端、首次连接），原错误是 source。
+- `RedisHealthCheck(RedisDriverError)`：Redis 对健康检查回了错误。`RedisDriverError` 来自 `aster_forge_redis`，只打印 kind 和错误码；是不是故障用它的 `is_unavailable()` 判断，不看文本。
+- `RedisHealthCheckTimeout { timeout_ms }`、`RedisFallbackMode { remaining_ms }`。
 - `CacheBackendFailurePolicy::FallbackToMemory`：记录 warn、计数（`CacheEvent::StartupFellBackToMemory`）并创建 memory backend（比如启动时 Redis 不可达）。
 
 `create_cache()` 等同于 `FallbackToMemory`，直接返回 `Arc<dyn CacheBackend>`：任何构造错误都降级到 memory，同样记 warn 并计数。新的 runtime assembly 应优先调用显式 policy API。GCRA 的启动检查不在构造里，所以两种 policy 都绕不过它们：`GcraLimiter::new` 失败就拒绝启动。Forge 只提供机制，不替产品决定“启动失败”还是“降级运行”。
@@ -191,7 +198,7 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 - **启动检查（fail-fast）**：`GcraLimiter::new(cache, redis_eviction)` 调一次 backend 的 `check_gcra_support`。memory backend 没有可检查的；不能原子判定的 backend（如 noop）返回 `GcraStartupError::Unsupported`。Redis 上：
   - `INFO server`：低于 Redis 5.0 返回 `RedisVersionUnsupported`（错误信息写明版本要求），读不到版本返回 `RedisVersionUnknown`。脚本先读 `TIME` 再写入，需要 effects replication，所以要求 5.0。
   - `INFO memory`（不用 `CONFIG GET`，托管 Redis 常禁用 `CONFIG`）：按 `redis_eviction` 处理，见下文。
-  - Redis 拒绝某条 `INFO`（比如 ACL 返回 `NOPERM`）时返回 `RedisCheckRefused { command, error }`；不可达、超时或瞬时状态时返回 `RedisUnavailable { command, error }`。按 redis 错误的结构化类型区分，不看错误文本。两者都拒绝启动。
+  - Redis 拒绝某条 `INFO`（比如 ACL 返回 `NOPERM`）时返回 `RedisCheckRefused { command, error }`；不可达或瞬时状态时返回 `RedisUnavailable { command, error }`；在操作超时内没有回答时返回 `RedisTimedOut { command, timeout_ms }`。`error` 是 `RedisDriverError` source，按 `RedisDriverError::is_unavailable()` 区分，不看错误文本，`Display` 也不带 Redis 的回复。三者都拒绝启动。
 - **`redis_eviction`（默认 `require_no_eviction`，fail-fast）**：Redis 在内存压力下淘汰一个存活的 GCRA 桶，下一次获取就会把它当成满桶，最多多放行 `B` 次，而且 Redis 正常回答，`GcraFallback` 不会介入。这会悄悄削弱安全限流，所以默认拒绝启动，放宽要在配置里显式写出：
   - `require_no_eviction`（默认）：只接受 `maxmemory:0` 或 `maxmemory_policy:noeviction`。其他设置返回 `GcraStartupError::RedisEvictionUnsafe { maxmemory, policy }`，字段缺失或无法解析返回 `RedisEvictionUnknown { field }`，`INFO memory` 被拒绝或不可达也拒绝启动。错误信息写明读到的值、改法和 `redis_eviction = "accept_eviction_risk"`。只在启动时检查一次：这个设置要写进部署的 Redis 配置里。
   - `accept_eviction_risk`：用于同时充当通用缓存、需要淘汰的 Redis。总是启动；读到的设置会淘汰（或读不出，包括 `INFO memory` 被拒绝）时，启动时记一次 warn，带上读到的 `maxmemory` 和 `maxmemory_policy`，并接受上面的最坏情况。设置不淘汰时不记日志。
@@ -255,7 +262,7 @@ circuit 有三个状态：关闭、打开（冷却期内跳过 Redis）、探测
 
 ## Redis fallback
 
-Redis backend 有健康检查和 fallback circuit。fallback circuit 只对可用性故障打开：连接 IO 错误、cluster 连接缺失，以及 `LOADING`/`TRYAGAIN`/`CLUSTERDOWN`/`MASTERDOWN`/`READONLY` 等瞬时服务端错误。确定性命令错误（如 WRONGTYPE、非法参数）只会记录 warn 并对单次操作走 fallback，不会把整个 backend 切到降级状态。
+Redis backend 有健康检查和 fallback circuit。fallback circuit 只对可用性故障打开：连接 IO 错误、cluster 连接缺失，以及 `LOADING`/`TRYAGAIN`/`CLUSTERDOWN`/`MASTERDOWN`/`READONLY` 等瞬时服务端错误。这个判断就是 `aster_forge_redis::RedisDriverError::is_unavailable()`，events 和 config 的 Redis 错误用的是同一个（#307）。确定性命令错误（如 WRONGTYPE、非法参数）只会记录 warn 并对单次操作走 fallback，不会把整个 backend 切到降级状态。
 
 故障期写入只落在本地影子副本里。任何**成功**的 Redis 操作（`get`/`set`/`take`/`set_if_absent`）都会清除该 key 的本地影子：Redis 恢复权威地位后，影子不是冗余就是陈旧，留着它会在下一次故障时复活从未持久化的数据。
 

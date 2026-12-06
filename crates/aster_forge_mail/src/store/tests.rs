@@ -783,9 +783,10 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
         .expect("retry row should exist");
     assert_eq!(stored.status, MailOutboxStatus::Retry);
     assert_eq!(stored.attempt_count, 1);
+    // The product's own error is logged, never stored: the row keeps the fixed description.
     assert_eq!(
         stored.last_error.as_deref(),
-        Some("non-retryable error: smtp down")
+        Some(crate::MailDeliveryError::NotSent.to_string().as_str())
     );
 }
 
