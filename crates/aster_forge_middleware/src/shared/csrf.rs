@@ -66,6 +66,28 @@ pub enum CsrfErrorKind {
     RequestHeaderValueInvalid,
 }
 
+impl CsrfErrorKind {
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TokenNameInvalid => "token_name_invalid",
+            Self::CookieMissing => "cookie_missing",
+            Self::HeaderMissing => "header_missing",
+            Self::TokenInvalid => "token_invalid",
+            Self::RequestSourceUntrusted => "request_source_untrusted",
+            Self::RequestOriginUntrusted => "request_origin_untrusted",
+            Self::RequestRefererUntrusted => "request_referer_untrusted",
+            Self::RequestSourceMissing => "request_source_missing",
+            Self::RequestSchemeInvalid => "request_scheme_invalid",
+            Self::RequestHostInvalid => "request_host_invalid",
+            Self::RequestOriginInvalid => "request_origin_invalid",
+            Self::RequestRefererInvalid => "request_referer_invalid",
+            Self::RequestHeaderValueInvalid => "request_header_value_invalid",
+        }
+    }
+}
+
 /// Error returned by CSRF helper functions.
 ///
 /// `Display` is the fixed [`Self::message`] and, for an oversized value, its byte limit: never a
@@ -221,10 +243,39 @@ pub fn build_csrf_token() -> String {
 
 /// Validates raw source header values against the request and public-site origins.
 ///
+/// A refusal is logged at DEBUG with its [`CsrfErrorKind::as_str`] reason only, never a header
+/// value.
+///
 /// # Errors
 ///
 /// Returns [`CsrfError`] when a header is too long, malformed, missing when required, or untrusted.
 pub fn ensure_headers_allowed(
+    origin: Option<&str>,
+    referer: Option<&str>,
+    sec_fetch_site: Option<&str>,
+    request_origin: &str,
+    public_site_origins: &[String],
+    mode: RequestSourceMode,
+) -> Result<()> {
+    logged_refusal(check_headers(
+        origin,
+        referer,
+        sec_fetch_site,
+        request_origin,
+        public_site_origins,
+        mode,
+    ))
+}
+
+/// Logs a CSRF refusal at DEBUG: its reason, never the token or a header value.
+fn logged_refusal(result: Result<()>) -> Result<()> {
+    if let Err(error) = &result {
+        aster_forge_logging::debug!(reason = error.kind().as_str(), "CSRF refused the request");
+    }
+    result
+}
+
+fn check_headers(
     origin: Option<&str>,
     referer: Option<&str>,
     sec_fetch_site: Option<&str>,
@@ -432,9 +483,15 @@ fn origin_from_url(url: &str) -> Result<String> {
 
 /// Compares decoded double-submit values in constant time for equal-length tokens.
 ///
+/// A refusal is logged at DEBUG with its [`CsrfErrorKind::as_str`] reason only, never a token.
+///
 /// # Errors
 /// Returns a classified error for missing, empty, or mismatched values.
 pub fn ensure_token_values(cookie: Option<&str>, header: Option<&str>) -> Result<()> {
+    logged_refusal(check_token_values(cookie, header))
+}
+
+fn check_token_values(cookie: Option<&str>, header: Option<&str>) -> Result<()> {
     let cookie = cookie
         .ok_or_else(|| CsrfError::new(CsrfErrorKind::CookieMissing, "missing CSRF cookie"))?;
     let header = header
@@ -676,5 +733,66 @@ mod tests {
             format!("Origin header is too long (more than {MAX_SOURCE_HEADER_LEN} bytes)")
         );
         assert!(!format!("{err:?}").contains("canary"));
+    }
+
+    #[test]
+    fn refusals_are_debug_events_with_the_reason_and_never_a_token_or_header() {
+        use aster_forge_logging::{Level, test_support::CapturedLogs};
+
+        let logs = CapturedLogs::new();
+        logs.capture(|| {
+            let token = "canary-token-value";
+            assert!(ensure_token_values(Some(token), Some(token)).is_ok());
+            assert!(ensure_token_values(Some(token), Some("canary-token-other")).is_err());
+            assert!(ensure_token_values(None, Some(token)).is_err());
+            assert!(
+                ensure_headers_allowed(
+                    Some("https://canary-evil.example"),
+                    None,
+                    None,
+                    "https://app.example",
+                    &[],
+                    RequestSourceMode::Required,
+                )
+                .is_err()
+            );
+        });
+
+        let events = logs.events();
+        let reasons: Vec<_> = events.iter().map(|event| event.field("reason")).collect();
+        assert_eq!(
+            reasons,
+            [
+                Some("token_invalid"),
+                Some("cookie_missing"),
+                Some("request_origin_untrusted")
+            ]
+        );
+        assert!(events.iter().all(|event| event.level == Level::Debug));
+        assert!(!logs.text().contains("canary"));
+    }
+
+    #[test]
+    fn every_kind_has_a_distinct_snake_case_name() {
+        let kinds = [
+            CsrfErrorKind::TokenNameInvalid,
+            CsrfErrorKind::CookieMissing,
+            CsrfErrorKind::HeaderMissing,
+            CsrfErrorKind::TokenInvalid,
+            CsrfErrorKind::RequestSourceUntrusted,
+            CsrfErrorKind::RequestOriginUntrusted,
+            CsrfErrorKind::RequestRefererUntrusted,
+            CsrfErrorKind::RequestSourceMissing,
+            CsrfErrorKind::RequestSchemeInvalid,
+            CsrfErrorKind::RequestHostInvalid,
+            CsrfErrorKind::RequestOriginInvalid,
+            CsrfErrorKind::RequestRefererInvalid,
+            CsrfErrorKind::RequestHeaderValueInvalid,
+        ];
+        let names: std::collections::BTreeSet<_> = kinds.iter().map(|kind| kind.as_str()).collect();
+        assert_eq!(names.len(), kinds.len());
+        assert!(names.iter().all(|name| {
+            name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        }));
     }
 }

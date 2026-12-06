@@ -24,6 +24,18 @@ pub enum CorsRejection {
     HeadersNotAllowed,
 }
 
+impl CorsRejection {
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OriginNotAllowed => "origin_not_allowed",
+            Self::MethodNotAllowed => "method_not_allowed",
+            Self::HeadersNotAllowed => "headers_not_allowed",
+        }
+    }
+}
+
 /// Product-neutral runtime CORS policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeCorsPolicy {
@@ -153,7 +165,7 @@ mod engine {
             return Ok(CorsDecision::Pass);
         }
         if !policy.allows_origin(&origin) {
-            return Ok(CorsDecision::Reject(CorsRejection::OriginNotAllowed));
+            return Ok(rejected(CorsRejection::OriginNotAllowed));
         }
         if method == "OPTIONS" && headers.contains_key(header::ACCESS_CONTROL_REQUEST_METHOD) {
             let allowed_method = headers
@@ -161,10 +173,10 @@ mod engine {
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|method| config.allowed_methods.contains(&method));
             if !allowed_method {
-                return Ok(CorsDecision::Reject(CorsRejection::MethodNotAllowed));
+                return Ok(rejected(CorsRejection::MethodNotAllowed));
             }
             if !requested_headers_are_allowed(headers, config)? {
-                return Ok(CorsDecision::Reject(CorsRejection::HeadersNotAllowed));
+                return Ok(rejected(CorsRejection::HeadersNotAllowed));
             }
             let mut response = HeaderMap::new();
             apply_origin_headers(&mut response, policy, &origin)?;
@@ -172,6 +184,12 @@ mod engine {
             return Ok(CorsDecision::Preflight(response));
         }
         Ok(CorsDecision::Actual(origin))
+    }
+
+    /// A policy rejection, logged at DEBUG with its reason only: never the Origin value.
+    fn rejected(reason: CorsRejection) -> CorsDecision {
+        aster_forge_logging::debug!(reason = reason.as_str(), "CORS refused the request");
+        CorsDecision::Reject(reason)
     }
     fn requested_headers_are_allowed(
         headers: &HeaderMap,

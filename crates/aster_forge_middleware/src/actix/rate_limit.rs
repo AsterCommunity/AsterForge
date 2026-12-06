@@ -30,7 +30,7 @@ use futures::future::{LocalBoxFuture, Ready, err, ok};
 use governor::Quota;
 use governor::clock::{Clock, DefaultClock};
 
-use crate::shared::rate_limit::SweepingKeyedLimiter;
+use crate::shared::rate_limit::{RateLimitRefusal, SweepingKeyedLimiter};
 pub use crate::shared::rate_limit::{
     GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection, retry_after_seconds,
 };
@@ -186,7 +186,13 @@ where
 
         let key = match extractor.extract_key(&req) {
             Ok(key) => key,
-            Err(error) => return Box::pin(err(error)),
+            Err(error) => {
+                aster_forge_logging::debug!(
+                    reason = RateLimitRefusal::KeyUnavailable.as_str(),
+                    "rate limit refused the request"
+                );
+                return Box::pin(err(error));
+            }
         };
 
         if let Err(rejection) = self.config.limiter.check(&key) {
@@ -885,12 +891,13 @@ mod tests {
         else {
             panic!("an invalid trusted proxy entry must refuse the configuration");
         };
+        // The refusal names the position, never the entry (#307 R1).
+        let text = error.to_string();
         assert!(
-            error
-                .to_string()
-                .contains(r#"trusted proxy entry 2 ("10.0.0.0/33")"#),
-            "{error}"
+            text.contains("trusted proxy entry 2 is not a CIDR network"),
+            "{text}"
         );
+        assert!(!text.contains("10.0.0.0/33"), "{text}");
     }
 
     #[actix_web::test]

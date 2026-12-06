@@ -2,7 +2,7 @@
 //!
 //! Both limiters sweep their own expired buckets on the request path once per
 //! [`crate::shared::rate_limit::sweep_interval`]; products do not schedule cleanup.
-use crate::shared::rate_limit::SweepingKeyedLimiter;
+use crate::shared::rate_limit::{RateLimitRefusal, SweepingKeyedLimiter};
 pub use crate::shared::rate_limit::{
     GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection,
 };
@@ -162,7 +162,13 @@ pub async fn keyed_rate_limit<C: Clock>(
     if config.limiter.enabled() {
         let key = match (config.key)(&request) {
             Ok(key) => key,
-            Err(response) => return *response,
+            Err(response) => {
+                aster_forge_logging::debug!(
+                    reason = RateLimitRefusal::KeyUnavailable.as_str(),
+                    "rate limit refused the request"
+                );
+                return *response;
+            }
         };
         if let Some(rejection) = config.limiter.check(&key) {
             return (config.rejection)(rejection);
@@ -304,12 +310,13 @@ mod tests {
         )
         .err()
         .unwrap();
+        // The refusal names the position, never the entry (#307 R1).
+        let text = error.to_string();
         assert!(
-            error
-                .to_string()
-                .contains(r#"trusted proxy entry 2 ("not-a-proxy")"#),
-            "{error}"
+            text.contains("trusted proxy entry 2 is not an IP address"),
+            "{text}"
         );
+        assert!(!text.contains("not-a-proxy"), "{text}");
 
         let loaded = serde_json::from_str::<NetworkTrustConfig>(
             r#"{"trusted_proxies": ["10.0.0.0/8", "192.168.1.1"]}"#,
@@ -439,6 +446,7 @@ mod tests {
     #[tokio::test]
     async fn string_keys_are_normalized_isolated_and_product_extraction_errors_are_retained() {
         let router = keyed_app(true);
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         for (key, expected) in [
             ("User@Example.com", StatusCode::OK),
             ("other@example.com", StatusCode::OK),
@@ -449,15 +457,35 @@ mod tests {
                 .body(Body::empty())
                 .unwrap();
             assert_eq!(
-                router.clone().oneshot(request).await.unwrap().status(),
+                logs.capture_future(router.clone().oneshot(request))
+                    .await
+                    .unwrap()
+                    .status(),
                 expected
             );
         }
-        let response = router
-            .oneshot(HttpRequest::new(Body::empty()))
+        let response = logs
+            .capture_future(router.oneshot(HttpRequest::new(Body::empty())))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        // One DEBUG event per refusal: the reason and the wait, never the key.
+        let events = logs.events();
+        let refusals: Vec<_> = events
+            .iter()
+            .filter(|event| event.message == "rate limit refused the request")
+            .collect();
+        assert_eq!(refusals.len(), 2);
+        assert_eq!(refusals[0].field("reason"), Some("quota_exhausted"));
+        let wait_ms: u64 = refusals[0].field("retry_after_ms").unwrap().parse().unwrap();
+        assert!((1..=60_000).contains(&wait_ms));
+        assert_eq!(refusals[1].field("reason"), Some("key_unavailable"));
+        assert!(
+            refusals
+                .iter()
+                .all(|event| event.level == aster_forge_logging::Level::Debug)
+        );
+        assert!(!logs.text().to_ascii_lowercase().contains("example.com"));
         assert_eq!(
             to_bytes(response.into_body(), 4096).await.unwrap().as_ref(),
             b"missing product key"
