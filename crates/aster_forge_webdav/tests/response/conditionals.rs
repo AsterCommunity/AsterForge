@@ -128,12 +128,11 @@ fn if_range_requires_a_matching_strong_validator() {
         ("\"other\"", StatusCode::OK, full_download_body(20)),
         ("W/\"etag-1\"", StatusCode::OK, full_download_body(20)),
         ("not-a-validator", StatusCode::OK, full_download_body(20)),
+        // An equal date is still not a strong validator (RFC 9110 §8.8.2.2).
         (
             "Sun, 06 Nov 1994 08:49:37 GMT",
-            StatusCode::PARTIAL_CONTENT,
-            DavDownloadBody::Range(
-                aster_forge_utils::http_range::HttpByteRange::new(0, 1, 20).unwrap(),
-            ),
+            StatusCode::OK,
+            full_download_body(20),
         ),
         (
             "Sun, 06 Nov 1994 08:49:36 GMT",
@@ -159,6 +158,35 @@ fn if_range_requires_a_matching_strong_validator() {
 
         assert_eq!(plan.response.status, expected_status, "{if_range}");
         assert_eq!(plan.body, expected_body, "{if_range}");
+    }
+}
+
+/// RFC 9110 §13.1.5: an HTTP-date `If-Range` is true only when the date is a strong validator
+/// (§8.8.2.2). The planner knows only the modification time, never that the representation did
+/// not change twice within that second, so a date is weak: the range is ignored and the full
+/// representation is sent, with or without an `ETag`.
+#[test]
+fn rfc9110_13_1_5_if_range_date_is_weak_so_the_full_representation_is_sent() {
+    for etag in [Some("etag-1"), None] {
+        let mut headers = HeaderMap::new();
+        headers.insert(RANGE, HeaderValue::from_static("bytes=0-1"));
+        headers.insert(
+            IF_RANGE,
+            HeaderValue::from_static("Sun, 06 Nov 1994 08:49:37 GMT"),
+        );
+        let plan = plan_download_response(
+            &headers,
+            false,
+            20,
+            "application/octet-stream",
+            etag,
+            representation_time(),
+        )
+        .expect("If-Range should plan");
+
+        assert_eq!(plan.response.status, StatusCode::OK, "{etag:?}");
+        assert_eq!(plan.body, full_download_body(20), "{etag:?}");
+        assert!(plan.response.headers.get(CONTENT_RANGE).is_none());
     }
 }
 
