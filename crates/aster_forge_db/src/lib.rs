@@ -94,53 +94,79 @@ impl DatabaseErrorKind {
 }
 
 /// Classifies driver-native database errors without relying on localized messages.
+///
+/// Only the backends this build compiles (features `sqlite`, `postgres`, `mysql`) produce errors
+/// to classify; a build without any classifies nothing.
+#[must_use]
 pub fn database_error_kind(error: &sea_orm::DbErr) -> Option<DatabaseErrorKind> {
-    use sea_orm::{DbErr, RuntimeErr};
+    #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+    {
+        use sea_orm::sqlx::error::ErrorKind;
+        use sea_orm::{DbErr, RuntimeErr};
 
-    let sqlx_error = match error {
-        DbErr::Exec(RuntimeErr::SqlxError(error)) | DbErr::Query(RuntimeErr::SqlxError(error)) => {
-            error.as_ref()
-        }
-        _ => return None,
-    };
-    let sea_orm::sqlx::Error::Database(database_error) = sqlx_error else {
-        return None;
-    };
+        let sqlx_error = match error {
+            DbErr::Exec(RuntimeErr::SqlxError(error))
+            | DbErr::Query(RuntimeErr::SqlxError(error)) => error.as_ref(),
+            _ => return None,
+        };
+        let sea_orm::sqlx::Error::Database(database_error) = sqlx_error else {
+            return None;
+        };
 
-    let mysql_number = database_error
-        .try_downcast_ref::<sea_orm::sqlx::mysql::MySqlDatabaseError>()
-        .map(sea_orm::sqlx::mysql::MySqlDatabaseError::number);
-    let postgres_code = database_error
-        .try_downcast_ref::<sea_orm::sqlx::postgres::PgDatabaseError>()
-        .map(sea_orm::sqlx::postgres::PgDatabaseError::code);
-    let sqlite_code = database_error
-        .try_downcast_ref::<sea_orm::sqlx::sqlite::SqliteError>()
-        .and_then(|error| {
-            use sea_orm::sqlx::error::DatabaseError;
+        let constraint = match database_error.kind() {
+            ErrorKind::UniqueViolation => Some(DatabaseErrorKind::UniqueConstraint),
+            ErrorKind::ForeignKeyViolation => Some(DatabaseErrorKind::ForeignKeyConstraint),
+            _ => None,
+        };
+        #[cfg(feature = "mysql")]
+        let mysql_number = database_error
+            .try_downcast_ref::<sea_orm::sqlx::mysql::MySqlDatabaseError>()
+            .map(sea_orm::sqlx::mysql::MySqlDatabaseError::number);
+        #[cfg(not(feature = "mysql"))]
+        let mysql_number = None;
+        #[cfg(feature = "postgres")]
+        let postgres_code = database_error
+            .try_downcast_ref::<sea_orm::sqlx::postgres::PgDatabaseError>()
+            .map(sea_orm::sqlx::postgres::PgDatabaseError::code);
+        #[cfg(not(feature = "postgres"))]
+        let postgres_code = None;
+        #[cfg(feature = "sqlite")]
+        let sqlite_code = database_error
+            .try_downcast_ref::<sea_orm::sqlx::sqlite::SqliteError>()
+            .and_then(|error| {
+                use sea_orm::sqlx::error::DatabaseError;
 
-            error.code()
-        })
-        .and_then(|code| code.parse::<i32>().ok());
-    database_error_kind_from_signals(
-        &database_error.kind(),
-        mysql_number,
-        postgres_code,
-        sqlite_code,
-    )
+                error.code()
+            })
+            .and_then(|code| code.parse::<i32>().ok());
+        #[cfg(not(feature = "sqlite"))]
+        let sqlite_code = None;
+        database_error_kind_from_signals(constraint, mysql_number, postgres_code, sqlite_code)
+    }
+    #[cfg(not(any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
+    {
+        let _ = error;
+        None
+    }
 }
 
+/// The classification from the driver's constraint kind and each backend's native code. It names
+/// no driver type, so it is the same in every build.
+#[cfg_attr(
+    not(any(test, feature = "sqlite", feature = "postgres", feature = "mysql")),
+    expect(
+        dead_code,
+        reason = "a build without a backend has no driver error to classify"
+    )
+)]
 fn database_error_kind_from_signals(
-    driver_kind: &sea_orm::sqlx::error::ErrorKind,
+    constraint: Option<DatabaseErrorKind>,
     mysql_number: Option<u16>,
     postgres_code: Option<&str>,
     sqlite_code: Option<i32>,
 ) -> Option<DatabaseErrorKind> {
-    use sea_orm::sqlx::error::ErrorKind;
-
-    match *driver_kind {
-        ErrorKind::UniqueViolation => return Some(DatabaseErrorKind::UniqueConstraint),
-        ErrorKind::ForeignKeyViolation => return Some(DatabaseErrorKind::ForeignKeyConstraint),
-        _ => {}
+    if constraint.is_some() {
+        return constraint;
     }
     if let Some(number) = mysql_number {
         match number {
@@ -214,6 +240,19 @@ pub enum DbError {
         /// The URL's scheme, or `None` when the URL has no `scheme://` prefix (the text before
         /// a bare `:` may be a username, so it is not echoed).
         scheme: Option<String>,
+    },
+    /// The database URL names a backend this build does not compile: the product selected the
+    /// backends (features `sqlite`, `postgres`, `mysql` of `aster_forge_db_migration`, or of
+    /// `aster_forge_db` without it) and left this one out (#293). Returned by configuration
+    /// validation, before any connection; not retryable.
+    #[error(
+        "the database URL names {backend:?}, which this build does not compile: enable the `{feature}` feature of aster_forge_db_migration (or of aster_forge_db when the product does not depend on aster_forge_db_migration)"
+    )]
+    BackendNotCompiled {
+        /// The backend the URL names.
+        backend: sea_orm::DatabaseBackend,
+        /// The feature that compiles it, on `aster_forge_db_migration` and on `aster_forge_db`.
+        feature: &'static str,
     },
 }
 
@@ -303,28 +342,27 @@ impl From<sea_orm::DbErr> for DbError {
 #[cfg(test)]
 mod tests {
     use super::{DatabaseErrorKind, DbError, database_error_kind_from_signals};
-    use sea_orm::sqlx::error::ErrorKind;
 
     #[test]
     fn database_error_kind_covers_common_driver_signals() {
         assert_eq!(
-            database_error_kind_from_signals(&ErrorKind::Other, Some(1213), None, None),
+            database_error_kind_from_signals(None, Some(1213), None, None),
             Some(DatabaseErrorKind::Deadlock)
         );
         assert_eq!(
-            database_error_kind_from_signals(&ErrorKind::Other, Some(1205), None, None),
+            database_error_kind_from_signals(None, Some(1205), None, None),
             Some(DatabaseErrorKind::LockTimeout)
         );
         assert_eq!(
-            database_error_kind_from_signals(&ErrorKind::Other, None, Some("40P01"), None),
+            database_error_kind_from_signals(None, None, Some("40P01"), None),
             Some(DatabaseErrorKind::Deadlock)
         );
         assert_eq!(
-            database_error_kind_from_signals(&ErrorKind::Other, None, Some("40001"), None),
+            database_error_kind_from_signals(None, None, Some("40001"), None),
             Some(DatabaseErrorKind::SerializationFailure)
         );
         assert_eq!(
-            database_error_kind_from_signals(&ErrorKind::Other, None, Some("55P03"), None),
+            database_error_kind_from_signals(None, None, Some("55P03"), None),
             Some(DatabaseErrorKind::LockTimeout)
         );
     }
@@ -335,7 +373,7 @@ mod tests {
         // high byte carries extra context (e.g. SQLITE_BUSY_SNAPSHOT = 517).
         for code in [5, 6, 261, 517, 262] {
             assert_eq!(
-                database_error_kind_from_signals(&ErrorKind::Other, None, None, Some(code)),
+                database_error_kind_from_signals(None, None, None, Some(code)),
                 Some(DatabaseErrorKind::LockTimeout),
                 "sqlite code {code} should classify as a lock timeout"
             );
@@ -343,7 +381,7 @@ mod tests {
         // SQLITE_ERROR = 1 and SQLITE_CONSTRAINT = 19 carry no retryable locking meaning.
         for code in [1, 19, 0] {
             assert_eq!(
-                database_error_kind_from_signals(&ErrorKind::Other, None, None, Some(code)),
+                database_error_kind_from_signals(None, None, None, Some(code)),
                 None,
                 "sqlite code {code} should stay unclassified"
             );
@@ -353,16 +391,31 @@ mod tests {
     #[test]
     fn database_error_kind_prefers_cross_backend_constraint_kind() {
         assert_eq!(
-            database_error_kind_from_signals(&ErrorKind::UniqueViolation, Some(1213), None, None,),
+            database_error_kind_from_signals(
+                Some(DatabaseErrorKind::UniqueConstraint),
+                Some(1213),
+                None,
+                None,
+            ),
             Some(DatabaseErrorKind::UniqueConstraint)
         );
         assert_eq!(
-            database_error_kind_from_signals(&ErrorKind::ForeignKeyViolation, None, None, None),
+            database_error_kind_from_signals(
+                Some(DatabaseErrorKind::ForeignKeyConstraint),
+                None,
+                None,
+                None
+            ),
             Some(DatabaseErrorKind::ForeignKeyConstraint)
         );
         // A SQLite locking code must not override a cross-backend constraint kind.
         assert_eq!(
-            database_error_kind_from_signals(&ErrorKind::UniqueViolation, None, None, Some(5)),
+            database_error_kind_from_signals(
+                Some(DatabaseErrorKind::UniqueConstraint),
+                None,
+                None,
+                Some(5)
+            ),
             Some(DatabaseErrorKind::UniqueConstraint)
         );
     }
@@ -370,7 +423,7 @@ mod tests {
     #[test]
     fn database_error_kind_ignores_unknown_or_non_driver_signals() {
         assert_eq!(
-            database_error_kind_from_signals(&ErrorKind::Other, Some(9999), Some("99999"), None,),
+            database_error_kind_from_signals(None, Some(9999), Some("99999"), None,),
             None
         );
         assert_eq!(

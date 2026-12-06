@@ -3,6 +3,9 @@
 //! key (the `MySQL` affected-rows trap), and every witness is a lock another transaction waits
 //! for. `SQLite` always; `PostgreSQL` and `MySQL` with `database-container-tests`.
 
+// The SQLite case needs `sqlite`, the container cases `database-container-tests` (#293).
+#![cfg(any(feature = "sqlite", feature = "database-container-tests"))]
+
 use aster_forge_db::DbError;
 use aster_forge_db::lock::{ensure_locked, insert_locked};
 use aster_forge_db::transaction::with_transaction;
@@ -157,6 +160,7 @@ async fn an_ensure_never_rewrites_another_row(db: &DatabaseConnection) {
     assert_eq!(rows, [("owner".to_owned(), "shared".to_owned())]);
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_taken_keys_write_nothing() {
     let db = sea_orm::Database::connect("sqlite::memory:")

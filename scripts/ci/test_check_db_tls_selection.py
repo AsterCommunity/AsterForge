@@ -89,6 +89,76 @@ class DbTlsSelectionTests(unittest.TestCase):
         ]:
             self.assert_one_error(errors(pkg("domain", {"store": [value]})), "domain", f"`{value}`")
 
+    def test_owners_may_select_the_database_backends(self):
+        self.assertEqual(
+            errors(
+                pkg(
+                    "aster_forge_db",
+                    {
+                        "sqlite": ["sea-orm/sqlx-sqlite", "sea-orm/sqlite-use-returning-for-3_35"],
+                        "postgres": ["sea-orm/sqlx-postgres", "dep:sqlx"],
+                    },
+                ),
+                pkg(
+                    "aster_forge_db_migration",
+                    {"mysql": ["aster_forge_db/mysql", "sea-orm-migration/sqlx-mysql"]},
+                    [dep("aster_forge_db"), dep("sea-orm-migration")],
+                ),
+            ),
+            [],
+        )
+
+    def test_an_intermediate_crate_selecting_a_database_backend_fails(self):
+        for value in [
+            "aster_forge_db/sqlite",
+            "aster_forge_db?/postgres",
+            "aster_forge_db_migration/mysql",
+            "sea-orm/sqlx-sqlite",
+            "sea-orm?/sqlx-all",
+            "sea-orm-migration/sqlx-postgres",
+            "sqlx/mysql",
+            "sqlx/sqlite-unbundled",
+        ]:
+            self.assert_one_error(
+                errors(pkg("domain", {"store": [value]})),
+                "domain",
+                f"`{value}`",
+                "only aster_forge_db and aster_forge_db_migration select the database backends",
+            )
+        self.assert_one_error(
+            errors(pkg("domain", deps=[("sea-orm", None, ["macros", "sqlx-postgres"], False)])),
+            "dependency `sea-orm` is declared with ['sqlx-postgres']",
+            "database backends",
+        )
+        self.assert_one_error(
+            errors(pkg("domain", deps=[("aster_forge_db_migration", None, ["sqlite"], False)])),
+            "dependency `aster_forge_db_migration`",
+        )
+        # Dev-dependencies choose backends as a product would.
+        self.assertEqual(
+            errors(pkg("domain", deps=[("aster_forge_db_migration", "dev", ["test-support", "sqlite", "postgres"], False)])),
+            [],
+        )
+
+    def test_workspace_entries_of_the_database_drivers_select_nothing(self):
+        clean = {
+            "sea-orm": {"version": "2", "default-features": False, "features": ["macros", "with-chrono"]},
+            "sea-orm-migration": {"version": "2", "default-features": False},
+            "sqlx": {"version": "0.9", "default-features": False},
+            "serde": "1",
+        }
+        self.assertEqual(guard.workspace_dependency_errors(clean), [])
+        for name, entry, fragment in [
+            ("sea-orm", {"default-features": False, "features": ["sqlx-sqlite", "macros"]}, "['sqlx-sqlite']"),
+            ("sea-orm", {"default-features": False, "features": ["runtime-tokio-rustls"]}, "['runtime-tokio-rustls']"),
+            ("sea-orm-migration", {"default-features": False, "features": ["sqlx-mysql"]}, "['sqlx-mysql']"),
+            ("sqlx", {"default-features": False, "features": ["postgres"]}, "['postgres']"),
+            ("sea-orm", {"version": "2"}, "default features"),
+            ("sqlx", "0.9", "default features"),
+        ]:
+            found = guard.workspace_dependency_errors({**clean, name: entry})
+            self.assert_one_error(found, f"workspace dependency `{name}`", fragment)
+
     def test_other_features_of_the_owners_pass(self):
         self.assertEqual(errors(pkg("domain", {"store": ["dep:aster_forge_db", "aster_forge_db/test-support"]})), [])
 

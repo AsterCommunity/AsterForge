@@ -8,8 +8,8 @@ title: "RFC 0003：TLS 后端与 rustls 加密实现"
 | 状态 | 已接受（2026-12-03） |
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
-| 相关 | RFC 0001（#178）、RFC 0002（#195）、#166、#163、#215、#218 |
-| 修订 | 2026-12-03：规则 5 更正，依赖进程默认值的不只 redis，还有 `rustls-ring` 下的 reqwest；改为由 `aster_forge_tls::install_default_provider()` 统一安装；同日：规则 5 改为只由 feature 决定，Forge 在编译期检查 rustls中只编进一个加密实现，运行时不安装任何东西；2026-12-04：#269 将 JWT 迁移到 Forge HMAC |
+| 相关 | RFC 0001（#178）、RFC 0002（#195）、#166、#163、#215、#218、#293 |
+| 修订 | 2026-12-03：规则 5 更正，依赖进程默认值的不只 redis，还有 `rustls-ring` 下的 reqwest；改为由 `aster_forge_tls::install_default_provider()` 统一安装；同日：规则 5 改为只由 feature 决定，Forge 在编译期检查 rustls中只编进一个加密实现，运行时不安装任何东西；2026-12-04：#269 将 JWT 迁移到 Forge HMAC；2026-12-06：新增「数据库后端」一节（#293）：`sqlite`、`postgres`、`mysql` 和 TLS 后端一样只选一次，选在 `aster_forge_db_migration` 或 `aster_forge_db` 上 |
 
 ## 摘要
 
@@ -102,6 +102,70 @@ use ring as _;              // 两个 `ring` 同时存在 → E0659（名称歧�
 `aster_forge_auth` 的 JWT 签名和验签由 `aster_forge_crypto` 的 HMAC 提供。这里的规则只约束 rustls。
 
 等 redis-rs 可以接收调用方构造的 rustls 配置以后（redis-rs#2601，跟踪 #249），再评估是否还需要依赖进程默认值。
+
+## 数据库后端（#293）
+
+一个构建编进哪些数据库驱动，和 TLS 后端走同一套规则：由拥有它的 crate 选，只选一次，其他 crate 一律不管。只用 SQLite 的程序从此不再编译 PostgreSQL、MySQL 驱动和数据库 TLS（实测一个只跑一条查询的程序：三种后端 7.36 MB，只开 SQLite 3.16 MB）。
+
+### 1. 每种后端一个 feature，只在拥有者上
+
+| Feature | `aster_forge_db` 开启 | `aster_forge_db_migration` 开启 |
+| --- | --- | --- |
+| `sqlite` | sea-orm 的 `sqlx-sqlite` 和 `sqlite-use-returning-for-3_35` | `aster_forge_db/sqlite`、sea-orm-migration 的 `sqlx-sqlite` |
+| `postgres` | sea-orm 的 `sqlx-postgres`、sqlx | `aster_forge_db/postgres`、sea-orm-migration 的 `sqlx-postgres` |
+| `mysql` | sea-orm 的 `sqlx-mysql`、sqlx | `aster_forge_db/mysql`、sea-orm-migration 的 `sqlx-mysql` |
+
+- 名字用 Forge 自己的词（URL scheme、`DbMetricBackend`、RFC 0002 的 `services`）；sqlx 和 sea-orm 的 `sqlx-*` 名字是实现细节。
+- 后端可以叠加：任意组合都能构建，没有 `exclusive-features` 分组。
+- `default` 开启全部三种和 `rustls-aws-lc-rs`，按默认 feature 依赖拥有者的产品保留所有后端。
+- `mysql` 只表示 MySQL。MariaDB 不受支持（#174）：`mariadb://` 仍是不支持的 scheme，也不开启 sea-orm 的 `mariadb-use-returning`。
+- 数据库 TLS feature 只经网络后端作用到 sqlx（`sqlx?/tls-…`，`postgres` 和 `mysql` 开启 sqlx）：只开 SQLite 的构建不编数据库 TLS。rustls feature 仍然选定产品范围内的 `aster_forge_tls` 加密实现（规则 2）。
+- `sqlite` 同时开启 sea-orm 的 `sqlite-use-returning-for-3_35`，所以不论是否链接 migration，SQLite 的插入和更新都走 `RETURNING` 路径（见 5）。
+
+### 2. 只选一次：依赖 `aster_forge_db_migration` 的产品选在它上面，否则选在 `aster_forge_db` 上
+
+`aster_forge_db_migration` 把每个后端转发给 `aster_forge_db`，所以迁移 crate 的后端不会比连接 crate 少。反过来，`aster_forge_db` 有而 `aster_forge_db_migration` 没有的后端会让构建失败：sea-orm-migration 按后端编译它的表探测，那个后端上的迁移会失败（sea-orm-migration 的 `get_current_schema` 甚至会 panic）。检查在编译期进行（按执行层级排序），借助 Cargo 的 `links` 元数据：
+
+- `aster_forge_db` 声明 `links = "aster_forge_db"`（不是 native 库），build script 输出 `cargo::metadata=backends=<编进的后端>`；
+- `aster_forge_db_migration` 的 build script 读 `DEP_ASTER_FORGE_DB_BACKENDS`，自己缺的每个后端都输出一条 `cargo::error`，写明要在 `aster_forge_db_migration` 上开哪个 feature。
+
+### 3. 中间 crate 不选
+
+和规则 3 一样，其他 Forge crate 依赖 `aster_forge_db` 和 `aster_forge_db_migration` 时一律 `default-features = false`、不开后端 feature，也不开 sea-orm、sea-orm-migration 的 `sqlx-*` 或 sqlx 的数据库 feature。workspace 里的 `sea-orm`、`sea-orm-migration`、`sqlx` 不带驱动 feature，继承它们不会选中任何后端。dev-dependencies 和测试集像产品一样选后端。`scripts/ci/check-db-tls-selection.py` 在 `cargo metadata` 和根 manifest 上检查这一点，`scripts/ci/check-db-runtime-isolation.py` 检查领域 crate 的 `store` 依赖树里没有数据库驱动。
+
+产品自己也不应该开 sea-orm 的 `sqlx-*`。Forge 的错误分类按 Forge 的 feature 编译，产品打开一个 Forge 没编进的后端的连接时，这个后端的锁超时和死锁分类就不存在。
+
+### 4. 不编任何后端：能构建，所有 URL 在启动时失败
+
+一个后端都不开也能编译：中间 crate、docs.rs 和 `cargo publish` 的校验构建都不带后端编译 `aster_forge_db`，所以没有 `compile_error!`。URL 写的后端没编进来时，`DatabaseConfig::validate()` 返回不重试的 `DbError::BackendNotCompiled { backend, feature }`，写明要开启的 feature。它在配置加载时执行（`aster_forge_config` 也会调用），`Database::open` 在连接前还会再执行一次。这是规则 4 在后端上的同一形态。
+
+### 5. 已知上游限制：sea-orm-migration 的默认 feature
+
+sea-orm-migration 2.0.4 依赖 sea-orm 时没有写 `default-features = false`。所以任何带 `aster_forge_db_migration` 的构建都会带上 sea-orm 的默认 feature（`with-json`、`with-uuid`、`with-time`、`with-rust_decimal`、`stream`、`sqlite-use-returning-for-3_35`）和 `schema-sync`（sea-schema）。实测代价是多 14 个 crate、每个二进制大 0.18 到 0.39 MB。Forge 不打补丁：`[patch]` 只对根 workspace 生效，Forge 的测试会和产品构建不一致。会改变行为的部分是 SQLite 的 `RETURNING`，已经由 `aster_forge_db` 的 `sqlite` feature 显式开启，不再取决于是否链接 migration。
+
+### 测试集
+
+`aster_forge_db` 和 `aster_forge_db_migration` 为每种后端单独、以及不带后端各声明一个测试集（RFC 0002）。每个都有一个隔离 consumer 构建，workspace 内的 feature 合并因此掩盖不了缺失的 feature；另外在 workspace 内跑测试和 Clippy。一个 fixture 构建固定 `links` 检查的两个方向。领域 crate 在 dev-dependencies 里选后端，它们的测试集不变。
+
+### 产品接入
+
+| 产品 | 需要改的地方 |
+| --- | --- |
+| AsterDrive | 在 `aster_forge_db_migration` 上选一次后端（用默认 feature，或 `features = ["sqlite", "postgres", "mysql"]`），`aster_forge_db` 上不另选后端。从自己的 sea-orm 和迁移 crate 的 sea-orm-migration 中删掉 `sqlx-mysql`、`sqlx-postgres`、`sqlx-sqlite`。Drive 发布三种后端期间，它依赖驱动的代码（只针对 SQLite 的 CLI 和 migration）照常编译 |
+| AsterYggdrasil | 同上：从 workspace 的 sea-orm 和 `aster_yggdrasil_migration` 的 sea-orm-migration 中删掉 `sqlx-*`，在 `aster_forge_db_migration` 上选后端 |
+| AsterACME | 不用改：它不依赖 `aster_forge_db`。将来如果要用数据库存状态，只选用到的后端，例如 `default-features = false, features = ["sqlite"]` |
+
+产品是否发布单一后端的构建，由各产品自己决定，不在本 RFC 范围内。
+
+### 不采用的方案
+
+| 方案 | 不采用的原因 |
+| --- | --- |
+| 沿用 sea-orm 的名字（`sqlx-sqlite`、`sqlx-postgres`、`sqlx-mysql`） | 它们指向 sqlx 这个实现细节，还暗示提供 sqlx 的整套 feature |
+| 默认不带任何后端 | 现有产品升级就会坏；默认三种全开最安全，小程序自己关掉 |
+| 不带后端时 `compile_error!` | 每个中间 crate、docs.rs 和 `cargo publish` 的校验构建都得替产品选一个后端 |
+| db 和 db_migration 不一致时在运行时检查 | 编译错误更强（按执行层级排序），代价只是一个 `links` 键和一个 build script |
+| 用 `[patch]` 去掉 sea-orm-migration 的默认 feature | 只对 Forge 的 workspace 生效，测试会和产品构建不一致 |
 
 ## 产品接入
 

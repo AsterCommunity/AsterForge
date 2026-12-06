@@ -118,8 +118,8 @@ Feature 边界要保持显式。默认 feature 只应该带最小可用内核，
 | `aster_forge_audit` | 无 | `store`, `migrations` | lifecycle 默认不依赖 DB；`store` 是 audit log 表的 store 和 buffered writer，`migrations` 是它的迁移集合（给跑迁移的 crate）。`audit_logs -> mail_outbox` 这类 shutdown 顺序由构造函数参数显式传入。 |
 | `aster_forge_cache` | `memory` | `redis`, `runtime-component` | Redis 后端显式启用；runtime health component 单独启用。 |
 | `aster_forge_config` | 无 | `redis-pubsub`, `store`, `migrations`, `openapi` | 配置 reload 通知后端单独启用；`store` 是 `aster_forge_system_config` 表和 `SystemConfigStore`，`migrations` 加上它的 migration 集合。 |
-| `aster_forge_db` | `rustls-aws-lc-rs`（数据库 TLS） | `rustls-ring`、`native-tls` | 连接、transaction、pagination 等基础能力默认可用；产品在这里选一次数据库 TLS 后端。Forge 表都在它们的领域 crate。 |
-| `aster_forge_db_migration` | `rustls-aws-lc-rs`（转发给 `aster_forge_db`） | `rustls-ring`、`native-tls` | Forge 领域迁移的执行器（`run_product_migrations`、独立历史表）、migration 锁、DDL 和导入机制、跨数据库 index/search helper、主键和 UTC/JSON column builder；不拥有任何表。产品保留 migration list 和历史兼容策略。 |
+| `aster_forge_db` | `sqlite`、`postgres`、`mysql`（数据库后端），`rustls-aws-lc-rs`（数据库 TLS） | `rustls-ring`、`native-tls` | 连接、transaction、pagination 等基础能力默认可用；产品在这里选一次数据库 TLS 后端，不依赖 `aster_forge_db_migration` 时也在这里选后端（#293）。Forge 表都在它们的领域 crate。 |
+| `aster_forge_db_migration` | `sqlite`、`postgres`、`mysql`，`rustls-aws-lc-rs`（都转发给 `aster_forge_db`） | `rustls-ring`、`native-tls` | 依赖它的产品在这里选一次数据库后端，只在 `aster_forge_db` 上开的后端会编译失败（#293）。Forge 领域迁移的执行器（`run_product_migrations`、独立历史表）、migration 锁、DDL 和导入机制、跨数据库 index/search helper、主键和 UTC/JSON column builder；不拥有任何表。产品保留 migration list 和历史兼容策略。 |
 | `aster_forge_mail` | `rustls`（SMTP） | `store`, `migrations`, `runtime-component`, `openapi` | sender/template 默认可用；`store` 是 `aster_forge_mail_outbox` 表和 `MailOutboxStore`，`migrations` 加上它的 migration 集合，runtime drain component 单独启用。 |
 | `aster_forge_metrics` | `rustls-aws-lc-rs`（仅 OTLP 启用后转发） | `backend-prometheus`, `otlp`, `runtime-health`, `allocator-metrics` | 产品显式创建 provider 并添加 reader；pull/push 可同时开启。 |
 | `aster_forge_tasks` | 无 | `runtime`, `runtime-component`, `store`, `migrations`, `openapi` | retry、dedupe、steps、spec 默认可用；worker/scheduled runtime 和 component factory 分开启用；`store` 是 `aster_forge_scheduled_tasks` 表和 `ScheduledTaskDbStore`，`migrations` 加上它的 migration 集合。 |
@@ -479,7 +479,7 @@ cargo check -p aster_forge_cache --no-default-features --features runtime-compon
 cargo check -p aster_forge_config --no-default-features --all-targets
 cargo check -p aster_forge_config --no-default-features --features redis-pubsub --all-targets
 cargo check -p aster_forge_db --no-default-features --all-targets
-cargo check -p aster_forge_db --no-default-features --features all --all-targets
+cargo check -p aster_forge_db --no-default-features --features sqlite --all-targets
 cargo check -p aster_forge_mail --no-default-features --all-targets
 cargo check -p aster_forge_mail --no-default-features --features persistence --all-targets
 cargo check -p aster_forge_mail --no-default-features --features runtime-component --all-targets

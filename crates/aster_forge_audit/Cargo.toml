@@ -107,7 +107,8 @@ uuid = { workspace = true, optional = true }
 # Tests connect in plaintext (SQLite and the test containers), so no database TLS backend;
 # `test-support` arms pause points.
 aster_forge_db = { workspace = true, features = ["test-support"] }
-aster_forge_db_migration = { workspace = true, features = ["test-support"] }
+# The backends the tests run on, selected as a product does (#293).
+aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 chrono = { workspace = true, features = ["clock"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

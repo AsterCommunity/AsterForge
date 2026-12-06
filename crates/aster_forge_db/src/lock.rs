@@ -254,5 +254,6 @@ pub fn supports_row_locks(backend: DatabaseBackend) -> bool {
     matches!(backend, DatabaseBackend::Postgres | DatabaseBackend::MySql)
 }
 
-#[cfg(test)]
+// They open SQLite databases.
+#[cfg(all(test, feature = "sqlite"))]
 mod tests;

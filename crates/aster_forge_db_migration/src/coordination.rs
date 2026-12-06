@@ -1,11 +1,17 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 
 use sea_orm_migration::sea_orm::{
-    ConnectionTrait, DatabaseConnection, DatabaseExecutor, DatabaseTransaction, DbBackend, DbErr,
-    RuntimeErr, SqliteTransactionMode, Statement, TransactionOptions, TransactionTrait,
+    DatabaseConnection, DatabaseExecutor, DatabaseTransaction, DbBackend, DbErr,
+    SqliteTransactionMode, TransactionOptions, TransactionTrait,
 };
+
+// The network backends' lock sessions need their drivers (#293); a backend this build does not
+// compile is refused below like an unsupported one.
+#[cfg(feature = "mysql")]
+mod mysql;
+#[cfg(feature = "postgres")]
+mod postgres;
 
 const DEFAULT_MYSQL_LOCK_TIMEOUT_SECONDS: u64 = 300;
 const MYSQL_LOCK_NAME_MAX_BYTES: usize = 64;
@@ -123,12 +129,16 @@ where
 {
     options.validate()?;
     match database.get_database_backend() {
-        DbBackend::Postgres => run_postgres_migration(database, options, operation).await,
+        #[cfg(feature = "postgres")]
+        DbBackend::Postgres => postgres::run_migration(database, options, operation).await,
         DbBackend::Sqlite => run_transactional_migration(database, operation).await,
-        DbBackend::MySql => run_mysql_migration(database, options, operation).await,
-        _ => Err(DbErr::Custom(
-            "unsupported database backend for migration coordination".to_string(),
-        )),
+        #[cfg(feature = "mysql")]
+        DbBackend::MySql => mysql::run_migration(database, options, operation).await,
+        backend => Err(DbErr::Custom(format!(
+            "unsupported database backend for migration coordination: {backend:?} (a backend \
+             this build does not compile is unsupported; see aster_forge_db_migration's \
+             `sqlite`, `postgres` and `mysql` features)"
+        ))),
     }
 }
 
@@ -161,197 +171,6 @@ where
         }
         Err(error) => rollback_preserving_error(transaction, error).await,
     }
-}
-
-async fn run_postgres_migration<T, F>(
-    database: &DatabaseConnection,
-    options: &MigrationLockOptions,
-    operation: F,
-) -> Result<T, DbErr>
-where
-    F: for<'a> FnOnce(DatabaseExecutor<'a>) -> MigrationFuture<'a, T>,
-{
-    let source_pool = database.get_postgres_connection_pool();
-    let connect_options = source_pool.connect_options();
-    let pool = source_pool
-        .options()
-        .clone()
-        .max_connections(1)
-        .min_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .test_before_acquire(false)
-        .before_acquire(|_, _| Box::pin(async { Ok(true) }))
-        .after_release(|_, _| Box::pin(async { Ok(true) }))
-        .connect_with((*connect_options).clone())
-        .await
-        .map_err(|error| DbErr::Conn(RuntimeErr::SqlxError(Arc::new(error))))?;
-    let dedicated: DatabaseConnection = pool.into();
-    // Blocking pg_advisory_lock, even in autocommit, retains a statement
-    // snapshot while waiting. CONCURRENTLY may wait for that snapshot, forming
-    // a cycle with the lock holder. Each try statement ends its transaction.
-    loop {
-        let row = dedicated
-            .query_one_raw(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT pg_try_advisory_lock($1)",
-                [options.postgres_advisory_key.into()],
-            ))
-            .await?
-            .ok_or_else(|| DbErr::Custom("migration lock query returned no row".into()))?;
-        if row.try_get_by_index::<bool>(0)? {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    let result = if options.postgres_transaction {
-        run_transactional_migration(&dedicated, operation).await
-    } else {
-        operation((&dedicated).into()).await
-    };
-    // Explicit close releases the session lock on success/error. Cancellation
-    // drops the private pool as well; this session never returns to the writer pool.
-    if let Err(close_error) = dedicated.close().await {
-        tracing::warn!(%close_error, "failed to close dedicated PostgreSQL migration connection");
-    }
-    result
-}
-
-async fn run_mysql_migration<T, F>(
-    database: &DatabaseConnection,
-    options: &MigrationLockOptions,
-    operation: F,
-) -> Result<T, DbErr>
-where
-    F: for<'a> FnOnce(DatabaseExecutor<'a>) -> MigrationFuture<'a, T>,
-{
-    let dedicated_database = create_mysql_migration_connection(database).await?;
-    acquire_mysql_lock(&dedicated_database, options).await?;
-    let operation_result = operation((&dedicated_database).into()).await;
-    let release_result = release_mysql_lock(&dedicated_database, options).await;
-
-    let result = match (operation_result, release_result) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(_), Err(release_error)) => Err(release_error),
-        (Err(operation_error), Err(release_error)) => Err(DbErr::Custom(format!(
-            "migration operation failed: {operation_error}; additionally failed to release \
-             the MySQL migration lock: {release_error}"
-        ))),
-    };
-
-    if let Err(close_error) = dedicated_database.close().await {
-        tracing::warn!(%close_error, "failed to close dedicated MySQL migration connection");
-    }
-    result
-}
-
-async fn create_mysql_migration_connection(
-    database: &DatabaseConnection,
-) -> Result<DatabaseConnection, DbErr> {
-    let source_pool = database.get_mysql_connection_pool();
-    let connect_options = source_pool.connect_options();
-    let dedicated_pool = source_pool
-        .options()
-        .clone()
-        .max_connections(1)
-        .min_connections(1)
-        .idle_timeout(None)
-        .max_lifetime(None)
-        .test_before_acquire(false)
-        .before_acquire(|_, _| Box::pin(async { Ok(true) }))
-        .after_release(|_, _| Box::pin(async { Ok(true) }))
-        .connect_with((*connect_options).clone())
-        .await
-        .map_err(|error| DbErr::Conn(RuntimeErr::SqlxError(Arc::new(error))))?;
-    Ok(dedicated_pool.into())
-}
-
-async fn acquire_mysql_lock(
-    connection: &DatabaseConnection,
-    options: &MigrationLockOptions,
-) -> Result<(), DbErr> {
-    let timeout = i64::try_from(options.mysql_timeout_seconds).map_err(|_| {
-        DbErr::Custom("MySQL migration lock timeout exceeds signed 64-bit range".to_string())
-    })?;
-    let acquired = mysql_lock_query_result(
-        connection,
-        "SELECT GET_LOCK(?, ?)",
-        [options.namespace.clone().into(), timeout.into()],
-        "acquire",
-    )
-    .await?;
-    if acquired {
-        Ok(())
-    } else {
-        Err(DbErr::Custom(format!(
-            "timed out after {} seconds waiting for MySQL migration lock '{}'",
-            options.mysql_timeout_seconds, options.namespace
-        )))
-    }
-}
-
-async fn release_mysql_lock(
-    connection: &DatabaseConnection,
-    options: &MigrationLockOptions,
-) -> Result<(), DbErr> {
-    let released = mysql_lock_query_result(
-        connection,
-        "SELECT RELEASE_LOCK(?)",
-        [options.namespace.clone().into()],
-        "release",
-    )
-    .await?;
-    if released {
-        Ok(())
-    } else {
-        Err(DbErr::Custom(format!(
-            "MySQL migration lock '{}' was not owned by the migration connection",
-            options.namespace
-        )))
-    }
-}
-
-async fn mysql_lock_query_result<C, const N: usize>(
-    connection: &C,
-    sql: &str,
-    values: [sea_orm_migration::sea_orm::Value; N],
-    operation: &str,
-) -> Result<bool, DbErr>
-where
-    C: ConnectionTrait,
-{
-    let row = connection
-        .query_one_raw(Statement::from_sql_and_values(
-            DbBackend::MySql,
-            sql,
-            values,
-        ))
-        .await?
-        .ok_or_else(|| {
-            DbErr::Custom(format!(
-                "MySQL migration lock {operation} query returned no rows"
-            ))
-        })?;
-
-    if let Ok(value) = row.try_get_by_index::<Option<i64>>(0) {
-        return value.map(|value| value == 1).ok_or_else(|| {
-            DbErr::Custom(format!(
-                "MySQL migration lock {operation} query returned NULL"
-            ))
-        });
-    }
-    if let Ok(value) = row.try_get_by_index::<Option<i32>>(0) {
-        return value.map(|value| value == 1).ok_or_else(|| {
-            DbErr::Custom(format!(
-                "MySQL migration lock {operation} query returned NULL"
-            ))
-        });
-    }
-
-    Err(DbErr::Custom(format!(
-        "failed to decode MySQL migration lock {operation} result"
-    )))
 }
 
 async fn rollback_preserving_error<T>(

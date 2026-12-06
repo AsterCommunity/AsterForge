@@ -143,6 +143,8 @@ async fn unsupported_scheme_never_returns_credentials() {
     }
 }
 
+// Against an unreachable PostgreSQL server.
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn retry_diagnostics_redact_separated_credentials() {
     let logs = aster_forge_test::logs::CapturedLogs::default();

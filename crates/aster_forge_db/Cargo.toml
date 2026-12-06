@@ -11,6 +11,10 @@ readme = "README.md"
 keywords = ["database", "sea-orm", "sql", "orm"]
 categories = ["database"]
 publish = true
+# Not a native library: the key carries the compiled database backends to
+# aster_forge_db_migration's build script (`DEP_ASTER_FORGE_DB_BACKENDS`), which refuses a build
+# where it lacks one of them (#293).
+links = "aster_forge_db"
 
 [package.metadata.aster-forge]
 layer = "L0"
@@ -41,7 +45,8 @@ script = "scripts/test-http-crypto-features.py"
 toolchain = "msrv"
 
 # TLS backend selection (#166): both together are a compile error; native-tls builds; no backend
-# builds (RFC 0001 OQ1: the product may leave the db TLS choice off).
+# builds (RFC 0001 OQ1: the product may leave the db TLS choice off). TLS reaches sqlx only
+# through a network backend, so these sets keep all three database backends.
 [[package.metadata.aster-forge.test]]
 name = "tls-two-rejected"
 no-default-features = true
@@ -51,19 +56,72 @@ expect = "compile-error"
 [[package.metadata.aster-forge.test]]
 name = "tls-rustls-ring"
 no-default-features = true
-features = ["rustls-ring", "test-support"]
+features = ["sqlite", "postgres", "mysql", "rustls-ring", "test-support"]
 checks = ["test", "clippy"]
 
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
 no-default-features = true
-features = ["native-tls", "test-support"]
+features = ["sqlite", "postgres", "mysql", "native-tls", "test-support"]
 checks = ["clippy"]
 
 [[package.metadata.aster-forge.test]]
 name = "tls-none"
 no-default-features = true
+features = ["sqlite", "postgres", "mysql"]
 checks = ["test", "clippy"]
+
+# Database backends (#293): each alone, and none, runs the tests its build has (SQLite's suite
+# with `sqlite`; the backend-free unit tests, and the refusal of every other URL, otherwise) and
+# Clippy; the network backends with TLS here and without TLS in the isolated builds below. No
+# backend builds, and every URL fails validation with `BackendNotCompiled`.
+[[package.metadata.aster-forge.test]]
+name = "backend-sqlite"
+no-default-features = true
+features = ["sqlite", "test-support"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "backend-postgres"
+no-default-features = true
+features = ["postgres", "rustls-aws-lc-rs", "test-support"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "backend-mysql"
+no-default-features = true
+features = ["mysql", "rustls-aws-lc-rs", "test-support"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "backend-none"
+no-default-features = true
+checks = ["test", "clippy"]
+
+# The same selections as a product builds them, outside the workspace, so no dev-dependency or
+# other member can supply a missing feature.
+[[package.metadata.aster-forge.test]]
+name = "backend-sqlite-isolated"
+no-default-features = true
+features = ["sqlite"]
+isolated = true
+
+[[package.metadata.aster-forge.test]]
+name = "backend-postgres-isolated"
+no-default-features = true
+features = ["postgres"]
+isolated = true
+
+[[package.metadata.aster-forge.test]]
+name = "backend-mysql-isolated"
+no-default-features = true
+features = ["mysql"]
+isolated = true
+
+[[package.metadata.aster-forge.test]]
+name = "backend-none-isolated"
+no-default-features = true
+isolated = true
 
 # The bind-parameter limits against real servers: exactly the limit binds, one value more is
 # refused (`bind_limit`).
@@ -94,14 +152,11 @@ aster_forge_utils = { workspace = true }
 async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 # sea-orm's tokio runtime without TLS in every build, so a build without a TLS backend still
-# connects in plaintext (RFC 0003 rule 4); the TLS backend comes from the features below.
-# `sqlite-use-returning-for-3_35`: SQLite inserts and `ActiveModel::update` use `RETURNING` in
-# every build (#293). sea-orm-migration turns it on through sea-orm's default features, so a
-# build with migrations always had it; naming it here makes a build without them take the same
-# path.
-sea-orm = { workspace = true, features = ["runtime-tokio", "sqlite-use-returning-for-3_35"] }
+# connects in plaintext (RFC 0003 rule 4); the backends and the TLS backend come from the
+# features below.
+sea-orm = { workspace = true, features = ["runtime-tokio"] }
 serde.workspace = true
-# Only for its TLS backend features (see `rustls-aws-lc-rs`).
+# Only for its TLS backend features (see `rustls-aws-lc-rs`), with a network backend.
 sqlx = { workspace = true, optional = true }
 # `TlsNotCompiled` in every build; a provider only through the rustls features.
 aster_forge_tls.workspace = true
@@ -112,10 +167,24 @@ tracing.workspace = true
 uuid.workspace = true
 
 [features]
-# rustls with aws-lc-rs, the recommended backend.
-default = ["rustls-aws-lc-rs"]
+# Every database backend, and rustls with aws-lc-rs, the recommended TLS backend.
+default = ["sqlite", "postgres", "mysql", "rustls-aws-lc-rs"]
+# The database backends this build compiles, any of the three (#293, RFC 0003 "Database
+# backends"). A product selects them once: on `aster_forge_db_migration` when it depends on it
+# (which forwards them here and refuses to build with fewer than this crate has), otherwise here.
+# Every other crate depends on this one with `default-features = false`. A URL naming a backend
+# that is not compiled fails `DatabaseConfig::validate` with `DbError::BackendNotCompiled`.
+# `mysql` is MySQL only (MariaDB is not supported, #174). The network backends enable `sqlx`,
+# which the TLS features below configure: a SQLite-only build compiles no database TLS.
+# `sqlite` also takes sea-orm's `RETURNING` path for SQLite inserts and `ActiveModel::update`:
+# sea-orm-migration turns it on through sea-orm's default features, so a build without
+# migrations gets the same SQL.
+sqlite = ["sea-orm/sqlx-sqlite", "sea-orm/sqlite-use-returning-for-3_35"]
+postgres = ["sea-orm/sqlx-postgres", "dep:sqlx"]
+mysql = ["sea-orm/sqlx-mysql", "dep:sqlx"]
 # The crate's database TLS backend: exactly one of the three, or none (#166). A product chooses it
-# once here; every other crate depends on this one with `default-features = false`. Each rustls
+# once here (or on `aster_forge_db_migration`, which forwards it); every other crate depends on
+# this one with `default-features = false`. It reaches sqlx only with a network backend. Each rustls
 # feature also chooses the product-wide crypto provider in `aster_forge_tls`. With webpki roots,
 # as sea-orm's `runtime-tokio-rustls` had (not the `-native-roots` variants, which would win under
 # feature unification).
@@ -123,10 +192,12 @@ default = ["rustls-aws-lc-rs"]
 # sqlx's ring), so the TLS backend is selected on sqlx directly next to sea-orm's TLS-free
 # `runtime-tokio`; remove when sea-orm offers provider-specific rustls runtime features (tracked
 # in #249).
-rustls-aws-lc-rs = ["dep:sqlx", "sqlx/tls-rustls-aws-lc-rs", "aster_forge_tls/aws-lc-rs"]
-rustls-ring = ["dep:sqlx", "sqlx/tls-rustls-ring-webpki", "aster_forge_tls/ring"]
-native-tls = ["sea-orm/runtime-tokio-native-tls"]
-database-container-tests = ["test-support"]
+rustls-aws-lc-rs = ["sqlx?/tls-rustls-aws-lc-rs", "aster_forge_tls/aws-lc-rs"]
+rustls-ring = ["sqlx?/tls-rustls-ring-webpki", "aster_forge_tls/ring"]
+# The same sqlx feature as sea-orm's `runtime-tokio-native-tls`, next to its `runtime-tokio`.
+native-tls = ["sqlx?/tls-native-tls"]
+# Test-only: the tests that start PostgreSQL and MySQL containers, with their drivers.
+database-container-tests = ["test-support", "postgres", "mysql"]
 # Product test support: commit failure injection (`transaction::test_support`)
 # and live `pause_point!`s with the `interleave` scenario API. Without it,
 # `pause_point!` expands to nothing.
@@ -140,6 +211,22 @@ futures.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 uuid.workspace = true
+
+# SQLite integration targets (#293).
+[[test]]
+name = "sqlite"
+path = "tests/sqlite.rs"
+required-features = ["sqlite"]
+
+[[test]]
+name = "pool_metrics"
+path = "tests/pool_metrics.rs"
+required-features = ["sqlite"]
+
+[[test]]
+name = "query_metrics"
+path = "tests/query_metrics.rs"
+required-features = ["sqlite"]
 
 [[test]]
 name = "credentialed_databases"
