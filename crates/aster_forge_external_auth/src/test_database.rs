@@ -3,15 +3,16 @@
 //! `database-container-tests`), the migrated stores, and hand-set clocks.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use aster_forge_auth::{AuthError, Clock};
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db_migration::{
     ForgeMigrations, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
 };
 use aster_forge_test::temp::{TestTempDir, sqlite_database_url};
+use aster_forge_utils::time::Clock;
+use chrono::{DateTime, Utc};
 use sea_orm::{
     ConnectOptions, ConnectionTrait as _, Database, DatabaseBackend, DatabaseConnection, Statement,
 };
@@ -281,28 +282,41 @@ pub(crate) async fn stores(
     )
 }
 
-/// A clock set by hand, in unix seconds.
-pub(crate) struct ManualClock(AtomicI64);
+/// `seconds` since the Unix epoch, which every test time here is.
+fn unix(seconds: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(seconds, 0).unwrap_or(DateTime::<Utc>::MIN_UTC)
+}
 
-impl ManualClock {
+/// A clock set by hand in whole Unix seconds, over utils' `ManualClock` (#219): the tests count
+/// seconds, the stores read microseconds.
+pub(crate) struct SecondsClock(aster_forge_utils::time::ManualClock);
+
+impl SecondsClock {
     pub(crate) fn at(seconds: i64) -> Arc<Self> {
-        Arc::new(Self(AtomicI64::new(seconds)))
+        Arc::new(Self(aster_forge_utils::time::ManualClock::new(unix(
+            seconds,
+        ))))
     }
 
     pub(crate) fn set(&self, seconds: i64) {
-        self.0.store(seconds, Ordering::SeqCst);
+        self.0.set(unix(seconds));
+    }
+
+    /// Moves the clock by `micros` microseconds, backwards for a negative value.
+    pub(crate) fn advance_micros(&self, micros: i64) {
+        self.0.advance(chrono::TimeDelta::microseconds(micros));
     }
 }
 
-impl Clock for ManualClock {
-    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
-        Ok(self.0.load(Ordering::SeqCst))
+impl Clock for SecondsClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.0.now()
     }
 }
 
-/// A clock for lock-wait tests: it reads `while_held` until [`Self::release`] and `after` from
-/// then on, so a stored time shows which side of the lock it was read on, and it counts reads made
-/// before the release.
+/// A clock for lock-wait tests, on the one `Clock` trait (#219): it reads `while_held` until
+/// [`Self::release`] and `after` (whole Unix seconds) from then on, so a stored time shows which
+/// side of the lock it was read on, and it counts reads made before the release.
 pub(crate) struct LockAwareClock {
     while_held: i64,
     after: i64,
@@ -330,12 +344,12 @@ impl LockAwareClock {
 }
 
 impl Clock for LockAwareClock {
-    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
-        if self.held.load(Ordering::SeqCst) {
+    fn now(&self) -> DateTime<Utc> {
+        unix(if self.held.load(Ordering::SeqCst) {
             self.reads_while_held.fetch_add(1, Ordering::SeqCst);
-            Ok(self.while_held)
+            self.while_held
         } else {
-            Ok(self.after)
-        }
+            self.after
+        })
     }
 }

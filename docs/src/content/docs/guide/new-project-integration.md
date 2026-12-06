@@ -277,7 +277,7 @@ pub async fn dispatch_due_with(
 ) -> Result<aster_forge_mail::DispatchStats> {
     store
         .dispatch_due(
-            &aster_forge_mail::SystemMailOutboxClock,
+            &aster_forge_utils::time::SystemClock,
             &MAIL_OUTBOX_DISPATCH_CONFIG,
             mail_sender,
             |delivery| async move {
@@ -315,8 +315,10 @@ pub async fn dispatch_due_with(
 数据库失败以这个类型交回（上例的 `Result` 依赖它）。产品其余的数据库操作仍需要 `From<DbError>`
 或 error module 里的等价映射。邮件发送失败仍然保持产品错误语义，不要包装成数据库错误。
 
-第一个参数是时钟（`MailOutboxClock`），生产传 `SystemMailOutboxClock`；测试可以传固定时钟，
-精确控制“到期”和“可接管”的时刻。
+第一个参数是 Forge 唯一的墙钟 `&dyn aster_forge_utils::time::Clock`（见
+[`aster_forge_utils` 的 time 模块](/crates/aster_forge_utils/#time)），生产传 `SystemClock`；测试传
+`ManualClock`（utils 的 `test-support` feature），精确控制“到期”和“可接管”的时刻，也可以让时钟往回走。
+部署时的时钟要求（NTP、闰秒抹平、实例间偏差）见[部署时钟](/guide/deployment-clock/)。
 
 第三个参数是投递用的 sender。发送超时只在 sender 上配置一次（`smtp_sender(provider,
 MailSendTimeout::DEFAULT)` 或自己校验的 `MailSendTimeout`）：dispatch 用它限定每次投递，并从它派生

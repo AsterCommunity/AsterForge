@@ -24,6 +24,7 @@ title: "aster_forge_utils"
 - public-site origin 列表解析和 origin/path 拼接。
 - 不可信 XML 的非递归结构校验、嵌套深度限制和 DTD/ENTITY 拒绝。
 - 指数退避的纯机械计算和随机抖动；重试条件、取消、日志与业务状态仍由调用方负责。
+- Forge 唯一的墙钟 `time::Clock`，以及 store 写入时间戳前的共享校验 `time::storable`。
 
 不适合放在这里的内容：
 
@@ -40,7 +41,12 @@ title: "aster_forge_utils"
 aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-唯一的 feature 是 `serde`：为 `reverse_dns::ReverseDns` 和 `idempotency_key::IdempotencyKey` 提供序列化，反序列化时同样校验。退避模块默认可用，使用 `rand` 生成抖动；需要可重复测试时使用
+feature：
+
+- `serde`：为 `reverse_dns::ReverseDns` 和 `idempotency_key::IdempotencyKey` 提供序列化，反序列化时同样校验。
+- `test-support`（仅测试）：`time::ManualClock`。只在 `[dev-dependencies]` 里打开，不要放进 `[dependencies]`。
+
+退避模块默认可用，使用 `rand` 生成抖动；需要可重复测试时使用
 确定性的 `apply_jitter`。
 
 ## 模块
@@ -238,6 +244,32 @@ Unicode segmentation 策略。
 `truncate_utf8_to_max_bytes` 用于保守的字节限制，例如文件名、任务展示名、外部错误摘要等。
 它不会截断到非法 UTF-8 边界。
 
+### time
+
+Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 机制都接收 `&dyn Clock`（每次调用传入）或 `Arc<dyn Clock>`（长期持有），不直接调 `Utc::now()`，测试和产品因此都能注入时间。auth（JWT、refresh、登录退避、MFA、验证 token、冷却）、cache（GCRA）、mail（`dispatch_due`）和 external_auth（身份与登录流程表）都用它；各 crate 原来的 `aster_forge_auth::Clock`、`GcraClock`、`MailOutboxClock` 已删除，没有别名。
+
+主要 API：
+
+- `trait Clock: Send + Sync { fn now(&self) -> DateTime<Utc>; }`
+- `SystemClock`：读系统时钟，生产传它。系统时间超出 chrono 范围时饱和到 `MIN_UTC`/`MAX_UTC`；早于 1970 的时间照实返回，不会像 `Utc::now()` 那样 panic。
+- `ManualClock`（`test-support`）：测试手动设置和移动的时钟，clone 之间共享时间。`new(at)`、`set(at)`、`advance(TimeDelta)`；`advance` 接受负值，用来模拟时钟往回跳。
+- `storable(at) -> Result<DateTime<Utc>, TimestampProblem>`：store 写入不是直接来自 `Clock` 的时间（产品传入的时间，或由读数推出的时间如 `now + ttl`）之前的唯一校验，所有 store 共用。
+- `stored_now(clock) -> Result<DateTime<Utc>, TimestampProblem>`：store 读时钟的唯一入口，等于对读数做 `storable`，再拒绝早于 Unix epoch 的读数（`BeforeUnixEpoch`：store 用 epoch 标记从未用过或已过期的行，TOTP 按 Unix 秒计步）。store 把问题映射成自己的 `Clock` 错误。
+- `LATEST_STORABLE`：`storable` 接受的最晚时间 `9999-12-31T23:59:59.499999Z`；由读数推出、可以封顶的时间（mail 的 claim 截止时间、retry 时间）封顶在这里。
+
+**`Clock` 的保证**（写在 trait 上，`SystemClock` 和 `ManualClock` 都遵守，产品自己的实现也必须遵守）：
+
+- 读数**截断到整微秒**，这是三个后端都能保存的精度（MySQL `datetime(6)`、PostgreSQL `timestamptz`；SQLite 会保留纳秒），写入后读回的值与写入的值相等；
+- **不返回闰秒**（chrono 的 `23:59:60`：SQLite 原样保存，PostgreSQL 存成下一秒，MySQL 拒绝）。落在闰秒内的读数停在 `23:59:59.999999`：时间仍然向前，并留在同一秒内；往回停而不是进到下一秒，读数就不会跑到它代表的时刻前面。
+- 读数**不单调**：墙钟可能往回走。它只用于要记录、要和已记录值比较的时间戳；度量耗时、超时、间隔、退避一律用单调时钟（`std::time::Instant` 或 `tokio::time`）。已存储时间戳与读数的差可能为负，必须饱和或钳制，不能交给遇到负值会 panic 或回绕的代码（`Duration::from_*`、`rand` 区间、无符号转换）。
+- store 拿到锁之后再读时钟，`now` 必须立即返回，不能等待它所服务的那次操作。
+
+`storable` 的规则：截断到微秒；闰秒拒绝（`TimestampProblem::LeapSecond`：它不是 Forge 自己的读数，store 判断不了调用方指的是哪一秒）；范围 `1000-01-01T00:00:00Z` 到 `LATEST_STORABLE`（`9999-12-31T23:59:59.499999Z`），即 [MySQL 文档写明的 `DATETIME` 范围](https://dev.mysql.com/doc/refman/8.4/en/datetime.html)（三个后端中最严格的；MySQL 8.4 实际能读回 `.999999`，但文档没有保证），也是 SQLite 文本排序正确的范围（`BeforeYear1000` / `AfterYear9999`）。store 把问题包进自己的错误（请求字段是 `InvalidEntry { field, problem }`），写入返回值。
+
+秒级的 crate 在自己的边界转换并写明：auth 的 JWT 和登录退避向下取整为整秒，MFA 的 TOTP 步数按读数的整秒计（存的时间仍是微秒），冷却的 `retry_after` 向上取整为整秒，时钟早于 Unix epoch 时 JWT 返回 `InvalidPolicy`、登录退避放行；GCRA 以整微秒计算，读数早于 epoch 或晚于约 2112 年时返回 `GcraError::ClockOutOfRange`。
+
+部署要求（NTP、闰秒抹平、实例间偏差远小于最短 TTL）见[部署时钟](/guide/deployment-clock/)。
+
 ### url
 
 主要 API：
@@ -282,6 +314,7 @@ URL 和未经 percent-encoding 的原始凭据，并通过 `url::Url::set_userna
 - HTTP range 测试要覆盖 bounded/open-ended/suffix、end 截断、空文件、零 suffix、多段请求、
   `u64` 上界和 unsatisfiable offset。
 - trusted proxy 测试要覆盖多代理链。
+- 读墙钟的 store 要有 `ManualClock` 往回走的测试：已存储时间戳与读数的差为负时不 panic、不回绕、不提前放行。
 
 ## 参考项目
 

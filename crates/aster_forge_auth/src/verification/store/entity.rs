@@ -38,9 +38,9 @@ pub(crate) struct Model {
     /// The issue's fence (32 lowercase hex).
     #[sea_orm(column_type = "String(StringLen::N(32))")]
     pub(crate) issue_id: String,
-    /// When the store issued it (whole seconds).
+    /// When the store issued it (microseconds).
     pub(crate) issued_at: DateTimeUtc,
-    /// When it stops verifying (whole seconds).
+    /// When it stops verifying (microseconds).
     pub(crate) expires_at: DateTimeUtc,
     /// When it was consumed; `None` until then.
     pub(crate) consumed_at: Option<DateTimeUtc>,

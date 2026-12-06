@@ -26,8 +26,11 @@ checks = ["test", "doctest"]
 [features]
 default = []
 serde = ["dep:serde"]
+# Test-only: `time::ManualClock`. Enable it in `[dev-dependencies]`, never in `[dependencies]`.
+test-support = []
 
 [dependencies]
+chrono = { workspace = true, features = ["std"] }
 http.workspace = true
 httpdate.workspace = true
 headers.workspace = true

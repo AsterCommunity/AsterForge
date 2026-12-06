@@ -6,8 +6,10 @@ consumer=$(mktemp -d)
 trap 'rm -rf "$consumer"' EXIT
 # Windows Cargo needs a native absolute path inside the manifest.
 auth_path="$repo_root/crates/aster_forge_auth"
+utils_path="$repo_root/crates/aster_forge_utils"
 if command -v cygpath >/dev/null; then
     auth_path=$(cygpath -am "$auth_path")
+    utils_path=$(cygpath -am "$utils_path")
 fi
 mkdir -p "$consumer/src"
 cp "$repo_root/scripts/fixtures/auth-feature-consumer.rs" "$consumer/src/main.rs"
@@ -24,6 +26,7 @@ login-backoff = ["aster_forge_auth/login-backoff"]
 credentials = ["aster_forge_auth/credentials"]
 [dependencies]
 aster_forge_auth = { path = "$auth_path", default-features = false }
+aster_forge_utils = { path = "$utils_path" }
 EOF
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$repo_root/target}"

@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use aster_forge_db::DbError;
 use aster_forge_db::lock::LockingSelect as _;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_utils::time::{Clock, TimestampProblem, storable, stored_now};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{
@@ -23,8 +24,8 @@ use super::secret::{
     hashes_match, random_hash,
 };
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
+use crate::AuthTxn;
 use crate::account::stage::{Holder, Token};
-use crate::{AuthTxn, Clock};
 
 pub(crate) mod entity;
 
@@ -34,10 +35,6 @@ use entity as token;
 /// (`com.astercosm.forge.auth/<entry>`) and [`VerificationTokenStore`]'s `ForgeStore::DOMAIN`.
 /// The MFA tables are their own domain within it (`com.astercosm.forge.auth.mfa`).
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.auth");
-
-/// The latest second every backend stores: 9999-12-31T23:59:59Z, where `MySQL`'s `datetime(6)`
-/// ends.
-pub(super) const STORED_MAX_SECS: i64 = 253_402_300_799;
 
 const LINK: &str = "link";
 const CODE: &str = "code";
@@ -271,7 +268,8 @@ pub enum CodeVerdict {
 /// mfa → cooldown → **token** → identity) inside the product's
 /// [`with_auth_transaction`](crate::with_auth_transaction) call; anonymous flows (a `flow:`
 /// subject) use it without an account. Each write locks its row first and reads the clock after
-/// the lock, so a write that waited records the time it ran at. Times are whole seconds.
+/// the lock, so a write that waited records the time it ran at. Times have microsecond precision
+/// (the shared [`aster_forge_utils::time`] check), as in the other Forge tables.
 ///
 /// It is a `ForgeStore` of the auth domain: built only from a `ForgeReady` whose verified set
 /// contains its table (`verification::migrations()` extended). The table holds at most one row
@@ -398,25 +396,15 @@ async fn lock_existing(
     Ok(row)
 }
 
-/// One clock reading in whole seconds, if the clock works and reads within what every backend
-/// stores (the epoch to [`STORED_MAX_SECS`]).
-pub(super) fn stored_now(clock: &dyn Clock) -> Option<DateTime<Utc>> {
-    let unix = clock.now_unix_seconds().ok()?;
-    if !(0..=STORED_MAX_SECS).contains(&unix) {
-        return None;
-    }
-    DateTime::from_timestamp(unix, 0)
-}
-
-/// [`stored_now`], or [`VerificationStoreError::Clock`].
+/// One reading through the shared check ([`stored_now`]), or [`VerificationStoreError::Clock`].
 fn read_clock(clock: &dyn Clock) -> Result<DateTime<Utc>> {
-    stored_now(clock).ok_or(VerificationStoreError::Clock)
+    stored_now(clock).map_err(|_| VerificationStoreError::Clock)
 }
 
 impl VerificationTokenStore {
     /// Issues a link for `purpose` and `subject`, superseding any token there. It expires at
-    /// `min(now + lifetime, lifetime's not_after)` (whole seconds, [`Lifetime::not_after`]
-    /// rounded down), with `now` read from `clock` after the row lock.
+    /// `min(now + lifetime, lifetime's not_after)` (microseconds, [`Lifetime::not_after`]
+    /// truncated to them), with `now` read from `clock` after the row lock.
     ///
     /// Mail the secret only after `with_auth_transaction` returned `Ok` (committed), keyed by
     /// the [`IssueId`].
@@ -798,26 +786,37 @@ struct Issue<'a> {
     lifetime: Lifetime,
 }
 
-/// `min(now + secs, not_after)`, `not_after` rounded down to the second.
+/// `min(now + secs, not_after)` as stored: the shared [`storable`] check truncates to
+/// microseconds. `now` is a stored reading, so `now + secs` (at most 30 days later) never
+/// overflows chrono.
 pub(super) fn expiry(now: DateTime<Utc>, lifetime: Lifetime) -> Result<DateTime<Utc>> {
     let by_ttl = now + TimeDelta::seconds(i64::from(lifetime.as_secs()));
-    let expires_at = match lifetime.cap() {
-        Some(cap) => {
-            let cap = DateTime::from_timestamp(cap.timestamp(), 0)
-                .ok_or(VerificationStoreError::Clock)?;
-            by_ttl.min(cap)
+    let expires_at = lifetime.cap().map_or(by_ttl, |cap| by_ttl.min(cap));
+    // A cap inside a leap second is the caller's time, which the store cannot place: refused
+    // like any unstorable time it is handed. A cap before the year 1000 is in the past.
+    let expires_at = match storable(expires_at) {
+        Ok(at) => at,
+        Err(TimestampProblem::LeapSecond) => {
+            return Err(invalid(
+                VerificationField::NotAfter,
+                VerificationFieldProblem::Timestamp(TimestampProblem::LeapSecond),
+            ));
         }
-        None => by_ttl,
+        Err(TimestampProblem::BeforeYear1000) => {
+            return Err(invalid(
+                VerificationField::NotAfter,
+                VerificationFieldProblem::NotInTheFuture,
+            ));
+        }
+        // After the cap: a capped expiry every backend stores is fine even when `now + ttl` is
+        // not.
+        Err(_) => return Err(VerificationStoreError::Clock),
     };
     if expires_at <= now {
         return Err(invalid(
             VerificationField::NotAfter,
             VerificationFieldProblem::NotInTheFuture,
         ));
-    }
-    // After the cap: a capped expiry every backend stores is fine even when `now + ttl` is not.
-    if expires_at.timestamp() > STORED_MAX_SECS {
-        return Err(VerificationStoreError::Clock);
     }
     Ok(expires_at)
 }

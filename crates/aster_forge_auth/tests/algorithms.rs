@@ -2,9 +2,15 @@
 //! stdlib hmac/hashlib. They pin access and refresh compatibility for all three algorithms.
 
 use aster_forge_auth::*;
+use aster_forge_utils::time::ManualClock;
 use std::sync::Arc;
 
 const NOW: i64 = 1_700_000_000;
+
+/// A clock fixed at `seconds` since the Unix epoch.
+fn fixed(seconds: i64) -> ManualClock {
+    ManualClock::new(chrono::DateTime::from_timestamp(seconds, 0).expect("in range"))
+}
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const ACCESS: &str = "eyJzdWIiOiJkYmY5YTVhYy1hMzZhLTRiZmItOGQ2NS00ZTlhODk1NGI3NDEiLCJzaWQiOiJzZXNzaW9uLTEiLCJzZXNzaW9uX3ZlcnNpb24iOjcsInRva2VuX3R5cGUiOiJhY2Nlc3MiLCJyZXN0cmljdGlvbiI6Im5vbmUiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MTcwMDAwMDA2MCwiaXNzIjoiaXNzdWVyIiwiYXVkIjoibG9jYWwtd2ViIn0";
 const REFRESH: &str = "eyJzdWIiOiJkYmY5YTVhYy1hMzZhLTRiZmItOGQ2NS00ZTlhODk1NGI3NDEiLCJzaWQiOiJzZXNzaW9uLTEiLCJzZXNzaW9uX3ZlcnNpb24iOjcsInRva2VuX3R5cGUiOiJyZWZyZXNoIiwianRpIjoicmVmcmVzaC1qdGktc2VjcmV0IiwicmVzdHJpY3Rpb24iOiJub25lIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjE3MDAwMDA2MDAsImlzcyI6Imlzc3VlciIsImF1ZCI6ImxvY2FsLXdlYiJ9";
@@ -23,12 +29,7 @@ fn policy(algorithm: JwtAlgorithm) -> JwtPolicy {
 }
 
 fn signer(key: JwtKey, policy: JwtPolicy) -> JwtSigner {
-    JwtSigner::new(
-        key,
-        policy,
-        Arc::new(FixedClock::new(NOW)),
-        Arc::new(FixedIds),
-    )
+    JwtSigner::new(key, policy, Arc::new(fixed(NOW)), Arc::new(FixedIds))
 }
 
 fn issue(signer: &JwtSigner) -> Result<AuthTokenPair> {
@@ -69,12 +70,12 @@ fn every_runtime_algorithm_preserves_wire_format_and_rejects_wrong_keys_and_algo
         let validator = JwtVerifier::new(
             JwtKey::hmac(KEY).unwrap(),
             policy.clone(),
-            Arc::new(FixedClock::new(NOW)),
+            Arc::new(fixed(NOW)),
         );
         let wrong_key = JwtVerifier::new(
             JwtKey::hmac([b'z'; 64]).unwrap(),
             policy,
-            Arc::new(FixedClock::new(NOW)),
+            Arc::new(fixed(NOW)),
         );
         for (token, payload, signature, kind) in [
             (
@@ -115,7 +116,7 @@ fn every_runtime_algorithm_preserves_wire_format_and_rejects_wrong_keys_and_algo
                     let other = JwtVerifier::new(
                         JwtKey::hmac(KEY).unwrap(),
                         self::policy(other),
-                        Arc::new(FixedClock::new(NOW)),
+                        Arc::new(fixed(NOW)),
                     );
                     assert_eq!(other.verify(token, kind), Err(AuthError::AlgorithmMismatch));
                 }
@@ -146,7 +147,7 @@ fn runtime_algorithm_enforces_its_minimum_key_size_for_both_operations() {
         let policy = policy(algorithm);
         let key = JwtKey::hmac(vec![42; minimum]).unwrap();
         let pair = issue(&signer(key.clone(), policy.clone())).unwrap();
-        let verifier = JwtVerifier::new(key, policy.clone(), Arc::new(FixedClock::new(NOW)));
+        let verifier = JwtVerifier::new(key, policy.clone(), Arc::new(fixed(NOW)));
         assert!(
             verifier
                 .verify(&pair.access_token, AuthTokenType::Access)
@@ -154,8 +155,7 @@ fn runtime_algorithm_enforces_its_minimum_key_size_for_both_operations() {
         );
         let longer = JwtKey::hmac(vec![42; minimum + 1]).unwrap();
         let longer_pair = issue(&signer(longer.clone(), policy.clone())).unwrap();
-        let longer_verifier =
-            JwtVerifier::new(longer, policy.clone(), Arc::new(FixedClock::new(NOW)));
+        let longer_verifier = JwtVerifier::new(longer, policy.clone(), Arc::new(fixed(NOW)));
         assert!(
             longer_verifier
                 .verify(&longer_pair.access_token, AuthTokenType::Access)
@@ -169,7 +169,7 @@ fn runtime_algorithm_enforces_its_minimum_key_size_for_both_operations() {
                 issue(&signer(key.clone(), policy.clone())),
                 Err(AuthError::KeyTooShort)
             );
-            let verifier = JwtVerifier::new(key, policy, Arc::new(FixedClock::new(NOW)));
+            let verifier = JwtVerifier::new(key, policy, Arc::new(fixed(NOW)));
             assert_eq!(
                 verifier.verify(&pair.access_token, AuthTokenType::Access),
                 Err(AuthError::KeyTooShort)

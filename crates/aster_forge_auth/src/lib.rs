@@ -58,6 +58,7 @@ mod ids;
 mod jwt;
 #[cfg(feature = "jwt")]
 mod refresh;
+#[cfg(feature = "jwt")]
 mod time;
 
 pub use account::{AccountId, AccountPublicId, AccountPublicIdError};
@@ -79,7 +80,6 @@ pub use refresh::{
     RefreshRotationRequest, RefreshSession, RefreshSessionStore, RefreshStoreOutcome,
     RefreshTokenService, classify_refresh,
 };
-pub use time::{Clock, FixedClock, SystemClock};
 
 #[cfg(feature = "mfa")]
 pub mod mfa;

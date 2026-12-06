@@ -7,8 +7,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use aster_forge_auth::stage::Flow;
-use aster_forge_auth::{AccountId, Clock, with_auth_transaction};
+use aster_forge_auth::{AccountId, with_auth_transaction};
 use aster_forge_db::interleave::Scenario;
+use aster_forge_utils::time::Clock;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -20,7 +21,7 @@ use super::super::flows::{
     NewLoginFlow, PendingFlow, PendingIdentity, StateHash,
 };
 use super::super::{login_flow, pending_flow};
-use crate::test_database::{Backend, LockAwareClock, ManualClock, TestDatabase, stores};
+use crate::test_database::{Backend, LockAwareClock, SecondsClock, TestDatabase, stores};
 use crate::{
     ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, IdentityNamespace,
     IdentitySubject, ProviderId,
@@ -274,7 +275,7 @@ async fn login_flows_are_bound_and_single_use(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (state, binding) = (StateHash::of("state-1"), browser());
     let expires_at = start(db, &store, &*clock, new_login(&state, &binding))
         .await
@@ -336,7 +337,7 @@ async fn login_flows_are_bound_and_single_use(backend: Backend) {
 async fn concurrent_callbacks_have_one_winner(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (_, store) = stores(&database.db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (state, binding) = (StateHash::of("raced"), browser());
     start(&database.db, &store, &*clock, new_login(&state, &binding))
         .await
@@ -385,7 +386,7 @@ async fn a_callback_reads_the_clock_after_the_lock(backend: Backend) {
     start(
         &database.db,
         &store,
-        &*ManualClock::at(T0),
+        &*SecondsClock::at(T0),
         new_login(&state, &binding),
     )
     .await
@@ -429,7 +430,7 @@ async fn a_consumption_rolls_back_with_the_transaction(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (state, binding) = (StateHash::of("rolled"), browser());
     start(db, &store, &*clock, new_login(&state, &binding))
         .await
@@ -460,7 +461,7 @@ async fn login_expiry_has_microsecond_precision(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (live, dead, binding) = (
         StateHash::of("micro-live"),
         StateHash::of("micro-dead"),
@@ -510,7 +511,7 @@ async fn a_login_insert_reads_the_clock_after_the_insert(backend: Backend) {
     let holder = scenario.spawn("holder", {
         let (store, state, binding) = (store.clone(), state.clone(), binding.clone());
         async move {
-            let clock = ManualClock::at(T0);
+            let clock = SecondsClock::at(T0);
             start_rolled_back(&holder_db, &store, &*clock, new_login(&state, &binding)).await
         }
     });
@@ -541,7 +542,7 @@ async fn a_login_insert_reads_the_clock_after_the_insert(backend: Backend) {
     let consumed = consume_login(
         &database.db,
         &store,
-        &*ManualClock::at(T0 + 60 + i64::from(LOGIN_TTL) - 1),
+        &*SecondsClock::at(T0 + 60 + i64::from(LOGIN_TTL) - 1),
         &state,
         &binding,
     )
@@ -591,7 +592,7 @@ async fn consume_on(
 async fn independent_pools_consume_once(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (_, store) = stores(&database.db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (state, binding) = (StateHash::of("two-pools"), browser());
     start(&database.db, &store, &*clock, new_login(&state, &binding))
         .await
@@ -673,7 +674,7 @@ async fn pending_flows_follow_their_browser(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (flow, created) = pending_flow(db, &store, &*clock, "pending-1").await;
     assert_eq!(created.binding, browser());
     assert_eq!(created.provider, GITHUB);
@@ -758,12 +759,14 @@ async fn pending_flows_follow_their_browser(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A pending flow is live until one second before `expires_at` and dead at it; eight concurrent
-/// consumptions of a live one have exactly one winner.
+/// A pending flow is live until one second before `expires_at` and dead at it; one microsecond
+/// before it is live too, now that readings carry microseconds (#219), and a clock stepped back
+/// an hour after the insert keeps it live (no wrap, no panic); eight concurrent consumptions of
+/// a live one have exactly one winner.
 async fn pending_flows_expire_and_are_consumed_once(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (_, store) = stores(&database.db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (expiring, _) = pending_flow(&database.db, &store, &*clock, "expiring").await;
     let (raced, _) = pending_flow(&database.db, &store, &*clock, "raced").await;
     let expires = T0 + i64::from(PENDING_TTL);
@@ -773,7 +776,22 @@ async fn pending_flows_expire_and_are_consumed_once(backend: Backend) {
             .await
             .is_some()
     );
+    clock.set(T0 - 3_600);
+    assert!(
+        lock_pending(&database.db, &store, &*clock, &expiring, &browser())
+            .await
+            .is_some(),
+        "an hour behind: still live"
+    );
     clock.set(expires);
+    clock.advance_micros(-1);
+    assert!(
+        lock_pending(&database.db, &store, &*clock, &expiring, &browser())
+            .await
+            .is_some(),
+        "one microsecond before expires_at"
+    );
+    clock.advance_micros(1);
     assert_eq!(
         consume_pending(&database.db, &store, &*clock, &expiring, &browser())
             .await
@@ -815,7 +833,7 @@ async fn pending_expiry_has_microsecond_precision(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (live, _) = pending_flow(db, &store, &*clock, "micro-live").await;
     let (dead, _) = pending_flow(db, &store, &*clock, "micro-dead").await;
     let reading = T0 + 60;
@@ -842,7 +860,7 @@ async fn pending_expiry_has_microsecond_precision(backend: Backend) {
 async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (_, store) = stores(&database.db).await;
-    let origin = consumed_origin(&database.db, &store, &*ManualClock::at(T0), "origin").await;
+    let origin = consumed_origin(&database.db, &store, &*SecondsClock::at(T0), "origin").await;
     let flow = FlowHash::of("contended-pending");
     let mut connections = database.racing_connections(2).await;
     let (waiter_db, holder_db) = (
@@ -854,7 +872,7 @@ async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
     let holder = scenario.spawn("holder", {
         let (store, origin, flow) = (store.clone(), origin.clone(), flow.clone());
         async move {
-            let clock = ManualClock::at(T0);
+            let clock = SecondsClock::at(T0);
             insert_pending(&holder_db, &store, &*clock, &origin, &flow, true).await
         }
     });
@@ -887,7 +905,7 @@ async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
         lock_pending(
             &database.db,
             &store,
-            &*ManualClock::at(T0 + 60 + i64::from(PENDING_TTL) - 1),
+            &*SecondsClock::at(T0 + 60 + i64::from(PENDING_TTL) - 1),
             &flow,
             &browser(),
         )
@@ -905,7 +923,7 @@ async fn stored_offers_fail_closed(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (flow, _) = pending_flow(db, &store, &*clock, "tampered").await;
     for (basis, email) in [
         ("magic", "NULL"),
@@ -940,7 +958,7 @@ async fn delete_expired_honours_the_limit(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     for index in 0..3 {
         let (state, binding) = (StateHash::of(&format!("old-{index}")), browser());
         start(db, &store, &*clock, new_login(&state, &binding))
@@ -987,7 +1005,7 @@ async fn a_failed_pending_read_keeps_the_login_cleanup(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     for index in 0..2 {
         let (state, binding) = (StateHash::of(&format!("stale-{index}")), browser());
         start(db, &store, &*clock, new_login(&state, &binding))
@@ -1012,7 +1030,7 @@ async fn values_are_refused_before_writing(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (state, binding) = (StateHash::of("refused"), browser());
     let long_nonce = "n".repeat(513);
     let long_uri = format!("https://{}", "u".repeat(2041));
@@ -1077,16 +1095,16 @@ async fn values_are_refused_before_writing(backend: Backend) {
     database.cleanup().await;
 }
 
-/// An expiry past 9999-12-31 is found only after the insert (the clock is read after it), so it
-/// is [`ExternalAuthStoreError::Clock`], never `InvalidEntry` (which promises nothing was
-/// written). Through `with_auth_transaction` the insert rolls back, for login and pending flows
-/// alike; a caller that swallows the error and commits keeps a row dated at the epoch, which no
-/// step takes and the cleanup removes.
+/// An expiry past `LATEST_STORABLE` is found only after the insert (the clock is read after
+/// it), so it is [`ExternalAuthStoreError::Clock`], never `InvalidEntry` (which promises nothing
+/// was written). Through `with_auth_transaction` the insert rolls back, for login and pending
+/// flows alike; a caller that swallows the error and commits keeps a row dated at the epoch,
+/// which no step takes and the cleanup removes.
 async fn an_expiry_past_the_stored_range_fails_after_the_insert(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (_, store) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let binding = browser();
     let origin = consumed_origin(db, &store, &*clock, "late-origin").await;
     let (logins, pendings) = (count(db, LOGIN_TABLE).await, count(db, PENDING_TABLE).await);
@@ -1154,24 +1172,35 @@ async fn an_expiry_past_the_stored_range_fails_after_the_insert(backend: Backend
     database.cleanup().await;
 }
 
-/// Stored times are truncated to microseconds and kept between the epoch and
-/// 9999-12-31T23:59:59.999999Z.
+/// Stored times are readings through the shared check (#219): microseconds, between the epoch
+/// and `LATEST_STORABLE` (9999-12-31T23:59:59.499999Z); a time derived from a reading past that
+/// is refused.
 #[test]
 fn stored_times_are_microseconds() {
-    let stored = |seconds, nanos| {
-        super::super::stored_timestamp(DateTime::from_timestamp(seconds, nanos).expect("time"))
-    };
+    use aster_forge_utils::time::{LATEST_STORABLE, ManualClock};
+    let read = |at: DateTime<Utc>| super::super::read_clock(&ManualClock::new(at)).ok();
+    let time = |seconds, nanos| DateTime::from_timestamp(seconds, nanos).expect("time");
+    assert_eq!(read(time(T0, 123_456_789)), Some(time(T0, 123_456_000)));
+    assert_eq!(read(DateTime::UNIX_EPOCH), Some(DateTime::UNIX_EPOCH));
+    assert_eq!(read(time(-1, 999_999_999)), None, "before the epoch");
+    assert_eq!(read(LATEST_STORABLE), Some(LATEST_STORABLE));
     assert_eq!(
-        stored(T0, 123_456_789),
-        DateTime::from_timestamp(T0, 123_456_000)
+        read(LATEST_STORABLE + chrono::TimeDelta::microseconds(1)),
+        None,
+        "after the last stored time"
     );
-    assert_eq!(stored(0, 0), Some(DateTime::UNIX_EPOCH));
-    assert_eq!(stored(-1, 999_999_999), None, "before the epoch");
+    let second = TimeDelta::seconds(1);
     assert_eq!(
-        stored(253_402_300_799, 999_999_999),
-        DateTime::from_timestamp(253_402_300_799, 999_999_000)
+        super::super::stored_after(LATEST_STORABLE - second, second),
+        Some(LATEST_STORABLE)
     );
-    assert_eq!(stored(253_402_300_800, 0), None, "after 9999-12-31");
+    assert_eq!(
+        super::super::stored_after(
+            LATEST_STORABLE - second,
+            second + TimeDelta::microseconds(1)
+        ),
+        None
+    );
 }
 
 /// The hashes are SHA-256 in lowercase hex, never the secret itself.

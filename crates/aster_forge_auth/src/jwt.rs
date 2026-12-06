@@ -1,10 +1,9 @@
 //! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
-use crate::{
-    AccountPublicId, AuthError, Clock, IdSource, RandomIdSource, RefreshJti, Result, SessionId,
-    SystemClock,
-};
+use crate::time::unix_seconds;
+use crate::{AccountPublicId, AuthError, IdSource, RandomIdSource, RefreshJti, Result, SessionId};
 use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};
+use aster_forge_utils::time::{Clock, SystemClock};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};
@@ -328,10 +327,7 @@ impl JwtSigner {
         restriction: Restriction,
     ) -> Result<AuthTokenPair> {
         self.key.check(self.policy.algorithm)?;
-        let now = self.clock.now_unix_seconds()?;
-        if now < 0 {
-            return Err(AuthError::InvalidPolicy);
-        }
+        let now = unix_seconds(&*self.clock)?;
         let expiry = |ttl| {
             now.checked_add(i64::try_from(ttl).map_err(|_| AuthError::InvalidPolicy)?)
                 .ok_or(AuthError::InvalidPolicy)
@@ -432,10 +428,7 @@ impl JwtVerifier {
         {
             return Err(AuthError::InvalidToken);
         }
-        let now = self.clock.now_unix_seconds()?;
-        if now < 0 {
-            return Err(AuthError::InvalidPolicy);
-        }
+        let now = unix_seconds(&*self.clock)?;
         let leeway =
             i64::try_from(self.policy.leeway_secs).map_err(|_| AuthError::InvalidPolicy)?;
         // Widen arithmetic: expiry near i64::MAX cannot wrap when combined with clock skew.

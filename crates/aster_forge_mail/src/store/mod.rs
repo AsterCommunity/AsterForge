@@ -18,7 +18,8 @@ use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use chrono::{DateTime, Duration, SubsecRound, Timelike, Utc};
+use aster_forge_utils::time::{Clock, LATEST_STORABLE, TimestampProblem, storable, stored_now};
+use chrono::{DateTime, Duration, Utc};
 use sea_orm::{
     ActiveEnum, ColumnTrait, Condition, DatabaseConnection, EntityTrait, PaginatorTrait,
     QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult, sea_query::Expr,
@@ -40,15 +41,6 @@ use entity::{ActiveModel, ClaimantColumn, Column, Entity, KeyColumn, Model};
 /// (`com.astercosm.forge.mail/<entry>`) and [`MailOutboxStore`]'s `ForgeStore::DOMAIN`.
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.mail");
 
-/// The finest timestamp precision every backend stores: microseconds (`MySQL`'s `datetime(6)`,
-/// `PostgreSQL`'s `timestamptz`). `SQLite` would keep nanoseconds, so the store truncates every
-/// timestamp it writes to this, and all three backends hold, and return, the same value.
-const MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS: u16 = 6;
-/// chrono's sub-second nanoseconds start here inside a leap second (`23:59:60`).
-const LEAP_SECOND_NANOS: u32 = 1_000_000_000;
-/// The last microsecond of a second, in nanoseconds: where a clock reading inside a leap second
-/// is held.
-const LAST_MICROSECOND_NANOS: u32 = 999_999_000;
 const MAIL_OUTBOX_TO_ADDRESS_MAX_LEN: usize = 255;
 const MAIL_OUTBOX_TO_NAME_MAX_LEN: usize = 255;
 
@@ -96,30 +88,16 @@ pub enum MailOutboxStoreError {
     /// caller reused a key for two requests.
     #[error("the mail outbox idempotency key is already used by a different request")]
     IdempotencyConflict,
+    /// The dispatch clock read a time no backend stores the same way (a [`Clock`] that breaks
+    /// its contract, or a host clock outside the years 1000 to 9999). The step that read it wrote
+    /// nothing; earlier steps of the same pass (claims, deliveries, marks) stand, so a claimed
+    /// row may stay processing until it is taken over.
+    #[error("the mail outbox dispatch clock read an unstorable time")]
+    Clock(#[source] TimestampProblem),
     /// A database operation failed. The driver's text stays in the source, with Forge's
     /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
     #[error("the mail outbox database operation failed")]
     Database(#[from] DbError),
-}
-
-/// The time source of [`MailOutboxStore::dispatch_due`]: when a row is due, when a processing
-/// row may be taken over, and the timestamps the dispatch writes.
-///
-/// Every step of a dispatch pass reads it when the step runs, so it must return promptly and must
-/// not wait on the dispatch it serves.
-pub trait MailOutboxClock: Send + Sync {
-    /// The current time.
-    fn now(&self) -> DateTime<Utc>;
-}
-
-/// [`MailOutboxClock`] reading the system clock; what production passes.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemMailOutboxClock;
-
-impl MailOutboxClock for SystemMailOutboxClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
-    }
 }
 
 type Result<T> = std::result::Result<T, MailOutboxStoreError>;
@@ -342,12 +320,12 @@ pub struct MailOutboxCreate {
     pub to_name: Option<String>,
     /// Stored template payload JSON.
     pub payload_json: StoredMailPayload,
-    /// Initial next attempt timestamp. Stored at microsecond precision, the finest every backend
-    /// keeps; finer digits are truncated, the same way on every backend. A time inside a leap
-    /// second is refused ([`MailOutboxFieldProblem::LeapSecond`]).
+    /// Initial next attempt timestamp, checked by the shared [`storable`]: stored at microsecond
+    /// precision, the finest every backend keeps (finer digits are truncated, the same way on
+    /// every backend), and refused inside a leap second or outside the years 1000 to 9999
+    /// ([`MailOutboxFieldProblem::Timestamp`]).
     pub next_attempt_at: DateTime<Utc>,
-    /// Row creation/update timestamp, stored at microsecond precision and refused inside a leap
-    /// second like `next_attempt_at`.
+    /// Row creation/update timestamp, checked like `next_attempt_at`.
     pub now: DateTime<Utc>,
 }
 
@@ -363,36 +341,17 @@ impl MailOutboxCreate {
     }
 }
 
-/// `instant` as every backend stores it, truncated to microseconds; `None` inside a leap second
-/// (chrono's `23:59:60`, sub-second nanoseconds of a billion or more), which the backends store
-/// differently: `SQLite` keeps `23:59:60`, `PostgreSQL` stores the next second and `MySQL`
-/// refuses the value. No backend-independent value equals all three, so the store never writes
-/// one.
-fn stored_instant(instant: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    (instant.nanosecond() < LEAP_SECOND_NANOS)
-        .then(|| instant.trunc_subsecs(MAIL_OUTBOX_TIMESTAMP_SUBSEC_DIGITS))
-}
-
-/// A request timestamp as stored, or [`MailOutboxFieldProblem::LeapSecond`] for `field`.
+/// A request timestamp as stored, or [`MailOutboxFieldProblem::Timestamp`] for `field`.
 fn stored_request_time(field: MailOutboxField, instant: DateTime<Utc>) -> Result<DateTime<Utc>> {
-    stored_instant(instant).ok_or(MailOutboxStoreError::InvalidEntry {
+    storable(instant).map_err(|problem| MailOutboxStoreError::InvalidEntry {
         field,
-        problem: MailOutboxFieldProblem::LeapSecond,
+        problem: MailOutboxFieldProblem::Timestamp(problem),
     })
 }
 
-/// A [`MailOutboxClock`] reading as `dispatch_due` uses and writes it: truncated to microseconds,
-/// and a reading inside a leap second held at the last microsecond before it (`23:59:59.999999`).
-/// Held, not refused: the clock is the store's own time source, and failing every pass for a
-/// second would stall delivery. Held back, not rolled forward, so the pass never runs ahead of
-/// the clock and claims a row before it is due.
-fn stored_clock_reading(reading: DateTime<Utc>) -> DateTime<Utc> {
-    stored_instant(reading).unwrap_or_else(|| {
-        // chrono subtracts from a leap second as if it were the only one: `23:59:60.3` minus
-        // 0.5 s is `23:59:59.8`. Taking off everything past `LAST_MICROSECOND_NANOS` therefore
-        // lands on `23:59:59.999999`, a time outside the leap second.
-        reading - Duration::nanoseconds(i64::from(reading.nanosecond() - LAST_MICROSECOND_NANOS))
-    })
+/// A dispatch clock reading as stored ([`stored_now`]), or [`MailOutboxStoreError::Clock`].
+fn stored_clock_reading(clock: &dyn Clock) -> Result<DateTime<Utc>> {
+    stored_now(clock).map_err(MailOutboxStoreError::Clock)
 }
 
 /// A [`MailOutboxCreate`] that passed validation and holds the values the row will hold, so the
@@ -598,10 +557,11 @@ impl MailOutboxStore {
     /// the window of the claiming dispatcher's own sender (`sender.send_timeout()`), and a
     /// processing row can be taken over when `claim_stale_at <= now`: the claimant's window
     /// decides, so a dispatcher with a shorter send timeout never takes over a claim whose
-    /// longer-running delivery may still be sending. Production passes [`SystemMailOutboxClock`].
-    /// Each reading is truncated to microseconds, the precision every backend stores, and a
-    /// reading inside a leap second (`23:59:60`, which the backends store differently) is held at
-    /// `23:59:59.999999`, so the claimed row that `deliver` receives equals a fresh read of it.
+    /// longer-running delivery may still be sending. Production passes
+    /// [`SystemClock`](aster_forge_utils::time::SystemClock). A [`Clock`] reads whole
+    /// microseconds outside any leap second, the values every backend stores the same way, so the
+    /// claimed row that `deliver` receives equals a fresh read of it; a reading no backend stores
+    /// fails the step with [`MailOutboxStoreError::Clock`].
     ///
     /// Claims and marks are fenced on the row's state version, which every claim and mark moves
     /// on in the same conditional `UPDATE`:
@@ -616,10 +576,11 @@ impl MailOutboxStore {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
-    pub async fn dispatch_due<C, E, Deliver, DeliverFut, OnSent, OnSentFut, OnFailed, OnFailedFut>(
+    /// Returns an error when the database operation fails, or [`MailOutboxStoreError::Clock`]
+    /// when the clock reads a time no backend stores.
+    pub async fn dispatch_due<E, Deliver, DeliverFut, OnSent, OnSentFut, OnFailed, OnFailedFut>(
         &self,
-        clock: &C,
+        clock: &dyn Clock,
         config: &MailOutboxDispatchConfig,
         sender: &Arc<dyn MailSender>,
         mut deliver: Deliver,
@@ -627,7 +588,6 @@ impl MailOutboxStore {
         on_failed: OnFailed,
     ) -> std::result::Result<DispatchStats, E>
     where
-        C: MailOutboxClock + ?Sized,
         E: From<MailOutboxStoreError> + std::fmt::Display,
         Deliver: FnMut(MailOutboxDelivery<MailOutboxEntry>) -> DeliverFut,
         DeliverFut: Future<Output = std::result::Result<(), E>>,
@@ -639,12 +599,12 @@ impl MailOutboxStore {
         // Every timestamp the store writes is at microsecond precision and outside a leap
         // second, so the claimed row that delivery receives equals the stored row on every
         // backend.
-        let clock_now = || stored_clock_reading(clock.now());
+        let clock_now = || stored_clock_reading(clock).map_err(E::from);
         crate::dispatch_mail_outbox(
             config,
             sender,
             |batch_size| async move {
-                self.list_claimable(clock_now(), batch_size)
+                self.list_claimable(clock_now()?, batch_size)
                     .await
                     .map_err(E::from)
             },
@@ -655,17 +615,22 @@ impl MailOutboxStore {
             },
             |delivery| deliver(delivery.map(MailOutboxEntry::from)),
             |fence, _attempt| async move {
-                self.mark_sent(fence, clock_now()).await.map_err(E::from)
+                self.mark_sent(fence, clock_now()?).await.map_err(E::from)
             },
             |fence, attempt_count, retry_delay_secs, error_message| async move {
-                let now = clock_now();
-                let retry_at = now + Duration::seconds(retry_delay_secs);
+                let now = clock_now()?;
+                // The delay is the retry policy's (at most 30 minutes) or 0, so only a reading
+                // within that of the stored range's end can pass it: the retry is capped there,
+                // like a claim deadline, instead of failing the write or overflowing.
+                let retry_at = now
+                    .checked_add_signed(Duration::seconds(retry_delay_secs))
+                    .map_or(LATEST_STORABLE, |at| at.min(LATEST_STORABLE));
                 self.mark_retry(fence, attempt_count, now, retry_at, &error_message)
                     .await
                     .map_err(E::from)
             },
             |fence, attempt_count, error_message| async move {
-                self.mark_failed(fence, attempt_count, clock_now(), &error_message)
+                self.mark_failed(fence, attempt_count, clock_now()?, &error_message)
                     .await
                     .map_err(E::from)
             },
@@ -701,10 +666,10 @@ impl MailOutboxStore {
     /// from when it took effect, never from before the wait, which would end the window early
     /// and let another dispatcher take the row over while this one still sends. The window left
     /// is read from `clock` again after the commit.
-    pub(crate) async fn try_claim<C: MailOutboxClock + ?Sized>(
+    pub(crate) async fn try_claim(
         &self,
         listed: Model,
-        clock: &C,
+        clock: &dyn Clock,
         processing_stale: std::time::Duration,
     ) -> Result<Option<MailOutboxClaim<Model, ClaimFence>>> {
         let state_version = next_state_version(listed.state_version);
@@ -720,7 +685,7 @@ impl MailOutboxStore {
             if locked.is_none() {
                 return Ok(None);
             }
-            let now = stored_clock_reading(clock.now());
+            let now = stored_clock_reading(clock)?;
             let claim_stale_at = claim_deadline(now, processing_stale);
             let result = Entity::update_many()
                 .col_expr(
@@ -752,7 +717,10 @@ impl MailOutboxStore {
             return Ok(None);
         };
         aster_forge_db::pause_point!("mail_outbox_claim.committed");
-        let window_left = (claim_stale_at - stored_clock_reading(clock.now()))
+        // A clock that stepped back after the commit reads a window longer than the claim's; one
+        // that reads past the deadline leaves none. Neither panics: `to_std` refuses a negative
+        // difference, which counts as no window left.
+        let window_left = (claim_stale_at - stored_clock_reading(clock)?)
             .to_std()
             .unwrap_or_default();
         // The version matched, so every other column still holds what the listing read.
@@ -949,23 +917,18 @@ async fn already_present(
 }
 
 /// The deadline of a claim made at `now` by a dispatcher whose takeover window is
-/// `processing_stale`, stored like a clock reading ([`stored_clock_reading`]): at microsecond
-/// precision and never inside a leap second. A window reaching past the latest time every backend
-/// stores (`MySQL`'s `datetime` ends with year 9999) is capped there, which leaves the row
-/// claimed.
+/// `processing_stale`, checked by the shared [`storable`] (microseconds, never inside a leap
+/// second). A window reaching past the latest time every backend stores ([`LATEST_STORABLE`]) is
+/// capped there, which leaves the row claimed.
 fn claim_deadline(now: DateTime<Utc>, processing_stale: std::time::Duration) -> DateTime<Utc> {
-    let latest = DateTime::<Utc>::from_timestamp(LATEST_STORED_SECS, 999_999_000)
-        .unwrap_or(DateTime::<Utc>::MAX_UTC);
     Duration::from_std(processing_stale)
         .ok()
         .and_then(|window| now.checked_add_signed(window))
-        .map_or(latest, |deadline| {
-            stored_clock_reading(deadline.min(latest))
-        })
+        // `now` is a stored reading and the window is not negative, so the capped deadline is in
+        // range and outside a leap second: `storable` only truncates it.
+        .and_then(|deadline| storable(deadline.min(LATEST_STORABLE)).ok())
+        .unwrap_or(LATEST_STORABLE)
 }
-
-/// `9999-12-31T23:59:59Z`, the last second `MySQL`'s `datetime(6)` holds.
-const LATEST_STORED_SECS: i64 = 253_402_300_799;
 
 /// The rows a dispatcher may claim at `now`: due pending and retry rows, and processing rows
 /// whose claim deadline has passed. A processing row without a deadline is an imported legacy

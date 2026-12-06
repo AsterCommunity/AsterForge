@@ -19,6 +19,7 @@ use super::store::expiry;
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{VerificationField, VerificationFieldProblem};
 use crate::{AccountId, with_auth_transaction};
+use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
 
 fn invalid(
     result: Result<impl std::fmt::Debug, VerificationStoreError>,
@@ -424,11 +425,28 @@ fn expiry_is_the_earlier_of_ttl_and_not_after() {
         expiry(now, ttl.not_after(at(1_800_000_900))).expect("ttl"),
         at(1_800_000_600)
     );
-    // The cap rounds down to the second.
-    let fractional = at(1_800_000_300) + chrono::TimeDelta::milliseconds(999);
+    // The cap keeps microseconds (#219); finer digits are truncated like every stored time.
+    let fractional = at(1_800_000_300) + chrono::TimeDelta::nanoseconds(999_999_999);
     assert_eq!(
         expiry(now, ttl.not_after(fractional)).expect("cap"),
-        at(1_800_000_300)
+        at(1_800_000_300) + chrono::TimeDelta::microseconds(999_999)
+    );
+    // One microsecond after `now` is in the future; the same instant is not.
+    assert_eq!(
+        expiry(now, ttl.not_after(now + chrono::TimeDelta::microseconds(1))).expect("1 µs"),
+        now + chrono::TimeDelta::microseconds(1)
+    );
+    // A cap inside a leap second is not a time the store can place.
+    let leap = chrono::NaiveDate::from_ymd_opt(2026, 12, 31)
+        .and_then(|date| date.and_hms_nano_opt(23, 59, 59, 1_500_000_000))
+        .expect("leap second")
+        .and_utc();
+    assert_eq!(
+        invalid(expiry(at(1_798_761_000), ttl.not_after(leap))),
+        (
+            VerificationField::NotAfter,
+            VerificationFieldProblem::Timestamp(TimestampProblem::LeapSecond)
+        )
     );
     assert_eq!(
         expiry(now, ttl.not_after(at(1_800_000_001))).expect("one second"),
@@ -437,7 +455,8 @@ fn expiry_is_the_earlier_of_ttl_and_not_after() {
     for cap in [
         now,
         at(1_799_999_999),
-        now + chrono::TimeDelta::milliseconds(999),
+        now + chrono::TimeDelta::nanoseconds(999),
+        DateTime::<Utc>::MIN_UTC,
     ] {
         assert_eq!(
             invalid(expiry(now, ttl.not_after(cap))),
@@ -447,17 +466,20 @@ fn expiry_is_the_earlier_of_ttl_and_not_after() {
             )
         );
     }
-    let last = at(253_402_300_799);
+    let last = LATEST_STORABLE;
     assert!(matches!(
-        expiry(last - chrono::TimeDelta::seconds(599), ttl),
+        expiry(
+            last - chrono::TimeDelta::seconds(600) + chrono::TimeDelta::microseconds(1),
+            ttl
+        ),
         Err(VerificationStoreError::Clock)
     ));
     assert_eq!(
-        expiry(last - chrono::TimeDelta::seconds(600), ttl).expect("the last second"),
+        expiry(last - chrono::TimeDelta::seconds(600), ttl).expect("the last microsecond"),
         last
     );
     // The cap applies before the bound: a capped expiry every backend stores is accepted even
-    // when `now + ttl` is past 9999-12-31.
+    // when `now + ttl` is past `LATEST_STORABLE`.
     assert_eq!(
         expiry(last - chrono::TimeDelta::seconds(10), ttl.not_after(last)).expect("capped"),
         last

@@ -15,10 +15,9 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{
-    CacheBackend, GcraClock, GcraError, GcraFallback, GcraLimit, GcraLimitError, GcraOutcome,
-    SystemGcraClock,
-};
+use aster_forge_utils::time::{Clock, SystemClock};
+
+use crate::{CacheBackend, GcraError, GcraFallback, GcraLimit, GcraLimitError, GcraOutcome};
 
 /// A GCRA limit as configured: a burst of `burst_size` attempts, then one more every
 /// `seconds_per_request`. The same parameters drive the middleware's in-process rate limits.
@@ -258,7 +257,7 @@ impl GcraReady {
 #[derive(Clone)]
 pub struct GcraLimiter {
     cache: Arc<dyn CacheBackend>,
-    clock: Arc<dyn GcraClock>,
+    clock: Arc<dyn Clock>,
     ready: Arc<GcraReady>,
 }
 
@@ -278,7 +277,7 @@ impl GcraLimiter {
         cache.check_gcra_support(eviction).await?;
         Ok(Self {
             cache,
-            clock: Arc::new(SystemGcraClock),
+            clock: Arc::new(SystemClock),
             ready: Arc::new(GcraReady { _private: () }),
         })
     }
@@ -286,7 +285,7 @@ impl GcraLimiter {
     /// Reads time from `clock` instead of the system clock, for the memory backend and the
     /// Redis fallback's local buckets (the Redis backend always uses the server's clock).
     #[must_use]
-    pub fn with_clock(mut self, clock: Arc<dyn GcraClock>) -> Self {
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
         self.clock = clock;
         self
     }

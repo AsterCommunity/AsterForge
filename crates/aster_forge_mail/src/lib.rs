@@ -90,8 +90,8 @@ pub use sender::{
 };
 #[cfg(feature = "store")]
 pub use store::{
-    DOMAIN, MailOutboxClock, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry,
-    MailOutboxField, MailOutboxStore, MailOutboxStoreError, SystemMailOutboxClock,
+    DOMAIN, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField,
+    MailOutboxStore, MailOutboxStoreError,
 };
 pub use template::{
     MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,

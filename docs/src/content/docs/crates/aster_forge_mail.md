@@ -194,15 +194,15 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
   - 请求摘要是 SHA-256，只覆盖邮件内容：template code、收件地址、收件人名和 payload 字节，不含任何时间。它在插入时写入，此后不变，所以行被 retry 推迟 `next_attempt_at` 或发送后清空 payload 都不影响比较。编码带版本标签、字段长度前缀，由测试钉住。
   - 因此事务提交的响应丢失（连接断开，`DbError::CommitOutcomeUnknown`）后用同一个键重试是安全的：要么拿到丢失那次存下的行，要么那次什么都没写、这次入队。重试可以在之后重建请求：键和内容相同，就算 `next_attempt_at`、`now` 不同，也得到 `AlreadyPresent`，存下的行保留第一次的调度时间。重试属于产品的事务重试，因为失败的语句可能已经结束了事务。
 - 时间精度：store 写入的每个时间（`next_attempt_at`、`now`，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都先向下截断到微秒，这是三个后端都能保存的最细精度。`create_in` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都是截断后的值。
-- 闰秒：chrono 能表示闰秒（`23:59:60`），三个后端存法各不相同：SQLite 原样保留，PostgreSQL 存成下一秒，MySQL 直接拒绝写入，没有哪个值能在三个后端上都等于之后的读取结果，所以 store 从不写入闰秒。请求里的 `next_attempt_at` 或 `now` 落在闰秒内时，以 `InvalidEntry { field: NextAttemptAt / Now, problem: LeapSecond }` 拒绝，不写入任何行；`dispatch_due` 读到落在闰秒内的时钟值时不报错，而是停在闰秒前的最后一微秒（`23:59:59.999999`）：时钟是 store 自己的时间源，拒绝会让这一秒内的每轮 dispatch 都失败；往回停而不是进到下一秒，dispatch 就不会跑在时钟前面、提前 claim 还没到期的行。`SystemMailOutboxClock` 读系统时钟，本来就不会返回闰秒，只有注入的时钟可能。
+- 时间校验：请求里的 `next_attempt_at` 和 `now` 经过 utils 的共享校验 `aster_forge_utils::time::storable`（所有 store 共用一个，不再各写一份）：截断到微秒；落在闰秒内（`23:59:60`，三个后端存法各不相同：SQLite 原样保留，PostgreSQL 存成下一秒，MySQL 直接拒绝）或超出 `1000-01-01T00:00:00Z` 到 `9999-12-31T23:59:59.499999Z`（`LATEST_STORABLE`）时，以 `InvalidEntry { field: NextAttemptAt / Now, problem: Timestamp(TimestampProblem::…) }` 拒绝，不写入任何行。`dispatch_due` 的时钟读数经共享的 `aster_forge_utils::time::stored_now` 读取：`Clock` 的契约保证读数已是整微秒且不落在闰秒内（`SystemClock` 和 `ManualClock` 把闰秒停在 `23:59:59.999999`），store 不再自己钳制；落在闰秒内的读数（违反契约的自定义时钟）、早于 Unix epoch 或超出上述范围的读数让这一步以 `MailOutboxStoreError::Clock` 失败，不写入；亚微秒部分只会被截断，不会失败。claim 截止时间和 retry 时间超过 `LATEST_STORABLE` 时封顶在那里。
 - `count_active()`：统计 pending/retry row。
 - `dispatch_due(clock, config, sender, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `sender: &Arc<dyn MailSender>` 是这轮所有投递使用的 sender，它的 `send_timeout()` 限定每次投递并决定接管窗口。
-  - `clock: &impl MailOutboxClock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemMailOutboxClock`。
+  - `clock: &dyn aster_forge_utils::time::Clock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemClock`。
   - 列出、每次 claim、每次 sent/retry/failed 标记都在执行时读取它，也就是等上一步完成之后才读。claim 在一个事务里先锁住这一行（PostgreSQL / MySQL 用 `FOR UPDATE`，SQLite 由 `BEGIN IMMEDIATE` 持有写锁），拿到锁之后才读时钟：被锁等待（或等连接池）拖住的 claim，claim 时间和截止时间都从它真正生效时算，不会从等待之前算，否则窗口会提前结束，别的 dispatcher 可能在本 dispatcher 还在发送时接管这一行。
   - claim 提交后再读一次时钟，得到窗口剩余（`MailOutboxClaim::window_left` = 截止时间 − 这次读数，已过则为 0）。剩余不够一个完整的发送超时，dispatcher 就不开始 `deliver`，而是释放这次 claim、不发送：写一个立即到期的 retry 标记，`attempt_count` 不变，错误说明原因，计入 `DispatchStats::retried`。
   - 到期条件是 `next_attempt_at <= now`；claim 写入截止时间 `claim_stale_at = now + config.processing_stale(sender.send_timeout())`（认领这一行的 dispatcher 自己的窗口），processing 行在 `claim_stale_at <= now` 时可被接管；retry 时间从同一时钟算起。
-  - 测试传固定时钟即可在“恰好到期”和“恰好可接管”处做确定性断言。
+  - 测试传 `ManualClock` 即可在“恰好到期”和“恰好可接管”处做确定性断言。时钟往回走（NTP 跳变、虚拟机迁移）时，比较的都是存储的时间戳，只会推迟：retry 行不会提前 claim，processing 行不会提前被接管；`window_left` 为负时按 0 计。
 - claim 和标记以行上的 `state_version` 为 fence（#204）。每次 claim 和每次 sent/retry/failed 标记都在同一条条件 `UPDATE` 里把版本推进一格，并且只在行仍是自己读到的版本时才写：
   - claim 只在行仍可 claim、且自列出以来没被改过时成功，所以 `deliver` 和 hook 拿到的是 claim 之后的行（`Processing`、当前的 `attempt_count`），不是列出时的快照。列出之后被别的 dispatcher 处理过的行，这一轮直接跳过。
   - 标记（包括 `mark_sent` 的每次重试）只在行仍带着本次 claim 的版本时才写。claim 过期后被别的 dispatcher 接管时，旧 claim 的标记一行都不写，接管者的结果保留；这一轮把它计入 `DispatchStats::claims_lost`，不调用 `on_sent` / `on_failed`。
@@ -216,7 +216,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 ```rust
 store
     .dispatch_due(
-        &aster_forge_mail::SystemMailOutboxClock,
+        &aster_forge_utils::time::SystemClock,
         &MAIL_OUTBOX_DISPATCH_CONFIG,
         &mail_sender,
         |delivery| async move {
@@ -232,7 +232,7 @@ store
     .await
 ```
 
-错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称、`next_attempt_at`、`now`）× `MailOutboxFieldProblem`：空值、超长、落在闰秒内；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
+错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称、`next_attempt_at`、`now`）× `MailOutboxFieldProblem`：空值、超长、`Timestamp(TimestampProblem)`（闰秒或超出存储范围）；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）、`IdempotencyConflict`、`Clock(TimestampProblem)`（dispatch 时钟读数无法存储，读它的那一步什么都没写）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
 
 ## Sender
 
@@ -660,7 +660,7 @@ Forge 测试覆盖：
 - 在 SQLite、PostgreSQL 和 MySQL 上用注入时钟和两轮 dispatch 之间的 `Notify` 交接（不用 sleep）构造确定性交错：被接管的 claim 无法把行标记为 sent/retry/failed，接管者的结果保留；列出之后被别的 dispatcher 重试过的行不会从旧列表 claim，投递次数不超过 `max_attempts`；
 - `MailTemplateCode` 的边界：64 字节通过、65 字节 `TooLong`，空值、开头字符和字符集各自的问题，长度先于字符检查，serde 往返和非法输入；
 - 产品自己的 code（不在原来 8 个之内、恰好 64 字节）在 SQLite、PostgreSQL 和 MySQL 上经过入队、claim、投递原样读回，导入的旧行按原字符串读回，表外写入的非法 code 让列出以 `Database` 错误失败；
-- `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和 `datetime(6)` 范围两端的亚微秒时间）；请求里落在闰秒内的时间（闰秒的第一和最后一纳秒）以 `LeapSecond` 拒绝且不写入，闰秒前一纳秒正常存为 `23:59:59.999999`，闰秒内的时钟读数停在 `23:59:59.999999`，claim 后的行等于重新读取的行，下一秒到期的行不会被提前 claim；insert 之后的失败不会让 `create_in` 报错（暂停在 `mail_outbox_create.after_insert`，在同一事务里删掉刚写入的行，回读就会失败），返回值等于 insert 写入的行；
+- `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和存储范围两端（1000 年起、`LATEST_STORABLE` 止）的亚微秒时间）；请求里落在闰秒内的时间（闰秒的第一和最后一纳秒）以 `Timestamp(LeapSecond)` 拒绝且不写入，闰秒前一纳秒正常存为 `23:59:59.999999`，设在闰秒内的 `ManualClock` 读出 `23:59:59.999999`，claim 后的行等于重新读取的行，下一秒到期的行不会被提前 claim，返回闰秒的自定义时钟让 dispatch 以 `Clock` 失败且不写入；时钟回拨一小时时 retry 行不会提前 claim、processing 行不会提前被接管，时间再前进后两者照常恢复；insert 之后的失败不会让 `create_in` 报错（暂停在 `mail_outbox_create.after_insert`，在同一事务里删掉刚写入的行，回读就会失败），返回值等于 insert 写入的行；
 - 幂等入队（#232，三个后端）：同一请求两次是一行（发送并清空 payload 之后仍是 `AlreadyPresent`），用其他 `next_attempt_at`/`now`（早或晚 1 微秒、几分钟）重建的请求是 `AlreadyPresent`，保留第一次的调度时间；同键不同内容逐字段是 `IdempotencyConflict`，行不变；`Key`/`key`/`KEY` 是三行；暂停在 insert 之后取消 `create_in`、产品事务照常提交（响应丢失）再重试得到 `AlreadyPresent`，恰好一行；8 个连接各在自己的事务里并发提交同一请求恰好一个 `Created`（SQLite 上它们在 `BEGIN IMMEDIATE` 处排队）；`with_transaction` 里直接传事务和经 `TransactionRef` 借出各写一行，回滚没有行、提交两行、再次提交都是 `AlreadyPresent`；导入的旧行键为 `legacy:<id>`、摘要与同内容请求一致，产品已占用的 `legacy:<id>` 让导入在任何写入之前以 `Conflicts` 拒绝，旧表不加列；摘要编码由独立计算的值钉住；
 - SMTP TLS（`tests/smtp_tls.rs` 和 `sender::tests::tls_handshake`，在 `rustls-aws-lc-rs`、`rustls-ring`、`native-tls` 和不开后端四种构建下各跑一遍）：明文设置在每种构建下都能投递；不开后端时，要求 TLS 的设置（STARTTLS 和 465）在连接之前以 `Tls(TlsNotCompiled)` 失败；有后端时 STARTTLS 设置从不退回明文，服务器不提供 STARTTLS 就不发信；rustls 下不受信任的证书让握手失败，用 crate 自己的 TLS 参数加上测试根证书能完成握手并投递，全程没有人安装 provider；
 - `scripts/test-http-crypto-features.py aster_forge_mail`：每个后端单独、以及不开后端都能编译，各自只带自己的 TLS 栈（rustls 下 lettre 带 `webpki-roots`、不带 `rustls-tls`），混用后端（http rustls + mail native-tls）能编译，混用 provider 编译失败，默认构建没有 ring；

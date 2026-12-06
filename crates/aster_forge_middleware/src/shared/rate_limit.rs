@@ -287,21 +287,15 @@ mod tests {
     #[tokio::test]
     async fn governor_and_the_cache_gcra_agree_on_one_configured_limit() {
         use aster_forge_cache::{
-            CacheBackend, GcraClock, GcraFallback, GcraLimiter, MemoryCache, RedisEvictionPolicy,
+            CacheBackend, GcraFallback, GcraLimiter, MemoryCache, RedisEvictionPolicy,
         };
-        use std::sync::atomic::AtomicU64;
-        use std::time::{SystemTime, UNIX_EPOCH};
-        struct Manual(AtomicU64);
-        impl GcraClock for Manual {
-            fn now(&self) -> SystemTime {
-                UNIX_EPOCH + Duration::from_millis(self.0.load(Ordering::SeqCst))
-            }
-        }
+        use aster_forge_utils::time::ManualClock;
         let limit: GcraLimitConfig =
             serde_json::from_str(r#"{"seconds_per_request": 3, "burst_size": 2}"#).unwrap();
         let fake = FakeRelativeClock::default();
         let governor = RateLimiter::dashmap_with_clock(rate_limit_quota(limit), fake.clone());
-        let manual = std::sync::Arc::new(Manual(AtomicU64::new(1_800_000_000_000)));
+        let manual =
+            ManualClock::new(chrono::DateTime::from_timestamp_millis(1_800_000_000_000).unwrap());
         let cache: std::sync::Arc<dyn CacheBackend> = std::sync::Arc::new(MemoryCache::new(
             60,
             aster_forge_cache::CacheMetrics::disabled(),
@@ -309,12 +303,14 @@ mod tests {
         let gcra = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
             .await
             .unwrap()
-            .with_clock(manual.clone());
+            .with_clock(std::sync::Arc::new(manual.clone()));
         // Elapsed milliseconds before each attempt: the burst, the boundary of one period, and a
         // long pause that refills the whole burst.
         for step in [0, 0, 0, 2_999, 1, 0, 2_999, 1, 30_000, 0, 0, 0] {
             fake.advance(Duration::from_millis(step));
-            manual.0.fetch_add(step, Ordering::SeqCst);
+            manual.advance(chrono::TimeDelta::milliseconds(
+                i64::try_from(step).unwrap(),
+            ));
             let by_governor = governor.check_key(&"key").is_ok();
             let by_gcra = gcra
                 .acquire("key", limit, GcraFallback::Refuse)

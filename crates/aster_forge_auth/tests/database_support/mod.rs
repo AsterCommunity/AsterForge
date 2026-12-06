@@ -8,7 +8,9 @@ use aster_forge_test::temp::{TestTempDir, sqlite_database_url};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(feature = "database-container-tests")]
-use aster_forge_auth::{AuthError, Clock};
+use aster_forge_utils::time::Clock;
+#[cfg(feature = "database-container-tests")]
+use chrono::{DateTime, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection};
 #[cfg(feature = "database-container-tests")]
 use sea_orm::{ConnectionTrait as _, Statement};
@@ -196,10 +198,11 @@ pub fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-auth-test")
 }
 
-/// A store clock for lock-wait tests: it reads `while_held` until [`Self::release`] and `after`
-/// from then on, so the time a store records shows which side of the lock it read the clock on.
-/// It counts reads made before the release (a store that reads after its lock makes none while
-/// another transaction holds the lock).
+/// A store clock for lock-wait tests, on the one `Clock` trait (#219): it reads `while_held`
+/// until [`Self::release`] and `after` (whole Unix seconds) from then on, so the time a store
+/// records shows which side of the lock it read the clock on. It counts reads made before the
+/// release (a store that reads after its lock makes none while another transaction holds the
+/// lock).
 #[cfg(feature = "database-container-tests")]
 pub struct LockAwareClock {
     while_held: i64,
@@ -231,12 +234,13 @@ impl LockAwareClock {
 
 #[cfg(feature = "database-container-tests")]
 impl Clock for LockAwareClock {
-    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
-        if self.held.load(Ordering::SeqCst) {
+    fn now(&self) -> DateTime<Utc> {
+        let seconds = if self.held.load(Ordering::SeqCst) {
             self.reads_while_held.fetch_add(1, Ordering::SeqCst);
-            Ok(self.while_held)
+            self.while_held
         } else {
-            Ok(self.after)
-        }
+            self.after
+        };
+        DateTime::from_timestamp(seconds, 0).unwrap_or(DateTime::<Utc>::MIN_UTC)
     }
 }

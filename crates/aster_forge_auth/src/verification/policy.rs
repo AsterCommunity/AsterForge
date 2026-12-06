@@ -16,9 +16,9 @@ pub const MAX_CODE_ATTEMPTS: u8 = 20;
 
 /// How long a token is valid after the store issues it, in whole seconds (1 to
 /// [`MAX_LIFETIME_SECS`]), and optionally the latest expiry the caller allows
-/// ([`Self::not_after`]). The store reads its clock after its lock and stores whole seconds: a
-/// token issued at `now` expires at `min(now + secs, not_after)` (`not_after` rounded down to the
-/// second), so it is live through one second before that.
+/// ([`Self::not_after`]). The store reads its clock after its lock and stores microseconds: a
+/// token issued at `now` expires at `min(now + secs, not_after)` (`not_after` truncated to
+/// microseconds), so it is live through the microsecond before that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lifetime {
     secs: u32,

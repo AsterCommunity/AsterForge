@@ -5,12 +5,13 @@
 //! cache operations keep the same semantics as the Redis backend.
 
 use super::{
-    CacheBackend, CacheMetrics, DEFAULT_GCRA_BUCKET_CAPACITY, GcraClock, GcraError, GcraFallback,
-    GcraLimit, GcraOutcome, GcraSource, MAX_COUNTER_VALUE, Result,
+    CacheBackend, CacheMetrics, DEFAULT_GCRA_BUCKET_CAPACITY, GcraError, GcraFallback, GcraLimit,
+    GcraOutcome, GcraSource, MAX_COUNTER_VALUE, Result,
     gcra::GcraStore,
     parse_counter,
     reservation::{ReservationGuard, ReservationSet},
 };
+use aster_forge_utils::time::Clock;
 use async_trait::async_trait;
 use moka::future::Cache;
 use moka::ops::compute::{CompResult, Op};
@@ -138,7 +139,7 @@ impl MemoryCache {
         &self,
         key: &str,
         limit: GcraLimit,
-        clock: &dyn GcraClock,
+        clock: &dyn Clock,
     ) -> std::result::Result<crate::GcraDecision, GcraError> {
         self.gcra.acquire(key, limit, clock)
     }
@@ -331,7 +332,7 @@ impl CacheBackend for MemoryCache {
         _ready: &crate::GcraReady,
         key: &str,
         limit: GcraLimit,
-        clock: &dyn GcraClock,
+        clock: &dyn Clock,
         _fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError> {
         // No shared store, so the fallback never applies.
@@ -687,7 +688,7 @@ mod tests {
     #[tokio::test]
     async fn gcra_buckets_are_out_of_reach_of_the_byte_api() {
         let cache = MemoryCache::new(3_600, crate::CacheMetrics::disabled());
-        let clock = crate::gcra::tests::ManualClock::at(T0);
+        let clock = crate::gcra::tests::manual_clock(T0);
         let limit = gcra_limit(Duration::from_mins(1), 1);
         let ready = crate::GcraReady::for_tests();
         let acquire =
@@ -726,7 +727,7 @@ mod tests {
     async fn gcra_capacity_is_set_at_construction() {
         let cache = MemoryCache::new(3_600, crate::CacheMetrics::disabled())
             .with_gcra_capacity(std::num::NonZeroUsize::new(2).unwrap());
-        let clock = crate::gcra::tests::ManualClock::at(T0);
+        let clock = crate::gcra::tests::manual_clock(T0);
         let limit = gcra_limit(Duration::from_mins(1), 1);
         for key in ["a", "b"] {
             assert!(

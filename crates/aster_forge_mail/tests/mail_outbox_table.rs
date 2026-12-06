@@ -28,8 +28,10 @@
 //!   injected clock and `Notify` hand-offs between two dispatch passes, never by sleeps.
 //! - **Returned rows** (#211): what a create returns, and the claimed row delivery receives, is
 //!   the stored row, and a failure after the insert cannot report a queued mail as failed. A
-//!   timestamp inside a leap second is refused in a request and held at the second before it in
-//!   a clock reading.
+//!   timestamp inside a leap second is refused in a request, and a clock reading never falls
+//!   inside one.
+//! - **Backward clock** (#219): a dispatch clock stepping back an hour claims nothing early and
+//!   takes nothing over early; nothing panics or wraps.
 //! - **Adoption**: the legacy `mail_outbox` table imported by `legacy::import()`.
 
 mod common;
@@ -44,14 +46,15 @@ use aster_forge_db_migration::{
 };
 use aster_forge_mail::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, DOMAIN, DispatchStats,
-    MailDeliveryError, MailMessage, MailOutboxClock, MailOutboxCreate, MailOutboxCreateOutcome,
-    MailOutboxDelivery, MailOutboxDispatchConfig, MailOutboxEntry, MailOutboxField,
-    MailOutboxFieldProblem, MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore,
-    MailOutboxStoreError, MailRuntimeSettings, MailSendResult, MailSendTimeout, MailSender,
-    MailTemplateCode, MemoryMailSender, RenderedMail, StoredMailPayload, legacy, memory_sender,
-    memory_sender_ref, migrations,
+    MailDeliveryError, MailMessage, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxDelivery,
+    MailOutboxDispatchConfig, MailOutboxEntry, MailOutboxField, MailOutboxFieldProblem,
+    MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore, MailOutboxStoreError,
+    MailRuntimeSettings, MailSendResult, MailSendTimeout, MailSender, MailTemplateCode,
+    MemoryMailSender, RenderedMail, StoredMailPayload, legacy, memory_sender, memory_sender_ref,
+    migrations,
 };
 use aster_forge_utils::idempotency_key::IdempotencyKey;
+use aster_forge_utils::time::{Clock, ManualClock, SystemClock, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_mail};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -538,7 +541,7 @@ async fn the_same_request_twice_is_one_row(backend: Backend) {
     // Deliver it: the row is sent and its payload cleared; the retry still matches.
     let stats = store
         .dispatch_due(
-            &At(at(20, 0)),
+            &ManualClock::new(at(20, 0)),
             &threshold_config(),
             &memory_sender(),
             send,
@@ -843,7 +846,7 @@ async fn dispatch_marks_sent_and_retry(backend: Backend) {
     let config = threshold_config();
     let stats = store
         .dispatch_due(
-            &aster_forge_mail::SystemMailOutboxClock,
+            &SystemClock,
             &config,
             &memory_sender(),
             |delivery| async move {
@@ -897,7 +900,7 @@ async fn every_delivery_of_a_row_carries_its_message_id(backend: Backend) {
     let sender = test_sender(std::time::Duration::from_secs(15), 1);
     let stats = store
         .dispatch_due(
-            &At(due),
+            &ManualClock::new(due),
             &threshold_config(),
             &sender,
             send,
@@ -910,7 +913,7 @@ async fn every_delivery_of_a_row_carries_its_message_id(backend: Backend) {
     let retry_at = due + Duration::seconds(threshold_config().retry_policy.retry_delay_secs(1));
     let stats = store
         .dispatch_due(
-            &At(retry_at),
+            &ManualClock::new(retry_at),
             &threshold_config(),
             &sender,
             send,
@@ -961,7 +964,7 @@ async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Backend) {
     let sender = memory_sender();
     let stats = store
         .dispatch_due(
-            &At(due),
+            &ManualClock::new(due),
             &threshold_config(),
             &sender,
             |_delivery| async { Ok::<(), TestDispatchError>(()) },
@@ -1011,7 +1014,7 @@ async fn a_product_template_code_round_trips(backend: Backend) {
     let sent = std::sync::Mutex::new(Vec::new());
     let stats = store
         .dispatch_due(
-            &aster_forge_mail::SystemMailOutboxClock,
+            &SystemClock,
             &threshold_config(),
             &memory_sender(),
             |delivery| async {
@@ -1061,7 +1064,7 @@ async fn a_stored_code_breaking_the_rules_fails_the_listing(backend: Backend) {
         .expect("tamper");
     let error = store
         .dispatch_due(
-            &aster_forge_mail::SystemMailOutboxClock,
+            &SystemClock,
             &threshold_config(),
             &memory_sender(),
             send,
@@ -1092,15 +1095,6 @@ async fn stored_template_code(database: &TestDatabase, id: i64) -> String {
         .expect("row")
         .try_get_by_index(0)
         .expect("text")
-}
-
-/// A clock fixed at one instant: the tests' injected time.
-struct At(DateTime<Utc>);
-
-impl MailOutboxClock for At {
-    fn now(&self) -> DateTime<Utc> {
-        self.0
-    }
 }
 
 /// The smallest step every backend stores: a microsecond.
@@ -1222,7 +1216,7 @@ async fn claimed_through(
 ) -> usize {
     store
         .dispatch_due(
-            &At(clock),
+            &ManualClock::new(clock),
             &threshold_config(),
             sender,
             send,
@@ -1260,7 +1254,7 @@ async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
     let failed_at = due;
     let stats = store
         .dispatch_due(
-            &At(failed_at),
+            &ManualClock::new(failed_at),
             &threshold_config(),
             &memory_sender(),
             |_delivery| async { Err::<(), _>(TestDispatchError::Delivery) },
@@ -1311,7 +1305,7 @@ async fn a_processing_row_is_taken_over_exactly_when_stale(backend: Backend) {
     let (store_ref, seen_ref) = (&store, &seen);
     let stats = store
         .dispatch_due(
-            &At(claimed),
+            &ManualClock::new(claimed),
             &threshold_config(),
             &memory_sender(),
             // While this claim is still processing, a second dispatcher looks at the row.
@@ -1367,7 +1361,7 @@ async fn a_takeover_waits_for_the_claimants_own_deadline(backend: Backend) {
     let (db, short_store, short, seen_ref) = (&database.db, &short_store, &short, &seen);
     let stats = long_store
         .dispatch_due(
-            &At(claimed),
+            &ManualClock::new(claimed),
             &threshold_config(),
             &long,
             |delivery| async move {
@@ -1405,25 +1399,6 @@ async fn a_takeover_waits_for_the_claimants_own_deadline(backend: Backend) {
 
 // --- Claim time --------------------------------------------------------------------------------
 
-/// A clock the test moves while a dispatch pass is paused.
-struct Moving(std::sync::Mutex<DateTime<Utc>>);
-
-impl Moving {
-    fn new(at: DateTime<Utc>) -> Arc<Self> {
-        Arc::new(Self(std::sync::Mutex::new(at)))
-    }
-
-    fn set(&self, at: DateTime<Utc>) {
-        *self.0.lock().expect("clock") = at;
-    }
-}
-
-impl MailOutboxClock for Moving {
-    fn now(&self) -> DateTime<Utc> {
-        *self.0.lock().expect("clock")
-    }
-}
-
 /// What a paused pass's `deliver` saw: the claim time and deadline stored for its row when it
 /// started, or `None` when `deliver` never ran.
 type Delivered = Arc<std::sync::Mutex<Option<(Option<DateTime<Utc>>, Option<DateTime<Utc>>)>>>;
@@ -1434,7 +1409,7 @@ fn spawn_pass(
     scenario: &aster_forge_db::interleave::Scenario,
     store: &MailOutboxStore,
     db: &DatabaseConnection,
-    clock: &Arc<Moving>,
+    clock: &ManualClock,
     sender: &Arc<dyn MailSender>,
     delivered: &Delivered,
 ) -> aster_forge_db::interleave::ScenarioTask<Result<DispatchStats, TestDispatchError>> {
@@ -1448,7 +1423,7 @@ fn spawn_pass(
     scenario.spawn("dispatch", async move {
         store
             .dispatch_due(
-                clock.as_ref(),
+                &clock,
                 &threshold_config(),
                 &sender,
                 |delivery| {
@@ -1491,7 +1466,7 @@ async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backend: Backend
     .await
     .expect("row")
     .created();
-    let clock = Moving::new(listed_at);
+    let clock = ManualClock::new(listed_at);
     let other = database.second_connection().await;
     // `BEGIN IMMEDIATE` holds the writer lock on SQLite; the row lock elsewhere.
     let holder = transaction::begin(&other).await.expect("begin");
@@ -1558,7 +1533,7 @@ async fn a_claim_without_a_send_timeout_left_is_released_unsent(backend: Backend
     .created();
     let sender = memory_sender();
     let send_timeout = Duration::from_std(sender.send_timeout().get()).expect("a timeout");
-    let clock = Moving::new(first);
+    let clock = ManualClock::new(first);
     let scenario = aster_forge_db::interleave::Scenario::new();
     let committed = scenario.arm("mail_outbox_claim.committed").expect("arm");
 
@@ -1680,7 +1655,7 @@ async fn a_takeover_records_the_new_claimant(backend: Backend) {
     let first = async {
         first_store
             .dispatch_due(
-                &At(claimed),
+                &ManualClock::new(claimed),
                 &threshold_config(),
                 &memory_sender(),
                 |delivery| async move {
@@ -1704,7 +1679,7 @@ async fn a_takeover_records_the_new_claimant(backend: Backend) {
         first_delivering.notified().await;
         let stats = second_store
             .dispatch_due(
-                &At(takeover_at),
+                &ManualClock::new(takeover_at),
                 &threshold_config(),
                 &memory_sender(),
                 |delivery| async move {
@@ -1775,7 +1750,7 @@ async fn a_taken_over_claim_cannot_overwrite_the_takeover(backend: Backend, outc
     let first = async {
         let stats = store
             .dispatch_due(
-                &At(claimed),
+                &ManualClock::new(claimed),
                 &outcome.config(),
                 &memory_sender(),
                 |delivery| async move {
@@ -1797,7 +1772,7 @@ async fn a_taken_over_claim_cannot_overwrite_the_takeover(backend: Backend, outc
         first_delivering.notified().await;
         let stats = store
             .dispatch_due(
-                &At(takeover_at),
+                &ManualClock::new(takeover_at),
                 &threshold_config(),
                 &memory_sender(),
                 |delivery| async move {
@@ -1908,7 +1883,7 @@ async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: Backend) {
 
     let stats = store
         .dispatch_due(
-            &At(first_at),
+            &ManualClock::new(first_at),
             &config,
             &memory_sender(),
             |delivery| async {
@@ -1917,7 +1892,7 @@ async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: Backend) {
                     // earlier clock claims the contended row and fails it.
                     let second = store
                         .dispatch_due(
-                            &At(second_at),
+                            &ManualClock::new(second_at),
                             &config,
                             &memory_sender(),
                             |delivery| deliver(delivery, second_at),
@@ -1945,7 +1920,7 @@ async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: Backend) {
     // The contended row's retry is due at the first dispatcher's clock: its last attempt.
     let stats = store
         .dispatch_due(
-            &At(first_at),
+            &ManualClock::new(first_at),
             &config,
             &memory_sender(),
             |delivery| deliver(delivery, first_at),
@@ -2054,8 +2029,8 @@ async fn returned_rows_equal_a_fresh_read(backend: Backend) {
             utc("1000-01-01T00:00:00Z"),
         ),
         (
-            utc("9999-12-31T23:59:59.999999999Z"),
-            utc("9999-12-31T23:59:59.999999Z"),
+            utc("9999-12-31T23:59:59.499999999Z"),
+            utc("9999-12-31T23:59:59.499999Z"),
         ),
     ];
     let mut returned = Vec::new();
@@ -2104,7 +2079,7 @@ async fn returned_rows_equal_a_fresh_read(backend: Backend) {
     let compared = std::sync::Mutex::new(Vec::new());
     let stats = store
         .dispatch_due(
-            &At(reading),
+            &ManualClock::new(reading),
             &threshold_config(),
             &memory_sender(),
             |delivery| {
@@ -2152,7 +2127,10 @@ async fn leap_second_requests_are_refused(
         assert!(
             matches!(
                 error,
-                MailOutboxStoreError::InvalidEntry { field: f, problem: MailOutboxFieldProblem::LeapSecond }
+                MailOutboxStoreError::InvalidEntry {
+                    field: f,
+                    problem: MailOutboxFieldProblem::Timestamp(TimestampProblem::LeapSecond),
+                }
                     if f == field
             ),
             "{error:?}"
@@ -2201,9 +2179,10 @@ async fn leap_second_requests_are_refused(
 /// `next_attempt_at` or `now`, at the leap second's first and last nanosecond, is refused with
 /// `LeapSecond` before anything is written, through `create_in` in a transaction of its own
 /// (`enqueue`) and in one the test owns; the nanosecond before it is stored as
-/// `23:59:59.999999`. A `dispatch_due` clock reading inside it is held at
-/// `23:59:59.999999`: the claim and the sent mark write that, the claim deadline counts from it,
-/// the claimed row equals a fresh read, and a row due at the next second is not claimed early.
+/// `23:59:59.999999`. A `Clock` set inside it reads `23:59:59.999999` (the guarantee every clock
+/// keeps, so the store no longer holds it itself): the claim and the sent mark write that, the
+/// claim deadline counts from it, the claimed row equals a fresh read, and a row due at the next
+/// second is not claimed early.
 async fn leap_seconds_are_refused_or_held(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = MailOutboxStore::connect_with(
@@ -2241,7 +2220,7 @@ async fn leap_seconds_are_refused_or_held(backend: Backend) {
     let compared = std::sync::Mutex::new(Vec::new());
     let stats = store
         .dispatch_due(
-            &At(leap_second(123_456_789)),
+            &ManualClock::new(leap_second(123_456_789)),
             &threshold_config(),
             &memory_sender(),
             |delivery| {
@@ -2278,6 +2257,158 @@ async fn leap_seconds_are_refused_or_held(backend: Backend) {
     assert_eq!(sent.updated_at, before);
     assert_eq!(fresh_entry(&reader, early.id).await, early, "not due yet");
     reader.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A product `Clock` that returns a leap second breaks the contract: the dispatch refuses the
+/// reading with `MailOutboxStoreError::Clock` instead of holding it, and writes nothing.
+async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backend) {
+    struct Broken;
+    impl Clock for Broken {
+        fn now(&self) -> DateTime<Utc> {
+            leap_second(0)
+        }
+    }
+
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
+    let due = enqueue(
+        &store,
+        &database.db,
+        request("due@example.com", utc("2016-12-31T23:59:59Z")),
+    )
+    .await
+    .expect("create")
+    .created();
+    let error = store
+        .dispatch_due(
+            &Broken,
+            &threshold_config(),
+            &memory_sender(),
+            send,
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect_err("a contract-breaking clock");
+    assert!(
+        matches!(
+            error,
+            TestDispatchError::Store(MailOutboxStoreError::Clock(TimestampProblem::LeapSecond))
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        fresh_entry(&database.db, due.id).await,
+        due,
+        "nothing written"
+    );
+    database.cleanup().await;
+}
+
+/// The dispatch clock steps back an hour (an NTP step, a VM migration; #219). Every comparison
+/// is against stored timestamps, so a backward step only delays: a retry row is not claimed
+/// before its `next_attempt_at`, a processing row is not taken over before its claim deadline,
+/// and no difference is fed to anything that panics or wraps. Time moving forward again resumes
+/// both.
+async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_early(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = MailOutboxStore::connect_with(
+        &migrate_mail(&database.db).await.expect("migrate"),
+        instance(),
+    )
+    .expect("store");
+    let start = instant();
+    let retry = enqueue(&store, &database.db, request("retry@example.com", start))
+        .await
+        .expect("row")
+        .created();
+    let clock = ManualClock::new(start);
+    let config = threshold_config();
+    let stats = store
+        .dispatch_due(
+            &clock,
+            &config,
+            &memory_sender(),
+            |_delivery| async { Err::<(), _>(TestDispatchError::Delivery) },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("dispatch");
+    assert_eq!((stats.claimed, stats.retried), (1, 1));
+    let retry_due = start
+        + Duration::seconds(
+            MailOutboxRetryPolicy::new(3, DEFAULT_ERROR_MAX_LEN).retry_delay_secs(1),
+        );
+
+    // A row claimed at `start` whose delivery is still running while the clock steps back.
+    let stuck = enqueue(&store, &database.db, request("stuck@example.com", start))
+        .await
+        .expect("row")
+        .created();
+    let (store_ref, clock_ref, config_ref) = (&store, &clock, &config);
+    let seen = std::sync::Mutex::new(Vec::new());
+    let seen_ref = &seen;
+    store
+        .dispatch_due(
+            &ManualClock::new(start),
+            &config,
+            &memory_sender(),
+            |delivery| async move {
+                if delivery.row().id == stuck.id {
+                    clock_ref.advance(Duration::hours(-1));
+                    let pass = store_ref
+                        .dispatch_due(
+                            clock_ref,
+                            config_ref,
+                            &memory_sender(),
+                            send,
+                            |_context, _attempt, _subject| async {},
+                            |_context, _attempt, _error| async {},
+                        )
+                        .await
+                        .expect("dispatch behind");
+                    seen_ref.lock().expect("seen").push(pass.claimed);
+                }
+                send(delivery).await
+            },
+            |_context, _attempt, _subject| async {},
+            |_context, _attempt, _error| async {},
+        )
+        .await
+        .expect("dispatch");
+    assert_eq!(
+        seen.into_inner().expect("seen"),
+        [0],
+        "an hour behind: the retry is not due and the processing row is not stale"
+    );
+    assert_eq!(
+        fresh_entry(&database.db, retry.id).await.status,
+        MailOutboxStatus::Retry
+    );
+    assert_eq!(
+        fresh_entry(&database.db, stuck.id).await.status,
+        MailOutboxStatus::Sent
+    );
+
+    // Forward again: the retry is due exactly when it was scheduled.
+    clock.set(retry_due - TICK);
+    assert_eq!(
+        claimed_at(&store, clock.now()).await,
+        0,
+        "a tick before the retry"
+    );
+    clock.set(retry_due);
+    assert_eq!(
+        claimed_at(&store, clock.now()).await,
+        1,
+        "exactly at the retry"
+    );
     database.cleanup().await;
 }
 
@@ -2595,7 +2726,7 @@ async fn adoption_moves_rows_and_ids(backend: Backend) {
     let delivered = std::sync::Mutex::new(Vec::new());
     let stats = store
         .dispatch_due(
-            &aster_forge_mail::SystemMailOutboxClock,
+            &SystemClock,
             &threshold_config(),
             &memory_sender(),
             |delivery: Delivery| {
@@ -2755,6 +2886,8 @@ async fn contract(backend: Backend) {
     a_retry_after_the_listing_does_not_lose_an_attempt(backend).await;
     returned_rows_equal_a_fresh_read(backend).await;
     leap_seconds_are_refused_or_held(backend).await;
+    a_contract_breaking_clock_fails_the_dispatch(backend).await;
+    a_clock_stepping_backwards_claims_and_takes_over_nothing_early(backend).await;
     a_failure_after_the_insert_cannot_fail_the_create(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;

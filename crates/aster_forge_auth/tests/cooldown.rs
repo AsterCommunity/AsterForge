@@ -5,10 +5,11 @@
 //! - **Startup contract**: the set declares both auth tables, reruns are no-ops, and without it
 //!   the store refuses to connect naming the table.
 //! - **Decisions**: `t0 + period - 1` refuses with one second left and `t0 + period` starts; a
-//!   refusal never extends a cooldown; `retry_after` stays within the period; a rollback leaves
-//!   no cooldown; purposes and subjects are independent; addresses cool down without an account
-//!   and are never stored; account subjects need their account held; several subjects start all
-//!   or nothing; the clock's range.
+//!   refusal never extends a cooldown; `retry_after` stays within the period; the end at
+//!   microsecond precision; a clock stepping back an hour waits at most the period; a rollback
+//!   leaves no cooldown; purposes and subjects are independent; addresses cool down without an
+//!   account and are never stored; account subjects need their account held; several subjects
+//!   start all or nothing; the clock's range.
 //! - **Concurrency**: one winner among concurrent starts; starts of the same subjects in
 //!   opposite orders queue instead of deadlocking (a pause point between the row locks); the
 //!   clock read after a lock wait (D1, `PostgreSQL` and `MySQL`, the wait seen in the lock-wait
@@ -19,7 +20,6 @@ mod database_support;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use aster_forge_auth::stage::Cooldown;
@@ -28,14 +28,16 @@ use aster_forge_auth::verification::{
     CooldownStoreError, CooldownSubject, VerificationFieldProblem, VerificationPurpose,
     VerificationSubject,
 };
-use aster_forge_auth::{AccountId, AuthError, Clock, DOMAIN, with_auth_transaction};
+use aster_forge_auth::{AccountId, DOMAIN, with_auth_transaction};
 use aster_forge_crypto::MasterKey;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::DatabaseErrorKind;
 use aster_forge_db::interleave::Scenario;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
+use aster_forge_utils::time::Clock;
 use aster_forge_validation::email::NormalizedEmail;
+use chrono::{DateTime, Utc};
 #[cfg(feature = "database-container-tests")]
 use database_support::LockAwareClock;
 use database_support::{Backend, NoProduct, TestDatabase, lock};
@@ -58,27 +60,37 @@ const EMAIL_CHANGE: VerificationPurpose =
 
 // --- Clock, store, transactions -----------------------------------------------------------------
 
-/// A clock set by hand, in unix seconds.
-struct ManualClock(AtomicI64);
+/// A clock set by hand in whole Unix seconds, over utils' `ManualClock` (#219): the tests count
+/// seconds, the store reads microseconds.
+struct ManualClock(aster_forge_utils::time::ManualClock);
 
 impl ManualClock {
     fn at(seconds: i64) -> Arc<Self> {
-        Arc::new(Self(AtomicI64::new(seconds)))
+        Arc::new(Self(aster_forge_utils::time::ManualClock::new(at(seconds))))
     }
 
     fn set(&self, seconds: i64) {
-        self.0.store(seconds, Ordering::SeqCst);
+        self.0.set(at(seconds));
     }
 
     fn advance(&self, seconds: i64) {
-        self.0.fetch_add(seconds, Ordering::SeqCst);
+        self.0.advance(chrono::TimeDelta::seconds(seconds));
+    }
+
+    /// Moves the clock by `micros` microseconds, backwards for a negative value.
+    fn advance_micros(&self, micros: i64) {
+        self.0.advance(chrono::TimeDelta::microseconds(micros));
     }
 }
 
 impl Clock for ManualClock {
-    fn now_unix_seconds(&self) -> Result<i64, AuthError> {
-        Ok(self.0.load(Ordering::SeqCst))
+    fn now(&self) -> DateTime<Utc> {
+        self.0.now()
     }
+}
+
+fn at(seconds: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(seconds, 0).expect("time")
 }
 
 fn period(secs: u32) -> CooldownPeriod {
@@ -340,6 +352,75 @@ async fn retry_after_stays_within_the_period(backend: Backend) {
     clock.set(T0 + 600);
     assert_eq!(
         start(db, &store, &*clock, &RESET, &subjects, period(10)).await,
+        CooldownDecision::Started
+    );
+    database.cleanup().await;
+}
+
+/// Readings carry microseconds (#219): a cooldown started at `t0 + 0.5 s` refuses one
+/// microsecond before `t0 + 60.5 s`, with the wait rounded up to one second, and starts exactly
+/// at it.
+async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = ready_store(&database).await;
+    let db = &database.db;
+    let alice = address("alice@example.com");
+    let subjects = [CooldownSubject::Address(&alice)];
+    let clock = ManualClock::at(T0);
+    clock.advance_micros(500_000);
+    assert_eq!(
+        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        CooldownDecision::Started
+    );
+    clock.advance_micros(59_400_000);
+    assert_eq!(
+        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        cooling(1),
+        "0.6 s left rounds up"
+    );
+    clock.advance_micros(599_999);
+    assert_eq!(
+        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        cooling(1),
+        "one microsecond left"
+    );
+    clock.advance_micros(1);
+    assert_eq!(
+        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        CooldownDecision::Started,
+        "exactly at the end"
+    );
+    database.cleanup().await;
+}
+
+/// The wall clock steps back an hour after a start (#219): the stored end is now more than the
+/// period away, but the refusal still asks for at most the period, and nothing panics or wraps.
+/// The cooldown ends when the clock reaches the stored end again.
+async fn a_clock_stepping_back_waits_at_most_the_period(backend: Backend) {
+    let database = TestDatabase::new(backend).await;
+    let store = ready_store(&database).await;
+    let db = &database.db;
+    let alice = address("alice@example.com");
+    let subjects = [CooldownSubject::Address(&alice)];
+    let clock = ManualClock::at(T0);
+    assert_eq!(
+        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        CooldownDecision::Started
+    );
+    clock.advance(-3_600);
+    assert_eq!(
+        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        cooling(60),
+        "an hour behind: clamped to the period"
+    );
+    clock.set(T0 + 59);
+    assert_eq!(
+        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
+        cooling(1)
+    );
+    clock.set(T0 + 60);
+    assert_eq!(
+        start(db, &store, &*clock, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
     database.cleanup().await;
@@ -1214,6 +1295,8 @@ async fn contract(backend: Backend) {
     the_set_makes_the_store_ready(backend).await;
     a_cooldown_refuses_until_the_period_ends(backend).await;
     retry_after_stays_within_the_period(backend).await;
+    a_cooldown_ends_exactly_at_the_microsecond(backend).await;
+    a_clock_stepping_back_waits_at_most_the_period(backend).await;
     a_rollback_leaves_no_cooldown(backend).await;
     purposes_and_subjects_are_independent(backend).await;
     addresses_cool_down_without_an_account_and_are_never_stored(backend).await;

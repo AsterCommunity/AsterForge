@@ -7,16 +7,17 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use aster_forge_auth::stage::{Identity, NoAccount};
-use aster_forge_auth::{AccountId, AuthTxn, Clock, with_auth_transaction};
+use aster_forge_auth::{AccountId, AuthTxn, with_auth_transaction};
 use aster_forge_db::interleave::Scenario;
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
+use aster_forge_utils::time::Clock;
 use chrono::DateTime;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection};
 
 use super::super::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot, SignIn};
 use crate::test_database::{
-    Backend, LockAwareClock, ManualClock, NoProduct, TestDatabase, lock, stores,
+    Backend, LockAwareClock, NoProduct, SecondsClock, TestDatabase, lock, stores,
 };
 use crate::{
     ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, ExternalIdentity,
@@ -175,7 +176,7 @@ async fn link_and_sign_in_round_trip(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (store, _) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let LinkOutcome::Linked(identity) = link(
         db,
         &store,
@@ -245,7 +246,7 @@ async fn link_outcomes_follow_the_unique_keys(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (store, _) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let first = linked(db, &store, &*clock, ALICE, GITHUB, (ISSUER, "s1")).await;
     let none = ProfileSnapshot::default();
     let attempt = |account, provider, key| link(db, &store, &*clock, account, provider, key, none);
@@ -292,7 +293,7 @@ async fn identity_keys_are_exact(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (store, _) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let upper = linked(db, &store, &*clock, ALICE, GITHUB, (ISSUER, "AbC")).await;
     let lower = linked(db, &store, &*clock, BOB, GITHUB, (ISSUER, "abc")).await;
     let spaced = linked(db, &store, &*clock, CAROL, GITHUB, (ISSUER, "abc ")).await;
@@ -323,7 +324,7 @@ async fn key_lengths_are_limited(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (store, _) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     // Multi-byte characters: the limit is in bytes, which every backend's column holds.
     let namespace_512 = format!("https://{}", "é".repeat(252));
     assert_eq!(namespace_512.len(), 512);
@@ -425,7 +426,7 @@ async fn the_provider_fence(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (store, _) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let identity = linked(db, &store, &*clock, ALICE, GITHUB, (ISSUER, "alice")).await;
     clock.set(T0 + 5);
     assert_eq!(
@@ -452,7 +453,7 @@ async fn a_sign_in_is_fenced_on_the_found_identity(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (store, _) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let none = ProfileSnapshot::default();
     let found = linked(db, &store, &*clock, ALICE, GITHUB, (ISSUER, "alice")).await;
     assert!(!unlink(db, &store, BOB, found.id).await.expect("bob"));
@@ -487,7 +488,7 @@ async fn a_sign_in_is_fenced_on_the_found_identity(backend: Backend) {
 async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (store, _) = stores(&database.db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let found = linked(&database.db, &store, &*clock, ALICE, GITHUB, (ISSUER, "a")).await;
     let mut connections = database.racing_connections(2).await;
     let (signer, unlinker) = (
@@ -540,7 +541,7 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
     let found = linked(
         &database.db,
         &store,
-        &*ManualClock::at(T0),
+        &*SecondsClock::at(T0),
         ALICE,
         GITHUB,
         (ISSUER, "a"),
@@ -596,7 +597,7 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
 async fn concurrent_links_of_one_identity(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (store, _) = stores(&database.db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
     let tasks: Vec<_> = database
         .racing_connections(8)
@@ -644,7 +645,7 @@ async fn concurrent_links_of_one_identity(backend: Backend) {
 async fn a_waiting_link_reads_the_winner(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let (store, _) = stores(&database.db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let mut connections = database.racing_connections(2).await;
     let (second, first) = (
         connections.pop().expect("one"),
@@ -706,7 +707,7 @@ async fn a_link_rolls_back_with_the_transaction(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (store, _) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let (namespace, subject) = (ns(ISSUER), sub("rolled"));
     let result: Outcome<()> = with_auth_transaction(db, async |auth| {
         let identity = auth.account_locked(ALICE).advance::<Identity>();
@@ -739,7 +740,7 @@ async fn pages_are_stable(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (store, _) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let mut expected = Vec::new();
     for (index, time) in [T0, T0, T0 + 1, T0 + 2, T0 + 2].into_iter().enumerate() {
         clock.set(time);
@@ -798,7 +799,7 @@ async fn an_oversized_page_is_clamped(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (store, _) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     let mut expected = Vec::new();
     for index in 0..103_i64 {
         expected.push(
@@ -836,7 +837,7 @@ async fn deletes_replace_the_cascades(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let db = &database.db;
     let (store, _) = stores(db).await;
-    let clock = ManualClock::at(T0);
+    let clock = SecondsClock::at(T0);
     linked(db, &store, &*clock, ALICE, GITHUB, (ISSUER, "a1")).await;
     linked(db, &store, &*clock, ALICE, MIRROR, (ISSUER, "a2")).await;
     linked(db, &store, &*clock, BOB, GITHUB, (ISSUER, "b1")).await;

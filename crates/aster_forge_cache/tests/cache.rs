@@ -381,7 +381,7 @@ impl aster_forge_cache::CacheBackend for Forwarding {
         ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
-        clock: &dyn aster_forge_cache::GcraClock,
+        clock: &dyn aster_forge_utils::time::Clock,
         fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         self.0
@@ -453,7 +453,7 @@ impl aster_forge_cache::CacheBackend for Noop {
         _ready: &aster_forge_cache::GcraReady,
         _key: &str,
         _limit: aster_forge_cache::GcraLimit,
-        _clock: &dyn aster_forge_cache::GcraClock,
+        _clock: &dyn aster_forge_utils::time::Clock,
         _fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         Err(aster_forge_cache::GcraError::Unsupported)

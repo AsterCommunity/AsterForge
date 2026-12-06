@@ -56,7 +56,9 @@ use std::sync::Arc;
 use aster_forge_cache::CacheBackend;
 use aster_forge_validation::login::LoginIdentifier;
 
-use crate::{AuthError, Clock, Result, SystemClock};
+use aster_forge_utils::time::{Clock, SystemClock};
+
+use crate::{AuthError, Result};
 
 /// Upper bound for [`LoginBackoffPolicy::threshold`].
 pub const MAX_LOGIN_BACKOFF_THRESHOLD: u32 = 16;
@@ -257,10 +259,10 @@ pub enum LoginBackoffDecision {
 /// Construct one per login surface at startup and share clones (all state is in the cache). The
 /// product picks the `namespace` cache-key prefix; surfaces that share a namespace share buckets.
 #[derive(Clone)]
-pub struct LoginBackoff<C = SystemClock> {
+pub struct LoginBackoff {
     store: Option<Store>,
     policy: LoginBackoffPolicy,
-    clock: C,
+    clock: Arc<dyn Clock>,
 }
 
 #[derive(Clone)]
@@ -269,7 +271,7 @@ struct Store {
     namespace: Arc<str>,
 }
 
-impl LoginBackoff<SystemClock> {
+impl LoginBackoff {
     /// An enabled backoff on `cache` under the `namespace` key prefix, using the system clock.
     #[must_use]
     pub fn new(
@@ -277,7 +279,7 @@ impl LoginBackoff<SystemClock> {
         namespace: impl Into<Arc<str>>,
         policy: LoginBackoffPolicy,
     ) -> Self {
-        Self::with_clock(cache, namespace, policy, SystemClock)
+        Self::with_clock(cache, namespace, policy, Arc::new(SystemClock))
     }
 
     /// A backoff that always allows and records nothing, for deployments with rate limiting off.
@@ -286,19 +288,17 @@ impl LoginBackoff<SystemClock> {
         Self {
             store: None,
             policy: LoginBackoffPolicy::default(),
-            clock: SystemClock,
+            clock: Arc::new(SystemClock),
         }
     }
-}
 
-impl<C: Clock> LoginBackoff<C> {
-    /// An enabled backoff with an injected clock, for deterministic tests.
+    /// An enabled backoff reading `clock` instead of the system clock, for deterministic tests.
     #[must_use]
     pub fn with_clock(
         cache: Arc<dyn CacheBackend>,
         namespace: impl Into<Arc<str>>,
         policy: LoginBackoffPolicy,
-        clock: C,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
             store: Some(Store {
@@ -455,12 +455,8 @@ impl<C: Clock> LoginBackoff<C> {
     /// fails open: the backoff is a throttle, and every other time-based check fails with it.
     fn store_and_now(&self) -> Option<(&Store, u64)> {
         let store = self.store.as_ref()?;
-        let Some(now) = self
-            .clock
-            .now_unix_seconds()
-            .ok()
-            .and_then(|now| u64::try_from(now).ok())
-        else {
+        // Whole seconds, rounded down: the backoff counts in seconds.
+        let Some(now) = u64::try_from(self.clock.now().timestamp()).ok() else {
             tracing::warn!("login failure backoff skipped: clock is before the Unix epoch");
             return None;
         };
@@ -468,7 +464,7 @@ impl<C: Clock> LoginBackoff<C> {
     }
 }
 
-impl<C> std::fmt::Debug for LoginBackoff<C> {
+impl std::fmt::Debug for LoginBackoff {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("LoginBackoff")
@@ -775,7 +771,9 @@ mod tests {
             Arc::clone(&store.cache),
             "ns",
             LoginBackoffPolicy::default(),
-            crate::FixedClock::new(i64::try_from(now).unwrap()),
+            Arc::new(aster_forge_utils::time::ManualClock::new(
+                chrono::DateTime::from_timestamp(i64::try_from(now).unwrap(), 0).unwrap(),
+            )),
         );
         let epoch = now / LoginBackoffPolicy::default().window_seconds();
 

@@ -7,11 +7,11 @@
 //! are logged and fall back for that single operation without degrading the backend.
 
 use super::{
-    CacheBackend, CacheEndpoint, CacheError, CacheEvent, CacheMetrics, GcraClock, GcraDecision,
-    GcraError, GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource,
-    GcraStartupError, MAX_COUNTER_VALUE, RedisCircuitReason, RedisEvictionPolicy, Result,
-    memory::MemoryCache,
+    CacheBackend, CacheEndpoint, CacheError, CacheEvent, CacheMetrics, GcraDecision, GcraError,
+    GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource, GcraStartupError,
+    MAX_COUNTER_VALUE, RedisCircuitReason, RedisEvictionPolicy, Result, memory::MemoryCache,
 };
+use aster_forge_utils::time::Clock;
 use async_trait::async_trait;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 use std::future::Future;
@@ -135,7 +135,7 @@ end
 local ahead = tat - now
 local tolerance = (burst - 1) * period
 if ahead > tolerance then
-    return {0, ahead - tolerance}
+    return {0, math.min(ahead - tolerance, period)}
 end
 local new_tat = tat + period
 if new_tat > 9007199254740991 then
@@ -758,7 +758,7 @@ where
         _ready: &GcraReady,
         key: &str,
         limit: GcraLimit,
-        clock: &dyn GcraClock,
+        clock: &dyn Clock,
         fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError> {
         crate::gcra::check_key(key)?;
@@ -907,7 +907,7 @@ impl CacheBackend for RedisCache {
         ready: &GcraReady,
         key: &str,
         limit: GcraLimit,
-        clock: &dyn GcraClock,
+        clock: &dyn Clock,
         fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError> {
         self.inner
@@ -2367,8 +2367,8 @@ mod tests {
         crate::GcraLimit::new(period, std::num::NonZeroU32::new(burst).unwrap()).unwrap()
     }
 
-    fn manual_clock(micros: u64) -> crate::gcra::tests::ManualClock {
-        crate::gcra::tests::ManualClock::at(micros)
+    fn manual_clock(micros: u64) -> aster_forge_utils::time::ManualClock {
+        crate::gcra::tests::manual_clock(micros)
     }
 
     fn cache_with_recorder() -> (
@@ -2595,7 +2595,7 @@ mod tests {
             .capture_future(async {
                 let mut outcomes = Vec::new();
                 for offset in [0, 0, 0, 999_999, 1_000_000] {
-                    clock.set(GCRA_T0 + offset);
+                    clock.set(crate::gcra::tests::at_micros(GCRA_T0 + offset));
                     outcomes.push(
                         cache
                             .gcra_acquire(
@@ -2684,7 +2684,7 @@ mod tests {
             Err(crate::GcraError::ClockOutOfRange)
         );
         assert_eq!(events(&recorder), [crate::GcraEvent::RedisUnavailable]);
-        clock.set(GCRA_T0);
+        clock.set(crate::gcra::tests::at_micros(GCRA_T0));
         assert!(
             cache
                 .gcra_acquire(

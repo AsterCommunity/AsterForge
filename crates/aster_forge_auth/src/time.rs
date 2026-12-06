@@ -1,54 +1,23 @@
-//! Clock abstraction for deterministic expiry and concurrency tests.
+//! Auth's edge onto the one wall clock ([`aster_forge_utils::time::Clock`]).
+//!
+//! JWT claims and the login backoff count whole Unix seconds. The clock reads microseconds; the
+//! conversion truncates here, once.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use aster_forge_utils::time::Clock;
 
 use crate::{AuthError, Result};
 
-/// Time source used by token issuance and validation.
-pub trait Clock: Send + Sync {
-    /// Returns the current Unix timestamp in seconds.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AuthError`](crate::AuthError) if the system clock cannot be represented.
-    fn now_unix_seconds(&self) -> Result<i64>;
-}
-
-/// Production clock backed by `SystemTime`.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now_unix_seconds(&self) -> Result<i64> {
-        let duration = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| AuthError::InvalidPolicy)?;
-        i64::try_from(duration.as_secs()).map_err(|_| AuthError::InvalidPolicy)
+/// The clock's reading in whole Unix seconds (rounded down).
+///
+/// # Errors
+///
+/// [`AuthError::InvalidPolicy`] when the clock reads before the Unix epoch: JWT `iat`/`exp` and
+/// every other auth time are non-negative, so a pre-epoch clock is a misconfigured host, not a
+/// time to sign or verify with.
+pub(crate) fn unix_seconds(clock: &dyn Clock) -> Result<i64> {
+    let seconds = clock.now().timestamp();
+    if seconds < 0 {
+        return Err(AuthError::InvalidPolicy);
     }
-}
-
-/// Fixed clock for deterministic tests and product integration tests.
-#[derive(Debug, Clone, Copy)]
-pub struct FixedClock {
-    seconds: i64,
-}
-
-impl FixedClock {
-    /// Creates a clock at a Unix timestamp.
-    #[must_use]
-    pub const fn new(seconds: i64) -> Self {
-        Self { seconds }
-    }
-
-    /// Returns the configured timestamp.
-    #[must_use]
-    pub const fn seconds(self) -> i64 {
-        self.seconds
-    }
-}
-
-impl Clock for FixedClock {
-    fn now_unix_seconds(&self) -> Result<i64> {
-        Ok(self.seconds)
-    }
+    Ok(seconds)
 }

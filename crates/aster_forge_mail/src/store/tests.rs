@@ -8,6 +8,7 @@ use aster_forge_db::DbError;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
+use aster_forge_utils::time::{LATEST_STORABLE, ManualClock};
 use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter, sea_query::Expr};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use std::sync::{
@@ -315,15 +316,6 @@ async fn listed(store: &MailOutboxStore, now: DateTime<Utc>) -> Model {
 /// How long the claims of these tests hold.
 const CLAIM_WINDOW: ChronoDuration = ChronoDuration::minutes(5);
 
-/// A clock fixed at one instant.
-struct At(DateTime<Utc>);
-
-impl crate::MailOutboxClock for At {
-    fn now(&self) -> DateTime<Utc> {
-        self.0
-    }
-}
-
 /// [`CLAIM_WINDOW`] as the window a claim takes.
 fn claim_window() -> std::time::Duration {
     CLAIM_WINDOW.to_std().expect("a positive window")
@@ -332,7 +324,7 @@ fn claim_window() -> std::time::Duration {
 /// Claims `row` at `now` for [`CLAIM_WINDOW`], expecting the claim to succeed.
 async fn claim(store: &MailOutboxStore, row: Model, now: DateTime<Utc>) -> (Model, ClaimFence) {
     let MailOutboxClaim { row, fence, .. } = store
-        .try_claim(row, &At(now), claim_window())
+        .try_claim(row, &ManualClock::new(now), claim_window())
         .await
         .expect("claim should query")
         .expect("the row should be claimed");
@@ -377,7 +369,7 @@ async fn a_claim_returns_the_row_as_claimed_once() {
 
     assert!(
         store
-            .try_claim(snapshot, &At(now), claim_window())
+            .try_claim(snapshot, &ManualClock::new(now), claim_window())
             .await
             .expect("duplicate claim should query")
             .is_none(),
@@ -423,7 +415,7 @@ async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
 
     assert!(
         store
-            .try_claim(stale_listing, &At(now), claim_window())
+            .try_claim(stale_listing, &ManualClock::new(now), claim_window())
             .await
             .expect("claim should query")
             .is_none(),
@@ -464,7 +456,7 @@ async fn a_processing_row_is_listed_again_at_its_claim_deadline() {
 }
 
 /// The deadline is the claim time plus the window at microsecond precision, and a window past
-/// what every backend stores is capped at the end of year 9999 instead of failing the claim.
+/// what every backend stores is capped at [`LATEST_STORABLE`] instead of failing the claim.
 #[test]
 fn a_claim_deadline_is_stored_precision_and_capped() {
     let now = instant();
@@ -474,7 +466,8 @@ fn a_claim_deadline_is_stored_precision_and_capped() {
         "truncated to microseconds"
     );
     let latest = Utc.with_ymd_and_hms(9999, 12, 31, 23, 59, 59).unwrap()
-        + ChronoDuration::microseconds(999_999);
+        + ChronoDuration::microseconds(499_999);
+    assert_eq!(latest, LATEST_STORABLE);
     assert_eq!(
         super::claim_deadline(now, std::time::Duration::MAX),
         latest,
@@ -666,7 +659,7 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
 
     let stats = store
         .dispatch_due(
-            &crate::SystemMailOutboxClock,
+            &aster_forge_utils::time::SystemClock,
             &config,
             &sender,
             move |delivery| {
@@ -735,7 +728,7 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
 
     let stats = store
         .dispatch_due(
-            &crate::SystemMailOutboxClock,
+            &aster_forge_utils::time::SystemClock,
             &config,
             &crate::memory_sender(),
             |_delivery| async {

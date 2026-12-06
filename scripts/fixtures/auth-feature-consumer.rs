@@ -18,9 +18,10 @@ fn main() {
 #[cfg(feature = "jwt")]
 mod jwt {
     use aster_forge_auth::{
-        AccountPublicId, AuthTokenType, FixedClock, JwtAlgorithm, JwtKey, JwtPolicy, JwtSigner,
-        JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion,
+        AccountPublicId, AuthTokenType, JwtAlgorithm, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
+        RandomIdSource, Restriction, SessionId, SessionVersion,
     };
+    use aster_forge_utils::time::SystemClock;
     use std::sync::Arc;
 
     pub fn run() {
@@ -33,7 +34,7 @@ mod jwt {
             let policy = JwtPolicy::new("product", "local-web", 60, 600)
                 .unwrap()
                 .with_algorithm(algorithm);
-            let clock = Arc::new(FixedClock::new(1_700_000_000));
+            let clock = Arc::new(SystemClock);
             let signer = JwtSigner::new(
                 key.clone(),
                 policy.clone(),
