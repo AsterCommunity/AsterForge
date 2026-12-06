@@ -57,13 +57,21 @@ feature：
 
 - `gravatar_hash(email)`
 - `gravatar_url(email, size, base_url)`
+- `DEFAULT_GRAVATAR_BASE_URL`
+- `normalize_gravatar_base_url_config_value(value)`
+- `gravatar_base_url_or_default(value)`
 
 `gravatar_hash` 会 trim、lowercase 邮箱后计算 Gravatar 使用的 MD5 hex。`gravatar_url`
 拼出 Aster 服务当前统一使用的公开 URL 形状：`{base}/{hash}?d=identicon&s={size}&r=g`。
 
-Gravatar base URL 的配置写入校验和默认值回退在 `aster_forge_config` 中，别放回
-`utils`。产品侧仍然负责用户头像来源策略、上传头像路由、缓存头、可用尺寸，以及是否启用
-Gravatar。
+`normalize_gravatar_base_url_config_value` 是 Gravatar base URL 配置值的写入校验：空值回退
+`DEFAULT_GRAVATAR_BASE_URL`，非空值必须是没有 query/fragment 的 HTTP(S) base URL，失败返回
+`UtilsError::InvalidValue`。`gravatar_base_url_or_default` 用于运行时读取，空值回退默认值并去掉尾部斜杠。
+Gravatar 的全部 helper 都在这个模块；配置 key 由产品注册，产品在注册处把 `UtilsError` 映射成自己的
+配置错误（和 `url::normalize_public_site_origins_config_value` 的用法一样）。`aster_forge_config`
+不定义这类集成配置值规则（#183）。
+
+产品侧仍然负责配置 key、用户头像来源策略、上传头像路由、缓存头、可用尺寸，以及是否启用 Gravatar。
 
 ### bool_like
 
@@ -201,15 +209,15 @@ WOPI 或其他协议所需的状态码和响应体。
 
 - `join_path`
 - `normalize_path`
-- `render_runtime_relative_path`
 - `resolve_config_relative_path`
 - `resolve_config_relative_sqlite_url`
-- `temp_file_path`
 - `runtime_temp_dir`
-- `upload_temp_dir`
-- `task_temp_dir`
+- `runtime_temp_file_path`
 
-这些函数处理的是运行时路径，不负责 object storage key 安全。
+这些函数处理的是运行时路径，不负责 object storage key 安全。临时目录下的文件路径直接用
+`join_path(temp_dir, name)`，没有单独的别名。领域自己的目录布局不放在这里：任务临时目录
+（`task_temp_dir` / `task_token_temp_dir`）属于 `aster_forge_tasks`，上传会话的分片目录由产品自己用
+`join_path` 拼（#183）。
 
 ### reverse_dns
 

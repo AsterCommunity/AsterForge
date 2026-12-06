@@ -86,7 +86,7 @@ pub fn normalize_path(path: &Path) -> PathBuf {
 /// # Errors
 ///
 /// Returns an error when the normalized `resolved` path is outside the normalized `base_dir`.
-pub fn render_runtime_relative_path(base_dir: &Path, resolved: &Path) -> Result<String> {
+pub(crate) fn render_runtime_relative_path(base_dir: &Path, resolved: &Path) -> Result<String> {
     let normalized_base_dir = normalize_path(base_dir);
     let normalized_resolved = normalize_path(resolved);
 
@@ -189,12 +189,6 @@ pub fn resolve_config_relative_sqlite_url(
     }
 }
 
-/// Returns the path to a temporary file under `temp_dir`.
-#[must_use]
-pub fn temp_file_path(temp_dir: &str, name: &str) -> String {
-    join_path(temp_dir, name)
-}
-
 /// Returns the namespaced runtime temporary directory under `temp_root`.
 #[must_use]
 pub fn runtime_temp_dir(temp_root: &str) -> String {
@@ -207,52 +201,11 @@ pub fn runtime_temp_file_path(temp_root: &str, name: &str) -> String {
     join_path(&runtime_temp_dir(temp_root), name)
 }
 
-/// Returns the temporary directory for a multipart upload session.
-#[must_use]
-pub fn upload_temp_dir(upload_temp_root: &str, upload_id: &str) -> String {
-    join_path(upload_temp_root, upload_id)
-}
-
-/// Returns the temporary path for one uploaded chunk.
-#[must_use]
-pub fn upload_chunk_path(upload_temp_root: &str, upload_id: &str, chunk_number: i32) -> String {
-    join_path(
-        &upload_temp_dir(upload_temp_root, upload_id),
-        &format!("chunk_{chunk_number}"),
-    )
-}
-
-/// Returns the assembled-file temporary path for a multipart upload session.
-#[must_use]
-pub fn upload_assembled_path(upload_temp_root: &str, upload_id: &str) -> String {
-    join_path(&upload_temp_dir(upload_temp_root, upload_id), "_assembled")
-}
-
-/// Returns the temporary directory for a background task.
-#[must_use]
-pub fn task_temp_dir(temp_root: &str, task_id: i64) -> String {
-    join_path(temp_root, &format!("tasks/{task_id}"))
-}
-
-/// Returns the temporary directory for a specific task processing token.
-///
-/// The processing token keeps artifacts from separate leases isolated when an old worker wakes up
-/// after a newer lease has already started.
-#[must_use]
-pub fn task_token_temp_dir(temp_root: &str, task_id: i64, processing_token: i64) -> String {
-    join_path(
-        &task_temp_dir(temp_root, task_id),
-        &processing_token.to_string(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         join_path, normalize_path, render_runtime_relative_path, resolve_config_relative_path,
         resolve_config_relative_sqlite_url, runtime_temp_dir, runtime_temp_file_path,
-        task_temp_dir, task_token_temp_dir, temp_file_path, upload_assembled_path,
-        upload_chunk_path, upload_temp_dir,
     };
     use crate::UtilsError;
     use std::path::{Path, PathBuf};
@@ -309,6 +262,22 @@ mod tests {
     }
 
     #[test]
+    fn join_path_trims_user_supplied_slashes() {
+        for (root, leaf, expected) in [
+            ("data/.tmp", "abc123", "data/.tmp/abc123"),
+            (
+                "data/.tmp///",
+                "/nested/file.tmp/",
+                "data/.tmp/nested/file.tmp",
+            ),
+        ] {
+            let path = join_path(root, leaf);
+            assert_eq!(path, expected);
+            assert_no_double_slash(&path);
+        }
+    }
+
+    #[test]
     fn normalize_path_folds_current_and_parent_components() {
         assert_eq!(
             normalize_path(Path::new("/srv/app/data/../data/./.tmp")),
@@ -336,27 +305,6 @@ mod tests {
     }
 
     #[test]
-    fn temp_file_path_joins_normal_inputs() {
-        let path = temp_file_path("data/.tmp", "abc123");
-        assert_eq!(path, "data/.tmp/abc123");
-        assert_no_double_slash(&path);
-    }
-
-    #[test]
-    fn temp_file_path_trims_user_supplied_slashes() {
-        let path = temp_file_path("data/.tmp///", "/nested/file.tmp/");
-        assert_eq!(path, "data/.tmp/nested/file.tmp");
-        assert_no_double_slash(&path);
-    }
-
-    #[test]
-    fn temp_file_path_preserves_absolute_root_without_double_slash() {
-        let path = temp_file_path("/tmp///", "///upload.bin");
-        assert_eq!(path, "/tmp/upload.bin");
-        assert_no_double_slash(&path);
-    }
-
-    #[test]
     fn runtime_temp_file_path_nests_under_runtime_subdir() {
         let path = runtime_temp_file_path("data/.tmp///", "/abc123/");
         assert_eq!(path, "data/.tmp/_runtime/abc123");
@@ -367,42 +315,6 @@ mod tests {
     fn runtime_temp_dir_uses_namespaced_subdir() {
         let path = runtime_temp_dir("/tmp///");
         assert_eq!(path, "/tmp/_runtime");
-        assert_no_double_slash(&path);
-    }
-
-    #[test]
-    fn upload_paths_trim_edge_case_inputs() {
-        let dir = upload_temp_dir("data/.uploads///", "/session-123/");
-        assert_eq!(dir, "data/.uploads/session-123");
-        assert_no_double_slash(&dir);
-
-        let chunk = upload_chunk_path("data/.uploads///", "///session-123///", 7);
-        assert_eq!(chunk, "data/.uploads/session-123/chunk_7");
-        assert_no_double_slash(&chunk);
-
-        let assembled = upload_assembled_path("/var/tmp/uploads///", "///session-123///");
-        assert_eq!(assembled, "/var/tmp/uploads/session-123/_assembled");
-        assert_no_double_slash(&assembled);
-    }
-
-    #[test]
-    fn empty_upload_id_returns_normalized_upload_root() {
-        let path = upload_temp_dir("data/.uploads///", "");
-        assert_eq!(path, "data/.uploads");
-        assert_no_double_slash(&path);
-    }
-
-    #[test]
-    fn task_paths_do_not_emit_double_slashes() {
-        let dir = task_temp_dir("data/.tmp///", 42);
-        assert_eq!(dir, "data/.tmp/tasks/42");
-        assert_no_double_slash(&dir);
-    }
-
-    #[test]
-    fn task_token_temp_dir_nests_under_task_root() {
-        let path = task_token_temp_dir("data/.tmp///", 42, 7);
-        assert_eq!(path, "data/.tmp/tasks/42/7");
         assert_no_double_slash(&path);
     }
 

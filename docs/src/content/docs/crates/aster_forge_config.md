@@ -167,20 +167,6 @@ let report = ensure_generated_secrets(
 - `ConfigChangeNotifier`：reload 通知抽象。
 - `ConfigReloadMessage`：跨进程 reload 信号载荷。
 
-### avatar
-
-主要 API：
-
-- `aster_forge_config::avatar::DEFAULT_GRAVATAR_BASE_URL`
-- `aster_forge_config::avatar::normalize_gravatar_base_url_config_value(value)`
-- `aster_forge_config::avatar::gravatar_base_url_or_default(value)`
-
-这组 helper 负责 Gravatar 配置值的写入校验和运行时默认值回退。`normalize_gravatar_base_url_config_value`
-接受空值并回退默认地址，非空值必须是没有 query/fragment 的 HTTP(S) base URL。
-`gravatar_base_url_or_default` 用于运行时读取，空值回退默认值并去掉尾部斜杠。
-
-产品侧仍然负责头像来源策略、上传头像路由、缓存头、可用尺寸，以及是否启用 Gravatar。
-
 ## Registry 边界
 
 产品侧应该用 registry 作为唯一的系统配置定义来源。不要再维护一份独立的 `match key { ... }` 分发表，也不要让默认 seed、schema API、更新验证分别读取不同的定义列表。
