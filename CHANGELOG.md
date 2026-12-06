@@ -2114,6 +2114,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **`aster_forge_mail` keeps the SMTP password and mail content out of `Debug` output (#307)** —
+  `MailRuntimeSettings` now writes its `Debug` by hand: `smtp_password` shows as
+  `Some(<redacted>)` when a password is set (by the same trim rule as `is_ready_for_delivery`)
+  and `None` otherwise; every other field is unchanged. `MailMessage` shows its envelope and
+  idempotency key with the subject and both bodies as `<redacted>`, `RenderedMail` shows all
+  three as `<redacted>`, and `TemplatePlaceholderSet` lists its keys with each value as
+  `<redacted>`, since rendered mail can carry one-time codes and links. No API change; only the
+  `Debug` text differs.
+
 - **Scheduled tasks are identified by a validated `ScheduledTaskKey` with an unambiguous id
   (breaking, #223)** — the persisted id was `format!("{namespace}:{task_name}")` over two
   unchecked strings, so `("a:b", "c")` and `("a", "b:c")` shared one row, and an over-long
