@@ -1008,6 +1008,44 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One Redis unavailability check; Redis errors are typed sources with fixed text (breaking,
+  #307)** — the only structured Redis classifier was private to `aster_forge_cache`, events and
+  config flattened Redis errors to `String`, and several errors printed their source twice or
+  carried Redis's own text (which can quote URL values and command arguments). Now:
+  - `aster_forge_redis::RedisDriverError` (new) holds a `redis::RedisError`. Its `Display` and
+    `Debug` show only the kind and the server's code word, it has no `source()`, and
+    `redis_error()` returns the raw error, never to be logged. `is_unavailable()` is the one
+    Redis unavailability check (the cache's former private `redis_error_indicates_unavailability`,
+    same semantics); cache, events and config use it.
+  - `RedisClientError`: `InvalidEndpoint(String)` → `InvalidEndpoint(UtilsError)` (a source,
+    `Display` "invalid Redis endpoint"); `InvalidUrl` and `Connect` hold `RedisDriverError`
+    instead of `redis::RedisError`; no longer `#[non_exhaustive]`.
+  - `CacheError`: `InvalidConfiguration(String)` → `InvalidConfiguration { field, problem:
+    CacheConfigProblem }` (`UnknownBackend`, or `BackendNotCompiled { feature }` for `redis`
+    without the feature); `RedisConnection(String)` and `From<redis::RedisError>` are removed
+    (nothing produced them); `RedisHealthCheck(String)` → `RedisHealthCheck(RedisDriverError)`
+    (feature `redis`); `RedisClient` no longer prints its source.
+  - `GcraStartupError`: `RedisCheckRefused` and `RedisUnavailable` hold `error:
+    RedisDriverError` (a source, feature `redis`) instead of text; a timed-out startup `INFO` is
+    the new `RedisTimedOut { command, timeout_ms }` instead of `RedisUnavailable` with
+    "timed out" text; no longer `PartialEq`, `Eq` or `#[non_exhaustive]` (match it instead).
+  - `RedisEventBusError`: `Publish(String)` and `Subscribe(String)` →
+    `Publish(RedisDriverError)` and `Subscribe(RedisDriverError)`; `Open` no longer prints its
+    source.
+  - `ConfigCoreError::Notification(String)` → `Notification(ConfigNotificationError)`, with
+    `Display` "config notification failed"; `ConfigNotificationError` (new) passes the
+    transport's error through: `Channel(broadcast::error::RecvError)` or, with `redis-pubsub`,
+    `Redis(RedisEventBusError)`. `ConfigCoreError::notification(message)` is removed: a test
+    notifier fails with `ConfigNotificationError::Channel(RecvError::Closed).into()`.
+  - Log lines for these errors (cache command errors and circuit openings, the startup fallback
+    to memory, the GCRA `INFO memory` warning) record `error = &e as &dyn Error` and no longer
+    contain Redis's reply text.
+
+  Product adoption: Drive's and Yggdrasil's `ConfigCoreError::Notification(message)` mapping
+  arms take the typed error (map it without its text); Drive's test notifier and its fake
+  `CacheError::RedisHealthCheck("…")` build typed errors; anything that matched on the removed
+  text uses `RedisDriverError::is_unavailable()` or the variants.
+
 - **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,
   #183)** — no behaviour change, only paths. Removed, with their replacements:
   - `aster_forge_utils::paths::temp_file_path(temp_dir, name)` →

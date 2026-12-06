@@ -33,12 +33,12 @@ use std::time::Duration;
 use aster_forge_config::config_value_audit_string;
 use aster_forge_config::{
     ConfigAudience, ConfigChangeEvent, ConfigChangeNotifier, ConfigCoreError, ConfigDefinition,
-    ConfigNotification, ConfigNotificationSource, ConfigRegistry, ConfigReloadMessage,
-    ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup, ConfigValueType,
-    ConfigVisibility, DOMAIN, InMemoryConfigNotifier, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport,
-    Seeded, SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest, SystemConfigStore,
-    SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, migrations,
-    normalize_bounded_u64_config_value,
+    ConfigNotification, ConfigNotificationError, ConfigNotificationSource, ConfigRegistry,
+    ConfigReloadMessage, ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup,
+    ConfigValueType, ConfigVisibility, DOMAIN, InMemoryConfigNotifier,
+    SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded, SyncRuntimeConfig, SystemConfigEntry,
+    SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
+    SystemConfigUpsert, migrations, normalize_bounded_u64_config_value,
 };
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
@@ -54,7 +54,7 @@ use futures::FutureExt;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::SchemaManager;
 use std::future::Future;
-use tokio::sync::oneshot;
+use tokio::sync::{broadcast::error::RecvError, oneshot};
 
 const TABLE: &str = "aster_forge_system_config";
 /// How long a coordinated two-connection scenario may take before the test fails.
@@ -1506,11 +1506,11 @@ struct FailingNotifier;
 #[async_trait::async_trait]
 impl ConfigChangeNotifier for FailingNotifier {
     async fn publish_reload(&self, _: ConfigReloadMessage) -> aster_forge_config::Result<()> {
-        Err(ConfigCoreError::notification("test transport failure"))
+        Err(ConfigNotificationError::Channel(RecvError::Closed).into())
     }
 
     async fn subscribe(&self) -> aster_forge_config::Result<ConfigNotification> {
-        Err(ConfigCoreError::notification("unused subscription"))
+        Err(ConfigNotificationError::Channel(RecvError::Closed).into())
     }
 }
 

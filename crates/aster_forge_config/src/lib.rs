@@ -124,7 +124,7 @@ mod store;
 mod system_config;
 mod value;
 
-pub use error::{ConfigCoreError, Result};
+pub use error::{ConfigCoreError, ConfigNotificationError, Result};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 #[cfg(feature = "redis-pubsub")]
