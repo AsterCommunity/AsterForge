@@ -95,7 +95,11 @@ async-trait.workspace = true
 chrono = { workspace = true, features = ["clock"] }
 # sea-orm's tokio runtime without TLS in every build, so a build without a TLS backend still
 # connects in plaintext (RFC 0003 rule 4); the TLS backend comes from the features below.
-sea-orm = { workspace = true, features = ["runtime-tokio"] }
+# `sqlite-use-returning-for-3_35`: SQLite inserts and `ActiveModel::update` use `RETURNING` in
+# every build (#293). sea-orm-migration turns it on through sea-orm's default features, so a
+# build with migrations always had it; naming it here makes a build without them take the same
+# path.
+sea-orm = { workspace = true, features = ["runtime-tokio", "sqlite-use-returning-for-3_35"] }
 serde.workspace = true
 # Only for its TLS backend features (see `rustls-aws-lc-rs`).
 sqlx = { workspace = true, optional = true }
