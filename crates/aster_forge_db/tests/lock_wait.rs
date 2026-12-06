@@ -299,7 +299,7 @@ async fn a_session_that_never_waits_times_out(fixture: &Fixture) {
     .catch_unwind()
     .await
     .expect_err("the session never waits");
-    assert!(started.elapsed() < Duration::from_secs(60));
+    assert!(started.elapsed() < Duration::from_mins(1));
     let message = panic.downcast_ref::<String>().expect("a message");
     for expected in [
         "an idle session: not every session waited within 30s",

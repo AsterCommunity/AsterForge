@@ -317,7 +317,7 @@ async fn mysql_a_server_shutdown_is_a_lost_connection() {
     root.execute_unprepared("SHUTDOWN").await.expect("shutdown");
     // `SHUTDOWN` answers before the server closes its sessions: wait until it has stopped, without
     // touching the victim, whose next read is the error under test.
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_mins(1);
     while container.is_running().await.expect("container state") {
         assert!(Instant::now() < deadline, "the server never stopped");
         tokio::time::sleep(Duration::from_millis(100)).await;
