@@ -199,7 +199,7 @@ impl DriverError {
 if error.is_transient() && write_is_idempotent { /* retry */ } // the caller decides
 ```
 
-**R6. Errors are logged as `error = &e as &dyn std::error::Error`,** never `%e`, `?e` or `e.to_string()`. Why: `%e` prints only the top `Display`, so under R2 the cause disappears from the log; every `aster_forge_logging` output renders the chain (`error.sources`, #295). A generic error a Forge API logs is therefore bounded `std::error::Error + 'static`. Mail's product deliver error, which may hold personal data, is logged the same way, at debug level only.
+**R6. Errors are logged as `error = &e as &dyn std::error::Error`,** never `%e`, `?e` or `e.to_string()`. Why: `%e` prints only the top `Display`, so under R2 the cause disappears from the log; every `aster_forge_logging` output renders the chain (`error.sources`, #295). A generic error a Forge API logs is therefore bounded `std::error::Error + 'static`. The one error whose text Forge does not control, the product's deliver error in mail's outbox, is logged at debug level with its whole chain, each link escaped as a string literal, because its text may hold personal data and line breaks or ANSI escapes that would forge log records.
 
 ```rust
 aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "lease renewal failed");

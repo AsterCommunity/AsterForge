@@ -19,6 +19,7 @@ use crate::{
     RenderedMail,
 };
 
+mod escaped;
 mod retry;
 
 pub use retry::{
@@ -902,13 +903,12 @@ where
             (Some(Err(error)), _) => Err(error),
             (None, Ok(Ok(()))) => Err(MailDeliveryError::NotSent),
             (None, Ok(Err(error))) => {
-                // The product's own error (rendering, its settings): its text is the product's
-                // and may hold personal data, so it is logged only at debug level, with its chain,
-                // and never stored. The failure itself is logged below as `NotSent`.
+                // The product's own error (rendering, its settings) may hold personal data: debug
+                // level only, its chain escaped, never stored. The failure is logged below.
                 aster_forge_logging::debug!(
                     mail_outbox_id = context.id,
                     template_code = ?context.template_code,
-                    error = &error as &dyn std::error::Error,
+                    error = ?escaped::EscapedChain(&error),
                     "mail outbox deliver failed before sending the mail"
                 );
                 Err(MailDeliveryError::NotSent)

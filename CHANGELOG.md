@@ -1613,8 +1613,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `AuditLogStoreError`, `GcraLimitError`, `GcraError`, `InterleaveError`,
     `aster_forge_db::lock::StampError`, `HttpClientBuildError`, `MailOutboxFieldProblem`,
     `MailSendTimeoutError` and `MailOutboxStoreError`: match them exhaustively.
-  - `dispatch_mail_outbox` logs the product's deliver error with its chain
-    (`&dyn std::error::Error`, R6) at debug level, instead of its escaped `Display`.
+  - `dispatch_mail_outbox` logs the product's deliver error at debug level with its whole chain,
+    each link escaped as a string literal, instead of only its escaped `Display` (R6; the
+    product's text could otherwise forge log records).
 
   Product adoption: Drive and Yggdrasil call the template normalizers without `key` and map
   `MailConfigError` by its field and problem (or wrap it with `rejected_value(key, error)`)
