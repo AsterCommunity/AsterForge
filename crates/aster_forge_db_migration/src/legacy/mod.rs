@@ -20,6 +20,7 @@
 //! refers to the legacy shapes and nothing needs importing.
 
 mod import;
+mod name;
 
 pub use import::{
     DerivedColumn, DerivedValue, LegacyImport, LegacyImportError, LegacyImportOutcome,

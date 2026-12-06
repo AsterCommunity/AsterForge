@@ -4,8 +4,12 @@
 //! services, outbox workers, and test senders. They intentionally do not include product error
 //! types, audit context, persistence metadata, or delivery state.
 
+use std::fmt;
+
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use sha2::{Digest, Sha256};
+
+use crate::redacted::Redacted;
 
 /// Address and optional display name for a mail sender or recipient.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,7 +21,10 @@ pub struct MailRecipient {
 }
 
 /// Fully rendered mail message ready for a product-owned sender.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` shows the envelope and the idempotency key but never the subject or the bodies, which
+/// can carry one-time codes and links.
+#[derive(Clone, PartialEq, Eq)]
 pub struct MailMessage {
     /// Sender mailbox.
     pub from: MailRecipient,
@@ -76,6 +83,29 @@ impl MailMessage {
         id.push_str(domain);
         id.push('>');
         Some(id)
+    }
+}
+
+impl fmt::Debug for MailMessage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured so a new field cannot be left out (or printed) by accident.
+        let Self {
+            from,
+            to,
+            subject: _,
+            text_body: _,
+            html_body: _,
+            idempotency_key,
+        } = self;
+        formatter
+            .debug_struct("MailMessage")
+            .field("from", from)
+            .field("to", to)
+            .field("subject", &Redacted)
+            .field("text_body", &Redacted)
+            .field("html_body", &Redacted)
+            .field("idempotency_key", idempotency_key)
+            .finish()
     }
 }
 

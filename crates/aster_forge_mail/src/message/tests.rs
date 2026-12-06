@@ -78,3 +78,24 @@ fn no_key_or_no_domain_gives_no_message_id() {
     assert_eq!(message("ops@example.com", None).message_id(), None);
     assert_eq!(message("ops", Some("verify:9")).message_id(), None);
 }
+
+#[test]
+fn debug_shows_the_envelope_but_not_the_content() {
+    let mut mail = message("ops@example.com", Some("verify:9"));
+    mail.subject = "Your code is 314159".to_owned();
+    mail.text_body = "Reset: https://example.com/reset?token=s3cr3t-link".to_owned();
+    mail.html_body = "<a href=\"https://example.com/reset?token=s3cr3t-link\">reset</a>".to_owned();
+    for debug in [format!("{mail:?}"), format!("{mail:#?}")] {
+        for content in ["314159", "s3cr3t-link", "Your code", "reset"] {
+            assert!(!debug.contains(content), "{content} in {debug}");
+        }
+        for kept in [
+            "ops@example.com",
+            "user@example.com",
+            "verify:9",
+            "<redacted>",
+        ] {
+            assert!(debug.contains(kept), "{kept} missing from {debug}");
+        }
+    }
+}

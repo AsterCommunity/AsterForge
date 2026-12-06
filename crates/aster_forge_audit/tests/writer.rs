@@ -285,22 +285,16 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
         Duration::from_secs(2),
         &[],
         move |()| async move {
-            start_writer
-                .record(request(10))
-                .await
-                .map(|_| ())
-                .map_err(|e| format!("{e:?}"))
+            start_writer.record(request(10)).await?;
+            Ok(())
         },
         move |()| async move {
             let mut record = request(11);
             if fail {
                 record.action = "test_action".into();
             }
-            shutdown_writer
-                .record(record)
-                .await
-                .map(|_| ())
-                .map_err(|e| format!("{e:?}"))
+            shutdown_writer.record(record).await?;
+            Ok(())
         },
     )
     .register(&mut registry);
@@ -315,7 +309,7 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
                 if !fail {
                     assert_eq!(count(&db).await, 2);
                 }
-                db.close().await.map_err(|e| e.to_string())
+                Ok(db.close().await?)
             }
         });
     registry.validate().unwrap();
@@ -507,11 +501,8 @@ async fn explicit_producer_dependencies_order_the_shutdown_record() {
         .shutdown("producer_stop", None, move || {
             let writer = producer_writer.clone();
             async move {
-                writer
-                    .record(request(1))
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                writer.record(request(1)).await?;
+                Ok(())
             }
         });
     registry.validate().unwrap();
@@ -547,7 +538,15 @@ async fn unrepresentable_component_deadline_reports_failure_after_joining() {
     let report = registry.shutdown().await;
     assert!(report.has_failures());
     assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
-    assert!(report.phases.iter().any(|phase| matches!(&phase.status, ShutdownPhaseStatus::Failed(error) if error.contains("timeout exceeds clock range") && error.contains("worker joined"))));
+    assert!(report.phases.iter().any(|phase| {
+        phase
+            .status
+            .error()
+            .and_then(|error| error.downcast_ref::<AuditWriterPhaseError>())
+            .is_some_and(|error| {
+                matches!(error, AuditWriterPhaseError::DrainTimeoutOutOfRange { .. })
+            })
+    }));
     db.close().await.unwrap();
 }
 
@@ -575,18 +574,14 @@ async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
             Duration::from_secs(1),
             &[],
             |writer| async move {
-                writer
-                    .record(request(1))
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                writer.record(request(1)).await?;
+                Ok(())
             },
             move |_| async move {
                 fault_db
                     .execute_unprepared("DROP TABLE aster_forge_audit_logs")
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                    .await?;
+                Ok(())
             },
         ))
         .component(runtime_component(
@@ -599,7 +594,7 @@ async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
                             (db.clone(), close_writer.clone(), close_flag.clone());
                         async move {
                             assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
-                            db.close().await.map_err(|error| error.to_string())?;
+                            db.close().await?;
                             closed.store(true, std::sync::atomic::Ordering::SeqCst);
                             Ok(())
                         }
@@ -608,14 +603,22 @@ async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
         ))
         .run()
         .await;
-    let Err(AsterRuntimeError::Shutdown { report }) = result else {
+    let Err(AsterRuntimeError::Shutdown { report, .. }) = result else {
         panic!("runtime must propagate audit drain failure")
     };
     assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(writer.unconfirmed().len(), 1);
-    assert!(
-        matches!(&report.phases.iter().find(|phase| phase.name == AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE).unwrap().status, ShutdownPhaseStatus::Failed(error) if error.contains("remaining=1"))
-    );
+    assert!(matches!(
+        report
+            .phases
+            .iter()
+            .find(|phase| phase.name == AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE)
+            .unwrap()
+            .status
+            .error()
+            .and_then(|error| error.downcast_ref::<AuditWriterPhaseError>()),
+        Some(AuditWriterPhaseError::DrainIncomplete { remaining: 1, .. })
+    ));
     assert_eq!(report.phases.last().unwrap().name, "database_close");
 }
 
@@ -650,10 +653,7 @@ async fn panic_cleanup_contract(db: DatabaseConnection, phase: &'static str) {
             Duration::from_secs(1),
             &[],
             move |()| async move {
-                start_writer
-                    .record(request(1))
-                    .await
-                    .map_err(|error| error.to_string())?;
+                start_writer.record(request(1)).await?;
                 assert!(!startup_panics, "product startup audit hook panicked");
                 Ok(())
             },
@@ -676,7 +676,7 @@ async fn panic_cleanup_contract(db: DatabaseConnection, phase: &'static str) {
                         async move {
                             assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
                             assert_eq!(count(&db).await, 1);
-                            db.close().await.map_err(|error| error.to_string())?;
+                            db.close().await?;
                             flag.store(true, std::sync::atomic::Ordering::SeqCst);
                             Ok(())
                         }
@@ -755,18 +755,12 @@ async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
             Duration::from_secs(2),
             &["producer"],
             move |()| async move {
-                start_writer
-                    .record(request(1))
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                start_writer.record(request(1)).await?;
+                Ok(())
             },
             move |()| async move {
-                shutdown_writer
-                    .record(request(2))
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                shutdown_writer.record(request(2)).await?;
+                Ok(())
             },
         ))
         .component(runtime_component(
@@ -780,7 +774,7 @@ async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
                         async move {
                             assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
                             assert_eq!(count(&db).await, 2);
-                            db.close().await.map_err(|error| error.to_string())?;
+                            db.close().await?;
                             flag.store(true, std::sync::atomic::Ordering::SeqCst);
                             Ok(())
                         }
@@ -789,18 +783,17 @@ async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
         ))
         .run()
         .await;
-    let Err(AsterRuntimeError::Shutdown { report }) = result else {
+    let Err(AsterRuntimeError::Shutdown { report, .. }) = result else {
         panic!("producer cancellation panic must reach the caller after all cleanup")
     };
     assert_eq!(report.phases[0].name, "producer_stop");
-    assert_eq!(
-        report.phases[0].status,
-        ShutdownPhaseStatus::Failed("shutdown phase panicked".into())
+    assert!(
+        matches!(&report.phases[0].status, ShutdownPhaseStatus::Failed(error) if error.is::<PhasePanicked>())
     );
     assert!(
         report.phases[1..]
             .iter()
-            .all(|phase| phase.status == ShutdownPhaseStatus::Succeeded)
+            .all(|phase| phase.status.is_success())
     );
     assert_eq!(report.phases.last().unwrap().name, "database_close");
     assert!(closed.load(std::sync::atomic::Ordering::SeqCst));

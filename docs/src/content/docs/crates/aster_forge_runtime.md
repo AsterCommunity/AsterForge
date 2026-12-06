@@ -294,10 +294,36 @@ let mail_outbox = aster_forge_runtime::shutdown_resource_component_after(
     &[aster_forge_tasks::BACKGROUND_TASKS_COMPONENT],
     resources,
     |resources| async move {
-        drain_mail_outbox(resources).await.map_err(|error| error.to_string())
+        drain_mail_outbox(resources).await?;
+        Ok(())
     },
 );
 ```
+
+### Phase 错误
+
+每个 startup / shutdown phase 都返回 `Result<(), PhaseError>`，`PhaseError` 是
+`Box<dyn std::error::Error + Send + Sync + 'static>`。任何满足
+`Error + Send + Sync + 'static` 的错误都能在 phase 里直接用 `?` 返回，不需要
+`.map_err(|error| error.to_string())`，错误的原始类型和 `source()` 链保持不变。
+
+runtime 负责补上 phase 名称：报告里 `StartupPhaseStatus::Failed` / `SkippedAfterFailure`
+和 `ShutdownPhaseStatus::Failed` 以 `Arc<dyn Error + Send + Sync>` 保存原始错误（报告因此仍然
+`Clone`），`status.error()` 返回它，调用方用 `downcast_ref` 取回具体类型。phase panic 记为
+`PhasePanicked`，不复制 panic payload。
+
+`AsterRuntimeError` 的 `Display` 是固定文本，只带 phase 名称这类代码选定的标识符，phase 自己的
+错误文本留在 `source()` 里：
+
+| 变体 | 类型化字段 | `source()` |
+| --- | --- | --- |
+| `Startup` | `phase`（失败的 required startup phase）、`source`、`report`、`shutdown_report` | 该 phase 的错误或 `PhasePanicked` |
+| `Shutdown` | `phase`（第一个失败或超时的 shutdown phase）、`source`、`report` | 该 phase 的错误；超时时为 `None` |
+| `ComponentGraph` | `source` | `RuntimeComponentGraphError` |
+
+`AsterRuntimeError` 和各报告类型不再实现 `PartialEq` / `Eq`：测试按变体匹配，再检查
+`source()` 或 `status.error()`。记录错误时用 `error = &error as &dyn std::error::Error`，
+日志才会带上 source 链。
 
 更专门的公共 crate 可以在此基础上继续提供领域组件，例如：
 
@@ -419,12 +445,13 @@ shutdown phase，然后才返回 `AsterRuntimeError::Startup`。因此组件的 
 必须能容忍"对应 startup phase 从未执行"的情况——它可能对未启动的组件被调用。
 
 `AsterRuntime::run()` 在执行完全部 cleanup 后，如果任何 shutdown phase 失败或超时，
-返回 `AsterRuntimeError::Shutdown { report }`，报告保留失败和后续数据库关闭顺序。
+返回 `AsterRuntimeError::Shutdown { phase, source, report }`：`phase` 是第一个失败或超时的
+phase，`source` 是它的错误，报告保留全部失败和后续数据库关闭顺序。
 component shutdown hook 的构造或轮询 panic 也会转成 failed phase，后续 writer drain
 和数据库关闭仍执行；报告不复制可能含产品数据的 panic payload。
 best-effort hook 应在产品边界处理错误并显式返回成功；mandatory audit drain 失败会到达
-调用方，不能仅记录日志后当作 runtime 成功。startup 中断时，`Startup` 错误同时保留
-`report` 和 `shutdown_report`，避免丢失清理阶段的次级失败。
+调用方，不能仅记录日志后当作 runtime 成功。startup 中断时，`Startup` 错误带上失败的
+`phase` 和它的 `source`，同时保留 `report` 和 `shutdown_report`，避免丢失清理阶段的次级失败。
 startup phase 的构造/轮询 panic 遵循 required/optional 策略：required 中断后续 startup
 并执行 shutdown，optional 记录失败后继续。`before_shutdown` hook panic 也不会跳过
 component cleanup，最终返回 `AsterRuntimeError::BeforeShutdown { shutdown_report }`，
@@ -438,7 +465,7 @@ service 正常返回的值（包括产品自己的 `Result::Err`）在 cleanup �
 service 和 cleanup 同时 panic 时保留 service 的原始 payload。
 service future 完成后的析构同样在隔离范围内，析构 panic 也不会跳过上述清理。
 component shutdown 的 timeout 包含在 panic 隔离范围内：超时取消 pending future 时，
-如果其析构 panic，该 phase 记为 `Failed("shutdown phase panicked")`，后续 drain/close
+如果其析构 panic，该 phase 记为 `Failed(PhasePanicked)`，后续 drain/close
 仍执行；普通超时仍记为 `TimedOut`。
 
 `AsterRuntime` 和 `ServiceLifecycle` 显式持有 signal listener：service 结束后、cleanup
@@ -859,6 +886,7 @@ flush 边界还覆盖独立确认进度、多个等待范围、后续 admission/
 - `StartupPhaseReport`
 - `StartupPhaseStatus`
 - `StartupPhaseFailurePolicy`
+- `PhaseError`、`PhasePanicked`（`aster_forge_runtime::phase`，startup 和 shutdown 共用）
 - `RuntimeTempDirError`
 - `ensure_runtime_temp_dir()`
 - `create_runtime_temp_dir_guard()`
@@ -886,7 +914,7 @@ let prepared = run_required_startup_phase("prepare_runtime_state", || async {
 let state = prepared.value;
 ```
 
-`run_optional_startup_phase()` 适合“失败不阻断启动”的步骤，例如可选 metrics exporter、可选 bootstrap 或非关键 warming。失败会记录成 `StartupPhaseStatus::SkippedAfterFailure`，调用方可以把 report 放进启动诊断里。
+`run_optional_startup_phase()` 适合“失败不阻断启动”的步骤，例如可选 metrics exporter、可选 bootstrap 或非关键 warming。phase 的错误类型只需要能转换成 `PhaseError`；失败会连同原始错误记录成 `StartupPhaseStatus::SkippedAfterFailure`，调用方可以把 report 放进启动诊断里。
 
 ### Runtime 临时目录
 
@@ -1033,14 +1061,14 @@ aster_forge_runtime::ServiceLifecycle::new(server, shutdown_token)
 `ShutdownPhaseStatus` 包含：
 
 - `Succeeded`
-- `Failed(String)`
+- `Failed(Arc<dyn Error + Send + Sync>)`：phase 返回的原始错误，或 panic 时的 `PhasePanicked`
 - `TimedOut`
 
 `ShutdownReport` 会保留 phase 执行顺序，并提供 `has_failures()` 方便上层日志判断。
 如果产品只需要统一记录最终结果，可以直接调用 `log_shutdown_report(&report)`。
 `ShutdownCoordinator` 与 component registry 共用超时及 panic 隔离：phase 构造、
 轮询、完成后的析构、超时取消时的析构 panic 均生成 failed phase，继续执行后续阶段。
-报告使用固定错误文本，不复制 panic payload。
+报告记录 `PhasePanicked`，不复制 panic payload。
 
 注意：`ShutdownCoordinator` 是低层顺序执行器，不解析 component dependency。需要组件目录、依赖校验和 dependency-aware shutdown 时，使用 `RuntimeComponentRegistry` 或 `AsterRuntime`。
 
@@ -1059,7 +1087,7 @@ coordinator.phase("database", Some(Duration::from_secs(5)), move || {
         if db_handle.is_some() {
             Ok(())
         } else {
-            Err("db handle already consumed".to_string())
+            Err("db handle already consumed".into())
         }
     }
 });
@@ -1074,8 +1102,10 @@ coordinator.phase("database", Some(Duration::from_secs(5)), move || {
 
 ## 错误边界
 
-`RuntimeSignalError` 只描述安装或等待终止信号失败。
-`ShutdownPhaseStatus::Failed(String)` 只保留 phase 自己提供的错误字符串。
+`RuntimeSignalError::Install` 描述安装或等待终止信号失败，`source()` 是原始 `io::Error`。
+phase 错误按上文“Phase 错误”保留原始类型：`ShutdownPhaseStatus::Failed` 和
+`StartupPhaseStatus::Failed` 保存 phase 返回的错误，`AsterRuntimeError` 的 `Display` 只说明哪个
+phase 失败，原因在 `source()` 里。
 产品 crate 应该在边界上把它们映射成自己的错误类型或日志格式。
 
 ## 测试

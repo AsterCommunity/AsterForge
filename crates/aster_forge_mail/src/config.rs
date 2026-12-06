@@ -11,6 +11,8 @@ use std::fmt;
 use aster_forge_utils::bool_like::parse_bool_like;
 use aster_forge_validation::email::NormalizedEmail;
 
+use crate::redacted::Redacted;
+
 /// Maximum subject length accepted by the shared mail template normalizer.
 pub const MAIL_TEMPLATE_MAX_SUBJECT_LEN: usize = 255;
 
@@ -28,7 +30,10 @@ pub const DEFAULT_MAIL_SECURITY: bool = true;
 /// Product crates still own config keys, persistence, validation error mapping,
 /// and transport error mapping. This struct only keeps the repeated SMTP
 /// readiness rules and sender envelope values in one place.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` never prints the password: it shows `Some(<redacted>)` when one is set (by the same
+/// trim rule as [`Self::is_ready_for_delivery`]) and `None` otherwise.
+#[derive(Clone, PartialEq, Eq)]
 pub struct MailRuntimeSettings {
     /// SMTP relay host.
     pub smtp_host: String,
@@ -61,6 +66,34 @@ impl MailRuntimeSettings {
     pub fn is_ready_for_delivery(&self) -> bool {
         self.is_configured()
             && self.smtp_username.trim().is_empty() == self.smtp_password.trim().is_empty()
+    }
+}
+
+impl fmt::Debug for MailRuntimeSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Destructured so a new field cannot be left out (or printed) by accident.
+        let Self {
+            smtp_host,
+            smtp_port,
+            smtp_username,
+            smtp_password,
+            from_address,
+            from_name,
+            encryption_enabled,
+        } = self;
+        formatter
+            .debug_struct("MailRuntimeSettings")
+            .field("smtp_host", smtp_host)
+            .field("smtp_port", smtp_port)
+            .field("smtp_username", smtp_username)
+            .field(
+                "smtp_password",
+                &Redacted::presence(!smtp_password.trim().is_empty()),
+            )
+            .field("from_address", from_address)
+            .field("from_name", from_name)
+            .field("encryption_enabled", encryption_enabled)
+            .finish()
     }
 }
 
@@ -282,6 +315,36 @@ mod tests {
         settings.smtp_host.clear();
         assert!(!settings.is_configured());
         assert!(!settings.is_ready_for_delivery());
+    }
+
+    #[test]
+    fn mail_runtime_settings_debug_hides_the_password_and_keeps_the_rest() {
+        let mut settings = MailRuntimeSettings {
+            smtp_host: "smtp.example.com".to_string(),
+            smtp_port: 2525,
+            smtp_username: "relay-user".to_string(),
+            smtp_password: "hunter2-smtp".to_string(),
+            from_address: "ops@example.com".to_string(),
+            from_name: "Aster Ops".to_string(),
+            encryption_enabled: false,
+        };
+        let debug = format!("{settings:?}");
+        assert!(!debug.contains("hunter2-smtp"), "{debug}");
+        assert_eq!(
+            debug,
+            "MailRuntimeSettings { smtp_host: \"smtp.example.com\", smtp_port: 2525, \
+             smtp_username: \"relay-user\", smtp_password: Some(<redacted>), \
+             from_address: \"ops@example.com\", from_name: \"Aster Ops\", \
+             encryption_enabled: false }"
+        );
+        let pretty = format!("{settings:#?}");
+        assert!(!pretty.contains("hunter2-smtp"), "{pretty}");
+
+        // Whitespace only counts as no password, as it does for delivery readiness.
+        settings.smtp_password = "  ".to_string();
+        assert!(format!("{settings:?}").contains("smtp_password: None"));
+        settings.smtp_password.clear();
+        assert!(format!("{settings:?}").contains("smtp_password: None"));
     }
 
     #[test]
