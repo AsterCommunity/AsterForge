@@ -32,7 +32,6 @@
 //! #     VerificationStoreError, VerificationSubject, VerificationTokenStore,
 //! # };
 //! # use aster_forge_auth::{AccountId, with_auth_transaction};
-//! # use aster_forge_utils::time::SystemClock;
 //! # use aster_forge_crypto::MasterKey;
 //! # use aster_forge_db::DbError;
 //! # use aster_forge_db::schema::{ForgeReady, ForgeStore as _, ReverseDns};
@@ -74,7 +73,8 @@
 //!     VerificationPurpose::new(ReverseDns::new("com.example.product.password-reset"));
 //!
 //! // Startup: `ready` is what `run_product_migrations` returned with `verification::migrations()`
-//! // extended; `reset_cooldown` is a `CooldownPeriod` from the configuration (checked at load).
+//! // extended (the stores read its clock, `SystemClock` unless `ForgeReady::with_clock` set
+//! // another); `reset_cooldown` is a `CooldownPeriod` from the configuration (checked at load).
 //! let tokens = VerificationTokenStore::connect_with(&ready, CodeHashKey::derive(&master_key))?;
 //! let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
 //!
@@ -87,14 +87,14 @@
 //!     let cooling = account.advance::<Cooldown>();
 //!     let address = [CooldownSubject::Address(&email)];
 //!     let decision = cooldowns
-//!         .try_start_in(&cooling, &SystemClock, &RESET, &address, reset_cooldown)
+//!         .try_start_in(&cooling, &RESET, &address, reset_cooldown)
 //!         .await?;
 //!     if let CooldownDecision::CoolingDown { .. } = decision {
 //!         return Ok(None);
 //!     }
 //!     let token = cooling.advance::<Token>();
 //!     let lifetime = Lifetime::from_secs(3600)?;
-//!     Ok(Some(tokens.issue_link_in(&token, &SystemClock, &RESET, &subject, None, lifetime).await?))
+//!     Ok(Some(tokens.issue_link_in(&token, &RESET, &subject, None, lifetime).await?))
 //! })
 //! .await?;
 //! if let Some(issued) = issued {
@@ -103,14 +103,14 @@
 //!
 //! // Confirmation: find the link, lock its account, consume it.
 //! let secret = LinkSecret::parse(link).ok_or(AppError::Rejected)?;
-//! let found = tokens.find_link(&SystemClock, &RESET, &secret).await?.ok_or(AppError::Rejected)?;
+//! let found = tokens.find_link(&RESET, &secret).await?.ok_or(AppError::Rejected)?;
 //! let account = found.subject().account().ok_or(AppError::Rejected)?;
 //! // Consume the link and change the password in one transaction: a failed change rolls the
 //! // consumption back, so the user can retry.
 //! with_auth_transaction(&db, async |auth| -> Result<(), AppError> {
 //!     lock_account_row(auth.transaction(), account).await?;
 //!     let token = auth.account_locked(account).advance::<Token>();
-//!     let Some(_record) = tokens.consume_link_in(&token, &SystemClock, found).await? else {
+//!     let Some(_record) = tokens.consume_link_in(&token, found).await? else {
 //!         return Err(AppError::Rejected); // used, superseded or expired meanwhile: one answer
 //!     };
 //!     set_password(token.transaction(), account, new_password_hash).await?;
