@@ -5,15 +5,19 @@
 //! Product crates still own concrete initialization work such as migrations, cache creation,
 //! driver loading, runtime config reload, audit setup, and application state construction.
 
+use std::error::Error;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures::FutureExt;
 
-type StartupFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+use crate::{PhaseError, PhasePanicked};
+
+type StartupFuture = Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>>;
 type StartupPhaseFn = dyn FnMut() -> StartupFuture + Send;
 
 /// Error returned by runtime temporary directory helpers.
@@ -28,7 +32,7 @@ pub enum RuntimeTempDirError {
         scope: String,
     },
     /// The filesystem operation failed.
-    #[error("runtime temp directory IO failed: {0}")]
+    #[error("runtime temp directory io failed")]
     Io(#[from] std::io::Error),
 }
 
@@ -101,17 +105,29 @@ pub enum StartupPhaseFailurePolicy {
 }
 
 /// Final status for one startup phase.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// A failed phase keeps the error it returned (or [`PhasePanicked`]), shared so the report stays
+/// `Clone`. Reach the original type with `downcast_ref` on [`Self::error`].
+#[derive(Debug, Clone)]
 pub enum StartupPhaseStatus {
     /// The phase completed successfully.
     Succeeded,
     /// A required phase failed and startup stopped.
-    Failed(String),
+    Failed(Arc<dyn Error + Send + Sync>),
     /// An optional phase failed and startup continued.
-    SkippedAfterFailure(String),
+    SkippedAfterFailure(Arc<dyn Error + Send + Sync>),
 }
 
 impl StartupPhaseStatus {
+    /// Returns the phase error, or `None` when the phase succeeded.
+    #[must_use]
+    pub fn error(&self) -> Option<&(dyn Error + Send + Sync + 'static)> {
+        match self {
+            Self::Succeeded => None,
+            Self::Failed(error) | Self::SkippedAfterFailure(error) => Some(error.as_ref()),
+        }
+    }
+
     /// Returns whether this phase completed successfully.
     #[must_use]
     pub const fn is_success(&self) -> bool {
@@ -126,7 +142,7 @@ impl StartupPhaseStatus {
 }
 
 /// Report for one executed startup phase.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct StartupPhaseReport {
     /// Stable phase name.
     pub name: &'static str,
@@ -139,14 +155,14 @@ pub struct StartupPhaseReport {
 }
 
 /// Aggregate report for a startup run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct StartupReport {
     /// Phase reports in execution order.
     pub phases: Vec<StartupPhaseReport>,
 }
 
 /// Value returned by a startup phase together with its execution report.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct StartupPhaseOutcome<T> {
     /// Value returned by the product startup phase.
     pub value: T,
@@ -199,7 +215,8 @@ where
 /// Runs one optional startup phase and returns its report.
 ///
 /// Optional phase failures are logged and represented as
-/// [`StartupPhaseStatus::SkippedAfterFailure`], but the error does not abort startup.
+/// [`StartupPhaseStatus::SkippedAfterFailure`] with the original error, but the error does not
+/// abort startup.
 pub async fn run_optional_startup_phase<F, Fut, E>(
     name: &'static str,
     phase: F,
@@ -207,16 +224,27 @@ pub async fn run_optional_startup_phase<F, Fut, E>(
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = Result<(), E>>,
-    E: std::fmt::Display,
+    E: Into<PhaseError>,
 {
     tracing::info!(phase = name, "starting startup phase");
     let started_at = Instant::now();
     let status = match phase().await {
         Ok(()) => StartupPhaseStatus::Succeeded,
-        Err(error) => StartupPhaseStatus::SkippedAfterFailure(error.to_string()),
+        Err(error) => StartupPhaseStatus::SkippedAfterFailure(Arc::from(error.into())),
     };
     let duration = started_at.elapsed();
-    match &status {
+    log_startup_phase_status(name, duration, &status);
+
+    StartupPhaseReport {
+        name,
+        failure_policy: StartupPhaseFailurePolicy::Optional,
+        status,
+        duration,
+    }
+}
+
+fn log_startup_phase_status(name: &'static str, duration: Duration, status: &StartupPhaseStatus) {
+    match status {
         StartupPhaseStatus::Succeeded => {
             tracing::info!(phase = name, ?duration, "startup phase completed");
         }
@@ -224,20 +252,18 @@ where
             tracing::warn!(
                 phase = name,
                 ?duration,
-                %error,
+                error = error.as_ref() as &dyn Error,
                 "optional startup phase failed; continuing startup"
             );
         }
         StartupPhaseStatus::Failed(error) => {
-            tracing::error!(phase = name, ?duration, %error, "startup phase failed");
+            tracing::error!(
+                phase = name,
+                ?duration,
+                error = error.as_ref() as &dyn Error,
+                "startup phase failed"
+            );
         }
-    }
-
-    StartupPhaseReport {
-        name,
-        failure_policy: StartupPhaseFailurePolicy::Optional,
-        status,
-        duration,
     }
 }
 
@@ -251,11 +277,18 @@ impl StartupReport {
     /// Returns whether startup was aborted by a required phase failure.
     #[must_use]
     pub fn aborted(&self) -> bool {
-        self.phases.iter().any(|phase| {
-            matches!(
-                phase.status,
-                StartupPhaseStatus::Failed(_) if phase.failure_policy == StartupPhaseFailurePolicy::Required
-            )
+        self.abort_cause().is_some()
+    }
+
+    /// Returns the required phase that aborted startup and its error.
+    pub(crate) fn abort_cause(&self) -> Option<(&'static str, &Arc<dyn Error + Send + Sync>)> {
+        self.phases.iter().find_map(|phase| match &phase.status {
+            StartupPhaseStatus::Failed(error)
+                if phase.failure_policy == StartupPhaseFailurePolicy::Required =>
+            {
+                Some((phase.name, error))
+            }
+            _ => None,
         })
     }
 
@@ -293,7 +326,7 @@ impl StartupCoordinator {
     pub fn required<F, Fut>(&mut self, name: &'static str, phase: F) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.phase(name, StartupPhaseFailurePolicy::Required, phase)
     }
@@ -302,7 +335,7 @@ impl StartupCoordinator {
     pub fn optional<F, Fut>(&mut self, name: &'static str, phase: F) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.phase(name, StartupPhaseFailurePolicy::Optional, phase)
     }
@@ -316,7 +349,7 @@ impl StartupCoordinator {
     ) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.phases.push(RegisteredStartupPhase {
             name,
@@ -341,32 +374,16 @@ impl StartupCoordinator {
             let result = AssertUnwindSafe(async { (phase.phase)().await })
                 .catch_unwind()
                 .await
-                .unwrap_or_else(|_| Err("startup phase panicked".to_owned()));
+                .unwrap_or_else(|_| Err(PhasePanicked.into()));
             let duration = started_at.elapsed();
             let status = match result {
                 Ok(()) => StartupPhaseStatus::Succeeded,
                 Err(error) if phase.failure_policy == StartupPhaseFailurePolicy::Optional => {
-                    StartupPhaseStatus::SkippedAfterFailure(error)
+                    StartupPhaseStatus::SkippedAfterFailure(Arc::from(error))
                 }
-                Err(error) => StartupPhaseStatus::Failed(error),
+                Err(error) => StartupPhaseStatus::Failed(Arc::from(error)),
             };
-
-            match &status {
-                StartupPhaseStatus::Succeeded => {
-                    tracing::info!(phase = phase.name, ?duration, "startup phase completed");
-                }
-                StartupPhaseStatus::SkippedAfterFailure(error) => {
-                    tracing::warn!(
-                        phase = phase.name,
-                        ?duration,
-                        %error,
-                        "optional startup phase failed; continuing startup"
-                    );
-                }
-                StartupPhaseStatus::Failed(error) => {
-                    tracing::error!(phase = phase.name, ?duration, %error, "startup phase failed");
-                }
-            }
+            log_startup_phase_status(phase.name, duration, &status);
 
             let should_abort = matches!(status, StartupPhaseStatus::Failed(_));
             reports.push(StartupPhaseReport {
@@ -406,6 +423,7 @@ mod tests {
         create_runtime_temp_dir_guard, ensure_runtime_temp_dir, run_optional_startup_phase,
         run_required_startup_phase,
     };
+    use crate::PhasePanicked;
 
     static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -485,12 +503,26 @@ mod tests {
         assert_eq!(report.phases[1].name, "cache");
     }
 
+    #[derive(Debug, thiserror::Error)]
+    #[error("test database unavailable")]
+    struct TestDatabaseError {
+        #[source]
+        source: std::io::Error,
+    }
+
+    async fn connect_test_database() -> Result<(), TestDatabaseError> {
+        Err(TestDatabaseError {
+            source: std::io::Error::from(std::io::ErrorKind::ConnectionRefused),
+        })
+    }
+
     #[tokio::test]
     async fn startup_coordinator_aborts_after_required_failure() {
         let mut coordinator = StartupCoordinator::new();
         coordinator
             .required("database", || async {
-                Err("database unavailable".to_string())
+                connect_test_database().await?;
+                Ok(())
             })
             .required("cache", || async { Ok(()) });
 
@@ -499,9 +531,18 @@ mod tests {
         assert!(report.has_failures());
         assert!(report.aborted());
         assert_eq!(report.phases.len(), 1);
-        assert_eq!(
-            report.phases[0].status,
-            StartupPhaseStatus::Failed("database unavailable".to_string())
+        let StartupPhaseStatus::Failed(error) = &report.phases[0].status else {
+            panic!("required phase should fail");
+        };
+        // The phase returned its typed error with `?`; the report keeps the type and its chain.
+        let error = error
+            .downcast_ref::<TestDatabaseError>()
+            .expect("report keeps the original error type");
+        assert_eq!(error.source.kind(), std::io::ErrorKind::ConnectionRefused);
+        assert!(
+            std::error::Error::source(error)
+                .and_then(|source| source.downcast_ref::<std::io::Error>())
+                .is_some()
         );
     }
 
@@ -509,9 +550,7 @@ mod tests {
     async fn startup_coordinator_continues_after_optional_failure() {
         let mut coordinator = StartupCoordinator::new();
         coordinator
-            .optional("metrics", || async {
-                Err("prometheus unavailable".to_string())
-            })
+            .optional("metrics", || async { Err("prometheus unavailable".into()) })
             .required("database", || async { Ok(()) });
 
         let report = coordinator.run().await;
@@ -519,11 +558,28 @@ mod tests {
         assert!(report.has_failures());
         assert!(!report.aborted());
         assert_eq!(report.phases.len(), 2);
-        assert_eq!(
-            report.phases[0].status,
-            StartupPhaseStatus::SkippedAfterFailure("prometheus unavailable".to_string())
+        assert!(matches!(
+            &report.phases[0].status,
+            StartupPhaseStatus::SkippedAfterFailure(error)
+                if error.to_string() == "prometheus unavailable"
+        ));
+        assert!(report.phases[1].status.is_success());
+    }
+
+    #[tokio::test]
+    async fn startup_coordinator_records_panics_as_typed_errors() {
+        let mut coordinator = StartupCoordinator::new();
+        coordinator.required("database", || async { panic!("startup hook failed") });
+
+        let report = coordinator.run().await;
+
+        assert!(report.aborted());
+        assert!(
+            report.phases[0]
+                .status
+                .error()
+                .is_some_and(|error| error.is::<PhasePanicked>())
         );
-        assert_eq!(report.phases[1].status, StartupPhaseStatus::Succeeded);
     }
 
     #[tokio::test]
@@ -535,7 +591,7 @@ mod tests {
 
         assert_eq!(outcome.value, "state");
         assert_eq!(outcome.report.name, "build_state");
-        assert_eq!(outcome.report.status, StartupPhaseStatus::Succeeded);
+        assert!(outcome.report.status.is_success());
         assert_eq!(
             outcome.report.failure_policy,
             StartupPhaseFailurePolicy::Required
@@ -562,9 +618,10 @@ mod tests {
 
         assert_eq!(report.name, "metrics");
         assert_eq!(report.failure_policy, StartupPhaseFailurePolicy::Optional);
-        assert_eq!(
-            report.status,
-            StartupPhaseStatus::SkippedAfterFailure("prometheus unavailable".to_string())
-        );
+        assert!(matches!(
+            &report.status,
+            StartupPhaseStatus::SkippedAfterFailure(error)
+                if error.to_string() == "prometheus unavailable"
+        ));
     }
 }
