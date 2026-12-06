@@ -112,12 +112,6 @@ SKIPPED_DIRS = frozenset({"tests", "benches", "examples", "fuzz", "test_support"
 # The plan item of #307 (or the issue) that removes each group is named above it. Never add an
 # entry: fix the code. Lower or delete an entry when its sites go; the check fails until you do.
 EXCEPTIONS: dict[str, int] = {
-    # aster_forge_logging (#300), new code that landed while this guard was in review: fix it
-    # rather than keep it (R2: LoggingInitError::File prints its io source; R3: the rejected
-    # config key and RUST_LOG directive are printed back).
-    "crates/aster_forge_logging/src/init.rs:LoggingInitError::File:R2": 1,
-    "crates/aster_forge_logging/src/config.rs:LoggingConfigError::Target:R3": 1,
-    "crates/aster_forge_logging/src/filter.rs:RustLogError::Directive:R3": 1,
     # R2, the source printed twice.
     # plan 4 (#305)
     "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Assembly:R2": 1,
