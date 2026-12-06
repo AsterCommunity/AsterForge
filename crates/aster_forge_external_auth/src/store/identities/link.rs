@@ -144,7 +144,6 @@ impl ExternalIdentityStore {
         let id = *inserted.key();
         let [now, _, _] = inserted
             .stamp(
-                db,
                 &self.clock,
                 [
                     (identity::Column::CreatedAt, TimeDelta::zero()),

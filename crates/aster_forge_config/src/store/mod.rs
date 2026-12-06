@@ -551,13 +551,9 @@ async fn insert_or_lock<'t>(
 
 /// Sets the `updated_at` of a row [`insert_or_lock`] inserted from a reading taken now, after
 /// the insert.
-async fn stamp(
-    txn: &impl InTransaction,
-    clock: &StoreClock,
-    inserted: Inserted<'_, Entity>,
-) -> Result<()> {
+async fn stamp(clock: &StoreClock, inserted: Inserted<'_, Entity>) -> Result<()> {
     inserted
-        .stamp(txn, clock, [(Column::UpdatedAt, TimeDelta::zero())])
+        .stamp(clock, [(Column::UpdatedAt, TimeDelta::zero())])
         .await
         .map_err(SystemConfigStoreError::AfterInsert)?;
     Ok(())
@@ -601,7 +597,7 @@ async fn upsert_row(
     };
     let existing = match insert_or_lock(txn, new_row, request.key).await? {
         InsertOrLock::Inserted(inserted) => {
-            stamp(txn, clock, inserted).await?;
+            stamp(clock, inserted).await?;
             return find_model(txn, request.key)
                 .await?
                 .map(Model::into_entry)
@@ -669,7 +665,7 @@ async fn ensure_defaults_in(
         // transaction's insert of its key is dated after that wait.
         let existing = match insert_or_lock(txn, || seed_row(seed.clone()), definition.key).await? {
             InsertOrLock::Inserted(row) => {
-                stamp(txn, clock, row).await?;
+                stamp(clock, row).await?;
                 inserted += 1;
                 continue;
             }

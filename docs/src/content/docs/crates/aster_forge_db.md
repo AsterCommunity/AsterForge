@@ -685,9 +685,11 @@ let owner = user.row(); // 或 user.into_row()
 插入和未改值的匹配影响行数都是 1。给定主键的表在 MySQL 上冲突时留下 InnoDB 的**共享**锁，之后不要再对那一行加锁，
 并发调用方会各自等待升级而死锁。
 
-`Inserted::stamp(txn, &clock, [(列, 偏移); N])` 在插入之后读一次时钟，把每列设为读数加偏移（`TimeDelta::zero()`
-是读数本身，有效期是过期时间），一条 `UPDATE`，返回写入的值。失败是它自己的 `StampError`
-（`Clock(TimestampProblem)`、`Database(DbError)`、`NotInTransaction`）：**行已经写入**，调用方必须回滚；被提交的行
+`Inserted::stamp(&clock, [(列, 偏移); N])` 在插入之后读一次时钟，把每列设为读数加偏移（`TimeDelta::zero()`
+是读数本身，有效期是过期时间），一条 `UPDATE`，返回写入的值。`Inserted` 持有插入它的那个事务，`UPDATE` 就在那里执行：
+调用方没有事务可选，别的事务或别的数据库里同键的行不会被改写（传另一个事务的写法不能编译）。失败是它自己的 `StampError`
+（`Clock(TimestampProblem)`、`Database(DbError)`、`RowGone`：事务在插入和 stamp 之间删掉了这行或改了它的键）：
+**行已经写入**，调用方必须回滚；被提交的行
 保留插入时的占位时间（Unix epoch），已过期。领域错误把它包成一个变体（`ExternalAuthStoreError::AfterInsert`、
 `SystemConfigStoreError::AfterInsert`），不能冒充「什么也没写」的变体。
 

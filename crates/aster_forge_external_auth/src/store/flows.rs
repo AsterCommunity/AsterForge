@@ -207,7 +207,6 @@ const UNSTAMPED: DateTime<Utc> = DateTime::UNIX_EPOCH;
 /// to `lifetime` after it. A failure is [`ExternalAuthStoreError::AfterInsert`]: the caller's
 /// transaction rolls back with the row (committed anyway, the row is expired from the start).
 async fn stamp<E: EntityTrait>(
-    db: &impl InTransaction,
     clock: &StoreClock,
     inserted: Inserted<'_, E>,
     [created_at, expires_at]: [E::Column; 2],
@@ -216,7 +215,6 @@ async fn stamp<E: EntityTrait>(
     aster_forge_db::pause_point!("external_auth_flows.inserted");
     inserted
         .stamp(
-            db,
             clock,
             [
                 (created_at, TimeDelta::zero()),
@@ -300,7 +298,6 @@ impl ExternalAuthFlowStore {
         .map_err(database)?
         .ok_or_else(key_taken)?;
         let [_, expires_at] = stamp(
-            db,
             &self.clock,
             inserted,
             [login_flow::Column::CreatedAt, login_flow::Column::ExpiresAt],
@@ -424,7 +421,6 @@ impl ExternalAuthFlowStore {
             .map_err(database)?
             .ok_or_else(key_taken)?;
         [row.created_at, row.expires_at] = stamp(
-            db,
             &self.clock,
             inserted,
             [

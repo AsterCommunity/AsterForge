@@ -93,10 +93,37 @@ pub trait InTransaction: ConnectionTrait + sealed::Sealed {}
 impl InTransaction for DatabaseTransaction {}
 impl InTransaction for TransactionRef<'_> {}
 
+/// The transaction `txn` is in, lent for statements only: what a witness that runs a later
+/// statement in the same transaction keeps ([`crate::lock::Inserted`]), whichever
+/// [`InTransaction`] it was given.
+pub(crate) fn lend<T: InTransaction>(txn: &T) -> TransactionRef<'_> {
+    txn.lend(sealed::Token(()))
+}
+
 mod sealed {
-    pub trait Sealed {}
-    impl Sealed for sea_orm::DatabaseTransaction {}
-    impl Sealed for super::TransactionRef<'_> {}
+    use sea_orm::DatabaseTransaction;
+
+    use super::TransactionRef;
+
+    /// Proof of a call from this crate: [`Sealed::lend`] is reachable on any `impl InTransaction`,
+    /// and only Forge can build the argument it asks for.
+    pub struct Token(pub(super) ());
+
+    pub trait Sealed {
+        fn lend(&self, token: Token) -> TransactionRef<'_>;
+    }
+
+    impl Sealed for DatabaseTransaction {
+        fn lend(&self, _: Token) -> TransactionRef<'_> {
+            TransactionRef(self)
+        }
+    }
+
+    impl Sealed for TransactionRef<'_> {
+        fn lend(&self, _: Token) -> TransactionRef<'_> {
+            TransactionRef(self.0)
+        }
+    }
 }
 
 /// A transaction lent for statements only: it runs queries and statements in the transaction it

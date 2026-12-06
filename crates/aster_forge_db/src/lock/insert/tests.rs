@@ -97,7 +97,6 @@ async fn inserts_stamp_and_conflicts_write_nothing() {
         manual.advance(TimeDelta::seconds(60));
         let stamped = inserted
             .stamp(
-                txn,
                 &clock,
                 [
                     (keyed::Column::CreatedAt, TimeDelta::zero()),
@@ -164,7 +163,6 @@ async fn an_unstorable_stamp_is_a_clock_error_after_the_write() {
             .expect("fresh");
         let late = inserted
             .stamp(
-                txn,
                 &clock,
                 [
                     (keyed::Column::CreatedAt, TimeDelta::zero()),
@@ -195,7 +193,7 @@ async fn an_unstorable_stamp_is_a_clock_error_after_the_write() {
             .expect("fresh");
         Ok::<_, crate::DbError>(
             inserted
-                .stamp(txn, &clock, [(keyed::Column::CreatedAt, TimeDelta::zero())])
+                .stamp(&clock, [(keyed::Column::CreatedAt, TimeDelta::zero())])
                 .await,
         )
     })
@@ -210,32 +208,75 @@ async fn an_unstorable_stamp_is_a_clock_error_after_the_write() {
     );
 }
 
-/// Stamping in another transaction than the insert (here one on another database) finds no row
-/// there and says so instead of reporting success.
+/// The stamp writes in the transaction the row was inserted in, whatever else is open: a row with
+/// the same key in another database, inside a transaction of its own, keeps its times, and the
+/// inserted row gets the reading.
 #[tokio::test]
-async fn a_stamp_in_another_transaction_is_refused() {
+async fn a_stamp_never_rewrites_the_same_key_elsewhere() {
     let db = sqlite(SCHEMA).await;
     let other = sqlite(SCHEMA).await;
     let clock = clock(&ManualClock::new(at(T0)));
+    let theirs = keyed::ActiveModel {
+        created_at: Set(at(1)),
+        expires_at: Set(at(2)),
+        ..keyed_row("k", "k")
+    };
+    keyed::Entity::insert(theirs)
+        .exec(&other)
+        .await
+        .expect("their row");
     let first = crate::transaction::begin(&db).await.expect("begin");
     let elsewhere = crate::transaction::begin(&other).await.expect("begin");
     let inserted = insert_locked(&first, keyed_row("k", "k"))
         .await
         .expect("insert")
         .expect("fresh");
-    let error = inserted
-        .stamp(
-            &elsewhere,
-            &clock,
-            [(keyed::Column::CreatedAt, TimeDelta::zero())],
+    let stamped = inserted
+        .stamp(&clock, [(keyed::Column::CreatedAt, TimeDelta::zero())])
+        .await
+        .expect("stamp");
+    assert_eq!(stamped, [at(T0)]);
+    let there = keyed::Entity::find_by_id("k".to_owned())
+        .one(&elsewhere)
+        .await
+        .expect("read")
+        .expect("their row");
+    assert_eq!((there.created_at, there.expires_at), (at(1), at(2)));
+    crate::transaction::commit(elsewhere).await.expect("commit");
+    crate::transaction::commit(first).await.expect("commit");
+    let mine = keyed::Entity::find_by_id("k".to_owned())
+        .one(&db)
+        .await
+        .expect("read")
+        .expect("my row");
+    assert_eq!((mine.created_at, mine.expires_at), (at(T0), DateTime::UNIX_EPOCH));
+    let theirs = keyed::Entity::find_by_id("k".to_owned())
+        .one(&other)
+        .await
+        .expect("read")
+        .expect("their row");
+    assert_eq!((theirs.created_at, theirs.expires_at), (at(1), at(2)));
+}
+
+/// A row the transaction deleted between its insert and its stamp is `RowGone`, not a success.
+#[tokio::test]
+async fn a_stamp_after_the_row_is_deleted_is_row_gone() {
+    let db = sqlite(SCHEMA).await;
+    let clock = clock(&ManualClock::new(at(T0)));
+    let error = crate::transaction::with_transaction(&db, async |txn| {
+        let inserted = insert_locked(txn, keyed_row("k", "k"))
+            .await?
+            .expect("fresh");
+        keyed::Entity::delete_by_id("k".to_owned()).exec(txn).await?;
+        Ok::<_, crate::DbError>(
+            inserted
+                .stamp(&clock, [(keyed::Column::CreatedAt, TimeDelta::zero())])
+                .await,
         )
-        .await
-        .expect_err("no such row there");
-    assert!(matches!(error, StampError::NotInTransaction), "{error:?}");
-    crate::transaction::rollback(elsewhere)
-        .await
-        .expect("rollback");
-    crate::transaction::rollback(first).await.expect("rollback");
+    })
+    .await
+    .expect("transaction");
+    assert!(matches!(error, Err(StampError::RowGone)), "{error:?}");
 }
 
 /// Ensure-and-lock inserts the placeholder once and leaves an existing row as it is, both times

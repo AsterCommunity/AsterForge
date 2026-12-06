@@ -1019,8 +1019,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `into_row()`). `Absent` is no witness (`FOR UPDATE` that matches nothing locks nothing on
     `PostgreSQL`). New: `lock::insert_locked(txn, row) -> Option<Inserted<'t, E>>` (`None`: a
     unique key was taken, nothing written, the transaction goes on), whose
-    `Inserted::stamp(txn, &clock, [(column, offset); N])` is the one clock read for an inserted
-    row and fails with its own `lock::StampError` ("a row was written: roll back"); `lock::ensure_locked`
+    `Inserted::stamp(&clock, [(column, offset); N])` is the one clock read for an inserted row,
+    written in the transaction the witness keeps (no transaction to pass, so never a same-key row
+    elsewhere), and fails with its own `lock::StampError` ("a row was written: roll back";
+    `RowGone` when the transaction deleted or rekeyed the row first); `lock::ensure_locked`
     (an upsert placeholder that changes no existing row, then the row read under its lock, as
     `Locked`; a placeholder that takes another unique key is refused on every backend);
     `lock::touch_one_for_update` (locks with a no-op `UPDATE` on `SQLite`, also in a `DEFERRED`

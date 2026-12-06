@@ -39,6 +39,7 @@ pub mod test_support;
 
 pub use effects::{TransactionEffects, with_effects, with_effects_retry};
 pub use in_transaction::{InTransaction, TransactionRef};
+pub(crate) use in_transaction::lend;
 pub use snapshot::{begin_read_snapshot, with_read_snapshot};
 
 /// A connection that starts **top-level** transactions.

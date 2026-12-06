@@ -1,7 +1,5 @@
 //! The write-side witnesses: [`insert_locked`] and [`Inserted::stamp`], [`ensure_locked`].
 
-use std::marker::PhantomData;
-
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, OnConflict};
@@ -13,7 +11,7 @@ use sea_orm::{
 
 use super::{Locked, LockedOne, LockingSelect as _};
 use crate::clock::StoreClock;
-use crate::transaction::InTransaction;
+use crate::transaction::{InTransaction, TransactionRef, lend};
 use crate::{DatabaseErrorKind, DbError, database_error_kind};
 
 /// The primary key of entity `E`.
@@ -21,16 +19,31 @@ type Key<E> = <<E as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::ValueType;
 
 /// A row this transaction just inserted ([`insert_locked`]): the insert holds the row's lock
 /// until the transaction ends (`PostgreSQL` and `MySQL` lock every row an `INSERT` writes; on
-/// `SQLite` the transaction's writer lock covers it). It borrows the transaction (`'t`).
+/// `SQLite` the transaction's writer lock covers it). It keeps the transaction it was inserted
+/// in (`'t`), so [`Self::stamp`] writes there and nowhere else: a stamp has no transaction to
+/// choose, and cannot rewrite a row with the same key in another transaction or database.
 ///
-/// It is not [`Held`](super::Held): the clock is read for it only by [`Self::stamp`], which sets the row's
-/// times and reports any failure as a [`StampError`], so an error after the insert can never pass
-/// for one before it.
+/// It is not [`Held`](super::Held): the clock is read for it only by [`Self::stamp`], which sets
+/// the row's times and reports any failure as a [`StampError`], so an error after the insert can
+/// never pass for one before it.
+///
+/// ```compile_fail,E0061
+/// # use aster_forge_db::{clock::StoreClock, lock::Inserted, transaction::InTransaction};
+/// # use chrono::TimeDelta;
+/// async fn elsewhere<E: sea_orm::EntityTrait>(
+///     inserted: Inserted<'_, E>,
+///     other: &impl InTransaction,
+///     clock: &StoreClock,
+///     column: E::Column,
+/// ) {
+///     let _ = inserted.stamp(other, clock, [(column, TimeDelta::zero())]).await;
+/// }
+/// ```
 #[derive(Debug)]
 #[must_use = "an inserted row keeps its placeholder times until it is stamped"]
 pub struct Inserted<'t, E: EntityTrait> {
     key: Key<E>,
-    txn: PhantomData<&'t ()>,
+    txn: TransactionRef<'t>,
 }
 
 /// Inserts `row` in `txn` unless one of its unique keys is taken, and returns the [`Inserted`]
@@ -85,7 +98,7 @@ where
     match inserted {
         Ok(result) => Ok(Some(Inserted {
             key: result.last_insert_id,
-            txn: PhantomData,
+            txn: lend(txn),
         })),
         Err(DbErr::RecordNotInserted) => Ok(None),
         Err(error) if database_error_kind(&error) == Some(DatabaseErrorKind::UniqueConstraint) => {
@@ -104,15 +117,14 @@ impl<E: EntityTrait> Inserted<'_, E> {
 
     /// Reads the clock for the inserted row, after the insert took its lock (D1), and sets each
     /// of `columns` to that reading plus its offset (`TimeDelta::zero()` for the reading itself,
-    /// a lifetime for an expiry) in one `UPDATE` of `txn`. Returns the values written, in the
-    /// order of `columns`. `txn` is the transaction the row was inserted in.
+    /// a lifetime for an expiry) in one `UPDATE` in the transaction the row was inserted in.
+    /// Returns the values written, in the order of `columns`.
     ///
     /// # Errors
     ///
     /// A [`StampError`]: the row was written, and its times were not set.
     pub async fn stamp<const N: usize>(
         self,
-        txn: &impl InTransaction,
         clock: &StoreClock,
         columns: [(E::Column, TimeDelta); N],
     ) -> Result<[DateTime<Utc>; N], StampError> {
@@ -136,13 +148,13 @@ impl<E: EntityTrait> Inserted<'_, E> {
         }
         let updated = update
             .filter(row)
-            .exec(txn)
+            .exec(&self.txn)
             .await
             .map_err(|error| StampError::Database(DbError::from(error)))?;
         if updated.rows_affected == 1 {
             Ok(values)
         } else {
-            Err(StampError::NotInTransaction)
+            Err(StampError::RowGone)
         }
     }
 }
@@ -163,9 +175,10 @@ pub enum StampError {
     /// The `UPDATE` failed. The [`DbError`] carries Forge's classification.
     #[error("setting the inserted row's times failed")]
     Database(#[source] DbError),
-    /// The `UPDATE` did not find the row: it ran in another transaction than the insert.
-    #[error("the inserted row is not in the transaction that stamped it")]
-    NotInTransaction,
+    /// The `UPDATE` found no row with the inserted key: the transaction deleted the row, or
+    /// changed its key, between the insert and the stamp.
+    #[error("the inserted row was deleted or rekeyed before its stamp")]
+    RowGone,
 }
 
 /// Ensure-and-lock: inserts `placeholder` when no row has its `key` (the columns of one unique
