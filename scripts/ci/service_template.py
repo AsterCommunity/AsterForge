@@ -21,8 +21,10 @@ _ENVIRONMENT = Environment(undefined=StrictUndefined)
 
 
 def variables(root: Path = ROOT) -> dict[str, str]:
-    """cargo-generate's built-in project names and each placeholder's default."""
-    config = tomllib.loads((root / TEMPLATE / "cargo-generate.toml").read_text(encoding="utf-8"))
+    """cargo-generate's built-in project names and each placeholder's default (none in a tree
+    without the template's `cargo-generate.toml`, such as a test fixture)."""
+    path = root / TEMPLATE / "cargo-generate.toml"
+    config = tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     defaults = {name: str(spec["default"]) for name, spec in config.get("placeholders", {}).items()}
     return {"project-name": PROJECT_NAME, "crate_name": PROJECT_NAME.replace("-", "_"), **defaults}
 

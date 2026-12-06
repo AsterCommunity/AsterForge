@@ -183,6 +183,33 @@ services = ["postgres", "mysql"]
 tests = ["driver_error"]
 checks = ["test"]
 
+# Raw credentials with URL-reserved characters connect to real servers (`credentialed_databases`).
+[[package.metadata.aster-forge.test]]
+name = "credentialed-databases"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["credentialed_databases"]
+checks = ["test"]
+
+# The `ForgeStore` schema check and the schema preflight against the real catalogs: gaps by name,
+# a same-named view, a partitioned `PostgreSQL` table, the search path and the current `MySQL`
+# database (`forge_store_backends`; `SQLite` runs in the schema module's unit tests).
+[[package.metadata.aster-forge.test]]
+name = "forge-store-backends"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["forge_store_backends"]
+checks = ["test"]
+
+# Read snapshots, row locking and commit outcomes against real servers (`transaction_backends`;
+# `SQLite` runs in the unit tests).
+[[package.metadata.aster-forge.test]]
+name = "transaction-backends"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["transaction_backends"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `test-support` and `database-container-tests` are
 # test-only.
