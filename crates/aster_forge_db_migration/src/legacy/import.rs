@@ -733,17 +733,18 @@ impl LegacyImport {
                 self.target
             )));
         };
-        // A column several computations read is selected once.
-        let read: BTreeSet<ColumnName<'static>> = computed
+        // Not a name comparison: each computation reads its columns by the label it names, so
+        // every spelling is selected (only exact repeats are merged), even where the backend
+        // resolves two spellings to one column.
+        let read: BTreeSet<&str> = computed
             .iter()
-            .flat_map(|(_, from, _)| from.iter())
-            .map(|column| ColumnName::compared(backend, column))
+            .flat_map(|(_, from, _)| from.iter().copied())
             .collect();
         // The key is read as the target names it, from its legacy column when it is derived.
         let key_value = self.source_value(backend, key);
         let select = read
             .iter()
-            .map(|column| format!("s.{}", quote(backend, column.as_str())))
+            .map(|column| format!("s.{}", quote(backend, column)))
             .chain([format!("{key_value} AS {}", quote(backend, key))])
             .collect::<Vec<_>>()
             .join(", ");
