@@ -76,15 +76,16 @@ class ReleaseInputs:
     package_dirs: frozenset[str]
     files: frozenset[str] = field(default=WORKSPACE_INPUTS)
 
-    def touched(self, paths: Iterable[str], base_package_dirs: frozenset[str] = frozenset()) -> list[str]:
+    def touched(self, paths: Iterable[str], base_package_dirs: frozenset[str] | None = None) -> list[str]:
         """The `paths` that are release inputs at the release commit or at the base commit.
 
         Ownership is checked against both trees: adding or removing a nested `Cargo.toml` inside a
         released crate moves files into or out of its archive, so the manifest counts as an input
-        when either tree puts it in the released crate.
+        when either tree puts it in the released crate. Without `base_package_dirs` the base tree
+        has the release tree's packages.
         """
         release_dirs = self.package_dirs | self.released_dirs
-        base_dirs = base_package_dirs | self.released_dirs
+        base_dirs = (self.package_dirs if base_package_dirs is None else base_package_dirs) | self.released_dirs
         return sorted(
             {
                 path

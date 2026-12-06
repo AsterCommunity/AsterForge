@@ -159,8 +159,9 @@ class TestReleaseInputs:
         # crates/a/fuzz/Cargo.toml adds crates/a/fuzz/** to it.
         before = frozenset({"crates/a", "crates/a/fuzz", "crates/b"})
         added = ["crates/a/data/Cargo.toml"]
-        assert self.inputs.touched(added) == []
-        assert self.inputs.touched(added, before) == added
+        after = fv.ReleaseInputs(frozenset({"crates/a"}), before | {"crates/a/data"})
+        assert after.touched(added, after.package_dirs) == []  # the release tree alone misses it
+        assert after.touched(added, before) == added
         removed = fv.ReleaseInputs(frozenset({"crates/a"}), frozenset({"crates/a", "crates/b"}))
         assert removed.touched(["crates/a/fuzz/Cargo.toml"], before) == ["crates/a/fuzz/Cargo.toml"]
         # A change inside a nested package that exists in both trees still does not count.
