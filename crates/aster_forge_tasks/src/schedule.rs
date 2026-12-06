@@ -847,11 +847,7 @@ async fn run_scheduled_periodic_iteration<
         Ok(outcome) => outcome,
         Err(panic) => {
             let panic_message = panic_payload_message(&panic);
-            aster_forge_logging::error!(
-                task = task.key.name().as_str(),
-                panic_message = %panic_message,
-                "scheduled task panicked"
-            );
+            aster_forge_logging::error!(task = task.key.name().as_str(), "scheduled task panicked");
             (task.hooks.panic_outcome)(panic_message)
         }
     };
@@ -876,11 +872,9 @@ async fn run_scheduled_periodic_iteration<
     ))
     .catch_unwind()
     .await;
-    if let Err(panic) = record_result {
-        let panic_message = panic_payload_message(&panic);
+    if record_result.is_err() {
         aster_forge_logging::error!(
             task = task.key.name().as_str(),
-            panic_message = %panic_message,
             "scheduled task outcome recorder panicked"
         );
         return;

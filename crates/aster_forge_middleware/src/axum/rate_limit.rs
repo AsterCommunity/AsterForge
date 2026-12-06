@@ -307,7 +307,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains(r#"trusted proxy entry 2 ("not-a-proxy")"#),
+                .contains("trusted proxy entry 2 is not an IP address"),
             "{error}"
         );
 
