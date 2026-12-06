@@ -70,7 +70,7 @@ fn request() -> AuditLogCreate {
         details: Some("d".repeat(65_535)),
         ip_address: Some("i".repeat(128)),
         user_agent: Some("u".repeat(512)),
-        created_at: Utc::now(),
+        created_at: Utc.timestamp_opt(1_800_000_000, 0).single().expect("time"),
     }
 }
 

@@ -3,14 +3,14 @@
 use aster_forge_utils::raii::TempDirGuard;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// A uniquely named temporary directory backed by [`TempDirGuard`].
 ///
-/// The directory name includes the process ID, a process-local counter, and the current timestamp
-/// so parallel test binaries and repeated runs do not share filesystem state. The utils-layer
+/// The directory name includes the process ID, a process-local counter, and a random UUID so
+/// parallel test binaries and repeated runs do not share filesystem state, whatever the clock
+/// reads. The utils-layer
 /// guard owns recursive cleanup, including early-return and panic paths.
 #[must_use = "keep the fixture alive for as long as its temporary files are in use"]
 pub struct TestTempDir {
@@ -22,8 +22,7 @@ impl TestTempDir {
     ///
     /// # Panics
     ///
-    /// Panics when `scope` is invalid, the system clock predates the Unix epoch, or the directory
-    /// cannot be created.
+    /// Panics when `scope` is invalid or the directory cannot be created.
     pub fn new(scope: &str) -> Self {
         Self::new_in(std::env::temp_dir(), scope)
     }
@@ -35,18 +34,14 @@ impl TestTempDir {
     ///
     /// # Panics
     ///
-    /// Panics when `scope` is invalid, the system clock predates the Unix epoch, or the directory
-    /// cannot be created below `root`.
+    /// Panics when `scope` is invalid or the directory cannot be created below `root`.
     pub fn new_in(root: impl AsRef<Path>, scope: &str) -> Self {
         assert_valid_scope(scope);
         let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system clock should be after unix epoch")
-            .as_nanos();
         let path = root.as_ref().join(format!(
-            "aster-test-{scope}-{}-{id}-{nanos}",
-            std::process::id()
+            "aster-test-{scope}-{}-{id}-{}",
+            std::process::id(),
+            aster_forge_utils::id::new_uuid()
         ));
         std::fs::create_dir_all(&path).unwrap_or_else(|error| {
             panic!(

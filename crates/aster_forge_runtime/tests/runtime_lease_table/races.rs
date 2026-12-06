@@ -8,13 +8,13 @@ use tokio::sync::Notify;
 const COORDINATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A store over the already migrated `db`: the preflight a runtime-only consumer runs.
-pub(super) async fn races_store(db: &DatabaseConnection) -> RuntimeLeaseDbStore {
+pub(super) async fn races_store(db: &DatabaseConnection) -> Leases {
     let ready = SchemaPreflight::new(db)
         .require::<RuntimeLeaseDbStore>()
         .run()
         .await
         .expect("preflight");
-    RuntimeLeaseDbStore::connect(&ready).expect("store")
+    Leases::connect(&ready)
 }
 
 pub(super) async fn reset(db: &DatabaseConnection) {
@@ -31,7 +31,7 @@ pub(super) async fn reset(db: &DatabaseConnection) {
 pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection) {
     reset(db).await;
     let store = races_store(db).await;
-    let now = Utc::now();
+    let now = start();
     assert_eq!(
         acquire(&store, "node-a", now, 1).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
@@ -105,14 +105,14 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
 pub(super) async fn assert_one_winner_per_takeover(db: &DatabaseConnection) {
     reset(db).await;
     let store = races_store(db).await;
-    let now = Utc::now();
+    let now = start();
     acquire(&store, "node-old", now - chrono::Duration::seconds(60), 1).await;
 
     let contenders = (0..8).map(|index| {
         let store = store.clone();
         tokio::spawn(async move {
             let owner = format!("node-{index}");
-            acquire(&store, &owner, Utc::now(), 30).await
+            acquire(&store, &owner, start(), 30).await
         })
     });
     let results = futures::future::join_all(contenders).await;
@@ -143,8 +143,8 @@ pub(super) async fn assert_one_winner_for_same_owner_reacquire(db: &DatabaseConn
     for _ in 0..10 {
         reset(db).await;
         let store = races_store(db).await;
-        acquire(&store, "node-a", Utc::now(), 30).await;
-        let now = Utc::now();
+        acquire(&store, "node-a", start(), 30).await;
+        let now = start();
         let contenders = (0..8).map(|_| {
             let store = store.clone();
             tokio::spawn(async move { acquire(&store, "node-a", now, 30).await })
@@ -179,13 +179,14 @@ pub(super) async fn assert_same_owner_contenders_reading_one_generation_have_one
 ) {
     reset(db).await;
     let store = races_store(db).await;
-    acquire(&store, "node-a", Utc::now(), 30).await;
+    acquire(&store, "node-a", start(), 30).await;
     let locked = Notify::new();
     let release_holder = Notify::new();
 
     let holder = with_transaction(db, async |txn| {
         // The row lock a guarded transaction holds, taken through the public fence check.
         store
+            .store
             .check_fence_in(txn, &fence("node-a", 1))
             .await
             .map_err(|error| DbError::database_operation(error.to_string()))?;
@@ -198,7 +199,7 @@ pub(super) async fn assert_same_owner_contenders_reading_one_generation_have_one
         let blocked_sql = "SELECT COUNT(*)::bigint FROM pg_stat_activity \
                            WHERE datname = current_database() \
                            AND cardinality(pg_blocking_pids(pid)) > 0";
-        let now = Utc::now();
+        let now = start();
         let first = acquire(&store, "node-a", now, 30);
         let second = acquire(&store, "node-a", now, 30);
         let both = async { tokio::join!(first, second) };
@@ -269,7 +270,7 @@ pub(super) async fn assert_takeover_and_renewal_exclude_each_other(db: &Database
     for _ in 0..20 {
         reset(db).await;
         let store = races_store(db).await;
-        let now = Utc::now();
+        let now = start();
         acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
         let leader_a = fence("node-a", 1);
         let renewal = {
@@ -357,7 +358,7 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
 ) {
     reset(db).await;
     let store = races_store(db).await;
-    let now = Utc::now();
+    let now = start();
     acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
     let leader_a = fence("node-a", 1);
     let holder_id = std::sync::Mutex::new(None);
@@ -365,7 +366,7 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
     let release_holder = Notify::new();
 
     let holder = with_transaction(db, async |txn| {
-        store.check_fence_in(txn, &leader_a).await?;
+        store.store.check_fence_in(txn, &leader_a).await?;
         *holder_id.lock().expect("holder id") = Some(scalar(txn, probe.holder_id_sql).await);
         locked.notify_one();
         release_holder.notified().await;
@@ -380,7 +381,7 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
         let blocked_sql = probe
             .blocked_by_holder_sql
             .replace("{holder}", &holder.to_string());
-        let takeover = acquire(&store, "node-b", Utc::now(), 30);
+        let takeover = acquire(&store, "node-b", start(), 30);
         tokio::pin!(takeover);
         loop {
             let blocked = async {
@@ -452,7 +453,7 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
     let locked = Notify::new();
     let release_holder = Notify::new();
     let guarded = with_transaction(db, async |txn| {
-        store.check_fence_in(txn, &leader_a).await?;
+        store.store.check_fence_in(txn, &leader_a).await?;
         *holder_id.lock().expect("holder id") = Some(scalar(txn, probe.holder_id_sql).await);
         locked.notify_one();
         release_holder.notified().await;
@@ -529,7 +530,7 @@ pub(super) async fn assert_current_holder_does_not_wait_for_the_fence_lock(
     let locked = Notify::new();
     let release_holder = Notify::new();
     let guarded = with_transaction(db, async |txn| {
-        store.check_fence_in(txn, &fence("node-a", 1)).await?;
+        store.store.check_fence_in(txn, &fence("node-a", 1)).await?;
         locked.notify_one();
         release_holder.notified().await;
         Ok::<_, RuntimeLeaseFenceError>(())

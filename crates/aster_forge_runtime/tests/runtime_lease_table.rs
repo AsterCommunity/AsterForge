@@ -17,7 +17,7 @@
 mod common;
 
 use aster_forge_db::schema::{
-    ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
+    ForgeReady, ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
 };
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
@@ -61,19 +61,87 @@ fn fence(owner_id: &str, generation: i64) -> RuntimeLeaseFence {
     }
 }
 
+/// The wall-clock time the tests start at.
+fn start() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
+}
+
+/// A store and the clock set on the `ForgeReady` it was connected from. Every lease write reads
+/// that clock, so the helpers set it to the time the write happens at; clones share the store's
+/// pool and the clock, so concurrent writes of one scenario happen at one time.
+#[derive(Clone)]
+struct Leases {
+    store: RuntimeLeaseDbStore,
+    clock: ManualClock,
+}
+
+impl Leases {
+    fn connect(ready: &ForgeReady) -> Self {
+        let clock = ManualClock::new(start());
+        let ready = ready.clone().with_clock(std::sync::Arc::new(clock.clone()));
+        Self {
+            store: RuntimeLeaseDbStore::connect(&ready).expect("store"),
+            clock,
+        }
+    }
+
+    async fn try_acquire(
+        &self,
+        owner_id: &RuntimeId,
+        at: DateTime<Utc>,
+        ttl_secs: u64,
+    ) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
+        self.try_acquire_lease(LEASE, owner_id, at, ttl_secs).await
+    }
+
+    async fn try_acquire_lease(
+        &self,
+        lease_id: &str,
+        owner_id: &RuntimeId,
+        at: DateTime<Utc>,
+        ttl_secs: u64,
+    ) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
+        self.clock.set(at);
+        self.store
+            .try_acquire(RuntimeLeaseClaim {
+                lease_id,
+                owner_id,
+                ttl: std::time::Duration::from_secs(ttl_secs),
+            })
+            .await
+    }
+
+    /// Renews `fence` at `at` for the TTL `expires_at - at` (the store reads `at` truncated to
+    /// microseconds, and adds the TTL to that).
+    async fn renew(
+        &self,
+        fence: &RuntimeLeaseFence,
+        at: DateTime<Utc>,
+        expires_at: DateTime<Utc>,
+    ) -> Result<bool, RuntimeLeaseStoreError> {
+        self.clock.set(at);
+        let ttl = (expires_at - at).to_std().expect("a positive TTL");
+        self.store.renew(fence, ttl).await
+    }
+
+    async fn release(
+        &self,
+        fence: &RuntimeLeaseFence,
+        at: DateTime<Utc>,
+    ) -> Result<(), RuntimeLeaseStoreError> {
+        self.clock.set(at);
+        self.store.release(fence).await
+    }
+}
+
 async fn acquire(
-    store: &RuntimeLeaseDbStore,
+    store: &Leases,
     owner_id: &str,
     now: DateTime<Utc>,
-    ttl_secs: i64,
+    ttl_secs: u64,
 ) -> RuntimeLeaseAcquire {
     store
-        .try_acquire(RuntimeLeaseClaim {
-            lease_id: LEASE,
-            owner_id: &owner(owner_id),
-            now,
-            expires_at: now + chrono::Duration::seconds(ttl_secs),
-        })
+        .try_acquire(&owner(owner_id), now, ttl_secs)
         .await
         .expect("acquire should query")
 }
@@ -81,13 +149,13 @@ async fn acquire(
 /// One guarded write on `db` (the database `store` was verified on): the fence check, then an
 /// insert, in one transaction.
 async fn guarded_write(
-    store: &RuntimeLeaseDbStore,
+    store: &Leases,
     db: &DatabaseConnection,
     fence: &RuntimeLeaseFence,
     id: i64,
 ) -> Result<(), RuntimeLeaseFenceError> {
     with_transaction(db, async |txn| {
-        store.check_fence_in(txn, fence).await?;
+        store.store.check_fence_in(txn, fence).await?;
         txn.execute_unprepared(&format!("INSERT INTO guarded_writes (id) VALUES ({id})"))
             .await
             .map_err(DbError::from)?;
@@ -152,10 +220,8 @@ async fn holder_at(
 }
 
 /// The runtime set plus a product table for guarded writes.
-async fn migrated(database: &TestDatabase) -> RuntimeLeaseDbStore {
-    let store =
-        RuntimeLeaseDbStore::connect(&migrate_runtime(&database.db).await.expect("migrate"))
-            .expect("store");
+async fn migrated(database: &TestDatabase) -> Leases {
+    let store = Leases::connect(&migrate_runtime(&database.db).await.expect("migrate"));
     database
         .db
         .execute_unprepared("CREATE TABLE guarded_writes (id BIGINT PRIMARY KEY)")
@@ -179,9 +245,9 @@ async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
             .collect::<Vec<_>>(),
         [TABLE]
     );
-    let store = RuntimeLeaseDbStore::connect(&ready).expect("store");
+    let store = Leases::connect(&ready);
     assert_eq!(
-        acquire(&store, "node-a", Utc::now(), 30).await,
+        acquire(&store, "node-a", start(), 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
     let preflight = SchemaPreflight::new(&database.db)
@@ -328,7 +394,7 @@ async fn acquire_fence_takeover_release(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = migrated(&database).await;
     let db = &database.db;
-    let now = Utc::now();
+    let now = start();
     assert_eq!(
         acquire(&store, "node-a", now, 1).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
@@ -446,15 +512,14 @@ fn utc(text: &str) -> DateTime<Utc> {
 }
 
 /// A store over `db`, verified by the preflight a runtime-only consumer runs.
-async fn store_on(db: &DatabaseConnection) -> RuntimeLeaseDbStore {
-    RuntimeLeaseDbStore::connect(
+async fn store_on(db: &DatabaseConnection) -> Leases {
+    Leases::connect(
         &SchemaPreflight::new(db)
             .require::<RuntimeLeaseDbStore>()
             .run()
             .await
             .expect("preflight"),
     )
-    .expect("store")
 }
 
 /// The lease row as stored: owner, generation and the four timestamps.
@@ -574,8 +639,8 @@ async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
 /// Renew, release and takeover of the lease acquired at `given` (stored as `stored`), each a
 /// microsecond after the previous step.
 async fn assert_later_steps(
-    store: &RuntimeLeaseDbStore,
-    contender: &RuntimeLeaseDbStore,
+    store: &Leases,
+    contender: &Leases,
     reader: &DatabaseConnection,
     given: DateTime<Utc>,
     stored: DateTime<Utc>,
@@ -711,12 +776,12 @@ async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
     let store = store_on(handles.writer()).await;
     log.take();
     assert_eq!(
-        acquire(&store, "node-a", Utc::now(), 30).await,
+        acquire(&store, "node-a", start(), 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
     assert_eq!(log.take(), [DbQueryKind::Insert], "the first acquisition");
     // A takeover is not a first acquisition: it reads the row, then updates it.
-    let later = Utc::now() + chrono::Duration::minutes(5);
+    let later = start() + chrono::Duration::minutes(5);
     assert_eq!(
         acquire(&store, "node-b", later, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 2 }
@@ -754,16 +819,9 @@ async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend
         .arm("runtime_lease_acquire.after_insert")
         .expect("arm");
     let claimant = store.clone();
-    let now = Utc::now();
+    let now = start();
     let acquisition = scenario.spawn("acquire", async move {
-        claimant
-            .try_acquire(RuntimeLeaseClaim {
-                lease_id: LEASE,
-                owner_id: &owner("node-a"),
-                now,
-                expires_at: now + chrono::Duration::seconds(30),
-            })
-            .await
+        claimant.try_acquire(&owner("node-a"), now, 30).await
     });
     let paused = after_insert
         .reached()
@@ -791,12 +849,7 @@ async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend
     // An acquisition fails with the same error. It is not a duplicate key, so it is returned as
     // it is.
     let blocked = store
-        .try_acquire(RuntimeLeaseClaim {
-            lease_id: "forge.lease.other",
-            owner_id: &owner("node-b"),
-            now,
-            expires_at: now + chrono::Duration::seconds(30),
-        })
+        .try_acquire_lease("forge.lease.other", &owner("node-b"), now, 30)
         .await
         .expect_err("readers are locked out");
     let RuntimeLeaseStoreError::Database(blocked) = blocked else {
@@ -923,12 +976,8 @@ async fn update_lease(db: &DatabaseConnection, column: &str, value: sea_orm::Val
 }
 
 /// The returned fence passes the fence check in a fresh transaction.
-async fn assert_fence_current(
-    store: &RuntimeLeaseDbStore,
-    db: &DatabaseConnection,
-    fence: &RuntimeLeaseFence,
-) {
-    with_transaction(db, async |txn| store.check_fence_in(txn, fence).await)
+async fn assert_fence_current(store: &Leases, db: &DatabaseConnection, fence: &RuntimeLeaseFence) {
+    with_transaction(db, async |txn| store.store.check_fence_in(txn, fence).await)
         .await
         .expect("the returned fence is current");
 }
@@ -1053,7 +1102,7 @@ async fn adoption_discards_the_legacy_leases(backend: Backend) {
         LegacyImportOutcome::NoLegacyTable,
         "a second discard finds nothing"
     );
-    let store = RuntimeLeaseDbStore::connect(&ready).expect("store");
+    let store = Leases::connect(&ready);
     assert_eq!(
         acquire(&store, "node-a", now, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
@@ -1089,7 +1138,7 @@ async fn adoption_can_import_a_lease_without_generation(backend: Backend) {
             already_present: 0
         }
     );
-    let store = RuntimeLeaseDbStore::connect(&ready).expect("store");
+    let store = Leases::connect(&ready);
     assert!(matches!(
         acquire(&store, "node-a", now, 30).await,
         RuntimeLeaseAcquire::Standby { owner: Some(owner) } if owner.owner_id == "old-runtime"

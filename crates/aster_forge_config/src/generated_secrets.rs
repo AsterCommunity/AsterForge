@@ -570,14 +570,13 @@ fn persist(
     content: &str,
     pauses: &mut Pauses<'_>,
 ) -> Result<(), GeneratedSecretsError> {
+    // A random name: unique across processes and calls, whatever the clock reads.
     let temporary = sidecar(
         path,
         &format!(
             ".tmp-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_nanos())
+            aster_forge_utils::id::new_uuid()
         ),
     );
     // A name clash fails here before anything is ours to clean up; only a

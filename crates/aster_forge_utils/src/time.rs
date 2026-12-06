@@ -67,6 +67,10 @@ pub trait Clock: Send + Sync {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one production read of the system clock, which every other read goes through"
+    )]
     fn now(&self) -> DateTime<Utc> {
         canonical(from_system_time(std::time::SystemTime::now()))
     }
