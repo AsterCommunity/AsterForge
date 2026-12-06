@@ -127,7 +127,7 @@ let _logging = aster_forge_logging::Logging::from_config(&config.logging).init()
 // 持有 `_logging` 直到进程退出：drop 时冲刷并停止写入线程，冲刷 `log` 目标
 ```
 
-`init` 校验配置段、解析过滤、打开每个输出，然后先装 `tracing-log` 桥（只用 `log` 的库，比如 reqwest、rustls，通过它进入同一条总线），再装全局 subscriber。以下情况都返回 `LoggingInitError`，服务不应继续启动（Q-L1）：
+`init` 校验配置段、解析过滤、打开每个输出，然后先装 `tracing-log` 桥（只用 `log` 的库，比如 reqwest、rustls，通过它进入同一条总线；`LogTarget::Installed` 时不装，见下文），再装全局 subscriber。以下情况都返回 `LoggingInitError`，服务不应继续启动（Q-L1）：
 
 | 变体 | 情况 |
 | --- | --- |
@@ -145,7 +145,7 @@ let _logging = aster_forge_logging::Logging::from_config(&config.logging).init()
 配置里写 `kind = "log"`，代码里用 `Logging::log_target` 给出目标：
 
 - `LogTarget::Logger(Box<dyn log::Log>)`：产品把 logger 交给 Forge，**不要**自己装成全局 logger。Forge 把桥装成全局 `log` logger，再直接调用这个 logger，所以只用 `log` 的库的事件也带 span 上下文。这个 logger 自己不能再通过 `log` 宏记日志，否则会绕回来。
-- `LogTarget::Installed`：产品已经全局安装了自己的 logger。Forge 转发到 `log::logger()`，不装桥；只用 `log` 的库直接到达产品的 logger，没有 span 上下文。没有装 logger 时初始化失败。
+- `LogTarget::Installed`：产品已经全局安装了自己的 logger。Forge 转发到 `log::logger()`，不装桥；只用 `log` 的库直接到达产品的 logger，不经过 Forge 的目标过滤，也没有 span 上下文。没有装 logger 时初始化失败。
 
 每条 `log::Record` 带事件的 target、模块、文件和行号；消息前缀是 span 路径（`migrations:migrator: Applying all pending migrations`），给只打印消息的 logger 看；key-value 里依次是每个 span 的字段 `span.field` 和事件自己的字段（Q-L5）。被级别过滤掉的事件到不了这个输出。
 

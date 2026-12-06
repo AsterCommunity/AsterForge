@@ -22,8 +22,11 @@
 //!   message with a placeholder at compile time.
 //!
 //! The macros expand to `tracing`, which stays the internal event bus: third-party crates that
-//! emit through `tracing` (sea-orm, sqlx, actix) arrive on it directly, and `log`-only crates
-//! (reqwest, rustls) through the `tracing-log` bridge. A disabled level evaluates no field
+//! emit through `tracing` (sea-orm, sqlx, actix) arrive on it directly. `log`-only crates
+//! (reqwest, rustls) arrive through the `tracing-log` bridge where Forge installs it: with the
+//! `fmt` outputs and with a `log` output given `LogTarget::Logger`. With `LogTarget::Installed`
+//! Forge installs no bridge, so `log`-only crates write straight to the product's installed
+//! logger, without Forge's target filter or span context. A disabled level evaluates no field
 //! expression and costs what a direct `tracing` call costs. This crate does not re-export
 //! `tracing`; replacing it later changes only this crate.
 //!

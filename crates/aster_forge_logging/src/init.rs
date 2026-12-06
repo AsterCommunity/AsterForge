@@ -12,7 +12,8 @@ use crate::output::log::{LogForward, LogTarget, Sink};
 use crate::{LevelFilter, LoggingConfig, LoggingConfigError, OutputConfig};
 
 /// Installs logging from a [`LoggingConfig`]: one level filter, one layer per output, and the
-/// bridge that brings `log`-only crates onto the same events.
+/// bridge that brings `log`-only crates onto the same events, except with a `log` output given
+/// `LogTarget::Installed`, where those crates write straight to the product's logger.
 ///
 /// ```no_run
 /// let config = aster_forge_logging::LoggingConfig::default();

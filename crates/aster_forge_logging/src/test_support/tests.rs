@@ -42,6 +42,44 @@ fn captures_are_isolated() {
     assert_eq!(first.events().len(), 2);
 }
 
+/// A span created in one capture keeps its fields and context when it is entered in a later
+/// capture of the same instance, through `capture` and `capture_future` alike.
+#[test]
+fn a_span_from_one_capture_frames_events_of_a_later_one() {
+    let logs = CapturedLogs::new();
+    let span = logs.capture(|| crate::span!(DEBUG, "request", request_id = "r-1", outcome = _));
+    assert!(!span.is_disabled());
+
+    logs.capture(|| {
+        crate::record!(span, outcome = "served");
+        let _entered = span.enter();
+        crate::info!("inside the earlier span");
+    });
+    let future = logs.capture_future(crate::Instrument::instrument(
+        async { crate::info!("inside it again") },
+        span.clone(),
+    ));
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(future.as_mut().poll(&mut context).is_ready());
+
+    let events = logs.events();
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert_eq!(
+            event.spans,
+            [super::CapturedSpan {
+                name: "request",
+                fields: vec![
+                    ("request_id", "r-1".to_owned()),
+                    ("outcome", "served".to_owned())
+                ],
+            }],
+            "{event:?}"
+        );
+    }
+}
+
 /// `capture_future` captures every poll of the future.
 #[test]
 fn capture_future_captures_every_poll() {

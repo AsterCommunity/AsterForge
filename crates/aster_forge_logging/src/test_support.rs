@@ -66,9 +66,23 @@ pub struct CapturedSpan {
 
 /// Captures every event emitted inside [`capture`](Self::capture) or
 /// [`capture_future`](Self::capture_future).
-#[derive(Debug, Clone, Default)]
+///
+/// Every capture of one instance (and of its clones) goes to the same registry, so a span
+/// created in one capture keeps its fields and context when it is entered in a later one.
+#[derive(Debug, Clone)]
 pub struct CapturedLogs {
     events: Arc<Mutex<Vec<CapturedEvent>>>,
+    dispatch: tracing::Dispatch,
+}
+
+impl Default for CapturedLogs {
+    fn default() -> Self {
+        let events = Arc::default();
+        let dispatch = tracing::Dispatch::new(Registry::default().with(CaptureLayer {
+            events: Arc::clone(&events),
+        }));
+        Self { events, dispatch }
+    }
 }
 
 impl CapturedLogs {
@@ -78,21 +92,15 @@ impl CapturedLogs {
         Self::default()
     }
 
-    fn dispatch(&self) -> tracing::Dispatch {
-        tracing::Dispatch::new(Registry::default().with(CaptureLayer {
-            events: Arc::clone(&self.events),
-        }))
-    }
-
     /// Runs `action` with this capture as the current thread's subscriber.
     pub fn capture<T>(&self, action: impl FnOnce() -> T) -> T {
-        tracing::dispatcher::with_default(&self.dispatch(), action)
+        tracing::dispatcher::with_default(&self.dispatch, action)
     }
 
     /// Captures every poll of `future`, wherever it runs. Tasks it spawns are captured when they
     /// are wrapped with [`Instrument::with_current_dispatch`](crate::Instrument).
     pub async fn capture_future<F: Future>(&self, future: F) -> F::Output {
-        tracing::instrument::WithSubscriber::with_subscriber(future, self.dispatch()).await
+        tracing::instrument::WithSubscriber::with_subscriber(future, self.dispatch.clone()).await
     }
 
     /// The events captured so far, in order.
