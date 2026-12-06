@@ -21,6 +21,11 @@ use super::{
 };
 
 /// Computes the value groups required by one PROPFIND selection without allocating.
+///
+/// `propname` lists names without values (RFC 4918 §9.1), so it selects only the groups that
+/// decide whether a name is defined: `metadata`, `dead_properties`, and `quota` or
+/// `extension_values` when a catalog property's existence depends on them. It never selects
+/// `locks`, `current_principal`, `sync_token` or `add_member`.
 #[must_use]
 pub fn live_property_requirements(
     snapshot: &DavCapabilitySnapshot,
