@@ -57,13 +57,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     }
 }
 
-fn store_error(kind: CloudFilesStoreErrorKind, context: impl Into<String>) -> CloudFilesStoreError {
+fn store_error(kind: CloudFilesStoreErrorKind, context: &'static str) -> CloudFilesStoreError {
     CloudFilesStoreError::new(kind, context)
 }
 
 fn namespace_store_error(
     kind: LinuxNamespaceMutationStoreErrorKind,
-    context: impl Into<String>,
+    context: &'static str,
 ) -> LinuxNamespaceMutationStoreError {
     LinuxNamespaceMutationStoreError::new(kind, context)
 }

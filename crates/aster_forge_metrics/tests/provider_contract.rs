@@ -13,20 +13,20 @@ fn duplicate_otel_names_reject_different_kinds_and_units_without_catalog_changes
     ] {
         assert_ne!(counter.prometheus_name(), conflicting.prometheus_name());
         let provider = MetricsProvider::builder().build().unwrap();
-        assert_eq!(
+        assert!(matches!(
             provider.register_batch(&[counter, conflicting]).err(),
             Some(MetricError::DuplicateRegistration)
-        );
+        ));
         assert_eq!(
             provider.descriptors(),
             [] as [aster_forge_metrics::MetricDescriptor; 0]
         );
         provider.register_batch(&[counter]).unwrap();
         let fresh = MetricDescriptor::gauge("test", "fresh", "Fresh.", &[]);
-        assert_eq!(
+        assert!(matches!(
             provider.register_batch(&[fresh, conflicting]).err(),
             Some(MetricError::DuplicateRegistration)
-        );
+        ));
         assert_eq!(provider.descriptors(), vec![counter]);
         provider.register_batch(&[fresh]).unwrap();
         assert_eq!(provider.descriptors().len(), 2);
@@ -39,10 +39,10 @@ fn integer_label_schema_must_be_unique_and_a_subset_of_declared_keys() {
     for labels in [&["missing"][..], &["status", "status"]] {
         let descriptor = MetricDescriptor::gauge("test", "status", "Status.", &["status"])
             .with_integer_labels(labels);
-        assert_eq!(
+        assert!(matches!(
             provider.register_batch(&[descriptor]).err(),
             Some(MetricError::InvalidDescriptor)
-        );
+        ));
         assert_eq!(
             provider.descriptors(),
             [] as [aster_forge_metrics::MetricDescriptor; 0]
@@ -66,7 +66,10 @@ fn profile_rejects_missing_oversized_and_control_character_identity() {
             MetricsProvider::builder()
                 .with_profile(namespace, version)
                 .err(),
-            Some(MetricError::InvalidConfiguration(_))
+            Some(MetricError::InvalidConfiguration {
+                field: "metrics.profile.namespace" | "metrics.profile.version",
+                ..
+            })
         ));
     }
     MetricsProvider::builder()
@@ -97,10 +100,10 @@ fn reserved_resource_labels_and_translated_attribute_collisions_are_atomic() {
         &["http.route", "http_route"],
     ] {
         let invalid = MetricDescriptor::gauge("test", "labels", "Invalid labels.", labels);
-        assert_eq!(
+        assert!(matches!(
             provider.register_batch(&[good, invalid]).err(),
             Some(MetricError::InvalidDescriptor)
-        );
+        ));
         assert_eq!(
             provider.descriptors(),
             [] as [aster_forge_metrics::MetricDescriptor; 0]
@@ -110,10 +113,10 @@ fn reserved_resource_labels_and_translated_attribute_collisions_are_atomic() {
         for unit in ["1", "{target}"] {
             let invalid =
                 MetricDescriptor::gauge("", name, "Reserved family.", &[]).with_unit(unit);
-            assert_eq!(
+            assert!(matches!(
                 provider.register_batch(&[invalid]).err(),
                 Some(MetricError::InvalidDescriptor)
-            );
+            ));
         }
     }
     provider.register_batch(&[good]).unwrap();
@@ -130,29 +133,29 @@ async fn instrument_budget_rejection_preserves_catalog_and_shutdown_blocks_new_s
         .unwrap();
     let a = MetricDescriptor::counter("test", "first", "First.", &[]);
     let b = MetricDescriptor::gauge("test", "second", "Second.", &[]);
-    assert_eq!(
+    assert!(matches!(
         provider.register_batch(&[a, b]).err(),
         Some(MetricError::InstrumentLimit)
-    );
+    ));
     assert_eq!(
         provider.descriptors(),
         [] as [aster_forge_metrics::MetricDescriptor; 0]
     );
     provider.register_batch(&[a]).unwrap();
-    assert_eq!(
+    assert!(matches!(
         provider.register_batch(&[b]).err(),
         Some(MetricError::InstrumentLimit)
-    );
+    ));
     assert_eq!(provider.descriptors(), vec![a]);
     provider.shutdown(Duration::from_secs(1)).await.unwrap();
-    assert_eq!(
+    assert!(matches!(
         provider.register_batch(&[b]).err(),
         Some(MetricError::Closed)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         provider.force_flush(Duration::from_secs(1)).await,
         Err(MetricError::Closed)
-    );
+    ));
 }
 
 #[cfg(feature = "backend-prometheus")]
@@ -211,16 +214,16 @@ async fn profile_resource_merge_retains_all_explicit_identity_and_omits_empty_fi
         assert!(!sample.contains("aster_role="));
         assert!(!sample.contains("aster_node_mode="));
         provider.shutdown(Duration::from_secs(1)).await.unwrap();
-        assert_eq!(
+        assert!(matches!(
             provider.export_prometheus(Duration::from_secs(1)).await,
             Err(MetricError::Closed)
-        );
+        ));
     }
     let noop = MetricsProvider::builder().build().unwrap();
-    assert_eq!(
+    assert!(matches!(
         noop.export_prometheus(Duration::from_secs(1)).await,
         Err(MetricError::Unavailable)
-    );
+    ));
 }
 
 #[test]
@@ -236,7 +239,10 @@ fn node_mode_identity_is_bounded_and_rejects_control_characters() {
                 node_mode,
                 ..Default::default()
             }),
-            Err(MetricError::InvalidConfiguration(_))
+            Err(MetricError::InvalidConfiguration {
+                field: "aster.node.mode",
+                ..
+            })
         ));
     }
     for node_mode in [String::new(), "n".repeat(128)] {

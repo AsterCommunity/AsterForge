@@ -46,7 +46,10 @@ async fn cumulative_snapshots_are_not_added_again_and_unknown_is_absent() {
         assert!(output.contains("test_cpu_time_seconds_total 12.5"));
         assert!(output.contains("test_memory_usage_bytes 1024"));
     }
-    assert_eq!(cpu.try_set(&[], 12.0), Err(MetricError::InvalidValue));
+    assert!(matches!(
+        cpu.try_set(&[], 12.0),
+        Err(MetricError::InvalidValue)
+    ));
     memory.set(&[], 512.0);
     assert!(
         provider
@@ -63,17 +66,17 @@ async fn translated_name_and_attribute_collisions_are_rejected_atomically() {
     let a = MetricDescriptor::counter("", "test.events", "Events.", &[]).with_unit("{event}");
     let b =
         MetricDescriptor::gauge("", "test_events_total", "Collision.", &[]).with_unit("{count}");
-    assert_eq!(
+    assert!(matches!(
         provider.register_batch(&[a, b]).err(),
         Some(MetricError::DuplicateRegistration)
-    );
+    ));
     assert_eq!(provider.descriptors(), []);
     let invalid =
         MetricDescriptor::gauge("", "test.labels", "Labels.", &["http.route", "http_route"]);
-    assert_eq!(
+    assert!(matches!(
         provider.register_batch(&[invalid]).err(),
         Some(MetricError::InvalidDescriptor)
-    );
+    ));
 }
 
 #[tokio::test]
@@ -147,10 +150,10 @@ async fn unknown_snapshot_never_creates_a_false_zero_after_invalid_input() {
             .with_unit("{event}");
     let handle = provider.register_batch(&[descriptor]).unwrap().remove(0);
     let counter = ProductSnapshotCounter::from_handle(handle).unwrap();
-    assert_eq!(
+    assert!(matches!(
         counter.try_set(&["invalid"], f64::NAN),
         Err(MetricError::InvalidValue)
-    );
+    ));
     let raw = provider
         .export_prometheus(Duration::from_secs(1))
         .await

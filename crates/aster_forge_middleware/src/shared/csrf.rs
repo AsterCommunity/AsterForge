@@ -67,18 +67,32 @@ pub enum CsrfErrorKind {
 }
 
 /// Error returned by CSRF helper functions.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{message}")]
+///
+/// `Display` is the fixed [`Self::message`] and, for an oversized value, its byte limit: never a
+/// header value, a token or a configured name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{message}{}", LimitSuffix(*max_bytes))]
 pub struct CsrfError {
     kind: CsrfErrorKind,
-    message: String,
+    message: &'static str,
+    max_bytes: Option<usize>,
 }
 
 impl CsrfError {
-    pub(crate) fn new(kind: CsrfErrorKind, message: impl Into<String>) -> Self {
+    pub(crate) const fn new(kind: CsrfErrorKind, message: &'static str) -> Self {
         Self {
             kind,
-            message: message.into(),
+            message,
+            max_bytes: None,
+        }
+    }
+
+    /// A value longer than `max_bytes`.
+    const fn too_long(kind: CsrfErrorKind, message: &'static str, max_bytes: usize) -> Self {
+        Self {
+            kind,
+            message,
+            max_bytes: Some(max_bytes),
         }
     }
 
@@ -88,10 +102,28 @@ impl CsrfError {
         self.kind
     }
 
-    /// Returns the diagnostic message.
+    /// Returns the fixed diagnostic message (without the byte limit).
     #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
+    pub const fn message(&self) -> &'static str {
+        self.message
+    }
+
+    /// The byte limit an oversized value exceeded, when that is the failure.
+    #[must_use]
+    pub const fn max_bytes(&self) -> Option<usize> {
+        self.max_bytes
+    }
+}
+
+/// Renders an optional byte limit after a [`CsrfError`] message.
+struct LimitSuffix(Option<usize>);
+
+impl std::fmt::Display for LimitSuffix {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(max_bytes) => write!(formatter, " (more than {max_bytes} bytes)"),
+            None => Ok(()),
+        }
     }
 }
 
@@ -203,7 +235,7 @@ pub fn ensure_headers_allowed(
     let fetch_site = source_header_value(
         sec_fetch_site,
         MAX_SEC_FETCH_SITE_LEN,
-        "Sec-Fetch-Site",
+        "Sec-Fetch-Site header is too long",
         CsrfErrorKind::RequestHeaderValueInvalid,
     )?
     .map(str::to_ascii_lowercase);
@@ -226,7 +258,7 @@ pub fn ensure_headers_allowed(
     if let Some(origin) = source_header_value(
         origin,
         MAX_SOURCE_HEADER_LEN,
-        "Origin",
+        "Origin header is too long",
         CsrfErrorKind::RequestOriginInvalid,
     )?
     .map(|value| normalize_origin(value, CsrfErrorKind::RequestOriginInvalid))
@@ -291,11 +323,8 @@ fn parse_header_name(header_name: &str) -> Result<HeaderName> {
     HeaderName::from_bytes(header_name.as_bytes()).map_err(|error| header_name_error(&error))
 }
 
-fn header_name_error(error: &InvalidHeaderName) -> CsrfError {
-    CsrfError::new(
-        CsrfErrorKind::TokenNameInvalid,
-        format!("invalid CSRF header name: {error}"),
-    )
+fn header_name_error(_: &InvalidHeaderName) -> CsrfError {
+    CsrfError::new(CsrfErrorKind::TokenNameInvalid, "invalid CSRF header name")
 }
 
 /// Builds a bounded, normalized origin from product-trusted scheme and host values.
@@ -306,13 +335,13 @@ pub fn request_origin(scheme: &str, host: &str) -> Result<String> {
     ensure_value_len(
         scheme,
         MAX_REQUEST_SCHEME_LEN,
-        "request scheme",
+        "request scheme is too long",
         CsrfErrorKind::RequestSchemeInvalid,
     )?;
     ensure_value_len(
         host,
         MAX_REQUEST_HOST_LEN,
-        "request host",
+        "request host is too long",
         CsrfErrorKind::RequestHostInvalid,
     )?;
     normalize_origin(
@@ -334,13 +363,13 @@ fn origin_is_trusted(origin: &str, request_origin: &str, public_site_origins: &[
 fn source_header_value<'a>(
     value: Option<&'a str>,
     max_len: usize,
-    label: &str,
+    message: &'static str,
     kind: CsrfErrorKind,
 ) -> Result<Option<&'a str>> {
     let Some(value) = trimmed_header_value(value) else {
         return Ok(None);
     };
-    ensure_value_len(value, max_len, label, kind)?;
+    ensure_value_len(value, max_len, message, kind)?;
     Ok(Some(value))
 }
 
@@ -348,12 +377,14 @@ fn trimmed_header_value(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
 
-fn ensure_value_len(value: &str, max_len: usize, label: &str, kind: CsrfErrorKind) -> Result<()> {
+fn ensure_value_len(
+    value: &str,
+    max_len: usize,
+    message: &'static str,
+    kind: CsrfErrorKind,
+) -> Result<()> {
     if value.len() > max_len {
-        return Err(CsrfError::new(
-            kind,
-            format!("{label} exceeds {max_len} bytes"),
-        ));
+        return Err(CsrfError::too_long(kind, message, max_len));
     }
     Ok(())
 }
@@ -369,7 +400,7 @@ fn origin_from_url(url: &str) -> Result<String> {
     ensure_value_len(
         scheme,
         MAX_REQUEST_SCHEME_LEN,
-        "Referer scheme",
+        "Referer scheme is too long",
         CsrfErrorKind::RequestSchemeInvalid,
     )?;
 
@@ -383,7 +414,7 @@ fn origin_from_url(url: &str) -> Result<String> {
     ensure_value_len(
         authority,
         MAX_REFERER_AUTHORITY_LEN,
-        "Referer authority",
+        "Referer authority is too long",
         CsrfErrorKind::RequestRefererInvalid,
     )?;
 
@@ -622,5 +653,28 @@ mod tests {
 
         let err = CsrfTokenNames::new("aster_csrf", "bad header").unwrap_err();
         assert_eq!(err.kind(), CsrfErrorKind::TokenNameInvalid);
+    }
+
+    /// An oversized value is reported with its limit, never with the value.
+    #[test]
+    fn oversized_source_headers_report_the_limit_without_the_value() {
+        let origin = format!("https://{}.example", "canary".repeat(400));
+        let err = ensure_headers_allowed(
+            Some(&origin),
+            None,
+            None,
+            "https://app.example",
+            &[],
+            RequestSourceMode::Required,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), CsrfErrorKind::RequestOriginInvalid);
+        assert_eq!(err.message(), "Origin header is too long");
+        assert_eq!(err.max_bytes(), Some(MAX_SOURCE_HEADER_LEN));
+        assert_eq!(
+            err.to_string(),
+            format!("Origin header is too long (more than {MAX_SOURCE_HEADER_LEN} bytes)")
+        );
+        assert!(!format!("{err:?}").contains("canary"));
     }
 }

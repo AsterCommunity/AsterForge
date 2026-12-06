@@ -1,6 +1,7 @@
 //! Exporter-independent typed instruments. Handles carry their instance ownership.
 
 use crate::{MetricDescriptor, MetricKind, MetricsLimits, provider::metric_name};
+use aster_forge_config::ConfigCoreError;
 use hashbrown::{Equivalent, HashMap};
 use opentelemetry::{
     KeyValue,
@@ -20,12 +21,24 @@ use std::{
 
 /// Stable metric failure classifications. Built-in configuration diagnostics identify fields
 /// and constraints without their values; custom sources must also redact credentials.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+///
+/// Not `PartialEq`: [`Self::Config`] holds the configuration error as its source. Match on the
+/// variants instead.
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum MetricError {
     /// Provider construction parameters are invalid (limits, profile references, or exporter
-    /// settings).
-    #[error("invalid metrics configuration: {0}")]
-    InvalidConfiguration(String),
+    /// settings). `field` names the setting; the value is never shown.
+    #[error("invalid metrics configuration {field}: {problem}")]
+    InvalidConfiguration {
+        /// The setting (`metrics.limits.max_instruments`, `observability.otlp_metrics.endpoint`).
+        field: &'static str,
+        /// Why it was refused.
+        problem: MetricConfigProblem,
+    },
+    /// The observability configuration or metrics identity failed its own validation
+    /// (`ValidatableConfig`); the configuration error is the source.
+    #[error("the metrics configuration is invalid")]
+    Config(#[source] Arc<ConfigCoreError>),
     /// Metric descriptor fails validation (name, unit, buckets, or label schema).
     #[error("invalid metric descriptor")]
     InvalidDescriptor,
@@ -73,6 +86,90 @@ pub enum MetricError {
     /// The exporter failed to shut down cleanly.
     #[error("metrics shutdown failed")]
     Shutdown,
+}
+
+impl MetricError {
+    pub(crate) const fn config(field: &'static str, problem: MetricConfigProblem) -> Self {
+        Self::InvalidConfiguration { field, problem }
+    }
+}
+
+/// Why a metrics setting was refused ([`MetricError::InvalidConfiguration`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MetricConfigProblem {
+    /// The value is empty.
+    Empty,
+    /// The value is longer than allowed.
+    TooLong {
+        /// The maximum length in bytes.
+        max_bytes: usize,
+    },
+    /// The value contains a control character.
+    ContainsControl,
+    /// The number is outside its range.
+    OutOfRange {
+        /// The minimum.
+        min: u64,
+        /// The maximum.
+        max: u64,
+    },
+    /// The export interval is not between 1 second and 1 hour.
+    IntervalOutOfRange,
+    /// The export timeout is zero, longer than 60 seconds, or longer than the interval.
+    InvalidTimeout,
+    /// The value is not an absolute URL.
+    NotUrl,
+    /// The URL's scheme is neither `http` nor `https`.
+    NotHttpScheme,
+    /// The URL has no host, or has credentials, a query or a fragment.
+    NotPlainEndpoint,
+    /// There are more entries than allowed.
+    TooMany {
+        /// The maximum number of entries.
+        max: usize,
+    },
+    /// A header name is not a valid HTTP header name.
+    InvalidHeaderName,
+    /// A header is reserved by the exporter, longer than 4096 bytes, or not a valid value.
+    InvalidHeader,
+    /// The exporter is already configured on this builder.
+    AlreadyConfigured,
+    /// The setting requires a Cargo feature this build lacks.
+    FeatureNotCompiled {
+        /// The feature to enable.
+        feature: &'static str,
+    },
+    /// Settings the enabled exporter needs are missing.
+    Missing,
+}
+
+impl std::fmt::Display for MetricConfigProblem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("must not be empty"),
+            Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
+            Self::ContainsControl => formatter.write_str("must not contain control characters"),
+            Self::OutOfRange { min, max } => write!(formatter, "must be between {min} and {max}"),
+            Self::IntervalOutOfRange => formatter.write_str("must be between 1 second and 1 hour"),
+            Self::InvalidTimeout => formatter
+                .write_str("must be positive, at most 60 seconds, and not exceed the interval"),
+            Self::NotUrl => formatter.write_str("must be an absolute URL"),
+            Self::NotHttpScheme => formatter.write_str("must use http or https"),
+            Self::NotPlainEndpoint => {
+                formatter.write_str("must have a host and no credentials, query or fragment")
+            }
+            Self::TooMany { max } => write!(formatter, "must have at most {max} entries"),
+            Self::InvalidHeaderName => formatter.write_str("has an invalid header name"),
+            Self::InvalidHeader => {
+                formatter.write_str("has a reserved, oversized or invalid header")
+            }
+            Self::AlreadyConfigured => formatter.write_str("is already configured"),
+            Self::FeatureNotCompiled { feature } => {
+                write!(formatter, "requires the {feature} feature")
+            }
+            Self::Missing => formatter.write_str("is missing"),
+        }
+    }
 }
 
 /// Result alias for metric operations; failures are typed [`MetricError`].
