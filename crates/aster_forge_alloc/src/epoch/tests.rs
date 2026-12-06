@@ -1,7 +1,5 @@
-use std::sync::atomic::AtomicBool;
-
-use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
+use aster_forge_logging::{FailureEdge, Level};
 
 use super::report;
 
@@ -11,7 +9,7 @@ fn failure() -> Result<(), std::io::Error> {
 
 #[test]
 fn repeated_failures_warn_once_and_recovery_is_info() {
-    let failing = AtomicBool::new(false);
+    let failing = FailureEdge::new();
     let logs = CapturedLogs::new();
     logs.capture(|| {
         report(&failing, Ok::<_, std::io::Error>(()));
@@ -45,7 +43,7 @@ fn repeated_failures_warn_once_and_recovery_is_info() {
 
 #[test]
 fn a_new_outage_warns_again() {
-    let failing = AtomicBool::new(false);
+    let failing = FailureEdge::new();
     let logs = CapturedLogs::new();
     logs.capture(|| {
         report(&failing, failure());
