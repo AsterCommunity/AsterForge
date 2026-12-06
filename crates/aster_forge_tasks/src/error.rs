@@ -1,5 +1,7 @@
 //! Error type used by product-neutral task helpers.
 
+use aster_forge_utils::json::JsonCodecError;
+
 /// Result type returned by shared task helpers.
 pub type Result<T> = std::result::Result<T, TaskCoreError>;
 
@@ -10,8 +12,8 @@ pub type Result<T> = std::result::Result<T, TaskCoreError>;
 #[derive(Debug, thiserror::Error)]
 pub enum TaskCoreError {
     /// A task payload or result could not be serialized, or its stored JSON could not be parsed.
-    /// The source is `serde_json`'s error; its text can quote the stored JSON, so it belongs in
-    /// logs only behind the product's redaction policy.
+    /// The source shows only `serde_json`'s category and position: its own text can quote payload
+    /// values ([`JsonCodecError::serde_error`] returns it, never to be logged).
     #[error("{step} of a {kind} task failed")]
     Codec {
         /// What was being encoded or decoded.
@@ -20,9 +22,9 @@ pub enum TaskCoreError {
         kind: String,
         /// The persisted task, when the value was read from one.
         task_id: Option<i64>,
-        /// `serde_json`'s error.
+        /// The redacted `serde_json` error.
         #[source]
-        source: serde_json::Error,
+        source: JsonCodecError,
     },
     /// A stored task is not of the kind the spec decoding it handles.
     #[error("task #{task_id} is not a {kind} task")]

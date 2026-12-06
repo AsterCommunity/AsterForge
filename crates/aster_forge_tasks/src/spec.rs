@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use aster_forge_utils::json::JsonCodecError;
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Result, TaskCodecStep, TaskCoreError, TaskRecord, TaskRetryClass, TaskStepSpec};
@@ -79,11 +80,11 @@ where
     S: BackgroundTaskSpec<State, Task, Config, Context, Error>,
     Task: TaskRecord<S::Kind>,
 {
-    serde_json::to_string(payload).map_err(|source| TaskCoreError::Codec {
+    serde_json::to_string(payload).map_err(|error| TaskCoreError::Codec {
         step: TaskCodecStep::SerializePayload,
         kind: S::KIND.to_string(),
         task_id: None,
-        source,
+        source: JsonCodecError::encode(error),
     })
 }
 
@@ -99,11 +100,11 @@ where
     S: BackgroundTaskSpec<State, Task, Config, Context, Error>,
     Task: TaskRecord<S::Kind>,
 {
-    serde_json::to_string(result).map_err(|source| TaskCoreError::Codec {
+    serde_json::to_string(result).map_err(|error| TaskCoreError::Codec {
         step: TaskCodecStep::SerializeResult,
         kind: S::KIND.to_string(),
         task_id: None,
-        source,
+        source: JsonCodecError::encode(error),
     })
 }
 
@@ -124,11 +125,11 @@ where
         });
     }
 
-    serde_json::from_str(task.payload_json()).map_err(|source| TaskCoreError::Codec {
+    serde_json::from_str(task.payload_json()).map_err(|error| TaskCoreError::Codec {
         step: TaskCodecStep::ParsePayload,
         kind: S::KIND.to_string(),
         task_id: Some(task.id()),
-        source,
+        source: JsonCodecError::decode(error),
     })
 }
 
@@ -157,11 +158,11 @@ where
 
     serde_json::from_str(raw)
         .map(Some)
-        .map_err(|source| TaskCoreError::Codec {
+        .map_err(|error| TaskCoreError::Codec {
             step: TaskCodecStep::ParseResult,
             kind: S::KIND.to_string(),
             task_id: Some(task.id()),
-            source,
+            source: JsonCodecError::decode(error),
         })
 }
 
@@ -301,3 +302,6 @@ where
         S::process(state, task, context)
     }
 }
+
+#[cfg(test)]
+mod tests;

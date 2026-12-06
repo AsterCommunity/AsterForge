@@ -8,6 +8,8 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
+use aster_forge_utils::json::JsonCodecError;
+
 use crate::{ConfigCoreError, ConfigValueProblem, Result};
 #[cfg(feature = "store")]
 use sea_orm::entity::prelude::*;
@@ -306,7 +308,8 @@ impl ConfigValue {
             (
                 ConfigValueType::StringArray | ConfigValueType::StringEnumSet,
                 Self::StringArray(values),
-            ) => serde_json::to_string(values).map_err(Into::into),
+            ) => serde_json::to_string(values)
+                .map_err(|error| ConfigCoreError::Json(JsonCodecError::encode(error))),
             (ConfigValueType::StringArray | ConfigValueType::StringEnumSet, Self::String(_)) => {
                 Err(ConfigCoreError::InvalidStorageValue {
                     value_type,

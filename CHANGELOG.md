@@ -1262,7 +1262,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_db::DbError` and the `logging` bridge `LoggingConfigError` as the source instead
     of their text, and `TaskConsumerConfig` wraps `TaskCoreError`; new `Load(source)` for the
     `load_config` loader's error; `Store(String)` → `Store(source)`, built with
-    `ConfigCoreError::store(error)`; `Json` no longer prints its source. The boxed sources are
+    `ConfigCoreError::store(error)`; `Json(serde_json::Error)` → `Json(JsonCodecError)` (below)
+    and no longer prints its source. The boxed sources are
     `BoxedError` (`Box<dyn Error + Send + Sync>`), so products `downcast_ref` their own error
     back. `ConfigCoreError::invalid_value(message)` is removed, and `store(...)` takes a typed
     error instead of text. `load_config`'s loader error must be `Error + Send + Sync + 'static`
@@ -1283,9 +1284,15 @@ cutover: stop old instances before the new one migrates. (#139)
     (`Incomplete { components }`, `IdNotPositive`, `Empty { component }`), and the cursor
     helpers' `value_name` is `cursor: &'static str`; `ApiError::new` and `message()` are removed.
     `load_offset_page` is generic over the fetch callback's error type and returns it unchanged.
+  - New `aster_forge_utils::json::JsonCodecError` (R4): `serde_json`'s messages quote the data
+    they refuse (`invalid type: string "…"`), so a payload or broker message leaked through
+    `Display`, `Debug` or a chain renderer. The newtype's `Display` and `Debug` show only the
+    direction (`encode`/`decode`), `serde_json`'s category (syntax, data, end-of-input, I/O) and
+    the line and column; it has no `source()`, and `serde_error()` returns the raw error, never
+    to be logged. Tasks and config wrap every `serde_json::Error` they keep as a source in it.
   - `TaskCoreError` no longer derives `Clone`, `PartialEq` or `Eq`: `Codec(String)` → `Codec {
-    step: TaskCodecStep, kind, task_id, source: serde_json::Error }` (serde_json's text can
-    quote the stored JSON; it is only the source); `Io(String)` → `Io { operation, source:
+    step: TaskCodecStep, kind, task_id, source: JsonCodecError }` (the stored payload's values
+    stay out of every rendered form); `Io(String)` → `Io { operation, source:
     io::Error }`; `InvalidValue(String)` → `KindMismatch { task_id, kind }`,
     `ProcessingTokenOverflow { task_id }`, `ClaimOverCapacity { claimed, max_claim }`,
     `InvalidClaim { task_id }`, `UnknownStep { key }` and `ShutdownBudgetTooLong { max_hours }`;
@@ -1300,7 +1307,10 @@ cutover: stop old instances before the new one migrates. (#139)
   sections with `rejected_value(key, error)` / `invalid_section(section, error)` (Drive 10
   sites, Yggdrasil 11) and `ConfigCoreError::store(error.to_string())` with `store(error)`
   (Drive 5, Yggdrasil 1); Drive's `UtilsError::numeric_conversion(format!(…))` uses
-  `numbers::usize_to_u32`; labels passed through a runtime `&str` (Drive's upload plan
+  `numbers::usize_to_u32`; code that matched `TaskCoreError::Codec` or `ConfigCoreError::Json`
+  and read the `serde_json::Error` now gets a `JsonCodecError` (its `category()`, `line()` and
+  `column()`; `serde_error()` only where the product's redaction policy allows), and anything
+  that logged their text no longer sees payload values; labels passed through a runtime `&str` (Drive's upload plan
   `context`, archive scan `value_name`) become `&'static str`; Drive deletes its own
   `api::pagination::load_offset_page` copy for Forge's generic one; Yggdrasil's task tests build
   typed `TaskCoreError` variants instead of `InvalidValue`/`Codec`/`Io` text. Wildcard arms over

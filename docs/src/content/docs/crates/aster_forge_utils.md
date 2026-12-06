@@ -293,6 +293,13 @@ Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 
 
 部署要求（NTP、闰秒抹平、实例间偏差远小于最短 TTL）见[部署时钟](/guide/deployment-clock/)。
 
+### json
+
+`JsonCodecError` 包装一个 `serde_json::Error`。serde_json 的错误文本会引用它拒绝的数据（`invalid type: string "…"`），
+所以保存它作为错误 source 的 crate（tasks 的 payload/result、config 的 reload 消息）都用这个 newtype：`Display` 和 `Debug`
+只显示方向（`JsonCodecError::encode` / `decode`）、`category()`（syntax、data、end-of-input、I/O）和 `line()`/`column()`，
+没有 `source()`；原始错误只能经 `serde_error()` 取，文档写明不要记日志（#307 R4）。
+
 ### url
 
 主要 API：

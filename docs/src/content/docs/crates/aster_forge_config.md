@@ -820,7 +820,7 @@ Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是�
 - `InvalidDefinition { key, problem }`：registry 定义本身有问题（空 key、重复 key、未允许的 category），是产品接线错误。
 - `InvalidSetting { field, problem: ConfigSettingProblem }`：Forge 自有的静态配置设置被拒绝（例如 `config_sync.endpoint`、`cache.backend`、`observability.*`）；`InvalidSection { section, source }`：一个配置段用它自己的错误类型拒绝（`database` 的 `DbError`、`logging` 的 `LoggingConfigError`、`task consumer` 的 `TaskCoreError`，或产品段用 `ConfigCoreError::invalid_section` 包装自己的错误）；`Load(source)`：`load_config` 的 loader 失败。这三种都应在启动时让服务拒绝启动，并把 source 链打印给运维。
 - `Store(source)` 和 `Notification` 通常是内部错误或服务不可用。`Store` 由产品的 reload/store 回调用 `ConfigCoreError::store(error)` 构造，source 是产品错误。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是原样透传的传输层错误（#307）：`Channel(RecvError)`（内存 notifier 的 broadcast 通道关闭或订阅者落后），或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::Channel(RecvError::Closed).into()`。
-- `Json` 通常是 validation error，除非发生在内部序列化路径；serde_json 的原文可能引用输入，只在 source 里。
+- `Json(JsonCodecError)` 通常是 validation error，除非发生在内部序列化路径。serde_json 的原文可能引用输入，所以 source 是脱敏的 `aster_forge_utils::json::JsonCodecError`：只显示方向、类别和行列号，原文只能经 `serde_error()` 取，不要记日志。
 
 不要把 Forge 的错误类型直接暴露成产品公开 API contract。
 

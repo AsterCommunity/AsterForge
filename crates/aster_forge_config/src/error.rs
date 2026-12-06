@@ -4,6 +4,8 @@
 //! the boundary. The core deliberately keeps variants small and transport
 //! neutral so it can be reused by HTTP services, CLI tools, workers, and tests.
 
+use aster_forge_utils::json::JsonCodecError;
+
 use crate::{ConfigValueType, ValidatableConfig};
 
 /// Result type returned by configuration-core operations.
@@ -93,10 +95,11 @@ pub enum ConfigCoreError {
     /// transport failed and why.
     #[error("config notification failed")]
     Notification(#[source] ConfigNotificationError),
-    /// JSON serialization or deserialization failed. `serde_json`'s text can quote the input, so
-    /// it is the source, not part of `Display`.
+    /// JSON serialization or deserialization failed (a config value, a reload message). The
+    /// source shows only `serde_json`'s category and position: its own text can quote the input
+    /// ([`JsonCodecError::serde_error`] returns it, never to be logged).
     #[error("config JSON operation failed")]
-    Json(#[from] serde_json::Error),
+    Json(#[source] JsonCodecError),
 }
 
 /// The constructors of the variants with a source take the typed error itself, never text: a

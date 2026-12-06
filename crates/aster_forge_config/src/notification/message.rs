@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 
-use crate::Result;
+use aster_forge_utils::json::JsonCodecError;
+
+use crate::{ConfigCoreError, Result};
 
 /// Source that emitted a configuration reload notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,7 +59,8 @@ impl ConfigReloadMessage {
     /// Returns [`ConfigCoreError`](crate::ConfigCoreError) when the reload message cannot be
     /// serialized.
     pub fn encode(&self) -> Result<String> {
-        serde_json::to_string(self).map_err(Into::into)
+        serde_json::to_string(self)
+            .map_err(|error| ConfigCoreError::Json(JsonCodecError::encode(error)))
     }
 
     /// Decodes a transport payload.
@@ -67,7 +70,8 @@ impl ConfigReloadMessage {
     /// Returns [`ConfigCoreError`](crate::ConfigCoreError) when the transport payload is malformed
     /// or fails message validation.
     pub fn decode(payload: &str) -> Result<Self> {
-        serde_json::from_str(payload).map_err(Into::into)
+        serde_json::from_str(payload)
+            .map_err(|error| ConfigCoreError::Json(JsonCodecError::decode(error)))
     }
 }
 
