@@ -484,20 +484,14 @@ async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
         async move { unlink(&unlinker, &store, ALICE, found.id).await }
     });
     let paused = deleted.reached().await.expect("unlink holds the row");
-    let session = Session::of(&signer).await.expect("session");
+    let session = Session::of(&signer).await.unwrap();
     let mut signing = tokio::spawn({
         let (store, found) = (store.clone(), found.clone());
         async move { sign_in(&signer, &store, &found, GITHUB, ProfileSnapshot::default()).await }
     });
     // `SQLite` has no session to observe (its racing connections share the writer pool).
     if let Some(session) = session {
-        wait_for_lock_waiter(
-            &database.db,
-            &[session],
-            &mut signing,
-            "the sign-in waits for the unlink",
-        )
-        .await;
+        wait_for_lock_waiter(&database.db, &[session], &mut signing, "sign-in waits").await;
     }
     paused.release();
     assert!(unlinking.join().await.expect("join").expect("unlink"));
@@ -533,21 +527,12 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
         ))
         .await
         .expect("hold the row");
-    let session = Session::of(&waiter)
-        .await
-        .expect("session")
-        .expect("a server session");
+    let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let mut signing = tokio::spawn({
         let (store, found) = (waiting, found.clone());
         async move { sign_in(&waiter, &store, &found, GITHUB, ProfileSnapshot::default()).await }
     });
-    wait_for_lock_waiter(
-        &database.db,
-        &[session],
-        &mut signing,
-        "the sign-in waits for the identity's row lock",
-    )
-    .await;
+    wait_for_lock_waiter(&database.db, &[session], &mut signing, "sign-in waits").await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await
@@ -638,7 +623,7 @@ async fn a_waiting_link_reads_the_winner(backend: Backend) {
     });
     let paused = inserted.reached().await.expect("first inserted");
     inserted.pass(1);
-    let session = Session::of(&second).await.expect("session");
+    let session = Session::of(&second).await.unwrap();
     let loser = scenario.spawn("second", {
         let store = store.clone();
         async move {
@@ -657,13 +642,7 @@ async fn a_waiting_link_reads_the_winner(backend: Backend) {
     let mut loser = tokio::spawn(loser.join());
     // `SQLite` has no session to observe (its racing connections share the writer pool).
     if let Some(session) = session {
-        wait_for_lock_waiter(
-            &database.db,
-            &[session],
-            &mut loser,
-            "the second link waits for the first's insert",
-        )
-        .await;
+        wait_for_lock_waiter(&database.db, &[session], &mut loser, "link waits").await;
     }
     paused.release();
     assert!(matches!(

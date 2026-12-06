@@ -1053,18 +1053,9 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         ))
         .await
         .expect("lock the row");
-    let session = Session::of(&waiter)
-        .await
-        .expect("session")
-        .expect("a server session");
+    let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let mut issue = tokio::spawn(issue_task(waiter, waiting));
-    wait_for_lock_waiter(
-        &database.db,
-        &[session],
-        &mut issue,
-        "the issue waits for the row lock",
-    )
-    .await;
+    wait_for_lock_waiter(&database.db, &[session], &mut issue, "issue waits").await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await
@@ -1120,7 +1111,7 @@ async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
 
     locked.pass(1);
     let issuer_db = connections.remove(0);
-    let issuer_session = Session::of(&issuer_db).await.expect("session");
+    let issuer_session = Session::of(&issuer_db).await.unwrap();
     let (issuer_store, issuer_target) = (store.clone(), new.clone());
     let issuer = scenario.spawn("issuer", async move {
         let issued = as_account!(&issuer_db, ALICE, |subject, token| issuer_store
@@ -1137,13 +1128,7 @@ async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
     // The re-issue waits for the consumer's lock (`SQLite` has no session to observe).
     let mut issuer = tokio::spawn(issuer.join());
     if let Some(session) = issuer_session {
-        wait_for_lock_waiter(
-            &database.db,
-            &[session],
-            &mut issuer,
-            "the re-issue waits for the consumer's lock",
-        )
-        .await;
+        wait_for_lock_waiter(&database.db, &[session], &mut issuer, "re-issue waits").await;
     }
     consumer_holds.release();
     let record = consumer
@@ -1192,7 +1177,7 @@ async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     let issuer_holds = locked.reached().await.expect("the issuer holds the row");
     locked.pass(1);
     let consumer_db = connections.remove(0);
-    let consumer_session = Session::of(&consumer_db).await.expect("session");
+    let consumer_session = Session::of(&consumer_db).await.unwrap();
     let consumer_store = store.clone();
     let consumer = scenario.spawn("consumer", async move {
         let record = as_account!(&consumer_db, ALICE, |_subject, token| consumer_store
@@ -1203,13 +1188,7 @@ async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     // The consumer waits for the issuer's lock (`SQLite` has no session to observe).
     let mut consumer = tokio::spawn(consumer.join());
     if let Some(session) = consumer_session {
-        wait_for_lock_waiter(
-            &database.db,
-            &[session],
-            &mut consumer,
-            "the consumer waits for the issuer's lock",
-        )
-        .await;
+        wait_for_lock_waiter(&database.db, &[session], &mut consumer, "consumer waits").await;
     }
     issuer_holds.release();
     let second = issuer.join().await.expect("issuer").expect("re-issued");

@@ -2006,10 +2006,7 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
 
     let mut connections = database.independent_connections(2).await;
     let waiter = connections.pop().expect("waiter");
-    let session = Session::of(&waiter)
-        .await
-        .expect("session")
-        .expect("a server session");
+    let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let holder = connections.pop().expect("holder");
     let holding = hold_the_factor_lock(&holder).await;
     // 299 s after staging while the lock is held, 300 s once it is released.
@@ -2043,13 +2040,7 @@ async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
         finished = &mut confirmation => panic!("the confirmation ended before its budget: {finished:?}"),
         () = tokio::time::sleep(Duration::from_secs(30)) => panic!("the confirmation never reached its budget"),
     }
-    wait_for_lock_waiter(
-        &database.db,
-        &[session],
-        &mut confirmation,
-        "the confirmation, past its budget, waits for the factor lock",
-    )
-    .await;
+    wait_for_lock_waiter(&database.db, &[session], &mut confirmation, "confirm waits").await;
 
     clock.release();
     aster_forge_db::transaction::commit(holding)
@@ -2083,10 +2074,7 @@ async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: Backend) {
     let store = ready_store(&database, clock.clone()).await;
     let mut connections = database.independent_connections(2).await;
     let waiter = connections.pop().expect("waiter");
-    let session = Session::of(&waiter)
-        .await
-        .expect("session")
-        .expect("a server session");
+    let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let holder = connections.pop().expect("holder");
     let holding = aster_forge_db::transaction::begin(&holder)
         .await
@@ -2105,13 +2093,7 @@ async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: Backend) {
                 .stage_totp_in(&auth, "Aster", "alice"))
         }
     });
-    wait_for_lock_waiter(
-        &database.db,
-        &[session],
-        &mut staging,
-        "the stage waits for the uncommitted factor row",
-    )
-    .await;
+    wait_for_lock_waiter(&database.db, &[session], &mut staging, "stage waits").await;
     clock.release();
     aster_forge_db::transaction::rollback(holding)
         .await

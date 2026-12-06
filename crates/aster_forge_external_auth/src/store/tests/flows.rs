@@ -389,21 +389,12 @@ async fn a_callback_reads_the_clock_after_the_lock(backend: Backend) {
         ))
         .await
         .expect("hold the row");
-    let session = Session::of(&waiter)
-        .await
-        .expect("session")
-        .expect("a server session");
+    let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let mut consuming = tokio::spawn({
         let (state, binding) = (state.clone(), binding.clone());
         async move { consume_login(&waiter, &waiting, &state, &binding).await }
     });
-    wait_for_lock_waiter(
-        &database.db,
-        &[session],
-        &mut consuming,
-        "the callback waits for the flow's row lock",
-    )
-    .await;
+    wait_for_lock_waiter(&database.db, &[session], &mut consuming, "consume waits").await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await
@@ -504,26 +495,13 @@ async fn a_login_insert_reads_the_clock_after_the_insert(backend: Backend) {
         async move { start_rolled_back(&holder_db, &store, new_login(&state, &binding)).await }
     });
     let holder_paused = inserted.reached().await.expect("the holder inserted");
-    let session = Session::of(&waiter_db)
-        .await
-        .expect("session")
-        .expect("a server session");
-    // Joined in a task of its own, so the probe can poll it as the contender.
-    let mut waiter = tokio::spawn(
-        scenario
-            .spawn("waiter", {
-                let (state, binding) = (state.clone(), binding.clone());
-                async move { start(&waiter_db, &waiting, new_login(&state, &binding)).await }
-            })
-            .join(),
-    );
-    wait_for_lock_waiter(
-        &database.db,
-        &[session],
-        &mut waiter,
-        "the second login insert waits for the held key",
-    )
-    .await;
+    let session = Session::of(&waiter_db).await.unwrap().expect("not SQLite");
+    let waiter = scenario.spawn("waiter", {
+        let (state, binding) = (state.clone(), binding.clone());
+        async move { start(&waiter_db, &waiting, new_login(&state, &binding)).await }
+    });
+    let mut waiter = tokio::spawn(waiter.join());
+    wait_for_lock_waiter(&database.db, &[session], &mut waiter, "insert waits").await;
     clock.release();
     holder_paused.release();
     assert!(matches!(
@@ -537,7 +515,7 @@ async fn a_login_insert_reads_the_clock_after_the_insert(backend: Backend) {
         "no clock read before the insert"
     );
     waiter_paused.release();
-    let expires_at = waiter.await.expect("task").expect("waiter").expect("start");
+    let expires_at = waiter.await.unwrap().expect("waiter").expect("start");
     assert_eq!(expires_at, at(T0 + 60 + i64::from(LOGIN_TTL)));
     assert_eq!(clock.reads_while_held(), 0);
     let (_, later) = stores(
@@ -582,12 +560,12 @@ async fn consume_on(
 /// Single consumption across independent pools (on `SQLite`, writer pools on the same file, as
 /// product processes open it): the first consumer pauses holding the flow (on `SQLite`, the
 /// writer lock its `BEGIN IMMEDIATE` took). On `PostgreSQL` and `MySQL` the second is seen waiting
-/// in the lock-wait view. `SQLite` has no lock-wait view, so a consumer on a pool with short lock
-/// waits (`short_lock_waits`) shows where it contends: it fails with a lock timeout at its BEGIN, having never
-/// read the clock (a deferred BEGIN would read the unconsumed row and the clock first, and fail
-/// only at its write). Then, on every backend, a consumer with the normal busy timeout started
-/// while the first holds the flow gets `None` once the first commits: no busy error and no second
-/// payload. Login flows, then pending flows.
+/// in the lock-wait view. `SQLite` has no lock-wait view, so a consumer with `short_lock_waits`
+/// shows where it contends: it fails with a lock timeout at its BEGIN, having never read the clock
+/// (a deferred BEGIN would read the unconsumed row and the clock first, and fail only at its
+/// write). Then, on every backend, a consumer with the normal busy timeout started while the first
+/// holds the flow gets `None` once the first commits: no busy error and no second payload. Login
+/// flows, then pending flows.
 async fn independent_pools_consume_once(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let clock = SecondsClock::at(T0);
@@ -615,17 +593,13 @@ async fn independent_pools_consume_once(backend: Backend) {
         // here), and the impatient pool gives up after its short busy timeout: no sleep, no race.
         let impatient_clock = Arc::new(LockAwareClock::new(T0, T0));
         let (_, impatient_store) = stores(&database.db, impatient_clock.clone()).await;
-        let second_session = Session::of(&second_db).await.expect("session");
+        let second_session = Session::of(&second_db).await.unwrap();
         let scenario = Scenario::new();
         let locked = scenario.arm(point).expect("arm");
         let first = scenario.spawn("first", consume(first_db, &store));
         let first_holds = locked.reached().await.expect("the first holds the flow");
         if backend == Backend::Sqlite {
-            let impatient = database
-                .independent_connections(1)
-                .await
-                .pop()
-                .expect("an impatient pool");
+            let impatient = database.independent_connections(1).await.pop().unwrap();
             short_lock_waits(&impatient).await.expect("short waits");
             assert_contends(consume(impatient, &impatient_store), |error| match error {
                 ExternalAuthStoreError::Database(error) => Some(error),
@@ -646,15 +620,8 @@ async fn independent_pools_consume_once(backend: Backend) {
             second_consumption.await
         });
         reached.await.expect("the second connected");
-        // `SQLite` has no session to observe.
         if let Some(session) = second_session {
-            wait_for_lock_waiter(
-                &database.db,
-                &[session],
-                &mut second,
-                "the second consumer waits for the first",
-            )
-            .await;
+            wait_for_lock_waiter(&database.db, &[session], &mut second, "second waits").await;
         }
         first_holds.release();
         assert!(
@@ -872,26 +839,13 @@ async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
         async move { insert_pending(&holder_db, &store, &origin, &flow, true).await }
     });
     let holder_paused = inserted.reached().await.expect("the holder inserted");
-    let session = Session::of(&waiter_db)
-        .await
-        .expect("session")
-        .expect("a server session");
-    // Joined in a task of its own, so the probe can poll it as the contender.
-    let mut waiter = tokio::spawn(
-        scenario
-            .spawn("waiter", {
-                let (origin, flow) = (origin.clone(), flow.clone());
-                async move { insert_pending(&waiter_db, &waiting, &origin, &flow, false).await }
-            })
-            .join(),
-    );
-    wait_for_lock_waiter(
-        &database.db,
-        &[session],
-        &mut waiter,
-        "the second pending insert waits for the held key",
-    )
-    .await;
+    let session = Session::of(&waiter_db).await.unwrap().expect("not SQLite");
+    let waiter = scenario.spawn("waiter", {
+        let (origin, flow) = (origin.clone(), flow.clone());
+        async move { insert_pending(&waiter_db, &waiting, &origin, &flow, false).await }
+    });
+    let mut waiter = tokio::spawn(waiter.join());
+    wait_for_lock_waiter(&database.db, &[session], &mut waiter, "insert waits").await;
     clock.release();
     holder_paused.release();
     assert!(matches!(
@@ -905,11 +859,7 @@ async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
         "no clock read before the insert"
     );
     waiter_paused.release();
-    let created = waiter
-        .await
-        .expect("task")
-        .expect("waiter")
-        .expect("insert");
+    let created = waiter.await.unwrap().expect("waiter").expect("insert");
     assert_eq!(created.created_at, at(T0 + 60));
     assert_eq!(created.expires_at, at(T0 + 60 + i64::from(PENDING_TTL)));
     assert_eq!(clock.reads_while_held(), 0);

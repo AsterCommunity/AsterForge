@@ -843,17 +843,10 @@ async fn overlapping_starts_in_opposite_orders_queue(backend: Backend) {
     // The first's second row and both of the second's go through.
     locked.pass(3);
     let second_db = connections.remove(0);
-    let session = Session::of(&second_db).await.expect("session");
+    let session = Session::of(&second_db).await.unwrap();
     let mut second = tokio::spawn(spawn("second", second_db, true).join());
-    // `SQLite` has no session to observe.
     if let Some(session) = session {
-        wait_for_lock_waiter(
-            &database.db,
-            &[session],
-            &mut second,
-            "the second waits for the first's row",
-        )
-        .await;
+        wait_for_lock_waiter(&database.db, &[session], &mut second, "second waits").await;
     }
     first_holds.release();
     assert_eq!(
@@ -861,11 +854,7 @@ async fn overlapping_starts_in_opposite_orders_queue(backend: Backend) {
         CooldownDecision::Started
     );
     assert_eq!(
-        second
-            .await
-            .expect("task")
-            .expect("second")
-            .expect("no deadlock"),
+        second.await.unwrap().expect("second").expect("no deadlock"),
         cooling(60)
     );
     database.cleanup().await;
@@ -919,21 +908,11 @@ async fn separate_starts_in_one_order_queue(backend: Backend) {
     // The first's flow 2 and both of the second's rows go through.
     locked.pass(3);
     let second_db = connections.remove(0);
-    let session = Session::of(&second_db).await.expect("session");
-    let mut second = tokio::spawn(
-        scenario
-            .spawn("second", start_in_two_calls(second_db, store.clone(), 1, 2))
-            .join(),
-    );
-    // `SQLite` has no session to observe.
+    let session = Session::of(&second_db).await.unwrap();
+    let second = scenario.spawn("second", start_in_two_calls(second_db, store.clone(), 1, 2));
+    let mut second = tokio::spawn(second.join());
     if let Some(session) = session {
-        wait_for_lock_waiter(
-            &database.db,
-            &[session],
-            &mut second,
-            "the second waits for flow 1",
-        )
-        .await;
+        wait_for_lock_waiter(&database.db, &[session], &mut second, "second waits").await;
     }
     first_holds.release();
     assert_eq!(
@@ -941,11 +920,7 @@ async fn separate_starts_in_one_order_queue(backend: Backend) {
         [CooldownDecision::Started; 2]
     );
     assert_eq!(
-        second
-            .await
-            .expect("task")
-            .expect("second")
-            .expect("no deadlock"),
+        second.await.unwrap().expect("second").expect("no deadlock"),
         [cooling(60), cooling(60)]
     );
     database.cleanup().await;
@@ -973,22 +948,10 @@ async fn separate_starts_in_opposite_orders_can_deadlock(backend: Backend) {
     // The second's flow 2, and the survivor's last row, go through.
     locked.pass(3);
     let second_db = connections.remove(0);
-    let session = Session::of(&second_db)
-        .await
-        .expect("session")
-        .expect("a server session");
-    let mut second = tokio::spawn(
-        scenario
-            .spawn("second", start_in_two_calls(second_db, store.clone(), 2, 1))
-            .join(),
-    );
-    wait_for_lock_waiter(
-        &database.db,
-        &[session],
-        &mut second,
-        "the second waits for flow 1",
-    )
-    .await;
+    let session = Session::of(&second_db).await.unwrap().expect("not SQLite");
+    let second = scenario.spawn("second", start_in_two_calls(second_db, store.clone(), 2, 1));
+    let mut second = tokio::spawn(second.join());
+    wait_for_lock_waiter(&database.db, &[session], &mut second, "second waits").await;
     first_holds.release();
     let outcomes = [
         first.join().await.expect("first"),
@@ -1052,10 +1015,7 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         .expect("lock the row");
     let clock = Arc::new(LockAwareClock::new(T0 + 30, T0 + 67));
     let task_store = ready_store(&database, clock.clone()).await;
-    let session = Session::of(&waiter)
-        .await
-        .expect("session")
-        .expect("a server session");
+    let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let mut starting = tokio::spawn(async move {
         let alice = address("alice@example.com");
         let decision = start_holding(
@@ -1070,13 +1030,7 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         waiter.close().await.expect("close");
         decision
     });
-    wait_for_lock_waiter(
-        &database.db,
-        &[session],
-        &mut starting,
-        "the start waits for the row lock",
-    )
-    .await;
+    wait_for_lock_waiter(&database.db, &[session], &mut starting, "start waits").await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await
