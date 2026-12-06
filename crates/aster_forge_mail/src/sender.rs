@@ -71,7 +71,6 @@ impl MailSendTimeout {
 
 /// Why [`MailSendTimeout::new`] refused a send timeout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum MailSendTimeoutError {
     /// The send timeout is zero: every delivery would be abandoned.
     #[error("the mail send timeout must be greater than zero")]

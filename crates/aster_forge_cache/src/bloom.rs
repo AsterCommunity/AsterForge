@@ -28,9 +28,12 @@ impl BloomConfig {
 /// Bloom-filter construction or rebuild failure.
 #[derive(Debug, thiserror::Error)]
 pub enum BloomError {
-    /// The underlying Bloom filter rejected its capacity or probability.
-    #[error("invalid Bloom filter configuration: {0}")]
-    InvalidConfiguration(String),
+    /// [`BloomConfig::false_positive_rate`] is not strictly between 0 and 1 (or is NaN).
+    #[error("the Bloom filter false-positive rate must lie strictly between 0 and 1")]
+    InvalidFalsePositiveRate,
+    /// The operating system's random source could not seed the filter's hash functions.
+    #[error("the Bloom filter could not read a random seed")]
+    SeedUnavailable,
     /// A second rebuild was started before the active rebuild completed.
     #[error("Bloom filter rebuild already in progress")]
     RebuildInProgress,
@@ -50,8 +53,9 @@ impl BloomFilter {
     ///
     /// # Errors
     ///
-    /// Returns [`BloomError::InvalidConfiguration`] when the item count or false-positive rate is
-    /// rejected by the underlying Bloom filter.
+    /// Returns [`BloomError::InvalidFalsePositiveRate`] when the false-positive rate is not
+    /// strictly between 0 and 1, or [`BloomError::SeedUnavailable`] when no random seed can be
+    /// read.
     pub fn new(config: BloomConfig) -> Result<Self, BloomError> {
         Ok(Self {
             inner: RwLock::new(build_filter(config)?),
@@ -89,7 +93,7 @@ impl BloomFilter {
     ///
     /// # Errors
     ///
-    /// Returns [`BloomError::InvalidConfiguration`] for invalid sizing, or
+    /// Returns the errors of [`BloomFilter::new`] for the new filter, or
     /// [`BloomError::RebuildInProgress`] while an atomic rebuild is active.
     pub fn clear(&self, config: BloomConfig) -> Result<(), BloomError> {
         let replacement = build_filter(config)?;
@@ -109,7 +113,7 @@ impl BloomFilter {
     ///
     /// # Errors
     ///
-    /// Returns [`BloomError::InvalidConfiguration`] for invalid sizing, or
+    /// Returns the errors of [`BloomFilter::new`] for the new filter, or
     /// [`BloomError::RebuildInProgress`] when another rebuild already owns the session.
     pub fn start_rebuild(
         self: &Arc<Self>,
@@ -174,11 +178,15 @@ impl Drop for BloomRebuild {
 }
 
 fn build_filter(config: BloomConfig) -> Result<Bloom<str>, BloomError> {
-    Bloom::new_for_fp_rate(
-        reserved_capacity(config.expected_items),
-        config.false_positive_rate,
-    )
-    .map_err(|error| BloomError::InvalidConfiguration(error.to_string()))
+    // `bloomfilter` asserts the rate is in (0, 1); refuse it here instead of panicking. Its only
+    // error is a failed random seed. The reserved capacity is never zero.
+    let rate = config.false_positive_rate;
+    let in_range = rate > 0.0 && rate < 1.0; // false for NaN
+    if !in_range {
+        return Err(BloomError::InvalidFalsePositiveRate);
+    }
+    Bloom::new_for_fp_rate(reserved_capacity(config.expected_items), rate)
+        .map_err(|_seed| BloomError::SeedUnavailable)
 }
 
 fn reserved_capacity(count: usize) -> usize {
@@ -198,6 +206,24 @@ mod tests {
 
     fn config(expected_items: usize) -> BloomConfig {
         BloomConfig::new(expected_items, 0.001)
+    }
+
+    #[test]
+    fn a_false_positive_rate_outside_zero_to_one_is_refused() {
+        for rate in [0.0, 1.0, -0.5, 1.5, f64::NAN, f64::INFINITY] {
+            assert!(
+                matches!(
+                    BloomFilter::new(BloomConfig::new(10, rate)),
+                    Err(BloomError::InvalidFalsePositiveRate)
+                ),
+                "{rate}"
+            );
+        }
+        let filter = BloomFilter::new(config(10)).expect("a valid rate builds");
+        assert!(matches!(
+            filter.clear(BloomConfig::new(10, 0.0)),
+            Err(BloomError::InvalidFalsePositiveRate)
+        ));
     }
 
     #[test]

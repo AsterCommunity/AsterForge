@@ -201,6 +201,32 @@ class R3Tests(unittest.TestCase):
             [],
         )
 
+    def test_type_identifier_fields_pass_only_on_their_type(self):
+        source = """
+            #[derive(Debug, thiserror::Error)]
+            pub enum {name} {
+                #[error("redis {found} is too old, policy {policy}")]
+                RedisVersionUnsupported { found: String, policy: String },
+            }
+        """
+        self.assertEqual(summary(source.replace("{name}", "GcraStartupError")), [])
+        self.assertEqual(
+            summary(source.replace("{name}", "OtherStartupError")),
+            [("R3", "OtherStartupError::RedisVersionUnsupported")],
+        )
+        self.assertEqual(
+            summary(
+                """
+                #[derive(Debug, thiserror::Error)]
+                pub enum ForgeMigrationsAssemblyError {
+                    #[error("entry {entry} of {domain}: {reason}")]
+                    InvalidEntryName { domain: ReverseDns, entry: String, reason: String },
+                }
+                """
+            ),
+            [("R3", "ForgeMigrationsAssemblyError::InvalidEntryName")],
+        )
+
 
 class R4Tests(unittest.TestCase):
     def test_raw_driver_errors_fail_through_paths_aliases_modules_and_globs(self):
@@ -286,6 +312,51 @@ class R4ReviewRegressionTests(unittest.TestCase):
         self.assertEqual(
             summary(source.format(first="sqlx::Error", second="std::io::Error")), [("R4", "State")]
         )
+
+
+class R4OperatorDetailTests(unittest.TestCase):
+    def test_a_read_outside_the_startup_paths_fails_and_names_the_function(self):
+        found = findings(
+            """
+            impl Handler {
+                fn respond(&self, error: &ForgeMigrationsError) -> String {
+                    format!("{}", error.operator_detail())
+                }
+            }
+            fn log_it(error: &ConfigCoreError) {
+                eprintln!("{}", error
+                    . operator_detail ());
+            }
+            """
+        )
+        self.assertEqual([(f.rule, f.item, f.line) for f in found], [("R4", "Handler::respond", 4), ("R4", "log_it", 9)])
+        self.assertIn("operator_detail", found[0].detail)
+
+    def test_accessors_definitions_paths_test_code_and_startup_files_pass(self):
+        source = """
+            impl AppError {
+                pub fn operator_detail(&self) -> String {
+                    match self { Self::Config(error) => error.operator_detail().to_string(), _ => String::new() }
+                }
+            }
+            impl ForgeMigrationsError {
+                pub fn operator_detail(&self) -> OperatorDetail<'_> {
+                    crate::operator_detail::operator_detail(self)
+                }
+            }
+            // error.operator_detail() in a comment, and in a string:
+            const DOC: &str = "error.operator_detail()";
+            #[cfg(test)]
+            mod tests {
+                fn detail(error: &ForgeMigrationsError) -> String { error.operator_detail().to_string() }
+            }
+        """
+        self.assertEqual(findings(source), [])
+        startup = "fn run() { eprintln!(\"{}\", error.operator_detail()); }\n"
+        for path in sorted(guard.OPERATOR_DETAIL_CALLERS):
+            with self.subTest(path=path):
+                self.assertEqual(findings(startup, path), [])
+        self.assertEqual(summary(startup, "templates/aster-service-actix/src/api/mod.rs"), [("R4", "run")])
 
 
 class R6Tests(unittest.TestCase):
@@ -438,6 +509,13 @@ class RepositoryTests(unittest.TestCase):
         "crates/a/src/helpers/nested.rs": "fn i() { tracing::warn!(error = %error); }\n",
         "crates/t/Cargo.toml": '[package]\nname = "t"\n[package.metadata.aster-forge]\nlayer = "test"\n',
         "crates/t/src/lib.rs": "fn j() { tracing::warn!(error = %error); }\n",
+        "templates/s/src/api.rs": """
+            fn k() { eprintln!("{}", error.operator_detail()); }
+            #[derive(Debug, thiserror::Error)]
+            pub enum AppError { #[error("{0}")] Database(String) }
+        """,
+        "templates/s/src/runtime/entrypoint.rs": "fn l() { tracing::warn!(error = %error); }\n",
+        "templates/s/tests/startup.rs": "fn m() { eprintln!(\"{}\", error.operator_detail()); }\n",
     }
 
     def test_scans_tracked_library_files_and_skips_test_modules_and_test_crates(self):
@@ -445,11 +523,13 @@ class RepositoryTests(unittest.TestCase):
             root = Path(tmp)
             git_repository(root, self.FILES)
             found, scanned = guard.repository_findings(root)
+        # The template is scanned for `operator_detail` reads only: its errors are the product's.
         self.assertEqual(sorted(f.key for f in found), [
             "crates/a/src/lib.rs:f:R6",
             "crates/a/src/store.rs:g:R6",
+            "templates/s/src/api.rs:k:R4",
         ])
-        self.assertEqual(scanned, 2)
+        self.assertEqual(scanned, 4)
 
     def test_test_only_modules_inside_inline_modules_resolve_under_their_parents(self):
         files = {
@@ -471,67 +551,57 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual([f.key for f in found], ["crates/a/src/helpers.rs:shipped:R6"])
         self.assertEqual(scanned, 2)
 
-    def test_main_reports_file_line_and_rule_and_counts_exceptions(self):
+    def test_main_reports_every_finding_with_file_line_and_rule(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             git_repository(root, self.FILES)
-            saved = guard.EXCEPTIONS
-            try:
-                guard.EXCEPTIONS = {"crates/a/src/store.rs:g:R6": 1}
-                stderr, stdout = io.StringIO(), io.StringIO()
-                with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout):
-                    code = guard.main(["--root", str(root)])
-                self.assertEqual(code, 1)
-                self.assertRegex(stderr.getvalue(), r"crates/a/src/lib\.rs:5: R6 f: `%error`.*AGENTS\.md")
-                self.assertNotIn("store.rs", stderr.getvalue())
+            stderr, stdout = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(stdout):
+                code = guard.main(["--root", str(root)])
+            self.assertEqual(code, 1)
+            self.assertRegex(stderr.getvalue(), r"crates/a/src/lib\.rs:5: R6 f: `%error`.*AGENTS\.md")
+            self.assertRegex(stderr.getvalue(), r"crates/a/src/store\.rs:1: R6 g")
+            self.assertRegex(stderr.getvalue(), r"templates/s/src/api\.rs:2: R4 k: `\.operator_detail\(\)`")
+            self.assertIn("3 error-type convention problem(s)", stderr.getvalue())
 
-                guard.EXCEPTIONS = {"crates/a/src/store.rs:g:R6": 1, "crates/a/src/lib.rs:f:R6": 1}
-                with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(stdout):
-                    code = guard.main(["--root", str(root)])
-                self.assertEqual(code, 0)
-                self.assertIn("(2 TODO exceptions left: R6 2)", stdout.getvalue())
-            finally:
-                guard.EXCEPTIONS = saved
+            clean = {name: text for name, text in self.FILES.items() if name.endswith((".toml", "helpers.rs"))}
+            clean["crates/a/src/lib.rs"] = "#[cfg(test)]\nmod helpers;\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            git_repository(root, clean)
+            stdout = io.StringIO()
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(stdout):
+                code = guard.main(["--root", str(root)])
+            self.assertEqual(code, 0)
+            self.assertIn("error types: 1 files follow", stdout.getvalue())
 
 
-class ExceptionTests(unittest.TestCase):
-    SITE = guard.Finding("crates/a/src/lib.rs", 3, "R6", "f", "`%error` in a log macro")
-
-    def test_new_violation_fails(self):
-        errors = guard.check([self.SITE], {})
-        self.assertEqual(len(errors), 1)
-        self.assertIn("crates/a/src/lib.rs:3: R6 f", errors[0])
-
-    def test_excepted_violation_passes(self):
-        self.assertEqual(guard.check([self.SITE], {"crates/a/src/lib.rs:f:R6": 1}), [])
-
-    def test_a_new_site_beyond_the_excepted_count_fails(self):
-        second = self.SITE._replace(line=9)
-        errors = guard.check([self.SITE, second], {"crates/a/src/lib.rs:f:R6": 1})
+class CheckTests(unittest.TestCase):
+    def test_every_finding_is_an_error(self):
+        site = guard.Finding("crates/a/src/lib.rs", 3, "R6", "f", "`%error` in a log macro")
+        errors = guard.check([site._replace(line=9), site])
         self.assertEqual(len(errors), 2)
-        self.assertIn("2 sites, 1 excepted", errors[1])
+        self.assertTrue(errors[0].startswith("crates/a/src/lib.rs:3: R6 f: `%error` in a log macro; "))
+        self.assertEqual(guard.check([]), [])
 
-    def test_exceptions_only_shrink(self):
-        errors = guard.check([self.SITE], {"crates/a/src/lib.rs:f:R6": 2, "crates/a/src/lib.rs:gone:R3": 1})
-        self.assertEqual(len(errors), 2)
-        self.assertIn("crates/a/src/lib.rs:f:R6: exception covers 2 site(s) but 1 remain; lower it to 1", errors[0])
-        self.assertIn("crates/a/src/lib.rs:gone:R3: exception covers 1 site(s) but 0 remain; delete it", errors[1])
+    def test_the_type_allowances_name_error_types(self):
+        for name, fields in guard.TYPE_IDENTIFIER_FIELDS.items():
+            with self.subTest(name=name):
+                self.assertTrue(name.endswith(guard.ERROR_SUFFIXES))
+                self.assertTrue(fields)
+                self.assertFalse(fields & guard.MESSAGE_FIELDS)
 
-    def test_every_exception_is_a_well_formed_key_for_a_tracked_file(self):
-        for key, count in guard.EXCEPTIONS.items():
-            with self.subTest(key=key):
-                path, item, rule = key.split(":", 2)[0], key.split(":", 1)[1].rsplit(":", 1)[0], key.rsplit(":", 1)[1]
-                self.assertIn(rule, guard.RULES)
-                self.assertRegex(item, r"^[A-Za-z_][\w:]*$|^-$")
+    def test_every_operator_detail_caller_is_a_tracked_file(self):
+        for path in guard.OPERATOR_DETAIL_CALLERS:
+            with self.subTest(path=path):
                 self.assertTrue((ROOT / path).is_file(), path)
-                self.assertGreater(count, 0)
 
 
 class WorkspaceTests(unittest.TestCase):
     def test_real_repository_passes(self):
         found, scanned = guard.repository_findings(ROOT)
         self.assertGreater(scanned, 100)
-        self.assertEqual(guard.check(found, guard.EXCEPTIONS), [])
+        self.assertEqual(guard.check(found), [])
 
 
 if __name__ == "__main__":

@@ -54,7 +54,6 @@ impl Default for HttpClientBuilder {
 }
 /// Why [`HttpClientBuilder::build`] or [`HttpClientBuilder::build_blocking`] made no client.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum HttpClientBuildError {
     /// reqwest rejected the client configuration; its error is the source.
     #[error("the HTTP client could not be configured")]

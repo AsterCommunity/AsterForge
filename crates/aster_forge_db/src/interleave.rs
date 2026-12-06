@@ -59,7 +59,6 @@
 //!   Put the point on the operation's sequential path when the task must not
 //!   proceed until released.
 
-use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
@@ -104,7 +103,6 @@ pub async fn pause(point: &'static str) {
 /// Every message names the pause point or task involved, so a failing race
 /// test says what it was waiting for.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
 pub enum InterleaveError {
     /// The point is already armed in this scenario.
     #[error("pause point `{point}` is already armed in this scenario")]
@@ -155,13 +153,12 @@ pub enum InterleaveError {
         /// example blocking code), so the task may still be running.
         dropped: bool,
     },
-    /// The task panicked.
-    #[error("task `{task}` panicked: {message}")]
+    /// The task panicked. The panic hook already printed its message and location to the test's
+    /// output, as for any panic; the error does not copy the payload.
+    #[error("task `{task}` panicked")]
     TaskPanicked {
         /// Label of the task.
         task: String,
-        /// The panic message, when it was a string.
-        message: String,
     },
     /// The task was aborted before it finished.
     #[error("task `{task}` was cancelled before it finished")]
@@ -596,7 +593,8 @@ impl<T> ScenarioTask<T> {
     ///   `dropped` field says whether that happened; only then are the
     ///   resources the task held released. A task stuck in a poll that does
     ///   not yield (blocking code) cannot be dropped and reports `false`.
-    /// - [`InterleaveError::TaskPanicked`] with the panic message.
+    /// - [`InterleaveError::TaskPanicked`] when the task panicked (the panic hook printed the
+    ///   message).
     /// - [`InterleaveError::TaskCancelled`] when the task was aborted.
     ///
     /// # Panics
@@ -608,7 +606,6 @@ impl<T> ScenarioTask<T> {
             Ok(Ok(output)) => Ok(output),
             Ok(Err(error)) if error.is_panic() => Err(InterleaveError::TaskPanicked {
                 task: self.label.to_string(),
-                message: panic_message(error.into_panic()),
             }),
             Ok(Err(_)) => Err(InterleaveError::TaskCancelled {
                 task: self.label.to_string(),
@@ -635,16 +632,6 @@ impl<T> ScenarioTask<T> {
 impl<T> Drop for ScenarioTask<T> {
     fn drop(&mut self) {
         self.abort();
-    }
-}
-
-fn panic_message(payload: Box<dyn Any + Send>) -> String {
-    match payload.downcast::<String>() {
-        Ok(message) => *message,
-        Err(payload) => payload.downcast_ref::<&str>().map_or_else(
-            || "non-string panic payload".to_owned(),
-            |message| (*message).to_owned(),
-        ),
     }
 }
 
