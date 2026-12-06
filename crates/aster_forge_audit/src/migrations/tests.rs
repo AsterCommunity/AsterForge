@@ -122,10 +122,11 @@ async fn sqlite_schema_equals_entity() {
 
 #[cfg(feature = "database-container-tests")]
 mod containers {
+    use aster_forge_db::ExecuteSql as _;
     use aster_forge_test::mysql::MysqlTestContainer;
     use aster_forge_test::postgres::PostgresTestContainer;
     use aster_forge_test::suite::TestContainerSuite;
-    use sea_orm_migration::sea_orm::{ConnectionTrait, Database};
+    use sea_orm_migration::sea_orm::Database;
 
     fn suite() -> TestContainerSuite {
         TestContainerSuite::new("aster-forge-audit-schema")
@@ -158,7 +159,7 @@ mod containers {
             .expect("mysql root");
         for name in &names {
             container.remember_resource(name);
-            root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+            root.execute_sql(&format!("CREATE DATABASE `{name}`"))
                 .await
                 .expect("create database");
         }
@@ -172,7 +173,7 @@ mod containers {
         migrated.close().await.expect("close");
         expected.close().await.expect("close");
         for name in &names {
-            root.execute_unprepared(&format!("DROP DATABASE IF EXISTS `{name}`"))
+            root.execute_sql(&format!("DROP DATABASE IF EXISTS `{name}`"))
                 .await
                 .expect("drop database");
             container.forget_resource(name);

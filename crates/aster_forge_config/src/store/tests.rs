@@ -2,8 +2,9 @@
 //! the lock contention, the interleavings and the facade on every backend are in
 //! `tests/system_config_table.rs`.
 
+use aster_forge_db::ExecuteSql as _;
 use chrono::{TimeZone, Utc};
-use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
+use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db::transaction;
@@ -128,7 +129,7 @@ async fn ensure_defaults_inserts_once_repairs_metadata_and_deletes_deprecated_ke
 
     store
         .db
-        .execute_unprepared(
+        .execute_sql(
             "UPDATE aster_forge_system_config SET value_type = 'number', \
              requires_restart = true, is_sensitive = true, visibility = 'authenticated', \
              category = 'wrong', description = 'wrong', value = 'kept' WHERE key = 'primary_key'",
@@ -168,7 +169,7 @@ async fn a_taken_over_sensitive_custom_row_stays_sensitive() {
         .expect_err("the registry declares the key: no sensitivity on it");
     store
         .db
-        .execute_unprepared(&format!(
+        .execute_sql(&format!(
             "INSERT INTO aster_forge_system_config (key, value, value_type, requires_restart, \
              is_sensitive, source, visibility, namespace, category, description, updated_at) \
              VALUES ('{PRIMARY_KEY}', 'secret', 'string', false, true, 'custom', 'private', '', \
@@ -611,7 +612,7 @@ async fn an_upsert_whose_row_vanishes_reports_the_key() {
     let store = sqlite_store().await;
     store
         .db
-        .execute_unprepared(
+        .execute_sql(
             "CREATE TRIGGER ignore_insert BEFORE INSERT ON aster_forge_system_config \
              BEGIN SELECT RAISE(IGNORE); END",
         )
@@ -630,7 +631,7 @@ async fn database_failures_are_database_errors() {
     let store = sqlite_store().await;
     store
         .db
-        .execute_unprepared("DROP TABLE aster_forge_system_config")
+        .execute_sql("DROP TABLE aster_forge_system_config")
         .await
         .expect("drop");
     let errors = [

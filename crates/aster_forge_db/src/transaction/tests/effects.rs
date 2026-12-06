@@ -5,6 +5,7 @@ use super::super::{TransactionEffects, TransactionOutcome, with_effects, with_ef
 use super::rollback_failure::{FAILING_COMMIT, FAILING_ROLLBACK};
 use super::{ProductError, count_rows, sqlite_db};
 use crate::DbError;
+use crate::ExecuteSql as _;
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use std::sync::{Arc, Mutex};
 
@@ -53,7 +54,7 @@ fn finished(sink: &Arc<Mutex<Vec<Finished>>>) -> Vec<Finished> {
 
 async fn items_db() -> DatabaseConnection {
     let db = sqlite_db().await;
-    db.execute_unprepared("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY);")
+    db.execute_sql("CREATE TABLE transaction_items (id INTEGER PRIMARY KEY);")
         .await
         .expect("table should be created");
     db
@@ -65,7 +66,7 @@ async fn insert_on<C: ConnectionTrait>(
     effects: &mut Recorder,
     id: i64,
 ) -> Result<(), DbError> {
-    txn.execute_unprepared(&format!(
+    txn.execute_sql(&format!(
         "INSERT INTO transaction_items (id) VALUES ({id});"
     ))
     .await
@@ -125,7 +126,7 @@ async fn callback_error_keeps_effects_recorded_before_it_and_reports_rollback() 
 #[tokio::test]
 async fn unknown_commit_outcome_still_applies_effects_and_returns_the_unknown_error() {
     let db = sqlite_db().await;
-    db.execute_unprepared(
+    db.execute_sql(
         "PRAGMA foreign_keys = ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); \
          CREATE TABLE child (id INTEGER PRIMARY KEY, \
              parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);",
@@ -135,7 +136,7 @@ async fn unknown_commit_outcome_still_applies_effects_and_returns_the_unknown_er
     let (effects, sink) = Recorder::new();
 
     let error = with_effects(&db, effects, async |txn, effects| {
-        txn.execute_unprepared("INSERT INTO child VALUES (7, 99)")
+        txn.execute_sql("INSERT INTO child VALUES (7, 99)")
             .await
             .map_err(DbError::from)?;
         effects.record(7);
@@ -323,7 +324,7 @@ async fn dropping_while_effects_are_applied_logs_the_outcome() {
             entered: Arc::clone(&entered),
         };
         let mut future = Box::pin(with_effects(&db, effects, async |txn, _effects| {
-            txn.execute_unprepared("INSERT INTO transaction_items (id) VALUES (1);")
+            txn.execute_sql("INSERT INTO transaction_items (id) VALUES (1);")
                 .await
                 .map_err(DbError::from)
         }));
@@ -574,7 +575,7 @@ async fn injected_commit_failure_reports_an_unknown_outcome_and_can_repeat() {
 #[tokio::test]
 async fn injected_commit_failure_refuses_disabled_sqlite_foreign_keys() {
     let db = items_db().await;
-    db.execute_unprepared("PRAGMA foreign_keys=OFF;")
+    db.execute_sql("PRAGMA foreign_keys=OFF;")
         .await
         .expect("pragma should apply");
 

@@ -5,6 +5,7 @@
 
 #![cfg(feature = "database-container-tests")]
 
+use aster_forge_db::ExecuteSql as _;
 use std::time::{Duration, Instant};
 
 use aster_forge_db::lock_wait::Session;
@@ -13,9 +14,7 @@ use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
-use sea_orm::{
-    ConnectOptions, ConnectionTrait as _, Database, DatabaseConnection, DbErr, RuntimeErr,
-};
+use sea_orm::{ConnectOptions, Database, DatabaseConnection, DbErr, RuntimeErr};
 
 fn suite() -> TestContainerSuite {
     TestContainerSuite::new("asterforge-db-connection-lost")
@@ -129,7 +128,7 @@ async fn postgres_a_terminated_session_is_a_lost_connection() {
     let victim = one_connection(database.url()).await;
     let session = Session::of(&victim).await.expect("session").expect("pg");
     let txn = begin(&victim).await.expect("begin");
-    txn.execute_unprepared("SELECT 1").await.expect("alive");
+    txn.execute_sql("SELECT 1").await.expect("alive");
 
     let terminated = scalar(
         &observer,
@@ -151,7 +150,7 @@ async fn postgres_a_terminated_session_is_a_lost_connection() {
     .await;
 
     let lost = txn
-        .execute_unprepared("SELECT 1")
+        .execute_sql("SELECT 1")
         .await
         .expect_err("the session is gone");
     assert_eq!(postgres_code(&lost).as_deref(), Some("57P01"), "{lost:?}");
@@ -188,7 +187,7 @@ impl MysqlDatabase {
         let root = Database::connect(container.root_url())
             .await
             .expect("mysql root");
-        root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+        root.execute_sql(&format!("CREATE DATABASE `{name}`"))
             .await
             .expect("database");
         Self {
@@ -204,7 +203,7 @@ impl MysqlDatabase {
 
     async fn cleanup(self) {
         self.root
-            .execute_unprepared(&format!("DROP DATABASE `{}`", self.name))
+            .execute_sql(&format!("DROP DATABASE `{}`", self.name))
             .await
             .expect("drop");
         self.root.close().await.expect("close");
@@ -221,11 +220,11 @@ async fn mysql_a_killed_session_is_a_lost_connection() {
     let victim = one_connection(&database.url()).await;
     let session = Session::of(&victim).await.expect("session").expect("mysql");
     let txn = begin(&victim).await.expect("begin");
-    txn.execute_unprepared("SELECT 1").await.expect("alive");
+    txn.execute_sql("SELECT 1").await.expect("alive");
 
     database
         .root
-        .execute_unprepared(&format!("KILL CONNECTION {}", session.id()))
+        .execute_sql(&format!("KILL CONNECTION {}", session.id()))
         .await
         .expect("kill");
     wait_until_gone(
@@ -238,7 +237,7 @@ async fn mysql_a_killed_session_is_a_lost_connection() {
     .await;
 
     let lost = txn
-        .execute_unprepared("SELECT 1")
+        .execute_sql("SELECT 1")
         .await
         .expect_err("the session is gone");
     assert_eq!(mysql_number(&lost), None, "{lost:?}");
@@ -262,7 +261,7 @@ async fn mysql_an_idle_timeout_is_a_lost_connection() {
     let victim = one_connection(&database.url()).await;
     let session = Session::of(&victim).await.expect("session").expect("mysql");
     let txn = begin(&victim).await.expect("begin");
-    txn.execute_unprepared("SET SESSION wait_timeout = 1")
+    txn.execute_sql("SET SESSION wait_timeout = 1")
         .await
         .expect("short wait timeout");
     wait_until_gone(
@@ -275,7 +274,7 @@ async fn mysql_an_idle_timeout_is_a_lost_connection() {
     .await;
 
     let lost = txn
-        .execute_unprepared("SELECT 1")
+        .execute_sql("SELECT 1")
         .await
         .expect_err("the server closed the session");
     assert_eq!(mysql_number(&lost), Some(4031), "{lost:?}");
@@ -313,16 +312,19 @@ async fn mysql_a_server_shutdown_is_a_lost_connection() {
     let victim = one_connection(&url).await;
     let sentinel = one_connection(&url).await;
     let txn = begin(&victim).await.expect("begin");
-    txn.execute_unprepared("SELECT 1").await.expect("alive");
+    txn.execute_sql("SELECT 1").await.expect("alive");
     let watch = begin(&sentinel).await.expect("begin");
 
-    root.execute_unprepared("SHUTDOWN").await.expect("shutdown");
+    // `SHUTDOWN` is outside the prepared-statement protocol (error 1295).
+    root.execute_unprepared_sql("SHUTDOWN", None)
+        .await
+        .expect("shutdown");
     // `SHUTDOWN` answers before the server closes its sessions, and once the server has exited the
     // port proxy resets the socket, discarding the error the server sent. So the victim reads
     // right after another session idle in a transaction, the sentinel, has been closed: the server
     // closes all its sessions in one pass.
     let deadline = Instant::now() + Duration::from_secs(30);
-    while watch.execute_unprepared("SELECT 1").await.is_ok() {
+    while watch.execute_sql("SELECT 1").await.is_ok() {
         assert!(
             Instant::now() < deadline,
             "the server never closed its sessions"
@@ -330,7 +332,7 @@ async fn mysql_a_server_shutdown_is_a_lost_connection() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let lost = txn
-        .execute_unprepared("SELECT 1")
+        .execute_sql("SELECT 1")
         .await
         .expect_err("the server shut down");
     assert_eq!(mysql_number(&lost), Some(1053), "{lost:?}");

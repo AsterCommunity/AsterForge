@@ -3,6 +3,7 @@
 //! `tests/runtime_lease_table.rs`; the driver-dependent races there (row locks, lock waits) run on
 //! `PostgreSQL` and `MySQL` only, with `database-container-tests`.
 
+use aster_forge_db::ExecuteSql as _;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -94,7 +95,7 @@ async fn sqlite_store() -> Leases {
     )
     .await
     .expect("the runtime migrations run");
-    db.execute_unprepared("CREATE TABLE guarded_writes (id INTEGER PRIMARY KEY)")
+    db.execute_sql("CREATE TABLE guarded_writes (id INTEGER PRIMARY KEY)")
         .await
         .expect("guarded write table should be created");
     let clock = ManualClock::new(start());
@@ -160,7 +161,7 @@ async fn guarded_write(
 ) -> Result<(), RuntimeLeaseFenceError> {
     with_transaction(&store.store.db, async |txn| {
         store.store.check_fence_in(txn, fence).await?;
-        txn.execute_unprepared(&format!("INSERT INTO guarded_writes (id) VALUES ({id})"))
+        txn.execute_sql(&format!("INSERT INTO guarded_writes (id) VALUES ({id})"))
             .await
             .map_err(aster_forge_db::DbError::from)?;
         Ok::<_, RuntimeLeaseFenceError>(())
@@ -325,7 +326,7 @@ async fn an_exhausted_generation_is_refused_instead_of_reissued() {
     store
         .store
         .db
-        .execute_unprepared(&format!(
+        .execute_sql(&format!(
             "UPDATE aster_forge_runtime_leases SET generation = {}",
             i64::MAX
         ))

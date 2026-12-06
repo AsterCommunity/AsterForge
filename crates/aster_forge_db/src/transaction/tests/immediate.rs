@@ -8,6 +8,7 @@
 
 use super::super::{begin, begin_read_snapshot, commit, rollback, with_read_snapshot};
 use super::super::{with_effects, with_transaction};
+use crate::ExecuteSql as _;
 use crate::connection::{Database, DatabaseConfig};
 use crate::{DatabaseErrorKind, DbError};
 use aster_forge_test::temp::SqliteTestDatabase;
@@ -32,7 +33,7 @@ async fn two_writers(scope: &str) -> (SqliteTestDatabase, DatabaseConnection, Da
     let database = SqliteTestDatabase::new(scope);
     let holder = writer_pool(&database).await;
     holder
-        .execute_unprepared(
+        .execute_sql(
             "CREATE TABLE counters (id INTEGER PRIMARY KEY, value INTEGER NOT NULL); \
              INSERT INTO counters (id, value) VALUES (1, 0);",
         )
@@ -58,7 +59,7 @@ async fn value<C: ConnectionTrait>(db: &C) -> Result<i64, DbError> {
 }
 
 async fn set_value<C: ConnectionTrait>(db: &C, value: i64) -> Result<(), DbError> {
-    db.execute_unprepared(&format!("UPDATE counters SET value = {value} WHERE id = 1"))
+    db.execute_sql(&format!("UPDATE counters SET value = {value} WHERE id = 1"))
         .await
         .map(|_| ())
         .map_err(DbError::from)
@@ -192,7 +193,7 @@ async fn a_concurrent_autocommit_writer_waits_and_both_updates_land() {
             let patient = patient.clone();
             async move {
                 patient
-                    .execute_unprepared("UPDATE counters SET value = value + 10 WHERE id = 1")
+                    .execute_sql("UPDATE counters SET value = value + 10 WHERE id = 1")
                     .await
                     .map(|_| ())
             }
@@ -279,7 +280,7 @@ async fn a_write_transaction_on_the_reader_fails_at_begin() {
     .expect("sqlite writer should connect");
     handles
         .writer()
-        .execute_unprepared(
+        .execute_sql(
             "CREATE TABLE counters (id INTEGER PRIMARY KEY, value INTEGER NOT NULL); \
              INSERT INTO counters (id, value) VALUES (1, 3);",
         )

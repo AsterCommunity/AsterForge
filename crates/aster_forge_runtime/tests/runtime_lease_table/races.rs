@@ -19,10 +19,10 @@ pub(super) async fn races_store(db: &DatabaseConnection) -> Leases {
 }
 
 pub(super) async fn reset(db: &DatabaseConnection) {
-    db.execute_unprepared("DELETE FROM aster_forge_runtime_leases")
+    db.execute_sql("DELETE FROM aster_forge_runtime_leases")
         .await
         .expect("clear leases");
-    db.execute_unprepared("DELETE FROM guarded_writes")
+    db.execute_sql("DELETE FROM guarded_writes")
         .await
         .expect("clear writes");
 }
@@ -247,7 +247,7 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(database:
         store.store.check_fence_in(txn, &leader_a).await?;
         locked.notify_one();
         release_holder.notified().await;
-        txn.execute_unprepared("INSERT INTO guarded_writes (id) VALUES (1)")
+        txn.execute_sql("INSERT INTO guarded_writes (id) VALUES (1)")
             .await
             .map_err(DbError::from)?;
         Ok::<_, RuntimeLeaseFenceError>(())
@@ -329,7 +329,7 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
         store.store.check_fence_in(txn, &leader_a).await?;
         locked.notify_one();
         release_holder.notified().await;
-        txn.execute_unprepared("INSERT INTO guarded_writes (id) VALUES (1)")
+        txn.execute_sql("INSERT INTO guarded_writes (id) VALUES (1)")
             .await
             .map_err(DbError::from)?;
         Ok::<_, RuntimeLeaseFenceError>(())
@@ -436,7 +436,7 @@ pub(super) async fn assert_schema_check_follows_search_path(db: &DatabaseConnect
              current_database()); END $$"
         )
     };
-    db.execute_unprepared("CREATE SCHEMA IF NOT EXISTS app")
+    db.execute_sql("CREATE SCHEMA IF NOT EXISTS app")
         .await
         .expect("app schema");
     let preflight = |db: DatabaseConnection| async move {
@@ -450,7 +450,7 @@ pub(super) async fn assert_schema_check_follows_search_path(db: &DatabaseConnect
     };
 
     // current_schema() is `app`, but the table lives in `public`.
-    db.execute_unprepared(&set_search_path("app, public"))
+    db.execute_sql(&set_search_path("app, public"))
         .await
         .expect("search_path");
     preflight(sea_orm::Database::connect(url).await.expect("pool"))
@@ -458,7 +458,7 @@ pub(super) async fn assert_schema_check_follows_search_path(db: &DatabaseConnect
         .expect("the table is found through the search_path");
 
     // Not on the search_path at all: the lease SQL could not see it either.
-    db.execute_unprepared(&set_search_path("app"))
+    db.execute_sql(&set_search_path("app"))
         .await
         .expect("search_path");
     let error = preflight(sea_orm::Database::connect(url).await.expect("pool"))
@@ -468,7 +468,7 @@ pub(super) async fn assert_schema_check_follows_search_path(db: &DatabaseConnect
         panic!("expected a schema gap, got {error:?}");
     };
     assert_eq!(outdated.gaps(), [SchemaGap::Table(TABLE)]);
-    db.execute_unprepared(
+    db.execute_sql(
         "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I RESET search_path', current_database()); \
          END $$",
     )

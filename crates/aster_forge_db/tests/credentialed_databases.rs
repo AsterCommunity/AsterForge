@@ -1,12 +1,13 @@
 //! Real-driver coverage for raw database credentials containing URL-reserved characters.
 
+use aster_forge_db::ExecuteSql as _;
 use std::sync::OnceLock;
 
 use aster_forge_db::DatabaseConfig;
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
-use sea_orm::{ConnectionTrait, Database};
+use sea_orm::Database;
 use url::Url;
 
 /// Opens the writer only, as these tests need a bare connection.
@@ -48,11 +49,11 @@ async fn postgres_connects_with_raw_reserved_password() {
         .expect("PostgreSQL admin connection should open");
     let username = format!("forge_{}", uuid::Uuid::new_v4().simple());
     admin
-        .execute_unprepared(&format!("DROP ROLE IF EXISTS {username}"))
+        .execute_sql(&format!("DROP ROLE IF EXISTS {username}"))
         .await
         .expect("stale PostgreSQL test role should be removable");
     admin
-        .execute_unprepared(&format!(
+        .execute_sql(&format!(
             "CREATE ROLE {username} LOGIN PASSWORD '{RAW_PASSWORD}'"
         ))
         .await
@@ -68,7 +69,7 @@ async fn postgres_connects_with_raw_reserved_password() {
         .await
         .expect("PostgreSQL should accept the raw reserved password");
     database
-        .execute_unprepared("SELECT 1")
+        .execute_sql("SELECT 1")
         .await
         .expect("credentialed PostgreSQL connection should execute a query");
     database
@@ -91,7 +92,7 @@ async fn postgres_connects_with_raw_reserved_password() {
     assert!(!message.contains("wrong%23postgres-secret"));
 
     admin
-        .execute_unprepared(&format!("DROP ROLE {username}"))
+        .execute_sql(&format!("DROP ROLE {username}"))
         .await
         .expect("PostgreSQL test role should be removed");
     admin
@@ -109,21 +110,21 @@ async fn mysql_connects_with_raw_reserved_password() {
     let username = format!("forge_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]);
     let database_name = format!("forge_{}", uuid::Uuid::new_v4().simple());
     admin
-        .execute_unprepared(&format!("DROP USER IF EXISTS '{username}'@'%'"))
+        .execute_sql(&format!("DROP USER IF EXISTS '{username}'@'%'"))
         .await
         .expect("stale MySQL test user should be removable");
     admin
-        .execute_unprepared(&format!(
+        .execute_sql(&format!(
             "CREATE USER '{username}'@'%' IDENTIFIED BY '{RAW_PASSWORD}'"
         ))
         .await
         .expect("MySQL test user should be created");
     admin
-        .execute_unprepared(&format!("CREATE DATABASE {database_name}"))
+        .execute_sql(&format!("CREATE DATABASE {database_name}"))
         .await
         .expect("MySQL test database should be created");
     admin
-        .execute_unprepared(&format!(
+        .execute_sql(&format!(
             "GRANT ALL PRIVILEGES ON {database_name}.* TO '{username}'@'%'"
         ))
         .await
@@ -139,7 +140,7 @@ async fn mysql_connects_with_raw_reserved_password() {
         .await
         .expect("MySQL should accept the raw reserved password");
     database
-        .execute_unprepared("SELECT 1")
+        .execute_sql("SELECT 1")
         .await
         .expect("credentialed MySQL connection should execute a query");
     database.close().await.expect("MySQL pool should close");
@@ -159,11 +160,11 @@ async fn mysql_connects_with_raw_reserved_password() {
     assert!(!message.contains("wrong%23mysql-secret"));
 
     admin
-        .execute_unprepared(&format!("DROP DATABASE {database_name}"))
+        .execute_sql(&format!("DROP DATABASE {database_name}"))
         .await
         .expect("MySQL test database should be removed");
     admin
-        .execute_unprepared(&format!("DROP USER '{username}'@'%'"))
+        .execute_sql(&format!("DROP USER '{username}'@'%'"))
         .await
         .expect("MySQL test user should be removed");
     admin.close().await.expect("MySQL admin pool should close");

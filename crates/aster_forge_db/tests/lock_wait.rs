@@ -7,6 +7,7 @@
 
 #![cfg(feature = "database-container-tests")]
 
+use aster_forge_db::ExecuteSql as _;
 use std::time::{Duration, Instant};
 
 use aster_forge_db::DbError;
@@ -18,10 +19,7 @@ use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
 use futures::FutureExt as _;
-use sea_orm::{
-    ConnectOptions, ConnectionTrait as _, Database, DatabaseBackend, DatabaseConnection,
-    DatabaseTransaction,
-};
+use sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection, DatabaseTransaction};
 
 fn suite() -> TestContainerSuite {
     TestContainerSuite::new("asterforge-db-lock-wait")
@@ -40,7 +38,7 @@ impl Fixture {
             "CREATE TABLE probe_rows (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)",
             "INSERT INTO probe_rows (id, value) VALUES (1, 0), (2, 0)",
         ] {
-            observer.execute_unprepared(sql).await.expect("fixture");
+            observer.execute_sql(sql).await.expect("fixture");
         }
         Self { observer, url }
     }
@@ -69,7 +67,7 @@ impl Fixture {
 /// A transaction on `holder` that holds row 1 (`FOR UPDATE`).
 async fn hold_row(holder: &DatabaseConnection) -> DatabaseTransaction {
     let txn = transaction::begin(holder).await.expect("begin");
-    txn.execute_unprepared("SELECT value FROM probe_rows WHERE id = 1 FOR UPDATE")
+    txn.execute_sql("SELECT value FROM probe_rows WHERE id = 1 FOR UPDATE")
         .await
         .expect("lock row 1");
     txn
@@ -81,13 +79,14 @@ async fn hold_row(holder: &DatabaseConnection) -> DatabaseTransaction {
 async fn hold_table(holder: &DatabaseConnection) -> Option<DatabaseTransaction> {
     if holder.get_database_backend() == DatabaseBackend::MySql {
         holder
-            .execute_unprepared("LOCK TABLES probe_rows WRITE")
+            // Outside the prepared-statement protocol.
+            .execute_unprepared_sql("LOCK TABLES probe_rows WRITE", None)
             .await
             .expect("lock tables");
         return None;
     }
     let txn = transaction::begin(holder).await.expect("begin");
-    txn.execute_unprepared("LOCK TABLE probe_rows IN ACCESS EXCLUSIVE MODE")
+    txn.execute_sql("LOCK TABLE probe_rows IN ACCESS EXCLUSIVE MODE")
         .await
         .expect("lock table");
     Some(txn)
@@ -98,7 +97,7 @@ async fn release_table(holder: &DatabaseConnection, txn: Option<DatabaseTransact
         Some(txn) => transaction::rollback(txn).await.expect("rollback"),
         None => {
             holder
-                .execute_unprepared("UNLOCK TABLES")
+                .execute_unprepared_sql("UNLOCK TABLES", None)
                 .await
                 .expect("unlock tables");
         }
@@ -113,7 +112,7 @@ fn update_row(
     tokio::spawn(async move {
         tokio::time::sleep(delay).await;
         with_transaction(&contender, async |txn| {
-            txn.execute_unprepared("UPDATE probe_rows SET value = value + 1 WHERE id = 1")
+            txn.execute_sql("UPDATE probe_rows SET value = value + 1 WHERE id = 1")
                 .await
                 .map_err(DbError::from)?;
             Ok::<_, DbError>(())
@@ -183,7 +182,7 @@ async fn a_table_lock_waiter_is_seen(fixture: &Fixture) {
     let (contender, session) = fixture.session().await;
     let mut reader = tokio::spawn(async move {
         contender
-            .execute_unprepared("SELECT COUNT(*) FROM probe_rows")
+            .execute_sql("SELECT COUNT(*) FROM probe_rows")
             .await
             .map(|_| ())
     });
@@ -235,7 +234,7 @@ async fn short_lock_waits_make_a_contender_fail_fast(fixture: &Fixture) {
     let started = Instant::now();
     assert_contends(
         with_transaction(&contender, async |txn| {
-            txn.execute_unprepared("SELECT value FROM probe_rows WHERE id = 1 FOR UPDATE")
+            txn.execute_sql("SELECT value FROM probe_rows WHERE id = 1 FOR UPDATE")
                 .await
                 .map_err(DbError::from)
         }),
@@ -250,7 +249,7 @@ async fn short_lock_waits_make_a_contender_fail_fast(fixture: &Fixture) {
     assert_contends(
         async {
             contender
-                .execute_unprepared("SELECT COUNT(*) FROM probe_rows")
+                .execute_sql("SELECT COUNT(*) FROM probe_rows")
                 .await
                 .map_err(DbError::from)
         },
@@ -267,7 +266,7 @@ async fn an_attempt_that_succeeds_does_not_contend(fixture: &Fixture) {
     short_lock_waits(&contender).await.expect("short waits");
     let panic = std::panic::AssertUnwindSafe(assert_contends(
         with_transaction(&contender, async |txn| {
-            txn.execute_unprepared("SELECT value FROM probe_rows WHERE id = 1 FOR UPDATE")
+            txn.execute_sql("SELECT value FROM probe_rows WHERE id = 1 FOR UPDATE")
                 .await
                 .map(|_| ())
                 .map_err(DbError::from)
@@ -354,7 +353,7 @@ async fn mysql_lock_wait_probe() {
     let root = Database::connect(container.root_url())
         .await
         .expect("mysql root");
-    root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+    root.execute_sql(&format!("CREATE DATABASE `{name}`"))
         .await
         .expect("database");
     let url = container.database_url(&name);
@@ -362,7 +361,7 @@ async fn mysql_lock_wait_probe() {
     let fixture = Fixture::new(observer, url).await;
     probe(&fixture).await;
     fixture.observer.close().await.expect("close");
-    root.execute_unprepared(&format!("DROP DATABASE `{name}`"))
+    root.execute_sql(&format!("DROP DATABASE `{name}`"))
         .await
         .expect("drop");
     root.close().await.expect("close");

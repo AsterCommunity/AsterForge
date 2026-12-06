@@ -5,6 +5,10 @@
 //! recorder decides labels and instruments: `aster_forge_metrics::DbClientMetrics` (feature
 //! `db`) records the shared `db.client.*` instruments, and a product can implement the trait
 //! itself. This crate never depends on a metrics backend.
+//!
+//! The callback sees every statement `SeaORM` prepares. SQL written as text runs through
+//! [`ExecuteSql`](crate::ExecuteSql), which keeps it on that path, or records it here itself when
+//! it must run unprepared.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,6 +24,17 @@ pub enum DbMetricBackend {
     Postgres,
     /// A backend this crate does not classify.
     Other,
+}
+
+impl DbMetricBackend {
+    pub(crate) const fn of(backend: sea_orm::DbBackend) -> Self {
+        match backend {
+            sea_orm::DbBackend::Sqlite => Self::Sqlite,
+            sea_orm::DbBackend::MySql => Self::MySql,
+            sea_orm::DbBackend::Postgres => Self::Postgres,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// Low-cardinality kind of a query, taken from its leading SQL keyword.
@@ -43,6 +58,30 @@ pub enum DbQueryKind {
     Pragma,
     /// Query kind that could not be classified cheaply.
     Other,
+}
+
+impl DbQueryKind {
+    /// The kind of `sql` from its leading keyword, case-insensitively; a script of several
+    /// statements is the kind of its first.
+    pub(crate) fn of_sql(sql: &str) -> Self {
+        match sql
+            .split_ascii_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase()
+            .as_str()
+        {
+            "SELECT" => Self::Select,
+            "INSERT" => Self::Insert,
+            "UPDATE" => Self::Update,
+            "DELETE" => Self::Delete,
+            "WITH" => Self::With,
+            "BEGIN" | "COMMIT" | "ROLLBACK" | "SAVEPOINT" | "RELEASE" => Self::Transaction,
+            "CREATE" | "ALTER" | "DROP" | "TRUNCATE" => Self::Ddl,
+            "PRAGMA" => Self::Pragma,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// One executed query, without its SQL text or parameters.
@@ -74,6 +113,16 @@ impl DbQueryMetric {
             elapsed,
         }
     }
+
+    /// The metric of one statement `SeaORM` reported to the connection's metric callback.
+    pub(crate) fn from_sea_orm(info: &sea_orm::metric::Info<'_>) -> Self {
+        Self::new(
+            DbMetricBackend::of(info.statement.db_backend),
+            DbQueryKind::of_sql(&info.statement.sql),
+            info.failed,
+            info.elapsed,
+        )
+    }
 }
 
 /// Native connection-pool state read without acquiring a connection.
@@ -104,3 +153,30 @@ pub trait DbMetricsRecorder: Send + Sync {
 
 /// Shared trait object for database metrics recorders.
 pub type SharedDbMetricsRecorder = Arc<dyn DbMetricsRecorder>;
+
+#[cfg(test)]
+mod tests {
+    use super::DbQueryKind;
+
+    #[test]
+    fn the_kind_is_the_leading_keyword_in_any_case() {
+        for (sql, kind) in [
+            (" SELECT 1", DbQueryKind::Select),
+            ("insert into users values (1)", DbQueryKind::Insert),
+            ("UPDATE users SET name = ?", DbQueryKind::Update),
+            ("delete from users", DbQueryKind::Delete),
+            (
+                "WITH recent AS (SELECT 1) SELECT * FROM recent",
+                DbQueryKind::With,
+            ),
+            ("BEGIN", DbQueryKind::Transaction),
+            ("CREATE TABLE example (id integer)", DbQueryKind::Ddl),
+            ("PRAGMA foreign_keys=ON", DbQueryKind::Pragma),
+            ("\n\tdrop table a; select 1", DbQueryKind::Ddl),
+            ("VACUUM", DbQueryKind::Other),
+            ("", DbQueryKind::Other),
+        ] {
+            assert_eq!(DbQueryKind::of_sql(sql), kind, "{sql:?}");
+        }
+    }
+}

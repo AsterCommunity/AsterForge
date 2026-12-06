@@ -6,6 +6,7 @@
 //! at once.
 
 use aster_forge_config::legacy;
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::legacy::{LegacyImport, LegacyImportError, LegacyImportOutcome};
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
@@ -211,7 +212,7 @@ async fn reset(db: &DatabaseConnection) {
         FORGE_MIGRATION_TABLE,
         "seaql_migrations",
     ] {
-        db.execute_unprepared(&format!("DROP TABLE IF EXISTS {table}"))
+        db.execute_sql(&format!("DROP TABLE IF EXISTS {table}"))
             .await
             .expect("drop table");
     }
@@ -435,7 +436,7 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
             .await
             .expect("forge tables");
     }
-    db.execute_unprepared(
+    db.execute_sql(
         "INSERT INTO aster_forge_system_config (id, \"key\", value, value_type, requires_restart, \
          is_sensitive, source, visibility, namespace, category, description, updated_at) \
          VALUES (900, 'site_name', 'Other', 'string', false, false, 'system', 'public', '', \
@@ -463,7 +464,7 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     );
     assert!(has_table(db, "system_config").await, "the source is kept");
     assert_eq!(count(db, "aster_forge_system_config").await, 1);
-    db.execute_unprepared("DELETE FROM aster_forge_system_config WHERE id = 900")
+    db.execute_sql("DELETE FROM aster_forge_system_config WHERE id = 900")
         .await
         .expect("remove conflict");
     run_product_migrations::<Adopted>(db, config_set(), &lock())
@@ -490,7 +491,7 @@ async fn byte_duplicate_keys_are_refused(db: &DatabaseConnection) {
         .expect("forge tables");
     let backend = db.get_database_backend();
     let index = legacy::SYSTEM_CONFIG_KEY_UNIQUE_INDEX;
-    db.execute_unprepared(&if backend == DatabaseBackend::MySql {
+    db.execute_sql(&if backend == DatabaseBackend::MySql {
         format!("DROP INDEX {index} ON {LEGACY}")
     } else {
         format!("DROP INDEX {index}")
@@ -569,9 +570,7 @@ async fn nocase_legacy_keys_import_as_distinct_rows(db: &DatabaseConnection) {
             "\"key\" varchar(128) COLLATE NOCASE",
         );
     assert!(create.contains("COLLATE NOCASE"), "{create}");
-    db.execute_unprepared(&create)
-        .await
-        .expect("nocase legacy table");
+    db.execute_sql(&create).await.expect("nocase legacy table");
     let row = |id: i64, key: &str| -> Vec<SimpleExpr> {
         vec![
             id.into(),
@@ -803,7 +802,7 @@ pub(super) async fn adoption(database: &TestDatabase) {
     let impatient = database.second_connection().await;
     if database.backend() == DatabaseBackend::Sqlite {
         impatient
-            .execute_unprepared("PRAGMA busy_timeout = 50")
+            .execute_sql("PRAGMA busy_timeout = 50")
             .await
             .expect("short busy timeout");
     }

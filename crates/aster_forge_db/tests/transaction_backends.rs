@@ -3,6 +3,7 @@
 //! `SQLite` semantics are covered by the crate's unit tests; these tests prove
 //! the `PostgreSQL`/`MySQL` paths against real servers.
 
+use aster_forge_db::ExecuteSql as _;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aster_forge_db::lock::{LockedOne, LockingSelect};
@@ -76,10 +77,10 @@ async fn pool(url: &str) -> DatabaseConnection {
 }
 
 async fn seed(db: &DatabaseConnection) {
-    db.execute_unprepared("CREATE TABLE lock_rows (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)")
+    db.execute_sql("CREATE TABLE lock_rows (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)")
         .await
         .expect("table should be created");
-    db.execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (1, 0), (2, 0)")
+    db.execute_sql("INSERT INTO lock_rows (id, value) VALUES (1, 0), (2, 0)")
         .await
         .expect("rows should be seeded");
 }
@@ -100,7 +101,7 @@ async fn count<C: ConnectionTrait>(db: &C) -> Result<i64, DbError> {
 async fn assert_snapshot_isolation(db: &DatabaseConnection) {
     let (before, after) = with_read_snapshot(db, async |txn| {
         let before = count(txn).await?;
-        db.execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (3, 0)")
+        db.execute_sql("INSERT INTO lock_rows (id, value) VALUES (3, 0)")
             .await
             .map_err(DbError::from)?;
         let after = count(txn).await?;
@@ -115,7 +116,7 @@ async fn assert_snapshot_isolation(db: &DatabaseConnection) {
 /// The snapshot is `READ ONLY`: a write fails and nothing is persisted.
 async fn assert_snapshot_rejects_writes(db: &DatabaseConnection) {
     let error = with_read_snapshot(db, async |txn| {
-        txn.execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (9, 0)")
+        txn.execute_sql("INSERT INTO lock_rows (id, value) VALUES (9, 0)")
             .await
             .map_err(DbError::from)
     })
@@ -153,7 +154,7 @@ async fn assert_locked_reads_serialize(
         phase.enter("holder waiting for the contender");
         contender_done.notified().await;
         phase.enter("holder writing");
-        txn.execute_unprepared(&format!(
+        txn.execute_sql(&format!(
             "UPDATE lock_rows SET value = {} WHERE id = 1",
             row.value + 1
         ))
@@ -166,9 +167,7 @@ async fn assert_locked_reads_serialize(
         phase.enter("contender waiting for the lock");
         let result = with_transaction(contender, async |txn| {
             if let Some(set_local) = set_local {
-                txn.execute_unprepared(set_local)
-                    .await
-                    .map_err(DbError::from)?;
+                txn.execute_sql(set_local).await.map_err(DbError::from)?;
             }
             lock_row::Entity::find_by_id(1)
                 .one_for_update(txn)
@@ -275,10 +274,10 @@ async fn assert_injected_commit_failure_is_unknown(db: &DatabaseConnection) {
             async |txn, _effects| {
                 // Even with every constraint forced immediate, the injection
                 // must fail at COMMIT, not at its own INSERT.
-                txn.execute_unprepared("SET CONSTRAINTS ALL IMMEDIATE")
+                txn.execute_sql("SET CONSTRAINTS ALL IMMEDIATE")
                     .await
                     .map_err(DbError::from)?;
-                txn.execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (100, 0)")
+                txn.execute_sql("INSERT INTO lock_rows (id, value) VALUES (100, 0)")
                     .await
                     .map_err(DbError::from)?;
                 fail_commit(txn).await
@@ -309,12 +308,12 @@ async fn assert_aborted_transaction_is_not_reported_committed(db: &DatabaseConne
             finished: Arc::new(Notify::new()),
         },
         async |txn, _effects| {
-            txn.execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (200, 0)")
+            txn.execute_sql("INSERT INTO lock_rows (id, value) VALUES (200, 0)")
                 .await
                 .map_err(DbError::from)?;
             // Duplicate primary key; the product code ignores the failure.
             let _ = txn
-                .execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (1, 0)")
+                .execute_sql("INSERT INTO lock_rows (id, value) VALUES (1, 0)")
                 .await;
             Ok::<_, DbError>(())
         },
@@ -337,7 +336,7 @@ async fn assert_aborted_transaction_is_not_reported_committed(db: &DatabaseConne
             finished: Arc::new(Notify::new()),
         },
         async |txn, _effects| {
-            txn.execute_unprepared("INSERT INTO lock_rows (id, value) VALUES (201, 0)")
+            txn.execute_sql("INSERT INTO lock_rows (id, value) VALUES (201, 0)")
                 .await
                 .map_err(DbError::from)?;
             Ok::<_, DbError>(())
@@ -350,7 +349,7 @@ async fn assert_aborted_transaction_is_not_reported_committed(db: &DatabaseConne
         Some(TransactionOutcome::Committed)
     );
     assert_eq!(count(db).await.expect("count after commit"), before + 1);
-    db.execute_unprepared("DELETE FROM lock_rows WHERE id = 201")
+    db.execute_sql("DELETE FROM lock_rows WHERE id = 201")
         .await
         .expect("cleanup");
 }
@@ -398,7 +397,7 @@ async fn postgres_serialization_failure_at_commit_is_a_known_rollback() {
 
     let skew = async |txn: &sea_orm::DatabaseTransaction, read_id: i64, write_id: i64| {
         phase.enter("reading under SERIALIZABLE");
-        txn.execute_unprepared("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        txn.execute_sql("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
             .await
             .map_err(DbError::from)?;
         lock_row::Entity::find_by_id(read_id)
@@ -408,7 +407,7 @@ async fn postgres_serialization_failure_at_commit_is_a_known_rollback() {
         phase.enter("waiting for both reads");
         read_done.wait().await;
         phase.enter("writing");
-        txn.execute_unprepared(&format!(
+        txn.execute_sql(&format!(
             "UPDATE lock_rows SET value = 1 WHERE id = {write_id}"
         ))
         .await

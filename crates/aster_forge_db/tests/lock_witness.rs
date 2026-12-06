@@ -7,9 +7,10 @@
 #![cfg(any(feature = "sqlite", feature = "database-container-tests"))]
 
 use aster_forge_db::DbError;
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::lock::{ensure_locked, insert_locked};
 use aster_forge_db::transaction::with_transaction;
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, NotSet, Set};
+use sea_orm::{DatabaseBackend, DatabaseConnection, EntityTrait, NotSet, Set};
 
 mod keyed {
     use sea_orm::entity::prelude::*;
@@ -80,7 +81,7 @@ async fn create_tables(db: &DatabaseConnection) {
         } else {
             sql
         };
-        db.execute_unprepared(&sql).await.expect("table");
+        db.execute_sql(&sql).await.expect("table");
     }
 }
 
@@ -174,16 +175,14 @@ async fn sqlite_taken_keys_write_nothing() {
 
 #[cfg(feature = "database-container-tests")]
 mod containers {
+    use aster_forge_db::ExecuteSql as _;
     use aster_forge_db::lock::{LockedOne, LockingSelect as _, ensure_locked, insert_locked};
     use aster_forge_db::transaction::{self, with_transaction};
     use aster_forge_db::{DatabaseErrorKind, DbError};
     use aster_forge_test::mysql::MysqlTestContainer;
     use aster_forge_test::postgres::PostgresTestContainer;
     use aster_forge_test::suite::TestContainerSuite;
-    use sea_orm::{
-        ColumnTrait as _, ConnectionTrait as _, DatabaseConnection, EntityTrait as _,
-        QueryFilter as _,
-    };
+    use sea_orm::{ColumnTrait as _, DatabaseConnection, EntityTrait as _, QueryFilter as _};
 
     fn suite() -> TestContainerSuite {
         TestContainerSuite::new("asterforge-db-lock-witness")
@@ -201,9 +200,7 @@ mod containers {
         let contend = async |op: &'static str| {
             let error = with_transaction(contender, async |txn| {
                 if let Some(set_local) = set_local {
-                    txn.execute_unprepared(set_local)
-                        .await
-                        .map_err(DbError::from)?;
+                    txn.execute_sql(set_local).await.map_err(DbError::from)?;
                 }
                 match op {
                     "insert" => drop(insert_locked(txn, super::keyed_row("held", "held")).await?),
@@ -296,7 +293,7 @@ mod containers {
         let root = sea_orm::Database::connect(container.root_url())
             .await
             .expect("mysql root");
-        root.execute_unprepared(&format!("CREATE DATABASE `{name}`"))
+        root.execute_sql(&format!("CREATE DATABASE `{name}`"))
             .await
             .expect("database");
         let db = sea_orm::Database::connect(container.database_url(&name))
@@ -314,7 +311,7 @@ mod containers {
         witnesses_are_locks(&db, &contender, None).await;
         contender.close().await.expect("close");
         db.close().await.expect("close");
-        root.execute_unprepared(&format!("DROP DATABASE `{name}`"))
+        root.execute_sql(&format!("DROP DATABASE `{name}`"))
             .await
             .expect("drop");
         root.close().await.expect("close");

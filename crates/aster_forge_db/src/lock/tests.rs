@@ -1,10 +1,10 @@
+use crate::ExecuteSql as _;
 use std::sync::Arc;
 
 use aster_forge_utils::time::ManualClock;
 use chrono::DateTime;
 use sea_orm::{
-    ColumnTrait as _, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait,
-    QueryTrait,
+    ColumnTrait as _, Condition, DatabaseBackend, DatabaseConnection, EntityTrait, QueryTrait,
 };
 
 use super::{LockedOne, LockingSelect, supports_row_locks, touch_one_for_update};
@@ -45,7 +45,7 @@ pub(crate) async fn sqlite(schema: &str) -> DatabaseConnection {
     .expect("sqlite memory database should connect")
     .writer()
     .clone();
-    db.execute_unprepared(schema)
+    db.execute_sql(schema)
         .await
         .expect("fixture should be created");
     db
@@ -153,7 +153,7 @@ async fn sqlite_touch_takes_the_writer_lock_in_a_deferred_transaction() {
     };
     let first = impatient(url.clone()).await;
     let second = impatient(url).await;
-    first.execute_unprepared(ITEMS).await.expect("fixture");
+    first.execute_sql(ITEMS).await.expect("fixture");
 
     #[expect(
         clippy::disallowed_methods,

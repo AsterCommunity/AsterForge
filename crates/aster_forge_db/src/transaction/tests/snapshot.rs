@@ -5,6 +5,7 @@
 use super::super::{begin_read_snapshot, rollback, with_read_snapshot};
 use super::ProductError;
 use crate::DbError;
+use crate::ExecuteSql as _;
 use crate::connection::{Database, DatabaseConfig, DbHandles};
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
@@ -23,7 +24,7 @@ async fn split_handles(scope: &str) -> (SqliteTestDatabase, DbHandles) {
         .expect("sqlite writer should connect");
     handles
         .writer()
-        .execute_unprepared(
+        .execute_sql(
             "CREATE TABLE snapshot_items (id INTEGER PRIMARY KEY); \
              INSERT INTO snapshot_items (id) VALUES (1);",
         )
@@ -51,7 +52,7 @@ async fn count<C: ConnectionTrait>(db: &C) -> Result<i64, DbError> {
 
 async fn insert(writer: &DatabaseConnection, id: i64) {
     writer
-        .execute_unprepared(&format!("INSERT INTO snapshot_items (id) VALUES ({id});"))
+        .execute_sql(&format!("INSERT INTO snapshot_items (id) VALUES ({id});"))
         .await
         .expect("writer insert should commit");
 }
@@ -100,7 +101,7 @@ async fn nothing_written_inside_a_snapshot_is_persisted() {
 
     // The writer handle accepts writes, but the snapshot always rolls back.
     let inside = with_read_snapshot(handles.writer(), async |txn| {
-        txn.execute_unprepared("INSERT INTO snapshot_items (id) VALUES (9);")
+        txn.execute_sql("INSERT INTO snapshot_items (id) VALUES (9);")
             .await
             .map_err(DbError::from)?;
         count(txn).await
@@ -117,7 +118,7 @@ async fn the_reader_pool_rejects_writes_inside_a_snapshot() {
     let (_database, handles) = split_handles("read-snapshot-query-only").await;
 
     let error = with_read_snapshot(handles.reader(), async |txn| {
-        txn.execute_unprepared("INSERT INTO snapshot_items (id) VALUES (9);")
+        txn.execute_sql("INSERT INTO snapshot_items (id) VALUES (9);")
             .await
             .map_err(DbError::from)
     })

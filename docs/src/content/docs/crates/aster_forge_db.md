@@ -130,7 +130,36 @@ db.record_pool_metrics("main");
 则不安装逐查询回调。`record_db_pool` 默认什么也不做。label 和 instrument 由实现方决定：
 `aster_forge_metrics::DbClientMetrics`（`db` feature）记录共享的 `db.client.*` instruments，产品也
 可以自己实现这个 trait。SeaORM 只对 `execute_raw` 和查询方法调用指标回调，`execute_unprepared`
-不计入。
+不计入，而且回调对外不可见；SQL 文本因此统一经 `ExecuteSql` 执行（下一节）。
+
+### SQL 文本：`ExecuteSql`
+
+`aster_forge_db::ExecuteSql` 为所有 `ConnectionTrait` 实现（连接、`DatabaseTransaction`、`TransactionRef`、
+迁移里的 `SchemaManagerConnection`），用 `use aster_forge_db::ExecuteSql as _;` 引入。两个方法按协议区分：
+
+| 方法 | 协议 | 指标 | 什么时候用 |
+| --- | --- | --- | --- |
+| `execute_sql(sql)` | 预处理语句（`execute_raw`） | 连接自己的回调记录，与查询构建器的语句完全相同 | 默认：一条语句，没有绑定参数。SQLite 也能顺序执行多条语句 |
+| `execute_unprepared_sql(sql, metrics)` | 非预处理（simple query） | 记一条到传入的 recorder：后端、首个关键字的类型（脚本取第一条语句）、是否失败、`Instant` 计时 | 预处理协议拒绝的 SQL：PostgreSQL、MySQL 的多语句脚本，MySQL 不在预处理协议里的语句（错误 1295：`LOCK TABLES`、`UNLOCK TABLES`、`CREATE TRIGGER`、`DROP TRIGGER`、`SHUTDOWN`） |
+
+```rust
+use aster_forge_db::ExecuteSql as _;
+
+db.execute_sql("CREATE INDEX idx_items_name ON items (name)").await?;
+// 预处理协议不接受多语句，用非预处理路径，并把打开句柄时用的 recorder 传进来。
+db.execute_unprepared_sql(
+    "CREATE TABLE a (id integer); CREATE TABLE b (id integer)",
+    Some(recorder.as_ref()),
+)
+.await?;
+```
+
+- 两个方法都原样返回 SeaORM 的 `DbErr`，记录指标不改变结果和错误分类（`database_error_kind` 照旧）。
+- `execute_unprepared_sql` 的 `metrics` 是 `Database::connect(..).metrics(recorder)` 用的同一个 recorder；
+  传 `None` 或 `enabled()` 为 `false` 时不记录。它的计时包含取池连接（事务里是事务锁），SeaORM 回调的计时不含。
+- 不要直接调用 `ConnectionTrait::execute_unprepared`：`ExecuteSql` 是 Forge 里唯一的调用点（#191）。
+  共享的 clippy 禁用清单会在 aster-automation 合入对应条目后强制这一点（aster-automation#15）。
+- `aster_forge_test` 在 `aster_forge_db` 之下，不能依赖它；它的管理连接（建库、删库）用 `execute_raw`，不记指标。
 
 已有合法、已经 percent-encoded 的完整 URL 使用兼容模式：
 

@@ -6,8 +6,9 @@ use super::super::{
 };
 use super::rollback_failure::FAILING_COMMIT;
 use super::sqlite_db;
+use crate::ExecuteSql as _;
 use crate::{DatabaseErrorKind, DbError};
-use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
+use sea_orm::{DatabaseConnection, TransactionTrait};
 
 const DEFERRED_FK_SCHEMA: &str = "PRAGMA foreign_keys = ON; \
      CREATE TABLE parent (id INTEGER PRIMARY KEY); \
@@ -18,7 +19,7 @@ const DEFERRED_FK_SCHEMA: &str = "PRAGMA foreign_keys = ON; \
 /// with a constraint error that carries no rollback guarantee.
 async fn deferred_fk_db() -> DatabaseConnection {
     let db = sqlite_db().await;
-    db.execute_unprepared(DEFERRED_FK_SCHEMA)
+    db.execute_sql(DEFERRED_FK_SCHEMA)
         .await
         .expect("deferred FK schema should be created");
     db
@@ -85,7 +86,7 @@ fn outcome_predicates_separate_idempotent_and_irreversible_follow_ups() {
 async fn with_transaction_reports_an_unprovable_commit_failure_as_unknown() {
     let db = deferred_fk_db().await;
     let error = with_transaction(&db, async |txn| {
-        txn.execute_unprepared("INSERT INTO child VALUES (1, 99)")
+        txn.execute_sql("INSERT INTO child VALUES (1, 99)")
             .await
             .map_err(DbError::from)?;
         Ok::<_, DbError>(())
@@ -108,7 +109,7 @@ async fn manual_commit_reports_an_unprovable_commit_failure_as_unknown() {
         reason = "drives the manual begin/commit pair that products may still use"
     )]
     let txn = db.begin().await.expect("transaction should begin");
-    txn.execute_unprepared("INSERT INTO child VALUES (1, 99)")
+    txn.execute_sql("INSERT INTO child VALUES (1, 99)")
         .await
         .expect("a deferred constraint is not checked per statement");
 
@@ -123,7 +124,7 @@ async fn boundary_outcome_matches_each_way_a_transaction_ends() {
     // Committed.
     let db = deferred_fk_db().await;
     let (result, outcome) = run_transaction(&db, 0, async |txn| {
-        txn.execute_unprepared("INSERT INTO parent VALUES (1)")
+        txn.execute_sql("INSERT INTO parent VALUES (1)")
             .await
             .map_err(DbError::from)
     })
@@ -141,7 +142,7 @@ async fn boundary_outcome_matches_each_way_a_transaction_ends() {
 
     // A commit failure without rollback evidence is unknown.
     let (result, outcome) = run_transaction(&db, 0, async |txn| {
-        txn.execute_unprepared("INSERT INTO child VALUES (1, 99)")
+        txn.execute_sql("INSERT INTO child VALUES (1, 99)")
             .await
             .map_err(DbError::from)
     })

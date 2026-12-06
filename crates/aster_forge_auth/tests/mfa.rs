@@ -13,6 +13,7 @@
 //! - **Budget**: an exhausted budget answers without touching the store, refills, keeps scopes
 //!   apart, and a full bucket map is "not admitted".
 
+use aster_forge_db::ExecuteSql as _;
 mod database_support;
 
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
@@ -453,7 +454,7 @@ async fn count_rows(db: &DatabaseConnection, table: &str, account: AccountId) ->
 }
 
 async fn execute(db: &DatabaseConnection, sql: &str) {
-    db.execute_unprepared(sql).await.expect("statement");
+    db.execute_sql(sql).await.expect("statement");
 }
 
 fn placeholder(backend: DatabaseBackend, index: usize) -> String {
@@ -1782,15 +1783,17 @@ async fn inject_fault(database: &TestDatabase, fault: Fault) {
             .await;
         }
         DatabaseBackend::MySql => {
-            execute(
-                db,
+            // `CREATE TRIGGER` is outside `MySQL`'s prepared-statement protocol.
+            db.execute_unprepared_sql(
                 &format!(
                     "CREATE TRIGGER {name} BEFORE {event} ON {RECOVERY_TABLE} FOR EACH ROW \
                      BEGIN IF {precondition} THEN \
                      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected fault'; END IF; END"
                 ),
+                None,
             )
-            .await;
+            .await
+            .expect("trigger");
         }
         other => panic!("no fault injection for {other:?}"),
     }
@@ -2082,7 +2085,7 @@ async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: Backend) {
         .await
         .expect("begin");
     holding
-        .execute_unprepared(&format!(
+        .execute_sql(&format!(
             "INSERT INTO {TOTP_TABLE} (account_id, updated_at) \
              VALUES ({ALICE}, '1970-01-01 00:00:00')"
         ))
@@ -2159,7 +2162,7 @@ async fn hold_the_factor_lock(holder: &DatabaseConnection) -> sea_orm::DatabaseT
     let txn = aster_forge_db::transaction::begin(holder)
         .await
         .expect("begin");
-    txn.execute_unprepared(&format!(
+    txn.execute_sql(&format!(
         "SELECT account_id FROM {TOTP_TABLE} WHERE account_id = {ALICE} FOR UPDATE"
     ))
     .await
@@ -2204,7 +2207,7 @@ async fn compared_columns_are_byte_exact(backend: Backend) {
     for column in ["secret_envelope", "pending_envelope"] {
         for near in ["envelope", "Envelope "] {
             let fenced = db
-                .execute_unprepared(&format!(
+                .execute_sql(&format!(
                     "UPDATE {TOTP_TABLE} SET last_used_step = 1 \
                      WHERE account_id = {BOB} AND {column} = '{near}'"
                 ))
@@ -2246,7 +2249,7 @@ async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend) {
                 let replace = async {
                     let paused = matched.reached().await.expect("the code matched");
                     auth.transaction()
-                        .execute_unprepared(&format!(
+                        .execute_sql(&format!(
                             "UPDATE {TOTP_TABLE} SET secret_envelope = 'replaced' \
                              WHERE account_id = {ALICE}"
                         ))

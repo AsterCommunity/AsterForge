@@ -14,6 +14,7 @@
 //!   and a re-issue fencing a found link.
 //! - **Cleanup**: revocation, account deletion, bounded expiry deletion; D6 error texts.
 
+use aster_forge_db::ExecuteSql as _;
 mod database_support;
 
 use std::num::NonZeroU32;
@@ -1046,7 +1047,7 @@ async fn the_clock_is_read_after_the_lock(backend: Backend) {
         .await
         .expect("begin");
     holding
-        .execute_unprepared(&format!(
+        .execute_sql(&format!(
             "SELECT subject FROM {TABLE} WHERE subject = '{}' AND purpose = '{}' FOR UPDATE",
             account_subject(&database.db, ALICE).await.as_str(),
             RESET.as_str()
@@ -1397,7 +1398,7 @@ async fn database_errors_hide_driver_text(backend: Backend) {
     let store = ready_store(&database, clock.clone()).await;
     database
         .db
-        .execute_unprepared(&format!("DROP TABLE {TABLE}"))
+        .execute_sql(&format!("DROP TABLE {TABLE}"))
         .await
         .expect("drop");
     let secret = LinkSecret::parse(&"A".repeat(43)).expect("secret");

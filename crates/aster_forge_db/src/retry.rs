@@ -243,6 +243,8 @@ fn duration_millis_u64(duration: Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "sqlite")]
+    use crate::ExecuteSql as _;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -296,7 +298,7 @@ mod tests {
     #[tokio::test]
     async fn sea_orm_retryability_classifies_real_sqlite_busy_as_retryable() {
         use aster_forge_test::temp::SqliteTestDatabase;
-        use sea_orm::{ConnectOptions, ConnectionTrait, SqlxSqliteConnector};
+        use sea_orm::{ConnectOptions, SqlxSqliteConnector};
 
         let database = SqliteTestDatabase::new("retry-busy");
         let locker = SqlxSqliteConnector::connect(ConnectOptions::new(database.url()))
@@ -306,25 +308,25 @@ mod tests {
             .await
             .unwrap();
         contender
-            .execute_unprepared("PRAGMA busy_timeout=0;")
+            .execute_sql("PRAGMA busy_timeout=0;")
             .await
             .unwrap();
         locker
-            .execute_unprepared("CREATE TABLE items (id INTEGER PRIMARY KEY);")
+            .execute_sql("CREATE TABLE items (id INTEGER PRIMARY KEY);")
             .await
             .unwrap();
-        locker.execute_unprepared("BEGIN IMMEDIATE;").await.unwrap();
+        locker.execute_sql("BEGIN IMMEDIATE;").await.unwrap();
         locker
-            .execute_unprepared("INSERT INTO items (id) VALUES (1);")
+            .execute_sql("INSERT INTO items (id) VALUES (1);")
             .await
             .unwrap();
 
         let error = contender
-            .execute_unprepared("INSERT INTO items (id) VALUES (2);")
+            .execute_sql("INSERT INTO items (id) VALUES (2);")
             .await
             .unwrap_err();
 
-        locker.execute_unprepared("ROLLBACK;").await.unwrap();
+        locker.execute_sql("ROLLBACK;").await.unwrap();
         contender.close().await.unwrap();
         locker.close().await.unwrap();
 
@@ -341,18 +343,18 @@ mod tests {
     #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sea_orm_retryability_rejects_sqlite_unique_violation() {
-        use sea_orm::{ConnectionTrait, Database};
+        use sea_orm::Database;
 
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        db.execute_unprepared("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT UNIQUE);")
+        db.execute_sql("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT UNIQUE);")
             .await
             .unwrap();
-        db.execute_unprepared("INSERT INTO items (name) VALUES ('a');")
+        db.execute_sql("INSERT INTO items (name) VALUES ('a');")
             .await
             .unwrap();
 
         let error = db
-            .execute_unprepared("INSERT INTO items (name) VALUES ('a');")
+            .execute_sql("INSERT INTO items (name) VALUES ('a');")
             .await
             .unwrap_err();
 

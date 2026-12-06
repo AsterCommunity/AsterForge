@@ -2,6 +2,7 @@
 //! `MySQL` against real servers.
 
 use super::{Session, assert_contends, short_lock_waits, wait_for_lock_waiter};
+use crate::ExecuteSql as _;
 use crate::{DatabaseErrorKind, DbError};
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectOptions, ConnectionTrait as _, Database, DatabaseConnection};
@@ -60,7 +61,7 @@ async fn a_writer_contends_with_a_held_writer_lock() {
     let database = SqliteTestDatabase::new("lock-wait-contends");
     let holder = pool(&database, 1).await;
     holder
-        .execute_unprepared("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        .execute_sql("CREATE TABLE t (id INTEGER PRIMARY KEY)")
         .await
         .expect("table");
     let held = crate::transaction::begin(&holder).await.expect("begin");

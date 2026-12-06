@@ -34,6 +34,7 @@
 //!   takes nothing over early; nothing panics or wraps.
 //! - **Adoption**: the legacy `mail_outbox` table imported by `legacy::import()`.
 
+use aster_forge_db::ExecuteSql as _;
 mod common;
 
 use aster_forge_db::schema::{
@@ -213,7 +214,7 @@ async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
     migrate_mail(&database.db).await.expect("migrate");
     database
         .db
-        .execute_unprepared(&format!("ALTER TABLE {TABLE} DROP COLUMN last_error"))
+        .execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN last_error"))
         .await
         .expect("drop column");
     let error = migrate_mail(&database.db).await.expect_err("column gone");
@@ -1050,7 +1051,7 @@ async fn a_stored_code_breaking_the_rules_fails_the_listing(backend: Backend) {
     .created();
     database
         .db
-        .execute_unprepared(&format!(
+        .execute_sql(&format!(
             "UPDATE {TABLE} SET template_code = 'Login-Code' WHERE id = {}",
             row.id
         ))
@@ -1482,7 +1483,7 @@ async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backend: Backend
     let holder = transaction::begin(&other).await.expect("begin");
     if !matches!(backend, Backend::Sqlite) {
         holder
-            .execute_unprepared(&format!(
+            .execute_sql(&format!(
                 "SELECT id FROM {TABLE} WHERE id = {} FOR UPDATE",
                 row.id
             ))
@@ -2449,7 +2450,7 @@ async fn a_failure_after_the_insert_cannot_fail_the_create(backend: Backend) {
         .try_get_by_index::<i64>(0)
         .expect("id");
     let written = fresh_entry(txn.as_ref(), id).await;
-    txn.execute_unprepared(&format!("DELETE FROM {TABLE} WHERE id = {id}"))
+    txn.execute_sql(&format!("DELETE FROM {TABLE} WHERE id = {id}"))
         .await
         .expect("delete the inserted row");
     assert_eq!(

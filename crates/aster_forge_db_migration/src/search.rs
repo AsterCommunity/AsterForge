@@ -1,5 +1,5 @@
+use aster_forge_db::ExecuteSql as _;
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::ConnectionTrait;
 use sea_orm_migration::sea_query::{
     Alias, IntoIndexColumn, PostgresQueryBuilder, extension::postgres::Extension,
 };
@@ -192,7 +192,7 @@ pub async fn execute_sqlite_statements(
 ) -> Result<(), DbErr> {
     let db = manager.get_connection();
     for sql in statements {
-        db.execute_unprepared(&sql)
+        db.execute_sql(&sql)
             .await
             .map_err(|error| DbErr::Custom(format!("{error_context}: {error}")))?;
     }
@@ -212,7 +212,7 @@ pub async fn ensure_postgres_extension(
         .name(format!("\"{}\"", extension_name.replace('"', "\"\"")))
         .if_not_exists()
         .to_string(PostgresQueryBuilder);
-    manager.get_connection().execute_unprepared(&sql).await?;
+    manager.get_connection().execute_sql(&sql).await?;
     Ok(())
 }
 
@@ -476,31 +476,29 @@ mod tests {
         use sea_orm_migration::sea_orm::Database;
 
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        db.execute_unprepared(
+        db.execute_sql(
             "CREATE TABLE user_profiles (user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL)",
         )
         .await
         .unwrap();
-        db.execute_unprepared("INSERT INTO user_profiles VALUES (41, 'Existing Steve')")
+        db.execute_sql("INSERT INTO user_profiles VALUES (41, 'Existing Steve')")
             .await
             .unwrap();
         for statement in
             sqlite_fts_up_statements_with_rowid(&user_profiles_config(), "user_id").unwrap()
         {
-            db.execute_unprepared(&statement).await.unwrap();
+            db.execute_sql(&statement).await.unwrap();
         }
         assert_eq!(matches(&db, "Steve").await, [41], "backfill uses user_id");
 
-        db.execute_unprepared("INSERT INTO user_profiles VALUES (7, 'Alex Builder')")
+        db.execute_sql("INSERT INTO user_profiles VALUES (7, 'Alex Builder')")
             .await
             .unwrap();
         assert_eq!(matches(&db, "Builder").await, [7], "insert trigger");
 
-        db.execute_unprepared(
-            "UPDATE user_profiles SET display_name = 'Alex Miner' WHERE user_id = 7",
-        )
-        .await
-        .unwrap();
+        db.execute_sql("UPDATE user_profiles SET display_name = 'Alex Miner' WHERE user_id = 7")
+            .await
+            .unwrap();
         assert_eq!(
             matches(&db, "Builder").await,
             Vec::<i64>::new(),
@@ -508,7 +506,7 @@ mod tests {
         );
         assert_eq!(matches(&db, "Miner").await, [7]);
 
-        db.execute_unprepared("UPDATE user_profiles SET user_id = 8 WHERE user_id = 7")
+        db.execute_sql("UPDATE user_profiles SET user_id = 8 WHERE user_id = 7")
             .await
             .unwrap();
         assert_eq!(
@@ -518,7 +516,7 @@ mod tests {
         );
         assert_eq!(matches(&db, "Miner").await, [8]);
 
-        db.execute_unprepared(
+        db.execute_sql(
             "UPDATE user_profiles SET user_id = 9, display_name = 'Alex Digger' WHERE user_id = 8",
         )
         .await
@@ -530,11 +528,9 @@ mod tests {
             "key and text change together"
         );
 
-        db.execute_unprepared(
-            "UPDATE user_profiles SET display_name = 'Alex Smith' WHERE user_id = 9",
-        )
-        .await
-        .unwrap();
+        db.execute_sql("UPDATE user_profiles SET display_name = 'Alex Smith' WHERE user_id = 9")
+            .await
+            .unwrap();
         assert_eq!(
             fts_rowids(&db, "Smith").await,
             [9],
@@ -542,7 +538,7 @@ mod tests {
         );
 
         // An INTEGER PRIMARY KEY changed through its rowid alias (`UPDATE OF user_id` misses it).
-        db.execute_unprepared("UPDATE user_profiles SET rowid = 42 WHERE user_id = 9")
+        db.execute_sql("UPDATE user_profiles SET rowid = 42 WHERE user_id = 9")
             .await
             .unwrap();
         assert_eq!(
@@ -551,7 +547,7 @@ mod tests {
             "rowid-alias update re-keys"
         );
         assert_eq!(matches(&db, "Smith").await, [42]);
-        db.execute_unprepared("UPDATE user_profiles SET user_id = 42 WHERE user_id = 42")
+        db.execute_sql("UPDATE user_profiles SET user_id = 42 WHERE user_id = 42")
             .await
             .unwrap();
         assert_eq!(
@@ -561,7 +557,7 @@ mod tests {
         );
         assert_eq!(fts_rowids(&db, "Digger").await, Vec::<i64>::new());
 
-        db.execute_unprepared("DELETE FROM user_profiles WHERE user_id = 41")
+        db.execute_sql("DELETE FROM user_profiles WHERE user_id = 41")
             .await
             .unwrap();
         assert_eq!(
@@ -571,7 +567,7 @@ mod tests {
         );
 
         for statement in sqlite_fts_down_statements(&user_profiles_config()).unwrap() {
-            db.execute_unprepared(&statement).await.unwrap();
+            db.execute_sql(&statement).await.unwrap();
         }
     }
 

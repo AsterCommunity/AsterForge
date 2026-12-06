@@ -49,6 +49,21 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **SQL text reaches the database query metrics: `aster_forge_db::ExecuteSql` (#191)** — SeaORM's
+  `ConnectionTrait::execute_unprepared` skips the metric callback that
+  `Database::connect(..).metrics(..)` installs, and SeaORM keeps that callback private, so every
+  statement sent through it was missing from `db.client.*`. `ExecuteSql`, implemented for every
+  `ConnectionTrait` (connections, transactions, `TransactionRef`, migration connections), is the
+  one way Forge runs SQL text: `execute_sql(sql)` runs one statement through the
+  prepared-statement protocol, where the connection's own callback records it exactly like a query
+  builder's statement; `execute_unprepared_sql(sql, metrics)` runs what that protocol refuses (a
+  `PostgreSQL` or `MySQL` script of several statements, `MySQL`'s `LOCK TABLES` or `CREATE TRIGGER`) and records one
+  query metric in the recorder passed in (backend, the first keyword's kind, outcome, `Instant`
+  timing). Both return `DbErr` unchanged. Every Forge call of `execute_unprepared` moves to it,
+  including `transaction::commit`'s aborted-transaction probe on `PostgreSQL` (now one recorded
+  `SELECT`) and the migration helpers `execute_sqlite_statements`, `ensure_postgres_extension` and
+  `rename_mysql_index_if_exists`. Products replace their calls the same way; the shared clippy
+  contract will forbid the raw method (aster-automation#15).
 - **A lost connection is `DatabaseErrorKind::ConnectionLost` (breaking, #288)** — `database_error_kind`
   returned `None` for every driver error that was not a database error, so a socket the server
   closed (`expected to read 4 bytes, got 0 bytes at EOF`) and a terminated `PostgreSQL` backend

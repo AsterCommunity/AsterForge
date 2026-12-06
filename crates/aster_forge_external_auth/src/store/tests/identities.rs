@@ -3,6 +3,7 @@
 //! fence of a sign-in, lock waits and interleavings, pagination, deletes, rollback and D6 error
 //! texts.
 
+use aster_forge_db::ExecuteSql as _;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -521,7 +522,7 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
         .await
         .expect("begin");
     holding
-        .execute_unprepared(&format!(
+        .execute_sql(&format!(
             "SELECT id FROM {TABLE} WHERE id = {} FOR UPDATE",
             found.id
         ))
@@ -809,7 +810,7 @@ async fn database_errors_hide_driver_text(backend: Backend) {
     let (store, _) = stores(&database.db, SecondsClock::at(T0)).await;
     database
         .db
-        .execute_unprepared(&format!("DROP TABLE {TABLE}"))
+        .execute_sql(&format!("DROP TABLE {TABLE}"))
         .await
         .expect("drop");
     let error = store

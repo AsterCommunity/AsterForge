@@ -3,11 +3,12 @@
 
 use super::super::{InTransaction, TransactionRef, with_transaction};
 use crate::DbError;
+use crate::ExecuteSql as _;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 
 async fn database() -> DatabaseConnection {
     let db = super::sqlite_db().await;
-    db.execute_unprepared("CREATE TABLE lent_items (id INTEGER PRIMARY KEY);")
+    db.execute_sql("CREATE TABLE lent_items (id INTEGER PRIMARY KEY);")
         .await
         .expect("table should be created");
     db
@@ -45,7 +46,7 @@ async fn lent_statements_run_in_the_borrowed_transaction() {
         insert_in(txn, 1).await?;
         let lent = TransactionRef::new(txn);
         insert_in(&lent, 2).await?;
-        lent.execute_unprepared("INSERT INTO lent_items (id) VALUES (3)")
+        lent.execute_sql("INSERT INTO lent_items (id) VALUES (3)")
             .await
             .map_err(DbError::from)?;
         let one = lent

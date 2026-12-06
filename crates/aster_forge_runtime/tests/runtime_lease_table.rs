@@ -20,6 +20,7 @@
 //!   lock. `SQLite` serializes writers, so its side of these is the interleavings.
 //! - **Adoption**: the legacy `runtime_leases` table discarded or imported by `legacy::import()`.
 
+use aster_forge_db::ExecuteSql as _;
 mod common;
 
 use aster_forge_db::schema::{
@@ -162,7 +163,7 @@ async fn guarded_write(
 ) -> Result<(), RuntimeLeaseFenceError> {
     with_transaction(db, async |txn| {
         store.store.check_fence_in(txn, fence).await?;
-        txn.execute_unprepared(&format!("INSERT INTO guarded_writes (id) VALUES ({id})"))
+        txn.execute_sql(&format!("INSERT INTO guarded_writes (id) VALUES ({id})"))
             .await
             .map_err(DbError::from)?;
         Ok::<_, RuntimeLeaseFenceError>(())
@@ -230,7 +231,7 @@ async fn migrated(database: &TestDatabase) -> Leases {
     let store = Leases::connect(&migrate_runtime(&database.db).await.expect("migrate"));
     database
         .db
-        .execute_unprepared("CREATE TABLE guarded_writes (id BIGINT PRIMARY KEY)")
+        .execute_sql("CREATE TABLE guarded_writes (id BIGINT PRIMARY KEY)")
         .await
         .expect("guarded writes table");
     store
@@ -304,7 +305,7 @@ async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
     migrate_runtime(&database.db).await.expect("migrate");
     database
         .db
-        .execute_unprepared(&format!("ALTER TABLE {TABLE} DROP COLUMN generation"))
+        .execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN generation"))
         .await
         .expect("drop column");
     let error = migrate_runtime(&database.db)
@@ -599,7 +600,7 @@ async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
     for (given, stored) in cases {
         database
             .db
-            .execute_unprepared("DELETE FROM aster_forge_runtime_leases")
+            .execute_sql("DELETE FROM aster_forge_runtime_leases")
             .await
             .expect("clear leases");
         let ttl = chrono::Duration::seconds(30);

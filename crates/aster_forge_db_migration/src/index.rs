@@ -1,3 +1,4 @@
+use aster_forge_db::ExecuteSql as _;
 use sea_orm_migration::sea_orm::sea_query::{Alias, Index, IndexDropStatement};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, Statement};
 
@@ -60,7 +61,7 @@ where
         return Ok(());
     }
 
-    db.execute_unprepared(&format!(
+    db.execute_sql(&format!(
         "ALTER TABLE `{table_name}` RENAME INDEX `{old_index_name}` TO `{new_index_name}`"
     ))
     .await?;
@@ -124,10 +125,11 @@ fn validate_mysql_identifier(identifier: &str) -> Result<(), DbErr> {
 
 #[cfg(test)]
 mod tests {
+    use aster_forge_db::ExecuteSql as _;
     use sea_orm_migration::sea_orm::sea_query::{
         MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder,
     };
-    use sea_orm_migration::sea_orm::{ConnectionTrait, Database, DatabaseBackend};
+    use sea_orm_migration::sea_orm::{Database, DatabaseBackend};
 
     use super::{
         drop_index_for_backend, drop_index_if_exists, rename_mysql_index_if_exists,
@@ -162,10 +164,10 @@ mod tests {
     #[tokio::test]
     async fn drop_index_if_exists_is_idempotent_on_sqlite() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        db.execute_unprepared("CREATE TABLE example_table (id INTEGER PRIMARY KEY)")
+        db.execute_sql("CREATE TABLE example_table (id INTEGER PRIMARY KEY)")
             .await
             .unwrap();
-        db.execute_unprepared("CREATE INDEX idx_example ON example_table (id)")
+        db.execute_sql("CREATE INDEX idx_example ON example_table (id)")
             .await
             .unwrap();
 
@@ -196,11 +198,11 @@ mod tests {
         let db = sea_orm_migration::sea_orm::Database::connect("sqlite::memory:")
             .await
             .unwrap();
-        db.execute_unprepared("CREATE TABLE sentinel (id INTEGER)")
+        db.execute_sql("CREATE TABLE sentinel (id INTEGER)")
             .await
             .unwrap();
         let _ = drop_index_if_exists(&db, "sentinel", "absent\"; DROP TABLE sentinel; --").await;
-        db.execute_unprepared("INSERT INTO sentinel VALUES (1)")
+        db.execute_sql("INSERT INTO sentinel VALUES (1)")
             .await
             .unwrap();
     }

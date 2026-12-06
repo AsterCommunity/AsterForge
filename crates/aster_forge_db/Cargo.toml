@@ -132,6 +132,16 @@ services = ["postgres", "mysql"]
 tests = ["bind_limit"]
 checks = ["test"]
 
+# SQL text against real servers (#191): `ExecuteSql` records every call on a connection and in a
+# transaction, failures come back unchanged, and the unprepared path runs what the
+# prepared-statement protocol refuses (`execute_sql`; its SQLite cases run in the default set).
+[[package.metadata.aster-forge.test]]
+name = "execute-sql"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["execute_sql"]
+checks = ["test"]
+
 # The lock witnesses against real servers (#286): a taken key is `None` without ending the
 # transaction, and every witness is a lock another transaction waits for (`lock_witness`).
 [[package.metadata.aster-forge.test]]
