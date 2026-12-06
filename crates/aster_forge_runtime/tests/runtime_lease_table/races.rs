@@ -144,7 +144,13 @@ pub(super) async fn assert_contenders_queued_behind_a_row_lock_have_one_winner(
     let locked = Notify::new();
     let release_holder = Notify::new();
     let guarded = with_transaction(db, async |txn| {
-        store.store.check_fence_in(txn, &fence(holder, 1)).await?;
+        // Fails here, with the lock error, rather than leaving the contenders waiting for
+        // `locked` until the coordination timeout.
+        store
+            .store
+            .check_fence_in(txn, &fence(holder, 1))
+            .await
+            .expect("the holder locks the lease row");
         locked.notify_one();
         release_holder.notified().await;
         Ok::<_, RuntimeLeaseFenceError>(())

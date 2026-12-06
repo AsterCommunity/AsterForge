@@ -1,6 +1,7 @@
 //! Store tests on `SQLite`, over the table the domain's migrations create. The startup contract,
-//! the facade, the pause-point interleavings and the driver-dependent scenarios (row locks, lock
-//! waits) run on every backend in `tests/runtime_lease_table.rs`.
+//! the facade and the pause-point interleavings run on every backend in
+//! `tests/runtime_lease_table.rs`; the driver-dependent races there (row locks, lock waits) run on
+//! `PostgreSQL` and `MySQL` only, with `database-container-tests`.
 
 use std::time::Duration;
 
