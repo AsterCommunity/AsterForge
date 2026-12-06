@@ -78,7 +78,9 @@ impl Default for RetryConfig {
 /// With `attempt_timeout`, an attempt that runs longer is dropped and retried like a transient
 /// failure, and when the last one times out the error is [`DbError::Timeout`]. Pass a timeout
 /// only for work that stays safe when a timed-out attempt took effect or keeps running.
-/// `operation` names the work in the retry logs and in [`DbError::Timeout`].
+/// `operation` (static `snake_case`) names the work in the retry logs and in
+/// [`DbError::Timeout`]. Each decision is a DEBUG event: a retry with its delay, or the refusal
+/// with its `reason` (`budget_spent`, `not_retryable`); the final error is returned, not logged.
 ///
 /// # Errors
 ///
@@ -87,12 +89,77 @@ pub async fn with_retry<F, Fut, T>(
     operation: &'static str,
     config: &RetryConfig,
     attempt_timeout: Option<Duration>,
+    attempt: F,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    retry(operation, Notice::Debug, config, attempt_timeout, attempt).await
+}
+
+/// [`with_retry`] for connection setup at startup (`connect`, `connect_reader`), without an
+/// attempt timeout: each retry is a WARN, the operator's sign that the database is not reachable
+/// yet. The attempts are bounded, so the WARNs are too.
+pub(crate) async fn with_connect_retry<F, Fut, T>(
+    operation: &'static str,
+    config: &RetryConfig,
+    attempt: F,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    retry(operation, Notice::Warn, config, None, attempt).await
+}
+
+/// The level of a retry event: WARN only for connection setup at startup.
+#[derive(Clone, Copy)]
+enum Notice {
+    Debug,
+    Warn,
+}
+
+/// Why a failed attempt is not retried, the `reason` log field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Refusal {
+    BudgetSpent,
+    NotRetryable,
+}
+
+impl Refusal {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::BudgetSpent => "budget_spent",
+            Self::NotRetryable => "not_retryable",
+        }
+    }
+}
+
+/// Whether the failed attempt number `retry` (0-based) runs again: the budget is checked before
+/// the error.
+fn refusal(retry: u32, config: &RetryConfig, retryable: bool) -> Option<Refusal> {
+    if retry >= config.max_retries {
+        Some(Refusal::BudgetSpent)
+    } else if retryable {
+        None
+    } else {
+        Some(Refusal::NotRetryable)
+    }
+}
+
+async fn retry<F, Fut, T>(
+    operation: &'static str,
+    notice: Notice,
+    config: &RetryConfig,
+    attempt_timeout: Option<Duration>,
     mut attempt: F,
 ) -> Result<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T>>,
 {
+    let max_attempts = config.max_retries.saturating_add(1);
     let mut retry = 0_u32;
     loop {
         let (result, timed_out) = match attempt_timeout {
@@ -112,18 +179,45 @@ where
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        if retry >= config.max_retries || !(timed_out || error.is_retryable()) {
+        let outcome = if timed_out { "timed_out" } else { "failed" };
+        if let Some(refusal) = refusal(retry, config, timed_out || error.is_retryable()) {
+            aster_forge_logging::debug!(
+                operation,
+                attempt = retry + 1,
+                max_attempts,
+                outcome,
+                error_kind = error.error_kind(),
+                reason = refusal.as_str(),
+                "database operation not retried"
+            );
             return Err(error);
         }
         let delay = calculate_delay(config, retry);
-        aster_forge_logging::warn!(
-            operation,
-            attempt = retry + 1,
-            max_attempts = config.max_retries.saturating_add(1),
-            delay_ms = duration_to_u64_millis_saturating(delay),
-            error = &error as &dyn std::error::Error,
-            "retrying database operation"
-        );
+        let delay_ms = duration_to_u64_millis_saturating(delay);
+        let error_kind = error.error_kind();
+        let error: &dyn std::error::Error = &error;
+        match notice {
+            Notice::Warn => aster_forge_logging::warn!(
+                operation,
+                attempt = retry + 1,
+                max_attempts,
+                delay_ms,
+                outcome,
+                error_kind,
+                error,
+                "retrying database operation"
+            ),
+            Notice::Debug => aster_forge_logging::debug!(
+                operation,
+                attempt = retry + 1,
+                max_attempts,
+                delay_ms,
+                outcome,
+                error_kind,
+                error,
+                "retrying database operation"
+            ),
+        }
         sleep(delay).await;
         retry += 1;
     }

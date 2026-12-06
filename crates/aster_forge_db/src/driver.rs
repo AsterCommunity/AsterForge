@@ -29,16 +29,24 @@ pub enum DriverStage {
     Close,
 }
 
-impl std::fmt::Display for DriverStage {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
+impl DriverStage {
+    /// The stage as a static `snake_case` string, the `stage` log field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
             Self::Connect => "connect",
             Self::Begin => "begin",
             Self::Operation => "operation",
             Self::Commit => "commit",
             Self::Rollback => "rollback",
             Self::Close => "close",
-        })
+        }
+    }
+}
+
+impl std::fmt::Display for DriverStage {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
     }
 }
 
@@ -101,6 +109,18 @@ impl std::fmt::Display for DriverCode {
     }
 }
 
+/// The `driver_code` log field: the [`DriverCode`], or `none`.
+struct CodeField(Option<DriverCode>);
+
+impl std::fmt::Display for CodeField {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(code) => code.fmt(formatter),
+            None => formatter.write_str("none"),
+        }
+    }
+}
+
 /// A database driver failure: the raw `sea_orm::DbErr` and the signals Forge reads from it.
 ///
 /// `Display` and `Debug` print only the stage, the class of the driver error (named by Forge),
@@ -128,11 +148,19 @@ impl DriverError {
         } else {
             stage
         };
+        let code = native_code(&driver);
+        let kind = crate::database_error_kind(&driver);
+        aster_forge_logging::trace!(
+            stage = stage.as_str(),
+            error_kind = kind.map_or("unclassified", DatabaseErrorKind::as_str),
+            driver_code = %CodeField(code),
+            "driver error classified"
+        );
         Self {
             stage,
             class: class(&driver),
-            code: native_code(&driver),
-            kind: crate::database_error_kind(&driver),
+            code,
+            kind,
             driver,
         }
     }

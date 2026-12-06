@@ -29,6 +29,7 @@
 use crate::ExecuteSql as _;
 use crate::{DbError, DriverError, DriverStage, Result};
 use aster_forge_logging::{Instrument, Span};
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use sea_orm::DbErr;
 use std::{future::Future, ops::AsyncFnOnce, panic::Location, pin::Pin, time::Duration};
 
@@ -100,6 +101,16 @@ pub enum TransactionOutcome {
 }
 
 impl TransactionOutcome {
+    /// The outcome as a static `snake_case` string, the `outcome` log field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Committed => "committed",
+            Self::CommitOutcomeUnknown => "commit_outcome_unknown",
+            Self::RolledBack => "rolled_back",
+        }
+    }
+
     /// Whether the commit was acknowledged. Gate irreversible follow-ups such
     /// as deleting external objects on this.
     #[must_use]
@@ -116,8 +127,47 @@ impl TransactionOutcome {
     }
 }
 
+/// How one begin → callback → commit/rollback boundary ended, the `outcome` of its last event.
+#[derive(Clone, Copy)]
+enum BoundaryEnd<'a> {
+    /// The commit was acknowledged.
+    Committed,
+    /// The callback failed and the rollback succeeded: its error is returned.
+    CallbackErrorRolledBack,
+    /// A read snapshot was released after its reads.
+    ReadSnapshotReleased,
+    /// Begin failed; the error is returned.
+    BeginError,
+    /// The commit failed and is known to have rolled back; the error is returned.
+    CommitErrorRolledBack,
+    /// The commit failed and may have committed; the error is returned.
+    CommitErrorOutcomeUnknown,
+    /// The callback failed and so did the rollback: the callback's error is returned, and this
+    /// rollback error is logged, nowhere else.
+    CallbackErrorRollbackFailed(&'a DbError),
+    /// Releasing a read snapshot failed: the callback's result is returned, and this error is
+    /// logged, nowhere else.
+    ReadSnapshotReleaseFailed(&'a DbError),
+}
+
+impl BoundaryEnd<'_> {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Committed => "committed",
+            Self::CallbackErrorRolledBack => "callback_error_rolled_back",
+            Self::ReadSnapshotReleased => "read_snapshot_released",
+            Self::BeginError => "begin_error",
+            Self::CommitErrorRolledBack => "commit_error_rolled_back",
+            Self::CommitErrorOutcomeUnknown => "commit_error_outcome_unknown",
+            Self::CallbackErrorRollbackFailed(_) => "callback_error_rollback_failed",
+            Self::ReadSnapshotReleaseFailed(_) => "read_snapshot_release_failed",
+        }
+    }
+}
+
 /// Per-future stage timing; captures no SQL, connection URL, or callback error text.
 struct TransactionObservation {
+    /// 1-based, counting the attempts of a retried boundary.
     attempt: u32,
     phase: &'static str,
     started: std::time::Instant,
@@ -140,35 +190,54 @@ impl TransactionObservation {
         aster_forge_logging::trace!(
             attempt = self.attempt,
             phase = self.phase,
-            elapsed_seconds = self.phase_started.elapsed().as_secs_f64(),
+            elapsed_ms = duration_to_u64_millis_saturating(self.phase_started.elapsed()),
             "transaction phase finished"
         );
         self.phase = phase;
         self.phase_started = std::time::Instant::now();
         aster_forge_logging::trace!(attempt = self.attempt, phase, "transaction phase started");
     }
-    fn finish(&mut self, outcome: &'static str) {
+    /// Logs how the boundary ended: TRACE when it did what was asked, DEBUG when it returns a
+    /// failure (the caller decides what to log), WARN for a failure it swallows.
+    fn finish(&mut self, end: BoundaryEnd<'_>) {
         self.finished = true;
-        if matches!(
-            outcome,
-            "committed" | "callback_error_rolled_back" | "read_snapshot_released"
-        ) {
-            aster_forge_logging::trace!(
-                attempt = self.attempt,
-                phase = self.phase,
-                phase_seconds = self.phase_started.elapsed().as_secs_f64(),
-                elapsed_seconds = self.started.elapsed().as_secs_f64(),
+        let attempt = self.attempt;
+        let phase = self.phase;
+        let outcome = end.as_str();
+        // Inside the macros, so a disabled level reads no clock.
+        let elapsed = || duration_to_u64_millis_saturating(self.started.elapsed());
+        match end {
+            BoundaryEnd::Committed
+            | BoundaryEnd::CallbackErrorRolledBack
+            | BoundaryEnd::ReadSnapshotReleased => aster_forge_logging::trace!(
+                attempt,
+                phase,
+                phase_ms = duration_to_u64_millis_saturating(self.phase_started.elapsed()),
+                elapsed_ms = elapsed(),
                 outcome,
                 "transaction finished"
-            );
-        } else {
-            aster_forge_logging::warn!(
-                attempt = self.attempt,
-                phase = self.phase,
-                elapsed_seconds = self.started.elapsed().as_secs_f64(),
+            ),
+            BoundaryEnd::BeginError
+            | BoundaryEnd::CommitErrorRolledBack
+            | BoundaryEnd::CommitErrorOutcomeUnknown => aster_forge_logging::debug!(
+                attempt,
+                phase,
+                elapsed_ms = elapsed(),
                 outcome,
                 "transaction boundary failed"
-            );
+            ),
+            BoundaryEnd::CallbackErrorRollbackFailed(error)
+            | BoundaryEnd::ReadSnapshotReleaseFailed(error) => {
+                let rollback_error: &dyn std::error::Error = error;
+                aster_forge_logging::warn!(
+                    attempt,
+                    phase,
+                    elapsed_ms = elapsed(),
+                    outcome,
+                    rollback_error,
+                    "transaction rollback failed"
+                );
+            }
         }
     }
 }
@@ -179,7 +248,7 @@ impl Drop for TransactionObservation {
             aster_forge_logging::warn!(
                 attempt = self.attempt,
                 phase = self.phase,
-                elapsed_seconds = self.started.elapsed().as_secs_f64(),
+                elapsed_ms = duration_to_u64_millis_saturating(self.started.elapsed()),
                 outcome = "dropped_outcome_unknown",
                 "transaction future dropped before boundary completion"
             );
@@ -308,19 +377,76 @@ fn transaction_delay(config: &crate::retry::RetryConfig, attempt: u32) -> Durati
     )
 }
 
-/// Whether a failed attempt may run again: never after an unknown commit
-/// outcome, only within the budget, and only for errors the product selects.
-/// `retryable` (the product predicate) is consulted only when the first two
-/// allow a retry.
-fn retry_attempt(
+/// Why a failed transaction attempt is not run again, the `reason` log field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RetryRefusal {
+    /// The commit may have succeeded: replaying could apply the work twice.
+    CommitOutcomeUnknown,
+    /// Every retry of the budget ran.
+    BudgetSpent,
+    /// The product's predicate does not select the error.
+    NotRetryable,
+}
+
+impl RetryRefusal {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::CommitOutcomeUnknown => "commit_outcome_unknown",
+            Self::BudgetSpent => "budget_spent",
+            Self::NotRetryable => "not_retryable",
+        }
+    }
+}
+
+/// Whether failed attempt `attempt` (1-based) may run again: never after an unknown commit
+/// outcome, only within the budget, and only for errors the product selects. `retryable` (the
+/// product predicate) is consulted only when the first two allow a retry.
+fn retry_refusal(
     outcome: TransactionOutcome,
     attempt: u32,
     max_retries: u32,
     retryable: impl FnOnce() -> bool,
-) -> bool {
-    !matches!(outcome, TransactionOutcome::CommitOutcomeUnknown)
-        && attempt < max_retries
-        && retryable()
+) -> Option<RetryRefusal> {
+    if matches!(outcome, TransactionOutcome::CommitOutcomeUnknown) {
+        Some(RetryRefusal::CommitOutcomeUnknown)
+    } else if attempt > max_retries {
+        Some(RetryRefusal::BudgetSpent)
+    } else if retryable() {
+        None
+    } else {
+        Some(RetryRefusal::NotRetryable)
+    }
+}
+
+/// Decides whether failed attempt `attempt` (1-based) runs again and logs the decision at DEBUG
+/// (the last error is returned, so it is not logged): the delay before the next attempt, or
+/// `None` to return the error.
+fn retry_decision(
+    config: &crate::retry::RetryConfig,
+    attempt: u32,
+    outcome: TransactionOutcome,
+    retryable: impl FnOnce() -> bool,
+) -> Option<Duration> {
+    let max_attempts = config.max_retries.saturating_add(1);
+    if let Some(refusal) = retry_refusal(outcome, attempt, config.max_retries, retryable) {
+        aster_forge_logging::debug!(
+            attempt,
+            max_attempts,
+            outcome = outcome.as_str(),
+            reason = refusal.as_str(),
+            "transaction not retried"
+        );
+        return None;
+    }
+    let delay = transaction_delay(config, attempt - 1);
+    aster_forge_logging::debug!(
+        attempt,
+        max_attempts,
+        delay_ms = duration_to_u64_millis_saturating(delay),
+        outcome = outcome.as_str(),
+        "retrying transaction"
+    );
+    Some(delay)
 }
 
 fn commit_outcome_known_rolled_back(kind: Option<crate::DatabaseErrorKind>) -> bool {
@@ -361,20 +487,19 @@ where
 {
     let span = boundary_span(BoundaryKind::Retry, Location::caller());
     async move {
-        let mut attempt = 0;
+        let mut attempt = 1;
         loop {
-            aster_forge_logging::trace!(attempt, "transaction retry attempt");
             let (result, outcome) =
                 run_transaction(db, attempt, async |txn| operation(txn).await).await;
             match result {
                 Ok(value) => return Ok(value),
                 Err(error) => {
-                    if !retry_attempt(outcome, attempt, config.max_retries, || {
-                        should_retry(&error)
-                    }) {
+                    let Some(delay) =
+                        retry_decision(config, attempt, outcome, || should_retry(&error))
+                    else {
                         return Err(error);
-                    }
-                    tokio::time::sleep(transaction_delay(config, attempt)).await;
+                    };
+                    tokio::time::sleep(delay).await;
                     attempt += 1;
                 }
             }
@@ -402,7 +527,7 @@ where
     E: From<DbError> + std::fmt::Display,
 {
     let span = boundary_span(BoundaryKind::Transaction, Location::caller());
-    async move { run_transaction(db, 0, operation).await.0 }.instrument(span)
+    async move { run_transaction(db, 1, operation).await.0 }.instrument(span)
 }
 
 #[derive(Clone, Copy)]
@@ -412,24 +537,25 @@ enum BoundaryKind {
     ReadSnapshot,
 }
 
+/// The DEBUG span of one boundary: at INFO, every transaction would pay for its id and fields.
 fn boundary_span(kind: BoundaryKind, location: &'static Location<'static>) -> Span {
     match kind {
         BoundaryKind::Transaction => aster_forge_logging::span!(
-            INFO,
+            DEBUG,
             "db_transaction",
             transaction_id = %uuid::Uuid::new_v4(),
             caller_file = location.file(),
             caller_line = location.line()
         ),
         BoundaryKind::Retry => aster_forge_logging::span!(
-            INFO,
+            DEBUG,
             "db_transaction_retry",
             transaction_id = %uuid::Uuid::new_v4(),
             caller_file = location.file(),
             caller_line = location.line()
         ),
         BoundaryKind::ReadSnapshot => aster_forge_logging::span!(
-            INFO,
+            DEBUG,
             "db_read_snapshot",
             transaction_id = %uuid::Uuid::new_v4(),
             caller_file = location.file(),
@@ -440,7 +566,7 @@ fn boundary_span(kind: BoundaryKind, location: &'static Location<'static>) -> Sp
 
 /// Runs one begin -> callback -> commit/rollback boundary and reports how it ended.
 ///
-/// `attempt` only labels the diagnostics of a retried boundary.
+/// `attempt` (1-based) only labels the diagnostics of a retried boundary.
 async fn run_transaction<C, F, T, E>(
     db: &C,
     attempt: u32,
@@ -455,7 +581,7 @@ where
     let txn = match begin(db).await {
         Ok(txn) => txn,
         Err(error) => {
-            observation.finish("begin_error");
+            observation.finish(BoundaryEnd::BeginError);
             return (Err(E::from(error)), TransactionOutcome::RolledBack);
         }
     };
@@ -465,15 +591,15 @@ where
             observation.phase("commit");
             match commit(txn).await {
                 Ok(()) => {
-                    observation.finish("committed");
+                    observation.finish(BoundaryEnd::Committed);
                     (Ok(value), TransactionOutcome::Committed)
                 }
                 Err(error) => {
                     let outcome = if error.commit_outcome_is_unknown() {
-                        observation.finish("commit_error_outcome_unknown");
+                        observation.finish(BoundaryEnd::CommitErrorOutcomeUnknown);
                         TransactionOutcome::CommitOutcomeUnknown
                     } else {
-                        observation.finish("commit_error_rolled_back");
+                        observation.finish(BoundaryEnd::CommitErrorRolledBack);
                         TransactionOutcome::RolledBack
                     };
                     (Err(E::from(error)), outcome)
@@ -482,10 +608,11 @@ where
         }
         Err(error) => {
             observation.phase("rollback");
-            if rollback(txn).await.is_err() {
-                observation.finish("callback_error_rollback_failed");
-            } else {
-                observation.finish("callback_error_rolled_back");
+            match rollback(txn).await {
+                Ok(()) => observation.finish(BoundaryEnd::CallbackErrorRolledBack),
+                Err(rollback_error) => {
+                    observation.finish(BoundaryEnd::CallbackErrorRollbackFailed(&rollback_error));
+                }
             }
             (Err(error), TransactionOutcome::RolledBack)
         }

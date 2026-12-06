@@ -92,8 +92,7 @@ macro_rules! __fields {
 }
 
 /// Refuses a field name at compile time: a name on the denylist, an alias of a shared name, and a
-/// duration in seconds. The vocabulary checks read the caller's `module_path!()`, which crates
-/// still being migrated are exempted by (`fields::PENDING`).
+/// duration in seconds.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __check_name {
@@ -109,14 +108,10 @@ macro_rules! __check_name {
                     "what the value is"
                 )
             );
-            let refusal =
-                $crate::__private::alias_refusal(::core::module_path!(), ::core::stringify!($name));
+            let refusal = $crate::__private::alias_refusal(::core::stringify!($name));
             ::core::assert!(refusal.is_empty(), "{}", refusal);
             ::core::assert!(
-                $crate::__private::duration_unit_is_allowed(
-                    ::core::module_path!(),
-                    ::core::stringify!($name),
-                ),
+                $crate::__private::duration_unit_is_allowed(::core::stringify!($name)),
                 ::core::concat!(
                     "field `",
                     ::core::stringify!($name),
@@ -134,7 +129,7 @@ macro_rules! __check_name {
 macro_rules! __check_debug {
     ($name:ident) => {
         const _: () = ::core::assert!(
-            $crate::__private::debug_is_allowed(::core::module_path!(), ::core::stringify!($name)),
+            $crate::__private::debug_is_allowed(::core::stringify!($name)),
             ::core::concat!(
                 "field `",
                 ::core::stringify!($name),

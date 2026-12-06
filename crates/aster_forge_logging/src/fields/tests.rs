@@ -2,11 +2,8 @@
 
 use super::{ALIASES, CLASSIFICATIONS, DENIED, REFUSED_DURATION_SUFFIXES};
 use crate::__private::{
-    alias_refusal, debug_is_allowed, duration_unit_is_allowed, is_listed, name_is_allowed,
+    alias_refusal, debug_is_allowed, duration_unit_is_allowed, name_is_allowed,
 };
-
-/// A module of a crate no `PENDING` entry names: every check applies.
-const CHECKED: &str = "aster_service::jobs";
 
 fn canonical(alias: &str) -> Option<&'static str> {
     ALIASES
@@ -79,11 +76,11 @@ fn the_tables_are_consistent() {
 #[test]
 fn an_alias_refusal_names_the_canonical_field() {
     assert_eq!(
-        alias_refusal(CHECKED, "kind"),
+        alias_refusal("kind"),
         "field `kind` is an alias (aster_forge_logging::fields::ALIASES): name it `task_kind`"
     );
     assert_eq!(
-        alias_refusal(CHECKED, "r#user_id"),
+        alias_refusal("r#user_id"),
         "field `user_id` is an alias (aster_forge_logging::fields::ALIASES): name it `account_id`"
     );
     for allowed in [
@@ -94,7 +91,7 @@ fn an_alias_refusal_names_the_canonical_field() {
         "counted",
         "r#",
     ] {
-        assert_eq!(alias_refusal(CHECKED, allowed), "", "{allowed}");
+        assert_eq!(alias_refusal(allowed), "", "{allowed}");
     }
 }
 
@@ -103,7 +100,7 @@ fn an_alias_refusal_names_the_canonical_field() {
 fn duration_suffixes_are_refused() {
     assert_eq!(REFUSED_DURATION_SUFFIXES, ["_secs", "_seconds"]);
     for refused in ["ttl_secs", "elapsed_seconds", "r#grace_secs", "_secs"] {
-        assert!(!duration_unit_is_allowed(CHECKED, refused), "{refused}");
+        assert!(!duration_unit_is_allowed(refused), "{refused}");
     }
     for allowed in [
         "ttl_ms",
@@ -113,7 +110,7 @@ fn duration_suffixes_are_refused() {
         "elapsed_seconds_x",
         "r#",
     ] {
-        assert!(duration_unit_is_allowed(CHECKED, allowed), "{allowed}");
+        assert!(duration_unit_is_allowed(allowed), "{allowed}");
     }
 }
 
@@ -128,48 +125,9 @@ fn debug_is_refused_on_classifications() {
         "r#backend",
         "lane",
     ] {
-        assert!(!debug_is_allowed(CHECKED, refused), "{refused}");
+        assert!(!debug_is_allowed(refused), "{refused}");
     }
     for allowed in ["detail", "outcomes", "task_kind", "template_code"] {
-        assert!(debug_is_allowed(CHECKED, allowed), "{allowed}");
-    }
-}
-
-/// An exemption is keyed by crate and name: the crate before the first `::` must match exactly,
-/// so a crate whose name extends an exempt one is checked.
-#[test]
-fn exemptions_match_the_crate_and_name_exactly() {
-    let list = [("aster_forge_db", "elapsed_seconds")];
-    for exempt in [
-        "aster_forge_db",
-        "aster_forge_db::transaction",
-        "aster_forge_db::a::b",
-    ] {
-        assert!(is_listed(&list, exempt, b"elapsed_seconds"), "{exempt}");
-    }
-    for checked in [
-        "aster_forge_db_migration::forge",
-        "aster_forge_d",
-        "aster_forge_tasks::aster_forge_db",
-        "",
-    ] {
-        assert!(!is_listed(&list, checked, b"elapsed_seconds"), "{checked}");
-    }
-    assert!(!is_listed(&list, "aster_forge_db", b"phase_seconds"));
-}
-
-/// Every exempt entry still names a field its crate would otherwise be refused, so a stale
-/// entry cannot hide a new alias.
-#[test]
-fn every_pending_entry_is_a_violation() {
-    for &(krate, name) in super::PENDING {
-        let refused = !alias_refusal(CHECKED, name).is_empty()
-            || !duration_unit_is_allowed(CHECKED, name)
-            || !debug_is_allowed(CHECKED, name);
-        assert!(refused, "{krate}: {name} is no violation; delete the entry");
-        assert!(
-            name_is_allowed(name),
-            "{krate}: {name} is denied; exemptions skip no denial"
-        );
+        assert!(debug_is_allowed(allowed), "{allowed}");
     }
 }

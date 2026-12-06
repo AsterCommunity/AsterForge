@@ -121,7 +121,7 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 
 ### 产品规则
 
-1. 启动、迁移命令和测试统一调用 `run_product_migrations::<Migrator>(&db, forge, &options)`，它在同一个跨进程 migration 锁内依次：判定 Forge 历史（unknown 时在任何改动之前失败）→ 按领域顺序运行扩展进来的 Forge 条目 → 运行产品 Migrator → 校验 Forge 历史（锁内，看到的正是这次运行留下的状态）→ 提交、释放锁 → 在 `db` 上校验每个扩展领域声明的每张表、每一列（所有缺口一次报出；校验后才有缺口同样是启动失败，MySQL 的 DDL 本来就逐条自动提交）→ 返回属于 `db` 这个池的 `ForgeReady`。每一步都用 tracing 记日志，每个错误都点名失败的步骤。它从不修表，不在迁移条目之外建表或改表，也不碰产品自己的表。不直接调用 `Migrator::up`。
+1. 启动、迁移命令和测试统一调用 `run_product_migrations::<Migrator>(&db, forge, &options)`，它在同一个跨进程 migration 锁内依次：判定 Forge 历史（unknown 时在任何改动之前失败）→ 按领域顺序运行扩展进来的 Forge 条目 → 运行产品 Migrator → 校验 Forge 历史（锁内，看到的正是这次运行留下的状态）→ 提交、释放锁 → 在 `db` 上校验每个扩展领域声明的每张表、每一列（所有缺口一次报出；校验后才有缺口同样是启动失败，MySQL 的 DDL 本来就逐条自动提交）→ 返回属于 `db` 这个池的 `ForgeReady`。每个错误都点名失败的步骤。日志（#294）：整个调用在 INFO span `migrations`（`backend`、`namespace`）里，两个 migrator 各在 INFO span `migrator`（`migrator` = `forge`/`product`、`pending`）里，所以 sea-orm-migration 自己的两条 "Applying all pending migrations" 能分清；只有确实应用了 Forge 条目时才记 INFO "forge migrations applied"，没有待执行迁移的启动不记任何 Forge INFO。锁在 DEBUG span `migration_lock` 里：第一次尝试发现锁被别的实例持有时记一次 INFO "waiting for the migration lock held by another instance"，拿到锁时记 DEBUG（`waited_ms`）；`SQLite` 没有立即失败的尝试，`BEGIN IMMEDIATE` 超过 100 ms 还没返回就算在等。每个 Forge 条目在 DEBUG span `forge_migration`（`migration`、`domain`）里；旧表导入成功或丢弃记 INFO，没有旧表记 DEBUG。它从不修表，不在迁移条目之外建表或改表，也不碰产品自己的表。不直接调用 `Migrator::up`。
 2. Forge 先于产品运行，所以产品 migration 可以依赖 Forge 表已经存在，但只能通过 Forge 的 facade（store）和导入 helper（`legacy::LegacyImport`）使用它们：不建指向它们的外键、不对它们做 DDL、不直接写入。
 3. 产品保留原有的锁 namespace（以及 PostgreSQL advisory key）。它是部署契约，换成 `run_product_migrations` 时原样传入 `MigrationLockOptions`。
 4. 扩展过的领域一旦运行就保持扩展。去掉后历史里会出现本次构建不认识的条目，启动时按“unknown”拒绝。

@@ -9,7 +9,8 @@ use sea_orm_migration::sea_orm::{
 };
 
 use super::{
-    MigrationFuture, MigrationLockError, MigrationLockOptions, MigrationLockStep, lock_session,
+    LockWait, MigrationFuture, MigrationLockError, MigrationLockOptions, MigrationLockStep,
+    lock_session,
 };
 
 pub(super) async fn run_migration<T, F>(
@@ -40,6 +41,7 @@ where
     // Blocking pg_advisory_lock, even in autocommit, retains a statement
     // snapshot while waiting. CONCURRENTLY may wait for that snapshot, forming
     // a cycle with the lock holder. Each try statement ends its transaction.
+    let mut wait = LockWait::start(DbBackend::Postgres);
     loop {
         let row = dedicated
             .query_one_raw(Statement::from_sql_and_values(
@@ -60,8 +62,10 @@ where
         if acquired {
             break;
         }
+        wait.held_elsewhere();
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
+    wait.acquired();
     let result = if options.postgres_transaction {
         super::run_transactional_migration(&dedicated, operation).await
     } else {
@@ -74,6 +78,7 @@ where
     if let Err(close_error) = dedicated.close().await {
         let close_error = DriverError::new(DriverStage::Close, close_error);
         aster_forge_logging::warn!(
+            backend = "postgres",
             close_error = &close_error as &dyn std::error::Error,
             "failed to close dedicated PostgreSQL migration connection"
         );

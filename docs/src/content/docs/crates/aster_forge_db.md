@@ -234,9 +234,16 @@ db_handles.close().await?;
 - 连接启动和幂等单语句（读取、upsert、按主键删除）：`with_retry(operation, &config,
   attempt_timeout, || async { ... })`，只重试 `DbError::is_retryable()` 为真的错误。
   **禁止用在多语句事务内**：deadlock 会回滚整个事务，事后逐语句重跑会落在 autocommit 上，
-  产生部分写入。`operation` 是写进重试日志和 `DbError::Timeout` 的 `&'static str`。
+  产生部分写入。`operation` 是写进重试日志和 `DbError::Timeout` 的 `&'static str`（snake_case）。
   `attempt_timeout` 为 `Some` 时，超时的一次尝试被丢弃并重试；最后一次也超时就返回
   `DbError::Timeout { operation, attempt_timeout }`。只给超时后继续运行或已经生效也安全的工作设超时。
+
+每次失败的尝试记一条 DEBUG 决策（#294）：重试时是 "retrying database operation"，带 `attempt`、
+`max_attempts`、`delay_ms`、`outcome`（`failed`/`timed_out`）、`error_kind` 和 `error`；不再重试时是
+"database operation not retried"，带 `reason`（`budget_spent`/`not_retryable`），最终错误由调用方决定是否记录。
+只有启动时的连接（`operation = "connect"`、`"connect_reader"`）每次重试记 WARN：运维默认就要看到数据库还连不上。
+事务重试同理，每次失败记 DEBUG "retrying transaction" 或 "transaction not retried"，`reason` 多一种
+`commit_outcome_unknown`。
 
 这是唯一的单语句重试 API：`with_sea_orm_retry`、`with_sea_orm_retry_timeout`、
 `is_retryable_sea_orm_error` 和 `DbError::RetryExhausted` 已删除（#305），预算用完时返回最后一次的错误。
@@ -845,9 +852,19 @@ async {
 }.instrument(span!(TRACE, "storage_claim", operation = "quota_claim")).await
 ```
 
+`db_transaction`、`db_transaction_retry`、`db_read_snapshot` 三个 span 是 DEBUG（#294）：默认的 INFO 下
+每个事务不再付出生成 `transaction_id` 和构造 span 的成本。`attempt` 从 1 开始。
 用 `RUST_LOG=info,aster_forge_db::transaction=trace` 定向开启阶段日志；无需把全局 SQL/SDK 调为 DEBUG。
-TRACE 记录 begin、callback、commit/rollback 的单调秒数、真实 caller 和稳定 outcome。
-WARN 记录边界失败及 future drop；drop 不推断取消来源、不宣称回滚已完成，commit 错误不伪报成功。
+TRACE 记录 begin、callback、commit/rollback 的单调毫秒数（`elapsed_ms`、`phase_ms`）、真实 caller 和稳定 outcome。
+返回给调用方的边界失败（`begin_error`、`commit_error_rolled_back`、`commit_error_outcome_unknown`）记 DEBUG，
+由调用方决定怎么记；Forge 吞掉的失败记 WARN：回调失败后 rollback 也失败、读快照释放失败（带 `rollback_error`），
+以及 future drop。drop 不推断取消来源、不宣称回滚已完成，commit 错误不伪报成功。
+
+连接时每个池记一条 INFO "database connected"（`backend`、`role` = `writer`/`reader`、`max_connections`），
+池参数（"database pool options resolved"）、SQLite PRAGMA（"SQLite PRAGMAs applied"）和读写分离决定
+（"database read/write split decided"，`split`、`reason`）是 DEBUG。行锁（`lock` 模块）在 TRACE span
+`db_row_lock`（`table`、`mode`、`outcome`）里执行，驱动错误分类是 TRACE（`stage`、`error_kind`、`driver_code`），
+`schema::verify` 在 DEBUG span `schema_verify` 里，结束时记 DEBUG "schema verified"（`tables`、`gaps`）。
 这些是可观察的整个 begin/callback/finalization 耗时，不把 pool acquire、服务端锁等待等没有独立
 测量的时间拆成假指标。helper 既不打印原始回调错误/DSN/SQL 参数，也不修改返回给产品的错误。
 重试条件、结果不确定时禁止重放、rollback 失败不覆盖原 callback error 等语义保持不变。

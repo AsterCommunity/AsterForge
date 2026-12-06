@@ -408,7 +408,7 @@ impl DatabaseOpen {
         };
         let metrics = self.metrics;
         let config = self.config;
-        let writer = retry::with_retry("connect", &retry_config, None, || {
+        let writer = retry::with_connect_retry("connect", &retry_config, || {
             Box::pin(connect_once(&config, &url, metrics.clone()))
         })
         .await?;
@@ -430,13 +430,6 @@ pub struct DbHandles {
     reader: DatabaseConnection,
     sqlite_read_write_split: bool,
     reader_attached: bool,
-    #[cfg_attr(
-        not(feature = "sqlite"),
-        expect(
-            dead_code,
-            reason = "only the SQLite reader pool connects from the configuration"
-        )
-    )]
     config: Option<DatabaseConfig>,
     metrics: Option<SharedDbMetricsRecorder>,
 }
@@ -591,7 +584,6 @@ impl DbHandles {
     not(feature = "sqlite"),
     expect(
         clippy::unused_async,
-        unused_variables,
         reason = "only the SQLite reader pool connects; keep one attach path in every build"
     )
 )]
@@ -600,6 +592,12 @@ async fn connect_split_reader(handles: &DbHandles) -> Result<Option<DatabaseConn
     if let Some(config) = &handles.config {
         return sqlite::connect_reader(config, handles.metrics.as_ref()).await;
     }
+    let reason = if handles.config.is_some() {
+        "not_sqlite"
+    } else {
+        "single_handle"
+    };
+    aster_forge_logging::debug!(split = false, reason, "database read/write split decided");
     Ok(None)
 }
 
@@ -610,7 +608,7 @@ async fn connect_split_reader(handles: &DbHandles) -> Result<Option<DatabaseConn
 ///
 /// Returns an error when the database operation fails.
 pub async fn ping_database(db: &DatabaseConnection) -> Result<()> {
-    aster_forge_logging::debug!("pinging database health check");
+    aster_forge_logging::trace!("pinging database health check");
     db.ping().await.map_err(DbError::from)
 }
 
@@ -682,9 +680,17 @@ async fn connect_once(
     // connection acquisition; repo-layer "lock" helpers do not emulate row locks there.
     let max_connections = if is_sqlite { 1 } else { cfg.pool_size };
 
+    aster_forge_logging::debug!(
+        backend = backend_of_url(&url),
+        role = "writer",
+        max_connections,
+        min_connections = MIN_CONNECTIONS,
+        test_before_acquire = true,
+        "database pool options resolved"
+    );
     let mut opt = ConnectOptions::new(&url);
     opt.max_connections(max_connections)
-        .min_connections(1)
+        .min_connections(MIN_CONNECTIONS)
         .sqlx_logging(false)
         .test_before_acquire(true);
 
@@ -702,18 +708,14 @@ async fn connect_once(
     let db = sea_orm::Database::connect(opt).await;
     let db = db.map_err(connect_error)?;
 
-    let backend = db.get_database_backend();
-    aster_forge_logging::info!(backend = ?backend, "database connected");
-
     if is_sqlite {
-        aster_forge_logging::info!(max_connections, "applying SQLite PRAGMA optimizations");
         // PRAGMA failures classify through DbError::from: transient lock contention
         // (SQLITE_BUSY while another process initializes the file) stays retryable,
         // persistent failures (permissions, corrupt file) fail fast.
         db.execute_sql("PRAGMA journal_mode=WAL;")
             .await
             .map_err(DbError::from)?;
-        db.execute_sql("PRAGMA busy_timeout=15000;")
+        db.execute_sql(SQLITE_BUSY_TIMEOUT_PRAGMA)
             .await
             .map_err(DbError::from)?;
         db.execute_sql("PRAGMA synchronous=NORMAL;")
@@ -722,12 +724,48 @@ async fn connect_once(
         db.execute_sql("PRAGMA foreign_keys=ON;")
             .await
             .map_err(DbError::from)?;
+        aster_forge_logging::debug!(
+            role = "writer",
+            journal_mode = "wal",
+            busy_timeout_ms = SQLITE_BUSY_TIMEOUT_MS,
+            synchronous = "normal",
+            foreign_keys = true,
+            "SQLite PRAGMAs applied"
+        );
     }
 
     let mut db = db;
     install_db_metrics(&mut db, metrics);
+    aster_forge_logging::info!(
+        backend = crate::backend_name(db.get_database_backend()),
+        role = "writer",
+        max_connections,
+        "database connected"
+    );
 
     Ok(db)
+}
+
+/// The fewest connections a Forge pool keeps open.
+const MIN_CONNECTIONS: u32 = 1;
+
+/// How long a `SQLite` connection waits for a lock another connection holds, on the writer and
+/// every reader connection: [`SQLITE_BUSY_TIMEOUT_PRAGMA`] sets it.
+const SQLITE_BUSY_TIMEOUT_MS: u64 = 15_000;
+
+/// Sets [`SQLITE_BUSY_TIMEOUT_MS`] (a unit test keeps the two equal; sqlx takes only a `'static`
+/// statement).
+const SQLITE_BUSY_TIMEOUT_PRAGMA: &str = "PRAGMA busy_timeout=15000;";
+
+/// The `backend` log field of a database URL, from its scheme, before it connects.
+fn backend_of_url(url: &str) -> &'static str {
+    SCHEMES
+        .iter()
+        .find(|scheme| {
+            url.split_once(':')
+                .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(scheme.name))
+        })
+        .map_or("other", |scheme| crate::backend_name(scheme.backend))
 }
 
 /// Spells the URL the way the `SQLite` checks below and in [`connect_once`] expect: without

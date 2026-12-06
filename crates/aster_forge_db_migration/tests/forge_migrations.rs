@@ -2,8 +2,8 @@
 //! product after it under one lock, the history classification (empty, current, unknown,
 //! including a history from before the domain-prefixed names), a rerun, the explicit sets
 //! (empty, order, a domain not extended), the schema verification and its `ForgeReady`, step
-//! attribution of a failed product migration, concurrent starters, and a `PostgreSQL` schema
-//! other than `public`. `SQLite` always runs; `PostgreSQL` and `MySQL` use the shared test services
+//! attribution of a failed product migration, concurrent starters, a `PostgreSQL` schema
+//! other than `public`, and what a `SQLite` start logs. `SQLite` always runs; `PostgreSQL` and `MySQL` use the shared test services
 //! (`MySQL` runs in CI).
 
 use aster_forge_db::ExecuteSql as _;
@@ -17,6 +17,8 @@ use aster_forge_db_migration::{
     ForgeMigrationsAssemblyError, ForgeMigrationsError, MigrationLockOptions,
     inspect_forge_history, run_product_migrations, verify_forge_migrations_applied,
 };
+use aster_forge_logging::Level;
+use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
 use aster_forge_runtime::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseDbStore, RuntimeLeaseStore,
 };
@@ -609,4 +611,129 @@ async fn mysql_forge_migrator() {
     second.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// A product start: open the writer, migrate, attach the reader.
+async fn start(config: &aster_forge_db::DatabaseConfig) -> aster_forge_db::DbHandles {
+    let mut handles = aster_forge_db::Database::connect(config)
+        .open()
+        .await
+        .expect("open");
+    run_product_migrations::<Product>(handles.writer(), forge(), &lock())
+        .await
+        .expect("migrate");
+    handles.attach_reader().await.expect("attach the reader");
+    handles
+}
+
+/// The spans around an event, outermost first: `name{field=value ...}`.
+fn scope(event: &CapturedEvent) -> Vec<String> {
+    event
+        .spans
+        .iter()
+        .map(|span| {
+            let fields: Vec<String> = span
+                .fields
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            format!("{}{{{}}}", span.name, fields.join(" "))
+        })
+        .collect()
+}
+
+/// At the default level a start logs one Forge INFO line per pool, and nothing else when no
+/// migration is pending. sea-orm-migration's own INFO lines are framed by the `migrator` span,
+/// which tells the Forge history from the product's.
+#[tokio::test]
+async fn a_sqlite_start_logs_one_info_line_per_pool() {
+    let database = aster_forge_test::temp::SqliteTestDatabase::new("startup-logs");
+    let config = aster_forge_db::DatabaseConfig {
+        url: database.url().to_owned().into(),
+        pool_size: 2,
+        retry_count: 0,
+    };
+
+    // The first start applies every migration.
+    let logs = CapturedLogs::new();
+    let handles = logs.capture_future(start(&config)).await;
+    handles.close().await.expect("close");
+    let text = logs.text();
+    let migrators: Vec<Vec<String>> = logs
+        .events()
+        .iter()
+        .filter(|event| event.message == "Applying all pending migrations")
+        .map(scope)
+        .collect();
+    let forge_entries = logs
+        .events()
+        .iter()
+        .filter(|event| {
+            event
+                .message
+                .starts_with("Applying migration 'com.astercosm.forge.")
+        })
+        .count();
+    assert!(forge_entries > 0, "{text}");
+    let migrations = "migrations{backend=sqlite namespace=aster-forge-db-migration-test}";
+    let lock = "migration_lock{backend=sqlite namespace=aster-forge-db-migration-test}";
+    assert_eq!(
+        migrators,
+        [
+            vec![
+                migrations.to_owned(),
+                lock.to_owned(),
+                format!("migrator{{migrator=forge pending={forge_entries}}}"),
+            ],
+            vec![
+                migrations.to_owned(),
+                lock.to_owned(),
+                "migrator{migrator=product pending=1}".to_owned(),
+            ],
+        ],
+        "{text}"
+    );
+    let applied = logs
+        .events()
+        .into_iter()
+        .find(|event| event.message == "forge migrations applied")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(
+        applied.level,
+        Level::Info,
+        "applied migrations are INFO: {text}"
+    );
+
+    // The next start has nothing to apply.
+    let logs = CapturedLogs::new();
+    let handles = logs.capture_future(start(&config)).await;
+    handles.close().await.expect("close");
+    let text = logs.text();
+    let forge_info: Vec<(String, Option<String>)> = logs
+        .events()
+        .iter()
+        .filter(|event| event.level <= Level::Info && event.target.starts_with("aster_forge"))
+        .map(|event| {
+            (
+                event.message.clone(),
+                event.field("role").map(str::to_owned),
+            )
+        })
+        .collect();
+    assert_eq!(
+        forge_info,
+        [
+            ("database connected".to_owned(), Some("writer".to_owned())),
+            ("database connected".to_owned(), Some("reader".to_owned())),
+        ],
+        "{text}"
+    );
+    for event in logs.events() {
+        if event.target.starts_with("sea_orm_migration") && event.level == Level::Info {
+            assert!(
+                event.spans.iter().any(|span| span.name == "migrator"),
+                "sea-orm-migration line outside a migrator span: {text}"
+            );
+        }
+    }
 }

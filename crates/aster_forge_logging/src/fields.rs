@@ -241,10 +241,6 @@
 //! aster_forge_logging::record!(span, outcome = "committed");
 //! ```
 
-mod pending;
-
-pub(crate) use pending::PENDING;
-
 /// Field names the level, span and record macros refuse, compared exactly (a raw identifier's
 /// `r#` dropped): secret and personal values, and `message`, the event body.
 pub const DENIED: &[&str] = &[

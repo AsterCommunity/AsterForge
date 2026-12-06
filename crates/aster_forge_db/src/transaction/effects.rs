@@ -1,8 +1,8 @@
 //! Transaction boundary with side effects applied according to its outcome.
 
 use super::{
-    BoundaryKind, RootConnection, TransactionOutcome, boundary_span, retry_attempt,
-    run_transaction, transaction_delay,
+    BoundaryKind, RootConnection, TransactionOutcome, boundary_span, retry_decision,
+    run_transaction,
 };
 use crate::DbError;
 use aster_forge_logging::Instrument;
@@ -78,7 +78,7 @@ where
         let mut effects = effects;
         let mut pending = PendingEffects::new();
         let (result, outcome) =
-            run_transaction(db, 0, async |txn| operation(txn, &mut effects).await).await;
+            run_transaction(db, 1, async |txn| operation(txn, &mut effects).await).await;
         pending.applying(outcome);
         effects.finish(outcome).await;
         pending.done();
@@ -117,9 +117,8 @@ where
 {
     let span = boundary_span(BoundaryKind::Retry, Location::caller());
     async move {
-        let mut attempt = 0;
+        let mut attempt = 1;
         loop {
-            aster_forge_logging::trace!(attempt, "transaction retry attempt");
             let mut effects = make_effects();
             let mut pending = PendingEffects::new();
             let (result, outcome) =
@@ -130,12 +129,12 @@ where
             match result {
                 Ok(value) => return Ok(value),
                 Err(error) => {
-                    if !retry_attempt(outcome, attempt, config.max_retries, || {
-                        should_retry(&error)
-                    }) {
+                    let Some(delay) =
+                        retry_decision(config, attempt, outcome, || should_retry(&error))
+                    else {
                         return Err(error);
-                    }
-                    tokio::time::sleep(transaction_delay(config, attempt)).await;
+                    };
+                    tokio::time::sleep(delay).await;
                     attempt += 1;
                 }
             }
@@ -179,7 +178,7 @@ impl Drop for PendingEffects {
                  the commit outcome is unknown and the effects were not applied"
             ),
             Some(outcome) => aster_forge_logging::warn!(
-                ?outcome,
+                outcome = outcome.as_str(),
                 "transaction effects dropped while being applied; \
                  some effects may not have run"
             ),

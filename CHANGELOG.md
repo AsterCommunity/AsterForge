@@ -1284,6 +1284,52 @@ cutover: stop old instances before the new one migrates. (#139)
     `RedisEventBus::run_subscription`; a log query on the old per-read, per-attempt or
     per-request WARN lines now finds one WARN per run and DEBUG repeats; implement
     `first_refusal` on a product lookup that is reloaded, or leave the default.
+- **Log levels, migration spans and decision events in db and db_migration (breaking, #294)** —
+  a start with no pending migration logs one INFO line per pool and nothing else from Forge.
+  - Connection: one INFO "database connected" per pool, the reader pool included, with a static
+    lowercase `backend`, `role` (`writer`, `reader`) and `max_connections` (`backend` was
+    `?DatabaseBackend`). The pool options ("database pool options resolved"), the SQLite PRAGMAs
+    ("SQLite PRAGMAs applied", after they ran, with their values) and the read/write split
+    ("database read/write split decided", `split`, `reason`) are DEBUG; the health-check ping is
+    TRACE.
+  - Retries: `with_retry` logs each decision at DEBUG: "retrying database operation" (`operation`,
+    `attempt`, `max_attempts`, `delay_ms`, `outcome`, `error_kind`, `error`) or "database operation
+    not retried" (`reason` `budget_spent` or `not_retryable`). Only connection setup
+    (`operation` `connect`, `connect_reader`, was `"connect reader"`) still warns per retry.
+    `with_transaction_retry` and `with_effects_retry` log "retrying transaction" or "transaction
+    not retried" (`reason` also `commit_outcome_unknown`) at DEBUG.
+  - Transactions: the `db_transaction`, `db_transaction_retry` and `db_read_snapshot` spans are
+    DEBUG (were INFO: every transaction paid for a UUID and a span). A boundary failure the
+    caller receives (`begin_error`, `commit_error_*`) is DEBUG (was WARN); a failure Forge
+    swallows (the rollback after a callback error, a read snapshot's release) is a WARN
+    "transaction rollback failed" carrying `rollback_error`. Durations are `elapsed_ms` and
+    `phase_ms` (were `elapsed_seconds`, `phase_seconds` as `f64`); `attempt` counts from 1.
+  - New TRACE detail: the `db_row_lock` span (`table`, `mode`, `outcome`) around every locking
+    read, `insert_locked` and `ensure_locked`; "driver error classified" (`stage`, `error_kind`,
+    `driver_code`); one "table checked" per table of a schema check. `schema::verify` runs in a
+    DEBUG `schema_verify` span and ends with DEBUG "schema verified" (`tables`, `gaps`).
+  - Migrations: `run_product_migrations` runs in an INFO `migrations` span (`backend`,
+    `namespace`), each migrator in an INFO `migrator` span (`migrator` `forge` or `product`,
+    `pending`), which tells sea-orm-migration's two "Applying all pending migrations" lines apart.
+    "forge migrations applied" is INFO only when entries ran; "assembled", "history inspected",
+    "product migrations applied" and "history verified" are DEBUG, and "forge schema verified" is
+    gone (`schema_verify` reports it). Each Forge entry runs in a DEBUG `forge_migration` span
+    (`migration`, `domain`); an index already present on a rerun is DEBUG.
+  - Migration lock: a DEBUG `migration_lock` span (`backend`, `namespace`). A start that finds the
+    lock held logs INFO "waiting for the migration lock held by another instance" once, and DEBUG
+    "migration lock acquired" (`waited_ms`, `contended`) when it gets it, on every backend. MySQL
+    first tries `GET_LOCK` without waiting, then waits as before; on SQLite a `BEGIN IMMEDIATE`
+    still running after 100 ms counts as waiting. The coordination WARNs carry `backend`.
+  - Legacy import: "legacy table imported" (`legacy_table`, `table`, `inserted`,
+    `already_present`) and "legacy table discarded" are INFO, "no legacy table" DEBUG.
+  - New `as_str()`: `DatabaseErrorKind`, `DriverStage`, `TransactionOutcome`; new
+    `aster_forge_db::backend_name`.
+  - The vocabulary checks of `aster_forge_logging`'s macros now apply to every crate: db was the
+    last crate with exempt call sites, so the exemption list (`fields/pending.rs`) is deleted.
+  - Product adoption: a log query on "transaction boundary failed" at WARN, on the INFO
+    transaction spans or on "applying SQLite PRAGMA optimizations" / "SQLite reader pool
+    connected" needs the new levels and messages; a product that relied on the transaction spans
+    at INFO enables `aster_forge_db::transaction=debug`.
 - **Every Forge crate logs through `aster_forge_logging` (breaking, #295)** — the L0 facade from
   #295's first part is now the only logging API in Forge; no crate but `aster_forge_logging`
   depends on `tracing`, `tracing-subscriber` or `log`.

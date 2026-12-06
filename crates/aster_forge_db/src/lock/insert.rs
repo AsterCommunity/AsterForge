@@ -9,10 +9,11 @@ use sea_orm::{
     sea_query::IntoValueTuple as _,
 };
 
-use super::{Locked, LockedOne, LockingSelect as _};
+use super::{LockMode, Locked, LockedOne, LockingSelect as _, RowLock};
 use crate::clock::StoreClock;
 use crate::transaction::{InTransaction, TransactionRef, lend};
 use crate::{DatabaseErrorKind, DbError, database_error_kind};
+use aster_forge_logging::Instrument as _;
 
 /// The primary key of entity `E`.
 type Key<E> = <<E as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::ValueType;
@@ -80,32 +81,48 @@ pub async fn insert_locked<A>(
 where
     A: ActiveModelTrait + Send,
 {
-    let insert = A::Entity::insert(row);
-    let generated = <<A::Entity as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::auto_increment();
-    let on_conflict = match txn.get_database_backend() {
-        DatabaseBackend::MySql if generated => Some(
-            OnConflict::new()
-                .do_nothing_on(<A::Entity as EntityTrait>::PrimaryKey::iter())
-                .to_owned(),
-        ),
-        DatabaseBackend::MySql => None,
-        _ => Some(OnConflict::new().do_nothing().to_owned()),
-    };
-    let inserted = match on_conflict {
-        Some(on_conflict) => insert.on_conflict(on_conflict).exec(txn).await,
-        None => insert.exec(txn).await,
-    };
-    match inserted {
-        Ok(result) => Ok(Some(Inserted {
-            key: result.last_insert_id,
-            txn: lend(txn),
-        })),
-        Err(DbErr::RecordNotInserted) => Ok(None),
-        Err(error) if database_error_kind(&error) == Some(DatabaseErrorKind::UniqueConstraint) => {
-            Ok(None)
-        }
-        Err(error) => Err(error),
+    let lock = RowLock::new::<A::Entity>(LockMode::Insert);
+    let span = lock.span();
+    async move {
+        let insert = A::Entity::insert(row);
+        let generated =
+            <<A::Entity as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::auto_increment();
+        let on_conflict = match txn.get_database_backend() {
+            DatabaseBackend::MySql if generated => Some(
+                OnConflict::new()
+                    .do_nothing_on(<A::Entity as EntityTrait>::PrimaryKey::iter())
+                    .to_owned(),
+            ),
+            DatabaseBackend::MySql => None,
+            _ => Some(OnConflict::new().do_nothing().to_owned()),
+        };
+        let inserted = match on_conflict {
+            Some(on_conflict) => insert.on_conflict(on_conflict).exec(txn).await,
+            None => insert.exec(txn).await,
+        };
+        let inserted = match inserted {
+            Ok(result) => Ok(Some(Inserted {
+                key: result.last_insert_id,
+                txn: lend(txn),
+            })),
+            Err(DbErr::RecordNotInserted) => Ok(None),
+            Err(error)
+                if database_error_kind(&error) == Some(DatabaseErrorKind::UniqueConstraint) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        };
+        lock.end(inserted, |inserted| {
+            if inserted.is_some() {
+                "inserted"
+            } else {
+                "taken"
+            }
+        })
     }
+    .instrument(span)
+    .await
 }
 
 impl<E: EntityTrait> Inserted<'_, E> {
@@ -220,21 +237,33 @@ where
         row = row.add(column.eq(value));
     }
     let touched = key[0];
-    A::Entity::insert(placeholder)
-        .on_conflict(
-            OnConflict::columns(key)
-                // Qualified: unqualified, `PostgreSQL` cannot tell the row from `excluded`.
-                .value(touched, Expr::col((A::Entity::default(), touched)))
-                .to_owned(),
-        )
-        .exec_without_returning(txn)
-        .await?;
-    match A::Entity::find().filter(row).one_for_update(txn).await? {
-        LockedOne::Found(row) => Ok(row),
-        LockedOne::Absent => Err(DbErr::RecordNotFound(
-            "ensure_locked: the placeholder takes another unique key of an existing row".to_owned(),
-        )),
+    let lock = RowLock::new::<A::Entity>(LockMode::Ensure);
+    let span = lock.span();
+    async move {
+        let upserted = A::Entity::insert(placeholder)
+            .on_conflict(
+                OnConflict::columns(key)
+                    // Qualified: unqualified, `PostgreSQL` cannot tell the row from `excluded`.
+                    .value(touched, Expr::col((A::Entity::default(), touched)))
+                    .to_owned(),
+            )
+            .exec_without_returning(txn)
+            .await;
+        let locked = match upserted {
+            Ok(_) => match A::Entity::find().filter(row).one_for_update(txn).await {
+                Ok(LockedOne::Found(row)) => Ok(row),
+                Ok(LockedOne::Absent) => Err(DbErr::RecordNotFound(
+                    "ensure_locked: the placeholder takes another unique key of an existing row"
+                        .to_owned(),
+                )),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        };
+        lock.end(locked, |_| "locked")
     }
+    .instrument(span)
+    .await
 }
 
 // They open SQLite databases.

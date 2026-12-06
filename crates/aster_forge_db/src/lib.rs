@@ -99,6 +99,19 @@ pub enum DatabaseErrorKind {
 }
 
 impl DatabaseErrorKind {
+    /// The kind as a static `snake_case` string, the `error_kind` log field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Deadlock => "deadlock",
+            Self::SerializationFailure => "serialization_failure",
+            Self::LockTimeout => "lock_timeout",
+            Self::UniqueConstraint => "unique_constraint",
+            Self::ForeignKeyConstraint => "foreign_key_constraint",
+            Self::ConnectionLost => "connection_lost",
+        }
+    }
+
     /// Returns whether the failure class is a transient locking conflict that a bounded
     /// retry at the correct boundary can resolve.
     #[must_use]
@@ -107,6 +120,18 @@ impl DatabaseErrorKind {
             self,
             Self::Deadlock | Self::SerializationFailure | Self::LockTimeout
         )
+    }
+}
+
+/// The `backend` log field of `backend`: `"sqlite"`, `"postgres"` or `"mysql"`, and `"other"` for a
+/// backend Forge does not support.
+#[must_use]
+pub const fn backend_name(backend: sea_orm::DatabaseBackend) -> &'static str {
+    match backend {
+        sea_orm::DatabaseBackend::Sqlite => "sqlite",
+        sea_orm::DatabaseBackend::Postgres => "postgres",
+        sea_orm::DatabaseBackend::MySql => "mysql",
+        _ => "other",
     }
 }
 
@@ -369,6 +394,17 @@ impl DbError {
             Self::Driver(driver) | Self::CommitOutcomeUnknown(driver) => driver.kind(),
             Self::Inferred { kind, .. } => Some(*kind),
             _ => None,
+        }
+    }
+
+    /// The `error_kind` log field: the [`DatabaseErrorKind`] as a string, `"timeout"` for
+    /// [`Self::Timeout`], and `"unclassified"` for any other error.
+    #[must_use]
+    pub(crate) fn error_kind(&self) -> &'static str {
+        match (self, self.database_error_kind()) {
+            (_, Some(kind)) => kind.as_str(),
+            (Self::Timeout { .. }, None) => "timeout",
+            (_, None) => "unclassified",
         }
     }
 

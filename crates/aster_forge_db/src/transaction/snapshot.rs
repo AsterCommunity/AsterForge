@@ -1,6 +1,8 @@
 //! Read-only transactions that observe one committed snapshot.
 
-use super::{BoundaryKind, RootConnection, TransactionObservation, boundary_span, rollback};
+use super::{
+    BoundaryEnd, BoundaryKind, RootConnection, TransactionObservation, boundary_span, rollback,
+};
 use crate::{DbError, Result};
 use aster_forge_logging::Instrument;
 use sea_orm::{AccessMode, ConnectionTrait, DatabaseBackend, IsolationLevel};
@@ -82,11 +84,11 @@ where
 {
     let span = boundary_span(BoundaryKind::ReadSnapshot, Location::caller());
     async move {
-        let mut observation = TransactionObservation::new(0);
+        let mut observation = TransactionObservation::new(1);
         let txn = match begin_read_snapshot(db).await {
             Ok(txn) => txn,
             Err(error) => {
-                observation.finish("begin_error");
+                observation.finish(BoundaryEnd::BeginError);
                 return Err(E::from(error));
             }
         };
@@ -94,9 +96,9 @@ where
         let result = operation(&txn).await;
         observation.phase("rollback");
         match (rollback(txn).await, result.is_ok()) {
-            (Ok(()), true) => observation.finish("read_snapshot_released"),
-            (Ok(()), false) => observation.finish("callback_error_rolled_back"),
-            (Err(_), _) => observation.finish("read_snapshot_release_failed"),
+            (Ok(()), true) => observation.finish(BoundaryEnd::ReadSnapshotReleased),
+            (Ok(()), false) => observation.finish(BoundaryEnd::CallbackErrorRolledBack),
+            (Err(error), _) => observation.finish(BoundaryEnd::ReadSnapshotReleaseFailed(&error)),
         }
         result
     }
