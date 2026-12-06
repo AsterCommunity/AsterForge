@@ -1179,6 +1179,21 @@ cutover: stop old instances before the new one migrates. (#139)
   error with `?` (`store.flush().await?; Ok(())`). Tests that compared statuses or runtime errors
   with `assert_eq!` match the variant and check `status.error()` or `source()`, and log
   `AsterRuntimeError` as `error = &e as &dyn std::error::Error` to keep the phase's cause.
+- **`aster_forge_xml::Error` is renamed `XmlError` (breaking, #307)** — the variants
+  (`Safety`, `InvalidXml`, `InvalidData`, `Io`) and their behaviour are unchanged, with no alias.
+  Products replace `aster_forge_xml::Error` (and imports such as `Error as XmlError`) with
+  `aster_forge_xml::XmlError`. The workspace now denies `clippy::error_impl_error`, so no Forge
+  error type is named `Error` again.
+- **One convention for Forge error types (#307)** — the root `AGENTS.md` section "Error types"
+  defines R1–R8: fixed lowercase `Display` text without input or driver text, typed sources that
+  `Display` does not repeat, no message `String` fields, raw driver and provider errors only
+  behind a redacting newtype with a never-log accessor, one fact-stating classifier per crate,
+  errors logged as `&dyn Error`, no `#[non_exhaustive]` on error enums before 1.0, and boxed
+  runtime phase errors. Rust CI's "Format and workspace policies" job runs the new
+  `scripts/ci/check-error-types.py` for R2, R3, R4, R6 and R7; its exception list holds the
+  154 current violations, which the follow-up PRs of #307 remove, and only shrinks. `clippy.toml`
+  disallows `anyhow::Error` and `eyre::Report` in Forge crates. No API changes beyond the
+  `XmlError` rename; products are not affected by the guard.
 - **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,
   #183)** — no behaviour change, only paths. Removed, with their replacements:
   - `aster_forge_utils::paths::temp_file_path(temp_dir, name)` →

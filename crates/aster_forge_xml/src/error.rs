@@ -54,7 +54,7 @@ impl std::error::Error for XmlSafetyError {}
 
 /// Errors produced while parsing or retaining an XML document.
 #[derive(Debug)]
-pub enum Error {
+pub enum XmlError {
     /// A configured input safety boundary was crossed.
     Safety(XmlSafetyError),
     /// The document is structurally invalid. The message is diagnostic only.
@@ -65,7 +65,7 @@ pub enum Error {
     Io(std::io::Error),
 }
 
-impl fmt::Display for Error {
+impl fmt::Display for XmlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Safety(error) => write!(f, "XML safety error: {error}"),
@@ -76,7 +76,7 @@ impl fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {
+impl std::error::Error for XmlError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Safety(error) => Some(error),
@@ -86,13 +86,13 @@ impl std::error::Error for Error {
     }
 }
 
-impl From<XmlSafetyError> for Error {
+impl From<XmlSafetyError> for XmlError {
     fn from(error: XmlSafetyError) -> Self {
         Self::Safety(error)
     }
 }
 
-impl From<std::io::Error> for Error {
+impl From<std::io::Error> for XmlError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
     }
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn wrapped_error_display_is_distinct_from_its_source() {
-        let safety = Error::Safety(XmlSafetyError::TextTooLarge);
+        let safety = XmlError::Safety(XmlSafetyError::TextTooLarge);
         assert_eq!(
             safety.to_string(),
             "XML safety error: XML text size exceeds the configured limit"
@@ -114,7 +114,7 @@ mod tests {
             Some("XML text size exceeds the configured limit".into())
         );
 
-        let io = Error::Io(std::io::Error::other("fixture failure"));
+        let io = XmlError::Io(std::io::Error::other("fixture failure"));
         assert_eq!(io.to_string(), "XML I/O error: fixture failure");
         assert_eq!(
             std::error::Error::source(&io).map(ToString::to_string),

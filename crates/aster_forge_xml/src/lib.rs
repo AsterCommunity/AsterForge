@@ -26,7 +26,7 @@ pub use document::{
     ElementRef, NodeId, NodeRef, OwnedDocument, ProcessingInstructionRef, SourceSpan, ValidatedXml,
     XmlDocument,
 };
-pub use error::{Error, XmlSafetyError};
+pub use error::{XmlError, XmlSafetyError};
 pub use parser::{ParseOptions, XmlSafetyPolicy, validate_xml_input, xml_root_local_name};
 pub use stream::{
     StreamAttribute, StreamAttributes, StreamCData, StreamComment, StreamEnd, StreamName,
