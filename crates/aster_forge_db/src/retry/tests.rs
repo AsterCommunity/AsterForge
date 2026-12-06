@@ -299,3 +299,88 @@ fn calculate_delay_handles_zero_and_initial_above_max_boundaries() {
         );
     }
 }
+
+/// Each failed attempt logs one decision with its inputs: a retry with its delay, then the refusal
+/// with its reason. Foreground retries are DEBUG; the error itself is returned, not logged again.
+#[tokio::test]
+async fn retry_decisions_carry_the_attempt_and_the_reason() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let logs = CapturedLogs::new();
+    let (result, attempts) = logs
+        .capture_future(run(1, 5, || inferred(DatabaseErrorKind::Deadlock)))
+        .await;
+    assert!(result.is_err());
+    assert_eq!(attempts, 2);
+    let events = logs.events();
+    let text = logs.text();
+    assert_eq!(events.len(), 2, "{text}");
+    let retried = &events[0];
+    assert_eq!(retried.level, Level::Debug, "{text}");
+    assert_eq!(retried.message, "retrying database operation");
+    for (field, value) in [
+        ("operation", "test"),
+        ("attempt", "1"),
+        ("max_attempts", "2"),
+        ("delay_ms", "0"),
+        ("outcome", "failed"),
+        ("error_kind", "deadlock"),
+    ] {
+        assert_eq!(retried.field(field), Some(value), "{field}: {text}");
+    }
+    let refused = &events[1];
+    assert_eq!(refused.level, Level::Debug, "{text}");
+    assert_eq!(refused.message, "database operation not retried");
+    assert_eq!(refused.field("attempt"), Some("2"));
+    assert_eq!(refused.field("reason"), Some("budget_spent"));
+    assert_eq!(refused.field("error_kind"), Some("deadlock"));
+    assert_eq!(
+        refused.field("error"),
+        None,
+        "the returned error is not logged"
+    );
+
+    let logs = CapturedLogs::new();
+    let (result, attempts) = logs
+        .capture_future(run(3, 1, || inferred(DatabaseErrorKind::UniqueConstraint)))
+        .await;
+    assert!(result.is_err());
+    assert_eq!(attempts, 1);
+    let events = logs.events();
+    assert_eq!(events.len(), 1, "{}", logs.text());
+    assert_eq!(events[0].field("reason"), Some("not_retryable"));
+    assert_eq!(events[0].field("error_kind"), Some("unique_constraint"));
+}
+
+/// Connection setup at startup is the one retry an operator sees by default: a WARN per retry.
+#[tokio::test]
+async fn connect_retries_warn() {
+    use aster_forge_logging::Level;
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let logs = CapturedLogs::new();
+    let attempts = AtomicUsize::new(0);
+    let result = logs
+        .capture_future(with_connect_retry("connect", &zero_delay_config(1), || {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            async {
+                Err::<(), _>(DbError::from(DbErr::Conn(RuntimeErr::Internal(
+                    "refused".into(),
+                ))))
+            }
+        }))
+        .await;
+    assert!(result.is_err());
+    let events = logs.events();
+    let text = logs.text();
+    let retried: Vec<_> = events
+        .iter()
+        .filter(|event| event.message == "retrying database operation")
+        .collect();
+    assert_eq!(retried.len(), 1, "{text}");
+    assert_eq!(retried[0].level, Level::Warn, "{text}");
+    assert_eq!(retried[0].field("operation"), Some("connect"));
+    assert!(retried[0].field("error").is_some(), "{text}");
+    assert!(!text.contains("refused"), "driver text stays out: {text}");
+}

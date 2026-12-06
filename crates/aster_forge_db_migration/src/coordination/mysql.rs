@@ -9,8 +9,8 @@ use sea_orm_migration::sea_orm::{
 };
 
 use super::{
-    MigrationFuture, MigrationLockError, MigrationLockOptions, MigrationLockOptionsProblem,
-    MigrationLockStep, lock_session,
+    LockWait, MigrationFuture, MigrationLockError, MigrationLockOptions,
+    MigrationLockOptionsProblem, MigrationLockStep, lock_session,
 };
 
 pub(super) async fn run_migration<T, F>(
@@ -38,6 +38,7 @@ where
         // the lock anyway.
         (Err(error), Err(release_error)) => {
             aster_forge_logging::warn!(
+                backend = "mysql",
                 error = &release_error as &dyn std::error::Error,
                 "failed to release the MySQL migration lock after the migration failed"
             );
@@ -48,6 +49,7 @@ where
     if let Err(close_error) = dedicated_database.close().await {
         let close_error = DriverError::new(DriverStage::Close, close_error);
         aster_forge_logging::warn!(
+            backend = "mysql",
             close_error = &close_error as &dyn std::error::Error,
             "failed to close dedicated MySQL migration connection"
         );
@@ -86,18 +88,25 @@ async fn acquire_mysql_lock(
         .ok_or(MigrationLockError::InvalidOptions(
             MigrationLockOptionsProblem::MysqlTimeoutOutOfRange,
         ))?;
-    let acquired = mysql_lock_query_result(
-        connection,
-        "SELECT GET_LOCK(?, ?)",
-        [options.namespace.clone().into(), timeout.into()],
-        MigrationLockStep::Acquire,
-    )
-    .await?;
-    if acquired {
-        Ok(())
-    } else {
-        Err(MigrationLockError::Timeout)
+    let get_lock = |timeout: i64| {
+        mysql_lock_query_result(
+            connection,
+            "SELECT GET_LOCK(?, ?)",
+            [options.namespace.clone().into(), timeout.into()],
+            MigrationLockStep::Acquire,
+        )
+    };
+    let mut wait = LockWait::start(DbBackend::MySql);
+    // A try that does not wait first, so a lock held by another instance is announced before the
+    // blocking wait.
+    if !get_lock(0).await? {
+        wait.held_elsewhere();
+        if !get_lock(timeout).await? {
+            return Err(MigrationLockError::Timeout);
+        }
     }
+    wait.acquired();
+    Ok(())
 }
 
 async fn release_mysql_lock(

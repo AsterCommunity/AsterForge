@@ -53,6 +53,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use aster_forge_db::schema::{ForgeReady, ReverseDns, SchemaCheckError, TableSpec, verify};
 use aster_forge_db::{DriverError, DriverStage};
+use aster_forge_logging::Instrument as _;
 
 use sea_orm_migration::MigratorTraitSelf;
 use sea_orm_migration::async_trait::async_trait;
@@ -199,6 +200,7 @@ impl ForgeMigrations {
                 }
                 entries.push(PlannedEntry {
                     name,
+                    domain: set.domain.clone(),
                     migration: Arc::clone(migration),
                 });
             }
@@ -278,6 +280,7 @@ impl MigratorTraitSelf for ForgePlan {
 #[derive(Clone)]
 struct PlannedEntry {
     name: String,
+    domain: ReverseDns,
     migration: Arc<dyn MigrationTrait>,
 }
 
@@ -290,7 +293,13 @@ impl MigrationName for PlannedEntry {
 #[async_trait]
 impl MigrationTrait for PlannedEntry {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        self.migration.up(manager).await
+        let span = aster_forge_logging::span!(
+            DEBUG,
+            "forge_migration",
+            migration = self.migration.name(),
+            domain = %self.domain
+        );
+        self.migration.up(manager).instrument(span).await
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
@@ -520,8 +529,27 @@ pub async fn run_product_migrations<M>(
 where
     M: MigratorTrait + 'static,
 {
+    let span = aster_forge_logging::span!(
+        INFO,
+        "migrations",
+        backend = aster_forge_db::backend_name(db.get_database_backend()),
+        namespace = options.namespace()
+    );
+    migrate::<M>(db, forge, options).instrument(span).await
+}
+
+/// [`run_product_migrations`], inside its span.
+async fn migrate<M>(
+    db: &DatabaseConnection,
+    forge: ForgeMigrations,
+    options: &MigrationLockOptions,
+) -> Result<ForgeReady, ForgeMigrationsError>
+where
+    M: MigratorTrait + 'static,
+{
     let plan = forge.plan()?;
-    aster_forge_logging::info!(
+    aster_forge_logging::debug!(
+        domains = forge.sets.len(),
         entries = plan.entries.len(),
         tables = plan.tables.len(),
         "forge migrations assembled"
@@ -531,28 +559,48 @@ where
     let result = with_migration_lock(db, options, move |executor| {
         Box::pin(async move {
             // A history from another release line stops here, before any change.
-            let pending = match classify(&executor, &plan).await {
-                Ok(ForgeHistory::Empty) => plan.entries.len(),
-                Ok(ForgeHistory::Current { pending }) => pending.len(),
+            let (history, pending) = match classify(&executor, &plan).await {
+                Ok(ForgeHistory::Empty) => ("empty", plan.entries.len()),
+                Ok(ForgeHistory::Current { pending }) => ("current", pending.len()),
                 Err(error) => return Ok(Err(error)),
             };
-            aster_forge_logging::info!(pending, "forge migration history inspected");
+            aster_forge_logging::debug!(history, pending, "forge migration history inspected");
             reached.store(STEP_FORGE_ENTRIES, Ordering::Relaxed);
-            plan.up(reborrow(&executor), None).await?;
-            aster_forge_logging::info!(applied = pending, "forge migrations applied");
+            plan.up(reborrow(&executor), None)
+                .instrument(aster_forge_logging::span!(
+                    INFO,
+                    "migrator",
+                    migrator = "forge",
+                    pending
+                ))
+                .await?;
+            if pending > 0 {
+                aster_forge_logging::info!(applied = pending, "forge migrations applied");
+            } else {
+                aster_forge_logging::debug!(applied = pending, "forge migrations applied");
+            }
             reached.store(STEP_PRODUCT_MIGRATIONS, Ordering::Relaxed);
+            let pending = M::get_pending_migrations(&executor).await?.len();
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the product migration step of the entry point that the lint redirects to"
             )]
-            M::up(reborrow(&executor), None).await?;
-            aster_forge_logging::info!("product migrations applied");
+            M::up(reborrow(&executor), None)
+                .instrument(aster_forge_logging::span!(
+                    INFO,
+                    "migrator",
+                    migrator = "product",
+                    pending
+                ))
+                .await?;
+            // sea-orm-migration logs each applied product migration at INFO itself.
+            aster_forge_logging::debug!(applied = pending, "product migrations applied");
             reached.store(STEP_FINISH, Ordering::Relaxed);
             // Still under the lock: the history check sees exactly the state these runs produced.
             if let Err(error) = verify_applied(&executor, &plan).await {
                 return Ok(Err(error));
             }
-            aster_forge_logging::info!("forge migration history verified");
+            aster_forge_logging::debug!("forge migration history verified");
             Ok(Ok(plan.tables))
         })
     })
@@ -570,11 +618,10 @@ where
         Err(error) => return Err(ForgeMigrationsError::Lock(error)),
     };
     // After the commit, on the pool the stores use: the proof is for the pool that was checked.
-    let ready = verify(db, tables)
+    // `verify` logs the result in its `schema_verify` span.
+    verify(db, tables)
         .await
-        .map_err(ForgeMigrationsError::Schema)?;
-    aster_forge_logging::info!(tables = ready.tables().len(), "forge schema verified");
-    Ok(ready)
+        .map_err(ForgeMigrationsError::Schema)
 }
 
 /// The same connection or transaction, borrowed again, so one lock callback can run two
@@ -706,7 +753,13 @@ impl MigrationTrait for CreateForgeTable {
         // `MySQL` has no `CREATE INDEX IF NOT EXISTS`: check each index by name, so a rerun after
         // an interrupted first run completes it.
         for index in self.indexes {
-            if !manager.has_index(self.table(), index.name()).await? {
+            if manager.has_index(self.table(), index.name()).await? {
+                aster_forge_logging::debug!(
+                    table = self.table(),
+                    index = index.name(),
+                    "index already present"
+                );
+            } else {
                 manager.create_index(self.index_statement(index)).await?;
             }
         }

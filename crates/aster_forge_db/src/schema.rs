@@ -43,6 +43,7 @@ pub use aster_forge_utils::reverse_dns::ReverseDns;
 
 use std::sync::Arc;
 
+use aster_forge_logging::Instrument as _;
 use aster_forge_utils::time::Clock;
 
 use crate::clock::StoreClock;
@@ -460,6 +461,15 @@ pub async fn verify(
     db: &sea_orm::DatabaseConnection,
     tables: Vec<TableSpec>,
 ) -> Result<ForgeReady, SchemaCheckError> {
+    let span = aster_forge_logging::span!(DEBUG, "schema_verify", tables = tables.len());
+    check(db, tables).instrument(span).await
+}
+
+/// [`verify`], inside its span.
+async fn check(
+    db: &sea_orm::DatabaseConnection,
+    tables: Vec<TableSpec>,
+) -> Result<ForgeReady, SchemaCheckError> {
     let mut merged: Vec<TableSpec> = Vec::with_capacity(tables.len());
     for spec in tables {
         if let Some(existing) = merged.iter_mut().find(|table| table.table == spec.table) {
@@ -481,6 +491,7 @@ pub async fn verify(
             gaps.push(gap);
         }
     }
+    aster_forge_logging::debug!(tables = merged.len(), gaps = gaps.len(), "schema verified");
     if gaps.is_empty() {
         Ok(ForgeReady {
             db: db.clone(),
@@ -601,8 +612,14 @@ pub(crate) async fn missing<C: sea_orm::ConnectionTrait>(
     };
     match table_kind(db, backend, table).await? {
         TableKind::Table => {}
-        TableKind::Missing => return Ok(Some(SchemaGap::Table(table))),
-        TableKind::NotATable => return Ok(Some(SchemaGap::NotATable(table))),
+        TableKind::Missing => {
+            aster_forge_logging::trace!(table, result = "missing_table", "table checked");
+            return Ok(Some(SchemaGap::Table(table)));
+        }
+        TableKind::NotATable => {
+            aster_forge_logging::trace!(table, result = "not_a_table", "table checked");
+            return Ok(Some(SchemaGap::NotATable(table)));
+        }
     }
     let present: Vec<String> = db
         .query_all_raw(Statement::from_sql_and_values(backend, sql, [table.into()]))
@@ -628,6 +645,16 @@ pub(crate) async fn missing<C: sea_orm::ConnectionTrait>(
             })
         })
         .collect();
+    aster_forge_logging::trace!(
+        table,
+        result = if missing.is_empty() {
+            "complete"
+        } else {
+            "missing_columns"
+        },
+        missing = missing.len(),
+        "table checked"
+    );
     Ok((!missing.is_empty()).then_some(SchemaGap::Columns {
         table,
         columns: missing,

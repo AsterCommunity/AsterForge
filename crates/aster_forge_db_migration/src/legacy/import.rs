@@ -219,7 +219,7 @@ impl LegacyImport {
     ) -> Result<LegacyImportOutcome, LegacyImportError> {
         self.refuse_forge_table()?;
         if !manager.has_table(&self.legacy_table).await? {
-            return Ok(LegacyImportOutcome::NoLegacyTable);
+            return Ok(self.no_legacy_table());
         }
         if !manager.has_table(self.target).await? {
             return Err(LegacyImportError::TargetMissing {
@@ -287,10 +287,28 @@ impl LegacyImport {
         }
         transaction.commit().await?;
         self.drop_source(manager).await?;
+        aster_forge_logging::info!(
+            legacy_table = %self.legacy_table,
+            table = self.target,
+            inserted,
+            already_present,
+            "legacy table imported"
+        );
         Ok(LegacyImportOutcome::Imported {
             inserted,
             already_present,
         })
+    }
+
+    /// There is no legacy table: already imported and dropped, or never there. Every start after
+    /// the adoption release gets here, so it is DEBUG.
+    fn no_legacy_table(&self) -> LegacyImportOutcome {
+        aster_forge_logging::debug!(
+            legacy_table = %self.legacy_table,
+            table = self.target,
+            "no legacy table"
+        );
+        LegacyImportOutcome::NoLegacyTable
     }
 
     /// Drops the legacy table without importing it: for short-lived state (leases, login flows,
@@ -305,9 +323,14 @@ impl LegacyImport {
     ) -> Result<LegacyImportOutcome, LegacyImportError> {
         self.refuse_forge_table()?;
         if !manager.has_table(&self.legacy_table).await? {
-            return Ok(LegacyImportOutcome::NoLegacyTable);
+            return Ok(self.no_legacy_table());
         }
         self.drop_source(manager).await?;
+        aster_forge_logging::info!(
+            legacy_table = %self.legacy_table,
+            table = self.target,
+            "legacy table discarded"
+        );
         Ok(LegacyImportOutcome::Discarded)
     }
 

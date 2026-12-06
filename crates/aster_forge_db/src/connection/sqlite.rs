@@ -4,7 +4,10 @@
 
 use sea_orm::{ConnectOptions, DatabaseConnection};
 
-use super::{DatabaseConfig, connect_error, install_db_metrics, normalize_database_url};
+use super::{
+    DatabaseConfig, MIN_CONNECTIONS, SQLITE_BUSY_TIMEOUT_MS, SQLITE_BUSY_TIMEOUT_PRAGMA,
+    connect_error, install_db_metrics, normalize_database_url,
+};
 use crate::metrics::SharedDbMetricsRecorder;
 use crate::{Result, retry};
 
@@ -16,18 +19,56 @@ pub(super) async fn connect_reader(
     metrics: Option<&SharedDbMetricsRecorder>,
 ) -> Result<Option<DatabaseConnection>> {
     let url = normalize_database_url(&config.url.resolve()?);
-    if !reader_pool_enabled(&url) {
+    let split = ReaderPool::of(&url);
+    aster_forge_logging::debug!(
+        split = split == ReaderPool::Split,
+        reason = split.as_str(),
+        "database read/write split decided"
+    );
+    if split != ReaderPool::Split {
         return Ok(None);
     }
     let retry_config = retry::RetryConfig {
         max_retries: config.retry_count,
         ..retry::RetryConfig::connection()
     };
-    let reader = retry::with_retry("connect reader", &retry_config, None, || {
+    let reader = retry::with_connect_retry("connect_reader", &retry_config, || {
         connect_reader_once(config, &url, metrics.cloned())
     })
     .await?;
     Ok(Some(reader))
+}
+
+/// Whether a URL gets a separate reader pool, and why not.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ReaderPool {
+    /// A file-backed `SQLite` database: a read-only pool next to the single writer connection.
+    Split,
+    /// Another backend reads through the writer's pool.
+    NotSqlite,
+    /// An in-memory `SQLite` database exists only in its own connection, so it cannot split.
+    InMemory,
+}
+
+impl ReaderPool {
+    pub(super) fn of(normalized_url: &str) -> Self {
+        if !normalized_url.starts_with("sqlite:") {
+            Self::NotSqlite
+        } else if is_memory_url(normalized_url) {
+            Self::InMemory
+        } else {
+            Self::Split
+        }
+    }
+
+    /// The `reason` log field.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Split => "file_backed_sqlite",
+            Self::NotSqlite => "not_sqlite",
+            Self::InMemory => "in_memory_sqlite",
+        }
+    }
 }
 
 async fn connect_reader_once(
@@ -37,9 +78,17 @@ async fn connect_reader_once(
 ) -> Result<DatabaseConnection> {
     let reader_url = reader_url(normalized_writer_url);
     let max_connections = cfg.pool_size.max(1);
+    aster_forge_logging::debug!(
+        backend = "sqlite",
+        role = "reader",
+        max_connections,
+        min_connections = MIN_CONNECTIONS,
+        test_before_acquire = true,
+        "database pool options resolved"
+    );
     let mut opt = ConnectOptions::new(&reader_url);
     opt.max_connections(max_connections)
-        .min_connections(1)
+        .min_connections(MIN_CONNECTIONS)
         .sqlx_logging(false)
         .test_before_acquire(true)
         .map_sqlx_sqlite_pool_opts(|pool_options| {
@@ -47,7 +96,7 @@ async fn connect_reader_once(
                 Box::pin(async move {
                     use sea_orm::sqlx::Executor;
 
-                    conn.execute("PRAGMA busy_timeout=15000;").await?;
+                    conn.execute(SQLITE_BUSY_TIMEOUT_PRAGMA).await?;
                     conn.execute("PRAGMA synchronous=NORMAL;").await?;
                     conn.execute("PRAGMA foreign_keys=ON;").await?;
                     conn.execute("PRAGMA query_only=ON;").await?;
@@ -59,17 +108,25 @@ async fn connect_reader_once(
     let mut db = sea_orm::SqlxSqliteConnector::connect(opt)
         .await
         .map_err(connect_error)?;
+    // Each new reader connection runs them in `after_connect`; the pool's first one already has.
+    aster_forge_logging::debug!(
+        role = "reader",
+        busy_timeout_ms = SQLITE_BUSY_TIMEOUT_MS,
+        synchronous = "normal",
+        foreign_keys = true,
+        query_only = true,
+        "SQLite PRAGMAs applied"
+    );
     install_db_metrics(&mut db, metrics);
 
     aster_forge_logging::info!(
+        backend = "sqlite",
+        role = "reader",
         max_connections,
-        "SQLite reader pool connected with query_only pragma"
+        query_only = true,
+        "database connected"
     );
     Ok(db)
-}
-
-pub(super) fn reader_pool_enabled(normalized_url: &str) -> bool {
-    normalized_url.starts_with("sqlite:") && !is_memory_url(normalized_url)
 }
 
 fn is_memory_url(normalized_url: &str) -> bool {

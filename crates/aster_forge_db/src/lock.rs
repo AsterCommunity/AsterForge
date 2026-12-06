@@ -80,6 +80,7 @@
 use std::future::Future;
 use std::marker::PhantomData;
 
+use aster_forge_logging::Instrument as _;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     Condition, DatabaseBackend, DbErr, EntityTrait, QueryFilter as _, QuerySelect, Select,
@@ -151,6 +152,70 @@ impl<M> LockedOne<'_, M> {
     fn of(row: Option<M>) -> Self {
         row.map_or(Self::Absent, |row| Self::Found(Locked::new(row)))
     }
+
+    /// The `outcome` of the row lock span.
+    const fn outcome(&self) -> &'static str {
+        match self {
+            Self::Found(_) => "found",
+            Self::Absent => "absent",
+        }
+    }
+}
+
+/// How a row lock statement locks, the `mode` of its span.
+#[derive(Clone, Copy)]
+enum LockMode {
+    /// `SELECT ... FOR UPDATE` (a plain read on `SQLite`, under the writer lock).
+    ForUpdate,
+    /// [`touch_one_for_update`] on `SQLite`: a no-op `UPDATE`, then the read.
+    Touch,
+    /// [`insert_locked`].
+    Insert,
+    /// [`ensure_locked`]: the upsert, then the locking read.
+    Ensure,
+}
+
+impl LockMode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::ForUpdate => "for_update",
+            Self::Touch => "touch",
+            Self::Insert => "insert",
+            Self::Ensure => "ensure",
+        }
+    }
+}
+
+/// The TRACE `db_row_lock` span on `E`'s table, which frames the wait for a row lock. The locking
+/// future runs inside [`Self::span`] (`.instrument`, not wrapped in another future, which would
+/// hold the locking future twice) and ends with [`Self::end`].
+struct RowLock(aster_forge_logging::Span);
+
+impl RowLock {
+    fn new<E: EntityTrait>(mode: LockMode) -> Self {
+        Self(aster_forge_logging::span!(
+            TRACE,
+            "db_row_lock",
+            table = E::default().table_name(),
+            mode = mode.as_str(),
+            outcome = _
+        ))
+    }
+
+    /// The span to instrument the locking future with.
+    fn span(&self) -> aster_forge_logging::Span {
+        self.0.clone()
+    }
+
+    /// Records how the lock ended: `outcome(&value)`, or `error`.
+    fn end<T>(
+        &self,
+        result: Result<T, DbErr>,
+        outcome: fn(&T) -> &'static str,
+    ) -> Result<T, DbErr> {
+        aster_forge_logging::record!(self.0, outcome = result.as_ref().map_or("error", outcome));
+        result
+    }
 }
 
 /// Exclusive row locking that adapts to the connection's backend.
@@ -204,7 +269,10 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         txn: &T,
     ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send {
         let query = self.for_update_on(txn.get_database_backend());
-        async move { Ok(LockedOne::of(query.one(txn).await?)) }
+        let lock = RowLock::new::<E>(LockMode::ForUpdate);
+        let span = lock.span();
+        async move { lock.end(query.one(txn).await.map(LockedOne::of), LockedOne::outcome) }
+            .instrument(span)
     }
 
     fn all_for_update<T: InTransaction>(
@@ -212,7 +280,21 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         txn: &T,
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send {
         let query = self.for_update_on(txn.get_database_backend());
-        async move { Ok(query.all(txn).await?.into_iter().map(Locked::new).collect()) }
+        let lock = RowLock::new::<E>(LockMode::ForUpdate);
+        let span = lock.span();
+        async move {
+            let rows = query
+                .all(txn)
+                .await
+                .map(|rows| rows.into_iter().map(Locked::new).collect());
+            lock.end(
+                rows,
+                |rows: &Vec<_>| {
+                    if rows.is_empty() { "absent" } else { "found" }
+                },
+            )
+        }
+        .instrument(span)
     }
 }
 
@@ -236,16 +318,23 @@ pub async fn touch_one_for_update<E: EntityTrait>(
     if supports_row_locks(txn.get_database_backend()) {
         return E::find().filter(filter).one_for_update(txn).await;
     }
-    let touched = E::update_many()
-        .col_expr(touch, Expr::col(touch))
-        .filter(filter.clone())
-        .exec(txn)
-        .await?
-        .rows_affected;
-    if touched == 0 {
-        return Ok(LockedOne::Absent);
+    let lock = RowLock::new::<E>(LockMode::Touch);
+    let span = lock.span();
+    async move {
+        let touched = E::update_many()
+            .col_expr(touch, Expr::col(touch))
+            .filter(filter.clone())
+            .exec(txn)
+            .await;
+        let locked = match touched {
+            Ok(touched) if touched.rows_affected == 0 => Ok(LockedOne::Absent),
+            Ok(_) => E::find().filter(filter).one(txn).await.map(LockedOne::of),
+            Err(error) => Err(error),
+        };
+        lock.end(locked, LockedOne::outcome)
     }
-    Ok(LockedOne::of(E::find().filter(filter).one(txn).await?))
+    .instrument(span)
+    .await
 }
 
 /// Whether the backend takes row locks with `SELECT ... FOR UPDATE`.

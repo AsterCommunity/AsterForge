@@ -582,16 +582,25 @@ fn sqlite_memory_and_existing_queries_are_preserved() {
 #[cfg(feature = "sqlite")]
 #[test]
 fn sqlite_reader_pool_skips_memory_databases() {
-    assert!(super::sqlite::reader_pool_enabled(&normalize_database_url(
-        "SQLite://data.db"
-    )));
-    assert!(!super::sqlite::reader_pool_enabled("sqlite::memory:"));
-    assert!(!super::sqlite::reader_pool_enabled(
-        "sqlite://memory-test?mode=memory&cache=shared"
-    ));
-    assert!(super::sqlite::reader_pool_enabled(
-        "sqlite:///var/lib/asterdrive/app.db?mode=rwc"
-    ));
+    use super::sqlite::ReaderPool;
+
+    assert_eq!(
+        ReaderPool::of(&normalize_database_url("SQLite://data.db")),
+        ReaderPool::Split
+    );
+    assert_eq!(ReaderPool::of("sqlite::memory:"), ReaderPool::InMemory);
+    assert_eq!(
+        ReaderPool::of("sqlite://memory-test?mode=memory&cache=shared"),
+        ReaderPool::InMemory
+    );
+    assert_eq!(
+        ReaderPool::of("sqlite:///var/lib/asterdrive/app.db?mode=rwc"),
+        ReaderPool::Split
+    );
+    assert_eq!(
+        ReaderPool::of("postgres://localhost/app"),
+        ReaderPool::NotSqlite
+    );
 }
 
 #[cfg(feature = "sqlite")]
@@ -781,4 +790,12 @@ async fn sqlite_reader_pool_reads_while_writer_connection_is_busy() {
         .close()
         .await
         .expect("split sqlite handles should close after reader query");
+}
+
+#[test]
+fn the_busy_timeout_pragma_sets_the_logged_timeout() {
+    assert_eq!(
+        super::SQLITE_BUSY_TIMEOUT_PRAGMA,
+        format!("PRAGMA busy_timeout={};", super::SQLITE_BUSY_TIMEOUT_MS)
+    );
 }

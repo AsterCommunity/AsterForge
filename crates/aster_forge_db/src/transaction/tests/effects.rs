@@ -339,11 +339,16 @@ async fn dropping_while_effects_are_applied_logs_the_outcome() {
     // The commit happened before finish started.
     assert_eq!(count_rows(&db).await, 1);
     let text = logs.text();
-    assert!(
-        text.contains("transaction effects dropped while being applied"),
-        "{text}"
-    );
-    assert!(text.contains("Committed"), "{text}");
+    let dropped = logs
+        .events()
+        .into_iter()
+        .find(|event| {
+            event
+                .message
+                .starts_with("transaction effects dropped while being applied")
+        })
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(dropped.field("outcome"), Some("committed"), "{text}");
 }
 
 #[tokio::test]

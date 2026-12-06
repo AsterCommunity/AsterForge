@@ -6,7 +6,7 @@ mod in_transaction;
 pub(crate) mod rollback_failure;
 mod snapshot;
 use super::{
-    TransactionOutcome, commit_outcome_known_rolled_back, retry_attempt, rollback,
+    RetryRefusal, TransactionOutcome, commit_outcome_known_rolled_back, retry_refusal, rollback,
     transaction_delay, with_transaction,
 };
 use crate::{DbError, connection::DatabaseConfig};
@@ -250,17 +250,28 @@ async fn with_transaction_retry_zero_budget_runs_callback_once() {
 
 #[test]
 fn retry_never_replays_an_unknown_commit_and_respects_the_budget() {
+    use RetryRefusal::{BudgetSpent, NotRetryable};
     use TransactionOutcome::{CommitOutcomeUnknown, RolledBack};
-    assert!(retry_attempt(RolledBack, 0, 3, || true));
-    assert!(retry_attempt(RolledBack, 2, 3, || true));
-    assert!(
-        !retry_attempt(RolledBack, 3, 3, || true),
+    assert_eq!(retry_refusal(RolledBack, 1, 3, || true), None);
+    assert_eq!(retry_refusal(RolledBack, 3, 3, || true), None);
+    assert_eq!(
+        retry_refusal(RolledBack, 4, 3, || true),
+        Some(BudgetSpent),
         "budget exhausted"
     );
-    assert!(!retry_attempt(RolledBack, 0, 0, || true), "zero budget");
-    assert!(!retry_attempt(RolledBack, 0, 3, || false), "not selected");
-    assert!(
-        !retry_attempt(CommitOutcomeUnknown, 0, 3, || true),
+    assert_eq!(
+        retry_refusal(RolledBack, 1, 0, || true),
+        Some(BudgetSpent),
+        "zero budget"
+    );
+    assert_eq!(
+        retry_refusal(RolledBack, 1, 3, || false),
+        Some(NotRetryable),
+        "not selected"
+    );
+    assert_eq!(
+        retry_refusal(CommitOutcomeUnknown, 1, 3, || true),
+        Some(RetryRefusal::CommitOutcomeUnknown),
         "may have committed"
     );
     let consulted = std::cell::Cell::new(0);
@@ -268,8 +279,14 @@ fn retry_never_replays_an_unknown_commit_and_respects_the_budget() {
         consulted.set(consulted.get() + 1);
         true
     };
-    assert!(!retry_attempt(RolledBack, 3, 3, predicate));
-    assert!(!retry_attempt(CommitOutcomeUnknown, 0, 3, predicate));
+    assert_eq!(
+        retry_refusal(RolledBack, 4, 3, predicate),
+        Some(BudgetSpent)
+    );
+    assert_eq!(
+        retry_refusal(CommitOutcomeUnknown, 1, 3, predicate),
+        Some(RetryRefusal::CommitOutcomeUnknown)
+    );
     assert_eq!(
         consulted.get(),
         0,
@@ -340,7 +357,7 @@ async fn diagnostics_preserve_caller_operation_and_redact_callback_errors() {
         "phase=commit",
         "outcome=committed",
         "outcome=callback_error_rolled_back",
-        "elapsed_seconds=",
+        "elapsed_ms=",
     ] {
         assert!(text.contains(field), "missing {field}: {text}");
     }
@@ -470,11 +487,39 @@ async fn retry_begin_failure_records_every_attempt_without_invoking_callback() {
     assert_eq!(callbacks.load(Ordering::SeqCst), 0);
     assert_eq!(predicates.load(Ordering::SeqCst), 2);
     let text = logs.text();
-    for attempt in 0..=2 {
+    for attempt in 1..=3 {
         let attempt = format!("attempt={attempt}");
         let matched = |line: &str| line.contains(&attempt) && line.contains("outcome=begin_error");
         assert!(text.lines().any(matched), "{text}");
     }
+    // One decision per failed attempt, at DEBUG, with the inputs it was made from.
+    let decisions: Vec<_> = logs
+        .events()
+        .into_iter()
+        .filter(|event| {
+            event.message == "retrying transaction" || event.message == "transaction not retried"
+        })
+        .collect();
+    assert_eq!(decisions.len(), 3, "{text}");
+    for (index, decision) in decisions.iter().enumerate() {
+        assert_eq!(decision.level, aster_forge_logging::Level::Debug, "{text}");
+        assert_eq!(
+            decision.field("attempt"),
+            Some(format!("{}", index + 1).as_str())
+        );
+        assert_eq!(decision.field("max_attempts"), Some("3"));
+        assert_eq!(decision.field("outcome"), Some("rolled_back"));
+    }
+    assert_eq!(decisions[0].message, "retrying transaction");
+    assert_eq!(decisions[0].field("delay_ms"), Some("0"));
+    assert_eq!(decisions[2].message, "transaction not retried");
+    assert_eq!(decisions[2].field("reason"), Some("budget_spent"));
+    assert!(
+        logs.events()
+            .iter()
+            .all(|event| event.level != aster_forge_logging::Level::Warn),
+        "returned failures are not WARN: {text}"
+    );
 }
 
 #[tokio::test]
@@ -512,8 +557,15 @@ async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
     assert_eq!(callbacks.load(Ordering::SeqCst), 1);
     let text = logs.text();
     assert!(text.contains("commit_error_outcome_unknown"), "{text}");
-    assert!(text.contains("attempt=0"), "{text}");
+    assert!(text.contains("attempt=1"), "{text}");
     assert!(!text.contains("INSERT INTO"), "{text}");
+    let refused = logs
+        .events()
+        .into_iter()
+        .find(|event| event.message == "transaction not retried")
+        .unwrap_or_else(|| panic!("no refusal: {text}"));
+    assert_eq!(refused.field("reason"), Some("commit_outcome_unknown"));
+    assert_eq!(refused.field("outcome"), Some("commit_outcome_unknown"));
 }
 
 #[tokio::test]
@@ -546,6 +598,7 @@ async fn retry_rollback_failure_retains_callback_error_and_attempt_identity() {
     );
     let text = logs.text();
     assert!(text.contains("callback_error_rollback_failed"), "{text}");
-    assert!(text.contains("attempt=0"), "{text}");
+    assert!(text.contains("attempt=1"), "{text}");
+    assert!(text.contains("reason=budget_spent"), "{text}");
     assert!(!text.contains("secret-retry-canary"), "{text}");
 }

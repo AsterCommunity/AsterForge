@@ -1,6 +1,6 @@
 //! Migration-lock coordination contracts against real `MySQL` and Postgres containers:
-//! same-namespace serialization, release on callback error, timeout behavior, and
-//! idempotent index helpers.
+//! same-namespace serialization, release on callback error, timeout behavior, the lock-wait
+//! events (on `SQLite` too), and idempotent index helpers.
 use aster_forge_db::ExecuteSql as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -10,6 +10,8 @@ use aster_forge_db_migration::{
     MigrationLockError, MigrationLockOptions, drop_index_if_exists, rename_mysql_index_if_exists,
     with_migration_lock,
 };
+use aster_forge_logging::Level;
+use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
@@ -144,6 +146,92 @@ async fn assert_different_namespaces_can_overlap(
     })
     .await
     .expect("different migration lock namespaces should not block each other");
+}
+
+/// A start that finds the lock held by another instance says so once, at INFO, however long it
+/// waits (`PostgreSQL` tries every 25 ms), then logs the wait at DEBUG when it takes the lock.
+/// `holder` and `waiter` are two pools on one database, as two instances would have.
+async fn assert_lock_wait_is_announced_once(
+    holder: &DatabaseConnection,
+    waiter: &DatabaseConnection,
+    namespace: &str,
+) {
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Notify::new());
+    let options = MigrationLockOptions::new(namespace).with_mysql_timeout_seconds(10);
+    let holder_database = holder.clone();
+    let holder_options = options.clone();
+    let holder_entered = entered.clone();
+    let holder_release = release.clone();
+    let holder = tokio::spawn(async move {
+        with_migration_lock(&holder_database, &holder_options, |_connection| {
+            Box::pin(async move {
+                holder_entered.wait().await;
+                holder_release.notified().await;
+                Ok(())
+            })
+        })
+        .await
+    });
+    entered.wait().await;
+
+    let logs = CapturedLogs::new();
+    let waiting = "waiting for the migration lock held by another instance";
+    let announced = || logs.events().iter().any(|event| event.message == waiting);
+    let release_once_announced = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !announced() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the waiter announces the wait");
+        // Several more tries find the lock held while it stays announced once.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        release.notify_one();
+    };
+    let (migrated, ()) = logs
+        .capture_future(async {
+            tokio::join!(
+                with_migration_lock(waiter, &options, |_connection| Box::pin(async { Ok(()) })),
+                release_once_announced,
+            )
+        })
+        .await;
+    migrated.unwrap();
+    holder.await.unwrap().unwrap();
+
+    let text = logs.text();
+    let events = logs.events();
+    let announcements: Vec<_> = events
+        .iter()
+        .filter(|event| event.message == waiting)
+        .collect();
+    assert_eq!(announcements.len(), 1, "{text}");
+    assert_eq!(announcements[0].level, Level::Info, "{text}");
+    assert_eq!(
+        announcements[0].field("backend"),
+        Some(aster_forge_db::backend_name(waiter.get_database_backend())),
+        "{text}"
+    );
+    let acquired = events
+        .iter()
+        .find(|event| event.message == "migration lock acquired")
+        .unwrap_or_else(|| panic!("{text}"));
+    assert_eq!(acquired.level, Level::Debug, "{text}");
+    assert_eq!(acquired.field("contended"), Some("true"), "{text}");
+    let waited_ms: u64 = acquired
+        .field("waited_ms")
+        .and_then(|waited| waited.parse().ok())
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(waited_ms >= 200, "{text}");
+    assert!(
+        acquired
+            .spans
+            .iter()
+            .any(|span| span.name == "migration_lock"),
+        "{text}"
+    );
 }
 
 async fn assert_mysql_lock_timeout(database: &DatabaseConnection, namespace: &str) {
@@ -327,6 +415,9 @@ async fn postgres_serializes_migrations_and_releases_after_error() {
     let database = test_database.connect().await;
 
     assert_same_namespace_serializes(&database, "forge:postgres:migration-lock").await;
+    let waiter = test_database.connect().await;
+    assert_lock_wait_is_announced_once(&database, &waiter, "forge:postgres:lock-wait").await;
+    waiter.close().await.unwrap();
     assert_different_namespaces_can_overlap(
         &database,
         "forge:postgres:independent-a",
@@ -353,6 +444,11 @@ async fn mysql_serializes_migrations_and_releases_after_error() {
         .unwrap();
 
     assert_same_namespace_serializes(&database, "forge:mysql:migration-lock").await;
+    let waiter = Database::connect(container.database_url(&database_name))
+        .await
+        .unwrap();
+    assert_lock_wait_is_announced_once(&database, &waiter, "forge:mysql:lock-wait").await;
+    waiter.close().await.unwrap();
     assert_different_namespaces_can_overlap(
         &database,
         "forge:mysql:independent-a",
@@ -477,6 +573,18 @@ async fn postgres_waiting_migrator_does_not_block_concurrent_index_and_cancellat
     );
     database.close().await.unwrap();
     test_database.cleanup().await;
+}
+
+/// On `SQLite` the database write lock is the migration lock: a second pool on the file waits in
+/// `BEGIN IMMEDIATE`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sqlite_lock_wait_is_announced_once() {
+    let database = aster_forge_test::temp::SqliteTestDatabase::new("lock-wait");
+    let holder = Database::connect(database.url()).await.unwrap();
+    let waiter = Database::connect(database.url()).await.unwrap();
+    assert_lock_wait_is_announced_once(&holder, &waiter, "forge:sqlite:lock-wait").await;
+    waiter.close().await.unwrap();
+    holder.close().await.unwrap();
 }
 
 #[tokio::test]

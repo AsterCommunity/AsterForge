@@ -1,10 +1,13 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::time::{Duration, Instant};
 
 use aster_forge_db::{DatabaseErrorKind, DriverError, DriverStage};
+use aster_forge_logging::Instrument as _;
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use sea_orm_migration::sea_orm::{
-    DatabaseConnection, DatabaseExecutor, DatabaseTransaction, DbBackend, DbErr,
-    SqliteTransactionMode, TransactionOptions, TransactionTrait,
+    ConnectionTrait as _, DatabaseConnection, DatabaseExecutor, DatabaseTransaction, DbBackend,
+    DbErr, SqliteTransactionMode, TransactionOptions, TransactionTrait,
 };
 
 // The network backends' lock sessions need their drivers (#293); a backend this build does not
@@ -238,13 +241,67 @@ where
     F: for<'a> FnOnce(DatabaseExecutor<'a>) -> MigrationFuture<'a, T>,
 {
     options.validate()?;
-    match database.get_database_backend() {
-        #[cfg(feature = "postgres")]
-        DbBackend::Postgres => postgres::run_migration(database, options, operation).await,
-        DbBackend::Sqlite => run_transactional_migration(database, operation).await,
-        #[cfg(feature = "mysql")]
-        DbBackend::MySql => mysql::run_migration(database, options, operation).await,
-        backend => Err(MigrationLockError::UnsupportedBackend { backend }),
+    let backend = database.get_database_backend();
+    let span = aster_forge_logging::span!(
+        DEBUG,
+        "migration_lock",
+        backend = aster_forge_db::backend_name(backend),
+        namespace = options.namespace()
+    );
+    async move {
+        match backend {
+            #[cfg(feature = "postgres")]
+            DbBackend::Postgres => postgres::run_migration(database, options, operation).await,
+            DbBackend::Sqlite => run_transactional_migration(database, operation).await,
+            #[cfg(feature = "mysql")]
+            DbBackend::MySql => mysql::run_migration(database, options, operation).await,
+            backend => Err(MigrationLockError::UnsupportedBackend { backend }),
+        }
+    }
+    .instrument(span)
+    .await
+}
+
+/// How long a `SQLite` `BEGIN IMMEDIATE` may take before it counts as waiting for another
+/// instance: the driver retries the write lock inside its busy handler, so no try fails at once.
+const SQLITE_LOCK_WAIT_NOTICE: Duration = Duration::from_millis(100);
+
+/// Times the wait for the migration lock: INFO once when a try finds it held by another
+/// instance, DEBUG with `waited_ms` when it is taken.
+pub(crate) struct LockWait {
+    backend: &'static str,
+    started: Instant,
+    announced: bool,
+}
+
+impl LockWait {
+    /// Starts timing before the first try.
+    pub(crate) fn start(backend: DbBackend) -> Self {
+        Self {
+            backend: aster_forge_db::backend_name(backend),
+            started: Instant::now(),
+            announced: false,
+        }
+    }
+
+    /// A try found the lock held: the first one is announced, at INFO, the others are not.
+    pub(crate) fn held_elsewhere(&mut self) {
+        if !self.announced {
+            self.announced = true;
+            aster_forge_logging::info!(
+                backend = self.backend,
+                "waiting for the migration lock held by another instance"
+            );
+        }
+    }
+
+    /// The lock is taken.
+    pub(crate) fn acquired(self) {
+        aster_forge_logging::debug!(
+            waited_ms = duration_to_u64_millis_saturating(self.started.elapsed()),
+            contended = self.announced,
+            "migration lock acquired"
+        );
     }
 }
 
@@ -262,24 +319,28 @@ where
 {
     // `BEGIN IMMEDIATE` takes the write lock up front, so a second process waits (up to the
     // connection's busy timeout) instead of failing to upgrade a read lock halfway through.
-    let transaction = database
-        .begin_with_options(TransactionOptions {
-            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
-            ..TransactionOptions::default()
-        })
-        .await
-        .map_err(|error| {
-            let error = DriverError::new(DriverStage::Begin, error);
-            // On `SQLite` the write lock is the migration lock: busy for the whole busy timeout
-            // means another instance held it.
-            if database.get_database_backend() == DbBackend::Sqlite
-                && error.kind() == Some(DatabaseErrorKind::LockTimeout)
-            {
-                MigrationLockError::Timeout
-            } else {
-                MigrationLockError::Database(error)
-            }
-        })?;
+    let transaction = database.begin_with_options(TransactionOptions {
+        sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+        ..TransactionOptions::default()
+    });
+    // On `SQLite` the write lock is the migration lock; elsewhere the lock is already held.
+    let transaction = if database.get_database_backend() == DbBackend::Sqlite {
+        sqlite_write_lock(transaction).await
+    } else {
+        transaction.await
+    };
+    let transaction = transaction.map_err(|error| {
+        let error = DriverError::new(DriverStage::Begin, error);
+        // On `SQLite` the write lock is the migration lock: busy for the whole busy timeout
+        // means another instance held it.
+        if database.get_database_backend() == DbBackend::Sqlite
+            && error.kind() == Some(DatabaseErrorKind::LockTimeout)
+        {
+            MigrationLockError::Timeout
+        } else {
+            MigrationLockError::Database(error)
+        }
+    })?;
     let operation_result = operation((&transaction).into()).await;
 
     match operation_result {
@@ -294,13 +355,33 @@ where
     }
 }
 
+/// Awaits `SQLite`'s `BEGIN IMMEDIATE`, the migration lock there, timing it with [`LockWait`]:
+/// a `BEGIN` still running after [`SQLITE_LOCK_WAIT_NOTICE`] waits for another instance.
+async fn sqlite_write_lock<T, E>(begin: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+    let mut wait = LockWait::start(DbBackend::Sqlite);
+    let mut begin = std::pin::pin!(begin);
+    let result = if let Ok(result) = tokio::time::timeout(SQLITE_LOCK_WAIT_NOTICE, &mut begin).await
+    {
+        result
+    } else {
+        wait.held_elsewhere();
+        begin.await
+    };
+    if result.is_ok() {
+        wait.acquired();
+    }
+    result
+}
+
 async fn rollback_preserving_error<T>(
     transaction: DatabaseTransaction,
     error: DbErr,
 ) -> Result<T, MigrationLockError> {
+    let backend = aster_forge_db::backend_name(transaction.get_database_backend());
     if let Err(rollback_error) = transaction.rollback().await {
         let rollback_error = DriverError::new(DriverStage::Rollback, rollback_error);
         aster_forge_logging::warn!(
+            backend,
             rollback_error = &rollback_error as &dyn std::error::Error,
             "failed to rollback migration transaction after callback error"
         );
