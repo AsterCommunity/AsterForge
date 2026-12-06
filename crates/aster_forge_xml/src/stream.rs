@@ -13,8 +13,8 @@ use quick_xml::reader::NsReader;
 use quick_xml::writer::Writer;
 
 use crate::syntax::{
-    check_declaration_is_first, check_text_outside_root, check_unique_expanded_names,
-    configure_reader, content_outside_root, map_quick_xml_error,
+    check_declaration_is_first, check_namespace_binding, check_text_outside_root,
+    check_unique_expanded_names, configure_reader, content_outside_root, map_quick_xml_error,
 };
 use crate::{
     ValidatedXml, XmlDataProblem, XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError,
@@ -714,29 +714,54 @@ fn begin_element<'a, R: BufRead>(
         return Err(XmlSafetyError::TooManyElements.into());
     }
     state.elements += 1;
-    let namespace = resolve_namespace(
-        &reader.resolver().resolve_element(start.name()).0,
-        "element namespace",
-    )?;
     let mut expanded_names = Vec::new();
+    // Every declaration on the element is checked before any prefix is resolved, as the scanner
+    // and the document builder do, so a broken declaration is reported as itself rather than as
+    // the unknown prefix it leaves behind.
+    let mut unknown_attribute_prefix = false;
     for (index, attribute) in start.attributes().enumerate() {
         let attribute = attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
         if index >= state.policy.max_attributes_per_element {
             return Err(XmlSafetyError::TooManyAttributes.into());
         }
-        let (namespace, local_name) = reader.resolver().resolve_attribute(attribute.key);
-        if let Some(namespace) = resolve_namespace(&namespace, "attribute namespace")? {
-            // The resolver keeps the declaration's raw value; compare the normalized one.
-            let namespace = unescape(namespace)
-                .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-            expanded_names.push((namespace, local_name.into_inner()));
-        }
         let value = attribute
             .normalized_value(XmlVersion::Explicit1_0)
             .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
+        if let Some(declaration) = attribute.key.as_namespace_binding() {
+            // quick-xml's resolver has already checked the reserved prefixes and names on the raw
+            // value; the shared rule checks all of them on the normalized value (Namespaces in
+            // XML 1.0 §3: "the URI reference is the normalized value of the attribute").
+            let prefix = match declaration {
+                PrefixDeclaration::Default => "",
+                PrefixDeclaration::Named(prefix) => prefix,
+            };
+            check_namespace_binding(prefix, &value).map_err(|problem| {
+                XmlSyntaxError::new(XmlSyntaxProblem::NamespaceBinding(problem))
+            })?;
+        }
+        match reader.resolver().resolve_attribute(attribute.key) {
+            (ResolveResult::Unbound, _) => {}
+            (ResolveResult::Unknown(_), _) => unknown_attribute_prefix = true,
+            (ResolveResult::Bound(namespace), local_name) => {
+                // The resolver keeps the declaration's raw value; compare the normalized one.
+                let namespace = unescape(namespace.into_inner())
+                    .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
+                expanded_names.push((namespace, local_name.into_inner()));
+            }
+        }
         if let Cow::Owned(value) = value {
             cached_attribute_values.push(CachedAttributeValue { index, value });
         }
+    }
+    let namespace = resolve_namespace(
+        &reader.resolver().resolve_element(start.name()).0,
+        "element namespace",
+    )?;
+    if unknown_attribute_prefix {
+        return Err(XmlSyntaxError::new(XmlSyntaxProblem::UnknownPrefix {
+            of: "attribute namespace",
+        })
+        .into());
     }
 
     check_unique_expanded_names(&mut expanded_names)?;

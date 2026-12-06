@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use quick_xml::name::NamespaceError;
+
 /// Failures produced while applying an [`XmlSafetyPolicy`](crate::XmlSafetyPolicy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XmlSafetyError {
@@ -115,6 +117,20 @@ impl XmlSyntaxError {
             quick_xml::Error::InvalidAttr(_) => XmlSyntaxProblem::Attribute,
             quick_xml::Error::Encoding(_) => XmlSyntaxProblem::Encoding,
             quick_xml::Error::Escape(_) => XmlSyntaxProblem::Reference,
+            // quick-xml's resolver checks four of the binding rules before this crate sees the
+            // declaration; its verdicts map to the same problems the shared rule returns.
+            quick_xml::Error::Namespace(NamespaceError::InvalidXmlnsPrefixBind(_)) => {
+                XmlSyntaxProblem::NamespaceBinding(XmlNamespaceBindingProblem::XmlnsPrefixDeclared)
+            }
+            quick_xml::Error::Namespace(NamespaceError::InvalidXmlPrefixBind(_)) => {
+                XmlSyntaxProblem::NamespaceBinding(XmlNamespaceBindingProblem::XmlPrefixRebound)
+            }
+            quick_xml::Error::Namespace(NamespaceError::InvalidPrefixForXml(_)) => {
+                XmlSyntaxProblem::NamespaceBinding(XmlNamespaceBindingProblem::XmlNamespaceBound)
+            }
+            quick_xml::Error::Namespace(NamespaceError::InvalidPrefixForXmlns(_)) => {
+                XmlSyntaxProblem::NamespaceBinding(XmlNamespaceBindingProblem::XmlnsNamespaceBound)
+            }
             quick_xml::Error::Namespace(_) => XmlSyntaxProblem::Namespace,
         };
         Self {
@@ -184,8 +200,10 @@ pub enum XmlSyntaxProblem {
     Encoding,
     /// A character or entity reference is invalid.
     Reference,
-    /// A namespace declaration is invalid.
+    /// A namespace declaration is invalid in a way [`Self::NamespaceBinding`] does not name.
     Namespace,
+    /// A namespace declaration breaks a binding rule of Namespaces in XML 1.0.
+    NamespaceBinding(XmlNamespaceBindingProblem),
     /// A prefix has no namespace binding.
     UnknownPrefix {
         /// Whose prefix: `element namespace` or `attribute namespace`.
@@ -220,11 +238,56 @@ impl fmt::Display for XmlSyntaxProblem {
             Self::Encoding => f.write_str("text is not valid in the document encoding"),
             Self::Reference => f.write_str("a character or entity reference is invalid"),
             Self::Namespace => f.write_str("a namespace declaration is invalid"),
+            Self::NamespaceBinding(problem) => write!(f, "{problem}"),
             Self::UnknownPrefix { of } => write!(f, "the {of} prefix has no binding"),
             Self::NestedElement => f.write_str("an element appears where only text is allowed"),
             Self::TooMany { what } => write!(f, "too many {what}"),
             Self::OutsideSource => f.write_str("a value lies outside the XML source"),
         }
+    }
+}
+
+/// Which binding rule of Namespaces in XML 1.0 (Third Edition) a namespace declaration breaks.
+///
+/// The readers report it as [`XmlSyntaxProblem::NamespaceBinding`], the writer as
+/// [`XmlDataProblem::InvalidNamespaceBinding`]. When one declaration breaks several rules, the
+/// first variant listed here is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XmlNamespaceBindingProblem {
+    /// The `xmlns` prefix is declared (`xmlns:xmlns="..."`), whatever the value (§3, "It MUST NOT
+    /// be declared").
+    XmlnsPrefixDeclared,
+    /// The `xml` prefix is bound to a namespace name other than
+    /// `http://www.w3.org/XML/1998/namespace`, or undeclared (§3).
+    XmlPrefixRebound,
+    /// `http://www.w3.org/XML/1998/namespace` is bound to a prefix other than `xml`, or declared as
+    /// the default namespace (§3).
+    XmlNamespaceBound,
+    /// `http://www.w3.org/2000/xmlns/` is bound to a prefix or declared as the default namespace
+    /// (§3).
+    XmlnsNamespaceBound,
+    /// A prefix other than the default is undeclared with an empty value (§5, No Prefix
+    /// Undeclaring). `xmlns=""` stays legal (§6.2).
+    PrefixUndeclared,
+    /// The value is not a URI reference (§3): it has a space, a control character, one of
+    /// `<>"{}|\^` and backquote, or a `%` not followed by two hex digits.
+    InvalidNamespaceName,
+}
+
+impl fmt::Display for XmlNamespaceBindingProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::XmlnsPrefixDeclared => "the `xmlns` prefix is declared",
+            Self::XmlPrefixRebound => "the `xml` prefix is bound to another namespace name",
+            Self::XmlNamespaceBound => {
+                "the `xml` namespace name is bound to another prefix or as the default namespace"
+            }
+            Self::XmlnsNamespaceBound => {
+                "the `xmlns` namespace name is bound to a prefix or as the default namespace"
+            }
+            Self::PrefixUndeclared => "a prefix is undeclared",
+            Self::InvalidNamespaceName => "the namespace name is not a URI reference",
+        })
     }
 }
 
@@ -263,8 +326,8 @@ pub enum XmlDataProblem {
     UnboundElementPrefix,
     /// An attribute prefix has no namespace binding.
     UnboundAttributePrefix,
-    /// A namespace binding is reserved or malformed.
-    InvalidNamespaceBinding,
+    /// A namespace declaration breaks a binding rule of Namespaces in XML 1.0.
+    InvalidNamespaceBinding(XmlNamespaceBindingProblem),
     /// Two bindings of one prefix conflict.
     ConflictingNamespaceBinding,
     /// Two default namespace bindings conflict.
@@ -283,7 +346,7 @@ pub enum XmlDataProblem {
 
 impl fmt::Display for XmlDataProblem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+        let text = match self {
             Self::NoOpenElement => "end_element called without an open element",
             Self::TextOutsideRoot => "text cannot appear outside the root",
             Self::CdataOutsideRoot => "CDATA cannot appear outside the root",
@@ -302,7 +365,9 @@ impl fmt::Display for XmlDataProblem {
             Self::DuplicateAttribute => "duplicate expanded attribute",
             Self::UnboundElementPrefix => "element prefix has no namespace binding",
             Self::UnboundAttributePrefix => "attribute prefix has no namespace binding",
-            Self::InvalidNamespaceBinding => "invalid namespace binding",
+            Self::InvalidNamespaceBinding(problem) => {
+                return write!(f, "invalid namespace binding: {problem}");
+            }
             Self::ConflictingNamespaceBinding => "conflicting XML namespace binding",
             Self::ConflictingDefaultNamespace => "conflicting XML default namespace binding",
             Self::InvalidName => "invalid XML name",
@@ -310,7 +375,8 @@ impl fmt::Display for XmlDataProblem {
             Self::InvalidStatusCode => "invalid HTTP status code",
             Self::IncompleteStartBuffer => "stream start buffer is incomplete",
             Self::NotAtStart => "operation requires the most recently read event to be Start",
-        })
+        };
+        f.write_str(text)
     }
 }
 

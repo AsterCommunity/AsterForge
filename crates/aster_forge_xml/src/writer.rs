@@ -5,13 +5,14 @@ use std::io::{self, Write};
 use quick_xml::events::{BytesCData, BytesDecl, BytesEnd, BytesPI, BytesStart, BytesText, Event};
 use quick_xml::writer::Writer;
 
-use crate::{ValidatedXml, XmlDataProblem, XmlError, XmlSafetyError, is_valid_xml_namespace_name};
+use crate::syntax::{
+    XML_NAMESPACE_URI, XMLNS_NAMESPACE_URI, check_namespace_binding, qualified_name_parts,
+};
+use crate::{ValidatedXml, XmlDataProblem, XmlError, XmlSafetyError, is_valid_xml_local_name};
 
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH: usize = 128;
 const DEFAULT_MAX_ATTRIBUTES_PER_ELEMENT: usize = 1_024;
-const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
-const XMLNS_NAMESPACE_URI: &str = "http://www.w3.org/2000/xmlns/";
 
 /// Finite output limits and document options for [`XmlStreamWriter`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -297,7 +298,12 @@ impl<W: Write> XmlStreamWriter<W> {
         target: &str,
         content: Option<&str>,
     ) -> Result<(), XmlError> {
-        validate_name(target, false)?;
+        // XML 1.0 §2.6 `PITarget ::= Name - (('X' | 'x') ('M' | 'm') ('L' | 'l'))`, and
+        // Namespaces in XML 1.0 §7: "No entity names, processing instruction targets, or notation
+        // names contain any colons", so the target is an `NCName`.
+        if !is_valid_xml_local_name(target) {
+            return Err(XmlDataProblem::InvalidName.into());
+        }
         if target.eq_ignore_ascii_case("xml") {
             return Err(XmlDataProblem::ReservedProcessingInstruction.into());
         }
@@ -428,7 +434,7 @@ impl<W: Write> XmlStreamWriter<W> {
         if next_depth > self.options.max_depth {
             return Err(XmlSafetyError::TooDeep.into());
         }
-        validate_name(name, true)?;
+        qualified_name_parts(name).ok_or(XmlDataProblem::InvalidName)?;
 
         let binding_start = self.bindings.len();
         let mut start = BytesStart::new(name);
@@ -442,7 +448,7 @@ impl<W: Write> XmlStreamWriter<W> {
                 if attribute_count > self.options.max_attributes_per_element {
                     return Err(XmlSafetyError::TooManyAttributes.into());
                 }
-                validate_name(attribute.name, true)?;
+                qualified_name_parts(attribute.name).ok_or(XmlDataProblem::InvalidName)?;
                 validate_xml_text(attribute.value)?;
                 self.record_namespace_binding(attribute)?;
                 start.push_attribute((attribute.name, attribute.value));
@@ -509,7 +515,8 @@ impl<W: Write> XmlStreamWriter<W> {
         let Some(prefix) = namespace_declaration_prefix(attribute.name) else {
             return Ok(());
         };
-        validate_namespace_binding(prefix, attribute.value)?;
+        check_namespace_binding(prefix, attribute.value)
+            .map_err(XmlDataProblem::InvalidNamespaceBinding)?;
         if self.bindings.len() >= self.options.max_namespace_bindings {
             return Err(XmlSafetyError::TooManyNamespaces.into());
         }
@@ -582,62 +589,6 @@ fn namespace_declaration_prefix(name: &str) -> Option<&str> {
     } else {
         name.strip_prefix("xmlns:")
     }
-}
-
-fn validate_namespace_binding(prefix: &str, uri: &str) -> Result<(), XmlError> {
-    if prefix == "xmlns"
-        || uri == XMLNS_NAMESPACE_URI
-        || (prefix == "xml" && uri != XML_NAMESPACE_URI)
-        || (prefix != "xml" && uri == XML_NAMESPACE_URI)
-        || (!prefix.is_empty() && uri.is_empty())
-        || !is_valid_xml_namespace_name(uri)
-    {
-        Err(XmlDataProblem::InvalidNamespaceBinding.into())
-    } else {
-        Ok(())
-    }
-}
-
-fn validate_name(name: &str, qualified: bool) -> Result<(), XmlError> {
-    if name.is_empty() || (!qualified && name.contains(':')) || name.matches(':').count() > 1 {
-        return Err(XmlDataProblem::InvalidName.into());
-    }
-    for part in name.split(':') {
-        let mut characters = part.chars();
-        if !characters.next().is_some_and(is_name_start) || !characters.all(is_name_char) {
-            return Err(XmlDataProblem::InvalidName.into());
-        }
-    }
-    Ok(())
-}
-
-fn is_name_start(character: char) -> bool {
-    matches!(
-        character,
-        'A'..='Z'
-            | '_'
-            | 'a'..='z'
-            | '\u{00C0}'..='\u{00D6}'
-            | '\u{00D8}'..='\u{00F6}'
-            | '\u{00F8}'..='\u{02FF}'
-            | '\u{0370}'..='\u{037D}'
-            | '\u{037F}'..='\u{1FFF}'
-            | '\u{200C}'..='\u{200D}'
-            | '\u{2070}'..='\u{218F}'
-            | '\u{2C00}'..='\u{2FEF}'
-            | '\u{3001}'..='\u{D7FF}'
-            | '\u{F900}'..='\u{FDCF}'
-            | '\u{FDF0}'..='\u{FFFD}'
-            | '\u{10000}'..='\u{EFFFF}'
-    )
-}
-
-fn is_name_char(character: char) -> bool {
-    is_name_start(character)
-        || character.is_ascii_digit()
-        || matches!(character, '-' | '.' | '\u{B7}')
-        || ('\u{300}'..='\u{36F}').contains(&character)
-        || ('\u{203F}'..='\u{2040}').contains(&character)
 }
 
 fn validate_xml_text(value: &str) -> Result<(), XmlError> {
