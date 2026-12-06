@@ -5,12 +5,12 @@ use super::{
     run_transaction, transaction_delay,
 };
 use crate::DbError;
+use aster_forge_logging::Instrument;
 use std::panic::Location;
 use std::{
     future::Future,
     ops::{AsyncFnMut, AsyncFnOnce},
 };
-use tracing::Instrument;
 
 /// Side effects recorded while a transaction runs and applied once it ends.
 ///
@@ -119,7 +119,7 @@ where
     async move {
         let mut attempt = 0;
         loop {
-            tracing::trace!(attempt, "transaction retry attempt");
+            aster_forge_logging::trace!(attempt, "transaction retry attempt");
             let mut effects = make_effects();
             let mut pending = PendingEffects::new();
             let (result, outcome) =
@@ -173,12 +173,12 @@ impl Drop for PendingEffects {
             return;
         }
         match self.outcome {
-            None => tracing::warn!(
+            None => aster_forge_logging::warn!(
                 outcome = "dropped_outcome_unknown",
                 "transaction effects dropped before the transaction ended; \
                  the commit outcome is unknown and the effects were not applied"
             ),
-            Some(outcome) => tracing::warn!(
+            Some(outcome) => aster_forge_logging::warn!(
                 ?outcome,
                 "transaction effects dropped while being applied; \
                  some effects may not have run"

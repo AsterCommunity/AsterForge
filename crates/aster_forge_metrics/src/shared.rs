@@ -488,7 +488,7 @@ async fn system_metrics_updater_task(
         });
         if task.await.is_err() {
             recorder.provider.record_collection_failure();
-            tracing::warn!("system metrics sampler failed");
+            aster_forge_logging::warn!("system metrics sampler failed");
         }
     }
 }
@@ -505,7 +505,10 @@ fn sample_system_metrics(
             Ok(initialized) => *system = Some(initialized),
             Err(error) => {
                 recorder.provider.record_collection_failure();
-                tracing::warn!(%error, "system metrics sampler initialization failed; retrying next interval");
+                aster_forge_logging::warn!(
+                    error = &error as &dyn std::error::Error,
+                    "system metrics sampler initialization failed; retrying next interval"
+                );
             }
         }
     }

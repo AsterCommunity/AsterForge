@@ -98,6 +98,7 @@ runtime-health = ["dep:aster_forge_runtime"]
 [dependencies]
 aster_forge_config.workspace = true
 aster_forge_http = { workspace = true, features = ["blocking"], optional = true }
+aster_forge_logging.workspace = true
 # `TlsNotCompiled`, for an https OTLP endpoint in a build without an HTTP TLS backend.
 aster_forge_tls.workspace = true
 opentelemetry.workspace = true
@@ -120,7 +121,6 @@ serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-util.workspace = true
-tracing.workspace = true
 
 [[test]]
 name = "cache_recorder"

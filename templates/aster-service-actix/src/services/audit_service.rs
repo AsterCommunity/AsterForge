@@ -19,11 +19,11 @@ pub mod runtime {
             // The shutdown record waits for the mail outbox to drain.
             &[aster_forge_mail::MAIL_OUTBOX_COMPONENT],
             |()| async {
-                tracing::info!("server start audit placeholder");
+                aster_forge_logging::info!("server start audit placeholder");
                 Ok(())
             },
             |()| async {
-                tracing::info!("server shutdown audit placeholder");
+                aster_forge_logging::info!("server shutdown audit placeholder");
                 Ok(())
             },
         )

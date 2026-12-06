@@ -130,10 +130,10 @@ pub(crate) fn log_shutdown_phase_status(
 ) {
     match status {
         ShutdownPhaseStatus::Succeeded => {
-            tracing::info!(phase = name, ?duration, "shutdown phase completed");
+            aster_forge_logging::info!(phase = name, ?duration, "shutdown phase completed");
         }
         ShutdownPhaseStatus::Failed(error) => {
-            tracing::error!(
+            aster_forge_logging::error!(
                 phase = name,
                 ?duration,
                 error = error.as_ref() as &dyn Error,
@@ -141,7 +141,7 @@ pub(crate) fn log_shutdown_phase_status(
             );
         }
         ShutdownPhaseStatus::TimedOut => {
-            tracing::error!(phase = name, ?duration, "shutdown phase timed out");
+            aster_forge_logging::error!(phase = name, ?duration, "shutdown phase timed out");
         }
     }
 }
@@ -149,9 +149,9 @@ pub(crate) fn log_shutdown_phase_status(
 /// Logs the aggregate result of a shutdown run.
 pub fn log_shutdown_report(report: &ShutdownReport) {
     if report.has_failures() {
-        tracing::warn!("shutdown completed with one or more failed phases");
+        aster_forge_logging::warn!("shutdown completed with one or more failed phases");
     } else {
-        tracing::info!("shutdown complete");
+        aster_forge_logging::info!("shutdown complete");
     }
 }
 
@@ -239,7 +239,7 @@ impl ShutdownCoordinator {
         let mut reports = Vec::with_capacity(self.phases.len());
 
         for phase in &mut self.phases {
-            tracing::info!(phase = phase.name, "starting shutdown phase");
+            aster_forge_logging::info!(phase = phase.name, "starting shutdown phase");
             let started_at = Instant::now();
             let status = run_shutdown_phase(phase.timeout, &mut phase.phase).await;
             let duration = started_at.elapsed();
@@ -275,7 +275,7 @@ impl ShutdownCoordinator {
 /// terminate before delivering a signal.
 pub async fn wait_for_termination_signal() -> Result<TerminationSignal, RuntimeSignalError> {
     let signal = wait_for_signal_impl().await?;
-    tracing::info!(
+    aster_forge_logging::info!(
         signal = signal.as_str(),
         "received termination signal, shutting down gracefully..."
     );
@@ -297,7 +297,7 @@ where
 {
     tokio::spawn(async move {
         if let Err(error) = wait_for_termination_signal().await {
-            tracing::error!(
+            aster_forge_logging::error!(
                 error = &error as &dyn Error,
                 "shutdown signal listener failed"
             );

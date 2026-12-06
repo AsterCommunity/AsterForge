@@ -370,7 +370,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 - periodic task 的记录逻辑由产品传入 hook。
 - panic outcome 由产品决定如何持久化。
 - `periodic_sleep_duration` 对零间隔钳到 1 秒下限（与 dispatch worker 的 `effective_dispatch_base_interval` 一致），防止配置事故让 runner 热 spin、scheduled 版打爆数据库；非零的亚秒间隔不干预（快速测试、内存轮询是合法用法）。
-- `BackgroundTasks::shutdown` 会 drain 所有 worker 句柄：panic 退出的 worker 逐条记 `tracing::error!`（panic hook 之外补一层任务组上下文）；被 `abort_all` 取消的 worker 不逐条记日志，但 grace 超时时 shutdown 会记录一次组级 `tracing::warn!`。
+- `BackgroundTasks::shutdown` 会 drain 所有 worker 句柄：panic 退出的 worker 逐条记 `aster_forge_logging::error!`（panic hook 之外补一层任务组上下文）；被 `abort_all` 取消的 worker 不逐条记日志，但 grace 超时时 shutdown 会记录一次组级 `aster_forge_logging::warn!`。
 
 多实例服务如果有一组 process-level singleton worker，优先使用
 `run_leased_background_tasks(...)`，不要在产品侧重复手写

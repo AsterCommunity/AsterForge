@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use super::{NonCloneDispatchRow, config, row, send};
+use super::{NonCloneDispatchRow, ProductError, config, row, send};
 use crate::{
     DEFAULT_MARK_SENT_RETRY_DELAYS_MS, MAIL_OUTBOX_TAKEOVER_MARGIN, MailMessage, MailOutboxClaim,
     MailOutboxDelivery, MailOutboxMark, MailSendResult, MailSendTimeout, MailSender,
@@ -87,11 +87,11 @@ async fn a_delivery_past_the_send_timeout_is_abandoned_and_retried() {
     let stats = dispatch_mail_outbox(
         &config,
         &sender,
-        |_batch_size| async { Ok::<_, String>(vec![row(0)]) },
+        |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
         |listed: NonCloneDispatchRow, window| {
             *claim_window.lock().expect("window") = Some(window);
             async move {
-                Ok::<_, String>(Some(MailOutboxClaim {
+                Ok::<_, ProductError>(Some(MailOutboxClaim {
                     row: listed,
                     fence: (),
                     window_left: window,
@@ -99,17 +99,17 @@ async fn a_delivery_past_the_send_timeout_is_abandoned_and_retried() {
             }
         },
         |_delivery: MailOutboxDelivery<NonCloneDispatchRow>| {
-            std::future::pending::<Result<(), String>>()
+            std::future::pending::<Result<(), ProductError>>()
         },
-        |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |(), attempt_count, _delay, error| {
             retried
                 .lock()
                 .expect("retried")
                 .push((attempt_count, error, started.elapsed()));
-            async { Ok::<_, String>(MailOutboxMark::Applied) }
+            async { Ok::<_, ProductError>(MailOutboxMark::Applied) }
         },
-        |(), _attempt_count, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt_count, _error| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |_context, _attempt_count, _subject| async {},
         |_context, _attempt_count, _error| async {},
     )
@@ -136,9 +136,9 @@ async fn a_delivery_within_the_send_timeout_is_sent() {
     let stats = dispatch_mail_outbox(
         &config(),
         &timed_sender(Duration::from_millis(50)),
-        |_batch_size| async { Ok::<_, String>(vec![row(0)]) },
+        |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
         |listed: NonCloneDispatchRow, window| async move {
-            Ok::<_, String>(Some(MailOutboxClaim {
+            Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence: (),
                 window_left: window,
@@ -148,9 +148,11 @@ async fn a_delivery_within_the_send_timeout_is_sent() {
             tokio::time::sleep(Duration::from_millis(49)).await;
             send(delivery).await
         },
-        |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
-        |(), _attempt_count, _delay, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
-        |(), _attempt_count, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
+        |(), _attempt_count, _delay, _error| async {
+            Ok::<_, ProductError>(MailOutboxMark::Applied)
+        },
+        |(), _attempt_count, _error| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |_context, _attempt_count, _subject| async {},
         |_context, _attempt_count, _error| async {},
     )
@@ -167,9 +169,9 @@ async fn send_then(misbehave: Misbehave) -> (crate::DispatchStats, Vec<String>, 
     let stats = dispatch_mail_outbox(
         &config(),
         &sender,
-        |_batch_size| async { Ok::<_, String>(vec![row(0)]) },
+        |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
         |listed: NonCloneDispatchRow, window| async move {
-            Ok::<_, String>(Some(MailOutboxClaim {
+            Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence: (),
                 window_left: window,
@@ -181,14 +183,16 @@ async fn send_then(misbehave: Misbehave) -> (crate::DispatchStats, Vec<String>, 
                 // Work after the send that outlives the send timeout.
                 Misbehave::RunPastTheTimeout => {
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                    Err("never reached".to_owned())
+                    Err(ProductError("never reached".to_owned()))
                 }
-                Misbehave::Fail => Err("audit write failed".to_owned()),
+                Misbehave::Fail => Err(ProductError("audit write failed".to_owned())),
             }
         },
-        |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
-        |(), _attempt_count, _delay, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
-        |(), _attempt_count, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
+        |(), _attempt_count, _delay, _error| async {
+            Ok::<_, ProductError>(MailOutboxMark::Applied)
+        },
+        |(), _attempt_count, _error| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |_context, _attempt_count, subject| {
             sent_subjects.lock().expect("subjects").push(subject);
             async {}
@@ -246,9 +250,9 @@ async fn a_spawned_delivery_sending_after_the_timeout_is_refused() {
     let stats = dispatch_mail_outbox(
         &config(),
         &sender,
-        |_batch_size| async { Ok::<_, String>(vec![row(0)]) },
+        |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
         |listed: NonCloneDispatchRow, window| async move {
-            Ok::<_, String>(Some(MailOutboxClaim {
+            Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence: (),
                 window_left: window,
@@ -259,17 +263,17 @@ async fn a_spawned_delivery_sending_after_the_timeout_is_refused() {
                 tokio::time::sleep(Duration::from_millis(60)).await;
                 send(delivery).await
             }));
-            std::future::pending::<Result<(), String>>()
+            std::future::pending::<Result<(), ProductError>>()
         },
-        |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |(), attempt_count, _delay, error| {
             retried
                 .lock()
                 .expect("retried")
                 .push((attempt_count, error));
-            async { Ok::<_, String>(MailOutboxMark::Applied) }
+            async { Ok::<_, ProductError>(MailOutboxMark::Applied) }
         },
-        |(), _attempt_count, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt_count, _error| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |_context, _attempt_count, _subject| async { panic!("the row was not sent") },
         |_context, _attempt_count, _error| async {},
     )
@@ -288,7 +292,9 @@ async fn a_spawned_delivery_sending_after_the_timeout_is_refused() {
         .expect("the spawned task");
     assert_eq!(
         late,
-        Err(crate::MailDeliveryError::ClaimEnded.to_string()),
+        Err(ProductError(
+            crate::MailDeliveryError::ClaimEnded.to_string()
+        )),
         "the late send is refused"
     );
     let captured = sender
@@ -312,9 +318,9 @@ async fn claim_with_window_left(
     let stats = dispatch_mail_outbox(
         config,
         &timed_sender(Duration::from_millis(50)),
-        |_batch_size| async { Ok::<_, String>(vec![row(2)]) },
+        |_batch_size| async { Ok::<_, ProductError>(vec![row(2)]) },
         |listed: NonCloneDispatchRow, _window| async move {
-            Ok::<_, String>(Some(MailOutboxClaim {
+            Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence: (),
                 window_left,
@@ -324,15 +330,15 @@ async fn claim_with_window_left(
             *delivered.lock().expect("delivered") = true;
             send(delivery)
         },
-        |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |(), attempt_count, delay, error| {
             retried
                 .lock()
                 .expect("retried")
                 .push((attempt_count, delay, error));
-            async { Ok::<_, String>(MailOutboxMark::Applied) }
+            async { Ok::<_, ProductError>(MailOutboxMark::Applied) }
         },
-        |(), _attempt_count, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt_count, _error| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |_context, _attempt_count, _subject| async {},
         |_context, _attempt_count, _error| async {},
     )
@@ -402,9 +408,9 @@ async fn a_spawned_delivery_cannot_send_after_its_pass_was_cancelled() {
     let pass = dispatch_mail_outbox(
         &config,
         &sender,
-        |_batch_size| async { Ok::<_, String>(vec![row(0)]) },
+        |_batch_size| async { Ok::<_, ProductError>(vec![row(0)]) },
         |listed: NonCloneDispatchRow, window| async move {
-            Ok::<_, String>(Some(MailOutboxClaim {
+            Ok::<_, ProductError>(Some(MailOutboxClaim {
                 row: listed,
                 fence: (),
                 window_left: window,
@@ -415,11 +421,13 @@ async fn a_spawned_delivery_cannot_send_after_its_pass_was_cancelled() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
                 send(delivery).await
             }));
-            std::future::pending::<Result<(), String>>()
+            std::future::pending::<Result<(), ProductError>>()
         },
-        |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
-        |(), _attempt_count, _delay, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
-        |(), _attempt_count, _error| async { Ok::<_, String>(MailOutboxMark::Applied) },
+        |(), _attempt| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
+        |(), _attempt_count, _delay, _error| async {
+            Ok::<_, ProductError>(MailOutboxMark::Applied)
+        },
+        |(), _attempt_count, _error| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
         |_context, _attempt_count, _subject| async { panic!("the pass was cancelled") },
         |_context, _attempt_count, _error| async { panic!("the pass was cancelled") },
     );
@@ -437,7 +445,9 @@ async fn a_spawned_delivery_cannot_send_after_its_pass_was_cancelled() {
         .expect("the spawned task");
     assert_eq!(
         late,
-        Err(crate::MailDeliveryError::ClaimEnded.to_string()),
+        Err(ProductError(
+            crate::MailDeliveryError::ClaimEnded.to_string()
+        )),
         "the send after the cancelled pass is refused"
     );
     let captured = sender

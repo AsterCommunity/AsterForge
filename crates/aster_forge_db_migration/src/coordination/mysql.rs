@@ -33,7 +33,10 @@ where
     };
 
     if let Err(close_error) = dedicated_database.close().await {
-        tracing::warn!(%close_error, "failed to close dedicated MySQL migration connection");
+        aster_forge_logging::warn!(
+            close_error = &close_error as &dyn std::error::Error,
+            "failed to close dedicated MySQL migration connection"
+        );
     }
     result
 }

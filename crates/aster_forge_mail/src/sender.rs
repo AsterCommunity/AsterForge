@@ -131,24 +131,20 @@ pub struct MemoryMailSender {
 impl MemoryMailSender {
     /// Returns all messages captured by this sender.
     pub fn messages(&self) -> Vec<MailMessage> {
-        match self.outbox.lock() {
-            Ok(outbox) => outbox.clone(),
-            Err(error) => {
-                tracing::error!(%error, "memory mail sender lock poisoned");
-                Vec::new()
-            }
-        }
+        let Ok(outbox) = self.outbox.lock() else {
+            aster_forge_logging::error!("memory mail sender lock poisoned");
+            return Vec::new();
+        };
+        outbox.clone()
     }
 
     /// Returns the last captured message.
     pub fn last_message(&self) -> Option<MailMessage> {
-        match self.outbox.lock() {
-            Ok(outbox) => outbox.last().cloned(),
-            Err(error) => {
-                tracing::error!(%error, "memory mail sender lock poisoned");
-                None
-            }
-        }
+        let Ok(outbox) = self.outbox.lock() else {
+            aster_forge_logging::error!("memory mail sender lock poisoned");
+            return None;
+        };
+        outbox.last().cloned()
     }
 }
 
@@ -204,14 +200,10 @@ where
         let settings = (self.settings_provider)();
         validate_runtime_settings(&settings)?;
 
-        let to_address = message.to.address.clone();
-        let subject = message.subject.clone();
-        tracing::debug!(
+        aster_forge_logging::debug!(
             smtp_host = %settings.smtp_host,
             smtp_port = settings.smtp_port,
             encryption_enabled = settings.encryption_enabled,
-            to = ?to_address,
-            subject = ?subject,
             timeout_secs = self.timeout.get().as_secs(),
             "mail: preparing runtime SMTP delivery"
         );
@@ -220,11 +212,9 @@ where
         let mailer = build_transport(&settings)?;
         match timeout(self.timeout.get(), mailer.send(email)).await {
             Ok(Ok(_)) => {
-                tracing::debug!(
+                aster_forge_logging::debug!(
                     smtp_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
-                    to = ?to_address,
-                    subject = ?subject,
                     timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery completed"
                 );
@@ -232,11 +222,9 @@ where
             }
             Ok(Err(error)) => {
                 let failure = SmtpFailure::new(error);
-                tracing::debug!(
+                aster_forge_logging::debug!(
                     smtp_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
-                    to = ?to_address,
-                    subject = ?subject,
                     error = &failure as &dyn std::error::Error,
                     timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery failed"
@@ -244,11 +232,9 @@ where
                 Err(MailDeliveryError::Smtp(failure))
             }
             Err(_) => {
-                tracing::debug!(
+                aster_forge_logging::debug!(
                     smtp_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
-                    to = ?to_address,
-                    subject = ?subject,
                     timeout_secs = self.timeout.get().as_secs(),
                     "mail: SMTP delivery timed out"
                 );
@@ -297,12 +283,7 @@ pub(crate) async fn send_rendered(
         address: settings.from_address.clone(),
         display_name: (!settings.from_name.is_empty()).then_some(settings.from_name.clone()),
     };
-    tracing::debug!(
-        from = ?from.address,
-        to = ?to.address,
-        subject = ?rendered.subject,
-        "mail: dispatching rendered message through configured sender"
-    );
+    aster_forge_logging::debug!("mail: dispatching rendered message through configured sender");
 
     mail_sender
         .send(MailMessage {
@@ -343,7 +324,7 @@ fn smtp_auth_enabled(settings: &MailRuntimeSettings) -> bool {
 fn build_transport(
     settings: &MailRuntimeSettings,
 ) -> MailSendResult<AsyncSmtpTransport<Tokio1Executor>> {
-    tracing::debug!(
+    aster_forge_logging::debug!(
         smtp_host = %settings.smtp_host,
         smtp_port = settings.smtp_port,
         encryption_enabled = settings.encryption_enabled,
@@ -616,7 +597,7 @@ mod tests {
     }
     #[tokio::test]
     async fn rendered_dispatch_escapes_log_fields_without_changing_the_message() {
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let sender = crate::memory_sender();
         let mut config = settings();
         config.from_address = "sender\nFORGED_SENDER".into();
@@ -643,8 +624,9 @@ mod tests {
             "{text}"
         );
         assert_eq!(text.lines().count(), 1, "{text}");
+        // The sender, recipient and subject are personal data and are not logged at all (#295).
         for marker in ["FORGED_SENDER", "FORGED_RECIPIENT", "FORGED_SUBJECT"] {
-            assert!(text.contains(&format!("\\n{marker}")), "{text}");
+            assert!(!text.contains(marker), "{text}");
         }
         let message = crate::memory_sender_ref(&sender)
             .and_then(MemoryMailSender::last_message)
@@ -656,7 +638,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_recipient_and_subject_cannot_create_extra_log_records() {
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let sender = SmtpMailSender::new(settings, MailSendTimeout::DEFAULT);
         let result = logs
             .capture_future(sender.send(MailMessage {
@@ -678,7 +660,8 @@ mod tests {
         let text = logs.text();
         assert!(text.contains("mail: preparing"), "{text}");
         assert_eq!(text.lines().count(), 1, "{text}");
-        assert!(text.contains("\\nFORGED_RECIPIENT"));
-        assert!(text.contains("\\nFORGED_SUBJECT"));
+        // The recipient and subject are not logged at all (#295).
+        assert!(!text.contains("FORGED_RECIPIENT"), "{text}");
+        assert!(!text.contains("FORGED_SUBJECT"), "{text}");
     }
 }

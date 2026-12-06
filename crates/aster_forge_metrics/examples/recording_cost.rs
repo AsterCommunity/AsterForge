@@ -1,4 +1,5 @@
 //! Run with `cargo run --release -p aster_forge_metrics --features backend-prometheus --example recording_cost`.
+#![expect(clippy::print_stdout, reason = "a cost probe prints its measurement")]
 use aster_forge_metrics::{
     MetricDescriptor, MetricResult, MetricsProvider, ProductCounter, ProductGauge, ProductHistogram,
 };

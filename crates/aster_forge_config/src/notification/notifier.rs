@@ -53,7 +53,10 @@ impl ConfigNotification {
                 match decode_config_reload_transport_payload(&payload) {
                     Ok(event) => return Ok(event),
                     Err(error) => {
-                        tracing::warn!(%error, "failed to parse Redis config reload message");
+                        aster_forge_logging::warn!(
+                            error = &error as &dyn std::error::Error,
+                            "failed to parse Redis config reload message"
+                        );
                     }
                 }
             },

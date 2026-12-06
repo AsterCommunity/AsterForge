@@ -102,6 +102,10 @@ fn state_and_token_hash_use_sha256_hex() {
 }
 #[test]
 #[ignore = "controlled before/after CPU measurement"]
+#[expect(
+    clippy::print_stdout,
+    reason = "timing probe: prints the duration for a run with --nocapture"
+)]
 fn measure_scope_workload() {
     let input: String = (0..20_000)
         .map(|i| format!("scope{i} "))

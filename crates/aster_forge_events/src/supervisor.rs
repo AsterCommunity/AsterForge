@@ -1,4 +1,3 @@
-use std::fmt::Display;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -108,7 +107,7 @@ pub trait EventSubscriptionSource: Send + Sync {
     /// One active transport subscription.
     type Subscription: Send;
     /// Transport error returned by subscribe or receive.
-    type Error: Display + Send + Sync;
+    type Error: std::error::Error + Send + Sync + 'static;
 
     /// Opens one subscription attempt.
     async fn subscribe(&self) -> Result<Self::Subscription, Self::Error>;
@@ -167,10 +166,10 @@ pub async fn supervise_event_subscription<S>(
                 {
                     return;
                 }
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     reconnect_attempt,
                     backoff_ms = delay.as_millis(),
-                    error = %error,
+                    error = &error as &dyn std::error::Error,
                     "event subscription attempt failed"
                 );
                 if sleep_or_shutdown(&shutdown, delay).await {
@@ -236,10 +235,10 @@ pub async fn supervise_event_subscription<S>(
                     {
                         return;
                     }
-                    tracing::warn!(
+                    aster_forge_logging::warn!(
                         reconnect_attempt,
                         backoff_ms = delay.as_millis(),
-                        error = %error,
+                        error = &error as &dyn std::error::Error,
                         "event subscription disconnected"
                     );
                     if sleep_or_shutdown(&shutdown, delay).await {
