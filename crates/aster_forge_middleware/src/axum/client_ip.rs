@@ -1,31 +1,17 @@
 //! Trusted-proxy-aware HTTP header adapter. Direct peers come from the connection, never headers.
+use aster_forge_utils::net::TrustedProxies;
 use axum::extract::{ConnectInfo, Request};
 use http::HeaderMap;
-use ipnet::IpNet;
 use std::net::{IpAddr, SocketAddr};
 
-/// Resolves a client IP using raw trusted CIDRs/IPs and an explicit direct peer.
+/// Resolves a client IP from the trusted proxy list and an explicit direct peer. Invalid forwarded
+/// values fall back to the peer.
+///
+/// Parse the list once at startup ([`TrustedProxies::parse`] or the configuration's
+/// deserialization), which refuses an invalid entry.
 #[must_use]
-pub fn real_ip_from_headers(
-    headers: &HeaderMap,
-    peer: IpAddr,
-    trusted_proxies: &[String],
-) -> IpAddr {
-    real_ip_from_trusted_headers(
-        headers,
-        peer,
-        &aster_forge_utils::net::parse_trusted_proxies(trusted_proxies),
-    )
-}
-
-/// Resolves a client IP using parsed trusted proxies. Invalid forwarded values fall back to peer.
-#[must_use]
-pub fn real_ip_from_trusted_headers(
-    headers: &HeaderMap,
-    peer: IpAddr,
-    trusted: &[IpNet],
-) -> IpAddr {
-    if !aster_forge_utils::net::is_trusted_proxy(peer, trusted) {
+pub fn real_ip_from_headers(headers: &HeaderMap, peer: IpAddr, trusted: &TrustedProxies) -> IpAddr {
+    if !trusted.contains(peer) {
         return peer;
     }
     let mut forwarded = String::new();
@@ -57,8 +43,8 @@ pub fn direct_peer(request: &Request) -> Option<IpAddr> {
 
 /// Resolves the request's client IP, retaining `None` when connection info is missing.
 #[must_use]
-pub fn client_ip(request: &Request, trusted: &[IpNet]) -> Option<IpAddr> {
-    direct_peer(request).map(|peer| real_ip_from_trusted_headers(request.headers(), peer, trusted))
+pub fn client_ip(request: &Request, trusted: &TrustedProxies) -> Option<IpAddr> {
+    direct_peer(request).map(|peer| real_ip_from_headers(request.headers(), peer, trusted))
 }
 
 #[cfg(test)]
@@ -76,13 +62,13 @@ mod tests {
 
     #[tokio::test]
     async fn router_resolves_only_connection_proven_trusted_peers() {
-        let trusted = aster_forge_utils::net::parse_trusted_proxies(&[
-            "10.0.0.0/8".into(),
-            "192.168.1.1".into(),
-            "2001:db8:ffff::/48".into(),
-            "127.0.0.1".into(),
-            "bad-entry".into(),
-        ]);
+        let trusted = TrustedProxies::parse(&[
+            "10.0.0.0/8",
+            "192.168.1.1",
+            "2001:db8:ffff::/48",
+            "127.0.0.1",
+        ])
+        .unwrap();
         let router =
             Router::new()
                 .route("/", get(|| async { "unused" }))
@@ -146,7 +132,7 @@ mod tests {
     fn opaque_forwarded_header_and_absent_headers_fall_back_to_peer() {
         let mut headers = HeaderMap::new();
         let peer: IpAddr = "10.0.0.5".parse().unwrap();
-        let trusted = vec!["10.0.0.0/8".into()];
+        let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
         assert_eq!(real_ip_from_headers(&headers, peer, &trusted), peer);
         headers.insert("x-forwarded-for", HeaderValue::from_bytes(&[0xff]).unwrap());
         assert_eq!(real_ip_from_headers(&headers, peer, &trusted), peer);
@@ -171,13 +157,13 @@ mod repeated_header_regression {
                 .unwrap(),
             "198.51.100.2".parse().unwrap(),
         );
-        let trusted = aster_forge_utils::net::parse_trusted_proxies(&["10.0.0.0/8".into()]);
+        let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
         assert_eq!(
-            real_ip_from_trusted_headers(&headers, "10.0.0.1".parse().unwrap(), &trusted),
+            real_ip_from_headers(&headers, "10.0.0.1".parse().unwrap(), &trusted),
             "198.51.100.2".parse::<IpAddr>().unwrap()
         );
         assert_eq!(
-            real_ip_from_trusted_headers(&headers, "192.0.2.1".parse().unwrap(), &trusted),
+            real_ip_from_headers(&headers, "192.0.2.1".parse().unwrap(), &trusted),
             "192.0.2.1".parse::<IpAddr>().unwrap()
         );
         headers.append(
@@ -187,7 +173,7 @@ mod repeated_header_regression {
             "invalid".parse().unwrap(),
         );
         assert_eq!(
-            real_ip_from_trusted_headers(&headers, "10.0.0.1".parse().unwrap(), &trusted),
+            real_ip_from_headers(&headers, "10.0.0.1".parse().unwrap(), &trusted),
             "10.0.0.1".parse::<IpAddr>().unwrap()
         );
     }

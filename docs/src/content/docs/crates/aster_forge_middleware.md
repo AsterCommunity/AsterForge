@@ -94,7 +94,7 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 - `RuntimeCorsConfig::request_origin(...)` 默认返回 `None`，关闭 same-origin bypass。只有产品提供经过信任校验的规范化 origin 后才启用 bypass。Host、Forwarded、X-Forwarded-Proto 本身不能证明来源可信。Actix 保留已有 `connection_info()` 行为，产品必须在入口控制或清理代理头。
 - CSRF source、CORS policy/request-origin 和 keyed-limit key resolver 失败时可以返回 `Err(Box::new(product_response))`，该响应原样保留。CSRF/CORS 校验错误分别交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
 - IP 限流通过 `ConnectInfo<SocketAddr>` 获取 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。其他可信 transport 可以显式设置 `peer_resolver`。缺失 peer 时 client IP helper 返回 `None`，IP limiter 使用共享 localhost 桶且忽略所有 forwarded headers；UDS 产品应关闭 IP limit 或改用字符串 key。
-- `IpRateLimitConfig::new(enabled, limit: GcraLimitConfig, trusted_proxies, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也跳过 peer/key resolver。
+- `IpRateLimitConfig::new(enabled, limit: GcraLimitConfig, trusted: TrustedProxies, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也跳过 peer/key resolver。
 - keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 接收注入时钟用于确定性测试。
 - `/metrics` 路由仍属于 `aster_forge_observability::axum`，不由本 crate 注册。
 
@@ -162,13 +162,13 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 - `RateLimit::new(&config)`：Actix middleware（`.wrap(...)` / `Condition` 内使用，支持下游 body-transforming middleware）
 - `GcraLimitConfig`（来自 `aster_forge_cache`，此处重导出）：限额参数 `{ seconds_per_request, burst_size }`
 - `rate_limit_quota(limit)`
-- `build_ip_rate_limit_config(limit, trusted_proxies)`
+- `build_ip_rate_limit_config(limit, trusted: TrustedProxies)`
 - `build_ip_rate_limit_config_with_rejection_response(...)`
 - `retry_after_seconds(not_until)`
 
 Forge 负责产品无关的 rate-limit 机械行为：
 
-- 解析可信代理 CIDR / 单 IP 列表。
+- 使用 `aster_forge_utils::net::TrustedProxies`（可信代理 CIDR / 单 IP 列表）。列表在产品加载配置时校验，非法条目拒绝启动；中间件构造函数只接收校验过的列表，不再接收原始字符串。
 - 仅当 direct peer 是可信代理时，从右向左检查 `X-Forwarded-For`，跳过可信代理并取首个不可信地址作为客户端 IP；不能越过不可信跳点采用更左侧的可伪造值。遇到非法跳点、缺失头或全可信链时回退 direct peer。
 - 无 peer 地址的部署（Unix domain socket）所有客户端回落共享 `127.0.0.1` 这一个限流桶，一人突发全员被拒；UDS 形态的产品应禁用 IP 限流或改用 `NormalizedStringRateLimiter` 业务 key 限流。
 - 基于与 Actix 解耦的 `RateLimitKeyExtractor` 契约提供可复用 IP key extractor 与 `.wrap(...)` middleware。
@@ -203,7 +203,8 @@ use aster_forge_middleware::actix::rate_limit::{
 fn build_config(
     // 产品 `[rate_limit]` 里的一个档位，例如 `api = { seconds_per_request = 1, burst_size = 20 }`。
     limit: GcraLimitConfig,
-    trusted_proxies: &[String],
+    // 产品配置字段声明为 `TrustedProxies`，非法条目在加载配置时拒绝启动。
+    trusted_proxies: aster_forge_utils::net::TrustedProxies,
 ) -> aster_forge_middleware::actix::rate_limit::RateLimiterConfig<
     aster_forge_middleware::actix::rate_limit::TrustedProxyIpKeyExtractor,
 > {
@@ -252,8 +253,7 @@ if let Some(rejection) = limiter.check("User@Example.com") {
 
 主要函数：
 
-- `real_ip_from_headers(headers, peer, trusted_proxies)`
-- `real_ip_from_trusted_headers(headers, peer, trusted)`
+- `real_ip_from_headers(headers, peer, &trusted)`（Axum 版本另有 `client_ip(request, &trusted)`）
 
 这个模块只做 Actix `HeaderMap` 适配：从请求头里读取 `X-Forwarded-For`，然后把可信代理判断交给
 `aster_forge_utils::net`。适合 service 或 audit 代码已经拿到 `HttpRequest` / `HeaderMap`，但不想重复写
@@ -275,7 +275,7 @@ let client_ip = peer.map(|peer| {
 
 产品侧仍然负责：
 
-- 从配置里读取 trusted proxy 列表；
+- 从配置里读取 trusted proxy 列表（字段类型为 `TrustedProxies`，启动时解析一次）；
 - 决定 peer address 缺失时返回 `None`、localhost 还是产品错误；
 - 把 client IP 写入审计、协议缓存或日志字段。
 

@@ -8,6 +8,7 @@ use aster_forge_middleware::actix::{
     request_id::RequestIdMiddleware,
     security_headers::default_headers,
 };
+use aster_forge_utils::net::TrustedProxies;
 use governor::clock::FakeRelativeClock;
 use std::num::{NonZeroU32, NonZeroU64};
 
@@ -28,7 +29,7 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
             )
             .unwrap(),
         ),
-        TrustedProxyIpKeyExtractor::new(&[]).with_rejection_response(
+        TrustedProxyIpKeyExtractor::new(TrustedProxies::default()).with_rejection_response(
             move |retry_after, mut response| {
                 response
                     .insert_header(("Retry-After", retry_after.to_string()))
@@ -127,7 +128,7 @@ async fn rate_limit_wraps_body_transforming_cors_middleware() {
             )
             .unwrap(),
         ),
-        TrustedProxyIpKeyExtractor::new(&[]),
+        TrustedProxyIpKeyExtractor::new(TrustedProxies::default()),
     );
     let cors = RuntimeCorsConfig::new(
         |_| {
