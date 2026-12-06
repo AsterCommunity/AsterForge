@@ -1757,9 +1757,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - CI: each guarded or forwarding crate declares `exclusive-features`, so the generic
     all-compatible-features Clippy enables one backend; new `tls-both-rejected`
     (`expect = "compile-error"`), `tls-native`, `tls-none` and `tls-both` sets cover the rest.
-    `rust-full.yml` runs Clippy and the all-features tests per crate with
-    `crate-test-plan.py --compatible-features`, and `cargo hack --each-feature` skips its implicit
-    `--all-features` run. `scripts/check-native-tls.py` now checks each crate separately: default
+    Full Validation tests every compatible feature per crate in the crate test plans'
+    `feature-tests` set (#195). `scripts/check-native-tls.py` now checks each crate separately: default
     features reach no native TLS, and each `*native-tls*` feature alone reaches no rustls.
   - Mail is the last crate left: its rule (choose per transport, like http) lands with the mail
     table move and #163.

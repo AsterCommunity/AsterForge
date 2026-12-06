@@ -273,6 +273,105 @@ class FieldTests(unittest.TestCase):
                       [step["argv"] for step in plan.generic_steps(windows)])
 
 
+class FeatureConfigurationTests(unittest.TestCase):
+    """The implicit feature-builds (PR CI) and feature-tests (Full Validation) sets, #266/#267."""
+
+    def configs(self, package, full=False):
+        return [" ".join(args) for args in plan.feature_configs(package, full)]
+
+    def test_no_default_features_then_each_feature_alone(self):
+        package = pkg(features={"default": ["x"], "x": [], "y": [], "z": ["y"]})
+        # `x` alone builds what the default build (the generic set) builds, so it is skipped.
+        self.assertEqual(self.configs(package), [
+            "--no-default-features", "--no-default-features --features y", "--no-default-features --features z",
+        ])
+
+    def test_without_default_features_the_generic_set_already_builds_no_features(self):
+        self.assertEqual(self.configs(pkg(features={"x": [], "y": ["x"]})),
+                         ["--no-default-features --features x", "--no-default-features --features y"])
+
+    def test_a_crate_without_features_has_no_configuration_and_no_set(self):
+        package = pkg(features={})
+        self.assertEqual(plan.feature_configs(package, True), [])
+        self.assertEqual([job["sets"] for job in plan.matrix([package], ROOT, full=True)], [["generic"]])
+        # Default features that are empty build what --no-default-features builds.
+        self.assertEqual(self.configs(pkg(features={"default": []})), [])
+
+    def test_a_feature_enabling_two_exclusive_members_is_skipped(self):
+        package = pkg(features={"aws": [], "ring": [], "both": ["aws", "ring"], "x": []}, exclusive=[["aws", "ring"]])
+        self.assertEqual(self.configs(package), [
+            "--no-default-features --features aws", "--no-default-features --features ring",
+            "--no-default-features --features x",
+        ])
+
+    def test_full_validation_also_tests_every_compatible_feature(self):
+        package = pkg(features={"default": ["aws"], "aws": [], "ring": [], "x": []}, exclusive=[["aws", "ring"]])
+        self.assertEqual(self.configs(package, full=True)[-1], "--no-default-features --features aws,default,x")
+        # Without exclusive groups the compatible build is --all-features, unless an earlier
+        # configuration already enables everything.
+        self.assertEqual(self.configs(pkg(features={"x": [], "y": []}), full=True)[-1], "--all-features")
+        self.assertEqual(self.configs(pkg(features={"x": []}), full=True), ["--no-default-features --features x"])
+
+    def test_checks_in_pr_ci_and_tests_in_full_validation(self):
+        package = pkg(features={"default": ["x"], "x": [], "y": []})
+        self.assertEqual([step["argv"] for step in plan.feature_steps(package, False)], [
+            ["cargo", "+stable", "check", "--locked", "-p", "a", "--all-targets", "--no-default-features"],
+            ["cargo", "+stable", "check", "--locked", "-p", "a", "--all-targets", "--no-default-features", "--features", "y"],
+        ])
+        self.assertEqual(plan.feature_steps(package, True)[1]["argv"], [
+            "cargo", "+stable", "test", "--locked", "-p", "a", "--all-targets", "--no-default-features", "--features", "y",
+            "--no-fail-fast",
+        ])
+        self.assertEqual([step["features"] for step in plan.feature_steps(package, False)],
+                         ["--no-default-features", "--no-default-features --features y"])
+
+    def test_the_feature_set_joins_the_linux_stable_job_after_generic(self):
+        package = pkg(features={"x": []}, sets=[{"name": "mac", "os": ["macos"], "checks": ["test"]}])
+        self.assertEqual({job["name"]: job["sets"] for job in plan.matrix([package], ROOT)},
+                         {"a/linux": ["generic", "feature-builds"], "a/macos": ["mac"]})
+        self.assertEqual({job["name"]: job["sets"] for job in plan.matrix([package], ROOT, full=True)},
+                         {"a/linux": ["generic", "feature-tests"], "a/macos": ["mac"]})
+
+    def test_implicit_set_names_are_reserved(self):
+        for name in plan.IMPLICIT:
+            with self.subTest(name=name):
+                self.assertTrue(errors(pkg(sets=[{"name": name}])))
+
+    def test_every_configuration_runs_after_a_failure_and_the_summary_lists_the_failures(self):
+        package = pkg(features={"x": [], "y": []})
+        ran = []
+        def fake_execute(step, package, root):
+            ran.append(step["features"])
+            return "exited with 101" if step["features"].endswith("x") else None
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(plan, "execute", fake_execute), \
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(Path(tmp) / "summary.md")}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(plan.run_feature_set(package, False, ROOT, False), 1)
+            summary = (Path(tmp) / "summary.md").read_text()
+        self.assertEqual(ran, ["--no-default-features --features x", "--no-default-features --features y"])
+        self.assertIn("1 of 2 feature configuration(s) of a failed: --no-default-features --features x", err.getvalue())
+        self.assertIn("| `--no-default-features --features x` | failed |", summary)
+        self.assertIn("| `--no-default-features --features y` | passed |", summary)
+        with mock.patch.object(plan, "execute", return_value=None), mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(plan.run_feature_set(package, True, ROOT, False), 0)
+
+    def test_coverage_takes_the_features_of_linux_test_sets_without_services(self):
+        db = pkg("db", features={"default": ["aws"], "aws": [], "ring": [], "pool": [], "cli": [], "mac": [],
+                                 "lint": [], "containers": ["pool"], "broken": []},
+                 exclusive=[["aws", "ring"]], sets=[
+                     {"name": "pool", "no-default-features": True, "features": ["pool", "ring"], "checks": ["test"]},
+                     {"name": "cli", "features": ["cli"]},
+                     {"name": "mac", "features": ["mac"], "os": ["macos"], "checks": ["test"]},
+                     {"name": "lint", "features": ["lint"], "checks": ["clippy"]},
+                     {"name": "containers", "features": ["containers"], "services": ["postgres"], "checks": ["test"]},
+                     {"name": "broken", "features": ["broken"], "expect": "compile-error"},
+                 ])
+        everything = pkg("all", features={"default": ["x"], "x": [], "y": []}, sets=[{"name": "all", "all-features": True}])
+        # `ring` is dropped by its exclusive group; macOS-only, Clippy-only, service and
+        # compile-error sets add nothing.
+        self.assertEqual(plan.coverage_features([db, everything], ROOT), ["all/x", "all/y", "db/cli", "db/pool"])
+
+
 class ExclusiveFeatureTests(unittest.TestCase):
     def test_compatible_features_drop_later_members_and_what_implies_them(self):
         package = pkg(features={"default": ["b"], "a": [], "b": [], "c": ["b"], "d": ["dep:x", "x/b"], "e": ["a"]},
@@ -563,6 +662,19 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("no test set named ghost", stderr)
 
+    def test_feature_builds_check_each_configuration_with_cargo(self):
+        self.assertEqual(self.run_sets(self.root, "feature-builds")[0], 0)
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--run", "probe", "feature-tests", "--dry-run"])
+        self.assertEqual(code, 0)
+        # The probe has no default features: the generic set already builds none.
+        self.assertEqual(stdout.getvalue().splitlines(), [
+            *(f"cargo +stable test --locked -p probe --all-targets --no-default-features --features {f} --no-fail-fast"
+              for f in "abgh"),
+            "cargo +stable test --locked -p probe --all-targets --all-features --no-fail-fast",
+        ])
+
     def test_dry_run_prints_without_running(self):
         stdout = io.StringIO()
         with contextlib.redirect_stdout(stdout), mock.patch.object(plan, "docker_ready", side_effect=AssertionError):
@@ -573,12 +685,6 @@ class RunnerTests(unittest.TestCase):
             "cargo +stable test --locked -p probe --no-fail-fast --test real",
         ])
 
-    def test_compatible_features_prints_each_crates_all_compatible_feature_args(self):
-        # The arguments are feature_args' all-features form; exclusive groups are covered above.
-        with contextlib.redirect_stdout(io.StringIO()) as stdout:
-            self.assertEqual(plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--compatible-features"]), 0)
-        self.assertEqual(stdout.getvalue(), "probe\t--all-features\n")
-
     def test_check_and_list_from_cargo_metadata(self):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
             self.assertEqual(plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--check"]), 1)
@@ -586,9 +692,11 @@ class RunnerTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as stdout, mock.patch.object(plan, "UNCOVERED", {}):
             self.assertEqual(plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--list", "--packages", "probe"]), 0)
         jobs = json.loads(stdout.getvalue())
+        # The implicit feature-builds set follows generic.
         self.assertEqual([(job["name"], job["sets"]) for job in jobs], [("probe/linux", [
-            "generic", "both", "one", "both-isolated", "one-isolated", "real", "empty", "ignored", "redis",
-            "same-name", "filter-none", "filter-some", "gated", "gated-filter-lib-only", "gated-filter-all", "hollow",
+            "generic", "feature-builds", "both", "one", "both-isolated", "one-isolated", "real", "empty", "ignored",
+            "redis", "same-name", "filter-none", "filter-some", "gated", "gated-filter-lib-only", "gated-filter-all",
+            "hollow",
         ])])
         self.assertEqual((jobs[0]["msrv"], jobs[0]["services"]), ("1.85", ["redis"]))
         with contextlib.redirect_stderr(io.StringIO()), mock.patch.object(plan, "UNCOVERED", {}):
@@ -624,6 +732,36 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(runs), len(set(runs)))
         self.assertEqual({p["name"] for p in packages}, {job["package"] for job in jobs if "generic" in job["sets"]})
         self.assertEqual([job["name"] for job in jobs if job["services"] and job["os"] != "linux"], [])
+
+    def test_real_crates_with_features_check_them_in_pr_ci_and_test_them_in_full_validation(self):
+        packages, root = plan.workspace(str(ROOT / "Cargo.toml"))
+        with_features = {p["name"] for p in packages if plan.feature_configs(p, False)}
+        self.assertIn("aster_forge_auth", with_features)  # Full Validation no longer excludes it (#195)
+        for full, name, other in ((False, plan.FEATURE_BUILDS, plan.FEATURE_TESTS), (True, plan.FEATURE_TESTS, plan.FEATURE_BUILDS)):
+            jobs = plan.matrix(packages, root, full)
+            self.assertEqual({job["package"] for job in jobs if name in job["sets"]}, with_features)
+            self.assertEqual([job["name"] for job in jobs if other in job["sets"]], [])
+            self.assertEqual({job["os"] for job in jobs if name in job["sets"]}, {"linux"})
+
+    def test_real_coverage_features_keep_what_coverage_enabled_by_hand(self):
+        packages, root = plan.workspace(str(ROOT / "Cargo.toml"))
+        features = plan.coverage_features(packages, root)
+        # The list rust-full.yml spelled out before the plans computed it (RFC 0002 phase 3); its
+        # `aster_forge_crypto/hmac-sha256` had since been renamed `hmac`.
+        self.assertLessEqual({
+            "aster_forge_metrics/backend-prometheus", "aster_forge_metrics/db", "aster_forge_metrics/otlp",
+            "aster_forge_metrics/runtime-health", "aster_forge_metrics/allocator-metrics", "aster_forge_middleware/axum",
+            "aster_forge_middleware/metrics", "aster_forge_crypto/password", "aster_forge_crypto/hmac",
+            "aster_forge_crypto/secret-envelope", "aster_forge_config/generated-secrets",
+        }, set(features))
+        self.assertEqual([f for f in features if f.split("/")[1] in plan.SERVICE_FEATURES], [])
+
+    def test_full_validation_reads_the_plans(self):
+        workflow = (ROOT / ".github/workflows/rust-full.yml").read_text()
+        self.assertNotIn("--exclude", workflow)
+        self.assertNotIn("cargo hack", workflow)
+        self.assertIn("crate-test-plan.py --list --full", workflow)
+        self.assertIn("crate-test-plan.py --coverage-features", workflow)
 
     def test_real_batched_matrix_runs_every_macos_set_once(self):
         packages, root = plan.workspace(str(ROOT / "Cargo.toml"))

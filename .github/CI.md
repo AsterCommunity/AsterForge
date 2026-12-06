@@ -25,7 +25,7 @@ three-platform filesystem sets, and publication cannot rely only on package/arch
 | --- | --- |
 | `rust-crate-tests.yml` | The crate test plans (see below): one `Crate tests / <package>/<os>[/<toolchain>]` job per selected crate, OS and toolchain, with one step per set, including every crate's implicit `generic` set |
 | `template.yml` | Generated service checked against this checkout via a local Git-dependency patch (the template is not a workspace crate, so it keeps its own workflow) |
-| `rust-full.yml` | Weekly/manual workspace MSRV, coverage, complete feature matrix, rustdoc of every crate with docs.rs features, and every crate's test sets on every OS they declare |
+| `rust-full.yml` | Weekly/manual: every crate's test sets on every OS they declare, with `feature-tests` (tests per feature configuration) in place of `feature-builds`; workspace coverage over the features the plans test; format and lint attribute checks |
 
 A crate's sets run when the crate is selected: the filesystem contracts of
 panic, utils, tasks, test and audit run on Linux, macOS and Windows when that
@@ -41,8 +41,17 @@ What CI tests for a crate lives in that crate's `Cargo.toml`, not in a workflow
 ([RFC 0002](../docs/src/content/docs/rfcs/0002-crate-test-plans.md)). Every crate
 runs the implicit `generic` set on Linux: `cargo +<rust-version> check
 --all-targets` (MSRV), stable tests and Clippy with default features, stable
-Clippy with every compatible feature, and rustdoc as docs.rs builds it. Anything
-else is a declared set:
+Clippy with every compatible feature, and rustdoc as docs.rs builds it. A crate
+with features also runs the implicit `feature-builds` set in the same job (#266):
+`cargo check --all-targets` with `--no-default-features` and with each feature on
+its own (`--no-default-features --features <f>`), the configurations
+`cargo hack --each-feature` builds. A configuration that enables what the default
+build or an earlier configuration enables is skipped, and so is one that enables
+two members of an `exclusive-features` group. The set checks every configuration
+even after one fails, then fails listing the failing ones, also in the job
+summary. Full Validation (`--list --full`) runs `feature-tests` instead: the same
+configurations, plus every compatible feature together, with `cargo test
+--no-fail-fast` (#267). Anything else is a declared set:
 
 ```toml
 [package.metadata.aster-forge]
@@ -60,7 +69,7 @@ checks = ["test"]
 
 | Field | Meaning | Default |
 | --- | --- | --- |
-| `name` | Unique within the crate; the set's step name in its job. `generic` is reserved | required |
+| `name` | Unique within the crate; the set's step name in its job. `generic`, `feature-builds` and `feature-tests` are reserved | required |
 | `features`, `no-default-features`, `all-features` | Feature selection; `all-features` respects `exclusive-features` | default features |
 | `tests` | Run only these test targets; `lib` means the library's unit tests. Each listed target must run at least one test; without `tests`, so must each feature-gated test target the set's features build (the generic set included), and a `test-args` filter must select at least one test | all targets |
 | `test-args` | Arguments after `--` for the test run, e.g. `["--ignored"]` | none |
@@ -80,17 +89,18 @@ checks = ["test"]
 
 ```sh
 python3 scripts/ci/crate-test-plan.py --check                      # the guard (Rust CI's quality job)
-python3 scripts/ci/crate-test-plan.py --list --packages <crate>... # the JSON matrix
+python3 scripts/ci/crate-test-plan.py --list --packages <crate>... # the JSON matrix (--full: Full Validation's)
 python3 scripts/ci/crate-test-plan.py --run <crate> [<set>...]     # run sets locally (default: generic + this OS)
 python3 scripts/ci/crate-test-plan.py --run <crate> <set> --dry-run
 python3 scripts/ci/crate-test-plan.py --run-batch '<json pairs>' --dry-run  # what a batched job runs
-python3 scripts/ci/crate-test-plan.py --compatible-features      # "<crate>\t<cargo args>" per crate: every compatible feature
+python3 scripts/ci/crate-test-plan.py --coverage-features        # the coverage run's --features: what Linux test sets without services enable
 ```
 
 The change-detection job turns `changed-crates.py`'s `packages` into the matrix
 with `--list`. It groups the sets into one job per package, OS and toolchain,
 named `<package>/<os>`, with the toolchain appended when it is not `stable`
-(`aster_forge_auth/macos/msrv`); `generic` joins the package's Linux stable job.
+(`aster_forge_auth/macos/msrv`); `generic` and the feature set join the package's
+Linux stable job.
 On macOS, whose hosted runners allow only 5 concurrent jobs per account, those
 jobs are merged into one batched job per toolchain (`batch/macos/msrv`): its
 "Batched sets" step runs `--run-batch` over every (package, set) pair in turn,
@@ -137,7 +147,10 @@ under `workflows` in `.github/aster-automation.json` and subscribed by
 `ci-diagnostics.yml`, so PR Gate waits for it on matching pull requests.
 `docs-deploy.yml` runs the same build on master and publishes it.
 
-Workspace coverage/Codecov reports run in full validation, not on every PR.
+Workspace coverage/Codecov reports run in full validation, not on every PR. The
+coverage run enables, workspace-wide, the features of every set that runs tests on
+Linux without services (`--coverage-features`), leaving out what an exclusive
+group drops; service-backed tests run only in the crate tests.
 Scheduled dependency auditing retains its own workflow. New workspace members automatically join selection and the generic
 set; additional platform or feature rules are test sets in the crate's manifest, not workflows.
 

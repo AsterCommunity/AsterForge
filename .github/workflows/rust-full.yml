@@ -16,34 +16,13 @@ permissions:
   contents: read
 
 jobs:
-  msrv:
-    name: MSRV (1.95.0)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Setup MSRV toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.95.0
-
-      - name: Cache MSRV build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: msrv-1.95.0-v1
-
-      - name: Sync manually versioned local dependencies
-        uses: ./.github/actions/sync-forge-dependencies
-      - name: Outbound HTTP construction inventory
-        run: python3 scripts/check-http-construction.py --self-test
-
-      - name: Check workspace on MSRV
-        run: cargo check --locked --workspace --all-targets
-
-  build:
+  # What each crate tests lives in its manifest (RFC 0002). The crate tests below run every set of
+  # every crate on every OS it declares, including each crate's implicit generic set (the MSRV
+  # check, Clippy with default and with every compatible feature, docs.rs rustdoc) and, with
+  # `--full`, its feature-tests set (tests with no default features, each feature alone and every
+  # compatible feature, continuing past failures). This workflow adds only what isn't per crate.
+  coverage:
+    name: Coverage
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -51,7 +30,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: llvm-tools-preview, clippy, rustfmt
+          components: llvm-tools-preview, rustfmt
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@v2
@@ -63,23 +42,9 @@ jobs:
 
       - name: Sync manually versioned local dependencies
         uses: ./.github/actions/sync-forge-dependencies
-      - name: Build
-        run: cargo build --verbose
 
       - name: Format check
         run: cargo fmt --all -- --check
-
-      - name: Clippy
-        # Each crate with every compatible feature: a workspace-wide --all-features build would
-        # unify mutually exclusive backends (auth crypto, database and Redis TLS; #166).
-        run: |
-          plan=$(python3 scripts/ci/crate-test-plan.py --compatible-features)
-          while IFS=$'\t' read -r package features; do
-            echo "::group::clippy $package $features"
-            # shellcheck disable=SC2086 # features holds separate cargo arguments
-            cargo clippy --locked -p "$package" --all-targets $features -- -D warnings
-            echo "::endgroup::"
-          done <<< "$plan"
 
       - name: Lint attribute policy
         run: perl scripts/check-lint-attributes.pl
@@ -91,9 +56,12 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Run tests with coverage
-        # Exporter/profile tests are feature-gated; default features only cover Noop.
-        # Enable metrics capabilities explicitly without combining exclusive auth backends.
-        run: cargo llvm-cov --workspace --features aster_forge_metrics/backend-prometheus,aster_forge_metrics/db,aster_forge_metrics/otlp,aster_forge_metrics/runtime-health,aster_forge_metrics/allocator-metrics,aster_forge_middleware/axum,aster_forge_middleware/metrics,aster_forge_crypto/password,aster_forge_crypto/hmac-sha256,aster_forge_crypto/secret-envelope,aster_forge_config/generated-secrets --no-fail-fast --verbose --lcov --output-path coverage/rust/lcov.info
+        # The features of every crate's Linux test sets without service containers, minus what
+        # an exclusive group drops (crate-test-plan.py computes it from the crate test plans).
+        run: |
+          features=$(python3 scripts/ci/crate-test-plan.py --coverage-features)
+          echo "Coverage features: $features"
+          cargo llvm-cov --workspace --features "$features" --no-fail-fast --verbose --lcov --output-path coverage/rust/lcov.info
 
       - name: Generate HTML coverage report
         if: success()
@@ -122,66 +90,6 @@ jobs:
           if-no-files-found: ignore
           path: coverage/rust
 
-  feature-matrix:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install cargo-hack
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-hack
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Sync manually versioned local dependencies
-        uses: ./.github/actions/sync-forge-dependencies
-      - name: Test workspace feature matrix
-        run: |
-          # Auth requires exactly one backend; its valid and invalid combinations are its crate
-          # test sets (rust-crate-tests.yml). --all-features would unify mutually exclusive TLS
-          # backends (#166), so the all-features run is per crate with every compatible feature.
-          cargo hack test --workspace --exclude aster_forge_auth --all-targets --no-default-features --no-fail-fast
-          cargo hack test --workspace --exclude aster_forge_auth --all-targets --each-feature --exclude-all-features --no-fail-fast
-          plan=$(python3 scripts/ci/crate-test-plan.py --compatible-features)
-          status=0
-          while IFS=$'\t' read -r package features; do
-            [ "$package" = aster_forge_auth ] && continue
-            echo "::group::test $package $features"
-            # shellcheck disable=SC2086 # features holds separate cargo arguments
-            cargo test --locked -p "$package" --all-targets $features --no-fail-fast || status=1
-            echo "::endgroup::"
-          done <<< "$plan"
-          exit "$status"
-
-  rustdoc:
-    name: Rustdoc with docs.rs features (all crates)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          # aster_forge_cloud_files_windows is documented for its docs.rs target.
-          targets: x86_64-pc-windows-msvc
-
-      - name: Cache Rust build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: rustdoc-docs-rs-v1
-
-      - name: Sync manually versioned local dependencies
-        uses: ./.github/actions/sync-forge-dependencies
-      - name: Rustdoc every crate with docs.rs features
-        run: python3 scripts/ci/docs-rs-rustdoc.py --toolchain stable --all
-
   crate-test-matrix:
     name: Crate test matrix (every crate)
     runs-on: ubuntu-latest
@@ -196,7 +104,7 @@ jobs:
         uses: ./.github/actions/sync-forge-dependencies
       - name: Build the crate test matrix (RFC 0002)
         id: plans
-        run: echo "matrix=$(python3 scripts/ci/crate-test-plan.py --list)" >> "$GITHUB_OUTPUT"
+        run: echo "matrix=$(python3 scripts/ci/crate-test-plan.py --list --full)" >> "$GITHUB_OUTPUT"
 
   crate-tests:
     name: Crate tests
