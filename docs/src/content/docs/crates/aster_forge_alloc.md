@@ -62,6 +62,8 @@ aster_forge_alloc = { git = "https://github.com/AsterCommunity/AsterForge", feat
 - allocated MiB
 - resident MiB
 
+`stats()` 每次调用先刷新 jemalloc 的 stats epoch。刷新失败时继续读取（数值可能过期），并按边沿记录：第一次失败记 `WARN`，之后重复失败记 `DEBUG`，恢复后的第一次成功记 `INFO`；指标抓取频繁调用 `stats()`，所以持续故障只产生一条警告。
+
 如果只启用 `jemalloc` 而不启用 `jemalloc-stats`，`stats()` 返回 `(0.0, 0.0)`。这是刻意设计，避免在不需要 stats 的构建里强行依赖 jemalloc ctl。
 
 ## 接入边界

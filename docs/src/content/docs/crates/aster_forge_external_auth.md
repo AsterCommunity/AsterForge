@@ -288,6 +288,10 @@ Google 固定 `https://accounts.google.com` issuer；GitHub 和 QQ 固定各自�
 
 scope 与 allowed-domain 列表用集合去重，保留第一次出现的顺序与既有规范化语义。无效 provider-options JSON 的日志仅记录错误分类、行号和列号，不写入原始文档或可能包含输入值的解析错误文本。
 
+内置 driver 的每个 provider 步骤（OIDC discovery、token exchange、userinfo、GitHub emails、QQ openid）记一条 `DEBUG` 事件 `external auth provider step finished`：`provider_kind`、`step`（`ProviderStep::as_str`）、`outcome`，失败时再加 `error_kind`（`ProviderProblem::as_str`，非 provider 错误为错误变体名）、`status`（HTTP 状态码）和 `oauth2_error`（RFC 6749 错误码）。这些字段只来自 `ProviderFailure::step()` / `problem()`，从不读取 `raw()` 或 `reply()`。store 的决策同样只记 `DEBUG`：flow 步骤记 `operation`、`provider_id`、`outcome`（`started`、`consumed`、`offered`、`locked`、`closed`），关联、登录和解除关联记 `provider_id`（解除关联为 `identity_id`）、`account_id` 和 `outcome`，过期清理记 `deleted` 与 `limit`。
+
+`ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`、`ExternalIdentity` 与 `IdentitySubject` 的 `Debug` 隐藏 state、nonce、PKCE verifier、code、redirect URI、authorization URL、subject、email 与显示名，只显示这些值是否存在；client secret 的标记统一为 `<redacted>`。
+
 
 ## 产品 HTTP transport 注入
 

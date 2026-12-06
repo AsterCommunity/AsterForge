@@ -1113,6 +1113,50 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Log levels and DEBUG decision events in auth, external_auth, middleware, metrics and alloc
+  (breaking, #294)** — these crates follow the level policy of #294: what Forge returns is logged
+  at DEBUG at most, a WARN that a request, poll or tick can repeat is edge-triggered, and every
+  decision is one DEBUG event whose classifications come from `as_str()`. No event carries a
+  secret or personal value.
+  - Levels: the metrics scrape's saturated basic-auth budget is DEBUG (capacity, not a fault);
+    a missing `MetricsBasicAuth` registration warns once per worker, then DEBUG; the login
+    backoff's uncountable failure is DEBUG and its clock-before-epoch WARN fires once per
+    `LoginBackoff`; the unusable stored hash stays WARN. The OTLP export failure, the system
+    sampler's initialization and task failures and the jemalloc stats epoch refresh are
+    edge-triggered: the first failure of an outage is WARN, repeats are DEBUG, the first success
+    after it is INFO (`... recovered`).
+  - DEBUG decision events: `CredentialVerifier::verify` (`outcome`, `reason`, `needs_rehash`,
+    `retry_after_ms`, `error_kind`), `classify_refresh` and `RefreshTokenService` (`decision`,
+    `rejection`, `outcome`, `conflict`), verification token issue and check (`purpose`,
+    `token_kind`, `verdict`), cooldowns (`purpose`, `decision`, `retry_after_ms`), second-factor
+    checks (`operation`, `account_id`, `outcome`, `retry_after_ms`), the `delete_expired`
+    cleanups (`table`, `deleted`, `limit`); external auth provider steps (`provider_kind`, `step`,
+    `outcome`, `error_kind`, `status`, `oauth2_error`, from `ProviderFailure::step()` and
+    `problem()` only), flow store steps (`operation`, `provider_id`, `outcome`), link, sign-in and
+    unlink (`provider_id` or `identity_id`, `account_id`, `outcome`); rate-limit, CORS and CSRF
+    refusals (`reason`, `retry_after_ms`; never the key, IP, Origin or token) and the client IP
+    source at TRACE (`source`, never the address).
+  - New `as_str()` names: `RefreshDecision`, `RefreshRejection`, `CodeVerdict`,
+    `CooldownDecision`, `SecondFactorOutcome`, `CorsRejection`, `CsrfErrorKind`, `ProviderStep`
+    and `ProviderProblem`.
+  - The `request` span records `account_id = _` (was `user_id`), and its method and route are
+    evaluated inside the span macro: a disabled span no longer allocates them per request.
+  - `Debug` no longer prints secret or personal values: `ExternalAuthAuthorizationStart` (URL,
+    state, nonce, PKCE verifier), `ExternalAuthCallback` (code, nonce, PKCE verifier, redirect
+    URI), `ExternalAuthProfile` (subject, email, names), `ExternalIdentity` (snapshots),
+    `IdentitySubject`, `ClientContext` (IP, user agent) and `VerifiedCredential` (login
+    identifier) show only whether a value is present; external_auth's client secret marker is
+    `<redacted>` like the rest of Forge.
+  - `aster_forge_external_auth` depends on `aster_forge_logging` (`default-features = false`),
+    and `aster_forge_auth` depends on it unconditionally (it was optional behind `login-backoff`
+    and `mfa`).
+  - `aster_forge_logging::test_support::CapturedLogs` keeps a second, permanent dispatcher
+    registered: while it was the only one, `tracing-core` cached a callsite first hit on a test
+    thread that captured nothing as "never", and a parallel test's capture lost the event.
+  - Product adoption: record the authenticated account on the request span with
+    `record!(span, account_id = ..)` instead of `user_id`; update assertions on the `Debug`
+    output of the types above; a log query on the old WARN lines now finds one WARN per outage
+    and the DEBUG repeats.
 - **Every Forge crate logs through `aster_forge_logging` (breaking, #295)** — the L0 facade from
   #295's first part is now the only logging API in Forge; no crate but `aster_forge_logging`
   depends on `tracing`, `tracing-subscriber` or `log`.
