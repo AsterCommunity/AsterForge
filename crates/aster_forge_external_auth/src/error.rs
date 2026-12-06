@@ -112,6 +112,7 @@ impl ExternalAuthError {
     }
 
     /// A provider failure without a raw cause.
+    #[cfg(any(feature = "oauth2", feature = "oidc"))]
     pub(crate) const fn provider(step: ProviderStep, problem: ProviderProblem) -> Self {
         Self::Provider(ProviderFailure::new(step, problem))
     }

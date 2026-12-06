@@ -123,7 +123,7 @@ fn refusal<T: std::fmt::Debug>(result: Result<T>) -> (&'static str, Problem) {
 }
 
 #[test]
-fn refusals_name_the_field_and_the_rule_without_the_value() {
+fn text_refusals_name_the_field_and_the_rule() {
     assert_eq!(
         refusal(normalize_provider_key("x")),
         (
@@ -171,6 +171,10 @@ fn refusals_name_the_field_and_the_rule_without_the_value() {
         )),
         ("scopes", Problem::TooLong { max_bytes: 128 })
     );
+}
+
+#[test]
+fn url_and_path_refusals_name_the_field_and_the_rule() {
     assert_eq!(
         refusal(normalize_icon_url_input(
             Some("http://example.com/icon.svg".to_string()),
