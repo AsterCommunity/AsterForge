@@ -6,7 +6,8 @@ function), so the rule is a CI guard. Once a source file goes over the limit, it
 `#[cfg(test)] mod tests` moves to `x/tests.rs`; production code over the limit on its own is
 split into private submodules by responsibility, re-exported from the parent so public paths
 stay; an integration test file is split into submodules of the same target (`tests/foo.rs`
-declares `mod group;` in `tests/foo/group.rs`).
+declares `#[path = "foo/group.rs"] mod group;`: a test target's root resolves `mod group;` next to
+itself, not in `tests/foo/`).
 
 `EXCEPTIONS` holds the files that were over the limit when the guard came in, each with its
 line count then. The guard fails on a new file over the limit, an excepted file that grew past
@@ -89,8 +90,10 @@ EXCEPTIONS: dict[str, int] = {
 
 
 def line_count(text: str) -> int:
-    """The lines in a file, the last one counted with or without a final newline."""
-    return len(text.splitlines())
+    """The lines in a file as an editor numbers them: each LF ends one, and a last line without a
+    final LF counts too. Other characters `str.splitlines` would split at (form feed, NEL, ...) can
+    sit inside a Rust literal and start no line."""
+    return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
 
 
 def tracked_lengths(root: Path) -> dict[str, int]:

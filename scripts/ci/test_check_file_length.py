@@ -15,7 +15,17 @@ LIMIT = guard.LIMIT
 
 @pytest.mark.parametrize(
     ("text", "lines"),
-    [("", 0), ("a", 1), ("a\n", 1), ("a\nb", 2), ("a\nb\n", 2), ("\n\n", 2), ("a\r\nb\r\n", 2)],
+    [
+        ("", 0),
+        ("a", 1),
+        ("a\n", 1),
+        ("a\nb", 2),
+        ("a\nb\n", 2),
+        ("\n\n", 2),
+        ("a\r\nb\r\n", 2),
+        # Form feed, NEL and the Unicode separators inside a literal start no line.
+        ('let s = "a\x0cb\x85c\u2028d";\n', 1),
+    ],
 )
 def test_lines_are_counted_with_or_without_a_final_newline(text, lines):
     assert guard.line_count(text) == lines
