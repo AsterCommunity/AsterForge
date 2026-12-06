@@ -1045,6 +1045,11 @@ async fn a_product_secret_is_adopted(backend: Backend) {
         store.status(BOB).await.expect("status").totp_enabled_at,
         None
     );
+    assert_eq!(
+        count_rows(db, TOTP_TABLE, BOB).await,
+        0,
+        "an InvalidEntry is refused before the factor row's lock, so not even an empty row stays"
+    );
     database.cleanup().await;
 }
 
@@ -1052,7 +1057,8 @@ async fn a_product_secret_is_adopted(backend: Backend) {
 /// import (the latest step in its used-step records is the high-water mark) is rejected after
 /// it, and the next step's code is accepted. Without a mark the same code is accepted, which is
 /// why `None` needs the product's TOTP verification stopped for 90 s first. A mark after the
-/// current window is refused, with nothing written.
+/// current window is refused after the factor row's lock: rolled back, nothing stays; committed
+/// anyway, only the empty factor row the lock inserted stays, and no factor.
 async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let clock = TestClock::at(T0 + 7);
@@ -1104,6 +1110,18 @@ async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
     );
     let dave = AccountId::new(10);
     let after = TotpStep::new(current.get() + 2).expect("step");
+    let error = in_txn!(db, dave, |auth| store.adopt_totp_secret_in(
+        &auth,
+        FIXED,
+        enabled,
+        Some(after)
+    ))
+    .expect_err("after the window");
+    assert!(
+        matches!(error, MfaStoreError::AdoptedStepAfterTheWindow),
+        "{error:?}"
+    );
+    assert_eq!(count_rows(db, TOTP_TABLE, dave).await, 0, "rolled back");
     let error = committed!(db, dave, |auth| store.adopt_totp_secret_in(
         &auth,
         FIXED,
@@ -1112,18 +1130,22 @@ async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
     ))
     .expect_err("after the window");
     assert!(
-        matches!(
-            error,
-            MfaStoreError::InvalidEntry {
-                field: MfaField::AdoptedLastUsedStep,
-                problem: MfaFieldProblem::AfterTheWindow
-            }
-        ),
+        matches!(error, MfaStoreError::AdoptedStepAfterTheWindow),
         "{error:?}"
     );
     assert_eq!(
-        store.status(dave).await.expect("status").totp_enabled_at,
-        None
+        count_rows(db, TOTP_TABLE, dave).await,
+        1,
+        "committed anyway: the empty factor row the lock inserted"
+    );
+    assert_eq!(
+        store.status(dave).await.expect("status"),
+        MfaStatus {
+            totp_enabled_at: None,
+            totp_enrollment_staged: false,
+            recovery_codes_remaining: 0
+        },
+        "and no factor"
     );
     database.cleanup().await;
 }

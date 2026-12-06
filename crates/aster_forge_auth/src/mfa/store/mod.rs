@@ -90,8 +90,6 @@ pub enum MfaField {
     AdoptedSecret,
     /// When an adopted TOTP secret was enabled.
     AdoptedEnabledAt,
-    /// The latest step the product accepted for an adopted TOTP secret.
-    AdoptedLastUsedStep,
 }
 
 impl std::fmt::Display for MfaField {
@@ -102,7 +100,6 @@ impl std::fmt::Display for MfaField {
             Self::RecoveryCodeCount => "recovery code count",
             Self::AdoptedSecret => "adopted TOTP secret",
             Self::AdoptedEnabledAt => "adopted TOTP enabled-at time",
-            Self::AdoptedLastUsedStep => "adopted TOTP last used step",
         })
     }
 }
@@ -125,9 +122,6 @@ pub enum MfaFieldProblem {
     /// 1000-01-01T00:00:00Z to
     /// [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE) (9999-12-31T23:59:59.499999Z).
     Timestamp(TimestampProblem),
-    /// The TOTP step lies after the latest step a code can be accepted for now (the current
-    /// step plus [`super::TOTP_SKEW_STEPS`]).
-    AfterTheWindow,
     /// The number is outside the allowed range.
     OutOfRange {
         /// The smallest allowed value.
@@ -145,9 +139,6 @@ impl std::fmt::Display for MfaFieldProblem {
             Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
             Self::OutOfRange { min, max } => write!(formatter, "must be between {min} and {max}"),
             Self::Timestamp(problem) => std::fmt::Display::fmt(problem, formatter),
-            Self::AfterTheWindow => {
-                formatter.write_str("must not lie after the current TOTP acceptance window")
-            }
         }
     }
 }
@@ -177,6 +168,17 @@ pub enum MfaStoreError {
     /// second); or a timestamp derived from it (an enrolment's expiry) would pass that.
     #[error("the clock is outside the range MFA can use")]
     Clock,
+    /// The `last_used_step` given to [`MfaStore::adopt_totp_secret_in`] lies after the latest
+    /// step a code can be accepted for now (the current step plus [`super::TOTP_SKEW_STEPS`]):
+    /// it would block every code until then.
+    ///
+    /// Unlike [`Self::InvalidEntry`], this refusal comes after a write: "now" is read under the
+    /// factor row's lock (D1, #286), and taking that lock inserts an empty factor row (no
+    /// secret, no enrolment: no factor) when the account had none. Return it from the
+    /// `with_auth_transaction` callback so the transaction rolls back; committed anyway, the
+    /// account keeps that empty row, and still no factor.
+    #[error("the adopted TOTP last used step lies after the current acceptance window")]
+    AdoptedStepAfterTheWindow,
     /// The second-factor budget gave no decision; nothing was verified.
     #[error("the second-factor budget gave no decision")]
     Budget(#[source] SecondFactorBudgetError),
@@ -764,10 +766,11 @@ impl MfaStore {
     /// [`super::MIN_TOTP_SECRET_BYTES`]`..=`[`super::MAX_TOTP_SECRET_BYTES`], an `enabled_at`
     /// the shared check refuses ([`MfaFieldProblem::Timestamp`]: a leap second, or outside
     /// 1000-01-01T00:00:00Z to [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE);
-    /// finer digits than microseconds are truncated) or a `last_used_step` after the current window
-    /// ([`MfaFieldProblem::AfterTheWindow`]: it would block every code until then) (nothing
-    /// changed), [`MfaStoreError::Clock`], [`MfaStoreError::Sealing`] and
-    /// [`MfaStoreError::Database`].
+    /// finer digits than microseconds are truncated) (nothing changed);
+    /// [`MfaStoreError::AdoptedStepAfterTheWindow`] for a `last_used_step` after the current
+    /// window, [`MfaStoreError::Clock`], [`MfaStoreError::Sealing`] and
+    /// [`MfaStoreError::Database`], each after the factor row's lock may have inserted an empty
+    /// factor row: return the error so the transaction rolls back.
     pub async fn adopt_totp_secret_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
@@ -793,10 +796,7 @@ impl MfaStore {
         if last_used_step.is_some_and(|step| {
             step.get() > (now.unix / super::totp::TOTP_STEP_SECONDS) + super::totp::TOTP_SKEW_STEPS
         }) {
-            return Err(MfaStoreError::InvalidEntry {
-                field: MfaField::AdoptedLastUsedStep,
-                problem: MfaFieldProblem::AfterTheWindow,
-            });
+            return Err(MfaStoreError::AdoptedStepAfterTheWindow);
         }
         let envelope = self.seal(account, Slot::Active, &secret)?;
         totp_factor::ActiveModel {

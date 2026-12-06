@@ -1051,7 +1051,12 @@ cutover: stop old instances before the new one migrates. (#139)
     enrolment (no factor row yet) read the clock before inserting the row. MFA writes that need
     the time and find no factor row now lock an empty one (no secret, no enrolment), so an account
     that only ever had recovery codes has one, and `MfaRemoval::totp_factor` reports whether a
-    secret or a staged enrolment was removed.
+    secret or a staged enrolment was removed. For the same reason `adopt_totp_secret_in` refuses
+    a `last_used_step` after the current window with the new
+    `MfaStoreError::AdoptedStepAfterTheWindow`, returned after that lock (roll back; committed
+    anyway, only the empty row stays), instead of `InvalidEntry { AdoptedLastUsedStep,
+    AfterTheWindow }`; `MfaField::AdoptedLastUsedStep` and `MfaFieldProblem::AfterTheWindow` are
+    removed, and `InvalidEntry` still means nothing was written.
   - Migration for products: start stores from the `ForgeReady` as before (add
     `.with_clock(clock)` where tests inject one), and drop the clock argument from the calls
     above; repository code that called `one_for_update` / `all_for_update` on a generic
