@@ -1218,7 +1218,7 @@ mod tests {
         assert!(
             source
                 .as_deref()
-                .is_some_and(|source| source.contains("must not already include userinfo")),
+                .is_some_and(|source| source.contains("must not include userinfo")),
             "{source:?}"
         );
         for text in [error.to_string(), format!("{error:?}")] {

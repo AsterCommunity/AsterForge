@@ -266,7 +266,7 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
                 Some("user".into()),
                 None,
             ),
-            "must not already include userinfo",
+            "must not include userinfo",
         ),
     ] {
         assert!(config.validate().is_err());

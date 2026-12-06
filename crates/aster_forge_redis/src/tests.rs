@@ -158,9 +158,7 @@ fn errors_and_debug_never_show_the_url_or_credentials() {
         .and_then(|source| source.downcast_ref::<aster_forge_utils::UtilsError>())
         .expect("the utils refusal is the source");
     assert!(
-        source
-            .to_string()
-            .contains("must not already include userinfo"),
+        source.to_string().contains("must not include userinfo"),
         "{source}"
     );
     let text = format!("{error} {error:?} {source}");
