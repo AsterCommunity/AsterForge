@@ -33,12 +33,14 @@ extern crate self as aster_forge_config;
 /// Configuration section validation contract.
 ///
 /// A Forge config type gets its implementation from the `aster_forge_config` feature named after
-/// its crate: `aster_forge_db::DatabaseConfigInput` needs `db`.
+/// its crate: `aster_forge_db::DatabaseConfigInput` needs `db`, `aster_forge_logging::LoggingConfig`
+/// needs `logging`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a validated configuration section",
     label = "this field's type does not implement `ValidatableConfig`",
     note = "a Forge config type is validated through the matching `aster_forge_config` feature: \
-            `aster_forge_db::DatabaseConfigInput` needs `aster_forge_config/db`",
+            `aster_forge_db::DatabaseConfigInput` needs `aster_forge_config/db`, \
+            `aster_forge_logging::LoggingConfig` needs `aster_forge_config/logging`",
     note = "a product's own section implements `aster_forge_config::ValidatableConfig` itself, \
             returning `Ok(())` when it has no rules"
 )]
@@ -107,6 +109,28 @@ where
     doc = "struct Root { database: aster_forge_db::DatabaseConfigInput }",
     doc = "```"
 )]
+#[cfg_attr(
+    not(feature = "logging"),
+    doc = "",
+    doc = "Without the `logging` feature, `aster_forge_logging::LoggingConfig` is not a section \\
+           either:",
+    doc = "",
+    doc = "```compile_fail,E0277",
+    doc = "#[derive(aster_forge_config::ValidateConfig)]",
+    doc = "struct Root { logging: aster_forge_logging::LoggingConfig }",
+    doc = "```"
+)]
+#[cfg_attr(
+    feature = "logging",
+    doc = "",
+    doc = "With the `logging` feature, `aster_forge_logging::LoggingConfig` is a section (without \\
+           it the same root does not compile; the paired `compile_fail` doctest):",
+    doc = "",
+    doc = "```",
+    doc = "#[derive(aster_forge_config::ValidateConfig)]",
+    doc = "struct Root { logging: aster_forge_logging::LoggingConfig }",
+    doc = "```"
+)]
 pub use aster_forge_config_macros::ValidateConfig;
 
 pub mod avatar;
@@ -115,6 +139,8 @@ mod database;
 mod error;
 #[cfg(feature = "generated-secrets")]
 pub mod generated_secrets;
+#[cfg(feature = "logging")]
+mod logging;
 #[cfg(feature = "migrations")]
 mod migrations;
 mod notification;

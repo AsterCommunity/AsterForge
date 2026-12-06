@@ -82,6 +82,8 @@ aster_forge_db_migration = { path = "crates/aster_forge_db_migration", version =
 aster_forge_events = { path = "crates/aster_forge_events", version = "=0.1.0-alpha.4" }
 # No TLS through the workspace: only a product (or a test that acts as one) chooses a backend.
 aster_forge_http = { path = "crates/aster_forge_http", version = "=0.1.0-alpha.4", default-features = false }
+# No output through the workspace: only a product selects logging outputs (#295).
+aster_forge_logging = { path = "crates/aster_forge_logging", version = "=0.1.0-alpha.3", default-features = false }
 aster_forge_metrics = { path = "crates/aster_forge_metrics", version = "=0.1.0-alpha.6", default-features = false }
 aster_forge_observability = { path = "crates/aster_forge_observability", version = "=0.1.0-alpha.6", default-features = false }
 aster_forge_runtime = { path = "crates/aster_forge_runtime", version = "=0.1.0-alpha.5" }
@@ -93,6 +95,7 @@ aster_forge_utils = { path = "crates/aster_forge_utils", version = "=0.1.0-alpha
 aster_forge_validation = { path = "crates/aster_forge_validation", version = "=0.1.0-alpha.2" }
 aster_forge_xml = { path = "crates/aster_forge_xml", version = "=0.1.0-alpha.4" }
 libc = { version = "0.2" }
+log = { version = "0.4.35", features = ["std"] }
 proptest = { version = "1.12.0" }
 roxmltree = { version = "0.21.2" }
 unicode-normalization = { version = "0.1" }
@@ -138,6 +141,7 @@ md-5 = "0.11"
 moka = { version = "0.12.16", features = ["future"] }
 parking_lot = "0.13"
 percent-encoding = "2.3"
+pin-project-lite = "0.2.18"
 process-wrap = { version = "11.0.0", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
 proc-macro2 = "1"
 proc-macro-crate = "3.5.0"
@@ -174,7 +178,10 @@ tokio-util = "0.7"
 tower = "0.5"
 tracing = { version = "0.1.44", default-features = false }
 tracing-appender = "0.2"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+tracing-log = { version = "0.2", default-features = false, features = ["std", "log-tracer"] }
+# No features through the workspace: `aster_forge_logging` builds a `log`-only output without
+# `fmt`, so each crate names the features it uses.
+tracing-subscriber = { version = "0.3", default-features = false }
 tikv-jemalloc-ctl = "0.7"
 utoipa = { version = "6.0.0", features = ["chrono", "repr"] }
 url = "2"

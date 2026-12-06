@@ -1,0 +1,269 @@
+//! The builder that installs logging once per process.
+
+use std::path::PathBuf;
+
+use tracing_subscriber::Registry;
+use tracing_subscriber::layer::SubscriberExt as _;
+
+use crate::filter::{Filter, RustLogError};
+use crate::output::BoxedLayer;
+#[cfg(feature = "log")]
+use crate::output::log::{LogForward, LogTarget, Sink};
+use crate::{LevelFilter, LoggingConfig, LoggingConfigError, OutputConfig};
+
+/// Installs logging from a [`LoggingConfig`]: one level filter, one layer per output, and the
+/// bridge that brings `log`-only crates onto the same events.
+///
+/// ```no_run
+/// let config = aster_forge_logging::LoggingConfig::default();
+/// let _logging = aster_forge_logging::Logging::from_config(&config).init()?;
+/// // Keep `_logging` alive until shutdown: dropping it flushes and stops the writers.
+/// # Ok::<(), aster_forge_logging::LoggingInitError>(())
+/// ```
+///
+/// Everything that would leave the process logging differently from what was configured refuses
+/// to start ([`LoggingInitError`]): an invalid section, an invalid `RUST_LOG`, a file that cannot
+/// be opened, and a global subscriber or `log` logger installed by someone else. A valid
+/// `RUST_LOG` replaces `level` and `targets`, and logging says so once at INFO after start.
+#[must_use = "nothing is installed until `init` is called"]
+pub struct Logging<'config> {
+    config: &'config LoggingConfig,
+    #[cfg(feature = "log")]
+    log_target: Option<LogTarget>,
+}
+
+/// Keeps the outputs running: the non-blocking writers stop and the `log` target is flushed when
+/// this drops. Hold it until the process exits.
+#[must_use = "dropping the guard stops the log writers"]
+pub struct LoggingGuard {
+    #[cfg(feature = "fmt")]
+    // Held for their Drop, which flushes and stops the writers.
+    writers: Vec<tracing_appender::non_blocking::WorkerGuard>,
+    #[cfg(feature = "log")]
+    log_sink: Option<Sink>,
+}
+
+impl std::fmt::Debug for LoggingGuard {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LoggingGuard")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for LoggingGuard {
+    fn drop(&mut self) {
+        #[cfg(feature = "log")]
+        if let Some(sink) = &self.log_sink {
+            sink.flush();
+        }
+    }
+}
+
+/// Logging could not start. Each variant is a startup failure: the service should not run.
+#[derive(Debug, thiserror::Error)]
+pub enum LoggingInitError {
+    /// The `[logging]` section breaks a rule.
+    #[error(transparent)]
+    Config(#[from] LoggingConfigError),
+    /// `RUST_LOG` is set but invalid.
+    #[error(transparent)]
+    RustLog(#[from] RustLogError),
+    /// A file output cannot be created or opened.
+    #[error("cannot open log file `{}`: {source}", path.display())]
+    File {
+        /// The configured path.
+        path: PathBuf,
+        /// Why.
+        #[source]
+        source: std::io::Error,
+    },
+    /// A global `tracing` subscriber is already installed.
+    #[error(
+        "a global tracing subscriber is already installed; initialize aster_forge_logging once, \
+         before anything else installs one"
+    )]
+    SubscriberInstalled,
+    /// A global `log` logger is already installed, so `log`-only crates cannot be bridged.
+    #[error(
+        "a global `log` logger is already installed, so log-only crates cannot be bridged; \
+         initialize aster_forge_logging first, or, to log through that logger, configure a `log` \
+         output with `LogTarget::Installed`"
+    )]
+    LogLoggerInstalled,
+    /// `LogTarget::Installed` was given, but no global `log` logger is installed.
+    #[cfg(feature = "log")]
+    #[error(
+        "`LogTarget::Installed` needs the product's `log` logger installed first (`fast_log::init`, \
+         `log::set_logger`), but none is"
+    )]
+    LogLoggerMissing,
+    /// The section has a `log` output but [`Logging::log_target`] was not called.
+    #[cfg(feature = "log")]
+    #[error(
+        "logging.outputs has a `log` output, but no `LogTarget` was given to Logging::log_target"
+    )]
+    LogTargetMissing,
+    /// [`Logging::log_target`] was called but the section has no `log` output.
+    #[cfg(feature = "log")]
+    #[error("a `LogTarget` was given, but logging.outputs has no `log` output to send to it")]
+    LogTargetUnused,
+}
+
+impl<'config> Logging<'config> {
+    /// Starts from `config`; [`init`](Self::init) validates it.
+    pub fn from_config(config: &'config LoggingConfig) -> Self {
+        Self {
+            config,
+            #[cfg(feature = "log")]
+            log_target: None,
+        }
+    }
+
+    /// Where the `log` output sends records; required exactly when the section has a `log`
+    /// output.
+    #[cfg(feature = "log")]
+    pub fn log_target(mut self, target: LogTarget) -> Self {
+        self.log_target = Some(target);
+        self
+    }
+
+    /// Validates the section, resolves the filter, opens every output and installs them as the
+    /// process's global subscriber.
+    ///
+    /// # Errors
+    /// Returns a [`LoggingInitError`] and installs no subscriber when the section is invalid,
+    /// `RUST_LOG` is invalid, an output cannot be opened, or a global subscriber or `log` logger
+    /// is already installed.
+    pub fn init(self) -> Result<LoggingGuard, LoggingInitError> {
+        self.init_with_rust_log(std::env::var_os("RUST_LOG"))
+    }
+
+    fn init_with_rust_log(
+        self,
+        rust_log: Option<std::ffi::OsString>,
+    ) -> Result<LoggingGuard, LoggingInitError> {
+        self.config.validate()?;
+        let (filter, rust_log) = Filter::resolve(self.config, rust_log)?;
+
+        let mut outputs = Outputs {
+            layers: Vec::with_capacity(self.config.outputs.len()),
+            guard: LoggingGuard {
+                #[cfg(feature = "fmt")]
+                writers: Vec::new(),
+                #[cfg(feature = "log")]
+                log_sink: None,
+            },
+            #[cfg(feature = "log")]
+            log_target: self.log_target,
+        };
+        for output in &self.config.outputs {
+            outputs.add(output)?;
+        }
+        #[cfg(feature = "log")]
+        if outputs.log_target.is_some() {
+            return Err(LoggingInitError::LogTargetUnused);
+        }
+        let Outputs { layers, guard, .. } = outputs;
+
+        install_log_bridge(&guard, filter.max_level())?;
+        let subscriber = Registry::default().with(filter.to_targets()).with(layers);
+        tracing::subscriber::set_global_default(subscriber)
+            .map_err(|_| LoggingInitError::SubscriberInstalled)?;
+        if let Some(rust_log) = rust_log {
+            crate::info!(
+                rust_log = %rust_log,
+                "RUST_LOG replaces logging.level and logging.targets"
+            );
+        }
+        Ok(guard)
+    }
+}
+
+/// The layers and writer guards built so far, one per configured output.
+struct Outputs {
+    layers: Vec<BoxedLayer>,
+    guard: LoggingGuard,
+    #[cfg(feature = "log")]
+    log_target: Option<LogTarget>,
+}
+
+impl Outputs {
+    /// Builds `output`. Validation refused every output this build did not compile; the
+    /// fallback arm repeats that refusal rather than skipping one.
+    #[cfg_attr(
+        not(any(feature = "fmt", feature = "log")),
+        expect(clippy::unused_self, reason = "every output arm is compiled out")
+    )]
+    fn add(&mut self, output: &OutputConfig) -> Result<(), LoggingInitError> {
+        match output {
+            #[cfg(feature = "fmt")]
+            OutputConfig::Console { format } => {
+                let (layer, writer) = crate::output::fmt::console(*format);
+                self.layers.push(layer);
+                self.guard.writers.push(writer);
+                Ok(())
+            }
+            #[cfg(feature = "fmt")]
+            OutputConfig::File {
+                path,
+                format,
+                rotation,
+                retention,
+            } => {
+                let (layer, writer) =
+                    crate::output::fmt::file(path, *format, *rotation, *retention)?;
+                self.layers.push(layer);
+                self.guard.writers.push(writer);
+                Ok(())
+            }
+            #[cfg(feature = "log")]
+            OutputConfig::Log => {
+                let target = self
+                    .log_target
+                    .take()
+                    .ok_or(LoggingInitError::LogTargetMissing)?;
+                let sink = Sink::new(target);
+                self.layers.push(Box::new(LogForward::new(sink.clone())));
+                self.guard.log_sink = Some(sink);
+                Ok(())
+            }
+            #[cfg(not(all(feature = "fmt", feature = "log")))]
+            output => Err(LoggingConfigError::OutputNotCompiled {
+                output: output.kind(),
+                feature: output.feature(),
+            }
+            .into()),
+        }
+    }
+}
+
+/// Installs `tracing-log` as the global `log` logger, so `log`-only crates reach the same
+/// filter and outputs; with [`LogTarget::Installed`], checks the product's logger is there
+/// instead. Runs before the subscriber is installed, so a failure leaves no subscriber behind.
+fn install_log_bridge(
+    guard: &LoggingGuard,
+    max_level: LevelFilter,
+) -> Result<(), LoggingInitError> {
+    #[cfg(feature = "log")]
+    if matches!(guard.log_sink, Some(Sink::Installed)) {
+        // The product's logger receives `log` records directly; logging only checks it is there.
+        // Installing the bridge succeeds only when no logger was installed.
+        return match tracing_log::LogTracer::builder()
+            .with_max_level(LevelFilter::Off.to_log())
+            .init()
+        {
+            Ok(()) => Err(LoggingInitError::LogLoggerMissing),
+            Err(_) => Ok(()),
+        };
+    }
+    #[cfg(not(feature = "log"))]
+    let _ = guard;
+    tracing_log::LogTracer::builder()
+        .with_max_level(max_level.to_log())
+        .init()
+        .map_err(|_| LoggingInitError::LogLoggerInstalled)
+}
+
+#[cfg(test)]
+mod tests;

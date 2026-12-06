@@ -1,0 +1,192 @@
+//! The fmt output's files: naming, directories, retention and failures.
+
+use std::path::{Path, PathBuf};
+
+use tracing_subscriber::Registry;
+use tracing_subscriber::layer::SubscriberExt as _;
+
+use super::file;
+use crate::filter::Filter;
+use crate::{LogFormat, LoggingConfig, LoggingInitError, Retention, Rotation};
+
+/// A fresh directory under the system temp dir, removed on drop.
+pub(crate) struct TempDir(PathBuf);
+
+impl TempDir {
+    pub(crate) fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "aster-forge-logging-{name}-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+        ));
+        std::fs::create_dir_all(&path).expect("temp dir");
+        Self(path)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn file_names(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(directory)
+        .expect("readable directory")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// Writes one INFO event through a file output and returns the file's contents.
+fn write_one(path: &Path, format: LogFormat, rotation: Rotation) -> String {
+    let (layer, guard) = file(path, format, rotation, None).expect("file output");
+    let subscriber = Registry::default()
+        .with(Filter::from_config(&LoggingConfig::default()).to_targets())
+        .with(vec![layer]);
+    tracing::subscriber::with_default(subscriber, || {
+        crate::info!(attempt = 2_u32, "written to the file");
+        crate::debug!("filtered out at info");
+    });
+    drop(guard);
+    let directory = path.parent().expect("parent");
+    let names = file_names(directory);
+    assert_eq!(names.len(), 1, "{names:?}");
+    std::fs::read_to_string(directory.join(&names[0])).expect("log file")
+}
+
+/// `rotation = "never"` appends to exactly the configured file, creating missing directories.
+#[test]
+fn never_writes_the_exact_path_in_a_created_directory() {
+    let temp = TempDir::new("never");
+    let path = temp.path().join("nested").join("service.log");
+    let text = write_one(&path, LogFormat::Text, Rotation::Never);
+    assert!(path.exists());
+    assert!(
+        text.contains("written to the file") && text.contains("attempt=2"),
+        "{text}"
+    );
+    assert!(!text.contains("filtered out"), "{text}");
+    assert!(!text.contains('\u{1b}'), "no colours in files: {text}");
+
+    // A second output on the same file appends.
+    let again = write_one(&path, LogFormat::Text, Rotation::Never);
+    assert_eq!(again.matches("written to the file").count(), 2);
+}
+
+/// Rotation puts the date between stem and extension; a name without an extension gets it at the
+/// end.
+#[test]
+fn rotation_names_files_by_date() {
+    let temp = TempDir::new("daily");
+    let text = write_one(
+        &temp.path().join("aster.log"),
+        LogFormat::Text,
+        Rotation::Daily,
+    );
+    assert!(text.contains("written to the file"));
+    let name = &file_names(temp.path())[0];
+    assert!(
+        name.starts_with("aster.")
+            && Path::new(name)
+                .extension()
+                .is_some_and(|extension| extension == "log")
+            && name.len() == "aster.2026-12-06.log".len(),
+        "{name}"
+    );
+
+    let temp = TempDir::new("hourly");
+    write_one(
+        &temp.path().join("aster"),
+        LogFormat::Text,
+        Rotation::Hourly,
+    );
+    let name = &file_names(temp.path())[0];
+    assert!(
+        name.starts_with("aster.") && name.len() == "aster.2026-12-06-13".len(),
+        "{name}"
+    );
+}
+
+/// JSON lines are parseable objects with the message and fields.
+#[test]
+fn json_lines_parse() {
+    let temp = TempDir::new("json");
+    let text = write_one(
+        &temp.path().join("aster.log"),
+        LogFormat::Json,
+        Rotation::Never,
+    );
+    let line: serde_json::Value =
+        serde_json::from_str(text.lines().next().expect("one line")).expect("JSON line");
+    assert_eq!(line["level"], "INFO");
+    assert_eq!(line["fields"]["message"], "written to the file");
+    assert_eq!(line["fields"]["attempt"], 2);
+}
+
+/// Retention keeps the newest N rotated files and deletes only this output's own files.
+#[test]
+fn retention_prunes_only_this_outputs_old_files() {
+    let temp = TempDir::new("retention");
+    for old in [
+        "aster.2020-01-01.log",
+        "aster.2020-01-02.log",
+        "aster.2020-01-03.log",
+    ] {
+        std::fs::write(temp.path().join(old), "old\n").expect("old file");
+    }
+    std::fs::write(temp.path().join("unrelated.txt"), "keep\n").expect("neighbour");
+    std::fs::write(temp.path().join("aster.notes"), "keep\n").expect("neighbour");
+    let retention = Retention::Files(std::num::NonZeroU32::new(2).expect("positive"));
+    let (layer, guard) = file(
+        &temp.path().join("aster.log"),
+        LogFormat::Text,
+        Rotation::Daily,
+        Some(retention),
+    )
+    .expect("file output");
+    drop((layer, guard));
+    let names = file_names(temp.path());
+    assert!(names.contains(&"unrelated.txt".to_owned()), "{names:?}");
+    assert!(names.contains(&"aster.notes".to_owned()), "{names:?}");
+    let kept: Vec<_> = names
+        .iter()
+        .filter(|name| {
+            name.starts_with("aster.")
+                && Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension == "log")
+        })
+        .collect();
+    // The new file plus the newest old one.
+    assert_eq!(kept.len(), 2, "{names:?}");
+}
+
+/// A file that cannot be created is an error naming the path, for both rotation modes.
+#[test]
+fn an_unopenable_file_is_an_error() {
+    let temp = TempDir::new("unopenable");
+    let blocker = temp.path().join("not-a-directory");
+    std::fs::write(&blocker, "file").expect("blocker");
+    for rotation in [Rotation::Never, Rotation::Daily] {
+        let path = blocker.join("aster.log");
+        match file(&path, LogFormat::Text, rotation, None) {
+            Err(LoggingInitError::File { path: reported, .. }) => assert_eq!(reported, path),
+            Err(other) => panic!("expected a file error, got {other:?}"),
+            Ok(_) => panic!("a path under a file cannot be opened"),
+        }
+    }
+}
