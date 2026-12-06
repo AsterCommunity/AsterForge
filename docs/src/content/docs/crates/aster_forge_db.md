@@ -72,8 +72,8 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 
 ### 测试专用 feature 与 release 构建
 
-`test-support`（`database-container-tests` 也会隐式开启它）把活的 `pause_point!`、`interleave` 场景 API 和
-`fail_commit` 提交失败注入编进二进制，只能在 `[dev-dependencies]` 里开启。若产品在普通 `[dependencies]` 里开启，
+`test-support`（`database-container-tests` 也会隐式开启它）把活的 `pause_point!`、`interleave` 场景 API、
+`fail_commit` 提交失败注入和锁等待探针 `lock_wait`（见「测试要求」）编进二进制，只能在 `[dev-dependencies]` 里开启。若产品在普通 `[dependencies]` 里开启，
 Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `aster_forge_db` 的 `build.rs` 直接拒绝构建：
 
 - **检测条件**：feature 开启（`CARGO_FEATURE_TEST_SUPPORT`）**且** Cargo 的 `PROFILE` 为 `release`。`PROFILE`
@@ -229,7 +229,13 @@ db_handles.close().await?;
 - `LockTimeout`：MySQL `1205`、PostgreSQL SQLSTATE `55P03`、SQLite `BUSY`(5)/`LOCKED`(6)
   家族（按扩展结果码低字节匹配，覆盖 `BUSY_SNAPSHOT` 等扩展码）；
 - `UniqueConstraint`：SQLx `ErrorKind::UniqueViolation`；
-- `ForeignKeyConstraint`：SQLx `ErrorKind::ForeignKeyViolation`。
+- `ForeignKeyConstraint`：SQLx `ErrorKind::ForeignKeyViolation`；
+- `ConnectionLost`（#288）：连接断了。SQLx 的 I/O 错误按 `std::io::Error::kind()` 判断（`UnexpectedEof`、
+  `ConnectionReset`、`ConnectionAborted`、`BrokenPipe`、`NotConnected`，不看消息文本），以及服务器结束会话：
+  PostgreSQL SQLSTATE `57P01`（`admin_shutdown`，如 `pg_terminate_backend`）/`57P02`/`57P03`，MySQL `1053`
+  （服务器关闭中）和 `4031`（超过 `wait_timeout` 被断开）。每个 MySQL 错误号都由 `tests/connection_lost.rs`
+  （测试集 `connection-lost`）真实触发，没触发过的错误号不加；PostgreSQL 的 `57P01` 也在那里触发，`57P02`/`57P03`
+  按 SQLSTATE 定义归类。
 
 分类读取驱动提供的错误号、SQLSTATE 或 SQLx 的跨后端 `ErrorKind`，不匹配本地化的错误文本。`DbErr::sql_err()`
 只覆盖常见唯一键和外键约束；deadlock 等其他错误仍应通过 `RuntimeErr::SqlxError`
@@ -239,7 +245,16 @@ db_handles.close().await?;
 
 所有重试层的可重试判断都从 `database_error_kind` 派生，任何一层都不读取错误消息文本：
 
-- 连接获取失败（`ConnectionAcquire`/`Conn`）始终可重试——语句还没执行，重放不会重复。
+- 连接获取失败（`ConnectionAcquire`/`Conn`）始终可重试——语句还没执行，重放不会重复。`DbError::from` 把
+  `DbErr::Conn` 和 `DbErr::ConnectionAcquire` 映射为 `DbError::DatabaseConnection`（`is_retryable()` 为真），
+  `transaction::begin`/`rollback` 也一样，两层判断一致。
+- `ConnectionLost` 不可重试（不在 `is_transient_locking()` 里，`DbError::is_retryable()` 也不算）：连接断在
+  语句中途时，语句可能已经执行，`with_retry` 重放 autocommit 的非幂等写入会写两次。写入幂等的调用方自己决定
+  重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）把它归为 `Retryable`。`COMMIT` 已经发出
+  后连接断开，两种后端都是结果未知：`CommitOutcomeUnknown { kind: Some(ConnectionLost) }`（MySQL 上实测），
+  服务器可能已经提交，调用方不能按已回滚处理。只有一种情况是已知失败：PostgreSQL 上 `transaction::commit`
+  发出 `COMMIT` 前先探测事务是否已中止，会话在此之前已被结束时探测就失败，`COMMIT` 没有发出，返回
+  `DatabaseOperationClassified { kind: ConnectionLost }`（`pg_terminate_backend` 后实测）。
 - 语句执行失败只在分类为 `Deadlock`/`SerializationFailure`/`LockTimeout` 时可重试
   （`DatabaseErrorKind::is_transient_locking()`）。
 - 未分类错误不可重试：没有驱动证据证明操作以可安全重放的方式失败，应立刻让调用方看到
@@ -853,7 +868,10 @@ let others = OtherDbStore::connect(&ready)?;
   URL 保留字符，并同时断言连接错误和 debug 输出不泄露 secret。
 - 产品 repository 要覆盖 token fence、状态转换和并发保护。
 - 错误分类至少覆盖 MySQL `1213`/`1205`、PostgreSQL `40P01`/`40001`/`55P03`、SQLite
-  `BUSY`/`LOCKED` 家族（含扩展结果码）、unique/FK 约束和非驱动/普通业务错误不误判。
+  `BUSY`/`LOCKED` 家族（含扩展结果码）、unique/FK 约束和非驱动/普通业务错误不误判；`ConnectionLost` 的 I/O
+  错误种类、`57P01`–`57P03`、`1053`/`4031` 在单元测试里覆盖，真实断连（`pg_terminate_backend`、
+  `KILL CONNECTION`、`wait_timeout`、对一次性 MySQL 容器执行 `SHUTDOWN`）在 `tests/connection_lost.rs`
+  （测试集 `connection-lost`）里断言下一条语句和随后的提交。
 - 事务重试测试要验证每次重试都会重新 begin，回调失败会 rollback，达到上限后返回最后一个
   数据库错误，并且非数据库错误不会进入重试。
 - shutdown 测试要确认 `DbHandles::close()` 被调用或错误被记录。
@@ -867,6 +885,25 @@ let others = OtherDbStore::connect(&ready)?;
 - 锁见证在三种后端上由 `tests/lock_witness.rs`（集合 `lock-witness`）验证：被占用的主键和次级唯一键都返回 `None` 且事务
   继续，给定主键和生成主键的表都覆盖（MySQL 的 `CLIENT_FOUND_ROWS` 陷阱），未提交的插入、ensure 的行和加锁读到的行都让
   另一个事务等到锁超时。
+- 锁等待测试只用 `lock_wait`（`test-support`，#270），不要自己写探针：
+  - 竞争者用**只有一个连接的连接池**，在竞争开始前取 `Session::of`（`SQLite` 返回 `None`），再用
+    `wait_for_lock_waiter(observer, &[session], &mut contender, what)` 等到服务器显示它在等锁；多个竞争者各用一个
+    连接池、一起等。`Session::of` 和 `short_lock_waits` 拒绝多连接的池。竞争者是 future 本身或它的
+    `JoinHandle`；`Scenario` 任务用 `tokio::spawn(task.join())` 包一层。竞争者先结束、或 30 秒内没等锁时
+    panic，消息带 5 秒时和失败时的 `LockEvidence`（等待关系、锁、会话列表，MySQL 还有 `SHOW ENGINE INNODB
+    STATUS` 的事务段）。
+  - MySQL 上只读 `performance_schema.data_lock_waits`（行锁）和状态为 `PENDING` 的 `metadata_locks`
+    （`LOCK TABLES`、DDL），经 `threads.PROCESSLIST_ID` 关联；不读 `information_schema.innodb_trx` 或
+    `sys.innodb_lock_waits`：它们背后的缓存只有距上次读取超过 100 ms 才刷新，20 ms 一次的轮询会一直看到第一次
+    的快照，错过之后才开始的等待。`scripts/ci/check-lock-wait-views.py` 拒绝在模块之外的 `.rs` 文件里出现这些视图。
+    实测（MySQL 8.4 / PG 16，20 ms 轮询，竞争者在轮询开始后 0/300/600 ms 才开始等）：`data_lock_waits` 第
+    27/326/621 ms 看到，`innodb_trx` 和 `sys.innodb_lock_waits` 一直看不到；`metadata_locks` 看到 `LOCK TABLES`
+    的等待（27/330/609 ms），PostgreSQL `pg_stat_activity` 看到行锁（5/332/615 ms）和表锁（30/330/623 ms）。
+  - 需要竞争者快速失败时用 `short_lock_waits`（SQLite `busy_timeout` 50 ms，PostgreSQL `lock_timeout` 50 ms，
+    MySQL 同时设 `innodb_lock_wait_timeout` 和 `lock_wait_timeout` 为 1 秒，分别管行锁和元数据锁）加
+    `assert_contends`（必须是可重试的 `LockTimeout`，成功也算失败）。SQLite 在 `BEGIN IMMEDIATE` 处竞争，用
+    这一对断言。事务级的 `SET LOCAL` 留在测试里。
+  - `tests/lock_wait.rs`（测试集 `lock-wait`）在 PostgreSQL/MySQL 上验证探针，SQLite 部分在模块单元测试里。
 - 领域 store 的 D1 交错测试用 `clock::LockAwareClock`（`test-support`）：锁被另一个事务持有时读到 `while_held`、释放后读到
   `after`，并统计释放前的读取次数；store 应在锁之后读，所以释放前读取为 0、记录的是 `after`。
 

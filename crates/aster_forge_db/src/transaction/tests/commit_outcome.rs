@@ -1,7 +1,8 @@
 //! Commit failures are reported as unknown unless the driver proves a rollback.
 
 use super::super::{
-    TransactionOutcome, commit, commit_error_from_kind, run_transaction, with_transaction,
+    TransactionOutcome, commit, commit_error_from_kind, database_operation_with_context,
+    run_transaction, with_transaction,
 };
 use super::rollback_failure::FAILING_COMMIT;
 use super::sqlite_db;
@@ -37,6 +38,8 @@ fn only_deadlock_and_serialization_failures_prove_a_rollback() {
         DatabaseErrorKind::LockTimeout,
         DatabaseErrorKind::UniqueConstraint,
         DatabaseErrorKind::ForeignKeyConstraint,
+        // The connection broke after COMMIT was sent: the server may have committed.
+        DatabaseErrorKind::ConnectionLost,
     ] {
         let error = commit_error_from_kind("commit".into(), Some(kind));
         assert!(error.commit_outcome_is_unknown(), "{kind:?}");
@@ -46,6 +49,26 @@ fn only_deadlock_and_serialization_failures_prove_a_rollback() {
     let unclassified = commit_error_from_kind("commit".into(), None);
     assert!(unclassified.commit_outcome_is_unknown());
     assert_eq!(unclassified.database_error_kind(), None);
+}
+
+/// A connection failure at the boundary (`BEGIN` could not connect, or the pool handed out no
+/// connection in time) ran no statement: it is
+/// the retryable `DatabaseConnection`, as `DbError::from` maps it, and keeps its context. A lost
+/// connection on a statement stays a classified operation error that is not retryable.
+#[test]
+fn a_connection_failure_at_the_boundary_is_a_connection_error() {
+    let refused = sea_orm::DbErr::Conn(sea_orm::RuntimeErr::Internal("refused".to_owned()));
+    let timed_out = sea_orm::DbErr::ConnectionAcquire(sea_orm::ConnAcquireErr::Timeout);
+    for failure in [refused, timed_out] {
+        let error = database_operation_with_context(&failure, "begin transaction");
+        assert!(matches!(error, DbError::DatabaseConnection(_)), "{error:?}");
+        assert!(error.is_retryable());
+        assert!(error.to_string().contains("begin transaction: "), "{error}");
+    }
+    let custom = sea_orm::DbErr::Custom("rollback refused".to_owned());
+    let error = database_operation_with_context(&custom, "rollback transaction");
+    assert!(matches!(error, DbError::DatabaseOperation(_)), "{error:?}");
+    assert!(!error.is_retryable());
 }
 
 #[test]

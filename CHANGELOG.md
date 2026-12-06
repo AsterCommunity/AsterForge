@@ -49,6 +49,41 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **A lost connection is `DatabaseErrorKind::ConnectionLost` (breaking, #288)** — `database_error_kind`
+  returned `None` for every driver error that was not a database error, so a socket the server
+  closed (`expected to read 4 bytes, got 0 bytes at EOF`) and a terminated `PostgreSQL` backend
+  (`57P01`) were unclassified, and the audit writer dropped the batch it was flushing during a
+  database restart or failover as a permanent failure. The new kind covers the driver's I/O errors
+  by `std::io::Error::kind()` alone (`UnexpectedEof`, `ConnectionReset`, `ConnectionAborted`,
+  `BrokenPipe`, `NotConnected`), `PostgreSQL` SQLSTATEs `57P01`, `57P02` and `57P03`, and `MySQL`
+  `1053` (server shutdown) and `4031` (disconnected after `wait_timeout`); each `MySQL` number is
+  triggered for real in `aster_forge_db`'s new test set `connection-lost`. It is not a transient
+  locking conflict and `DbError::is_retryable()` stays `false` for it: the statement in flight may
+  have run, so `with_retry` must not replay a non-idempotent autocommit write. A `COMMIT` whose
+  answer is lost stays `DbError::CommitOutcomeUnknown { kind: Some(ConnectionLost) }` on both
+  backends (measured on `MySQL`). Only when a `PostgreSQL` session ended before the commit does
+  `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
+  failure is known, with this kind. Products whose `match` on
+  `DatabaseErrorKind` is exhaustive add the arm.
+- **The audit writer retries a lost connection (#288)** — `AuditWriter` classifies a
+  `ConnectionLost` batch failure as `WriteFailureClass::Retryable`: every entry carries its
+  idempotency key, so the replay stores what the lost statement did not and finds what it did. A
+  lost `COMMIT` stays `UnknownCommit`.
+- **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
+  `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
+  `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
+  contender, and panics with `LockEvidence` if the contender finishes first or never waits),
+  `LockEvidence::capture`, `short_lock_waits` (`SQLite` `busy_timeout` 50 ms, `PostgreSQL`
+  `lock_timeout` 50 ms, `MySQL` both `innodb_lock_wait_timeout` and `lock_wait_timeout` 1 s) and
+  `assert_contends` (a retryable `LockTimeout`; a success fails). On `MySQL` it reads only
+  `performance_schema.data_lock_waits` and pending `metadata_locks` by thread: the hand-written
+  probes it replaces in config, runtime, tasks, auth and external_auth read
+  `information_schema.innodb_trx` or counted waiters per database, and `InnoDB`'s cache behind
+  `innodb_trx` never showed a wait that started after the first 20 ms poll (the CI flake of
+  #270). runtime's and tasks' short waits set only `lock_wait_timeout`, so a row lock waited
+  50 s. `scripts/ci/check-lock-wait-views.py` (in "Format and workspace policies") refuses
+  `innodb_trx`, `innodb_lock_waits` and `data_lock_waits` in any other `.rs` file. New test set
+  `lock-wait`.
 - **`aster_forge_logging` is the L0 logging facade (breaking, #295)** — the crate moves to L0 and
   no longer depends on `aster_forge_config`; `tracing` stays its internal event bus and is not
   re-exported.
@@ -1101,6 +1136,19 @@ cutover: stop old instances before the new one migrates. (#139)
   `CacheError::RedisHealthCheck("…")` build typed errors; anything that matched on the removed
   text uses `RedisDriverError::is_unavailable()` or the variants.
 
+- **`DbErr::Conn` is `DbError::DatabaseConnection` (breaking, #288)** — `DbError::from` mapped
+  `sea_orm::DbErr::Conn` (connecting, or a connection the pool could not hand out: no statement
+  ran) to the non-retryable `DbError::DatabaseOperation`, while
+  `retry::is_retryable_sea_orm_error` already retried it. It is now
+  `DbError::DatabaseConnection`, for which `DbError::is_retryable()` is `true`, so both retry
+  levels agree; `transaction::begin` and `transaction::rollback` map it the same way. Code that
+  matched `DbError::DatabaseOperation` for a connection failure matches
+  `DbError::DatabaseConnection`.
+- **`DbErr::ConnectionAcquire` is `DbError::DatabaseConnection` (breaking, #288)** — the same
+  disagreement for a pool that timed out or was closed before handing out a connection:
+  `retry::is_retryable_sea_orm_error` retried it, `DbError::from` made it the non-retryable
+  `DbError::DatabaseOperation`. It is now `DbError::DatabaseConnection` (retryable), also from
+  `transaction::begin` and `transaction::rollback`.
 - **Runtime phases return typed errors instead of strings (breaking, #307)** — every startup and
   shutdown phase returned `Result<(), String>`, so each registration flattened its error with
   `to_string()` and the `source()` chain stopped at the phase. A phase now returns
