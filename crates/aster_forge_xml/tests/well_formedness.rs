@@ -3,8 +3,9 @@
 use std::io::{BufReader, Cursor};
 
 use aster_forge_xml::{
-    BorrowedDocument, OwnedDocument, XmlError, XmlSafetyError, XmlSafetyPolicy, XmlStreamEvent,
-    XmlStreamReader, XmlSyntaxProblem, validate_xml_input,
+    BorrowedDocument, OwnedDocument, XmlDataProblem, XmlError, XmlNamespaceBindingProblem,
+    XmlSafetyError, XmlSafetyPolicy, XmlStreamEvent, XmlStreamReader, XmlStreamWriter,
+    XmlSyntaxProblem, validate_xml_input,
 };
 
 fn stream(input: &[u8]) -> Result<(), XmlError> {
@@ -162,4 +163,169 @@ fn xml_2_5_rejects_double_hyphen_in_comments() {
 #[test]
 fn xml_2_5_accepts_comments_with_single_hyphens() {
     assert_accepted(b"<a><!-- a - b --><!----><!---x--></a>");
+}
+
+const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
+
+/// One namespace declaration that breaks a binding rule: the attribute name, its value as written
+/// in the source, the same value after attribute-value normalization (what the writer is given),
+/// and the problem every path reports.
+struct BindingCase {
+    declaration: &'static str,
+    source: &'static str,
+    value: &'static str,
+    problem: XmlNamespaceBindingProblem,
+}
+
+const fn case(
+    declaration: &'static str,
+    source: &'static str,
+    value: &'static str,
+    problem: XmlNamespaceBindingProblem,
+) -> BindingCase {
+    BindingCase {
+        declaration,
+        source,
+        value,
+        problem,
+    }
+}
+
+/// Namespaces in XML 1.0 §3 (Reserved Prefixes and Namespace Names; the value is a URI reference)
+/// and §5 (No Prefix Undeclaring), one row per way of breaking each rule. quick-xml's resolver
+/// already rejects the `xmlns:xmlns`, `xmlns:xml` and prefixed reserved-namespace rows on their raw
+/// value; the stream reader used to accept every other row.
+const BINDING_CASES: &[BindingCase] = {
+    use XmlNamespaceBindingProblem::{
+        InvalidNamespaceName, PrefixUndeclared, XmlNamespaceBound, XmlPrefixRebound,
+        XmlnsNamespaceBound, XmlnsPrefixDeclared,
+    };
+    &[
+        // "The prefix xmlns ... MUST NOT be declared", not even to its own namespace name.
+        case("xmlns:xmlns", "urn:x", "urn:x", XmlnsPrefixDeclared),
+        case(
+            "xmlns:xmlns",
+            XMLNS_NAMESPACE,
+            XMLNS_NAMESPACE,
+            XmlnsPrefixDeclared,
+        ),
+        case("xmlns:xmlns", "", "", XmlnsPrefixDeclared),
+        // `xml` "MUST NOT be bound to any other namespace name".
+        case("xmlns:xml", "urn:x", "urn:x", XmlPrefixRebound),
+        case("xmlns:xml", "", "", XmlPrefixRebound),
+        case(
+            "xmlns:xml",
+            XMLNS_NAMESPACE,
+            XMLNS_NAMESPACE,
+            XmlPrefixRebound,
+        ),
+        // "Other prefixes MUST NOT be bound to this namespace name, and it MUST NOT be declared
+        // as the default namespace."
+        case("xmlns:p", XML_NAMESPACE, XML_NAMESPACE, XmlNamespaceBound),
+        case("xmlns", XML_NAMESPACE, XML_NAMESPACE, XmlNamespaceBound),
+        // The rule compares the normalized value; quick-xml compares the raw one and misses it.
+        case(
+            "xmlns:p",
+            "http://www.w3.org/XML/1998/namespac&#x65;",
+            XML_NAMESPACE,
+            XmlNamespaceBound,
+        ),
+        case(
+            "xmlns:p",
+            XMLNS_NAMESPACE,
+            XMLNS_NAMESPACE,
+            XmlnsNamespaceBound,
+        ),
+        case(
+            "xmlns",
+            XMLNS_NAMESPACE,
+            XMLNS_NAMESPACE,
+            XmlnsNamespaceBound,
+        ),
+        case(
+            "xmlns",
+            "http://www.w3.org/2000/xmlns&#x2F;",
+            XMLNS_NAMESPACE,
+            XmlnsNamespaceBound,
+        ),
+        // §5: "the attribute value MUST NOT be empty" for a prefixed declaration.
+        case("xmlns:p", "", "", PrefixUndeclared),
+        // §3: "The attribute's normalized value MUST be either a URI reference ... or an empty
+        // string."
+        case(
+            "xmlns:p",
+            "urn:bad namespace",
+            "urn:bad namespace",
+            InvalidNamespaceName,
+        ),
+        case("xmlns", "urn:bad%ZZ", "urn:bad%ZZ", InvalidNamespaceName),
+        case("xmlns:p", "urn:a&lt;b", "urn:a<b", InvalidNamespaceName),
+        case("xmlns:p", "urn:a&#9;b", "urn:a\tb", InvalidNamespaceName),
+    ]
+};
+
+/// Every binding rule, through the scanner, both documents, the stream reader and the writer:
+/// the readers report the same [`XmlSyntaxProblem::NamespaceBinding`] for the declaration on a
+/// root, on a nested element, and before an attribute that uses its prefix; the writer reports
+/// the same problem as [`XmlDataProblem::InvalidNamespaceBinding`].
+#[test]
+fn namespaces_3_and_5_reject_each_broken_binding_on_every_path() {
+    for case in BINDING_CASES {
+        let BindingCase {
+            declaration,
+            source,
+            value,
+            problem,
+        } = *case;
+        let mut documents = vec![
+            format!(r#"<r {declaration}="{source}"/>"#),
+            format!(r#"<r xmlns:q="urn:q"><c {declaration}="{source}"></c></r>"#),
+        ];
+        if declaration == "xmlns:p" {
+            documents.push(format!(r#"<r><p:c p:a="1" {declaration}="{source}"/></r>"#));
+        }
+        for document in &documents {
+            assert_rejected(
+                document.as_bytes(),
+                XmlSyntaxProblem::NamespaceBinding(problem),
+            );
+        }
+
+        let mut writer = XmlStreamWriter::new(Vec::new()).expect("writer");
+        let result = writer.start_element("r", [(declaration, value)]);
+        assert!(
+            matches!(
+                result,
+                Err(XmlError::InvalidData(XmlDataProblem::InvalidNamespaceBinding(found)))
+                    if found == problem
+            ),
+            "writer: {declaration}={value:?} must be {problem:?}, got {result:?}"
+        );
+    }
+}
+
+/// The declarations the binding rules allow: undeclaring the default namespace (§6.2, "The
+/// attribute value in a default namespace declaration MAY be empty") and binding `xml` to its own
+/// namespace name (§3, "It MAY, but need not, be declared").
+#[test]
+fn namespaces_3_and_6_2_accept_default_undeclaration_and_the_xml_prefix_bound_to_its_own_name() {
+    for input in [
+        br#"<r xmlns=""/>"#.as_slice(),
+        br#"<r xmlns="urn:x"><c xmlns=""/></r>"#,
+        br#"<r xmlns:xml="http://www.w3.org/XML/1998/namespace" xml:lang="en"/>"#,
+        br#"<r><xml:c xmlns:xml="http://www.w3.org/XML/1998/namespace"/></r>"#,
+        br#"<p:r xmlns:p="urn&#58;x"/>"#,
+    ] {
+        assert_accepted(input);
+    }
+
+    for (declaration, value) in [("xmlns", ""), ("xmlns:xml", XML_NAMESPACE)] {
+        let mut writer = XmlStreamWriter::new(Vec::new()).expect("writer");
+        writer
+            .empty_element("r", [(declaration, value), ("xml:lang", "en")])
+            .unwrap_or_else(|error| panic!("writer rejected {declaration}={value:?}: {error:?}"));
+        let output = writer.finish().expect("finish");
+        assert_accepted(&output);
+    }
 }

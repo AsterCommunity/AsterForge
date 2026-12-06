@@ -51,3 +51,56 @@ fn data_problems_have_fixed_text() {
         "invalid XML data: duplicate expanded attribute"
     );
 }
+
+/// A binding problem reads the same from a reader and the writer, with fixed text.
+#[test]
+fn namespace_binding_problems_have_fixed_text() {
+    let problem = XmlNamespaceBindingProblem::PrefixUndeclared;
+    assert_eq!(
+        XmlError::from(XmlSyntaxError::new(XmlSyntaxProblem::NamespaceBinding(
+            problem
+        )))
+        .to_string(),
+        "invalid XML: a prefix is undeclared"
+    );
+    assert_eq!(
+        XmlError::from(XmlDataProblem::InvalidNamespaceBinding(problem)).to_string(),
+        "invalid XML data: invalid namespace binding: a prefix is undeclared"
+    );
+}
+
+/// quick-xml's four resolver verdicts map to the problems the shared rule returns, and keep the
+/// raw error (which quotes the document) out of `Display`.
+#[test]
+fn quick_xml_binding_errors_map_to_the_shared_problems() {
+    for (error, expected) in [
+        (
+            NamespaceError::InvalidXmlnsPrefixBind("canary".into()),
+            XmlNamespaceBindingProblem::XmlnsPrefixDeclared,
+        ),
+        (
+            NamespaceError::InvalidXmlPrefixBind("canary".into()),
+            XmlNamespaceBindingProblem::XmlPrefixRebound,
+        ),
+        (
+            NamespaceError::InvalidPrefixForXml("canary".into()),
+            XmlNamespaceBindingProblem::XmlNamespaceBound,
+        ),
+        (
+            NamespaceError::InvalidPrefixForXmlns("canary".into()),
+            XmlNamespaceBindingProblem::XmlnsNamespaceBound,
+        ),
+    ] {
+        let syntax = XmlSyntaxError::parser(error);
+        assert_eq!(
+            syntax.problem(),
+            XmlSyntaxProblem::NamespaceBinding(expected)
+        );
+        assert!(syntax.raw().is_some());
+        assert!(!syntax.to_string().contains("canary"), "{syntax}");
+    }
+    assert_eq!(
+        XmlSyntaxError::parser(NamespaceError::UnknownPrefix("canary".into())).problem(),
+        XmlSyntaxProblem::Namespace
+    );
+}

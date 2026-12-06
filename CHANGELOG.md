@@ -3000,6 +3000,32 @@ cutover: stop old instances before the new one migrates. (#139)
   root match `ContentOutsideRoot`. `ElementRef::descendants` is unchanged; its docs now say it
   yields the element itself first.
 
+- **`aster_forge_xml` applies one namespace-binding rule on every path (breaking, #352)** —
+  `XmlStreamReader` checked only what quick-xml's resolver checks (on the raw value), so it
+  accepted `xmlns:p=""`, a default namespace of `http://www.w3.org/XML/1998/namespace` or
+  `http://www.w3.org/2000/xmlns/`, a reserved namespace name spelled with a character reference,
+  and a value that is not a URI reference; the scanner and the documents rejected them. The
+  scanner, the documents, the stream reader and `XmlStreamWriter` now call one rule (Namespaces in
+  XML 1.0 §3 and §5 on the normalized value) and share one `NCName` character table (XML 1.0
+  §2.3); the writer's copies are gone.
+  - New `XmlNamespaceBindingProblem` names the rule: `XmlnsPrefixDeclared`, `XmlPrefixRebound`,
+    `XmlNamespaceBound`, `XmlnsNamespaceBound`, `PrefixUndeclared`, `InvalidNamespaceName`.
+    `xmlns=""` and `xmlns:xml` bound to its own namespace name stay legal.
+  - The documents and the stream reader report `XmlError::InvalidXml` with the new
+    `XmlSyntaxProblem::NamespaceBinding(problem)`. The documents used to report
+    `XmlSafetyError::Malformed`; the stream reader reported quick-xml's four verdicts as
+    `XmlSyntaxProblem::Namespace`, which now covers only quick-xml's other namespace errors. The
+    scanner still reports `XmlSafetyError::Malformed`.
+  - `XmlDataProblem::InvalidNamespaceBinding` carries the problem:
+    `InvalidNamespaceBinding(XmlNamespaceBindingProblem)`.
+  - The stream reader checks an element's declarations before it resolves the element's and
+    attributes' prefixes, so `<p:a xmlns:p=""/>` is `PrefixUndeclared`, as in the documents,
+    rather than an unknown prefix.
+  Migration: products that match `XmlSyntaxProblem` exhaustively add the `NamespaceBinding` arm;
+  products that matched `XmlSafetyError::Malformed` from a document, or
+  `XmlSyntaxProblem::Namespace` from the stream reader, for a binding violation match
+  `NamespaceBinding`; `XmlDataProblem::InvalidNamespaceBinding` patterns take a field (`(_)`).
+
 - **`aster_forge_mail` keeps the SMTP password and mail content out of `Debug` output (#307)** —
   `MailRuntimeSettings` now writes its `Debug` by hand: `smtp_password` shows as
   `Some(<redacted>)` when a password is set (by the same trim rule as `is_ready_for_delivery`)

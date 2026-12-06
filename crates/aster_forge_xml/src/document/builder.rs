@@ -9,9 +9,9 @@ use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::syntax::{
-    check_declaration_is_first, check_text_outside_root, check_unique_expanded_names,
-    configure_reader, content_outside_root, map_quick_xml_error_at, split_qualified_name,
-    validate_namespace_binding, validate_qualified_name,
+    check_declaration_is_first, check_namespace_binding, check_text_outside_root,
+    check_unique_expanded_names, configure_reader, content_outside_root, map_quick_xml_error_at,
+    qualified_name_parts, split_qualified_name,
 };
 use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
@@ -206,7 +206,7 @@ impl<'a> DocumentBuilder<'a> {
         }
         let start_name = start.name();
         let qualified_name = start_name.as_ref();
-        let (prefix, _) = validate_qualified_name(qualified_name)?;
+        let (prefix, _) = qualified_name_parts(qualified_name).ok_or(XmlSafetyError::Malformed)?;
         let parent_scope = self.open.last().and_then(|id| {
             let NodeKind::Element(element) = &self.nodes[id.index()].kind else {
                 return None;
@@ -225,13 +225,15 @@ impl<'a> DocumentBuilder<'a> {
             let attribute =
                 attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             let name = attribute.key.as_ref();
-            validate_qualified_name(name)?;
+            qualified_name_parts(name).ok_or(XmlSafetyError::Malformed)?;
             if name == "xmlns" || name.starts_with("xmlns:") {
                 let namespace_prefix = name.strip_prefix("xmlns:").unwrap_or("");
                 let uri = attribute
                     .normalized_value(XmlVersion::Explicit1_0)
                     .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-                validate_namespace_binding(namespace_prefix, &uri)?;
+                check_namespace_binding(namespace_prefix, &uri).map_err(|problem| {
+                    XmlSyntaxError::new(XmlSyntaxProblem::NamespaceBinding(problem))
+                })?;
                 let prefix_value = if namespace_prefix.is_empty() {
                     ValueRef::source(0, 0)
                 } else {

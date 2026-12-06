@@ -2,20 +2,24 @@
 
 use quick_xml::reader::Config;
 
-use crate::{XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
+use crate::{
+    XmlError, XmlNamespaceBindingProblem, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem,
+};
 
 pub(crate) const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
 pub(crate) const XMLNS_NAMESPACE_URI: &str = "http://www.w3.org/2000/xmlns/";
 
-pub(crate) fn validate_qualified_name(name: &str) -> Result<(Option<&str>, &str), XmlError> {
+/// Splits a Namespaces in XML 1.0 §4 `QName` into its optional prefix and its local part, or
+/// returns `None` when `name` is not one.
+///
+/// §4: `QName ::= PrefixedName | UnprefixedName`, `PrefixedName ::= Prefix ':' LocalPart`,
+/// `UnprefixedName ::= LocalPart`, with `Prefix` and `LocalPart` both `NCName`. Every reader and
+/// the writer use this one rule for element and attribute names; each maps `None` to its own
+/// error.
+pub(crate) fn qualified_name_parts(name: &str) -> Option<(Option<&str>, &str)> {
     let (prefix, local) = split_qualified_name(name);
-    if !valid_name(local)
-        || prefix.is_some_and(|prefix| !valid_name(prefix))
-        || name.matches(':').count() > 1
-    {
-        return Err(XmlSafetyError::Malformed.into());
-    }
-    Ok((prefix, local))
+    (is_valid_xml_local_name(local) && prefix.is_none_or(is_valid_xml_local_name))
+        .then_some((prefix, local))
 }
 
 pub(crate) fn split_qualified_name(name: &str) -> (Option<&str>, &str) {
@@ -31,12 +35,16 @@ pub(crate) fn split_qualified_name(name: &str) -> (Option<&str>, &str) {
 /// lexical prefix from its local name.
 #[must_use]
 pub fn is_valid_xml_local_name(name: &str) -> bool {
+    // Namespaces in XML 1.0 §3: `NCName ::= Name - (Char* ':' Char*)`, "An XML Name, minus the
+    // ':'". `is_name_start` excludes `:`, so `NameStartChar (NameChar)*` without it is an NCName.
     let mut characters = name.chars();
     characters.next().is_some_and(is_name_start) && characters.all(is_name_char)
 }
 
-pub(crate) use is_valid_xml_local_name as valid_name;
-
+/// XML 1.0 (Fifth Edition) §2.3 `[4] NameStartChar ::= ":" | [A-Z] | "_" | [a-z] | [#xC0-#xD6] |
+/// [#xD8-#xF6] | [#xF8-#x2FF] | [#x370-#x37D] | [#x37F-#x1FFF] | [#x200C-#x200D] |
+/// [#x2070-#x218F] | [#x2C00-#x2FEF] | [#x3001-#xD7FF] | [#xF900-#xFDCF] | [#xFDF0-#xFFFD] |
+/// [#x10000-#xEFFFF]`, without `":"`, which an `NCName` excludes.
 fn is_name_start(character: char) -> bool {
     matches!(
         character,
@@ -58,6 +66,8 @@ fn is_name_start(character: char) -> bool {
     )
 }
 
+/// XML 1.0 (Fifth Edition) §2.3 `[4a] NameChar ::= NameStartChar | "-" | "." | [0-9] | #xB7 |
+/// [#x0300-#x036F] | [#x203F-#x2040]`, again without `":"`.
 fn is_name_char(character: char) -> bool {
     is_name_start(character)
         || character.is_ascii_digit()
@@ -66,18 +76,55 @@ fn is_name_char(character: char) -> bool {
         || ('\u{203F}'..='\u{2040}').contains(&character)
 }
 
-pub(crate) fn validate_namespace_binding(prefix: &str, uri: &str) -> Result<(), XmlError> {
-    if prefix == "xmlns"
-        || uri == XMLNS_NAMESPACE_URI
-        || (prefix == "xml" && uri != XML_NAMESPACE_URI)
-        || (prefix != "xml" && uri == XML_NAMESPACE_URI)
-        || (!prefix.is_empty() && uri.is_empty())
-        || !is_valid_xml_namespace_name(uri)
-    {
-        Err(XmlSafetyError::Malformed.into())
-    } else {
-        Ok(())
+/// Checks one namespace declaration: `xmlns="uri"` (`prefix` is empty) or `xmlns:prefix="uri"`,
+/// with `uri` the attribute's normalized value.
+///
+/// Every reader and the writer call this one rule for every declaration; each maps the problem to
+/// its own error. The checks run in the order of [`XmlNamespaceBindingProblem`]'s variants, which
+/// is also the order quick-xml's resolver checks the first four in, so the stream reader reports
+/// the same problem whichever of the two finds it.
+pub(crate) fn check_namespace_binding(
+    prefix: &str,
+    uri: &str,
+) -> Result<(), XmlNamespaceBindingProblem> {
+    // Namespaces in XML 1.0 §3, Namespace constraint: Reserved Prefixes and Namespace Names:
+    // "The prefix xml is by definition bound to the namespace name
+    // http://www.w3.org/XML/1998/namespace. It MAY, but need not, be declared, and MUST NOT be
+    // bound to any other namespace name. Other prefixes MUST NOT be bound to this namespace name,
+    // and it MUST NOT be declared as the default namespace. The prefix xmlns is used only to
+    // declare namespace bindings and is by definition bound to the namespace name
+    // http://www.w3.org/2000/xmlns/. It MUST NOT be declared. Other prefixes MUST NOT be bound to
+    // this namespace name, and it MUST NOT be declared as the default namespace."
+    if prefix == "xmlns" {
+        return Err(XmlNamespaceBindingProblem::XmlnsPrefixDeclared);
     }
+    if prefix == "xml" {
+        return if uri == XML_NAMESPACE_URI {
+            Ok(())
+        } else {
+            Err(XmlNamespaceBindingProblem::XmlPrefixRebound)
+        };
+    }
+    if uri == XML_NAMESPACE_URI {
+        return Err(XmlNamespaceBindingProblem::XmlNamespaceBound);
+    }
+    if uri == XMLNS_NAMESPACE_URI {
+        return Err(XmlNamespaceBindingProblem::XmlnsNamespaceBound);
+    }
+    // Namespaces in XML 1.0 §5, Namespace constraint: No Prefix Undeclaring: "In a namespace
+    // declaration for a prefix (i.e., where the NSAttName is a PrefixedAttName), the attribute
+    // value MUST NOT be empty." §6.2 keeps the default one: "The attribute value in a default
+    // namespace declaration MAY be empty."
+    if !prefix.is_empty() && uri.is_empty() {
+        return Err(XmlNamespaceBindingProblem::PrefixUndeclared);
+    }
+    // Namespaces in XML 1.0 §3: "The attribute's normalized value MUST be either a URI reference
+    // — the namespace name identifying the namespace — or an empty string." (§2.2: "The empty
+    // string, though it is a legal URI reference, cannot be used as a namespace name.")
+    if !is_valid_xml_namespace_name(uri) {
+        return Err(XmlNamespaceBindingProblem::InvalidNamespaceName);
+    }
+    Ok(())
 }
 
 /// Returns whether a namespace name is a lexically valid URI reference.
