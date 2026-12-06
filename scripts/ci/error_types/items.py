@@ -9,6 +9,7 @@ from rust_syntax import (
     attribute_path,
     compact,
     is_public,
+    is_test_attribute,
     is_test_item,
     line,
     name_of,
@@ -107,16 +108,19 @@ def fields(body: Node | None) -> list[Field]:
             found.append(Field(name_of(declaration), compact(type_node), attrs, line(declaration), type_node))
         return found
     # `( #[attr] pub Type, .. )`: attributes, a visibility and a type per position.
-    attrs: list[str] = []
+    attributes: list[Node] = []
     start = None
     for child in body.children:
         if child.type == "attribute_item":
-            attrs += [attribute_path(attribute) for attribute in child.named_children]
+            attributes += [attribute for attribute in child.named_children if attribute.type == "attribute"]
         elif child.type == "visibility_modifier":
             start = start or child
         elif child.is_named and child.type not in ("line_comment", "block_comment"):
-            found.append(Field(str(len(found)), compact(child), attrs, line(start or child), child))
-            attrs, start = [], None
+            # A test-only position does not exist in a production build, so it takes no index.
+            if not any(map(is_test_attribute, attributes)):
+                attrs = [attribute_path(attribute) for attribute in attributes]
+                found.append(Field(str(len(found)), compact(child), attrs, line(start or child), child))
+            attributes, start = [], None
     return found
 
 
