@@ -132,10 +132,7 @@ impl ExternalAuthProviderRegistry {
         let kind = driver.kind();
         Self::validate_driver_descriptor(kind, &driver.descriptor())?;
         if self.drivers.contains_key(&kind) {
-            return Err(ExternalAuthError::config_error(format!(
-                "external auth provider driver '{}' is already registered",
-                kind.as_str()
-            )));
+            return Err(ExternalAuthError::DriverAlreadyRegistered { kind });
         }
         self.drivers.insert(kind, driver);
         Ok(())
@@ -215,10 +212,7 @@ impl ExternalAuthProviderRegistry {
         if self.contains(kind) {
             return Ok(());
         }
-        Err(ExternalAuthError::config_error(format!(
-            "external auth provider driver '{}' is not registered",
-            kind.as_str()
-        )))
+        Err(ExternalAuthError::DriverNotRegistered { kind })
     }
 
     /// Validates that a product-owned provider config matches a registered driver descriptor.
@@ -239,12 +233,11 @@ impl ExternalAuthProviderRegistry {
     ) -> Result<ExternalAuthProviderDescriptor> {
         let descriptor = self.descriptor_for(provider.provider_kind)?;
         if provider.protocol != descriptor.protocol {
-            return Err(ExternalAuthError::validation_error(format!(
-                "external auth provider '{}' is configured with protocol '{}' but driver expects '{}'",
-                provider.provider_kind.as_str(),
-                provider.protocol.as_str(),
-                descriptor.protocol.as_str()
-            )));
+            return Err(ExternalAuthError::ProtocolMismatch {
+                kind: provider.provider_kind,
+                configured: provider.protocol,
+                expected: descriptor.protocol,
+            });
         }
         #[cfg(any(feature = "oauth2", feature = "oidc"))]
         require_tls_for_https_endpoints(provider)?;
@@ -277,12 +270,10 @@ impl ExternalAuthProviderRegistry {
         &self,
         kind: ExternalAuthProviderKind,
     ) -> Result<Arc<dyn ExternalAuthProviderDriver>> {
-        self.drivers.get(&kind).cloned().ok_or_else(|| {
-            ExternalAuthError::config_error(format!(
-                "external auth provider driver '{}' is not registered",
-                kind.as_str()
-            ))
-        })
+        self.drivers
+            .get(&kind)
+            .cloned()
+            .ok_or(ExternalAuthError::DriverNotRegistered { kind })
     }
 
     /// Returns the OIDC driver from this registry.
@@ -301,11 +292,10 @@ impl ExternalAuthProviderRegistry {
         if descriptor.kind == kind {
             return Ok(());
         }
-        Err(ExternalAuthError::config_error(format!(
-            "external auth provider driver '{}' returned descriptor for '{}'",
-            kind.as_str(),
-            descriptor.kind.as_str()
-        )))
+        Err(ExternalAuthError::DriverDescriptorMismatch {
+            kind,
+            described: descriptor.kind,
+        })
     }
 
     #[cfg(any(
@@ -568,9 +558,16 @@ mod tests {
             .register(MismatchedDescriptorDriver)
             .expect_err("mismatched descriptor should fail");
 
-        assert!(error.to_string().contains(
-            "external auth provider driver 'oidc' returned descriptor for 'generic_oauth2'"
-        ));
+        assert!(
+            matches!(
+                error,
+                ExternalAuthError::DriverDescriptorMismatch {
+                    kind: ExternalAuthProviderKind::Oidc,
+                    described: ExternalAuthProviderKind::GenericOAuth2,
+                }
+            ),
+            "{error:?}"
+        );
         assert!(!registry.contains(ExternalAuthProviderKind::Oidc));
     }
 
@@ -588,9 +585,13 @@ mod tests {
             .expect_err("duplicate add should fail");
 
         assert!(
-            error
-                .to_string()
-                .contains("external auth provider driver 'oidc' is already registered")
+            matches!(
+                error,
+                ExternalAuthError::DriverAlreadyRegistered {
+                    kind: ExternalAuthProviderKind::Oidc
+                }
+            ),
+            "{error:?}"
         );
     }
 
@@ -604,9 +605,16 @@ mod tests {
             .add(MismatchedDescriptorDriver)
             .expect_err("mismatched descriptor should fail");
 
-        assert!(error.to_string().contains(
-            "external auth provider driver 'oidc' returned descriptor for 'generic_oauth2'"
-        ));
+        assert!(
+            matches!(
+                error,
+                ExternalAuthError::DriverDescriptorMismatch {
+                    kind: ExternalAuthProviderKind::Oidc,
+                    described: ExternalAuthProviderKind::GenericOAuth2,
+                }
+            ),
+            "{error:?}"
+        );
         assert!(!registry.contains(ExternalAuthProviderKind::Oidc));
     }
 
@@ -645,9 +653,17 @@ mod tests {
             .validate_provider_config(&provider)
             .expect_err("protocol mismatch should fail");
 
-        assert!(error.to_string().contains(
-            "external auth provider 'oidc' is configured with protocol 'oauth2' but driver expects 'oidc'"
-        ));
+        assert!(
+            matches!(
+                error,
+                ExternalAuthError::ProtocolMismatch {
+                    kind: ExternalAuthProviderKind::Oidc,
+                    configured: crate::types::ExternalAuthProtocol::OAuth2,
+                    expected: crate::types::ExternalAuthProtocol::Oidc,
+                }
+            ),
+            "{error:?}"
+        );
     }
 
     // Only the HTTP drivers (`oauth2`, `oidc`) check TLS for https endpoints.

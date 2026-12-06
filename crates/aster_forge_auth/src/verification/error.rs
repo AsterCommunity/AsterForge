@@ -47,7 +47,6 @@ impl std::fmt::Display for VerificationField {
 
 /// Why a [`VerificationField`] was refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum VerificationFieldProblem {
     /// The value is empty.
     Empty,
@@ -94,7 +93,6 @@ impl std::fmt::Display for VerificationFieldProblem {
 /// A refused token (unknown, expired, used, superseded, exhausted, or for another purpose or
 /// subject) is never an error: it is `None` or [`super::CodeVerdict::Rejected`].
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum VerificationStoreError {
     /// A request value was refused; nothing was written.
     #[error("{field} {problem}")]

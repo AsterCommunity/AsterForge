@@ -355,3 +355,19 @@ fn secrets_and_codes_are_redacted() {
     }
     assert_eq!(format!("{:?}", hashes[0]), "RecoveryCodeHash(..)");
 }
+
+/// A database failure prints no driver text: not in `Display`, `Debug` or any source (#261).
+#[test]
+fn database_errors_print_no_driver_text() {
+    let error = super::MfaStoreError::from(aster_forge_db::DbError::from(sea_orm::DbErr::Custom(
+        "driver says totp secret JBSWY3DP".to_owned(),
+    )));
+    assert_eq!(error.to_string(), "the MFA database operation failed");
+    let mut shown = format!("{error:?}");
+    let mut next: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+    while let Some(error) = next {
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    assert!(!shown.contains("JBSWY3DP"), "{shown}");
+}

@@ -1,12 +1,12 @@
 //! Commit failures are reported as unknown unless the driver proves a rollback.
 
 use super::super::{
-    TransactionOutcome, commit, commit_error_from_kind, database_operation_with_context,
+    TransactionOutcome, commit, commit_error, commit_outcome_known_rolled_back, driver_error,
     run_transaction, with_transaction,
 };
 use super::rollback_failure::FAILING_COMMIT;
 use super::sqlite_db;
-use crate::{DatabaseErrorKind, DbError};
+use crate::{DatabaseErrorKind, DbError, DriverError, DriverStage};
 use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 
 const DEFERRED_FK_SCHEMA: &str = "PRAGMA foreign_keys = ON; \
@@ -30,9 +30,7 @@ fn only_deadlock_and_serialization_failures_prove_a_rollback() {
         DatabaseErrorKind::Deadlock,
         DatabaseErrorKind::SerializationFailure,
     ] {
-        let error = commit_error_from_kind("commit".into(), Some(kind));
-        assert!(!error.commit_outcome_is_unknown(), "{kind:?}");
-        assert_eq!(error.database_error_kind(), Some(kind));
+        assert!(commit_outcome_known_rolled_back(Some(kind)), "{kind:?}");
     }
     for kind in [
         DatabaseErrorKind::LockTimeout,
@@ -41,33 +39,53 @@ fn only_deadlock_and_serialization_failures_prove_a_rollback() {
         // The connection broke after COMMIT was sent: the server may have committed.
         DatabaseErrorKind::ConnectionLost,
     ] {
-        let error = commit_error_from_kind("commit".into(), Some(kind));
-        assert!(error.commit_outcome_is_unknown(), "{kind:?}");
-        // The classification is preserved for diagnostics and retry policy.
-        assert_eq!(error.database_error_kind(), Some(kind));
+        assert!(!commit_outcome_known_rolled_back(Some(kind)), "{kind:?}");
     }
-    let unclassified = commit_error_from_kind("commit".into(), None);
+    let unclassified = commit_error(DriverError::new(
+        DriverStage::Commit,
+        sea_orm::DbErr::Custom("commit".to_owned()),
+    ));
     assert!(unclassified.commit_outcome_is_unknown());
     assert_eq!(unclassified.database_error_kind(), None);
 }
 
+/// A lost connection on `COMMIT` is an unknown outcome that keeps its kind.
+#[test]
+fn a_lost_commit_keeps_its_kind() {
+    let lost = sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(
+        sea_orm::sqlx::Error::Io(std::io::ErrorKind::BrokenPipe.into()),
+    )));
+    let error = commit_error(DriverError::new(DriverStage::Commit, lost));
+    let DbError::CommitOutcomeUnknown(driver) = &error else {
+        panic!("expected an unknown outcome, got {error:?}");
+    };
+    assert_eq!(driver.stage(), DriverStage::Commit);
+    assert_eq!(driver.kind(), Some(DatabaseErrorKind::ConnectionLost));
+    assert!(!error.is_retryable());
+}
+
 /// A connection failure at the boundary (`BEGIN` could not connect, or the pool handed out no
-/// connection in time) ran no statement: it is
-/// the retryable `DatabaseConnection`, as `DbError::from` maps it, and keeps its context. A lost
-/// connection on a statement stays a classified operation error that is not retryable.
+/// connection in time) ran no statement: it is the retryable connect stage, as `DbError::from`
+/// maps it. Any other boundary failure keeps its stage and is not retryable.
 #[test]
 fn a_connection_failure_at_the_boundary_is_a_connection_error() {
     let refused = sea_orm::DbErr::Conn(sea_orm::RuntimeErr::Internal("refused".to_owned()));
     let timed_out = sea_orm::DbErr::ConnectionAcquire(sea_orm::ConnAcquireErr::Timeout);
     for failure in [refused, timed_out] {
-        let error = database_operation_with_context(&failure, "begin transaction");
-        assert!(matches!(error, DbError::DatabaseConnection(_)), "{error:?}");
+        let error = driver_error(DriverStage::Begin, failure);
+        assert!(
+            matches!(&error, DbError::Driver(driver) if driver.stage() == DriverStage::Connect),
+            "{error:?}"
+        );
         assert!(error.is_retryable());
-        assert!(error.to_string().contains("begin transaction: "), "{error}");
     }
     let custom = sea_orm::DbErr::Custom("rollback refused".to_owned());
-    let error = database_operation_with_context(&custom, "rollback transaction");
-    assert!(matches!(error, DbError::DatabaseOperation(_)), "{error:?}");
+    let error = driver_error(DriverStage::Rollback, custom);
+    assert!(
+        matches!(&error, DbError::Driver(driver) if driver.stage() == DriverStage::Rollback),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "database rollback failed (custom error)");
     assert!(!error.is_retryable());
 }
 
@@ -133,7 +151,9 @@ async fn boundary_outcome_matches_each_way_a_transaction_ends() {
 
     // Callback failure rolls back.
     let (result, outcome) = run_transaction(&db, 0, async |_txn| {
-        Err::<(), _>(DbError::database_operation("callback failed"))
+        Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(
+            "callback failed".to_owned(),
+        )))
     })
     .await;
     assert!(result.is_err());

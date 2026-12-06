@@ -14,10 +14,14 @@ use crate::driver::{
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
 };
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
-use crate::{ExternalAuthError, MapExternalAuthErr, Result};
+use crate::{
+    ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderFailure, ProviderProblem,
+    ProviderReply, ProviderStep, Result,
+};
 
 use super::oauth2::{
-    OAuth2ProviderDriver, oauth2_endpoint_error, oauth2_http_client, validate_url,
+    OAuth2ProviderDriver, invalid_response, oauth2_endpoint_error, oauth2_http_client,
+    request_failed, require_client_id, require_url, validate_url,
 };
 
 const QQ_NAMESPACE_PREFIX: &str = "qq:";
@@ -33,7 +37,8 @@ const QQ_SNAPSHOT_MAX_LEN: usize = 255;
 #[derive(Default)]
 pub struct QqProviderDriver;
 
-#[derive(Debug, Deserialize)]
+/// No `Debug`: it holds the access token.
+#[derive(Deserialize)]
 struct QqTokenResponse {
     #[serde(default)]
     access_token: String,
@@ -114,9 +119,10 @@ impl ExternalAuthProviderDriver for QqProviderDriver {
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
         let provider = qq_oauth2_config(provider);
-        let pkce_verifier = callback.pkce_verifier.ok_or_else(|| {
-            ExternalAuthError::database_operation("stored QQ OAuth2 PKCE verifier is missing")
-        })?;
+        let pkce_verifier = callback.pkce_verifier.ok_or(ExternalAuthError::stored(
+            "pkce_verifier",
+            ExternalAuthFieldProblem::Missing,
+        ))?;
         let http_client = oauth2_http_client(&provider)?;
         let access_token = exchange_qq_code_for_token(
             &http_client,
@@ -142,37 +148,16 @@ impl ExternalAuthProviderDriver for QqProviderDriver {
         &self,
         provider: &ExternalAuthProviderConfig,
     ) -> Result<ExternalAuthProviderTestResult> {
-        if provider.client_id.trim().is_empty() {
-            return Err(ExternalAuthError::validation_error("client_id is required"));
-        }
+        require_client_id(provider)?;
         let provider = qq_oauth2_config(provider);
-        let authorization_url = provider.authorization_url.as_deref().ok_or_else(|| {
-            ExternalAuthError::validation_error("QQ authorization URL is missing")
-        })?;
-        let token_url = provider
-            .token_url
-            .as_deref()
-            .ok_or_else(|| ExternalAuthError::validation_error("QQ token URL is missing"))?;
-        let userinfo_url = provider
-            .userinfo_url
-            .as_deref()
-            .ok_or_else(|| ExternalAuthError::validation_error("QQ userinfo URL is missing"))?;
-        validate_url(
-            authorization_url,
-            "authorization_url",
-            ExternalAuthError::validation_error,
-        )?;
-        validate_url(token_url, "token_url", ExternalAuthError::validation_error)?;
-        validate_url(
-            userinfo_url,
-            "userinfo_url",
-            ExternalAuthError::validation_error,
-        )?;
-        validate_url(
-            QQ_OPENID_URL,
-            "openid_url",
-            ExternalAuthError::validation_error,
-        )?;
+        let authorization_url =
+            require_url(provider.authorization_url.as_deref(), "authorization_url")?;
+        let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
+        let userinfo_url = require_url(provider.userinfo_url.as_deref(), "userinfo_url")?;
+        validate_url(authorization_url, "authorization_url")?;
+        validate_url(token_url, "token_url")?;
+        validate_url(userinfo_url, "userinfo_url")?;
+        validate_url(QQ_OPENID_URL, "openid_url")?;
 
         Ok(ExternalAuthProviderTestResult {
             provider: self.descriptor().display_name.to_string(),
@@ -231,11 +216,8 @@ async fn exchange_qq_code_for_token(
     redirect_uri: &str,
     pkce_verifier: &str,
 ) -> Result<String> {
-    let token_url = provider
-        .token_url
-        .as_deref()
-        .ok_or_else(|| ExternalAuthError::config_error("QQ token URL is missing"))?;
-    let mut token_url = validate_url(token_url, "token_url", ExternalAuthError::config_error)?;
+    let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
+    let mut token_url = validate_url(token_url, "token_url")?;
     {
         let mut query = token_url.query_pairs_mut();
         query.append_pair("grant_type", "authorization_code");
@@ -260,31 +242,24 @@ async fn exchange_qq_code_for_token(
         .header(header::ACCEPT, "application/json")
         .send()
         .await
-        .map_external_auth_err_ctx(
-            "QQ token exchange failed",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(|error| request_failed(ProviderStep::TokenExchange, error))?;
     if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, "QQ token exchange").await);
+        return Err(oauth2_endpoint_error(response, ProviderStep::TokenExchange).await);
     }
     let token_response = response
         .json::<QqTokenResponse>()
         .await
-        .map_external_auth_err_ctx(
-            "QQ token response is invalid",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(|error| invalid_response(ProviderStep::TokenExchange, error))?;
     if token_response.access_token.trim().is_empty() {
-        return Err(ExternalAuthError::auth_invalid_credentials(format!(
-            "QQ token response missing access_token{}",
-            qq_error_suffix(
-                token_response.error.as_deref(),
-                token_response
-                    .error_description
-                    .as_deref()
-                    .or(token_response.msg.as_deref())
-            )
-        )));
+        return Err(qq_missing(
+            ProviderStep::TokenExchange,
+            "access_token",
+            token_response.error.as_deref(),
+            token_response
+                .error_description
+                .as_deref()
+                .or(token_response.msg.as_deref()),
+        ));
     }
     Ok(token_response.access_token)
 }
@@ -305,33 +280,27 @@ async fn fetch_qq_openid(
         .header(header::ACCEPT, "application/json")
         .send()
         .await
-        .map_external_auth_err_ctx(
-            "QQ openid request failed",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(|error| request_failed(ProviderStep::OpenId, error))?;
     if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, "QQ openid request").await);
+        return Err(oauth2_endpoint_error(response, ProviderStep::OpenId).await);
     }
     let openid_response = response
         .json::<QqOpenIdResponse>()
         .await
-        .map_external_auth_err_ctx(
-            "QQ openid response is invalid",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(|error| invalid_response(ProviderStep::OpenId, error))?;
     if !openid_response.client_id.is_empty() && openid_response.client_id != provider.client_id {
-        return Err(ExternalAuthError::auth_invalid_credentials(
-            "QQ openid response client_id does not match provider",
+        return Err(ExternalAuthError::provider(
+            ProviderStep::OpenId,
+            ProviderProblem::ClientIdMismatch,
         ));
     }
     if openid_response.openid.trim().is_empty() {
-        return Err(ExternalAuthError::auth_invalid_credentials(format!(
-            "QQ openid response missing openid{}",
-            qq_error_suffix(
-                openid_response.error.as_deref(),
-                openid_response.error_description.as_deref()
-            )
-        )));
+        return Err(qq_missing(
+            ProviderStep::OpenId,
+            "openid",
+            openid_response.error.as_deref(),
+            openid_response.error_description.as_deref(),
+        ));
     }
     Ok(openid_response.openid)
 }
@@ -342,15 +311,8 @@ async fn fetch_qq_userinfo(
     access_token: &str,
     openid: &str,
 ) -> Result<QqUserInfoResponse> {
-    let userinfo_url = provider
-        .userinfo_url
-        .as_deref()
-        .ok_or_else(|| ExternalAuthError::config_error("QQ userinfo URL is missing"))?;
-    let mut userinfo_url = validate_url(
-        userinfo_url,
-        "userinfo_url",
-        ExternalAuthError::config_error,
-    )?;
+    let userinfo_url = require_url(provider.userinfo_url.as_deref(), "userinfo_url")?;
+    let mut userinfo_url = validate_url(userinfo_url, "userinfo_url")?;
     {
         let mut query = userinfo_url.query_pairs_mut();
         query.append_pair("access_token", access_token);
@@ -362,34 +324,41 @@ async fn fetch_qq_userinfo(
         .header(header::ACCEPT, "application/json")
         .send()
         .await
-        .map_external_auth_err_ctx(
-            "QQ userinfo request failed",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
     if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, "QQ userinfo request").await);
+        return Err(oauth2_endpoint_error(response, ProviderStep::Userinfo).await);
     }
     let userinfo = response
         .json::<QqUserInfoResponse>()
         .await
-        .map_external_auth_err_ctx(
-            "QQ userinfo response is invalid",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(|error| invalid_response(ProviderStep::Userinfo, error))?;
     if userinfo.ret != 0 {
-        return Err(ExternalAuthError::auth_invalid_credentials(format!(
-            "QQ userinfo request failed{}",
-            qq_error_suffix(Some(&userinfo.ret.to_string()), userinfo.msg.as_deref())
-        )));
+        return Err(ProviderFailure::new(
+            ProviderStep::Userinfo,
+            ProviderProblem::Refused { error_code: None },
+        )
+        .with_reply(ProviderReply::new(
+            Some(&userinfo.ret.to_string()),
+            userinfo.msg.as_deref(),
+            None,
+        ))
+        .into());
     }
     Ok(userinfo)
 }
 
 fn qq_identity_namespace(provider: &ExternalAuthProviderConfig) -> Result<String> {
     let client_id = provider.client_id.trim();
-    if client_id.is_empty() || client_id.chars().any(char::is_control) {
-        return Err(ExternalAuthError::validation_error(
-            "QQ client_id is invalid",
+    if client_id.is_empty() {
+        return Err(ExternalAuthError::invalid(
+            "client_id",
+            ExternalAuthFieldProblem::Empty,
+        ));
+    }
+    if client_id.chars().any(char::is_control) {
+        return Err(ExternalAuthError::invalid(
+            "client_id",
+            ExternalAuthFieldProblem::ContainsControl,
         ));
     }
     Ok(format!("{QQ_NAMESPACE_PREFIX}{client_id}"))
@@ -402,17 +371,17 @@ fn qq_openid_url(provider: &ExternalAuthProviderConfig) -> Result<reqwest::Url> 
         .filter(|value| !value.trim().is_empty())
         .unwrap_or(QQ_TOKEN_URL);
     if token_url == QQ_TOKEN_URL {
-        return validate_url(QQ_OPENID_URL, "openid_url", ExternalAuthError::config_error);
+        return validate_url(QQ_OPENID_URL, "openid_url");
     }
-    let parsed = validate_url(token_url, "openid_url", ExternalAuthError::config_error)?;
+    let parsed = validate_url(token_url, "token_url")?;
     qq_openid_url_from_token_url(parsed)
 }
 
 fn qq_openid_url_from_token_url(mut token_url: reqwest::Url) -> Result<reqwest::Url> {
     {
-        let mut paths = token_url
-            .path_segments_mut()
-            .map_err(|()| ExternalAuthError::config_error("invalid QQ token URL"))?;
+        let mut paths = token_url.path_segments_mut().map_err(|()| {
+            ExternalAuthError::invalid("token_url", ExternalAuthFieldProblem::NotHierarchical)
+        })?;
         paths.pop_if_empty();
         paths.pop();
         paths.push("me");
@@ -425,8 +394,9 @@ fn qq_openid_url_from_token_url(mut token_url: reqwest::Url) -> Result<reqwest::
 fn validate_qq_openid(value: &str) -> Result<String> {
     let value = value.trim();
     if value.is_empty() || value.len() > QQ_OPENID_MAX_LEN || value.chars().any(char::is_control) {
-        return Err(ExternalAuthError::auth_invalid_credentials(
-            "QQ openid claim is invalid",
+        return Err(ExternalAuthError::provider(
+            ProviderStep::OpenId,
+            ProviderProblem::InvalidClaim { claim: "openid" },
         ));
     }
     Ok(value.to_string())
@@ -456,35 +426,22 @@ fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
     value[..end].to_string()
 }
 
-fn qq_error_suffix(error: Option<&str>, description: Option<&str>) -> String {
-    let mut parts = Vec::new();
-    if let Some(error) = error
-        .map(sanitize_qq_error)
-        .filter(|value| !value.is_empty())
-    {
-        parts.push(format!("error={error}"));
-    }
-    if let Some(description) = description
-        .map(sanitize_qq_error)
-        .filter(|value| !value.is_empty())
-    {
-        parts.push(format!("description={description}"));
-    }
-    if parts.is_empty() {
-        String::new()
+/// A QQ reply without `field`: refused when it carries an error, otherwise incomplete.
+fn qq_missing(
+    step: ProviderStep,
+    field: &'static str,
+    error: Option<&str>,
+    description: Option<&str>,
+) -> ExternalAuthError {
+    let reply = ProviderReply::new(error, description, None);
+    let problem = if reply.error().is_some() || reply.description().is_some() {
+        ProviderProblem::Refused {
+            error_code: reply.error().map(OAuth2ErrorCode::parse),
+        }
     } else {
-        format!(" ({})", parts.join("; "))
-    }
-}
-
-fn sanitize_qq_error(value: &str) -> String {
-    value
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(128)
-        .collect::<String>()
-        .trim()
-        .to_string()
+        ProviderProblem::MissingField { field }
+    };
+    ProviderFailure::new(step, problem).with_reply(reply).into()
 }
 
 #[cfg(test)]

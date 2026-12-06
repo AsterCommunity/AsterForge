@@ -226,7 +226,7 @@ aster_forge_db::transaction::with_transaction(&db, async |txn| {
 `created_at` 按微秒存储：这是三个后端都能保存的最细精度，更细的部分在写入前统一截断（向下取整），`create_in` 的返回值、`create_many` 写入的行和之后的读取结果都是截断后的值。
 
 字段上限（字节）：`action`、`entity_type` 64，`entity_name` 255，`ip_address` 128，`user_agent` 512，`details` 65,535。`details` 列在 MySQL 上是 `TEXT`，最多 65,535 字节；这个上限在 Rust 里对三个后端统一校验，所以三个后端接受的记录相同，MySQL 也不会在非严格 `sql_mode` 下悄悄截断。
-- `Database(DbError)`：数据库操作失败。`Display` 固定为 “the audit log database operation failed”，不带驱动文本（驱动错误可能带出行里的值）；`DbError` 在变体里，也是 `source()`，保留驱动分类（可重试、提交结果未知、唯一约束、锁超时等）。
+- `Database(DbError)`：数据库操作失败。`Display` 固定为 “the audit log database operation failed”，不带驱动文本（驱动错误可能带出行里的值）；`DbError` 在变体里，也是 `source()`，保留驱动分类（可重试、提交结果未知、唯一约束、锁超时等）；驱动错误在它的 `DriverError` 里，`Debug` 和整条链都不打印驱动文本（#305）。
 
 `find_with_filters_cursor` 在一个只读快照（`aster_forge_db::transaction::with_read_snapshot`）里先数总数、再取这一页，所以 `total`、`items` 和 `has_more` 来自同一个提交状态：`total` 数的是这个快照里所有匹配的行（不只是当前页），`items` 是同一快照里的这一页，`has_more` 与两者一致。并发写入只会在下一次查询的快照里出现。
 

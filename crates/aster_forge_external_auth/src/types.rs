@@ -7,6 +7,8 @@
 #[cfg(feature = "sea-orm")]
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
+
+use crate::{ExternalAuthError, ExternalAuthFieldProblem};
 #[cfg(all(debug_assertions, feature = "openapi"))]
 use utoipa::ToSchema;
 
@@ -191,22 +193,24 @@ impl MicrosoftExternalAuthProviderOptions {
     }
 }
 
-/// Parses provider options JSON and falls back to empty options for invalid input.
-#[must_use]
-pub fn parse_external_auth_provider_options(options: &str) -> ExternalAuthProviderOptions {
+/// Parses stored provider options JSON. An empty value means no options.
+///
+/// # Errors
+///
+/// Returns [`ExternalAuthError::InvalidStored`] for `options` with
+/// [`ExternalAuthFieldProblem::NotJson`] when the value is not an options document. Only the
+/// position of the failure is kept: the decoder's message can quote the stored value.
+pub fn parse_external_auth_provider_options(
+    options: &str,
+) -> crate::Result<ExternalAuthProviderOptions> {
+    if options.trim().is_empty() {
+        return Ok(ExternalAuthProviderOptions::default());
+    }
     serde_json::from_str::<ExternalAuthProviderOptions>(options)
-        .unwrap_or_else(|error| {
-            if !options.is_empty() && options != "{}" {
-                aster_forge_logging::warn!(
-                    error_category = ?error.classify(),
-                    line = error.line(),
-                    column = error.column(),
-                    "invalid external auth provider options JSON"
-                );
-            }
-            ExternalAuthProviderOptions::default()
+        .map(ExternalAuthProviderOptions::normalized)
+        .map_err(|error| {
+            ExternalAuthError::stored("options", ExternalAuthFieldProblem::json(&error))
         })
-        .normalized()
 }
 
 /// Serializes normalized provider options to JSON for application-owned storage.
@@ -274,39 +278,46 @@ mod tests {
         assert!(ExternalAuthProtocol::try_from_value(&"saml".to_string()).is_err());
     }
     #[test]
-    fn provider_option_type_errors_log_metadata_without_input_values() {
-        let input = r#"{"microsoft":"canary-private-document"}"#;
-        let error = serde_json::from_str::<super::ExternalAuthProviderOptions>(input).unwrap_err();
-        // This error class includes the rejected value in its Display implementation.
-        assert!(error.to_string().contains("canary-private-document"));
-        let logs = aster_forge_logging::test_support::CapturedLogs::new();
-        let options = logs.capture(|| super::parse_external_auth_provider_options(input));
-        assert!(options.microsoft.is_none());
-        let text = logs.text();
-        assert!(
-            text.contains("invalid external auth provider options"),
-            "{text}"
+    fn provider_options_parse_and_normalize() {
+        let options =
+            super::parse_external_auth_provider_options(r#"{"microsoft":{"tenant":" common "}}"#)
+                .expect("valid options");
+        assert_eq!(
+            options.microsoft,
+            Some(super::MicrosoftExternalAuthProviderOptions::new("common"))
         );
-        assert!(text.contains("error_category=Data"), "{text}");
-        assert!(text.contains(&format!("line={}", error.line())), "{text}");
-        assert!(
-            text.contains(&format!("column={}", error.column())),
-            "{text}"
+        assert_eq!(
+            super::parse_external_auth_provider_options("{}").expect("empty document"),
+            super::ExternalAuthProviderOptions::default()
         );
-        assert!(!text.contains("canary-private-document"), "{text}");
-        assert_eq!(text.lines().count(), 1, "{text}");
+        assert_eq!(
+            super::parse_external_auth_provider_options("  ").expect("empty value"),
+            super::ExternalAuthProviderOptions::default()
+        );
     }
 
+    /// Invalid stored options fail fast instead of silently becoming the defaults, and the error
+    /// keeps only the position: serde's message would quote the stored value.
     #[test]
-    fn malformed_provider_document_never_enters_logs() {
-        let logs = aster_forge_logging::test_support::CapturedLogs::new();
-        logs.capture(|| {
-            let _ =
-                super::parse_external_auth_provider_options("canary-private-document\nFAKE RECORD");
-        });
-        let text = logs.text();
-        assert!(text.contains("invalid external auth provider options"));
-        assert!(!text.contains("canary-private-document"), "{text}");
-        assert_eq!(text.lines().count(), 1);
+    fn invalid_provider_options_are_refused_without_their_value() {
+        for (input, line, column) in [
+            (r#"{"microsoft":"canary-private-document"}"#, 1, 38),
+            ("canary-private-document\nFAKE RECORD", 1, 1),
+        ] {
+            let error = super::parse_external_auth_provider_options(input)
+                .expect_err("invalid options are refused");
+            assert!(
+                matches!(
+                    error,
+                    super::ExternalAuthError::InvalidStored {
+                        field: "options",
+                        problem: super::ExternalAuthFieldProblem::NotJson { line: l, column: c },
+                    } if l == line && c == column
+                ),
+                "{error:?}"
+            );
+            let rendered = format!("{error} {error:?}");
+            assert!(!rendered.contains("canary"), "{rendered}");
+        }
     }
 }

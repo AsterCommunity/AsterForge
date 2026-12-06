@@ -1,4 +1,4 @@
-use super::read_reqwest_body_limited;
+use super::{ResponseBodyError, read_reqwest_body_limited};
 
 /// Errors produced while adapting a buffered `http` request to reqwest.
 #[derive(Debug, thiserror::Error)]
@@ -6,12 +6,28 @@ pub enum BufferedHttpError {
     /// The request could not be converted or sent.
     #[error("outbound HTTP transport failed")]
     Transport(#[source] reqwest::Error),
-    /// The response body could not be read within the configured bound.
-    #[error("outbound HTTP response body failed: {0}")]
-    ResponseBody(String),
+    /// The declared or observed response body is longer than the configured limit.
+    #[error("outbound HTTP response body exceeds {limit} bytes")]
+    ResponseTooLarge {
+        /// The limit in bytes.
+        limit: usize,
+    },
+    /// The response stream failed before the end of the body. The source is reqwest's error with
+    /// the request URL removed.
+    #[error("outbound HTTP response body could not be read")]
+    ResponseBody(#[source] reqwest::Error),
     /// The buffered response could not be assembled.
     #[error("outbound HTTP response could not be assembled")]
     ResponseBuild(#[source] http::Error),
+}
+
+impl From<ResponseBodyError> for BufferedHttpError {
+    fn from(error: ResponseBodyError) -> Self {
+        match error {
+            ResponseBodyError::TooLarge { limit } => Self::ResponseTooLarge { limit },
+            ResponseBodyError::Read(error) => Self::ResponseBody(error),
+        }
+    }
 }
 
 /// Executes an in-memory HTTP request with reqwest and buffers a strictly bounded response body.
@@ -37,13 +53,9 @@ pub async fn execute_reqwest_buffered_limited(
     let status = response.status();
     let version = response.version();
     let headers = response.headers().clone();
-    let body = read_reqwest_body_limited(
-        response,
-        "outbound HTTP response body",
-        max_response_bytes,
-        BufferedHttpError::ResponseBody,
-    )
-    .await?;
+    let body = read_reqwest_body_limited(response, max_response_bytes)
+        .await
+        .map_err(BufferedHttpError::from)?;
 
     let mut builder = http::Response::builder().status(status).version(version);
     for (name, value) in &headers {
@@ -124,9 +136,47 @@ mod tests {
         .await
         .expect_err("oversized body should fail");
 
-        assert!(matches!(error, BufferedHttpError::ResponseBody(_)));
-        assert!(error.to_string().contains("exceeds 4 bytes limit"));
+        assert!(matches!(
+            error,
+            BufferedHttpError::ResponseTooLarge { limit: 4 }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "outbound HTTP response body exceeds 4 bytes"
+        );
         assert!(!error.to_string().contains("secret-response-body"));
         assert!(!format!("{error:?}").contains("secret-response-body"));
+    }
+
+    /// A stream that ends before its declared length is a read failure, not an oversized body.
+    #[tokio::test]
+    async fn buffered_client_reports_an_interrupted_body_as_a_read_failure() {
+        let address = spawn_response(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\npartial",
+        )
+        .await;
+        let request = http::Request::get(format!("http://{address}/discovery?token=canary"))
+            .body(Vec::new())
+            .expect("test request should build");
+
+        let error = execute_reqwest_buffered_limited(
+            &crate::test_support::builder().build().unwrap(),
+            request,
+            1024,
+        )
+        .await
+        .expect_err("an interrupted body should fail");
+
+        assert!(
+            matches!(error, BufferedHttpError::ResponseBody(_)),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "outbound HTTP response body could not be read"
+        );
+        // The source is reqwest's error without the request URL.
+        let source = std::error::Error::source(&error).expect("the read error is the source");
+        assert!(!source.to_string().contains("canary"), "{source}");
     }
 }

@@ -60,7 +60,7 @@ cutover: stop old instances before the new one migrates. (#139)
   triggered for real in `aster_forge_db`'s new test set `connection-lost`. It is not a transient
   locking conflict and `DbError::is_retryable()` stays `false` for it: the statement in flight may
   have run, so `with_retry` must not replay a non-idempotent autocommit write. A `COMMIT` whose
-  answer is lost stays `DbError::CommitOutcomeUnknown { kind: Some(ConnectionLost) }` on both
+  answer is lost stays `DbError::CommitOutcomeUnknown` with the kind `ConnectionLost` on both
   backends (measured on `MySQL`). Only when a `PostgreSQL` session ended before the commit does
   `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
   failure is known, with this kind. Products whose `match` on
@@ -1156,6 +1156,70 @@ cutover: stop old instances before the new one migrates. (#139)
     dependency, then adopt the same `disallowed-macros` entries and print lints (to be
     distributed through aster-automation's shared clippy contract).
 
+- **`aster_forge_external_auth`: typed errors without message strings; invalid stored provider
+  options fail (breaking, #307)** — every `ExternalAuthError` variant carried rendered text, which
+  included provider replies and reqwest errors (whose text names the request URL; QQ's carries the
+  access token). Now:
+  - `ExternalAuthError` variants: `InvalidInput { field: &'static str, problem }` (a refused
+    provider setting or submitted value), `DriverNotRegistered { kind }`,
+    `DriverAlreadyRegistered { kind }`, `DriverDescriptorMismatch { kind, described }`,
+    `ProtocolMismatch { kind, configured, expected }`, `Provider(ProviderFailure)`,
+    `InvalidStored { field: &'static str, problem }` (missing or malformed flow state, provider
+    options or allowed domains), `HttpClient(HttpClientBuildError)` (features `oauth2`/`oidc`) and
+    `Tls`. `Validation`, `Config`, `InvalidCredentials`, `State` and `Internal` are removed, with
+    their constructors (`validation_error`, `config_error`, `auth_invalid_credentials`,
+    `state_error`, `internal_error`, and the compatibility constructor `database_operation`), the
+    `MapExternalAuthErr` trait and `From<ValidationError>` (unused; it flattened the kind and
+    field). `Display` is fixed text with code-chosen field names, kinds, protocols and HTTP
+    status codes only.
+  - `ExternalAuthFieldProblem` is now always available (no longer behind `store`), is shared by
+    `InvalidInput`, `InvalidStored` and `ExternalAuthStoreError::InvalidEntry`, and gains the
+    URL, key, domain, path, Microsoft and JSON problems; no longer `#[non_exhaustive]`.
+  - `ProviderFailure` (new): the step (`ProviderStep`: discovery, JWKS, token exchange, ID token,
+    userinfo, emails, openid), the problem (`ProviderProblem`, with the HTTP status and the RFC
+    6749 `OAuth2ErrorCode`), and, behind never-log accessors, the provider's sanitized reply
+    (`reply()`) and the underlying error (`raw()`). `Display` and `Debug` show only the step, the
+    problem, the status and the code; it has no `source()`. `ProviderStep::is_discovery()` says
+    whether the configuration (not the sign-in) is at fault. A driver outside Forge builds one with
+    `ProviderFailure::new(step, problem)` and `.into()`.
+  - `normalize_required_field`, `normalize_optional_claim` and `normalize_manual_endpoint_input`
+    take the field as `&'static str`.
+  - `parse_external_auth_provider_options` returns `Result`: an empty value is no options, and a
+    value that does not decode is `InvalidStored { field: "options", problem: NotJson { line,
+    column } }` instead of a warning and the default options (fail fast: a Microsoft provider
+    whose stored tenant is corrupted no longer falls back to its legacy issuer URL or to the
+    `common` tenant).
+  - `ExternalAuthStoreError` is no longer `#[non_exhaustive]`; the token response types no longer
+    derive `Debug`.
+
+  Product adoption: Drive's and Yggdrasil's `From<ExternalAuthError>` match the new variants
+  (`InvalidInput` → validation, or configuration when a stored provider setting is refused
+  during a sign-in; `Provider` → unavailable when `problem()` is `Request`, otherwise validation
+  when `step().is_discovery()` and invalid credentials for the sign-in steps; `InvalidStored` →
+  their stored-state
+  error; `Driver*` → configuration), and their tests build typed errors instead of calling the
+  removed constructors; Drive's `ProfileDriver` test double returns
+  `ProviderFailure::new(..).into()` instead of `auth_invalid_credentials`; Drive's
+  `parse_external_auth_provider_options` calls handle the `Result`; Yggdrasil's
+  `normalize_required_field`/`normalize_optional_claim` wrappers take `&'static str`.
+- **`aster_forge_http`: an oversized response body is its own error (breaking, #307)** —
+  `BufferedHttpError::ResponseBody(String)` covered both a body over the limit and an interrupted
+  stream, as text. Now `ResponseTooLarge { limit }` is the oversized body and
+  `ResponseBody(reqwest::Error)` is only a read failure (the reqwest error, without its URL, is the
+  source). `read_reqwest_body_limited(response, max_bytes)` drops its `context` and `map_error`
+  parameters and returns the typed `ResponseBodyError` (`TooLarge { limit }`, `Read`), which
+  converts into `BufferedHttpError`. `aster_forge_external_auth` classifies both paths the same
+  way: an oversized discovery, JWKS or token response is `ProviderProblem::InvalidResponse`
+  (OIDC discovery reported it as `Request` before), an interrupted one is `Request`.
+
+  Product adoption: Drive's `read_reqwest_body_limited` calls (WOPI discovery, the OSS/OBS/COS/
+  Kodo/Azure CORS helpers, COS media metadata) drop the context argument and map
+  `ResponseBodyError` with `map_err` instead of passing a `String` mapper.
+- **`aster_forge_auth` error and problem enums are exhaustive (breaking, #307)** —
+  `AccountPublicIdError`, `SecondFactorBudgetError`, `MfaFieldProblem`, `MfaStoreError`,
+  `CooldownStoreError`, `VerificationFieldProblem` and `VerificationStoreError` are no longer
+  `#[non_exhaustive]` (R7): a new variant is a breaking change, and products drop their wildcard
+  arms.
 - **`aster_forge_middleware`, `aster_forge_metrics`, `aster_forge_cloud_files`, `aster_forge_webdav`:
   typed errors without message strings (breaking, #307)** — these errors carried rendered text
   (a source-header label and limit, a config error's text, adapter context, client-sent names),
@@ -1246,20 +1310,71 @@ cutover: stop old instances before the new one migrates. (#139)
   Migration: match the new variants (or use `to_string()`, now safe to show) in
   `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`; a custom
   `MailSender` returns `MailDeliveryError::TimedOut` or `Smtp` instead of `Delivery(text)`.
-
-- **`DbErr::Conn` is `DbError::DatabaseConnection` (breaking, #288)** — `DbError::from` mapped
-  `sea_orm::DbErr::Conn` (connecting, or a connection the pool could not hand out: no statement
-  ran) to the non-retryable `DbError::DatabaseOperation`, while
-  `retry::is_retryable_sea_orm_error` already retried it. It is now
-  `DbError::DatabaseConnection`, for which `DbError::is_retryable()` is `true`, so both retry
-  levels agree; `transaction::begin` and `transaction::rollback` map it the same way. Code that
-  matched `DbError::DatabaseOperation` for a connection failure matches
-  `DbError::DatabaseConnection`.
-- **`DbErr::ConnectionAcquire` is `DbError::DatabaseConnection` (breaking, #288)** — the same
-  disagreement for a pool that timed out or was closed before handing out a connection:
-  `retry::is_retryable_sea_orm_error` retried it, `DbError::from` made it the non-retryable
-  `DbError::DatabaseOperation`. It is now `DbError::DatabaseConnection` (retryable), also from
-  `transaction::begin` and `transaction::rollback`.
+- **`DbErr::Conn` and `DbErr::ConnectionAcquire` are retryable connection failures (breaking,
+  #288)** — `DbError::from` mapped `sea_orm::DbErr::Conn` (connecting, or a connection the pool
+  could not hand out) and `DbErr::ConnectionAcquire` (the pool timed out or was closed) to a
+  non-retryable operation error, while the statement-level classifier retried them. No statement
+  ran, so both are now the connect stage (`DbError::Driver` at `DriverStage::Connect`, #305), for
+  which `DbError::is_retryable()` is `true`, also from `transaction::begin` and
+  `transaction::rollback`.
+- **`DbError` keeps the driver error inside a redacting `DriverError` (breaking, #305, #261)** —
+  `DbError` flattened the driver error to text in five `String` variants
+  (`DatabaseConnection`, `DatabaseOperation`, `DatabaseOperationClassified`,
+  `CommitOutcomeUnknown { message, kind }`, `NonRetryable`), so its `Display` and `Debug` printed
+  driver text (SQL fragments, the value a `MySQL` unique key rejected, connection details), the
+  13 store errors deriving `Debug` over it printed it too, and the chain ended there. A driver
+  failure is now `DbError::Driver(DriverError)` or `DbError::CommitOutcomeUnknown(DriverError)`.
+  `DriverError` holds the `sea_orm::DbErr` and the signals read from it: `stage()`
+  (`DriverStage::{Connect, Begin, Operation, Commit, Rollback, Close}`), `kind()`
+  (`database_error_kind`) and `code()` (`DriverCode::{SqlState, MySql, Sqlite, Io}`). Its
+  `Display` and `Debug` print only those, for example
+  `database operation failed (database error, mysql error 1062, unique constraint)`; `source()` is
+  `None`; `driver()` (and `into_driver()`) return the raw error and are documented "never log".
+  `DbError::from(DbErr)` is `Driver` at the operation stage. A store's inferred conflict (a key
+  taken, then its row gone) is `DbError::Inferred { kind, what }` with fixed text, replacing
+  `database_operation_classified(text, kind)`. The constructors `database_connection`,
+  `database_operation`, `database_operation_classified`, `commit_outcome_unknown` and
+  `non_retryable` are gone. Connection errors are no longer redacted by string replacement: no
+  driver text reaches `Display`, `Debug` or a log line. `DatabaseErrorKind` implements
+  `Display`. Products rewrite their `From<DbError>` by variant (Drive and Yggdrasil
+  `src/errors.rs`) and read classification through `is_retryable()`,
+  `database_error_kind()` and `commit_outcome_is_unknown()`, never the text.
+- **Typed database configuration refusals (breaking, #305)** — `DatabaseConfig::validate`,
+  `DatabaseConfigInput::{validate, resolve}` and `Database::open` returned
+  `DbError::NonRetryable(text)` for an empty URL, a base URL that cannot take the credentials and
+  a zero `pool_size`. They return `DbError::Config(DbConfigProblem::{EmptyUrl, BaseUrl,
+  ZeroPoolSize})`; `BaseUrl`'s source says why without echoing the URL. A second
+  `DbHandles::attach_reader` is `DbError::ReaderAlreadyAttached`.
+- **One retry API (breaking, #305)** — `with_sea_orm_retry`, `with_sea_orm_retry_timeout` and
+  `is_retryable_sea_orm_error` (over `DbErr`) disagreed with `with_retry` (over `DbError`) and are
+  removed, and so is `DbError::RetryExhausted`. `retry::with_retry(operation, &config,
+  attempt_timeout, attempt)` retries exactly what `DbError::is_retryable()` allows; an attempt
+  that runs past `attempt_timeout` is retried, and the last one ends in the typed
+  `DbError::Timeout { operation, attempt_timeout }` instead of `DbErr::Custom` text. The budget
+  spent returns the last attempt's error.
+- **Typed migration lock errors (breaking, #305)** — `with_migration_lock` returned `DbErr`,
+  with its refusals and `MySQL`'s lock timeout as `DbErr::Custom` text. It returns
+  `MigrationLockError`: `InvalidOptions(MigrationLockOptionsProblem::{NamespaceLength,
+  NamespaceContainsNul, MysqlTimeoutOutOfRange})`, `UnsupportedBackend { backend }`, `Timeout`
+  (another instance held the lock for the whole wait: `MySQL`'s `GET_LOCK`, or `SQLite`'s
+  `BEGIN IMMEDIATE` for the busy timeout), `NotHeld`, `UnexpectedResult { step }`,
+  `Database(DriverError)` and `Migration(DriverError)` (the callback's error). When the callback
+  and the `MySQL` lock release both fail, the callback's error is returned and the release error
+  logged (closing the session releases the lock) instead of one concatenated text.
+  `ForgeMigrationsError::{History, ForgeEntries, ProductMigrations}` wrap a `DriverError` and
+  `Lock` a `MigrationLockError`, and no variant repeats its source in `Display` any more, so a
+  product can say "another instance holds the migration lock"
+  (`ForgeMigrationsError::Lock(MigrationLockError::Timeout)`). The migration's own message (a
+  failed statement's error, a product migration's `DbErr`, a refused legacy import) is in neither
+  error's `Display` or `Debug`; `ForgeMigrationsError::operator_detail()` and
+  `MigrationLockError::operator_detail()` return the new shared
+  `aster_forge_utils::error::OperatorDetail<'_>` (one type for every startup error that has an
+  operator view; `OperatorDetail::new(&error).revealing(reveal)` builds it), whose `Display` renders
+  the whole chain with it, for the operator at startup only (console or startup log, never a
+  client response). The template prints it to stderr when its startup migrations fail and exits
+  non-zero. `LegacyImportError::Database`
+  wraps a `DriverError`; `From<LegacyImportError> for DbErr` still hands a failed statement's
+  driver error back to the migration.
 - **Runtime phases return typed errors instead of strings (breaking, #307)** — every startup and
   shutdown phase returned `Result<(), String>`, so each registration flattened its error with
   `to_string()` and the `source()` chain stopped at the phase. A phase now returns

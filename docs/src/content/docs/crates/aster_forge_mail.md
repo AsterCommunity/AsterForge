@@ -234,7 +234,7 @@ store
     .await
 ```
 
-错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称、`next_attempt_at`、`now`）× `MailOutboxFieldProblem`：空值、超长、`Timestamp(TimestampProblem)`（闰秒或超出存储范围）；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）、`IdempotencyConflict`、`Clock(TimestampProblem)`（dispatch 时钟读数无法存储，读它的那一步什么都没写）和 `Database(DbError)`（驱动错误连同重试分类作为 source，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
+错误是 `MailOutboxStoreError`：`InvalidEntry { field, problem }`（`MailOutboxField`（收件地址、收件人名称、`next_attempt_at`、`now`）× `MailOutboxFieldProblem`：空值、超长、`Timestamp(TimestampProblem)`（闰秒或超出存储范围）；模板 code 由类型保证，不会在这里出错；请求没有触达数据库，原样重试结果相同）、`IdempotencyConflict`、`Clock(TimestampProblem)`（dispatch 时钟读数无法存储，读它的那一步什么都没写）和 `Database(DbError)`（`DbError` 连同重试分类作为 source，驱动文本不进 `Display`、`Debug` 和链，与 `AuditLogStoreError` 同形）。`dispatch_due` 要求产品错误类型实现 `From<MailOutboxStoreError>`。只有当产品不使用这张表时，才需要直接接入 `dispatch_mail_outbox(...)`。
 
 ## Sender
 

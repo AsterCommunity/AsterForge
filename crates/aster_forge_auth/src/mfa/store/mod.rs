@@ -106,7 +106,6 @@ impl std::fmt::Display for MfaField {
 
 /// Why an [`MfaField`] was refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum MfaFieldProblem {
     /// The value is empty.
     Empty,
@@ -146,7 +145,6 @@ impl std::fmt::Display for MfaFieldProblem {
 /// Errors of [`MfaStore`]. `Display` never shows secrets, codes or driver text: the sources
 /// carry the details.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum MfaStoreError {
     /// A request value was refused; nothing was written.
     #[error("{field} {problem}")]

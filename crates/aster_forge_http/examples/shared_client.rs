@@ -48,13 +48,9 @@ impl Session {
             .timeout(self.timeout)
             .send()
             .await?;
-        let body = aster_forge_http::read_reqwest_body_limited(
-            response,
-            "example response",
-            1024 * 1024,
-            std::io::Error::other,
-        )
-        .await?;
+        let body = aster_forge_http::read_reqwest_body_limited(response, 1024 * 1024)
+            .await
+            .map_err(std::io::Error::other)?;
         Ok(body.len())
     }
 }

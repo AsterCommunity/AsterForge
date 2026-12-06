@@ -114,12 +114,6 @@ SKIPPED_DIRS = frozenset({"tests", "benches", "examples", "fuzz", "test_support"
 EXCEPTIONS: dict[str, int] = {
     # R2, the source printed twice.
     # plan 4 (#305)
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Assembly:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::ForgeEntries:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::History:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Lock:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::ProductMigrations:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Schema:R2": 1,
     # plan 5 (redis, cache, events)
     # plan 6 (the remaining crates, one PR per domain)
     "crates/aster_forge_config/src/error.rs:ConfigCoreError::Json:R2": 1,
@@ -133,11 +127,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_mail/src/config.rs:MailConfigError:R3": 1,
     # plan 4 (#305)
     "crates/aster_forge_db/src/interleave.rs:InterleaveError::TaskPanicked:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::CommitOutcomeUnknown:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::DatabaseConnection:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::DatabaseOperation:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::DatabaseOperationClassified:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::NonRetryable:R3": 1,
     "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsAssemblyError::DuplicateEntry:R3": 1,
     "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsAssemblyError::InvalidEntryName:R3": 1,
     # plan 5 (redis, cache, events)
@@ -153,13 +142,7 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_crypto/src/lib.rs:CryptoError::MessageAuthentication:R3": 1,
     "crates/aster_forge_crypto/src/lib.rs:CryptoError::PasswordHash:R3": 1,
     "crates/aster_forge_crypto/src/lib.rs:CryptoError::PasswordHashPolicy:R3": 1,
-    "crates/aster_forge_external_auth/src/error.rs:ExternalAuthError::Config:R3": 1,
-    "crates/aster_forge_external_auth/src/error.rs:ExternalAuthError::Internal:R3": 1,
-    "crates/aster_forge_external_auth/src/error.rs:ExternalAuthError::InvalidCredentials:R3": 1,
-    "crates/aster_forge_external_auth/src/error.rs:ExternalAuthError::State:R3": 1,
-    "crates/aster_forge_external_auth/src/error.rs:ExternalAuthError::Validation:R3": 1,
     "crates/aster_forge_file_classification/src/lib.rs:FileClassificationError:R3": 1,
-    "crates/aster_forge_http/src/reqwest_client.rs:BufferedHttpError::ResponseBody:R3": 1,
     "crates/aster_forge_storage_core/src/lib.rs:StorageCoreError::InvalidObjectKey:R3": 1,
     "crates/aster_forge_storage_core/src/s3_config.rs:S3ConfigError::InvalidEndpoint:R3": 1,
     "crates/aster_forge_tasks/src/error.rs:TaskCoreError::Codec:R3": 1,
@@ -174,12 +157,8 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_xml/src/error.rs:XmlError::InvalidXml:R3": 1,
     # R4, Debug over a driver error or a secret.
     # plan 4 (#305)
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError:R4": 4,
-    "crates/aster_forge_db_migration/src/legacy/import.rs:LegacyImportError:R4": 1,
     # plan 5 (redis, cache, events)
     # plan 6 (the remaining crates, one PR per domain)
-    "crates/aster_forge_external_auth/src/providers/oauth2.rs:OAuth2TokenResponse:R4": 1,
-    "crates/aster_forge_external_auth/src/providers/qq.rs:QqTokenResponse:R4": 1,
     # R6, errors logged through Display. Every Forge error is logged with its chain since #295
     # L2; the product's own deliver error stays: its text is the product's and may hold personal
     # data, so it is logged only at debug level, escaped (#315).
@@ -188,13 +167,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_audit/src/db_writer.rs:AuditRecordError:R7": 1,
     "crates/aster_forge_audit/src/store/mod.rs:AuditLogFieldProblem:R7": 1,
     "crates/aster_forge_audit/src/store/mod.rs:AuditLogStoreError:R7": 1,
-    "crates/aster_forge_auth/src/account/public_id.rs:AccountPublicIdError:R7": 1,
-    "crates/aster_forge_auth/src/mfa/budget.rs:SecondFactorBudgetError:R7": 1,
-    "crates/aster_forge_auth/src/mfa/store/mod.rs:MfaFieldProblem:R7": 1,
-    "crates/aster_forge_auth/src/mfa/store/mod.rs:MfaStoreError:R7": 1,
-    "crates/aster_forge_auth/src/verification/cooldown/error.rs:CooldownStoreError:R7": 1,
-    "crates/aster_forge_auth/src/verification/error.rs:VerificationFieldProblem:R7": 1,
-    "crates/aster_forge_auth/src/verification/error.rs:VerificationStoreError:R7": 1,
     "crates/aster_forge_cache/src/gcra.rs:GcraError:R7": 1,
     "crates/aster_forge_cache/src/gcra.rs:GcraLimitError:R7": 1,
     "crates/aster_forge_config/src/generated_secrets.rs:GeneratedSecretsError:R7": 1,
@@ -202,8 +174,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_crypto/src/master_key.rs:MasterKeyProblem:R7": 1,
     "crates/aster_forge_db/src/interleave.rs:InterleaveError:R7": 1,
     "crates/aster_forge_db/src/lock/insert.rs:StampError:R7": 1,
-    "crates/aster_forge_external_auth/src/store/mod.rs:ExternalAuthFieldProblem:R7": 1,
-    "crates/aster_forge_external_auth/src/store/mod.rs:ExternalAuthStoreError:R7": 1,
     "crates/aster_forge_http/src/builder.rs:HttpClientBuildError:R7": 1,
     "crates/aster_forge_mail/src/outbox.rs:MailOutboxFieldProblem:R7": 1,
     "crates/aster_forge_mail/src/sender.rs:MailSendTimeoutError:R7": 1,

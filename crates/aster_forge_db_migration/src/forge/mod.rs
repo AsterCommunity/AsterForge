@@ -52,6 +52,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use aster_forge_db::schema::{ForgeReady, ReverseDns, SchemaCheckError, TableSpec, verify};
+use aster_forge_db::{DriverError, DriverStage};
 
 use sea_orm_migration::MigratorTraitSelf;
 use sea_orm_migration::async_trait::async_trait;
@@ -60,7 +61,8 @@ use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseExecutor, DynIden, Statement,
 };
 
-use crate::coordination::{MigrationLockOptions, with_migration_lock};
+use crate::coordination::{MigrationLockError, MigrationLockOptions, with_migration_lock};
+use aster_forge_utils::error::OperatorDetail;
 
 mod add_columns;
 pub mod ddl;
@@ -319,11 +321,15 @@ pub struct UnknownForgeMigrations {
 }
 
 /// Failure of [`run_product_migrations`], [`inspect_forge_history`] or
-/// [`verify_forge_migrations_applied`]; each variant names the step that failed.
+/// [`verify_forge_migrations_applied`]; each variant names the step that failed, and the cause is
+/// its typed source. A migration's own error (a failed statement, a product migration's
+/// `DbErr`, a refused legacy import) is a [`DriverError`], which prints only its stage, codes and
+/// kind: its `driver()` returns the raw error for an operator console, never for a log or a
+/// client.
 #[derive(Debug, thiserror::Error)]
 pub enum ForgeMigrationsError {
     /// Assembling the migration sets failed; nothing touched the database.
-    #[error("assembling the Forge migration sets failed: {0}")]
+    #[error("assembling the Forge migration sets failed")]
     Assembly(#[from] ForgeMigrationsAssemblyError),
     /// Inspecting the history found entries this build does not know. Nothing was migrated.
     #[error(
@@ -342,24 +348,38 @@ pub enum ForgeMigrationsError {
     )]
     Pending(ForgeMigrationsPending),
     /// Reading the Forge migration history failed.
-    #[error("reading the Forge migration history failed: {0}")]
-    History(#[source] DbErr),
-    /// Taking or releasing the migration lock, or committing the migrations, failed.
-    #[error("the migration lock or its transaction failed: {0}")]
-    Lock(#[source] DbErr),
+    #[error("reading the Forge migration history failed")]
+    History(#[source] DriverError),
+    /// Taking or releasing the migration lock, or committing the migrations, failed;
+    /// [`MigrationLockError::Timeout`] when another instance held the lock for the whole wait.
+    #[error("the migration lock or its transaction failed")]
+    Lock(#[source] MigrationLockError),
     /// Running the extended Forge entries failed. The whole run is rolled back only when it runs
     /// in one outer transaction (`SQLite`, and `PostgreSQL` unless
     /// `MigrationLockOptions::with_postgres_transaction(false)`); otherwise, and on `MySQL`,
     /// entries completed before the failure stay applied and recorded.
-    #[error("running the Forge migrations failed: {0}")]
-    ForgeEntries(#[source] DbErr),
+    #[error("running the Forge migrations failed")]
+    ForgeEntries(#[source] DriverError),
     /// Running the product's own migrations failed. Rolled back as for
     /// [`Self::ForgeEntries`]: only inside one outer transaction.
-    #[error("running the product migrations failed: {0}")]
-    ProductMigrations(#[source] DbErr),
+    #[error("running the product migrations failed")]
+    ProductMigrations(#[source] DriverError),
     /// Verifying the extended domains' tables found gaps, or could not read the catalog.
-    #[error("verifying the Forge schema failed: {0}")]
+    #[error("verifying the Forge schema failed")]
     Schema(#[source] SchemaCheckError),
+}
+
+impl ForgeMigrationsError {
+    /// The full diagnostic, with the migration's own message: the failed statement's error, a
+    /// product migration's `DbErr`, a refused legacy import. `Display` and `Debug` leave it out.
+    ///
+    /// **For the operator at startup only (the console or the startup log). Never return it to a
+    /// client, an HTTP response, an API error body or any user-facing surface: it may contain SQL
+    /// fragments, values and connection details.**
+    #[must_use]
+    pub fn operator_detail(&self) -> OperatorDetail<'_> {
+        crate::operator_detail::operator_detail(self)
+    }
 }
 
 /// Classifies the Forge migration history against the entries of `forge`, without changing
@@ -384,9 +404,9 @@ async fn classify<C>(db: &C, plan: &ForgePlan) -> Result<ForgeHistory, ForgeMigr
 where
     C: ConnectionTrait,
 {
-    let recorded = recorded_forge_migrations(db)
-        .await
-        .map_err(ForgeMigrationsError::History)?;
+    let recorded = recorded_forge_migrations(db).await.map_err(|error| {
+        ForgeMigrationsError::History(DriverError::new(DriverStage::Operation, error))
+    })?;
     if recorded.is_empty() {
         return Ok(ForgeHistory::Empty);
     }
@@ -453,8 +473,8 @@ where
         .collect()
 }
 
-/// Steps of [`run_product_migrations`] that can fail with a bare `DbErr` inside the lock; the
-/// error is attributed to the last step reached.
+/// Steps of [`run_product_migrations`] whose `DbErr` the lock reports as
+/// [`MigrationLockError::Migration`]; the error is attributed to the last step reached.
 const STEP_LOCK: u8 = 0;
 const STEP_FORGE_ENTRIES: u8 = 1;
 const STEP_PRODUCT_MIGRATIONS: u8 = 2;
@@ -532,13 +552,14 @@ where
     let tables = match result {
         Ok(Ok(tables)) => tables,
         Ok(Err(error)) => return Err(error),
-        Err(error) => {
+        Err(MigrationLockError::Migration(error)) => {
             return Err(match step.load(Ordering::Relaxed) {
                 STEP_FORGE_ENTRIES => ForgeMigrationsError::ForgeEntries(error),
                 STEP_PRODUCT_MIGRATIONS => ForgeMigrationsError::ProductMigrations(error),
-                _ => ForgeMigrationsError::Lock(error),
+                _ => ForgeMigrationsError::Lock(MigrationLockError::Migration(error)),
             });
         }
+        Err(error) => return Err(ForgeMigrationsError::Lock(error)),
     };
     // After the commit, on the pool the stores use: the proof is for the pool that was checked.
     let ready = verify(db, tables)

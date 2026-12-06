@@ -6,7 +6,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use aster_forge_db_migration::{
-    MigrationLockOptions, drop_index_if_exists, rename_mysql_index_if_exists, with_migration_lock,
+    MigrationLockError, MigrationLockOptions, drop_index_if_exists, rename_mysql_index_if_exists,
+    with_migration_lock,
 };
 use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
@@ -15,6 +16,15 @@ use sea_orm_migration::sea_orm::{
     ConnectionTrait, Database, DatabaseConnection, DbBackend, DbErr, Statement,
 };
 use tokio::sync::{Barrier, Notify};
+
+/// The callback's own error, which only the never-log accessor returns.
+fn callback_error(error: &MigrationLockError) -> String {
+    let MigrationLockError::Migration(driver) = error else {
+        panic!("expected the callback error, got {error:?}");
+    };
+    assert_eq!(error.to_string(), "the migration failed");
+    driver.driver().to_string()
+}
 
 fn test_suite() -> &'static TestContainerSuite {
     static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
@@ -87,7 +97,10 @@ async fn assert_callback_error_releases_lock(database: &DatabaseConnection, name
     })
     .await
     .unwrap_err();
-    assert_eq!(error.to_string(), "Custom Error: expected migration error");
+    assert_eq!(
+        callback_error(&error),
+        "Custom Error: expected migration error"
+    );
 
     with_migration_lock(database, &options, |connection| {
         Box::pin(async move {
@@ -157,7 +170,11 @@ async fn assert_mysql_lock_timeout(database: &DatabaseConnection, namespace: &st
     })
     .await
     .unwrap_err();
-    assert!(error.to_string().contains("timed out after 0 seconds"));
+    assert!(matches!(error, MigrationLockError::Timeout), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        "another instance held the migration lock for the whole wait"
+    );
 
     release.notify_one();
     holder.await.unwrap().unwrap();
@@ -212,7 +229,7 @@ async fn assert_mysql_ddl_is_not_rolled_back(database: &DatabaseConnection, name
     .await
     .unwrap_err();
     assert_eq!(
-        error.to_string(),
+        callback_error(&error),
         "Custom Error: expected DDL migration error"
     );
 
@@ -450,7 +467,7 @@ async fn postgres_waiting_migrator_does_not_block_concurrent_index_and_cancellat
     )
     .await
     .unwrap_err();
-    assert_eq!(error.to_string(), "Custom Error: rollback");
+    assert_eq!(callback_error(&error), "Custom Error: rollback");
     assert!(
         database
             .execute_unprepared("SELECT * FROM rolled_back")
