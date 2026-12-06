@@ -9,8 +9,9 @@ use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::syntax::{
-    map_quick_xml_error_at, split_qualified_name, validate_namespace_binding,
-    validate_qualified_name,
+    check_declaration_is_first, check_text_outside_root, check_unique_expanded_names,
+    configure_reader, content_outside_root, map_quick_xml_error_at, split_qualified_name,
+    validate_namespace_binding, validate_qualified_name,
 };
 use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
@@ -56,7 +57,7 @@ impl<'a> DocumentBuilder<'a> {
 
     pub(super) fn parse(&mut self) -> Result<(), XmlError> {
         let mut reader = Reader::from_reader(self.source);
-        reader.config_mut().trim_text(false);
+        configure_reader(reader.config_mut());
         reader.config_mut().check_end_names = true;
         loop {
             let event_start = reader.buffer_position();
@@ -84,9 +85,15 @@ impl<'a> DocumentBuilder<'a> {
                 Event::End(_) => self.end_element(event_end)?,
                 Event::Text(text) => {
                     let raw = text.as_ref();
+                    if self.open.is_empty() {
+                        check_text_outside_root(raw)?;
+                    }
                     let value = unescape(raw)
                         .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
                     self.text_node(value, false)?;
+                }
+                Event::CData(_) | Event::GeneralRef(_) if self.open.is_empty() => {
+                    return Err(content_outside_root());
                 }
                 Event::CData(text) => self.text_node(Cow::Borrowed(text.as_ref()), true)?,
                 Event::Comment(comment) => {
@@ -124,11 +131,7 @@ impl<'a> DocumentBuilder<'a> {
                     };
                     self.text_node(value, false)?;
                 }
-                Event::Decl(_) => {
-                    if self.root.is_some() || !self.open.is_empty() || self.root_complete {
-                        return Err(XmlSafetyError::Malformed.into());
-                    }
-                }
+                Event::Decl(_) => check_declaration_is_first(self.event_count == 1)?,
                 Event::DocType(_) => {
                     if self.options.safety.reject_doctype {
                         return Err(XmlSafetyError::ExternalEntity.into());
@@ -275,7 +278,8 @@ impl<'a> DocumentBuilder<'a> {
             return Err(XmlSafetyError::Malformed.into());
         }
 
-        let attribute_start = arena_len(self.attributes.len(), "attributes")?;
+        let first_attribute = self.attributes.len();
+        let attribute_start = arena_len(first_attribute, "attributes")?;
         for attribute in start.attributes() {
             let attribute =
                 attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
@@ -304,6 +308,7 @@ impl<'a> DocumentBuilder<'a> {
             });
         }
         let attribute_end = arena_len(self.attributes.len(), "attributes")?;
+        self.check_unique_attributes(namespace_scope, first_attribute)?;
         let qualified_name = self.source_value(qualified_name)?;
         let id = self.push_node(NodeKind::Element(ElementData {
             qualified_name,
@@ -318,6 +323,25 @@ impl<'a> DocumentBuilder<'a> {
             self.root = Some(id);
         }
         Ok(id)
+    }
+
+    fn check_unique_attributes(
+        &self,
+        scope: Option<ScopeId>,
+        first_attribute: usize,
+    ) -> Result<(), XmlError> {
+        let view = self.arena_view();
+        let mut expanded_names = Vec::new();
+        for attribute in &self.attributes[first_attribute..] {
+            let (prefix, local_name) = split_qualified_name(view.value(attribute.qualified_name));
+            if let Some(prefix) = prefix {
+                let namespace = view
+                    .resolve_namespace(scope, prefix)
+                    .ok_or(XmlSafetyError::Malformed)?;
+                expanded_names.push((namespace, local_name));
+            }
+        }
+        check_unique_expanded_names(&mut expanded_names)
     }
 
     fn check_element(&mut self) -> Result<(), XmlError> {
@@ -366,14 +390,9 @@ impl<'a> DocumentBuilder<'a> {
         } else {
             value
         };
-        if value.is_empty() {
+        // Outside the root `parse` has already allowed only `S` whitespace, which is not kept.
+        if value.is_empty() || self.open.is_empty() {
             return Ok(());
-        }
-        if self.open.is_empty() {
-            if value.chars().all(char::is_whitespace) {
-                return Ok(());
-            }
-            return Err(XmlSafetyError::Malformed.into());
         }
         let value = self.cow_value(value)?;
         self.push_content(if cdata {

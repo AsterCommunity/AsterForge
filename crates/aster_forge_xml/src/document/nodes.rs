@@ -175,7 +175,17 @@ impl<'document, S: AsRef<[u8]>> ElementRef<'document, S> {
             .find(|element| element.name() == name && element.namespace() == Some(namespace))
     }
 
-    /// Returns an iterator over descendant elements in depth-first document order.
+    /// Returns an iterator over this element and then its descendant elements, depth-first in
+    /// document order (pre-order). The first item is always `self`; skip it for strict
+    /// descendants.
+    ///
+    /// ```
+    /// # use aster_forge_xml::BorrowedDocument;
+    /// let document = BorrowedDocument::parse(b"<a><b><c/></b><d/></a>".as_slice())?;
+    /// let names: Vec<_> = document.root().descendants().map(|element| element.name()).collect();
+    /// assert_eq!(names, ["a", "b", "c", "d"]);
+    /// # Ok::<(), aster_forge_xml::XmlError>(())
+    /// ```
     #[must_use]
     pub fn descendants(self) -> DescendantElements<'document, S> {
         DescendantElements { stack: vec![self] }
