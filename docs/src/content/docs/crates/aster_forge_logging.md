@@ -81,6 +81,8 @@ record!(span, outcome = "committed");
 | P6 | TRACE：每次迭代、阶段、语句、探测、轮询；热路径只用 TRACE。 |
 | P7 | 新事件从 DEBUG 开始；升到 INFO/WARN 要在 review 里给出 O(1) 或边沿触发的理由。 |
 
+P3 的失败区间由 `FailureEdge` 记录：`failed()` 返回 `true` 表示一次故障的第一次失败（记 WARN），`false` 是重复（记 DEBUG）；`recovered()` 返回 `true` 表示故障后的第一次成功（记 INFO）。级别在调用点由宏决定，`FailureEdge` 只返回 `bool`。同一个操作的所有调用点共用一个（放进克隆共享的 `Arc` 或 `static`，`new()` 是 `const`），互不相关的操作各用一个。Forge 各 crate 都用它，不再自己写标志位。
+
 span 的级别取需要它上下文的最严重事件的级别（S1）：框住 INFO 行的 span（如迁移）是 INFO，热路径上每个工作单元的 span（如数据库事务）是 DEBUG 或 TRACE。span 里的事件不重复 span 的字段（S2）；异步代码用 `instrument`，`enter()` 只用于同步代码（S3）；`log` 输出没有真正的 span，每条记录带 span 路径和 `span.field`（S4）。
 
 ## Cargo 接入

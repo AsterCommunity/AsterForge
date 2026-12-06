@@ -1154,6 +1154,11 @@ cutover: stop old instances before the new one migrates. (#139)
     sampler's initialization and task failures and the jemalloc stats epoch refresh are
     edge-triggered: the first failure of an outage is WARN, repeats are DEBUG, the first success
     after it is INFO (`... recovered`).
+  - `aster_forge_logging::FailureEdge` is the one tracker of a P3 failure run: `failed()` is
+    `true` on the first failure of a run (WARN) and `false` on repeats (DEBUG), `recovered()` is
+    `true` on the first success after it (INFO); `new()` is `const` for a `static`. Metrics (OTLP
+    export, system sampler and its initialization) and alloc (the jemalloc epoch refresh) use it;
+    their private and inline copies are gone.
   - DEBUG decision events: `CredentialVerifier::verify` (`outcome`, `reason`, `needs_rehash`,
     `retry_after_ms`, `error_kind`), `classify_refresh` and `RefreshTokenService` (`decision`,
     `rejection`, `outcome`, `conflict`), verification token issue and check (`purpose`,
