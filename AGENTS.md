@@ -266,6 +266,8 @@ Choose validation according to the change scope:
 - Task, configuration, cache, database, or external-auth changes: run at least the relevant crate tests and `cargo check --workspace`; use `cargo test --workspace` for higher-risk changes.
 - Foundation changes involving runtime components, schemas and stores, tasks, mail, audit, configuration, or cache: run the relevant crate tests and Clippy. If Yggdrasil is integrated, run its corresponding tests through a local patch as well.
 
+A release publishes only while Rust Full Validation (`rust-full.yml`) on master is green and covers the release commit: the most recent completed run passed on it, or on an ancestor with no change since to a released crate, `Cargo.toml` or `Cargo.lock` (#268, `.github/CI.md` "Release automation"). A red run keeps the issue "Rust Full Validation is failing on master" open; fix it before cutting a release, and dispatch `rust-full.yml` on master when the release PR changes manifests or the lockfile.
+
 High-impact integrations must test at least:
 
 - Success paths.
