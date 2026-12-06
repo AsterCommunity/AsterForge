@@ -157,6 +157,8 @@ Every Forge error type follows one convention (#307): `Display` is fixed text, t
 - The script's `EXCEPTIONS` hold the violations that existed when the rules came in, as `path:item:rule` with a site count. They only shrink: never add an entry, fix the code, and lower or delete the entry in the same change.
 - R1, R5 and R8 are enforced by review and the compiler.
 
+Redacted is still internal: a Forge error's `Display` (for `DbError`, the stage, the class and the SQLSTATE or code) is meant for logs, never for users. Products map `DbError`, and every other Forge error, to their own client-facing messages, and a 5xx response carries a generic message.
+
 **R1. `Display` is fixed text.** It is lowercase (proper nouns aside), has no trailing period, and contains only identifiers chosen by code (field labels, table names, config keys, feature names) and bounded numbers. It never contains input values, emails, URLs, credentials, or driver, server or provider text. Why: `Display` reaches logs and, in products, response bodies. Data in it leaks personal data and secrets, and the text changes with the input.
 
 ```rust
@@ -164,7 +166,7 @@ Every Forge error type follows one convention (#307): `Display` is fixed text, t
 #[error("invalid email {email}")]                    // wrong: an input value
 ```
 
-**R2. A wrapped error is a typed `#[source]` or `#[from]`, and `Display` does not interpolate it.** Pure pass-through uses `#[error(transparent)]`, never over a driver error. Why: chain renderers (R6) print every source, so interpolating it prints the cause twice; and a cause flattened to `String` ends the chain.
+**R2. A wrapped error is a typed `#[source]` or `#[from]`, and `Display` does not interpolate it.** Pure pass-through uses `#[error(transparent)]`, and only over a type that is itself redacting (`DriverError`, `RedisDriverError`, `SmtpFailure` and the like, R4), never over a raw driver error. Why: chain renderers (R6) print every source, so interpolating it prints the cause twice; and a cause flattened to `String` ends the chain.
 
 ```rust
 #[error("the redis client failed")]
@@ -178,7 +180,7 @@ RedisClient(#[from] RedisClientError), // not #[error("redis client failed: {0}"
 InvalidEntry { field: &'static str, problem: AuditLogFieldProblem }, // not InvalidValue(String)
 ```
 
-**R4. A sensitive inner error is not exposed through `source()`.** Driver, SMTP and provider errors go into a crate-local newtype. Its `Display` and `Debug` print only the kind, codes and identifiers, and an explicit accessor documented "never log" returns the raw error, as `ValidationError::input()` does. A settings type that holds a secret writes its `Debug` by hand. Why: driver errors echo connection URLs, SQL and rejected values, and a derived `Debug` prints them through `{:?}`, panics and `dbg!`.
+**R4. A sensitive inner error is not exposed through `source()`.** Driver, SMTP and provider errors go into a crate-local newtype. Its `Display` and `Debug` print only the kind, codes and identifiers, and an explicit accessor documented "never log" returns the raw error, as `ValidationError::input()` does. A settings type that holds a secret writes its `Debug` by hand. Such a newtype may be passed through with `#[error(transparent)]` (R2), since its `Display` is already redacted. Startup errors whose operator needs the raw cause to act (`ForgeMigrationsError`, `MigrationLockError`) add an `operator_detail()` returning a dedicated `OperatorDetail<'_>`, documented for the operator at startup only; request-path errors (`DbError`, `DriverError`) never get one. Why: driver errors echo connection URLs, SQL and rejected values, and a derived `Debug` prints them through `{:?}`, panics and `dbg!`.
 
 ```rust
 /// A database driver failure: only structured signals, never the driver's text.

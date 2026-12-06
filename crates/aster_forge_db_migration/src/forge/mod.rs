@@ -61,6 +61,7 @@ use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseExecutor, DynIden, Statement,
 };
 
+use crate::OperatorDetail;
 use crate::coordination::{MigrationLockError, MigrationLockOptions, with_migration_lock};
 
 mod add_columns;
@@ -366,6 +367,19 @@ pub enum ForgeMigrationsError {
     /// Verifying the extended domains' tables found gaps, or could not read the catalog.
     #[error("verifying the Forge schema failed")]
     Schema(#[source] SchemaCheckError),
+}
+
+impl ForgeMigrationsError {
+    /// The full diagnostic, with the migration's own message: the failed statement's error, a
+    /// product migration's `DbErr`, a refused legacy import. `Display` and `Debug` leave it out.
+    ///
+    /// **For the operator at startup only (the console or the startup log). Never return it to a
+    /// client, an HTTP response, an API error body or any user-facing surface: it may contain SQL
+    /// fragments, values and connection details.**
+    #[must_use]
+    pub fn operator_detail(&self) -> OperatorDetail<'_> {
+        OperatorDetail::new(self)
+    }
 }
 
 /// Classifies the Forge migration history against the entries of `forge`, without changing

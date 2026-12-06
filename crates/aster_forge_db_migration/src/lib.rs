@@ -25,6 +25,7 @@ mod coordination;
 mod forge;
 mod index;
 pub mod legacy;
+mod operator_detail;
 mod schema;
 mod search;
 #[cfg(any(test, feature = "test-support"))]
@@ -46,6 +47,7 @@ pub use forge::{
     verify_forge_migrations_applied,
 };
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};
+pub use operator_detail::OperatorDetail;
 pub use schema::{
     big_integer_primary_key, json_text_column_for_final_schema,
     nullable_json_text_column_for_backfill, utc_date_time_column, utc_date_time_column_for_backend,

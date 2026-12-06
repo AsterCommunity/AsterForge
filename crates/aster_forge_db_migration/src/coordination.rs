@@ -61,6 +61,19 @@ pub enum MigrationLockError {
     Migration(#[source] DriverError),
 }
 
+impl MigrationLockError {
+    /// The full diagnostic, with the driver's own message: the failed lock or transaction
+    /// statement, or the callback's `DbErr`. `Display` and `Debug` leave it out.
+    ///
+    /// **For the operator at startup only (the console or the startup log). Never return it to a
+    /// client, an HTTP response, an API error body or any user-facing surface: it may contain SQL
+    /// fragments, values and connection details.**
+    #[must_use]
+    pub fn operator_detail(&self) -> crate::OperatorDetail<'_> {
+        crate::OperatorDetail::new(self)
+    }
+}
+
 /// Why [`MigrationLockOptions`] were refused.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MigrationLockOptionsProblem {

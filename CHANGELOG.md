@@ -1217,7 +1217,13 @@ cutover: stop old instances before the new one migrates. (#139)
   `ForgeMigrationsError::{History, ForgeEntries, ProductMigrations}` wrap a `DriverError` and
   `Lock` a `MigrationLockError`, and no variant repeats its source in `Display` any more, so a
   product can say "another instance holds the migration lock"
-  (`ForgeMigrationsError::Lock(MigrationLockError::Timeout)`). `LegacyImportError::Database`
+  (`ForgeMigrationsError::Lock(MigrationLockError::Timeout)`). The migration's own message (a
+  failed statement's error, a product migration's `DbErr`, a refused legacy import) is in neither
+  error's `Display` or `Debug`; `ForgeMigrationsError::operator_detail()` and
+  `MigrationLockError::operator_detail()` return an `OperatorDetail<'_>` whose `Display` renders
+  the whole chain with it, for the operator at startup only (console or startup log, never a
+  client response). The template prints it to stderr when its startup migrations fail and exits
+  non-zero. `LegacyImportError::Database`
   wraps a `DriverError`; `From<LegacyImportError> for DbErr` still hands a failed statement's
   driver error back to the migration.
 - **Runtime phases return typed errors instead of strings (breaking, #307)** — every startup and

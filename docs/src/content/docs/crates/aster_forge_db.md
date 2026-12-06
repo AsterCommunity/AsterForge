@@ -883,7 +883,7 @@ let others = OtherDbStore::connect(&ready)?;
 
 ## 错误边界
 
-`DbError` 表达共享数据库基础设施失败，包括连接、关闭、超时、配置拒绝和事务边界失败。产品侧应该在启动、service 或协议边界映射成自己的错误类型。`DbError` 的 `Display`、`Debug` 和整条 `source()` 链都不含驱动文本，可以记日志；但它仍是内部错误，不应原样放进响应体。
+`DbError` 表达共享数据库基础设施失败，包括连接、关闭、超时、配置拒绝和事务边界失败。产品侧应该在启动、service 或协议边界映射成自己的错误类型。`DbError` 的 `Display`、`Debug` 和整条 `source()` 链都不含驱动文本，可以记日志；但脱敏之后它仍是内部错误：阶段、类别、SQLSTATE 或错误码只给日志看，不能出现在任何面向用户的地方。产品把 `DbError` 以及其他所有 Forge 错误映射成自己面向客户端的文案，5xx 响应只带通用文案（相关产品侧问题见 AsterYggdrasil#149）。
 
 推荐边界：
 

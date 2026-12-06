@@ -27,6 +27,22 @@ pub struct PreparedDatabase {
     pub mail_outbox: aster_forge_mail::MailOutboxStore,
 }
 
+/// Writes the full diagnostic of failed startup migrations for the operator:
+/// [`aster_forge_db_migration::ForgeMigrationsError::operator_detail`], which names the failed
+/// statement's error or a refused legacy import. Write it to stderr or the startup log only, never
+/// to a response: it may contain SQL fragments, values and connection details.
+pub fn report_migration_failure(
+    error: &aster_forge_db_migration::ForgeMigrationsError,
+    out: &mut impl std::io::Write,
+) {
+    // Nothing else can report a failed write to stderr; startup fails with the error either way.
+    let _ = writeln!(
+        out,
+        "startup migrations failed: {}",
+        error.operator_detail()
+    );
+}
+
 /// Connects the writer, runs the migrations on it, builds the Forge stores from the verified
 /// result, then attaches the reader. `instance` is the process's runtime id.
 ///
@@ -45,9 +61,17 @@ pub async fn prepare_database_handles(
     }
     let mut db_handles = open.open().await?;
 
-    let ready = {{crate_name}}_migration::run(db_handles.writer())
-        .await
-        .map_err(|error| crate::errors::AppError::Database(crate::errors::chain(&error)))?;
+    let ready = match {{crate_name}}_migration::run(db_handles.writer()).await {
+        Ok(ready) => ready,
+        Err(error) => {
+            // The operator needs the migration's own message to act; it goes to stderr only.
+            // The returned error keeps its redacted text and ends the process non-zero.
+            report_migration_failure(&error, &mut std::io::stderr());
+            return Err(crate::errors::AppError::Database(crate::errors::chain(
+                &error,
+            )));
+        }
+    };
     // TODO(RFC-0001 phase 3): build the other Forge stores here once they are `ForgeStore`s.
     let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::ForgeStore>::connect(&ready)
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
