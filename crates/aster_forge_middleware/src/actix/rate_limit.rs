@@ -25,10 +25,10 @@ use actix_web::body::EitherBody;
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready};
 use actix_web::http::header::ContentType;
 use actix_web::{Error, HttpResponse, HttpResponseBuilder};
+use aster_forge_utils::net::TrustedProxies;
 use futures::future::{LocalBoxFuture, Ready, err, ok};
 use governor::Quota;
 use governor::clock::{Clock, DefaultClock};
-use ipnet::IpNet;
 
 use crate::shared::rate_limit::SweepingKeyedLimiter;
 pub use crate::shared::rate_limit::{
@@ -226,7 +226,7 @@ type RejectionResponseFactory =
 /// rate limiting or use [`NormalizedStringRateLimiter`] business keys instead.
 #[derive(Clone)]
 pub struct TrustedProxyIpKeyExtractor {
-    trusted: Vec<IpNet>,
+    trusted: TrustedProxies,
     rejection_response: Option<Arc<RejectionResponseFactory>>,
 }
 
@@ -244,22 +244,12 @@ impl fmt::Debug for TrustedProxyIpKeyExtractor {
 }
 
 impl TrustedProxyIpKeyExtractor {
-    /// Builds an extractor from raw trusted proxy entries.
+    /// Builds an extractor from the trusted proxy list.
     ///
-    /// Entries may be CIDR ranges or single IP addresses. Invalid entries are
-    /// skipped by `aster_forge_utils::net::parse_trusted_proxies` after logging
-    /// a warning.
+    /// The list is validated when it is parsed ([`TrustedProxies::parse`] or the configuration's
+    /// deserialization), so an invalid entry refuses startup before any extractor exists.
     #[must_use]
-    pub fn new(trusted_proxies: &[String]) -> Self {
-        Self {
-            trusted: aster_forge_utils::net::parse_trusted_proxies(trusted_proxies),
-            rejection_response: None,
-        }
-    }
-
-    /// Builds an extractor from an already parsed trusted proxy list.
-    #[must_use]
-    pub fn from_trusted(trusted: Vec<IpNet>) -> Self {
+    pub fn new(trusted: TrustedProxies) -> Self {
         Self {
             trusted,
             rejection_response: None,
@@ -284,13 +274,13 @@ impl TrustedProxyIpKeyExtractor {
     /// Returns whether the provided IP is trusted as a proxy.
     #[must_use]
     pub fn is_trusted(&self, ip: IpAddr) -> bool {
-        aster_forge_utils::net::is_trusted_proxy(ip, &self.trusted)
+        self.trusted.contains(ip)
     }
 
     /// Resolves the client IP for a request and direct peer IP.
     #[must_use]
     pub fn real_ip(&self, req: &ServiceRequest, peer: IpAddr) -> IpAddr {
-        crate::actix::client_ip::real_ip_from_trusted_headers(req.headers(), peer, &self.trusted)
+        crate::actix::client_ip::real_ip_from_headers(req.headers(), peer, &self.trusted)
     }
 }
 
@@ -323,16 +313,16 @@ impl RateLimitKeyExtractor for TrustedProxyIpKeyExtractor {
 
 /// Builds a rate-limit config using the trusted-proxy-aware IP extractor.
 ///
-/// `limit` is validated when the configuration loads, so the quota construction is
+/// `limit` and `trusted` are validated when the configuration loads, so the construction is
 /// infallible.
 #[must_use]
 pub fn build_ip_rate_limit_config(
     limit: GcraLimitConfig,
-    trusted_proxies: &[String],
+    trusted: TrustedProxies,
 ) -> RateLimiterConfig<TrustedProxyIpKeyExtractor> {
     RateLimiterConfig::new(
         crate::shared::rate_limit::rate_limit_quota(limit),
-        TrustedProxyIpKeyExtractor::new(trusted_proxies),
+        TrustedProxyIpKeyExtractor::new(trusted),
     )
 }
 
@@ -340,7 +330,7 @@ pub fn build_ip_rate_limit_config(
 #[must_use]
 pub fn build_ip_rate_limit_config_with_rejection_response<F>(
     limit: GcraLimitConfig,
-    trusted_proxies: &[String],
+    trusted: TrustedProxies,
     rejection_response: F,
 ) -> RateLimiterConfig<TrustedProxyIpKeyExtractor>
 where
@@ -348,14 +338,16 @@ where
 {
     RateLimiterConfig::new(
         crate::shared::rate_limit::rate_limit_quota(limit),
-        TrustedProxyIpKeyExtractor::new(trusted_proxies)
-            .with_rejection_response(rejection_response),
+        TrustedProxyIpKeyExtractor::new(trusted).with_rejection_response(rejection_response),
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{RateLimit, RateLimitKeyExtractor, RateLimiterConfig, TrustedProxyIpKeyExtractor};
+    use super::{
+        RateLimit, RateLimitKeyExtractor, RateLimiterConfig, TrustedProxies,
+        TrustedProxyIpKeyExtractor, build_ip_rate_limit_config,
+    };
     use crate::shared::rate_limit::rate_limit_quota;
     use actix_web::dev::ServiceRequest;
     use actix_web::{
@@ -611,7 +603,7 @@ mod tests {
         );
         let config = RateLimiterConfig::with_clock(
             quota,
-            crate::actix::rate_limit::TrustedProxyIpKeyExtractor::new(&[]),
+            crate::actix::rate_limit::TrustedProxyIpKeyExtractor::new(TrustedProxies::default()),
             FakeRelativeClock::default(),
         );
         let app = actix_test::init_service(
@@ -767,14 +759,13 @@ mod tests {
     async fn custom_rejection_response_preserves_product_envelope() {
         use governor::clock::FakeRelativeClock;
 
-        let extractor = TrustedProxyIpKeyExtractor::new(&[]).with_rejection_response(
-            |retry_after, mut response| {
+        let extractor = TrustedProxyIpKeyExtractor::new(TrustedProxies::default())
+            .with_rejection_response(|retry_after, mut response| {
                 response.json(serde_json::json!({
                     "code": "rate_limited",
                     "retry_after": retry_after,
                 }))
-            },
-        );
+            });
         let config = RateLimiterConfig::with_clock(
             rate_limit_quota(
                 crate::shared::rate_limit::GcraLimitConfig::new(
@@ -826,7 +817,7 @@ mod tests {
                 NonZeroU32::new(1).unwrap(),
             )
             .unwrap(),
-            &["10.0.0.0/8".to_string()],
+            TrustedProxies::parse(&["10.0.0.0/8"]).unwrap(),
         );
         let app = actix_test::init_service(
             App::new()
@@ -870,12 +861,81 @@ mod tests {
         );
     }
 
+    /// A product's static configuration section holding the trusted proxy list.
+    #[derive(serde::Deserialize)]
+    struct NetworkTrustConfig {
+        trusted_proxies: TrustedProxies,
+    }
+
+    fn build_from_config(
+        json: &str,
+    ) -> serde_json::Result<RateLimiterConfig<TrustedProxyIpKeyExtractor>> {
+        let config = serde_json::from_str::<NetworkTrustConfig>(json)?;
+        let limit = crate::shared::rate_limit::GcraLimitConfig::new(
+            NonZeroU64::new(60).unwrap(),
+            NonZeroU32::new(1).unwrap(),
+        )
+        .unwrap();
+        Ok(build_ip_rate_limit_config(limit, config.trusted_proxies))
+    }
+
+    #[test]
+    fn an_invalid_trusted_proxy_entry_refuses_startup_before_a_limiter_exists() {
+        let Err(error) = build_from_config(r#"{"trusted_proxies": ["10.0.0.0/8", "10.0.0.0/33"]}"#)
+        else {
+            panic!("an invalid trusted proxy entry must refuse the configuration");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains(r#"trusted proxy entry 2 ("10.0.0.0/33")"#),
+            "{error}"
+        );
+    }
+
+    #[actix_web::test]
+    async fn a_valid_trusted_proxy_list_from_config_keys_by_the_forwarded_client() {
+        let config =
+            build_from_config(r#"{"trusted_proxies": ["10.0.0.0/8", "192.168.1.1"]}"#).unwrap();
+        let app = actix_test::init_service(
+            App::new()
+                .wrap(RateLimit::new(&config))
+                .route("/", web::get().to(HttpResponse::Ok)),
+        )
+        .await;
+        let request = |peer: &str, forwarded: &str| {
+            actix_test::TestRequest::get()
+                .uri("/")
+                .peer_addr(peer.parse().unwrap())
+                .insert_header(("X-Forwarded-For", forwarded))
+                .to_request()
+        };
+
+        // Two clients behind the same configured proxy get their own buckets.
+        for (peer, forwarded, expected) in [
+            ("192.168.1.1:1000", "203.0.113.10", StatusCode::OK),
+            ("192.168.1.1:1000", "198.51.100.2", StatusCode::OK),
+            (
+                "10.0.0.5:1000",
+                "203.0.113.10",
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+        ] {
+            assert_eq!(
+                actix_test::call_service(&app, request(peer, forwarded))
+                    .await
+                    .status(),
+                expected,
+                "peer={peer}, forwarded={forwarded}"
+            );
+        }
+    }
+
     #[test]
     fn trusted_proxy_extractor_accepts_cidr_and_single_ip() {
-        let extractor = crate::actix::rate_limit::TrustedProxyIpKeyExtractor::new(&[
-            "10.0.0.0/8".to_string(),
-            "192.168.1.1".to_string(),
-        ]);
+        let extractor = crate::actix::rate_limit::TrustedProxyIpKeyExtractor::new(
+            TrustedProxies::parse(&["10.0.0.0/8", "192.168.1.1"]).unwrap(),
+        );
 
         assert!(extractor.is_trusted("10.0.0.5".parse().unwrap()));
         assert!(extractor.is_trusted("192.168.1.1".parse().unwrap()));
@@ -885,7 +945,8 @@ mod tests {
     #[actix_web::test]
     async fn trusted_proxy_extractor_stops_at_first_untrusted_hop_from_trusted_peer() {
         use crate::actix::rate_limit::TrustedProxyIpKeyExtractor;
-        let extractor = TrustedProxyIpKeyExtractor::new(&["10.0.0.0/8".to_string()]);
+        let extractor =
+            TrustedProxyIpKeyExtractor::new(TrustedProxies::parse(&["10.0.0.0/8"]).unwrap());
         for (peer, forwarded, expected) in [
             (
                 "10.0.0.5:12345",
@@ -917,7 +978,8 @@ mod tests {
     #[actix_web::test]
     async fn trusted_proxy_extractor_falls_back_for_invalid_forwarded_ip_or_missing_peer() {
         use crate::actix::rate_limit::TrustedProxyIpKeyExtractor;
-        let extractor = TrustedProxyIpKeyExtractor::new(&["10.0.0.0/8".to_string()]);
+        let extractor =
+            TrustedProxyIpKeyExtractor::new(TrustedProxies::parse(&["10.0.0.0/8"]).unwrap());
         let invalid_forwarded = actix_test::TestRequest::default()
             .peer_addr("10.0.0.5:12345".parse().unwrap())
             .insert_header(("X-Forwarded-For", "not-an-ip"))
@@ -934,7 +996,8 @@ mod tests {
             "127.0.0.1".parse::<IpAddr>().unwrap()
         );
 
-        let loopback_trusted = TrustedProxyIpKeyExtractor::new(&["127.0.0.1".into()]);
+        let loopback_trusted =
+            TrustedProxyIpKeyExtractor::new(TrustedProxies::parse(&["127.0.0.1"]).unwrap());
         let missing_peer = actix_test::TestRequest::default()
             .insert_header(("x-forwarded-for", "203.0.113.1"))
             .to_srv_request();

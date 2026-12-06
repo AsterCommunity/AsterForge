@@ -178,11 +178,18 @@ WOPI 或其他协议所需的状态码和响应体。
 主要 API：
 
 - `is_loopback_host(host)`
-- `parse_trusted_proxies(values)`
-- `is_trusted_proxy(ip, trusted)`
-- `real_ip_from_forwarded_for(...)`
+- `TrustedProxies::parse(entries)` / `TrustedProxies::contains(ip)`
+- `TrustedProxyError`
+- `real_ip_from_forwarded_for(x_forwarded_for, peer, &trusted)`
 
 适合反向代理、真实客户端 IP 和 loopback http 判断。产品侧仍要决定 trusted proxy 配置来源。
+
+`TrustedProxies` 是校验过的可信代理列表，每个条目是 CIDR 网段（`10.0.0.0/8`）或单个 IP
+（`192.0.2.1`），条目不 trim。只能经 `parse` 或反序列化（feature `serde`，从字符串数组）构造，
+默认值不信任任何代理。任何一个条目为空或不是地址都会拒绝整个列表，返回 `TrustedProxyError`
+（`Empty` / `InvalidNetwork` / `InvalidAddress`，带从 1 开始的位置和原文），不会跳过。产品把配置字段
+声明为 `TrustedProxies`，非法条目在加载配置时就让服务拒绝启动；否则一个拼错的 CIDR 会让该代理后面的
+所有客户端都被识别为代理自身地址，共用一个限流桶和审计 IP。序列化时单地址网段写回裸地址。
 
 ### numbers
 

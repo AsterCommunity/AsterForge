@@ -6,13 +6,13 @@ use crate::shared::rate_limit::SweepingKeyedLimiter;
 pub use crate::shared::rate_limit::{
     GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection,
 };
+use aster_forge_utils::net::TrustedProxies;
 use axum::{
     extract::{Request, State},
     middleware::Next,
     response::Response,
 };
 use governor::clock::{Clock, DefaultClock};
-use ipnet::IpNet;
 use std::{
     net::{IpAddr, Ipv4Addr},
     sync::Arc,
@@ -25,7 +25,7 @@ type KeyResolver = dyn Fn(&Request) -> Result<String, Box<Response>> + Send + Sy
 /// State for `from_fn_with_state(config, ip_rate_limit)`. Clones share the same quota buckets.
 pub struct IpRateLimitConfig<C: Clock = DefaultClock> {
     enabled: bool,
-    trusted: Vec<IpNet>,
+    trusted: TrustedProxies,
     limiter: Arc<SweepingKeyedLimiter<IpAddr, C>>,
     peer: Arc<PeerResolver>,
     rejection: Arc<RejectionMapper>,
@@ -45,22 +45,19 @@ impl<C: Clock> Clone for IpRateLimitConfig<C> {
 
 impl IpRateLimitConfig<DefaultClock> {
     /// Builds a shared IP limiter; the product supplies its 429 envelope and Retry-After policy.
+    ///
+    /// `trusted` is validated when it is parsed ([`TrustedProxies::parse`] or the configuration's
+    /// deserialization), so an invalid entry refuses startup before any limiter exists.
     pub fn new<F>(
         enabled: bool,
         limit: GcraLimitConfig,
-        trusted_proxies: &[String],
+        trusted: TrustedProxies,
         rejection: F,
     ) -> Self
     where
         F: Fn(RateLimitRejection) -> Response + Send + Sync + 'static,
     {
-        Self::with_clock(
-            enabled,
-            limit,
-            trusted_proxies,
-            rejection,
-            DefaultClock::default(),
-        )
+        Self::with_clock(enabled, limit, trusted, rejection, DefaultClock::default())
     }
 }
 
@@ -70,7 +67,7 @@ impl<C: Clock> IpRateLimitConfig<C> {
     pub fn with_clock<F>(
         enabled: bool,
         limit: GcraLimitConfig,
-        trusted_proxies: &[String],
+        trusted: TrustedProxies,
         rejection: F,
         clock: C,
     ) -> Self
@@ -79,7 +76,7 @@ impl<C: Clock> IpRateLimitConfig<C> {
     {
         Self {
             enabled,
-            trusted: aster_forge_utils::net::parse_trusted_proxies(trusted_proxies),
+            trusted,
             limiter: Arc::new(SweepingKeyedLimiter::new(
                 crate::shared::rate_limit::rate_limit_quota(limit),
                 clock,
@@ -116,7 +113,7 @@ pub async fn ip_rate_limit<C: Clock>(
 ) -> Response {
     if config.enabled {
         let key = (config.peer)(&request).map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |peer| {
-            super::client_ip::real_ip_from_trusted_headers(request.headers(), peer, &config.trusted)
+            super::client_ip::real_ip_from_headers(request.headers(), peer, &config.trusted)
         });
         if let Err(rejection) = config.limiter.check(&key) {
             return (config.rejection)(rejection);
@@ -204,7 +201,7 @@ mod tests {
             .insert("retry-after", wait.to_string().parse().unwrap());
         response
     }
-    fn ip_app(enabled: bool, burst: u32, trusted: &[String]) -> Router {
+    fn ip_app(enabled: bool, burst: u32, trusted: &[&str]) -> Router {
         let config = IpRateLimitConfig::new(
             enabled,
             crate::shared::rate_limit::GcraLimitConfig::new(
@@ -212,7 +209,7 @@ mod tests {
                 NonZeroU32::new(burst).unwrap(),
             )
             .unwrap(),
-            trusted,
+            TrustedProxies::parse(trusted).unwrap(),
             reject,
         );
         Router::new()
@@ -234,7 +231,7 @@ mod tests {
 
     #[tokio::test]
     async fn ip_limits_isolate_clients_and_preserve_custom_429_retry_after() {
-        let router = ip_app(true, 1, &["10.0.0.0/8".into()]);
+        let router = ip_app(true, 1, &["10.0.0.0/8"]);
         assert_eq!(
             router
                 .clone()
@@ -273,7 +270,7 @@ mod tests {
     #[tokio::test]
     async fn untrusted_and_missing_peers_cannot_rotate_forwarded_headers_to_bypass_limits() {
         for peer in [Some("198.51.100.1:1234"), None] {
-            let router = ip_app(true, 1, &["127.0.0.1".into()]);
+            let router = ip_app(true, 1, &["127.0.0.1"]);
             assert_eq!(
                 router
                     .clone()
@@ -294,6 +291,67 @@ mod tests {
         }
     }
 
+    /// A product's static configuration section holding the trusted proxy list.
+    #[derive(serde::Deserialize)]
+    struct NetworkTrustConfig {
+        trusted_proxies: TrustedProxies,
+    }
+
+    #[tokio::test]
+    async fn the_trusted_proxy_list_is_validated_when_the_configuration_loads() {
+        let error = serde_json::from_str::<NetworkTrustConfig>(
+            r#"{"trusted_proxies": ["10.0.0.0/8", "not-a-proxy"]}"#,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            error
+                .to_string()
+                .contains(r#"trusted proxy entry 2 ("not-a-proxy")"#),
+            "{error}"
+        );
+
+        let loaded = serde_json::from_str::<NetworkTrustConfig>(
+            r#"{"trusted_proxies": ["10.0.0.0/8", "192.168.1.1"]}"#,
+        )
+        .unwrap();
+        let config = IpRateLimitConfig::new(
+            true,
+            crate::shared::rate_limit::GcraLimitConfig::new(
+                NonZeroU64::new(60).unwrap(),
+                NonZeroU32::new(1).unwrap(),
+            )
+            .unwrap(),
+            loaded.trusted_proxies,
+            reject,
+        );
+        let router = Router::new()
+            .route("/", get(|| async { "called" }))
+            .layer(middleware::from_fn_with_state(config, ip_rate_limit));
+        // Two clients behind the configured proxies get their own buckets; the second request of
+        // the first client through the other proxy is limited.
+        for (peer, forwarded, expected) in [
+            ("192.168.1.1:1000", "203.0.113.10", StatusCode::OK),
+            ("192.168.1.1:1000", "198.51.100.2", StatusCode::OK),
+            (
+                "10.0.0.5:1000",
+                "203.0.113.10",
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+        ] {
+            assert_eq!(
+                router
+                    .clone()
+                    .oneshot(request(Some(peer), forwarded))
+                    .await
+                    .unwrap()
+                    .status(),
+                expected,
+                "peer={peer}, forwarded={forwarded}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn disabled_ip_limit_never_extracts_the_peer() {
         let config = IpRateLimitConfig::new(
@@ -303,7 +361,7 @@ mod tests {
                 NonZeroU32::new(1).unwrap(),
             )
             .unwrap(),
-            &[],
+            TrustedProxies::default(),
             reject,
         )
         .peer_resolver(|_| panic!("disabled limiter must not invoke peer resolver"));
@@ -433,7 +491,7 @@ mod tests {
                 NonZeroU32::new(burst).unwrap(),
             )
             .unwrap(),
-            &[],
+            TrustedProxies::default(),
             reject,
             clock.clone(),
         );

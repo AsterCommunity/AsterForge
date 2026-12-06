@@ -8,6 +8,7 @@ use aster_forge_middleware::axum::{
     rate_limit::{GcraLimitConfig, IpRateLimitConfig, ip_rate_limit},
     request_id, security_headers,
 };
+use aster_forge_utils::net::TrustedProxies;
 use axum::{Router, middleware, response::IntoResponse, routing::get};
 use http::{HeaderValue, StatusCode};
 use std::{
@@ -65,7 +66,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             NonZeroU64::new(1).ok_or("invalid quota period")?,
             NonZeroU32::new(20).ok_or("invalid burst")?,
         )?,
-        &[],
+        // A product deserializes this from its configuration; an invalid entry refuses startup.
+        TrustedProxies::default(),
         |rejection| {
             let wait = rejection.retry_after_seconds();
             let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
