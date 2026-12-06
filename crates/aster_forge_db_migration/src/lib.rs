@@ -34,7 +34,6 @@ pub mod test_support;
 /// stores from it.
 pub use aster_forge_db::schema::ForgeReady;
 pub use coordination::{MigrationFuture, MigrationLockOptions, with_migration_lock};
-pub(crate) use forge::FORGE_IDENTIFIER_MAX_LEN;
 pub use forge::ddl;
 pub use forge::{
     AddForgeColumns, AddedColumn, CreateForgeTable, FORGE_ENTRY_NAME_MAX_LEN,

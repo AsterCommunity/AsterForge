@@ -64,10 +64,9 @@ use crate::coordination::{MigrationLockOptions, with_migration_lock};
 
 mod add_columns;
 pub mod ddl;
-mod identifier;
+pub(crate) mod identifier;
 
 pub use add_columns::{AddForgeColumns, AddedColumn};
-pub(crate) use identifier::FORGE_IDENTIFIER_MAX_LEN;
 pub use identifier::{ForgeIndex, ForgeTableName};
 
 /// History table of the Forge migrations, next to the product's `seaql_migrations`.

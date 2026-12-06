@@ -11,7 +11,8 @@
 
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
-use crate::{AddForgeColumns, CreateForgeTable, FORGE_IDENTIFIER_MAX_LEN};
+use crate::forge::identifier::FORGE_IDENTIFIER_MAX_LEN;
+use crate::{AddForgeColumns, CreateForgeTable};
 
 const BACKENDS: [DatabaseBackend; 3] = [
     DatabaseBackend::Postgres,
