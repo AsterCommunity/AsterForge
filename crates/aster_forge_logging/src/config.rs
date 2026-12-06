@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 
 use crate::LevelFilter;
 
+pub(crate) mod file_names;
 mod retention;
 
+use file_names::{WrittenNames, lexically_normal};
 pub use retention::Retention;
 
 /// What a rotating file output keeps when it states no retention: the newest 5 files.
@@ -181,18 +183,46 @@ pub enum LoggingConfigError {
         /// The output's `kind`.
         output: &'static str,
     },
-    /// Two file outputs writing the same path.
-    #[error("logging.outputs has two file outputs writing `{}`", path.display())]
+    /// Two file outputs writing the same file. Paths are compared after dropping `.` and
+    /// resolving `..` lexically, so `a.log` and `./a.log` are the same file.
+    #[error(
+        "logging.outputs has two file outputs writing the same file, `{}` and `{}`",
+        first.display(),
+        second.display()
+    )]
     DuplicateFile {
-        /// The shared path.
-        path: PathBuf,
+        /// The first output's path, as written.
+        first: PathBuf,
+        /// The second output's path, as written.
+        second: PathBuf,
     },
     /// A file path that does not end in a UTF-8 file name (empty, `..`, or a directory with a
-    /// trailing separator).
-    #[error("logging file output path `{}` must end in a UTF-8 file name", path.display())]
+    /// trailing separator) or whose file name ends in `.`, which rotation cannot split into a
+    /// stem and an extension and some filesystems strip.
+    #[error(
+        "logging file output path `{}` must end in a UTF-8 file name that does not end in `.`",
+        path.display()
+    )]
     FilePath {
         /// The path as written.
         path: PathBuf,
+    },
+    /// A rotating file output whose retention would delete another file output's files: both
+    /// write to the same directory, and the other's file names match the
+    /// `<stem>.<date>.<ext>` pattern the retention cleanup deletes by.
+    #[error(
+        "logging file output `{}` deletes old rotated files named like its own, and that \
+         pattern matches the files of output `{}` in the same directory; give one of them a \
+         different file name or directory, or set retention = \"all\" on `{}`",
+        path.display(),
+        other.display(),
+        path.display()
+    )]
+    RetentionDeletesOtherOutput {
+        /// The output whose retention cleanup would delete, as written.
+        path: PathBuf,
+        /// The output whose files it would delete, as written.
+        other: PathBuf,
     },
     /// `retention` on a file output with `rotation = "never"`, where nothing rotates.
     #[error(
@@ -208,7 +238,8 @@ pub enum LoggingConfigError {
 
 impl LoggingConfig {
     /// Checks the rules serde cannot: at least one output, each compiled in and not duplicated,
-    /// file paths ending in a file name, retention only with rotation, and module-path targets.
+    /// file paths ending in a file name, retention only with rotation, no retention cleanup that
+    /// would delete another file output's files, and module-path targets.
     ///
     /// # Errors
     /// Returns the first rule broken.
@@ -222,7 +253,7 @@ impl LoggingConfig {
             });
         }
         let mut seen_kinds: Vec<&'static str> = Vec::new();
-        let mut seen_paths: Vec<&Path> = Vec::new();
+        let mut files: Vec<FileOutput<'_>> = Vec::new();
         for output in &self.outputs {
             if !output.is_compiled() {
                 return Err(LoggingConfigError::OutputNotCompiled {
@@ -245,33 +276,88 @@ impl LoggingConfig {
                     retention,
                     ..
                 } => {
-                    if !names_a_file(path) {
+                    let Some(file_name) = file_name(path) else {
                         return Err(LoggingConfigError::FilePath { path: path.clone() });
+                    };
+                    let normal = lexically_normal(path);
+                    if let Some(first) = files.iter().find(|file| file.normal == normal) {
+                        return Err(LoggingConfigError::DuplicateFile {
+                            first: first.path.to_path_buf(),
+                            second: path.clone(),
+                        });
                     }
-                    if seen_paths.contains(&path.as_path()) {
-                        return Err(LoggingConfigError::DuplicateFile { path: path.clone() });
-                    }
-                    seen_paths.push(path);
                     if *rotation == Rotation::Never && retention.is_some() {
                         return Err(LoggingConfigError::RetentionWithoutRotation {
                             path: path.clone(),
                         });
                     }
+                    let prunes =
+                        matches!(retention.unwrap_or(DEFAULT_RETENTION), Retention::Files(_));
+                    files.push(FileOutput {
+                        path,
+                        directory: normal.parent().map(Path::to_path_buf).unwrap_or_default(),
+                        normal,
+                        names: WrittenNames::new(file_name, *rotation),
+                        prunes,
+                    });
                 }
             }
         }
-        Ok(())
+        refuse_retention_overlap(&files)
     }
 }
 
-/// Whether `path` ends in a UTF-8 file name, not in `..` or a separator.
-fn names_a_file(path: &Path) -> bool {
+/// A file output as validation compares it with the others.
+struct FileOutput<'config> {
+    /// The path as written.
+    path: &'config Path,
+    /// The path, lexically normal.
+    normal: PathBuf,
+    /// The normal path's directory; empty for a bare file name.
+    directory: PathBuf,
+    names: WrittenNames<'config>,
+    /// Whether a retention cleanup deletes this output's old rotated files.
+    prunes: bool,
+}
+
+/// Refuses an output whose retention cleanup would delete another output's files in the same
+/// directory.
+fn refuse_retention_overlap(files: &[FileOutput<'_>]) -> Result<(), LoggingConfigError> {
+    for (index, pruning) in files.iter().enumerate() {
+        let WrittenNames::Rotated(pattern) = &pruning.names else {
+            continue;
+        };
+        if !pruning.prunes {
+            continue;
+        }
+        let victim = files.iter().enumerate().find(|(other_index, other)| {
+            *other_index != index
+                && other.directory == pruning.directory
+                && pattern.matches_files_of(&other.names)
+        });
+        if let Some((_, other)) = victim {
+            return Err(LoggingConfigError::RetentionDeletesOtherOutput {
+                path: pruning.path.to_path_buf(),
+                other: other.path.to_path_buf(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The UTF-8 file name `path` ends in, when it does not end in `..`, a separator or `.`.
+fn file_name(path: &Path) -> Option<&str> {
     let ends_in_separator = path
         .as_os_str()
         .as_encoded_bytes()
         .last()
         .is_some_and(|byte| std::path::is_separator(char::from(*byte)));
-    !ends_in_separator && path.file_name().and_then(|name| name.to_str()).is_some()
+    if ends_in_separator {
+        return None;
+    }
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.ends_with('.'))
 }
 
 /// Whether `target` is `segment(::segment)*`, each segment ASCII letters, digits and `_`, not

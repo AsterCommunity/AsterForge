@@ -75,8 +75,14 @@ cutover: stop old instances before the new one migrates. (#139)
   - Filters use `target=level` semantics only, in config and in `RUST_LOG`: no span or field
     directives and no regular expressions.
   - File retention deletes only files named exactly `<stem>.<date>.<ext>` with a date valid for
-    the rotation, oldest first; tracing-appender's own pruning, which also matched neighbours
+    the rotation, oldest first, and never the file the output has open, even after the clock
+    steps back behind newer files; tracing-appender's own pruning, which also matched neighbours
     such as `aster.backup.log`, is off.
+  - `validate()` refuses a rotating output whose retention cleanup would delete another file
+    output's files in the same directory (`LoggingConfigError::RetentionDeletesOtherOutput`,
+    naming both), and a file name ending in `.` (`FilePath`). Duplicate file paths are compared
+    after dropping `.` and resolving `..` lexically, so `a.log` and `./a.log` are refused
+    together; `DuplicateFile` names both paths as written (`first`, `second`).
   - Outputs are cargo features: `fmt` (default: text or JSON to stdout or a rotating file) and
     `log` (forwards each event with its span scope to a `log::Log`; `LogTarget::Logger` for a
     logger handed over, `LogTarget::Installed` for one installed globally, such as `fast_log`).

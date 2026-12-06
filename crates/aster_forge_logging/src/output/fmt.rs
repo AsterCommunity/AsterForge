@@ -9,8 +9,9 @@ use tracing_appender::rolling;
 
 use super::BoxedLayer;
 use crate::config::DEFAULT_RETENTION;
+use crate::config::file_names::RotatedName;
 use crate::{LogFormat, LoggingConfigError, LoggingInitError, Retention, Rotation};
-use cleanup::{RetainedAppender, RotatedName};
+use cleanup::RetainedAppender;
 
 /// Standard output. Text is coloured only when stdout is a terminal.
 pub(crate) fn console(format: LogFormat) -> (BoxedLayer, WorkerGuard) {

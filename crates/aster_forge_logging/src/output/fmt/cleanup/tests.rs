@@ -2,8 +2,9 @@
 
 use std::path::Path;
 
-use super::{RotatedName, next_boundary, prune};
+use super::{next_boundary, prune};
 use crate::Rotation;
+use crate::config::file_names::RotatedName;
 use crate::output::fmt::tests::TempDir;
 
 fn daily(file_name: &str) -> RotatedName {
@@ -25,49 +26,9 @@ fn names(directory: &Path) -> Vec<String> {
     names
 }
 
-/// Only `<stem>.<date>.<ext>` with a real date in the rotation's format matches.
-#[test]
-fn only_exact_rotated_names_with_valid_dates_match() {
-    let name = daily("aster.log");
-    assert_eq!(name.date_key("aster.2026-12-06.log"), Some(2_026_120_600));
-    assert_eq!(name.date_key("aster.2024-02-29.log"), Some(2_024_022_900));
-    for other in [
-        "aster.log",
-        "aster.backup.log",
-        "aster.log.bak",
-        "aster.2026-13-45.log",
-        "aster.2026-02-29.log",
-        "aster.2100-02-29.log",
-        "aster.2026-12-00.log",
-        "aster.2026-12-6.log",
-        "aster.26-12-06.log",
-        "aster.2026-12-06-13.log",
-        "aster.2026-12-06.log.gz",
-        "aster.2026-12-06.txt",
-        "asterisk.2026-12-06.log",
-        "other.2026-12-06.log",
-        "aster.+026-12-06.log",
-    ] {
-        assert_eq!(name.date_key(other), None, "{other}");
-    }
-
-    let hourly = RotatedName::new("aster.log", Rotation::Hourly).expect("hourly rotates");
-    assert_eq!(
-        hourly.date_key("aster.2026-12-06-23.log"),
-        Some(2_026_120_623)
-    );
-    assert_eq!(hourly.date_key("aster.2026-12-06-24.log"), None);
-    assert_eq!(hourly.date_key("aster.2026-12-06.log"), None);
-
-    let bare = daily("aster");
-    assert_eq!(bare.date_key("aster.2026-12-06"), Some(2_026_120_600));
-    assert_eq!(bare.date_key("aster.2026-12-06.log"), None);
-
-    assert_eq!(RotatedName::new("aster.log", Rotation::Never), None);
-}
-
-/// The oldest valid rotated files beyond the count go; neighbours that share the stem and
-/// extension, invalid dates, subdirectories and files in other directories stay.
+/// The open file stays; of the others, the oldest valid rotated files beyond the count go;
+/// neighbours that share the stem and extension, invalid dates, subdirectories and files in other
+/// directories stay.
 #[test]
 fn prune_keeps_the_newest_and_never_touches_neighbours() {
     let temp = TempDir::new("cleanup");
@@ -90,7 +51,9 @@ fn prune_keeps_the_newest_and_never_touches_neighbours() {
     std::fs::create_dir(logs.join("aster.2020-01-01.log")).expect("a directory");
     std::fs::write(elsewhere.join("aster.2020-01-01.log"), "x").expect("other directory");
 
-    prune(&logs, &daily("aster.log"), 2).expect("prune");
+    // The open file is 2026-12-05: it and the newest other one stay.
+    let open = 2_026_120_500;
+    prune(&logs, &daily("aster.log"), open, 2).expect("prune");
 
     assert_eq!(
         names(&logs),
@@ -108,9 +71,9 @@ fn prune_keeps_the_newest_and_never_touches_neighbours() {
     assert_eq!(names(&elsewhere), ["aster.2020-01-01.log"]);
 
     // At or under the count nothing changes.
-    prune(&logs, &daily("aster.log"), 2).expect("prune again");
+    prune(&logs, &daily("aster.log"), open, 2).expect("prune again");
     assert_eq!(names(&logs).len(), 7);
-    prune(&logs, &daily("aster.log"), 1).expect("prune to one");
+    prune(&logs, &daily("aster.log"), open, 1).expect("prune to one");
     assert!(!logs.join("aster.2026-12-04.log").exists());
     assert!(logs.join("aster.2026-12-05.log").exists());
 }
@@ -125,7 +88,88 @@ fn boundaries_are_period_multiples() {
     assert_eq!(next_boundary(u64::MAX, 3_600), u64::MAX);
 }
 
-/// Opening prunes once; afterwards a write prunes only at or after the next boundary.
+/// `aster.<date>.log` for a daily date key.
+fn daily_file(key: u64) -> String {
+    let (year, month, day) = (key / 1_000_000, key / 10_000 % 100, key / 100 % 100);
+    format!("aster.{year:04}-{month:02}-{day:02}.log")
+}
+
+/// The key of the file open at a time is the UTC date (and hour) the appender names it by, and
+/// reads back through `date_key`.
+#[test]
+fn the_open_key_is_the_utc_period() {
+    let (daily, hourly) = (
+        daily("aster.log"),
+        RotatedName::new("aster.log", Rotation::Hourly).expect("hourly rotates"),
+    );
+    for (seconds, day_key, hour_key) in [
+        (0, 1_970_010_100, 1_970_010_100),
+        (86_399, 1_970_010_100, 1_970_010_123),
+        (951_782_400, 2_000_022_900, 2_000_022_900),
+        (951_868_799, 2_000_022_900, 2_000_022_923),
+        (1_709_164_800, 2_024_022_900, 2_024_022_900),
+        (4_107_542_399, 2_100_022_800, 2_100_022_823),
+        (4_107_542_400, 2_100_030_100, 2_100_030_100),
+        (253_402_300_799, 9_999_123_100, 9_999_123_123),
+    ] {
+        assert_eq!(daily.key_at(seconds), day_key, "{seconds}");
+        assert_eq!(hourly.key_at(seconds), hour_key, "{seconds}");
+    }
+    // Every day from 1970 to past 2400 reads back to its own key, one day after the other.
+    let mut previous = 0;
+    for day in 0..160_000_u64 {
+        let key = daily.key_at(day * 86_400 + 43_200);
+        assert!(key > previous, "{day}");
+        assert_eq!(daily.date_key(&daily_file(key)), Some(key), "{day}");
+        previous = key;
+    }
+}
+
+/// The open file is never pruned, even when it is older than every other file, as after a clock
+/// stepped back: retention keeps it and fills the rest of the count with the newest others.
+#[test]
+fn prune_never_deletes_the_open_file() {
+    let temp = TempDir::new("cleanup-open");
+    for day in ["2020-01-01", "2020-01-03", "2020-01-05"] {
+        std::fs::write(temp.path().join(format!("aster.{day}.log")), "x").expect("rotated");
+    }
+    let open = 2_020_010_100;
+
+    prune(temp.path(), &daily("aster.log"), open, 2).expect("prune to two");
+    assert_eq!(
+        names(temp.path()),
+        ["aster.2020-01-01.log", "aster.2020-01-05.log"]
+    );
+    prune(temp.path(), &daily("aster.log"), open, 1).expect("prune to one");
+    assert_eq!(names(temp.path()), ["aster.2020-01-01.log"]);
+
+    // An open file that does not exist yet still takes its place in the count.
+    prune(temp.path(), &daily("aster.log"), 2_020_010_200, 1).expect("prune before creation");
+    assert_eq!(names(temp.path()), Vec::<String>::new());
+}
+
+/// Files dated after the clock (left by a clock that ran ahead) do not push out the file the
+/// appender opens: with retention 1 they go and the open file stays.
+#[test]
+fn the_appender_keeps_its_open_file_behind_later_dated_files() {
+    let temp = TempDir::new("cleanup-step-back");
+    for day in ["2099-01-01", "2099-01-02"] {
+        std::fs::write(temp.path().join(format!("aster.{day}.log")), "x").expect("rotated");
+    }
+    let appender = tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("aster")
+        .filename_suffix("log")
+        .build(temp.path())
+        .expect("appender");
+    let retained =
+        super::RetainedAppender::open(appender, temp.path().to_path_buf(), daily("aster.log"), 1)
+            .expect("open");
+    assert_eq!(names(temp.path()), [daily_file(retained.open)]);
+}
+
+/// Opening prunes once; afterwards a write prunes only at or after the next boundary, where the
+/// appender has moved to the next file.
 #[test]
 fn the_appender_prunes_on_open_and_at_each_boundary() {
     let temp = TempDir::new("cleanup-appender");
@@ -141,16 +185,27 @@ fn the_appender_prunes_on_open_and_at_each_boundary() {
     let mut retained =
         super::RetainedAppender::open(appender, temp.path().to_path_buf(), daily("aster.log"), 2)
             .expect("open");
-    // Today's file and the newest old one.
-    assert_eq!(names(temp.path()).len(), 2, "{:?}", names(temp.path()));
-    assert!(temp.path().join("aster.2020-01-03.log").exists());
+    // The file the appender opened, which the retention tracks, and the newest old one.
+    let today = retained.open;
+    assert_eq!(
+        names(temp.path()),
+        ["aster.2020-01-03.log".to_owned(), daily_file(today)]
+    );
 
     std::fs::write(temp.path().join("aster.2020-01-04.log"), "x").expect("rotated");
     let boundary = retained.next_prune;
     retained.after_write(boundary - 1);
     assert_eq!(names(temp.path()).len(), 3);
+    assert_eq!(retained.open, today);
+
+    // At the boundary the appender opens the next period's file; stand it in.
+    let tomorrow = daily("aster.log").key_at(boundary);
+    std::fs::write(temp.path().join(daily_file(tomorrow)), "x").expect("next file");
     retained.after_write(boundary);
-    assert_eq!(names(temp.path()).len(), 2, "{:?}", names(temp.path()));
-    assert!(!temp.path().join("aster.2020-01-03.log").exists());
+    assert_eq!(retained.open, tomorrow);
+    assert_eq!(
+        names(temp.path()),
+        [daily_file(today), daily_file(tomorrow)]
+    );
     assert_eq!(retained.next_prune, boundary + 86_400);
 }

@@ -150,7 +150,40 @@ fn validate_refuses_each_broken_rule() {
                 file("logs/a.log", Rotation::Hourly, None),
             ]),
             LoggingConfigError::DuplicateFile {
-                path: "logs/a.log".into(),
+                first: "logs/a.log".into(),
+                second: "logs/a.log".into(),
+            },
+        ),
+        (
+            with_outputs(vec![
+                file("a.log", Rotation::Never, None),
+                file("./a.log", Rotation::Never, None),
+            ]),
+            LoggingConfigError::DuplicateFile {
+                first: "a.log".into(),
+                second: "./a.log".into(),
+            },
+        ),
+        (
+            with_outputs(vec![
+                file("logs/a.log", Rotation::Daily, None),
+                file("logs/x/.././a.log", Rotation::Daily, None),
+            ]),
+            LoggingConfigError::DuplicateFile {
+                first: "logs/a.log".into(),
+                second: "logs/x/.././a.log".into(),
+            },
+        ),
+        (
+            with_outputs(vec![file("logs/aster.", Rotation::Daily, None)]),
+            LoggingConfigError::FilePath {
+                path: "logs/aster.".into(),
+            },
+        ),
+        (
+            with_outputs(vec![file("aster..", Rotation::Never, None)]),
+            LoggingConfigError::FilePath {
+                path: "aster..".into(),
             },
         ),
         (
@@ -215,6 +248,131 @@ fn valid_sections_pass() {
         .targets
         .insert("sqlx::query".to_owned(), LevelFilter::Warn);
     assert_eq!(config.validate(), Ok(()));
+}
+
+/// Two file outputs whose paths normalize to the same file are refused, naming both as written;
+/// different files pass.
+#[cfg(feature = "fmt")]
+#[test]
+fn equivalent_paths_are_one_file() {
+    let error = with_outputs(vec![
+        file("a.log", Rotation::Never, None),
+        file("./a.log", Rotation::Never, None),
+    ])
+    .validate()
+    .expect_err("one file");
+    assert!(
+        error.to_string().contains("`a.log` and `./a.log`"),
+        "{error}"
+    );
+    for distinct in [
+        ["a.log", "b.log"],
+        ["logs/a.log", "a.log"],
+        ["../a.log", "a.log"],
+        ["/a.log", "a.log"],
+    ] {
+        let outputs = distinct
+            .iter()
+            .map(|path| file(path, Rotation::Never, None))
+            .collect();
+        assert_eq!(with_outputs(outputs).validate(), Ok(()), "{distinct:?}");
+    }
+}
+
+/// A rotating output with retention cleanup refuses a neighbour in the same directory whose
+/// files its pattern matches, whichever comes first; the error names both outputs. Each pair is
+/// (the pruning output, its victim).
+#[cfg(feature = "fmt")]
+#[test]
+fn retention_never_reaches_another_outputs_files() {
+    let refused = [
+        // The reported case: a fixed file named like a rotated one, default retention included.
+        (
+            file("logs/aster.log", Rotation::Daily, Some(files(1))),
+            file("logs/aster.2020-01-01.log", Rotation::Never, None),
+        ),
+        (
+            file("logs/aster.log", Rotation::Daily, None),
+            file("logs/./aster.2020-01-01.log", Rotation::Never, None),
+        ),
+        (
+            file("aster.log", Rotation::Hourly, Some(files(3))),
+            file("./aster.2020-01-01-23.log", Rotation::Never, None),
+        ),
+        (
+            file("logs/aster", Rotation::Daily, None),
+            file("logs/aster.2020-01-01", Rotation::Never, None),
+        ),
+        // The same directory spelled another way.
+        (
+            file("logs/aster.log", Rotation::Daily, None),
+            file("logs/x/../aster.2020-01-01.log", Rotation::Never, None),
+        ),
+    ];
+    let path_of = |output: &OutputConfig| match output {
+        OutputConfig::File { path, .. } => path.clone(),
+        other => panic!("{other:?} is not a file output"),
+    };
+    for (pruning_output, other_output) in refused {
+        let (pruning, other) = (path_of(&pruning_output), path_of(&other_output));
+        for outputs in [
+            vec![pruning_output.clone(), other_output.clone()],
+            vec![other_output.clone(), pruning_output.clone()],
+        ] {
+            let error = with_outputs(outputs.clone())
+                .validate()
+                .expect_err(&format!("{outputs:?} overlap"));
+            assert_eq!(
+                error,
+                LoggingConfigError::RetentionDeletesOtherOutput {
+                    path: pruning.clone(),
+                    other: other.clone(),
+                },
+                "{outputs:?}"
+            );
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!("`{}`", pruning.display()))
+                    && message.contains(&format!("`{}`", other.display()))
+                    && message.contains("retention = \"all\""),
+                "{message}"
+            );
+        }
+    }
+
+    let allowed = [
+        // Neighbours that share the stem and extension but are not dated names.
+        vec![
+            file("logs/aster.log", Rotation::Daily, Some(files(1))),
+            file("logs/aster.backup.log", Rotation::Never, None),
+            file("logs/aster.log.bak", Rotation::Never, None),
+            file("logs/aster.2020-13-01.log", Rotation::Never, None),
+        ],
+        // The same dated name in another directory.
+        vec![
+            file("logs/aster.log", Rotation::Daily, None),
+            file("archive/aster.2020-01-01.log", Rotation::Never, None),
+        ],
+        // Retention "all" deletes nothing.
+        vec![
+            file("logs/aster.log", Rotation::Daily, Some(Retention::All)),
+            file("logs/aster.2020-01-01.log", Rotation::Never, None),
+        ],
+        // A daily and an hourly output of different names, and of the same stem with another
+        // extension.
+        vec![
+            file("logs/aster.log", Rotation::Daily, None),
+            file("logs/audit.log", Rotation::Hourly, None),
+            file("logs/aster.json", Rotation::Hourly, Some(files(2))),
+        ],
+    ];
+    for outputs in allowed {
+        assert_eq!(
+            with_outputs(outputs.clone()).validate(),
+            Ok(()),
+            "{outputs:?}"
+        );
+    }
 }
 
 /// An output whose feature is off is refused, naming the feature.
