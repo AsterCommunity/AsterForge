@@ -70,6 +70,37 @@ fn named<'a>(events: &'a [CapturedEvent], message: &str) -> Vec<&'a CapturedEven
         .collect()
 }
 
+/// Issues a code for [`EMAIL_CODE`] and a link for [`RESET`] to [`ALICE`], in one transaction.
+async fn issue_code_and_link(
+    db: &sea_orm::DatabaseConnection,
+    store: &VerificationTokenStore,
+    policy: CodePolicy,
+) -> (
+    aster_forge_auth::verification::IssuedCode,
+    aster_forge_auth::verification::IssuedLink,
+) {
+    with_auth_transaction(db, async |auth| {
+        let held = auth.account_locked(ALICE);
+        let subject = VerificationSubject::account_of(&held)?;
+        let token = held.advance::<Token>();
+        let code = store
+            .issue_code_in(&token, &EMAIL_CODE, &subject, None, policy)
+            .await?;
+        let link = store
+            .issue_link_in(
+                &token,
+                &RESET,
+                &subject,
+                None,
+                Lifetime::from_secs(60).expect("lifetime"),
+            )
+            .await?;
+        Ok::<_, aster_forge_auth::verification::VerificationStoreError>((code, link))
+    })
+    .await
+    .expect("issue")
+}
+
 #[tokio::test]
 async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
     let database = TestDatabase::new(Backend::Sqlite).await;
@@ -84,26 +115,7 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
 
     let (code, link) = logs
         .capture_future(async {
-            let issued = with_auth_transaction(&database.db, async |auth| {
-                let held = auth.account_locked(ALICE);
-                let subject = VerificationSubject::account_of(&held)?;
-                let token = held.advance::<Token>();
-                let code = store
-                    .issue_code_in(&token, &EMAIL_CODE, &subject, None, policy)
-                    .await?;
-                let link = store
-                    .issue_link_in(
-                        &token,
-                        &RESET,
-                        &subject,
-                        None,
-                        Lifetime::from_secs(60).expect("lifetime"),
-                    )
-                    .await?;
-                Ok::<_, aster_forge_auth::verification::VerificationStoreError>((code, link))
-            })
-            .await
-            .expect("issue");
+            let issued = issue_code_and_link(&database.db, &store, policy).await;
             for (input, accepted) in [("000000x", false), (issued.0.code(), true)] {
                 let verdict = with_auth_transaction(&database.db, async |auth| {
                     let held = auth.account_locked(ALICE);

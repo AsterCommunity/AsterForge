@@ -526,7 +526,7 @@ impl MfaStore {
         code: &str,
     ) -> Result<SecondFactorOutcome> {
         let account_id = txn.account().get();
-        let outcome = async {
+        let checked = async {
             let account = txn.account();
             if let Some(limited) = admit(budget, account).await? {
                 return Ok(limited);
@@ -577,7 +577,7 @@ impl MfaStore {
             Ok(outcome(updated.rows_affected))
         }
         .await;
-        logged_outcome("confirm_totp", account_id, outcome)
+        logged_outcome("confirm_totp", account_id, checked)
     }
 
     /// Checks a TOTP code against the account's active secret and spends its step.
@@ -607,7 +607,7 @@ impl MfaStore {
         code: &str,
     ) -> Result<SecondFactorOutcome> {
         let account_id = txn.account().get();
-        let outcome = async {
+        let checked = async {
             let account = txn.account();
             if let Some(limited) = admit(budget, account).await? {
                 return Ok(limited);
@@ -656,7 +656,7 @@ impl MfaStore {
             Ok(outcome(updated.rows_affected))
         }
         .await;
-        logged_outcome("verify_totp", account_id, outcome)
+        logged_outcome("verify_totp", account_id, checked)
     }
 
     /// Replaces the account's recovery codes with `count` new ones (`1..=`[`MAX_RECOVERY_CODES`];
@@ -728,7 +728,7 @@ impl MfaStore {
         input: &str,
     ) -> Result<SecondFactorOutcome> {
         let account_id = txn.account().get();
-        let outcome = async {
+        let checked = async {
             let account = txn.account();
             if let Some(limited) = admit(budget, account).await? {
                 return Ok(limited);
@@ -761,7 +761,7 @@ impl MfaStore {
             Ok(outcome(updated.rows_affected))
         }
         .await;
-        logged_outcome("use_recovery_code", account_id, outcome)
+        logged_outcome("use_recovery_code", account_id, checked)
     }
 
     /// Adopts an active TOTP secret from the product's own MFA table, for its one-off import

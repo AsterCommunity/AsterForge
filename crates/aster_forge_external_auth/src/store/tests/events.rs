@@ -34,11 +34,40 @@ fn fields<'a>(event: &'a CapturedEvent, names: &[&str]) -> Vec<Option<&'a str>> 
     names.iter().map(|name| event.field(name)).collect()
 }
 
+/// Starts a login flow of [`GITHUB`] that carries canary values in every secret column.
+async fn start_login(
+    db: &sea_orm::DatabaseConnection,
+    flows: &super::super::flows::ExternalAuthFlowStore,
+    state: &StateHash,
+    binding: &BrowserBinding,
+    lifetime: FlowLifetime,
+) {
+    with_auth_transaction(db, async |auth| -> Outcome<_> {
+        flows
+            .insert_login_in(
+                &auth.advance::<Flow>(),
+                NewLoginFlow {
+                    state,
+                    binding,
+                    provider: GITHUB,
+                    nonce: Some("canary-nonce"),
+                    pkce_verifier: Some("canary-verifier"),
+                    redirect_uri: "https://canary.example.com/callback",
+                    return_path: "/canary",
+                },
+                lifetime,
+            )
+            .await
+    })
+    .await
+    .expect("start");
+}
+
 #[tokio::test]
-async fn flow_and_identity_decisions_are_debug_events_without_personal_data() {
+async fn flow_decisions_are_debug_events_without_flow_secrets() {
     let database = TestDatabase::new(Backend::Sqlite).await;
     let clock = SecondsClock::at(T0);
-    let (identities, flows) = stores(&database.db, clock.clone()).await;
+    let (_, flows) = stores(&database.db, clock.clone()).await;
     let db = &database.db;
     let lifetime = FlowLifetime::from_secs(300).expect("lifetime");
     let state = StateHash::of("canary-state");
@@ -48,25 +77,7 @@ async fn flow_and_identity_decisions_are_debug_events_without_personal_data() {
     let logs = CapturedLogs::new();
 
     logs.capture_future(async {
-        with_auth_transaction(db, async |auth| -> Outcome<_> {
-            flows
-                .insert_login_in(
-                    &auth.advance::<Flow>(),
-                    NewLoginFlow {
-                        state: &state,
-                        binding: &binding,
-                        provider: GITHUB,
-                        nonce: Some("canary-nonce"),
-                        pkce_verifier: Some("canary-verifier"),
-                        redirect_uri: "https://canary.example.com/callback",
-                        return_path: "/canary",
-                    },
-                    lifetime,
-                )
-                .await
-        })
-        .await
-        .expect("start");
+        start_login(db, &flows, &state, &binding, lifetime).await;
         let origin = with_auth_transaction(db, async |auth| -> Outcome<_> {
             flows
                 .consume_login_in(&auth.advance::<Flow>(), &state, &binding)
@@ -112,6 +123,49 @@ async fn flow_and_identity_decisions_are_debug_events_without_personal_data() {
         .expect("consume pending")
         .expect("live");
 
+        clock.set(T0 + 3_600);
+        flows
+            .delete_expired(NonZeroU32::new(10).expect("limit"))
+            .await
+            .expect("delete");
+    })
+    .await;
+
+    let events = logs.events();
+    let flow_steps: Vec<_> = named(&events, "external auth flow step finished")
+        .into_iter()
+        .map(|event| fields(event, &["operation", "provider_id", "outcome"]))
+        .collect();
+    assert_eq!(
+        flow_steps,
+        [
+            [Some("insert_login"), Some("1"), Some("started")],
+            [Some("consume_login"), Some("1"), Some("consumed")],
+            [Some("consume_login"), Some("1"), Some("closed")],
+            [Some("insert_pending"), Some("1"), Some("started")],
+            [Some("consume_pending"), Some("1"), Some("consumed")],
+        ]
+    );
+    let deleted = named(&events, "expired external auth flows deleted");
+    assert_eq!(
+        fields(deleted[0], &["deleted", "limit"]),
+        [Some("2"), Some("10")]
+    );
+    let text = logs.text();
+    assert!(!text.to_ascii_lowercase().contains("canary"), "{text}");
+    database.cleanup().await;
+}
+
+#[tokio::test]
+async fn identity_decisions_are_debug_events_without_personal_data() {
+    let database = TestDatabase::new(Backend::Sqlite).await;
+    let (identities, _) = stores(&database.db, SecondsClock::at(T0)).await;
+    let db = &database.db;
+    let namespace = IdentityNamespace::new("https://github.com").expect("namespace");
+    let subject = IdentitySubject::new("canary-subject").expect("subject");
+    let logs = CapturedLogs::new();
+
+    logs.capture_future(async {
         let linked = with_auth_transaction(db, async |auth| -> Outcome<_> {
             identities
                 .link_in(
@@ -160,29 +214,10 @@ async fn flow_and_identity_decisions_are_debug_events_without_personal_data() {
         .await
         .expect("unlink");
         assert!(unlinked);
-        clock.set(T0 + 3_600);
-        flows
-            .delete_expired(NonZeroU32::new(10).expect("limit"))
-            .await
-            .expect("delete");
     })
     .await;
 
     let events = logs.events();
-    let flow_steps: Vec<_> = named(&events, "external auth flow step finished")
-        .into_iter()
-        .map(|event| fields(event, &["operation", "provider_id", "outcome"]))
-        .collect();
-    assert_eq!(
-        flow_steps,
-        [
-            [Some("insert_login"), Some("1"), Some("started")],
-            [Some("consume_login"), Some("1"), Some("consumed")],
-            [Some("consume_login"), Some("1"), Some("closed")],
-            [Some("insert_pending"), Some("1"), Some("started")],
-            [Some("consume_pending"), Some("1"), Some("consumed")],
-        ]
-    );
     let link = named(&events, "external identity link decided");
     assert_eq!(
         fields(link[0], &["provider_id", "account_id", "outcome"]),
@@ -197,11 +232,6 @@ async fn flow_and_identity_decisions_are_debug_events_without_personal_data() {
     assert_eq!(
         fields(unlink[0], &["account_id", "outcome"]),
         [Some("7"), Some("unlinked")]
-    );
-    let deleted = named(&events, "expired external auth flows deleted");
-    assert_eq!(
-        fields(deleted[0], &["deleted", "limit"]),
-        [Some("2"), Some("10")]
     );
     let text = logs.text();
     assert!(!text.to_ascii_lowercase().contains("canary"), "{text}");
