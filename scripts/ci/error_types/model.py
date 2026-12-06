@@ -6,12 +6,12 @@ import re
 from typing import NamedTuple
 
 GUIDE = 'root AGENTS.md "Error types" (#307)'
-SCRIPT = "scripts/ci/check-error-types.py"
 
 RULES = {
     "R2": "Display interpolates the wrapped source; keep the source typed and the text fixed",
     "R3": "public error type carries a message String; use Invalid* { field, problem }, &'static str or typed fields",
-    "R4": "derive(Debug) over a raw driver error or a secret; wrap it in a crate-local newtype or write Debug by hand",
+    "R4": "a sensitive error is exposed; wrap a raw driver error or a secret in a crate-local newtype or write "
+    "Debug by hand, and read operator_detail() only where startup reports a failure",
     "R6": "logs an error through its Display; use `error = &e as &dyn std::error::Error`",
     "R7": "error or problem enum is #[non_exhaustive]; remove it (a new variant is a breaking change)",
 }
@@ -37,6 +37,24 @@ IDENTIFIER_FIELDS = frozenset(
         "scheme",
         "component",
         "task",
+    }
+)
+# More printable String fields, each for one type only: what the field holds is an identifier there.
+TYPE_IDENTIFIER_FIELDS = {
+    # A Forge migration entry's name comes from its `MigrationName`, chosen in code; the refusal
+    # names it so the developer finds the entry (`<domain>/<entry>` once checked).
+    "ForgeMigrationsAssemblyError": frozenset({"entry"}),
+    # What Redis reports in `INFO`: the server version and the `maxmemory-policy` name. The
+    # operator needs both to fix the deployment, and neither is input, a credential or free text
+    # (a maintainer decision on #307).
+    "GcraStartupError": frozenset({"found", "policy"}),
+}
+# Where startup prints a failure's operator detail (stderr or the startup log, never a response):
+# the service template's entrypoint, which `main` hands over to, and its migration report.
+OPERATOR_DETAIL_CALLERS = frozenset(
+    {
+        "templates/aster-service-actix/src/runtime/entrypoint.rs",
+        "templates/aster-service-actix/src/db/runtime.rs",
     }
 )
 # Matched against a type's compact text (`rust_syntax.compact`): `Option<String>`, `Box<[u8]>`.

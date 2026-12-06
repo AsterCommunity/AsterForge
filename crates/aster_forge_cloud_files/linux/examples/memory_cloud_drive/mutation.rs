@@ -96,10 +96,10 @@ impl MutationJournalStore for MemoryWritebackStore {
         intent: MutationIntent,
     ) -> StoreResult<StoreWriteStatus> {
         self.scope_matches(intent.desired().scope())?;
-        let record = MutationRecord::persist(intent).map_err(|error| {
+        let record = MutationRecord::persist(intent).map_err(|_| {
             store_error(
                 CloudFilesStoreErrorKind::InvalidTransition,
-                error.to_string(),
+                "synthetic mutation was not persistable",
             )
         })?;
         let operation_id = record.intent().operation_id().clone();
@@ -303,10 +303,10 @@ impl MutationJournalStore for MemoryWritebackStore {
                 "synthetic mutation disappeared",
             )
         })?;
-        let status = record.mark_platform_reconciled().map_err(|error| {
+        let status = record.mark_platform_reconciled().map_err(|_| {
             store_error(
                 CloudFilesStoreErrorKind::InvalidTransition,
-                error.to_string(),
+                "synthetic mutation platform reconciliation was invalid",
             )
         })?;
         let write_status = match status {

@@ -166,7 +166,6 @@ impl<E: EntityTrait> Inserted<'_, E> {
 /// and where it expires, already expired. Domain errors wrap this as one variant, never as one
 /// that says nothing was written.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum StampError {
     /// The reading, or the reading plus a column's offset, is a time no backend stores
     /// ([`aster_forge_utils::time::stored_now`]).

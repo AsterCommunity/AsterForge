@@ -6,7 +6,9 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from error_types.model import GUIDE, RULES, SCRIPT, SKIPPED_DIRS, Finding
+import service_template
+
+from error_types.model import GUIDE, RULES, SKIPPED_DIRS, Finding
 from error_types.rules import file_findings
 
 
@@ -44,15 +46,22 @@ def crate_dirs_with_layer(root: Path, layer: str) -> list[str]:
     return found
 
 
+def read_source(root: Path, name: str) -> str:
+    """A tracked file's text; a service template file as cargo-generate renders it."""
+    source = (root / name).read_text(encoding="utf-8", errors="replace")
+    return service_template.render(source, root) if name.startswith("templates/") else source
+
+
 def repository_findings(root: Path) -> tuple[list[Finding], int]:
-    """Every violation in the tracked library sources under `crates/`, and the files scanned.
-    Raises `rust_syntax.UnparsableSource` for a file the grammar does not parse."""
+    """Every violation in the tracked library sources under `crates/` (and R4's `operator_detail`
+    reads in the service template under `templates/`), and the files scanned. Raises
+    `rust_syntax.UnparsableSource` for a file the grammar does not parse."""
     files = subprocess.run(
-        ["git", "ls-files", "-z", "crates/*.rs"], cwd=root, check=True, capture_output=True, text=True
+        ["git", "ls-files", "-z", "crates/*.rs", "templates/*.rs"], cwd=root, check=True, capture_output=True, text=True
     ).stdout.split("\0")
     test_crates = tuple(crate_dirs_with_layer(root, "test"))
     sources = {
-        name: (root / name).read_text(encoding="utf-8", errors="replace")
+        name: read_source(root, name)
         for name in sorted(filter(None, files))
         if not name.startswith(test_crates) and not is_test_path(name)
     }
@@ -71,27 +80,9 @@ def repository_findings(root: Path) -> tuple[list[Finding], int]:
     return findings, scanned
 
 
-def check(findings: list[Finding], exceptions: dict[str, int]) -> list[str]:
-    """Errors for new violations, and for exceptions whose count no longer matches."""
-    errors = []
-    by_key: dict[str, list[Finding]] = {}
-    for finding in findings:
-        by_key.setdefault(finding.key, []).append(finding)
-    for key, sites in sorted(by_key.items()):
-        allowed = exceptions.get(key, 0)
-        if len(sites) > allowed:
-            errors.extend(
-                f"{site.path}:{site.line}: {site.rule} {site.item}: {site.detail}; "
-                f"{RULES[site.rule]} ({GUIDE})"
-                + (f" [{len(sites)} sites, {allowed} excepted as {key}]" if allowed else "")
-                for site in sites
-            )
-    for key, allowed in sorted(exceptions.items()):
-        found = len(by_key.get(key, []))
-        if found < allowed:
-            fix = f"lower it to {found}" if found else "delete it"
-            errors.append(
-                f"{key}: exception covers {allowed} site(s) but {found} remain; {fix} in EXCEPTIONS "
-                f"in {SCRIPT} (the list only shrinks)"
-            )
-    return errors
+def check(findings: list[Finding]) -> list[str]:
+    """One error per violation: the rules have no exceptions."""
+    return [
+        f"{site.path}:{site.line}: {site.rule} {site.item}: {site.detail}; {RULES[site.rule]} ({GUIDE})"
+        for site in sorted(findings, key=lambda f: (f.path, f.line, f.rule))
+    ]

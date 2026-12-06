@@ -917,9 +917,14 @@ class TestRunner:
         ]
 
     def test_check_and_list_from_cargo_metadata(self):
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as stderr:
+        stale = {("ghost", "gone"): "TODO(RFC-0002 phase 2): a target of a crate outside the fixture"}
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            mock.patch.object(plan, "UNCOVERED", stale),
+        ):
             assert plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--check"]) == 1
-        assert "UNCOVERED entry no longer needed" in stderr.getvalue()  # the real entries name other crates
+        assert "UNCOVERED entry no longer needed" in stderr.getvalue()
         with contextlib.redirect_stdout(io.StringIO()) as stdout, mock.patch.object(plan, "UNCOVERED", {}):
             assert plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--list", "--packages", "probe"]) == 0
         jobs = json.loads(stdout.getvalue())

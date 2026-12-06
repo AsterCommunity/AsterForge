@@ -189,7 +189,7 @@ every crate, as a change under `scripts/ci/` does.
 uv run pytest                                   # every test_*.py under scripts/
 uv run pytest scripts/ci/test_check_error_types.py -k r4
 uv run ruff check --fix && uv run ruff format   # "Format and workspace policies" checks both
-uv run scripts/ci/check-error-types.py --list   # any script, with its usual arguments
+uv run scripts/ci/check-error-types.py --root .  # any script, with its usual arguments
 ```
 
 The guards parse rather than pattern-match: Rust sources through `tree-sitter`

@@ -156,10 +156,10 @@ pub enum RuntimeComponentGraphError {
         dependency: &'static str,
     },
     /// Component dependencies contain a cycle.
-    #[error("runtime component dependency cycle detected: {cycle}")]
+    #[error("runtime component dependency cycle detected: {}", .cycle.join(" -> "))]
     Cycle {
-        /// Human-readable cycle path.
-        cycle: String,
+        /// The components on the cycle, the first repeated at the end.
+        cycle: Vec<&'static str>,
     },
 }
 
@@ -412,9 +412,7 @@ impl RuntimeComponentRegistry {
         {
             let mut cycle = visiting[position..].to_vec();
             cycle.push(component_name);
-            return Err(RuntimeComponentGraphError::Cycle {
-                cycle: cycle.join(" -> "),
-            });
+            return Err(RuntimeComponentGraphError::Cycle { cycle });
         }
 
         visiting.push(component_name);
@@ -1137,9 +1135,11 @@ mod tests {
         assert_eq!(
             error,
             crate::RuntimeComponentGraphError::Cycle {
-                cycle: "database -> audit -> database".to_string()
+                cycle: vec!["database", "audit", "database"]
             }
         );
+        let text = "runtime component dependency cycle detected: database -> audit -> database";
+        assert_eq!(error.to_string(), text);
     }
 
     #[tokio::test]
