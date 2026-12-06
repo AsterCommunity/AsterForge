@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "otlp")]
 use crate::OtlpMetricsConfig;
-use crate::{MetricError, MetricResult, MetricsProvider, MetricsResource, SharedMetricsRecorder};
+use crate::{
+    MetricConfigProblem, MetricError, MetricResult, MetricsProvider, MetricsResource,
+    SharedMetricsRecorder,
+};
 
 /// Product identity attached to the metrics resource and profile.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -155,20 +158,6 @@ const IDENTITY_MAX_BYTES: usize = 128;
 /// The Prometheus endpoint's basic-auth setting.
 const BASIC_AUTH: &str = "observability.prometheus.basic_auth";
 
-/// A refused configuration as a [`MetricError`], keeping the rule each source states: the
-/// sections' own errors (the reverse-DNS rule, the OTLP transport's) are fixed text without the
-/// configured value, so their chain is safe to keep.
-fn invalid_configuration(error: &ConfigCoreError) -> MetricError {
-    let mut message = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    MetricError::InvalidConfiguration(message)
-}
-
 const fn invalid(field: &'static str, problem: ConfigSettingProblem) -> ConfigCoreError {
     ConfigCoreError::InvalidSetting { field, problem }
 }
@@ -267,8 +256,7 @@ impl ObservabilityConfig {
         }
         impl ObservabilityConfigSource for Source<'_> {
             fn validate(&self) -> MetricResult<()> {
-                ValidatableConfig::validate(self.config)
-                    .map_err(|error| invalid_configuration(&error))
+                ValidatableConfig::validate(self.config).map_err(config_error)
             }
             fn environment(&self) -> &str {
                 &self.config.environment
@@ -311,21 +299,19 @@ impl MetricsProvider {
     pub fn create_from_source<S: ObservabilityConfigSource>(
         source: &S,
     ) -> MetricResult<MetricsProvider> {
-        source.validate()?;
         let prometheus = source.prometheus();
         let otlp = source.otlp_metrics();
-        let shared = ObservabilityConfig {
-            environment: source.environment().to_owned(),
-            prometheus: prometheus.clone().unwrap_or_default(),
-            otlp_metrics: otlp.clone().unwrap_or_default(),
-        };
-        ValidatableConfig::validate(&shared).map_err(|error| invalid_configuration(&error))?;
+        // A missing feature is checked first: the configuration's own validation refuses the same
+        // settings with a less specific error.
         if prometheus
             .as_ref()
             .is_some_and(|settings| settings.enabled && !cfg!(feature = "backend-prometheus"))
         {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.prometheus requires the backend-prometheus feature".into(),
+            return Err(MetricError::config(
+                "observability.prometheus",
+                MetricConfigProblem::FeatureNotCompiled {
+                    feature: "backend-prometheus",
+                },
             ));
         }
         let prometheus_enabled = prometheus.as_ref().is_some_and(|settings| settings.enabled);
@@ -333,16 +319,24 @@ impl MetricsProvider {
             .as_ref()
             .is_some_and(|settings| settings.enabled && !cfg!(feature = "otlp"))
         {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.otlp_metrics requires the otlp feature".into(),
+            return Err(MetricError::config(
+                "observability.otlp_metrics",
+                MetricConfigProblem::FeatureNotCompiled { feature: "otlp" },
             ));
         }
+        source.validate()?;
+        let shared = ObservabilityConfig {
+            environment: source.environment().to_owned(),
+            prometheus: prometheus.clone().unwrap_or_default(),
+            otlp_metrics: otlp.clone().unwrap_or_default(),
+        };
+        ValidatableConfig::validate(&shared).map_err(config_error)?;
         let otlp_enabled = otlp.as_ref().is_some_and(|settings| settings.enabled);
         if !prometheus_enabled && !otlp_enabled {
             return MetricsProvider::builder().build();
         }
         let identity = source.identity();
-        validate_identity(&identity).map_err(|error| invalid_configuration(&error))?;
+        validate_identity(&identity).map_err(config_error)?;
         let builder = MetricsProvider::builder().with_resource(MetricsResource {
             service_name: identity.service_name.clone(),
             service_version: identity.service_version.clone(),
@@ -359,9 +353,10 @@ impl MetricsProvider {
         };
         #[cfg(feature = "otlp")]
         let builder = if otlp_enabled {
-            let settings = otlp.ok_or_else(|| {
-                MetricError::InvalidConfiguration("OTLP settings are missing".into())
-            })?;
+            let settings = otlp.ok_or(MetricError::config(
+                "observability.otlp_metrics",
+                MetricConfigProblem::Missing,
+            ))?;
             let transport = OtlpMetricsConfig {
                 endpoint: settings.endpoint,
                 headers: settings.headers,
@@ -395,6 +390,11 @@ impl MetricsProvider {
             Ok((provider, crate::NoopMetrics::arc()))
         }
     }
+}
+
+/// The configuration's own validation refused it; its error is the source.
+fn config_error(error: ConfigCoreError) -> MetricError {
+    MetricError::Config(std::sync::Arc::new(error))
 }
 
 fn validate_identity(identity: &MetricsIdentity) -> ConfigResult<()> {

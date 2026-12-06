@@ -27,10 +27,10 @@ fn batch_validation_and_macro_registration_are_atomic() {
     }
     let handles = provider.register_batch(&[good]).unwrap();
     assert!(ProductGauge::from_handle(handles[0].clone()).is_err());
-    assert_eq!(provider.register_batch(&[good]).err(), Some(MetricError::DuplicateRegistration));
+    assert!(matches!(provider.register_batch(&[good]).err(), Some(MetricError::DuplicateRegistration)));
     let histogram = MetricDescriptor::histogram("other", "duration", "Duration.", &[]).with_unit("s");
     let collision = MetricDescriptor::gauge("other", "duration_seconds_count", "Count.", &[]).with_unit("{count}");
-    assert_eq!(provider.register_batch(&[histogram, collision]).err(), Some(MetricError::DuplicateRegistration));
+    assert!(matches!(provider.register_batch(&[histogram, collision]).err(), Some(MetricError::DuplicateRegistration)));
     assert_eq!(provider.descriptors().len(), 1);
     TestMetrics::register(&provider).unwrap();
     assert!(TestMetrics::register(&provider).is_err());
@@ -76,7 +76,7 @@ async fn instances_are_isolated_and_compatible_exposition_is_stable_across_scrap
     let output = second.export_prometheus(Duration::from_secs(1)).await.unwrap();
     assert!(!output.contains("123"));
     first.shutdown(Duration::from_secs(1)).await.unwrap();
-    assert_eq!(metrics.bytes.try_inc(&["direct"], 1), Err(MetricError::Closed));
+    assert!(matches!(metrics.bytes.try_inc(&["direct"], 1), Err(MetricError::Closed)));
     first.shutdown(Duration::from_secs(1)).await.unwrap();
     assert!(second.enabled());
 }
@@ -89,14 +89,14 @@ async fn value_labels_cardinality_and_size_boundaries_are_enforced() {
         ..MetricsLimits::default()
     }).with_prometheus().unwrap().build().unwrap();
     let metrics = TestMetrics::register(&provider).unwrap();
-    assert_eq!(metrics.bytes.try_inc(&[], 1), Err(MetricError::InvalidLabels));
-    assert_eq!(metrics.bytes.try_inc(&["too-long"], 1), Err(MetricError::InvalidLabels));
+    assert!(matches!(metrics.bytes.try_inc(&[], 1), Err(MetricError::InvalidLabels)));
+    assert!(matches!(metrics.bytes.try_inc(&["too-long"], 1), Err(MetricError::InvalidLabels)));
     metrics.bytes.try_inc(&["direct"], u64::MAX).unwrap();
-    assert_eq!(metrics.bytes.try_inc(&["direct"], 1), Err(MetricError::InvalidValue));
-    assert_eq!(metrics.bytes.try_inc(&["remote"], 1), Err(MetricError::SeriesLimit));
-    assert_eq!(metrics.active.try_set(&["direct"], f64::INFINITY), Err(MetricError::InvalidValue));
-    assert_eq!(metrics.duration.try_observe(&["direct"], -1.0), Err(MetricError::InvalidValue));
-    assert_eq!(provider.export_prometheus(Duration::from_secs(1)).await, Err(MetricError::Export));
+    assert!(matches!(metrics.bytes.try_inc(&["direct"], 1), Err(MetricError::InvalidValue)));
+    assert!(matches!(metrics.bytes.try_inc(&["remote"], 1), Err(MetricError::SeriesLimit)));
+    assert!(matches!(metrics.active.try_set(&["direct"], f64::INFINITY), Err(MetricError::InvalidValue)));
+    assert!(matches!(metrics.duration.try_observe(&["direct"], -1.0), Err(MetricError::InvalidValue)));
+    assert!(matches!(provider.export_prometheus(Duration::from_secs(1)).await, Err(MetricError::Export)));
     provider.shutdown(Duration::from_secs(1)).await.unwrap();
 }
 

@@ -37,20 +37,21 @@ pub enum LinuxNamespaceMutationStoreErrorKind {
 }
 
 /// Product-store failure returned at the Linux namespace boundary.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+///
+/// The context is fixed text the adapter chose, never a name, a path or a driver message: it
+/// appears in `Display`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("linux namespace store {kind:?}: {context}")]
 pub struct LinuxNamespaceMutationStoreError {
     kind: LinuxNamespaceMutationStoreErrorKind,
-    context: String,
+    context: &'static str,
 }
 
 impl LinuxNamespaceMutationStoreError {
-    /// Creates a classified store error with adapter-owned diagnostic context.
-    pub fn new(kind: LinuxNamespaceMutationStoreErrorKind, context: impl Into<String>) -> Self {
-        Self {
-            kind,
-            context: context.into(),
-        }
+    /// Creates a classified store error with fixed, adapter-owned context text.
+    #[must_use]
+    pub const fn new(kind: LinuxNamespaceMutationStoreErrorKind, context: &'static str) -> Self {
+        Self { kind, context }
     }
 
     /// Returns the stable store-error classification.
@@ -61,8 +62,8 @@ impl LinuxNamespaceMutationStoreError {
 
     /// Returns implementation diagnostic context. Product layers own user-facing text.
     #[must_use]
-    pub fn context(&self) -> &str {
-        &self.context
+    pub const fn context(&self) -> &'static str {
+        self.context
     }
 }
 

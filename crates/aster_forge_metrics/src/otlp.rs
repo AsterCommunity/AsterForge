@@ -1,6 +1,6 @@
 //! Explicit OTLP HTTP/protobuf transport. SDK environment variables never take precedence.
 
-use crate::{MetricError, MetricResult, MetricsProviderBuilder};
+use crate::{MetricConfigProblem, MetricError, MetricResult, MetricsProviderBuilder};
 use opentelemetry_proto::tonic::collector::metrics::v1::{
     ExportMetricsServiceRequest, ExportMetricsServiceResponse,
 };
@@ -72,14 +72,13 @@ impl OtlpMetricsConfig {
     /// Returns a redacted error for invalid endpoints, headers, timeouts or size limits, and
     /// [`MetricError::Tls`] for an `https` endpoint when `aster_forge_http` has no TLS backend.
     pub fn validate(&self) -> MetricResult<()> {
-        let url = reqwest::Url::parse(&self.endpoint).map_err(|_| {
-            MetricError::InvalidConfiguration(
-                "observability.otlp_metrics.endpoint is invalid".into(),
-            )
-        })?;
+        const ENDPOINT: &str = "observability.otlp_metrics.endpoint";
+        let url = reqwest::Url::parse(&self.endpoint)
+            .map_err(|_| MetricError::config(ENDPOINT, MetricConfigProblem::NotUrl))?;
         if !matches!(url.scheme(), "http" | "https") {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.otlp_metrics.endpoint scheme must be http or https".into(),
+            return Err(MetricError::config(
+                ENDPOINT,
+                MetricConfigProblem::NotHttpScheme,
             ));
         }
         if url.host().is_none()
@@ -88,42 +87,55 @@ impl OtlpMetricsConfig {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.otlp_metrics.endpoint must not contain credentials, query, or fragment".into(),
+            return Err(MetricError::config(
+                ENDPOINT,
+                MetricConfigProblem::NotPlainEndpoint,
             ));
         }
         if self.timeout.is_zero()
             || self.timeout > Duration::from_mins(1)
             || self.timeout > self.interval
         {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.otlp_metrics.timeout must be positive, at most 60 seconds, and not exceed interval".into(),
+            return Err(MetricError::config(
+                "observability.otlp_metrics.timeout",
+                MetricConfigProblem::InvalidTimeout,
             ));
         }
         if self.interval < Duration::from_secs(1) || self.interval > Duration::from_hours(1) {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.otlp_metrics.interval must be between 1 second and 1 hour".into(),
+            return Err(MetricError::config(
+                "observability.otlp_metrics.interval",
+                MetricConfigProblem::IntervalOutOfRange,
             ));
         }
         if self.headers.len() > 16 {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.otlp_metrics.headers count exceeds 16".into(),
+            return Err(MetricError::config(
+                "observability.otlp_metrics.headers",
+                MetricConfigProblem::TooMany { max: 16 },
             ));
         }
         if self.max_request_bytes == 0 || self.max_request_bytes > 64 * 1024 * 1024 {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.otlp_metrics.max_request_bytes must be 1..=67108864".into(),
+            return Err(MetricError::config(
+                "observability.otlp_metrics.max_request_bytes",
+                MetricConfigProblem::OutOfRange {
+                    min: 1,
+                    max: 64 * 1024 * 1024,
+                },
             ));
         }
         if self.max_response_bytes == 0 || self.max_response_bytes > 1024 * 1024 {
-            return Err(MetricError::InvalidConfiguration(
-                "observability.otlp_metrics.max_response_bytes must be 1..=1048576".into(),
+            return Err(MetricError::config(
+                "observability.otlp_metrics.max_response_bytes",
+                MetricConfigProblem::OutOfRange {
+                    min: 1,
+                    max: 1024 * 1024,
+                },
             ));
         }
         for (key, value) in &self.headers {
             let name = reqwest::header::HeaderName::from_bytes(key.as_bytes()).map_err(|_| {
-                MetricError::InvalidConfiguration(
-                    "observability.otlp_metrics.headers name is invalid".into(),
+                MetricError::config(
+                    "observability.otlp_metrics.headers",
+                    MetricConfigProblem::InvalidHeaderName,
                 )
             })?;
             if matches!(
@@ -132,8 +144,9 @@ impl OtlpMetricsConfig {
             ) || value.len() > 4096
                 || reqwest::header::HeaderValue::from_str(value).is_err()
             {
-                return Err(MetricError::InvalidConfiguration(
-                    "observability.otlp_metrics.headers is reserved, oversized, or contains invalid bytes".into(),
+                return Err(MetricError::config(
+                    "observability.otlp_metrics.headers",
+                    MetricConfigProblem::InvalidHeader,
                 ));
             }
         }
@@ -190,8 +203,9 @@ impl MetricsProviderBuilder {
     ) -> MetricResult<(Self, OtlpExportDiagnostics)> {
         config.validate()?;
         if self.otlp_diagnostics.is_some() {
-            return Err(MetricError::InvalidConfiguration(
-                "OTLP exporter is already configured".into(),
+            return Err(MetricError::config(
+                "otlp",
+                MetricConfigProblem::AlreadyConfigured,
             ));
         }
         let interval = config.interval;
@@ -408,10 +422,10 @@ pub(crate) mod tests {
     fn an_https_endpoint_requires_a_tls_backend() {
         let https = config("https://collector.invalid/v1/metrics".into());
         match aster_forge_http::require_tls("an https:// OTLP metrics endpoint") {
-            Ok(()) => assert_eq!(https.validate(), Ok(())),
+            Ok(()) => assert!(matches!(https.validate(), Ok(()))),
             Err(missing) => {
                 let error = https.validate().expect_err("no TLS backend");
-                assert_eq!(error, MetricError::Tls(missing));
+                assert!(matches!(error, MetricError::Tls(found) if found == missing));
                 assert_eq!(
                     error.to_string(),
                     "the metrics configuration requires TLS, which this build lacks"
@@ -422,10 +436,10 @@ pub(crate) mod tests {
                 assert!(source.contains("`rustls-aws-lc-rs`"), "{source}");
             }
         }
-        assert_eq!(
+        assert!(matches!(
             config("http://collector.invalid/v1/metrics".into()).validate(),
             Ok(())
-        );
+        ));
     }
     #[test]
     fn default_outbound_http_uses_the_compiled_backend_without_a_proxy() {
@@ -487,10 +501,10 @@ pub(crate) mod tests {
         recorder.record_http_stream_failure("GET", "http", "", 0, 0.5, true);
         provider.force_flush(Duration::from_secs(2)).await.unwrap();
         let bytes = received.join().unwrap();
-        assert_eq!(
+        assert!(matches!(
             provider.shutdown(Duration::from_secs(2)).await,
             Err(MetricError::Shutdown)
-        );
+        ));
         let request = ExportMetricsServiceRequest::decode(bytes.as_slice()).unwrap();
         let attributes = &request.resource_metrics[0]
             .resource
@@ -624,10 +638,10 @@ pub(crate) mod tests {
             }
             // The server accepted one request. Shutdown's last export may fail,
             // but cannot block beyond the explicit network deadline.
-            assert_eq!(
+            assert!(matches!(
                 provider.shutdown(Duration::from_secs(2)).await,
                 Err(MetricError::Shutdown)
-            );
+            ));
         }
     }
 
@@ -653,10 +667,10 @@ pub(crate) mod tests {
         received.join().unwrap();
         assert_eq!(diagnostics.snapshot().failures, 1);
         assert_eq!(diagnostics.snapshot().last_success_unix_seconds, 0);
-        assert_eq!(
+        assert!(matches!(
             provider.shutdown(Duration::from_secs(2)).await,
             Err(MetricError::Shutdown)
-        );
+        ));
     }
 
     #[test]
@@ -664,7 +678,10 @@ pub(crate) mod tests {
         let mut cfg = config("https://user:secret@collector.invalid/v1/metrics".into());
         assert!(matches!(
             cfg.validate(),
-            Err(MetricError::InvalidConfiguration(_))
+            Err(MetricError::InvalidConfiguration {
+                field: "observability.otlp_metrics.endpoint",
+                problem: MetricConfigProblem::NotPlainEndpoint,
+            })
         ));
         assert!(!cfg.validate().unwrap_err().to_string().contains("secret"));
         cfg.endpoint = "http://127.0.0.1:4318/v1/metrics".into();
@@ -694,10 +711,10 @@ pub(crate) mod tests {
             let mut config = config(endpoint);
             config.max_response_bytes = limit;
             let exporter = HttpExporter::new(config, OtlpExportDiagnostics::default()).unwrap();
-            assert_eq!(
+            assert!(matches!(
                 exporter.send(&ResourceMetrics::default()),
                 Err(MetricError::Export)
-            );
+            ));
             received.join().unwrap();
         }
     }
@@ -729,7 +746,7 @@ pub(crate) mod tests {
         let (result, elapsed) = outcome.recv_timeout(TEST_BOUND).unwrap_or_else(|error| {
             panic!("the export did not return within {TEST_BOUND:?} ({error}): no deadline applies")
         });
-        assert_eq!(result, Err(MetricError::Export));
+        assert!(matches!(result, Err(MetricError::Export)));
         assert!(
             elapsed >= EXPORT_TIMEOUT,
             "the export failed after {elapsed:?}, before its {EXPORT_TIMEOUT:?} deadline, so \

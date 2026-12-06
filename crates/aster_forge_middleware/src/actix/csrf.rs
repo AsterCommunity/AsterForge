@@ -22,7 +22,9 @@ impl CsrfTokenNames {
     pub fn new(cookie_name: impl Into<String>, header_name: impl AsRef<str>) -> Result<Self> {
         let shared = crate::shared::csrf::CsrfTokenNames::new(cookie_name, header_name)?;
         let header_name = header::HeaderName::from_bytes(shared.header_name_str().as_bytes())
-            .map_err(|error| CsrfError::new(CsrfErrorKind::TokenNameInvalid, error.to_string()))?;
+            .map_err(|_| {
+                CsrfError::new(CsrfErrorKind::TokenNameInvalid, "invalid CSRF header name")
+            })?;
         Ok(Self {
             shared,
             header_name,
