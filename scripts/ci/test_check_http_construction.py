@@ -34,6 +34,12 @@ spec.loader.exec_module(guard)
         # Calls inside macro arguments are seen too.
         "fn f() { assert!(reqwest::Client::builder().build().is_ok()); }",
         "fn f() { tokio::spawn(async move { r::get(url).await }); } use reqwest as r;",
+        # Qualified paths name the type before the constructor.
+        "fn f() { <reqwest::Client>::new(); }",
+        "fn f() { let c = <reqwest::Client as Default>::default(); }",
+        "fn f() { assert!(<reqwest::blocking::Client>::builder().build().is_ok()); }",
+        # A free call through a glob import is still reqwest's.
+        "use reqwest::*; fn f() { get(url); }",
         # An import inside a function body or module applies there.
         "mod inner { use reqwest::blocking as b; fn f() { b::get(url); } }",
     ],
@@ -56,6 +62,12 @@ def test_raw_constructors_calls_and_imports_fail(source):
         'fn f() { let s = r##"reqwest::get(url)"##; }',
         "/* reqwest::get(url) /* nested */ reqwest::Client::new() */",
         "use reqwest::header::HeaderMap; fn f() { HeaderMap::new(); }",
+        # A method named like reqwest's free function is not that function, glob import or not.
+        "use reqwest::*; fn f(map: &Map) { map.get(&key); }",
+        "use reqwest::blocking::*; fn f(cache: &Cache) { let v = cache.get(&key).await; }",
+        "use reqwest::*; fn f(map: &Map) { assert!(map.get(&key).is_some()); }",
+        # A generic argument followed by a path is not a qualified path.
+        "fn f() { let v: Vec<Client> = Vec::<Client>::new(); }",
         # An alias in one module does not leak into a sibling.
         "mod a { use reqwest as r; } mod b { use other as r; fn f() { r::get(url); } }",
     ],
