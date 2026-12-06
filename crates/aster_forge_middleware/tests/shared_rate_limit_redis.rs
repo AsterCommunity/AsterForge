@@ -195,13 +195,19 @@ async fn actix_instances_share_one_limit_on_redis() {
     for app in &apps {
         assert_eq!(
             actix_test::call_service(app, request()).await.status(),
-            StatusCode::OK
+            actix_web::http::StatusCode::OK
         );
     }
     for app in &apps {
         let limited = actix_test::call_service(app, request()).await;
-        assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
-        let wait: u64 = limited.headers()["retry-after"]
+        assert_eq!(
+            limited.status(),
+            actix_web::http::StatusCode::TOO_MANY_REQUESTS
+        );
+        let wait: u64 = limited
+            .headers()
+            .get("retry-after")
+            .unwrap()
             .to_str()
             .unwrap()
             .parse()
