@@ -5,8 +5,8 @@ use aster_forge_cloud_files_core::{
     CloudNamespaceId, CloudRootId, CloudScope, ContentCacheKey, ContentLeaseId, ContentRevision,
     ContentUploadChunk, ContentUploadChunkAck, ContentUploadIntent, ContentUploadRecord,
     ContentUploadRecordTransition, ContentUploadSession, ContentUploadSessionId,
-    ContentUploadState, IdempotencyKey, LocalContentGeneration, LocalContentReference,
-    LocalContentSnapshot, MetadataRevision, MutationRemoteOutcome, OperationId, SessionGeneration,
+    ContentUploadState, LocalContentGeneration, LocalContentReference, LocalContentSnapshot,
+    MetadataRevision, MutationRemoteOutcome, OperationId, RemoteIdempotencyKey, SessionGeneration,
 };
 use bytes::Bytes;
 
@@ -43,7 +43,7 @@ fn upload_intent(item: &str, generation: u64, size: u64) -> ContentUploadIntent 
     ContentUploadIntent::new(
         OperationId::new(format!("upload-{item}-{generation}"))
             .expect("operation fixture should be valid"),
-        IdempotencyKey::new(format!("idem-{item}-{generation}"))
+        RemoteIdempotencyKey::new(format!("idem-{item}-{generation}"))
             .expect("idempotency fixture should be valid"),
         ContentCacheKey::new(key(item), revision(b"base-c1")),
         snapshot(item, generation, size),
@@ -90,7 +90,7 @@ fn upload_session_id_and_intent_accessors_preserve_exact_values() {
 
     let intent = upload_intent("file", 2, 8);
     assert_eq!(intent.operation_id().as_str(), "upload-file-2");
-    assert_eq!(intent.idempotency_key().as_str(), "idem-file-2");
+    assert_eq!(intent.remote_idempotency_key().as_str(), "idem-file-2");
     assert_eq!(intent.base_cache_key().item_key(), &key("file"));
     assert_eq!(intent.base_cache_key().revision().as_bytes(), b"base-c1");
     assert_eq!(intent.snapshot().generation().get(), 2);
@@ -104,7 +104,7 @@ fn upload_intent_rejects_snapshot_for_another_item() {
     assert_eq!(
         ContentUploadIntent::new(
             OperationId::new("operation").expect("operation fixture should be valid"),
-            IdempotencyKey::new("idempotency").expect("idempotency fixture should be valid"),
+            RemoteIdempotencyKey::new("idempotency").expect("idempotency fixture should be valid"),
             ContentCacheKey::new(key("file"), revision(b"base-c1")),
             snapshot("other", 1, 4),
             ContentLeaseId::new("lease").expect("lease fixture should be valid"),

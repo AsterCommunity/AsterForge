@@ -702,26 +702,40 @@ pub(crate) mod tests {
         }
     }
 
+    /// The collector is unresponsive by construction: the listener stays bound, so the kernel
+    /// completes the TCP handshake and queues the connection, but nothing ever accepts, reads or
+    /// answers it. No server thread or sleep decides when the collector gives up, so the export
+    /// can only return through its own deadline. The send runs on its own thread and the test
+    /// waits for it with a bound of its own: an exporter that loses its deadline fails here
+    /// instead of hanging. Dropping the listener (also on that failure's unwind) resets the
+    /// queued connection, which releases a send still waiting.
     #[test]
     fn unresponsive_collector_is_bounded_by_the_explicit_network_timeout() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        const EXPORT_TIMEOUT: Duration = Duration::from_millis(100);
+        const TEST_BOUND: Duration = Duration::from_secs(10);
+        let collector = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut config = config(format!(
             "http://{}/v1/metrics",
-            listener.local_addr().unwrap()
+            collector.local_addr().unwrap()
         ));
-        config.timeout = Duration::from_millis(20);
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            std::thread::sleep(Duration::from_millis(100));
-            drop(stream);
-        });
+        config.timeout = EXPORT_TIMEOUT;
         let exporter = HttpExporter::new(config, OtlpExportDiagnostics::default()).unwrap();
-        let start = std::time::Instant::now();
-        assert_eq!(
-            exporter.send(&ResourceMetrics::default()),
-            Err(MetricError::Export)
+        let (done, outcome) = std::sync::mpsc::channel();
+        let client = std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            let result = exporter.send(&ResourceMetrics::default());
+            let _ = done.send((result, start.elapsed()));
+        });
+        let (result, elapsed) = outcome.recv_timeout(TEST_BOUND).unwrap_or_else(|error| {
+            panic!("the export did not return within {TEST_BOUND:?} ({error}): no deadline applies")
+        });
+        assert_eq!(result, Err(MetricError::Export));
+        assert!(
+            elapsed >= EXPORT_TIMEOUT,
+            "the export failed after {elapsed:?}, before its {EXPORT_TIMEOUT:?} deadline, so \
+             something other than the deadline ended it"
         );
-        assert!(start.elapsed() < Duration::from_secs(1));
-        server.join().unwrap();
+        client.join().unwrap();
+        drop(collector);
     }
 }

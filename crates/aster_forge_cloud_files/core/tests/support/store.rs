@@ -3,10 +3,10 @@ use std::{collections::HashMap, sync::Mutex};
 use aster_forge_cloud_files_core::{
     ChangeBatchId, ChangeCheckpointStore, ChangeCursor, ChangeCursorCheckpoint,
     CloudFilesCoreError, CloudFilesStoreError, CloudFilesStoreErrorKind, CloudScope,
-    IdempotencyKey, MutationIntent, MutationJournalStore, MutationRecord, MutationRecordTransition,
+    MutationIntent, MutationJournalStore, MutationRecord, MutationRecordTransition,
     MutationRemoteOutcome, MutationState, OperationId, PersistedChangeBatch,
-    PersistedChangeBatchState, RecoveryPage, SessionGeneration, SessionState, StoreResult,
-    StoreWriteStatus,
+    PersistedChangeBatchState, RecoveryPage, RemoteIdempotencyKey, SessionGeneration, SessionState,
+    StoreResult, StoreWriteStatus,
 };
 use async_trait::async_trait;
 
@@ -40,7 +40,7 @@ struct StoreState {
     cursors: HashMap<CloudScope, CursorState>,
     sessions: HashMap<CloudScope, SessionRecord>,
     mutations: HashMap<OperationId, MutationRecord>,
-    idempotency_keys: HashMap<IdempotencyKey, OperationId>,
+    remote_idempotency_keys: HashMap<RemoteIdempotencyKey, OperationId>,
 }
 
 #[derive(Debug, Default)]
@@ -413,7 +413,7 @@ impl MutationJournalStore for MemoryCloudFilesStore {
             .trip(FailurePoint::BeforeMutationIntentPersist)?;
         let record = MutationRecord::persist(intent).map_err(Self::transition_error)?;
         let operation_id = record.intent().operation_id().clone();
-        let idempotency_key = record.intent().idempotency_key().clone();
+        let remote_idempotency_key = record.intent().remote_idempotency_key().clone();
         let scope = record.intent().desired().scope().clone();
         let generation = record.intent().session_generation();
 
@@ -440,7 +440,7 @@ impl MutationJournalStore for MemoryCloudFilesStore {
                 ))
             };
         }
-        if let Some(existing_operation) = state.idempotency_keys.get(&idempotency_key)
+        if let Some(existing_operation) = state.remote_idempotency_keys.get(&remote_idempotency_key)
             && existing_operation != &operation_id
         {
             return Err(Self::store_error(
@@ -449,8 +449,8 @@ impl MutationJournalStore for MemoryCloudFilesStore {
             ));
         }
         state
-            .idempotency_keys
-            .insert(idempotency_key, operation_id.clone());
+            .remote_idempotency_keys
+            .insert(remote_idempotency_key, operation_id.clone());
         state.mutations.insert(operation_id, record);
         drop(state);
         self.failures

@@ -11,9 +11,9 @@ use aster_forge_cloud_files_core::{
     ContentStorageMode, ContentStorageStore, ContentUploadChunk, ContentUploadChunkAck,
     ContentUploadIntent, ContentUploadRunError, ContentUploadRunOutcome, ContentUploadRunner,
     ContentUploadSession, ContentUploadSessionId, ContentUploadState, ContentUploadStore,
-    IdempotencyKey, LocalContentGeneration, LocalContentReference, LocalContentSnapshot,
+    LocalContentGeneration, LocalContentReference, LocalContentSnapshot,
     LocalContentSnapshotReader, MetadataRevision, MutationRemoteOutcome, OperationId,
-    SessionGeneration, StoreResult,
+    RemoteIdempotencyKey, SessionGeneration, StoreResult,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -52,7 +52,7 @@ fn snapshot(backend: &SyntheticBackend, bytes: &Bytes) -> LocalContentSnapshot {
 fn intent(backend: &SyntheticBackend, bytes: &Bytes) -> ContentUploadIntent {
     ContentUploadIntent::new(
         OperationId::new("upload-runner-operation").expect("operation fixture should be valid"),
-        IdempotencyKey::new("upload-runner-idempotency")
+        RemoteIdempotencyKey::new("upload-runner-idempotency")
             .expect("idempotency fixture should be valid"),
         cache_key(backend),
         snapshot(backend, bytes),
@@ -741,7 +741,8 @@ async fn source_backend_and_ack_failures_preserve_the_last_durable_checkpoint() 
     for failure in ["source", "chunk", "ack"] {
         let intent = ContentUploadIntent::new(
             OperationId::new(format!("runner-{failure}")).expect("operation should be valid"),
-            IdempotencyKey::new(format!("runner-{failure}")).expect("idempotency should be valid"),
+            RemoteIdempotencyKey::new(format!("runner-{failure}"))
+                .expect("idempotency should be valid"),
             cache_key(&fixture),
             snapshot(&fixture, &bytes),
             ContentLeaseId::new(format!("runner-{failure}")).expect("lease should be valid"),
@@ -792,7 +793,8 @@ async fn invalid_start_offset_and_partial_source_are_contract_failures() {
     for failure in ["offset", "partial"] {
         let intent = ContentUploadIntent::new(
             OperationId::new(format!("invalid-{failure}")).expect("operation should be valid"),
-            IdempotencyKey::new(format!("invalid-{failure}")).expect("idempotency should be valid"),
+            RemoteIdempotencyKey::new(format!("invalid-{failure}"))
+                .expect("idempotency should be valid"),
             cache_key(&fixture),
             snapshot(&fixture, &bytes),
             ContentLeaseId::new(format!("invalid-{failure}")).expect("lease should be valid"),

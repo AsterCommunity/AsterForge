@@ -20,7 +20,7 @@ use aster_forge_cloud_files_core::{
     ContentUploadChunkAck, ContentUploadIntent, ContentUploadRecord, ContentUploadRecordTransition,
     ContentUploadRunOutcome, ContentUploadRunner, ContentUploadSession, ContentUploadSessionId,
     ContentUploadState, ContentUploadStore, DesiredMutation, EnumerationCapabilities,
-    HydrationCapabilities, IdempotencyKey, IdentityCapabilities, LocalContentGeneration,
+    HydrationCapabilities, RemoteIdempotencyKey, IdentityCapabilities, LocalContentGeneration,
     LocalContentReference, LocalContentSnapshot, LocalContentSnapshotReader, MetadataRevision,
     MutationCapabilities, MutationIntent, MutationJournalStore, MutationOrigin,
     MutationPreconditions, MutationRecord, MutationRecordTransition, MutationRemoteOutcome,
@@ -104,9 +104,9 @@ struct MemoryWritebackState {
     namespace_names: HashMap<(CloudItemId, String), CloudItemKey>,
     tombstones: HashMap<(CloudItemId, String), LinuxNamespaceTombstone>,
     mutations: HashMap<OperationId, MutationRecord>,
-    idempotency_keys: HashMap<IdempotencyKey, OperationId>,
+    remote_idempotency_keys: HashMap<RemoteIdempotencyKey, OperationId>,
     uploads: HashMap<OperationId, ContentUploadRecord>,
-    upload_idempotency_keys: HashMap<IdempotencyKey, OperationId>,
+    upload_remote_idempotency_keys: HashMap<RemoteIdempotencyKey, OperationId>,
 }
 
 struct MemoryWritebackStore {
@@ -167,7 +167,7 @@ struct DurableCreatedFile {
     inode: u64,
     inode_generation: u64,
     operation_id: String,
-    idempotency_key: String,
+    remote_idempotency_key: String,
     accepted_generation: u64,
 }
 
@@ -235,7 +235,7 @@ enum DurableDesiredMutation {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DurableNamespaceIntent {
     operation_id: String,
-    idempotency_key: String,
+    remote_idempotency_key: String,
     accepted_generation: u64,
     desired: DurableDesiredMutation,
     metadata_precondition: Option<Vec<u8>>,
@@ -276,7 +276,7 @@ impl DurableNamespaceIntent {
         };
         Ok(Self {
             operation_id: intent.operation_id().as_str().to_owned(),
-            idempotency_key: intent.idempotency_key().as_str().to_owned(),
+            remote_idempotency_key: intent.remote_idempotency_key().as_str().to_owned(),
             accepted_generation: intent.session_generation().get(),
             desired,
             metadata_precondition: intent
@@ -317,7 +317,7 @@ impl DurableNamespaceIntent {
         };
         Ok(MutationIntent::new(
             OperationId::new(self.operation_id)?,
-            IdempotencyKey::new(self.idempotency_key)?,
+            RemoteIdempotencyKey::new(self.remote_idempotency_key)?,
             MutationOrigin::PlatformCommand,
             SessionGeneration::new(self.accepted_generation)?,
             desired,
@@ -775,7 +775,7 @@ struct DurableUploadSession {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DurableUploadRecord {
     operation_id: String,
-    idempotency_key: String,
+    remote_idempotency_key: String,
     namespace_id: String,
     root_id: String,
     item_id: String,
@@ -795,7 +795,7 @@ impl DurableUploadRecord {
         let intent = record.intent();
         Self {
             operation_id: intent.operation_id().as_str().to_owned(),
-            idempotency_key: intent.idempotency_key().as_str().to_owned(),
+            remote_idempotency_key: intent.remote_idempotency_key().as_str().to_owned(),
             namespace_id: intent
                 .base_cache_key()
                 .item_key()
@@ -851,7 +851,7 @@ impl DurableUploadRecord {
         );
         let intent = ContentUploadIntent::new(
             OperationId::new(self.operation_id)?,
-            IdempotencyKey::new(self.idempotency_key)?,
+            RemoteIdempotencyKey::new(self.remote_idempotency_key)?,
             ContentCacheKey::new(item_key, ContentRevision::from_slice(&self.base_revision)?),
             snapshot,
             ContentLeaseId::new(self.upload_lease_id)?,

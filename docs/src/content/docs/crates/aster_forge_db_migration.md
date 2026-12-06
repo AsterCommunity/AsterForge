@@ -18,7 +18,7 @@ title: "aster_forge_db_migration"
 
 ## Forge 自有表的 migration
 
-Forge 自有基础设施表都带 `aster_forge_` 前缀（`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`、`aster_forge_system_config`，索引为 `idx_aster_forge_*`），由各领域的迁移集合（`ForgeMigrationSet`）创建，条目以 `<领域>/<条目名>` 记录在 Forge **自己的**历史表 `aster_forge_migrations` 里，与产品的 `seaql_migrations` 分开。领域名是反向域名（`ReverseDns`，如 `com.astercosm.forge.audit`），与该领域 store 的 `ForgeStore::DOMAIN` 是同一个常量。产品的 Migrator 不再注册任何 Forge 条目。
+Forge 自有基础设施表都带 `aster_forge_` 前缀（完整清单见下文[当前列表](#当前列表)，索引为 `idx_aster_forge_*`），由各领域的迁移集合（`ForgeMigrationSet`）创建，条目以 `<领域>/<条目名>` 记录在 Forge **自己的**历史表 `aster_forge_migrations` 里，与产品的 `seaql_migrations` 分开。领域名是反向域名（`ReverseDns`，如 `com.astercosm.forge.audit`），与该领域 store 的 `ForgeStore::DOMAIN` 是同一个常量。产品的 Migrator 不再注册任何 Forge 条目。
 
 ```rust
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
@@ -38,7 +38,7 @@ let ready = run_product_migrations::<Migrator>(
 .await?;
 ```
 
-拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）、`aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）、`aster_forge_runtime::migrations()`（领域 `com.astercosm.forge.runtime`）和 `aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`）已经照搬。本 crate 不再提供任何表的迁移集合，也没有表 feature。领域 crate 的结构（以 `aster_forge_audit` 为准）：
+拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）、`aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）、`aster_forge_runtime::migrations()`（领域 `com.astercosm.forge.runtime`）、`aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`）、`aster_forge_auth::verification::migrations()`（领域 `com.astercosm.forge.auth`）、`aster_forge_auth::mfa::migrations()`（领域 `com.astercosm.forge.auth.mfa`）和 `aster_forge_external_auth::migrations()`（领域 `com.astercosm.forge.external_auth`）已经照搬。本 crate 不再提供任何表的迁移集合，也没有表 feature。领域 crate 的结构（以 `aster_forge_audit` 为准）：
 
 ```text
 src/store/        pub const DOMAIN、store（impl ForgeStore）、crate 私有的 entity   ← feature `store`
@@ -158,11 +158,20 @@ let ready = run_product_migrations::<Migrator>(
 
 | 名称 | Feature | 创建 |
 | --- | --- | --- |
-| `com.astercosm.forge.audit/m20261204_000001_audit_logs` | `aster_forge_audit` 的 `migrations` | `aster_forge_audit_logs`；`idx_aster_forge_audit_logs_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id` |
-| `com.astercosm.forge.mail/m20261204_000001_mail_outbox` | `aster_forge_mail` 的 `migrations` | `aster_forge_mail_outbox`；`idx_aster_forge_mail_outbox_due`、`_processing`、`_sent_at` |
-| `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks` | `aster_forge_tasks` 的 `migrations` | `aster_forge_scheduled_tasks`；`idx_aster_forge_scheduled_tasks_namespace_name`（唯一）、`idx_aster_forge_scheduled_tasks_next_run` |
-| `com.astercosm.forge.runtime/m20261204_000001_runtime_leases` | `aster_forge_runtime` 的 `migrations` | `aster_forge_runtime_leases`（含 `generation` fencing 列） |
+| `com.astercosm.forge.audit/m20261204_000001_audit_logs` | `aster_forge_audit` 的 `migrations` | `aster_forge_audit_logs`；`idx_aster_forge_audit_logs_idempotency_key`（唯一）、`_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id` |
+| `com.astercosm.forge.auth/m20261203_000001_verification_tokens` | `aster_forge_auth` 的 `verification` + `migrations` | `aster_forge_auth_verification_tokens`；`idx_aster_forge_auth_verification_tokens_token_hash`（唯一）、`_expires_at` |
+| `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns` | 同上 | `aster_forge_auth_verification_cooldowns`；`idx_aster_forge_auth_verification_cooldowns_available_at` |
+| `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` | `aster_forge_auth` 的 `mfa` + `migrations` | `aster_forge_auth_totp_factors` |
+| `com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes` | 同上 | `aster_forge_auth_recovery_codes`；`idx_aster_forge_auth_recovery_codes_account_hash`（唯一） |
 | `com.astercosm.forge.config/m20261204_000001_system_config` | `aster_forge_config` 的 `migrations` | `aster_forge_system_config`；`idx_aster_forge_system_config_key_unique`（唯一） |
+| `com.astercosm.forge.external_auth/m20261203_000001_external_auth_identities` | `aster_forge_external_auth` 的 `migrations` | `aster_forge_external_auth_identities`；`idx_aster_forge_external_auth_identities_namespace_subject`、`_provider_subject`、`_account_provider`（三个唯一）、`_account_created_id` |
+| `com.astercosm.forge.external_auth/m20261203_000002_external_auth_login_flows` | 同上 | `aster_forge_external_auth_login_flows`；`idx_aster_forge_external_auth_login_flows_expires_at` |
+| `com.astercosm.forge.external_auth/m20261203_000003_external_auth_pending_flows` | 同上 | `aster_forge_external_auth_pending_flows`；`idx_aster_forge_external_auth_pending_flows_expires_at` |
+| `com.astercosm.forge.mail/m20261204_000001_mail_outbox` | `aster_forge_mail` 的 `migrations` | `aster_forge_mail_outbox`；`idx_aster_forge_mail_outbox_idempotency_key`（唯一）、`_due`、`_processing`、`_sent_at` |
+| `com.astercosm.forge.runtime/m20261204_000001_runtime_leases` | `aster_forge_runtime` 的 `migrations` | `aster_forge_runtime_leases`（含 `generation` fencing 列） |
+| `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks` | `aster_forge_tasks` 的 `migrations` | `aster_forge_scheduled_tasks`；`idx_aster_forge_scheduled_tasks_namespace_name`（唯一）、`idx_aster_forge_scheduled_tasks_next_run` |
+
+表按领域名排序，也就是执行顺序。
 
 条目规则：
 
@@ -174,7 +183,7 @@ let ready = run_product_migrations::<Migrator>(
 
 ### 采用：从旧的无前缀表导入（`legacy`）
 
-采用 `aster_forge_` 表之前，产品在自己的 migration 里用 Forge 导出的 builder 建过无前缀的表（`runtime_leases`、`scheduled_tasks`、`mail_outbox`、`audit_logs`、`system_config`）。这些 migration 已经发布，不能修改行为。
+采用 `aster_forge_` 表之前，产品在自己的 migration 里用 Forge 导出的 builder 建过无前缀的表（`runtime_leases`、`scheduled_tasks`、`mail_outbox`、`audit_logs`、`system_config`）。外部认证的旧表（`external_auth_identities`、`external_auth_login_flows`、`external_auth_email_verification_flows`）是产品自己建的，没有冻结的 builder，只有导入：`aster_forge_external_auth::legacy::identities().run(manager)` 导入身份，两张流程表用 `login_flows()` / `pending_flows()` 的 `discard(manager)` 删除，见 [aster_forge_external_auth](/crates/aster_forge_external_auth/)。验证 token、冷却和 MFA 表没有导入路径：产品的旧 token 在接入时丢弃，MFA 用 `MfaStore::adopt_totp_secret_in` 导入，见 [aster_forge_auth](/crates/aster_forge_auth/)。这些 migration 已经发布，不能修改行为。
 
 - **冻结的旧 builder**：拥有每张表的领域 crate 的 `legacy` 模块（`aster_forge_audit::legacy`、`aster_forge_mail::legacy`、`aster_forge_tasks::legacy`、`aster_forge_runtime::legacy`、`aster_forge_config::legacy`）原样保留这些 builder、表名、索引名和列名常量（SQL 在每个后端上逐字节由测试钉住）。它们只有两个用途：产品**已发布**的 migration 继续生成原来的旧表（只把导入路径从 `aster_forge_db::` 改成该表的 `legacy` 模块，如 `aster_forge_config::legacy::`，SQL 完全相同），以及作为导入 helper 的源形状。新 migration 不得使用。本 crate 的 `legacy` 只留共用的导入机制 `LegacyImport`。
 - **TODO(v1.0.0) 删除**：产品把 migration 历史压成 baseline（AsterDrive 在 0.9.0 或 1.0.0，AsterYggdrasil 在 0.1.0）之后，没有已发布 migration 再引用旧形状，`legacy` 模块随之删除。

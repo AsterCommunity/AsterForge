@@ -8,13 +8,13 @@ struct DurableRemoteDocument {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct DurableRemoteCreate {
-    idempotency_key: String,
+    remote_idempotency_key: String,
     item: Option<DurableMutationFile>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct DurableRemoteUpload {
-    idempotency_key: String,
+    remote_idempotency_key: String,
     session_id: String,
     bytes: Vec<u8>,
     committed: Option<DurableRemoteContent>,
@@ -28,9 +28,9 @@ struct DurableRemoteContent {
 
 #[derive(Clone, Default)]
 struct RemoteMutationState {
-    committed: HashMap<IdempotencyKey, Option<CloudItem>>,
+    committed: HashMap<RemoteIdempotencyKey, Option<CloudItem>>,
     items: HashMap<CloudItemKey, CloudItem>,
-    uploads: HashMap<IdempotencyKey, RemoteUploadState>,
+    uploads: HashMap<RemoteIdempotencyKey, RemoteUploadState>,
 }
 
 #[derive(Clone)]
@@ -67,7 +67,7 @@ impl MemoryRemoteMutationBackend {
                 Err(error) => return Err(Box::new(error)),
             };
             for entry in document.committed {
-                let key = IdempotencyKey::new(entry.idempotency_key)?;
+                let key = RemoteIdempotencyKey::new(entry.remote_idempotency_key)?;
                 if state
                     .committed
                     .insert(
@@ -82,7 +82,7 @@ impl MemoryRemoteMutationBackend {
                 }
             }
             for entry in document.uploads {
-                let key = IdempotencyKey::new(entry.idempotency_key)?;
+                let key = RemoteIdempotencyKey::new(entry.remote_idempotency_key)?;
                 let session_id = ContentUploadSessionId::new(entry.session_id)?;
                 let committed = entry
                     .committed
@@ -155,18 +155,20 @@ impl MemoryRemoteMutationBackend {
         let mut committed = state
             .committed
             .iter()
-            .map(|(idempotency_key, item)| {
+            .map(|(remote_idempotency_key, item)| {
                 Ok(DurableRemoteCreate {
-                    idempotency_key: idempotency_key.as_str().to_owned(),
+                    remote_idempotency_key: remote_idempotency_key.as_str().to_owned(),
                     item: item.as_ref().map(DurableMutationFile::from_item),
                 })
             })
             .collect::<StoreResult<Vec<_>>>()?;
-        committed.sort_by(|left, right| left.idempotency_key.cmp(&right.idempotency_key));
+        committed.sort_by(|left, right| {
+            left.remote_idempotency_key.cmp(&right.remote_idempotency_key)
+        });
         let mut uploads = state
             .uploads
             .iter()
-            .map(|(idempotency_key, upload)| {
+            .map(|(remote_idempotency_key, upload)| {
                 let committed = upload
                     .committed
                     .as_ref()
@@ -175,14 +177,16 @@ impl MemoryRemoteMutationBackend {
                         bytes: bytes.to_vec(),
                     });
                 Ok(DurableRemoteUpload {
-                    idempotency_key: idempotency_key.as_str().to_owned(),
+                    remote_idempotency_key: remote_idempotency_key.as_str().to_owned(),
                     session_id: upload.session_id.as_str().to_owned(),
                     bytes: upload.bytes.clone(),
                     committed,
                 })
             })
             .collect::<StoreResult<Vec<_>>>()?;
-        uploads.sort_by(|left, right| left.idempotency_key.cmp(&right.idempotency_key));
+        uploads.sort_by(|left, right| {
+            left.remote_idempotency_key.cmp(&right.remote_idempotency_key)
+        });
         let mut items = state
             .items
             .values()
@@ -363,7 +367,7 @@ impl CloudMutationBackend for MemoryRemoteMutationBackend {
         &self,
         intent: &MutationIntent,
     ) -> BackendResult<MutationRemoteOutcome> {
-        let key = intent.idempotency_key().clone();
+        let key = intent.remote_idempotency_key().clone();
         if let Some(item) = lock(&self.state).committed.get(&key).cloned() {
             return Ok(MutationRemoteOutcome::AlreadyCommitted { item });
         }
@@ -392,7 +396,7 @@ impl CloudMutationBackend for MemoryRemoteMutationBackend {
         intent: &MutationIntent,
     ) -> BackendResult<MutationRemoteOutcome> {
         Ok(
-            match lock(&self.state).committed.get(intent.idempotency_key()) {
+            match lock(&self.state).committed.get(intent.remote_idempotency_key()) {
                 Some(item) => MutationRemoteOutcome::AlreadyCommitted { item: item.clone() },
                 None => MutationRemoteOutcome::RemoteOutcomeUnknown,
             },
@@ -406,7 +410,7 @@ impl CloudContentUploadBackend for MemoryRemoteMutationBackend {
         &self,
         intent: &ContentUploadIntent,
     ) -> BackendResult<ContentUploadSession> {
-        let key = intent.idempotency_key().clone();
+        let key = intent.remote_idempotency_key().clone();
         let mut state = lock(&self.state);
         if let Some(upload) = state.uploads.get(&key) {
             return Ok(ContentUploadSession::new(
@@ -440,7 +444,7 @@ impl CloudContentUploadBackend for MemoryRemoteMutationBackend {
         intent: &ContentUploadIntent,
         chunk: &ContentUploadChunk,
     ) -> BackendResult<ContentUploadChunkAck> {
-        let key = intent.idempotency_key().clone();
+        let key = intent.remote_idempotency_key().clone();
         let mut state = lock(&self.state);
         let upload = state
             .uploads
@@ -484,7 +488,7 @@ impl CloudContentUploadBackend for MemoryRemoteMutationBackend {
         let state = lock(&self.state);
         let upload = state
             .uploads
-            .get(intent.idempotency_key())
+            .get(intent.remote_idempotency_key())
             .ok_or_else(|| CloudBackendError::new(CloudBackendErrorKind::NotFound))?;
         if upload.session_id != *session.id() {
             return Err(CloudBackendError::new(
@@ -511,7 +515,7 @@ impl CloudContentUploadBackend for MemoryRemoteMutationBackend {
         intent: &ContentUploadIntent,
         session: &ContentUploadSession,
     ) -> BackendResult<MutationRemoteOutcome> {
-        let key = intent.idempotency_key().clone();
+        let key = intent.remote_idempotency_key().clone();
         let item;
         {
             let mut state = lock(&self.state);
@@ -554,7 +558,7 @@ impl CloudContentUploadBackend for MemoryRemoteMutationBackend {
         intent: &ContentUploadIntent,
     ) -> BackendResult<MutationRemoteOutcome> {
         let state = lock(&self.state);
-        match state.uploads.get(intent.idempotency_key()) {
+        match state.uploads.get(intent.remote_idempotency_key()) {
             Some(RemoteUploadState {
                 committed: Some((item, _)),
                 ..

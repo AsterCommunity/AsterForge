@@ -7,9 +7,9 @@ use bytes::Bytes;
 
 use crate::{
     BackendResult, CloudBackendError, CloudBackendErrorKind, CloudFilesCoreError,
-    CloudFilesStoreError, ContentCacheKey, ContentLeaseId, ContentUploadStore, IdempotencyKey,
-    LocalContentGeneration, LocalContentSnapshot, MutationRemoteOutcome, OperationId, Result,
-    SessionGeneration, StoreResult, StoreWriteStatus,
+    CloudFilesStoreError, ContentCacheKey, ContentLeaseId, ContentUploadStore,
+    LocalContentGeneration, LocalContentSnapshot, MutationRemoteOutcome, OperationId,
+    RemoteIdempotencyKey, Result, SessionGeneration, StoreResult, StoreWriteStatus,
 };
 
 /// Opaque backend upload-session identity.
@@ -50,7 +50,7 @@ impl fmt::Debug for ContentUploadSessionId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentUploadIntent {
     operation_id: OperationId,
-    idempotency_key: IdempotencyKey,
+    remote_idempotency_key: RemoteIdempotencyKey,
     base_cache_key: ContentCacheKey,
     snapshot: LocalContentSnapshot,
     upload_lease_id: ContentLeaseId,
@@ -65,7 +65,7 @@ impl ContentUploadIntent {
     /// operation fails.
     pub fn new(
         operation_id: OperationId,
-        idempotency_key: IdempotencyKey,
+        remote_idempotency_key: RemoteIdempotencyKey,
         base_cache_key: ContentCacheKey,
         snapshot: LocalContentSnapshot,
         upload_lease_id: ContentLeaseId,
@@ -78,7 +78,7 @@ impl ContentUploadIntent {
         }
         Ok(Self {
             operation_id,
-            idempotency_key,
+            remote_idempotency_key,
             base_cache_key,
             snapshot,
             upload_lease_id,
@@ -92,10 +92,10 @@ impl ContentUploadIntent {
         &self.operation_id
     }
 
-    /// Returns the backend idempotency/status reconciliation key.
+    /// Returns the remote idempotency key used for backend status reconciliation.
     #[must_use]
-    pub const fn idempotency_key(&self) -> &IdempotencyKey {
-        &self.idempotency_key
+    pub const fn remote_idempotency_key(&self) -> &RemoteIdempotencyKey {
+        &self.remote_idempotency_key
     }
 
     /// Returns the exact remote content revision used as the conditional upload base.
@@ -1042,7 +1042,7 @@ mod tests {
         );
         ContentUploadIntent::new(
             OperationId::new("operation").expect("operation fixture should be valid"),
-            IdempotencyKey::new("idempotency").expect("idempotency fixture should be valid"),
+            RemoteIdempotencyKey::new("idempotency").expect("idempotency fixture should be valid"),
             ContentCacheKey::new(
                 item_key,
                 crate::ContentRevision::from_slice(b"content-v1")
