@@ -1324,6 +1324,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `already_present`) and "legacy table discarded" are INFO, "no legacy table" DEBUG.
   - New `as_str()`: `DatabaseErrorKind`, `DriverStage`, `TransactionOutcome`; new
     `aster_forge_db::backend_name`.
+  - The vocabulary checks of `aster_forge_logging`'s macros now apply to every crate: db was the
+    last crate with exempt call sites, so the exemption list (`fields/pending.rs`) is deleted.
   - Product adoption: a log query on "transaction boundary failed" at WARN, on the INFO
     transaction spans or on "applying SQLite PRAGMA optimizations" / "SQLite reader pool
     connected" needs the new levels and messages; a product that relied on the transaction spans
