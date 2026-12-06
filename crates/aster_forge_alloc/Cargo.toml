@@ -29,5 +29,9 @@ jemalloc-stats = ["jemalloc", "dep:aster_forge_logging", "dep:tikv-jemalloc-ctl"
 aster_forge_logging = { workspace = true, optional = true }
 tikv-jemalloc-ctl = { workspace = true, optional = true }
 
+[dev-dependencies]
+# `CapturedLogs`, for the edge-triggered epoch refresh report.
+aster_forge_logging = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true

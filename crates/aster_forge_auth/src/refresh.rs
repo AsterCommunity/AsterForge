@@ -10,12 +10,24 @@ use std::{fmt, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 /// Untrusted client metadata used only for stale-retry classification, never device authentication.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+///
+/// `Debug` shows only whether each value is present: both are personal data.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ClientContext {
     /// IP already normalized by the product's trusted-proxy boundary.
     pub ip_address: Option<String>,
     /// User agent supplied by the client; matching it is not proof of identity.
     pub user_agent: Option<String>,
+}
+
+impl fmt::Debug for ClientContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted = |value: &Option<String>| value.as_ref().map(|_| "<redacted>");
+        f.debug_struct("ClientContext")
+            .field("ip_address", &redacted(&self.ip_address))
+            .field("user_agent", &redacted(&self.user_agent))
+            .finish()
+    }
 }
 
 /// Explicit replay policy. Both variants reject old credentials; neither grants a second refresh.
@@ -93,6 +105,17 @@ pub enum RefreshDecision {
     Reject(RefreshRejection),
 }
 
+impl RefreshDecision {
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rotate => "rotate",
+            Self::Reject(_) => "reject",
+        }
+    }
+}
+
 /// Authentication rejection, distinct from persistence/commit failure and never containing tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefreshRejection {
@@ -110,16 +133,49 @@ pub enum RefreshRejection {
     ReuseDetected,
 }
 
+impl RefreshRejection {
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unavailable => "unavailable",
+            Self::Expired => "expired",
+            Self::AccountDisabled => "account_disabled",
+            Self::Restricted => "restricted",
+            Self::Stale => "stale",
+            Self::ReuseDetected => "reuse_detected",
+        }
+    }
+}
+
 /// Classifies authoritative session state without accessing product entities or performing effects.
 ///
 /// Same-client stale is allowed only for the previous JTI of this exact account/session, with a
 /// nonnegative rotation age inside the explicit window. Older replays remain identifiable by `sid`;
 /// foreign or absent sessions never cause another account's revocation.
+///
+/// The decision is logged at DEBUG (`decision`, `rejection`), never a JTI, the session id or the
+/// client evidence.
 #[must_use]
 pub fn classify_refresh(
     request: &RefreshRotationRequest,
     session: Option<&RefreshSession>,
 ) -> RefreshDecision {
+    let decision = classify(request, session);
+    match decision {
+        RefreshDecision::Rotate => {
+            aster_forge_logging::debug!(decision = decision.as_str(), "refresh classified");
+        }
+        RefreshDecision::Reject(rejection) => aster_forge_logging::debug!(
+            decision = decision.as_str(),
+            rejection = rejection.as_str(),
+            "refresh classified"
+        ),
+    }
+    decision
+}
+
+fn classify(request: &RefreshRotationRequest, session: Option<&RefreshSession>) -> RefreshDecision {
     let reject = RefreshDecision::Reject;
     // Database-lock waits can outlast JWT validity even after the coordinator recheck.
     if i128::from(request.now) >= request.current_refresh_valid_until {
@@ -351,16 +407,36 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
             .await
             .map_err(RefreshError::Store)?
         {
-            RefreshStoreOutcome::Rotated => Ok(RefreshOutcome::Rotated(candidate)),
-            RefreshStoreOutcome::Rejected(reason) => Ok(RefreshOutcome::Rejected(reason)),
+            RefreshStoreOutcome::Rotated => {
+                aster_forge_logging::debug!(outcome = "rotated", "refresh completed");
+                Ok(RefreshOutcome::Rotated(candidate))
+            }
+            RefreshStoreOutcome::Rejected(reason) => {
+                aster_forge_logging::debug!(
+                    outcome = "rejected",
+                    rejection = reason.as_str(),
+                    conflict = false,
+                    "refresh completed"
+                );
+                Ok(RefreshOutcome::Rejected(reason))
+            }
             RefreshStoreOutcome::Conflict => {
                 let reason = self
                     .store
                     .resolve_conflict(&request)
                     .await
                     .map_err(RefreshError::Store)?;
+                aster_forge_logging::debug!(
+                    outcome = "rejected",
+                    rejection = reason.as_str(),
+                    conflict = true,
+                    "refresh completed"
+                );
                 Ok(RefreshOutcome::Rejected(reason))
             }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -122,6 +122,10 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 tokio-util.workspace = true
 
+[dev-dependencies]
+# `CapturedLogs`, for the edge-triggered export and sampler failure reports.
+aster_forge_logging = { workspace = true, features = ["test-support"] }
+
 [[test]]
 name = "cache_recorder"
 required-features = ["cache"]

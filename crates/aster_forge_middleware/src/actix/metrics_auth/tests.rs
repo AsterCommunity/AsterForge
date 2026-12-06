@@ -477,7 +477,14 @@ fn saturated_budget_fails_closed_with_a_warning_and_checks_the_password_before_t
                     .await;
             assert_eq!(saturated, Ok(false));
             assert!(logs.text().contains("password budget is saturated"));
-            assert!(logs.text().contains("WARN"));
+            // Capacity, not a fault: DEBUG, never WARN.
+            let events = logs.events();
+            assert!(
+                events
+                    .iter()
+                    .all(|event| event.level == aster_forge_logging::Level::Debug
+                        && event.field("reason") == Some("password_budget_saturated"))
+            );
             // Every worker's clone of the registered `Data` shares the saturated budget.
             assert!(!auth.clone().authorize(&valid).await);
 
@@ -537,12 +544,15 @@ async fn missing_registration_fails_closed_with_a_generic_challenge() {
         ),
     )
     .await;
-    for header_value in [None, Some(basic(USER, PASSWORD))] {
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    for header_value in [None, Some(basic(USER, PASSWORD)), None] {
         let mut request = actix_test::TestRequest::get().uri("/metrics");
         if let Some(value) = header_value {
             request = request.insert_header((header::AUTHORIZATION, value));
         }
-        let response = actix_test::call_service(&app, request.to_request()).await;
+        let response = logs
+            .capture_future(actix_test::call_service(&app, request.to_request()))
+            .await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             response.headers().get(header::WWW_AUTHENTICATE).unwrap(),
@@ -555,4 +565,15 @@ async fn missing_registration_fails_closed_with_a_generic_challenge() {
         assert!(actix_test::read_body(response).await.is_empty());
     }
     assert_eq!(calls.get(), 0);
+    // A fixed misconfiguration: one WARN, then DEBUG for every later scrape.
+    let levels: Vec<_> = logs.events().iter().map(|event| event.level).collect();
+    assert_eq!(
+        levels,
+        [
+            aster_forge_logging::Level::Warn,
+            aster_forge_logging::Level::Debug,
+            aster_forge_logging::Level::Debug
+        ]
+    );
+    assert!(!logs.text().contains(PASSWORD));
 }

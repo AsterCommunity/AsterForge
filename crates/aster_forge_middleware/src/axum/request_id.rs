@@ -15,26 +15,26 @@ pub struct RequestId(pub String);
 ///
 /// The `request` span records the request id, the method and the matched route pattern
 /// (`route`, from axum's `MatchedPath`; `"unmatched"` without one), never the raw path, which can
-/// carry tokens and identifiers.
+/// carry tokens and identifiers. It declares `account_id = _` for the product to record once it
+/// has authenticated the request.
 pub async fn request_id(request: Request, next: Next) -> Response {
     let request_id = uuid::Uuid::new_v4().to_string();
-    let method = request.method().to_string();
-    let route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .map(|route| route.as_str().to_owned());
-    let mut request = request;
-    request
-        .extensions_mut()
-        .insert(RequestId(request_id.clone()));
+    // The method and route are borrowed and evaluated only when the span is enabled.
     let span = aster_forge_logging::span!(
         INFO,
         "request",
         request_id = %request_id,
-        method = %method,
-        route = route.as_deref().unwrap_or("unmatched"),
-        user_id = _,
+        method = request.method().as_str(),
+        route = request
+            .extensions()
+            .get::<MatchedPath>()
+            .map_or("unmatched", MatchedPath::as_str),
+        account_id = _,
     );
+    let mut request = request;
+    request
+        .extensions_mut()
+        .insert(RequestId(request_id.clone()));
     let mut response = next.run(request).instrument(span).await;
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         response
@@ -101,5 +101,54 @@ mod tests {
         }
         assert_ne!(ids[0], ids[1]);
         assert_ne!(ids[1], ids[2]);
+    }
+
+    #[tokio::test]
+    async fn the_request_span_records_the_route_pattern_never_the_raw_path() {
+        let router = Router::new()
+            .route(
+                "/items/{id}",
+                get(|| async {
+                    aster_forge_logging::record!(
+                        aster_forge_logging::Span::current(),
+                        account_id = 7_i64
+                    );
+                    aster_forge_logging::debug!("handled");
+                    "ok"
+                }),
+            )
+            .layer(middleware::from_fn(request_id));
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
+        let response = logs
+            .capture_future(
+                router.oneshot(
+                    HttpRequest::builder()
+                        .uri("/items/canary-token?code=canary-code")
+                        .body(Body::empty())
+                        .unwrap(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let events = logs.events();
+        let handled = events
+            .iter()
+            .find(|event| event.message == "handled")
+            .unwrap();
+        let span = &handled.spans[0];
+        assert_eq!(span.name, "request");
+        let field = |name| {
+            span.fields
+                .iter()
+                .find(|(field, _)| *field == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(field("method"), Some("GET"));
+        assert_eq!(field("route"), Some("/items/{id}"));
+        assert_eq!(field("account_id"), Some("7"));
+        assert!(field("request_id").is_some());
+        assert!(!logs.text().contains("canary"));
     }
 }

@@ -52,6 +52,7 @@
 
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aster_forge_cache::CacheBackend;
 use aster_forge_validation::login::LoginIdentifier;
@@ -263,6 +264,9 @@ pub struct LoginBackoff {
     store: Option<Store>,
     policy: LoginBackoffPolicy,
     clock: Arc<dyn Clock>,
+    /// Whether a clock before the Unix epoch was already reported: it repeats on every attempt,
+    /// so it warns once per backoff (clones share it) and repeats at DEBUG.
+    pre_epoch_warned: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
@@ -289,6 +293,7 @@ impl LoginBackoff {
             store: None,
             policy: LoginBackoffPolicy::default(),
             clock: Arc::new(SystemClock),
+            pre_epoch_warned: Arc::default(),
         }
     }
 
@@ -307,6 +312,7 @@ impl LoginBackoff {
             }),
             policy,
             clock,
+            pre_epoch_warned: Arc::default(),
         }
     }
 
@@ -384,7 +390,10 @@ impl LoginBackoff {
             .increment(&store.counter_key(key, epoch), 1, Some(counter_ttl))
             .await
         else {
-            aster_forge_logging::warn!("login failure backoff could not count a failure; allowing");
+            // Per request during a cache outage, which the cache itself reports.
+            aster_forge_logging::debug!(
+                "login failure backoff could not count a failure; allowing"
+            );
             return LoginBackoffDecision::Allowed;
         };
         let mut failures = current;
@@ -418,7 +427,7 @@ impl LoginBackoff {
             .await;
         aster_forge_logging::debug!(
             failures,
-            backoff_seconds = delay,
+            backoff_ms = delay.saturating_mul(1000),
             "login identifier and source entered failure backoff"
         );
         LoginBackoffDecision::Backoff {
@@ -457,9 +466,15 @@ impl LoginBackoff {
         let store = self.store.as_ref()?;
         // Whole seconds, rounded down: the backoff counts in seconds.
         let Some(now) = u64::try_from(self.clock.now().timestamp()).ok() else {
-            aster_forge_logging::warn!(
-                "login failure backoff skipped: clock is before the Unix epoch"
-            );
+            if self.pre_epoch_warned.swap(true, Ordering::Relaxed) {
+                aster_forge_logging::debug!(
+                    "login failure backoff skipped: clock is before the Unix epoch"
+                );
+            } else {
+                aster_forge_logging::warn!(
+                    "login failure backoff skipped: clock is before the Unix epoch"
+                );
+            }
             return None;
         };
         Some((store, now))
@@ -491,6 +506,9 @@ impl Store {
 fn parse_deadline(value: &[u8]) -> Option<u64> {
     Some(u64::from_be_bytes(value.try_into().ok()?))
 }
+
+#[cfg(test)]
+mod event_tests;
 
 #[cfg(test)]
 mod tests {

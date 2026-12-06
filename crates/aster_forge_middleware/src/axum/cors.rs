@@ -274,6 +274,7 @@ mod tests {
 
     #[tokio::test]
     async fn preflight_and_actual_requests_deny_disallowed_origins_methods_or_headers() {
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         for builder in [
             request("POST", "https://evil.example.com"),
             request("OPTIONS", "https://evil.example.com")
@@ -284,7 +285,7 @@ mod tests {
                 .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
                 .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "x-secret"),
         ] {
-            let response = send(app(listed()), builder).await;
+            let response = logs.capture_future(send(app(listed()), builder)).await;
             assert_eq!(response.status(), StatusCode::FORBIDDEN);
             assert!(response.headers().contains_key(header::VARY));
             assert!(
@@ -293,6 +294,27 @@ mod tests {
                     .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
             );
         }
+        // One DEBUG event per refusal with its reason, never the Origin value.
+        let reasons: Vec<_> = logs
+            .events()
+            .iter()
+            .filter(|event| event.message == "CORS refused the request")
+            .map(|event| {
+                assert_eq!(event.level, aster_forge_logging::Level::Debug);
+                event.field("reason").unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                "origin_not_allowed",
+                "origin_not_allowed",
+                "method_not_allowed",
+                "headers_not_allowed"
+            ]
+        );
+        assert!(!logs.text().contains("evil.example.com"));
+        assert!(!logs.text().contains("x-secret"));
     }
 
     #[tokio::test]
