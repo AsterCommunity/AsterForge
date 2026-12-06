@@ -154,6 +154,18 @@ class TestReleaseInputs:
         ]
         assert self.inputs.touched(paths) == []
 
+    def test_a_nested_manifest_added_or_removed_inside_a_released_crate_counts(self):
+        # Adding crates/a/data/Cargo.toml drops crates/a/data/** from crates/a's archive; removing
+        # crates/a/fuzz/Cargo.toml adds crates/a/fuzz/** to it.
+        before = frozenset({"crates/a", "crates/a/fuzz", "crates/b"})
+        added = ["crates/a/data/Cargo.toml"]
+        assert self.inputs.touched(added) == []
+        assert self.inputs.touched(added, before) == added
+        removed = fv.ReleaseInputs(frozenset({"crates/a"}), frozenset({"crates/a", "crates/b"}))
+        assert removed.touched(["crates/a/fuzz/Cargo.toml"], before) == ["crates/a/fuzz/Cargo.toml"]
+        # A change inside a nested package that exists in both trees still does not count.
+        assert self.inputs.touched(["crates/a/fuzz/x.rs"], before) == []
+
     def test_nested_released_package(self):
         assert self.inputs.touched(["crates/files/core/src/lib.rs"]) == ["crates/files/core/src/lib.rs"]
 
@@ -254,6 +266,14 @@ class TestRepository:
         status, out = self.gate(repo, [run(1, head=base)], capsys)
         assert status == 1
         assert "crates/a/src/lib.rs" in out.err
+
+    def test_gate_blocks_a_new_nested_package_inside_a_released_crate(self, repo, capsys):
+        write(repo, "crates/a/data/sample.txt")
+        base = self.commit(repo)
+        self.commit(repo, "crates/a/data/Cargo.toml")
+        status, out = self.gate(repo, [run(1, head=base)], capsys)
+        assert status == 1
+        assert "crates/a/data/Cargo.toml" in out.err
 
     def test_gate_blocks_a_run_on_a_later_commit(self, repo, capsys):
         release = git(repo, "rev-parse", "HEAD")

@@ -48,6 +48,21 @@ class Decision:
     message: str
 
 
+def owner(path: str, package_dirs: frozenset[str]) -> str | None:
+    """The package whose manifest directory is the nearest ancestor of `path`."""
+    parent = posixpath.dirname(path)
+    while parent:
+        if parent in package_dirs:
+            return parent
+        parent = posixpath.dirname(parent)
+    return None
+
+
+def package_dirs(manifests: Iterable[str]) -> frozenset[str]:
+    """The directories holding a `Cargo.toml`, from a tree's manifest paths (the root excluded)."""
+    return frozenset({posixpath.dirname(path) for path in manifests} - {""})
+
+
 @dataclass(frozen=True)
 class ReleaseInputs:
     """The repository files `cargo package` reads for the crates of a release plan.
@@ -61,16 +76,24 @@ class ReleaseInputs:
     package_dirs: frozenset[str]
     files: frozenset[str] = field(default=WORKSPACE_INPUTS)
 
-    def owner(self, path: str) -> str | None:
-        parent = posixpath.dirname(path)
-        while parent:
-            if parent in self.package_dirs:
-                return parent
-            parent = posixpath.dirname(parent)
-        return None
+    def touched(self, paths: Iterable[str], base_package_dirs: frozenset[str] = frozenset()) -> list[str]:
+        """The `paths` that are release inputs at the release commit or at the base commit.
 
-    def touched(self, paths: Iterable[str]) -> list[str]:
-        return sorted({path for path in paths if path in self.files or self.owner(path) in self.released_dirs})
+        Ownership is checked against both trees: adding or removing a nested `Cargo.toml` inside a
+        released crate moves files into or out of its archive, so the manifest counts as an input
+        when either tree puts it in the released crate.
+        """
+        release_dirs = self.package_dirs | self.released_dirs
+        base_dirs = base_package_dirs | self.released_dirs
+        return sorted(
+            {
+                path
+                for path in paths
+                if path in self.files
+                or owner(path, release_dirs) in self.released_dirs
+                or owner(path, base_dirs) in self.released_dirs
+            }
+        )
 
 
 def latest_completed_run(runs: Iterable[dict]) -> dict | None:
@@ -155,8 +178,7 @@ def release_inputs(metadata: dict, plan: dict, manifests: Iterable[str], root: P
                 path = Path(os.path.normpath(directory / package[key]))
                 if not path.is_relative_to(directory):
                     files.add(path.relative_to(root).as_posix())
-    package_dirs = {posixpath.dirname(path) for path in manifests} - {""}
-    return ReleaseInputs(frozenset(released_dirs), frozenset(package_dirs | released_dirs), frozenset(files))
+    return ReleaseInputs(frozenset(released_dirs), package_dirs(manifests), frozenset(files))
 
 
 def git(*args: str) -> subprocess.CompletedProcess[bytes]:
@@ -211,7 +233,7 @@ def gate(runs_path: Path, release: str) -> int:
         runs,
         release,
         lambda sha: is_ancestor(sha, release),
-        lambda sha: inputs.touched(changed_paths(sha, release)),
+        lambda sha: inputs.touched(changed_paths(sha, release), package_dirs(tree_manifests(sha))),
     )
     report(decision)
     return 0 if decision.allowed else 1
