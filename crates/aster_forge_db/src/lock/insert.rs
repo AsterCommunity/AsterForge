@@ -1,0 +1,201 @@
+//! The write-side witnesses: [`insert_locked`] and [`Inserted::stamp`], [`ensure_locked`].
+
+use std::marker::PhantomData;
+
+use aster_forge_utils::time::{TimestampProblem, storable};
+use chrono::{DateTime, TimeDelta, Utc};
+use sea_orm::sea_query::{Expr, OnConflict};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait as _, Condition, DatabaseBackend, DbErr, EntityTrait,
+    Iterable as _, PrimaryKeyToColumn as _, PrimaryKeyTrait, QueryFilter as _,
+    sea_query::IntoValueTuple as _,
+};
+
+use super::{Held, sealed};
+use crate::clock::StoreClock;
+use crate::transaction::InTransaction;
+use crate::{DatabaseErrorKind, DbError, database_error_kind};
+
+/// The primary key of entity `E`.
+type Key<E> = <<E as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::ValueType;
+
+/// A row this transaction just inserted ([`insert_locked`]): the insert holds the row's lock
+/// until the transaction ends (`PostgreSQL` and `MySQL` lock every row an `INSERT` writes; on
+/// `SQLite` the transaction's writer lock covers it). It borrows the transaction (`'t`).
+///
+/// It is not [`Held`]: the clock is read for it only by [`Self::stamp`], which sets the row's
+/// times and reports any failure as a [`StampError`], so an error after the insert can never pass
+/// for one before it.
+#[derive(Debug)]
+#[must_use = "an inserted row keeps its placeholder times until it is stamped"]
+pub struct Inserted<'t, E: EntityTrait> {
+    key: Key<E>,
+    txn: PhantomData<&'t ()>,
+}
+
+/// Inserts `row` in `txn` unless one of its unique keys is taken, and returns the [`Inserted`]
+/// witness, or `None` when a key was taken and nothing was written.
+///
+/// Write the times [`Inserted::stamp`] sets as placeholders (the Unix epoch): a row whose
+/// transaction commits without its stamp then stays epoch-dated, and already expired where it
+/// expires.
+///
+/// One statement, and a taken key never ends the transaction: `INSERT … ON CONFLICT DO NOTHING`
+/// on `PostgreSQL` and `SQLite` (a failed statement would abort a `PostgreSQL` transaction), with
+/// the row's key from `RETURNING` or the insert itself; a plain `INSERT` on `MySQL`, whose
+/// duplicate-key error rolls back only the statement. Not `ON DUPLICATE KEY UPDATE`: its affected
+/// rows (1 for a match under the `CLIENT_FOUND_ROWS` flag sqlx sets) cannot tell an insert from a
+/// conflict on a table without an auto-increment key. A key a concurrent transaction is inserting
+/// waits for that transaction and then counts as taken if it committed.
+///
+/// # Errors
+///
+/// Returns the driver error of any other failure.
+pub async fn insert_locked<'t, A>(
+    txn: &'t impl InTransaction,
+    row: A,
+) -> Result<Option<Inserted<'t, A::Entity>>, DbErr>
+where
+    A: ActiveModelTrait + Send,
+{
+    let insert = A::Entity::insert(row);
+    let inserted = if txn.get_database_backend() == DatabaseBackend::MySql {
+        insert.exec(txn).await
+    } else {
+        insert
+            .on_conflict(OnConflict::new().do_nothing().to_owned())
+            .exec(txn)
+            .await
+    };
+    match inserted {
+        Ok(result) => Ok(Some(Inserted {
+            key: result.last_insert_id,
+            txn: PhantomData,
+        })),
+        Err(DbErr::RecordNotInserted) => Ok(None),
+        Err(error) if database_error_kind(&error) == Some(DatabaseErrorKind::UniqueConstraint) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+impl<E: EntityTrait> Inserted<'_, E> {
+    /// The primary key of the inserted row.
+    #[must_use]
+    pub const fn key(&self) -> &Key<E> {
+        &self.key
+    }
+
+    /// Reads the clock for the inserted row, after the insert took its lock (D1), and sets each
+    /// of `columns` to that reading plus its offset (`TimeDelta::zero()` for the reading itself,
+    /// a lifetime for an expiry) in one `UPDATE` of `txn`. Returns the values written, in the
+    /// order of `columns`. `txn` is the transaction the row was inserted in.
+    ///
+    /// # Errors
+    ///
+    /// A [`StampError`]: the row was written, and its times were not set.
+    pub async fn stamp<const N: usize>(
+        self,
+        txn: &impl InTransaction,
+        clock: &StoreClock,
+        columns: [(E::Column, TimeDelta); N],
+    ) -> Result<[DateTime<Utc>; N], StampError> {
+        const { assert!(N > 0, "stamp at least one column") };
+        let now = clock.read().map_err(StampError::Clock)?;
+        let mut values = [now; N];
+        for (value, (_, offset)) in values.iter_mut().zip(&columns) {
+            *value = now
+                .checked_add_signed(*offset)
+                .ok_or(TimestampProblem::AfterYear9999)
+                .and_then(storable)
+                .map_err(StampError::Clock)?;
+        }
+        let mut update = E::update_many();
+        for ((column, _), value) in columns.into_iter().zip(values) {
+            update = update.col_expr(column, Expr::value(value));
+        }
+        let mut row = Condition::all();
+        for (key, value) in E::PrimaryKey::iter().zip(self.key.into_value_tuple()) {
+            row = row.add(key.into_column().eq(value));
+        }
+        let updated = update
+            .filter(row)
+            .exec(txn)
+            .await
+            .map_err(|error| StampError::Database(DbError::from(error)))?;
+        if updated.rows_affected == 1 {
+            Ok(values)
+        } else {
+            Err(StampError::NotInTransaction)
+        }
+    }
+}
+
+/// Stamping a row this transaction just inserted ([`Inserted::stamp`]) failed.
+///
+/// **A row was written.** Return the error so the transaction rolls back. A row committed
+/// anyway keeps the placeholder times it was inserted with (the Unix epoch): it is epoch-dated,
+/// and where it expires, already expired. Domain errors wrap this as one variant, never as one
+/// that says nothing was written.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum StampError {
+    /// The reading, or the reading plus a column's offset, is a time no backend stores
+    /// ([`aster_forge_utils::time::stored_now`]).
+    #[error("the clock read after the insert gives a time the store cannot write")]
+    Clock(#[source] TimestampProblem),
+    /// The `UPDATE` failed. The [`DbError`] carries Forge's classification.
+    #[error("setting the inserted row's times failed")]
+    Database(#[source] DbError),
+    /// The `UPDATE` did not find the row: it ran in another transaction than the insert.
+    #[error("the inserted row is not in the transaction that stamped it")]
+    NotInTransaction,
+}
+
+/// A row [`ensure_locked`] made sure exists, locked until the transaction ends: inserted as the
+/// placeholder, or found and touched without a change. It borrows the transaction (`'t`).
+///
+/// It carries no row: read it with [`LockingSelect::one_for_update`](super::LockingSelect) under
+/// the lock it stands for.
+#[derive(Debug)]
+#[must_use]
+pub struct Ensured<'t> {
+    txn: PhantomData<&'t ()>,
+}
+
+impl sealed::Held for Ensured<'_> {}
+impl Held for Ensured<'_> {}
+
+/// Ensure-and-lock: inserts `placeholder` when no row has its `key` (the columns of one unique
+/// key, in index order), or else touches the existing row without changing it; either way the
+/// row is locked until the transaction ends, and the [`Ensured`] witness says so.
+///
+/// One upsert, `INSERT … ON CONFLICT (key) DO UPDATE SET key₀ = excluded.key₀`
+/// (`ON DUPLICATE KEY UPDATE key₀ = VALUES(key₀)` on `MySQL`): the update locks the row it
+/// touches, and no shared lock is ever upgraded, so concurrent callers queue instead of
+/// deadlocking. A placeholder is a dead row (expired, unused) that the caller then overwrites
+/// under the lock; return any later error so the transaction rolls back, or the commit keeps it.
+///
+/// # Errors
+///
+/// Returns the driver error when the statement fails.
+pub async fn ensure_locked<'t, A, const N: usize>(
+    txn: &'t impl InTransaction,
+    placeholder: A,
+    key: [<A::Entity as EntityTrait>::Column; N],
+) -> Result<Ensured<'t>, DbErr>
+where
+    A: ActiveModelTrait + Send,
+{
+    const { assert!(N > 0, "a unique key has at least one column") };
+    let touched = key[0];
+    A::Entity::insert(placeholder)
+        .on_conflict(OnConflict::columns(key).update_column(touched).to_owned())
+        .exec_without_returning(txn)
+        .await?;
+    Ok(Ensured { txn: PhantomData })
+}
+
+#[cfg(test)]
+mod tests;

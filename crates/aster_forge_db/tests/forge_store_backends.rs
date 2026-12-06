@@ -67,7 +67,7 @@ impl ForgeStore for Tokens {
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
-        drop(proof.into_connection());
+        drop(proof.into_parts());
         Self
     }
 }
@@ -84,7 +84,7 @@ impl ForgeStore for Cooldowns {
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
-        drop(proof.into_connection());
+        drop(proof.into_parts());
         Self
     }
 }
