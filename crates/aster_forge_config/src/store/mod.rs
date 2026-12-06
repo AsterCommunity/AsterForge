@@ -31,7 +31,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
-    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set, TryInsertResult,
+    PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
 };
 
 use crate::registry::ConfigSeedRecord;
@@ -478,25 +478,36 @@ impl SystemConfigStore {
         Ok(report)
     }
 
-    /// Inserts a system row with `value` when none exists. `value` is written verbatim; unlike
-    /// [`Self::ensure_defaults`] it is not taken from the registry's defaults.
+    /// Inserts a system row with `value` when none exists, in its own transaction, and dates it
+    /// from the store's clock after the insert (like every inserted row, #286). `value` is
+    /// written verbatim; unlike [`Self::ensure_defaults`] it is not taken from the registry's
+    /// defaults.
     ///
     /// # Errors
     ///
     /// [`SystemConfigStoreError::UnregisteredSystemKey`] when the registry does not declare the
-    /// key, and [`SystemConfigStoreError::Database`] when the insert fails.
+    /// key, [`SystemConfigStoreError::AfterInsert`] when the inserted row could not be dated (the
+    /// transaction rolled back, nothing was written), and [`SystemConfigStoreError::Database`]
+    /// when a statement fails.
     pub async fn ensure_system_value_if_missing(&self, key: &str, value: &str) -> Result<Seeded> {
         let definition = self.config.registry.get(key).ok_or_else(|| {
             SystemConfigStoreError::UnregisteredSystemKey {
                 key: key.to_owned(),
             }
         })?;
-        let row = system_row(definition, value.to_owned(), Utc::now(), None);
-        Ok(if insert_do_nothing(&self.db, row).await? {
-            Seeded::Inserted
-        } else {
-            Seeded::AlreadyPresent
+        let clock = &self.clock;
+        transaction::with_transaction(&self.db, async |txn| {
+            // A placeholder: an inserted row gets its time from `stamp`, after the insert.
+            let row = system_row(definition, value.to_owned(), DateTime::UNIX_EPOCH, None);
+            match lock::insert_locked(txn, row).await.map_err(database)? {
+                Some(inserted) => {
+                    stamp(clock, inserted).await?;
+                    Ok(Seeded::Inserted)
+                }
+                None => Ok(Seeded::AlreadyPresent),
+            }
         })
+        .await
     }
 }
 
@@ -698,22 +709,6 @@ fn key_not_found(key: &str) -> SystemConfigStoreError {
 }
 
 /// Inserts `row` unless its key exists; returns whether it inserted.
-async fn insert_do_nothing<C: ConnectionTrait>(db: &C, row: ActiveModel) -> Result<bool> {
-    match Entity::insert(row)
-        .on_conflict_do_nothing_on([Column::Key])
-        .exec(db)
-        .await
-        .map_err(database)?
-    {
-        TryInsertResult::Inserted(_) => Ok(true),
-        TryInsertResult::Conflicted => Ok(false),
-        TryInsertResult::Empty => Err(DbError::database_operation(
-            "system config insert produced an empty insert result",
-        )
-        .into()),
-    }
-}
-
 fn system_row(
     definition: &ConfigDefinition,
     value: String,
