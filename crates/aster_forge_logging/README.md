@@ -4,11 +4,11 @@ The logging facade, outputs and `LoggingConfig` for Aster services.
 
 This crate is the only logging API Forge crates use: five level macros with structured fields, spans
 for units of work, a redacting `Sensitive<T>` and shared field names, with field names on the
-redaction denylist and placeholders in messages refused at compile time. A product installs it once
-from its `[logging]` section: one level filter (`RUST_LOG` replaces it), and text or JSON output to
-the console or a rotating file (feature `fmt`, default), or forwarding to a `log::Log` such as
-`fast_log` (feature `log`). Startup fails on an invalid section, an invalid `RUST_LOG` or a file that
-cannot be opened.
+redaction denylist, aliases of the shared names and placeholders in messages refused at compile
+time. A product installs it once from its `[logging]` section: one level filter (`RUST_LOG` replaces
+it), and text or JSON output to the console or a rotating file (feature `fmt`, default), or
+forwarding to a `log::Log` such as `fast_log` (feature `log`). Startup fails on an invalid section,
+an invalid `RUST_LOG` or a file that cannot be opened.
 
 Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-neutral shared runtime foundation for Aster services.
 

@@ -12,6 +12,7 @@ use super::{
     MAX_COUNTER_VALUE, RedisCircuitReason, RedisEvictionPolicy, Result, memory::MemoryCache,
 };
 use aster_forge_redis::RedisDriverError;
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use aster_forge_utils::time::Clock;
 use async_trait::async_trait;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
@@ -487,7 +488,7 @@ where
             Err(remaining) => {
                 aster_forge_logging::trace!(
                     operation,
-                    remaining_ms = duration_millis_u64(remaining),
+                    remaining_ms = duration_to_u64_millis_saturating(remaining),
                     "redis cache circuit open; skipping redis operation"
                 );
                 return Err(RedisFailure::Unavailable);
@@ -527,7 +528,7 @@ where
             Ok(Err(error)) => Err(startup_check_error(command, error.into())),
             Err(_) => Err(GcraStartupError::RedisTimedOut {
                 command,
-                timeout_ms: duration_millis_u64(REDIS_CACHE_OPERATION_TIMEOUT),
+                timeout_ms: duration_to_u64_millis_saturating(REDIS_CACHE_OPERATION_TIMEOUT),
             }),
         }
     }
@@ -592,14 +593,14 @@ where
             });
             aster_forge_logging::warn!(
                 operation,
-                timeout_ms = duration_millis_u64(REDIS_CACHE_OPERATION_TIMEOUT),
+                timeout_ms = duration_to_u64_millis_saturating(REDIS_CACHE_OPERATION_TIMEOUT),
                 cooldown_secs = REDIS_CACHE_FALLBACK_COOLDOWN.as_secs(),
                 "redis cache operation timed out; using local fallback temporarily"
             );
         } else {
             aster_forge_logging::debug!(
                 operation,
-                timeout_ms = duration_millis_u64(REDIS_CACHE_OPERATION_TIMEOUT),
+                timeout_ms = duration_to_u64_millis_saturating(REDIS_CACHE_OPERATION_TIMEOUT),
                 "redis cache operation timed out while fallback circuit is already open"
             );
         }
@@ -1090,10 +1091,6 @@ fn check_redis_eviction(
             Ok(())
         }
     }
-}
-
-fn duration_millis_u64(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Why a Redis operation gave no answer.

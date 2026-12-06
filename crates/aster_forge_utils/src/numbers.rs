@@ -141,6 +141,13 @@ pub fn u128_to_u64_saturating(value: u128) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
+/// Whole milliseconds in `duration`, truncated, saturating at `u64::MAX`: the value of every
+/// `*_ms` log field (`aster_forge_logging::fields`) and every other `u64` millisecond count.
+#[must_use]
+pub fn duration_to_u64_millis_saturating(duration: std::time::Duration) -> u64 {
+    u128_to_u64_saturating(duration.as_millis())
+}
+
 /// Converts seconds represented as `f64` to rounded milliseconds.
 ///
 /// # Errors
@@ -361,6 +368,41 @@ mod tests {
         assert_eq!(u128_to_u64_saturating(0), 0);
         assert_eq!(u128_to_u64_saturating(u128::from(u64::MAX)), u64::MAX);
         assert_eq!(u128_to_u64_saturating(u128::from(u64::MAX) + 1), u64::MAX);
+    }
+
+    #[test]
+    fn duration_to_u64_millis_saturating_truncates_and_saturates() {
+        use std::time::Duration;
+
+        assert_eq!(duration_to_u64_millis_saturating(Duration::ZERO), 0);
+        assert_eq!(
+            duration_to_u64_millis_saturating(Duration::from_nanos(1)),
+            0
+        );
+        assert_eq!(
+            duration_to_u64_millis_saturating(Duration::from_nanos(999_999)),
+            0
+        );
+        assert_eq!(
+            duration_to_u64_millis_saturating(Duration::from_millis(1)),
+            1
+        );
+        assert_eq!(
+            duration_to_u64_millis_saturating(Duration::from_micros(1_999)),
+            1
+        );
+        assert_eq!(
+            duration_to_u64_millis_saturating(Duration::from_millis(u64::MAX)),
+            u64::MAX
+        );
+        assert_eq!(
+            duration_to_u64_millis_saturating(Duration::from_millis(u64::MAX - 1)),
+            u64::MAX - 1
+        );
+        // `Duration::MAX` is u64::MAX seconds, about 1.8e22 milliseconds.
+        assert_eq!(duration_to_u64_millis_saturating(Duration::MAX), u64::MAX);
+        let just_over = Duration::from_millis(u64::MAX) + Duration::from_millis(1);
+        assert_eq!(duration_to_u64_millis_saturating(just_over), u64::MAX);
     }
 
     #[test]

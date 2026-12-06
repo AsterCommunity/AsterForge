@@ -888,7 +888,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains(r#"trusted proxy entry 2 ("10.0.0.0/33")"#),
+                .contains("trusted proxy entry 2 is not a CIDR network"),
             "{error}"
         );
     }
