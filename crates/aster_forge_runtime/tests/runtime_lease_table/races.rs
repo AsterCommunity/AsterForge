@@ -17,6 +17,33 @@ pub(super) async fn races_store(db: &DatabaseConnection) -> RuntimeLeaseDbStore 
     RuntimeLeaseDbStore::connect(&ready).expect("store")
 }
 
+/// A store over `db` whose clock reads `now` (#286): what `current_holder` reads.
+pub(super) async fn store_reading(
+    db: &DatabaseConnection,
+    now: DateTime<Utc>,
+) -> RuntimeLeaseDbStore {
+    let ready = SchemaPreflight::new(db)
+        .require::<RuntimeLeaseDbStore>()
+        .run()
+        .await
+        .expect("preflight")
+        .with_clock(std::sync::Arc::new(ManualClock::new(now)));
+    RuntimeLeaseDbStore::connect(&ready).expect("store")
+}
+
+/// Who holds `lease` when the store's clock reads `now`.
+pub(super) async fn holder_at(
+    db: &DatabaseConnection,
+    lease: &str,
+    now: DateTime<Utc>,
+) -> Option<RuntimeLeaseOwner> {
+    store_reading(db, now)
+        .await
+        .current_holder(lease)
+        .await
+        .expect("current_holder reads")
+}
+
 pub(super) async fn reset(db: &DatabaseConnection) {
     db.execute_unprepared("DELETE FROM aster_forge_runtime_leases")
         .await
@@ -502,10 +529,7 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
         }
     ));
     assert_eq!(
-        store
-            .current_holder(LEASE, later)
-            .await
-            .expect("current_holder reads"),
+        holder_at(db, LEASE, later).await,
         Some(RuntimeLeaseOwner {
             owner_id: owner("node-b").to_string(),
             generation: 2,
@@ -524,6 +548,7 @@ pub(super) async fn assert_current_holder_does_not_wait_for_the_fence_lock(
     reset(db).await;
     let store = races_store(db).await;
     let start = utc("2026-06-01T12:00:00Z");
+    let reading = store_reading(db, start).await;
     assert_eq!(
         acquire(&store, "node-a", start, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
@@ -539,7 +564,7 @@ pub(super) async fn assert_current_holder_does_not_wait_for_the_fence_lock(
     let reader = async {
         locked.notified().await;
         let read =
-            tokio::time::timeout(Duration::from_secs(5), store.current_holder(LEASE, start)).await;
+            tokio::time::timeout(Duration::from_secs(5), reading.current_holder(LEASE)).await;
         release_holder.notify_one();
         read
     };
