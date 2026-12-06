@@ -666,11 +666,10 @@ fn database_errors_are_sources_not_display_text() {
         "the runtime lease database operation failed"
     );
     assert!(matches!(store, RuntimeLeaseStoreError::Database(_)));
-    assert!(
-        store
-            .source()
-            .is_some_and(|source| source.to_string().contains("driver says no"))
-    );
+    // The driver text stays inside the `DriverError`: not in `Debug`, nor in any source (#261).
+    assert!(store.source().is_some());
+    let shown = rendered(&store);
+    assert!(!shown.contains("driver says no"), "{shown}");
     assert!(
         RuntimeLeaseStoreError::GenerationExhausted
             .source()
@@ -685,9 +684,19 @@ fn database_errors_are_sources_not_display_text() {
     );
     assert!(!fence.is_superseded());
     assert!(matches!(fence, RuntimeLeaseFenceError::Database(_)));
-    assert!(
-        fence
-            .source()
-            .is_some_and(|source| source.to_string().contains("driver says no"))
-    );
+    assert!(fence.source().is_some());
+    let shown = rendered(&fence);
+    assert!(!shown.contains("driver says no"), "{shown}");
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

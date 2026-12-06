@@ -47,7 +47,7 @@ pub async fn prepare_database_handles(
 
     let ready = {{crate_name}}_migration::run(db_handles.writer())
         .await
-        .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
+        .map_err(|error| crate::errors::AppError::Database(crate::errors::chain(&error)))?;
     // TODO(RFC-0001 phase 3): build the other Forge stores here once they are `ForgeStore`s.
     let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::ForgeStore>::connect(&ready)
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;

@@ -279,12 +279,10 @@ fn error_texts_are_fixed() {
         database.to_string(),
         "the audit log database operation failed"
     );
-    assert!(
-        std::error::Error::source(&database)
-            .expect("driver error")
-            .to_string()
-            .contains("alice")
-    );
+    // The driver text stays inside the `DriverError`: not in `Debug`, nor in any source (#261).
+    assert!(std::error::Error::source(&database).is_some());
+    let shown = rendered(&database);
+    assert!(!shown.contains("alice"), "{shown}");
 }
 
 /// A batch folds requests repeating a key with the same content into one entry, whatever their
@@ -473,4 +471,16 @@ fn batch_errors_show_no_values_or_driver_text() {
     let source = std::error::Error::source(&failure).expect("the store error");
     let driver = std::error::Error::source(source).expect("the driver error");
     assert!(driver.to_string().contains("alice-secret"));
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

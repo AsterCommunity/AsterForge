@@ -170,6 +170,9 @@ fn errors_display_fixed_texts() {
     );
     let source = std::error::Error::source(&database).expect("source");
     assert!(source.downcast_ref::<DbError>().is_some());
+    // The driver text stays inside the `DriverError`: not in `Debug`, nor in any source (#261).
+    let shown = rendered(&database);
+    assert!(!shown.contains("alice"), "{shown}");
     assert_eq!(
         CooldownStoreError::InvalidEntry {
             field: CooldownField::Subjects,
@@ -186,4 +189,16 @@ fn errors_display_fixed_texts() {
         CooldownStoreError::Clock.to_string(),
         "the clock is outside the range cooldowns can use"
     );
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

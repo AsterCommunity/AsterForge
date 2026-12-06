@@ -259,11 +259,10 @@ fn database_errors_are_sources_not_display_text() {
         "the mail outbox database operation failed"
     );
     assert!(matches!(error, MailOutboxStoreError::Database(_)));
-    assert!(
-        error
-            .source()
-            .is_some_and(|source| source.to_string().contains("driver says no"))
-    );
+    // The driver text stays inside the `DriverError`: not in `Debug`, nor in any source (#261).
+    assert!(error.source().is_some());
+    let shown = rendered(&error);
+    assert!(!shown.contains("driver says no"), "{shown}");
 }
 /// The product error a dispatch pass returns in these tests: a store failure, or a delivery
 /// failure carried as the `DbError` the delivery callback returns.
@@ -788,4 +787,16 @@ async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
         stored.last_error.as_deref(),
         Some("non-retryable error: smtp down")
     );
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

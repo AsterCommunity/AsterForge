@@ -260,6 +260,11 @@ path = "tests/credentialed_databases.rs"
 required-features = ["database-container-tests"]
 
 [[test]]
+name = "driver_error"
+path = "tests/driver_error.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
 name = "forge_store_backends"
 path = "tests/forge_store_backends.rs"
 required-features = ["database-container-tests"]

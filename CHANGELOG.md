@@ -60,7 +60,7 @@ cutover: stop old instances before the new one migrates. (#139)
   triggered for real in `aster_forge_db`'s new test set `connection-lost`. It is not a transient
   locking conflict and `DbError::is_retryable()` stays `false` for it: the statement in flight may
   have run, so `with_retry` must not replay a non-idempotent autocommit write. A `COMMIT` whose
-  answer is lost stays `DbError::CommitOutcomeUnknown { kind: Some(ConnectionLost) }` on both
+  answer is lost stays `DbError::CommitOutcomeUnknown` with the kind `ConnectionLost` on both
   backends (measured on `MySQL`). Only when a `PostgreSQL` session ended before the commit does
   `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
   failure is known, with this kind. Products whose `match` on
@@ -1098,19 +1098,63 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
-- **`DbErr::Conn` is `DbError::DatabaseConnection` (breaking, #288)** — `DbError::from` mapped
-  `sea_orm::DbErr::Conn` (connecting, or a connection the pool could not hand out: no statement
-  ran) to the non-retryable `DbError::DatabaseOperation`, while
-  `retry::is_retryable_sea_orm_error` already retried it. It is now
-  `DbError::DatabaseConnection`, for which `DbError::is_retryable()` is `true`, so both retry
-  levels agree; `transaction::begin` and `transaction::rollback` map it the same way. Code that
-  matched `DbError::DatabaseOperation` for a connection failure matches
-  `DbError::DatabaseConnection`.
-- **`DbErr::ConnectionAcquire` is `DbError::DatabaseConnection` (breaking, #288)** — the same
-  disagreement for a pool that timed out or was closed before handing out a connection:
-  `retry::is_retryable_sea_orm_error` retried it, `DbError::from` made it the non-retryable
-  `DbError::DatabaseOperation`. It is now `DbError::DatabaseConnection` (retryable), also from
-  `transaction::begin` and `transaction::rollback`.
+- **`DbErr::Conn` and `DbErr::ConnectionAcquire` are retryable connection failures (breaking,
+  #288)** — `DbError::from` mapped `sea_orm::DbErr::Conn` (connecting, or a connection the pool
+  could not hand out) and `DbErr::ConnectionAcquire` (the pool timed out or was closed) to a
+  non-retryable operation error, while the statement-level classifier retried them. No statement
+  ran, so both are now the connect stage (`DbError::Driver` at `DriverStage::Connect`, #305), for
+  which `DbError::is_retryable()` is `true`, also from `transaction::begin` and
+  `transaction::rollback`.
+- **`DbError` keeps the driver error inside a redacting `DriverError` (breaking, #305, #261)** —
+  `DbError` flattened the driver error to text in five `String` variants
+  (`DatabaseConnection`, `DatabaseOperation`, `DatabaseOperationClassified`,
+  `CommitOutcomeUnknown { message, kind }`, `NonRetryable`), so its `Display` and `Debug` printed
+  driver text (SQL fragments, the value a `MySQL` unique key rejected, connection details), the
+  13 store errors deriving `Debug` over it printed it too, and the chain ended there. A driver
+  failure is now `DbError::Driver(DriverError)` or `DbError::CommitOutcomeUnknown(DriverError)`.
+  `DriverError` holds the `sea_orm::DbErr` and the signals read from it: `stage()`
+  (`DriverStage::{Connect, Begin, Operation, Commit, Rollback, Close}`), `kind()`
+  (`database_error_kind`) and `code()` (`DriverCode::{SqlState, MySql, Sqlite, Io}`). Its
+  `Display` and `Debug` print only those, for example
+  `database operation failed (database error, mysql error 1062, unique constraint)`; `source()` is
+  `None`; `driver()` (and `into_driver()`) return the raw error and are documented "never log".
+  `DbError::from(DbErr)` is `Driver` at the operation stage. A store's inferred conflict (a key
+  taken, then its row gone) is `DbError::Inferred { kind, what }` with fixed text, replacing
+  `database_operation_classified(text, kind)`. The constructors `database_connection`,
+  `database_operation`, `database_operation_classified`, `commit_outcome_unknown` and
+  `non_retryable` are gone. Connection errors are no longer redacted by string replacement: no
+  driver text reaches `Display`, `Debug` or a log line. `DatabaseErrorKind` implements
+  `Display`. Products rewrite their `From<DbError>` by variant (Drive and Yggdrasil
+  `src/errors.rs`) and read classification through `is_retryable()`,
+  `database_error_kind()` and `commit_outcome_is_unknown()`, never the text.
+- **Typed database configuration refusals (breaking, #305)** — `DatabaseConfig::validate`,
+  `DatabaseConfigInput::{validate, resolve}` and `Database::open` returned
+  `DbError::NonRetryable(text)` for an empty URL, a base URL that cannot take the credentials and
+  a zero `pool_size`. They return `DbError::Config(DbConfigProblem::{EmptyUrl, BaseUrl,
+  ZeroPoolSize})`; `BaseUrl`'s source says why without echoing the URL. A second
+  `DbHandles::attach_reader` is `DbError::ReaderAlreadyAttached`.
+- **One retry API (breaking, #305)** — `with_sea_orm_retry`, `with_sea_orm_retry_timeout` and
+  `is_retryable_sea_orm_error` (over `DbErr`) disagreed with `with_retry` (over `DbError`) and are
+  removed, and so is `DbError::RetryExhausted`. `retry::with_retry(operation, &config,
+  attempt_timeout, attempt)` retries exactly what `DbError::is_retryable()` allows; an attempt
+  that runs past `attempt_timeout` is retried, and the last one ends in the typed
+  `DbError::Timeout { operation, attempt_timeout }` instead of `DbErr::Custom` text. The budget
+  spent returns the last attempt's error.
+- **Typed migration lock errors (breaking, #305)** — `with_migration_lock` returned `DbErr`,
+  with its refusals and `MySQL`'s lock timeout as `DbErr::Custom` text. It returns
+  `MigrationLockError`: `InvalidOptions(MigrationLockOptionsProblem::{NamespaceLength,
+  NamespaceContainsNul, MysqlTimeoutOutOfRange})`, `UnsupportedBackend { backend }`, `Timeout`
+  (another instance held the lock for the whole wait: `MySQL`'s `GET_LOCK`, or `SQLite`'s
+  `BEGIN IMMEDIATE` for the busy timeout), `NotHeld`, `UnexpectedResult { step }`,
+  `Database(DriverError)` and `Migration(DriverError)` (the callback's error). When the callback
+  and the `MySQL` lock release both fail, the callback's error is returned and the release error
+  logged (closing the session releases the lock) instead of one concatenated text.
+  `ForgeMigrationsError::{History, ForgeEntries, ProductMigrations}` wrap a `DriverError` and
+  `Lock` a `MigrationLockError`, and no variant repeats its source in `Display` any more, so a
+  product can say "another instance holds the migration lock"
+  (`ForgeMigrationsError::Lock(MigrationLockError::Timeout)`). `LegacyImportError::Database`
+  wraps a `DriverError`; `From<LegacyImportError> for DbErr` still hands a failed statement's
+  driver error back to the migration.
 - **Runtime phases return typed errors instead of strings (breaking, #307)** — every startup and
   shutdown phase returned `Result<(), String>`, so each registration flattened its error with
   `to_string()` and the `source()` chain stopped at the phase. A phase now returns
