@@ -4,7 +4,7 @@
 
 use std::sync::Mutex;
 
-use super::{NonCloneDispatchRow, config, row};
+use super::{NonCloneDispatchRow, ProductError, config, row};
 use crate::outbox::retry_delay_secs;
 use crate::test_smtp::{RECIPIENT, REPLY_TEXT, closed_port, refusing_peer, settings};
 use crate::{
@@ -25,19 +25,19 @@ struct Outcome {
 async fn pass(port: u16, attempt_count: i32) -> (Outcome, String) {
     let outcome = Mutex::new(Outcome::default());
     let outcome_ref = &outcome;
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let stats = logs
         .capture_future(dispatch_mail_outbox(
             &config(),
             &crate::smtp_sender(move || settings(port), crate::MailSendTimeout::DEFAULT),
             move |_batch_size| async move {
-                Ok::<_, String>(vec![NonCloneDispatchRow {
+                Ok::<_, ProductError>(vec![NonCloneDispatchRow {
                     to_address: RECIPIENT.to_owned(),
                     ..row(attempt_count)
                 }])
             },
             |row: NonCloneDispatchRow, window| async move {
-                Ok::<_, String>(Some(MailOutboxClaim {
+                Ok::<_, ProductError>(Some(MailOutboxClaim {
                     row,
                     fence: (),
                     window_left: window,
@@ -56,16 +56,16 @@ async fn pass(port: u16, attempt_count: i32) -> (Outcome, String) {
                     .await
                     // The product's own error text: the dispatcher decides on the send's typed
                     // error, never on this.
-                    .map_err(|_| "product error".to_owned())
+                    .map_err(|_| ProductError("product error".to_owned()))
             },
-            |(), _attempt| async { Ok::<_, String>(MailOutboxMark::Applied) },
+            |(), _attempt| async { Ok::<_, ProductError>(MailOutboxMark::Applied) },
             |(), attempt_count, delay, error| async move {
                 outcome_ref
                     .lock()
                     .expect("outcome")
                     .retried
                     .push((attempt_count, delay, error));
-                Ok::<_, String>(MailOutboxMark::Applied)
+                Ok::<_, ProductError>(MailOutboxMark::Applied)
             },
             |(), attempt_count, error| async move {
                 outcome_ref
@@ -73,7 +73,7 @@ async fn pass(port: u16, attempt_count: i32) -> (Outcome, String) {
                     .expect("outcome")
                     .failed
                     .push((attempt_count, error));
-                Ok::<_, String>(MailOutboxMark::Applied)
+                Ok::<_, ProductError>(MailOutboxMark::Applied)
             },
             |_context, _attempt_count, _subject| async { panic!("nothing was sent") },
             |_context, attempt_count, error| async move {

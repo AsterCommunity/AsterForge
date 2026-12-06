@@ -431,7 +431,9 @@ impl CredentialVerifier {
             (None, _) => CredentialRejectionReason::UnknownAccount,
             (Some(_), StoredHashCheck::Dummy) => CredentialRejectionReason::NoLocalPassword,
             (Some(_), StoredHashCheck::UnusableStored) => {
-                tracing::warn!("stored password hash cannot be verified; rejecting the attempt");
+                aster_forge_logging::warn!(
+                    "stored password hash cannot be verified; rejecting the attempt"
+                );
                 CredentialRejectionReason::UnusableStoredHash
             }
             (Some(_), StoredHashCheck::Stored(verification)) if !verification.is_valid => {

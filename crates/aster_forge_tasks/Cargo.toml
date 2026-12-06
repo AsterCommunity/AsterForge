@@ -77,6 +77,7 @@ aster_forge_config = { workspace = true, optional = true }
 # Never a database TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
+aster_forge_logging.workspace = true
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
 async-trait.workspace = true
@@ -90,7 +91,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs"] }
 tokio-util.workspace = true
-tracing = { workspace = true, features = ["std"] }
 utoipa = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 
@@ -103,10 +103,11 @@ workspace = true
 aster_forge_db = { workspace = true, features = ["test-support"] }
 # The backends the tests run on, selected as a product does (#293).
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
-aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
+# The log capture for the diagnostics tests; the console output for the `consumer_wakeup` example.
+aster_forge_logging = { workspace = true, features = ["fmt", "test-support"] }
+aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-tracing-subscriber = { workspace = true, features = ["env-filter", "fmt", "ansi"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [[test]]

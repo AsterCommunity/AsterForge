@@ -115,7 +115,12 @@ macro_rules! __check_name {
 ///
 /// ```
 /// # let (mail_outbox_id, attempt, error) = (7_i64, 3_u32, std::io::Error::other("refused"));
-/// aster_forge_logging::error!(mail_outbox_id, attempt, %error, "mail delivered but not marked sent");
+/// aster_forge_logging::error!(
+///     mail_outbox_id,
+///     attempt,
+///     error = &error as &dyn std::error::Error,
+///     "mail delivered but not marked sent"
+/// );
 /// ```
 ///
 /// | Field | Records |
@@ -124,6 +129,7 @@ macro_rules! __check_name {
 /// | `name = %value` | the value's `Display` |
 /// | `name = ?value` | the value's `Debug` |
 /// | `name`, `%name`, `?name` | shorthand for `name = name` and its sigils |
+/// | `error = &e as &dyn std::error::Error` | an error and its source chain (`error.sources`) |
 ///
 /// The target is always the calling module's path. A message with a placeholder does not compile:
 ///

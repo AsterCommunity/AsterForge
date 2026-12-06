@@ -5,13 +5,13 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_tasks::{
     ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord, Result,
     TaskCoreError, TaskDispatchOutcome, TaskExecutionContext, TaskHeartbeatOutcome,
     TaskHeartbeatStore, TaskLease, TaskPermanentFailure, TaskRecord, TaskRetryClass,
     TaskRetryUpdate, default_task_retry_delay_secs, process_claimed_task, task_lease_expires_at,
 };
-use aster_forge_test::logs::CapturedLogs;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
@@ -171,7 +171,7 @@ async fn execute(store: Store, attempt: i32, canceled: bool) -> Result<TaskDispa
 
 #[tokio::test]
 async fn outcomes_control_stop_drop_and_sensitive_error_redaction() {
-    let logs = CapturedLogs::default();
+    let logs = CapturedLogs::new();
     logs.capture_future(async {
         for (result, attempt) in [(Ok(()), 0), (Err(canary()), 0), (Err(canary()), 2)] {
             let outcome = execute(Store::new(result), attempt, false).await.unwrap();
@@ -199,13 +199,13 @@ async fn outcomes_control_stop_drop_and_sensitive_error_redaction() {
     for field in [
         "task_id=7",
         "processing_token=2",
-        "outcome=\"succeeded\"",
-        "outcome=\"retry\"",
-        "outcome=\"failed\"",
-        "outcome=\"canceled\"",
-        "reason=\"lease_lost\"",
-        "reason=\"renewal_timeout\"",
-        "reason=\"shutdown\"",
+        "outcome=succeeded",
+        "outcome=retry",
+        "outcome=failed",
+        "outcome=canceled",
+        "reason=lease_lost",
+        "reason=renewal_timeout",
+        "reason=shutdown",
         "durable outcome unknown",
     ] {
         assert!(text.contains(field), "missing {field}: {text}");

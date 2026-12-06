@@ -456,7 +456,18 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     let error = run_product_migrations::<Adopted>(db, config_set(), &lock())
         .await
         .expect_err("unique conflict");
-    assert!(error.to_string().contains("collide"), "{error}");
+    // The import's refusal is the migration's own message: the operator reads it through
+    // `operator_detail`, and the error's `Display` and `Debug` leave it out.
+    assert!(
+        matches!(&error, ForgeMigrationsError::ProductMigrations(_)),
+        "{error:?}"
+    );
+    let detail = error.operator_detail().to_string();
+    assert!(detail.contains("collide"), "{detail}");
+    assert!(
+        !format!("{error} {error:?}").contains("collide"),
+        "{error:?}"
+    );
     assert_eq!(
         rows(db, "system_config", COLUMNS, "id").await,
         config_before
@@ -750,13 +761,12 @@ async fn concurrent_starts(
         let error = run_product_migrations::<Gated>(impatient, config_set(), &lock)
             .await
             .expect_err("the first starter holds the SQLite writer lock");
-        let ForgeMigrationsError::Lock(error) = &error else {
-            panic!("expected the lock to time out, got {error:?}");
-        };
-        assert_eq!(
-            aster_forge_db::database_error_kind(error),
-            Some(aster_forge_db::DatabaseErrorKind::LockTimeout),
-            "{error:?}"
+        assert!(
+            matches!(
+                error,
+                ForgeMigrationsError::Lock(aster_forge_db_migration::MigrationLockError::Timeout)
+            ),
+            "expected the lock to time out, got {error:?}"
         );
         assert_eq!(gate.entered.load(std::sync::atomic::Ordering::SeqCst), 1);
     }

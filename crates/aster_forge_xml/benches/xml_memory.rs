@@ -1,4 +1,5 @@
 //! Allocation and peak-RSS probe for XML parsing and compact writing.
+#![expect(clippy::print_stdout, reason = "a memory probe prints its measurement")]
 #![expect(
     unsafe_code,
     reason = "The counting allocator must implement the unsafe `GlobalAlloc` trait, and peak RSS is read through libc `getrusage`; both are measurement-only probes."

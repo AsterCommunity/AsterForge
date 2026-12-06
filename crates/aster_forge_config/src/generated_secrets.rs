@@ -371,10 +371,10 @@ fn ensure_with_pauses(
 
     let content = document.to_string();
     persist(path, &content, pauses)?;
-    tracing::info!(
+    aster_forge_logging::info!(
         count = written.len(),
         keys = ?written,
-        path = %path.display(),
+        config_file = %path.display(),
         "generated missing secrets and wrote them to the configuration"
     );
     // Held until after the directory sync, so lock-free readers wait for a
@@ -436,7 +436,10 @@ fn sync_before_use(path: &Path, pauses: &Pauses<'_>) {
     let synced = std::fs::canonicalize(path)
         .and_then(|resolved| sync_directory(parent_dir(&resolved), pauses));
     if let Err(error) = synced {
-        tracing::warn!(%error, "could not sync the configuration directory before using it");
+        aster_forge_logging::warn!(
+            error = &error as &dyn std::error::Error,
+            "could not sync the configuration directory before using it"
+        );
     }
 }
 

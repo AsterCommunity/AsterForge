@@ -307,8 +307,9 @@ async fn derived_columns(db: &DatabaseConnection) {
     assert!(
         matches!(
             &error,
-            LegacyImportError::Database(DbErr::Custom(message))
-                if message == "refused by the computation"
+            LegacyImportError::Database(driver)
+                if matches!(driver.driver(), DbErr::Custom(message)
+                    if message == "refused by the computation")
         ),
         "{error:?}"
     );

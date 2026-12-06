@@ -92,7 +92,7 @@ async fn count<C: ConnectionTrait>(db: &C) -> Result<i64, DbError> {
         ))
         .await
         .map_err(DbError::from)?
-        .ok_or_else(|| DbError::database_operation("count returned no row"))?;
+        .ok_or_else(|| DbError::from(sea_orm::DbErr::Custom("count returned no row".to_owned())))?;
     row.try_get_by_index(0).map_err(DbError::from)
 }
 
@@ -146,7 +146,9 @@ async fn assert_locked_reads_serialize(
             .await
             .map_err(DbError::from)?
         else {
-            return Err(DbError::database_operation("row 1 missing"));
+            return Err(DbError::from(sea_orm::DbErr::Custom(
+                "row 1 missing".to_owned(),
+            )));
         };
         let row = row.into_row();
         locked.notify_one();

@@ -907,6 +907,10 @@ mod tests {
     }
     #[test]
     #[ignore = "controlled before/after CPU measurement"]
+    #[expect(
+        clippy::print_stdout,
+        reason = "timing probe: prints the duration for a run with --nocapture"
+    )]
     fn measure_ignored_tag_workload() {
         let html = format!(
             "{}{}{}<p>visible</p>",

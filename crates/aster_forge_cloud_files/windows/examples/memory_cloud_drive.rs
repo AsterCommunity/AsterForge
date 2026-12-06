@@ -1,4 +1,18 @@
 //! In-memory Windows `CFAPI` cloud drive example wiring the connection and placeholder store.
+#![cfg_attr(
+    windows,
+    expect(
+        clippy::print_stdout,
+        reason = "an example reports to the terminal running it"
+    )
+)]
+#![cfg_attr(
+    not(windows),
+    expect(
+        clippy::print_stderr,
+        reason = "an example reports to the terminal running it"
+    )
+)]
 
 #[cfg(not(windows))]
 fn main() {

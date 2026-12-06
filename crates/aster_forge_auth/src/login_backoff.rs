@@ -384,7 +384,7 @@ impl LoginBackoff {
             .increment(&store.counter_key(key, epoch), 1, Some(counter_ttl))
             .await
         else {
-            tracing::warn!("login failure backoff could not count a failure; allowing");
+            aster_forge_logging::warn!("login failure backoff could not count a failure; allowing");
             return LoginBackoffDecision::Allowed;
         };
         let mut failures = current;
@@ -416,7 +416,7 @@ impl LoginBackoff {
                 Some(delay),
             )
             .await;
-        tracing::debug!(
+        aster_forge_logging::debug!(
             failures,
             backoff_seconds = delay,
             "login identifier and source entered failure backoff"
@@ -457,7 +457,9 @@ impl LoginBackoff {
         let store = self.store.as_ref()?;
         // Whole seconds, rounded down: the backoff counts in seconds.
         let Some(now) = u64::try_from(self.clock.now().timestamp()).ok() else {
-            tracing::warn!("login failure backoff skipped: clock is before the Unix epoch");
+            aster_forge_logging::warn!(
+                "login failure backoff skipped: clock is before the Unix epoch"
+            );
             return None;
         };
         Some((store, now))

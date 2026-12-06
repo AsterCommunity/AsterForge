@@ -60,7 +60,7 @@ cutover: stop old instances before the new one migrates. (#139)
   triggered for real in `aster_forge_db`'s new test set `connection-lost`. It is not a transient
   locking conflict and `DbError::is_retryable()` stays `false` for it: the statement in flight may
   have run, so `with_retry` must not replay a non-idempotent autocommit write. A `COMMIT` whose
-  answer is lost stays `DbError::CommitOutcomeUnknown { kind: Some(ConnectionLost) }` on both
+  answer is lost stays `DbError::CommitOutcomeUnknown` with the kind `ConnectionLost` on both
   backends (measured on `MySQL`). Only when a `PostgreSQL` session ended before the commit does
   `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
   failure is known, with this kind. Products whose `match` on
@@ -1098,6 +1098,64 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Every Forge crate logs through `aster_forge_logging` (breaking, #295)** — the L0 facade from
+  #295's first part is now the only logging API in Forge; no crate but `aster_forge_logging`
+  depends on `tracing`, `tracing-subscriber` or `log`.
+  - alloc, auth, cache, config, db, db_migration, events, external_auth, mail, metrics,
+    middleware, runtime, tasks and utils call its level macros, `span!` and `Instrument` instead
+    of `tracing`'s, and depend on it with `default-features = false` (alloc and auth keep it
+    optional behind `jemalloc-stats`, `login-backoff` and `mfa`). The L0 same-layer edges
+    `utils`, `alloc`, `db` and `db_migration → logging` are registered in RFC 0001.
+  - Values leave log messages and become fields (`ttl_secs`, `panic_message`, `task`), dotted
+    field names become flat ones (`task.name` → `task`), and fields on the redaction denylist are
+    renamed or removed. Leaks fixed: the request span of `aster_forge_middleware`'s actix and
+    axum request-id middleware records the matched route pattern as `route` (`"unmatched"`
+    without one) instead of the raw `path`, which can carry tokens; `SmtpMailSender` and
+    `send_rendered` no longer log the recipient, sender or subject; config's runtime readers
+    (`read_positive_u64` and the others) no longer log the refused raw value. Renamed: utils'
+    temp-file cleanup `path` → `temp_path` / `temp_dir`, generated secrets' `path` →
+    `config_file`.
+  - Every error is logged as `error = &e as &dyn std::error::Error` (#307 R6), so all outputs
+    carry its cause chain: the JSON output adds `"<field>.sources": [..]`, nearest cause first,
+    and otherwise writes the object tracing-subscriber's `json()` writes; the text output, the
+    `log` output and the test capture render `<field>.sources=[..]` in the value. Only mail's
+    product deliver error, which is `Display`-only and may hold personal data, stays escaped
+    at debug level. To log with the chain, these generic errors are now bounded
+    `std::error::Error + 'static`: `aster_forge_mail::dispatch_mail_outbox`, `retry_mark_sent`
+    and `MailOutboxStore::dispatch_due`'s `E`; `aster_forge_events::EventSubscriptionSource::Error`,
+    `aster_forge_runtime::RuntimeLeaseStore::Error` and
+    `aster_forge_tasks::ScheduledTaskStore::Error` (also `Send + Sync`); and
+    `aster_forge_runtime::run_required_startup_phase`'s `E`. `aster_forge_alloc`'s
+    `jemalloc-stats` enables `tikv-jemalloc-ctl/use_std` for the same reason.
+  - `aster_forge_test::logs` and its `logs` feature are removed, with no alias: capture with
+    `aster_forge_logging::test_support::CapturedLogs::new()` (feature `test-support`, in
+    dev-dependencies). Its `text()` is one line per event, `LEVEL target span{..}: message
+    field=value`, with string fields unquoted; `events()` gives the structured fields.
+  - `aster_forge_config` loses its `logging` feature: config logs through `aster_forge_logging`
+    anyway, so `ValidatableConfig` for `LoggingConfig` is always implemented.
+  - `aster_forge_logging`'s own errors no longer echo input (#307 R2, R3):
+    `LoggingConfigError::Target { target }` → `InvalidTarget { position, problem:
+    ModulePathProblem }`, `RustLogError::Directive { directive }` → `InvalidDirective { position,
+    problem: DirectiveProblem }` (1-based positions), and `LoggingInitError::File`'s text is
+    "cannot open the log file", its path a field and the io error its source.
+  - Enforcement: `scripts/ci/check-logging-deps.py` (Rust CI, "Format and workspace policies")
+    refuses a direct `tracing`, `tracing-subscriber`, `log` or other `tracing-*` dependency
+    outside `aster_forge_logging` (dev-dependencies included), a logging output or
+    `test-support` selected outside dev-dependencies, `tracing/log-always` anywhere, and
+    `aster_forge_logging::__` in any other source; `clippy.toml` gains a Forge-local
+    `disallowed-macros` list of the `tracing` and `log` macros (not `tracing::event`, `span`
+    and `enabled`, which the facade expands to and clippy would flag at every caller); the
+    workspace denies `print_stdout`, `print_stderr` and `dbg_macro`.
+  - Product adoption: drop `logging` from `aster_forge_config`'s features (Cargo refuses an
+    unknown feature); replace `aster_forge_test::logs::CapturedLogs::default()` with
+    `aster_forge_logging::test_support::CapturedLogs::new()` and update text assertions to its
+    format (unquoted strings; `span{..}:` after the target); implement `std::error::Error` for
+    the error types passed to the APIs above. Forge's clippy configuration does not reach
+    products; the recommended shape, which `templates/aster-service-actix` now follows, is to
+    log only through `aster_forge_logging`'s macros and drop the product's own `tracing`
+    dependency, then adopt the same `disallowed-macros` entries and print lints (to be
+    distributed through aster-automation's shared clippy contract).
+
 - **One Redis unavailability check; Redis errors are typed sources with fixed text (breaking,
   #307)** — the only structured Redis classifier was private to `aster_forge_cache`, events and
   config flattened Redis errors to `String`, and several errors printed their source twice or
@@ -1163,20 +1221,71 @@ cutover: stop old instances before the new one migrates. (#139)
   Migration: match the new variants (or use `to_string()`, now safe to show) in
   `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`; a custom
   `MailSender` returns `MailDeliveryError::TimedOut` or `Smtp` instead of `Delivery(text)`.
-
-- **`DbErr::Conn` is `DbError::DatabaseConnection` (breaking, #288)** — `DbError::from` mapped
-  `sea_orm::DbErr::Conn` (connecting, or a connection the pool could not hand out: no statement
-  ran) to the non-retryable `DbError::DatabaseOperation`, while
-  `retry::is_retryable_sea_orm_error` already retried it. It is now
-  `DbError::DatabaseConnection`, for which `DbError::is_retryable()` is `true`, so both retry
-  levels agree; `transaction::begin` and `transaction::rollback` map it the same way. Code that
-  matched `DbError::DatabaseOperation` for a connection failure matches
-  `DbError::DatabaseConnection`.
-- **`DbErr::ConnectionAcquire` is `DbError::DatabaseConnection` (breaking, #288)** — the same
-  disagreement for a pool that timed out or was closed before handing out a connection:
-  `retry::is_retryable_sea_orm_error` retried it, `DbError::from` made it the non-retryable
-  `DbError::DatabaseOperation`. It is now `DbError::DatabaseConnection` (retryable), also from
-  `transaction::begin` and `transaction::rollback`.
+- **`DbErr::Conn` and `DbErr::ConnectionAcquire` are retryable connection failures (breaking,
+  #288)** — `DbError::from` mapped `sea_orm::DbErr::Conn` (connecting, or a connection the pool
+  could not hand out) and `DbErr::ConnectionAcquire` (the pool timed out or was closed) to a
+  non-retryable operation error, while the statement-level classifier retried them. No statement
+  ran, so both are now the connect stage (`DbError::Driver` at `DriverStage::Connect`, #305), for
+  which `DbError::is_retryable()` is `true`, also from `transaction::begin` and
+  `transaction::rollback`.
+- **`DbError` keeps the driver error inside a redacting `DriverError` (breaking, #305, #261)** —
+  `DbError` flattened the driver error to text in five `String` variants
+  (`DatabaseConnection`, `DatabaseOperation`, `DatabaseOperationClassified`,
+  `CommitOutcomeUnknown { message, kind }`, `NonRetryable`), so its `Display` and `Debug` printed
+  driver text (SQL fragments, the value a `MySQL` unique key rejected, connection details), the
+  13 store errors deriving `Debug` over it printed it too, and the chain ended there. A driver
+  failure is now `DbError::Driver(DriverError)` or `DbError::CommitOutcomeUnknown(DriverError)`.
+  `DriverError` holds the `sea_orm::DbErr` and the signals read from it: `stage()`
+  (`DriverStage::{Connect, Begin, Operation, Commit, Rollback, Close}`), `kind()`
+  (`database_error_kind`) and `code()` (`DriverCode::{SqlState, MySql, Sqlite, Io}`). Its
+  `Display` and `Debug` print only those, for example
+  `database operation failed (database error, mysql error 1062, unique constraint)`; `source()` is
+  `None`; `driver()` (and `into_driver()`) return the raw error and are documented "never log".
+  `DbError::from(DbErr)` is `Driver` at the operation stage. A store's inferred conflict (a key
+  taken, then its row gone) is `DbError::Inferred { kind, what }` with fixed text, replacing
+  `database_operation_classified(text, kind)`. The constructors `database_connection`,
+  `database_operation`, `database_operation_classified`, `commit_outcome_unknown` and
+  `non_retryable` are gone. Connection errors are no longer redacted by string replacement: no
+  driver text reaches `Display`, `Debug` or a log line. `DatabaseErrorKind` implements
+  `Display`. Products rewrite their `From<DbError>` by variant (Drive and Yggdrasil
+  `src/errors.rs`) and read classification through `is_retryable()`,
+  `database_error_kind()` and `commit_outcome_is_unknown()`, never the text.
+- **Typed database configuration refusals (breaking, #305)** — `DatabaseConfig::validate`,
+  `DatabaseConfigInput::{validate, resolve}` and `Database::open` returned
+  `DbError::NonRetryable(text)` for an empty URL, a base URL that cannot take the credentials and
+  a zero `pool_size`. They return `DbError::Config(DbConfigProblem::{EmptyUrl, BaseUrl,
+  ZeroPoolSize})`; `BaseUrl`'s source says why without echoing the URL. A second
+  `DbHandles::attach_reader` is `DbError::ReaderAlreadyAttached`.
+- **One retry API (breaking, #305)** — `with_sea_orm_retry`, `with_sea_orm_retry_timeout` and
+  `is_retryable_sea_orm_error` (over `DbErr`) disagreed with `with_retry` (over `DbError`) and are
+  removed, and so is `DbError::RetryExhausted`. `retry::with_retry(operation, &config,
+  attempt_timeout, attempt)` retries exactly what `DbError::is_retryable()` allows; an attempt
+  that runs past `attempt_timeout` is retried, and the last one ends in the typed
+  `DbError::Timeout { operation, attempt_timeout }` instead of `DbErr::Custom` text. The budget
+  spent returns the last attempt's error.
+- **Typed migration lock errors (breaking, #305)** — `with_migration_lock` returned `DbErr`,
+  with its refusals and `MySQL`'s lock timeout as `DbErr::Custom` text. It returns
+  `MigrationLockError`: `InvalidOptions(MigrationLockOptionsProblem::{NamespaceLength,
+  NamespaceContainsNul, MysqlTimeoutOutOfRange})`, `UnsupportedBackend { backend }`, `Timeout`
+  (another instance held the lock for the whole wait: `MySQL`'s `GET_LOCK`, or `SQLite`'s
+  `BEGIN IMMEDIATE` for the busy timeout), `NotHeld`, `UnexpectedResult { step }`,
+  `Database(DriverError)` and `Migration(DriverError)` (the callback's error). When the callback
+  and the `MySQL` lock release both fail, the callback's error is returned and the release error
+  logged (closing the session releases the lock) instead of one concatenated text.
+  `ForgeMigrationsError::{History, ForgeEntries, ProductMigrations}` wrap a `DriverError` and
+  `Lock` a `MigrationLockError`, and no variant repeats its source in `Display` any more, so a
+  product can say "another instance holds the migration lock"
+  (`ForgeMigrationsError::Lock(MigrationLockError::Timeout)`). The migration's own message (a
+  failed statement's error, a product migration's `DbErr`, a refused legacy import) is in neither
+  error's `Display` or `Debug`; `ForgeMigrationsError::operator_detail()` and
+  `MigrationLockError::operator_detail()` return the new shared
+  `aster_forge_utils::error::OperatorDetail<'_>` (one type for every startup error that has an
+  operator view; `OperatorDetail::new(&error).revealing(reveal)` builds it), whose `Display` renders
+  the whole chain with it, for the operator at startup only (console or startup log, never a
+  client response). The template prints it to stderr when its startup migrations fail and exits
+  non-zero. `LegacyImportError::Database`
+  wraps a `DriverError`; `From<LegacyImportError> for DbErr` still hands a failed statement's
+  driver error back to the migration.
 - **Runtime phases return typed errors instead of strings (breaking, #307)** — every startup and
   shutdown phase returned `Result<(), String>`, so each registration flattened its error with
   `to_string()` and the `source()` chain stopped at the phase. A phase now returns

@@ -307,7 +307,10 @@ where
                         }
                     }).await else { return Ok(()); };
                 if let Err(error) = result {
-                    tracing::warn!(%error, "failed to retry runtime config reload");
+                    aster_forge_logging::warn!(
+                        error = &error as &dyn std::error::Error,
+                        "failed to retry runtime config reload"
+                    );
                     retry.schedule(reconnect_policy);
                 } else {
                     retry = ConfigReloadRetry::default();
@@ -334,14 +337,16 @@ where
                         return Ok(());
                     };
                     if let Err(error) = result {
-                        tracing::warn!(
-                            error = %error,
+                        aster_forge_logging::warn!(
+                            error = &error as &dyn std::error::Error,
                             "failed to reconcile runtime config after subscription connected"
                         );
                         retry.schedule(reconnect_policy);
                     } else {
                         retry = ConfigReloadRetry::default();
-                        tracing::debug!("runtime config reconciled after subscription connected");
+                        aster_forge_logging::debug!(
+                            "runtime config reconciled after subscription connected"
+                        );
                     }
                 }
             }
@@ -453,7 +458,7 @@ where
                 changed_keys,
                 started,
             );
-            tracing::debug!("runtime config reloaded after remote notification");
+            aster_forge_logging::debug!("runtime config reloaded after remote notification");
         }
         Ok(
             decision @ (ConfigReloadDecision::IgnoredNamespace
@@ -469,8 +474,8 @@ where
                 changed_keys,
                 started,
             );
-            tracing::warn!(
-                error = %error,
+            aster_forge_logging::warn!(
+                error = error as &dyn std::error::Error,
                 "failed to reload runtime config after remote notification"
             );
         }
@@ -506,13 +511,16 @@ fn observe_config_sync_connection(
     match state {
         ConfigSyncConnectionState::Connected => {}
         ConfigSyncConnectionState::Recovered => {
-            tracing::info!(reconnect_attempt, "config reload subscription recovered");
+            aster_forge_logging::info!(reconnect_attempt, "config reload subscription recovered");
         }
         ConfigSyncConnectionState::Disconnected => {
-            tracing::warn!(reconnect_attempt, "config reload subscription disconnected");
+            aster_forge_logging::warn!(
+                reconnect_attempt,
+                "config reload subscription disconnected"
+            );
         }
         ConfigSyncConnectionState::Reconnecting => {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 reconnect_attempt,
                 backoff_ms = duration_millis_u64(backoff),
                 "waiting before config reload subscription reconnect"

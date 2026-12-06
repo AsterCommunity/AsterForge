@@ -342,6 +342,12 @@ URL 和未经 percent-encoding 的原始凭据，并通过 `url::Url::set_userna
 
 产品侧应在配置加载、API handler 或 service 边界映射成具体错误。不要把 `UtilsError` 直接作为产品 API error 类型。
 
+### 启动错误的运维视图：`error::OperatorDetail`
+
+`aster_forge_utils::error::OperatorDetail<'_>` 是所有启动错误共用的运维视图：会让服务起不来的错误类型（如 `aster_forge_db_migration::ForgeMigrationsError`、`MigrationLockError`）从 `operator_detail()` 返回它，它的 `Display` 写出整条错误链，并写出每一环在自己的 `Display`、`Debug`、`source()` 里藏起来的原文（失败 SQL 的驱动消息、旧表导入的拒绝原因、配置解析错误）。错误类型用 `OperatorDetail::new(&error).revealing(reveal)` 构造它：`reveal` 对某一环返回被藏起来的内部错误。`Debug` 只显示错误本身（已脱敏）的 `Debug`。
+
+**只给启动时的运维人员看（stderr 或启动日志）。绝不能返回给客户端、HTTP 响应、API 响应体或任何面向用户的地方：里面可能有 SQL、值和密钥。** 不要在各 crate 里再写一份同样的类型。
+
 ## 测试要求
 
 - 每个产品接入点覆盖非法输入。

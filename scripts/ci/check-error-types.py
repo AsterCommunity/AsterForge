@@ -112,20 +112,8 @@ SKIPPED_DIRS = frozenset({"tests", "benches", "examples", "fuzz", "test_support"
 # The plan item of #307 (or the issue) that removes each group is named above it. Never add an
 # entry: fix the code. Lower or delete an entry when its sites go; the check fails until you do.
 EXCEPTIONS: dict[str, int] = {
-    # aster_forge_logging (#300), new code that landed while this guard was in review: fix it
-    # rather than keep it (R2: LoggingInitError::File prints its io source; R3: the rejected
-    # config key and RUST_LOG directive are printed back).
-    "crates/aster_forge_logging/src/init.rs:LoggingInitError::File:R2": 1,
-    "crates/aster_forge_logging/src/config.rs:LoggingConfigError::Target:R3": 1,
-    "crates/aster_forge_logging/src/filter.rs:RustLogError::Directive:R3": 1,
     # R2, the source printed twice.
     # plan 4 (#305)
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Assembly:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::ForgeEntries:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::History:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Lock:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::ProductMigrations:R2": 1,
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError::Schema:R2": 1,
     # plan 5 (redis, cache, events)
     # plan 6 (the remaining crates, one PR per domain)
     "crates/aster_forge_cloud_files/windows/src/error.rs:WindowsCloudFilesError::Native:R2": 1,
@@ -137,11 +125,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_mail/src/config.rs:MailConfigError:R3": 1,
     # plan 4 (#305)
     "crates/aster_forge_db/src/interleave.rs:InterleaveError::TaskPanicked:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::CommitOutcomeUnknown:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::DatabaseConnection:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::DatabaseOperation:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::DatabaseOperationClassified:R3": 1,
-    "crates/aster_forge_db/src/lib.rs:DbError::NonRetryable:R3": 1,
     "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsAssemblyError::DuplicateEntry:R3": 1,
     "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsAssemblyError::InvalidEntryName:R3": 1,
     # plan 5 (redis, cache, events)
@@ -172,42 +155,14 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_xml/src/error.rs:XmlError::InvalidXml:R3": 1,
     # R4, Debug over a driver error or a secret.
     # plan 4 (#305)
-    "crates/aster_forge_db_migration/src/forge/mod.rs:ForgeMigrationsError:R4": 4,
-    "crates/aster_forge_db_migration/src/legacy/import.rs:LegacyImportError:R4": 1,
     # plan 5 (redis, cache, events)
     # plan 6 (the remaining crates, one PR per domain)
     "crates/aster_forge_external_auth/src/providers/oauth2.rs:OAuth2TokenResponse:R4": 1,
     "crates/aster_forge_external_auth/src/providers/qq.rs:QqTokenResponse:R4": 1,
-    # R6, errors logged through Display: plan 7 (logging), after plans 2 and 4.
-    "crates/aster_forge_alloc/src/lib.rs:stats:R6": 1,
-    "crates/aster_forge_cache/src/health.rs:check_cache_component:R6": 1,
-    "crates/aster_forge_config/src/generated_secrets.rs:sync_before_use:R6": 1,
-    "crates/aster_forge_config/src/notification/notifier.rs:ConfigNotification::recv:R6": 1,
-    "crates/aster_forge_config/src/notification/supervisor.rs:process_config_reload_message:R6": 1,
-    "crates/aster_forge_config/src/notification/supervisor.rs:run_config_reload_supervisor_inner:R6": 2,
-    "crates/aster_forge_db/src/retry.rs:with_retry:R6": 1,
-    "crates/aster_forge_db/src/retry.rs:with_sea_orm_retry:R6": 1,
-    "crates/aster_forge_db/src/retry.rs:with_sea_orm_retry_timeout:R6": 1,
-    "crates/aster_forge_events/src/redis_transport.rs:RedisEventSubscription::receive:R6": 1,
-    "crates/aster_forge_events/src/supervisor.rs:supervise_event_subscription:R6": 2,
-    # The product's own deliver error is only `Display` (logged at debug, escaped; #315).
-    "crates/aster_forge_mail/src/outbox.rs:dispatch_mail_outbox:R6": 2,
-    "crates/aster_forge_mail/src/sender.rs:MemoryMailSender::last_message:R6": 1,
-    "crates/aster_forge_mail/src/sender.rs:MemoryMailSender::messages:R6": 1,
-    "crates/aster_forge_metrics/src/instruments.rs:MetricHandle::diagnose:R6": 1,
-    "crates/aster_forge_metrics/src/shared.rs:sample_system_metrics:R6": 1,
-    "crates/aster_forge_middleware/src/actix/metrics_auth.rs:MetricsBasicAuth::authorize:R6": 1,
-    "crates/aster_forge_runtime/src/database.rs:check_database_component:R6": 1,
-    "crates/aster_forge_runtime/src/lease.rs:release_on_shutdown:R6": 1,
-    "crates/aster_forge_runtime/src/lease.rs:renew_until_exit:R6": 1,
-    "crates/aster_forge_runtime/src/lease.rs:run_runtime_lease_supervisor:R6": 2,
-    "crates/aster_forge_runtime/src/lifecycle.rs:RuntimeSignalTask::cancel_and_join:R6": 1,
-    "crates/aster_forge_runtime/src/startup.rs:run_required_startup_phase:R6": 1,
-    "crates/aster_forge_tasks/src/runtime.rs:drain_task_handles:R6": 1,
-    "crates/aster_forge_tasks/src/schedule.rs:run_scheduled_claim_renewal_loop:R6": 1,
-    "crates/aster_forge_tasks/src/schedule.rs:run_scheduled_periodic_iteration:R6": 5,
-    "crates/aster_forge_utils/src/fs.rs:cleanup_temp_dir:R6": 2,
-    "crates/aster_forge_utils/src/fs.rs:cleanup_temp_file:R6": 1,
+    # R6, errors logged through Display. Every Forge error is logged with its chain since #295
+    # L2; the product's own deliver error stays: its text is the product's and may hold personal
+    # data, so it is logged only at debug level, escaped (#315).
+    "crates/aster_forge_mail/src/outbox.rs:dispatch_mail_outbox:R6": 1,
     # R7, #[non_exhaustive] error enums: removed by the PR that rewrites each type (plans 2 to 6).
     "crates/aster_forge_audit/src/db_writer.rs:AuditRecordError:R7": 1,
     "crates/aster_forge_audit/src/store/mod.rs:AuditLogFieldProblem:R7": 1,

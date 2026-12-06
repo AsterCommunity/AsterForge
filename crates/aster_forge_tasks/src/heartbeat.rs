@@ -6,12 +6,12 @@
 
 use std::sync::Arc;
 
+use aster_forge_logging::Instrument;
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
-use tracing::{Instrument, instrument::WithSubscriber};
 
 use crate::{TaskCoreError, TaskLease, TaskLeaseGuard};
 
@@ -117,7 +117,7 @@ where
             .await;
         }
         .in_current_span()
-        .with_current_subscriber(),
+        .with_current_dispatch(),
     )
 }
 
@@ -140,7 +140,7 @@ where
             Ok(())
         }
         Ok(TaskHeartbeatOutcome::Lost) => {
-            tracing::info!(
+            aster_forge_logging::info!(
                 task_id = lease.task_id,
                 processing_token = lease.processing_token,
                 "background task lease lost; stopping outdated worker"
@@ -151,7 +151,7 @@ where
             Err(lease_guard.mark_cancel_requested().into())
         }
         Err(_error) => {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 task_id = lease.task_id,
                 processing_token = lease.processing_token,
                 error_kind = "heartbeat_store_error",
@@ -166,7 +166,7 @@ where
 pub async fn stop_task_heartbeat(stop_token: CancellationToken, heartbeat_handle: JoinHandle<()>) {
     stop_token.cancel();
     if let Err(_error) = heartbeat_handle.await {
-        tracing::warn!(
+        aster_forge_logging::warn!(
             error_kind = "join_error",
             "background task heartbeat worker stopped unexpectedly"
         );

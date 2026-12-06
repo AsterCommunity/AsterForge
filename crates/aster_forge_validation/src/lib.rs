@@ -109,9 +109,9 @@ impl std::fmt::Display for ValidationErrorKind {
 ///
 /// `Display` (and therefore `{error}`, `%error` and `to_string()`) and `Debug` never contain the
 /// value that was validated. The message is built only from the field label and fixed limits, so
-/// `tracing::warn!(error = %error)` is safe even when the input is personal data such as an email
-/// address or domain. Structured fields are available through [`Self::kind`] and
-/// [`Self::field`].
+/// `aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "..")` is safe even when
+/// the input is personal data such as an email address or domain. Structured fields are
+/// available through [`Self::kind`] and [`Self::field`].
 ///
 /// The raw input is carried only when attached explicitly with [`Self::with_input`] and is read
 /// only through [`Self::input`]. That accessor exists for UI and administration paths that must

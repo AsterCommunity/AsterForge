@@ -24,7 +24,7 @@ aster_forge_test = "=0.1.0-alpha.3"
 
 Default features: none.
 
-Available features: `containers`, `logs`, `mysql`, `postgres`, `process`, `redis`, `smtp`. Select features according to the integration documentation.
+Available features: `containers`, `mysql`, `postgres`, `process`, `redis`, `smtp`. Select features according to the integration documentation.
 
 ## Documentation
 

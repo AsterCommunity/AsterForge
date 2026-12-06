@@ -975,7 +975,7 @@ fn a_failed_directory_sync_before_reading_only_warns() {
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\n").unwrap();
     ensure_generated_secrets(&path, &[mfa(&fixed("written"))], no_env).unwrap();
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let report = logs
         .capture(|| {
             ensure_with_pauses(

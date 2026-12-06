@@ -35,7 +35,10 @@ fn the_logging_rules_are_invalid_values() {
     bad_target
         .targets
         .insert("not a target".to_owned(), LevelFilter::Debug);
-    assert!(message(&bad_target).contains("`not a target`"));
+    // The key is named by its position, never echoed (#307 R3).
+    let refused = message(&bad_target);
+    assert!(refused.contains("logging.targets key 1"), "{refused}");
+    assert!(!refused.contains("not a target"), "{refused}");
 
     let kept_without_rotation = LoggingConfig {
         outputs: vec![OutputConfig::File {

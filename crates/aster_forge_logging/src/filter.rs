@@ -8,7 +8,7 @@ use std::ffi::OsString;
 
 use tracing_subscriber::filter::Targets;
 
-use crate::config::is_module_path;
+use crate::config::{ModulePathProblem, check_module_path};
 use crate::{LevelFilter, LoggingConfig};
 
 /// `RUST_LOG` is set but is not a `level` / `target=level` list. Logging refuses to start.
@@ -17,15 +17,30 @@ pub enum RustLogError {
     /// The value is not valid Unicode.
     #[error("RUST_LOG is not valid Unicode")]
     NotUnicode,
-    /// A comma-separated directive is neither a level nor `target=level`.
+    /// A comma-separated directive is neither a level nor `target=level`. The directive itself is
+    /// not repeated: the position names it.
     #[error(
-        "RUST_LOG directive `{directive}` is not `level` or `target=level` (a module path and \
-         one of off, error, warn, info, debug, trace); span and field directives are not supported"
+        "RUST_LOG directive {position} (1-based, empty directives counted) {problem}; use `level` \
+         or `target=level` (a module path and one of off, error, warn, info, debug, trace); span \
+         and field directives are not supported"
     )]
-    Directive {
-        /// The directive as written.
-        directive: String,
+    InvalidDirective {
+        /// The directive's 1-based position in the comma-separated list.
+        position: usize,
+        /// What is wrong with it.
+        problem: DirectiveProblem,
     },
+}
+
+/// Why a `RUST_LOG` directive was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DirectiveProblem {
+    /// The level, bare or after `=`, is not one of off, error, warn, info, debug, trace.
+    #[error("has an unknown level")]
+    UnknownLevel,
+    /// The part before `=` is not a module path.
+    #[error("has a target that {0}")]
+    Target(ModulePathProblem),
 }
 
 /// A resolved filter: the level for unlisted targets (none means off) and per-target levels.
@@ -54,18 +69,22 @@ impl Filter {
             default: None,
             targets: Vec::new(),
         };
-        for directive in value.split(',').map(str::trim).filter(|d| !d.is_empty()) {
-            let invalid = || RustLogError::Directive {
-                directive: directive.to_owned(),
+        for (index, directive) in value.split(',').map(str::trim).enumerate() {
+            if directive.is_empty() {
+                continue;
+            }
+            let invalid = |problem| RustLogError::InvalidDirective {
+                position: index + 1,
+                problem,
             };
+            let unknown_level = |_| invalid(DirectiveProblem::UnknownLevel);
             match directive.split_once('=') {
-                None => filter.default = Some(directive.parse().map_err(|_| invalid())?),
+                None => filter.default = Some(directive.parse().map_err(unknown_level)?),
                 Some((target, level)) => {
                     let (target, level) = (target.trim(), level.trim());
-                    if !is_module_path(target) {
-                        return Err(invalid());
-                    }
-                    let level = level.parse().map_err(|_| invalid())?;
+                    check_module_path(target)
+                        .map_err(|problem| invalid(DirectiveProblem::Target(problem)))?;
+                    let level = level.parse().map_err(unknown_level)?;
                     filter.targets.push((target.to_owned(), level));
                 }
             }

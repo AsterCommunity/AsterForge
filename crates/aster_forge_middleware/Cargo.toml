@@ -77,6 +77,7 @@ features = ["actix", "axum", "metrics", "metrics-auth"]
 actix-web = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 cookie = { workspace = true, optional = true }
+aster_forge_logging.workspace = true
 aster_forge_metrics = { workspace = true, optional = true }
 # Only password hashing: no JWT, so no backend to choose or forward.
 aster_forge_auth = { workspace = true, optional = true, features = ["password"] }
@@ -90,7 +91,6 @@ governor.workspace = true
 rand.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
 uuid.workspace = true
 http.workspace = true
 http-body = { workspace = true, optional = true }
@@ -105,6 +105,7 @@ metrics-auth = ["actix", "dep:aster_forge_metrics", "dep:aster_forge_auth"]
 [dev-dependencies]
 # The parity test runs the same limit on the cache's memory GCRA.
 aster_forge_cache = { workspace = true, features = ["memory"] }
+aster_forge_logging = { workspace = true, features = ["test-support"] }
 # `serde`: tests load the trusted proxy list the way a product's configuration does.
 aster_forge_utils = { workspace = true, features = ["serde", "test-support"] }
 aster_forge_auth = { workspace = true, features = ["password"] }
@@ -120,7 +121,6 @@ serde_json.workspace = true
 tokio.workspace = true
 tokio-rustls = { workspace = true, features = ["aws_lc_rs"] }
 tower = { workspace = true, features = ["util"] }
-tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [lints]
 workspace = true

@@ -20,6 +20,7 @@
 pub mod avatar;
 pub mod backoff;
 pub mod bool_like;
+pub mod error;
 pub mod fs;
 pub mod html;
 pub mod http_range;

@@ -1,6 +1,7 @@
 //! Store tests on `SQLite`, over the table the domain's migrations create. The startup contract,
-//! the facade and the driver-dependent scenarios (row locks, lock waits) run on every backend in
-//! `tests/runtime_lease_table.rs`.
+//! the facade and the pause-point interleavings run on every backend in
+//! `tests/runtime_lease_table.rs`; the driver-dependent races there (row locks, lock waits) run on
+//! `PostgreSQL` and `MySQL` only, with `database-container-tests`.
 
 use std::time::Duration;
 
@@ -13,7 +14,9 @@ use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_produc
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use super::{Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError};
-use crate::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseStore};
+use crate::{
+    RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseOwner, RuntimeLeaseStore,
+};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::ManualClock;
 
@@ -29,7 +32,9 @@ impl MigratorTrait for NoProduct {
 }
 
 /// A store and the clock set on the `ForgeReady` it was connected from. Every lease write reads
-/// the clock, so a test sets it to the time the write happens at.
+/// the clock, so a test sets it to the time the write happens at; clones share the store's pool
+/// and the clock.
+#[derive(Clone)]
 struct Leases {
     store: RuntimeLeaseDbStore,
     clock: ManualClock,
@@ -262,56 +267,54 @@ async fn every_takeover_increments_the_generation_and_renewal_never_does() {
     );
 }
 
+/// Two reacquisitions by the holder both read generation 1 before either writes (pinned at
+/// `runtime_lease_acquire.after_read`) and are released together. `owner_or_expired` holds for
+/// both, so only the generation compare-and-set separates them: exactly one lands on generation
+/// 2, the other stands by with generation 2 as the holder's, and generation 2 is stored. The
+/// scripted orders, also against renewal and release, run on every backend in
+/// `tests/runtime_lease_table/interleavings.rs`.
 #[tokio::test]
-async fn concurrent_takeover_and_stale_renewal_never_both_succeed() {
-    for _ in 0..20 {
-        let store = sqlite_store().await;
-        let now = start();
-        acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
-        let leader_a = fence("node-a", 1);
-        let (renewed, takeover) = tokio::join!(
-            store.renew(&leader_a, now, now + chrono::Duration::seconds(30)),
-            acquire(&store, "node-b", now, 30),
-        );
-        match (renewed.expect("renew"), takeover) {
-            (true, RuntimeLeaseAcquire::Standby { .. }) => {
-                assert_eq!(stored_generation(&store).await, 1);
-            }
-            (false, RuntimeLeaseAcquire::Acquired { generation: 2 }) => {
-                assert_eq!(stored_generation(&store).await, 2);
-            }
-            other => panic!("renewal and takeover must exclude each other: {other:?}"),
-        }
-    }
-}
+async fn reacquisitions_by_the_same_owner_reading_one_generation_have_exactly_one_winner() {
+    use aster_forge_db::interleave::Scenario;
 
-#[tokio::test]
-async fn concurrent_reacquisitions_by_the_same_owner_have_exactly_one_winner() {
-    // Same owner on both sides, so `owner_or_expired` holds for every
-    // contender and only the generation compare-and-set separates them.
-    // A contender reading after another won reacquires with the next
-    // generation; no two contenders may get the same one.
-    for _ in 0..20 {
-        let store = sqlite_store().await;
-        let now = start();
-        acquire(&store, "node-a", now, 30).await;
-        let node_a = owner("node-a");
-        let contenders = (0..8).map(|_| store.try_acquire(&node_a, now, 30));
-        let results = futures::future::join_all(contenders).await;
-        let winners: Vec<i64> = results
-            .into_iter()
-            .filter_map(|result| match result.expect("acquire") {
-                RuntimeLeaseAcquire::Acquired { generation } => Some(generation),
-                RuntimeLeaseAcquire::Standby { .. } => None,
-            })
-            .collect();
-        let mut winners = winners;
-        winners.sort_unstable();
-        let expected: Vec<i64> = (2..).take(winners.len()).collect();
-        assert_eq!(winners.first(), Some(&2), "at least one contender wins");
-        assert_eq!(winners, expected, "no generation is handed out twice");
-        assert_eq!(Some(&stored_generation(&store).await), winners.last());
+    let store = sqlite_store().await;
+    let now = start();
+    acquire(&store, "node-a", now, 30).await;
+    let scenario = Scenario::new();
+    let after_read = scenario
+        .arm("runtime_lease_acquire.after_read")
+        .expect("arm");
+    let mut tasks = Vec::new();
+    let mut paused = Vec::new();
+    for label in ["first", "second"] {
+        let claimant = store.clone();
+        tasks.push(scenario.spawn(label, async move {
+            claimant.try_acquire(&owner("node-a"), now, 30).await
+        }));
+        paused.push(after_read.reached().await.expect("read generation 1"));
     }
+    for hit in paused {
+        hit.release();
+    }
+    let mut outcomes = Vec::new();
+    for task in tasks {
+        outcomes.push(task.join().await.expect("claimant task").expect("acquire"));
+    }
+    outcomes.sort_by_key(|outcome| matches!(outcome, RuntimeLeaseAcquire::Standby { .. }));
+    assert_eq!(
+        outcomes,
+        [
+            RuntimeLeaseAcquire::Acquired { generation: 2 },
+            RuntimeLeaseAcquire::Standby {
+                owner: Some(RuntimeLeaseOwner {
+                    owner_id: owner("node-a").to_string(),
+                    generation: 2,
+                    expires_at: now + chrono::Duration::seconds(30),
+                }),
+            },
+        ]
+    );
+    assert_eq!(stored_generation(&store).await, 2);
 }
 
 #[tokio::test]
@@ -658,26 +661,25 @@ async fn writes_are_dated_by_the_store_clock_and_refuse_an_unstorable_reading() 
 #[test]
 fn database_errors_are_sources_not_display_text() {
     use std::error::Error as _;
-    let store = RuntimeLeaseStoreError::from(aster_forge_db::DbError::database_operation(
-        "driver says no",
+    let store = RuntimeLeaseStoreError::from(aster_forge_db::DbError::from(
+        sea_orm::DbErr::Custom("driver says no".to_owned()),
     ));
     assert_eq!(
         store.to_string(),
         "the runtime lease database operation failed"
     );
     assert!(matches!(store, RuntimeLeaseStoreError::Database(_)));
-    assert!(
-        store
-            .source()
-            .is_some_and(|source| source.to_string().contains("driver says no"))
-    );
+    // The driver text stays inside the `DriverError`: not in `Debug`, nor in any source (#261).
+    assert!(store.source().is_some());
+    let shown = rendered(&store);
+    assert!(!shown.contains("driver says no"), "{shown}");
     assert!(
         RuntimeLeaseStoreError::GenerationExhausted
             .source()
             .is_none()
     );
-    let fence = RuntimeLeaseFenceError::from(aster_forge_db::DbError::database_operation(
-        "driver says no",
+    let fence = RuntimeLeaseFenceError::from(aster_forge_db::DbError::from(
+        sea_orm::DbErr::Custom("driver says no".to_owned()),
     ));
     assert_eq!(
         fence.to_string(),
@@ -685,9 +687,19 @@ fn database_errors_are_sources_not_display_text() {
     );
     assert!(!fence.is_superseded());
     assert!(matches!(fence, RuntimeLeaseFenceError::Database(_)));
-    assert!(
-        fence
-            .source()
-            .is_some_and(|source| source.to_string().contains("driver says no"))
-    );
+    assert!(fence.source().is_some());
+    let shown = rendered(&fence);
+    assert!(!shown.contains("driver says no"), "{shown}");
+}
+
+/// Everything the error prints: its `Debug` and the `Display` of every error in its chain.
+fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut shown = format!("{error:?}");
+    let mut next = Some(error);
+    while let Some(error) = next {
+        shown.push('\n');
+        shown.push_str(&error.to_string());
+        next = error.source();
+    }
+    shown
 }

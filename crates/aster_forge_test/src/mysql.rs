@@ -283,6 +283,10 @@ impl MysqlTestContainer {
     /// `start` made its owner), so the next run retries it, and the failure is reported on
     /// stderr. A transient failure is cleaned up on a later run; a name `MySQL` can never drop
     /// costs one failed `DROP` per run and nothing more.
+    #[expect(
+        clippy::print_stderr,
+        reason = "test support runs without a logging subscriber; a stale database it keeps is reported on the test's stderr"
+    )]
     async fn cleanup_databases(&self, names: &[String]) {
         if names.is_empty() {
             return;

@@ -70,8 +70,9 @@ pub enum LoggingInitError {
     /// `RUST_LOG` is set but invalid.
     #[error(transparent)]
     RustLog(#[from] RustLogError),
-    /// A file output cannot be created or opened.
-    #[error("cannot open log file `{}`: {source}", path.display())]
+    /// A file output cannot be created or opened. A section has at most one file output, so the
+    /// text needs no path; the `path` field and the source say which and why.
+    #[error("cannot open the log file")]
     File {
         /// The configured path.
         path: PathBuf,
