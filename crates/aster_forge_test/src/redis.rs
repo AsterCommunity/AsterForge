@@ -10,7 +10,7 @@ use aster_forge_utils::url::url_with_credentials;
 use std::net::TcpListener;
 use std::time::Duration;
 use testcontainers::core::{ContainerAsync, IntoContainerPort};
-use testcontainers::{GenericImage, ImageExt, ReuseDirective, runners::AsyncRunner};
+use testcontainers::{GenericImage, ImageExt, runners::AsyncRunner};
 
 /// Handle to the suite's shared Redis container.
 pub struct RedisTestContainer {
@@ -79,6 +79,7 @@ impl RedisTestContainer {
     /// Panics when shared state, port reservation, container startup, endpoint construction, or
     /// Redis readiness fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
+        crate::reap::reap_orphaned_containers(suite).await;
         // Keep the host port fixed across stop/start. Docker assigns a new ephemeral port to a
         // container whose mapping leaves HostPort empty, stranding already-running processes on
         // the old Redis endpoint after a restart.
@@ -93,10 +94,9 @@ impl RedisTestContainer {
             .expect("resolve Redis test host port")
             .port();
 
-        let container = GenericImage::new("redis", "7-alpine")
+        let container = suite
+            .reusable_container(GenericImage::new("redis", "7-alpine"), "redis-fixed")
             .with_mapped_port(host_port, IntoContainerPort::tcp(6379))
-            .with_container_name(suite.container_name("redis-fixed"))
-            .with_reuse(ReuseDirective::Always)
             .start()
             .await
             .expect("failed to start Redis test container");

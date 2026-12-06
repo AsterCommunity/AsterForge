@@ -2087,6 +2087,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **Test containers of a deleted checkout are removed (breaking for `aster_forge_test`, #298)**
+  — every reusable suite container now records its checkout directory and suite in the
+  `com.astercosm.forge.test.checkout` and `com.astercosm.forge.test.suite` labels, and each
+  shared container's `start` first removes, with their anonymous volumes, the labelled
+  `aster-test-*` containers whose checkout no longer exists (one Docker list call; containers
+  without the label, checkouts that exist or can't be checked are never touched; concurrent
+  suites treat an already removed container as removed). Deleted worktrees used to leave their
+  containers running until the Docker VM ran out of memory (#288). New:
+  `TestContainerSuite::reusable_container` (name, reuse and labels for a product's own image),
+  `TestContainerSuite::checkout` and `reap::reap_orphaned_containers`. Migration: remove the
+  unlabelled containers of older versions once with the command in the `aster_forge_test`
+  documentation; until then `start` panics in a checkout that still has one, naming it, because
+  its labelled replacement needs the same name.
 - **Scheduled tasks are identified by a validated `ScheduledTaskKey` with an unambiguous id
   (breaking, #223)** — the persisted id was `format!("{namespace}:{task_name}")` over two
   unchecked strings, so `("a:b", "c")` and `("a", "b:c")` shared one row, and an over-long

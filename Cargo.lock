@@ -1110,6 +1110,7 @@ dependencies = [
 name = "aster_forge_test"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "aster_forge_db",
  "aster_forge_http",
  "aster_forge_utils",
  "fs2",

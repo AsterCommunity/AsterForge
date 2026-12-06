@@ -1,8 +1,11 @@
 //! Test-suite identity shared by container helpers.
 
+use crate::reap::{CHECKOUT_LABEL, SUITE_LABEL};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use testcontainers::ReuseDirective;
+use testcontainers::core::{ContainerRequest, Image, ImageExt};
 
 /// Identity of a test suite that owns shared containers.
 ///
@@ -10,6 +13,9 @@ use std::sync::OnceLock;
 /// working directory isolates parallel checkouts of the same product on one machine. Cargo runs
 /// test binaries with the package directory as working directory, so each checkout gets its own
 /// instance id without any compile-time env tricks.
+///
+/// Every reusable container also records that directory and the suite name in Docker labels, so
+/// [`crate::reap::reap_orphaned_containers`] can remove the containers of a deleted checkout.
 #[derive(Debug, Clone)]
 pub struct TestContainerSuite {
     name: String,
@@ -66,7 +72,7 @@ impl TestContainerSuite {
         Self {
             name: name.to_string(),
             state_dir,
-            instance: instance_id().to_string(),
+            instance: checkout().instance.clone(),
             #[cfg(unix)]
             directory,
         }
@@ -87,7 +93,65 @@ impl TestContainerSuite {
     /// Returns the shared container name for a service.
     #[must_use]
     pub fn container_name(&self, service: &str) -> String {
-        format!("aster-test-{}-{}-{service}", self.name, self.instance)
+        format!(
+            "{}{}-{}-{service}",
+            crate::reap::CONTAINER_NAME_PREFIX,
+            self.name,
+            self.instance
+        )
+    }
+
+    /// Returns the checkout directory this process's containers belong to: the working
+    /// directory the test binary started in.
+    #[must_use]
+    pub fn checkout(&self) -> &Path {
+        &checkout().path
+    }
+
+    pub(crate) fn instance(&self) -> &str {
+        &self.instance
+    }
+
+    /// Labels recording which checkout and suite a reusable container belongs to.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the checkout path is not valid UTF-8: a lossy label could name a different
+    /// path, and the reaper would then remove a live checkout's container.
+    fn container_labels(&self) -> [(&'static str, String); 2] {
+        let checkout = self.checkout();
+        let checkout = checkout.to_str().unwrap_or_else(|| {
+            panic!(
+                "test container checkout path {} is not valid UTF-8, so it cannot be recorded in \
+                 the {CHECKOUT_LABEL} Docker label; run the tests from a UTF-8 path",
+                checkout.display()
+            )
+        });
+        [
+            (CHECKOUT_LABEL, checkout.to_owned()),
+            (SUITE_LABEL, self.name.clone()),
+        ]
+    }
+
+    /// Turns `image` into the suite's reusable container request for `service`: named
+    /// [`Self::container_name`], reused across runs, and labelled with this checkout and suite
+    /// so [`crate::reap::reap_orphaned_containers`] removes it once the checkout is deleted.
+    ///
+    /// Products that run their own images use this instead of naming containers by hand.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the checkout path is not valid UTF-8.
+    pub fn reusable_container<I: Image>(
+        &self,
+        image: impl Into<ContainerRequest<I>>,
+        service: &str,
+    ) -> ContainerRequest<I> {
+        image
+            .into()
+            .with_container_name(self.container_name(service))
+            .with_reuse(ReuseDirective::Always)
+            .with_labels(self.container_labels())
     }
 
     pub(crate) fn lock_path(&self, service: &str) -> PathBuf {
@@ -115,14 +179,27 @@ impl TestContainerSuite {
     }
 }
 
-fn instance_id() -> &'static str {
-    static INSTANCE: OnceLock<String> = OnceLock::new();
-    INSTANCE.get_or_init(|| {
+/// The checkout directory of this process and its instance id.
+struct Checkout {
+    path: PathBuf,
+    instance: String,
+}
+
+fn checkout() -> &'static Checkout {
+    static CHECKOUT: OnceLock<Checkout> = OnceLock::new();
+    CHECKOUT.get_or_init(|| {
+        let path = std::env::current_dir().unwrap_or_else(|error| {
+            panic!(
+                "test container suites identify the checkout by the working directory, which \
+                 cannot be read: {error}"
+            )
+        });
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .hash(&mut hasher);
-        format!("{:016x}", hasher.finish())
+        path.hash(&mut hasher);
+        Checkout {
+            instance: format!("{:016x}", hasher.finish()),
+            path,
+        }
     })
 }
 
@@ -154,6 +231,7 @@ mod tests {
         let container = suite.container_name("redis");
         assert!(container.starts_with("aster-test-forge-test-"));
         assert!(container.ends_with("-redis"));
+        assert!(container.contains(&format!("-{}-", suite.instance())));
         assert_ne!(suite.lock_path("redis"), suite.state_path("redis"));
         assert_ne!(
             suite.fixture_lock_path("database-template"),
@@ -167,5 +245,35 @@ mod tests {
                 .to_string_lossy()
                 .contains(&suite.instance)
         );
+    }
+
+    #[test]
+    fn suite_checkout_is_the_absolute_working_directory() {
+        let suite = TestContainerSuite::new("forge-test-checkout");
+        assert_eq!(suite.checkout(), std::env::current_dir().unwrap());
+        assert!(suite.checkout().is_absolute());
+    }
+
+    #[test]
+    fn reusable_container_records_the_checkout_and_suite_labels() {
+        use crate::reap::{CHECKOUT_LABEL, SUITE_LABEL};
+        use testcontainers::GenericImage;
+
+        let suite = TestContainerSuite::new("forge-test-labels");
+        let request = suite.reusable_container(GenericImage::new("redis", "7-alpine"), "redis");
+        let labels = request.labels();
+        assert_eq!(
+            labels.get(CHECKOUT_LABEL).map(String::as_str),
+            suite.checkout().to_str()
+        );
+        assert_eq!(
+            labels.get(SUITE_LABEL).map(String::as_str),
+            Some("forge-test-labels")
+        );
+        assert_eq!(
+            request.container_name().as_deref(),
+            Some(suite.container_name("redis").as_str())
+        );
+        assert_eq!(request.reuse(), testcontainers::ReuseDirective::Always);
     }
 }
