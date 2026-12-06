@@ -468,9 +468,15 @@ fn batch_errors_show_no_values_or_driver_text() {
         ))),
         unconfirmed: Vec::new(),
     };
-    let source = std::error::Error::source(&failure).expect("the store error");
-    let driver = std::error::Error::source(source).expect("the driver error");
-    assert!(driver.to_string().contains("alice-secret"));
+    // The driver text stays inside the `DriverError`: no `Debug` or source prints it (#305); only
+    // the never-log accessor returns it.
+    let shown = rendered(&failure);
+    assert!(!shown.contains("alice-secret"), "{shown}");
+    let AuditLogStoreError::Database(aster_forge_db::DbError::Driver(driver)) = &failure.error
+    else {
+        panic!("expected a driver error");
+    };
+    assert!(driver.driver().to_string().contains("alice-secret"));
 }
 
 /// Everything the error prints: its `Debug` and the `Display` of every error in its chain.

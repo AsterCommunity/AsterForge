@@ -644,10 +644,19 @@ mod tests {
         let WriteFailureCause::Persistence(cause) = failure.cause else {
             panic!("the original failure stays reachable");
         };
-        // The store error's own text hides the driver's; the driver error is its source.
+        // The store error's own text hides the driver's, and so does its source (#305): only the
+        // never-log accessor returns the driver text.
         assert_eq!(cause.to_string(), "the audit log database operation failed");
-        let source = std::error::Error::source(&*cause).expect("driver error as source");
-        assert!(source.to_string().contains("alice-secret"), "{source}");
+        let source = std::error::Error::source(&*cause).expect("the DbError as source");
+        assert!(!source.to_string().contains("alice-secret"), "{source}");
+        assert!(
+            !format!("{source:?}").contains("alice-secret"),
+            "{source:?}"
+        );
+        let AuditLogStoreError::Database(DbError::Driver(driver)) = &*cause else {
+            panic!("expected a driver error");
+        };
+        assert!(driver.driver().to_string().contains("alice-secret"));
     }
 
     /// Validation errors name the field and the rule, never the value: each over-limit field in
