@@ -113,7 +113,16 @@ fn a_failed_startup_migration_reports_its_cause_to_the_operator() {
     let mut stderr = Vec::new();
     {{crate_name}}::db::runtime::report_migration_failure(&error, &mut stderr);
     let printed = String::from_utf8(stderr).expect("utf-8");
-    assert!(printed.starts_with("startup migrations failed: "), "{printed}");
-    assert!(printed.contains("legacy rows collide on key (email)"), "{printed}");
-    assert!(!format!("{error} {error:?}").contains("collide"), "{error:?}");
+    assert!(
+        printed.starts_with("startup migrations failed: "),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("legacy rows collide on key (email)"),
+        "{printed}"
+    );
+    assert!(
+        !format!("{error} {error:?}").contains("collide"),
+        "{error:?}"
+    );
 }
