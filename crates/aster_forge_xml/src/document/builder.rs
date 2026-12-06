@@ -1,0 +1,455 @@
+//! The single-pass builder that turns parser events into the document arena.
+
+use std::borrow::Cow;
+
+use aster_forge_utils::numbers::{usize_to_u32, usize_to_u64};
+use quick_xml::Reader;
+use quick_xml::XmlVersion;
+use quick_xml::escape::unescape;
+use quick_xml::events::{BytesStart, Event};
+
+use crate::syntax::{
+    map_quick_xml_error_at, split_qualified_name, validate_namespace_binding,
+    validate_qualified_name,
+};
+use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
+
+use super::{
+    ArenaNode, ArenaView, AttributeData, ElementData, NamespaceBinding, NamespaceScope, NodeId,
+    NodeKind, ScopeId, SourceSpan, ValueRef,
+};
+
+pub(super) struct DocumentBuilder<'a> {
+    source: &'a [u8],
+    options: &'a ParseOptions,
+    pub(super) nodes: Vec<ArenaNode>,
+    pub(super) attributes: Vec<AttributeData>,
+    pub(super) namespace_scopes: Vec<NamespaceScope>,
+    pub(super) namespace_bindings: Vec<NamespaceBinding>,
+    pub(super) owned_values: Vec<Box<str>>,
+    open: Vec<NodeId>,
+    pub(super) root: Option<NodeId>,
+    root_complete: bool,
+    element_count: usize,
+    text_bytes: usize,
+    event_count: usize,
+}
+
+impl<'a> DocumentBuilder<'a> {
+    pub(super) fn new(source: &'a [u8], options: &'a ParseOptions) -> Self {
+        Self {
+            source,
+            options,
+            nodes: Vec::new(),
+            attributes: Vec::new(),
+            namespace_scopes: Vec::new(),
+            namespace_bindings: Vec::new(),
+            owned_values: Vec::new(),
+            open: Vec::new(),
+            root: None,
+            root_complete: false,
+            element_count: 0,
+            text_bytes: 0,
+            event_count: 0,
+        }
+    }
+
+    pub(super) fn parse(&mut self) -> Result<(), XmlError> {
+        let mut reader = Reader::from_reader(self.source);
+        reader.config_mut().trim_text(false);
+        reader.config_mut().check_end_names = true;
+        loop {
+            let event_start = reader.buffer_position();
+            let event = reader.read_event().map_err(|error| {
+                let error_position =
+                    usize::try_from(reader.error_position()).unwrap_or(self.source.len());
+                map_quick_xml_error_at(
+                    error,
+                    error_position,
+                    self.source,
+                    self.options.safety.reject_doctype,
+                )
+            })?;
+            let event_end = reader.buffer_position();
+            if !matches!(event, Event::Eof) {
+                self.count_event()?;
+            }
+            match event {
+                Event::Start(start) => {
+                    self.start_element(&reader, &start, event_start, event_end)?;
+                }
+                Event::Empty(start) => {
+                    self.empty_element(&reader, &start, event_start, event_end)?;
+                }
+                Event::End(_) => self.end_element(event_end)?,
+                Event::Text(text) => {
+                    let raw = text.as_ref();
+                    let value = unescape(raw)
+                        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
+                    self.text_node(value, false)?;
+                }
+                Event::CData(text) => self.text_node(Cow::Borrowed(text.as_ref()), true)?,
+                Event::Comment(comment) => {
+                    let value = self.source_value(comment.as_ref())?;
+                    self.push_content(NodeKind::Comment(value))?;
+                }
+                Event::PI(pi) => {
+                    let target = self.source_value(pi.target())?;
+                    let content = pi
+                        .content()
+                        .trim_start_matches(|character: char| character.is_ascii_whitespace());
+                    let content = (!content.is_empty())
+                        .then(|| self.source_value(content))
+                        .transpose()?;
+                    self.push_content(NodeKind::ProcessingInstruction { target, content })?;
+                }
+                Event::GeneralRef(reference) => {
+                    let value = if let Some(character) = reference
+                        .resolve_char_ref()
+                        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?
+                    {
+                        Cow::Owned(character.to_string())
+                    } else {
+                        Cow::Owned(
+                            match reference.as_ref() {
+                                "amp" => "&",
+                                "lt" => "<",
+                                "gt" => ">",
+                                "apos" => "'",
+                                "quot" => "\"",
+                                _ => return Err(XmlSafetyError::ExternalEntity.into()),
+                            }
+                            .to_owned(),
+                        )
+                    };
+                    self.text_node(value, false)?;
+                }
+                Event::Decl(_) => {
+                    if self.root.is_some() || !self.open.is_empty() || self.root_complete {
+                        return Err(XmlSafetyError::Malformed.into());
+                    }
+                }
+                Event::DocType(_) => {
+                    if self.options.safety.reject_doctype {
+                        return Err(XmlSafetyError::ExternalEntity.into());
+                    }
+                    if self.root.is_some() || !self.open.is_empty() || self.root_complete {
+                        return Err(XmlSafetyError::Malformed.into());
+                    }
+                }
+                Event::Eof => {
+                    if !self.open.is_empty() || !self.root_complete {
+                        return Err(XmlSafetyError::Malformed.into());
+                    }
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    fn start_element(
+        &mut self,
+        reader: &Reader<&[u8]>,
+        start: &BytesStart<'a>,
+        source_start: u64,
+        source_end: u64,
+    ) -> Result<(), XmlError> {
+        self.check_element()?;
+        let id = self.build_element(reader, start, source_start, source_end)?;
+        self.open.push(id);
+        Ok(())
+    }
+
+    fn empty_element(
+        &mut self,
+        reader: &Reader<&[u8]>,
+        start: &BytesStart<'a>,
+        source_start: u64,
+        source_end: u64,
+    ) -> Result<(), XmlError> {
+        self.check_element()?;
+        self.build_element(reader, start, source_start, source_end)?;
+        if self.open.is_empty() {
+            self.root_complete = true;
+        }
+        Ok(())
+    }
+
+    fn end_element(&mut self, source_end: u64) -> Result<(), XmlError> {
+        let id = self.open.pop().ok_or(XmlSafetyError::Malformed)?;
+        let NodeKind::Element(element) = &mut self.nodes[id.index()].kind else {
+            return Err(XmlSafetyError::Malformed.into());
+        };
+        element.source.end = source_end;
+        if self.open.is_empty() {
+            self.root_complete = true;
+        }
+        Ok(())
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Element construction keeps namespace scopes, attributes, source spans, and arena links atomic."
+    )]
+    fn build_element(
+        &mut self,
+        _reader: &Reader<&[u8]>,
+        start: &BytesStart<'a>,
+        source_start: u64,
+        source_end: u64,
+    ) -> Result<NodeId, XmlError> {
+        if self.open.is_empty() && self.root_complete {
+            return Err(XmlSafetyError::Malformed.into());
+        }
+        let start_name = start.name();
+        let qualified_name = start_name.as_ref();
+        let (prefix, _) = validate_qualified_name(qualified_name)?;
+        let parent_scope = self.open.last().and_then(|id| {
+            let NodeKind::Element(element) = &self.nodes[id.index()].kind else {
+                return None;
+            };
+            element.namespace_scope
+        });
+        let binding_start = arena_len(self.namespace_bindings.len(), "namespace bindings")?;
+        let mut attribute_count = 0usize;
+        for attribute in start.attributes() {
+            attribute_count = attribute_count
+                .checked_add(1)
+                .ok_or(XmlSafetyError::TooManyAttributes)?;
+            if attribute_count > self.options.safety.max_attributes_per_element {
+                return Err(XmlSafetyError::TooManyAttributes.into());
+            }
+            let attribute =
+                attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
+            let name = attribute.key.as_ref();
+            validate_qualified_name(name)?;
+            if name == "xmlns" || name.starts_with("xmlns:") {
+                let namespace_prefix = name.strip_prefix("xmlns:").unwrap_or("");
+                let uri = attribute
+                    .normalized_value(XmlVersion::Explicit1_0)
+                    .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
+                validate_namespace_binding(namespace_prefix, &uri)?;
+                let prefix_value = if namespace_prefix.is_empty() {
+                    ValueRef::source(0, 0)
+                } else {
+                    self.source_value(namespace_prefix)?
+                };
+                let uri_value = if uri.is_empty() {
+                    None
+                } else {
+                    Some(self.cow_value(uri)?)
+                };
+                self.namespace_bindings.push(NamespaceBinding {
+                    prefix: prefix_value,
+                    uri: uri_value,
+                });
+            }
+        }
+        let binding_end = arena_len(self.namespace_bindings.len(), "namespace bindings")?;
+        let namespace_scope = if binding_start == binding_end {
+            parent_scope
+        } else {
+            let id = ScopeId::from_index(self.namespace_scopes.len())?;
+            self.namespace_scopes.push(NamespaceScope {
+                parent: parent_scope,
+                bindings: binding_start..binding_end,
+            });
+            Some(id)
+        };
+        let mut active_scope = namespace_scope;
+        let mut active_bindings = 0usize;
+        while let Some(id) = active_scope {
+            let scope = &self.namespace_scopes[id.index()];
+            active_bindings += scope.bindings.len();
+            if active_bindings > self.options.safety.max_namespace_bindings {
+                return Err(XmlSafetyError::TooManyNamespaces.into());
+            }
+            active_scope = scope.parent;
+        }
+        if let Some(prefix) = prefix
+            && self
+                .arena_view()
+                .resolve_namespace(namespace_scope, prefix)
+                .is_none()
+        {
+            return Err(XmlSafetyError::Malformed.into());
+        }
+
+        let attribute_start = arena_len(self.attributes.len(), "attributes")?;
+        for attribute in start.attributes() {
+            let attribute =
+                attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
+            let name = attribute.key.as_ref();
+            if name == "xmlns" || name.starts_with("xmlns:") {
+                continue;
+            }
+            let (prefix, _) = split_qualified_name(name);
+            if let Some(prefix) = prefix
+                && prefix != "xml"
+                && self
+                    .arena_view()
+                    .resolve_namespace(namespace_scope, prefix)
+                    .is_none()
+            {
+                return Err(XmlSafetyError::Malformed.into());
+            }
+            let value = attribute
+                .normalized_value(XmlVersion::Explicit1_0)
+                .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
+            let qualified_name = self.source_value(name)?;
+            let value = self.cow_value(value)?;
+            self.attributes.push(AttributeData {
+                qualified_name,
+                value,
+            });
+        }
+        let attribute_end = arena_len(self.attributes.len(), "attributes")?;
+        let qualified_name = self.source_value(qualified_name)?;
+        let id = self.push_node(NodeKind::Element(ElementData {
+            qualified_name,
+            attributes: attribute_start..attribute_end,
+            namespace_scope,
+            source: SourceSpan {
+                start: source_start,
+                end: source_end,
+            },
+        }))?;
+        if self.root.is_none() {
+            self.root = Some(id);
+        }
+        Ok(id)
+    }
+
+    fn check_element(&mut self) -> Result<(), XmlError> {
+        let depth = self
+            .open
+            .len()
+            .checked_add(1)
+            .ok_or(XmlSafetyError::TooDeep)?;
+        if depth > self.options.safety.max_depth {
+            return Err(XmlSafetyError::TooDeep.into());
+        }
+        self.element_count = self
+            .element_count
+            .checked_add(1)
+            .ok_or(XmlSafetyError::TooManyElements)?;
+        if self.element_count > self.options.safety.max_elements {
+            return Err(XmlSafetyError::TooManyElements.into());
+        }
+        Ok(())
+    }
+
+    fn count_event(&mut self) -> Result<(), XmlError> {
+        self.event_count = self
+            .event_count
+            .checked_add(1)
+            .ok_or(XmlSafetyError::TooManyEvents)?;
+        if self.event_count > self.options.safety.max_events {
+            return Err(XmlSafetyError::TooManyEvents.into());
+        }
+        Ok(())
+    }
+
+    fn text_node(&mut self, value: Cow<'_, str>, cdata: bool) -> Result<(), XmlError> {
+        self.text_bytes = self
+            .text_bytes
+            .checked_add(value.len())
+            .ok_or(XmlSafetyError::TextTooLarge)?;
+        if self.text_bytes > self.options.safety.max_text_bytes {
+            return Err(XmlSafetyError::TextTooLarge.into());
+        }
+        let value = if self.options.trim_whitespace {
+            match value {
+                Cow::Borrowed(value) => Cow::Borrowed(value.trim()),
+                Cow::Owned(value) => Cow::Owned(value.trim().to_owned()),
+            }
+        } else {
+            value
+        };
+        if value.is_empty() {
+            return Ok(());
+        }
+        if self.open.is_empty() {
+            if value.chars().all(char::is_whitespace) {
+                return Ok(());
+            }
+            return Err(XmlSafetyError::Malformed.into());
+        }
+        let value = self.cow_value(value)?;
+        self.push_content(if cdata {
+            NodeKind::CData(value)
+        } else {
+            NodeKind::Text(value)
+        })?;
+        Ok(())
+    }
+
+    fn push_content(&mut self, kind: NodeKind) -> Result<(), XmlError> {
+        if self.open.is_empty() {
+            return Ok(());
+        }
+        self.push_node(kind).map(|_| ())
+    }
+
+    fn push_node(&mut self, kind: NodeKind) -> Result<NodeId, XmlError> {
+        let id = NodeId::from_index(self.nodes.len())?;
+        let parent = self.open.last().copied();
+        self.nodes.push(ArenaNode {
+            parent,
+            first_child: None,
+            last_child: None,
+            next_sibling: None,
+            kind,
+        });
+        if let Some(parent) = parent {
+            if let Some(previous) = self.nodes[parent.index()].last_child {
+                self.nodes[previous.index()].next_sibling = Some(id);
+            } else {
+                self.nodes[parent.index()].first_child = Some(id);
+            }
+            self.nodes[parent.index()].last_child = Some(id);
+        }
+        Ok(id)
+    }
+
+    fn source_value(&self, value: &str) -> Result<ValueRef, XmlError> {
+        let source_start = self.source.as_ptr() as usize;
+        let value_start = value.as_ptr() as usize;
+        let offset = value_start
+            .checked_sub(source_start)
+            .filter(|offset| offset.saturating_add(value.len()) <= self.source.len())
+            .ok_or(XmlSyntaxError::new(XmlSyntaxProblem::OutsideSource))?;
+        Ok(ValueRef::source(
+            usize_to_u64(offset, "XML value offset").map_err(|_| XmlSafetyError::InputTooLarge)?,
+            usize_to_u32(value.len(), "XML value length")
+                .map_err(|_| XmlSafetyError::InputTooLarge)?,
+        ))
+    }
+
+    fn cow_value(&mut self, value: Cow<'_, str>) -> Result<ValueRef, XmlError> {
+        match value {
+            Cow::Borrowed(value) => self.source_value(value),
+            Cow::Owned(value) => {
+                let index = arena_len(self.owned_values.len(), "owned XML values")?;
+                let length = usize_to_u32(value.len(), "owned XML value length")
+                    .map_err(|_| XmlSafetyError::InputTooLarge)?;
+                self.owned_values.push(value.into_boxed_str());
+                Ok(ValueRef::owned(index, length))
+            }
+        }
+    }
+
+    fn arena_view(&self) -> ArenaView<'_> {
+        ArenaView {
+            source: self.source,
+            namespace_scopes: &self.namespace_scopes,
+            namespace_bindings: &self.namespace_bindings,
+            owned_values: &self.owned_values,
+        }
+    }
+}
+
+fn arena_len(length: usize, label: &'static str) -> Result<u32, XmlError> {
+    usize_to_u32(length, label)
+        .map_err(|_| XmlSyntaxError::new(XmlSyntaxProblem::TooMany { what: label }).into())
+}
