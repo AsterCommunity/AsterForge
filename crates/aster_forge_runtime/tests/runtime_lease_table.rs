@@ -32,7 +32,7 @@ use aster_forge_runtime::{
     migrations,
 };
 use aster_forge_utils::id::RuntimeId;
-use aster_forge_utils::time::{Clock as _, ManualClock};
+use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, Utc};
 use common::{Backend, NoProduct, TestDatabase, lock, migrate_runtime};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -111,7 +111,8 @@ impl Leases {
             .await
     }
 
-    /// Renews `fence` at `at` to expire at `expires_at`.
+    /// Renews `fence` at `at` for the TTL `expires_at - at` (the store reads `at` truncated to
+    /// microseconds, and adds the TTL to that).
     async fn renew(
         &self,
         fence: &RuntimeLeaseFence,
@@ -119,9 +120,7 @@ impl Leases {
         expires_at: DateTime<Utc>,
     ) -> Result<bool, RuntimeLeaseStoreError> {
         self.clock.set(at);
-        let ttl = (expires_at - self.clock.now())
-            .to_std()
-            .expect("a positive TTL");
+        let ttl = (expires_at - at).to_std().expect("a positive TTL");
         self.store.renew(fence, ttl).await
     }
 

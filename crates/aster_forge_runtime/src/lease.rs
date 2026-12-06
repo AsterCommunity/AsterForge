@@ -54,7 +54,7 @@ use std::time::Duration;
 
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::LATEST_STORABLE;
-use chrono::{DateTime, SubsecRound as _, Utc};
+use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
 /// Minimum lease TTL used when a caller provides a zero duration.
@@ -192,19 +192,20 @@ impl RuntimeLeaseConfig {
     }
 }
 
-/// The expiry of a lease acquired or renewed at `now` for `ttl`: `now + ttl`, truncated to
-/// microseconds, and held at [`LATEST_STORABLE`] when the sum would pass it (an absurd TTL is a
-/// lease that never expires in practice, never a panic or an unstorable time).
+/// The expiry of a lease acquired or renewed at `now` for `ttl`: `now + ttl` with `ttl` rounded
+/// **up** to whole microseconds (the stored precision), so a positive TTL always expires after
+/// `now`, and held at [`LATEST_STORABLE`] when the sum would pass it (an absurd TTL is a lease
+/// that never expires in practice, never a panic or an unstorable time).
 ///
 /// Every [`RuntimeLeaseStore`] dates an acquisition and a renewal with it, from its own reading
-/// of its clock.
+/// of its clock (whole microseconds, so the expiry is too).
 #[must_use]
 pub fn runtime_lease_expires_at(now: DateTime<Utc>, ttl: Duration) -> DateTime<Utc> {
-    chrono::Duration::from_std(ttl)
+    i64::try_from(ttl.as_nanos().div_ceil(1_000))
         .ok()
+        .map(chrono::Duration::microseconds)
         .and_then(|ttl| now.checked_add_signed(ttl))
         .map_or(LATEST_STORABLE, |at| at.min(LATEST_STORABLE))
-        .trunc_subsecs(6)
 }
 
 /// Acquisition request passed to a runtime lease store.
@@ -648,14 +649,23 @@ mod tests {
             LATEST_STORABLE
         );
 
-        // Normal TTLs add exactly; sub-microsecond digits are truncated.
+        // Normal TTLs add exactly; a sub-microsecond remainder rounds up, so a positive TTL
+        // never expires at the reading itself.
         assert_eq!(
             runtime_lease_expires_at(now, Duration::from_mins(1)),
             now + chrono::Duration::seconds(60)
         );
+        assert_eq!(runtime_lease_expires_at(now, Duration::ZERO), now);
+        for ttl in [Duration::from_nanos(1), Duration::from_micros(1)] {
+            assert_eq!(
+                runtime_lease_expires_at(now, ttl),
+                now + chrono::Duration::microseconds(1),
+                "{ttl:?}"
+            );
+        }
         assert_eq!(
-            runtime_lease_expires_at(now, Duration::from_nanos(1_999)),
-            now + chrono::Duration::microseconds(1)
+            runtime_lease_expires_at(now, Duration::from_nanos(1_001)),
+            now + chrono::Duration::microseconds(2)
         );
     }
 

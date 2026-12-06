@@ -476,14 +476,16 @@ fn is_claim_fresh(model: &Model, now: chrono::DateTime<chrono::Utc>) -> bool {
     )
 }
 
-/// `now + claim_ttl`, truncated to microseconds; a TTL that passes [`LATEST_STORABLE`] (or
-/// `chrono`'s range) is [`ScheduledTaskStoreError::ClaimExpiryOverflow`].
+/// `now + claim_ttl` with the TTL rounded **up** to whole microseconds (the stored precision),
+/// so an accepted (non-zero) TTL always ends after `now` and no other runtime can claim the
+/// firing at the same reading; an expiry past [`LATEST_STORABLE`] (or `chrono`'s range) is
+/// [`ScheduledTaskStoreError::ClaimExpiryOverflow`].
 fn claim_expiry(now: DateTime<Utc>, claim_ttl: Duration) -> Result<DateTime<Utc>> {
-    chrono::Duration::from_std(claim_ttl)
+    i64::try_from(claim_ttl.as_nanos().div_ceil(1_000))
         .ok()
+        .map(chrono::Duration::microseconds)
         .and_then(|ttl| now.checked_add_signed(ttl))
         .filter(|expiry| *expiry <= LATEST_STORABLE)
-        .map(|expiry| chrono::SubsecRound::trunc_subsecs(expiry, 6))
         .ok_or(ScheduledTaskStoreError::ClaimExpiryOverflow)
 }
 

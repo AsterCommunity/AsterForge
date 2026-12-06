@@ -901,6 +901,59 @@ async fn calls_read_the_store_clock_and_refuse_an_unstorable_time() {
         Some(LATEST_STORABLE)
     );
 }
+/// A TTL below the stored precision rounds up: the claim ends one microsecond after the
+/// reading, exactly like a one-microsecond TTL, so another runtime claiming at the same reading
+/// stays out and one a microsecond later takes over.
+#[tokio::test]
+async fn a_sub_microsecond_claim_ttl_rounds_up_and_still_excludes() {
+    let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
+    for ttl in [
+        std::time::Duration::from_nanos(1),
+        std::time::Duration::from_micros(1),
+    ] {
+        let store = sqlite_store().await;
+        store
+            .at(now)
+            .ensure_task(entry())
+            .await
+            .expect("scheduled task should insert");
+        let (runtime_a, runtime_b) = (owner("runtime-a"), owner("runtime-b"));
+        let request = |owner_id| ScheduledTaskClaimRequest {
+            key: &KEY,
+            owner_id,
+            claim_ttl: ttl,
+        };
+        let claim = store
+            .at(now)
+            .claim_due(request(&runtime_a))
+            .await
+            .expect("claim")
+            .expect("due");
+        assert_eq!(
+            claim.claim_expires_at,
+            now + ChronoDuration::microseconds(1),
+            "{ttl:?}"
+        );
+        assert!(
+            store
+                .at(now)
+                .claim_due(request(&runtime_b))
+                .await
+                .expect("claim")
+                .is_none(),
+            "{ttl:?}: the claim excludes others at the same reading"
+        );
+        assert!(
+            store
+                .at(now + ChronoDuration::microseconds(1))
+                .claim_due(request(&runtime_b))
+                .await
+                .expect("claim")
+                .is_some(),
+            "{ttl:?}: taken over once it has expired"
+        );
+    }
+}
 
 /// A database failure keeps Forge's classification as the source, and the display text names
 /// the operation, not the driver message.

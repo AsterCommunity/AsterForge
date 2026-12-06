@@ -1019,7 +1019,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_runtime`: `RuntimeLeaseStore` takes no time; the store reads its own clock.
     `RuntimeLeaseClaim` is `{ lease_id, owner_id, ttl: Duration }` (`now` and `expires_at`
     removed), `renew(&fence, ttl: Duration)`, `release(&fence)`. New
-    `runtime_lease_expires_at(now, ttl)`: `now + ttl` in microseconds, held at `LATEST_STORABLE`
+    `runtime_lease_expires_at(now, ttl)`: `now + ttl` with the TTL rounded up to whole
+    microseconds (a positive TTL never expires at the reading itself), held at `LATEST_STORABLE`
     (it was `DateTime::MAX_UTC`, which no backend stores). `RuntimeLeaseDbStore` reads its
     `StoreClock` once per write, before its one statement (`WaitBound::RowLocksOf` a fenced
     transaction), and returns `RuntimeLeaseStoreError::Clock` from any method for an
@@ -1028,8 +1029,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `ScheduledTaskClaimRequest::now` and `ScheduledTaskClaimRenewal::now` are removed and
     `ScheduledTaskStore::release_scheduled_task_claim(&claim)` loses `now`: the store reads its
     own clock (a new catalog row is due at the store's reading). `ScheduledTaskDbStore` reads its
-    `StoreClock` (new `ScheduledTaskStoreError::Clock`), and a claim expiring after
-    `LATEST_STORABLE` is `ClaimExpiryOverflow`. `ScheduledPeriodicTask` gains
+    `StoreClock` (new `ScheduledTaskStoreError::Clock`), rounds a claim TTL up to whole
+    microseconds (a sub-microsecond TTL no longer yields a claim that has already expired), and
+    a claim expiring after `LATEST_STORABLE` is `ClaimExpiryOverflow`. `ScheduledPeriodicTask` gains
     `clock: Arc<dyn Clock>` and `LeasedScheduledRuntimeConfig::new` takes
     `clock: Arc<dyn Clock>` after `schedule_store`: it dates each body's start and finish (the
     outcome hook's times, the completion's `finished_at` and `next_run_at`).
