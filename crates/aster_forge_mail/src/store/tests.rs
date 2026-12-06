@@ -266,33 +266,14 @@ fn database_errors_are_sources_not_display_text() {
 }
 /// The product error a dispatch pass returns in these tests: a store failure, or a delivery
 /// failure carried as the `DbError` the delivery callback returns.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 enum DispatchError {
-    Store(MailOutboxStoreError),
-    Delivery(DbError),
+    #[error(transparent)]
+    Store(#[from] MailOutboxStoreError),
+    #[error(transparent)]
+    Delivery(#[from] DbError),
+    #[error(transparent)]
     Send(crate::MailDeliveryError),
-}
-
-impl From<MailOutboxStoreError> for DispatchError {
-    fn from(error: MailOutboxStoreError) -> Self {
-        Self::Store(error)
-    }
-}
-
-impl From<DbError> for DispatchError {
-    fn from(error: DbError) -> Self {
-        Self::Delivery(error)
-    }
-}
-
-impl std::fmt::Display for DispatchError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Store(error) => error.fmt(formatter),
-            Self::Delivery(error) => error.fmt(formatter),
-            Self::Send(error) => error.fmt(formatter),
-        }
-    }
 }
 
 fn dispatch_config() -> MailOutboxDispatchConfig {

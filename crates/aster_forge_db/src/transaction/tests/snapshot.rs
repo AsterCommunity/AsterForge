@@ -176,7 +176,7 @@ async fn begin_failure_does_not_run_the_callback() {
 #[tokio::test]
 async fn sqlite_snapshots_pass_no_unsupported_transaction_options() {
     let (_database, handles) = split_handles("read-snapshot-options").await;
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     logs.capture_future(async {
         let txn = begin_read_snapshot(handles.reader())
             .await
@@ -191,7 +191,7 @@ async fn sqlite_snapshots_pass_no_unsupported_transaction_options() {
 #[tokio::test]
 async fn diagnostics_record_the_caller_and_release() {
     let (_database, handles) = split_handles("read-snapshot-diagnostics").await;
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let mut caller_line = 0;
     logs.capture_future(async {
         caller_line = line!() + 1;
@@ -206,8 +206,5 @@ async fn diagnostics_record_the_caller_and_release() {
         text.contains(&format!("caller_line={caller_line}")),
         "{text}"
     );
-    assert!(
-        text.contains("outcome=\"read_snapshot_released\""),
-        "{text}"
-    );
+    assert!(text.contains("outcome=read_snapshot_released"), "{text}");
 }

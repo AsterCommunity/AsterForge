@@ -197,7 +197,7 @@ pub fn parse_external_auth_provider_options(options: &str) -> ExternalAuthProvid
     serde_json::from_str::<ExternalAuthProviderOptions>(options)
         .unwrap_or_else(|error| {
             if !options.is_empty() && options != "{}" {
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     error_category = ?error.classify(),
                     line = error.line(),
                     column = error.column(),
@@ -279,7 +279,7 @@ mod tests {
         let error = serde_json::from_str::<super::ExternalAuthProviderOptions>(input).unwrap_err();
         // This error class includes the rejected value in its Display implementation.
         assert!(error.to_string().contains("canary-private-document"));
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let options = logs.capture(|| super::parse_external_auth_provider_options(input));
         assert!(options.microsoft.is_none());
         let text = logs.text();
@@ -299,7 +299,7 @@ mod tests {
 
     #[test]
     fn malformed_provider_document_never_enters_logs() {
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         logs.capture(|| {
             let _ =
                 super::parse_external_auth_provider_options("canary-private-document\nFAKE RECORD");

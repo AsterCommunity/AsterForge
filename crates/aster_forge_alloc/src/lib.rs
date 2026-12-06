@@ -122,7 +122,10 @@ pub fn stats() -> (f64, f64) {
 #[must_use]
 pub fn stats() -> (f64, f64) {
     if let Err(error) = tikv_jemalloc_ctl::epoch::advance() {
-        tracing::warn!(error = %error, "failed to refresh jemalloc stats epoch");
+        aster_forge_logging::warn!(
+            error = &error as &dyn std::error::Error,
+            "failed to refresh jemalloc stats epoch"
+        );
     }
 
     let allocated = tikv_jemalloc_ctl::stats::allocated::read().unwrap_or(0) as f64 / 1_048_576.0;

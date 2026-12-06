@@ -251,6 +251,10 @@ mod tests {
     }
     #[test]
     #[ignore = "controlled before/after CPU measurement"]
+    #[expect(
+        clippy::print_stdout,
+        reason = "timing probe: prints the duration for a run with --nocapture"
+    )]
     fn measure_saturated_reservation_workload() {
         let reservations = ReservationSet::new(60);
         for i in 0..super::RESERVATION_MAX_ENTRIES {

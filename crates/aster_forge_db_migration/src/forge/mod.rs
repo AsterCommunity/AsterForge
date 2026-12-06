@@ -497,8 +497,8 @@ const STEP_FINISH: u8 = 3;
 /// statement anyway). The returned proof is for `db`, the pool that was checked.
 ///
 /// Products keep their existing lock namespace (and `PostgreSQL` key) in `options`. Concurrent instances
-/// serialize on the lock. Each step logs through `tracing`. It never repairs or creates tables
-/// outside migration entries and never touches the product's tables.
+/// serialize on the lock. Each step logs through `aster_forge_logging`. It never repairs or creates
+/// tables outside migration entries and never touches the product's tables.
 ///
 /// # Errors
 ///
@@ -513,7 +513,7 @@ where
     M: MigratorTrait + 'static,
 {
     let plan = forge.plan()?;
-    tracing::info!(
+    aster_forge_logging::info!(
         entries = plan.entries.len(),
         tables = plan.tables.len(),
         "forge migrations assembled"
@@ -528,23 +528,23 @@ where
                 Ok(ForgeHistory::Current { pending }) => pending.len(),
                 Err(error) => return Ok(Err(error)),
             };
-            tracing::info!(pending, "forge migration history inspected");
+            aster_forge_logging::info!(pending, "forge migration history inspected");
             reached.store(STEP_FORGE_ENTRIES, Ordering::Relaxed);
             plan.up(reborrow(&executor), None).await?;
-            tracing::info!(applied = pending, "forge migrations applied");
+            aster_forge_logging::info!(applied = pending, "forge migrations applied");
             reached.store(STEP_PRODUCT_MIGRATIONS, Ordering::Relaxed);
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the product migration step of the entry point that the lint redirects to"
             )]
             M::up(reborrow(&executor), None).await?;
-            tracing::info!("product migrations applied");
+            aster_forge_logging::info!("product migrations applied");
             reached.store(STEP_FINISH, Ordering::Relaxed);
             // Still under the lock: the history check sees exactly the state these runs produced.
             if let Err(error) = verify_applied(&executor, &plan).await {
                 return Ok(Err(error));
             }
-            tracing::info!("forge migration history verified");
+            aster_forge_logging::info!("forge migration history verified");
             Ok(Ok(plan.tables))
         })
     })
@@ -565,7 +565,7 @@ where
     let ready = verify(db, tables)
         .await
         .map_err(ForgeMigrationsError::Schema)?;
-    tracing::info!(tables = ready.tables().len(), "forge schema verified");
+    aster_forge_logging::info!(tables = ready.tables().len(), "forge schema verified");
     Ok(ready)
 }
 

@@ -4,7 +4,8 @@ use std::ffi::OsString;
 
 use tracing::Level;
 
-use super::{Filter, RustLogError};
+use super::{DirectiveProblem, Filter, RustLogError};
+use crate::ModulePathProblem;
 use crate::{LevelFilter, LoggingConfig};
 
 fn config(level: LevelFilter, targets: &[(&str, LevelFilter)]) -> LoggingConfig {
@@ -75,27 +76,47 @@ fn rust_log_without_a_level_logs_only_its_targets() {
     );
 }
 
-/// Anything but `level` and `target=level` is refused, naming the directive.
+/// Anything but `level` and `target=level` is refused, naming the directive by position and
+/// never echoing it.
 #[test]
 fn rust_log_refuses_other_syntax() {
-    for (value, directive) in [
-        ("loud", "loud"),
-        ("info,aster_forge_db", "aster_forge_db"),
-        ("aster_forge_db=loud", "aster_forge_db=loud"),
-        ("=debug", "=debug"),
-        ("aster_forge_db=", "aster_forge_db="),
-        ("a[span]=debug", "a[span]=debug"),
-        ("a[{field}]=debug", "a[{field}]=debug"),
-        ("a=debug=trace", "a=debug=trace"),
-        ("a-b=debug", "a-b=debug"),
-        ("info,a b=debug", "a b=debug"),
+    let level = DirectiveProblem::UnknownLevel;
+    let target = DirectiveProblem::Target;
+    for (value, position, problem) in [
+        ("loud", 1, level),
+        ("info,aster_forge_db", 2, level),
+        ("aster_forge_db=loud", 1, level),
+        ("=debug", 1, target(ModulePathProblem::EmptySegment)),
+        ("aster_forge_db=", 1, level),
+        (
+            "a[span]=debug",
+            1,
+            target(ModulePathProblem::InvalidCharacter),
+        ),
+        (
+            "a[{field}]=debug",
+            1,
+            target(ModulePathProblem::InvalidCharacter),
+        ),
+        ("a=debug=trace", 1, level),
+        ("a-b=debug", 1, target(ModulePathProblem::InvalidCharacter)),
+        (
+            "info,a b=debug",
+            2,
+            target(ModulePathProblem::InvalidCharacter),
+        ),
+        ("info,,9a=debug", 3, target(ModulePathProblem::LeadingDigit)),
     ] {
+        let error = Filter::from_rust_log(value).expect_err(value);
         assert_eq!(
-            Filter::from_rust_log(value),
-            Err(RustLogError::Directive {
-                directive: directive.to_owned()
-            }),
+            error,
+            RustLogError::InvalidDirective { position, problem },
             "{value}"
+        );
+        let text = error.to_string();
+        assert!(
+            !text.contains(value.rsplit(',').next().unwrap_or(value)),
+            "{text}"
         );
     }
 }
@@ -121,8 +142,9 @@ fn resolve_prefers_a_set_rust_log() {
     assert_eq!(notice.as_deref(), Some("error"));
     assert_eq!(
         Filter::resolve(&section, Some(OsString::from("nope"))),
-        Err(RustLogError::Directive {
-            directive: "nope".to_owned()
+        Err(RustLogError::InvalidDirective {
+            position: 1,
+            problem: DirectiveProblem::UnknownLevel
         })
     );
 

@@ -73,8 +73,8 @@ where
     // drops the private pool as well; this session never returns to the writer pool.
     if let Err(close_error) = dedicated.close().await {
         let close_error = DriverError::new(DriverStage::Close, close_error);
-        tracing::warn!(
-            error = &close_error as &dyn std::error::Error,
+        aster_forge_logging::warn!(
+            close_error = &close_error as &dyn std::error::Error,
             "failed to close dedicated PostgreSQL migration connection"
         );
     }

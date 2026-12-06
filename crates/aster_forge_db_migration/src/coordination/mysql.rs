@@ -37,7 +37,7 @@ where
         // The migration's own error is the one to report; closing the session below releases
         // the lock anyway.
         (Err(error), Err(release_error)) => {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 error = &release_error as &dyn std::error::Error,
                 "failed to release the MySQL migration lock after the migration failed"
             );
@@ -47,8 +47,8 @@ where
 
     if let Err(close_error) = dedicated_database.close().await {
         let close_error = DriverError::new(DriverStage::Close, close_error);
-        tracing::warn!(
-            error = &close_error as &dyn std::error::Error,
+        aster_forge_logging::warn!(
+            close_error = &close_error as &dyn std::error::Error,
             "failed to close dedicated MySQL migration connection"
         );
     }

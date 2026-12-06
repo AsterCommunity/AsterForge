@@ -147,7 +147,7 @@ async fn unsupported_scheme_never_returns_credentials() {
 #[cfg(feature = "postgres")]
 #[tokio::test]
 async fn retry_diagnostics_redact_separated_credentials() {
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let config = DatabaseConfig {
         // Nothing listens on port 1, so every attempt fails as a retryable connection error.
         url: aster_forge_db::DatabaseUrl::credentials(

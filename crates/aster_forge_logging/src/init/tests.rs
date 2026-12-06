@@ -2,6 +2,13 @@
 //! before anything global is installed, so those run in-process; successful and global-state
 //! cases run in a child process each (where `has_been_set` is meaningful, as no scoped capture
 //! ran), so the test binary keeps no global subscriber.
+#![cfg_attr(
+    any(feature = "fmt", feature = "log"),
+    expect(
+        clippy::disallowed_macros,
+        reason = "the bridge tests emit through `log` as log-only crates (reqwest, rustls) do"
+    )
+)]
 
 use std::ffi::OsString;
 
@@ -76,13 +83,17 @@ fn an_invalid_rust_log_is_refused() {
     };
     let error = refused(&config, Some("info,aster_forge_db=loud"));
     assert!(
-        matches!(&error, LoggingInitError::RustLog(RustLogError::Directive { directive }) if directive == "aster_forge_db=loud"),
+        matches!(
+            &error,
+            LoggingInitError::RustLog(RustLogError::InvalidDirective {
+                position: 2,
+                problem: crate::DirectiveProblem::UnknownLevel
+            })
+        ),
         "{error:?}"
     );
-    assert!(
-        error.to_string().contains("`aster_forge_db=loud`"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("directive 2"), "{error}");
+    assert!(!error.to_string().contains("loud"), "{error}");
 }
 
 /// Without the output's feature, initialization refuses the section, naming the feature.
@@ -129,10 +140,9 @@ fn an_unopenable_file_is_refused() {
         matches!(&error, LoggingInitError::File { path: reported, .. } if *reported == path),
         "{error:?}"
     );
-    assert!(
-        error.to_string().contains("cannot open log file"),
-        "{error}"
-    );
+    // The path is a typed field, not part of the text; the io error is the source.
+    assert_eq!(error.to_string(), "cannot open the log file");
+    assert!(std::error::Error::source(&error).is_some(), "{error:?}");
 }
 
 /// The `log` target must match the section: required with a `log` output, refused without one.

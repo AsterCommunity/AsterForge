@@ -1,4 +1,4 @@
-//! `ValidatableConfig` for `aster_forge_logging::LoggingConfig` (feature `logging`, #295).
+//! `ValidatableConfig` for `aster_forge_logging::LoggingConfig` (#295).
 //!
 //! A product's root config embeds `aster_forge_logging::LoggingConfig` as its `[logging]` section;
 //! `load_config` then runs the logging crate's own rules ([`LoggingConfig::validate`]: at least one

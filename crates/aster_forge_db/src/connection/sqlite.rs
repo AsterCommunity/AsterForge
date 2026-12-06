@@ -61,7 +61,7 @@ async fn connect_reader_once(
         .map_err(connect_error)?;
     install_db_metrics(&mut db, metrics);
 
-    tracing::info!(
+    aster_forge_logging::info!(
         max_connections,
         "SQLite reader pool connected with query_only pragma"
     );

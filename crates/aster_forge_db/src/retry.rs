@@ -115,7 +115,7 @@ where
             return Err(error);
         }
         let delay = calculate_delay(config, retry);
-        tracing::warn!(
+        aster_forge_logging::warn!(
             operation,
             attempt = retry + 1,
             max_attempts = config.max_retries.saturating_add(1),

@@ -808,12 +808,12 @@ SeaORM 危险入口的禁用清单包括：直接开事务（`TransactionTrait::
 调用者需要稳定业务 operation 时，把**包含 helper 调用的外层 async block**放进静态 operation span：
 
 ```rust
-use tracing::Instrument;
+use aster_forge_logging::{Instrument, span};
 async {
     transaction::with_transaction(db, async |txn| {
         repository::claim(txn).await
     }).await
-}.instrument(tracing::trace_span!("storage_claim", operation = "quota_claim")).await
+}.instrument(span!(TRACE, "storage_claim", operation = "quota_claim")).await
 ```
 
 用 `RUST_LOG=info,aster_forge_db::transaction=trace` 定向开启阶段日志；无需把全局 SQL/SDK 调为 DEBUG。

@@ -485,7 +485,7 @@ where
         let epoch = match self.availability.admit(Instant::now()) {
             Ok(epoch) => epoch,
             Err(remaining) => {
-                tracing::trace!(
+                aster_forge_logging::trace!(
                     operation,
                     remaining_ms = duration_millis_u64(remaining),
                     "redis cache circuit open; skipping redis operation"
@@ -541,14 +541,17 @@ where
     /// current epoch can close the circuit (see [`RedisAvailability::mark_success`]).
     fn mark_redis_success(&self, operation: &'static str, epoch: CircuitEpoch) {
         if self.availability.mark_success(epoch) {
-            tracing::info!(operation, "redis cache recovered; closing fallback circuit");
+            aster_forge_logging::info!(
+                operation,
+                "redis cache recovered; closing fallback circuit"
+            );
             self.metrics.record(CacheEvent::RedisCircuitClosed);
         }
     }
 
     fn mark_redis_error(&self, operation: &'static str, error: &RedisDriverError) {
         if !error.is_unavailable() {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 operation,
                 error = error as &dyn std::error::Error,
                 "redis cache command error; leaving fallback circuit closed"
@@ -564,14 +567,14 @@ where
             self.metrics.record(CacheEvent::RedisCircuitOpened {
                 reason: RedisCircuitReason::Unavailable,
             });
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 operation,
                 error = error as &dyn std::error::Error,
                 cooldown_secs = REDIS_CACHE_FALLBACK_COOLDOWN.as_secs(),
                 "redis cache unavailable; using local fallback temporarily"
             );
         } else {
-            tracing::debug!(
+            aster_forge_logging::debug!(
                 operation,
                 error = error as &dyn std::error::Error,
                 "redis cache operation failed while fallback circuit is already open"
@@ -587,14 +590,14 @@ where
             self.metrics.record(CacheEvent::RedisCircuitOpened {
                 reason: RedisCircuitReason::Timeout,
             });
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 operation,
                 timeout_ms = duration_millis_u64(REDIS_CACHE_OPERATION_TIMEOUT),
                 cooldown_secs = REDIS_CACHE_FALLBACK_COOLDOWN.as_secs(),
                 "redis cache operation timed out; using local fallback temporarily"
             );
         } else {
-            tracing::debug!(
+            aster_forge_logging::debug!(
                 operation,
                 timeout_ms = duration_millis_u64(REDIS_CACHE_OPERATION_TIMEOUT),
                 "redis cache operation timed out while fallback circuit is already open"
@@ -782,7 +785,7 @@ where
                 self.metrics.record_gcra(GcraEvent::RedisUnavailable);
                 match fallback {
                     GcraFallback::Local => {
-                        tracing::warn!(
+                        aster_forge_logging::warn!(
                             operation = "gcra_acquire",
                             fallback = "local",
                             "redis cache unavailable for a GCRA acquisition; using this \
@@ -794,7 +797,7 @@ where
                         Ok(GcraOutcome::new(decision, GcraSource::LocalFallback))
                     }
                     GcraFallback::Refuse => {
-                        tracing::warn!(
+                        aster_forge_logging::warn!(
                             operation = "gcra_acquire",
                             fallback = "refuse",
                             "redis cache unavailable for a GCRA acquisition; refusing"
@@ -1035,7 +1038,7 @@ fn apply_redis_eviction(
         (Ok(info), choice) => check_redis_eviction(&info, choice),
         (Err(error), RedisEvictionPolicy::RequireNoEviction) => Err(error),
         (Err(error), RedisEvictionPolicy::AcceptEvictionRisk) => {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 error = &error as &dyn std::error::Error,
                 "GCRA rate limits could not read INFO memory (redis_eviction = \
                  \"accept_eviction_risk\"): if Redis evicts, an evicted GCRA bucket starts full \
@@ -1069,14 +1072,14 @@ fn check_redis_eviction(
         RedisEvictionPolicy::AcceptEvictionRisk => {
             match observed {
                 Ok(eviction) if eviction.keeps_keys() => {}
-                Ok(eviction) => tracing::warn!(
+                Ok(eviction) => aster_forge_logging::warn!(
                     maxmemory = eviction.maxmemory,
                     maxmemory_policy = %eviction.policy,
                     "Redis may evict GCRA buckets (redis_eviction = \"accept_eviction_risk\"): an \
                      evicted bucket starts full again and may admit up to its burst of extra \
                      attempts"
                 ),
-                Err(field) => tracing::warn!(
+                Err(field) => aster_forge_logging::warn!(
                     field,
                     "GCRA rate limits could not read the eviction setting from INFO memory \
                      (redis_eviction = \"accept_eviction_risk\"): if Redis evicts, an evicted \
@@ -2361,17 +2364,14 @@ mod tests {
         let _ = other_events(&recorder);
         redis.set_fail_operations(false);
         expire_cooldown(&cache);
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         logs.capture_future(cache.get_bytes("key")).await;
         assert_eq!(
             other_events(&recorder),
             [crate::CacheEvent::RedisCircuitClosed]
         );
-        assert!(
-            logs.text().contains("redis cache recovered"),
-            "{}",
-            logs.text()
-        );
+        let text = logs.text();
+        assert!(text.contains("redis cache recovered"), "{text}");
     }
 
     /// Review regression (local round 1): a success admitted before the circuit opened is
@@ -2518,7 +2518,7 @@ mod tests {
         redis.set_fail_operations(true);
         let limit = gcra_limit(Duration::from_secs(1), 2);
         let clock = manual_clock(GCRA_T0);
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let outcomes = logs
             .capture_future(async {
                 let mut outcomes = Vec::new();
@@ -2643,7 +2643,7 @@ mod tests {
         redis.set_fail_operations(true);
         let limit = gcra_limit(Duration::from_secs(1), 2);
         let clock = manual_clock(GCRA_T0);
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         logs.capture_future(async {
             for _ in 0..2 {
                 assert_eq!(
@@ -3032,7 +3032,7 @@ mod tests {
     fn accept_eviction_risk_starts_and_warns_with_the_observed_setting() {
         use crate::RedisEvictionPolicy::AcceptEvictionRisk;
         let warnings = |info: String| {
-            let logs = aster_forge_test::logs::CapturedLogs::default();
+            let logs = aster_forge_logging::test_support::CapturedLogs::new();
             logs.capture(|| {
                 assert!(super::check_redis_eviction(&info, AcceptEvictionRisk).is_ok());
             });
@@ -3071,7 +3071,7 @@ mod tests {
             for (section, reply) in scripts {
                 redis.script_info(section, reply.clone());
             }
-            let logs = aster_forge_test::logs::CapturedLogs::default();
+            let logs = aster_forge_logging::test_support::CapturedLogs::new();
             let result = logs
                 .capture_future(cache.check_gcra_support(eviction))
                 .await;

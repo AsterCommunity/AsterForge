@@ -739,7 +739,7 @@ where
             if let Some(value) = parse_positive_u64(&raw) {
                 value
             } else {
-                tracing::warn!(key, value = %raw, "invalid runtime config; using default");
+                aster_forge_logging::warn!(key, "invalid runtime config; using default");
                 default
             }
         }
@@ -757,7 +757,7 @@ where
             if let Some(value) = parse_positive_u32(&raw) {
                 value
             } else {
-                tracing::warn!(key, value = %raw, "invalid runtime config; using default");
+                aster_forge_logging::warn!(key, "invalid runtime config; using default");
                 default
             }
         }
@@ -775,7 +775,7 @@ where
             if let Some(value) = parse_non_negative_u64(&raw) {
                 value
             } else {
-                tracing::warn!(key, value = %raw, "invalid runtime config; using default");
+                aster_forge_logging::warn!(key, "invalid runtime config; using default");
                 default
             }
         }
@@ -793,13 +793,7 @@ where
             if let Some(value) = parse_bounded_u64(&raw, min, max) {
                 value
             } else {
-                tracing::warn!(
-                    key,
-                    value = %raw,
-                    min,
-                    max,
-                    "invalid runtime config; using default"
-                );
+                aster_forge_logging::warn!(key, min, max, "invalid runtime config; using default");
                 default
             }
         }
@@ -817,13 +811,7 @@ where
             if let Some(value) = parse_bounded_u8(&raw, min, max) {
                 value
             } else {
-                tracing::warn!(
-                    key,
-                    value = %raw,
-                    min,
-                    max,
-                    "invalid runtime config; using default"
-                );
+                aster_forge_logging::warn!(key, min, max, "invalid runtime config; using default");
                 default
             }
         }
@@ -841,7 +829,7 @@ where
             if let Some(value) = parse_positive_i32(&raw) {
                 value
             } else {
-                tracing::warn!(key, value = %raw, "invalid runtime config; using default");
+                aster_forge_logging::warn!(key, "invalid runtime config; using default");
                 default
             }
         }
@@ -859,7 +847,7 @@ where
             if let Some(value) = parse_finite_f32(&raw) {
                 value
             } else {
-                tracing::warn!(key, value = %raw, "invalid runtime config; using default");
+                aster_forge_logging::warn!(key, "invalid runtime config; using default");
                 default
             }
         }
@@ -877,7 +865,7 @@ where
             if let Some(value) = parse_bool_like_value(&raw) {
                 value
             } else {
-                tracing::warn!(key, value = %raw, "invalid runtime boolean config; using default");
+                aster_forge_logging::warn!(key, "invalid runtime boolean config; using default");
                 default
             }
         }
@@ -894,7 +882,7 @@ where
     if let Ok(value) = usize::try_from(read_positive_u64(lookup, key, default_u64)) {
         value
     } else {
-        tracing::warn!(key, "{key} exceeds usize; using default");
+        aster_forge_logging::warn!(key, "runtime config exceeds usize; using default");
         default
     }
 }

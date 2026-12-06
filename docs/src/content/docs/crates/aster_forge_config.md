@@ -44,11 +44,11 @@ Forge 配置段可以提供基础校验；产品需要增加规则时使用组�
 ```text
 error[E0277]: `DatabaseConfigInput` is not a validated configuration section
   = note: a Forge config type is validated through the matching `aster_forge_config` feature:
-          `aster_forge_db::DatabaseConfigInput` needs `aster_forge_config/db`,
-          `aster_forge_logging::LoggingConfig` needs `aster_forge_config/logging`
+          `aster_forge_db::DatabaseConfigInput` needs `aster_forge_config/db`
 ```
 
-产品的 `[logging]` 段同理：`aster_forge_logging::LoggingConfig` 需要 `logging` feature，加载时调用
+产品的 `[logging]` 段不需要 feature：config 本身就通过 `aster_forge_logging` 记日志，所以
+`aster_forge_logging::LoggingConfig` 在每个构建里都实现了 `ValidatableConfig`（#295 L2 删掉了原来的 `logging` feature），加载时调用
 `LoggingConfig::validate()`（至少一个输出、输出的 feature 已编译、不重复、文件路径以文件名结尾、`retention` 只配合滚动、
 `targets` 的键是模块路径），见 [aster_forge_logging](/crates/aster_forge_logging/#配置)。
 
@@ -84,7 +84,6 @@ aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 - `openapi`：在 debug + openapi 构建下为公共 API 类型派生 `utoipa::ToSchema`。
 - `db`：为 `aster_forge_db::DatabaseConfigInput` 实现 `ValidatableConfig`，产品根配置直接嵌入它作为 `[database]` 段（#197，见[配置段校验契约](#配置段校验契约)）。不选数据库 TLS 后端。
-- `logging`：为 `aster_forge_logging::LoggingConfig` 实现 `ValidatableConfig`，产品根配置直接嵌入它作为 `[logging]` 段（#295）。不选日志输出：产品在 `aster_forge_logging` 上选。
 - `store`：系统配置表 `aster_forge_system_config` 的 `SystemConfigStore`（`ForgeStore`），只做运行时读写的组件只开它。不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
 - `migrations`：在 `store` 之上加这张表的 Forge 迁移集合 `migrations()` 和旧表导入 `legacy`，给运行迁移的组件开。
 - `database-container-tests`：仅测试用，在 PostgreSQL / MySQL 容器上跑表测试。
@@ -295,7 +294,7 @@ let saved = aster_forge_db::transaction::with_transaction(
             saved.value_type,
             normalized.clone(),
             saved.is_sensitive,
-            |error| tracing::warn!(%error, "invalid config audit value"),
+            |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid config audit value"),
         );
         write_config_audit(txn, actor, &saved, &audit_value).await?;
         Ok(saved)
@@ -458,7 +457,7 @@ let value = aster_forge_config::present_config_value(
     value_type,
     stored_value,
     is_sensitive,
-    |error| tracing::warn!(%error, "invalid stored config value"),
+    |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid stored config value"),
 );
 ```
 
@@ -478,7 +477,7 @@ let audit_value = aster_forge_config::config_value_audit_string(
     value_type,
     stored_value,
     is_sensitive,
-    |error| tracing::warn!(%error, "invalid stored config value"),
+    |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid stored config value"),
 );
 ```
 

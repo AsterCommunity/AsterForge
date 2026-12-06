@@ -18,9 +18,9 @@ pub async fn cleanup_temp_file(path: impl AsRef<Path>) {
     if let Err(error) = tokio::fs::remove_file(path).await
         && error.kind() != ErrorKind::NotFound
     {
-        tracing::warn!(
-            path = %path.display(),
-            error = %error,
+        aster_forge_logging::warn!(
+            temp_path = %path.display(),
+            error = &error as &dyn std::error::Error,
             "failed to cleanup temp file"
         );
     }
@@ -40,9 +40,9 @@ pub async fn cleanup_temp_dir(path: impl AsRef<Path>) {
                 tokio::time::sleep(CLEANUP_RETRY_DELAY).await;
             }
             Err(error) => {
-                tracing::warn!(
-                    path = %path.display(),
-                    error = %error,
+                aster_forge_logging::warn!(
+                    temp_dir = %path.display(),
+                    error = &error as &dyn std::error::Error,
                     "failed to cleanup temp dir"
                 );
                 return;
@@ -53,9 +53,9 @@ pub async fn cleanup_temp_dir(path: impl AsRef<Path>) {
     if let Err(error) = tokio::fs::remove_dir_all(path).await
         && error.kind() != ErrorKind::NotFound
     {
-        tracing::warn!(
-            path = %path.display(),
-            error = %error,
+        aster_forge_logging::warn!(
+            temp_dir = %path.display(),
+            error = &error as &dyn std::error::Error,
             "failed to cleanup temp dir"
         );
     }

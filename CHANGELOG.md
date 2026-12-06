@@ -1098,6 +1098,64 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Every Forge crate logs through `aster_forge_logging` (breaking, #295)** — the L0 facade from
+  #295's first part is now the only logging API in Forge; no crate but `aster_forge_logging`
+  depends on `tracing`, `tracing-subscriber` or `log`.
+  - alloc, auth, cache, config, db, db_migration, events, external_auth, mail, metrics,
+    middleware, runtime, tasks and utils call its level macros, `span!` and `Instrument` instead
+    of `tracing`'s, and depend on it with `default-features = false` (alloc and auth keep it
+    optional behind `jemalloc-stats`, `login-backoff` and `mfa`). The L0 same-layer edges
+    `utils`, `alloc`, `db` and `db_migration → logging` are registered in RFC 0001.
+  - Values leave log messages and become fields (`ttl_secs`, `panic_message`, `task`), dotted
+    field names become flat ones (`task.name` → `task`), and fields on the redaction denylist are
+    renamed or removed. Leaks fixed: the request span of `aster_forge_middleware`'s actix and
+    axum request-id middleware records the matched route pattern as `route` (`"unmatched"`
+    without one) instead of the raw `path`, which can carry tokens; `SmtpMailSender` and
+    `send_rendered` no longer log the recipient, sender or subject; config's runtime readers
+    (`read_positive_u64` and the others) no longer log the refused raw value. Renamed: utils'
+    temp-file cleanup `path` → `temp_path` / `temp_dir`, generated secrets' `path` →
+    `config_file`.
+  - Every error is logged as `error = &e as &dyn std::error::Error` (#307 R6), so all outputs
+    carry its cause chain: the JSON output adds `"<field>.sources": [..]`, nearest cause first,
+    and otherwise writes the object tracing-subscriber's `json()` writes; the text output, the
+    `log` output and the test capture render `<field>.sources=[..]` in the value. Only mail's
+    product deliver error, which is `Display`-only and may hold personal data, stays escaped
+    at debug level. To log with the chain, these generic errors are now bounded
+    `std::error::Error + 'static`: `aster_forge_mail::dispatch_mail_outbox`, `retry_mark_sent`
+    and `MailOutboxStore::dispatch_due`'s `E`; `aster_forge_events::EventSubscriptionSource::Error`,
+    `aster_forge_runtime::RuntimeLeaseStore::Error` and
+    `aster_forge_tasks::ScheduledTaskStore::Error` (also `Send + Sync`); and
+    `aster_forge_runtime::run_required_startup_phase`'s `E`. `aster_forge_alloc`'s
+    `jemalloc-stats` enables `tikv-jemalloc-ctl/use_std` for the same reason.
+  - `aster_forge_test::logs` and its `logs` feature are removed, with no alias: capture with
+    `aster_forge_logging::test_support::CapturedLogs::new()` (feature `test-support`, in
+    dev-dependencies). Its `text()` is one line per event, `LEVEL target span{..}: message
+    field=value`, with string fields unquoted; `events()` gives the structured fields.
+  - `aster_forge_config` loses its `logging` feature: config logs through `aster_forge_logging`
+    anyway, so `ValidatableConfig` for `LoggingConfig` is always implemented.
+  - `aster_forge_logging`'s own errors no longer echo input (#307 R2, R3):
+    `LoggingConfigError::Target { target }` → `InvalidTarget { position, problem:
+    ModulePathProblem }`, `RustLogError::Directive { directive }` → `InvalidDirective { position,
+    problem: DirectiveProblem }` (1-based positions), and `LoggingInitError::File`'s text is
+    "cannot open the log file", its path a field and the io error its source.
+  - Enforcement: `scripts/ci/check-logging-deps.py` (Rust CI, "Format and workspace policies")
+    refuses a direct `tracing`, `tracing-subscriber`, `log` or other `tracing-*` dependency
+    outside `aster_forge_logging` (dev-dependencies included), a logging output or
+    `test-support` selected outside dev-dependencies, `tracing/log-always` anywhere, and
+    `aster_forge_logging::__` in any other source; `clippy.toml` gains a Forge-local
+    `disallowed-macros` list of the `tracing` and `log` macros (not `tracing::event`, `span`
+    and `enabled`, which the facade expands to and clippy would flag at every caller); the
+    workspace denies `print_stdout`, `print_stderr` and `dbg_macro`.
+  - Product adoption: drop `logging` from `aster_forge_config`'s features (Cargo refuses an
+    unknown feature); replace `aster_forge_test::logs::CapturedLogs::default()` with
+    `aster_forge_logging::test_support::CapturedLogs::new()` and update text assertions to its
+    format (unquoted strings; `span{..}:` after the target); implement `std::error::Error` for
+    the error types passed to the APIs above. Forge's clippy configuration does not reach
+    products; the recommended shape, which `templates/aster-service-actix` now follows, is to
+    log only through `aster_forge_logging`'s macros and drop the product's own `tracing`
+    dependency, then adopt the same `disallowed-macros` entries and print lints (to be
+    distributed through aster-automation's shared clippy contract).
+
 - **One Redis unavailability check; Redis errors are typed sources with fixed text (breaking,
   #307)** — the only structured Redis classifier was private to `aster_forge_cache`, events and
   config flattened Redis errors to `String`, and several errors printed their source twice or

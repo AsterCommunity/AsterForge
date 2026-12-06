@@ -48,7 +48,6 @@
 //! reading follows the instant the request was sent, so the stored expiry is never earlier than
 //! the local deadline assumes.
 
-use std::fmt::Display;
 use std::future::Future;
 use std::time::Duration;
 
@@ -283,7 +282,7 @@ impl RuntimeLeaseAcquire {
 #[async_trait::async_trait]
 pub trait RuntimeLeaseStore: Send + Sync + 'static {
     /// Store error type.
-    type Error: Display + Send + Sync + 'static;
+    type Error: std::error::Error + Send + Sync + 'static;
 
     /// Attempts to acquire the lease for the caller.
     ///
@@ -346,7 +345,7 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
 
         match store.try_acquire(claim).await {
             Ok(RuntimeLeaseAcquire::Acquired { generation }) => {
-                tracing::info!(
+                aster_forge_logging::info!(
                     lease_id = %config.lease_id,
                     owner_id = %config.owner_id,
                     generation,
@@ -366,7 +365,7 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
                     .local_deadline(sent_at)
                     .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
                 {
-                    tracing::warn!(
+                    aster_forge_logging::warn!(
                         lease_id = %config.lease_id,
                         owner_id = %config.owner_id,
                         generation,
@@ -382,13 +381,13 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
                     .await
                     {
                         Ok(Ok(())) => {}
-                        Ok(Err(error)) => tracing::warn!(
+                        Ok(Err(error)) => aster_forge_logging::warn!(
                             lease_id = %config.lease_id,
                             owner_id = %config.owner_id,
-                            error = %error,
+                            error = &error as &dyn std::error::Error,
                             "failed to release a late runtime lease acquisition"
                         ),
-                        Err(_) => tracing::warn!(
+                        Err(_) => aster_forge_logging::warn!(
                             lease_id = %config.lease_id,
                             owner_id = %config.owner_id,
                             "releasing a late runtime lease acquisition timed out"
@@ -411,7 +410,7 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
             }
             Ok(RuntimeLeaseAcquire::Standby { owner }) => {
                 if let Some(owner) = owner {
-                    tracing::debug!(
+                    aster_forge_logging::debug!(
                         lease_id = %config.lease_id,
                         owner_id = %config.owner_id,
                         active_owner_id = %owner.owner_id,
@@ -422,10 +421,10 @@ pub async fn run_runtime_lease_supervisor<Store, StartFn, Workload, StopFn, Stop
                 sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token).await;
             }
             Err(error) => {
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     lease_id = %config.lease_id,
                     owner_id = %config.owner_id,
-                    error = %error,
+                    error = &error as &dyn std::error::Error,
                     "runtime lease acquisition failed"
                 );
                 sleep_or_shutdown(config.effective_standby_retry_interval(), &shutdown_token).await;
@@ -463,13 +462,13 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
     match exit {
         // Shutdown is the cooperative path and renewal errors were already logged.
         OwnedLeaseExit::Shutdown | OwnedLeaseExit::RenewFailed => {}
-        OwnedLeaseExit::DeadlinePassed => tracing::warn!(
+        OwnedLeaseExit::DeadlinePassed => aster_forge_logging::warn!(
             lease_id = %fence.lease_id,
             owner_id = %fence.owner_id,
             generation = fence.generation,
             "runtime lease local deadline passed before renewal succeeded; stopping workload"
         ),
-        OwnedLeaseExit::Lost => tracing::warn!(
+        OwnedLeaseExit::Lost => aster_forge_logging::warn!(
             lease_id = %fence.lease_id,
             owner_id = %fence.owner_id,
             generation = fence.generation,
@@ -490,10 +489,10 @@ async fn run_owned_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
 
 async fn release_on_shutdown<Store: RuntimeLeaseStore>(store: &Store, fence: &RuntimeLeaseFence) {
     if let Err(error) = store.release(fence).await {
-        tracing::warn!(
+        aster_forge_logging::warn!(
             lease_id = %fence.lease_id,
             owner_id = %fence.owner_id,
-            error = %error,
+            error = &error as &dyn std::error::Error,
             "failed to release runtime lease during shutdown"
         );
     }
@@ -541,7 +540,7 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
                 }
                 deadline = config.local_deadline(sent_at);
                 next_send = sent_at.checked_add(renew_interval);
-                tracing::trace!(
+                aster_forge_logging::trace!(
                     lease_id = %fence.lease_id,
                     owner_id = %fence.owner_id,
                     generation = fence.generation,
@@ -550,11 +549,11 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
             }
             Ok(false) => return OwnedLeaseExit::Lost,
             Err(error) => {
-                tracing::warn!(
+                aster_forge_logging::warn!(
                     lease_id = %fence.lease_id,
                     owner_id = %fence.owner_id,
                     generation = fence.generation,
-                    error = %error,
+                    error = &error as &dyn std::error::Error,
                     "runtime lease renewal failed"
                 );
                 return OwnedLeaseExit::RenewFailed;

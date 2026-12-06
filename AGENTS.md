@@ -145,6 +145,7 @@ The documentation site is Astro Starlight under `docs/` (content in `docs/src/co
 - Do not use `unwrap`, `expect`, `panic`, `todo`, or `unimplemented` by default. Most crates deny these Clippy lints in non-test builds.
 - `clippy.toml`'s `disallowed-methods` block is managed by `aster-automation` (`contracts/clippy-disallowed-methods.json`), which distributes the same list to products. To add, change or remove an entry (typically alongside a new primitive that replaces a raw SeaORM entry point), change the aster-automation contract in the same change set, with `crate` and `since` naming the crate and its first release that ships the replacement (`aster_forge_db` by default), then run `node ../aster-automation/scripts/clippy-contract.ts sync .` here; never edit the managed block by hand. Only list entry points whose Forge replacement exists. Forge's own raw uses inside the primitives opt out with `#[expect(clippy::disallowed_methods, reason = "...")]`. The list also disallows reading the system clock (`chrono::Utc::now`, `chrono::Local::now`, `std::time::SystemTime::now`, #273): take an `aster_forge_utils::time::Clock` at the boundary (a store gets its `StoreClock` from `ForgeReady`; tests use `ManualClock`), use `std::time::Instant` for elapsed time, and a random UUID, never the time, for a unique name. Only `SystemClock::now` reads the system clock in production.
 - Use unsafe only when genuinely necessary and include an accurate `SAFETY:` explanation. `aster_forge_alloc` applies stricter unsafe requirements.
+- Log only through `aster_forge_logging` (#295): its level macros, `span!` and `Instrument`, with a dependency declared `aster_forge_logging.workspace = true` (no output feature; tests capture with its `test-support` feature and `test_support::CapturedLogs`). No crate but `aster_forge_logging` depends on `tracing`, `tracing-subscriber` or `log`, dev-dependencies included; `python3 scripts/ci/check-logging-deps.py` enforces it, and `clippy.toml`'s Forge-local `disallowed-macros` lists the `tracing` and `log` macros. Field names on `aster_forge_logging::fields::DENIED` (`path`, `url`, `email`, `to`, `value`, ...) and messages with `{}` do not compile: put values in precisely named fields, never secrets or personal data. `print_stdout`, `print_stderr` and `dbg_macro` are denied; a test, example or bench that must print says why with `#[expect(.., reason)]`.
 - Write error types with `thiserror` as "Error types" below defines, and expose classifications that product layers can map. Do not hard-code product-facing text in Forge.
 - Test code may be more direct, but it must not hide real boundary problems.
 
@@ -199,10 +200,10 @@ impl DriverError {
 if error.is_transient() && write_is_idempotent { /* retry */ } // the caller decides
 ```
 
-**R6. Errors are logged as `error = &e as &dyn std::error::Error`,** never `%e`, `?e` or `e.to_string()`. Why: `%e` prints only the top `Display`, so under R2 the cause disappears from the log; the logging JSON formatter renders `sources` (#295). The existing `%error` sites are exceptions until the logging change migrates them; write every new log line in the new form.
+**R6. Errors are logged as `error = &e as &dyn std::error::Error`,** never `%e`, `?e` or `e.to_string()`. Why: `%e` prints only the top `Display`, so under R2 the cause disappears from the log; every `aster_forge_logging` output renders the chain (`error.sources`, #295). A generic error a Forge API logs is therefore bounded `std::error::Error + 'static`. The one exception is mail's product deliver error, which is only `Display`, may hold personal data, and is logged at debug level, escaped.
 
 ```rust
-tracing::warn!(error = &error as &dyn std::error::Error, "lease renewal failed");
+aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "lease renewal failed");
 ```
 
 **R7. Before 1.0, error and problem enums are not `#[non_exhaustive]`.** A new variant is a breaking change listed in the CHANGELOG. Why: with `#[non_exhaustive]` products need a wildcard arm that silently absorbs a new variant; without it, the compiler makes them update their mappings.

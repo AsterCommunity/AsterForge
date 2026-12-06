@@ -266,7 +266,7 @@ async fn composed_steps_share_one_transaction_and_one_collector() {
 async fn dropping_before_the_transaction_ends_logs_and_skips_effects() {
     let db = items_db().await;
     let (effects, sink) = Recorder::new();
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     logs.capture_future(async {
         let entered = tokio::sync::Notify::new();
         let mut future = Box::pin(with_effects(&db, effects, async |_txn, effects| {
@@ -317,7 +317,7 @@ impl TransactionEffects for StallingEffects {
 async fn dropping_while_effects_are_applied_logs_the_outcome() {
     let db = items_db().await;
     let entered = Arc::new(tokio::sync::Notify::new());
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     logs.capture_future(async {
         let effects = StallingEffects {
             entered: Arc::clone(&entered),
@@ -348,7 +348,7 @@ async fn dropping_while_effects_are_applied_logs_the_outcome() {
 #[tokio::test]
 async fn diagnostics_record_the_caller_and_outcome() {
     let db = items_db().await;
-    let logs = aster_forge_test::logs::CapturedLogs::default();
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let mut caller_line = 0;
     logs.capture_future(async {
         caller_line = line!() + 1;
@@ -365,7 +365,7 @@ async fn diagnostics_record_the_caller_and_outcome() {
         "{text}"
     );
     assert!(text.contains("db_transaction"), "{text}");
-    assert!(text.contains("outcome=\"committed\""), "{text}");
+    assert!(text.contains("outcome=committed"), "{text}");
 }
 
 #[test]

@@ -463,14 +463,14 @@ impl SystemConfigStore {
         .await?;
         // Logged after the commit: a rolled-back seeding changed nothing.
         if report.deprecated_deleted > 0 {
-            tracing::info!(
+            aster_forge_logging::info!(
                 count = report.deprecated_deleted,
                 keys = ?config.deprecated_keys,
                 "deleted deprecated system config keys"
             );
         }
         if report.inserted > 0 {
-            tracing::info!(
+            aster_forge_logging::info!(
                 count = report.inserted,
                 "initialized default configuration items"
             );

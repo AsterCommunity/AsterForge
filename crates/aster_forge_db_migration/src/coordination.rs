@@ -300,8 +300,8 @@ async fn rollback_preserving_error<T>(
 ) -> Result<T, MigrationLockError> {
     if let Err(rollback_error) = transaction.rollback().await {
         let rollback_error = DriverError::new(DriverStage::Rollback, rollback_error);
-        tracing::warn!(
-            error = &rollback_error as &dyn std::error::Error,
+        aster_forge_logging::warn!(
+            rollback_error = &rollback_error as &dyn std::error::Error,
             "failed to rollback migration transaction after callback error"
         );
     }

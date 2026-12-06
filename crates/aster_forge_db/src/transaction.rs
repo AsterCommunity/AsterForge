@@ -27,9 +27,9 @@
 //! ```
 
 use crate::{DbError, DriverError, DriverStage, Result};
+use aster_forge_logging::{Instrument, Span};
 use sea_orm::DbErr;
 use std::{future::Future, ops::AsyncFnOnce, panic::Location, pin::Pin, time::Duration};
-use tracing::Instrument;
 
 mod effects;
 mod in_transaction;
@@ -126,7 +126,7 @@ struct TransactionObservation {
 
 impl TransactionObservation {
     fn new(attempt: u32) -> Self {
-        tracing::trace!(attempt, phase = "begin", "transaction phase started");
+        aster_forge_logging::trace!(attempt, phase = "begin", "transaction phase started");
         Self {
             attempt,
             phase: "begin",
@@ -136,7 +136,7 @@ impl TransactionObservation {
         }
     }
     fn phase(&mut self, phase: &'static str) {
-        tracing::trace!(
+        aster_forge_logging::trace!(
             attempt = self.attempt,
             phase = self.phase,
             elapsed_seconds = self.phase_started.elapsed().as_secs_f64(),
@@ -144,7 +144,7 @@ impl TransactionObservation {
         );
         self.phase = phase;
         self.phase_started = std::time::Instant::now();
-        tracing::trace!(attempt = self.attempt, phase, "transaction phase started");
+        aster_forge_logging::trace!(attempt = self.attempt, phase, "transaction phase started");
     }
     fn finish(&mut self, outcome: &'static str) {
         self.finished = true;
@@ -152,7 +152,7 @@ impl TransactionObservation {
             outcome,
             "committed" | "callback_error_rolled_back" | "read_snapshot_released"
         ) {
-            tracing::trace!(
+            aster_forge_logging::trace!(
                 attempt = self.attempt,
                 phase = self.phase,
                 phase_seconds = self.phase_started.elapsed().as_secs_f64(),
@@ -161,7 +161,7 @@ impl TransactionObservation {
                 "transaction finished"
             );
         } else {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 attempt = self.attempt,
                 phase = self.phase,
                 elapsed_seconds = self.started.elapsed().as_secs_f64(),
@@ -175,7 +175,7 @@ impl TransactionObservation {
 impl Drop for TransactionObservation {
     fn drop(&mut self) {
         if !self.finished {
-            tracing::warn!(
+            aster_forge_logging::warn!(
                 attempt = self.attempt,
                 phase = self.phase,
                 elapsed_seconds = self.started.elapsed().as_secs_f64(),
@@ -235,10 +235,8 @@ where
     if let Err(error) = ensure_not_aborted(&txn).await {
         // COMMIT was never sent: the transaction is known not to have committed.
         if let Err(rollback_error) = rollback(txn).await {
-            tracing::warn!(
-                error = &rollback_error as &dyn std::error::Error,
-                "rollback of an aborted transaction failed"
-            );
+            let rollback_error: &dyn std::error::Error = &rollback_error;
+            aster_forge_logging::warn!(rollback_error, "rollback of an aborted transaction failed");
         }
         return Err(error);
     }
@@ -364,7 +362,7 @@ where
     async move {
         let mut attempt = 0;
         loop {
-            tracing::trace!(attempt, "transaction retry attempt");
+            aster_forge_logging::trace!(attempt, "transaction retry attempt");
             let (result, outcome) =
                 run_transaction(db, attempt, async |txn| operation(txn).await).await;
             match result {
@@ -413,21 +411,24 @@ enum BoundaryKind {
     ReadSnapshot,
 }
 
-fn boundary_span(kind: BoundaryKind, location: &'static Location<'static>) -> tracing::Span {
+fn boundary_span(kind: BoundaryKind, location: &'static Location<'static>) -> Span {
     match kind {
-        BoundaryKind::Transaction => tracing::info_span!(
+        BoundaryKind::Transaction => aster_forge_logging::span!(
+            INFO,
             "db_transaction",
             transaction_id = %uuid::Uuid::new_v4(),
             caller_file = location.file(),
             caller_line = location.line()
         ),
-        BoundaryKind::Retry => tracing::info_span!(
+        BoundaryKind::Retry => aster_forge_logging::span!(
+            INFO,
             "db_transaction_retry",
             transaction_id = %uuid::Uuid::new_v4(),
             caller_file = location.file(),
             caller_line = location.line()
         ),
-        BoundaryKind::ReadSnapshot => tracing::info_span!(
+        BoundaryKind::ReadSnapshot => aster_forge_logging::span!(
+            INFO,
             "db_read_snapshot",
             transaction_id = %uuid::Uuid::new_v4(),
             caller_file = location.file(),
@@ -801,12 +802,12 @@ mod tests {
     }
     #[tokio::test]
     async fn diagnostics_preserve_caller_operation_and_redact_callback_errors() {
-        use tracing::Instrument;
+        use aster_forge_logging::{Instrument, span};
         let db = sqlite_db().await;
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let mut actual_line = 0;
         logs.capture_future(async {
-            let parent = tracing::trace_span!("product_operation", operation = "quota_claim");
+            let parent = span!(TRACE, "product_operation", operation = "quota_claim");
             async {
                 actual_line = line!() + 1;
                 super::with_transaction(&db, async |_txn| Ok::<_, DbError>(()))
@@ -824,18 +825,16 @@ mod tests {
         })
         .await;
         let text = logs.text();
-        assert!(
-            text.contains(&format!("caller_line={actual_line}")),
-            "{text}"
-        );
+        let expected = format!("caller_line={actual_line}");
+        assert!(text.contains(&expected), "{text}");
         for field in [
             "transaction_id=",
-            "operation=\"quota_claim\"",
-            "phase=\"begin\"",
-            "phase=\"callback\"",
-            "phase=\"commit\"",
-            "outcome=\"committed\"",
-            "outcome=\"callback_error_rolled_back\"",
+            "operation=quota_claim",
+            "phase=begin",
+            "phase=callback",
+            "phase=commit",
+            "outcome=committed",
+            "outcome=callback_error_rolled_back",
             "elapsed_seconds=",
         ] {
             assert!(text.contains(field), "missing {field}: {text}");
@@ -846,7 +845,7 @@ mod tests {
     #[tokio::test]
     async fn dropping_callback_reports_phase_and_rolls_back_without_logging_error() {
         let db = sqlite_db().await;
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         logs.capture_future(async {
             let entered = tokio::sync::Notify::new();
             let mut future = Box::pin(super::with_transaction(&db, async |_txn| {
@@ -862,7 +861,7 @@ mod tests {
         })
         .await;
         let text = logs.text();
-        assert!(text.contains("phase=\"callback\""), "{text}");
+        assert!(text.contains("phase=callback"), "{text}");
         assert!(text.contains("dropped_outcome_unknown"), "{text}");
         // Dropping must release the only SQLite connection.
         tokio::time::timeout(
@@ -878,7 +877,7 @@ mod tests {
     async fn begin_failure_records_boundary_without_raw_database_error() {
         let db = sqlite_db().await;
         db.close_by_ref().await.unwrap();
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let result = logs
             .capture_future(async {
                 super::with_transaction(&db, async |_txn| Ok::<_, DbError>(())).await
@@ -886,14 +885,14 @@ mod tests {
             .await;
         assert!(result.is_err());
         let text = logs.text();
-        assert!(text.contains("outcome=\"begin_error\""), "{text}");
+        assert!(text.contains("outcome=begin_error"), "{text}");
         assert!(!text.contains("Connection pool closed"), "{text}");
     }
     #[tokio::test]
     async fn deferred_constraint_commit_failure_is_not_reported_as_success() {
         let db = sqlite_db().await;
         db.execute_unprepared("PRAGMA foreign_keys = ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);").await.unwrap();
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let result = logs
             .capture_future(async {
                 super::with_transaction(&db, async |txn| {
@@ -909,13 +908,13 @@ mod tests {
         let text = logs.text();
         assert!(text.contains("commit_error_outcome_unknown"), "{text}");
         assert!(!text.contains("INSERT INTO"), "{text}");
-        assert!(!text.contains("outcome=\"committed\""), "{text}");
+        assert!(!text.contains("outcome=committed"), "{text}");
     }
 
     #[tokio::test]
     async fn rollback_failure_preserves_original_product_error() {
         let db = FAILING_ROLLBACK;
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let result = logs
             .capture_future(async {
                 super::with_transaction(&db, async |_txn| {
@@ -937,7 +936,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let db = sqlite_db().await;
         db.close_by_ref().await.unwrap();
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let predicates = AtomicUsize::new(0);
         let callbacks = AtomicUsize::new(0);
         let config = crate::retry::RetryConfig {
@@ -967,12 +966,10 @@ mod tests {
         assert_eq!(predicates.load(Ordering::SeqCst), 2);
         let text = logs.text();
         for attempt in 0..=2 {
-            assert!(
-                text.lines()
-                    .any(|line| line.contains(&format!("attempt={attempt}"))
-                        && line.contains("outcome=\"begin_error\"")),
-                "{text}"
-            );
+            let attempt = format!("attempt={attempt}");
+            let matched =
+                |line: &str| line.contains(&attempt) && line.contains("outcome=begin_error");
+            assert!(text.lines().any(matched), "{text}");
         }
     }
 
@@ -981,7 +978,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let db = sqlite_db().await;
         db.execute_unprepared("PRAGMA foreign_keys=ON; CREATE TABLE parent (id INTEGER PRIMARY KEY); CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);").await.unwrap();
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let callbacks = AtomicUsize::new(0);
         let config = crate::retry::RetryConfig {
             max_retries: 2,
@@ -1018,7 +1015,7 @@ mod tests {
     #[tokio::test]
     async fn retry_rollback_failure_retains_callback_error_and_attempt_identity() {
         let db = FAILING_ROLLBACK;
-        let logs = aster_forge_test::logs::CapturedLogs::default();
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let config = crate::retry::RetryConfig {
             max_retries: 0,
             base_delay_ms: 0,
