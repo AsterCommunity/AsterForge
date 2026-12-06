@@ -168,7 +168,7 @@ with_transaction(&writer_db, async |txn| {
 
 #### 查询当前持有者
 
-`lease_store.current_holder(lease_id, now)` 返回 `Option<RuntimeLeaseOwner>`，`RuntimeLeaseOwner { owner_id, generation, expires_at }` 与 standby 返回的是同一个类型：
+`lease_store.current_holder(lease_id)` 按 store 的时钟（构造时从 `ForgeReady` 得到的 `StoreClock`，#286；不加锁读，`WaitBound::NoLock`，读数不可存时返回 `RuntimeLeaseStoreError::Clock`）返回 `Option<RuntimeLeaseOwner>`，`RuntimeLeaseOwner { owner_id, generation, expires_at }` 与 standby 返回的是同一个类型：
 
 | 存储状态 | 返回 |
 | --- | --- |

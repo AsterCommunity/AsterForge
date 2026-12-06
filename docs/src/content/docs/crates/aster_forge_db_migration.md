@@ -36,6 +36,8 @@ let ready = run_product_migrations::<Migrator>(
     &MigrationLockOptions::new("aster_product:database_migrations"),
 )
 .await?;
+// 可选：store 读的时钟（默认 SystemClock；测试注入 ManualClock）。store 只在锁之后读它（#286）。
+let ready = ready.with_clock(clock.clone());
 ```
 
 拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）、`aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）、`aster_forge_runtime::migrations()`（领域 `com.astercosm.forge.runtime`）、`aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`）、`aster_forge_auth::verification::migrations()`（领域 `com.astercosm.forge.auth`）、`aster_forge_auth::mfa::migrations()`（领域 `com.astercosm.forge.auth.mfa`）和 `aster_forge_external_auth::migrations()`（领域 `com.astercosm.forge.external_auth`）已经照搬。本 crate 不再提供任何表的迁移集合，也没有表 feature。领域 crate 的结构（以 `aster_forge_audit` 为准）：

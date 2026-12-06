@@ -254,7 +254,7 @@ Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 
 - `SystemClock`：读系统时钟，生产传它。系统时间超出 chrono 范围时饱和到 `MIN_UTC`/`MAX_UTC`；早于 1970 的时间照实返回，不会像 `Utc::now()` 那样 panic。
 - `ManualClock`（`test-support`）：测试手动设置和移动的时钟，clone 之间共享时间。`new(at)`、`set(at)`、`advance(TimeDelta)`；`advance` 接受负值，用来模拟时钟往回跳。
 - `storable(at) -> Result<DateTime<Utc>, TimestampProblem>`：store 写入不是直接来自 `Clock` 的时间（产品传入的时间，或由读数推出的时间如 `now + ttl`）之前的唯一校验，所有 store 共用。
-- `stored_now(clock) -> Result<DateTime<Utc>, TimestampProblem>`：store 读时钟的唯一入口，等于对读数做 `storable`，再拒绝早于 Unix epoch 的读数（`BeforeUnixEpoch`：store 用 epoch 标记从未用过或已过期的行，TOTP 按 Unix 秒计步）。store 把问题映射成自己的 `Clock` 错误。
+- `stored_now(clock) -> Result<DateTime<Utc>, TimestampProblem>`：读数的存储形式，等于对读数做 `storable`，再拒绝早于 Unix epoch 的读数；store 不直接调用它，而是经 `aster_forge_db::clock::StoreClock`（只能在锁之后读，#286）拿到这种形式的读数（`BeforeUnixEpoch`：store 用 epoch 标记从未用过或已过期的行，TOTP 按 Unix 秒计步）。store 把问题映射成自己的 `Clock` 错误。
 - `LATEST_STORABLE`：`storable` 接受的最晚时间 `9999-12-31T23:59:59.499999Z`；由读数推出、可以封顶的时间（mail 的 claim 截止时间、retry 时间）封顶在这里。
 
 **`Clock` 的保证**（写在 trait 上，`SystemClock` 和 `ManualClock` 都遵守，产品自己的实现也必须遵守）：

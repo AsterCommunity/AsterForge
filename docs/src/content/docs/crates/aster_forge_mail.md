@@ -194,9 +194,9 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
   - 请求摘要是 SHA-256，只覆盖邮件内容：template code、收件地址、收件人名和 payload 字节，不含任何时间。它在插入时写入，此后不变，所以行被 retry 推迟 `next_attempt_at` 或发送后清空 payload 都不影响比较。编码带版本标签、字段长度前缀，由测试钉住。
   - 因此事务提交的响应丢失（连接断开，`DbError::CommitOutcomeUnknown`）后用同一个键重试是安全的：要么拿到丢失那次存下的行，要么那次什么都没写、这次入队。重试可以在之后重建请求：键和内容相同，就算 `next_attempt_at`、`now` 不同，也得到 `AlreadyPresent`，存下的行保留第一次的调度时间。重试属于产品的事务重试，因为失败的语句可能已经结束了事务。
 - 时间精度：store 写入的每个时间（`next_attempt_at`、`now`，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都先向下截断到微秒，这是三个后端都能保存的最细精度。`create_in` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都是截断后的值。
-- 时间校验：请求里的 `next_attempt_at` 和 `now` 经过 utils 的共享校验 `aster_forge_utils::time::storable`（所有 store 共用一个，不再各写一份）：截断到微秒；落在闰秒内（`23:59:60`，三个后端存法各不相同：SQLite 原样保留，PostgreSQL 存成下一秒，MySQL 直接拒绝）或超出 `1000-01-01T00:00:00Z` 到 `9999-12-31T23:59:59.499999Z`（`LATEST_STORABLE`）时，以 `InvalidEntry { field: NextAttemptAt / Now, problem: Timestamp(TimestampProblem::…) }` 拒绝，不写入任何行。`dispatch_due` 的时钟读数经共享的 `aster_forge_utils::time::stored_now` 读取：`Clock` 的契约保证读数已是整微秒且不落在闰秒内（`SystemClock` 和 `ManualClock` 把闰秒停在 `23:59:59.999999`），store 不再自己钳制；落在闰秒内的读数（违反契约的自定义时钟）、早于 Unix epoch 或超出上述范围的读数让这一步以 `MailOutboxStoreError::Clock` 失败，不写入；亚微秒部分只会被截断，不会失败。claim 截止时间和 retry 时间超过 `LATEST_STORABLE` 时封顶在那里。
+- 时间校验：请求里的 `next_attempt_at` 和 `now` 经过 utils 的共享校验 `aster_forge_utils::time::storable`（所有 store 共用一个，不再各写一份）：截断到微秒；落在闰秒内（`23:59:60`，三个后端存法各不相同：SQLite 原样保留，PostgreSQL 存成下一秒，MySQL 直接拒绝）或超出 `1000-01-01T00:00:00Z` 到 `9999-12-31T23:59:59.499999Z`（`LATEST_STORABLE`）时，以 `InvalidEntry { field: NextAttemptAt / Now, problem: Timestamp(TimestampProblem::…) }` 拒绝，不写入任何行。`dispatch_due` 读 store 的时钟（`StoreClock`，#286：构造时从 `ForgeReady` 得到，默认 `SystemClock`，测试用 `ready.with_clock(..)` 注入；claim 在行锁之后凭 `Locked` 见证读，列出、标记和剩余窗口不加锁读并写明可能等待的锁），读数是共享的 `stored_now` 形式：`Clock` 的契约保证读数已是整微秒且不落在闰秒内（`SystemClock` 和 `ManualClock` 把闰秒停在 `23:59:59.999999`），store 不再自己钳制；落在闰秒内的读数（违反契约的自定义时钟）、早于 Unix epoch 或超出上述范围的读数让这一步以 `MailOutboxStoreError::Clock` 失败，不写入；亚微秒部分只会被截断，不会失败。claim 截止时间和 retry 时间超过 `LATEST_STORABLE` 时封顶在那里。
 - `count_active()`：统计 pending/retry row。
-- `dispatch_due(clock, config, sender, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
+- `dispatch_due(config, sender, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `sender: &Arc<dyn MailSender>` 是这轮所有投递使用的 sender，它的 `send_timeout()` 限定每次投递并决定接管窗口。
   - `clock: &dyn aster_forge_utils::time::Clock` 是这轮 dispatch 的唯一时间来源，生产传 `SystemClock`。
   - 列出、每次 claim、每次 sent/retry/failed 标记都在执行时读取它，也就是等上一步完成之后才读。claim 在一个事务里先锁住这一行（PostgreSQL / MySQL 用 `FOR UPDATE`，SQLite 由 `BEGIN IMMEDIATE` 持有写锁），拿到锁之后才读时钟：被锁等待（或等连接池）拖住的 claim，claim 时间和截止时间都从它真正生效时算，不会从等待之前算，否则窗口会提前结束，别的 dispatcher 可能在本 dispatcher 还在发送时接管这一行。
@@ -216,7 +216,6 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 ```rust
 store
     .dispatch_due(
-        &aster_forge_utils::time::SystemClock,
         &MAIL_OUTBOX_DISPATCH_CONFIG,
         &mail_sender,
         |delivery| async move {
