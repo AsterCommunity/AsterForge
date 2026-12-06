@@ -163,6 +163,16 @@ services = ["postgres", "mysql"]
 tests = ["connection_lost"]
 checks = ["test"]
 
+# Real driver errors carry SQL, rejected values and the user of a refused login in their text; a
+# `DbError` prints none of it, only the stage, the SQLSTATE or `MySQL` error number and the kind
+# (#305, `driver_error`).
+[[package.metadata.aster-forge.test]]
+name = "driver-error"
+features = ["database-container-tests"]
+services = ["postgres", "mysql"]
+tests = ["driver_error"]
+checks = ["test"]
+
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `test-support` and `database-container-tests` are
 # test-only.
