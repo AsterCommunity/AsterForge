@@ -185,6 +185,6 @@ fn arena_parser_keeps_safety_error_classification() {
     let error = BorrowedDocument::parse(b"<a/><b/>".as_slice()).expect_err("second root");
     assert!(matches!(
         error,
-        aster_forge_xml::Error::Safety(XmlSafetyError::Malformed)
+        aster_forge_xml::XmlError::Safety(XmlSafetyError::Malformed)
     ));
 }

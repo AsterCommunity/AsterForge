@@ -177,10 +177,10 @@ let method = xml_root_local_name(body, XmlSafetyPolicy::untrusted())?;
 
 ## 错误边界
 
-- `Error::Safety`：输入越过 `XmlSafetyPolicy`。
-- `Error::InvalidXml`：底层 XML 结构错误。
-- `Error::InvalidData`：writer state、name、namespace 或 XML value 不合法。
-- `Error::Io`：reader/writer 的底层 I/O 失败。
+- `XmlError::Safety`：输入越过 `XmlSafetyPolicy`。
+- `XmlError::InvalidXml`：底层 XML 结构错误。
+- `XmlError::InvalidData`：writer state、name、namespace 或 XML value 不合法。
+- `XmlError::Io`：reader/writer 的底层 I/O 失败。
 
 产品 API 层负责映射成 WebDAV/WOPI/对象存储协议响应和面向用户的文案。
 

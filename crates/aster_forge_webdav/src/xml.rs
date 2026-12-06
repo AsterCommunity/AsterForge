@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 use aster_forge_xml::{
-    BorrowedDocument, ElementRef, Error as ForgeXmlError, NodeRef, OwnedDocument, ParseOptions,
-    XmlSafetyError, XmlSafetyPolicy, XmlStreamWriter, XmlWriteAttribute, is_valid_xml_local_name,
+    BorrowedDocument, ElementRef, NodeRef, OwnedDocument, ParseOptions, XmlError, XmlSafetyError,
+    XmlSafetyPolicy, XmlStreamWriter, XmlWriteAttribute, is_valid_xml_local_name,
     is_valid_xml_namespace_name,
 };
 
@@ -674,10 +674,10 @@ fn webdav_parse_options() -> ParseOptions {
         .trim_whitespace(true)
 }
 
-fn map_forge_xml_error(error: &ForgeXmlError) -> DavXmlError {
+fn map_forge_xml_error(error: &XmlError) -> DavXmlError {
     match error {
-        ForgeXmlError::Safety(error) => (*error).into(),
-        ForgeXmlError::InvalidXml(_) | ForgeXmlError::InvalidData(_) | ForgeXmlError::Io(_) => {
+        XmlError::Safety(error) => (*error).into(),
+        XmlError::InvalidXml(_) | XmlError::InvalidData(_) | XmlError::Io(_) => {
             DavXmlError::Malformed
         }
     }
@@ -780,7 +780,7 @@ pub(crate) fn write_element<W: Write>(
     writer: &mut XmlStreamWriter<W>,
     element: &DavXmlElement,
     inherited_namespaces: &BTreeMap<String, String>,
-) -> Result<(), ForgeXmlError> {
+) -> Result<(), XmlError> {
     let qualified_name = element.prefix.as_ref().map_or_else(
         || element.name.clone(),
         |prefix| format!("{prefix}:{}", element.name),
@@ -815,7 +815,7 @@ pub(crate) fn write_element<W: Write>(
             };
             match attributes.get(&binding_name) {
                 Some(binding) if binding != namespace => {
-                    return Err(ForgeXmlError::InvalidData(
+                    return Err(XmlError::InvalidData(
                         "conflicting XML namespace binding".to_owned(),
                     ));
                 }
@@ -833,7 +833,7 @@ pub(crate) fn write_element<W: Write>(
     {
         match attributes.get("xmlns") {
             Some(namespace) if !namespace.is_empty() => {
-                return Err(ForgeXmlError::InvalidData(
+                return Err(XmlError::InvalidData(
                     "conflicting XML default namespace binding".to_owned(),
                 ));
             }

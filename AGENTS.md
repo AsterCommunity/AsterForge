@@ -145,8 +145,76 @@ The documentation site is Astro Starlight under `docs/` (content in `docs/src/co
 - Do not use `unwrap`, `expect`, `panic`, `todo`, or `unimplemented` by default. Most crates deny these Clippy lints in non-test builds.
 - `clippy.toml`'s `disallowed-methods` block is managed by `aster-automation` (`contracts/clippy-disallowed-methods.json`), which distributes the same list to products. To add, change or remove an entry (typically alongside a new primitive that replaces a raw SeaORM entry point), change the aster-automation contract in the same change set, with `crate` and `since` naming the crate and its first release that ships the replacement (`aster_forge_db` by default), then run `node ../aster-automation/scripts/clippy-contract.ts sync .` here; never edit the managed block by hand. Only list entry points whose Forge replacement exists. Forge's own raw uses inside the primitives opt out with `#[expect(clippy::disallowed_methods, reason = "...")]`. The list also disallows reading the system clock (`chrono::Utc::now`, `chrono::Local::now`, `std::time::SystemTime::now`, #273): take an `aster_forge_utils::time::Clock` at the boundary (a store gets its `StoreClock` from `ForgeReady`; tests use `ManualClock`), use `std::time::Instant` for elapsed time, and a random UUID, never the time, for a unique name. Only `SystemClock::now` reads the system clock in production.
 - Use unsafe only when genuinely necessary and include an accurate `SAFETY:` explanation. `aster_forge_alloc` applies stricter unsafe requirements.
-- Prefer `thiserror` for error types and expose classifications that product layers can map. Do not hard-code product-facing text in Forge.
+- Write error types with `thiserror` as "Error types" below defines, and expose classifications that product layers can map. Do not hard-code product-facing text in Forge.
 - Test code may be more direct, but it must not hide real boundary problems.
+
+## Error types
+
+Every Forge error type follows one convention (#307): `Display` is fixed text, the cause is a typed source, and nothing carries rendered text. The tools that enforce it:
+
+- `thiserror` writes error types. `clippy.toml` disallows `anyhow::Error` and `eyre::Report` (Forge-local `disallowed-types`, outside the managed block), and the workspace denies `clippy::error_impl_error`, so no type is named `Error`.
+- Rust CI runs `python3 scripts/ci/check-error-types.py` for R2, R3, R4, R6 and R7. It is lexical and has known limits (its docstring lists them). `--list` prints every finding with its line.
+- The script's `EXCEPTIONS` hold the violations that existed when the rules came in, as `path:item:rule` with a site count. They only shrink: never add an entry, fix the code, and lower or delete the entry in the same change.
+- R1, R5 and R8 are enforced by review and the compiler.
+
+**R1. `Display` is fixed text.** It is lowercase (proper nouns aside), has no trailing period, and contains only identifiers chosen by code (field labels, table names, config keys, feature names) and bounded numbers. It never contains input values, emails, URLs, credentials, or driver, server or provider text. Why: `Display` reaches logs and, in products, response bodies. Data in it leaks personal data and secrets, and the text changes with the input.
+
+```rust
+#[error("{field} is longer than {max_bytes} bytes")] // a code-chosen label and a bound
+#[error("invalid email {email}")]                    // wrong: an input value
+```
+
+**R2. A wrapped error is a typed `#[source]` or `#[from]`, and `Display` does not interpolate it.** Pure pass-through uses `#[error(transparent)]`, never over a driver error. Why: chain renderers (R6) print every source, so interpolating it prints the cause twice; and a cause flattened to `String` ends the chain.
+
+```rust
+#[error("the redis client failed")]
+RedisClient(#[from] RedisClientError), // not #[error("redis client failed: {0}")]
+```
+
+**R3. No public error type has a variant that carries a message `String`.** A refused input is `Invalid* { field, problem }` with a typed problem enum. A `{ kind, message }` struct uses `&'static str` plus typed fields. Identifier strings that code chose (`key`, `table`) are fine. Why: products branch on structure, never on text (aster-automation's message-classification guard), and a `String` field invites input values and driver text into `Display`.
+
+```rust
+#[error("invalid {field}: {problem}")]
+InvalidEntry { field: &'static str, problem: AuditLogFieldProblem }, // not InvalidValue(String)
+```
+
+**R4. A sensitive inner error is not exposed through `source()`.** Driver, SMTP and provider errors go into a crate-local newtype. Its `Display` and `Debug` print only the kind, codes and identifiers, and an explicit accessor documented "never log" returns the raw error, as `ValidationError::input()` does. A settings type that holds a secret writes its `Debug` by hand. Why: driver errors echo connection URLs, SQL and rejected values, and a derived `Debug` prints them through `{:?}`, panics and `dbg!`.
+
+```rust
+/// A database driver failure: only structured signals, never the driver's text.
+pub struct DriverError { kind: Option<DatabaseErrorKind>, stage: DriverStage, raw: sea_orm::DbErr }
+
+impl DriverError {
+    /// The raw driver error. Never log it: it can contain URLs, SQL and values.
+    pub fn driver(&self) -> &sea_orm::DbErr { &self.raw }
+}
+// Display and Debug: "database operation failed (unique violation)"; source() is None.
+```
+
+**R5. Branching uses structured kinds or methods, and each crate has one classifier.** Methods state facts (`is_transient`, `commit_outcome_is_unknown`). Whether a retry is safe is the caller's decision, because only the caller knows whether its operation is idempotent. Why: two classifiers in one crate disagree (`aster_forge_db` retried a lost connection or not depending on the helper, #305). Enforced by review and the message-classification guard.
+
+```rust
+if error.is_transient() && write_is_idempotent { /* retry */ } // the caller decides
+```
+
+**R6. Errors are logged as `error = &e as &dyn std::error::Error`,** never `%e`, `?e` or `e.to_string()`. Why: `%e` prints only the top `Display`, so under R2 the cause disappears from the log; the logging JSON formatter renders `sources` (#295). The existing `%error` sites are exceptions until the logging change migrates them; write every new log line in the new form.
+
+```rust
+tracing::warn!(error = &error as &dyn std::error::Error, "lease renewal failed");
+```
+
+**R7. Before 1.0, error and problem enums are not `#[non_exhaustive]`.** A new variant is a breaking change listed in the CHANGELOG. Why: with `#[non_exhaustive]` products need a wildcard arm that silently absorbs a new variant; without it, the compiler makes them update their mappings.
+
+```rust
+#[derive(Debug, thiserror::Error)] // no #[non_exhaustive]
+pub enum MailOutboxStoreError { /* ... */ }
+```
+
+**R8. Runtime phase errors are `Box<dyn Error + Send + Sync>`,** stored as `Arc` in reports, and `AsterRuntimeError` has no `PartialEq` or `Eq`. Why: phases run product code with heterogeneous error types, and converting them to `String` at every registration point dropped the chain. This box erases types; it does not silence a lint. Enforced by the compiler.
+
+```rust
+async fn start(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> // not Result<(), String>
+```
 
 ## Enforcement Order: Compiler First, Then Clippy
 
