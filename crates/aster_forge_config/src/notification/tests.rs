@@ -1026,8 +1026,9 @@ fn reconnect_delay_grows_with_equal_jitter_and_caps() {
 
     for (attempt, min_ms, max_ms) in expected_bounds {
         for _ in 0..64 {
-            let delay_ms =
-                super::duration_millis_u64(config_reload_reconnect_delay(policy, attempt));
+            let delay_ms = aster_forge_utils::numbers::duration_to_u64_millis_saturating(
+                config_reload_reconnect_delay(policy, attempt),
+            );
             assert!(
                 (min_ms..=max_ms).contains(&delay_ms),
                 "attempt {attempt} produced {delay_ms}ms outside [{min_ms}, {max_ms}]"

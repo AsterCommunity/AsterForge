@@ -47,8 +47,7 @@ use crate::Result;
 use config::redis_channel_from_topic;
 #[cfg(test)]
 use supervisor::{
-    ConfigReloadReconnectPolicy, config_reload_reconnect_delay, duration_millis_u64,
-    run_config_reload_supervisor_inner,
+    ConfigReloadReconnectPolicy, config_reload_reconnect_delay, run_config_reload_supervisor_inner,
 };
 
 #[cfg(test)]

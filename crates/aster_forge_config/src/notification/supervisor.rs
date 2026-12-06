@@ -1,3 +1,4 @@
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use async_trait::async_trait;
 use std::future::Future;
 use std::sync::Arc;
@@ -491,10 +492,6 @@ pub(super) fn config_reload_reconnect_delay(
     policy.reconnect_delay(reconnect_attempt)
 }
 
-pub(super) fn duration_millis_u64(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
-}
-
 fn observe_config_sync_connection(
     observer: Option<&dyn ConfigSyncConnectionObserver>,
     state: ConfigSyncConnectionState,
@@ -522,7 +519,7 @@ fn observe_config_sync_connection(
         ConfigSyncConnectionState::Reconnecting => {
             aster_forge_logging::warn!(
                 reconnect_attempt,
-                backoff_ms = duration_millis_u64(backoff),
+                backoff_ms = duration_to_u64_millis_saturating(backoff),
                 "waiting before config reload subscription reconnect"
             );
         }
