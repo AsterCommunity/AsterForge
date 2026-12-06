@@ -274,12 +274,14 @@ def visible_bindings(node: Node) -> dict[str, str]:
 
 
 def resolutions(path: str, bindings: dict[str, str]) -> set[str]:
-    """The full paths a path written in the source can name under `bindings`: as written, through
-    a `use` of its first segment, or under a glob import."""
+    """The full paths a path written in the source can name under `bindings`: as written, and
+    through a `use` of its first segment or, when no `use` names it, under a glob import."""
     head, _, rest = path.partition("::")
     found = {path.removeprefix("::")}
     if head in bindings:
+        # An explicit import shadows every glob import of the same name.
         found.add(bindings[head] + (f"::{rest}" if rest else ""))
+        return found
     for local, imported in bindings.items():
         if local.startswith("*"):
             found.add(imported.removesuffix("*") + path)

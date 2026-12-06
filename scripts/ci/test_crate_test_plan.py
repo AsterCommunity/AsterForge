@@ -17,6 +17,9 @@ from unittest import mock
 
 import pytest
 
+# The caller's CARGO_TARGET_DIR, which every test must leave as it found it.
+TARGET_DIR_AT_IMPORT = os.environ.get("CARGO_TARGET_DIR")
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
@@ -753,11 +756,12 @@ class TestRunner:
             code = plan.main(["--manifest-path", str(root / "Cargo.toml"), "--run", "probe", *args])
         return code, stderr.getvalue()
 
-    def setup_method(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.env = mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(self.root / "target")})
-        self.env.start()
+    @pytest.fixture(autouse=True)
+    def probe_crate(self, tmp_path, monkeypatch):
+        """A probe crate in its own directory, built into its own target directory; pytest
+        restores the environment and removes the directory after each test."""
+        self.root = tmp_path
+        monkeypatch.setenv("CARGO_TARGET_DIR", str(self.root / "target"))
         sets = [
             {"name": "both", "features": ["a", "b"], "expect": "compile-error"},
             {"name": "one", "features": ["a"], "expect": "compile-error"},
@@ -806,10 +810,6 @@ class TestRunner:
                 "tests/hollow.rs": '#![cfg(feature = "never")]\n',
             },
         )
-
-    def tearDown(self):
-        self.env.stop()
-        self.tmp.cleanup()
 
     def test_compile_error_that_fails_passes_and_one_that_builds_fails(self):
         assert self.run_sets(self.root, "both")[0] == 0
@@ -1044,3 +1044,8 @@ class TestWorkspace:
         assert len(mac) == len({job["toolchain"] for job in on_batched_os})
         assert sorted((pair["package"], pair["set"]) for job in mac for pair in job["batch"]) == expected
         assert len(batched) - len(mac) == len(jobs) - len(on_batched_os)
+
+
+def test_runner_tests_leave_no_target_dir_override_behind():
+    # Runs after TestRunner (file order): its probe crate's CARGO_TARGET_DIR must not leak.
+    assert os.environ.get("CARGO_TARGET_DIR") == TARGET_DIR_AT_IMPORT

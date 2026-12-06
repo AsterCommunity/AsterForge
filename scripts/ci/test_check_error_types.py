@@ -369,6 +369,32 @@ def test_r4_module_aliases_and_globs_of_parent_modules():
     assert summary(source) == [("R4", "Aliased")] * 4
 
 
+def test_r4_an_explicit_import_shadows_a_glob_import():
+    source = """
+        use redis::*;
+        use std::io::Error as RedisError;
+        #[derive(Debug)]
+        struct IoFailure(RedisError);
+        mod other {
+            use redis::*;
+            #[derive(Debug)]
+            struct Glob(RedisError);
+        }
+    """
+    assert summary(source) == [("R4", "Glob")]
+
+
+def test_r4_and_r3_skip_test_only_tuple_fields():
+    source = """
+        #[derive(Debug)]
+        struct Wrapper(#[cfg(test)] sea_orm::DbErr, u8);
+        #[derive(Debug)]
+        pub struct WrapError(#[cfg(test)] u8, String);
+    """
+    found = findings(source)
+    assert [(f.rule, f.item, f.detail) for f in found] == [("R3", "WrapError", "message String field(s) 0")]
+
+
 def test_r4_generic_structs_with_bounds_before_the_body():
     # A `where F: Fn(&str)` before the body made the lexical scanner read `(&str)` as the fields.
     source = """
@@ -704,6 +730,20 @@ def test_test_only_modules_inside_inline_modules_resolve_under_their_parents(tmp
     git_repository(tmp_path, files)
     found, scanned = repository_findings(tmp_path)
     assert [f.key for f in found] == ["crates/a/src/helpers.rs:shipped:R6"]
+    assert scanned == 2
+
+
+def test_modules_a_test_only_file_declares_are_skipped(tmp_path):
+    files = {
+        "crates/a/Cargo.toml": FILES["crates/a/Cargo.toml"],
+        "crates/a/src/lib.rs": "mod support;\n",
+        "crates/a/src/support.rs": "#![cfg(test)]\nmod child;\nmod nested { mod deeper; }\n",
+        "crates/a/src/support/child.rs": "fn c() { tracing::warn!(error = %error); }\n",
+        "crates/a/src/support/nested/deeper.rs": "fn d() { tracing::warn!(error = %error); }\n",
+    }
+    git_repository(tmp_path, files)
+    found, scanned = repository_findings(tmp_path)
+    assert found == []
     assert scanned == 2
 
 
