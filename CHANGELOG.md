@@ -1008,6 +1008,59 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **No direct system clock reads: `Clock` in tasks, runtime, config and audit, and a clippy ban
+  on `Utc::now`, `Local::now` and `SystemTime::now` (breaking, #273)** — tasks, runtime and
+  config still read the system clock directly, and a few unique names came from it:
+  `Utc::now()` panics on a clock before 1970, carries nanoseconds that `SQLite` stores and the
+  other backends drop, and can't be injected. Every
+  reading now goes through `aster_forge_utils::time::Clock` (#219): stores read the `StoreClock`
+  of their `ForgeReady` (#286), services take the product's clock at their boundary, tests use
+  `ManualClock`. Breaking signatures:
+  - `aster_forge_runtime`: `RuntimeLeaseStore` takes no time; the store reads its own clock.
+    `RuntimeLeaseClaim` is `{ lease_id, owner_id, ttl: Duration }` (`now` and `expires_at`
+    removed), `renew(&fence, ttl: Duration)`, `release(&fence)`. New
+    `runtime_lease_expires_at(now, ttl)`: `now + ttl` in microseconds, held at `LATEST_STORABLE`
+    (it was `DateTime::MAX_UTC`, which no backend stores). `RuntimeLeaseDbStore` reads its
+    `StoreClock` once per write, before its one statement (`WaitBound::RowLocksOf` a fenced
+    transaction), and returns `RuntimeLeaseStoreError::Clock` from any method for an
+    unstorable reading. The supervisor reads no wall clock.
+  - `aster_forge_tasks`, scheduled tasks: `ScheduledTaskCatalogEntry::first_run_at`,
+    `ScheduledTaskClaimRequest::now` and `ScheduledTaskClaimRenewal::now` are removed and
+    `ScheduledTaskStore::release_scheduled_task_claim(&claim)` loses `now`: the store reads its
+    own clock (a new catalog row is due at the store's reading). `ScheduledTaskDbStore` reads its
+    `StoreClock` (new `ScheduledTaskStoreError::Clock`), and a claim expiring after
+    `LATEST_STORABLE` is `ClaimExpiryOverflow`. `ScheduledPeriodicTask` gains
+    `clock: Arc<dyn Clock>` and `LeasedScheduledRuntimeConfig::new` takes
+    `clock: Arc<dyn Clock>` after `schedule_store`: it dates each body's start and finish (the
+    outcome hook's times, the completion's `finished_at` and `next_run_at`).
+  - `aster_forge_tasks`, other services: `PeriodicTask` gains `clock: Arc<dyn Clock>`;
+    `ClaimedTaskExecutionConfig` gains `clock: Arc<dyn Clock>` (heartbeats, retry times,
+    permanent failures) and is `Clone` with a hand-written `Debug`, no longer `Copy`;
+    `claim_due_for_lane(.., clock: &dyn Clock)`, `run_recorded_task_iteration(.., clock: &dyn
+    Clock)`, `run_task_heartbeat_loop(.., clock: Arc<dyn Clock>)`,
+    `spawn_task_heartbeat_with_interval(.., clock: Arc<dyn Clock>)`, and the step helpers
+    `initial_task_steps_from_specs`, `set_task_step_active`, `set_task_step_succeeded`,
+    `set_task_step_skipped` and `mark_active_step_failed` take a trailing `clock: &dyn Clock`.
+  - `aster_forge_config`: `SystemConfigStore::ensure_system_value_if_missing` inserts with
+    `insert_locked` in its own transaction and dates the row after the insert, like every other
+    inserted row (#286); a failed stamp is `SystemConfigStoreError::AfterInsert` and rolls back.
+  - `aster_forge_audit`: no API change; `created_at` stays the product's, read from its clock.
+  - Unique names no longer come from the clock: the generated-secrets temporary file, the
+    `aster_forge_test` temporary directory and the `WebDAV` multipart boundary carry a random
+    UUID. The OTLP exporter's `last_success_unix_seconds` reads `SystemClock`. The panic hook's
+    default timestamp keeps `SystemTime::now` under `#[expect]` (products inject theirs with
+    `PanicHookConfig::with_timestamp`).
+  - `clippy.toml`: the shared aster-automation contract (AsterCommunity/aster-automation#28)
+    adds `chrono::Utc::now`, `chrono::Local::now` and `std::time::SystemTime::now`, gated on
+    `aster_forge_utils` `0.1.0-beta.1`. In Forge only `SystemClock::now` (and the test that
+    compares it with the system clock) and the panic hook's default timestamp opt out.
+  - Migration for products: pass the clock you set with `ForgeReady::with_clock` to the task
+    services above; drop `now`/`expires_at`/`first_run_at` from the lease and scheduled task
+    requests; a custom `RuntimeLeaseStore` or `ScheduledTaskStore` reads its own clock and dates
+    a lease with `runtime_lease_expires_at`. Products get the clippy entries through the sync
+    once they lock `aster_forge_utils >= 0.1.0-beta.1` (AsterDrive#823, AsterYggdrasil#145,
+    AsterACME#69).
+
 - **Store clocks read only after a lock: lock witnesses and `StoreClock` (breaking, #286, #256)**
   — a store method that locks a row and then checks time (an expiry, a cooldown, a claim
   deadline) must read the clock after the lock ("D1"), or a wait for the lock is missing from the
