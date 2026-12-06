@@ -87,7 +87,8 @@ fn requirements_select_value_groups_without_per_property_backend_calls() {
         ),
         DavLivePropertyRequirements {
             metadata: true,
-            locks: true,
+            // supportedlock comes from the snapshot, not from lock records (RFC 4918 §15.10).
+            locks: false,
             dead_properties: true,
             quota: true,
             current_principal: true,

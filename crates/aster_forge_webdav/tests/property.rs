@@ -230,3 +230,5 @@ mod discovery;
 mod propfind;
 #[path = "property/values.rs"]
 mod values;
+#[path = "property/advertised.rs"]
+mod advertised;
