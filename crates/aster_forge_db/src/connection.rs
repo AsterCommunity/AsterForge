@@ -6,11 +6,14 @@
 //! it.
 
 use crate::metrics::{
-    DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
-    SharedDbMetricsRecorder,
+    DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric, SharedDbMetricsRecorder,
 };
 use crate::{DbError, Result, retry};
-use sea_orm::{ConnectOptions, ConnectionTrait, DatabaseConnection, SqlxSqliteConnector};
+use sea_orm::{ConnectOptions, ConnectionTrait, DatabaseBackend, DatabaseConnection};
+
+// The split `SQLite` reader pool, which needs the `SQLite` driver.
+#[cfg(feature = "sqlite")]
+mod sqlite;
 
 /// Database connection URL input.
 #[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -141,9 +144,10 @@ impl DatabaseConfig {
     /// # Errors
     ///
     /// Returns a non-retryable error when the URL is empty or its credentials cannot be
-    /// combined with the base URL, or when `pool_size` is zero, and
+    /// combined with the base URL, or when `pool_size` is zero,
     /// [`DbError::UnsupportedUrlScheme`] when the URL is not a `sqlite:`, `postgres://`,
-    /// `postgresql://` or `mysql://` URL.
+    /// `postgresql://` or `mysql://` URL, and [`DbError::BackendNotCompiled`] when this build
+    /// does not compile the backend the URL names (features `sqlite`, `postgres`, `mysql`).
     pub fn validate(&self) -> Result<()> {
         validate_url(&self.url)?;
         validate_pool_size(self.pool_size)
@@ -243,29 +247,87 @@ fn validate_url(url: &DatabaseUrl) -> Result<()> {
     require_supported_scheme(&url)
 }
 
-/// The schemes Forge connects to. `SQLite` URLs may omit the `//` (`sqlite::memory:`,
-/// `sqlite:data.db`); like the URL parser, the comparison ignores ASCII case.
-const SUPPORTED_SCHEMES: [&str; 4] = ["sqlite", "postgres", "postgresql", "mysql"];
+/// A URL scheme Forge connects to, the backend it names and the feature that compiles that
+/// backend's driver.
+struct Scheme {
+    name: &'static str,
+    backend: DatabaseBackend,
+    feature: &'static str,
+    compiled: bool,
+}
 
-/// Rejects a URL whose scheme names no supported backend, such as `mariadb://` (#174, #278),
-/// before any connection: `SeaORM` has no driver for them and would fail on every connection retry.
+impl Scheme {
+    const fn new(
+        name: &'static str,
+        backend: DatabaseBackend,
+        feature: &'static str,
+        compiled: bool,
+    ) -> Self {
+        Self {
+            name,
+            backend,
+            feature,
+            compiled,
+        }
+    }
+}
+
+/// The schemes Forge connects to. `SQLite` URLs may omit the `//` (`sqlite::memory:`,
+/// `sqlite:data.db`); like the URL parser, the comparison ignores ASCII case. `mysql` is `MySQL`
+/// only: `mariadb://` is not a supported scheme (#174).
+const SCHEMES: [Scheme; 4] = [
+    Scheme::new(
+        "sqlite",
+        DatabaseBackend::Sqlite,
+        "sqlite",
+        cfg!(feature = "sqlite"),
+    ),
+    Scheme::new(
+        "postgres",
+        DatabaseBackend::Postgres,
+        "postgres",
+        cfg!(feature = "postgres"),
+    ),
+    Scheme::new(
+        "postgresql",
+        DatabaseBackend::Postgres,
+        "postgres",
+        cfg!(feature = "postgres"),
+    ),
+    Scheme::new(
+        "mysql",
+        DatabaseBackend::MySql,
+        "mysql",
+        cfg!(feature = "mysql"),
+    ),
+];
+
+/// Rejects, before any connection, a URL whose scheme names no supported backend, such as
+/// `mariadb://` (#174, #278), and a URL whose backend this build does not compile (#293), naming
+/// the feature: `SeaORM` has no driver for either and would fail on every connection retry.
 fn require_supported_scheme(url: &str) -> Result<()> {
     let url = url.trim_start();
-    let supported = url.split_once(':').is_some_and(|(scheme, _)| {
-        SUPPORTED_SCHEMES
+    let scheme = url.split_once(':').and_then(|(scheme, _)| {
+        SCHEMES
             .iter()
-            .any(|supported| scheme.eq_ignore_ascii_case(supported))
+            .find(|supported| scheme.eq_ignore_ascii_case(supported.name))
     });
-    if supported {
-        return Ok(());
+    match scheme {
+        Some(scheme) if scheme.compiled => Ok(()),
+        Some(scheme) => Err(DbError::BackendNotCompiled {
+            backend: scheme.backend,
+            feature: scheme.feature,
+        }),
+        None => {
+            // Only a `scheme://` prefix is echoed: before a bare `:` there may be a username.
+            let scheme = url
+                .split_once("://")
+                .map(|(scheme, _)| scheme)
+                .filter(|scheme| is_url_scheme(scheme))
+                .map(str::to_string);
+            Err(DbError::UnsupportedUrlScheme { scheme })
+        }
     }
-    // Only a `scheme://` prefix is echoed: before a bare `:` there may be a username.
-    let scheme = url
-        .split_once("://")
-        .map(|(scheme, _)| scheme)
-        .filter(|scheme| is_url_scheme(scheme))
-        .map(str::to_string);
-    Err(DbError::UnsupportedUrlScheme { scheme })
 }
 
 /// RFC 3986 scheme syntax: `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`.
@@ -376,6 +438,13 @@ pub struct DbHandles {
     reader: DatabaseConnection,
     sqlite_read_write_split: bool,
     reader_attached: bool,
+    #[cfg_attr(
+        not(feature = "sqlite"),
+        expect(
+            dead_code,
+            reason = "only the SQLite reader pool connects from the configuration"
+        )
+    )]
     config: Option<DatabaseConfig>,
     metrics: Option<SharedDbMetricsRecorder>,
 }
@@ -410,20 +479,9 @@ impl DbHandles {
                 "the database reader is already attached",
             ));
         }
-        if let Some(config) = &self.config {
-            let url = normalize_database_url(&config.url.resolve()?);
-            if sqlite_reader_pool_enabled(&url) {
-                let retry_config = retry::RetryConfig {
-                    max_retries: config.retry_count,
-                    ..retry::RetryConfig::connection()
-                };
-                let metrics = &self.metrics;
-                self.reader = retry::with_retry(&retry_config, || {
-                    connect_sqlite_reader_once(config, &url, metrics.clone())
-                })
-                .await?;
-                self.sqlite_read_write_split = true;
-            }
+        if let Some(reader) = connect_split_reader(self).await? {
+            self.reader = reader;
+            self.sqlite_read_write_split = true;
         }
         self.reader_attached = true;
         Ok(())
@@ -435,17 +493,21 @@ impl DbHandles {
     /// The caller supplies an application-unique, static pool identity (for example
     /// "main" or "audit"); the emitted pool names are "main.writer" / "main.reader".
     /// Never derive identity from connection URLs, credentials, tenants or runtime IDs.
-    #[expect(
-        clippy::match_wildcard_for_single_variants,
-        reason = "SeaORM feature unification may add mock/proxy connection variants; unsupported transports have no native SQLx pool"
-    )]
     pub fn record_pool_metrics(&self, identity: &'static str) {
+        #[cfg_attr(
+            not(any(feature = "sqlite", feature = "postgres", feature = "mysql")),
+            expect(
+                unused_macros,
+                unused_variables,
+                reason = "a build without a backend has no native pool to sample"
+            )
+        )]
         fn record(db: &DatabaseConnection, name: &str, metrics: &dyn DbMetricsRecorder) {
             macro_rules! snapshot {
                 ($pool:expr) => {{
                     let pool = $pool;
                     let idle = u32::try_from(pool.num_idle()).unwrap_or(u32::MAX);
-                    metrics.record_db_pool(&DbPoolMetric {
+                    metrics.record_db_pool(&crate::metrics::DbPoolMetric {
                         pool: name,
                         idle,
                         used: pool.size().saturating_sub(idle),
@@ -453,17 +515,19 @@ impl DbHandles {
                     });
                 }};
             }
-            match &db.inner {
-                sea_orm::DatabaseConnectionType::SqlxPostgresPoolConnection(_) => {
-                    snapshot!(db.get_postgres_connection_pool());
-                }
-                sea_orm::DatabaseConnectionType::SqlxMySqlPoolConnection(_) => {
-                    snapshot!(db.get_mysql_connection_pool());
-                }
-                sea_orm::DatabaseConnectionType::SqlxSqlitePoolConnection(_) => {
-                    snapshot!(db.get_sqlite_connection_pool());
-                }
-                _ => {}
+            // Only the compiled backends have pool variants (#293); other transports (a
+            // disconnected handle, SeaORM's mock and proxy connections) have no native SQLx pool.
+            #[cfg(feature = "postgres")]
+            if let sea_orm::DatabaseConnectionType::SqlxPostgresPoolConnection(_) = &db.inner {
+                snapshot!(db.get_postgres_connection_pool());
+            }
+            #[cfg(feature = "mysql")]
+            if let sea_orm::DatabaseConnectionType::SqlxMySqlPoolConnection(_) = &db.inner {
+                snapshot!(db.get_mysql_connection_pool());
+            }
+            #[cfg(feature = "sqlite")]
+            if let sea_orm::DatabaseConnectionType::SqlxSqlitePoolConnection(_) = &db.inner {
+                snapshot!(db.get_sqlite_connection_pool());
             }
         }
         let Some(metrics) = self.metrics.as_deref() else {
@@ -529,6 +593,24 @@ impl DbHandles {
         let writer_result = self.writer.close().await;
         first_close_error(reader_result, writer_result)
     }
+}
+
+/// The separate reader pool of a file-backed `SQLite` database, or `None` when `handles` keep
+/// reading through the writer.
+#[cfg_attr(
+    not(feature = "sqlite"),
+    expect(
+        clippy::unused_async,
+        unused_variables,
+        reason = "only the SQLite reader pool connects; keep one attach path in every build"
+    )
+)]
+async fn connect_split_reader(handles: &DbHandles) -> Result<Option<DatabaseConnection>> {
+    #[cfg(feature = "sqlite")]
+    if let Some(config) = &handles.config {
+        return sqlite::connect_reader(config, handles.metrics.as_ref()).await;
+    }
+    Ok(None)
 }
 
 /// Pings `db`, the primitive behind the standard database health check
@@ -666,15 +748,16 @@ async fn connect_once(
     // SeaORM's generic Database::connect() pre-validates URLs with url::Url::parse(),
     // which rejects Windows-style SQLite paths containing backslashes. Route SQLite
     // through sqlx's dedicated connector instead so platform-native paths keep working.
+    // Without the `sqlite` feature a `sqlite:` URL never gets here: validation refused it.
+    #[cfg(feature = "sqlite")]
     let db = if is_sqlite {
-        SqlxSqliteConnector::connect(opt)
-            .await
-            .map_err(|error| redacted_connection_error(&error, &url))?
+        sea_orm::SqlxSqliteConnector::connect(opt).await
     } else {
-        sea_orm::Database::connect(opt)
-            .await
-            .map_err(|error| redacted_connection_error(&error, &url))?
+        sea_orm::Database::connect(opt).await
     };
+    #[cfg(not(feature = "sqlite"))]
+    let db = sea_orm::Database::connect(opt).await;
+    let db = db.map_err(|error| redacted_connection_error(&error, &url))?;
 
     let backend = db.get_database_backend();
     tracing::info!(backend = ?backend, "database connected");
@@ -704,44 +787,6 @@ async fn connect_once(
     Ok(db)
 }
 
-async fn connect_sqlite_reader_once(
-    cfg: &DatabaseConfig,
-    normalized_writer_url: &str,
-    metrics: Option<SharedDbMetricsRecorder>,
-) -> Result<DatabaseConnection> {
-    let reader_url = sqlite_reader_url(normalized_writer_url);
-    let max_connections = cfg.pool_size.max(1);
-    let mut opt = ConnectOptions::new(&reader_url);
-    opt.max_connections(max_connections)
-        .min_connections(1)
-        .sqlx_logging(false)
-        .test_before_acquire(true)
-        .map_sqlx_sqlite_pool_opts(|pool_options| {
-            pool_options.after_connect(|conn, _meta| {
-                Box::pin(async move {
-                    use sea_orm::sqlx::Executor;
-
-                    conn.execute("PRAGMA busy_timeout=15000;").await?;
-                    conn.execute("PRAGMA synchronous=NORMAL;").await?;
-                    conn.execute("PRAGMA foreign_keys=ON;").await?;
-                    conn.execute("PRAGMA query_only=ON;").await?;
-                    Ok(())
-                })
-            })
-        });
-
-    let mut db = SqlxSqliteConnector::connect(opt)
-        .await
-        .map_err(|error| redacted_connection_error(&error, &reader_url))?;
-    install_db_metrics(&mut db, metrics);
-
-    tracing::info!(
-        max_connections,
-        "SQLite reader pool connected with query_only pragma"
-    );
-    Ok(db)
-}
-
 /// Spells the URL the way the `SQLite` checks below and in [`connect_once`] expect: without
 /// leading whitespace and with a lowercase `sqlite:` scheme, which validation accepts in any case
 /// ([`require_supported_scheme`]); a file URL without a query gets `mode=rwc`.
@@ -765,45 +810,6 @@ fn normalize_database_url(database_url: &str) -> String {
 }
 
 const SQLITE_SCHEME: &str = "sqlite:";
-
-fn sqlite_reader_pool_enabled(normalized_url: &str) -> bool {
-    normalized_url.starts_with("sqlite:") && !is_sqlite_memory_url(normalized_url)
-}
-
-fn is_sqlite_memory_url(normalized_url: &str) -> bool {
-    normalized_url == "sqlite::memory:"
-        || normalized_url
-            .split_once('?')
-            .is_some_and(|(_, query)| query.split('&').any(|param| param == "mode=memory"))
-}
-
-fn sqlite_reader_url(normalized_writer_url: &str) -> String {
-    let Some((base, query)) = normalized_writer_url.split_once('?') else {
-        return format!("{normalized_writer_url}?mode=ro");
-    };
-
-    let mut saw_mode = false;
-    let query = query
-        .split('&')
-        .filter(|param| !param.is_empty())
-        .map(|param| {
-            if param.starts_with("mode=") {
-                saw_mode = true;
-                "mode=ro"
-            } else {
-                param
-            }
-        })
-        .collect::<Vec<_>>();
-
-    if saw_mode {
-        format!("{base}?{}", query.join("&"))
-    } else if query.is_empty() {
-        format!("{base}?mode=ro")
-    } else {
-        format!("{base}?mode=ro&{}", query.join("&"))
-    }
-}
 
 fn install_db_metrics(db: &mut DatabaseConnection, metrics: Option<SharedDbMetricsRecorder>) {
     let Some(metrics) = metrics.filter(|metrics| metrics.enabled()) else {
@@ -859,8 +865,11 @@ mod tests {
     use super::{first_close_error, normalize_database_url};
     use crate::connection::{DatabaseConfig, DatabaseConfigInput, DatabaseUrl};
     use crate::metrics::DbQueryKind;
+    #[cfg(feature = "sqlite")]
     use aster_forge_test::temp::SqliteTestDatabase;
-    use sea_orm::{ConnectionTrait, DbErr, TransactionTrait};
+    use sea_orm::DbErr;
+    #[cfg(feature = "sqlite")]
+    use sea_orm::{ConnectionTrait, TransactionTrait};
 
     /// The TLS modes that make TLS mandatory, on both sides of the line, case-insensitively.
     #[test]
@@ -971,6 +980,8 @@ mod tests {
 
     /// Every constructor and the input's `serde` default share one pool and retry default
     /// (#197: the pool default is 10, as in the products).
+    // Resolves a `SQLite` default.
+    #[cfg(feature = "sqlite")]
     #[test]
     fn defaults_are_shared() {
         let configs = [
@@ -996,6 +1007,8 @@ mod tests {
 
     /// A section's URL wins over the product default; without one the default is taken. A
     /// partial section keeps the other defaults, and credentials are never serialized.
+    // Resolves a `PostgreSQL` URL and a `SQLite` default.
+    #[cfg(all(feature = "sqlite", feature = "postgres"))]
     #[test]
     fn resolve_takes_the_section_url_or_the_default() {
         let input: DatabaseConfigInput = serde_json::from_str(
@@ -1031,6 +1044,8 @@ mod tests {
 
     /// The input allows a missing URL; an empty one, an empty default and a zero pool fail both
     /// the input's and the resolved config's validation.
+    // Resolves a `SQLite` default.
+    #[cfg(feature = "sqlite")]
     #[test]
     fn validation_of_the_input_and_the_resolved_config() {
         DatabaseConfigInput::default().validate().unwrap();
@@ -1079,24 +1094,104 @@ mod tests {
         );
     }
 
-    /// Supported schemes pass in any ASCII case, `SQLite` with or without `//`.
+    /// The supported schemes in any ASCII case, `SQLite` with or without `//`, with the backend
+    /// each names and whether this build compiles it.
+    const SUPPORTED_URLS: [(&str, sea_orm::DatabaseBackend, &str, bool); 9] = {
+        use sea_orm::DatabaseBackend::{MySql, Postgres, Sqlite};
+        let sqlite = cfg!(feature = "sqlite");
+        let postgres = cfg!(feature = "postgres");
+        let mysql = cfg!(feature = "mysql");
+        [
+            ("sqlite::memory:", Sqlite, "sqlite", sqlite),
+            ("sqlite:data.db", Sqlite, "sqlite", sqlite),
+            (
+                "sqlite://data/product.db?mode=rwc",
+                Sqlite,
+                "sqlite",
+                sqlite,
+            ),
+            ("SQLite://data.db", Sqlite, "sqlite", sqlite),
+            ("postgres://db.example/app", Postgres, "postgres", postgres),
+            (
+                "postgresql://db.example/app",
+                Postgres,
+                "postgres",
+                postgres,
+            ),
+            ("mysql://db.example/app", MySql, "mysql", mysql),
+            ("MySQL://db.example/app", MySql, "mysql", mysql),
+            (" mysql://db.example/app", MySql, "mysql", mysql),
+        ]
+    };
+
+    /// Supported schemes of the compiled backends pass validation.
     #[test]
-    fn supported_schemes_pass_validation() {
-        for url in [
-            "sqlite::memory:",
-            "sqlite:data.db",
-            "sqlite://data/product.db?mode=rwc",
-            "SQLite://data.db",
-            "postgres://db.example/app",
-            "postgresql://db.example/app",
-            "mysql://db.example/app",
-            "MySQL://db.example/app",
-            " mysql://db.example/app",
-        ] {
+    fn supported_schemes_of_compiled_backends_pass_validation() {
+        for (url, ..) in SUPPORTED_URLS
+            .into_iter()
+            .filter(|(.., compiled)| *compiled)
+        {
             DatabaseConfig::new(url).validate().unwrap_or_else(|error| {
                 panic!("{url}: {error}");
             });
         }
+    }
+
+    /// A supported scheme whose backend this build does not compile fails validation with
+    /// `BackendNotCompiled` naming the backend and its feature, at config load (the input), at
+    /// resolve and at open, before any connection and without a retry (#293). Every build runs
+    /// it: a build with all three backends refuses nothing, one without any refuses every URL.
+    #[tokio::test]
+    async fn uncompiled_backends_are_refused_before_connecting() {
+        for (url, backend, feature, compiled) in SUPPORTED_URLS {
+            let input = DatabaseConfigInput {
+                url: Some(DatabaseUrl::from(url)),
+                ..DatabaseConfigInput::default()
+            };
+            if compiled {
+                input
+                    .validate()
+                    .unwrap_or_else(|error| panic!("{url}: {error}"));
+                continue;
+            }
+            let expected = |error: &crate::DbError| {
+                matches!(
+                    error,
+                    crate::DbError::BackendNotCompiled { backend: got, feature: named }
+                        if *got == backend && *named == feature
+                )
+            };
+            let error = input.validate().unwrap_err();
+            assert!(expected(&error), "{url}: {error:?}");
+            let error = input.resolve("unused").unwrap_err();
+            assert!(expected(&error), "{url}: {error:?}");
+            let config = DatabaseConfig {
+                retry_count: 10,
+                ..DatabaseConfig::new(url)
+            };
+            let started = std::time::Instant::now();
+            let error = super::Database::connect(&config).open().await.unwrap_err();
+            assert!(started.elapsed() < std::time::Duration::from_secs(1));
+            assert!(expected(&error), "{url}: {error:?}");
+            assert!(!error.is_retryable());
+            let message = error.to_string();
+            assert!(
+                message.contains(&format!(
+                    "enable the `{feature}` feature of aster_forge_db_migration"
+                )),
+                "{message}"
+            );
+        }
+        assert_eq!(
+            crate::DbError::BackendNotCompiled {
+                backend: sea_orm::DatabaseBackend::Postgres,
+                feature: "postgres",
+            }
+            .to_string(),
+            "the database URL names Postgres, which this build does not compile: enable the \
+             `postgres` feature of aster_forge_db_migration (or of aster_forge_db when the \
+             product does not depend on aster_forge_db_migration)"
+        );
     }
 
     /// `mariadb://` and any other unsupported scheme fail validation with the structured error,
@@ -1273,6 +1368,7 @@ mod tests {
         assert_eq!(*recorder.0.lock().unwrap(), vec![]);
     }
 
+    #[cfg(all(feature = "postgres", feature = "mysql"))]
     #[tokio::test]
     async fn lazy_postgres_and_mysql_pools_are_sampled_without_connecting() {
         // Port zero is deliberately unusable. min_connections=0 keeps these real
@@ -1365,9 +1461,6 @@ mod tests {
             normalize_database_url("Sqlite:data.db?mode=ro"),
             "sqlite:data.db?mode=ro"
         );
-        assert!(super::sqlite_reader_pool_enabled(&normalize_database_url(
-            "SQLite://data.db"
-        )));
         assert_eq!(
             normalize_database_url(" postgres://db.example/app"),
             "postgres://db.example/app"
@@ -1387,37 +1480,42 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_reader_pool_skips_memory_databases() {
-        assert!(!super::sqlite_reader_pool_enabled("sqlite::memory:"));
-        assert!(!super::sqlite_reader_pool_enabled(
+        assert!(super::sqlite::reader_pool_enabled(&normalize_database_url(
+            "SQLite://data.db"
+        )));
+        assert!(!super::sqlite::reader_pool_enabled("sqlite::memory:"));
+        assert!(!super::sqlite::reader_pool_enabled(
             "sqlite://memory-test?mode=memory&cache=shared"
         ));
-        assert!(super::sqlite_reader_pool_enabled(
+        assert!(super::sqlite::reader_pool_enabled(
             "sqlite:///var/lib/asterdrive/app.db?mode=rwc"
         ));
     }
 
+    #[cfg(feature = "sqlite")]
     #[test]
     fn sqlite_reader_url_forces_read_only_mode() {
         assert_eq!(
-            super::sqlite_reader_url("sqlite:///var/lib/asterdrive/app.db?mode=rwc"),
+            super::sqlite::reader_url("sqlite:///var/lib/asterdrive/app.db?mode=rwc"),
             "sqlite:///var/lib/asterdrive/app.db?mode=ro"
         );
         assert_eq!(
-            super::sqlite_reader_url("sqlite:///var/lib/asterdrive/app.db?cache=shared"),
+            super::sqlite::reader_url("sqlite:///var/lib/asterdrive/app.db?cache=shared"),
             "sqlite:///var/lib/asterdrive/app.db?mode=ro&cache=shared"
         );
         assert_eq!(
-            super::sqlite_reader_url("sqlite:///var/lib/asterdrive/app.db?"),
+            super::sqlite::reader_url("sqlite:///var/lib/asterdrive/app.db?"),
             "sqlite:///var/lib/asterdrive/app.db?mode=ro"
         );
         assert_eq!(
-            super::sqlite_reader_url("sqlite:///var/lib/asterdrive/app.db?&cache=shared"),
+            super::sqlite::reader_url("sqlite:///var/lib/asterdrive/app.db?&cache=shared"),
             "sqlite:///var/lib/asterdrive/app.db?mode=ro&cache=shared"
         );
         assert_eq!(
-            super::sqlite_reader_url("sqlite:///var/lib/asterdrive/app.db?mode=rwc&"),
+            super::sqlite::reader_url("sqlite:///var/lib/asterdrive/app.db?mode=rwc&"),
             "sqlite:///var/lib/asterdrive/app.db?mode=ro"
         );
     }
@@ -1459,6 +1557,7 @@ mod tests {
         assert_eq!(super::db_query_kind_from_sql("VACUUM"), DbQueryKind::Other);
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_connector_accepts_windows_style_urls() {
         let url = format!(
@@ -1481,6 +1580,7 @@ mod tests {
             .expect("sqlite query should succeed");
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_memory_handles_use_single_connection() {
         let cfg = DatabaseConfig {
@@ -1509,6 +1609,7 @@ mod tests {
             .expect("single sqlite handles should close");
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_reader_pool_is_query_only() {
         let database = SqliteTestDatabase::new("reader-pool");
@@ -1545,6 +1646,7 @@ mod tests {
             .expect("split sqlite handles should close");
     }
 
+    #[cfg(feature = "sqlite")]
     #[expect(
         clippy::disallowed_methods,
         reason = "holds a raw writer transaction to prove reader-pool independence"

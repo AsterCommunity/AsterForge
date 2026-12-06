@@ -838,7 +838,10 @@ impl Drop for RunningTask {
 
 #[cfg(test)]
 mod tests {
+    // They open SQLite databases.
+    #[cfg(feature = "sqlite")]
     mod commit_outcome;
     mod scenario;
+    #[cfg(feature = "sqlite")]
     mod snapshot_race;
 }

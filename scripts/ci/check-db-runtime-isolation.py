@@ -10,7 +10,9 @@ either: db owns its metrics hook and metrics implements it (RFC 0001). A domain 
 must not select a database TLS backend either: the product selects it once. Without a backend of
 its own, its tree has no `rustls` or `native-tls` at all; a crate that needs another TLS backend
 to build would be checked with that backend, and its manifest instead: no normal dependency on
-the database crates may use default features or name a TLS feature.
+the database crates may use default features or name a TLS feature. Nor does a domain crate's
+`store` select a database backend (#293): its tree has no database driver, and `aster_forge_db`
+alone, built without backend features, has none either.
 """
 import json
 import os
@@ -37,6 +39,8 @@ DOMAIN_CRATES = {
 DATABASE_CRATES = ["aster_forge_db", "aster_forge_db_migration", "sea-orm", "sea-orm-migration"]
 FORBIDDEN = ["aster_forge_db_migration", "sea-orm-migration", "aster_forge_metrics"]
 TLS = ["rustls", "native-tls"]
+# The database drivers: the product selects them once, on aster_forge_db_migration or aster_forge_db.
+DRIVERS = ["sqlx-sqlite", "sqlx-postgres", "sqlx-mysql", "libsqlite3-sys"]
 # The default database TLS backend (RFC 0003).
 BACKEND = "rustls-aws-lc-rs"
 
@@ -85,9 +89,9 @@ def check_domain(packages, package, capability_sets, backend):
         for capabilities in capability_sets
     ]
     if not backend:
-        return [check(package, features, FORBIDDEN + TLS) for features in builds]
+        return [check(package, features, FORBIDDEN + TLS + DRIVERS) for features in builds]
     return [
-        *(check(package, features, FORBIDDEN) for features in builds),
+        *(check(package, features, FORBIDDEN + DRIVERS) for features in builds),
         *(
             f"{leak}: selects a database TLS backend (default features or a TLS feature)"
             for leak in database_tls_in_manifest(packages, package)
@@ -100,7 +104,7 @@ def main():
         "packages"
     ]
     failures = [
-        check("aster_forge_db", BACKEND, FORBIDDEN),
+        check("aster_forge_db", BACKEND, FORBIDDEN + DRIVERS),
         *(
             failure
             for package, domain in DOMAIN_CRATES.items()

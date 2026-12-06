@@ -52,12 +52,71 @@ tests = [
 ]
 checks = ["test"]
 
-# The native-tls forward builds (#166).
+# The native-tls forward builds (#166), with the network backends it reaches sqlx through.
 [[package.metadata.aster-forge.test]]
 name = "tls-native"
 no-default-features = true
-features = ["native-tls"]
+features = ["sqlite", "postgres", "mysql", "native-tls"]
 checks = ["clippy"]
+
+# Database backends (#293). SQLite alone runs the SQLite suite; the lib's tests are SQLite-based,
+# so the network backends alone and no backend run Clippy over every target (with
+# `test-support`), and build in an isolated consumer as a product does, outside the workspace.
+[[package.metadata.aster-forge.test]]
+name = "backend-sqlite"
+no-default-features = true
+features = ["sqlite", "test-support"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "backend-postgres"
+no-default-features = true
+features = ["postgres", "rustls-aws-lc-rs", "test-support"]
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "backend-mysql"
+no-default-features = true
+features = ["mysql", "rustls-aws-lc-rs", "test-support"]
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "backend-none"
+no-default-features = true
+features = ["test-support"]
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "backend-sqlite-isolated"
+no-default-features = true
+features = ["sqlite"]
+isolated = true
+
+[[package.metadata.aster-forge.test]]
+name = "backend-postgres-isolated"
+no-default-features = true
+features = ["postgres"]
+isolated = true
+
+[[package.metadata.aster-forge.test]]
+name = "backend-mysql-isolated"
+no-default-features = true
+features = ["mysql"]
+isolated = true
+
+[[package.metadata.aster-forge.test]]
+name = "backend-none-isolated"
+no-default-features = true
+isolated = true
+
+# The `links` check between aster_forge_db and this crate (#293): fixture builds of a product
+# that selects a backend on aster_forge_db alone fail, naming the feature; matching selections
+# build.
+[[package.metadata.aster-forge.test]]
+name = "backend-links"
+tests = ["backend_links"]
+test-args = ["--ignored"]
+checks = ["test"]
 
 [package.metadata.docs.rs]
 # The default backend (rustls with aws-lc-rs); `rustls-ring` and `native-tls` are alternatives.
@@ -65,7 +124,15 @@ checks = ["clippy"]
 features = []
 
 [features]
-default = ["rustls-aws-lc-rs"]
+# Every database backend, and rustls with aws-lc-rs (forwarded to `aster_forge_db`).
+default = ["sqlite", "postgres", "mysql", "rustls-aws-lc-rs"]
+# The database backends (#293, RFC 0003 "Database backends"), forwarded to `aster_forge_db`; a
+# product that depends on this crate selects them here, once. sea-orm-migration needs them too:
+# it compiles its table probes per backend. The build script refuses a build in which
+# `aster_forge_db` compiles a backend this crate lacks (Cargo `links` metadata).
+sqlite = ["aster_forge_db/sqlite", "sea-orm-migration/sqlx-sqlite"]
+postgres = ["aster_forge_db/postgres", "sea-orm-migration/sqlx-postgres"]
+mysql = ["aster_forge_db/mysql", "sea-orm-migration/sqlx-mysql"]
 # Forwarded to `aster_forge_db`, which selects sqlx's TLS backend for both crates.
 rustls-aws-lc-rs = ["aster_forge_db/rustls-aws-lc-rs"]
 rustls-ring = ["aster_forge_db/rustls-ring"]
@@ -73,8 +140,9 @@ native-tls = ["aster_forge_db/native-tls"]
 # Test support for crates that own Forge tables (`test_support`): the identifier
 # and schema-equals-entity checks. Dev-dependencies only.
 test-support = []
-# Test-only: the tests that start PostgreSQL and MySQL containers. Dev-dependencies only.
-database-container-tests = ["test-support"]
+# Test-only: the tests that start PostgreSQL and MySQL containers, with their drivers.
+# Dev-dependencies only.
+database-container-tests = ["test-support", "postgres", "mysql"]
 
 [dependencies]
 # The schema mechanism (`ForgeStore`, `ForgeReady`) the runner verifies and returns.
@@ -108,6 +176,10 @@ required-features = ["test-support"]
 name = "schema_cases"
 path = "tests/schema_cases.rs"
 required-features = ["test-support"]
+
+[[test]]
+name = "backend_links"
+path = "tests/backend_links.rs"
 
 [[test]]
 name = "forge_migrations"

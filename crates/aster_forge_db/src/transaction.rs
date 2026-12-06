@@ -81,7 +81,7 @@ impl RootConnection for sea_orm::DatabaseConnection {}
 mod sealed {
     pub trait Sealed {}
     impl Sealed for sea_orm::DatabaseConnection {}
-    #[cfg(test)]
+    #[cfg(all(test, feature = "sqlite"))]
     impl Sealed for super::tests::rollback_failure::Scripted {}
 }
 
@@ -497,7 +497,8 @@ where
     }
 }
 
-#[cfg(test)]
+// They open SQLite databases.
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     mod commit_outcome;
     mod effects;

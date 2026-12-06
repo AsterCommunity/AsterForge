@@ -2,6 +2,9 @@
 //! runs, one more value is refused. `SQLite` always; `PostgreSQL` and `MySQL` with
 //! `database-container-tests`.
 
+// The SQLite case needs `sqlite`, the container cases `database-container-tests` (#293).
+#![cfg(any(feature = "sqlite", feature = "database-container-tests"))]
+
 use aster_forge_db::bind_limit::max_bind_parameters;
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, Value};
 
@@ -35,6 +38,7 @@ async fn exactly_the_limit_binds(db: &DatabaseConnection) {
         .expect_err("one value past the limit is refused");
 }
 
+#[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn sqlite_binds_exactly_its_limit() {
     let db = sea_orm::Database::connect("sqlite::memory:")

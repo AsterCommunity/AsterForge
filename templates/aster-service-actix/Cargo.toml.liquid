@@ -161,10 +161,12 @@ aster_forge_tasks = { workspace = true, features = ["runtime-component"] }
 aster_forge_utils.workspace = true
 config = { workspace = true, features = ["toml"] }
 rust-embed = { workspace = true, features = ["interpolate-folder-path"] }
-# sea-orm's tokio runtime without TLS: the database TLS backend is chosen once, on
-# `aster_forge_db` (its default `rustls-aws-lc-rs`). `runtime-tokio-rustls` would bring in
-# sqlx's ring provider next to aws-lc-rs, which `aster_forge_tls` refuses at compile time.
-sea-orm = { workspace = true, features = ["sqlx-sqlite", "runtime-tokio", "macros"] }
+# sea-orm's tokio runtime without TLS and without a driver: the database TLS backend is chosen
+# once, on `aster_forge_db` (its default `rustls-aws-lc-rs`), and the database backends once, on
+# `aster_forge_db_migration` (its default `sqlite`, `postgres` and `mysql`, #293).
+# `runtime-tokio-rustls` would bring in sqlx's ring provider next to aws-lc-rs, which
+# `aster_forge_tls` refuses at compile time.
+sea-orm = { workspace = true, features = ["runtime-tokio", "macros"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
@@ -181,7 +183,7 @@ utoipa-swagger-ui = { workspace = true, features = ["actix-web", "vendored"], op
 aster_forge_crypto = { workspace = true, features = ["password"] }
 aster_forge_db_migration.workspace = true
 aster_forge_test.workspace = true
-sea-orm-migration = { workspace = true, features = ["sqlx-mysql", "sqlx-postgres", "sqlx-sqlite", "runtime-tokio"] }
+sea-orm-migration = { workspace = true, features = ["runtime-tokio"] }
 testcontainers = { workspace = true, features = ["reusable-containers"] }
 
 [build-dependencies]

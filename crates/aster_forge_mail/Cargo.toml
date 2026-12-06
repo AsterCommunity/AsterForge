@@ -162,7 +162,8 @@ workspace = true
 # Tests connect in plaintext (SQLite and the test containers): no database TLS backend, so the
 # crate's own TLS sets keep a single rustls provider; `test-support` arms pause points.
 aster_forge_db = { workspace = true, features = ["test-support"] }
-aster_forge_db_migration = { workspace = true, features = ["test-support"] }
+# The backends the tests run on, selected as a product does (#293).
+aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
 aster_forge_test = { workspace = true, features = ["logs", "mysql", "postgres"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
 # Tests read the system time directly; the library reads only an injected `Clock`.

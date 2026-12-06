@@ -1062,8 +1062,37 @@ cutover: stop old instances before the new one migrates. (#139)
     a lease with `runtime_lease_expires_at`. Products get the clippy entries through the sync
     once they lock `aster_forge_utils >= 0.1.0-beta.1` (AsterDrive#823, AsterYggdrasil#145,
     AsterACME#69).
-- **SQLite takes sea-orm's `RETURNING` path in every build (breaking, #293)** — `aster_forge_db`
-  enables sea-orm's `sqlite-use-returning-for-3_35` itself. On SQLite, `Insert::exec` runs one
+- **Database backends are selected per feature (breaking, #293, RFC 0003 "Database
+  backends")** — `aster_forge_db` and `aster_forge_db_migration` have one feature per backend,
+  `sqlite`, `postgres` and `mysql` (MySQL only; MariaDB stays unsupported), all three in
+  `default` next to `rustls-aws-lc-rs`; a build compiles only the drivers it selects. A product
+  selects them once: on `aster_forge_db_migration` if it depends on it (it forwards them to
+  `aster_forge_db` and to sea-orm-migration), otherwise on `aster_forge_db`. A backend selected on
+  `aster_forge_db` but not on `aster_forge_db_migration` fails the build with an error naming the
+  feature (`aster_forge_db` now declares `links = "aster_forge_db"`, whose metadata
+  `aster_forge_db_migration`'s new build script reads). No backend still builds; a URL naming a
+  backend the build lacks fails `DatabaseConfig::validate` (configuration load), `resolve` and
+  `Database::open` before any connection with the new non-retryable
+  `DbError::BackendNotCompiled { backend, feature }`. The TLS features reach sqlx only through
+  `postgres` or `mysql`, so a SQLite-only build compiles no database TLS; `native-tls` now enables
+  sqlx's `tls-native-tls` directly instead of sea-orm's `runtime-tokio-native-tls` (the same sqlx
+  feature). `database-container-tests` implies `postgres` and `mysql`. `database_error_kind` is
+  `#[must_use]`. The workspace `sea-orm` and `sea-orm-migration` entries carry no driver feature,
+  domain crates select backends only in their dev-dependencies, and
+  `check-db-tls-selection.py` / `check-db-runtime-isolation.py` enforce both. Measured on a
+  one-query program: 7.36 MB with all three backends, 3.16 MB with SQLite alone, 4.73 MB with
+  PostgreSQL and rustls. Known upstream limitation, not patched: sea-orm-migration 2.0.4 enables
+  sea-orm's default features (14 extra crates, +0.18 to 0.39 MB per binary). Migration: a
+  product that depends on both crates with their defaults needs no change for the backends.
+  Remove `sqlx-mysql`, `sqlx-postgres` and `sqlx-sqlite` from your own sea-orm and
+  sea-orm-migration features (AsterDrive, AsterYggdrasil and the service template had them) and
+  select the backends on `aster_forge_db_migration` (or on `aster_forge_db` without it). A
+  product that depends on `aster_forge_db_migration` with `default-features = false` must name
+  its backends there, or every URL fails with `BackendNotCompiled`; one that selects backends on
+  `aster_forge_db` (its defaults included) while depending on `aster_forge_db_migration` without
+  them gets the build error above.
+- **SQLite takes sea-orm's `RETURNING` path in every build (breaking, #293)** — `aster_forge_db`'s
+  `sqlite` feature enables sea-orm's `sqlite-use-returning-for-3_35` itself. On SQLite, `Insert::exec` runs one
   `INSERT … RETURNING` and `ActiveModel::update` one `UPDATE … RETURNING`, and connecting refuses
   a SQLite older than 3.35 (the bundled libsqlite3 is newer). Every build with
   `aster_forge_db_migration` already had it, through sea-orm-migration's dependency on sea-orm's

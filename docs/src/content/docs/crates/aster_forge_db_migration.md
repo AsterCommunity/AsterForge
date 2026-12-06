@@ -245,6 +245,26 @@ aster_forge_db_migration = {
 }
 ```
 
+### 数据库后端
+
+默认 feature 是三种数据库后端 `sqlite`、`postgres`、`mysql`，外加转发给 `aster_forge_db` 的 `rustls-aws-lc-rs`（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)「数据库后端」一节，#293）。
+
+- **依赖这个 crate 的产品在这里选后端，只选一次**：每个后端 feature 同时开启 `aster_forge_db` 的同名 feature 和 sea-orm-migration 的 `sqlx-*`（sea-orm-migration 按后端编译它的表探测，缺了对应 feature 迁移就会失败，`get_current_schema` 甚至会 panic）。只用 SQLite 的产品写 `default-features = false, features = ["sqlite"]`。
+- **只在 `aster_forge_db` 上开后端会编译失败**：`aster_forge_db` 通过 Cargo 的 `links` 元数据公布编进的后端，这个 crate 的 build script 发现 `aster_forge_db` 有而自己没有的后端时报错：
+
+  ```text
+  error: aster_forge_db_migration@…: aster_forge_db compiles the `postgres` database backend but
+  aster_forge_db_migration does not, so migrations on `postgres` would fail: select the database
+  backends on aster_forge_db_migration (enable its `postgres` feature, which forwards to
+  aster_forge_db) rather than on aster_forge_db; find the edge with
+  `cargo tree -e features -i aster_forge_db`
+  ```
+
+- 一个后端都不开也能编译；数据库 URL 在配置校验时被 `DbError::BackendNotCompiled` 拒绝。没编进的后端的连接交给 `with_migration_lock` 时，返回 unsupported backend 的 `DbErr`。
+- 领域 crate 依赖这个 crate 时 `default-features = false`，不开后端；它们的测试在 dev-dependencies 里像产品一样选后端。
+
+**已知上游限制**：sea-orm-migration 2.0.4 依赖 sea-orm 时没有写 `default-features = false`，所以任何带这个 crate 的构建都会带上 sea-orm 的默认 feature（`with-json`、`with-uuid`、`with-time`、`with-rust_decimal`、`stream`、`sqlite-use-returning-for-3_35`）和 `schema-sync`（sea-schema）。实测多 14 个 crate、每个二进制大 0.18 到 0.39 MB；行为上的影响只有 SQLite 的 `RETURNING`，而 `aster_forge_db` 的 `sqlite` feature 已经显式开启它，有没有 migration 都一样。Forge 不用 `[patch]` 绕过：`[patch]` 只对 Forge 自己的 workspace 生效，测试会和产品构建不一致。
+
 ## Migration 并发协调
 
 产品统一用 `run_product_migrations`（见上文），它在同一个锁内先跑 Forge 再跑产品 migration：
@@ -370,6 +390,9 @@ cargo test -p aster_forge_db_migration --lib
 # 由 Cargo.toml 里声明的 `containers` 测试集运行（RFC 0002）：
 python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration containers
 cargo clippy -p aster_forge_db_migration --all-targets --all-features -- -D warnings
+# 后端 feature（#293）：单一后端和无后端的 Clippy、隔离构建，以及 `links` 检查的 fixture 构建：
+python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-sqlite backend-postgres backend-mysql backend-none
+python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-links
 ```
 
 单元测试覆盖配置边界、SQLite commit/rollback、跨数据库 SQL 生成、索引幂等行为和非法 identifier。容器测试使用真实 PostgreSQL 与 MySQL，验证相同 namespace 的并发串行化，以及 callback 失败后锁可以继续获取。产品仓库仍需通过本地 Cargo patch 保留 migration history、fresh database 和滚动升级兼容测试。

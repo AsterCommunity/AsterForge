@@ -237,6 +237,8 @@ async fn attach_without_a_separate_reader_keeps_reading_through_the_writer() {
     }
 }
 
+// Against an unreachable PostgreSQL server.
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn open_rejects_an_invalid_configuration_before_connecting() {
     // An unreachable server with many retries: only validation can fail this fast and
