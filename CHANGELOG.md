@@ -1144,6 +1144,19 @@ cutover: stop old instances before the new one migrates. (#139)
   `ProviderFailure::new(..).into()` instead of `auth_invalid_credentials`; Drive's
   `parse_external_auth_provider_options` calls handle the `Result`; Yggdrasil's
   `normalize_required_field`/`normalize_optional_claim` wrappers take `&'static str`.
+- **`aster_forge_http`: an oversized response body is its own error (breaking, #307)** —
+  `BufferedHttpError::ResponseBody(String)` covered both a body over the limit and an interrupted
+  stream, as text. Now `ResponseTooLarge { limit }` is the oversized body and
+  `ResponseBody(reqwest::Error)` is only a read failure (the reqwest error, without its URL, is the
+  source). `read_reqwest_body_limited(response, max_bytes)` drops its `context` and `map_error`
+  parameters and returns the typed `ResponseBodyError` (`TooLarge { limit }`, `Read`), which
+  converts into `BufferedHttpError`. `aster_forge_external_auth` classifies both paths the same
+  way: an oversized discovery, JWKS or token response is `ProviderProblem::InvalidResponse`
+  (OIDC discovery reported it as `Request` before), an interrupted one is `Request`.
+
+  Product adoption: Drive's `read_reqwest_body_limited` calls (WOPI discovery, the OSS/OBS/COS/
+  Kodo/Azure CORS helpers, COS media metadata) drop the context argument and map
+  `ResponseBodyError` with `map_err` instead of passing a `String` mapper.
 - **`aster_forge_auth` error and problem enums are exhaustive (breaking, #307)** —
   `AccountPublicIdError`, `SecondFactorBudgetError`, `MfaFieldProblem`, `MfaStoreError`,
   `CooldownStoreError`, `VerificationFieldProblem` and `VerificationStoreError` are no longer

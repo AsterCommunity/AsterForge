@@ -163,7 +163,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_crypto/src/lib.rs:CryptoError::PasswordHash:R3": 1,
     "crates/aster_forge_crypto/src/lib.rs:CryptoError::PasswordHashPolicy:R3": 1,
     "crates/aster_forge_file_classification/src/lib.rs:FileClassificationError:R3": 1,
-    "crates/aster_forge_http/src/reqwest_client.rs:BufferedHttpError::ResponseBody:R3": 1,
     "crates/aster_forge_metrics/src/instruments.rs:MetricError::InvalidConfiguration:R3": 1,
     "crates/aster_forge_middleware/src/shared/cors.rs:CorsMiddlewareError:R3": 1,
     "crates/aster_forge_middleware/src/shared/csrf.rs:CsrfError:R3": 1,

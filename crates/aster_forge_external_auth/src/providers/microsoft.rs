@@ -25,7 +25,7 @@ use aster_forge_utils::net::is_loopback_host;
 use super::oidc::{
     OIDC_RESPONSE_MAX_BYTES, OidcClient, discovery_failed, id_token_rejected, no_token_endpoint,
     oidc_http_client, profile_from_id_token, redirect_url, start_authorization_with_oidc_client,
-    stored_nonce_and_verifier, stored_redirect_uri, token_exchange_failed,
+    stored_nonce_and_verifier, stored_redirect_uri, token_exchange_failed, transport_problem,
 };
 
 const MICROSOFT_DEFAULT_TENANT: &str = "common";
@@ -357,14 +357,15 @@ async fn discover_microsoft_provider(
             },
         ));
     }
-    // The body reader reports its failure as text, which may quote the transport error: drop it.
-    let body = aster_forge_http::read_reqwest_body_limited(
-        response,
-        "Microsoft OIDC discovery response",
-        OIDC_RESPONSE_MAX_BYTES,
-        |_| ExternalAuthError::provider(ProviderStep::Discovery, ProviderProblem::InvalidResponse),
-    )
-    .await?;
+    let body = aster_forge_http::read_reqwest_body_limited(response, OIDC_RESPONSE_MAX_BYTES)
+        .await
+        .map_err(|error| {
+            let error = aster_forge_http::BufferedHttpError::from(error);
+            ExternalAuthError::from(
+                ProviderFailure::new(ProviderStep::Discovery, transport_problem(&error))
+                    .with_raw(error),
+            )
+        })?;
     let metadata: CoreProviderMetadata = serde_json::from_slice(&body).map_err(|error| {
         ExternalAuthError::from(
             ProviderFailure::new(ProviderStep::Discovery, ProviderProblem::InvalidResponse)
@@ -376,6 +377,14 @@ async fn discover_microsoft_provider(
         .await
         .map_err(|error| discovery_failed(ProviderStep::Jwks, error))?;
     Ok(metadata.set_jwks(jwks))
+}
+
+/// [`discover_microsoft_provider`] for the shared transport tests in `oidc`.
+#[cfg(test)]
+pub(super) async fn discover_for_tests(
+    provider: &ExternalAuthProviderConfig,
+) -> Result<CoreProviderMetadata> {
+    discover_microsoft_provider(provider).await
 }
 
 fn microsoft_discovery_url(configured_issuer: &str) -> Result<reqwest::Url> {

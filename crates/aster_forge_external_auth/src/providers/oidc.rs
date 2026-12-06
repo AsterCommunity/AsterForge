@@ -316,15 +316,12 @@ pub(super) fn no_token_endpoint(error: openidconnect::ConfigurationError) -> Ext
 }
 
 /// A failed discovery or JWKS fetch, classified by `openidconnect`'s variant.
-pub(super) fn discovery_failed<RE>(
+pub(super) fn discovery_failed(
     step: ProviderStep,
-    error: openidconnect::DiscoveryError<RE>,
-) -> ExternalAuthError
-where
-    RE: std::error::Error + Send + Sync + 'static,
-{
+    error: openidconnect::DiscoveryError<aster_forge_http::BufferedHttpError>,
+) -> ExternalAuthError {
     let problem = match &error {
-        openidconnect::DiscoveryError::Request(_) => ProviderProblem::Request,
+        openidconnect::DiscoveryError::Request(error) => transport_problem(error),
         openidconnect::DiscoveryError::Response(status, _, _) if !status.is_success() => {
             ProviderProblem::Status {
                 status: status.as_u16(),
@@ -340,16 +337,27 @@ where
     ProviderFailure::new(step, problem).with_raw(error).into()
 }
 
+/// The one classification of a buffered-transport failure: a response over the driver's read
+/// limit is an invalid response; a request that did not complete (connection, TLS, timeout, an
+/// interrupted body) is a request failure.
+pub(super) fn transport_problem(error: &aster_forge_http::BufferedHttpError) -> ProviderProblem {
+    match error {
+        aster_forge_http::BufferedHttpError::ResponseTooLarge { .. } => {
+            ProviderProblem::InvalidResponse
+        }
+        aster_forge_http::BufferedHttpError::Transport(_)
+        | aster_forge_http::BufferedHttpError::ResponseBody(_)
+        | aster_forge_http::BufferedHttpError::ResponseBuild(_) => ProviderProblem::Request,
+    }
+}
+
 /// A failed token exchange: an `OAuth2` error response keeps its code and text.
-pub(super) fn token_exchange_failed<RE>(
+pub(super) fn token_exchange_failed(
     error: openidconnect::RequestTokenError<
-        RE,
+        aster_forge_http::BufferedHttpError,
         openidconnect::StandardErrorResponse<openidconnect::core::CoreErrorResponseType>,
     >,
-) -> ExternalAuthError
-where
-    RE: std::error::Error + Send + Sync + 'static,
-{
+) -> ExternalAuthError {
     let (problem, reply) = match &error {
         openidconnect::RequestTokenError::ServerResponse(response) => {
             let code = response.error().as_ref();
@@ -364,7 +372,7 @@ where
                 )),
             )
         }
-        openidconnect::RequestTokenError::Request(_) => (ProviderProblem::Request, None),
+        openidconnect::RequestTokenError::Request(error) => (transport_problem(error), None),
         openidconnect::RequestTokenError::Parse(..)
         | openidconnect::RequestTokenError::Other(_) => (ProviderProblem::InvalidResponse, None),
     };
@@ -471,6 +479,62 @@ pub(super) fn profile_from_id_token(
 #[cfg(test)]
 mod injected_transport_tests {
     use super::*;
+    use crate::providers::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, serve_once};
+
+    fn loopback_provider(issuer: String) -> ExternalAuthProviderConfig {
+        let mut provider = crate::registry::tests_for_transport_config();
+        provider.issuer_url = Some(issuer);
+        provider.outbound_http_client = Some(
+            crate::providers::test_support::http_builder()
+                .no_proxy()
+                .build()
+                .unwrap(),
+        );
+        provider
+    }
+
+    fn discovery_problem(error: &ExternalAuthError) -> ProviderProblem {
+        match error {
+            ExternalAuthError::Provider(failure) => {
+                assert_eq!(failure.step(), ProviderStep::Discovery);
+                failure.problem()
+            }
+            other => panic!("expected a discovery failure: {other:?}"),
+        }
+    }
+
+    /// A discovery body over the read limit is an invalid response; a body cut short is a
+    /// request that did not complete. Both come from the one transport classification.
+    #[tokio::test]
+    async fn oversized_discovery_is_invalid_and_an_interrupted_one_is_a_request_failure() {
+        for (response, expected) in [
+            (OVERSIZED_RESPONSE, ProviderProblem::InvalidResponse),
+            (INTERRUPTED_RESPONSE, ProviderProblem::Request),
+        ] {
+            let provider = loopback_provider(serve_once(response).await);
+            let error = discover_provider(&provider)
+                .await
+                .expect_err("discovery fails");
+            assert_eq!(discovery_problem(&error), expected, "{error:?}");
+        }
+    }
+
+    #[cfg(feature = "microsoft")]
+    #[tokio::test]
+    async fn microsoft_discovery_classifies_the_body_like_oidc() {
+        for (response, expected) in [
+            (OVERSIZED_RESPONSE, ProviderProblem::InvalidResponse),
+            (INTERRUPTED_RESPONSE, ProviderProblem::Request),
+        ] {
+            let mut provider =
+                loopback_provider(format!("{}/tenant/v2.0", serve_once(response).await));
+            provider.provider_kind = crate::types::ExternalAuthProviderKind::Microsoft;
+            let error = super::super::microsoft::discover_for_tests(&provider)
+                .await
+                .expect_err("discovery fails");
+            assert_eq!(discovery_problem(&error), expected, "{error:?}");
+        }
+    }
 
     /// A stored callback whose state is missing or malformed fails as stored state before any
     /// request (the issuer is unreachable, so a discovery attempt would fail differently).
