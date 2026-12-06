@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{RotatedName, WrittenNames, lexically_normal, may_be_same_directory};
+use super::{RotatedName, WrittenNames, may_be_same_directory, normalize_path};
 use crate::Rotation;
 
 fn daily(file_name: &str) -> RotatedName {
@@ -109,12 +109,14 @@ fn paths_normalize_lexically() {
         ("/var/log/../a.log", "/var/a.log"),
         ("/../a.log", "/a.log"),
         ("/missing/dir/./a.log", "/missing/dir/a.log"),
+        // The same cases as aster_forge_utils::paths::normalize_path, which this mirrors.
+        ("/srv/app/data/../data/./.tmp", "/srv/app/data/.tmp"),
+        ("./data/./.tmp", "data/.tmp"),
+        ("../shared", "../shared"),
+        (".", "."),
+        ("logs/..", "."),
     ] {
-        assert_eq!(
-            lexically_normal(Path::new(path)),
-            Path::new(normal),
-            "{path}"
-        );
+        assert_eq!(normalize_path(Path::new(path)), Path::new(normal), "{path}");
     }
 }
 

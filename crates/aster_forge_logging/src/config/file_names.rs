@@ -253,29 +253,35 @@ impl Anchor {
     }
 }
 
-/// `path` with `.` components dropped and each `..` taking back the component before it, purely
-/// lexically: no filesystem access and no symlink resolution. A leading `..` stays, and `..`
-/// right after the root is the root.
-pub(crate) fn lexically_normal(path: &Path) -> PathBuf {
-    let mut normal = PathBuf::new();
+// Mirrors aster_forge_utils::paths::normalize_path; not reused because utils depends on logging.
+/// `path` normalized lexically, never touching the filesystem or resolving symlinks: `.` is
+/// dropped; `..` removes the previous normal component, is dropped right after a root or prefix,
+/// and is kept when it would cross an unknown relative root; roots and prefixes are retained; an
+/// empty result is `.`. Only the duplicate and overlap checks of file outputs use it.
+pub(super) fn normalize_path(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => match normal.components().next_back() {
+            Component::ParentDir => match normalized.components().next_back() {
                 Some(Component::Normal(_)) => {
-                    normal.pop();
+                    normalized.pop();
                 }
-                Some(Component::RootDir) => {}
-                Some(Component::ParentDir | Component::Prefix(_) | Component::CurDir) | None => {
-                    normal.push(Component::ParentDir);
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir | Component::CurDir) | None => {
+                    normalized.push(component);
                 }
             },
-            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
-                normal.push(component);
+            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
+                normalized.push(component);
             }
         }
     }
-    normal
+    if normalized.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        normalized
+    }
 }
 
 #[cfg(test)]

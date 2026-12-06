@@ -9,7 +9,7 @@ use crate::LevelFilter;
 pub(crate) mod file_names;
 mod retention;
 
-use file_names::{WrittenNames, lexically_normal, may_be_same_directory};
+use file_names::{WrittenNames, may_be_same_directory, normalize_path};
 pub use retention::Retention;
 
 /// What a rotating file output keeps when it states no retention: the newest 5 files.
@@ -283,7 +283,7 @@ impl LoggingConfig {
                     let Some(file_name) = file_name(path) else {
                         return Err(LoggingConfigError::FilePath { path: path.clone() });
                     };
-                    let normal = lexically_normal(path);
+                    let normal = normalize_path(path);
                     if let Some(first) = files.iter().find(|file| file.normal == normal) {
                         return Err(LoggingConfigError::DuplicateFile {
                             first: first.path.to_path_buf(),
