@@ -21,7 +21,7 @@ pub async fn setup_with_config(
     let database = SqliteTestDatabase::new("service-state");
     config.database.url = Some(database.url().into());
     config.cache = CacheConfig::default();
-    config.logging.file = String::new();
+    config.logging = aster_forge_logging::LoggingConfig::default();
 
     let state = {{crate_name}}::runtime::assembly::prepare_state(config)
         .await

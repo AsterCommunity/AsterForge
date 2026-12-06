@@ -82,10 +82,8 @@ pub mod runtime {
                 mail_sender: state.mail_sender.clone(),
             },
             |resources| async move {
-                super::dispatch_due_with(&resources.store, &resources.mail_sender)
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
+                super::dispatch_due_with(&resources.store, &resources.mail_sender).await?;
+                Ok(())
             },
         )
     }

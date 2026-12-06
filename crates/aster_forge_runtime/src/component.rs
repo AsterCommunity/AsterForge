@@ -16,14 +16,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use crate::shutdown::run_shutdown_phase;
+use crate::shutdown::{log_shutdown_phase_status, run_shutdown_phase};
 use crate::{
     HealthCheckDescriptor, HealthCheckOptions, HealthCheckRegistry, HealthCheckScope,
-    HealthComponentReport, ShutdownPhaseReport, ShutdownPhaseStatus, ShutdownReport,
-    StartupCoordinator, StartupPhaseFailurePolicy, StartupReport, SystemHealthReport,
+    HealthComponentReport, PhaseError, ShutdownPhaseReport, ShutdownReport, StartupCoordinator,
+    StartupPhaseFailurePolicy, StartupReport, SystemHealthReport,
 };
 
-type RuntimeShutdownFuture = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+type RuntimeShutdownFuture = Pin<Box<dyn Future<Output = Result<(), PhaseError>> + Send>>;
 type RuntimeShutdownPhaseFn = dyn FnMut() -> RuntimeShutdownFuture + Send;
 
 /// Product-owned runtime component bundle.
@@ -244,7 +244,7 @@ impl RuntimeComponentRegistry {
     ) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.component(component_name)
             .kind(kind)
@@ -277,7 +277,7 @@ impl RuntimeComponentRegistry {
     ) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.component(component_name)
             .kind(kind)
@@ -298,7 +298,7 @@ impl RuntimeComponentRegistry {
     where
         T: Send + 'static,
         F: FnOnce(T) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.component(component_name)
             .kind(kind)
@@ -452,30 +452,7 @@ impl RuntimeComponentRegistry {
             let started_at = std::time::Instant::now();
             let status = run_shutdown_phase(registered.timeout, &mut registered.phase).await;
             let duration = started_at.elapsed();
-            match &status {
-                ShutdownPhaseStatus::Succeeded => {
-                    tracing::info!(
-                        phase = registered.phase_name,
-                        ?duration,
-                        "shutdown phase completed"
-                    );
-                }
-                ShutdownPhaseStatus::Failed(error) => {
-                    tracing::error!(
-                        phase = registered.phase_name,
-                        ?duration,
-                        %error,
-                        "shutdown phase failed"
-                    );
-                }
-                ShutdownPhaseStatus::TimedOut => {
-                    tracing::error!(
-                        phase = registered.phase_name,
-                        ?duration,
-                        "shutdown phase timed out"
-                    );
-                }
-            }
+            log_shutdown_phase_status(registered.phase_name, duration, &status);
             reports.push(ShutdownPhaseReport {
                 name: registered.phase_name,
                 status,
@@ -612,7 +589,7 @@ impl RuntimeComponentBuilder<'_> {
     ) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         self.registry
             .startup
@@ -675,7 +652,7 @@ impl RuntimeComponentBuilder<'_> {
     ) -> &mut Self
     where
         F: FnMut() -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         let component_name = self.descriptor_mut().name;
         if self.registry.shutdown.iter().any(|registered| {
@@ -717,7 +694,7 @@ impl RuntimeComponentBuilder<'_> {
     where
         T: Send + 'static,
         F: FnOnce(T) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), PhaseError>> + Send + 'static,
     {
         let mut value = Some(value);
         let mut phase = Some(phase);
@@ -852,7 +829,7 @@ mod tests {
                     let order = Arc::clone(&order);
                     async move {
                         order.lock().unwrap().push("database");
-                        Err("close failed".to_string())
+                        Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))?
                     }
                 }
             });
@@ -871,10 +848,14 @@ mod tests {
 
         assert_eq!(order.lock().unwrap().as_slice(), ["tasks", "database"]);
         assert!(report.has_failures());
-        assert_eq!(report.phases[0].status, ShutdownPhaseStatus::Succeeded);
+        assert!(report.phases[0].status.is_success());
+        let ShutdownPhaseStatus::Failed(error) = &report.phases[1].status else {
+            panic!("database close should fail");
+        };
+        let error = error.downcast_ref::<std::io::Error>();
         assert_eq!(
-            report.phases[1].status,
-            ShutdownPhaseStatus::Failed("close failed".to_string())
+            error.map(std::io::Error::kind),
+            Some(std::io::ErrorKind::BrokenPipe)
         );
         assert_eq!(
             registry

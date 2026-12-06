@@ -1,30 +1,37 @@
 # AGENTS.md
 
-This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_logging`. See [`../../docs/src/content/docs/crates/aster_forge_logging.md`](../../docs/src/content/docs/crates/aster_forge_logging.md) for initialization, configuration, degradation, and guard-lifetime contracts.
+This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `aster_forge_logging`. See [`../../docs/src/content/docs/crates/aster_forge_logging.md`](../../docs/src/content/docs/crates/aster_forge_logging.md) for the API, configuration, outputs and the level and field policy.
 
 ## Before Making Changes
 
-- Read `Cargo.toml`, `src/lib.rs`, and the crate documentation. Inspect existing handling for the global subscriber, file writers, and test isolation.
+- Read `Cargo.toml`, `src/lib.rs`, `src/macros.rs` and the crate documentation. Inspect how the global subscriber, the `log` bridge, the file writers and the test capture are isolated.
 - Before adding product lifecycle logs, check whether Actix or the runtime already emits the same information. Duplicate startup slogans only pollute logs.
 
 ## Ownership Boundaries
 
-- This crate owns tracing-subscriber initialization, `RUST_LOG` precedence, text and JSON formats, stdout and file writers, rotation and retention, and the non-blocking writer guard.
-- Products own span fields, request/user/task context, audit events, business logging policy, and deployment configuration sources.
+- This crate is L0 (RFC 0001) and depends on no Forge crate. `aster_forge_config` validates `LoggingConfig` through its `logging` feature, calling `LoggingConfig::validate`; the rules live only here.
+- It owns the only logging API of Forge (#295): the five level macros, `span!`, `record!`, `enabled!`, `Span`, `Instrument`, `Sensitive` and the shared field names in `fields`. `tracing` is its internal event bus; it does not re-export `tracing` or `log`, and the macros reach `tracing` only through the hidden `__private` module.
+- It owns subscriber installation: the level filter (`target=level` semantics, from config or `RUST_LOG`), the outputs selected by cargo feature (`fmt`, `log`), the `tracing-log` bridge, the non-blocking writers and their guard.
+- Products own deployment configuration sources, which outputs they compile, their own events, request/user/task context, and audit events. Forge crates choose no output: they depend with `default-features = false`.
 
 ## Change Constraints
 
-- A global subscriber installs once. Repeated initialization in embedded runtimes or shared test processes follows the existing warning path rather than panicking.
-- File initialization failure must degrade visibly to stdout with a warning; never swallow it silently.
-- The returned `WorkerGuard` lifetime is a correctness requirement. Do not design an API that encourages immediate drop.
+- Keep the macro grammar narrow: fields (`name = value`, `%`, `?`, shorthand, `name = _` in spans), then a plain string-literal message. No `target:`, `parent:` or `name:` overrides, no `#[instrument]`. The denylist and the message check stay compile-time `const _` assertions with no run-time code.
+- A disabled level must evaluate no field expression and allocate nothing, for events, spans and `record!`. Keep the laziness test passing.
+- `Sensitive` has no `Display`, no `Serialize` and no `tracing::Value`; do not add them.
+- Startup fails fast: an invalid section, an invalid `RUST_LOG`, an unopenable file, an already-installed subscriber or `log` logger, and a `log` target that does not match the section all return `LoggingInitError` before anything is installed where possible. Nothing degrades to a warning.
+- The `LoggingGuard` lifetime is a correctness requirement. Do not design an API that encourages immediate drop.
 - JSON logs must remain machine-parseable. Do not hard-code ANSI, duplicate timestamps, or product-specific fields into the shared formatter.
-- Retention cleanup may remove only files explicitly matched as this crate's log files, never neighboring data.
+- Retention cleanup may remove only files explicitly matched as this crate's log files, never neighboring data. `src/output/fmt/cleanup.rs` is the only cleanup path: it deletes regular files named exactly `<stem>.<date>.<ext>` whose date parses in the rotation's format, in the output's own directory, oldest first, never the open file, which it excludes by the exact name `src/output/fmt/rotating.rs` recorded when it opened it. The name patterns live in `src/output/fmt/file_names.rs`. A section has at most one file output, so no other output's files share the directory by design. tracing-appender's rolling appender is not used: `RotatingFile` opens each period's file itself (names byte-identical to tracing-appender 0.2.5's, pinned by tests), keeps writing the open file when the next one cannot be opened, and retries on later writes. tracing-appender stays for the non-blocking writer only.
+- A new output (OTLP, journald) is one feature, one `OutputConfig` variant, one module under `src/output/` and one arm in `Outputs::add`.
 
 ## Validation
 
 ```bash
-cargo test -p aster_forge_logging
-cargo clippy -p aster_forge_logging --all-targets -- -D warnings
+cargo +stable test -p aster_forge_logging --all-features
+cargo +stable test -p aster_forge_logging --no-default-features --features log
+cargo +stable clippy -p aster_forge_logging --all-targets --all-features -- -D warnings
+python3 scripts/ci/crate-test-plan.py --run aster_forge_logging
 ```
 
-Isolate global-state tests serially or in subprocesses. Cover text and JSON output, valid and invalid `RUST_LOG`, file-failure fallback, rotation naming, retention boundaries, and repeated initialization.
+Tests that install the global subscriber or `log` logger run in a child process each (`init/tests.rs`); everything else uses the scoped `test_support::CapturedLogs`. Cover every output feature alone, valid and invalid `RUST_LOG`, file failures, rotation naming, retention boundaries, repeated initialization, and the compile-fail doctests in `fields`.
