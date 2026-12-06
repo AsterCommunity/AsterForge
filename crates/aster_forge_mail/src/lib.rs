@@ -96,6 +96,6 @@ pub use store::{
 pub use template::{
     MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,
     MailTemplateRegistry, MailTemplateRegistryError, RenderedMail, TemplatePlaceholderSet,
-    TemplateVariableGroup, TemplateVariableItem, TemplateVariableSpec, escape_html, html_to_text,
+    TemplateVariableGroup, TemplateVariableItem, TemplateVariableSpec, html_to_text,
     render_placeholders, render_template,
 };

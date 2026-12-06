@@ -61,7 +61,11 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `schedule`：`ScheduledTaskStore`、`ScheduledPeriodicTask`、`run_scheduled_periodic_task`、`run_scheduled_claim_renewal_loop`。需要 `runtime` feature。
 - `spec`：typed task spec、payload/result codec、erased adapter。
 - `steps`：task step 状态。
-- `temp`：task/runtime 临时目录清理。
+- `temp`：任务临时目录布局和准备/清理：`task_temp_dir(temp_root, task_id)`（`<temp_root>/tasks/<task_id>`）、
+  `task_token_temp_dir(temp_root, lease)`（再加 `/<processing_token>`）、`prepare_task_temp_dir_in_root`、
+  `cleanup_task_temp_dir_for_lease_in_root`、`cleanup_task_temp_dir_for_task_in_root`。布局只在这里定义；
+  通用的 best-effort 清理（`cleanup_temp_dir`、`cleanup_runtime_temp_root`）直接用 `aster_forge_utils::fs`，
+  本 crate 不再转发（#183）。
 
 ## 产品侧最小模型
 

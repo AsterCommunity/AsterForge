@@ -109,7 +109,6 @@ where
 )]
 pub use aster_forge_config_macros::ValidateConfig;
 
-pub mod avatar;
 #[cfg(feature = "db")]
 mod database;
 mod error;

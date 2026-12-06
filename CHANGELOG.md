@@ -1008,6 +1008,33 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,
+  #183)** — no behaviour change, only paths. Removed, with their replacements:
+  - `aster_forge_utils::paths::temp_file_path(temp_dir, name)` →
+    `aster_forge_utils::paths::join_path(temp_dir, name)`: it was a one-line alias.
+  - `aster_forge_utils::paths::render_runtime_relative_path` is no longer public (it is
+    `pub(crate)`, used only by `resolve_config_relative_path`); no replacement is needed.
+  - `aster_forge_utils::paths::upload_temp_dir`, `upload_chunk_path` and
+    `upload_assembled_path`: removed without replacement. They encoded one product's
+    multipart-upload layout; the product builds it with `aster_forge_utils::paths::join_path`.
+  - `aster_forge_utils::paths::task_temp_dir(temp_root, task_id)` →
+    `aster_forge_tasks::task_temp_dir(temp_root, task_id)`, and
+    `aster_forge_utils::paths::task_token_temp_dir(temp_root, task_id, processing_token)` →
+    `aster_forge_tasks::task_token_temp_dir(temp_root, lease: TaskLease)`. The task temp layout
+    now lives next to the prepare/cleanup helpers in `aster_forge_tasks`.
+  - `aster_forge_tasks::cleanup_temp_dir` → `aster_forge_utils::fs::cleanup_temp_dir`, and
+    `aster_forge_tasks::cleanup_runtime_temp_root` →
+    `aster_forge_utils::fs::cleanup_runtime_temp_root`.
+  - `aster_forge_mail::escape_html` (`template::escape_html`) →
+    `aster_forge_utils::html::escape_html`.
+  - The module `aster_forge_config::avatar` is removed: `DEFAULT_GRAVATAR_BASE_URL`,
+    `normalize_gravatar_base_url_config_value` and `gravatar_base_url_or_default` →
+    `aster_forge_utils::avatar::{DEFAULT_GRAVATAR_BASE_URL,
+    normalize_gravatar_base_url_config_value, gravatar_base_url_or_default}`.
+    `normalize_gravatar_base_url_config_value` now returns `UtilsError::InvalidValue` (same
+    message) instead of `ConfigCoreError::InvalidValue`; the product maps it where it registers
+    its config key, as it already does for
+    `aster_forge_utils::url::normalize_public_site_origins_config_value`.
 - **No direct system clock reads: `Clock` in tasks, runtime, config and audit, and a clippy ban
   on `Utc::now`, `Local::now` and `SystemTime::now` (breaking, #273)** — tasks, runtime and
   config still read the system clock directly, and a few unique names came from it:
