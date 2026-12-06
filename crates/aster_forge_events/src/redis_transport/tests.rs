@@ -78,7 +78,7 @@ fn credentialed_bus_rejects_conflicting_userinfo_without_secret_leak() {
         .and_then(|source| source.downcast_ref::<aster_forge_redis::RedisClientError>())
         .expect("the client error is the source");
     let rule = client.source().expect("the refused rule").to_string();
-    assert!(rule.contains("must not already include userinfo"), "{rule}");
+    assert!(rule.contains("must not include userinfo"), "{rule}");
     let text = format!("{error} {error:?} {rule}");
     assert!(!text.contains(raw_password), "{text}");
 }
