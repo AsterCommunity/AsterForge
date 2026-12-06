@@ -9,7 +9,7 @@ title: "RFC 0002: Crate test plans declared in Cargo metadata"
 | Date | 2026-12-03 |
 | Tracking issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | Related | RFC 0001 (#178), #171, #166, #173, #175 |
-| Revision | 2026-12-03: field changes from the phase 1 implementation written back (`tests` accepts `lib`; new `test-args` and `examples`; `checks` gains `doctest`; `toolchain` accepts a pinned nightly date; `services` is Linux-only); open question 2 resolved: one job per package × OS × toolchain, with the sets as its steps; "nothing passes without running" extended to every target a set's features build when it has no `tests` (review of #200); same day: macOS jobs of a run merged into one batched job per toolchain |
+| Revision | 2026-12-03: field changes from the phase 1 implementation written back (`tests` accepts `lib`; new `test-args` and `examples`; `checks` gains `doctest`; `toolchain` accepts a pinned nightly date; `services` is Linux-only); open question 2 resolved: one job per package × OS × toolchain, with the sets as its steps; "nothing passes without running" extended to every target a set's features build when it has no `tests` (review of #200); same day: macOS jobs of a run merged into one batched job per toolchain; 2026-12-06: phase 3 written back (#266, #267): the implicit `feature-builds` set checks each crate with no default features and with each feature alone on every PR; Full Validation tests those configurations through the crate tests instead of a workspace-wide `cargo hack` run; the coverage feature list is the features of the service-free Linux test sets |
 
 ## Summary
 
@@ -83,6 +83,8 @@ Fields:
 
 **Generic checks run for every crate and need no declaration:** tests and clippy with default features, clippy with all compatible features (exclusive groups respected), the MSRV check, and docs.rs rustdoc.
 
+**A crate with features also runs the implicit `feature-builds` set** (#266): `cargo check --all-targets` with no default features and with each feature on its own, the configurations `cargo hack --each-feature` builds. A configuration enabling what the default build or an earlier configuration enables is skipped, and so is one enabling two members of an `exclusive-features` group. The set checks every configuration even after one fails and lists the failing ones. Full Validation runs the same configurations, plus every compatible feature together, as tests (`feature-tests`, #267).
+
 ### 2. One script builds the matrix and runs it
 
 - `crate-test-plan.py --list [--packages …]` reads `cargo metadata` and prints a JSON matrix for the workflow's `strategy.matrix`: one entry per package × OS × toolchain, carrying the sets that entry runs. `changed-crates.py` only reports the affected packages; it no longer has a `has_*` output per crate.
@@ -119,6 +121,8 @@ The guard compares `cargo metadata` with the plans. It parses no YAML, bash or R
    - Checks that need special steps (Miri, fuzz, cloud-files Swift, panic platform tests) are declared as `script` sets for now.
 2. **Database container tests** (#171) become `services` sets, and #171's separate discovery script is no longer needed.
 3. **`rust-full.yml` and coverage** read the same plans. `exclusive-features` replaces `--exclude aster_forge_auth`, and the script computes the coverage feature list.
+   - Full Validation runs every crate's sets with `feature-tests` (`crate-test-plan.py --list --full`). This replaces the workspace-wide `cargo hack` feature matrix, which stopped at the first failing crate (#267), and its `--exclude aster_forge_auth`. It also replaces the MSRV, Clippy and rustdoc steps that duplicated the generic set.
+   - The coverage run enables the features of every set that runs tests on Linux without services, minus what an exclusive group drops (`--coverage-features`). Service-backed tests run only in the crate tests.
 
 **Timing:** before or alongside RFC 0001 phase 2. Phases 2–3 of RFC 0001 move container tests into their domain crates. With test plans in place, a moved test only needs a declaration in its crate's `Cargo.toml`, and no workflow changes.
 

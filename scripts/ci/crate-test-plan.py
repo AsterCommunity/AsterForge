@@ -14,16 +14,21 @@ Each workspace crate declares its extra CI test sets in its own manifest:
 
 Every crate also runs the implicit `generic` set: the MSRV check, tests and Clippy with
 default features, Clippy with every compatible feature (exclusive groups respected) and
-rustdoc as docs.rs builds it. The fields are documented in
+rustdoc as docs.rs builds it. A crate with features also runs the implicit `feature-builds`
+set: `cargo check --all-targets` with no default features and with each feature on its own,
+the configurations `cargo hack --each-feature` builds. Full Validation runs `feature-tests`
+instead, which tests those configurations and every compatible feature together. The fields
+are documented in
 docs/src/content/docs/rfcs/0002-crate-test-plans.md and .github/CI.md. The guard reads
 `cargo metadata` only; it parses no workflow, shell or Rust source.
 
     crate-test-plan.py --check                        validate every plan
     crate-test-plan.py --list [--packages P...]       print the CI matrix as JSON
+                      [--full]                        (Full Validation: feature-tests sets)
     crate-test-plan.py --run-batch JSON [--dry-run]   run a batched job's (package, set) pairs
     crate-test-plan.py --run P [SET...] [--dry-run]   run sets (default: all for this OS)
-    crate-test-plan.py --compatible-features          print "<crate>\t<cargo feature args>" for
-                                                      each crate's all-compatible-features build
+    crate-test-plan.py --coverage-features            print the workspace coverage run's
+                                                      `--features` value
 """
 
 from __future__ import annotations
@@ -41,6 +46,10 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 RFC = "RFC 0002"
 GENERIC = "generic"
+# Implicit feature-configuration sets: PR CI checks each configuration builds, Full Validation tests it.
+FEATURE_BUILDS = "feature-builds"
+FEATURE_TESTS = "feature-tests"
+IMPLICIT = (GENERIC, FEATURE_BUILDS, FEATURE_TESTS)
 RUNNERS = {"linux": "ubuntu-latest", "macos": "macos-latest", "windows": "windows-latest"}
 HOST = {"linux": "linux", "darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
 SERVICES = ("postgres", "mysql", "redis")
@@ -63,7 +72,7 @@ TOOLCHAIN = re.compile(r"stable|msrv|nightly(-\d{4}-\d{2}-\d{2})?")
 SET_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 NOT_LIB = {"bin", "test", "example", "bench", "custom-build"}
 # rust-crate-tests.yml has this many set steps; a job with more sets is split into numbered parts.
-MAX_SETS_PER_JOB = 16
+MAX_SETS_PER_JOB = 20
 # Runner pools with a small account-wide concurrency limit (GitHub-hosted macOS: 5 jobs). All of a
 # run's jobs on such an OS collapse into one batched job per toolchain, so one CI run takes one slot
 # instead of one per crate; the batched job runs every (package, set) pair in one target/.
@@ -159,8 +168,8 @@ def plans(package: dict, root: Path) -> tuple[list[dict], list[str]]:
 
 def set_problems(package: dict, raw: dict, plan: dict, kinds: dict, root: Path) -> list[str]:
     problems = []
-    if not isinstance(raw.get("name"), str) or not SET_NAME.fullmatch(raw["name"]) or raw["name"] == GENERIC:
-        problems.append(f"name must match [a-z0-9][a-z0-9-]* and not be {GENERIC!r}")
+    if not isinstance(raw.get("name"), str) or not SET_NAME.fullmatch(raw["name"]) or raw["name"] in IMPLICIT:
+        problems.append(f"name must match [a-z0-9][a-z0-9-]* and not be one of {', '.join(IMPLICIT)}")
     problems += [f"unknown os {o!r} (one of {', '.join(RUNNERS)})" for o in plan["os"] if o not in RUNNERS]
     problems += [f"unknown service {s!r} (one of {', '.join(SERVICES)})" for s in plan["services"] if s not in SERVICES]
     problems += [f"unknown check {c!r} (one of {', '.join(CHECKS)})" for c in plan["checks"] if c not in CHECKS]
@@ -197,6 +206,48 @@ def set_problems(package: dict, raw: dict, plan: dict, kinds: dict, root: Path) 
 def implicit() -> list[dict]:
     """The generic set's default-feature tests and Clippy, and its all-compatible-features Clippy."""
     return [{**DEFAULTS, "checks": ["test", "clippy"]}, {**DEFAULTS, "all-features": True, "checks": ["clippy"]}]
+
+
+def conflicts(package: dict, on: set[str]) -> bool:
+    """Whether `on` enables two members of one exclusive group, a combination that must not build."""
+    return any(len(on & set(group)) > 1 for group in config(package).get("exclusive-features", []))
+
+
+def feature_configs(package: dict, full: bool) -> list[dict]:
+    """The configurations of the implicit feature set, as plans: no default features, then each
+    feature on its own, as `cargo hack --each-feature` builds them, and with `full` every
+    compatible feature together. A configuration enabling exactly what an earlier one (or the
+    default build, which the generic set covers) enables is skipped, and so is one an exclusive
+    group forbids."""
+    # `default` is a feature too (`cfg(feature = "default")`), so a build with the defaults and one
+    # enabling the same features without it are different configurations.
+    seen, configs = [expand(package, [], True)], []
+    candidates = [[], *([f] for f in sorted(package["features"]) if f != "default")]
+    for features in candidates:
+        plan = {**DEFAULTS, "no-default-features": True, "features": features}
+        on = enabled(package, plan)
+        if on not in seen and not conflicts(package, on):
+            seen.append(on)
+            configs.append(plan)
+    compat = {**DEFAULTS, "all-features": True}
+    if full and enabled(package, compat) not in seen:
+        configs.append(compat)
+    return configs
+
+
+def feature_steps(package: dict, full: bool) -> list[dict]:
+    """`cargo check` (PR CI) or `cargo test` (Full Validation) for each feature configuration. A
+    test run must run a test in each feature-gated target the configuration builds, as every
+    set's must (RFC 0002)."""
+    steps = []
+    for plan in feature_configs(package, full):
+        args = feature_args(package, plan)
+        if full:
+            steps.append(cargo("stable", "test", package, ["--all-targets", *args, "--no-fail-fast"],
+                               features=" ".join(args), count=gated_tests(package, plan)))
+        else:
+            steps.append(cargo("stable", "check", package, ["--all-targets", *args], features=" ".join(args)))
+    return steps
 
 
 def gated_tests(package: dict, plan: dict) -> list[str]:
@@ -247,20 +298,44 @@ def guard(packages: list[dict], root: Path, uncovered: dict | None = None) -> li
     return errors
 
 
+def coverage_features(packages: list[dict], root: Path) -> list[str]:
+    """`<crate>/<feature>` for the features of every declared set that runs tests on Linux without
+    service containers, the workspace coverage run's selection. Features an exclusive group drops
+    are left out, so the workspace-wide build stays buildable. The implicit feature sets don't
+    count: they enable each feature alone, including those whose tests start containers without a
+    `services` set naming them (such as aster_forge_test's), and one coverage runner starting every
+    suite's database containers is the memory exhaustion of #288. Service sets run in the crate
+    tests only."""
+    selected = set()
+    for package in packages:
+        allowed = set(compatible(package)) - {"default"}
+        for plan in plans(package, root)[0]:
+            if (plan["services"] or plan["script"] or plan["isolated"] or plan["expect"] != "pass"
+                    or "test" not in plan["checks"] or "linux" not in plan["os"]):
+                continue
+            features = allowed if plan["all-features"] else set(plan["features"]) & allowed
+            selected |= {f"{package['name']}/{feature}" for feature in features}
+    return sorted(selected)
+
+
 def toolchain(package: dict, plan: dict) -> str:
     return package["rust_version"] if plan["toolchain"] == "msrv" else plan["toolchain"]
 
 
-def matrix(packages: list[dict], root: Path) -> list[dict]:
+def matrix(packages: list[dict], root: Path, full: bool = False) -> list[dict]:
     """One CI job per package x OS x toolchain, running its sets in order as separate steps.
 
     `msrv` is the extra toolchain the generic set's MSRV check needs; `services` is the union of
-    the sets' services (only Linux sets may have any).
+    the sets' services (only Linux sets may have any). The implicit feature set (`feature-tests`
+    with `full`, else `feature-builds`) follows `generic` when the crate has a configuration.
     """
     jobs: dict[tuple, dict] = {}
     for package in sorted(packages, key=lambda p: p["name"]):
         generic = {**DEFAULTS, "name": GENERIC, "checks": ["test", "clippy"]}
-        for plan in [generic, *plans(package, root)[0]]:
+        implicit_sets = [generic]
+        if feature_configs(package, full):
+            implicit_sets.append({**DEFAULTS, "name": FEATURE_TESTS if full else FEATURE_BUILDS, "checks": ["test"]})
+        for plan in [*implicit_sets, *plans(package, root)[0]]:
             tc = toolchain(package, plan)
             clippy = "clippy" in plan["checks"] and not (plan["script"] or plan["isolated"] or plan["expect"] != "pass")
             for os_name in plan["os"]:
@@ -474,14 +549,54 @@ def docker_ready() -> bool:
         ["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 
+def dry_run_line(step: dict, root: Path, consumer: Path | None = None) -> str:
+    """A step as a shell line: `!` marks a command that must fail; paths relative to the workspace."""
+    command = " ".join(["python3" if a == sys.executable else a for a in step["argv"]]).replace(f"{root}{os.sep}", "")
+    if consumer is not None:
+        command = command.replace(str(consumer), "<isolated-consumer>")
+    return ("! " if step.get("expect") == "fail" else "") + command
+
+
+def run_feature_set(package: dict, full: bool, root: Path, dry_run: bool) -> int:
+    """Run every feature configuration, continuing after a failure, and list the failing ones."""
+    name, in_actions = package["name"], os.environ.get("GITHUB_ACTIONS") == "true"
+    configurations = feature_steps(package, full)
+    if dry_run:
+        print("\n".join(dry_run_line(step, root) for step in configurations))
+        return 0
+    failed = []
+    for step in configurations:
+        if problem := execute(step, package, root):
+            failed.append(step["features"])
+            print(f"error: {name} {step['features']}: {' '.join(step['argv'])}: {problem}", file=sys.stderr)
+            if in_actions:
+                print(f"::error title=Feature configuration failed::{name} {step['features']}", flush=True)
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as out:
+            verb = "test" if full else "check"
+            out.write(f"| `{name}` features ({verb}) | Result |\n| --- | --- |\n")
+            for step in configurations:
+                out.write(f"| `{step['features']}` | {'failed' if step['features'] in failed else 'passed'} |\n")
+    if failed:
+        print(f"error: {len(failed)} of {len(configurations)} feature configuration(s) of {name} failed: "
+              + "; ".join(failed), file=sys.stderr)
+        return 1
+    return 0
+
+
 def run(package: dict, names: list[str], root: Path, dry_run: bool) -> int:
     sets, errors = plans(package, root)
     by_name = {plan["name"]: plan for plan in sets}
-    if errors or (unknown := [n for n in names if n != GENERIC and n not in by_name]):
+    if errors or (unknown := [n for n in names if n not in IMPLICIT and n not in by_name]):
         print("\n".join(errors or [f"{package['name']}: no test set named {', '.join(unknown)}"]), file=sys.stderr)
         return 1
-    names = names or [GENERIC, *(p["name"] for p in sets if HOST in p["os"])]
+    implicit_sets = [GENERIC, *([FEATURE_BUILDS] if feature_configs(package, False) else [])]
+    names = names or [*implicit_sets, *(p["name"] for p in sets if HOST in p["os"])]
     for name in names:
+        if name in (FEATURE_BUILDS, FEATURE_TESTS):
+            if code := run_feature_set(package, name == FEATURE_TESTS, root, dry_run):
+                return code
+            continue
         plan = by_name.get(name)
         if plan and plan["services"] and not dry_run and not docker_ready():
             print(f"error: {package['name']}/{name} needs {', '.join(plan['services'])}, but Docker is unavailable", file=sys.stderr)
@@ -491,10 +606,8 @@ def run(package: dict, names: list[str], root: Path, dry_run: bool) -> int:
             if plan and plan["isolated"]:
                 write_consumer(package, plan, root, consumer)
             for step in generic_steps(package) if plan is None else steps(package, plan, root, consumer):
-                if dry_run:  # `!` marks a command that must fail; paths are shown relative to the workspace
-                    command = " ".join(["python3" if a == sys.executable else a for a in step["argv"]])
-                    command = command.replace(f"{root}{os.sep}", "").replace(str(consumer), "<isolated-consumer>")
-                    print(("! " if step.get("expect") == "fail" else "") + command)
+                if dry_run:
+                    print(dry_run_line(step, root, consumer))
                 elif problem := execute(step, package, root):
                     print(f"error: {package['name']}/{name}: {' '.join(step['argv'])}: {problem}", file=sys.stderr)
                     return 1
@@ -517,17 +630,17 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--list", action="store_true", help="print the CI matrix as JSON")
     mode.add_argument("--run", nargs="+", metavar=("PACKAGE", "SET"), help="run sets of one package")
     mode.add_argument("--run-batch", metavar="JSON", help="run a batched job's (package, set) pairs")
-    mode.add_argument("--compatible-features", action="store_true",
-                      help="print each crate's all-compatible-features cargo arguments (for workspace sweeps)")
+    mode.add_argument("--coverage-features", action="store_true",
+                      help="print the --features value of the workspace coverage run")
     parser.add_argument("--packages", nargs="*", help="--list only these packages")
+    parser.add_argument("--full", action="store_true", help="--list: Full Validation, test each feature configuration")
     parser.add_argument("--dry-run", action="store_true", help="--run, --run-batch: print the commands only")
     parser.add_argument("--manifest-path")
     args = parser.parse_args(argv)
     packages, root = workspace(args.manifest_path)
     by_name = {p["name"]: p for p in packages}
-    if args.compatible_features:
-        for package in sorted(packages, key=lambda p: p["name"]):
-            print(package["name"], " ".join(feature_args(package, {**DEFAULTS, "all-features": True})), sep="\t")
+    if args.coverage_features:
+        print(",".join(coverage_features(packages, root)))
         return 0
     if args.run:
         if args.run[0] not in by_name:
@@ -547,7 +660,7 @@ def main(argv: list[str] | None = None) -> int:
     if unknown := sorted(set(args.packages or []) - set(by_name)):
         parser.error(f"not workspace members: {', '.join(unknown)}")
     selected = [by_name[n] for n in args.packages] if args.packages is not None else packages
-    print(json.dumps(batched(matrix(selected, root)), separators=(",", ":")))
+    print(json.dumps(batched(matrix(selected, root, args.full)), separators=(",", ":")))
     return 0
 
 

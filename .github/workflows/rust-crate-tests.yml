@@ -156,3 +156,27 @@ jobs:
         env:
           SET: ${{ matrix.sets[15] }}
         run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[16] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[16] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[16] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[17] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[17] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[17] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[18] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[18] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[18] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'
+      - name: ${{ matrix.sets[19] || 'unused' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && matrix.sets[19] }}
+        shell: bash
+        env:
+          SET: ${{ matrix.sets[19] }}
+        run: '"$PYTHON" scripts/ci/crate-test-plan.py --run "$PACKAGE" "$SET"'

@@ -9,7 +9,7 @@ title: "RFC 0002：在 Cargo 元数据中声明 crate 的测试计划"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | 相关 | RFC 0001（#178）、#171、#166、#173、#175 |
-| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review）；同日：macOS 的 job 每次运行合并为每个工具链一个批处理 job |
+| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review）；同日：macOS 的 job 每次运行合并为每个工具链一个批处理 job；2026-12-06：回写第 3 阶段（#266、#267）：隐式的 `feature-builds` 测试集在每个 PR 上检查各 crate 关闭默认 feature、以及每个 feature 单独开启时能否编译；全量验证改由 crate 测试运行这些配置的测试，不再整个 workspace 跑一次 `cargo hack`；覆盖率的 feature 列表取自不需要服务、在 Linux 上运行测试的测试集 |
 
 ## 摘要
 
@@ -84,6 +84,8 @@ services = ["postgres", "mysql"]
 
 **每个 crate 都会自动执行的通用检查不需要声明**：默认 feature 的 test 和 clippy、去掉互斥组后的全 feature clippy、MSRV check、docs.rs rustdoc。
 
+**有 feature 的 crate 还会运行隐式的 `feature-builds` 测试集**（#266）：分别在关闭默认 feature、以及每个 feature 单独开启时执行 `cargo check --all-targets`，即 `cargo hack --each-feature` 构建的那些配置。如果某个配置开启的 feature 与默认构建或前面某个配置相同，就跳过；同时开启同一 `exclusive-features` 组里两个成员的配置也跳过。某个配置失败后其余配置照常检查，最后列出所有失败的配置。全量验证把这些配置连同全部兼容 feature 一起作为测试运行（`feature-tests`，#267）。
+
 ### 2. 一个脚本生成矩阵并执行
 
 - `crate-test-plan.py --list [--packages …]`：读取 `cargo metadata`，输出 JSON 矩阵供 workflow 的 `strategy.matrix` 使用，每一项是“包 × 操作系统 × 工具链”，带上这一项要跑的测试集。`changed-crates.py` 只负责给出受影响的包，不再为每个 crate 输出一个 `has_*`。
@@ -117,6 +119,8 @@ services = ["postgres", "mysql"]
 1. **格式、执行脚本和守卫**：每个 crate 的测试计划**完整复现现有的覆盖**（新旧两边的命令清单逐条对照，不允许变少）；删掉 `rust-crate.yml` 中的条件步骤、能用字段表达的专用 workflow 和 feature 脚本；`changed-crates.py` 的 `has_*` 输出随之删除。需要特殊步骤的（Miri、fuzz、cloud-files 的 Swift、panic 的平台测试）先作为 `script` 测试集登记。
 2. **数据库容器测试**（#171）：改为 `services` 测试集；#171 中单独的发现脚本不再需要。
 3. **`rust-full.yml` 和覆盖率**：定时的全量验证读取同一份测试计划，`exclusive-features` 取代 `--exclude aster_forge_auth`，覆盖率的 feature 列表由脚本计算。
+   - 全量验证用 `feature-tests` 运行每个 crate 的测试集（`crate-test-plan.py --list --full`），取代整个 workspace 的 `cargo hack` feature 矩阵（它在第一个失败的 crate 处就停下，#267）及其 `--exclude aster_forge_auth`，也取代与通用检查重复的 MSRV、Clippy 和 rustdoc 步骤。
+   - 覆盖率开启所有“在 Linux 上运行测试且不需要服务”的测试集用到的 feature，去掉互斥组排除的那些（`--coverage-features`）；需要服务容器的测试只在 crate 测试里运行。
 
 **时机**：在 RFC 0001 第 2 阶段之前或同时完成。RFC 0001 第 2、3 阶段会把容器测试搬进各领域 crate；有了测试计划，搬过去的测试只需要在自己的 `Cargo.toml` 里声明，不用再改 workflow。
 
