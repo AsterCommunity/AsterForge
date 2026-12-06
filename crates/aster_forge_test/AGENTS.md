@@ -32,4 +32,4 @@ cargo test -p aster_forge_test --all-features
 cargo clippy -p aster_forge_test --all-targets --all-features -- -D warnings
 ```
 
-Container features require a real Docker environment; `python3 scripts/ci/crate-test-plan.py --run aster_forge_test containers` runs the container tests against PostgreSQL, MySQL and Redis. Cover parallel checkouts, lock-file round trips and corruption, stale-process pruning, orphan cleanup after abnormal exit, port allocation, timeout diagnostics, and idempotent drop behavior.
+Container features require a real Docker environment; `uv run scripts/ci/crate-test-plan.py --run aster_forge_test containers` runs the container tests against PostgreSQL, MySQL and Redis. Cover parallel checkouts, lock-file round trips and corruption, stale-process pruning, orphan cleanup after abnormal exit, port allocation, timeout diagnostics, and idempotent drop behavior.

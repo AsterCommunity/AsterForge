@@ -80,9 +80,7 @@ def main(argv: list[str] | None = None) -> int:
         plan = json.loads(Path(args.plan).read_text())
         directories = crate_directories(args.manifest_path)
         snapshots = [
-            snapshot
-            for name in published(plan)
-            for snapshot in sorted((directories[name] / "schema").glob("*/*.sql"))
+            snapshot for name in published(plan) for snapshot in sorted((directories[name] / "schema").glob("*/*.sql"))
         ]
     stamped = 0
     for snapshot in snapshots:

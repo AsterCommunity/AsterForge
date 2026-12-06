@@ -22,3 +22,4 @@ crash.log
 frontend-panel/node_modules/
 frontend-panel/dist/
 __pycache__/
+/.venv

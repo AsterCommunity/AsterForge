@@ -32,7 +32,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 cargo +stable test -p aster_forge_logging --all-features
 cargo +stable test -p aster_forge_logging --no-default-features --features log
 cargo +stable clippy -p aster_forge_logging --all-targets --all-features -- -D warnings
-python3 scripts/ci/crate-test-plan.py --run aster_forge_logging
+uv run scripts/ci/crate-test-plan.py --run aster_forge_logging
 ```
 
 Tests that install the global subscriber or `log` logger run in a child process each (`init/tests.rs`); everything else uses the scoped `test_support::CapturedLogs`. Cover every output feature alone, valid and invalid `RUST_LOG`, file failures, rotation naming, retention boundaries, repeated initialization, and the compile-fail doctests in `fields`.

@@ -29,7 +29,7 @@ cargo test -p aster_forge_external_auth --no-default-features
 cargo test -p aster_forge_external_auth
 cargo test -p aster_forge_external_auth --all-features
 cargo clippy -p aster_forge_external_auth --all-targets --all-features -- -D warnings
-python3 scripts/ci/crate-test-plan.py --run aster_forge_external_auth   # the store sets, containers included
+uv run scripts/ci/crate-test-plan.py --run aster_forge_external_auth   # the store sets, containers included
 ```
 
 The store tests are unit tests (the link, sign-in and flow methods are crate-private) in `src/store/tests/` and `src/migrations/tests.rs`, run on `SQLite` and, with `database-container-tests`, on PostgreSQL and MySQL. A new table needs its schema snapshots (`ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`).

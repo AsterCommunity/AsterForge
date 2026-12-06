@@ -1,7 +1,5 @@
 import importlib.util
 from pathlib import Path
-import unittest
-
 
 HERE = Path(__file__).resolve().parent
 
@@ -34,26 +32,26 @@ def errors(*packages, exceptions=None):
     return guard.tls_errors(list(packages), {} if exceptions is None else exceptions)
 
 
-class DbTlsSelectionTests(unittest.TestCase):
+class TestDbTlsSelection:
     def assert_one_error(self, found, *fragments):
-        self.assertEqual(len(found), 1, found)
+        assert len(found) == 1, found
         for fragment in fragments:
-            self.assertIn(fragment, found[0])
+            assert fragment in found[0]
 
     def test_runtime_neutral_derive_feature_passes(self):
-        self.assertEqual(
+        assert (
             errors(
                 pkg(
                     "files",
                     {"sea-orm": ["dep:sea-orm"]},
                     [("sea-orm", None, ["macros"], False)],
                 )
-            ),
-            [],
+            )
+            == []
         )
 
     def test_owners_may_select_the_backend(self):
-        self.assertEqual(
+        assert (
             errors(
                 pkg("aster_forge_db", {"rustls-aws-lc-rs": ["sea-orm/runtime-tokio", "sqlx/tls-rustls-aws-lc-rs"]}),
                 pkg(
@@ -61,8 +59,8 @@ class DbTlsSelectionTests(unittest.TestCase):
                     {"native-tls": ["aster_forge_db/native-tls", "sea-orm-migration/runtime-tokio-native-tls"]},
                     [("aster_forge_db", None, [], True)],
                 ),
-            ),
-            [],
+            )
+            == []
         )
 
     def test_a_feature_enabling_a_driver_runtime_fails(self):
@@ -90,7 +88,7 @@ class DbTlsSelectionTests(unittest.TestCase):
             self.assert_one_error(errors(pkg("domain", {"store": [value]})), "domain", f"`{value}`")
 
     def test_owners_may_select_the_database_backends(self):
-        self.assertEqual(
+        assert (
             errors(
                 pkg(
                     "aster_forge_db",
@@ -104,8 +102,8 @@ class DbTlsSelectionTests(unittest.TestCase):
                     {"mysql": ["aster_forge_db/mysql", "sea-orm-migration/sqlx-mysql"]},
                     [dep("aster_forge_db"), dep("sea-orm-migration")],
                 ),
-            ),
-            [],
+            )
+            == []
         )
 
     def test_an_intermediate_crate_selecting_a_database_backend_fails(self):
@@ -135,9 +133,11 @@ class DbTlsSelectionTests(unittest.TestCase):
             "dependency `aster_forge_db_migration`",
         )
         # Dev-dependencies choose backends as a product would.
-        self.assertEqual(
-            errors(pkg("domain", deps=[("aster_forge_db_migration", "dev", ["test-support", "sqlite", "postgres"], False)])),
-            [],
+        assert (
+            errors(
+                pkg("domain", deps=[("aster_forge_db_migration", "dev", ["test-support", "sqlite", "postgres"], False)])
+            )
+            == []
         )
 
     def test_workspace_entries_of_the_database_drivers_select_nothing(self):
@@ -147,7 +147,7 @@ class DbTlsSelectionTests(unittest.TestCase):
             "sqlx": {"version": "0.9", "default-features": False},
             "serde": "1",
         }
-        self.assertEqual(guard.workspace_dependency_errors(clean), [])
+        assert guard.workspace_dependency_errors(clean) == []
         for name, entry, fragment in [
             ("sea-orm", {"default-features": False, "features": ["sqlx-sqlite", "macros"]}, "['sqlx-sqlite']"),
             ("sea-orm", {"default-features": False, "features": ["runtime-tokio-rustls"]}, "['runtime-tokio-rustls']"),
@@ -160,23 +160,29 @@ class DbTlsSelectionTests(unittest.TestCase):
             self.assert_one_error(found, f"workspace dependency `{name}`", fragment)
 
     def test_other_features_of_the_owners_pass(self):
-        self.assertEqual(errors(pkg("domain", {"store": ["dep:aster_forge_db", "aster_forge_db/test-support"]})), [])
+        assert errors(pkg("domain", {"store": ["dep:aster_forge_db", "aster_forge_db/test-support"]})) == []
 
     def test_smtp_tls_is_out_of_scope(self):
-        self.assertEqual(errors(pkg("mail", {"rustls": ["lettre/tokio1-rustls-tls"]})), [])
+        assert errors(pkg("mail", {"rustls": ["lettre/tokio1-rustls-tls"]})) == []
 
     def test_only_aster_forge_redis_selects_the_redis_backend(self):
-        self.assertEqual(
+        assert (
             errors(
                 pkg(
                     "aster_forge_redis",
                     {"rustls-aws-lc-rs": ["redis/tokio-rustls-comp"], "native-tls": ["redis/tokio-native-tls-comp"]},
                     [("redis", None, ["tokio-comp"], False)],
                 )
-            ),
-            [],
+            )
+            == []
         )
-        for value in ["redis/tokio-rustls-comp", "redis?/tokio-native-tls-comp", "redis/tls-rustls", "aster_forge_redis/native-tls", "aster_forge_redis/rustls-ring"]:
+        for value in [
+            "redis/tokio-rustls-comp",
+            "redis?/tokio-native-tls-comp",
+            "redis/tls-rustls",
+            "aster_forge_redis/native-tls",
+            "aster_forge_redis/rustls-ring",
+        ]:
             self.assert_one_error(
                 errors(pkg("cache", {"redis": ["dep:redis", value]})),
                 "cache",
@@ -184,7 +190,7 @@ class DbTlsSelectionTests(unittest.TestCase):
                 "only aster_forge_redis selects the Redis TLS backend",
             )
         # Redis features that select no TLS pass.
-        self.assertEqual(errors(pkg("cache", {"redis": ["dep:redis", "redis/script", "dep:aster_forge_redis"]})), [])
+        assert errors(pkg("cache", {"redis": ["dep:redis", "redis/script", "dep:aster_forge_redis"]})) == []
 
     def test_aster_forge_redis_with_default_features_selects_a_backend(self):
         self.assert_one_error(
@@ -225,7 +231,7 @@ class DbTlsSelectionTests(unittest.TestCase):
             "default features",
         )
         # Default features of other crates are not the database choice.
-        self.assertEqual(errors(pkg("domain", deps=[("serde", None, [], True)])), [])
+        assert errors(pkg("domain", deps=[("serde", None, [], True)])) == []
 
     def test_intermediate_crates_never_choose_the_http_backend(self):
         # RFC 0003: a backend feature, a forward of one, or http's default (rustls-aws-lc-rs).
@@ -246,12 +252,10 @@ class DbTlsSelectionTests(unittest.TestCase):
             "`reqwest/rustls`",
         )
         # Without defaults and backend features, an intermediate crate passes.
-        self.assertEqual(
-            errors(pkg("metrics", deps=[("aster_forge_http", None, ["blocking", "json"], False)])), []
-        )
+        assert errors(pkg("metrics", deps=[("aster_forge_http", None, ["blocking", "json"], False)])) == []
 
     def test_only_driver_crates_select_the_rustls_provider(self):
-        self.assertEqual(
+        assert (
             errors(
                 pkg(
                     "aster_forge_http",
@@ -259,8 +263,8 @@ class DbTlsSelectionTests(unittest.TestCase):
                     [dep("aster_forge_tls"), dep("reqwest")],
                 ),
                 pkg("aster_forge_tls", {"ring": ["dep:rustls", "rustls/ring"]}, [dep("rustls")], layer="L0"),
-            ),
-            [],
+            )
+            == []
         )
         self.assert_one_error(
             errors(pkg("cache", {"fast": ["aster_forge_tls/aws-lc-rs"]}, [dep("aster_forge_tls")])),
@@ -271,28 +275,24 @@ class DbTlsSelectionTests(unittest.TestCase):
             "rustls provider",
         )
         # aster_forge_tls has no default provider: depending on it with defaults chooses nothing.
-        self.assertEqual(errors(pkg("cache", deps=[("aster_forge_tls", None, [], True)])), [])
+        assert errors(pkg("cache", deps=[("aster_forge_tls", None, [], True)])) == []
 
     def test_driver_libraries_with_their_defaults_select(self):
         # reqwest's default is default-tls, rustls's default is aws-lc-rs.
         self.assert_one_error(errors(pkg("cache", deps=[("reqwest", None, [], True)])), "HTTP TLS")
         self.assert_one_error(errors(pkg("cache", deps=[("rustls", None, [], True)])), "rustls provider")
-        self.assert_one_error(
-            errors(pkg("cache", {"net": ["reqwest/default"]}, [dep("reqwest")])), "`reqwest/default`"
-        )
-        self.assert_one_error(
-            errors(pkg("cache", {"net": ["rustls?/default"]}, [dep("rustls")])), "`rustls?/default`"
-        )
+        self.assert_one_error(errors(pkg("cache", {"net": ["reqwest/default"]}, [dep("reqwest")])), "`reqwest/default`")
+        self.assert_one_error(errors(pkg("cache", {"net": ["rustls?/default"]}, [dep("rustls")])), "`rustls?/default`")
         # Without defaults they choose nothing.
-        self.assertEqual(errors(pkg("cache", deps=[("reqwest", None, ["json"], False)])), [])
+        assert errors(pkg("cache", deps=[("reqwest", None, ["json"], False)])) == []
 
     def test_dev_dependencies_and_test_support_are_exempt(self):
-        self.assertEqual(
+        assert (
             errors(
                 pkg("domain", deps=[("aster_forge_db", "dev", ["rustls-aws-lc-rs"], True)]),
                 pkg("aster_forge_test", {"postgres": ["sea-orm/runtime-tokio-rustls"]}, layer="test"),
-            ),
-            [],
+            )
+            == []
         )
 
     def test_the_owners_default_feature_counts_as_a_backend_choice(self):
@@ -311,11 +311,11 @@ class DbTlsSelectionTests(unittest.TestCase):
             errors(pkg("files", {"db": ["orm/runtime-tokio-rustls"]}, renamed)),
             "`orm/runtime-tokio-rustls`",
         )
-        self.assertEqual(errors(pkg("files", {"db": ["orm?/macros"]}, renamed)), [])
+        assert errors(pkg("files", {"db": ["orm?/macros"]}, renamed)) == []
 
     def test_forwards_to_dev_only_dependencies_are_exempt(self):
         dev_only = [dep("sea-orm", kind="dev")]
-        self.assertEqual(errors(pkg("files", {"test-db": ["sea-orm/runtime-tokio-rustls"]}, dev_only)), [])
+        assert errors(pkg("files", {"test-db": ["sea-orm/runtime-tokio-rustls"]}, dev_only)) == []
         # A normal binding next to the dev one still counts.
         both = [dep("sea-orm", kind="dev"), dep("sea-orm")]
         self.assert_one_error(
@@ -325,7 +325,7 @@ class DbTlsSelectionTests(unittest.TestCase):
 
     def test_exceptions_excuse_a_listed_crate_and_go_stale(self):
         offender = pkg("audit", {"db-writer": ["aster_forge_db/rustls-aws-lc-rs"]})
-        self.assertEqual(errors(offender, exceptions={("audit", "database"): "moves"}), [])
+        assert errors(offender, exceptions={("audit", "database"): "moves"}) == []
         self.assert_one_error(errors(pkg("audit"), exceptions={("audit", "database"): "moves"}), "no longer needed")
 
     def test_an_exception_excuses_only_its_family(self):
@@ -337,35 +337,34 @@ class DbTlsSelectionTests(unittest.TestCase):
         )
 
 
-
-class FixmeTests(unittest.TestCase):
+class TestFixme:
     def test_a_fixme_continues_over_its_comment_lines(self):
         source = (
             "fn a() {}\n"
             "/// FIXME(TLS): we bypass x because y;\n"
             "/// remove when upstream ships z (#1).\n"
-            "#[cfg(feature = \"x\")]\n"
+            '#[cfg(feature = "x")]\n'
             "fn b() {}\n"
         )
         found = guard.fixmes_in("lib.rs", source)
-        self.assertEqual([(f.line, f.text) for f in found], [
+        assert [(f.line, f.text) for f in found] == [
             (2, "FIXME(TLS): we bypass x because y; remove when upstream ships z (#1)."),
-        ])
+        ]
         found = guard.fixmes_in("Cargo.toml", "# FIXME(TLS): a manifest workaround;\n# remove when w (#2)\nx = 1\n")
-        self.assertEqual(found[0].text, "FIXME(TLS): a manifest workaround; remove when w (#2)")
-        self.assertEqual(guard.fixme_errors(found), [])
+        assert found[0].text == "FIXME(TLS): a manifest workaround; remove when w (#2)"
+        assert guard.fixme_errors(found) == []
 
     def test_a_fixme_without_remove_when_fails(self):
         found = guard.fixmes_in("Cargo.toml", "# FIXME(TLS): bypass x\n# because y\nname = 1\n")
-        self.assertEqual(found[0].text, "FIXME(TLS): bypass x because y")
+        assert found[0].text == "FIXME(TLS): bypass x because y"
         (error,) = guard.fixme_errors(found)
-        self.assertIn("Cargo.toml:1", error)
-        self.assertIn('without a "remove when" clause', error)
+        assert "Cargo.toml:1" in error
+        assert 'without a "remove when" clause' in error
 
     def test_the_next_fixme_ends_the_previous_one(self):
         found = guard.fixmes_in("a.rs", "// FIXME(TLS): first\n// FIXME(TLS): second; remove when x (#3)\n")
-        self.assertEqual([f.text for f in found], ["FIXME(TLS): first", "FIXME(TLS): second; remove when x (#3)"])
-        self.assertEqual(len(guard.fixme_errors(found)), 1)
+        assert [f.text for f in found] == ["FIXME(TLS): first", "FIXME(TLS): second; remove when x (#3)"]
+        assert len(guard.fixme_errors(found)) == 1
 
     def test_a_block_comment_fixme_continues_to_its_end(self):
         source = (
@@ -376,12 +375,29 @@ class FixmeTests(unittest.TestCase):
             "/* FIXME(TLS): one line; remove when x (#1) */ fn b() {}\n"
         )
         found = guard.fixmes_in("lib.rs", source)
-        self.assertEqual([f.text for f in found], [
+        assert [f.text for f in found] == [
             "FIXME(TLS): workaround; remove when upstream fixes this (#166)",
             "FIXME(TLS): one line; remove when x (#1)",
-        ])
-        self.assertEqual(guard.fixme_errors(found), [])
+        ]
+        assert guard.fixme_errors(found) == []
 
+    def test_only_comments_count(self):
+        source = (
+            'const NOTE: &str = "FIXME(TLS): not a comment";\n'
+            "let x = 1; // FIXME(TLS): trailing; remove when y (#4)\n"
+            "// continues the trailing comment\n"
+            "\n"
+            "// a later comment does not continue it\n"
+        )
+        found = guard.fixmes_in("lib.rs", source)
+        assert [(f.line, f.text) for f in found] == [
+            (2, "FIXME(TLS): trailing; remove when y (#4) continues the trailing comment"),
+        ]
+        found = guard.fixmes_in(
+            "Cargo.toml", 'note = "FIXME(TLS): a string"\nx = 1 # FIXME(TLS): z; remove when w (#5)\n'
+        )
+        assert [(f.line, f.text) for f in found] == [(2, "FIXME(TLS): z; remove when w (#5)")]
 
-if __name__ == "__main__":
-    unittest.main()
+    def test_a_code_line_ends_a_line_comment_fixme(self):
+        source = "// FIXME(TLS): a; remove when b (#6)\nfn f() {} // not a continuation\n"
+        assert [f.text for f in guard.fixmes_in("lib.rs", source)] == ["FIXME(TLS): a; remove when b (#6)"]

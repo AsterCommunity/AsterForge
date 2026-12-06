@@ -57,14 +57,35 @@ CHECKS = ("test", "doctest", "clippy", "doc")
 # Enabling one of these features runs tests that need a service: the set must declare `services`.
 SERVICE_FEATURES = {"database-container-tests", "login-backoff-redis-tests"}
 FIELDS = {
-    "name": str, "features": list, "no-default-features": bool, "all-features": bool,
-    "tests": list, "test-args": list, "examples": list, "os": list, "services": list,
-    "expect": str, "isolated": bool, "checks": list, "toolchain": str, "script": str,
+    "name": str,
+    "features": list,
+    "no-default-features": bool,
+    "all-features": bool,
+    "tests": list,
+    "test-args": list,
+    "examples": list,
+    "os": list,
+    "services": list,
+    "expect": str,
+    "isolated": bool,
+    "checks": list,
+    "toolchain": str,
+    "script": str,
 }
 DEFAULTS = {
-    "features": [], "no-default-features": False, "all-features": False, "tests": [], "test-args": [],
-    "examples": [], "os": ["linux"], "services": [], "expect": "pass", "isolated": False,
-    "checks": ["test", "clippy", "doc"], "toolchain": "stable", "script": None,
+    "features": [],
+    "no-default-features": False,
+    "all-features": False,
+    "tests": [],
+    "test-args": [],
+    "examples": [],
+    "os": ["linux"],
+    "services": [],
+    "expect": "pass",
+    "isolated": False,
+    "checks": ["test", "clippy", "doc"],
+    "toolchain": "stable",
+    "script": None,
 }
 SCRIPT_FIELDS = {"name", "os", "toolchain", "services", "script"}
 BUILD_ONLY = ("tests", "test-args", "examples", "checks")
@@ -130,12 +151,22 @@ def plans(package: dict, root: Path) -> tuple[list[dict], list[str]]:
     if not isinstance(groups, list) or not all(
         isinstance(g, list) and len(g) >= 2 and all(isinstance(f, str) for f in g) for g in groups
     ):
-        errors.append(f"{name}: exclusive-features must be a list of feature-name lists with two or more entries, got {groups!r}")
+        errors.append(
+            f"{name}: exclusive-features must be a list of feature-name lists with two or more entries, got {groups!r}"
+        )
     else:
-        errors += [f"{name}: exclusive-features names unknown feature {f!r}" for g in groups for f in g if f not in package["features"]]
+        errors += [
+            f"{name}: exclusive-features names unknown feature {f!r}"
+            for g in groups
+            for f in g
+            if f not in package["features"]
+        ]
     declared = cfg.get("test", [])
     if not isinstance(declared, list) or not all(isinstance(raw, dict) for raw in declared):
-        return [], [*errors, f"{name}: test sets must be [[package.metadata.aster-forge.test]] tables, got {declared!r}"]
+        return [], [
+            *errors,
+            f"{name}: test sets must be [[package.metadata.aster-forge.test]] tables, got {declared!r}",
+        ]
     kinds: dict[str, set[str]] = {}  # a test and a bench may share a name
     for target in package["targets"]:
         kinds.setdefault(target["name"], set()).update(target["kind"])
@@ -146,7 +177,8 @@ def plans(package: dict, root: Path) -> tuple[list[dict], list[str]]:
         problems += [
             f"{key} must be {'a list of strings' if kind is list else 'a ' + kind.__name__}, got {raw[key]!r}"
             for key, kind in FIELDS.items()
-            if key in raw and (not isinstance(raw[key], kind) or (kind is list and not all(isinstance(i, str) for i in raw[key])))
+            if key in raw
+            and (not isinstance(raw[key], kind) or (kind is list and not all(isinstance(i, str) for i in raw[key])))
         ]
         if problems:
             errors += [f"{label}: {problem}" for problem in problems]
@@ -170,9 +202,16 @@ def set_problems(package: dict, raw: dict, plan: dict, kinds: dict, root: Path) 
     problems += [f"unknown service {s!r} (one of {', '.join(SERVICES)})" for s in plan["services"] if s not in SERVICES]
     problems += [f"unknown check {c!r} (one of {', '.join(CHECKS)})" for c in plan["checks"] if c not in CHECKS]
     problems += [f"unknown feature {f!r}" for f in plan["features"] if f not in package["features"]]
-    problems += [f"tests names {t!r}, which is not a test target (or lib)" for t in plan["tests"]
-                 if not ("test" in kinds.get(t, ()) or (t == "lib" and lib_name(package)))]
-    problems += [f"examples names {e!r}, which is not an example target" for e in plan["examples"] if "example" not in kinds.get(e, ())]
+    problems += [
+        f"tests names {t!r}, which is not a test target (or lib)"
+        for t in plan["tests"]
+        if not ("test" in kinds.get(t, ()) or (t == "lib" and lib_name(package)))
+    ]
+    problems += [
+        f"examples names {e!r}, which is not an example target"
+        for e in plan["examples"]
+        if "example" not in kinds.get(e, ())
+    ]
     if not plan["os"] or not plan["checks"]:
         problems.append("os and checks must not be empty")
     if plan["services"] and plan["os"] != ["linux"]:
@@ -239,8 +278,16 @@ def feature_steps(package: dict, full: bool) -> list[dict]:
     for plan in feature_configs(package, full):
         args = feature_args(package, plan)
         if full:
-            steps.append(cargo("stable", "test", package, ["--all-targets", *args, "--no-fail-fast"],
-                               features=" ".join(args), count=gated_tests(package, plan)))
+            steps.append(
+                cargo(
+                    "stable",
+                    "test",
+                    package,
+                    ["--all-targets", *args, "--no-fail-fast"],
+                    features=" ".join(args),
+                    count=gated_tests(package, plan),
+                )
+            )
         else:
             steps.append(cargo("stable", "check", package, ["--all-targets", *args], features=" ".join(args)))
     return steps
@@ -250,8 +297,11 @@ def gated_tests(package: dict, plan: dict) -> list[str]:
     """The feature-gated test targets a set's features build. Without `tests`, the run checks that
     each of them ran a test, so a target the guard counts as covered can't pass empty."""
     on = enabled(package, plan)
-    return [t["name"] for t in package["targets"]
-            if "test" in t["kind"] and t.get("required-features") and set(t["required-features"]) <= on]
+    return [
+        t["name"]
+        for t in package["targets"]
+        if "test" in t["kind"] and t.get("required-features") and set(t["required-features"]) <= on
+    ]
 
 
 def covers(package: dict, plan: dict, target: dict) -> bool:
@@ -289,7 +339,8 @@ def guard(packages: list[dict], root: Path, uncovered: dict | None = None) -> li
             )
     errors += [
         f"{name} -> {target}: UNCOVERED entry no longer needed ({reason}); delete it from scripts/ci/crate-test-plan.py"
-        for (name, target), reason in sorted(uncovered.items()) if (name, target) not in excused
+        for (name, target), reason in sorted(uncovered.items())
+        if (name, target) not in excused
     ]
     return errors
 
@@ -306,8 +357,14 @@ def coverage_features(packages: list[dict], root: Path) -> list[str]:
     for package in packages:
         allowed = set(compatible(package)) - {"default"}
         for plan in plans(package, root)[0]:
-            if (plan["services"] or plan["script"] or plan["isolated"] or plan["expect"] != "pass"
-                    or "test" not in plan["checks"] or "linux" not in plan["os"]):
+            if (
+                plan["services"]
+                or plan["script"]
+                or plan["isolated"]
+                or plan["expect"] != "pass"
+                or "test" not in plan["checks"]
+                or "linux" not in plan["os"]
+            ):
                 continue
             features = allowed if plan["all-features"] else set(plan["features"]) & allowed
             selected |= {f"{package['name']}/{feature}" for feature in features}
@@ -335,11 +392,20 @@ def matrix(packages: list[dict], root: Path, full: bool = False) -> list[dict]:
             tc = toolchain(package, plan)
             clippy = "clippy" in plan["checks"] and not (plan["script"] or plan["isolated"] or plan["expect"] != "pass")
             for os_name in plan["os"]:
-                job = jobs.setdefault((package["name"], os_name, tc), {
-                    "name": "/".join([package["name"], os_name, *([] if tc == "stable" else [plan["toolchain"]])]),
-                    "package": package["name"], "os": os_name, "runner": RUNNERS[os_name], "toolchain": tc,
-                    "msrv": "", "components": "", "services": [], "sets": [],
-                })
+                job = jobs.setdefault(
+                    (package["name"], os_name, tc),
+                    {
+                        "name": "/".join([package["name"], os_name, *([] if tc == "stable" else [plan["toolchain"]])]),
+                        "package": package["name"],
+                        "os": os_name,
+                        "runner": RUNNERS[os_name],
+                        "toolchain": tc,
+                        "msrv": "",
+                        "components": "",
+                        "services": [],
+                        "sets": [],
+                    },
+                )
                 job["sets"].append(plan["name"])
                 job["services"] = sorted({*job["services"], *plan["services"]})
                 if clippy:
@@ -358,10 +424,9 @@ def split(job: dict) -> list[dict]:
     sets = job["sets"]
     if len(sets) <= MAX_SETS_PER_JOB:
         return [job]
-    chunks = [sets[start:start + MAX_SETS_PER_JOB] for start in range(0, len(sets), MAX_SETS_PER_JOB)]
+    chunks = [sets[start : start + MAX_SETS_PER_JOB] for start in range(0, len(sets), MAX_SETS_PER_JOB)]
     return [
-        {**job, "name": f"{job['name']}/part-{index}", "sets": chunk,
-         "msrv": job["msrv"] if GENERIC in chunk else ""}
+        {**job, "name": f"{job['name']}/part-{index}", "sets": chunk, "msrv": job["msrv"] if GENERIC in chunk else ""}
         for index, chunk in enumerate(chunks, start=1)
     ]
 
@@ -387,14 +452,20 @@ def batched(jobs: list[dict]) -> list[dict]:
                 "rust-crate-tests.yml installs one extra toolchain per job"
             )
         label = "/".join(members[0]["name"].split("/")[2:]) or "stable"
-        result.append({
-            "name": f"batch/{os_name}" + ("" if label == "stable" else f"/{label}"),
-            "package": "", "os": os_name, "runner": RUNNERS[os_name], "toolchain": tc,
-            "msrv": msrv[0] if msrv else "",
-            "components": "clippy" if any(job["components"] for job in members) else "",
-            "services": [], "sets": [],
-            "batch": [{"package": job["package"], "set": name} for job in members for name in job["sets"]],
-        })
+        result.append(
+            {
+                "name": f"batch/{os_name}" + ("" if label == "stable" else f"/{label}"),
+                "package": "",
+                "os": os_name,
+                "runner": RUNNERS[os_name],
+                "toolchain": tc,
+                "msrv": msrv[0] if msrv else "",
+                "components": "clippy" if any(job["components"] for job in members) else "",
+                "services": [],
+                "sets": [],
+                "batch": [{"package": job["package"], "set": name} for job in members for name in job["sets"]],
+            }
+        )
     return result
 
 
@@ -443,7 +514,10 @@ def generic_steps(package: dict) -> list[dict]:
     target = (((package.get("metadata") or {}).get("docs") or {}).get("rs") or {}).get("default-target")
     if target:
         steps.append({"argv": ["rustup", "target", "add", "--toolchain", "stable", target]})
-    return [*steps, {"argv": [sys.executable, str(HERE / "docs-rs-rustdoc.py"), "--toolchain", "stable", package["name"]]}]
+    return [
+        *steps,
+        {"argv": [sys.executable, str(HERE / "docs-rs-rustdoc.py"), "--toolchain", "stable", package["name"]]},
+    ]
 
 
 def steps(package: dict, plan: dict, root: Path, consumer: Path) -> list[dict]:
@@ -457,19 +531,34 @@ def steps(package: dict, plan: dict, root: Path, consumer: Path) -> list[dict]:
     if plan["isolated"]:
         # Shares the workspace's build directory, as the consumer resolves the same locked versions.
         target = os.environ.get("CARGO_TARGET_DIR", str(root / "target"))
-        return [{"argv": ["cargo", f"+{tc}", "check", "--manifest-path", str(consumer / "Cargo.toml")],
-                 "expect": expect, "env": {"CARGO_TARGET_DIR": target}}]
+        return [
+            {
+                "argv": ["cargo", f"+{tc}", "check", "--manifest-path", str(consumer / "Cargo.toml")],
+                "expect": expect,
+                "env": {"CARGO_TARGET_DIR": target},
+            }
+        ]
     if expect == "fail":
         return [cargo(tc, "check", package, features, expect="fail")]
     run = []
     if "test" in plan["checks"]:
-        targets = [arg for t in plan["tests"] for arg in (["--lib"] if t == "lib" else ["--test", t])] or ["--all-targets"]
+        targets = [arg for t in plan["tests"] for arg in (["--lib"] if t == "lib" else ["--test", t])] or [
+            "--all-targets"
+        ]
         args = ["--", *plan["test-args"]] if plan["test-args"] else []
         # Listed targets, or without `tests` every feature-gated target built, must each run a test;
         # a name filter over all targets must run at least one.
         count = plan["tests"] or gated_tests(package, plan)
-        run.append(cargo(tc, "test", package, [*features, "--no-fail-fast", *targets, *args], count=count,
-                         any=bool(plan["test-args"]) and not plan["tests"]))
+        run.append(
+            cargo(
+                tc,
+                "test",
+                package,
+                [*features, "--no-fail-fast", *targets, *args],
+                count=count,
+                any=bool(plan["test-args"]) and not plan["tests"],
+            )
+        )
         run += [cargo(tc, "run", package, [*features, "--example", e]) for e in plan["examples"]]
     if "doctest" in plan["checks"]:
         run.append(cargo(tc, "test", package, [*features, "--doc"]))
@@ -511,8 +600,12 @@ def passed_per_target(output: str) -> dict[str, int]:
 def source(package: dict, name: str) -> str:
     """A listed target's source file relative to the package, as cargo's `Running` line shows it."""
     kind = "lib" if name == "lib" else "test"
-    target = next(t for t in package["targets"] if (kind == "lib" and not NOT_LIB & set(t["kind"]))
-                  or (kind == "test" and t["name"] == name and "test" in t["kind"]))
+    target = next(
+        t
+        for t in package["targets"]
+        if (kind == "lib" and not NOT_LIB & set(t["kind"]))
+        or (kind == "test" and t["name"] == name and "test" in t["kind"])
+    )
     return Path(target["src_path"]).relative_to(Path(package["manifest_path"]).parent).as_posix()
 
 
@@ -520,8 +613,15 @@ def execute(step: dict, package: dict, root: Path) -> str | None:
     """Run one step; return why it failed, or None."""
     print(f"::group::{' '.join(step['argv'])}", flush=True)
     lines = []
-    with subprocess.Popen(step["argv"], cwd=root, env={**os.environ, **step.get("env", {})}, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, encoding="utf-8", errors="replace") as process:
+    with subprocess.Popen(
+        step["argv"],
+        cwd=root,
+        env={**os.environ, **step.get("env", {})},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+    ) as process:
         for line in process.stdout:
             print(line, end="", flush=True)
             lines.append(line)
@@ -541,8 +641,10 @@ def execute(step: dict, package: dict, root: Path) -> str | None:
 
 
 def docker_ready() -> bool:
-    return shutil.which("docker") is not None and subprocess.run(
-        ["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    return (
+        shutil.which("docker") is not None
+        and subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    )
 
 
 def dry_run_line(step: dict, root: Path, consumer: Path | None = None) -> str:
@@ -574,8 +676,11 @@ def run_feature_set(package: dict, full: bool, root: Path, dry_run: bool) -> int
             for step in configurations:
                 out.write(f"| `{step['features']}` | {'failed' if step['features'] in failed else 'passed'} |\n")
     if failed:
-        print(f"error: {len(failed)} of {len(configurations)} feature configuration(s) of {name} failed: "
-              + "; ".join(failed), file=sys.stderr)
+        print(
+            f"error: {len(failed)} of {len(configurations)} feature configuration(s) of {name} failed: "
+            + "; ".join(failed),
+            file=sys.stderr,
+        )
         return 1
     return 0
 
@@ -595,7 +700,10 @@ def run(package: dict, names: list[str], root: Path, dry_run: bool) -> int:
             continue
         plan = by_name.get(name)
         if plan and plan["services"] and not dry_run and not docker_ready():
-            print(f"error: {package['name']}/{name} needs {', '.join(plan['services'])}, but Docker is unavailable", file=sys.stderr)
+            print(
+                f"error: {package['name']}/{name} needs {', '.join(plan['services'])}, but Docker is unavailable",
+                file=sys.stderr,
+            )
             return 1
         with tempfile.TemporaryDirectory(prefix="isolated-consumer-") as directory:
             consumer = Path(directory)
@@ -626,8 +734,9 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--list", action="store_true", help="print the CI matrix as JSON")
     mode.add_argument("--run", nargs="+", metavar=("PACKAGE", "SET"), help="run sets of one package")
     mode.add_argument("--run-batch", metavar="JSON", help="run a batched job's (package, set) pairs")
-    mode.add_argument("--coverage-features", action="store_true",
-                      help="print the --features value of the workspace coverage run")
+    mode.add_argument(
+        "--coverage-features", action="store_true", help="print the --features value of the workspace coverage run"
+    )
     parser.add_argument("--packages", nargs="*", help="--list only these packages")
     parser.add_argument("--full", action="store_true", help="--list: Full Validation, test each feature configuration")
     parser.add_argument("--dry-run", action="store_true", help="--run, --run-batch: print the commands only")

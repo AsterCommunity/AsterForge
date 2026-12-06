@@ -51,8 +51,22 @@ def rustls_crates(tree: str) -> list[str]:
 
 def tree(manifest_path: str | None, package: str, *features: str) -> str:
     selection = ["--no-default-features", "--features", ",".join(features)] if features else []
-    return cargo(manifest_path, "tree", "--locked", "-p", package, *selection, "--target", "all",
-                 "-e", "normal,build", "--prefix", "none", "-f", "{p}")
+    return cargo(
+        manifest_path,
+        "tree",
+        "--locked",
+        "-p",
+        package,
+        *selection,
+        "--target",
+        "all",
+        "-e",
+        "normal,build",
+        "--prefix",
+        "none",
+        "-f",
+        "{p}",
+    )
 
 
 def cargo(manifest_path: str | None, *args: str) -> str:
@@ -91,8 +105,10 @@ def main(argv: list[str] | None = None) -> int:
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     if not errors:
-        print(f"TLS selection: {len(members)} workspace crates reach no native TLS by default, and each "
-              "native-tls feature reaches no rustls")
+        print(
+            f"TLS selection: {len(members)} workspace crates reach no native TLS by default, and each "
+            "native-tls feature reaches no rustls"
+        )
     return 1 if errors else 0
 
 

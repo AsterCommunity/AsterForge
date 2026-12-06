@@ -13,6 +13,6 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ```bash
 cargo test -p aster_forge_redis
-python3 scripts/ci/crate-test-plan.py --run aster_forge_redis   # every TLS mode, the compile error, the consumer scripts
-python3 scripts/ci/check-db-tls-selection.py
+uv run scripts/ci/crate-test-plan.py --run aster_forge_redis   # every TLS mode, the compile error, the consumer scripts
+uv run scripts/ci/check-db-tls-selection.py
 ```

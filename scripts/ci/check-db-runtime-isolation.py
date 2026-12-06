@@ -14,6 +14,7 @@ the database crates may use default features or name a TLS feature. Nor does a d
 `store` select a database backend (#293): its tree has no database driver, and `aster_forge_db`
 alone, built without backend features, has none either.
 """
+
 import json
 import os
 import subprocess
@@ -46,9 +47,7 @@ BACKEND = "rustls-aws-lc-rs"
 
 
 def cargo(*args):
-    result = subprocess.run(
-        ["cargo", *args], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=os.environ
-    )
+    result = subprocess.run(["cargo", *args], text=True, capture_output=True, env=os.environ)
     if result.returncode:
         sys.exit(f"cargo {' '.join(args)} failed:\n{result.stdout}{result.stderr}")
     return result.stdout
@@ -56,8 +55,17 @@ def cargo(*args):
 
 def check(package, features, forbidden):
     tree = cargo(
-        "tree", "--locked", "-e", "normal", "-p", package,
-        "--no-default-features", "--features", features, "--prefix", "none",
+        "tree",
+        "--locked",
+        "-e",
+        "normal",
+        "-p",
+        package,
+        "--no-default-features",
+        "--features",
+        features,
+        "--prefix",
+        "none",
     )
     crates = {line.split(" ")[0] for line in tree.splitlines() if line.strip()}
     leaked = sorted(set(forbidden) & crates)
@@ -76,18 +84,12 @@ def database_tls_in_manifest(packages, package):
         for dependency in manifest["dependencies"]
         if dependency["name"] in DATABASE_CRATES
         and dependency.get("kind") is None
-        and (
-            dependency["uses_default_features"]
-            or any("tls" in feature for feature in dependency["features"])
-        )
+        and (dependency["uses_default_features"] or any("tls" in feature for feature in dependency["features"]))
     ]
 
 
 def check_domain(packages, package, capability_sets, backend):
-    builds = [
-        ",".join(filter(None, ["store", capabilities, backend]))
-        for capabilities in capability_sets
-    ]
+    builds = [",".join(filter(None, ["store", capabilities, backend])) for capabilities in capability_sets]
     if not backend:
         return [check(package, features, FORBIDDEN + TLS + DRIVERS) for features in builds]
     return [
@@ -100,9 +102,7 @@ def check_domain(packages, package, capability_sets, backend):
 
 
 def main():
-    packages = json.loads(cargo("metadata", "--locked", "--no-deps", "--format-version", "1"))[
-        "packages"
-    ]
+    packages = json.loads(cargo("metadata", "--locked", "--no-deps", "--format-version", "1"))["packages"]
     failures = [
         check("aster_forge_db", BACKEND, FORBIDDEN + DRIVERS),
         *(

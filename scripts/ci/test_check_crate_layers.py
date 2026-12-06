@@ -1,11 +1,9 @@
 import contextlib
 import importlib.util
 import io
-from pathlib import Path
 import re
 import tempfile
-import unittest
-
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -39,42 +37,46 @@ def errors(*packages, exceptions=None):
     return layers.layer_errors(list(packages), {} if exceptions is None else exceptions)
 
 
-class LayerRuleTests(unittest.TestCase):
+class TestLayerRule:
     def assert_one_error(self, found, *fragments):
-        self.assertEqual(len(found), 1, found)
+        assert len(found) == 1, found
         for fragment in fragments:
-            self.assertIn(fragment, found[0])
+            assert fragment in found[0]
 
     def test_lower_layer_dependencies_pass(self):
-        self.assertEqual(errors(pkg("a", "L0"), pkg("b", "L1", deps=["a"])), [])
+        assert errors(pkg("a", "L0"), pkg("b", "L1", deps=["a"])) == []
         # Skipping layers downwards is fine: L3 -> L0.
-        self.assertEqual(errors(pkg("a", "L0"), pkg("m", "L3", deps=["a"])), [])
+        assert errors(pkg("a", "L0"), pkg("m", "L3", deps=["a"])) == []
 
     def test_crates_without_internal_deps_pass_with_or_without_empty_same_layer_deps(self):
-        self.assertEqual(errors(pkg("a", "L0", same=[]), pkg("b", "L2")), [])
+        assert errors(pkg("a", "L0", same=[]), pkg("b", "L2")) == []
 
     def test_non_workspace_dependencies_are_ignored(self):
-        self.assertEqual(errors(pkg("a", "L0", deps=["serde", ("cc", "build", False)])), [])
+        assert errors(pkg("a", "L0", deps=["serde", ("cc", "build", False)])) == []
 
     def test_dependency_one_layer_up_fails(self):
         self.assert_one_error(
             errors(pkg("low", "L0", deps=["up"]), pkg("up", "L1")),
-            "low (L0) -> up (L1)", "higher layer", "invert the dependency",
+            "low (L0) -> up (L1)",
+            "higher layer",
+            "invert the dependency",
         )
 
     def test_dependency_several_layers_up_fails(self):
         self.assert_one_error(errors(pkg("low", "L1", deps=["up"]), pkg("up", "L3")), "low (L1) -> up (L3)")
 
-    def test_unlisted_same_layer_dependency_fails_on_every_layer(self):
+    def test_unlisted_same_layer_dependency_fails_on_every_layer(self, subtests):
         for layer in ("L0", "L1", "L2", "L3"):
-            with self.subTest(layer=layer):
+            with subtests.test(layer=layer):
                 self.assert_one_error(
                     errors(pkg("a", layer, same=[], deps=["b"]), pkg("b", layer)),
-                    f"a ({layer}) -> b ({layer})", "unlisted same-layer", "a's same-layer-deps",
+                    f"a ({layer}) -> b ({layer})",
+                    "unlisted same-layer",
+                    "a's same-layer-deps",
                 )
 
     def test_listed_same_layer_dependency_passes(self):
-        self.assertEqual(errors(pkg("a", "L1", same=["b"], deps=["b"]), pkg("b", "L1")), [])
+        assert errors(pkg("a", "L1", same=["b"], deps=["b"]), pkg("b", "L1")) == []
 
     def test_listed_entry_without_a_dependency_is_stale(self):
         self.assert_one_error(errors(pkg("a", "L1", same=["b"]), pkg("b", "L1")), "lists b", "stale entry")
@@ -95,14 +97,14 @@ class LayerRuleTests(unittest.TestCase):
         self.assert_one_error(errors(pkg("a", metadata={})), "a: missing or invalid layer None")
         self.assert_one_error(errors(pkg("a", same=[])), "a: missing or invalid layer None")
 
-    def test_malformed_layer_fails(self):
+    def test_malformed_layer_fails(self, subtests):
         for value in ("L4", "l1", "", "L-1", "Test", 1, None, ["L1"]):
-            with self.subTest(value=value):
+            with subtests.test(value=value):
                 self.assert_one_error(errors(pkg("a", value)), f"invalid layer {value!r}")
 
-    def test_malformed_same_layer_deps_fails(self):
+    def test_malformed_same_layer_deps_fails(self, subtests):
         for value in ("b", None, [1], {"b": True}):
-            with self.subTest(value=value):
+            with subtests.test(value=value):
                 self.assert_one_error(errors(pkg("a", "L1", same=value)), "same-layer-deps must be a list")
 
     def test_dependency_on_a_crate_without_a_layer_reports_only_that_crate(self):
@@ -117,26 +119,28 @@ class LayerRuleTests(unittest.TestCase):
         self.assert_one_error(found, "low (L0) -> up (L1)")
 
     def test_dev_dependencies_are_ignored(self):
-        self.assertEqual(errors(pkg("low", "L0", deps=[("up", "dev", False)]), pkg("up", "L3")), [])
-        self.assertEqual(errors(pkg("a", "L1", same=[], deps=[("b", "dev", False)]), pkg("b", "L1")), [])
+        assert errors(pkg("low", "L0", deps=[("up", "dev", False)]), pkg("up", "L3")) == []
+        assert errors(pkg("a", "L1", same=[], deps=[("b", "dev", False)]), pkg("b", "L1")) == []
 
-    def test_test_support_is_dev_only(self):
+    def test_test_support_is_dev_only(self, subtests):
         for kind, optional in ((None, False), (None, True), ("build", False)):
-            with self.subTest(kind=kind, optional=optional):
+            with subtests.test(kind=kind, optional=optional):
                 found = errors(pkg("a", "L3", deps=[("t", kind, optional)]), pkg("t", "test"))
                 self.assert_one_error(found, "a -> t", "test support", "[dev-dependencies]")
-        self.assertEqual(errors(pkg("a", "L0", deps=[("t", "dev", False)]), pkg("t", "test")), [])
+        assert errors(pkg("a", "L0", deps=[("t", "dev", False)]), pkg("t", "test")) == []
 
     def test_test_support_itself_sits_outside_the_layers(self):
-        self.assertEqual(errors(pkg("t", "test", deps=["m"]), pkg("m", "L3")), [])
+        assert errors(pkg("t", "test", deps=["m"]), pkg("m", "L3")) == []
 
     def test_exception_excuses_its_violation(self):
         found = errors(pkg("low", "L0", deps=["up"]), pkg("up", "L1"), exceptions={("low", "up"): "TODO"})
-        self.assertEqual(found, [])
+        assert found == []
 
     def test_exception_does_not_excuse_other_edges(self):
         found = errors(
-            pkg("low", "L0", deps=["up", "other"]), pkg("up", "L1"), pkg("other", "L1"),
+            pkg("low", "L0", deps=["up", "other"]),
+            pkg("up", "L1"),
+            pkg("other", "L1"),
             exceptions={("low", "up"): "TODO"},
         )
         self.assert_one_error(found, "low (L0) -> other (L1)")
@@ -149,29 +153,34 @@ class LayerRuleTests(unittest.TestCase):
         found = errors(pkg("a", "L1", same=["b"], deps=["b"]), pkg("b", "L1"), exceptions={("a", "b"): "TODO"})
         self.assert_one_error(found, "a -> b", "no longer needed")
 
-    def test_every_exception_names_its_phase_or_issue(self):
+    def test_every_exception_names_its_phase_or_issue(self, subtests):
         for edge, reason in layers.EXCEPTIONS.items():
-            with self.subTest(edge=edge):
-                self.assertRegex(reason, r"^TODO\(RFC-0001 (phase \d+|#\d+)(, (phase \d+|#\d+))*\): \S")
+            with subtests.test(edge=edge):
+                assert re.search(r"^TODO\(RFC-0001 (phase \d+|#\d+)(, (phase \d+|#\d+))*\): \S", reason)
 
 
-class WorkspaceTests(unittest.TestCase):
+class TestWorkspace:
     def test_real_repository_passes(self):
-        self.assertEqual(layers.layer_errors(layers.workspace_packages(str(ROOT / "Cargo.toml"))), [])
+        assert layers.layer_errors(layers.workspace_packages(str(ROOT / "Cargo.toml"))) == []
 
     def test_real_repository_declares_test_support_as_test(self):
         packages = {p["name"]: p for p in layers.workspace_packages(str(ROOT / "Cargo.toml"))}
-        self.assertEqual(layers.declared(packages["aster_forge_test"])["layer"], "test")
+        assert layers.declared(packages["aster_forge_test"])["layer"] == "test"
 
     def test_cargo_metadata_kinds_end_to_end(self):
         # A throwaway workspace checks the dependency kinds as cargo actually reports them.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             crates = {
-                "low": ('L0', '[dependencies]\nopt = { path = "../opt", optional = true }\n'
-                              '[build-dependencies]\nbld = { path = "../bld" }\n'
-                              '[dev-dependencies]\ndev = { path = "../dev" }\n'),
-                "opt": ("L1", ""), "bld": ("L2", ""), "dev": ("L3", ""),
+                "low": (
+                    "L0",
+                    '[dependencies]\nopt = { path = "../opt", optional = true }\n'
+                    '[build-dependencies]\nbld = { path = "../bld" }\n'
+                    '[dev-dependencies]\ndev = { path = "../dev" }\n',
+                ),
+                "opt": ("L1", ""),
+                "bld": ("L2", ""),
+                "dev": ("L3", ""),
             }
             for name, (layer, extra) in crates.items():
                 (root / name / "src").mkdir(parents=True)
@@ -185,13 +194,9 @@ class WorkspaceTests(unittest.TestCase):
             with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
                 # The real exceptions are all stale here; only the throwaway edges matter.
                 code = layers.main(["--manifest-path", str(root / "Cargo.toml")])
-            self.assertEqual(code, 1)
+            assert code == 1
             output = stderr.getvalue()
-            self.assertIn("low (L0) -> opt (L1): depends on a higher layer", output)
-            self.assertIn("low (L0) -> bld (L2): depends on a higher layer", output)
-            self.assertNotIn("dev (L3)", output)
-            self.assertEqual(len(re.findall(r"exception no longer needed", output)), len(layers.EXCEPTIONS))
-
-
-if __name__ == "__main__":
-    unittest.main()
+            assert "low (L0) -> opt (L1): depends on a higher layer" in output
+            assert "low (L0) -> bld (L2): depends on a higher layer" in output
+            assert "dev (L3)" not in output
+            assert len(re.findall(r"exception no longer needed", output)) == len(layers.EXCEPTIONS)

@@ -55,11 +55,13 @@ jobs:
       - name: Setup bun
         uses: oven-sh/setup-bun@v2
 
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
       - name: Run tests with coverage
         # The features of every crate's Linux test sets without service containers, minus what
         # an exclusive group drops (crate-test-plan.py computes it from the crate test plans).
         run: |
-          features=$(python3 scripts/ci/crate-test-plan.py --coverage-features)
+          features=$(uv run --locked scripts/ci/crate-test-plan.py --coverage-features)
           echo "Coverage features: $features"
           cargo llvm-cov --workspace --features "$features" --no-fail-fast --verbose --lcov --output-path coverage/rust/lcov.info
 
@@ -102,9 +104,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Sync manually versioned local dependencies
         uses: ./.github/actions/sync-forge-dependencies
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Build the crate test matrix (RFC 0002)
         id: plans
-        run: echo "matrix=$(python3 scripts/ci/crate-test-plan.py --list --full)" >> "$GITHUB_OUTPUT"
+        run: echo "matrix=$(uv run --locked scripts/ci/crate-test-plan.py --list --full)" >> "$GITHUB_OUTPUT"
 
   crate-tests:
     name: Crate tests

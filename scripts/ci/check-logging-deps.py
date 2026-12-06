@@ -30,10 +30,10 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 FACADE = "aster_forge_logging"
 LOGGING_CRATES = frozenset(
@@ -111,10 +111,7 @@ def dependency_errors(packages: list[dict], exceptions: dict = DEV_EXCEPTIONS) -
                         f"{FACADE}'s outputs (#295)"
                     )
     for package, target in sorted(set(exceptions) - used):
-        errors.append(
-            f"stale DEV_EXCEPTIONS entry ({package}, {target}): it matches no dev-dependency; "
-            "delete it"
-        )
+        errors.append(f"stale DEV_EXCEPTIONS entry ({package}, {target}): it matches no dev-dependency; delete it")
     for (package, target), reason in sorted(exceptions.items()):
         if target not in {"tracing", "tracing-subscriber"} or not reason.strip():
             errors.append(
@@ -144,8 +141,7 @@ def private_path_errors(files: dict[str, str]) -> list[str]:
         for number, line in enumerate(files[path].splitlines(), start=1):
             if PRIVATE_PATH.search(line):
                 found.append(
-                    f"{path}:{number}: names {FACADE}'s hidden macro support; use its public "
-                    "macros and types (#295)"
+                    f"{path}:{number}: names {FACADE}'s hidden macro support; use its public macros and types (#295)"
                 )
     return found
 
@@ -179,19 +175,12 @@ def main(argv: list[str] | None = None) -> int:
     members = set(full["workspace_members"])
     packages = [package for package in full["packages"] if package["id"] in members]
     root = args.root or Path(full["workspace_root"])
-    errors = (
-        dependency_errors(packages)
-        + log_always_errors(full)
-        + private_path_errors(tracked_rust_files(root))
-    )
+    errors = dependency_errors(packages) + log_always_errors(full) + private_path_errors(tracked_rust_files(root))
     if errors:
         print("Logging dependency policy (#295) violations:")
         print("\n".join(f"- {error}" for error in errors))
         return 1
-    print(
-        f"logging dependencies: {len(packages) - 1} workspace crates log only through {FACADE} "
-        "and select no output"
-    )
+    print(f"logging dependencies: {len(packages) - 1} workspace crates log only through {FACADE} and select no output")
     return 0
 
 

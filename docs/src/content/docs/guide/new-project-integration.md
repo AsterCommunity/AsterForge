@@ -487,7 +487,7 @@ cargo check -p aster_forge_tasks --no-default-features --all-targets
 cargo check -p aster_forge_tasks --no-default-features --features runtime --all-targets
 cargo check -p aster_forge_tasks --no-default-features --features runtime-component --all-targets
 cargo check --workspace
-python3 scripts/ci/crate-test-plan.py --run aster_forge_auth
+uv run scripts/ci/crate-test-plan.py --run aster_forge_auth
 bash scripts/test-auth-features.sh
 ```
 

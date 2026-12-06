@@ -765,7 +765,7 @@ serde_json 原文会引用 payload 里的值，只能经 `serde_error()` 取，�
 公共任务 API 变更应同时验证消费者。Forge 提供从当前 workspace manifest 生成 patch 的脚本：
 
 ```bash
-python3 ../AsterForge/scripts/local-consumer-patch.py > /tmp/forge-local.toml
+uv run --project ../AsterForge ../AsterForge/scripts/local-consumer-patch.py > /tmp/forge-local.toml
 cargo test --config /tmp/forge-local.toml --lib
 ```
 

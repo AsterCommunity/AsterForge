@@ -88,12 +88,12 @@ checks = ["test"]
 `scripts/ci/crate-test-plan.py` reads `cargo metadata` only:
 
 ```sh
-python3 scripts/ci/crate-test-plan.py --check                      # the guard (Rust CI's quality job)
-python3 scripts/ci/crate-test-plan.py --list --packages <crate>... # the JSON matrix (--full: Full Validation's)
-python3 scripts/ci/crate-test-plan.py --run <crate> [<set>...]     # run sets locally (default: generic + this OS)
-python3 scripts/ci/crate-test-plan.py --run <crate> <set> --dry-run
-python3 scripts/ci/crate-test-plan.py --run-batch '<json pairs>' --dry-run  # what a batched job runs
-python3 scripts/ci/crate-test-plan.py --coverage-features        # the coverage run's --features: what Linux test sets without services enable
+uv run scripts/ci/crate-test-plan.py --check                      # the guard (Rust CI's quality job)
+uv run scripts/ci/crate-test-plan.py --list --packages <crate>... # the JSON matrix (--full: Full Validation's)
+uv run scripts/ci/crate-test-plan.py --run <crate> [<set>...]     # run sets locally (default: generic + this OS)
+uv run scripts/ci/crate-test-plan.py --run <crate> <set> --dry-run
+uv run scripts/ci/crate-test-plan.py --run-batch '<json pairs>' --dry-run  # what a batched job runs
+uv run scripts/ci/crate-test-plan.py --coverage-features        # the coverage run's --features: what Linux test sets without services enable
 ```
 
 The change-detection job turns `changed-crates.py`'s `packages` into the matrix
@@ -164,12 +164,41 @@ remediated.
 Validate changes locally:
 
 ```sh
-python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
-python3 scripts/ci/docs-rs-rustdoc.py --all   # needs the x86_64-pc-windows-msvc target
+uv run pytest                      # the scripts' unit tests
+uv run ruff check && uv run ruff format --check
+uv run scripts/ci/docs-rs-rustdoc.py --all   # needs the x86_64-pc-windows-msvc target
 (cd docs && bun install --frozen-lockfile && bun run docs:build)
 actionlint -ignore 'unexpected key "queue" for "concurrency" section'
 git diff --check
 ```
+
+## Python scripts
+
+The scripts under `scripts/` (guards, crate test plans, release helpers) run with
+[uv](https://docs.astral.sh/uv/) in one environment: the root `pyproject.toml`
+pins the Python version (`requires-python`) and declares the libraries, and
+`uv.lock` pins every package. Run any script as `uv run scripts/<path>.py`; uv
+creates `.venv/` and installs the locked packages on first use, so no manual
+environment is needed. Workflows install uv with `astral-sh/setup-uv` (pinned by
+SHA) and run every Python step as `uv run --locked ...`, which fails instead of
+updating a lock that no longer matches `pyproject.toml`. After changing a
+dependency, run `uv lock` and commit `uv.lock`. A change to either file selects
+every crate, as a change under `scripts/ci/` does.
+
+```sh
+uv run pytest                                   # every test_*.py under scripts/
+uv run pytest scripts/ci/test_check_error_types.py -k r4
+uv run ruff check --fix && uv run ruff format   # "Format and workspace policies" checks both
+uv run scripts/ci/check-error-types.py --root .  # any script, with its usual arguments
+```
+
+The guards parse rather than pattern-match: Rust sources through `tree-sitter`
+with the `tree-sitter-rust` grammar (`scripts/ci/rust_syntax.py`), manifests
+through `tomllib` (comments through `tree-sitter-toml`), and the service
+template through `python-liquid` with its `cargo-generate.toml` defaults
+(`scripts/ci/service_template.py`). A Rust file the grammar cannot parse fails
+the guard that reads it, rather than being skipped. Tests use `pytest`; the
+dependency group `dev` (installed by default) holds `pytest` and `ruff`.
 
 ## Release automation
 

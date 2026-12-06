@@ -2,16 +2,12 @@
 
 import importlib.util
 import json
-from pathlib import Path
 import subprocess
 import tempfile
-import unittest
+from pathlib import Path
 from unittest.mock import patch
 
-
-spec = importlib.util.spec_from_file_location(
-    "changed_crates", Path(__file__).with_name("changed-crates.py")
-)
+spec = importlib.util.spec_from_file_location("changed_crates", Path(__file__).with_name("changed-crates.py"))
 ci = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(ci)
 
@@ -28,8 +24,8 @@ def package(name, dependencies=()):
     }
 
 
-class SelectionTests(unittest.TestCase):
-    def setUp(self):
+class TestSelection:
+    def setup_method(self):
         self.packages = [
             package("foundation"),
             package("consumer", ["foundation"]),
@@ -42,36 +38,40 @@ class SelectionTests(unittest.TestCase):
         }
 
     def test_optional_target_dev_dependencies_are_transitive(self):
-        self.assertEqual(
-            ci.affected_packages(["crates/foundation/src/lib.rs"], self.metadata),
-            {"foundation", "consumer", "indirect"},
-        )
+        assert ci.affected_packages(["crates/foundation/src/lib.rs"], self.metadata) == {
+            "foundation",
+            "consumer",
+            "indirect",
+        }
 
     def test_dependency_cycles_terminate(self):
         self.packages[0]["dependencies"] = [{"name": "indirect"}]
-        self.assertEqual(
-            ci.affected_packages(["crates/foundation/src/lib.rs"], self.metadata),
-            {"foundation", "consumer", "indirect"},
-        )
+        assert ci.affected_packages(["crates/foundation/src/lib.rs"], self.metadata) == {
+            "foundation",
+            "consumer",
+            "indirect",
+        }
 
-    def test_shared_inputs_select_all_crates(self):
-        for path in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml",
-                     "scripts/ci/changed-crates.py", "scripts/fixtures/consumer.rs",
-                     "scripts/check-lint-attributes.pl",
-                     ".github/workflows/rust-crate-tests.yml"]:
-            with self.subTest(path=path):
-                self.assertEqual(
-                    ci.affected_packages([path], self.metadata),
-                    set(self.metadata["workspace_members"]),
-                )
+    def test_shared_inputs_select_all_crates(self, subtests):
+        for path in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".cargo/config.toml",
+            "scripts/ci/changed-crates.py",
+            "scripts/fixtures/consumer.rs",
+            "scripts/check-lint-attributes.pl",
+            "pyproject.toml",
+            "uv.lock",
+            ".github/workflows/rust-crate-tests.yml",
+        ]:
+            with subtests.test(path=path):
+                assert ci.affected_packages([path], self.metadata) == set(self.metadata["workspace_members"])
 
     def test_documentation_workflow_does_not_select_crates(self):
-        self.assertEqual(
-            ci.affected_packages([".github/workflows/docs-deploy.yml"], self.metadata),
-            set(),
-        )
+        assert ci.affected_packages([".github/workflows/docs-deploy.yml"], self.metadata) == set()
 
-    def test_script_changes_select_their_contract(self):
+    def test_script_changes_select_their_contract(self, subtests):
         names = set().union(*ci.SCRIPT_PACKAGES.values())
         metadata = {
             "packages": [
@@ -91,56 +91,45 @@ class SelectionTests(unittest.TestCase):
             "scripts/fixtures/crypto-feature-consumer.rs": {"aster_forge_crypto"},
         }
         for path, expected in scenarios.items():
-            with self.subTest(path=path):
-                self.assertEqual(ci.affected_packages([path], metadata), expected)
+            with subtests.test(path=path):
+                assert ci.affected_packages([path], metadata) == expected
         outputs = ci.make_outputs(set(), ["scripts/local-consumer-patch.py"], metadata)
-        self.assertEqual(outputs["has_template"], "true")
-        self.assertEqual(ci.affected_packages(["scripts/coverage-summary.mjs"], metadata), set())
+        assert outputs["has_template"] == "true"
+        assert ci.affected_packages(["scripts/coverage-summary.mjs"], metadata) == set()
 
     def test_unknown_script_falls_back_to_all_crates(self):
-        self.assertEqual(
-            ci.affected_packages(["scripts/new-check.py"], self.metadata),
-            set(self.metadata["workspace_members"]),
-        )
+        assert ci.affected_packages(["scripts/new-check.py"], self.metadata) == set(self.metadata["workspace_members"])
 
     def test_documentation_does_not_select_rust(self):
         names = ci.affected_packages(["docs/src/content/docs/guide/index.md", "README.md"], self.metadata)
         outputs = ci.make_outputs(names, ["docs/src/content/docs/guide/index.md"], self.metadata)
-        self.assertEqual(names, set())
-        self.assertEqual(outputs["has_rust"], "false")
-        self.assertEqual(outputs["has_template"], "false")
+        assert names == set()
+        assert outputs["has_rust"] == "false"
+        assert outputs["has_template"] == "false"
 
     def test_removed_crate_falls_back_to_all(self):
-        self.assertEqual(
-            ci.affected_packages(["crates/removed/src/lib.rs"], self.metadata),
-            set(self.metadata["workspace_members"]),
+        assert ci.affected_packages(["crates/removed/src/lib.rs"], self.metadata) == set(
+            self.metadata["workspace_members"]
         )
 
     def test_directory_prefix_does_not_match_another_crate(self):
-        self.assertEqual(
-            ci.affected_packages(["crates/consumer/src/lib.rs"], self.metadata),
-            {"consumer", "indirect"},
-        )
+        assert ci.affected_packages(["crates/consumer/src/lib.rs"], self.metadata) == {"consumer", "indirect"}
 
     def test_outputs_are_the_packages_rust_and_template(self):
         outputs = ci.make_outputs({"aster_forge_panic"}, [], self.metadata)
-        self.assertEqual(sorted(outputs), ["has_rust", "has_template", "packages"])
-        self.assertEqual(json.loads(outputs["packages"]), ["aster_forge_panic"])
-        self.assertEqual(outputs["has_template"], "true")
+        assert sorted(outputs) == ["has_rust", "has_template", "packages"]
+        assert json.loads(outputs["packages"]) == ["aster_forge_panic"]
+        assert outputs["has_template"] == "true"
 
     def test_release_plan_requires_workspace_validation(self):
         # Every crate, so every platform set (the three-platform filesystem contracts included).
         names = ci.affected_packages(["release-plan.json"], self.metadata)
-        self.assertEqual(names, set(self.metadata["workspace_members"]))
+        assert names == set(self.metadata["workspace_members"])
 
     def test_every_affected_crate_is_listed_for_the_test_matrix(self):
-        outputs = ci.make_outputs(
-            {"aster_forge_cloud_files_linux", "aster_forge_utils"}, [], self.metadata
-        )
-        self.assertEqual(
-            json.loads(outputs["packages"]), ["aster_forge_cloud_files_linux", "aster_forge_utils"]
-        )
-        self.assertEqual(json.loads(ci.make_outputs(set(), [], self.metadata)["packages"]), [])
+        outputs = ci.make_outputs({"aster_forge_cloud_files_linux", "aster_forge_utils"}, [], self.metadata)
+        assert json.loads(outputs["packages"]) == ["aster_forge_cloud_files_linux", "aster_forge_utils"]
+        assert json.loads(ci.make_outputs(set(), [], self.metadata)["packages"]) == []
 
     def test_plan_scripts_select_their_owning_crates(self):
         self.packages[0]["metadata"] = {
@@ -149,20 +138,19 @@ class SelectionTests(unittest.TestCase):
         self.packages[3]["metadata"] = {
             "aster-forge": {"test": [{"name": "isolation", "script": "scripts/test-shared.sh"}, {"name": "x"}]}
         }
-        self.assertEqual(
-            ci.affected_packages(["scripts/test-shared.sh"], self.metadata),
-            {"foundation", "consumer", "indirect", "unrelated"},
-        )
+        assert ci.affected_packages(["scripts/test-shared.sh"], self.metadata) == {
+            "foundation",
+            "consumer",
+            "indirect",
+            "unrelated",
+        }
         self.packages[3]["metadata"] = None
-        self.assertEqual(
-            ci.affected_packages(["scripts/test-shared.sh"], self.metadata),
-            {"foundation", "consumer", "indirect"},
-        )
+        assert ci.affected_packages(["scripts/test-shared.sh"], self.metadata) == {"foundation", "consumer", "indirect"}
 
     def test_template_only_does_not_select_rust_crates(self):
         outputs = ci.make_outputs(set(), ["templates/aster-service-actix/build.rs"], self.metadata)
-        self.assertEqual(outputs["has_template"], "true")
-        self.assertEqual(outputs["has_rust"], "false")
+        assert outputs["has_template"] == "true"
+        assert outputs["has_rust"] == "false"
 
     def test_transitive_template_dependency_selects_generated_service(self):
         self.packages[0]["name"] = "aster_forge_metrics"
@@ -172,35 +160,55 @@ class SelectionTests(unittest.TestCase):
         self.packages[2]["name"] = "unrelated"
         self.metadata["workspace_members"] = [item["id"] for item in self.packages]
         outputs = ci.make_outputs({"aster_forge_http"}, [], self.metadata)
-        self.assertEqual(outputs["has_template"], "true")
+        assert outputs["has_template"] == "true"
+
+    def test_template_dependencies_come_from_the_rendered_template_manifest(self):
+        self.packages[0]["name"] = "aster_forge_panic"
+        outputs = ci.make_outputs({"aster_forge_panic"}, [], self.metadata)
+        assert outputs["packages"] == '["aster_forge_panic"]'
+        assert outputs["has_rust"] == "true"
+        assert outputs["has_template"] == "true"
+        assert ci.make_outputs({"unrelated"}, [], self.metadata)["has_template"] == "false"
 
     def test_initial_push_selects_everything(self):
-        self.assertEqual(ci.changed_paths("0" * 40, "HEAD"), ["Cargo.lock"])
+        assert ci.changed_paths("0" * 40, "HEAD") == ["Cargo.lock"]
 
 
-class RepositoryScriptTests(unittest.TestCase):
-    def test_plan_scripts_select_the_crates_that_name_them(self):
-        metadata = json.loads(subprocess.run(
-            ["cargo", "metadata", "--format-version", "1", "--no-deps"],
-            cwd=ci.ROOT, check=True, capture_output=True, text=True,
-        ).stdout)
+class TestRepositoryScript:
+    def test_plan_scripts_select_the_crates_that_name_them(self, subtests):
+        metadata = json.loads(
+            subprocess.run(
+                ["cargo", "metadata", "--format-version", "1", "--no-deps"],
+                cwd=ci.ROOT,
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout
+        )
         owners = ci.script_packages(metadata)
-        self.assertEqual(owners["scripts/test-auth-features.sh"], {"aster_forge_auth"})
-        self.assertEqual(owners["scripts/test-http-crypto-features.py"], {
-            "aster_forge_http", "aster_forge_crypto", "aster_forge_external_auth",
-            "aster_forge_metrics", "aster_forge_db", "aster_forge_mail", "aster_forge_redis",
+        assert owners["scripts/test-auth-features.sh"] == {"aster_forge_auth"}
+        assert owners["scripts/test-http-crypto-features.py"] == {
+            "aster_forge_http",
+            "aster_forge_crypto",
+            "aster_forge_external_auth",
+            "aster_forge_metrics",
+            "aster_forge_db",
+            "aster_forge_mail",
+            "aster_forge_redis",
             "aster_forge_tls",
-        })
-        self.assertEqual(owners["scripts/test-cloud-files-miri.sh"], {
-            "aster_forge_cloud_files_core", "aster_forge_cloud_files_linux",
-            "aster_forge_cloud_files_macos_bridge", "aster_forge_cloud_files_windows",
-        })
+        }
+        assert owners["scripts/test-cloud-files-miri.sh"] == {
+            "aster_forge_cloud_files_core",
+            "aster_forge_cloud_files_linux",
+            "aster_forge_cloud_files_macos_bridge",
+            "aster_forge_cloud_files_windows",
+        }
         for path in owners:
-            with self.subTest(path=path):
-                self.assertTrue((ci.ROOT / path).is_file())
+            with subtests.test(path=path):
+                assert (ci.ROOT / path).is_file()
 
 
-class GitDiffTests(unittest.TestCase):
+class TestGitDiff:
     def test_rename_checks_both_owners(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -221,4 +229,4 @@ class GitDiffTests(unittest.TestCase):
             git("add", "-A")
             git("-c", "commit.gpgsign=false", "commit", "-m", "after")
             with patch.object(ci, "ROOT", root):
-                self.assertEqual(set(ci.changed_paths(base, "HEAD")), {"old", "new"})
+                assert set(ci.changed_paths(base, "HEAD")) == {"old", "new"}

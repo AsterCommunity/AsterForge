@@ -37,22 +37,29 @@ Members inherit the root manifest's `[workspace.dependencies]`, so the guard als
 workspace entry for sea-orm, sea-orm-migration or sqlx that uses its default features or names a
 database backend, runtime or TLS feature: the owners add those to their own dependency.
 
-It also lists every `FIXME(TLS)` comment in the tracked `.rs` and `.toml` files (informational,
+It also lists every `FIXME(TLS)` comment in the tracked `.rs` and `.toml` files, read from their
+tree-sitter syntax trees (informational,
 so workarounds for upstream TLS gaps stay visible) and fails one without a "remove when" clause:
 `FIXME(TLS): <what we bypass and why>; remove when <upstream condition> (<link or issue>)`.
 
-    check-db-tls-selection.py [--manifest-path Cargo.toml]
+    uv run --locked scripts/ci/check-db-tls-selection.py [--manifest-path Cargo.toml]
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tomllib
+from pathlib import Path
 from typing import NamedTuple
+
+import rust_syntax
+import tree_sitter_toml
+from tree_sitter import Language, Node, Parser
+
+TOML_PARSER = Parser(Language(tree_sitter_toml.language()))
 
 
 class Family(NamedTuple):
@@ -86,9 +93,7 @@ class Family(NamedTuple):
 
 
 # RFC 0003: a driver crate's backend features (its default selects `rustls-aws-lc-rs`).
-DRIVER_TLS_FEATURES = frozenset(
-    {"rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored", "default"}
-)
+DRIVER_TLS_FEATURES = frozenset({"rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored", "default"})
 # The crates that choose a TLS backend (RFC 0003): only they may select the rustls provider.
 DRIVER_CRATES = frozenset({"aster_forge_http", "aster_forge_mail", "aster_forge_db", "aster_forge_redis"})
 
@@ -99,8 +104,18 @@ DATABASE_BACKENDS = frozenset({"sqlite", "postgres", "mysql"})
 # `sqlx-*` (and sea-orm's synchronous `rusqlite`), sqlx's per-database features.
 DATABASE_DRIVER_FEATURES = frozenset(
     {
-        "sqlx-sqlite", "sqlx-postgres", "sqlx-mysql", "sqlx-all", "rusqlite",
-        "sqlite", "sqlite-bundled", "sqlite-unbundled", "postgres", "mysql", "mysql-rsa", "any",
+        "sqlx-sqlite",
+        "sqlx-postgres",
+        "sqlx-mysql",
+        "sqlx-all",
+        "rusqlite",
+        "sqlite",
+        "sqlite-bundled",
+        "sqlite-unbundled",
+        "postgres",
+        "mysql",
+        "mysql-rsa",
+        "any",
         "all-databases",
     }
 )
@@ -287,7 +302,8 @@ def workspace_dependency_errors(workspace_dependencies: dict) -> list[str]:
             )
             continue
         selected = sorted(
-            feature for feature in entry.get("features", [])
+            feature
+            for feature in entry.get("features", [])
             if any(family.selects(name, feature) for family in FAMILIES[:2])
         )
         if selected:
@@ -316,48 +332,74 @@ class Fixme(NamedTuple):
     text: str
 
 
-def comment_text(line: str, markers: tuple[str, ...]) -> str | None:
-    """The text of a comment line opened by one of `markers`, or None for any other line."""
-    stripped = line.strip()
-    for marker in markers:
-        if stripped.startswith(marker):
-            return stripped[len(marker):].strip()
-    return None
+class Comment(NamedTuple):
+    """A comment: its first line, whether only whitespace precedes it on that line, whether it is
+    a block comment, and its text line by line without the comment markers."""
+
+    line: int
+    full_line: bool
+    block: bool
+    lines: list[str]
+
+
+def comment_lines(node: Node, source: list[str]) -> Comment:
+    raw = node.text.decode()
+    row, column = node.start_point
+    block = raw.startswith("/*")
+    if block:
+        lines = [
+            part.strip().removeprefix("*").strip() for part in raw.removeprefix("/*").removesuffix("*/").split("\n")
+        ]
+        # `/** doc` and `/*! doc` keep their marker after `/*`.
+        lines[0] = lines[0].removeprefix("!").strip()
+    else:
+        lines = [raw.lstrip("/#").removeprefix("!").strip()]
+    return Comment(row + 1, not source[row][:column].strip(), block, lines)
+
+
+def comments_in(path: str, source: str) -> list[Comment]:
+    """The comments of a Rust or TOML file, in source order, read from its syntax tree."""
+    tree = TOML_PARSER.parse(source.encode()) if path.endswith(".toml") else rust_syntax.parse(source)
+    kinds = ("comment",) if path.endswith(".toml") else ("line_comment", "block_comment")
+    stack, found = [tree.root_node], []
+    while stack:
+        node = stack.pop()
+        if node.type in kinds:
+            found.append(node)
+        else:
+            stack.extend(node.children)
+    lines = source.splitlines()
+    return [comment_lines(node, lines) for node in sorted(found, key=lambda node: node.start_byte)]
 
 
 def fixmes_in(path: str, source: str) -> list[Fixme]:
-    """Every `FIXME(TLS)` comment in `source`, with the comment lines that continue it."""
-    # Rust comments, or TOML's `#` (in Rust, `#` opens an attribute).
-    markers = ("#",) if path.endswith(".toml") else ("//!", "///", "//")
-    lines = source.splitlines()
+    """Every `FIXME(TLS)` comment in `source`: the rest of its comment from the tag, and, after a
+    line comment, the full-line comments on the lines right after it, up to an empty one or the
+    next tag."""
+    comments = comments_in(path, source)
     found = []
-    for index, line in enumerate(lines):
-        start = line.find(FIXME_TAG)
-        if start < 0:
-            continue
-        first = line[start:].strip()
-        if "/*" in line[:start] and not path.endswith(".toml"):
-            # A Rust block comment: it continues, with optional leading `*`, up to `*/`.
-            parts = [first.split("*/")[0].strip()]
-            if "*/" not in first:
-                for following in lines[index + 1:]:
-                    text = following.strip()
-                    closed = "*/" in text
-                    text = text.split("*/")[0].strip().removeprefix("*").strip()
-                    if FIXME_TAG in text:
-                        break
-                    if text:
-                        parts.append(text)
-                    if closed:
-                        break
-        else:
-            parts = [first]
-            for following in lines[index + 1:]:
-                text = comment_text(following, markers)
-                if not text or FIXME_TAG in text:
+    for index, comment in enumerate(comments):
+        for offset, line in enumerate(comment.lines):
+            start = line.find(FIXME_TAG)
+            if start < 0:
+                continue
+            parts = [line[start:]]
+            for text in comment.lines[offset + 1 :]:
+                if FIXME_TAG in text:
                     break
-                parts.append(text)
-        found.append(Fixme(path, index + 1, " ".join(parts)))
+                if text:
+                    parts.append(text)
+            else:
+                row = comment.line
+                for successor in [] if comment.block else comments[index + 1 :]:
+                    text = successor.lines[0]
+                    if successor.line != row + 1 or successor.block or not successor.full_line:
+                        break
+                    if not text or FIXME_TAG in text:
+                        break
+                    parts.append(text)
+                    row += 1
+            found.append(Fixme(path, comment.line + offset, " ".join(parts)))
     return found
 
 
@@ -365,7 +407,7 @@ def fixme_errors(fixmes: list[Fixme]) -> list[str]:
     """Each `FIXME(TLS)` must say when it goes: `<what we bypass and why>; remove when <condition>
     (<upstream link or tracking issue>)`."""
     return [
-        f"{fixme.path}:{fixme.line}: {FIXME_TAG} without a \"remove when\" clause; write "
+        f'{fixme.path}:{fixme.line}: {FIXME_TAG} without a "remove when" clause; write '
         f"`{FIXME_TAG}: <what we bypass and why>; remove when <upstream condition> (<link or issue>)`"
         for fixme in fixmes
         if "remove when" not in fixme.text
@@ -376,7 +418,10 @@ def tracked_fixmes(root: Path) -> list[Fixme]:
     """`FIXME(TLS)` comments in the repository's tracked Rust sources and manifests."""
     files = subprocess.run(
         ["git", "ls-files", "-z", *(f"*{suffix}" for suffix in FIXME_SUFFIXES)],
-        cwd=root, check=True, capture_output=True, text=True,
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout.split("\0")
     found: list[Fixme] = []
     for name in sorted(filter(None, files)):

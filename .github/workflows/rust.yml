@@ -11,6 +11,8 @@ on:
       - 'rust-toolchain*'
       - 'clippy.toml'
       - 'scripts/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
       - 'tools/forge-release/**'
       - 'release-plan.json'
       - '.github/actions/sync-forge-dependencies/**'
@@ -25,6 +27,8 @@ on:
       - 'rust-toolchain*'
       - 'clippy.toml'
       - 'scripts/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
       - 'tools/forge-release/**'
       - 'release-plan.json'
       - '.github/actions/sync-forge-dependencies/**'
@@ -62,10 +66,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Sync manually versioned local dependencies
         uses: ./.github/actions/sync-forge-dependencies
-      - name: Test CI change selection
-        run: python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
-      - name: Test workspace dependency selection
-        run: python3 scripts/ci/changed-crates.py --self-test
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Test the CI scripts
+        run: uv run --locked pytest
       - name: Resolve PR merge base
         if: github.event_name == 'pull_request'
         env:
@@ -92,14 +95,14 @@ jobs:
         env:
           BASE_SHA: ${{ env.PR_BASE || env.PUSH_BASE }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: python3 scripts/ci/changed-crates.py --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+        run: uv run --locked scripts/ci/changed-crates.py --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
       - name: Build the crate test matrix (RFC 0002)
         id: plans
         env:
           PACKAGES: ${{ steps.classify.outputs.packages }}
         run: |
           mapfile -t packages < <(jq -r '.[]' <<< "$PACKAGES")
-          matrix=$(python3 scripts/ci/crate-test-plan.py --list --packages "${packages[@]}")
+          matrix=$(uv run --locked scripts/ci/crate-test-plan.py --list --packages "${packages[@]}")
           echo "test_matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "has_tests=$([[ $matrix == '[]' ]] && echo false || echo true)" >> "$GITHUB_OUTPUT"
 
@@ -115,26 +118,31 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Format
         run: cargo fmt --all -- --check
+      - name: Python script lint and format
+        run: |
+          uv run --locked ruff check
+          uv run --locked ruff format --check
       - name: HTTP construction policy
-        run: python3 scripts/check-http-construction.py --self-test
+        run: uv run --locked scripts/ci/check-http-construction.py
       - name: Lint attribute policy
         run: perl scripts/check-lint-attributes.pl
       - name: Default TLS policy
-        run: python3 scripts/check-native-tls.py
+        run: uv run --locked scripts/check-native-tls.py
       - name: Crate layer policy (RFC 0001)
-        run: python3 scripts/ci/check-crate-layers.py
+        run: uv run --locked scripts/ci/check-crate-layers.py
       - name: Database TLS selection policy (RFC 0001)
-        run: python3 scripts/ci/check-db-tls-selection.py
+        run: uv run --locked scripts/ci/check-db-tls-selection.py
       - name: Logging dependency policy (#295)
-        run: python3 scripts/ci/check-logging-deps.py
+        run: uv run --locked scripts/ci/check-logging-deps.py
       - name: Crate test plan policy (RFC 0002)
-        run: python3 scripts/ci/crate-test-plan.py --check
+        run: uv run --locked scripts/ci/crate-test-plan.py --check
       - name: Lock-wait view policy (#270)
-        run: python3 scripts/ci/check-lock-wait-views.py
+        run: uv run --locked scripts/ci/check-lock-wait-views.py
       - name: Error type conventions (#307)
-        run: python3 scripts/ci/check-error-types.py
+        run: uv run --locked scripts/ci/check-error-types.py
 
   crate-tests:
     name: Crate tests
@@ -163,7 +171,8 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Require all applicable checks
         env:
           NEEDS_JSON: ${{ toJson(needs) }}
-        run: python3 scripts/ci/check-results.py
+        run: uv run --locked scripts/ci/check-results.py

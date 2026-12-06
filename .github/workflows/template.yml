@@ -60,10 +60,12 @@ jobs:
             --define server_port=3000 \
             --vcs none
 
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
       - name: Test generated service against this checkout
         run: |
           mkdir -p "$GENERATED_PROJECT/.cargo"
-          python3 scripts/local-consumer-patch.py > "$GENERATED_PROJECT/.cargo/config.toml"
+          uv run --locked scripts/local-consumer-patch.py > "$GENERATED_PROJECT/.cargo/config.toml"
 
       - name: Verify generated project shape
         working-directory: ${{ env.GENERATED_PROJECT }}

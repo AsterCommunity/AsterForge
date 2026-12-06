@@ -4,7 +4,6 @@
 import json
 import os
 
-
 SUITES = {
     "quality": "has_rust",
     "crate-tests": "has_tests",

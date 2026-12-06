@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Print a Cargo config that patches Forge Git dependencies to this checkout.
 
-Usage from a consumer: python3 ../AsterForge/scripts/local-consumer-patch.py > /tmp/forge-local.toml
+Usage from a consumer: uv run --project ../AsterForge ../AsterForge/scripts/local-consumer-patch.py > /tmp/forge-local.toml
 Then append --config /tmp/forge-local.toml to Cargo commands. Do not commit a
 consumer lockfile resolved with this patch as its published dependency pin.
 """
 
 import json
-from pathlib import Path
 import tomllib
+from pathlib import Path
 
 
 def main():

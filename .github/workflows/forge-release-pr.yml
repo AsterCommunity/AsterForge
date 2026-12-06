@@ -54,11 +54,13 @@ jobs:
           else
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.plan.outputs.changed == 'true'
       - name: Stamp the released schema snapshots
         # Every entry of a published crate's schema snapshots is marked (released) with its
         # schema recorded; from then on the snapshot test refuses edits to those entries (#169).
         if: steps.plan.outputs.changed == 'true'
-        run: python3 scripts/ci/stamp-schema-snapshots.py --plan release-plan.json
+        run: uv run --locked scripts/ci/stamp-schema-snapshots.py --plan release-plan.json
       - name: Require the release bot App
         if: steps.plan.outputs.changed == 'true'
         env:
