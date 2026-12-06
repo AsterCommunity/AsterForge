@@ -14,7 +14,7 @@ title: "aster_forge_middleware"
 - 注入基础安全响应头。
 - 提供 CSRF token 和 request source 校验 helper。
 - 为 Actix 和 Axum 提供同一套动态 CORS 校验与响应头机制。
-- 提供可信代理真实 IP 提取和通用 keyed rate limiter。
+- 提供可信代理真实 IP 提取和通用 keyed rate limiter：内存 cache 上按进程限流（governor），Redis cache 上用 cache 的 GCRA 做全部署共享限流（#190）。
 - 可选记录 Actix/Axum HTTP 请求指标。
 - 用固定共享凭据保护 Prometheus 抓取端点（Actix，`metrics-auth` feature）。
 - 让 Drive、Yggdrasil、Gate 等产品复用 HTTP 基础机制，产品自行选择路由与策略。
@@ -47,7 +47,7 @@ aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge",
 | CSRF | `shared::csrf`：token、常量时间比较、来源校验、错误分类 | `actix::csrf`：request/cookie helpers | `axum::csrf`：helpers、`CsrfConfig` + `csrf` |
 | Runtime CORS | `shared::cors`：policy、错误类型、同一份校验/响应头引擎 | `RuntimeCors` + `RuntimeCorsConfig` | `RuntimeCorsConfig` + `runtime_cors` |
 | Client IP | `aster_forge_utils::net`：IP/CIDR 与 forwarded 解析 | `actix::client_ip` | `axum::client_ip`：HTTP headers、ConnectInfo |
-| Rate limit | `shared::rate_limit`：governor quota、normalized string keys、retry metadata | `actix::rate_limit`：rate-limit config/extractor/middleware | `axum::rate_limit`：IP/string middleware |
+| Rate limit | `shared::rate_limit`：限流档位（`RateLimitTier`）、按 cache 选模式、governor quota、normalized string keys、retry metadata、决策指标 | `actix::rate_limit`：rate-limit config/extractor/middleware | `axum::rate_limit`：IP/string middleware |
 | Request ID | 两端统一生成新的 UUID v4 | `RequestIdMiddleware` | `request_id` |
 | Security headers | `shared::security_headers`：默认值 | `default_headers()` | `security_headers` |
 | HTTP metrics | `aster_forge_metrics`：recorder | `MetricsMiddleware` | `metrics` |
@@ -94,8 +94,8 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 - `RuntimeCorsConfig::request_origin(...)` 默认返回 `None`，关闭 same-origin bypass。只有产品提供经过信任校验的规范化 origin 后才启用 bypass。Host、Forwarded、X-Forwarded-Proto 本身不能证明来源可信。Actix 保留已有 `connection_info()` 行为，产品必须在入口控制或清理代理头。
 - CSRF source、CORS policy/request-origin 和 keyed-limit key resolver 失败时可以返回 `Err(Box::new(product_response))`，该响应原样保留。CSRF/CORS 校验错误分别交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
 - IP 限流通过 `ConnectInfo<SocketAddr>` 获取 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。其他可信 transport 可以显式设置 `peer_resolver`。缺失 peer 时 client IP helper 返回 `None`，IP limiter 使用共享 localhost 桶且忽略所有 forwarded headers；UDS 产品应关闭 IP limit 或改用字符串 key。
-- `IpRateLimitConfig::new(enabled, limit: GcraLimitConfig, trusted: TrustedProxies, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也跳过 peer/key resolver。
-- keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 接收注入时钟用于确定性测试。
+- `IpRateLimitConfig::new(enabled, &gcra_limiter, tier: RateLimitTier, trusted: TrustedProxies, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response；限流模式由 cache 决定（见下文 Rate Limit）。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也跳过 peer/key resolver。
+- 进程内模式下 keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 给进程内模式注入 governor 时钟用于确定性测试；共享模式的本地兜底读 `GcraLimiter::with_clock` 注入的时钟。
 - `/metrics` 路由仍属于 `aster_forge_observability::axum`，不由本 crate 注册。
 
 ### CORS 策略拒绝响应
@@ -148,23 +148,57 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 
 ## Rate Limit
 
-模块：`shared::rate_limit`（框架无关，直接基于 `governor` crate）与 `actix::rate_limit`（Actix 适配）；Axum 见上文。
+模块：`shared::rate_limit`（框架无关的档位、模式选择、governor quota 与指标）与 `actix::rate_limit`（Actix 适配）；Axum 见上文。
 
 主要类型和函数：
 
+- `RateLimitTier::new(id: ReverseDns, limit: GcraLimitConfig, fallback: GcraFallback, metrics: RateLimitMetrics)`：一个限流档位
+- `RateLimitKey`：限流 key 的跨实例身份（`identity()` 字节），已为 `IpAddr` 和 `String` 实现
 - `TrustedProxyIpKeyExtractor`
-- `NormalizedStringRateLimiter`
+- `NormalizedStringRateLimiter::new(enabled, &gcra_limiter, tier)`，`check(key).await`
 - `RateLimitRejection`
-- `RateLimitKeyExtractor`：key 提取与 `429` 响应的中性契约
-- `RateLimiterConfig::new(quota, extractor)`：跨 worker 共享的限流配置
-- `RateLimiterConfig::retain_recent()`：立即清理已过期的 key bucket；请求路径已自动清理，产品无需调用，仅用于显式控制
+- `RateLimitKeyExtractor`：key 提取与 `429` 响应的中性契约（`Key: RateLimitKey`）
+- `RateLimiterConfig::new(&gcra_limiter, tier, extractor)`：跨 worker（共享 cache 上跨实例）共享的限流配置
+- `RateLimiterConfig::retain_recent()`：立即清理已过期的进程内 key bucket；请求路径已自动清理，产品无需调用，仅用于显式控制；共享 cache 上什么也不做
 - `sweep_interval(quota)` / `MIN_SWEEP_INTERVAL`：自动清理间隔
 - `RateLimit::new(&config)`：Actix middleware（`.wrap(...)` / `Condition` 内使用，支持下游 body-transforming middleware）
 - `GcraLimitConfig`（来自 `aster_forge_cache`，此处重导出）：限额参数 `{ seconds_per_request, burst_size }`
 - `rate_limit_quota(limit)`
-- `build_ip_rate_limit_config(limit, trusted: TrustedProxies)`
+- `build_ip_rate_limit_config(&gcra_limiter, tier, trusted: TrustedProxies)`
 - `build_ip_rate_limit_config_with_rejection_response(...)`
 - `retry_after_seconds(not_until)`
+- `RateLimitMetrics` / `RateLimitMetricsRecorder` / `RateLimitEvent`（`RateLimitOutcome`、`RateLimitSource`）：每个档位的决策指标钩子；`RateLimitClientMetrics`（feature `metrics`）
+
+### 模式由构造出的 cache 决定
+
+每个限流配置都由产品启动时建好的那一个 `aster_forge_cache::GcraLimiter`（`GcraLimiter::new(cache, cfg.rate_limit.redis_eviction).await?`，与 MFA 预算等 GCRA 用户共用）和一个 `RateLimitTier` 构造。模式取自 `GcraLimiter::scope()`，也就是**实际构造出的** cache 的 `CacheBackend::scope()`，从不看配置字符串，也不比较 `backend_name()`：
+
+| cache | `CacheScope` | 限流器 | 范围 |
+| --- | --- | --- | --- |
+| 内存 cache，包括 Redis 配置启动时按 `CacheBackendFailurePolicy::FallbackToMemory` 回落成的内存 cache | `Process` | `governor` 进程内 keyed limiter，与以前完全一样 | 每个实例各自限流，N 个实例最多 N 倍 |
+| Redis | `Shared` | 每个请求恰好一次 cache GCRA acquire（`GcraLimiter::acquire`），没有本地预检 | 全部署一个限额 |
+
+两种模式是同一个算法（"leaky bucket as a meter"），用同一个 `GcraLimitConfig`，所以一个档位在两处含义相同（有并排测试）。每个档位构造时记一条 INFO `rate limit tier ready`，字段 `rate_limit_tier`、`backend`、`scope`（`process` / `shared`）、`fallback`。
+
+启动快速失败：`GcraLimiter::new` 在 Redis 上检查版本（5.0+）和淘汰策略（`RedisEvictionPolicy`），失败即拒绝启动；档位本身的构造不会失败。
+
+### 档位
+
+- `id`：反向域名（`com.example.product.rate-limit.auth`）。它是共享 cache 上档位 bucket 的命名空间：同 id 的档位在所有实例间共享 bucket，所以每个档位用自己的 id；同时它也是指标的 `tier` 标签和日志的 `rate_limit_tier` 字段。
+- `limit`：产品 `[rate_limit]` 里该档位的 `{ seconds_per_request, burst_size }`。
+- `fallback`：只在共享 cache 上、Redis 不可用时生效，没有默认值，产品构造每个档位时显式选择：
+  - 防滥用档位选 `GcraFallback::Local`：Redis 不可用时每个实例用自己的本地 bucket 决定，N 个实例一次最多放行 `N × burst`；
+  - 守护凭据的档位（登录、验证、发信）选 `GcraFallback::Refuse`：Redis 回来之前每个请求都得到 429。
+  - Redis 回答了命令错误（权限、脚本错误等，不是宕机）时，两种档位都拒绝，不会在 Redis 看似健康时悄悄退化成按实例限流。
+- `metrics`：`RateLimitMetrics::new(recorder)` 或显式的 `RateLimitMetrics::disabled()`。
+
+### 共享模式的行为
+
+- **响应契约不变**：`Retry-After` 加产品渲染的 429。限流时等待取 GCRA 的提示（不超过一个周期）向上取整到秒；没有配额决定的拒绝（`Refuse` 档位遇到宕机、命令错误、本地兜底 bucket map 已满）用一个周期作为 `Retry-After`。
+- **key 只以哈希形式进入 cache**：bucket 名是 `{tier id}/{SHA-256(key.identity()) 的十六进制}`（`aster_forge_crypto::sha256_hex`），Redis 中不存明文 IP 或产品标识。注意 IPv4 地址空间很小，SHA-256 可以被穷举还原，所以这只保证不落明文，不是保密手段。`IpAddr` 的身份是族标签加 octets，IPv4 和它的 IPv4-mapped IPv6 形式仍是不同 key，与进程内模式的 `Eq` 一致。
+- **降级日志按档位边沿触发（P3）**：共享存储第一次没能为某档位做决定时记一条 WARN（`Local`：`shared rate limit store unavailable; the tier decides with this instance's local bucket`；`Refuse` 或命令错误：`shared rate limit store gave no decision; the tier refuses requests`，带 `error`），之后重复记 DEBUG，共享存储重新决定的第一次记一条 INFO `rate limit tier decides on the shared store again`。cache 自己仍按它的规则记熔断开合与 `GcraEvent`。
+- **指标**：每个决定上报一个 `RateLimitEvent { tier, outcome, source }`。`outcome` 是 `admitted` / `limited` / `refused`，`source` 是 `process` / `shared` / `local_fallback`（后者即 fallback-used）。`RateLimitClientMetrics::new(&provider)?`（feature `metrics`）把它们计入 `aster.http.rate_limit.decisions{tier, outcome, source}`，每个 provider 注册一次，clone 共享。
+- 共享 cache 的 bucket 一旦重新满就过期，状态有界；`retain_recent()` 只管进程内模式。
 
 Forge 负责产品无关的 rate-limit 机械行为：
 
@@ -172,11 +206,11 @@ Forge 负责产品无关的 rate-limit 机械行为：
 - 仅当 direct peer 是可信代理时，从右向左检查 `X-Forwarded-For`，跳过可信代理并取首个不可信地址作为客户端 IP；不能越过不可信跳点采用更左侧的可伪造值。遇到非法跳点、缺失头或全可信链时回退 direct peer。
 - 无 peer 地址的部署（Unix domain socket）所有客户端回落共享 `127.0.0.1` 这一个限流桶，一人突发全员被拒；UDS 形态的产品应禁用 IP 限流或改用 `NormalizedStringRateLimiter` 业务 key 限流。
 - 基于与 Actix 解耦的 `RateLimitKeyExtractor` 契约提供可复用 IP key extractor 与 `.wrap(...)` middleware。
-- 从 `GcraLimitConfig` 构造 rate-limit quota。进程内限流（governor）和 cache 的共享 GCRA 限额（`aster_forge_cache::GcraLimiter`）用同一个参数类型，产品的每个限流档位只配置一次，在两处含义相同（有并排测试）。`GcraLimitConfig` 构造即有效，反序列化时就拒绝非法值，所以构造 quota 不会失败。
+- 从 `GcraLimitConfig` 构造 rate-limit quota。`GcraLimitConfig` 构造即有效，反序列化时就拒绝非法值，所以构造 quota 不会失败。
 - 允许产品注入自己的 `429` response factory，同时继续复用可信代理和 client IP 提取。
 - 提供按字符串 key 限流的 `NormalizedStringRateLimiter`，默认 trim 并 lowercase key。
 - 把限流 rejection 转成可复用的 `retry_after_seconds`；所有不足整秒的等待向上取整，最小为 1 秒，避免 `Retry-After: 0` 诱导客户端立即重试。
-- 自动清理过期 key bucket，产品不需要维护任务（见下文）。
+- 进程内模式自动清理过期 key bucket，产品不需要维护任务（见下文）。
 
 过期 bucket 自动清理：
 
@@ -188,28 +222,39 @@ Forge 负责产品无关的 rate-limit 机械行为：
 
 产品侧仍然负责：
 
-- 配置结构（各档位用 `GcraLimitConfig`）、默认值、热更新策略。
+- 配置结构（各档位用 `GcraLimitConfig`，加 `redis_eviction`）、默认值、热更新策略。
+- 每个档位的 id 和 `GcraFallback`（防滥用 `Local`，守护凭据 `Refuse`）。
 - `429 Too Many Requests` 的 response body、错误码和本地化文案。
 - 决定哪些路由使用 IP 限流，哪些协议端点使用 username/email/provider id 等业务 key 限流。
-- 审计、指标标签和安全事件记录。
+- 审计和安全事件记录；指标 recorder 的选择（`RateLimitClientMetrics` 或自己的实现）。
 
 典型 Actix API 接入：
 
 ```rust
+use aster_forge_cache::{GcraFallback, GcraLimiter};
 use aster_forge_middleware::actix::rate_limit::{
-    GcraLimitConfig, RateLimit, build_ip_rate_limit_config_with_rejection_response,
+    GcraLimitConfig, RateLimit, RateLimitTier, build_ip_rate_limit_config_with_rejection_response,
 };
+use aster_forge_middleware::shared::rate_limit::RateLimitMetrics;
+use aster_forge_utils::reverse_dns::ReverseDns;
+
+const API_TIER: ReverseDns = ReverseDns::new("com.example.product.rate-limit.api");
 
 fn build_config(
+    // 启动时建好的那一个 GcraLimiter：`GcraLimiter::new(cache, cfg.rate_limit.redis_eviction).await?`。
+    limiter: &GcraLimiter,
     // 产品 `[rate_limit]` 里的一个档位，例如 `api = { seconds_per_request = 1, burst_size = 20 }`。
     limit: GcraLimitConfig,
     // 产品配置字段声明为 `TrustedProxies`，非法条目在加载配置时拒绝启动。
     trusted_proxies: aster_forge_utils::net::TrustedProxies,
+    metrics: RateLimitMetrics,
 ) -> aster_forge_middleware::actix::rate_limit::RateLimiterConfig<
     aster_forge_middleware::actix::rate_limit::TrustedProxyIpKeyExtractor,
 > {
     build_ip_rate_limit_config_with_rejection_response(
-        limit,
+        limiter,
+        // 防滥用档位：Redis 不可用时退回本实例的 bucket。
+        RateLimitTier::new(API_TIER, limit, GcraFallback::Local, metrics),
         trusted_proxies,
         |retry_after, mut response| {
             response
@@ -226,7 +271,7 @@ fn build_config(
 
 不要为修改 `429` body 再复制一份 `RateLimitKeyExtractor`。产品只注入 response factory；trusted proxy、
 `X-Forwarded-For` 和 quota 的机械逻辑继续由 Forge 持有。middleware 的安装形状是
-`.wrap(RateLimit::new(&config))`；clone 出的 `RateLimiterConfig` 在所有 worker 间共享同一份配额状态。
+`.wrap(RateLimit::new(&config))`；clone 出的 `RateLimiterConfig` 在所有 worker 间共享同一份配额状态，共享 cache 上所有实例共享同一份。
 若限流拒绝响应也必须经过 CORS、安全头或 request-id middleware，应让这些 middleware 位于
 RateLimit 外层（Actix 中后添加的 `.wrap(...)` 先执行）；放在 RateLimit 内层的 middleware
 不会看到它短路生成的 429。
@@ -234,12 +279,23 @@ RateLimit 外层（Actix 中后添加的 `.wrap(...)` 先执行）；放在 Rate
 典型协议端点接入：
 
 ```rust
-use aster_forge_middleware::shared::rate_limit::{GcraLimitConfig, NormalizedStringRateLimiter};
+use aster_forge_cache::GcraFallback;
+use aster_forge_middleware::shared::rate_limit::{
+    GcraLimitConfig, NormalizedStringRateLimiter, RateLimitMetrics, RateLimitTier,
+};
+use aster_forge_utils::reverse_dns::ReverseDns;
 
 let limit: GcraLimitConfig = config.rate_limit.auth; // { seconds_per_request = 60, burst_size = 1 }
-let limiter = NormalizedStringRateLimiter::new(true, limit);
+// 守护凭据的档位：Redis 不可用时拒绝。
+let tier = RateLimitTier::new(
+    ReverseDns::new("com.example.product.rate-limit.authenticate"),
+    limit,
+    GcraFallback::Refuse,
+    RateLimitMetrics::disabled(),
+);
+let limiter = NormalizedStringRateLimiter::new(true, &gcra_limiter, tier);
 
-if let Some(rejection) = limiter.check("User@Example.com") {
+if let Some(rejection) = limiter.check("User@Example.com").await {
     let retry_after = rejection.retry_after_seconds();
     // Product code maps this into its own protocol error body.
 }
@@ -554,7 +610,11 @@ app.wrap(RequestIdMiddleware)
 
 | 事件 | 级别 | 字段 |
 | --- | --- | --- |
-| `rate limit refused the request` | DEBUG | `reason`（`quota_exhausted` 带 `retry_after_ms`；`key_unavailable` 表示产品取 key 失败） |
+| `rate limit refused the request` | DEBUG | `reason`（`quota_exhausted` 带 `retry_after_ms`；`no_decision` 表示共享存储没给出配额决定，带一个周期的 `retry_after_ms`；`key_unavailable` 表示产品取 key 失败） |
+| `rate limit tier ready` | INFO | 每个档位构造时一次：`rate_limit_tier`、`backend`、`scope`（`process` / `shared`）、`fallback`（`local` / `refuse`） |
+| `shared rate limit store unavailable; the tier decides with this instance's local bucket` | WARN，重复 DEBUG | `rate_limit_tier`、`fallback = "local"`；每次故障每个档位一条 WARN（`FailureEdge`） |
+| `shared rate limit store gave no decision; the tier refuses requests` | WARN，重复 DEBUG | `rate_limit_tier`、`fallback`、`error`；`Refuse` 档位遇到宕机或任一档位遇到命令错误 |
+| `rate limit tier decides on the shared store again` | INFO | `rate_limit_tier`；故障后共享存储第一次重新决定 |
 | `CORS refused the request` | DEBUG | `reason`（`CorsRejection::as_str`：`origin_not_allowed`、`method_not_allowed`、`headers_not_allowed`） |
 | `CSRF refused the request` | DEBUG | `reason`（`CsrfErrorKind::as_str`），由 `ensure_token_values` 与 `ensure_headers_allowed` 记录 |
 | `client IP resolved` | TRACE | `source`：`peer`（直连对端不是可信代理）、`forwarded_for`（可信代理的 `X-Forwarded-For` 给出客户端）、`peer_fallback`（可信代理没有给出可用链） |
@@ -604,7 +664,11 @@ app.wrap(default_headers())
 `tests/cors_rejection_contract.rs`，通过真实 Actix Service/Axum Router 验证响应和回调边界。
 Axum 测试使用 `tower::ServiceExt::oneshot`。双 transport feature 还会运行跨框架
 request ID/security/CORS 契约测试，包括拒绝响应的一致性。限流并发验证共享 burst，额度恢复使用
-governor fake clock，不依赖 sleep。
+governor fake clock，不依赖 sleep。共享模式在 `shared::rate_limit::tier` 的单元测试里用确定性的共享存储替身
+（`ManualClock`）覆盖模式选择、启动回落、两个实例共享一个 burst、`Local` 降级与恢复的日志边沿、`Refuse`
+拒绝、命令错误、key 哈希和指标；`shared-rate-limit-redis` 测试集（`tests/shared_rate_limit_redis.rs`，需要
+Docker）在真实 Redis 上验证两个实例的并发 burst 恰好放行 `burst`、Redis 中没有明文 IP、停掉并重启 Redis
+时各档位的 fallback 与恢复。
 
 ```bash
 bash scripts/test-middleware-features.sh
