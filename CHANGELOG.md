@@ -84,13 +84,9 @@ cutover: stop old instances before the new one migrates. (#139)
     tracing-appender's rolling appender gave them: when the next period's file cannot be opened,
     the output keeps writing the current file, reports it on stderr once per period, retries on
     later writes and prunes nothing until the rotation succeeds.
-  - `validate()` refuses a rotating output whose retention cleanup would delete another file
-    output's files in the same directory, or in one it cannot tell apart without the working
-    directory (an absolute and a relative path, or a different number of leading `..`)
-    (`LoggingConfigError::RetentionDeletesOtherOutput`, naming both), and a file name ending in
-    `.` (`FilePath`). Duplicate file paths are compared
-    after dropping `.` and resolving `..` lexically, so `a.log` and `./a.log` are refused
-    together; `DuplicateFile` names both paths as written (`first`, `second`).
+  - `validate()` allows at most one output of each kind (console, file, log): a second file
+    output is refused with `DuplicateOutput`, like a second console. A file name ending in `.` is
+    refused (`FilePath`).
   - Outputs are cargo features: `fmt` (default: text or JSON to stdout or a rotating file) and
     `log` (forwards each event with its span scope to a `log::Log`; `LogTarget::Logger` for a
     logger handed over, `LogTarget::Installed` for one installed globally, such as `fast_log`).

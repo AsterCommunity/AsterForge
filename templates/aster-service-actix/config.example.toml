@@ -44,7 +44,7 @@ kind = "console"
 # "text" or "json".
 format = "text"
 
-# A file output; relative paths resolve from this file's directory.
+# The file output (at most one); relative paths resolve from this file's directory.
 # [[logging.outputs]]
 # kind = "file"
 # path = "logs/{{project-name}}.log"

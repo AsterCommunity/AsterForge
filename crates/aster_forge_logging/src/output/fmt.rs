@@ -8,7 +8,7 @@ use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
 
 use super::BoxedLayer;
 use crate::config::DEFAULT_RETENTION;
-use crate::config::file_names::RotatedName;
+use crate::output::fmt::file_names::RotatedName;
 use crate::{LogFormat, LoggingConfigError, LoggingInitError, Retention, Rotation};
 use rotating::RotatingFile;
 
@@ -73,6 +73,7 @@ fn layer(format: LogFormat, writer: NonBlocking, ansi: bool) -> BoxedLayer {
 }
 
 mod cleanup;
+mod file_names;
 mod rotating;
 
 #[cfg(test)]

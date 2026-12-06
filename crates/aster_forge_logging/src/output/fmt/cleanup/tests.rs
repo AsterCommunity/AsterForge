@@ -4,7 +4,7 @@ use std::path::Path;
 
 use super::prune;
 use crate::Rotation;
-use crate::config::file_names::RotatedName;
+use crate::output::fmt::file_names::RotatedName;
 use crate::output::fmt::tests::TempDir;
 
 fn daily(file_name: &str) -> RotatedName {

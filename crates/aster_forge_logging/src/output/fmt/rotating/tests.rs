@@ -5,7 +5,7 @@ use std::path::Path;
 
 use super::{RotatingFile, next_boundary, now_seconds, open_append};
 use crate::Rotation;
-use crate::config::file_names::RotatedName;
+use crate::output::fmt::file_names::RotatedName;
 use crate::output::fmt::tests::TempDir;
 
 /// 2020-02-01 10:01:00 UTC, the time tracing-appender's own naming tests use.

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::cleanup::prune;
-use crate::config::file_names::RotatedName;
+use crate::output::fmt::file_names::RotatedName;
 
 /// Opens `path` for appending, creating it, and its directory when missing, as the appender did.
 pub(crate) fn open_append(path: &Path) -> io::Result<File> {

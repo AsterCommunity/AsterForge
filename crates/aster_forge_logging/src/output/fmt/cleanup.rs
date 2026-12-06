@@ -11,7 +11,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::config::file_names::RotatedName;
+use crate::output::fmt::file_names::RotatedName;
 
 /// Keeps `keep` rotated files of `name` in `directory`: the open one, named `open`, and the
 /// newest `keep - 1` others by date; deletes the rest. Only regular files matching the pattern
