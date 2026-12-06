@@ -16,13 +16,14 @@ use tracing_appender::rolling::RollingFileAppender;
 
 use crate::config::file_names::RotatedName;
 
-/// Keeps `keep` rotated files of `name` in `directory`: the open one, whose date key is `open`,
-/// and the newest `keep - 1` others by date; deletes the rest. Only regular files matching the
+/// Keeps `keep` rotated files of `name` in `directory`: the open one, whose date key is one of
+/// `open`, and the newest `keep - 1` others by date; deletes the rest. Every key in `open` is
+/// kept, so when the open file can be one of two, both stay. Only regular files matching the
 /// pattern are candidates; anything else, subdirectories included, is left alone.
 pub(crate) fn prune(
     directory: &Path,
     name: &RotatedName,
-    open: u64,
+    open: &[u64],
     keep: usize,
 ) -> io::Result<()> {
     let mut rotated: Vec<(u64, PathBuf)> = Vec::new();
@@ -33,7 +34,7 @@ pub(crate) fn prune(
         }
         let file_name = entry.file_name();
         if let Some(key) = file_name.to_str().and_then(|text| name.date_key(text))
-            && key != open
+            && !open.contains(&key)
         {
             rotated.push((key, entry.path()));
         }
@@ -55,51 +56,61 @@ pub(crate) fn prune(
 
 /// The appender plus its retention: prunes on the first write at or after each rotation boundary.
 ///
-/// It tracks which file the appender has open the way the appender decides it: the period of the
-/// clock when it opened, replaced only when the clock reaches the next boundary. A clock stepped
-/// back keeps both on the same file until the clock passes that boundary again.
+/// The appender reads the clock itself when it opens and rotates its file, and does not say which
+/// file it opened. So the clock is read here on both sides of the appender's own read: the file
+/// it opened belongs to one of those two periods, and both are kept. A prune runs only when the
+/// appender has certainly rotated (the clock read before its write is past the boundary) and the
+/// file it rotated to exists; when it could not open that file it keeps writing the old one, so
+/// nothing is pruned until the next boundary. A clock stepped back keeps both on the same file
+/// until the clock passes the boundary again.
 pub(crate) struct RetainedAppender {
     appender: RollingFileAppender,
     directory: PathBuf,
     name: RotatedName,
     keep: usize,
-    /// The date key of the file the appender has open.
-    open: u64,
     next_prune: u64,
 }
 
 impl RetainedAppender {
-    /// Wraps an appender that has just opened the current period's file, pruning once now.
+    /// Builds the appender with `build`, which opens the current period's file, and prunes once.
     pub(crate) fn open(
-        appender: RollingFileAppender,
+        build: impl FnOnce() -> io::Result<RollingFileAppender>,
         directory: PathBuf,
         name: RotatedName,
         keep: usize,
     ) -> io::Result<Self> {
-        let now = now_seconds();
-        let open = name.key_at(now);
-        prune(&directory, &name, open, keep)?;
-        let next_prune = next_boundary(now, name.period_seconds());
+        let before = now_seconds();
+        let appender = build()?;
+        let open = [name.key_at(before), name.key_at(now_seconds())];
+        prune(&directory, &name, &open, keep)?;
+        let next_prune = next_boundary(before, name.period_seconds());
         Ok(Self {
             appender,
             directory,
             name,
             keep,
-            open,
             next_prune,
         })
     }
 
-    /// Prunes when `now` (seconds since the epoch) reached the next boundary, where the appender
-    /// has just opened `now`'s file. A failure goes to stderr: the writer cannot log through the
-    /// subscriber it serves.
-    fn after_write(&mut self, now: u64) {
-        if now < self.next_prune {
+    /// Prunes after a write that started at `before` (seconds since the epoch) when that is at or
+    /// past the boundary, so the appender rotated during the write; `after` reads the clock once
+    /// the write is done. A failure goes to stderr: the writer cannot log through the subscriber
+    /// it serves.
+    fn after_write(&mut self, before: u64, after: impl FnOnce() -> u64) {
+        if before < self.next_prune {
             return;
         }
-        self.next_prune = next_boundary(now, self.name.period_seconds());
-        self.open = self.name.key_at(now);
-        if let Err(error) = prune(&self.directory, &self.name, self.open, self.keep) {
+        self.next_prune = next_boundary(before, self.name.period_seconds());
+        let open = [self.name.key_at(before), self.name.key_at(after())];
+        let rotated = open
+            .iter()
+            .any(|key| self.directory.join(self.name.file_name(*key)).is_file());
+        if !rotated {
+            // The appender could not open the new file and still writes the old one.
+            return;
+        }
+        if let Err(error) = prune(&self.directory, &self.name, &open, self.keep) {
             let _ = writeln!(
                 io::stderr(),
                 "aster_forge_logging: removing old log files in `{}` failed: {error}",
@@ -111,9 +122,10 @@ impl RetainedAppender {
 
 impl Write for RetainedAppender {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        // The appender rotates inside this write, so the new file exists before pruning.
+        // Read before the appender reads it, so a boundary seen here is one the appender crossed.
+        let before = now_seconds();
         let written = self.appender.write(bytes)?;
-        self.after_write(now_seconds());
+        self.after_write(before, now_seconds);
         Ok(written)
     }
 
@@ -128,7 +140,7 @@ fn next_boundary(now: u64, period: u64) -> u64 {
 }
 
 /// Seconds since the epoch, read from the system clock exactly as tracing-appender's rolling
-/// reads it, so the boundaries and the open file computed here match the appender's.
+/// reads it, so the boundaries and the open files computed here bracket the appender's.
 #[expect(
     clippy::disallowed_methods,
     reason = "the rotation clock: tracing-appender rotates on the system clock and this must \

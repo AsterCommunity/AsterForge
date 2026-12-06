@@ -109,9 +109,9 @@ retention = 7                      # 保留的滚动文件数，或 "all"；默�
 
 - 整段省略等于 `level = "info"` 加一个 text 控制台输出。
 - `level`、`format`、`rotation` 是枚举，写错的值在解析时就被拒绝；未知键也被拒绝，所以旧形状（顶层的 `format`、`file`、`enable_rotation`、`max_backups`）加载失败而不是被悄悄忽略。
-- `LoggingConfig::validate()` 检查其余规则：至少一个输出；输出的 feature 已编译（错误里写明要开哪个 feature）；控制台和 `log` 输出各最多一个；文件路径不重复（先按字面规范化：去掉 `.`、按字面消掉 `..`，不访问文件系统，所以 `a.log` 和 `./a.log` 是同一个文件）、以 UTF-8 文件名结尾且文件名不以 `.` 结尾；`retention` 只能配合滚动；带清理的滚动输出不能和另一个文件输出同目录且清理模式能匹配到对方的文件（`RetentionDeletesOtherOutput`，错误里写明两个输出）；`targets` 的键是模块路径。
+- `LoggingConfig::validate()` 检查其余规则：至少一个输出；输出的 feature 已编译（错误里写明要开哪个 feature）；控制台和 `log` 输出各最多一个；文件路径不重复（先按字面规范化：去掉 `.`、按字面消掉 `..`，不访问文件系统，所以 `a.log` 和 `./a.log` 是同一个文件）、以 UTF-8 文件名结尾且文件名不以 `.` 结尾；`retention` 只能配合滚动；带清理的滚动输出不能和另一个文件输出同目录且清理模式能匹配到对方的文件（`RetentionDeletesOtherOutput`，错误里写明两个输出）；校验不读工作目录，绝对路径和相对路径、或开头 `..` 层数不同的相对路径无法判断是否同目录，按可能同目录处理；`targets` 的键是模块路径。
 - 产品根配置直接嵌入 `LoggingConfig`，打开 `aster_forge_config` 的 `logging` feature，`load_config` 就在加载时跑这些规则（见 [aster_forge_config](/crates/aster_forge_config/#配置段校验契约)）。
-- 滚动文件名把日期放在主名和扩展名之间：`logs/aster.log` → `logs/aster.2026-12-06.log`（按小时滚动是 `aster.2026-12-06-13.log`，UTC）。清理只删除同一目录下名字恰好是 `<主名>.<日期>.<扩展名>`、且日期按滚动格式能解析的普通文件，保留当前打开的文件（无论日期，时钟回拨到更新的文件之后也不会删它），其余按日期取最新的补满 `retention` 个；`aster.backup.log`、`aster.log.bak`、日期非法的文件、子目录和其他目录都不会动。启动时清理一次，之后每过一个滚动边界后的第一次写入再清理。tracing-appender 自带的清理是关闭的，它按前缀和后缀匹配，会误删邻居文件。
+- 滚动文件名把日期放在主名和扩展名之间：`logs/aster.log` → `logs/aster.2026-12-06.log`（按小时滚动是 `aster.2026-12-06-13.log`，UTC）。清理只删除同一目录下名字恰好是 `<主名>.<日期>.<扩展名>`、且日期按滚动格式能解析的普通文件，保留当前打开的文件（无论日期，时钟回拨到更新的文件之后也不会删它；appender 不告诉调用方它打开了哪个文件，所以在它读时钟的前后各读一次，两次落在不同周期时两个文件都保留；轮转时新文件没建出来说明 appender 还在写旧文件，这一轮不清理），其余按日期取最新的补满 `retention` 个；`aster.backup.log`、`aster.log.bak`、日期非法的文件、子目录和其他目录都不会动。启动时清理一次，之后每过一个滚动边界后的第一次写入再清理。tracing-appender 自带的清理是关闭的，它按前缀和后缀匹配，会误删邻居文件。
 
 ### 过滤和 `RUST_LOG`
 

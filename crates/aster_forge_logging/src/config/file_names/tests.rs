@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{RotatedName, WrittenNames, lexically_normal};
+use super::{RotatedName, WrittenNames, lexically_normal, may_be_same_directory};
 use crate::Rotation;
 
 fn daily(file_name: &str) -> RotatedName {
@@ -114,6 +114,42 @@ fn paths_normalize_lexically() {
             lexically_normal(Path::new(path)),
             Path::new(normal),
             "{path}"
+        );
+    }
+}
+
+/// Directories are one when equal; absolute pairs and relative pairs with the same climb are
+/// otherwise distinct; anything else depends on the working directory, so may be one.
+#[test]
+fn directories_may_be_one_unless_spelled_comparably() {
+    for (left, right) in [
+        ("logs", "logs"),
+        ("", ""),
+        ("/var/log", "/var/log"),
+        ("logs", "/srv/app/logs"),
+        ("", "/srv/app"),
+        ("logs", "../app/logs"),
+        ("../../a", "../b"),
+    ] {
+        assert!(
+            may_be_same_directory(Path::new(left), Path::new(right)),
+            "{left} {right}"
+        );
+        assert!(
+            may_be_same_directory(Path::new(right), Path::new(left)),
+            "{right} {left}"
+        );
+    }
+    for (left, right) in [
+        ("logs", "archive"),
+        ("", "logs"),
+        ("/var/log", "/srv"),
+        ("../a", "../b"),
+        ("../../a", "../../b"),
+    ] {
+        assert!(
+            !may_be_same_directory(Path::new(left), Path::new(right)),
+            "{left} {right}"
         );
     }
 }

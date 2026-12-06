@@ -96,6 +96,25 @@ impl RotatedName {
         self.extension.as_deref()
     }
 
+    /// The file name the appender gives the file whose date key is `key`.
+    pub(crate) fn file_name(&self, key: u64) -> String {
+        let (year, month, day, hour) = (
+            key / 1_000_000,
+            key / 10_000 % 100,
+            key / 100 % 100,
+            key % 100,
+        );
+        let date = if self.hourly {
+            format!("{year:04}-{month:02}-{day:02}-{hour:02}")
+        } else {
+            format!("{year:04}-{month:02}-{day:02}")
+        };
+        match &self.extension {
+            Some(extension) => format!("{}.{date}.{extension}", self.stem),
+            None => format!("{}.{date}", self.stem),
+        }
+    }
+
     /// The seconds in one rotation period (UTC, as the appender rotates).
     pub(crate) fn period_seconds(&self) -> u64 {
         if self.hourly { 3_600 } else { 86_400 }
@@ -186,6 +205,51 @@ fn days_in_month(year: u64, month: u64) -> u64 {
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
+    }
+}
+
+/// Whether two lexically normal directories may be one directory. Equal ones are. Two absolute
+/// ones, or two relative ones climbing the same number of leading `..`, are one only when equal.
+/// Otherwise (an absolute and a relative one, relative ones climbing differently, or a Windows
+/// path with only a drive or only a root) the working directory decides, which validation does
+/// not read, so they may be.
+pub(crate) fn may_be_same_directory(left: &Path, right: &Path) -> bool {
+    left == right
+        || match (Anchor::of(left), Anchor::of(right)) {
+            (Anchor::Absolute, Anchor::Absolute) => false,
+            (Anchor::Relative { climbs: left }, Anchor::Relative { climbs: right }) => {
+                left != right
+            }
+            _ => true,
+        }
+}
+
+/// Where a lexically normal path starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Anchor {
+    /// At a root, independent of the working directory.
+    Absolute,
+    /// At the working directory, after climbing `climbs` leading `..`.
+    Relative { climbs: usize },
+    /// A Windows path with a drive but no root, or a root but no drive.
+    Partial,
+}
+
+impl Anchor {
+    fn of(path: &Path) -> Self {
+        if path.is_absolute() {
+            Self::Absolute
+        } else if path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_)))
+        {
+            Self::Partial
+        } else {
+            Self::Relative {
+                climbs: path
+                    .components()
+                    .take_while(|component| *component == Component::ParentDir)
+                    .count(),
+            }
+        }
     }
 }
 

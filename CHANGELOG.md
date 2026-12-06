@@ -82,8 +82,10 @@ cutover: stop old instances before the new one migrates. (#139)
     steps back behind newer files; tracing-appender's own pruning, which also matched neighbours
     such as `aster.backup.log`, is off.
   - `validate()` refuses a rotating output whose retention cleanup would delete another file
-    output's files in the same directory (`LoggingConfigError::RetentionDeletesOtherOutput`,
-    naming both), and a file name ending in `.` (`FilePath`). Duplicate file paths are compared
+    output's files in the same directory, or in one it cannot tell apart without the working
+    directory (an absolute and a relative path, or a different number of leading `..`)
+    (`LoggingConfigError::RetentionDeletesOtherOutput`, naming both), and a file name ending in
+    `.` (`FilePath`). Duplicate file paths are compared
     after dropping `.` and resolving `..` lexically, so `a.log` and `./a.log` are refused
     together; `DuplicateFile` names both paths as written (`first`, `second`).
   - Outputs are cargo features: `fmt` (default: text or JSON to stdout or a rotating file) and

@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-use super::{next_boundary, prune};
+use tracing_appender::rolling::RollingFileAppender;
+
+use super::{RetainedAppender, next_boundary, prune};
 use crate::Rotation;
 use crate::config::file_names::RotatedName;
 use crate::output::fmt::tests::TempDir;
@@ -53,7 +55,7 @@ fn prune_keeps_the_newest_and_never_touches_neighbours() {
 
     // The open file is 2026-12-05: it and the newest other one stay.
     let open = 2_026_120_500;
-    prune(&logs, &daily("aster.log"), open, 2).expect("prune");
+    prune(&logs, &daily("aster.log"), &[open], 2).expect("prune");
 
     assert_eq!(
         names(&logs),
@@ -71,9 +73,9 @@ fn prune_keeps_the_newest_and_never_touches_neighbours() {
     assert_eq!(names(&elsewhere), ["aster.2020-01-01.log"]);
 
     // At or under the count nothing changes.
-    prune(&logs, &daily("aster.log"), open, 2).expect("prune again");
+    prune(&logs, &daily("aster.log"), &[open], 2).expect("prune again");
     assert_eq!(names(&logs).len(), 7);
-    prune(&logs, &daily("aster.log"), open, 1).expect("prune to one");
+    prune(&logs, &daily("aster.log"), &[open], 1).expect("prune to one");
     assert!(!logs.join("aster.2026-12-04.log").exists());
     assert!(logs.join("aster.2026-12-05.log").exists());
 }
@@ -88,14 +90,8 @@ fn boundaries_are_period_multiples() {
     assert_eq!(next_boundary(u64::MAX, 3_600), u64::MAX);
 }
 
-/// `aster.<date>.log` for a daily date key.
-fn daily_file(key: u64) -> String {
-    let (year, month, day) = (key / 1_000_000, key / 10_000 % 100, key / 100 % 100);
-    format!("aster.{year:04}-{month:02}-{day:02}.log")
-}
-
-/// The key of the file open at a time is the UTC date (and hour) the appender names it by, and
-/// reads back through `date_key`.
+/// The key of the file open at a time is the UTC date (and hour) the appender names it by; its
+/// file name reads back through `date_key`.
 #[test]
 fn the_open_key_is_the_utc_period() {
     let (daily, hourly) = (
@@ -115,12 +111,20 @@ fn the_open_key_is_the_utc_period() {
         assert_eq!(daily.key_at(seconds), day_key, "{seconds}");
         assert_eq!(hourly.key_at(seconds), hour_key, "{seconds}");
     }
+    assert_eq!(daily.file_name(2_026_120_600), "aster.2026-12-06.log");
+    assert_eq!(hourly.file_name(2_026_120_609), "aster.2026-12-06-09.log");
+    assert_eq!(
+        RotatedName::new("aster", Rotation::Daily)
+            .expect("daily rotates")
+            .file_name(2_026_120_600),
+        "aster.2026-12-06"
+    );
     // Every day from 1970 to past 2400 reads back to its own key, one day after the other.
     let mut previous = 0;
     for day in 0..160_000_u64 {
         let key = daily.key_at(day * 86_400 + 43_200);
         assert!(key > previous, "{day}");
-        assert_eq!(daily.date_key(&daily_file(key)), Some(key), "{day}");
+        assert_eq!(daily.date_key(&daily.file_name(key)), Some(key), "{day}");
         previous = key;
     }
 }
@@ -135,17 +139,52 @@ fn prune_never_deletes_the_open_file() {
     }
     let open = 2_020_010_100;
 
-    prune(temp.path(), &daily("aster.log"), open, 2).expect("prune to two");
+    prune(temp.path(), &daily("aster.log"), &[open], 2).expect("prune to two");
     assert_eq!(
         names(temp.path()),
         ["aster.2020-01-01.log", "aster.2020-01-05.log"]
     );
-    prune(temp.path(), &daily("aster.log"), open, 1).expect("prune to one");
+    prune(temp.path(), &daily("aster.log"), &[open], 1).expect("prune to one");
     assert_eq!(names(temp.path()), ["aster.2020-01-01.log"]);
 
+    // When the open file can be one of two (a boundary between two clock reads), both stay.
+    for day in ["2020-01-02", "2020-01-03"] {
+        std::fs::write(temp.path().join(format!("aster.{day}.log")), "x").expect("rotated");
+    }
+    prune(
+        temp.path(),
+        &daily("aster.log"),
+        &[2_020_010_200, 2_020_010_300],
+        1,
+    )
+    .expect("prune with two candidates");
+    assert_eq!(
+        names(temp.path()),
+        ["aster.2020-01-02.log", "aster.2020-01-03.log"]
+    );
+
     // An open file that does not exist yet still takes its place in the count.
-    prune(temp.path(), &daily("aster.log"), 2_020_010_200, 1).expect("prune before creation");
+    prune(temp.path(), &daily("aster.log"), &[2_020_010_400], 1).expect("prune before creation");
     assert_eq!(names(temp.path()), Vec::<String>::new());
+}
+
+fn daily_appender(directory: &Path) -> std::io::Result<RollingFileAppender> {
+    tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("aster")
+        .filename_suffix("log")
+        .build(directory)
+        .map_err(std::io::Error::other)
+}
+
+/// The one dated file in `directory` not in `known`: the one the appender opened.
+fn opened(directory: &Path, known: &[&str]) -> u64 {
+    let mut opened = names(directory)
+        .into_iter()
+        .filter(|name| !known.contains(&name.as_str()));
+    let name = opened.next().expect("the appender opened a file");
+    assert_eq!(opened.next(), None);
+    daily("aster.log").date_key(&name).expect("a dated name")
 }
 
 /// Files dated after the clock (left by a clock that ran ahead) do not push out the file the
@@ -156,56 +195,98 @@ fn the_appender_keeps_its_open_file_behind_later_dated_files() {
     for day in ["2099-01-01", "2099-01-02"] {
         std::fs::write(temp.path().join(format!("aster.{day}.log")), "x").expect("rotated");
     }
-    let appender = tracing_appender::rolling::Builder::new()
-        .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("aster")
-        .filename_suffix("log")
-        .build(temp.path())
-        .expect("appender");
-    let retained =
-        super::RetainedAppender::open(appender, temp.path().to_path_buf(), daily("aster.log"), 1)
-            .expect("open");
-    assert_eq!(names(temp.path()), [daily_file(retained.open)]);
+    RetainedAppender::open(
+        || daily_appender(temp.path()),
+        temp.path().to_path_buf(),
+        daily("aster.log"),
+        1,
+    )
+    .expect("open");
+    let today = opened(temp.path(), &[]);
+    assert!(today < 2_099_010_100);
 }
 
-/// Opening prunes once; afterwards a write prunes only at or after the next boundary, where the
-/// appender has moved to the next file.
+/// A build failure is returned and prunes nothing.
 #[test]
-fn the_appender_prunes_on_open_and_at_each_boundary() {
+fn a_failed_build_prunes_nothing() {
+    let temp = TempDir::new("cleanup-build-failure");
+    for day in ["2020-01-01", "2020-01-02"] {
+        std::fs::write(temp.path().join(format!("aster.{day}.log")), "x").expect("rotated");
+    }
+    let error = RetainedAppender::open(
+        || Err(std::io::Error::other("refused")),
+        temp.path().to_path_buf(),
+        daily("aster.log"),
+        1,
+    )
+    .err()
+    .expect("the build error");
+    assert_eq!(error.to_string(), "refused");
+    assert_eq!(names(temp.path()).len(), 2);
+}
+
+/// Opening prunes once; afterwards a write prunes only when the clock read before it is at or
+/// past the boundary and the file the appender rotated to exists. When the appender could not
+/// open that file it keeps writing the old one, so nothing is pruned.
+#[test]
+fn the_appender_prunes_on_open_and_after_each_confirmed_rotation() {
     let temp = TempDir::new("cleanup-appender");
     for day in ["2020-01-01", "2020-01-02", "2020-01-03"] {
         std::fs::write(temp.path().join(format!("aster.{day}.log")), "x").expect("rotated");
     }
-    let appender = tracing_appender::rolling::Builder::new()
-        .rotation(tracing_appender::rolling::Rotation::DAILY)
-        .filename_prefix("aster")
-        .filename_suffix("log")
-        .build(temp.path())
-        .expect("appender");
-    let mut retained =
-        super::RetainedAppender::open(appender, temp.path().to_path_buf(), daily("aster.log"), 2)
-            .expect("open");
-    // The file the appender opened, which the retention tracks, and the newest old one.
-    let today = retained.open;
-    assert_eq!(
-        names(temp.path()),
-        ["aster.2020-01-03.log".to_owned(), daily_file(today)]
-    );
+    let mut retained = RetainedAppender::open(
+        || daily_appender(temp.path()),
+        temp.path().to_path_buf(),
+        daily("aster.log"),
+        2,
+    )
+    .expect("open");
+    // The file the appender opened and the newest old one.
+    let today = opened(temp.path(), &["aster.2020-01-03.log"]);
+    let today_file = daily("aster.log").file_name(today);
 
     std::fs::write(temp.path().join("aster.2020-01-04.log"), "x").expect("rotated");
     let boundary = retained.next_prune;
-    retained.after_write(boundary - 1);
+    retained.after_write(boundary - 1, || unreachable!("no rotation, no second read"));
     assert_eq!(names(temp.path()).len(), 3);
-    assert_eq!(retained.open, today);
 
-    // At the boundary the appender opens the next period's file; stand it in.
-    let tomorrow = daily("aster.log").key_at(boundary);
-    std::fs::write(temp.path().join(daily_file(tomorrow)), "x").expect("next file");
-    retained.after_write(boundary);
-    assert_eq!(retained.open, tomorrow);
-    assert_eq!(
-        names(temp.path()),
-        [daily_file(today), daily_file(tomorrow)]
-    );
+    // The appender rotated, but the next file is not there: it could not open it.
+    retained.after_write(boundary, || boundary);
+    assert_eq!(names(temp.path()).len(), 3, "{:?}", names(temp.path()));
     assert_eq!(retained.next_prune, boundary + 86_400);
+
+    // At the following boundary the appender opens the next period's file; stand it in.
+    let next = boundary + 86_400;
+    let next_file = daily("aster.log").file_name(daily("aster.log").key_at(next));
+    std::fs::write(temp.path().join(&next_file), "x").expect("next file");
+    retained.after_write(next, || next);
+    assert_eq!(names(temp.path()), [today_file, next_file]);
+    assert_eq!(retained.next_prune, next + 86_400);
+}
+
+/// When a boundary passes between the clock reads around a rotation, the files of both periods
+/// stay: either can be the one the appender opened.
+#[test]
+fn a_boundary_between_the_clock_reads_keeps_both_candidates() {
+    let temp = TempDir::new("cleanup-bracket");
+    let mut retained = RetainedAppender::open(
+        || daily_appender(temp.path()),
+        temp.path().to_path_buf(),
+        daily("aster.log"),
+        1,
+    )
+    .expect("open");
+    let today = opened(temp.path(), &[]);
+    let boundary = retained.next_prune;
+    let name = daily("aster.log");
+    let (first, second) = (
+        name.file_name(name.key_at(boundary)),
+        name.file_name(name.key_at(boundary + 86_400)),
+    );
+    for file in [&first, &second] {
+        std::fs::write(temp.path().join(file), "x").expect("candidate");
+    }
+    retained.after_write(boundary, || boundary + 86_400);
+    assert!(!names(temp.path()).contains(&name.file_name(today)));
+    assert_eq!(names(temp.path()), [first, second]);
 }

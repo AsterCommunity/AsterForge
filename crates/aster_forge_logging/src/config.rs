@@ -9,7 +9,7 @@ use crate::LevelFilter;
 pub(crate) mod file_names;
 mod retention;
 
-use file_names::{WrittenNames, lexically_normal};
+use file_names::{WrittenNames, lexically_normal, may_be_same_directory};
 pub use retention::Retention;
 
 /// What a rotating file output keeps when it states no retention: the newest 5 files.
@@ -208,12 +208,16 @@ pub enum LoggingConfigError {
         path: PathBuf,
     },
     /// A rotating file output whose retention would delete another file output's files: both
-    /// write to the same directory, and the other's file names match the
-    /// `<stem>.<date>.<ext>` pattern the retention cleanup deletes by.
+    /// write to the same directory, or to directories validation cannot tell apart without the
+    /// working directory (an absolute and a relative path, or relative paths climbing a
+    /// different number of `..`), and the other's file names match the `<stem>.<date>.<ext>`
+    /// pattern the retention cleanup deletes by.
     #[error(
         "logging file output `{}` deletes old rotated files named like its own, and that \
-         pattern matches the files of output `{}` in the same directory; give one of them a \
-         different file name or directory, or set retention = \"all\" on `{}`",
+         pattern matches the files of output `{}`, which writes to the same directory or may \
+         (paths are compared as written, without the working directory); give one of them a \
+         different file name, write both directories the same way, or set retention = \"all\" \
+         on `{}`",
         path.display(),
         other.display(),
         path.display()
@@ -321,7 +325,7 @@ struct FileOutput<'config> {
 }
 
 /// Refuses an output whose retention cleanup would delete another output's files in the same
-/// directory.
+/// directory, or in one that may be the same (see [`may_be_same_directory`]).
 fn refuse_retention_overlap(files: &[FileOutput<'_>]) -> Result<(), LoggingConfigError> {
     for (index, pruning) in files.iter().enumerate() {
         let WrittenNames::Rotated(pattern) = &pruning.names else {
@@ -332,7 +336,7 @@ fn refuse_retention_overlap(files: &[FileOutput<'_>]) -> Result<(), LoggingConfi
         }
         let victim = files.iter().enumerate().find(|(other_index, other)| {
             *other_index != index
-                && other.directory == pruning.directory
+                && may_be_same_directory(&other.directory, &pruning.directory)
                 && pattern.matches_files_of(&other.names)
         });
         if let Some((_, other)) = victim {

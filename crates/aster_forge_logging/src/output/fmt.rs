@@ -64,14 +64,12 @@ pub(crate) fn file(
         Some(extension) => builder.filename_suffix(extension),
         None => builder,
     };
-    let appender = builder
-        .build(directory)
-        .map_err(|init| error(std::io::Error::other(init)))?;
+    let build = move || builder.build(directory).map_err(std::io::Error::other);
     let (writer, guard) = match retention.unwrap_or(DEFAULT_RETENTION) {
-        Retention::All => tracing_appender::non_blocking(appender),
+        Retention::All => tracing_appender::non_blocking(build().map_err(error)?),
         Retention::Files(files) => {
             let keep = usize::try_from(files.get()).unwrap_or(usize::MAX);
-            let retained = RetainedAppender::open(appender, directory.to_path_buf(), name, keep)
+            let retained = RetainedAppender::open(build, directory.to_path_buf(), name, keep)
                 .map_err(error)?;
             tracing_appender::non_blocking(retained)
         }

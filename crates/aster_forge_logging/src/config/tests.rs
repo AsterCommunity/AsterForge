@@ -308,6 +308,20 @@ fn retention_never_reaches_another_outputs_files() {
             file("logs/aster.log", Rotation::Daily, None),
             file("logs/x/../aster.2020-01-01.log", Rotation::Never, None),
         ),
+        // Directories that are one when the working directory is /srv/app, which validation
+        // does not read: absolute against relative, and a different number of leading `..`.
+        (
+            file("logs/aster.log", Rotation::Daily, None),
+            file("/srv/app/logs/aster.2020-01-01.log", Rotation::Never, None),
+        ),
+        (
+            file("/srv/app/logs/aster.log", Rotation::Daily, Some(files(2))),
+            file("logs/aster.2020-01-01.log", Rotation::Never, None),
+        ),
+        (
+            file("logs/aster.log", Rotation::Daily, None),
+            file("../app/logs/aster.2020-01-01.log", Rotation::Never, None),
+        ),
     ];
     let path_of = |output: &OutputConfig| match output {
         OutputConfig::File { path, .. } => path.clone(),
@@ -334,12 +348,19 @@ fn retention_never_reaches_another_outputs_files() {
             assert!(
                 message.contains(&format!("`{}`", pruning.display()))
                     && message.contains(&format!("`{}`", other.display()))
+                    && message.contains("write both directories the same way")
                     && message.contains("retention = \"all\""),
                 "{message}"
             );
         }
     }
+}
 
+/// Outputs retention cannot reach pass: neighbours that are not dated names, other directories
+/// validation can tell apart, retention "all", and names that cannot meet.
+#[cfg(feature = "fmt")]
+#[test]
+fn retention_leaves_distinct_outputs_alone() {
     let allowed = [
         // Neighbours that share the stem and extension but are not dated names.
         vec![
@@ -348,10 +369,23 @@ fn retention_never_reaches_another_outputs_files() {
             file("logs/aster.log.bak", Rotation::Never, None),
             file("logs/aster.2020-13-01.log", Rotation::Never, None),
         ],
-        // The same dated name in another directory.
+        // The same dated name in another directory, spelled so validation can tell.
         vec![
             file("logs/aster.log", Rotation::Daily, None),
             file("archive/aster.2020-01-01.log", Rotation::Never, None),
+        ],
+        vec![
+            file("/var/log/aster.log", Rotation::Daily, None),
+            file("/srv/aster.2020-01-01.log", Rotation::Never, None),
+        ],
+        vec![
+            file("../a/aster.log", Rotation::Daily, None),
+            file("../b/aster.2020-01-01.log", Rotation::Never, None),
+        ],
+        // Absolute and relative are fine when the names cannot meet.
+        vec![
+            file("logs/aster.log", Rotation::Daily, None),
+            file("/srv/app/logs/audit.log", Rotation::Never, None),
         ],
         // Retention "all" deletes nothing.
         vec![
