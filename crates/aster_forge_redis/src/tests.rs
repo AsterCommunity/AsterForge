@@ -1,4 +1,4 @@
-use super::{RedisClientError, RedisEndpoint, TLS_COMPILED, client, tls_scheme};
+use super::{RedisClientError, RedisDriverError, RedisEndpoint, TLS_COMPILED, client, tls_scheme};
 
 fn url(value: &str) -> RedisEndpoint {
     RedisEndpoint::Url(value.to_owned())
@@ -141,6 +141,7 @@ fn tls_schemes_are_recognized_exactly() {
 
 #[test]
 fn errors_and_debug_never_show_the_url_or_credentials() {
+    use std::error::Error as _;
     let credentials = RedisEndpoint::Credentials {
         base_url: "redis://user@cache.example:6379".into(),
         username: Some("app".into()),
@@ -151,10 +152,21 @@ fn errors_and_debug_never_show_the_url_or_credentials() {
         matches!(error, RedisClientError::InvalidEndpoint(_)),
         "{error:?}"
     );
-    let message = error.to_string();
+    assert_eq!(error.to_string(), "invalid Redis endpoint");
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<aster_forge_utils::UtilsError>())
+        .expect("the utils refusal is the source");
     assert!(
-        !message.contains("hunter2") && !message.contains("cache.example"),
-        "{message}"
+        source
+            .to_string()
+            .contains("must not already include userinfo"),
+        "{source}"
+    );
+    let text = format!("{error} {error:?} {source}");
+    assert!(
+        !text.contains("hunter2") && !text.contains("cache.example"),
+        "{text}"
     );
     for endpoint in [url("redis://app:hunter2@cache.example"), credentials] {
         let debug = format!("{endpoint:?}");
@@ -169,4 +181,68 @@ fn errors_and_debug_never_show_the_url_or_credentials() {
         "{error:?}"
     );
     assert_eq!(error.to_string(), "invalid Redis connection URL");
+}
+
+/// redis-rs quotes a rejected URL value in its own text; `InvalidUrl` keeps it behind
+/// [`RedisDriverError`], whose text is only the kind.
+#[test]
+fn a_rejected_url_value_stays_out_of_the_error_chain() {
+    use std::error::Error as _;
+    let error = client(&url(
+        "redis://app:hunter2@cache.example:6379/0?protocol=hunter2",
+    ))
+    .expect_err("an invalid protocol version");
+    let RedisClientError::InvalidUrl(driver) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(driver.redis_error().to_string().contains("hunter2"));
+    let source = error
+        .source()
+        .and_then(|source| source.downcast_ref::<RedisDriverError>())
+        .expect("the driver error is the source");
+    assert_eq!(source.kind(), redis::ErrorKind::InvalidClientConfig);
+    assert!(source.source().is_none(), "the chain ends at the wrapper");
+    let text = format!("{error} {error:?} {source}");
+    assert!(
+        !text.contains("hunter2") && !text.contains("cache.example"),
+        "{text}"
+    );
+}
+
+/// A refused first connection is `Connect` with an unavailability the caller can check.
+#[tokio::test]
+async fn a_refused_connection_is_connect_and_unavailable() {
+    use std::error::Error as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    drop(listener);
+    let client = client(&RedisEndpoint::Credentials {
+        base_url: format!("redis://127.0.0.1:{port}/0"),
+        username: None,
+        password: Some("hunter2".into()),
+    })
+    .expect("client");
+    let policy = super::RedisConnectionPolicy {
+        response_timeout: std::time::Duration::from_millis(200),
+        connection_timeout: std::time::Duration::from_millis(200),
+        reconnect_min_delay: std::time::Duration::from_millis(1),
+        reconnect_max_delay: std::time::Duration::from_millis(1),
+        reconnect_retries: 0,
+    };
+    let Err(error) = super::connection_manager(client, policy).await else {
+        panic!("nothing listens on port {port}");
+    };
+    let RedisClientError::Connect(driver) = &error else {
+        panic!("{error:?}");
+    };
+    assert!(driver.is_unavailable(), "{driver:?}");
+    assert!(
+        error
+            .source()
+            .and_then(|source| source.downcast_ref::<RedisDriverError>())
+            .is_some_and(RedisDriverError::is_unavailable)
+    );
+    assert!(!format!("{error} {error:?}").contains("hunter2"));
 }

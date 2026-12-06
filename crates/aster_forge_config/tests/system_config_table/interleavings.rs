@@ -10,14 +10,12 @@ use aster_forge_config::{
     ConfigDefinition, ConfigRegistry, ConfigSensitivity, ConfigSource, SeedReport,
     SystemConfigStore, SystemConfigStoreConfig, SystemConfigUpsert,
 };
+use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db::transaction::with_transaction;
-use sea_orm::DatabaseBackend;
 
 use super::common::{Backend, TestDatabase};
-use super::{
-    COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, expect_blocked, migrated, session_id, upsert,
-};
+use super::{COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, migrated, upsert};
 
 /// Row-lock interleavings, run on `PostgreSQL` and `MySQL` only. `SQLite` has no row locks:
 /// Forge's write transactions begin `IMMEDIATE`, so an operation holds the database writer lock
@@ -66,19 +64,18 @@ where
     BF::Output: Send + std::fmt::Debug + 'static,
 {
     use aster_forge_db::interleave::Scenario;
-    let backend = database_backend(database);
-    let session = session_id(backend, contender)
+    let session = Session::of(contender)
         .await
+        .expect("session")
         .expect("a server session to observe");
     let scenario = Scenario::new();
     let after_lock = scenario.arm(point).expect("arm");
     let task = scenario.spawn("operation", operation());
     let paused = after_lock.reached().await.expect("the operation locked");
     let mut concurrent = tokio::spawn(concurrent());
-    expect_blocked(
+    wait_for_lock_waiter(
         &database.db,
-        backend,
-        session,
+        &[session],
         &mut concurrent,
         "the concurrent write did not wait for the locked row",
     )
@@ -90,16 +87,6 @@ where
         .expect("the concurrent write should finish")
         .expect("concurrent task");
     (operation, concurrent)
-}
-
-fn database_backend(database: &TestDatabase) -> Backend {
-    match database.backend() {
-        #[cfg(feature = "database-container-tests")]
-        DatabaseBackend::Postgres => Backend::Postgres,
-        #[cfg(feature = "database-container-tests")]
-        DatabaseBackend::MySql => Backend::MySql,
-        _ => Backend::Sqlite,
-    }
 }
 
 /// An upsert that clears sensitivity (`NotSensitive`) decides on the locked row: a concurrent

@@ -11,23 +11,26 @@ use crate::{
     EventSubscriptionUpdate, supervise_event_subscription,
 };
 
-/// Redis event transport errors returned while creating a publisher.
+/// Redis event transport errors. `Display` is fixed text; a Redis failure is a
+/// [`RedisDriverError`](aster_forge_redis::RedisDriverError) source that prints only its kind
+/// and code, and whose [`is_unavailable`](aster_forge_redis::RedisDriverError::is_unavailable)
+/// says whether Redis was unreachable.
 #[derive(Debug, thiserror::Error)]
 pub enum RedisEventBusError {
     /// The Redis client could not be created from the configured endpoint: an invalid URL or
     /// credentials, or a TLS endpoint without a Redis TLS backend
     /// ([`aster_forge_redis::RedisClientError::Tls`]).
-    #[error("open Redis event endpoint: {0}")]
+    #[error("the Redis event endpoint could not be opened")]
     Open(#[source] aster_forge_redis::RedisClientError),
     /// A configured event topic is empty.
     #[error("event topic must not be empty")]
     EmptyTopic,
-    /// Publishing failed.
-    #[error("publish event payload: {0}")]
-    Publish(String),
-    /// Opening a subscription failed.
-    #[error("subscribe to event topic: {0}")]
-    Subscribe(String),
+    /// Publishing failed: no connection, or Redis refused `PUBLISH`.
+    #[error("publishing the event payload failed")]
+    Publish(#[source] aster_forge_redis::RedisDriverError),
+    /// Opening a subscription failed: no Pub/Sub connection, or Redis refused `SUBSCRIBE`.
+    #[error("subscribing to the event topic failed")]
+    Subscribe(#[source] aster_forge_redis::RedisDriverError),
     /// An active subscription ended unexpectedly.
     #[error("event subscription stream ended")]
     StreamEnded,
@@ -149,11 +152,11 @@ impl RedisEventBus {
             .client
             .get_multiplexed_async_connection()
             .await
-            .map_err(|error| RedisEventBusError::Publish(error.to_string()))?;
+            .map_err(|error| RedisEventBusError::Publish(error.into()))?;
         let _: usize = connection
             .publish(&self.topic, payload.into())
             .await
-            .map_err(|error| RedisEventBusError::Publish(error.to_string()))?;
+            .map_err(|error| RedisEventBusError::Publish(error.into()))?;
         Ok(())
     }
 
@@ -168,11 +171,11 @@ impl RedisEventBus {
             .client
             .get_async_pubsub()
             .await
-            .map_err(|error| RedisEventBusError::Subscribe(error.to_string()))?;
+            .map_err(|error| RedisEventBusError::Subscribe(error.into()))?;
         pubsub
             .subscribe(&self.topic)
             .await
-            .map_err(|error| RedisEventBusError::Subscribe(error.to_string()))?;
+            .map_err(|error| RedisEventBusError::Subscribe(error.into()))?;
         Ok(RedisEventSubscription { pubsub })
     }
 
@@ -256,78 +259,4 @@ impl EventSubscriptionSource for RedisEventBus {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{RedisEventBus, RedisEventBusError};
-
-    /// The TLS backend is the product's choice on `aster_forge_redis`; without one, a `rediss://`
-    /// bus fails at construction with the shared error naming the features. Which branch runs
-    /// depends on the build (no backend in this crate's own sets, one in workspace builds).
-    #[test]
-    fn a_tls_endpoint_needs_the_products_redis_tls_backend() {
-        let endpoint = "rediss://cache.example:6380";
-        let result = RedisEventBus::from_url(endpoint, "aster.events");
-        match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())) {
-            Ok(_) => {
-                result.expect("a TLS backend is compiled in");
-            }
-            Err(aster_forge_redis::RedisClientError::Tls(missing)) => {
-                let Err(error) = result else {
-                    panic!("rediss:// without a TLS backend must be refused");
-                };
-                assert!(
-                    matches!(
-                        &error,
-                        RedisEventBusError::Open(aster_forge_redis::RedisClientError::Tls(found))
-                            if *found == missing
-                    ),
-                    "{error:?}"
-                );
-                assert_eq!(missing.krate, "aster_forge_redis");
-            }
-            Err(other) => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn rejects_empty_topics() {
-        assert!(matches!(
-            RedisEventBus::from_url("redis://127.0.0.1", "  "),
-            Err(RedisEventBusError::EmptyTopic)
-        ));
-    }
-
-    #[test]
-    fn credentialed_bus_accepts_reserved_password_characters() {
-        let bus = RedisEventBus::from_credentials(
-            "redis://cache.example:6379/2?protocol=resp3",
-            None,
-            Some("#[]{}^+=*@:/?%\u{5bc6}\u{7801}"),
-            "aster.events",
-        )
-        .unwrap();
-
-        assert_eq!(bus.topic(), "aster.events");
-    }
-
-    #[test]
-    fn credentialed_bus_rejects_conflicting_userinfo_without_secret_leak() {
-        let raw_password = "raw#event-secret";
-        let result = RedisEventBus::from_credentials(
-            "redis://existing@cache.example:6379/0",
-            Some("replacement"),
-            Some(raw_password),
-            "aster.events",
-        );
-        let Err(error) = result else {
-            panic!("conflicting Redis credentials should be rejected");
-        };
-
-        assert!(matches!(error, RedisEventBusError::Open(_)));
-        assert!(
-            error
-                .to_string()
-                .contains("must not already include userinfo")
-        );
-        assert!(!error.to_string().contains(raw_password));
-    }
-}
+mod tests;

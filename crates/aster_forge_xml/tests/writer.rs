@@ -2,7 +2,7 @@
 use std::io::{self, Write};
 
 use aster_forge_xml::{
-    BorrowedDocument, Error, ValidatedXml, XmlSafetyError, XmlStreamWriter, XmlWriteAttribute,
+    BorrowedDocument, ValidatedXml, XmlError, XmlSafetyError, XmlStreamWriter, XmlWriteAttribute,
     XmlWriteOptions,
 };
 
@@ -14,8 +14,8 @@ fn finish(writer: XmlStreamWriter<Vec<u8>>) -> Vec<u8> {
     clippy::needless_pass_by_value,
     reason = "The assertion helper intentionally accepts temporary writer Results directly."
 )]
-fn assert_invalid_data(result: Result<(), Error>) {
-    assert!(matches!(result, Err(Error::InvalidData(_))));
+fn assert_invalid_data(result: Result<(), XmlError>) {
+    assert!(matches!(result, Err(XmlError::InvalidData(_))));
 }
 
 #[test]
@@ -206,10 +206,10 @@ fn rejects_duplicate_attributes_and_mismatched_writer_lifecycle() {
         ],
     ));
     writer.start("root").expect("root");
-    assert!(matches!(writer.finish(), Err(Error::InvalidData(_))));
+    assert!(matches!(writer.finish(), Err(XmlError::InvalidData(_))));
 
     let writer = XmlStreamWriter::new(Vec::new()).expect("writer");
-    assert!(matches!(writer.finish(), Err(Error::InvalidData(_))));
+    assert!(matches!(writer.finish(), Err(XmlError::InvalidData(_))));
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn enforces_exact_depth_attribute_and_output_boundaries() {
     writer.start("child").expect("depth two");
     assert!(matches!(
         writer.start("too-deep"),
-        Err(Error::Safety(XmlSafetyError::TooDeep))
+        Err(XmlError::Safety(XmlSafetyError::TooDeep))
     ));
     writer.end_element().expect("child end");
     writer.end_element().expect("root end");
@@ -267,7 +267,7 @@ fn enforces_exact_depth_attribute_and_output_boundaries() {
     let mut writer = XmlStreamWriter::with_options(Vec::new(), options).expect("writer");
     assert!(matches!(
         writer.empty_element("root", [("a", "1"), ("b", "2"), ("c", "3")]),
-        Err(Error::Safety(XmlSafetyError::TooManyAttributes))
+        Err(XmlError::Safety(XmlSafetyError::TooManyAttributes))
     ));
 
     let exact = b"<root>123</root>";
@@ -284,7 +284,7 @@ fn enforces_exact_depth_attribute_and_output_boundaries() {
     writer.text("123").expect("text");
     assert!(matches!(
         writer.end_element(),
-        Err(Error::Safety(XmlSafetyError::OutputTooLarge))
+        Err(XmlError::Safety(XmlSafetyError::OutputTooLarge))
     ));
 }
 
@@ -317,7 +317,7 @@ fn embedded_subtree_obeys_writer_depth_and_attribute_limits() {
     writer.start("root").expect("root");
     assert!(matches!(
         writer.validated_subtree(&deep),
-        Err(Error::Safety(XmlSafetyError::TooDeep))
+        Err(XmlError::Safety(XmlSafetyError::TooDeep))
     ));
 
     let attributed = ValidatedXml::new(b"<a x='1' y='2'/>".to_vec()).expect("subtree");
@@ -326,7 +326,7 @@ fn embedded_subtree_obeys_writer_depth_and_attribute_limits() {
     writer.start("root").expect("root");
     assert!(matches!(
         writer.validated_subtree(&attributed),
-        Err(Error::Safety(XmlSafetyError::TooManyAttributes))
+        Err(XmlError::Safety(XmlSafetyError::TooManyAttributes))
     ));
 }
 
@@ -358,11 +358,11 @@ impl Write for FlushFails {
 #[test]
 fn preserves_underlying_io_failures() {
     let mut writer = XmlStreamWriter::new(AlwaysFails).expect("writer construction");
-    assert!(matches!(writer.empty("root"), Err(Error::Io(_))));
+    assert!(matches!(writer.empty("root"), Err(XmlError::Io(_))));
 
     let mut writer = XmlStreamWriter::new(FlushFails(Vec::new())).expect("writer");
     writer.empty("root").expect("root");
-    assert!(matches!(writer.finish(), Err(Error::Io(_))));
+    assert!(matches!(writer.finish(), Err(XmlError::Io(_))));
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn validated_subtree_counts_namespace_declarations_as_attributes() {
     writer.start("root").unwrap();
     assert!(matches!(
         writer.validated_subtree(&subtree),
-        Err(Error::Safety(XmlSafetyError::TooManyAttributes))
+        Err(XmlError::Safety(XmlSafetyError::TooManyAttributes))
     ));
 }
 
@@ -407,7 +407,7 @@ fn writer_bounds_inherited_namespaces_and_keeps_expanded_duplicate_rules() {
     writer.empty_element("a:x", [("xmlns:b", "urn:b")]).unwrap();
     assert!(matches!(
         writer.empty_element("a:x", [("xmlns:b", "urn:b"), ("xmlns:c", "urn:c")]),
-        Err(Error::Safety(XmlSafetyError::TooManyNamespaces))
+        Err(XmlError::Safety(XmlSafetyError::TooManyNamespaces))
     ));
     writer.empty_element("a:x", [("xmlns:c", "urn:c")]).unwrap();
     writer.end_element().unwrap();

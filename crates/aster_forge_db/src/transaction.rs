@@ -27,8 +27,8 @@
 //! ```
 
 use crate::{DbError, Result, database_error_kind};
-use std::panic::Location;
-use std::{future::Future, ops::AsyncFnOnce, pin::Pin, time::Duration};
+use sea_orm::DbErr;
+use std::{future::Future, ops::AsyncFnOnce, panic::Location, pin::Pin, time::Duration};
 use tracing::Instrument;
 
 mod effects;
@@ -297,12 +297,12 @@ pub async fn rollback<T: sea_orm::TransactionSession>(txn: T) -> Result<()> {
         .map_err(|error| database_operation_with_context(&error, "rollback transaction"))
 }
 
-fn database_operation_with_context(error: &sea_orm::DbErr, context: &str) -> DbError {
-    let kind = database_error_kind(error);
+fn database_operation_with_context(error: &DbErr, context: &str) -> DbError {
     let message = format!("{context}: {error}");
-    match kind {
-        Some(kind) => DbError::database_operation_classified(message, kind),
-        None => DbError::database_operation(message),
+    match (error, database_error_kind(error)) {
+        (DbErr::Conn(_) | DbErr::ConnectionAcquire(_), _) => DbError::database_connection(message),
+        (_, Some(kind)) => DbError::database_operation_classified(message, kind),
+        (_, None) => DbError::database_operation(message),
     }
 }
 

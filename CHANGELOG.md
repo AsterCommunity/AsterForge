@@ -49,6 +49,41 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **A lost connection is `DatabaseErrorKind::ConnectionLost` (breaking, #288)** — `database_error_kind`
+  returned `None` for every driver error that was not a database error, so a socket the server
+  closed (`expected to read 4 bytes, got 0 bytes at EOF`) and a terminated `PostgreSQL` backend
+  (`57P01`) were unclassified, and the audit writer dropped the batch it was flushing during a
+  database restart or failover as a permanent failure. The new kind covers the driver's I/O errors
+  by `std::io::Error::kind()` alone (`UnexpectedEof`, `ConnectionReset`, `ConnectionAborted`,
+  `BrokenPipe`, `NotConnected`), `PostgreSQL` SQLSTATEs `57P01`, `57P02` and `57P03`, and `MySQL`
+  `1053` (server shutdown) and `4031` (disconnected after `wait_timeout`); each `MySQL` number is
+  triggered for real in `aster_forge_db`'s new test set `connection-lost`. It is not a transient
+  locking conflict and `DbError::is_retryable()` stays `false` for it: the statement in flight may
+  have run, so `with_retry` must not replay a non-idempotent autocommit write. A `COMMIT` whose
+  answer is lost stays `DbError::CommitOutcomeUnknown { kind: Some(ConnectionLost) }` on both
+  backends (measured on `MySQL`). Only when a `PostgreSQL` session ended before the commit does
+  `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
+  failure is known, with this kind. Products whose `match` on
+  `DatabaseErrorKind` is exhaustive add the arm.
+- **The audit writer retries a lost connection (#288)** — `AuditWriter` classifies a
+  `ConnectionLost` batch failure as `WriteFailureClass::Retryable`: every entry carries its
+  idempotency key, so the replay stores what the lost statement did not and finds what it did. A
+  lost `COMMIT` stays `UnknownCommit`.
+- **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
+  `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
+  `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
+  contender, and panics with `LockEvidence` if the contender finishes first or never waits),
+  `LockEvidence::capture`, `short_lock_waits` (`SQLite` `busy_timeout` 50 ms, `PostgreSQL`
+  `lock_timeout` 50 ms, `MySQL` both `innodb_lock_wait_timeout` and `lock_wait_timeout` 1 s) and
+  `assert_contends` (a retryable `LockTimeout`; a success fails). On `MySQL` it reads only
+  `performance_schema.data_lock_waits` and pending `metadata_locks` by thread: the hand-written
+  probes it replaces in config, runtime, tasks, auth and external_auth read
+  `information_schema.innodb_trx` or counted waiters per database, and `InnoDB`'s cache behind
+  `innodb_trx` never showed a wait that started after the first 20 ms poll (the CI flake of
+  #270). runtime's and tasks' short waits set only `lock_wait_timeout`, so a row lock waited
+  50 s. `scripts/ci/check-lock-wait-views.py` (in "Format and workspace policies") refuses
+  `innodb_trx`, `innodb_lock_waits` and `data_lock_waits` in any other `.rs` file. New test set
+  `lock-wait`.
 - **`aster_forge_logging` is the L0 logging facade (breaking, #295)** — the crate moves to L0 and
   no longer depends on `aster_forge_config`; `tracing` stays its internal event bus and is not
   re-exported.
@@ -1063,6 +1098,85 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One Redis unavailability check; Redis errors are typed sources with fixed text (breaking,
+  #307)** — the only structured Redis classifier was private to `aster_forge_cache`, events and
+  config flattened Redis errors to `String`, and several errors printed their source twice or
+  carried Redis's own text (which can quote URL values and command arguments). Now:
+  - `aster_forge_redis::RedisDriverError` (new) holds a `redis::RedisError`. Its `Display` and
+    `Debug` show only the kind and the server's code word, it has no `source()`, and
+    `redis_error()` returns the raw error, never to be logged. `is_unavailable()` is the one
+    Redis unavailability check (the cache's former private `redis_error_indicates_unavailability`,
+    same semantics); cache, events and config use it.
+  - `RedisClientError`: `InvalidEndpoint(String)` → `InvalidEndpoint(UtilsError)` (a source,
+    `Display` "invalid Redis endpoint"); `InvalidUrl` and `Connect` hold `RedisDriverError`
+    instead of `redis::RedisError`; no longer `#[non_exhaustive]`.
+  - `CacheError`: `InvalidConfiguration(String)` → `InvalidConfiguration { field, problem:
+    CacheConfigProblem }` (`UnknownBackend`, or `BackendNotCompiled { feature }` for `redis`
+    without the feature); `RedisConnection(String)` and `From<redis::RedisError>` are removed
+    (nothing produced them); `RedisHealthCheck(String)` → `RedisHealthCheck(RedisDriverError)`
+    (feature `redis`); `RedisClient` no longer prints its source.
+  - `GcraStartupError`: `RedisCheckRefused` and `RedisUnavailable` hold `error:
+    RedisDriverError` (a source, feature `redis`) instead of text; a timed-out startup `INFO` is
+    the new `RedisTimedOut { command, timeout_ms }` instead of `RedisUnavailable` with
+    "timed out" text; no longer `PartialEq`, `Eq` or `#[non_exhaustive]` (match it instead).
+  - `RedisEventBusError`: `Publish(String)` and `Subscribe(String)` →
+    `Publish(RedisDriverError)` and `Subscribe(RedisDriverError)`; `Open` no longer prints its
+    source.
+  - `ConfigCoreError::Notification(String)` → `Notification(ConfigNotificationError)`, with
+    `Display` "config notification failed"; `ConfigNotificationError` (new) passes the
+    transport's error through: `Channel(broadcast::error::RecvError)` or, with `redis-pubsub`,
+    `Redis(RedisEventBusError)`. `ConfigCoreError::notification(message)` is removed: a test
+    notifier fails with `ConfigNotificationError::Channel(RecvError::Closed).into()`.
+  - Log lines for these errors (cache command errors and circuit openings, the startup fallback
+    to memory, the GCRA `INFO memory` warning) record `error = &e as &dyn Error` and no longer
+    contain Redis's reply text.
+
+  Product adoption: Drive's and Yggdrasil's `ConfigCoreError::Notification(message)` mapping
+  arms take the typed error (map it without its text); Drive's test notifier and its fake
+  `CacheError::RedisHealthCheck("…")` build typed errors; anything that matched on the removed
+  text uses `RedisDriverError::is_unavailable()` or the variants.
+- **`aster_forge_mail`: typed delivery errors; permanent SMTP failures are not retried
+  (breaking, #307)** — `MailDeliveryError` no longer carries message strings, and no longer
+  derives `PartialEq`/`Eq` (it stays `Clone`). Its variants are `NotConfigured(MailSettingsProblem)`
+  (`Missing`, `PartialCredentials`), `InvalidAddress { role: MailAddressRole, source:
+  AddressError }`, `Message(Arc<lettre::error::Error>)`, `Smtp(SmtpFailure)`, `TimedOut {
+  timeout: MailSendTimeout }`, `Tls(TlsNotCompiled)`, `ClaimEnded` and `NotSent`; `Config`,
+  `Delivery`, `Internal` and `InvalidMessage` are removed (a poisoned `MemoryMailSender` now
+  recovers instead of failing). `Display` is fixed text with at most an SMTP reply code or the
+  timeout in milliseconds: never server text, an address or a subject. `SmtpFailure` keeps
+  lettre's error inside: `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
+  Timeout, Tls, Protocol, Connection}`, from lettre's reply code and flags, never its text;
+  530/534/535/538 are `Authentication`), `reply_code()`, and `raw()`, documented never to be
+  logged; it has no `source()`. `MailDeliveryError::is_permanent()` is the one classifier: an
+  SMTP 5yz refusal other than authentication, or an unparsable recipient.
+  `MailOutboxRetryPolicy::delivery_failure_decision(attempt_count, &MailDeliveryError)`
+  replaces the `impl AsRef<str>` form and fails a permanent failure at once; others keep the
+  backoff and the attempt budget. The dispatcher decides on the claim's own send error, which
+  `MailOutboxDelivery::send` records, not on what `deliver` returns; a `deliver` that ends
+  without sending, with `Ok(())` or its own error, is `NotSent`, and the product's error is
+  logged at debug level (escaped) instead of stored. `last_error` and `on_failed` now receive that fixed
+  description (for example `the SMTP server refused the mail permanently (reply 550)` or
+  `mail delivery timed out after 15000 ms`) instead of lettre's or the product's text; the column
+  type is unchanged. Warn and error outbox logs no longer include the recipient address, and
+  failures are logged as `error = &e as &dyn std::error::Error`. `StoredMailPayload`'s `Debug`
+  shows only its length. The retry policy moves to `outbox/retry.rs` (same public paths).
+  Migration: match the new variants (or use `to_string()`, now safe to show) in
+  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`; a custom
+  `MailSender` returns `MailDeliveryError::TimedOut` or `Smtp` instead of `Delivery(text)`.
+
+- **`DbErr::Conn` is `DbError::DatabaseConnection` (breaking, #288)** — `DbError::from` mapped
+  `sea_orm::DbErr::Conn` (connecting, or a connection the pool could not hand out: no statement
+  ran) to the non-retryable `DbError::DatabaseOperation`, while
+  `retry::is_retryable_sea_orm_error` already retried it. It is now
+  `DbError::DatabaseConnection`, for which `DbError::is_retryable()` is `true`, so both retry
+  levels agree; `transaction::begin` and `transaction::rollback` map it the same way. Code that
+  matched `DbError::DatabaseOperation` for a connection failure matches
+  `DbError::DatabaseConnection`.
+- **`DbErr::ConnectionAcquire` is `DbError::DatabaseConnection` (breaking, #288)** — the same
+  disagreement for a pool that timed out or was closed before handing out a connection:
+  `retry::is_retryable_sea_orm_error` retried it, `DbError::from` made it the non-retryable
+  `DbError::DatabaseOperation`. It is now `DbError::DatabaseConnection` (retryable), also from
+  `transaction::begin` and `transaction::rollback`.
 - **Runtime phases return typed errors instead of strings (breaking, #307)** — every startup and
   shutdown phase returned `Result<(), String>`, so each registration flattened its error with
   `to_string()` and the `source()` chain stopped at the phase. A phase now returns
@@ -1117,6 +1231,22 @@ cutover: stop old instances before the new one migrates. (#139)
   `CreateForgeTable::new(NAME, ForgeTableName::new(names::TABLE), create, &[ForgeIndex::new(
   names::X_INDEX, &[names::X]).unique(), ...])`, and delete its `fn indexes()`. The DDL every
   entry creates is unchanged.
+
+- **`aster_forge_xml::Error` is renamed `XmlError` (breaking, #307)** — the variants
+  (`Safety`, `InvalidXml`, `InvalidData`, `Io`) and their behaviour are unchanged, with no alias.
+  Products replace `aster_forge_xml::Error` (and imports such as `Error as XmlError`) with
+  `aster_forge_xml::XmlError`. The workspace now denies `clippy::error_impl_error`, so no Forge
+  error type is named `Error` again.
+- **One convention for Forge error types (#307)** — the root `AGENTS.md` section "Error types"
+  defines R1–R8: fixed lowercase `Display` text without input or driver text, typed sources that
+  `Display` does not repeat, no message `String` fields, raw driver and provider errors only
+  behind a redacting newtype with a never-log accessor, one fact-stating classifier per crate,
+  errors logged as `&dyn Error`, no `#[non_exhaustive]` on error enums before 1.0, and boxed
+  runtime phase errors. Rust CI's "Format and workspace policies" job runs the new
+  `scripts/ci/check-error-types.py` for R2, R3, R4, R6 and R7; its exception list holds the
+  154 current violations, which the follow-up PRs of #307 remove, and only shrinks. `clippy.toml`
+  disallows `anyhow::Error` and `eyre::Report` in Forge crates. No API changes beyond the
+  `XmlError` rename; products are not affected by the guard.
 - **Domain helpers move to the crates that own them; cross-crate forwarders removed (breaking,
   #183)** — no behaviour change, only paths. Removed, with their replacements:
   - `aster_forge_utils::paths::temp_file_path(temp_dir, name)` →

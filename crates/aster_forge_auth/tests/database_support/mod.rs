@@ -5,8 +5,6 @@
 use aster_forge_db_migration::MigrationLockOptions;
 use aster_forge_test::temp::{TestTempDir, sqlite_database_url};
 use sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection};
-#[cfg(feature = "database-container-tests")]
-use sea_orm::{ConnectionTrait as _, Statement};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 /// The backends a scenario runs on.
@@ -98,62 +96,34 @@ impl TestDatabase {
         }
     }
 
-    /// `n` independent connections to the same database, one pool each, for transactions that
-    /// really race. On `SQLite` they are separate connections to one file: writers then contend
-    /// for the file lock, and a loser may fail with `SQLITE_BUSY` instead of waiting.
+    /// `n` independent connections to the same database, each a pool of exactly one connection,
+    /// for transactions that really race; a test observes a contender's lock wait through its
+    /// session (`aster_forge_db::lock_wait::Session::of`). On `SQLite` they are separate
+    /// connections to one file: writers then contend for the file lock, and a loser may fail with
+    /// `SQLITE_BUSY` instead of waiting.
     pub async fn independent_connections(&self, n: usize) -> Vec<DatabaseConnection> {
+        let url = match &self.owner {
+            Owner::Sqlite(directory) => sqlite_database_url(directory.join("auth.db")),
+            #[cfg(feature = "database-container-tests")]
+            Owner::Postgres(_, database) => database.url().to_owned(),
+            #[cfg(feature = "database-container-tests")]
+            Owner::MySql(container, name) => container.database_url(name),
+        };
         let mut connections = Vec::with_capacity(n);
         for _ in 0..n {
-            connections.push(match &self.owner {
-                Owner::Sqlite(directory) => {
-                    let mut options =
-                        ConnectOptions::new(sqlite_database_url(directory.join("auth.db")));
-                    options.max_connections(1);
-                    Database::connect(options)
-                        .await
-                        .expect("another sqlite connection")
-                }
-                #[cfg(feature = "database-container-tests")]
-                Owner::Postgres(_, database) => database.connect().await,
-                #[cfg(feature = "database-container-tests")]
-                Owner::MySql(container, name) => Database::connect(container.database_url(name))
+            let mut options = ConnectOptions::new(url.clone());
+            options.max_connections(1);
+            connections.push(
+                Database::connect(options)
                     .await
-                    .expect("another mysql connection"),
-            });
+                    .expect("another connection"),
+            );
         }
         connections
     }
 
     pub fn backend(&self) -> DatabaseBackend {
         self.db.get_database_backend()
-    }
-
-    /// The sessions of this database waiting for a row lock right now, from the backend's
-    /// lock-wait view (`pg_stat_activity` on `PostgreSQL`, `performance_schema.data_lock_waits` on
-    /// `MySQL`). `SQLite` has no row locks and no such view: it serializes writers on the
-    /// database lock, so a test there has nothing to observe and must not call this.
-    #[cfg(feature = "database-container-tests")]
-    pub async fn lock_waiters(&self) -> i64 {
-        let query = match self.backend() {
-            DatabaseBackend::Postgres => {
-                "SELECT COUNT(*) FROM pg_stat_activity \
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'"
-            }
-            DatabaseBackend::MySql => {
-                "SELECT COUNT(*) FROM performance_schema.data_lock_waits w \
-                 JOIN performance_schema.data_locks l \
-                 ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID \
-                 WHERE l.OBJECT_SCHEMA = DATABASE()"
-            }
-            other => panic!("no lock-wait view for {other:?}"),
-        };
-        self.db
-            .query_one_raw(Statement::from_string(self.backend(), query))
-            .await
-            .expect("lock-wait view")
-            .expect("one row")
-            .try_get_by_index(0)
-            .expect("count")
     }
 
     pub async fn cleanup(self) {

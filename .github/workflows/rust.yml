@@ -129,6 +129,10 @@ jobs:
         run: python3 scripts/ci/check-db-tls-selection.py
       - name: Crate test plan policy (RFC 0002)
         run: python3 scripts/ci/crate-test-plan.py --check
+      - name: Lock-wait view policy (#270)
+        run: python3 scripts/ci/check-lock-wait-views.py
+      - name: Error type conventions (#307)
+        run: python3 scripts/ci/check-error-types.py
 
   crate-tests:
     name: Crate tests

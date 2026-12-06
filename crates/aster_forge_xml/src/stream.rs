@@ -13,7 +13,7 @@ use quick_xml::reader::NsReader;
 use quick_xml::writer::Writer;
 
 use crate::syntax::map_quick_xml_error;
-use crate::{Error, ValidatedXml, XmlSafetyError, XmlSafetyPolicy};
+use crate::{ValidatedXml, XmlError, XmlSafetyError, XmlSafetyPolicy};
 
 /// A namespace-resolved XML name borrowed from one streaming event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +90,7 @@ impl StreamStart<'_> {
     ///
     /// Returns an error when an attribute is malformed or its name, namespace, or value cannot be
     /// decoded.
-    pub fn attribute(&self, qualified_name: &str) -> Result<Option<Cow<'_, str>>, Error> {
+    pub fn attribute(&self, qualified_name: &str) -> Result<Option<Cow<'_, str>>, XmlError> {
         for attribute in self.attributes() {
             let attribute = attribute?;
             if attribute.name()?.qualified() == qualified_name {
@@ -110,7 +110,7 @@ impl StreamStart<'_> {
         &self,
         local: &str,
         namespace: Option<&str>,
-    ) -> Result<Option<Cow<'_, str>>, Error> {
+    ) -> Result<Option<Cow<'_, str>>, XmlError> {
         for attribute in self.attributes() {
             let attribute = attribute?;
             if attribute.name()?.matches(local, namespace) {
@@ -131,7 +131,7 @@ pub struct StreamAttributes<'a> {
 }
 
 impl<'a> Iterator for StreamAttributes<'a> {
-    type Item = Result<StreamAttribute<'a>, Error>;
+    type Item = Result<StreamAttribute<'a>, XmlError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let index = self.index;
@@ -154,7 +154,7 @@ impl<'a> Iterator for StreamAttributes<'a> {
                     resolver: self.resolver,
                     cached_value,
                 })
-                .map_err(|error| Error::InvalidXml(error.to_string()))
+                .map_err(|error| XmlError::InvalidXml(error.to_string()))
         })
     }
 }
@@ -172,7 +172,7 @@ impl<'a> StreamAttribute<'a> {
     /// # Errors
     ///
     /// Returns an error when its namespace cannot be resolved.
-    pub fn name(&self) -> Result<StreamName<'_>, Error> {
+    pub fn name(&self) -> Result<StreamName<'_>, XmlError> {
         let qualified = self.raw.key.into_inner();
         let local = self.raw.key.local_name().into_inner();
         let namespace = resolve_namespace(
@@ -191,13 +191,13 @@ impl<'a> StreamAttribute<'a> {
     /// # Errors
     ///
     /// Returns an error when the attribute value has invalid entity syntax.
-    pub fn value(&self) -> Result<Cow<'_, str>, Error> {
+    pub fn value(&self) -> Result<Cow<'_, str>, XmlError> {
         if let Some(value) = self.cached_value {
             return Ok(Cow::Borrowed(value));
         }
         self.raw
             .normalized_value(XmlVersion::Explicit1_0)
-            .map_err(|error| Error::InvalidXml(error.to_string()))
+            .map_err(|error| XmlError::InvalidXml(error.to_string()))
     }
 
     /// Decodes and normalizes the attribute value while consuming the event.
@@ -205,13 +205,13 @@ impl<'a> StreamAttribute<'a> {
     /// # Errors
     ///
     /// Returns an error when the attribute value has invalid entity syntax.
-    pub fn into_value(self) -> Result<Cow<'a, str>, Error> {
+    pub fn into_value(self) -> Result<Cow<'a, str>, XmlError> {
         if let Some(value) = self.cached_value {
             return Ok(Cow::Borrowed(value));
         }
         self.raw
             .normalized_value(XmlVersion::Explicit1_0)
-            .map_err(|error| Error::InvalidXml(error.to_string()))
+            .map_err(|error| XmlError::InvalidXml(error.to_string()))
     }
 }
 
@@ -362,7 +362,7 @@ impl<R: BufRead> XmlStreamReader<R> {
     /// # Errors
     ///
     /// Returns an error when `policy` contains a zero limit.
-    pub fn new(reader: R, policy: XmlSafetyPolicy) -> Result<Self, Error> {
+    pub fn new(reader: R, policy: XmlSafetyPolicy) -> Result<Self, XmlError> {
         policy.validate()?;
         let read_limit = policy.max_input_bytes.saturating_add(1);
         let read_limit = usize_to_u64(read_limit, "XML stream byte limit").unwrap_or(u64::MAX);
@@ -403,7 +403,7 @@ impl<R: BufRead> XmlStreamReader<R> {
         clippy::too_many_lines,
         reason = "The event match keeps reader state transitions adjacent to each XML event kind."
     )]
-    pub fn read_event(&mut self) -> Result<XmlStreamEvent<'_>, Error> {
+    pub fn read_event(&mut self) -> Result<XmlStreamEvent<'_>, XmlError> {
         if self.state.finished {
             return Ok(XmlStreamEvent::Eof);
         }
@@ -518,7 +518,7 @@ impl<R: BufRead> XmlStreamReader<R> {
     ///
     /// Returns an error when no current start element is available, a nested element is found, or
     /// event reading or XML validation fails.
-    pub fn read_text_current(&mut self) -> Result<String, Error> {
+    pub fn read_text_current(&mut self) -> Result<String, XmlError> {
         self.require_current_start()?;
         self.state.current_start_available = false;
         let mut output = String::new();
@@ -529,7 +529,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                 XmlStreamEvent::Comment(_) | XmlStreamEvent::ProcessingInstruction(_) => {}
                 XmlStreamEvent::End(_) => return Ok(output),
                 XmlStreamEvent::Start(_) | XmlStreamEvent::Empty(_) => {
-                    return Err(Error::InvalidXml(
+                    return Err(XmlError::InvalidXml(
                         "text helper encountered a nested element".into(),
                     ));
                 }
@@ -546,7 +546,7 @@ impl<R: BufRead> XmlStreamReader<R> {
     ///
     /// Returns an error when no current start element is available, nesting overflows, the document
     /// ends early, or event reading or XML validation fails.
-    pub fn skip_current(&mut self) -> Result<(), Error> {
+    pub fn skip_current(&mut self) -> Result<(), XmlError> {
         self.require_current_start()?;
         self.state.current_start_available = false;
         let mut nested = 1usize;
@@ -570,7 +570,7 @@ impl<R: BufRead> XmlStreamReader<R> {
     /// Returns an error when no current start element is available, `max_bytes` is zero, namespace
     /// synthesis or event decoding fails, the subtree exceeds its output bound, or the captured XML
     /// fails validation.
-    pub fn capture_current(&mut self, max_bytes: usize) -> Result<ValidatedXml, Error> {
+    pub fn capture_current(&mut self, max_bytes: usize) -> Result<ValidatedXml, XmlError> {
         self.require_current_start()?;
         if max_bytes == 0 {
             return Err(XmlSafetyError::InvalidPolicy.into());
@@ -580,7 +580,7 @@ impl<R: BufRead> XmlStreamReader<R> {
         let Event::Start(mut captured_start) =
             event_reader.read_event().map_err(map_quick_xml_error)?
         else {
-            return Err(Error::InvalidData(
+            return Err(XmlError::InvalidData(
                 "stream start buffer is incomplete".into(),
             ));
         };
@@ -658,12 +658,12 @@ impl<R: BufRead> XmlStreamReader<R> {
         self.reader.into_inner().into_inner()
     }
 
-    fn require_current_start(&self) -> Result<(), Error> {
+    fn require_current_start(&self) -> Result<(), XmlError> {
         if self.state.current_start_available && self.state.current_start_depth == self.state.depth
         {
             Ok(())
         } else {
-            Err(Error::InvalidData(
+            Err(XmlError::InvalidData(
                 "operation requires the most recently read event to be Start".into(),
             ))
         }
@@ -673,7 +673,7 @@ impl<R: BufRead> XmlStreamReader<R> {
 fn check_stream_position<R: BufRead>(
     reader: &NsReader<Take<R>>,
     state: &StreamState,
-) -> Result<(), Error> {
+) -> Result<(), XmlError> {
     if reader.buffer_position() > state.max_input_bytes_u64 {
         Err(XmlSafetyError::InputTooLarge.into())
     } else {
@@ -681,7 +681,7 @@ fn check_stream_position<R: BufRead>(
     }
 }
 
-fn count_event(state: &mut StreamState, event: &Event<'_>) -> Result<(), Error> {
+fn count_event(state: &mut StreamState, event: &Event<'_>) -> Result<(), XmlError> {
     if matches!(event, Event::Eof) {
         return Ok(());
     }
@@ -698,7 +698,7 @@ fn begin_element<'a, R: BufRead>(
     start: &BytesStart<'_>,
     empty: bool,
     cached_attribute_values: &mut Vec<CachedAttributeValue>,
-) -> Result<Option<&'a str>, Error> {
+) -> Result<Option<&'a str>, XmlError> {
     if state.depth == 0 && state.root_complete {
         return Err(XmlSafetyError::Malformed.into());
     }
@@ -715,7 +715,7 @@ fn begin_element<'a, R: BufRead>(
         "element namespace",
     )?;
     for (index, attribute) in start.attributes().enumerate() {
-        let attribute = attribute.map_err(|error| Error::InvalidXml(error.to_string()))?;
+        let attribute = attribute.map_err(|error| XmlError::InvalidXml(error.to_string()))?;
         if index >= state.policy.max_attributes_per_element {
             return Err(XmlSafetyError::TooManyAttributes.into());
         }
@@ -725,7 +725,7 @@ fn begin_element<'a, R: BufRead>(
         )?;
         let value = attribute
             .normalized_value(XmlVersion::Explicit1_0)
-            .map_err(|error| Error::InvalidXml(error.to_string()))?;
+            .map_err(|error| XmlError::InvalidXml(error.to_string()))?;
         if let Cow::Owned(value) = value {
             cached_attribute_values.push(CachedAttributeValue { index, value });
         }
@@ -744,7 +744,7 @@ fn begin_element<'a, R: BufRead>(
     Ok(namespace)
 }
 
-fn count_text(state: &mut StreamState, value: &str) -> Result<(), Error> {
+fn count_text(state: &mut StreamState, value: &str) -> Result<(), XmlError> {
     let remaining = state.policy.max_text_bytes - state.text_bytes;
     if value.len() > remaining {
         return Err(XmlSafetyError::TextTooLarge.into());
@@ -756,28 +756,31 @@ fn count_text(state: &mut StreamState, value: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn resolve_namespace<'a>(result: ResolveResult<'a>, label: &str) -> Result<Option<&'a str>, Error> {
+fn resolve_namespace<'a>(
+    result: ResolveResult<'a>,
+    label: &str,
+) -> Result<Option<&'a str>, XmlError> {
     match result {
         ResolveResult::Unbound => Ok(None),
         ResolveResult::Bound(namespace) => Ok(Some(namespace.into_inner())),
-        ResolveResult::Unknown(prefix) => Err(Error::InvalidXml(format!(
+        ResolveResult::Unknown(prefix) => Err(XmlError::InvalidXml(format!(
             "unknown {label} prefix `{prefix}`"
         ))),
     }
 }
 
-fn decode_text<'a>(text: &BytesText<'a>) -> Result<Cow<'a, str>, Error> {
+fn decode_text<'a>(text: &BytesText<'a>) -> Result<Cow<'a, str>, XmlError> {
     unescape(text.as_ref())
         .map(|value| Cow::Owned(value.into_owned()))
-        .map_err(|error| Error::InvalidXml(error.to_string()))
+        .map_err(|error| XmlError::InvalidXml(error.to_string()))
 }
 
 fn decode_reference<'a>(
     reference: &quick_xml::events::BytesRef<'a>,
-) -> Result<Cow<'a, str>, Error> {
+) -> Result<Cow<'a, str>, XmlError> {
     if let Some(character) = reference
         .resolve_char_ref()
-        .map_err(|error| Error::InvalidXml(error.to_string()))?
+        .map_err(|error| XmlError::InvalidXml(error.to_string()))?
     {
         return Ok(Cow::Owned(character.to_string()));
     }
@@ -791,12 +794,12 @@ fn decode_reference<'a>(
     }))
 }
 
-fn write_capture_event(writer: &mut Writer<LimitedVec>, event: Event<'_>) -> Result<(), Error> {
+fn write_capture_event(writer: &mut Writer<LimitedVec>, event: Event<'_>) -> Result<(), XmlError> {
     if let Err(error) = writer.write_event(event) {
         if writer.get_ref().exceeded {
             return Err(XmlSafetyError::InputTooLarge.into());
         }
-        return Err(Error::Io(error));
+        return Err(XmlError::Io(error));
     }
     Ok(())
 }

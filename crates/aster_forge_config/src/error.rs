@@ -21,9 +21,10 @@ pub enum ConfigCoreError {
     /// A storage backend operation failed.
     #[error("config store operation failed: {0}")]
     Store(String),
-    /// A notification backend operation failed.
-    #[error("config notification failed: {0}")]
-    Notification(String),
+    /// A reload notification could not be published or received. The source says which
+    /// transport failed and why.
+    #[error("config notification failed")]
+    Notification(#[source] ConfigNotificationError),
     /// JSON serialization or deserialization failed.
     #[error("config JSON operation failed: {0}")]
     Json(#[from] serde_json::Error),
@@ -39,10 +40,27 @@ impl ConfigCoreError {
     pub fn store(message: impl Into<String>) -> Self {
         Self::Store(message.into())
     }
+}
 
-    /// Creates a notification-backend error.
-    pub fn notification(message: impl Into<String>) -> Self {
-        Self::Notification(message.into())
+/// Why a reload notification could not be published or received: the transport's own error,
+/// passed through unchanged. Neither variant's text shows a URL, a credential or Redis's reply.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigNotificationError {
+    /// The in-memory notifier's channel closed, or the subscriber fell behind and missed
+    /// notifications.
+    #[error(transparent)]
+    Channel(tokio::sync::broadcast::error::RecvError),
+    /// The Redis Pub/Sub transport failed. A Redis driver failure inside it says whether Redis
+    /// was unreachable
+    /// ([`RedisDriverError::is_unavailable`](aster_forge_redis::RedisDriverError::is_unavailable)).
+    #[cfg(feature = "redis-pubsub")]
+    #[error(transparent)]
+    Redis(aster_forge_events::RedisEventBusError),
+}
+
+impl From<ConfigNotificationError> for ConfigCoreError {
+    fn from(error: ConfigNotificationError) -> Self {
+        Self::Notification(error)
     }
 }
 

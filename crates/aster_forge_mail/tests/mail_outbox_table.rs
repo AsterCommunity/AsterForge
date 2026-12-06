@@ -1163,7 +1163,10 @@ impl MailSender for TestSender {
             failing
         };
         if failing {
-            return Err(MailDeliveryError::Delivery("reply lost".to_owned()));
+            // The server accepted the mail but its reply was lost: a send timeout.
+            return Err(MailDeliveryError::TimedOut {
+                timeout: self.timeout,
+            });
         }
         Ok(())
     }

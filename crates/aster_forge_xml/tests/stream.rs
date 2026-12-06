@@ -2,7 +2,7 @@
 use std::fmt::Write as _;
 use std::io::{BufReader, Cursor};
 
-use aster_forge_xml::{Error, XmlSafetyError, XmlSafetyPolicy, XmlStreamEvent, XmlStreamReader};
+use aster_forge_xml::{XmlError, XmlSafetyError, XmlSafetyPolicy, XmlStreamEvent, XmlStreamReader};
 
 fn reader(input: &[u8]) -> XmlStreamReader<BufReader<&[u8]>> {
     XmlStreamReader::new(BufReader::new(input), XmlSafetyPolicy::untrusted()).expect("valid policy")
@@ -103,10 +103,13 @@ fn captures_only_selected_subtree_and_injects_in_scope_namespaces() {
 fn stream_helpers_require_the_most_recent_start_event() {
     let mut reader = reader(b"<root/>");
     assert!(matches!(reader.read_event(), Ok(XmlStreamEvent::Empty(_))));
-    assert!(matches!(reader.skip_current(), Err(Error::InvalidData(_))));
+    assert!(matches!(
+        reader.skip_current(),
+        Err(XmlError::InvalidData(_))
+    ));
     assert!(matches!(
         reader.capture_current(128),
-        Err(Error::InvalidData(_))
+        Err(XmlError::InvalidData(_))
     ));
 }
 
@@ -163,7 +166,7 @@ fn stream_enforces_input_depth_attribute_text_and_event_limits() {
                 Err(error) => break error,
             }
         };
-        assert!(matches!(error, Error::Safety(actual) if actual == expected));
+        assert!(matches!(error, XmlError::Safety(actual) if actual == expected));
     }
 }
 
@@ -205,7 +208,10 @@ fn stream_rejects_doctype_unknown_prefix_and_multiple_roots() {
                 Err(error) => break error,
             }
         };
-        assert!(matches!(error, Error::Safety(_) | Error::InvalidXml(_)));
+        assert!(matches!(
+            error,
+            XmlError::Safety(_) | XmlError::InvalidXml(_)
+        ));
     }
 }
 
@@ -216,7 +222,7 @@ fn selective_capture_enforces_its_own_byte_limit() {
     assert!(matches!(reader.read_event(), Ok(XmlStreamEvent::Start(_))));
     assert!(matches!(
         reader.capture_current(16),
-        Err(Error::Safety(XmlSafetyError::InputTooLarge))
+        Err(XmlError::Safety(XmlSafetyError::InputTooLarge))
     ));
 }
 
@@ -293,7 +299,7 @@ fn input_limit_consumes_only_one_probe_byte_past_the_boundary() {
 
     assert!(matches!(
         error,
-        Error::Safety(XmlSafetyError::InputTooLarge)
+        XmlError::Safety(XmlSafetyError::InputTooLarge)
     ));
     assert_eq!(reader.into_inner().position(), 33);
 }

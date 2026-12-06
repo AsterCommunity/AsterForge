@@ -475,12 +475,12 @@ async fn test_a_limiter_refuses_to_start_on_a_backend_without_gcra() {
             RedisEvictionPolicy::RequireNoEviction,
             RedisEvictionPolicy::AcceptEvictionRisk,
         ] {
-            assert_eq!(
+            assert!(matches!(
                 GcraLimiter::new(std::sync::Arc::clone(&cache), eviction)
                     .await
                     .err(),
                 Some(GcraStartupError::Unsupported)
-            );
+            ));
         }
     }
 }

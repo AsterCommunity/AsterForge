@@ -805,7 +805,7 @@ Forge 返回 `ConfigCoreError`。产品侧应该在 service/API 边界映射为�
 
 - `InvalidValue` 通常映射为 400 validation error。
 - `UnknownKey` 可以映射为 404 或 400，取决于产品 API 语义。
-- `Store` 和 `Notification` 通常是内部错误或服务不可用。
+- `Store` 和 `Notification` 通常是内部错误或服务不可用。`Notification(ConfigNotificationError)` 的 `Display` 固定为 "config notification failed"，source 是原样透传的传输层错误（#307）：`Channel(RecvError)`（内存 notifier 的 broadcast 通道关闭或订阅者落后），或 `Redis(RedisEventBusError)`（feature `redis-pubsub`），后者里的 `RedisDriverError` 用 `is_unavailable()` 判断 Redis 是否不可达。整条链都不含 URL、密码或 Redis 回复。测试里伪造通知失败用 `ConfigNotificationError::Channel(RecvError::Closed).into()`。
 - `Json` 通常是 validation error，除非发生在内部序列化路径。
 
 不要把 Forge 的错误类型直接暴露成产品公开 API contract。

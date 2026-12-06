@@ -11,7 +11,7 @@ use crate::syntax::{
     XML_NAMESPACE_URI, map_quick_xml_error_at, split_qualified_name, validate_namespace_binding,
     validate_qualified_name,
 };
-use crate::{DEFAULT_XML_MAX_DEPTH, Error, XmlSafetyError};
+use crate::{DEFAULT_XML_MAX_DEPTH, XmlError, XmlSafetyError};
 
 const DEFAULT_MAX_INPUT_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_MAX_ELEMENTS: usize = 100_000;
@@ -186,10 +186,12 @@ pub fn xml_root_local_name(
         .ok_or(XmlSafetyError::Malformed)
 }
 
-fn safety_error(error: &Error) -> XmlSafetyError {
+fn safety_error(error: &XmlError) -> XmlSafetyError {
     match error {
-        Error::Safety(error) => *error,
-        Error::InvalidXml(_) | Error::InvalidData(_) | Error::Io(_) => XmlSafetyError::Malformed,
+        XmlError::Safety(error) => *error,
+        XmlError::InvalidXml(_) | XmlError::InvalidData(_) | XmlError::Io(_) => {
+            XmlSafetyError::Malformed
+        }
     }
 }
 
@@ -217,7 +219,7 @@ struct ScanState {
 }
 
 impl ScanState {
-    fn count_event(&mut self, policy: XmlSafetyPolicy) -> Result<(), Error> {
+    fn count_event(&mut self, policy: XmlSafetyPolicy) -> Result<(), XmlError> {
         self.events = self
             .events
             .checked_add(1)
@@ -228,7 +230,7 @@ impl ScanState {
         Ok(())
     }
 
-    fn count_element(&mut self, policy: XmlSafetyPolicy) -> Result<(), Error> {
+    fn count_element(&mut self, policy: XmlSafetyPolicy) -> Result<(), XmlError> {
         let depth = self
             .frames
             .len()
@@ -247,7 +249,7 @@ impl ScanState {
         Ok(())
     }
 
-    fn count_text(&mut self, text: &str, policy: XmlSafetyPolicy) -> Result<(), Error> {
+    fn count_text(&mut self, text: &str, policy: XmlSafetyPolicy) -> Result<(), XmlError> {
         self.text_bytes = self
             .text_bytes
             .checked_add(text.len())
@@ -273,7 +275,7 @@ impl ScanState {
     }
 }
 
-fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, Error> {
+fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlError> {
     options.safety.validate()?;
     if bytes.len() > options.safety.max_input_bytes {
         return Err(XmlSafetyError::InputTooLarge.into());
@@ -319,7 +321,8 @@ fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, Erro
             }
             Event::Text(text) => {
                 let raw = text.as_ref();
-                let value = unescape(raw).map_err(|error| Error::InvalidXml(error.to_string()))?;
+                let value =
+                    unescape(raw).map_err(|error| XmlError::InvalidXml(error.to_string()))?;
                 state.count_text(value.as_ref(), options.safety)?;
             }
             Event::CData(text) => state.count_text(text.as_ref(), options.safety)?,
@@ -356,7 +359,7 @@ fn scan_element(
     state: &mut ScanState,
     start: &BytesStart<'_>,
     policy: XmlSafetyPolicy,
-) -> Result<Frame, Error> {
+) -> Result<Frame, XmlError> {
     if state.frames.is_empty() && state.root_complete {
         return Err(XmlSafetyError::Malformed.into());
     }
@@ -373,14 +376,14 @@ fn scan_element(
         if attribute_count > policy.max_attributes_per_element {
             return Err(XmlSafetyError::TooManyAttributes.into());
         }
-        let attribute = attribute.map_err(|error| Error::InvalidXml(error.to_string()))?;
+        let attribute = attribute.map_err(|error| XmlError::InvalidXml(error.to_string()))?;
         let name = attribute.key.as_ref();
         validate_qualified_name(name)?;
         if name == "xmlns" || name.starts_with("xmlns:") {
             let namespace_prefix = name.strip_prefix("xmlns:").unwrap_or("");
             let uri = attribute
                 .normalized_value(XmlVersion::Explicit1_0)
-                .map_err(|error| Error::InvalidXml(error.to_string()))?;
+                .map_err(|error| XmlError::InvalidXml(error.to_string()))?;
             validate_namespace_binding(namespace_prefix, &uri)?;
             if state.bindings.len() >= policy.max_namespace_bindings {
                 return Err(XmlSafetyError::TooManyNamespaces.into());
@@ -398,7 +401,7 @@ fn scan_element(
         return Err(XmlSafetyError::Malformed.into());
     }
     for attribute in start.attributes() {
-        let attribute = attribute.map_err(|error| Error::InvalidXml(error.to_string()))?;
+        let attribute = attribute.map_err(|error| XmlError::InvalidXml(error.to_string()))?;
         let name = attribute.key.as_ref();
         if name == "xmlns" || name.starts_with("xmlns:") {
             continue;
@@ -423,10 +426,10 @@ fn scan_element(
 
 fn decode_reference<'a>(
     reference: &quick_xml::events::BytesRef<'a>,
-) -> Result<Cow<'a, str>, Error> {
+) -> Result<Cow<'a, str>, XmlError> {
     if let Some(character) = reference
         .resolve_char_ref()
-        .map_err(|error| Error::InvalidXml(error.to_string()))?
+        .map_err(|error| XmlError::InvalidXml(error.to_string()))?
     {
         return Ok(Cow::Owned(character.to_string()));
     }
