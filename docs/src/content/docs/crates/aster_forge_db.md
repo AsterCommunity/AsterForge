@@ -4,7 +4,7 @@ title: "aster_forge_db"
 
 > API 参考：[docs.rs/aster_forge_db](https://docs.rs/aster_forge_db)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装，以及 Forge 自有表共用的 `ForgeStore` / `ForgeReady` 机制。这个 crate 不拥有任何表：runtime lease、scheduled task、mail outbox、audit log 和 system config 的表和 store 在各自的领域 crate（`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit`、`aster_forge_config`）。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
+`aster_forge_db` 提供 SeaORM 相关的共享基础设施：数据库连接、连接关闭、查询重试、分页构造、搜索 query 处理、排序 helper、事务封装，以及 Forge 自有表共用的 `ForgeStore` / `ForgeReady` 机制。这个 crate 不拥有任何表（RFC 0001）：每张 Forge 自有表连同它的 entity、store、迁移条目和旧表导入都在拥有它的领域 crate 里，见下文[Store 的构造](#store-的构造forgeready-与-forgestore)末尾的列表。Migration 执行协调和 migration-only schema helper 由 `aster_forge_db_migration` 提供。
 
 只用表功能的程序依赖 `aster_forge_db` 和领域 crate 的 `store` feature：两者都不会把 `aster_forge_db_migration` 或 `sea-orm-migration` 拉进依赖树（CI 用 `scripts/ci/check-db-runtime-isolation.py` 检查）。建表由拥有 schema 的组件运行 `aster_forge_db_migration::run_product_migrations` 完成，可以是另一个二进制或迁移 CLI。这个 crate 不含 DDL，也不知道 migration 条目名。
 
@@ -26,17 +26,6 @@ title: "aster_forge_db"
 - 权限过滤。
 - 数据库配置来源和加密存储。
 
-## System Config
-
-system config 表 `aster_forge_system_config` 归 `aster_forge_config` 所有（RFC 0001 第 3 阶段，#172）：entity、`SystemConfigStore`、迁移条目和旧表导入都在那个 crate 的 `store` / `migrations` feature 下，见 [aster_forge_config](/crates/aster_forge_config/#系统配置表)。这个 crate 不再有 `system-config` feature、`system_config` 模块、`SystemConfigError` 和 `DbError::SystemConfig`。
-
-## Audit Logs
-
-audit log 表 `aster_forge_audit_logs` 归 `aster_forge_audit` 所有（RFC 0001 第 2 阶段）：entity、`AuditLogStore`、迁移条目和旧表导入都在那个 crate 的 `store` / `migrations` feature 下，见 [aster_forge_audit](/crates/aster_forge_audit/)。这个 crate 不再有 `audit-log` feature 和 `audit_log` 模块。
-
-`drop_index_if_exists` 接受任意 SeaORM `ConnectionTrait`。migration 传入 `manager.get_connection()` 即可；SQLite/PostgreSQL 使用原生 `IF EXISTS`，MySQL 由 Forge 查询 `information_schema.statistics` 后再执行 `DROP INDEX ... ON ...`，产品不需要复制数据库 metadata 查询。MySQL 索引随业务表或字段改名时，使用幂等的 `rename_mysql_index_if_exists`；它只在源索引存在且目标索引不存在时执行重命名。
-
-
 ## Cargo 接入
 
 ```toml
@@ -44,7 +33,7 @@ audit log 表 `aster_forge_audit_logs` 归 `aster_forge_audit` 所有（RFC 0001
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-默认 feature 只提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加默认的 `rustls-aws-lc-rs` 数据库 TLS 后端（产品在这里选一次，见下文[数据库 TLS 后端](#数据库-tls-后端)）。Forge 自有表都在它们的领域 crate 里（`aster_forge_runtime`、`aster_forge_tasks`、`aster_forge_mail`、`aster_forge_audit`、`aster_forge_config` 的 `store` / `migrations` feature）。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
+默认 feature 只提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加默认的 `rustls-aws-lc-rs` 数据库 TLS 后端（产品在这里选一次，见下文[数据库 TLS 后端](#数据库-tls-后端)）。Forge 自有表都在它们的领域 crate 里，由那些 crate 的 `store` / `migrations` feature 提供。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
 
 ### 数据库 TLS 后端
 
@@ -760,9 +749,18 @@ let others = OtherDbStore::connect(&ready)?;
   `DuplicateStore`。`SchemaOutdated::gaps()` 是 `SchemaGap` 列表；`Catalog` 的文案不带驱动错误文本（驱动错误在
   `source()` 里）。
 - store 在启动时构造一次，之后复用或 clone（clone 共享连接池），不要每个请求构造。
-- 每张 Forge 自有表的 store 都是 `ForgeStore`：`aster_forge_audit::AuditLogStore`（领域 crate 的模板）、
-  `aster_forge_mail::MailOutboxStore`、`aster_forge_tasks::ScheduledTaskDbStore`、
-  `aster_forge_runtime::RuntimeLeaseDbStore` 和 `aster_forge_config::SystemConfigStore`。
+- 每张 Forge 自有表的 store 都是 `ForgeStore`，表、store 和迁移集合都在拥有它的领域 crate 里：
+
+  | 领域 crate | 表 | store | 迁移集合 |
+  | --- | --- | --- | --- |
+  | `aster_forge_audit`（领域 crate 的模板） | `aster_forge_audit_logs` | `AuditLogStore` | `aster_forge_audit::migrations()` |
+  | `aster_forge_mail` | `aster_forge_mail_outbox` | `MailOutboxStore` | `aster_forge_mail::migrations()` |
+  | `aster_forge_tasks` | `aster_forge_scheduled_tasks` | `ScheduledTaskDbStore` | `aster_forge_tasks::migrations()` |
+  | `aster_forge_runtime` | `aster_forge_runtime_leases` | `RuntimeLeaseDbStore` | `aster_forge_runtime::migrations()` |
+  | `aster_forge_config` | `aster_forge_system_config` | `SystemConfigStore` | `aster_forge_config::migrations()` |
+  | `aster_forge_auth`（`verification`） | `aster_forge_auth_verification_tokens`、`aster_forge_auth_verification_cooldowns` | `verification::VerificationTokenStore`、`verification::CooldownStore` | `aster_forge_auth::verification::migrations()` |
+  | `aster_forge_auth`（`mfa`） | `aster_forge_auth_totp_factors`、`aster_forge_auth_recovery_codes` | `mfa::MfaStore` | `aster_forge_auth::mfa::migrations()` |
+  | `aster_forge_external_auth` | `aster_forge_external_auth_identities`、`aster_forge_external_auth_login_flows`、`aster_forge_external_auth_pending_flows` | `ExternalIdentityStore`（两张流程表由登录流程内核使用，它的 store 是 crate 私有的） | `aster_forge_external_auth::migrations()` |
 
 ## 错误边界
 
@@ -800,6 +798,6 @@ let others = OtherDbStore::connect(&ready)?;
 - AsterDrive：复杂 repository、跨数据库行为和 migration CLI。
 - AsterYggdrasil：较轻服务启动/关闭链路和任务 repository token fence。
 
-## 配置身份与连接诊断
+## 连接错误脱敏
 
-`AuditLogCreate::validate()` 可在入队前复用共享字段约束，无模型复制和数据库 I/O。连接层在构造错误前移除完整数据库 URL 及原始/编码后的 userinfo，重试日志与返回错误均使用脱敏结果；`DatabaseUrl::Debug` 的既有脱敏保持有效。
+连接层在构造错误前移除完整数据库 URL 及原始/编码后的 userinfo，重试日志与返回错误均使用脱敏结果；`DatabaseUrl::Debug` 的既有脱敏保持有效。

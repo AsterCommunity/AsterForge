@@ -36,6 +36,6 @@ aster_forge_runtime::AsterRuntime::builder()
     .await?;
 ```
 
-Product repositories still own product state, API routes, permissions, business repositories, product entities, migrations, audit action/detail schemas, and task payload/result types. Forge owns reusable lifecycle mechanics, schema builders, stores, runners, registries, hooks, and cross-process coordination.
+Product repositories still own product state, API routes, permissions, business repositories, product entities, migrations, audit action/detail schemas, and task payload/result types. Forge owns reusable lifecycle mechanics, Forge-owned tables (each domain crate ships its own migration set), stores, runners, registries, hooks, and cross-process coordination.
 
 The Chinese crate pages are currently the authoritative integration reference. English pages provide entry points and project context while the crate-by-crate documentation is being mirrored. The [crate overview](/en/crates/) lists every crate with its integration guide and its API reference on docs.rs.
