@@ -277,7 +277,7 @@ class FeatureConfigurationTests(unittest.TestCase):
     """The implicit feature-builds (PR CI) and feature-tests (Full Validation) sets, #266/#267."""
 
     def configs(self, package, full=False):
-        return [" ".join(args) for args in plan.feature_configs(package, full)]
+        return [" ".join(plan.feature_args(package, config)) for config in plan.feature_configs(package, full)]
 
     def test_no_default_features_then_each_feature_alone(self):
         package = pkg(features={"default": ["x"], "x": [], "y": [], "z": ["y"]})
@@ -329,6 +329,12 @@ class FeatureConfigurationTests(unittest.TestCase):
         self.assertEqual([step["features"] for step in plan.feature_steps(package, False)],
                          ["--no-default-features", "--no-default-features --features x",
                           "--no-default-features --features y"])
+
+    def test_feature_tests_must_run_a_test_in_each_gated_target_they_build(self):
+        package = pkg(features={"x": [], "y": []}, targets=[("on-x", "test", ["x"]), ("on-xy", "test", ["x", "y"])])
+        self.assertEqual([step.get("count") for step in plan.feature_steps(package, True)],
+                         [["on-x"], [], ["on-x", "on-xy"]])
+        self.assertEqual({tuple(step.get("count", ())) for step in plan.feature_steps(package, False)}, {()})
 
     def test_the_feature_set_joins_the_linux_stable_job_after_generic(self):
         package = pkg(features={"x": []}, sets=[{"name": "mac", "os": ["macos"], "checks": ["test"]}])
@@ -679,6 +685,17 @@ class RunnerTests(unittest.TestCase):
               for f in "abgh"),
             "cargo +stable test --locked -p probe --all-targets --all-features --no-fail-fast",
         ])
+
+    def test_feature_tests_fail_on_a_gated_target_that_runs_nothing_and_keep_going(self):
+        # `hollow` needs `h` but compiles empty: the `h` configuration fails, the others still run.
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            code, stderr = self.run_sets(self.root, "feature-tests")
+        self.assertEqual(code, 1)
+        self.assertIn("no test ran in hollow", stderr)
+        # The probe's `a` and `b` are exclusive without declaring it, so --all-features fails to build too.
+        self.assertIn("2 of 5 feature configuration(s) of probe failed: --no-default-features --features h; --all-features",
+                      stderr)
 
     def test_dry_run_prints_without_running(self):
         stdout = io.StringIO()

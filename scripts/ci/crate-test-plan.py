@@ -213,31 +213,41 @@ def conflicts(package: dict, on: set[str]) -> bool:
     return any(len(on & set(group)) > 1 for group in config(package).get("exclusive-features", []))
 
 
-def feature_configs(package: dict, full: bool) -> list[list[str]]:
-    """The feature arguments of the implicit feature set: no default features, then each feature
-    on its own, as `cargo hack --each-feature` builds them, and with `full` every compatible
-    feature together. A configuration enabling what an earlier one (or the default build, which
-    the generic set covers) enables is skipped, and so is one an exclusive group forbids."""
+def feature_configs(package: dict, full: bool) -> list[dict]:
+    """The configurations of the implicit feature set, as plans: no default features, then each
+    feature on its own, as `cargo hack --each-feature` builds them, and with `full` every
+    compatible feature together. A configuration enabling exactly what an earlier one (or the
+    default build, which the generic set covers) enables is skipped, and so is one an exclusive
+    group forbids."""
     # `default` is a feature too (`cfg(feature = "default")`), so a build with the defaults and one
     # enabling the same features without it are different configurations.
     seen, configs = [expand(package, [], True)], []
     candidates = [[], *([f] for f in sorted(package["features"]) if f != "default")]
     for features in candidates:
-        on = expand(package, features, False)
+        plan = {**DEFAULTS, "no-default-features": True, "features": features}
+        on = enabled(package, plan)
         if on not in seen and not conflicts(package, on):
             seen.append(on)
-            configs.append(["--no-default-features", *(["--features", features[0]] if features else [])])
+            configs.append(plan)
     compat = {**DEFAULTS, "all-features": True}
     if full and enabled(package, compat) not in seen:
-        configs.append(feature_args(package, compat))
+        configs.append(compat)
     return configs
 
 
 def feature_steps(package: dict, full: bool) -> list[dict]:
-    """`cargo check` (PR CI) or `cargo test` (Full Validation) for each feature configuration."""
-    command, extra = ("test", ["--no-fail-fast"]) if full else ("check", [])
-    return [cargo("stable", command, package, ["--all-targets", *args, *extra], features=" ".join(args))
-            for args in feature_configs(package, full)]
+    """`cargo check` (PR CI) or `cargo test` (Full Validation) for each feature configuration. A
+    test run must run a test in each feature-gated target the configuration builds, as every
+    set's must (RFC 0002)."""
+    steps = []
+    for plan in feature_configs(package, full):
+        args = feature_args(package, plan)
+        if full:
+            steps.append(cargo("stable", "test", package, ["--all-targets", *args, "--no-fail-fast"],
+                               features=" ".join(args), count=gated_tests(package, plan)))
+        else:
+            steps.append(cargo("stable", "check", package, ["--all-targets", *args], features=" ".join(args)))
+    return steps
 
 
 def gated_tests(package: dict, plan: dict) -> list[str]:
