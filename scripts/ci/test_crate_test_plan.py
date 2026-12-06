@@ -281,10 +281,14 @@ class FeatureConfigurationTests(unittest.TestCase):
 
     def test_no_default_features_then_each_feature_alone(self):
         package = pkg(features={"default": ["x"], "x": [], "y": [], "z": ["y"]})
-        # `x` alone builds what the default build (the generic set) builds, so it is skipped.
+        # `x` alone differs from the default build: that one also enables `default`.
         self.assertEqual(self.configs(package), [
-            "--no-default-features", "--no-default-features --features y", "--no-default-features --features z",
+            "--no-default-features", "--no-default-features --features x", "--no-default-features --features y",
+            "--no-default-features --features z",
         ])
+        # A feature enabling exactly what the default build enables is skipped (generic covers it).
+        self.assertNotIn("--no-default-features --features default",
+                         self.configs(pkg(features={"default": ["x"], "x": []})))
 
     def test_without_default_features_the_generic_set_already_builds_no_features(self):
         self.assertEqual(self.configs(pkg(features={"x": [], "y": ["x"]})),
@@ -294,8 +298,8 @@ class FeatureConfigurationTests(unittest.TestCase):
         package = pkg(features={})
         self.assertEqual(plan.feature_configs(package, True), [])
         self.assertEqual([job["sets"] for job in plan.matrix([package], ROOT, full=True)], [["generic"]])
-        # Default features that are empty build what --no-default-features builds.
-        self.assertEqual(self.configs(pkg(features={"default": []})), [])
+        # An empty `default` still differs from no default features: `cfg(feature = "default")`.
+        self.assertEqual(self.configs(pkg(features={"default": []})), ["--no-default-features"])
 
     def test_a_feature_enabling_two_exclusive_members_is_skipped(self):
         package = pkg(features={"aws": [], "ring": [], "both": ["aws", "ring"], "x": []}, exclusive=[["aws", "ring"]])
@@ -314,16 +318,17 @@ class FeatureConfigurationTests(unittest.TestCase):
 
     def test_checks_in_pr_ci_and_tests_in_full_validation(self):
         package = pkg(features={"default": ["x"], "x": [], "y": []})
-        self.assertEqual([step["argv"] for step in plan.feature_steps(package, False)], [
+        self.assertEqual([step["argv"] for step in plan.feature_steps(package, False)][::2], [
             ["cargo", "+stable", "check", "--locked", "-p", "a", "--all-targets", "--no-default-features"],
             ["cargo", "+stable", "check", "--locked", "-p", "a", "--all-targets", "--no-default-features", "--features", "y"],
         ])
-        self.assertEqual(plan.feature_steps(package, True)[1]["argv"], [
+        self.assertEqual(plan.feature_steps(package, True)[2]["argv"], [
             "cargo", "+stable", "test", "--locked", "-p", "a", "--all-targets", "--no-default-features", "--features", "y",
             "--no-fail-fast",
         ])
         self.assertEqual([step["features"] for step in plan.feature_steps(package, False)],
-                         ["--no-default-features", "--no-default-features --features y"])
+                         ["--no-default-features", "--no-default-features --features x",
+                          "--no-default-features --features y"])
 
     def test_the_feature_set_joins_the_linux_stable_job_after_generic(self):
         package = pkg(features={"x": []}, sets=[{"name": "mac", "os": ["macos"], "checks": ["test"]}])

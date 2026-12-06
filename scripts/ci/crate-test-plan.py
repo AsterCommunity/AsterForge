@@ -218,7 +218,9 @@ def feature_configs(package: dict, full: bool) -> list[list[str]]:
     on its own, as `cargo hack --each-feature` builds them, and with `full` every compatible
     feature together. A configuration enabling what an earlier one (or the default build, which
     the generic set covers) enables is skipped, and so is one an exclusive group forbids."""
-    seen, configs = [expand(package, [], True) - {"default"}], []
+    # `default` is a feature too (`cfg(feature = "default")`), so a build with the defaults and one
+    # enabling the same features without it are different configurations.
+    seen, configs = [expand(package, [], True)], []
     candidates = [[], *([f] for f in sorted(package["features"]) if f != "default")]
     for features in candidates:
         on = expand(package, features, False)
@@ -226,7 +228,7 @@ def feature_configs(package: dict, full: bool) -> list[list[str]]:
             seen.append(on)
             configs.append(["--no-default-features", *(["--features", features[0]] if features else [])])
     compat = {**DEFAULTS, "all-features": True}
-    if full and enabled(package, compat) - {"default"} not in seen:
+    if full and enabled(package, compat) not in seen:
         configs.append(feature_args(package, compat))
     return configs
 
@@ -287,9 +289,13 @@ def guard(packages: list[dict], root: Path, uncovered: dict | None = None) -> li
 
 
 def coverage_features(packages: list[dict], root: Path) -> list[str]:
-    """`<crate>/<feature>` for the features of every set that runs tests on Linux without service
-    containers, the workspace coverage run's selection. Features an exclusive group drops are left
-    out, so the workspace-wide build stays buildable; service sets run in the crate tests only."""
+    """`<crate>/<feature>` for the features of every declared set that runs tests on Linux without
+    service containers, the workspace coverage run's selection. Features an exclusive group drops
+    are left out, so the workspace-wide build stays buildable. The implicit feature sets don't
+    count: they enable each feature alone, including those whose tests start containers without a
+    `services` set naming them (such as aster_forge_test's), and one coverage runner starting every
+    suite's database containers is the memory exhaustion of #288. Service sets run in the crate
+    tests only."""
     selected = set()
     for package in packages:
         allowed = set(compatible(package)) - {"default"}
