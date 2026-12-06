@@ -38,3 +38,11 @@ disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests); for elapsed time use std::time::Instant" },
   # END aster-automation managed block
 ]
+
+# Forge-local (not managed by aster-automation): library error types are thiserror enums and
+# structs, never erased reports (#307, root AGENTS.md "Error types"). Products may use anyhow
+# or eyre in their binaries; Forge crates may not.
+disallowed-types = [
+  { path = "anyhow::Error", reason = "Forge error types are typed thiserror errors (#307); add a variant with a #[source] instead" },
+  { path = "eyre::Report", reason = "Forge error types are typed thiserror errors (#307); add a variant with a #[source] instead" },
+]

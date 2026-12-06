@@ -22,14 +22,17 @@ pub async fn dispatch_due_with(
             &MAIL_OUTBOX_DISPATCH_CONFIG,
             mail_sender,
             deliver_one,
-            |context, attempt_count, subject| async move {
+            // The subject and the recipient are message content and personal data: log the
+            // row id and template code, never them.
+            |context, attempt_count, _subject| async move {
                 tracing::info!(
                     mail_outbox_id = context.id,
+                    template_code = %context.template_code,
                     attempt_count,
-                    subject,
                     "mail sent"
                 );
             },
+            // `error_message` is Forge's fixed description (kind and SMTP reply code).
             |context, attempt_count, error_message| async move {
                 tracing::warn!(
                     mail_outbox_id = context.id,

@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use aster_forge_xml::{Error as ForgeXmlError, XmlSafetyError, XmlStreamWriter, XmlWriteOptions};
+use aster_forge_xml::{XmlError, XmlSafetyError, XmlStreamWriter, XmlWriteOptions};
 use bytes::{Bytes, BytesMut};
 use futures::Stream;
 use http::header::CONTENT_TYPE;
@@ -501,7 +501,7 @@ fn write_response_item<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     inherited_namespaces: &BTreeMap<String, String>,
     item: DavMultiStatusItem,
-) -> Result<(), ForgeXmlError> {
+) -> Result<(), XmlError> {
     writer.start("D:response")?;
     write_text_element(writer, "D:href", &item.href)?;
     for propstat in &item.propstats {
@@ -520,7 +520,7 @@ fn write_propstat<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     inherited_namespaces: &BTreeMap<String, String>,
     propstat: &DavPropStat,
-) -> Result<(), ForgeXmlError> {
+) -> Result<(), XmlError> {
     writer.start("D:propstat")?;
     writer.start("D:prop")?;
     for property in &propstat.properties {
@@ -534,9 +534,9 @@ fn write_propstat<W: Write>(
 fn write_status<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     status: u16,
-) -> Result<(), ForgeXmlError> {
+) -> Result<(), XmlError> {
     let status = StatusCode::from_u16(status)
-        .map_err(|_| ForgeXmlError::InvalidData("invalid HTTP status code".to_owned()))?;
+        .map_err(|_| XmlError::InvalidData("invalid HTTP status code".to_owned()))?;
     let line = format!(
         "HTTP/1.1 {} {}",
         status.as_u16(),
@@ -548,7 +548,7 @@ fn write_status<W: Write>(
 fn write_error<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     error: &DavErrorCondition,
-) -> Result<(), ForgeXmlError> {
+) -> Result<(), XmlError> {
     let (name, href) = error_condition_parts(error);
     writer.start("D:error")?;
     if let Some(href) = href {
@@ -565,7 +565,7 @@ fn write_text_element<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     name: &str,
     text: &str,
-) -> Result<(), ForgeXmlError> {
+) -> Result<(), XmlError> {
     writer.start(name)?;
     writer.text(text)?;
     writer.end_element()
@@ -583,19 +583,15 @@ fn writer_progress<W: Write>(
     }
 }
 
-fn map_writer_error(
-    error: &ForgeXmlError,
-    progress: DavMultiStatusProgress,
-) -> DavMultiStatusError {
+fn map_writer_error(error: &XmlError, progress: DavMultiStatusProgress) -> DavMultiStatusError {
     let kind = match error {
-        ForgeXmlError::Safety(XmlSafetyError::OutputTooLarge) => {
+        XmlError::Safety(XmlSafetyError::OutputTooLarge) => {
             DavMultiStatusErrorKind::OutputLimitExceeded
         }
-        ForgeXmlError::Safety(_) => DavMultiStatusErrorKind::Xml,
-        ForgeXmlError::InvalidXml(_) | ForgeXmlError::InvalidData(_) => {
+        XmlError::Safety(_) | XmlError::InvalidXml(_) | XmlError::InvalidData(_) => {
             DavMultiStatusErrorKind::Xml
         }
-        ForgeXmlError::Io(_) => DavMultiStatusErrorKind::Write,
+        XmlError::Io(_) => DavMultiStatusErrorKind::Write,
     };
     DavMultiStatusError::new(kind, progress)
 }
@@ -680,7 +676,7 @@ mod tests {
         writer.start("root").expect("root");
         assert!(matches!(
             write_status(&mut writer, 99),
-            Err(ForgeXmlError::InvalidData(_))
+            Err(XmlError::InvalidData(_))
         ));
     }
 }

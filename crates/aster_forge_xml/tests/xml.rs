@@ -2,8 +2,8 @@
 use std::io::{self, Cursor, Write};
 
 use aster_forge_xml::{
-    BorrowedDocument, Error, NodeRef, OwnedDocument, ParseOptions, XmlSafetyError, XmlSafetyPolicy,
-    is_valid_xml_local_name, validate_xml_input, xml_root_local_name,
+    BorrowedDocument, NodeRef, OwnedDocument, ParseOptions, XmlError, XmlSafetyError,
+    XmlSafetyPolicy, is_valid_xml_local_name, validate_xml_input, xml_root_local_name,
 };
 
 #[test]
@@ -139,11 +139,11 @@ fn classifies_entity_declarations_consistently_across_complete_document_entry_po
     );
     assert!(matches!(
         BorrowedDocument::parse_with_options(entity.as_slice(), &options),
-        Err(Error::Safety(XmlSafetyError::ExternalEntity))
+        Err(XmlError::Safety(XmlSafetyError::ExternalEntity))
     ));
     assert!(matches!(
         OwnedDocument::from_reader_with_options(Cursor::new(entity), &options),
-        Err(Error::Safety(XmlSafetyError::ExternalEntity))
+        Err(XmlError::Safety(XmlSafetyError::ExternalEntity))
     ));
 
     for harmless in [
@@ -162,11 +162,11 @@ fn classifies_entity_declarations_consistently_across_complete_document_entry_po
     );
     assert!(matches!(
         BorrowedDocument::parse_with_options(malformed.as_slice(), &options),
-        Err(Error::InvalidXml(_))
+        Err(XmlError::InvalidXml(_))
     ));
     assert!(matches!(
         OwnedDocument::from_reader_with_options(Cursor::new(malformed), &options),
-        Err(Error::InvalidXml(_))
+        Err(XmlError::InvalidXml(_))
     ));
 }
 
@@ -333,7 +333,7 @@ fn owned_reader_enforces_the_exact_input_size_boundary() {
     let rejected = ParseOptions::new().max_size(6);
     assert!(matches!(
         OwnedDocument::from_reader_with_options(b"<root/>".as_slice(), &rejected),
-        Err(Error::Safety(XmlSafetyError::InputTooLarge))
+        Err(XmlError::Safety(XmlSafetyError::InputTooLarge))
     ));
 }
 
@@ -362,7 +362,7 @@ fn rejects_invalid_or_unbound_namespace_prefixes() {
     }
     assert!(matches!(
         BorrowedDocument::parse(br#"<root xmlns:1x="urn:no"/>"#.as_slice()),
-        Err(Error::Safety(XmlSafetyError::Malformed))
+        Err(XmlError::Safety(XmlSafetyError::Malformed))
     ));
     validate_xml_input(br#"<p:root xmlns:p="urn:valid%20namespace"/>"#, policy)
         .expect("valid percent-encoded namespace");
@@ -378,7 +378,7 @@ fn arena_and_validator_classify_invalid_encoding_consistently() {
     );
     assert!(matches!(
         BorrowedDocument::parse(input.as_slice()),
-        Err(Error::Safety(XmlSafetyError::InvalidEncoding))
+        Err(XmlError::Safety(XmlSafetyError::InvalidEncoding))
     ));
 }
 
@@ -431,7 +431,7 @@ fn trim_whitespace_counts_original_decoded_text_against_the_limit() {
     );
     assert!(matches!(
         BorrowedDocument::parse_with_options(input.as_slice(), &options),
-        Err(Error::Safety(XmlSafetyError::TextTooLarge))
+        Err(XmlError::Safety(XmlSafetyError::TextTooLarge))
     ));
 }
 
@@ -452,7 +452,7 @@ fn original_writer_propagates_io_errors() {
     let document = BorrowedDocument::parse(b"<root/>".as_slice()).expect("document");
     assert!(matches!(
         document.write_original(FailingWriter),
-        Err(Error::Io(_))
+        Err(XmlError::Io(_))
     ));
 }
 
@@ -497,12 +497,12 @@ fn active_namespace_limit_is_shared_by_scanner_dom_and_stream() {
             overflow.as_slice(),
             &ParseOptions::new().safety_policy(policy)
         ),
-        Err(Error::Safety(XmlSafetyError::TooManyNamespaces))
+        Err(XmlError::Safety(XmlSafetyError::TooManyNamespaces))
     ));
     let mut reader = XmlStreamReader::new(Cursor::new(overflow), policy).unwrap();
     loop {
         match reader.read_event() {
-            Err(Error::Safety(XmlSafetyError::TooManyNamespaces)) => break,
+            Err(XmlError::Safety(XmlSafetyError::TooManyNamespaces)) => break,
             Err(other) => panic!("wrong error: {other}"),
             Ok(XmlStreamEvent::Eof) => panic!("namespace bound bypassed"),
             Ok(_) => {}
