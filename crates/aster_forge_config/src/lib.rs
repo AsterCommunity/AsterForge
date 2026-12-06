@@ -137,7 +137,7 @@ mod value;
 
 pub use error::{
     BoxedError, ConfigCoreError, ConfigDefinitionProblem, ConfigNotificationError,
-    ConfigSettingProblem, ConfigValueProblem, LoaderError, OperatorDetail, Result,
+    ConfigSettingProblem, ConfigValueProblem, LoaderError, Result,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};

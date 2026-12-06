@@ -1373,7 +1373,7 @@ cutover: stop old instances before the new one migrates. (#139)
     the `load_config` loader's error, with fixed `Display` ("loading the configuration failed")
     and no `source()`, because a TOML or `config` parse error quotes the refused line, secrets
     included — `LoaderError`'s `Debug` shows only the error's Rust type, and the new
-    `ConfigCoreError::operator_detail()` returns an `OperatorDetail` whose `Display` is the full
+    `ConfigCoreError::operator_detail()` returns the shared `aster_forge_utils::error::OperatorDetail` (revealing the held loader error), whose `Display` is the full
     text with every cause (the loader's line, column and reason), for the operator at startup
     only, never for a client or any user-facing surface; `Store(String)` → `Store(source)`, built with
     `ConfigCoreError::store(error)`; `Json(serde_json::Error)` → `Json(JsonCodecError)` (below)

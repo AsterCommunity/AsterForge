@@ -32,7 +32,7 @@ let config: AppConfig = aster_forge_config::load_config(|| toml::from_str(input)
 loader 的错误必须是类型化错误（`std::error::Error + Send + Sync + 'static`），失败时成为
 `ConfigCoreError::Load(LoaderError)`：`Display` 固定为 "loading the configuration failed"，没有 `source()`，
 `Debug` 只显示 loader 错误的 Rust 类型。TOML 或 `config` crate 的解析错误会引用出错的那一行（可能含密钥），
-所以原文只能经 `error.operator_detail()` 读取：它返回的 `OperatorDetail` 的 `Display` 是完整文本（含行、列和原因），
+所以原文只能经 `error.operator_detail()` 读取：它返回共享的 `aster_forge_utils::error::OperatorDetail`（揭示 `LoaderError` 持有的原错误），其 `Display` 是完整文本（含行、列和原因），
 只在启动时打印到 stderr 或启动日志，永远不要返回给客户端、HTTP 响应或 API body。Forge 配置段（`database`、`logging` 等）自身拒绝时返回
 `ConfigCoreError::InvalidSection { section, source }`，source 是那个 crate 自己的错误类型，产品可以
 `downcast_ref` 取回。

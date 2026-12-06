@@ -139,39 +139,14 @@ impl std::fmt::Debug for LoaderError {
     }
 }
 
-/// The full text of a [`ConfigCoreError`], for the operator at startup only.
-///
-/// `Display` writes the error, then every cause: for [`ConfigCoreError::Load`] the loader's own
-/// message (with the line, column and parse reason) and its sources; for the other variants
-/// their `source()` chain. Print it to the console or the startup log when the service refuses
-/// to start. **Never return it to a client**, an HTTP response, an API body or any other
-/// user-facing surface: it may quote config values, secrets included.
-pub struct OperatorDetail<'a>(&'a ConfigCoreError);
-
-impl std::fmt::Display for OperatorDetail<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}", self.0)?;
-        let mut cause: Option<&(dyn std::error::Error + 'static)> = match self.0 {
-            ConfigCoreError::Load(loader) => {
-                write!(formatter, ": {}", loader.raw)?;
-                loader.raw.source()
-            }
-            other => std::error::Error::source(other),
-        };
-        while let Some(error) = cause {
-            write!(formatter, ": {error}")?;
-            cause = error.source();
-        }
-        Ok(())
-    }
-}
-
-impl std::fmt::Debug for OperatorDetail<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_tuple("OperatorDetail")
-            .field(self.0)
-            .finish()
+/// Opens the loader's error that [`ConfigCoreError::Load`] hides, for
+/// [`ConfigCoreError::operator_detail`]; every other link stays as it renders.
+fn reveal_loader_error<'e>(
+    link: &'e (dyn std::error::Error + 'static),
+) -> Option<&'e (dyn std::error::Error + 'static)> {
+    match link.downcast_ref::<ConfigCoreError>() {
+        Some(ConfigCoreError::Load(loader)) => Some(&*loader.raw),
+        _ => None,
     }
 }
 
@@ -180,11 +155,12 @@ impl std::fmt::Debug for OperatorDetail<'_> {
 impl ConfigCoreError {
     /// The full text of the error and its causes, for the operator at startup only (the
     /// console or the startup log). Never return it to a client or any user-facing surface: for
-    /// [`Self::Load`] it includes the loader's message, which may quote config values, secrets
-    /// included. See [`OperatorDetail`].
+    /// [`Self::Load`] it includes the loader's message (the line, column and parse reason),
+    /// which may quote config values, secrets included. See
+    /// [`OperatorDetail`](aster_forge_utils::error::OperatorDetail).
     #[must_use]
-    pub const fn operator_detail(&self) -> OperatorDetail<'_> {
-        OperatorDetail(self)
+    pub fn operator_detail(&self) -> aster_forge_utils::error::OperatorDetail<'_> {
+        aster_forge_utils::error::OperatorDetail::new(self).revealing(reveal_loader_error)
     }
 
     /// The value of `key` broke `problem`.
