@@ -60,11 +60,28 @@ record!(span, outcome = "committed");
 
 ### 编译期检查
 
-- 字段名在 `fields::DENIED` 里（`password`、`token`、`code`、`email`、`to`、`from`、`subject`、`path`、`url`、`value` 等，精确匹配）就编译失败，事件、span、`record!` 和简写形式都一样。`template_code`、`error_kind` 这类精确的名字可以用。原始标识符按去掉 `r#` 后的名字比较，所以 `r#token` 和 `token` 一样被拒。`message` 也被拒：它是事件正文，由字符串字面量给出，同名字段会和正文撞在一起。没有逃生口：改成说清楚值是什么的名字（`temp_dir`、`route`、`endpoint_host`）。
+- 字段名在 `fields::DENIED` 里（`password`、`token`、`code`、`email`、`to`、`from`、`subject`、`path`、`url`、`value` 等，精确匹配）就编译失败，事件、span、`record!` 和简写形式都一样。#294 又加了 `redirect_uri`、`authorization_url`、`origin`、`referer`、`user_agent`、`ip_address`、`display_name`、`preferred_username`、`panic_message`、`cache_key`、`limiter_key`、`dedupe_key`。`template_code`、`error_kind` 这类精确的名字可以用。原始标识符按去掉 `r#` 后的名字比较，所以 `r#token` 和 `token` 一样被拒。`message` 也被拒：它是事件正文，由字符串字面量给出，同名字段会和正文撞在一起。没有逃生口：改成说清楚值是什么的名字（`temp_dir`、`route`、`endpoint_host`）。
+- 词表（#294）：`fields::ALIASES` 里的别名编译失败，错误里写出该用的规范名（`kind` → `task_kind`、`attempt_count` → `attempt`、`count` → 复数名词、`user_id` → `account_id`、`target`/`smtp_host` → `endpoint_host`、`duration` → `elapsed_ms` 等）；以 `_secs`、`_seconds` 结尾的字段名编译失败，时长一律是 `<name>_ms`（`u64` 毫秒，用 `aster_forge_utils::numbers::duration_to_u64_millis_saturating` 换算，截断、饱和）；`fields::CLASSIFICATIONS` 里的分类字段（`outcome`、`reason`、`decision`、`error_kind`、`backend`、`operation` 等）不能用 `?`，值取枚举的 `as_str()`。还没迁移的 Forge 调用点按 `(crate, 字段名)` 记在 `fields/pending.rs` 里豁免，各 crate 迁移时删掉自己的条目，清空后删除这个文件，检查就对所有调用方生效。不在名单里的 crate（包括产品）现在就受检查。
 - 消息带 `{`/`}`、缺消息、用了不支持的语法，都编译失败。
 - `Sensitive<T>`：`Debug` 打印 `<redacted>`，没有 `Display`、没有 `Serialize`、没有 `Hash`（否则调用方的 `Hasher` 会拿到原值）、不是字段值，所以 `%secret` 和 `secret = s` 都编译不过，`?secret` 只打印 `<redacted>`。用 `expose()` / `into_inner()` 取值，review 能看到每一处。
 
-`fields` 模块的文档列出共享字段名（`backend`、`table`、`task_id`、`attempt`、`outcome`、`error_kind`、`*_ms` 等）和级别规则：Forge 返回给调用方的失败不再记 WARN/ERROR；INFO 只给运维默认想看的、每个进程或每次故障 O(1) 次的状态变化；新事件默认 DEBUG。
+`fields` 模块的文档列出共享字段名（`backend`、`endpoint_host`、`operation`、`phase`、`table`、`task_id`、`task_kind`、`attempt`、`outcome`、`error_kind`、`rollback_error`、`*_ms` 等）和永不记录的值。唯一可以记录的配置值是后端主机名 `endpoint_host`：只有主机，不带用户名、密码、路径和查询，取自去掉凭据后的解析结果。
+
+### 级别策略
+
+产品通常以 `info` 运行、不写按 target 的指令，所以 Forge 的每条 INFO 都进运维的默认输出。crate 文档（`lib.rs` 的 Levels、Spans 两节）是完整规则，摘要如下：
+
+| # | 规则 |
+| --- | --- |
+| P1 | 返回或记录，不两者都做：Forge 返回给调用方的失败（`Err` 或 `ClaimLost`、`Rejected` 这类结果）最多记 DEBUG；WARN/ERROR 只给 Forge 自己吞掉的情况（后台重试、回落、`Drop` 里发现的问题、捕获的 panic、返回主错误时的次要失败）。 |
+| P2 | ERROR：Forge 的不变量被破坏或数据有风险，且没有调用方可以告知。 |
+| P3 | WARN：降级但继续；原因会按请求、轮询、tick 或行重复时**边沿触发**：第一次失败 WARN，重复 DEBUG，恢复 INFO。 |
+| P4 | INFO：运维默认想看的状态变化，每个进程或每次故障 O(1) 次；不记“什么都没发生”（`pending=0`），后面有“X 完成”时不记“开始 X”，不按请求、行、任务、轮询或 tick 记。 |
+| P5 | DEBUG：做了什么决定、为什么，带上决定的输入；每个工作单元约 3 条以内。 |
+| P6 | TRACE：每次迭代、阶段、语句、探测、轮询；热路径只用 TRACE。 |
+| P7 | 新事件从 DEBUG 开始；升到 INFO/WARN 要在 review 里给出 O(1) 或边沿触发的理由。 |
+
+span 的级别取需要它上下文的最严重事件的级别（S1）：框住 INFO 行的 span（如迁移）是 INFO，热路径上每个工作单元的 span（如数据库事务）是 DEBUG 或 TRACE。span 里的事件不重复 span 的字段（S2）；异步代码用 `instrument`，`enter()` 只用于同步代码（S3）；`log` 输出没有真正的 span，每条记录带 span 路径和 `span.field`（S4）。
 
 ## Cargo 接入
 

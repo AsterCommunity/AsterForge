@@ -16,7 +16,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Change Constraints
 
-- Keep the macro grammar narrow: fields (`name = value`, `%`, `?`, shorthand, `name = _` in spans), then a plain string-literal message. No `target:`, `parent:` or `name:` overrides, no `#[instrument]`. The denylist and the message check stay compile-time `const _` assertions with no run-time code.
+- Keep the macro grammar narrow: fields (`name = value`, `%`, `?`, shorthand, `name = _` in spans), then a plain string-literal message. No `target:`, `parent:` or `name:` overrides, no `#[instrument]`. The denylist and the message check stay compile-time `const _` assertions with no run-time code. So do the vocabulary checks (#294): `fields::ALIASES` (the error names the canonical field), `fields::REFUSED_DURATION_SUFFIXES` and `?` on `fields::CLASSIFICATIONS`. They read the caller's `module_path!()` only to honour `src/fields/pending.rs`, the per-crate exemptions for Forge call sites not yet migrated: that list only shrinks, and the PR that empties it deletes it. A new shared name goes into the `fields` table; a new alias into `ALIASES` with its canonical name, after the workspace compiles without it.
 - A disabled level must evaluate no field expression and allocate nothing, for events, spans and `record!`. Keep the laziness test passing.
 - `Sensitive` has no `Display`, no `Serialize` and no `tracing::Value`; do not add them.
 - Startup fails fast: an invalid section, an invalid `RUST_LOG`, an unopenable file, an already-installed subscriber or `log` logger, and a `log` target that does not match the section all return `LoggingInitError` before anything is installed where possible. Nothing degrades to a warning.

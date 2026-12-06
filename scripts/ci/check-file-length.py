@@ -32,15 +32,15 @@ HOW = 'split it (#303, root AGENTS.md "Rust Conventions")'
 # the split removes every entry. Never add one: split the file. A file may shrink below its
 # count; delete its entry once it is at most LIMIT lines.
 EXCEPTIONS: dict[str, int] = {
-    "crates/aster_forge_audit/src/store/mod.rs": 1137,
+    "crates/aster_forge_audit/src/store/mod.rs": 1135,
     "crates/aster_forge_audit/tests/audit_table.rs": 2365,
     "crates/aster_forge_audit/tests/writer.rs": 1019,
-    "crates/aster_forge_cache/src/redis_cache.rs": 3419,
+    "crates/aster_forge_cache/src/redis_cache.rs": 3416,
     "crates/aster_forge_db/src/connection.rs": 1553,
     "crates/aster_forge_db/src/schema.rs": 1280,
     "crates/aster_forge_db/src/transaction.rs": 1050,
-    "crates/aster_forge_mail/src/outbox.rs": 1141,
-    "crates/aster_forge_mail/src/store/mod.rs": 1006,
+    "crates/aster_forge_mail/src/outbox.rs": 1140,
+    "crates/aster_forge_mail/src/store/mod.rs": 1005,
     "crates/aster_forge_mail/tests/mail_outbox_table.rs": 2949,
     "crates/aster_forge_runtime/src/component.rs": 1297,
     "crates/aster_forge_runtime/src/health.rs": 1393,

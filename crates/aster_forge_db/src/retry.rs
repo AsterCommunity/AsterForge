@@ -12,6 +12,7 @@
 //! error codes; error message text is never inspected. Non-retryable errors return
 //! immediately so application bugs are not hidden behind sleep loops.
 
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use std::time::Duration;
 use tokio::time::{sleep, timeout};
 
@@ -119,7 +120,7 @@ where
             operation,
             attempt = retry + 1,
             max_attempts = config.max_retries.saturating_add(1),
-            delay_ms = duration_millis_u64(delay),
+            delay_ms = duration_to_u64_millis_saturating(delay),
             error = &error as &dyn std::error::Error,
             "retrying database operation"
         );
@@ -136,10 +137,6 @@ fn calculate_delay(config: &RetryConfig, attempt: u32) -> Duration {
         randomized_jitter(raw, 50, 150),
         Duration::from_millis(config.max_delay_ms),
     )
-}
-
-fn duration_millis_u64(duration: Duration) -> u64 {
-    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

@@ -525,7 +525,7 @@ fn an_invalid_trusted_proxy_entry_refuses_startup_before_a_limiter_exists() {
     assert!(
         error
             .to_string()
-            .contains(r#"trusted proxy entry 2 ("10.0.0.0/33")"#),
+            .contains("trusted proxy entry 2 is not a CIDR network"),
         "{error}"
     );
 }
