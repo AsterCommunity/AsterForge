@@ -32,14 +32,14 @@ use aster_forge_auth::{AccountId, DOMAIN, with_auth_transaction};
 use aster_forge_crypto::MasterKey;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::DatabaseErrorKind;
+#[cfg(feature = "database-container-tests")]
+use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::interleave::Scenario;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
 use aster_forge_utils::time::Clock;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
-#[cfg(feature = "database-container-tests")]
-use database_support::LockAwareClock;
 use database_support::{Backend, NoProduct, TestDatabase, lock};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement};
 use sea_orm_migration::prelude::SchemaManager;

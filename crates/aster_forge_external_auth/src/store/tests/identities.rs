@@ -15,14 +15,13 @@ use chrono::DateTime;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection};
 
 use super::super::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot, SignIn};
-use crate::test_database::{
-    Backend, LockAwareClock, NoProduct, SecondsClock, TestDatabase, lock, stores,
-};
+use crate::test_database::{Backend, NoProduct, SecondsClock, TestDatabase, lock, stores};
 use crate::{
     ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, ExternalIdentity,
     ExternalIdentityStore, IdentityId, IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE,
     ProviderId,
 };
+use aster_forge_db::clock::LockAwareClock;
 
 const TABLE: &str = "aster_forge_external_auth_identities";
 /// 2027-01-15T08:00:00Z.
@@ -524,7 +523,7 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
         ))
         .await
         .expect("hold the row");
-    let clock = LockAwareClock::new(T0 + 1, T0 + 9);
+    let clock = Arc::new(LockAwareClock::new(T0 + 1, T0 + 9));
     let (waiting, _) = stores(&database.db, clock.clone()).await;
     let signing = tokio::spawn({
         let (store, found) = (waiting, found.clone());

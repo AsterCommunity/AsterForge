@@ -22,11 +22,12 @@ use super::super::flows::{
     NewLoginFlow, PendingFlow, PendingIdentity, StateHash,
 };
 use super::super::{login_flow, pending_flow};
-use crate::test_database::{Backend, LockAwareClock, SecondsClock, TestDatabase, stores};
+use crate::test_database::{Backend, SecondsClock, TestDatabase, stores};
 use crate::{
     ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, IdentityNamespace,
     IdentitySubject, ProviderId,
 };
+use aster_forge_db::clock::LockAwareClock;
 
 const LOGIN_TABLE: &str = "aster_forge_external_auth_login_flows";
 const PENDING_TABLE: &str = "aster_forge_external_auth_pending_flows";
@@ -384,7 +385,7 @@ async fn a_callback_reads_the_clock_after_the_lock(backend: Backend) {
         .await
         .expect("hold the row");
     let expires = T0 + i64::from(LOGIN_TTL);
-    let clock = LockAwareClock::new(expires - 1, expires);
+    let clock = Arc::new(LockAwareClock::new(expires - 1, expires));
     let (_, waiting) = stores(&database.db, clock.clone()).await;
     let consuming = tokio::spawn({
         let (state, binding) = (state.clone(), binding.clone());
@@ -490,7 +491,7 @@ async fn a_login_insert_reads_the_clock_after_the_insert(backend: Backend) {
         async move { start_rolled_back(&holder_db, &store, new_login(&state, &binding)).await }
     });
     let holder_paused = inserted.reached().await.expect("the holder inserted");
-    let clock = LockAwareClock::new(T0, T0 + 60);
+    let clock = Arc::new(LockAwareClock::new(T0, T0 + 60));
     let (_, waiting) = stores(&database.db, clock.clone()).await;
     let waiter = scenario.spawn("waiter", {
         let (state, binding) = (state.clone(), binding.clone());
@@ -586,7 +587,7 @@ async fn independent_pools_consume_once(backend: Backend) {
         };
         // The clock counts every read while the first holds the writer lock (never released
         // here), and the impatient pool gives up after its busy timeout: no sleep, no race.
-        let impatient_clock = LockAwareClock::new(T0, T0);
+        let impatient_clock = Arc::new(LockAwareClock::new(T0, T0));
         let (_, impatient_store) = stores(&database.db, impatient_clock.clone()).await;
         let scenario = Scenario::new();
         let locked = scenario.arm(point).expect("arm");
@@ -835,7 +836,7 @@ async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
         async move { insert_pending(&holder_db, &store, &origin, &flow, true).await }
     });
     let holder_paused = inserted.reached().await.expect("the holder inserted");
-    let clock = LockAwareClock::new(T0, T0 + 60);
+    let clock = Arc::new(LockAwareClock::new(T0, T0 + 60));
     let (_, waiting) = stores(&database.db, clock.clone()).await;
     let waiter = scenario.spawn("waiter", {
         let (origin, flow) = (origin.clone(), flow.clone());

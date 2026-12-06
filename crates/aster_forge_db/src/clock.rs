@@ -51,6 +51,11 @@ use chrono::{DateTime, Utc};
 
 use crate::lock::Held;
 
+#[cfg(any(test, feature = "test-support"))]
+mod lock_aware;
+#[cfg(any(test, feature = "test-support"))]
+pub use lock_aware::LockAwareClock;
+
 /// The clock of a Forge store: the product's [`Clock`], readable only after a lock (see the
 /// [module documentation](self)). Every reading is in stored form ([`stored_now`]: microseconds,
 /// within the range every backend stores, not before the Unix epoch).

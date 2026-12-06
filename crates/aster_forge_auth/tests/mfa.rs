@@ -31,6 +31,8 @@ use aster_forge_cache::{
     RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
+#[cfg(feature = "database-container-tests")]
+use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap, TableSpec};
 use aster_forge_db_migration::{
     CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsError,
@@ -38,8 +40,6 @@ use aster_forge_db_migration::{
 };
 use aster_forge_utils::time::{Clock, LATEST_STORABLE, ManualClock, TimestampProblem};
 use chrono::{DateTime, Utc};
-#[cfg(feature = "database-container-tests")]
-use database_support::LockAwareClock;
 use database_support::{Backend, NoProduct, TestDatabase, lock};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
