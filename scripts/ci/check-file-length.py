@@ -75,17 +75,6 @@ EXCEPTIONS: dict[str, int] = {
     "crates/aster_forge_tasks/src/consumer.rs": 1432,
     "crates/aster_forge_tasks/src/store/tests.rs": 1005,
     "crates/aster_forge_tasks/tests/scheduled_task_table.rs": 1300,
-    "crates/aster_forge_webdav/src/capability.rs": 1684,
-    "crates/aster_forge_webdav/src/deltav.rs": 1126,
-    "crates/aster_forge_webdav/src/extension.rs": 1016,
-    "crates/aster_forge_webdav/src/mutation.rs": 1246,
-    "crates/aster_forge_webdav/src/property.rs": 1265,
-    "crates/aster_forge_webdav/src/response.rs": 1143,
-    "crates/aster_forge_webdav/tests/capability.rs": 1568,
-    "crates/aster_forge_webdav/tests/deltav.rs": 1449,
-    "crates/aster_forge_webdav/tests/property.rs": 1473,
-    "crates/aster_forge_webdav/tests/response.rs": 1356,
-    "crates/aster_forge_xml/src/document.rs": 1350,
 }
 
 
