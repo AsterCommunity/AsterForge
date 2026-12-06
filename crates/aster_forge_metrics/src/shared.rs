@@ -748,7 +748,11 @@ mod tests {
         let events = logs.events();
         let levels: Vec<Level> = events.iter().map(|event| event.level).collect();
         assert_eq!(levels, [Level::Warn, Level::Debug, Level::Info]);
-        assert!(events[..2].iter().all(|event| event.field("error").is_some()));
+        assert!(
+            events[..2]
+                .iter()
+                .all(|event| event.field("error").is_some())
+        );
         assert_eq!(
             events[2].message,
             "system metrics sampler initialization recovered"

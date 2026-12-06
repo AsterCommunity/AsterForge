@@ -35,7 +35,11 @@ fn repeated_failures_warn_once_and_recovery_is_info() {
         ]
     );
     let events = logs.events();
-    assert!(events[..5].iter().all(|event| event.field("error").is_some()));
+    assert!(
+        events[..5]
+            .iter()
+            .all(|event| event.field("error").is_some())
+    );
     assert_eq!(events[5].message, "jemalloc stats epoch refresh recovered");
 }
 

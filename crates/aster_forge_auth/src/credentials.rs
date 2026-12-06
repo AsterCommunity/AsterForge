@@ -151,12 +151,22 @@ pub enum CredentialOutcome<A> {
     },
 }
 
-/// An account whose password matched.
-#[derive(Debug)]
+/// An account whose password matched. `Debug` hides the login identifier.
 pub struct VerifiedCredential<A> {
     account: A,
     identifier: LoginIdentifier,
     needs_rehash: bool,
+}
+
+impl<A: std::fmt::Debug> std::fmt::Debug for VerifiedCredential<A> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("VerifiedCredential")
+            .field("account", &self.account)
+            .field("identifier", &"<redacted>")
+            .field("needs_rehash", &self.needs_rehash)
+            .finish()
+    }
 }
 
 impl<A> VerifiedCredential<A> {
@@ -254,6 +264,16 @@ pub enum CredentialError<E> {
     /// failed). An unusable stored hash is a rejection, not this error.
     #[error("credential verification failed")]
     PasswordWork(#[source] PasswordWorkError),
+}
+
+impl<E> CredentialError<E> {
+    /// The variant as a static `snake_case` name, for the DEBUG event.
+    const fn kind_str(&self) -> &'static str {
+        match self {
+            Self::Lookup(_) => "lookup",
+            Self::PasswordWork(_) => "password_work",
+        }
+    }
 }
 
 /// Verifies local passwords in the one safe order. Construct one per process
@@ -371,7 +391,49 @@ impl CredentialVerifier {
     /// verification limits) is not an error: it is a counted
     /// [`CredentialRejectionReason::UnusableStoredHash`] rejection. Neither
     /// error records anything.
+    ///
+    /// Each outcome is logged at DEBUG (`outcome`, the rejection `reason`,
+    /// `needs_rehash`, `retry_after_ms`), never the identifier, the password or
+    /// the source.
     pub async fn verify<A, E, L, F>(
+        &self,
+        attempt: CredentialAttempt<'_>,
+        lookup: L,
+    ) -> Result<CredentialOutcome<A>, CredentialError<E>>
+    where
+        A: CredentialAccount,
+        L: FnOnce(&LoginIdentifier) -> F,
+        F: Future<Output = Result<Option<A>, E>>,
+    {
+        let result = self.verify_attempt(attempt, lookup).await;
+        match &result {
+            Ok(CredentialOutcome::Accepted(credential)) => aster_forge_logging::debug!(
+                outcome = "accepted",
+                needs_rehash = credential.needs_rehash,
+                "credential verified"
+            ),
+            Ok(CredentialOutcome::Rejected(rejection)) => aster_forge_logging::debug!(
+                outcome = "rejected",
+                reason = rejection.reason.as_str(),
+                "credential verified"
+            ),
+            Ok(CredentialOutcome::Backoff {
+                retry_after_seconds,
+            }) => aster_forge_logging::debug!(
+                outcome = "backoff",
+                retry_after_ms = retry_after_seconds.saturating_mul(1000),
+                "credential verified"
+            ),
+            Err(error) => aster_forge_logging::debug!(
+                outcome = "error",
+                error_kind = error.kind_str(),
+                "credential verified"
+            ),
+        }
+        result
+    }
+
+    async fn verify_attempt<A, E, L, F>(
         &self,
         attempt: CredentialAttempt<'_>,
         lookup: L,
@@ -480,5 +542,7 @@ const fn rejection<A>(reason: CredentialRejectionReason) -> CredentialOutcome<A>
     CredentialOutcome::Rejected(CredentialRejection { reason })
 }
 
+#[cfg(test)]
+mod event_tests;
 #[cfg(test)]
 mod tests;

@@ -30,10 +30,10 @@ use futures::future::{LocalBoxFuture, Ready, err, ok};
 use governor::Quota;
 use governor::clock::{Clock, DefaultClock};
 
-use crate::shared::rate_limit::{RateLimitRefusal, SweepingKeyedLimiter};
 pub use crate::shared::rate_limit::{
     GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection, retry_after_seconds,
 };
+use crate::shared::rate_limit::{RateLimitRefusal, SweepingKeyedLimiter};
 
 /// Product-neutral contract for deriving a rate-limit key from a request and
 /// rendering the rejection response when a key exceeds its quota.

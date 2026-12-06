@@ -2,10 +2,10 @@
 //!
 //! Both limiters sweep their own expired buckets on the request path once per
 //! [`crate::shared::rate_limit::sweep_interval`]; products do not schedule cleanup.
-use crate::shared::rate_limit::{RateLimitRefusal, SweepingKeyedLimiter};
 pub use crate::shared::rate_limit::{
     GcraLimitConfig, NormalizedStringRateLimiter, RateLimitRejection,
 };
+use crate::shared::rate_limit::{RateLimitRefusal, SweepingKeyedLimiter};
 use aster_forge_utils::net::TrustedProxies;
 use axum::{
     extract::{Request, State},
@@ -477,7 +477,11 @@ mod tests {
             .collect();
         assert_eq!(refusals.len(), 2);
         assert_eq!(refusals[0].field("reason"), Some("quota_exhausted"));
-        let wait_ms: u64 = refusals[0].field("retry_after_ms").unwrap().parse().unwrap();
+        let wait_ms: u64 = refusals[0]
+            .field("retry_after_ms")
+            .unwrap()
+            .parse()
+            .unwrap();
         assert!((1..=60_000).contains(&wait_ms));
         assert_eq!(refusals[1].field("reason"), Some("key_unavailable"));
         assert!(

@@ -109,7 +109,10 @@ mod tests {
             .route(
                 "/items/{id}",
                 get(|| async {
-                    aster_forge_logging::record!(aster_forge_logging::Span::current(), account_id = 7_i64);
+                    aster_forge_logging::record!(
+                        aster_forge_logging::Span::current(),
+                        account_id = 7_i64
+                    );
                     aster_forge_logging::debug!("handled");
                     "ok"
                 }),
@@ -130,7 +133,10 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
 
         let events = logs.events();
-        let handled = events.iter().find(|event| event.message == "handled").unwrap();
+        let handled = events
+            .iter()
+            .find(|event| event.message == "handled")
+            .unwrap();
         let span = &handled.spans[0];
         assert_eq!(span.name, "request");
         let field = |name| {

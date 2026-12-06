@@ -86,7 +86,8 @@ impl<K: Hash + Eq + Clone, C: Clock> SweepingKeyedLimiter<K, C> {
             let wait = not_until.wait_time_from(self.limiter.clock().now());
             aster_forge_logging::debug!(
                 reason = RateLimitRefusal::QuotaExhausted.as_str(),
-                retry_after_ms = aster_forge_utils::numbers::u128_to_u64_saturating(wait.as_millis()),
+                retry_after_ms =
+                    aster_forge_utils::numbers::u128_to_u64_saturating(wait.as_millis()),
                 "rate limit refused the request"
             );
             RateLimitRejection::new(ceil_retry_after(wait))

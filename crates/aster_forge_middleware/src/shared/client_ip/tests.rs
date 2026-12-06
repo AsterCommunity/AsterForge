@@ -14,14 +14,49 @@ fn ip(value: &str) -> IpAddr {
 fn the_source_says_which_rule_picked_the_address() {
     let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
     for (peer, values, expected, source) in [
-        ("198.51.100.2", vec![Some("203.0.113.10")], "198.51.100.2", ClientIpSource::Peer),
-        ("10.0.0.5", vec![Some("203.0.113.10, 10.0.0.9")], "203.0.113.10", ClientIpSource::ForwardedFor),
-        ("10.0.0.5", vec![Some("203.0.113.10"), Some("10.0.0.9")], "203.0.113.10", ClientIpSource::ForwardedFor),
+        (
+            "198.51.100.2",
+            vec![Some("203.0.113.10")],
+            "198.51.100.2",
+            ClientIpSource::Peer,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10, 10.0.0.9")],
+            "203.0.113.10",
+            ClientIpSource::ForwardedFor,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10"), Some("10.0.0.9")],
+            "203.0.113.10",
+            ClientIpSource::ForwardedFor,
+        ),
         ("10.0.0.5", vec![], "10.0.0.5", ClientIpSource::PeerFallback),
-        ("10.0.0.5", vec![Some("10.0.0.8, 10.0.0.9")], "10.0.0.5", ClientIpSource::PeerFallback),
-        ("10.0.0.5", vec![Some("not-an-ip")], "10.0.0.5", ClientIpSource::PeerFallback),
-        ("10.0.0.5", vec![Some("203.0.113.10"), Some(" ")], "10.0.0.5", ClientIpSource::PeerFallback),
-        ("10.0.0.5", vec![Some("203.0.113.10"), None], "10.0.0.5", ClientIpSource::PeerFallback),
+        (
+            "10.0.0.5",
+            vec![Some("10.0.0.8, 10.0.0.9")],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("not-an-ip")],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10"), Some(" ")],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10"), None],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
     ] {
         assert_eq!(
             resolve(values.clone(), ip(peer), &trusted),

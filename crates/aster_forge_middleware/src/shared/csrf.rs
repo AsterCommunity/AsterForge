@@ -792,7 +792,8 @@ mod tests {
         let names: std::collections::BTreeSet<_> = kinds.iter().map(|kind| kind.as_str()).collect();
         assert_eq!(names.len(), kinds.len());
         assert!(names.iter().all(|name| {
-            name.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            name.bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
         }));
     }
 }

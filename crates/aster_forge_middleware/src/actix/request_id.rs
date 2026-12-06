@@ -129,7 +129,10 @@ mod tests {
         let app = test::init_service(actix_web::App::new().wrap(RequestIdMiddleware).route(
             "/items/{id}",
             web::get().to(|| async {
-                aster_forge_logging::record!(aster_forge_logging::Span::current(), account_id = 7_i64);
+                aster_forge_logging::record!(
+                    aster_forge_logging::Span::current(),
+                    account_id = 7_i64
+                );
                 aster_forge_logging::debug!("handled");
                 HttpResponse::Ok().finish()
             }),
@@ -143,7 +146,10 @@ mod tests {
         assert!(response.status().is_success());
 
         let events = logs.events();
-        let handled = events.iter().find(|event| event.message == "handled").unwrap();
+        let handled = events
+            .iter()
+            .find(|event| event.message == "handled")
+            .unwrap();
         let span = &handled.spans[0];
         assert_eq!(span.name, "request");
         let field = |name| {

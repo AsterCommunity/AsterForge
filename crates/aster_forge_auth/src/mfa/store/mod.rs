@@ -209,6 +209,18 @@ pub enum SecondFactorOutcome {
     },
 }
 
+impl SecondFactorOutcome {
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+            Self::Limited { .. } => "limited",
+        }
+    }
+}
+
 /// A staged TOTP enrolment, to show once: the secret for manual entry and the provisioning URI
 /// for a QR code. `Debug` hides both; they are zeroed on drop.
 pub struct TotpEnrollment {
@@ -513,54 +525,59 @@ impl MfaStore {
         budget: &SecondFactorBudget,
         code: &str,
     ) -> Result<SecondFactorOutcome> {
-        let account = txn.account();
-        if let Some(limited) = admit(budget, account).await? {
-            return Ok(limited);
+        let account_id = txn.account().get();
+        let outcome = async {
+            let account = txn.account();
+            if let Some(limited) = admit(budget, account).await? {
+                return Ok(limited);
+            }
+            let Some(code) = parse_code(code) else {
+                return Ok(SecondFactorOutcome::Rejected);
+            };
+            let db = txn.transaction();
+            let LockedOne::Found(row) = lock_factor(db, account).await? else {
+                return Ok(SecondFactorOutcome::Rejected);
+            };
+            let now = Now::read(&self.clock, &row)?;
+            let row = row.into_row();
+            let (Some(pending), Some(expires_at)) =
+                (row.pending_envelope.clone(), row.pending_expires_at)
+            else {
+                return Ok(SecondFactorOutcome::Rejected);
+            };
+            if expires_at <= now.at {
+                return Ok(SecondFactorOutcome::Rejected);
+            }
+            let (secret, _) = self.open(account, Slot::Pending, &pending)?;
+            let Some(step) = matching_step(&secret, &code[..], now.unix) else {
+                return Ok(SecondFactorOutcome::Rejected);
+            };
+            let active = self.seal(account, Slot::Active, &secret)?;
+            let updated = totp_factor::Entity::update_many()
+                .col_expr(
+                    totp_factor::Column::SecretEnvelope,
+                    Expr::value(Some(active)),
+                )
+                .col_expr(totp_factor::Column::EnabledAt, Expr::value(Some(now.at)))
+                .col_expr(totp_factor::Column::LastUsedStep, Expr::value(Some(step)))
+                .col_expr(
+                    totp_factor::Column::PendingEnvelope,
+                    Expr::value(Option::<String>::None),
+                )
+                .col_expr(
+                    totp_factor::Column::PendingExpiresAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at))
+                .filter(totp_factor::Column::AccountId.eq(account.get()))
+                .filter(totp_factor::Column::PendingEnvelope.eq(pending))
+                .exec(db)
+                .await
+                .map_err(database)?;
+            Ok(outcome(updated.rows_affected))
         }
-        let Some(code) = parse_code(code) else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        let db = txn.transaction();
-        let LockedOne::Found(row) = lock_factor(db, account).await? else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        let now = Now::read(&self.clock, &row)?;
-        let row = row.into_row();
-        let (Some(pending), Some(expires_at)) =
-            (row.pending_envelope.clone(), row.pending_expires_at)
-        else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        if expires_at <= now.at {
-            return Ok(SecondFactorOutcome::Rejected);
-        }
-        let (secret, _) = self.open(account, Slot::Pending, &pending)?;
-        let Some(step) = matching_step(&secret, &code[..], now.unix) else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        let active = self.seal(account, Slot::Active, &secret)?;
-        let updated = totp_factor::Entity::update_many()
-            .col_expr(
-                totp_factor::Column::SecretEnvelope,
-                Expr::value(Some(active)),
-            )
-            .col_expr(totp_factor::Column::EnabledAt, Expr::value(Some(now.at)))
-            .col_expr(totp_factor::Column::LastUsedStep, Expr::value(Some(step)))
-            .col_expr(
-                totp_factor::Column::PendingEnvelope,
-                Expr::value(Option::<String>::None),
-            )
-            .col_expr(
-                totp_factor::Column::PendingExpiresAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at))
-            .filter(totp_factor::Column::AccountId.eq(account.get()))
-            .filter(totp_factor::Column::PendingEnvelope.eq(pending))
-            .exec(db)
-            .await
-            .map_err(database)?;
-        Ok(outcome(updated.rows_affected))
+        .await;
+        logged_outcome("confirm_totp", account_id, outcome)
     }
 
     /// Checks a TOTP code against the account's active secret and spends its step.
@@ -589,52 +606,57 @@ impl MfaStore {
         budget: &SecondFactorBudget,
         code: &str,
     ) -> Result<SecondFactorOutcome> {
-        let account = txn.account();
-        if let Some(limited) = admit(budget, account).await? {
-            return Ok(limited);
+        let account_id = txn.account().get();
+        let outcome = async {
+            let account = txn.account();
+            if let Some(limited) = admit(budget, account).await? {
+                return Ok(limited);
+            }
+            let Some(code) = parse_code(code) else {
+                return Ok(SecondFactorOutcome::Rejected);
+            };
+            let db = txn.transaction();
+            let LockedOne::Found(row) = lock_factor(db, account).await? else {
+                return Ok(SecondFactorOutcome::Rejected);
+            };
+            let Some(envelope) = row.row().secret_envelope.clone() else {
+                return Ok(SecondFactorOutcome::Rejected);
+            };
+            let envelope = envelope.as_str();
+            let now = Now::read(&self.clock, &row)?;
+            let (secret, needs_reseal) = self.open(account, Slot::Active, envelope)?;
+            let Some(step) = matching_step(&secret, &code[..], now.unix) else {
+                return Ok(SecondFactorOutcome::Rejected);
+            };
+            aster_forge_db::pause_point!("mfa_totp.verify.matched");
+            let mut update = totp_factor::Entity::update_many()
+                .col_expr(totp_factor::Column::LastUsedStep, Expr::value(Some(step)))
+                .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at));
+            if needs_reseal {
+                // Opened with the previous key: seal it again with the current one.
+                let resealed = self.seal(account, Slot::Active, &secret)?;
+                update = update.col_expr(
+                    totp_factor::Column::SecretEnvelope,
+                    Expr::value(Some(resealed)),
+                );
+            }
+            // Bound to the secret read under the lock: a code of a replaced secret never spends a step
+            // of the new one, even if the row changed between the read and this update.
+            let updated = update
+                .filter(totp_factor::Column::AccountId.eq(account.get()))
+                .filter(totp_factor::Column::SecretEnvelope.eq(envelope))
+                .filter(
+                    Condition::any()
+                        .add(totp_factor::Column::LastUsedStep.is_null())
+                        .add(totp_factor::Column::LastUsedStep.lt(step)),
+                )
+                .exec(db)
+                .await
+                .map_err(database)?;
+            Ok(outcome(updated.rows_affected))
         }
-        let Some(code) = parse_code(code) else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        let db = txn.transaction();
-        let LockedOne::Found(row) = lock_factor(db, account).await? else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        let Some(envelope) = row.row().secret_envelope.clone() else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        let envelope = envelope.as_str();
-        let now = Now::read(&self.clock, &row)?;
-        let (secret, needs_reseal) = self.open(account, Slot::Active, envelope)?;
-        let Some(step) = matching_step(&secret, &code[..], now.unix) else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        aster_forge_db::pause_point!("mfa_totp.verify.matched");
-        let mut update = totp_factor::Entity::update_many()
-            .col_expr(totp_factor::Column::LastUsedStep, Expr::value(Some(step)))
-            .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at));
-        if needs_reseal {
-            // Opened with the previous key: seal it again with the current one.
-            let resealed = self.seal(account, Slot::Active, &secret)?;
-            update = update.col_expr(
-                totp_factor::Column::SecretEnvelope,
-                Expr::value(Some(resealed)),
-            );
-        }
-        // Bound to the secret read under the lock: a code of a replaced secret never spends a step
-        // of the new one, even if the row changed between the read and this update.
-        let updated = update
-            .filter(totp_factor::Column::AccountId.eq(account.get()))
-            .filter(totp_factor::Column::SecretEnvelope.eq(envelope))
-            .filter(
-                Condition::any()
-                    .add(totp_factor::Column::LastUsedStep.is_null())
-                    .add(totp_factor::Column::LastUsedStep.lt(step)),
-            )
-            .exec(db)
-            .await
-            .map_err(database)?;
-        Ok(outcome(updated.rows_affected))
+        .await;
+        logged_outcome("verify_totp", account_id, outcome)
     }
 
     /// Replaces the account's recovery codes with `count` new ones (`1..=`[`MAX_RECOVERY_CODES`];
@@ -705,36 +727,41 @@ impl MfaStore {
         budget: &SecondFactorBudget,
         input: &str,
     ) -> Result<SecondFactorOutcome> {
-        let account = txn.account();
-        if let Some(limited) = admit(budget, account).await? {
-            return Ok(limited);
+        let account_id = txn.account().get();
+        let outcome = async {
+            let account = txn.account();
+            if let Some(limited) = admit(budget, account).await? {
+                return Ok(limited);
+            }
+            let Some(hash) = RecoveryCodeHash::from_input(input) else {
+                return Ok(SecondFactorOutcome::Rejected);
+            };
+            let db = txn.transaction();
+            // The `Mfa` stage's lock first, then the code's own row: the reading follows both.
+            let _ = lock_factor(db, account).await?;
+            let unused = Condition::all()
+                .add(recovery_code::Column::AccountId.eq(account.get()))
+                .add(recovery_code::Column::CodeHash.eq(hash.as_str()))
+                .add(recovery_code::Column::UsedAt.is_null());
+            let LockedOne::Found(code) = recovery_code::Entity::find()
+                .filter(unused.clone())
+                .one_for_update(db)
+                .await
+                .map_err(database)?
+            else {
+                return Ok(SecondFactorOutcome::Rejected);
+            };
+            let now = Now::read(&self.clock, &code)?;
+            let updated = recovery_code::Entity::update_many()
+                .col_expr(recovery_code::Column::UsedAt, Expr::value(Some(now.at)))
+                .filter(unused)
+                .exec(db)
+                .await
+                .map_err(database)?;
+            Ok(outcome(updated.rows_affected))
         }
-        let Some(hash) = RecoveryCodeHash::from_input(input) else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        let db = txn.transaction();
-        // The `Mfa` stage's lock first, then the code's own row: the reading follows both.
-        let _ = lock_factor(db, account).await?;
-        let unused = Condition::all()
-            .add(recovery_code::Column::AccountId.eq(account.get()))
-            .add(recovery_code::Column::CodeHash.eq(hash.as_str()))
-            .add(recovery_code::Column::UsedAt.is_null());
-        let LockedOne::Found(code) = recovery_code::Entity::find()
-            .filter(unused.clone())
-            .one_for_update(db)
-            .await
-            .map_err(database)?
-        else {
-            return Ok(SecondFactorOutcome::Rejected);
-        };
-        let now = Now::read(&self.clock, &code)?;
-        let updated = recovery_code::Entity::update_many()
-            .col_expr(recovery_code::Column::UsedAt, Expr::value(Some(now.at)))
-            .filter(unused)
-            .exec(db)
-            .await
-            .map_err(database)?;
-        Ok(outcome(updated.rows_affected))
+        .await;
+        logged_outcome("use_recovery_code", account_id, outcome)
     }
 
     /// Adopts an active TOTP secret from the product's own MFA table, for its one-off import
@@ -917,6 +944,33 @@ async fn admit(
             Ok(Some(SecondFactorOutcome::Limited { retry_after }))
         }
     }
+}
+
+/// Logs a second-factor check at DEBUG (`operation`, `account_id`, `outcome`, `retry_after_ms`
+/// when limited), never the code; errors are returned to the caller.
+fn logged_outcome(
+    operation: &'static str,
+    account_id: i64,
+    outcome: Result<SecondFactorOutcome>,
+) -> Result<SecondFactorOutcome> {
+    match &outcome {
+        Ok(SecondFactorOutcome::Limited { retry_after }) => aster_forge_logging::debug!(
+            operation,
+            account_id,
+            outcome = "limited",
+            retry_after_ms =
+                aster_forge_utils::numbers::u128_to_u64_saturating(retry_after.as_millis()),
+            "second factor checked"
+        ),
+        Ok(checked) => aster_forge_logging::debug!(
+            operation,
+            account_id,
+            outcome = checked.as_str(),
+            "second factor checked"
+        ),
+        Err(_) => {}
+    }
+    outcome
 }
 
 /// Exactly one row changed: the conditional update won.
