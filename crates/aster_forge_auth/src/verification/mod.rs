@@ -10,7 +10,8 @@
 //!   something is sent per purpose and [`CooldownSubject`] (an address, an account or a flow).
 //!   A start is all or nothing, never extends a running cooldown, and commits or rolls back
 //!   with the send's transaction. Subjects are stored only as keyed digests ([`CooldownKey`]).
-//! - The clock is passed to each call (`&dyn Clock`) and read after the row lock.
+//! - The stores read the clock set on the `ForgeReady` they were connected from, only after the
+//!   row lock (`aster_forge_db::clock::StoreClock`, #286).
 //! - Every write runs in the product's transaction through an [`AuthTxn`](crate::AuthTxn) at
 //!   the [`Cooldown`](crate::stage::Cooldown) or [`Token`](crate::stage::Token) stage of the
 //!   lock order, inside one
