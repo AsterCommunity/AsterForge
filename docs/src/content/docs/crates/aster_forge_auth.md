@@ -152,9 +152,9 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 **存储与并发**：状态经 `aster_forge_cache` 存放，Redis 下多实例共享。每个桶至多 4 个 key、通常 3 个：每个存活 epoch 一个计数器（`CacheBackend::increment` 原子加一，TTL 为两个窗口，只在创建时设置），加一个保存退避截止时间的 key（TTL 为退避时长）。`check` 只读截止时间这一个 key。`record_failure` 做一次 increment、读取前一和下一 epoch 的计数器（下一 epoch 让时钟偏慢的实例或跨边界回拨的时钟也能数到“未来”写入的失败），触发退避时再写一次截止时间。并发失败全部被精确计数（每次 increment 看到不同的值）。截止时间是普通写入：同一来源的并发失败竞争时，留下的是最后写入的那个（可能是较短的退避），但计数是精确的，下一次失败按正确的级别继续升级；这类竞争需要多个尝试都在任何一个被记录前通过 `check`，是检查与记录分离的固有竞争，由产品的令牌桶和 IP 限流兜底。`record_success` 一次 `delete_many` 删除三个计数器和截止时间。策略校验把阈值限制在 `MAX_LOGIN_BACKOFF_THRESHOLD`（16）以内、上限相对初始延迟最多翻倍 `MAX_LOGIN_BACKOFF_DOUBLINGS`（16）次、窗口和最大延迟不超过 30 天。
 
-**关闭**：`LoginBackoff::disabled()` 永远放行且不写缓存；不存储数据的 no-op 缓存同样永远放行。时钟早于 Unix epoch 时放行并记录 `aster_forge_logging::warn!`。
+**关闭**：`LoginBackoff::disabled()` 永远放行且不写缓存；不存储数据的 no-op 缓存同样永远放行。时钟早于 Unix epoch 时放行；每个 `LoginBackoff`（含其克隆）只记一次 `WARN`，之后记 `DEBUG`。
 
-**失败与取消（fail open）**：缓存后端把读失败报告为未命中、写失败静默丢弃，因此缓存故障时 `check` 放行、`record_failure` 可能少计；需要在故障期间仍有节流的产品应在前面保留 IP 限流等兜底。`record_failure` 先计数再写退避：future 在两步之间被丢弃时，这次失败已计数但退避未写，下一次失败会计入它并写入更长的退避。缓存无法计数（increment 返回 `None`，例如计数 key 被写入了非计数值）时放行并记录 `aster_forge_logging::warn!`。`check` 无副作用，`check` 与 `record_failure` 的这些边界只会少计、不会多计。`record_success` 尽力而为：它用一次非原子的 `delete_many` 删除，失败或取消后桶可能未清除、部分清除或已清除；残留的失败仍会计数，账号主人之后输错密码可能比完整重置后更早进入退避。
+**失败与取消（fail open）**：缓存后端把读失败报告为未命中、写失败静默丢弃，因此缓存故障时 `check` 放行、`record_failure` 可能少计；需要在故障期间仍有节流的产品应在前面保留 IP 限流等兜底。`record_failure` 先计数再写退避：future 在两步之间被丢弃时，这次失败已计数但退避未写，下一次失败会计入它并写入更长的退避。缓存无法计数（increment 返回 `None`，例如计数 key 被写入了非计数值）时放行并记 `DEBUG`：缓存故障期间每个请求都会走到这里，故障本身由缓存报告。`check` 无副作用，`check` 与 `record_failure` 的这些边界只会少计、不会多计。`record_success` 尽力而为：它用一次非原子的 `delete_many` 删除，失败或取消后桶可能未清除、部分清除或已清除；残留的失败仍会计数，账号主人之后输错密码可能比完整重置后更早进入退避。
 
 ## 本地密码验证入口（`credentials`）
 
@@ -423,6 +423,23 @@ let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
 - **同一个数据库与取消**：和 token 一样，`try_start_in` 拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务，否则冷却写到 `delete_expired` 看不到的地方且不报错。出错时把错误从回调返回让事务回滚；只取消回调里 `try_start_in` 的 future（外面套 `timeout`）不会结束事务，可能留下占位行，或开始了一个调用方没看到的冷却，所以超时必须作为错误从回调返回。
 - **错误**：`CooldownStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带主体、digest 或驱动文本，`Database` 的 `source()` 是 `DbError`。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或冷却结束时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999），返回 `Clock`。
 - **旧数据**：产品以前从最新 token 的 `created_at` 推算冷却，不导入；token 在接入时丢弃，冷却也从空开始。
+
+## 决策日志
+
+每个决策记一条 `DEBUG` 事件，字段都来自类型的 `as_str()`，从不记录标识符、密码、来源 IP、JTI、session id、验证码、链接 secret 或主体：
+
+| 事件 | 字段 |
+| --- | --- |
+| `credential verified`（`CredentialVerifier::verify`） | `outcome`（`accepted`、`rejected`、`backoff`、`error`）、`reason`（`CredentialRejectionReason::as_str`）、`needs_rehash`、`retry_after_ms`、`error_kind`（`lookup`、`password_work`） |
+| `refresh classified`（`classify_refresh`） | `decision`（`RefreshDecision::as_str`）、`rejection`（`RefreshRejection::as_str`） |
+| `refresh completed`（`RefreshTokenService`） | `outcome`（`rotated`、`rejected`）、`rejection`、`conflict` |
+| `verification token issued` / `verification token checked` | `purpose`、`token_kind`（`link`、`code`）、`verdict`（`CodeVerdict::as_str`） |
+| `verification cooldown decided` | `purpose`、`decision`（`CooldownDecision::as_str`）、冷却中时 `retry_after_ms` |
+| `second factor checked`（`confirm_totp_in`、`verify_totp_in`、`use_recovery_code_in`） | `operation`、`account_id`、`outcome`（`SecondFactorOutcome::as_str`）、限流时 `retry_after_ms` |
+| `expired verification rows deleted` | `table`、`deleted`、`limit` |
+| `login identifier and source entered failure backoff` | `failures`、`backoff_ms` |
+
+登录退避唯一保留的 `WARN` 是"时钟早于 Unix epoch"（只记一次）；存储的密码 hash 无法验证时记 `WARN`（数据完整性问题，客户端只会看到普通拒绝）。`ClientContext` 与 `VerifiedCredential` 的 `Debug` 不显示 IP、user agent、产品账号和登录标识符。
 
 ## 测试要求
 

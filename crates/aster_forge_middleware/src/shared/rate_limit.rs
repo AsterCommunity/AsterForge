@@ -77,10 +77,20 @@ impl<K: Hash + Eq + Clone, C: Clock> SweepingKeyedLimiter<K, C> {
     }
 
     /// Checks one cell for `key`, sweeping expired buckets first when the interval has passed.
+    ///
+    /// A refusal is logged at DEBUG with the wait, never the key: keys are client IPs and
+    /// product identifiers.
     pub(crate) fn check(&self, key: &K) -> Result<(), RateLimitRejection> {
         self.sweep_if_due();
         self.limiter.check_key(key).map_err(|not_until| {
-            RateLimitRejection::new(retry_after_on_clock(&not_until, self.limiter.clock()))
+            let wait = not_until.wait_time_from(self.limiter.clock().now());
+            aster_forge_logging::debug!(
+                reason = RateLimitRefusal::QuotaExhausted.as_str(),
+                retry_after_ms =
+                    aster_forge_utils::numbers::duration_to_u64_millis_saturating(wait),
+                "rate limit refused the request"
+            );
+            RateLimitRejection::new(ceil_retry_after(wait))
         })
     }
 
@@ -217,6 +227,26 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
     #[cfg(test)]
     pub(crate) fn sweeping(&self) -> &SweepingKeyedLimiter<String, C> {
         &self.limiter
+    }
+}
+
+/// Why a rate-limit middleware refused a request, for its DEBUG event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RateLimitRefusal {
+    /// The key's quota is spent until the retry delay passes.
+    QuotaExhausted,
+    /// The product's key extraction refused the request before any quota check.
+    #[cfg(any(feature = "actix", feature = "axum"))]
+    KeyUnavailable,
+}
+
+impl RateLimitRefusal {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::QuotaExhausted => "quota_exhausted",
+            #[cfg(any(feature = "actix", feature = "axum"))]
+            Self::KeyUnavailable => "key_unavailable",
+        }
     }
 }
 

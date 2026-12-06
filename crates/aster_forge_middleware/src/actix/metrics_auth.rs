@@ -27,8 +27,9 @@
 //! `Cache-Control: no-store`. The password is verified before the username is compared, so a
 //! wrong username costs the same password work as a wrong password. Forwarded responses are
 //! also marked `no-store`. When no checker is registered the middleware fails closed with the
-//! same `401` (realm `metrics`) and a `WARN`, because an unprotected scrape route is never the
-//! safe default.
+//! same `401` (realm `metrics`), because an unprotected scrape route is never the safe default,
+//! and warns once per worker (repeats are DEBUG). A saturated budget is capacity, not a fault, and
+//! is logged at DEBUG.
 //!
 //! ```no_run
 //! use actix_web::{App, HttpServer, web};
@@ -54,6 +55,7 @@
 //! # }
 //! ```
 
+use std::cell::Cell;
 use std::rc::Rc;
 
 use actix_web::body::{EitherBody, MessageBody};
@@ -171,7 +173,9 @@ impl MetricsBasicAuth {
                 verification.is_valid && username_matches
             }
             Err(PasswordWorkError::Busy) => {
-                aster_forge_logging::warn!(
+                // Capacity, not a fault: a scrape burst saturates the budget by design.
+                aster_forge_logging::debug!(
+                    reason = "password_budget_saturated",
                     "metrics scrape rejected: basic-auth password budget is saturated; \
                      intermittent 401s during a burst are capacity, not a credential change"
                 );
@@ -274,6 +278,7 @@ where
     fn new_transform(&self, service: S) -> Self::Future {
         ok(MetricsBasicAuthService {
             service: Rc::new(service),
+            unregistered_warned: Cell::new(false),
         })
     }
 }
@@ -281,6 +286,9 @@ where
 /// Service wrapper installed by [`MetricsBasicAuthMiddleware`].
 pub struct MetricsBasicAuthService<S> {
     service: Rc<S>,
+    /// Whether this worker already warned that no checker is registered: the misconfiguration
+    /// is fixed, so it warns once per worker and repeats at DEBUG.
+    unregistered_warned: Cell<bool>,
 }
 
 impl<S, B> Service<ServiceRequest> for MetricsBasicAuthService<S>
@@ -297,11 +305,19 @@ where
     fn call(&self, request: ServiceRequest) -> Self::Future {
         let service = Rc::clone(&self.service);
         let auth = request.app_data::<web::Data<MetricsBasicAuth>>().cloned();
-        Box::pin(async move {
-            let Some(auth) = auth else {
+        if auth.is_none() {
+            if self.unregistered_warned.replace(true) {
+                aster_forge_logging::debug!(
+                    "metrics scrape rejected: no MetricsBasicAuth is registered in app data"
+                );
+            } else {
                 aster_forge_logging::warn!(
                     "metrics scrape rejected: no MetricsBasicAuth is registered in app data"
                 );
+            }
+        }
+        Box::pin(async move {
+            let Some(auth) = auth else {
                 return Ok(request
                     .into_response(unauthorized(HeaderValue::from_static(
                         UNCONFIGURED_CHALLENGE,

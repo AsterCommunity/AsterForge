@@ -17,7 +17,7 @@
 
 use std::fmt::Write as _;
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use tracing::{Event, Subscriber, span};
 use tracing_log::NormalizeEvent as _;
@@ -77,6 +77,13 @@ pub struct CapturedLogs {
 
 impl Default for CapturedLogs {
     fn default() -> Self {
+        // While exactly one dispatcher is registered, `tracing-core` computes a new callsite's
+        // interest from the registering thread's own default only. A callsite first hit by a
+        // parallel test that captures nothing would be cached as "never", and this capture would
+        // miss it. A second, permanent dispatcher keeps `tracing-core` asking every registered
+        // dispatcher, this one included.
+        static PEER: OnceLock<tracing::Dispatch> = OnceLock::new();
+        PEER.get_or_init(|| tracing::Dispatch::new(Registry::default()));
         let events = Arc::default();
         let dispatch = tracing::Dispatch::new(Registry::default().with(CaptureLayer {
             events: Arc::clone(&events),

@@ -1,4 +1,5 @@
 //! Shared infrastructure schema, instance recorder and one system sampler.
+use crate::edge::FailureEdge;
 use crate::{MetricResult, MetricsProvider, MetricsRecorder};
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -473,7 +474,9 @@ async fn system_metrics_updater_task(
     recorder: InfrastructureMetricsRecorder,
     shutdown: CancellationToken,
 ) {
-    let system = Arc::new(parking_lot::Mutex::new(None));
+    let sampler = Arc::new(parking_lot::Mutex::new(SystemSampler::default()));
+    // Every tick samples again, so a sampler that keeps panicking warns once (#294).
+    let sampler_failing = FailureEdge::default();
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -481,38 +484,66 @@ async fn system_metrics_updater_task(
         if !recorder.provider.enabled() {
             break;
         }
-        let system = system.clone();
+        let sampler = sampler.clone();
         let sample_recorder = recorder.clone();
         let task = tokio::task::spawn_blocking(move || {
-            sample_system_metrics(&sample_recorder, &mut system.lock(), sysinfo::System::new);
+            sample_system_metrics(&sample_recorder, &mut sampler.lock(), sysinfo::System::new);
         });
-        if task.await.is_err() {
+        if task.await.is_ok() {
+            if sampler_failing.recovered() {
+                aster_forge_logging::info!("system metrics sampler recovered");
+            }
+        } else {
             recorder.provider.record_collection_failure();
-            aster_forge_logging::warn!("system metrics sampler failed");
+            if sampler_failing.failed() {
+                aster_forge_logging::warn!("system metrics sampler failed");
+            } else {
+                aster_forge_logging::debug!("system metrics sampler failed");
+            }
         }
     }
 }
 
+/// The sampler's `sysinfo` handle, created on the first tick that can create it.
+#[derive(Default)]
+struct SystemSampler {
+    system: Option<sysinfo::System>,
+    /// Initialization is retried every tick, so a failing one warns once (#294).
+    initialization_failing: FailureEdge,
+}
+
 fn sample_system_metrics(
     recorder: &InfrastructureMetricsRecorder,
-    system: &mut Option<sysinfo::System>,
+    sampler: &mut SystemSampler,
     initialize: impl FnOnce() -> Result<sysinfo::System, sysinfo::Error>,
 ) {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate};
 
-    if system.is_none() {
+    if sampler.system.is_none() {
         match initialize() {
-            Ok(initialized) => *system = Some(initialized),
+            Ok(initialized) => {
+                sampler.system = Some(initialized);
+                if sampler.initialization_failing.recovered() {
+                    aster_forge_logging::info!("system metrics sampler initialization recovered");
+                }
+            }
             Err(error) => {
                 recorder.provider.record_collection_failure();
-                aster_forge_logging::warn!(
-                    error = &error as &dyn std::error::Error,
-                    "system metrics sampler initialization failed; retrying next interval"
-                );
+                if sampler.initialization_failing.failed() {
+                    aster_forge_logging::warn!(
+                        error = &error as &dyn std::error::Error,
+                        "system metrics sampler initialization failed; retrying next interval"
+                    );
+                } else {
+                    aster_forge_logging::debug!(
+                        error = &error as &dyn std::error::Error,
+                        "system metrics sampler initialization failed; retrying next interval"
+                    );
+                }
             }
         }
     }
-    if let Some(system) = system {
+    if let Some(system) = &mut sampler.system {
         let pid = Pid::from_u32(std::process::id());
         system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[pid]),
@@ -630,7 +661,9 @@ mod tests {
         assert_eq!(diagnostics.snapshot().failures, 1);
         recorder.metrics.process_cpu_time.set(&[], f64::NAN);
         for count in 1..=2 {
-            sample_system_metrics(&recorder, &mut None, || Err(sysinfo::Error::Unsupported));
+            sample_system_metrics(&recorder, &mut SystemSampler::default(), || {
+                Err(sysinfo::Error::Unsupported)
+            });
             let output = provider
                 .export_prometheus(Duration::from_secs(1))
                 .await
@@ -654,24 +687,29 @@ mod tests {
 
     #[tokio::test]
     async fn system_initialization_retries_without_blocking_other_samples() {
+        use aster_forge_logging::{Level, test_support::CapturedLogs};
+
         let provider = MetricsProvider::builder()
             .with_prometheus()
             .unwrap()
             .build()
             .unwrap();
         let recorder = InfrastructureMetricsRecorder::new(provider.clone()).unwrap();
-        let mut system = None;
+        let mut sampler = SystemSampler::default();
         let mut initialization_attempts = 0;
+        let logs = CapturedLogs::new();
 
         for error in [
             sysinfo::Error::Unsupported,
             std::io::Error::from(std::io::ErrorKind::PermissionDenied).into(),
         ] {
-            sample_system_metrics(&recorder, &mut system, || {
-                initialization_attempts += 1;
-                Err(error)
+            logs.capture(|| {
+                sample_system_metrics(&recorder, &mut sampler, || {
+                    initialization_attempts += 1;
+                    Err(error)
+                });
             });
-            assert!(system.is_none());
+            assert!(sampler.system.is_none());
             let output = provider
                 .export_prometheus(Duration::from_secs(1))
                 .await
@@ -691,16 +729,34 @@ mod tests {
             assert!(output.contains("aster_process_heap_bytes{kind=\"allocated\"}"));
         }
 
-        sample_system_metrics(&recorder, &mut system, || {
-            initialization_attempts += 1;
-            sysinfo::System::new()
+        logs.capture(|| {
+            sample_system_metrics(&recorder, &mut sampler, || {
+                initialization_attempts += 1;
+                sysinfo::System::new()
+            });
         });
-        assert!(system.is_some());
-        sample_system_metrics(&recorder, &mut system, || {
-            initialization_attempts += 1;
-            Err(sysinfo::Error::Unsupported)
+        assert!(sampler.system.is_some());
+        logs.capture(|| {
+            sample_system_metrics(&recorder, &mut sampler, || {
+                initialization_attempts += 1;
+                Err(sysinfo::Error::Unsupported)
+            });
         });
         assert_eq!(initialization_attempts, 3, "reuse the initialized system");
+
+        // Two failed initializations: one WARN, one DEBUG; then one INFO for the recovery.
+        let events = logs.events();
+        let levels: Vec<Level> = events.iter().map(|event| event.level).collect();
+        assert_eq!(levels, [Level::Warn, Level::Debug, Level::Info]);
+        assert!(
+            events[..2]
+                .iter()
+                .all(|event| event.field("error").is_some())
+        );
+        assert_eq!(
+            events[2].message,
+            "system metrics sampler initialization recovered"
+        );
 
         let output = provider
             .export_prometheus(Duration::from_secs(1))

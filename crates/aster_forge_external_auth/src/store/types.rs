@@ -95,9 +95,15 @@ impl IdentityNamespace {
 }
 
 /// An identity's subject at its provider (`sub`, a user id). Compared byte for byte. 1 to 255
-/// bytes, no control characters.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// bytes, no control characters. `Debug` hides it: it identifies a person at the provider.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct IdentitySubject(String);
+
+impl std::fmt::Debug for IdentitySubject {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("IdentitySubject(<redacted>)")
+    }
+}
 
 impl IdentitySubject {
     /// Validates `value`, unchanged (no trimming or case folding).

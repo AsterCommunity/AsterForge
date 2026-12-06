@@ -271,6 +271,50 @@ mod injected_transport {
         (url, server)
     }
 
+    /// One DEBUG event per step: its classification, never the code, the token, the secret or the
+    /// provider's reply.
+    fn assert_token_exchange_event(
+        logs: &aster_forge_logging::test_support::CapturedLogs,
+        provider: &ExternalAuthProviderConfig,
+        failure: Option<&ProviderProblem>,
+    ) {
+        let events: Vec<_> = logs
+            .events()
+            .into_iter()
+            .filter(|event| event.message == "external auth provider step finished")
+            .collect();
+        assert_eq!(events.len(), 1);
+        let event = &events[0];
+        assert_eq!(event.level, aster_forge_logging::Level::Debug);
+        assert_eq!(event.field("step"), Some("token_exchange"));
+        assert_eq!(
+            event.field("provider_kind"),
+            Some(provider.provider_kind.as_str())
+        );
+        match failure {
+            None => assert_eq!(event.field("outcome"), Some("succeeded")),
+            Some(problem) => {
+                assert_eq!(event.field("outcome"), Some("failed"));
+                assert_eq!(event.field("error_kind"), Some(problem.as_str()));
+            }
+        }
+        if let Some(ProviderProblem::Status { .. }) = failure {
+            assert_eq!(event.field("status"), Some("400"));
+            assert_eq!(event.field("oauth2_error"), Some("invalid_grant"));
+        }
+        let text = logs.text();
+        for secret in [
+            "a+b",
+            "issued-token",
+            "public-token",
+            "request-secret",
+            "verifier",
+            "localhost",
+        ] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+    }
+
     #[tokio::test]
     async fn injected_token_exchange_preserves_form_authentication_and_validates_token_response() {
         for (secret, status, body, expected) in [
@@ -322,14 +366,17 @@ mod injected_transport {
                     .unwrap(),
             );
             let client = oauth2_http_client(&provider).unwrap();
-            let result = exchange_code_for_token(
-                &client,
-                &provider,
-                "a+b &",
-                "http://localhost/callback",
-                "verifier",
-            )
-            .await;
+            let logs = aster_forge_logging::test_support::CapturedLogs::new();
+            let result = logs
+                .capture_future(exchange_code_for_token(
+                    &client,
+                    &provider,
+                    "a+b &",
+                    "http://localhost/callback",
+                    "verifier",
+                ))
+                .await;
+            assert_token_exchange_event(&logs, &provider, expected.as_ref().err());
             match (result, expected) {
                 (Ok(token), Ok(expected)) => assert_eq!(token, expected),
                 (Err(ExternalAuthError::Provider(failure)), Err(expected)) => {
@@ -366,7 +413,7 @@ mod injected_transport {
         assert!(oauth2_http_client(&provider).is_err());
         let debug = format!("{provider:?}");
         assert!(!debug.contains("client-secret"));
-        assert!(debug.contains("REDACTED"));
+        assert!(debug.contains("<redacted>"));
     }
 
     #[tokio::test]
