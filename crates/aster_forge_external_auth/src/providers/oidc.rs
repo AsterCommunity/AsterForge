@@ -122,42 +122,46 @@ impl ExternalAuthProviderDriver for OidcProviderDriver {
         provider: &ExternalAuthProviderConfig,
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
-        let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
-        // The stored redirect URI is checked as stored state before it builds the client.
-        let redirect_uri = stored_redirect_uri(&callback.redirect_uri)?;
-        let client = build_client(provider, &callback.redirect_uri).await?;
-        let http_client = oidc_http_client(provider)?;
-        let token_request = client
-            .exchange_code(AuthorizationCode::new(callback.code))
-            .map_err(no_token_endpoint)?;
-        let token_response = token_request
-            .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
-            .set_redirect_uri(Cow::Owned(redirect_uri))
-            .request_async(&http_client)
-            .await
-            .map_err(token_exchange_failed)?;
+        let result = async {
+            let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
+            // The stored redirect URI is checked as stored state before it builds the client.
+            let redirect_uri = stored_redirect_uri(&callback.redirect_uri)?;
+            let client = build_client(provider, &callback.redirect_uri).await?;
+            let http_client = oidc_http_client(provider)?;
+            let token_request = client
+                .exchange_code(AuthorizationCode::new(callback.code))
+                .map_err(no_token_endpoint)?;
+            let token_response = token_request
+                .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
+                .set_redirect_uri(Cow::Owned(redirect_uri))
+                .request_async(&http_client)
+                .await
+                .map_err(token_exchange_failed)?;
 
-        let id_token =
-            token_response
-                .extra_fields()
-                .id_token()
-                .ok_or(ExternalAuthError::provider(
-                    ProviderStep::TokenExchange,
-                    ProviderProblem::MissingField { field: "id_token" },
-                ))?;
-        let verifier = client.id_token_verifier();
-        let nonce = Nonce::new(nonce);
-        let claims = id_token
-            .claims(&verifier, &nonce)
-            .map_err(id_token_rejected)?;
-        let profile = profile_from_id_token(claims)?;
-        if profile.identity_namespace != provider.require_issuer_url()? {
-            return Err(ExternalAuthError::provider(
-                ProviderStep::IdToken,
-                ProviderProblem::IssuerMismatch,
-            ));
+            let id_token =
+                token_response
+                    .extra_fields()
+                    .id_token()
+                    .ok_or(ExternalAuthError::provider(
+                        ProviderStep::TokenExchange,
+                        ProviderProblem::MissingField { field: "id_token" },
+                    ))?;
+            let verifier = client.id_token_verifier();
+            let nonce = Nonce::new(nonce);
+            let claims = id_token
+                .claims(&verifier, &nonce)
+                .map_err(id_token_rejected)?;
+            let profile = profile_from_id_token(claims)?;
+            if profile.identity_namespace != provider.require_issuer_url()? {
+                return Err(ExternalAuthError::provider(
+                    ProviderStep::IdToken,
+                    ProviderProblem::IssuerMismatch,
+                ));
+            }
+            Ok(profile)
         }
-        Ok(profile)
+        .await;
+        super::logged_step(provider.provider_kind, ProviderStep::TokenExchange, result)
     }
 
     async fn test_provider(
@@ -262,13 +266,18 @@ pub(super) async fn build_client(
 pub(super) async fn discover_provider(
     provider: &ExternalAuthProviderConfig,
 ) -> Result<CoreProviderMetadata> {
-    let http_client = oidc_http_client(provider)?;
-    let issuer = IssuerUrl::new(provider.require_issuer_url()?.to_string()).map_err(|error| {
-        ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error))
-    })?;
-    CoreProviderMetadata::discover_async(issuer, &http_client)
-        .await
-        .map_err(|error| discovery_failed(ProviderStep::Discovery, error))
+    let result = async {
+        let http_client = oidc_http_client(provider)?;
+        let issuer =
+            IssuerUrl::new(provider.require_issuer_url()?.to_string()).map_err(|error| {
+                ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error))
+            })?;
+        CoreProviderMetadata::discover_async(issuer, &http_client)
+            .await
+            .map_err(|error| discovery_failed(ProviderStep::Discovery, error))
+    }
+    .await;
+    super::logged_step(provider.provider_kind, ProviderStep::Discovery, result)
 }
 
 /// The nonce and PKCE verifier the product stored for a callback.
@@ -572,7 +581,7 @@ mod injected_transport_tests {
         assert!(oidc_http_client(&provider).is_err());
         let debug = format!("{provider:?}");
         assert!(!debug.contains("client-secret"));
-        assert!(debug.contains("REDACTED"));
+        assert!(debug.contains("<redacted>"));
     }
 
     #[tokio::test]

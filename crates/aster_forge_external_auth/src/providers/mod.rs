@@ -19,3 +19,49 @@ pub mod qq;
 
 #[cfg(all(test, any(feature = "oauth2", feature = "oidc")))]
 mod test_support;
+
+#[cfg(any(feature = "oauth2", feature = "oidc"))]
+use crate::{ExternalAuthError, ExternalAuthProviderKind, ProviderStep, Result};
+
+/// Logs one provider step at DEBUG and passes its result through (#294): the provider kind, the
+/// step, the outcome and, on failure, the structured classification only (the problem, the HTTP
+/// status and the `OAuth2` error code). Never a URL, a token, a code, a claim or the provider's
+/// reply text: [`ProviderFailure::raw`](crate::ProviderFailure::raw) and
+/// [`ProviderFailure::reply`](crate::ProviderFailure::reply) are never read here.
+#[cfg(any(feature = "oauth2", feature = "oidc"))]
+pub(crate) fn logged_step<T>(
+    provider_kind: ExternalAuthProviderKind,
+    step: ProviderStep,
+    result: Result<T>,
+) -> Result<T> {
+    match &result {
+        Ok(_) => aster_forge_logging::debug!(
+            provider_kind = provider_kind.as_str(),
+            step = step.as_str(),
+            outcome = "succeeded",
+            "external auth provider step finished"
+        ),
+        Err(ExternalAuthError::Provider(failure)) => {
+            let problem = failure.problem();
+            aster_forge_logging::debug!(
+                provider_kind = provider_kind.as_str(),
+                step = failure.step().as_str(),
+                outcome = "failed",
+                error_kind = problem.as_str(),
+                status = problem.status(),
+                oauth2_error = problem
+                    .oauth2_error_code()
+                    .map(crate::OAuth2ErrorCode::as_str),
+                "external auth provider step finished"
+            );
+        }
+        Err(error) => aster_forge_logging::debug!(
+            provider_kind = provider_kind.as_str(),
+            step = step.as_str(),
+            outcome = "failed",
+            error_kind = error.kind_str(),
+            "external auth provider step finished"
+        ),
+    }
+    result
+}

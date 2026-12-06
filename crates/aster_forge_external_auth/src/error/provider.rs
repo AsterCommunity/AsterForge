@@ -124,6 +124,20 @@ impl ProviderStep {
     pub const fn is_discovery(self) -> bool {
         matches!(self, Self::Discovery | Self::Jwks)
     }
+
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Discovery => "discovery",
+            Self::Jwks => "jwks",
+            Self::TokenExchange => "token_exchange",
+            Self::IdToken => "id_token",
+            Self::Userinfo => "userinfo",
+            Self::Emails => "emails",
+            Self::OpenId => "openid",
+        }
+    }
 }
 
 impl fmt::Display for ProviderStep {
@@ -180,6 +194,45 @@ pub enum ProviderProblem {
     ClientIdMismatch,
     /// The ID token's signature, audience, expiry or nonce check failed.
     IdTokenRejected,
+}
+
+impl ProviderProblem {
+    /// A stable `snake_case` name for logs and metrics labels, without the status, the error
+    /// code or the field.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Request => "request",
+            Self::Status { .. } => "status",
+            Self::Refused { .. } => "refused",
+            Self::InvalidResponse => "invalid_response",
+            Self::MissingField { .. } => "missing_field",
+            Self::UnsupportedTokenType => "unsupported_token_type",
+            Self::InvalidClaim { .. } => "invalid_claim",
+            Self::IssuerMismatch => "issuer_mismatch",
+            Self::UntrustedIssuer => "untrusted_issuer",
+            Self::ClientIdMismatch => "client_id_mismatch",
+            Self::IdTokenRejected => "id_token_rejected",
+        }
+    }
+
+    /// The HTTP status of a [`Self::Status`] problem.
+    #[cfg(any(feature = "oauth2", feature = "oidc"))]
+    pub(crate) const fn status(self) -> Option<u16> {
+        match self {
+            Self::Status { status, .. } => Some(status),
+            _ => None,
+        }
+    }
+
+    /// The `OAuth2` error code of a [`Self::Status`] or [`Self::Refused`] problem.
+    #[cfg(any(feature = "oauth2", feature = "oidc"))]
+    pub(crate) const fn oauth2_error_code(self) -> Option<OAuth2ErrorCode> {
+        match self {
+            Self::Status { error_code, .. } | Self::Refused { error_code } => error_code,
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for ProviderProblem {

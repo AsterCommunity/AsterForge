@@ -288,56 +288,60 @@ pub(super) async fn exchange_code_for_token(
     redirect_uri: &str,
     pkce_verifier: &str,
 ) -> Result<String> {
-    let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
-    validate_url(token_url, "token_url")?;
+    let result = async {
+        let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
+        validate_url(token_url, "token_url")?;
 
-    let client_secret = provider
-        .client_secret
-        .as_deref()
-        .map(str::trim)
-        .filter(|secret| !secret.is_empty());
-    let token_request = OAuth2TokenRequest {
-        token_url,
-        provider,
-        code,
-        redirect_uri,
-        pkce_verifier,
-        auth_method: OAuth2TokenAuthMethod::PublicClient,
-        client_secret,
-    };
-    let response = if client_secret.is_some() {
-        send_token_request(
-            http_client,
-            token_request.with_auth_method(OAuth2TokenAuthMethod::ClientSecretPost),
-        )
-        .await?
-    } else {
-        send_token_request(http_client, token_request).await?
-    };
-    if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, ProviderStep::TokenExchange).await);
+        let client_secret = provider
+            .client_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|secret| !secret.is_empty());
+        let token_request = OAuth2TokenRequest {
+            token_url,
+            provider,
+            code,
+            redirect_uri,
+            pkce_verifier,
+            auth_method: OAuth2TokenAuthMethod::PublicClient,
+            client_secret,
+        };
+        let response = if client_secret.is_some() {
+            send_token_request(
+                http_client,
+                token_request.with_auth_method(OAuth2TokenAuthMethod::ClientSecretPost),
+            )
+            .await?
+        } else {
+            send_token_request(http_client, token_request).await?
+        };
+        if !response.status().is_success() {
+            return Err(oauth2_endpoint_error(response, ProviderStep::TokenExchange).await);
+        }
+        let token_response = response
+            .json::<OAuth2TokenResponse>()
+            .await
+            .map_err(|error| invalid_response(ProviderStep::TokenExchange, error))?;
+        if token_response.access_token.trim().is_empty() {
+            return Err(ExternalAuthError::provider(
+                ProviderStep::TokenExchange,
+                ProviderProblem::MissingField {
+                    field: "access_token",
+                },
+            ));
+        }
+        if let Some(token_type) = token_response.token_type.as_deref()
+            && !token_type.eq_ignore_ascii_case("bearer")
+        {
+            return Err(ExternalAuthError::provider(
+                ProviderStep::TokenExchange,
+                ProviderProblem::UnsupportedTokenType,
+            ));
+        }
+        Ok(token_response.access_token)
     }
-    let token_response = response
-        .json::<OAuth2TokenResponse>()
-        .await
-        .map_err(|error| invalid_response(ProviderStep::TokenExchange, error))?;
-    if token_response.access_token.trim().is_empty() {
-        return Err(ExternalAuthError::provider(
-            ProviderStep::TokenExchange,
-            ProviderProblem::MissingField {
-                field: "access_token",
-            },
-        ));
-    }
-    if let Some(token_type) = token_response.token_type.as_deref()
-        && !token_type.eq_ignore_ascii_case("bearer")
-    {
-        return Err(ExternalAuthError::provider(
-            ProviderStep::TokenExchange,
-            ProviderProblem::UnsupportedTokenType,
-        ));
-    }
-    Ok(token_response.access_token)
+    .await;
+    super::logged_step(provider.provider_kind, ProviderStep::TokenExchange, result)
 }
 
 async fn send_token_request(
@@ -413,22 +417,26 @@ pub(super) async fn fetch_userinfo(
     provider: &ExternalAuthProviderConfig,
     access_token: &str,
 ) -> Result<Value> {
-    let userinfo_url = require_url(provider.userinfo_url.as_deref(), "userinfo_url")?;
-    validate_url(userinfo_url, "userinfo_url")?;
-    let response = http_client
-        .get(userinfo_url)
-        .bearer_auth(access_token)
-        .header(header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
-    if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, ProviderStep::Userinfo).await);
+    let result = async {
+        let userinfo_url = require_url(provider.userinfo_url.as_deref(), "userinfo_url")?;
+        validate_url(userinfo_url, "userinfo_url")?;
+        let response = http_client
+            .get(userinfo_url)
+            .bearer_auth(access_token)
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
+        if !response.status().is_success() {
+            return Err(oauth2_endpoint_error(response, ProviderStep::Userinfo).await);
+        }
+        response
+            .json::<Value>()
+            .await
+            .map_err(|error| invalid_response(ProviderStep::Userinfo, error))
     }
-    response
-        .json::<Value>()
-        .await
-        .map_err(|error| invalid_response(ProviderStep::Userinfo, error))
+    .await;
+    super::logged_step(provider.provider_kind, ProviderStep::Userinfo, result)
 }
 
 pub(super) fn profile_from_userinfo(
