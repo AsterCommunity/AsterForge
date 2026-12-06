@@ -154,10 +154,17 @@ redis = { version = "1.8.3", default-features = false, features = ["connection-m
 rcgen = "0.14"
 reqwest = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
-sea-orm = { version = "2.0.4", default-features = false, features = ["sqlx-mysql", "sqlx-postgres", "sqlx-sqlite", "macros", "with-chrono"] }
+# No database driver through the workspace: only `aster_forge_db` and `aster_forge_db_migration`
+# select the backends, on their own dependency (#293, RFC 0003); check-db-tls-selection.py fails a
+# driver, runtime or TLS feature here.
+sea-orm = { version = "2.0.4", default-features = false, features = ["macros", "with-chrono"] }
 # Only `aster_forge_db` selects sqlx's TLS backend, because sea-orm has no aws-lc-rs runtime feature.
 sqlx = { version = "0.9.1", default-features = false }
-sea-orm-migration = { version = "2.0.4", default-features = false, features = ["sqlx-mysql", "sqlx-postgres", "sqlx-sqlite"] }
+# Known upstream limitation (#293): sea-orm-migration 2.0.4 depends on sea-orm with its default
+# features, so every build with it also gets sea-orm's `with-*`, `stream`,
+# `sqlite-use-returning-for-3_35` and `schema-sync` (14 crates, +0.18 to 0.39 MB). Forge does not
+# `[patch]` it: a patch applies only to this workspace, not to products.
+sea-orm-migration = { version = "2.0.4", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha1 = "0.11"

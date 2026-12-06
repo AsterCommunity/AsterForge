@@ -88,6 +88,20 @@ as authoritative for migration coordination and schema helpers.
   missed regression.
 - The dependency direction is strictly migration → db: this crate's features enable the matching
   `aster_forge_db` features, never the reverse. Map store errors to entry names here if needed.
+- Database backends (#293, RFC 0003 "Database backends"): `sqlite`, `postgres` and `mysql` each
+  enable `aster_forge_db`'s feature and sea-orm-migration's `sqlx-*` (its table probes are
+  compiled per backend). A product that depends on this crate selects them here; `build.rs`
+  refuses a build in which `aster_forge_db` compiles a backend this crate lacks (it reads
+  `DEP_ASTER_FORGE_DB_BACKENDS`, `aster_forge_db`'s `links` metadata), and
+  `tests/backend_links.rs` (set `backend-links`) pins both directions. Driver-bound coordination
+  lives in `coordination/postgres.rs` and `coordination/mysql.rs` behind one `#[cfg]` each; an
+  uncompiled backend falls through to the unsupported-backend error.
+- Known upstream limitation: sea-orm-migration 2.0.4 depends on sea-orm without
+  `default-features = false`, so every build with this crate also gets sea-orm's `with-json`,
+  `with-uuid`, `with-time`, `with-rust_decimal`, `stream`, `sqlite-use-returning-for-3_35` and
+  `schema-sync` (sea-schema): 14 extra crates and +0.18 to 0.39 MB per binary, and `RETURNING`
+  on SQLite (which `aster_forge_db`'s `sqlite` enables anyway). Don't work around it with a
+  `[patch]`: it would apply to Forge's workspace only, so tests would differ from products.
 - Every entry creates the final shape idempotently **at each step** (`IF NOT EXISTS`, indexes by
   name): MySQL has no transactional DDL, so an entry that failed halfway runs again from the start.
   It is portable across SQLite, PostgreSQL and MySQL.
@@ -126,6 +140,8 @@ as authoritative for migration coordination and schema helpers.
 cargo test -p aster_forge_db_migration                                     # SQLite-only lib and legacy tests
 python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration containers   # PostgreSQL and MySQL (Docker)
 cargo clippy -p aster_forge_db_migration --all-targets --all-features -- -D warnings
+# Each backend alone and none, the isolated builds and the `links` fixture (#293):
+python3 scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-sqlite backend-postgres backend-mysql backend-none backend-links
 ```
 
 Every test that starts a container sits behind the test-only `database-container-tests` and runs in

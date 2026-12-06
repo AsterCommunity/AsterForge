@@ -33,9 +33,25 @@ title: "aster_forge_db"
 aster_forge_db = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-默认 feature 只提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加默认的 `rustls-aws-lc-rs` 数据库 TLS 后端（产品在这里选一次，见下文[数据库 TLS 后端](#数据库-tls-后端)）。Forge 自有表都在它们的领域 crate 里，由那些 crate 的 `store` / `migrations` feature 提供。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
+默认 feature 提供连接、retry、pagination、search、sort、transaction 和 `ForgeStore` 机制这类基础数据库工具，外加三种数据库后端 `sqlite`、`postgres`、`mysql`（见下文[数据库后端](#数据库后端)）和默认的 `rustls-aws-lc-rs` 数据库 TLS 后端（见下文[数据库 TLS 后端](#数据库-tls-后端)）；两者都由产品选一次。Forge 自有表都在它们的领域 crate 里，由那些 crate 的 `store` / `migrations` feature 提供。原来的 `all`、`runtime-component`、`runtime-lease`、`scheduled-task`、`mail-outbox*`、`system-config` feature 已删除。
 
-SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：这个 crate 自己开启 sea-orm 的 `sqlite-use-returning-for-3_35`，`Insert::exec` 是一条 `INSERT … RETURNING`，`ActiveModel::update` 是一条 `UPDATE … RETURNING`，连接时拒绝低于 3.35 的 SQLite（内置的 libsqlite3 更新）。带 `aster_forge_db_migration` 的构建原本就经 sea-orm-migration 打开了它，现在不带 migration 的构建（这个 crate 自己的测试、只用领域 `store` 的程序）也走同一条路径。结果不变：冲突的插入仍是 `RecordNotInserted`，更新不存在的行照旧失败；更新返回的是这条语句写入的行，不含 `AFTER UPDATE` 触发器随后做的修改。
+SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqlite` feature 同时开启 sea-orm 的 `sqlite-use-returning-for-3_35`，`Insert::exec` 是一条 `INSERT … RETURNING`，`ActiveModel::update` 是一条 `UPDATE … RETURNING`，连接时拒绝低于 3.35 的 SQLite（内置的 libsqlite3 更新）。带 `aster_forge_db_migration` 的构建原本就经 sea-orm-migration 打开了它，现在不带 migration 的构建（这个 crate 自己的测试、只用领域 `store` 的程序）也走同一条路径。结果不变：冲突的插入仍是 `RecordNotInserted`，更新不存在的行照旧失败；更新返回的是这条语句写入的行，不含 `AFTER UPDATE` 触发器随后做的修改。
+
+### 数据库后端
+
+**后端规则（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)「数据库后端」一节，#293）：每种后端一个 feature，可以任意组合，默认三种全开；产品只选一次。**
+
+| Feature | 含义 |
+| --- | --- |
+| `sqlite` | SQLite 驱动（sea-orm 的 `sqlx-sqlite`，含内置的 libsqlite3），并开启 `sqlite-use-returning-for-3_35` |
+| `postgres` | PostgreSQL 驱动（sea-orm 的 `sqlx-postgres`） |
+| `mysql` | MySQL 驱动（sea-orm 的 `sqlx-mysql`）。只表示 MySQL：MariaDB 不受支持（#174），`mariadb://` 仍是不支持的 scheme |
+| 都不开 | 能编译。所有数据库 URL 都在 `DatabaseConfig::validate()`（配置加载时）和 `Database::open` 里、连接之前被拒绝，返回不重试的 `DbError::BackendNotCompiled { backend, feature }`，写明要开启的 feature |
+
+- **在哪里选**：产品依赖 `aster_forge_db_migration` 时在它上面选（它把同名 feature 转发给这个 crate），否则在这里选。反过来只在这里开了某个后端、`aster_forge_db_migration` 却没开，构建会失败：这个 crate 声明 `links = "aster_forge_db"`，build script 把编进的后端写进 Cargo 的 `links` 元数据，`aster_forge_db_migration` 的 build script 读到自己缺的后端就报 `cargo::error`，写明要在它上面开哪个 feature。
+- 其他 Forge crate 一律 `default-features = false`、不开后端 feature，也不开 sea-orm / sea-orm-migration 的 `sqlx-*` 或 sqlx 的数据库 feature；workspace 里的 `sea-orm`、`sea-orm-migration`、`sqlx` 不带驱动 feature。`scripts/ci/check-db-tls-selection.py` 和 `scripts/ci/check-db-runtime-isolation.py` 检查这一点。测试在 dev-dependencies 里像产品一样选后端。
+- 产品自己也不要再开 sea-orm 的 `sqlx-*`：错误分类和连接代码按 Forge 的 feature 编译，产品绕过 Forge 打开一个 Forge 没编进的后端的连接时，这个后端的锁超时和死锁分类就不存在。
+- 只用 SQLite 的程序：`aster_forge_db = { default-features = false, features = ["sqlite"] }`（依赖迁移 crate 时写在 `aster_forge_db_migration` 上）。这样既不编 PostgreSQL / MySQL 驱动，也不编数据库 TLS：TLS feature 只经网络后端作用到 sqlx（见下一节）。实测一个只跑一条查询的程序从三种后端的 7.36 MB 降到 3.16 MB。
 
 ### 数据库 TLS 后端
 
@@ -45,10 +61,11 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：这�
 | --- | --- |
 | `rustls-aws-lc-rs`（默认，推荐） | sqlx 的 rustls，provider 是 aws-lc-rs（`sqlx/tls-rustls-aws-lc-rs`，同时开启 `aster_forge_tls/aws-lc-rs`） |
 | `rustls-ring` | sqlx 的 rustls，provider 是 ring（`sqlx/tls-rustls-ring-webpki`，开启 `aster_forge_tls/ring`）；为兼容保留 |
-| `native-tls` | 平台 native TLS（sea-orm 的 `runtime-tokio-native-tls`） |
+| `native-tls` | 平台 native TLS（sqlx 的 `tls-native-tls`，与 sea-orm 的 `runtime-tokio-native-tls` 相同） |
 | 任意两个同时开 | 编译错误：sqlx 无法按连接选择后端，两者都编译时会静默优先 native-tls（rustls 中优先 ring）。错误信息说明要关闭默认 features，并给出用 `cargo tree -e features -i aster_forge_db` 找到另一条依赖边的方法 |
 | 都不开 | 允许（RFC 0001 OQ1）：只能明文连接（MySQL 8 默认的 `caching_sha2_password` 在明文连接上还需要 sqlx 的 `mysql-rsa`，由产品自己开启）。URL 要求 TLS（PostgreSQL 的 `sslmode=require`、`verify-ca`、`verify-full`；MySQL 的 `ssl-mode=REQUIRED`、`VERIFY_CA`、`VERIFY_IDENTITY`）时，`Database::open` 在连接前返回 `DbError::Tls`，source 是共享的 `aster_forge_tls::TlsNotCompiled`，写明要开启的 feature；不重试 |
 
+- TLS feature 只在开了网络后端（`postgres` 或 `mysql`）时才作用到 sqlx（`sqlx?/…`）：只开 `sqlite` 的构建不编数据库 TLS。rustls 两个 feature 仍然会选定 `aster_forge_tls` 的加密实现。
 - rustls 两个 feature 不经过 sea-orm 的 `runtime-tokio-rustls`：sea-orm 2.0.4 没有 aws-lc-rs 的 runtime feature，`runtime-tokio-rustls` 固定映射到 sqlx 的 ring。所以这个 crate 在所有构建里都开启 sea-orm 不带 TLS 的 `runtime-tokio`（没有 TLS 后端时照样能明文连接），rustls 两个 feature 再直接在 sqlx 上选 TLS（`Cargo.toml` 里的 `FIXME(TLS)` 写明了移除条件）。默认构建的普通依赖树里因此没有 ring。
 - TLS 后端由产品在 `aster_forge_db` 上选一次（`aster_forge_db_migration` 转发同名 feature），其他 Forge crate 一律 `default-features = false`，不替产品选。产品直接依赖 sea-orm 时只开 `runtime-tokio`，不要开 `runtime-tokio-rustls`：它会带进 ring，`aster_forge_tls` 的编译期检查会拒绝。
 - 依赖 `aster_forge_db` 时写了 `default-features = false` 的产品必须自己点名一个后端，否则数据库连接只能明文。
@@ -825,11 +842,13 @@ let others = OtherDbStore::connect(&ready)?;
 - service 使用产品错误类型组合 repository、事务、audit 和外部副作用。
 - API handler 把产品错误映射为稳定响应码、状态码、审计字段和本地化文案。
 - Yggdrasil/Authlib-injector 这类协议端点可以使用协议错误类型，但仍然应该在协议边界接收 `DbError`，不要让 Forge 错误文案泄漏到协议响应。
+- 数据库 URL 写的后端没有编进来时，`DbError::BackendNotCompiled { backend, feature }` 在配置校验阶段返回，不重试；产品启动时按配置错误处理，直接拒绝启动。
 - 需要区分的领域失败用结构化数据表达，例如 `DbError::database_error_kind()` 和领域 store 自己的错误枚举（如 `aster_forge_config::SystemConfigStoreError`）；产品不要匹配 `to_string()` 文本。
 
 ## 测试要求
 
 - SQLite 内存库至少覆盖连接、事务和基础 query helper。
+- 后端 feature（#293）：测试集 `backend-sqlite`、`backend-postgres`、`backend-mysql`、`backend-none` 分别在单一后端和无后端下跑测试和 Clippy；`backend-*-isolated` 在 workspace 之外的隔离 consumer 里只开对应后端（网络后端不带 TLS）构建。打开 SQLite 的单元测试模块和集成测试 target 都标了 `#[cfg(feature = "sqlite")]` 或 `required-features = ["sqlite"]`；`connection` 的测试在每种构建里检查没编进的后端被 `BackendNotCompiled` 拒绝。
 - PostgreSQL/MySQL 原始凭据实连测试通过 `database-container-tests` feature 运行，密码应覆盖
   URL 保留字符，并同时断言连接错误和 debug 输出不泄露 secret。
 - 产品 repository 要覆盖 token fence、状态转换和并发保护。

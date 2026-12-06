@@ -290,6 +290,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sea_orm_retryability_classifies_real_sqlite_busy_as_retryable() {
         use aster_forge_test::temp::SqliteTestDatabase;
@@ -335,6 +336,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sea_orm_retryability_rejects_sqlite_unique_violation() {
         use sea_orm::{ConnectionTrait, Database};

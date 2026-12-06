@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Only the owner crates select the database, Redis and HTTP TLS backends and the rustls provider.
+"""Only the owner crates select the database backends, the database, Redis and HTTP TLS backends
+and the rustls provider.
 
 RFC 0003: driver crates (http, mail, db, redis) choose their backend at compile time; intermediate
 crates never do, and depend on driver crates with `default-features = false` (a driver crate's
@@ -13,7 +14,10 @@ crate, and Cargo's feature unification carries the choice to the driver:
 - the database runtime and TLS backend on `aster_forge_db` (`rustls-aws-lc-rs`, `rustls-ring` or
   `native-tls`), which `aster_forge_db_migration` forwards; the driver is sqlx (directly for
   rustls, through sea-orm and sea-orm-migration otherwise);
-- the Redis TLS backend on `aster_forge_redis` (same features); the driver is redis-rs.
+- the Redis TLS backend on `aster_forge_redis` (same features); the driver is redis-rs;
+- the database backends (#293, RFC 0003 "Database backends") on `aster_forge_db_migration` when a
+  product depends on it, else on `aster_forge_db` (`sqlite`, `postgres`, `mysql`); the drivers are
+  sea-orm's, sea-orm-migration's and sqlx's per-database features (`sqlx-sqlite`, `postgres`, ...).
 
 Any other workspace crate that selects one (a `runtime-*` or TLS feature of a driver, an owner's
 backend feature, or an owner's default features) can put a second TLS stack into
@@ -29,6 +33,10 @@ An owner may select only its own family. Dev-dependencies are exempt (tests pick
 product would), and so is test support (`layer = "test"`). The selection check compares metadata
 only and parses no source.
 
+Members inherit the root manifest's `[workspace.dependencies]`, so the guard also fails a
+workspace entry for sea-orm, sea-orm-migration or sqlx that uses its default features or names a
+database backend, runtime or TLS feature: the owners add those to their own dependency.
+
 It also lists every `FIXME(TLS)` comment in the tracked `.rs` and `.toml` files (informational,
 so workarounds for upstream TLS gaps stay visible) and fails one without a "remove when" clause:
 `FIXME(TLS): <what we bypass and why>; remove when <upstream condition> (<link or issue>)`.
@@ -43,6 +51,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tomllib
 from typing import NamedTuple
 
 
@@ -84,13 +93,39 @@ DRIVER_TLS_FEATURES = frozenset(
 DRIVER_CRATES = frozenset({"aster_forge_http", "aster_forge_mail", "aster_forge_db", "aster_forge_redis"})
 
 
+# The database backend features of the owners (#293).
+DATABASE_BACKENDS = frozenset({"sqlite", "postgres", "mysql"})
+# The driver features that compile a database driver: sea-orm's and sea-orm-migration's
+# `sqlx-*` (and sea-orm's synchronous `rusqlite`), sqlx's per-database features.
+DATABASE_DRIVER_FEATURES = frozenset(
+    {
+        "sqlx-sqlite", "sqlx-postgres", "sqlx-mysql", "sqlx-all", "rusqlite",
+        "sqlite", "sqlite-bundled", "sqlite-unbundled", "postgres", "mysql", "mysql-rsa", "any",
+        "all-databases",
+    }
+)
+DATABASE_OWNERS = frozenset({"aster_forge_db", "aster_forge_db_migration"})
+DATABASE_DRIVERS = frozenset({"sea-orm", "sea-orm-migration", "sqlx", "sqlx-core"})
+
+
 FAMILIES = (
     Family(
         "database",
-        frozenset({"aster_forge_db", "aster_forge_db_migration"}),
-        frozenset({"sea-orm", "sea-orm-migration", "sqlx", "sqlx-core"}),
+        DATABASE_OWNERS,
+        DATABASE_DRIVERS,
         "runtime-",
         owner_features=DRIVER_TLS_FEATURES,
+    ),
+    # The owners' default features select backends too, but the database TLS family above already
+    # reports a dependency on them with defaults.
+    Family(
+        "database backend",
+        DATABASE_OWNERS,
+        DATABASE_DRIVERS,
+        None,
+        owner_features=DATABASE_BACKENDS,
+        driver_features=DATABASE_DRIVER_FEATURES,
+        default_selects=False,
     ),
     Family(
         "Redis",
@@ -188,13 +223,20 @@ def dependency_violations(package: dict) -> list[tuple[Family, str]]:
                 (family.default_selects and name in family.owners and name not in family.drivers)
                 or name in family.driver_defaults
             ):
-                found.append((family, f"dependency `{name}` uses its default features (which select a TLS backend)"))
+                found.append((family, f"dependency `{name}` uses its default features (which select a backend)"))
     return found
 
 
 def advice(family: Family) -> str:
     owners = " and ".join(sorted(family.owners))
     drivers = "/".join(sorted(family.drivers))
+    if family.name == "database backend":
+        return (
+            f"only {owners} select the database backends (RFC 0003, #293): a product selects them on "
+            "aster_forge_db_migration if it depends on it, otherwise on aster_forge_db; depend on them "
+            f"with default-features = false and no backend feature, and use {drivers} without "
+            "database driver features"
+        )
     return (
         f"only {owners} {'select' if len(family.owners) > 1 else 'selects'} the {family.name} TLS "
         "backend (RFC 0001, #166): depend on "
@@ -227,6 +269,39 @@ def tls_errors(packages: list[dict], exceptions: dict = EXCEPTIONS) -> list[str]
                 "scripts/ci/check-db-tls-selection.py"
             )
     return errors
+
+
+def workspace_dependency_errors(workspace_dependencies: dict) -> list[str]:
+    """Root `[workspace.dependencies]` entries of the database drivers that select something for
+    every member inheriting them: default features, or a backend, runtime or TLS feature."""
+    errors = []
+    for name in sorted(DATABASE_DRIVERS):
+        entry = workspace_dependencies.get(name)
+        if entry is None:
+            continue
+        if isinstance(entry, str) or entry.get("default-features", entry.get("default_features", True)):
+            errors.append(
+                f"workspace dependency `{name}` uses its default features; declare it with "
+                "default-features = false: members inherit it, and only aster_forge_db and "
+                "aster_forge_db_migration select database backends and TLS (RFC 0003, #293)"
+            )
+            continue
+        selected = sorted(
+            feature for feature in entry.get("features", [])
+            if any(family.selects(name, feature) for family in FAMILIES[:2])
+        )
+        if selected:
+            errors.append(
+                f"workspace dependency `{name}` is declared with {selected}; members inherit it, and "
+                "only aster_forge_db and aster_forge_db_migration select database backends, runtimes "
+                "and TLS, on their own dependency (RFC 0003, #293)"
+            )
+    return errors
+
+
+def root_workspace_dependencies(root: Path) -> dict:
+    with open(root / "Cargo.toml", "rb") as manifest:
+        return tomllib.load(manifest).get("workspace", {}).get("dependencies", {})
 
 
 FIXME_TAG = "FIXME(TLS)"
@@ -311,24 +386,26 @@ def tracked_fixmes(root: Path) -> list[Fixme]:
     return found
 
 
-def workspace_packages(manifest_path: str | None) -> list[dict]:
+def workspace_metadata(manifest_path: str | None) -> tuple[list[dict], Path]:
+    """The workspace's member packages and its root directory, as Cargo resolves them."""
     command = ["cargo", "metadata", "--format-version", "1", "--no-deps"]
     if manifest_path:
         command += ["--manifest-path", manifest_path]
     metadata = json.loads(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
     members = set(metadata["workspace_members"])
-    return [package for package in metadata["packages"] if package["id"] in members]
+    packages = [package for package in metadata["packages"] if package["id"] in members]
+    return packages, Path(metadata["workspace_root"])
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--manifest-path")
     args = parser.parse_args(argv)
-    packages = workspace_packages(args.manifest_path)
+    packages, root = workspace_metadata(args.manifest_path)
     errors = tls_errors(packages)
+    errors += workspace_dependency_errors(root_workspace_dependencies(root))
     # Workarounds for upstream TLS gaps stay visible in every run (informational), and each one
     # must say when it goes.
-    root = Path(args.manifest_path).resolve().parent if args.manifest_path else Path.cwd()
     fixmes = tracked_fixmes(root)
     for fixme in fixmes:
         print(f"{FIXME_TAG} {fixme.path}:{fixme.line}: {fixme.text.removeprefix(FIXME_TAG).lstrip(': ')}")
@@ -339,9 +416,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(errors)} TLS selection or {FIXME_TAG} problem(s)", file=sys.stderr)
         return 1
     print(
-        f"TLS selection: {len(packages)} crates leave the database, Redis and HTTP backends to their "
-        f"driver crates and the rustls provider to driver crates ({len(EXCEPTIONS)} TODO exceptions "
-        "left)"
+        f"TLS selection: {len(packages)} crates leave the database backends and the database, Redis "
+        "and HTTP TLS backends to their driver crates and the rustls provider to driver crates "
+        f"({len(EXCEPTIONS)} TODO exceptions left)"
     )
     return 0
 

@@ -1,4 +1,6 @@
-//! Build script: refuse to compile `aster_forge_db`'s test hooks into a release-profile build.
+//! Build script: refuse to compile `aster_forge_db`'s test hooks into a release-profile build,
+//! and publish the compiled database backends for `aster_forge_db_migration` (`links` metadata,
+//! see `publish_backends`, #293).
 //!
 //! The `test-support` feature (also implied by `database-container-tests`) makes `pause_point!`
 //! live and exposes the `interleave` scenario API and commit-failure injection. Those hooks belong
@@ -39,6 +41,8 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-env-changed={ESCAPE_HATCH_ENV}");
 
+    publish_backends();
+
     let test_support = env::var_os(FEATURE_ENV).is_some();
     let release_profile = env::var("PROFILE").is_ok_and(|profile| profile == "release");
     if !(test_support && release_profile) {
@@ -57,6 +61,20 @@ fn main() {
     for line in violation_message(escape_hatch.as_deref()) {
         println!("cargo::error={line}");
     }
+}
+
+/// The database backends this build compiles, as `links` metadata (#293): Cargo hands it to the
+/// build script of every crate that depends on this one directly, as `DEP_ASTER_FORGE_DB_BACKENDS`
+/// (a comma-separated list, empty without a backend). `aster_forge_db_migration`'s build script
+/// refuses a build where it lacks one of them.
+fn publish_backends() {
+    let backends: Vec<&str> = ["sqlite", "postgres", "mysql"]
+        .into_iter()
+        .filter(|backend| {
+            env::var_os(format!("CARGO_FEATURE_{}", backend.to_uppercase())).is_some()
+        })
+        .collect();
+    println!("cargo::metadata=backends={}", backends.join(","));
 }
 
 /// One line per `cargo::error` directive: Cargo fails the build after the script exits and prints

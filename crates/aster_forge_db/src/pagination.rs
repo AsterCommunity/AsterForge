@@ -42,7 +42,8 @@ where
     Ok((items, total))
 }
 
-#[cfg(test)]
+// It opens a SQLite database.
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::fetch_offset_page;
     use sea_orm::{

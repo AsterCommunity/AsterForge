@@ -685,7 +685,8 @@ async fn table_kind<C: sea_orm::ConnectionTrait>(
     })
 }
 
-#[cfg(test)]
+// They open SQLite databases.
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use sea_orm::{ConnectionTrait, Database, DatabaseConnection};
 

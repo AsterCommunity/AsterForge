@@ -8,8 +8,8 @@ title: "RFC 0003: TLS backends and the rustls crypto provider"
 | Status | Accepted (2026-12-03) |
 | Date | 2026-12-03 |
 | Tracking issue | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
-| Related | RFC 0001 (#178), RFC 0002 (#195), #166, #163, #215, #218 |
-| Revision | 2026-12-03: rule 5 corrected, because reqwest under `rustls-ring` relies on the process default as well as redis; both now install it through `aster_forge_tls::install_default_provider()`; same day: rule 5 changed to features alone, with Forge checking at compile time that rustls has exactly one provider compiled in; nothing is installed at runtime. On 2026-12-04, #269 moved JWT to Forge HMAC |
+| Related | RFC 0001 (#178), RFC 0002 (#195), #166, #163, #215, #218, #293 |
+| Revision | 2026-12-03: rule 5 corrected, because reqwest under `rustls-ring` relies on the process default as well as redis; both now install it through `aster_forge_tls::install_default_provider()`; same day: rule 5 changed to features alone, with Forge checking at compile time that rustls has exactly one provider compiled in; nothing is installed at runtime. On 2026-12-04, #269 moved JWT to Forge HMAC; 2026-12-06: new section [Database backends](#database-backends-293) (#293): `sqlite`, `postgres` and `mysql` are selected once, on `aster_forge_db_migration` or `aster_forge_db`, the same way as the TLS backend |
 
 ## Summary
 
@@ -102,6 +102,70 @@ use ring as _;              // two `ring`s → E0659 (ambiguous name), compile e
 `aster_forge_auth` signs and verifies JWTs with the HMAC primitives in `aster_forge_crypto`. These rules apply to rustls.
 
 Once redis-rs accepts a caller-built rustls config (redis-rs#2601, tracked in #249), revisit whether the process default is needed at all.
+
+## Database backends (#293)
+
+Which database drivers a build compiles follows the same pattern as its TLS backend: the owner crates select, once, and every other crate stays out of it. A program that only ever uses SQLite no longer compiles the PostgreSQL and MySQL drivers or a database TLS stack (measured on a one-query program: 7.36 MB with all three, 3.16 MB with SQLite alone).
+
+### 1. One feature per backend, on the owners
+
+| Feature | `aster_forge_db` enables | `aster_forge_db_migration` enables |
+| --- | --- | --- |
+| `sqlite` | sea-orm `sqlx-sqlite` and `sqlite-use-returning-for-3_35` | `aster_forge_db/sqlite`, sea-orm-migration `sqlx-sqlite` |
+| `postgres` | sea-orm `sqlx-postgres`, sqlx | `aster_forge_db/postgres`, sea-orm-migration `sqlx-postgres` |
+| `mysql` | sea-orm `sqlx-mysql`, sqlx | `aster_forge_db/mysql`, sea-orm-migration `sqlx-mysql` |
+
+- The names are Forge's (the URL schemes, `DbMetricBackend`, RFC 0002's `services`); sqlx and sea-orm's `sqlx-*` names stay an implementation detail.
+- Backends are additive: any combination builds, and there is no `exclusive-features` group.
+- `default` enables all three and `rustls-aws-lc-rs`, so a product that depends on the owners with their defaults keeps every backend.
+- `mysql` means MySQL. MariaDB is not supported (#174): a `mariadb://` URL stays an unsupported scheme, and sea-orm's `mariadb-use-returning` is not enabled.
+- The database TLS features reach sqlx only through a network backend (`sqlx?/tls-…`; `postgres` and `mysql` enable sqlx): a SQLite-only build compiles no database TLS. A rustls feature still selects the product-wide provider in `aster_forge_tls` (rule 2).
+- `sqlite` also enables sea-orm's `sqlite-use-returning-for-3_35`, so SQLite inserts and updates take the `RETURNING` path whether or not migrations are linked (see 5).
+
+### 2. Selected once: on `aster_forge_db_migration` if the product depends on it, otherwise on `aster_forge_db`
+
+`aster_forge_db_migration` forwards each backend to `aster_forge_db`, so the migration crate never has fewer backends than the connection crate. The other direction, a backend on `aster_forge_db` that `aster_forge_db_migration` lacks, fails the build: sea-orm-migration compiles its table probes per backend, so migrations on that backend would fail (or panic in sea-orm-migration's `get_current_schema`). The check runs at compile time (enforcement order) through Cargo's `links` metadata:
+
+- `aster_forge_db` declares `links = "aster_forge_db"` (no native library), and its build script prints `cargo::metadata=backends=<compiled backends>`;
+- `aster_forge_db_migration`'s build script reads `DEP_ASTER_FORGE_DB_BACKENDS` and emits one `cargo::error` per backend it lacks, naming the feature to enable on `aster_forge_db_migration`.
+
+### 3. Intermediate crates don't select
+
+As in rule 3, every other Forge crate depends on `aster_forge_db` and `aster_forge_db_migration` with `default-features = false` and no backend feature. It enables no sea-orm or sea-orm-migration `sqlx-*` feature and no sqlx database feature. The workspace `sea-orm`, `sea-orm-migration` and `sqlx` entries carry no driver feature, so inheriting them selects nothing. Dev-dependencies and test sets select backends as a product would. `scripts/ci/check-db-tls-selection.py` enforces this on `cargo metadata` and on the root manifest, and `scripts/ci/check-db-runtime-isolation.py` checks that the tree of a domain crate's `store` contains no database driver.
+
+A product shouldn't enable sea-orm's `sqlx-*` features itself either. Forge compiles its error classification per Forge feature, so a connection the product opens to a backend Forge didn't compile would run without that backend's lock-timeout and deadlock classification.
+
+### 4. No backend: it builds, and every URL fails at startup
+
+A build without any backend compiles: intermediate crates, docs.rs and `cargo publish` verification build `aster_forge_db` without one, so there is no `compile_error!`. `DatabaseConfig::validate()` refuses a URL whose backend isn't compiled with the non-retryable `DbError::BackendNotCompiled { backend, feature }`, which names the feature to enable. That happens at configuration load (`aster_forge_config` runs it too) and again in `Database::open`, before any connection. This is rule 4's shape, applied to backends.
+
+### 5. Known upstream limitation: sea-orm-migration's default features
+
+sea-orm-migration 2.0.4 depends on sea-orm without `default-features = false`. Every build with `aster_forge_db_migration` therefore also gets sea-orm's defaults (`with-json`, `with-uuid`, `with-time`, `with-rust_decimal`, `stream`, `sqlite-use-returning-for-3_35`) and `schema-sync` (sea-schema). The measured cost is 14 extra crates and +0.18 to 0.39 MB per binary. Forge doesn't patch it: a `[patch]` applies only to the root workspace, so Forge's tests would then differ from products. The part that changes behaviour, `RETURNING` on SQLite, is pinned by `aster_forge_db`'s `sqlite` feature, so it no longer depends on whether migrations are linked.
+
+### Test sets
+
+`aster_forge_db` and `aster_forge_db_migration` declare a set for each backend alone and one with no backend (RFC 0002). Each has an isolated consumer build, so feature unification inside the workspace can't hide a missing feature, plus test and Clippy runs in the workspace. A fixture build pins the `links` check in both directions. Domain crates select backends in their dev-dependencies, so their sets don't change.
+
+### Product adoption
+
+| Product | Changes |
+| --- | --- |
+| AsterDrive | Select the backends once, on `aster_forge_db_migration` (its defaults, or `features = ["sqlite", "postgres", "mysql"]`), with no backend of its own on `aster_forge_db`. Drop `sqlx-mysql`, `sqlx-postgres` and `sqlx-sqlite` from its own sea-orm and from its migration crate's sea-orm-migration. Its driver-bound code (SQLite-specific CLI and migrations) keeps compiling while Drive ships all three backends |
+| AsterYggdrasil | Same: drop the `sqlx-*` features from the workspace sea-orm and from `aster_yggdrasil_migration`'s sea-orm-migration, and select on `aster_forge_db_migration` |
+| AsterACME | No change: it doesn't depend on `aster_forge_db`. If it ever stores state in a database, it selects only what it uses, for example `default-features = false, features = ["sqlite"]` |
+
+Single-backend product builds are each product's decision and outside this RFC.
+
+### Rejected alternatives
+
+| Alternative | Why not |
+| --- | --- |
+| sea-orm's names (`sqlx-sqlite`, `sqlx-postgres`, `sqlx-mysql`) | They name sqlx, an implementation detail, and suggest sqlx's whole feature set |
+| No backend by default | Every existing product would break on upgrade; all three is the safe default, and a small program opts out |
+| `compile_error!` without a backend | Every intermediate crate, docs.rs and `cargo publish` verification would have to pick a backend |
+| A runtime check for a db/db_migration mismatch | A compile error is stronger (enforcement order) and costs one `links` key and one build script |
+| A `[patch]` for sea-orm-migration's default features | It applies only to Forge's workspace, so tests would differ from products |
 
 ## Product adoption
 

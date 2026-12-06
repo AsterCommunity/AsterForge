@@ -136,7 +136,8 @@ utoipa = { workspace = true, optional = true }
 # No Redis or database TLS backend: the tests check what a product without one gets, and the
 # database tests connect to their containers in plaintext; `test-support` arms pause points.
 aster_forge_db = { workspace = true, features = ["test-support"] }
-aster_forge_db_migration = { workspace = true, features = ["test-support"] }
+# The backends the tests run on, selected as a product does (#293).
+aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
 # The console output, as a product would select one, so a default section validates.
 aster_forge_logging = { workspace = true, features = ["fmt"] }
 aster_forge_redis.workspace = true

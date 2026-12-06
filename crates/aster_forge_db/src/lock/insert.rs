@@ -238,5 +238,6 @@ where
     }
 }
 
-#[cfg(test)]
+// They open SQLite databases.
+#[cfg(all(test, feature = "sqlite"))]
 mod tests;
