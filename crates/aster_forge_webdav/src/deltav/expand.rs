@@ -198,44 +198,55 @@ fn expand_response_item<'a, P: DavExpandPropertyProvider, C: DavCancellation>(
                     Some(DavExpandPropertyValue::Hrefs(hrefs)) => {
                         let mut property = property_element(&selection.property);
                         for nested_href in hrefs {
-                            checkpoint(cancellation)?;
-                            match expand_response_item(
+                            let response = expand_nested_href(
                                 provider,
-                                &nested_href,
+                                nested_href,
                                 &selection.nested,
                                 depth + 1,
                                 limits,
                                 cancellation,
                                 state,
                             )
-                            .await
-                            {
-                                Ok(item) => property
-                                    .children
-                                    .push(DavXmlNode::Element(nested_response_element(item))),
-                                Err(DavExpandPropertyError::Backend(error))
-                                    if error.kind == DavBackendErrorKind::NotFound =>
-                                {
-                                    property.children.push(DavXmlNode::Element(
-                                        nested_response_element(DavMultiStatusItem::status(
-                                            nested_href,
-                                            StatusCode::NOT_FOUND.as_u16(),
-                                        )),
-                                    ));
-                                }
-                                Err(error) => return Err(error),
-                            }
+                            .await?;
+                            property.children.push(DavXmlNode::Element(response));
                         }
                         groups
                             .entry(StatusCode::OK.as_u16())
                             .or_default()
                             .push(property);
                     }
-                    Some(DavExpandPropertyValue::Element(_)) => {
+                    // RFC 3253 §3.8: with nested DAV:property elements, "every DAV:href in the
+                    // value of the corresponding property is replaced by a DAV:response element".
+                    // Everything else in the value is kept; a value without hrefs is unchanged.
+                    Some(DavExpandPropertyValue::Element(element)) => {
+                        let mut property = relexicalize(element, &selection.property);
+                        let mut hrefs = Vec::new();
+                        for_each_dav_href(&mut property, |element| hrefs.push(href_text(element)));
+                        let mut responses = Vec::with_capacity(hrefs.len());
+                        for nested_href in hrefs {
+                            responses.push(
+                                expand_nested_href(
+                                    provider,
+                                    nested_href,
+                                    &selection.nested,
+                                    depth + 1,
+                                    limits,
+                                    cancellation,
+                                    state,
+                                )
+                                .await?,
+                            );
+                        }
+                        let mut responses = responses.into_iter();
+                        for_each_dav_href(&mut property, |element| {
+                            if let Some(response) = responses.next() {
+                                *element = response;
+                            }
+                        });
                         groups
-                            .entry(StatusCode::FORBIDDEN.as_u16())
+                            .entry(StatusCode::OK.as_u16())
                             .or_default()
-                            .push(dav_property_name_element(&selection.property));
+                            .push(property);
                     }
                 }
             }
@@ -254,6 +265,69 @@ fn expand_response_item<'a, P: DavExpandPropertyProvider, C: DavCancellation>(
         state.active_hrefs.remove(href);
         result
     })
+}
+
+/// Expands one href into the DAV:response that replaces it; a missing resource becomes a 404
+/// response rather than failing the whole report.
+async fn expand_nested_href<P: DavExpandPropertyProvider, C: DavCancellation>(
+    provider: &P,
+    href: String,
+    selections: &[DavExpandPropertySelection],
+    depth: usize,
+    limits: DavReportLimits,
+    cancellation: &C,
+    state: &mut DavExpandExecutionState,
+) -> Result<DavXmlElement, DavExpandPropertyError> {
+    checkpoint(cancellation)?;
+    match expand_response_item(
+        provider,
+        &href,
+        selections,
+        depth,
+        limits,
+        cancellation,
+        state,
+    )
+    .await
+    {
+        Ok(item) => Ok(nested_response_element(item)),
+        Err(DavExpandPropertyError::Backend(error))
+            if error.kind == DavBackendErrorKind::NotFound =>
+        {
+            Ok(nested_response_element(DavMultiStatusItem::status(
+                href,
+                StatusCode::NOT_FOUND.as_u16(),
+            )))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Calls `visit` on every DAV:href element of `value`, below its root, in one fixed order, without
+/// recursion; it does not look inside an href.
+fn for_each_dav_href(value: &mut DavXmlElement, mut visit: impl FnMut(&mut DavXmlElement)) {
+    let mut pending = vec![value];
+    while let Some(element) = pending.pop() {
+        for child in &mut element.children {
+            if let DavXmlNode::Element(child) = child {
+                if child.name == "href" && child.namespace.as_deref() == Some("DAV:") {
+                    visit(child);
+                } else {
+                    pending.push(child);
+                }
+            }
+        }
+    }
+}
+
+fn href_text(href: &DavXmlElement) -> String {
+    let mut text = String::new();
+    for child in &href.children {
+        if let DavXmlNode::Text(value) | DavXmlNode::CData(value) = child {
+            text.push_str(value);
+        }
+    }
+    text.trim().to_owned()
 }
 
 fn checkpoint(cancellation: &impl DavCancellation) -> Result<(), DavExpandPropertyError> {
