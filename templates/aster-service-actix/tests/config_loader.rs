@@ -20,7 +20,10 @@ fn default_config_uses_generated_data_paths() {
             .and_then(aster_forge_db::DatabaseUrl::as_url),
         Some("sqlite://{{project-name}}.db?mode=rwc")
     );
-    assert!(config.logging.file.is_empty());
+    assert_eq!(
+        config.logging,
+        aster_forge_logging::LoggingConfig::default()
+    );
 }
 
 #[test]
@@ -57,8 +60,8 @@ fn default_config_file_is_created_under_data_dir() {
     assert!(generated.contains("# {{project-name}} configuration file"));
     assert!(generated.contains(r#"temp_dir = ".tmp""#));
     assert!(generated.contains(r#"url = "sqlite://{{project-name}}.db?mode=rwc""#));
-    assert!(generated.contains(r#"file = """#));
-    assert!(generated.contains("enable_rotation = false"));
+    assert!(generated.contains("[[logging.outputs]]"));
+    assert!(generated.contains(r#"kind = "console""#));
 }
 
 #[test]
@@ -82,8 +85,9 @@ temp_dir = ".tmp"
 [database]
 url = "sqlite://custom.db?mode=rwc"
 
-[logging]
-file = "service.log"
+[[logging.outputs]]
+kind = "file"
+path = "service.log"
 "#,
     )
     .expect("write config");
@@ -110,8 +114,48 @@ file = "service.log"
         Some(expected_database_url.as_str())
     );
     assert_eq!(
-        loaded.logging.file,
-        runtime_relative_path(dir.join("data").join("service.log"))
+        loaded.logging.outputs,
+        [aster_forge_logging::OutputConfig::File {
+            path: runtime_relative_path(dir.join("data").join("service.log")).into(),
+            format: aster_forge_logging::LogFormat::Text,
+            rotation: aster_forge_logging::Rotation::Daily,
+            retention: None,
+        }]
+    );
+}
+
+/// A logging file path that names a directory is refused as written, before it is resolved
+/// against the config directory, which would turn it into a file path.
+#[test]
+fn a_logging_file_path_naming_a_directory_is_refused_before_resolution() {
+    let _guard = EnvGuard::capture();
+    let directory = unique_project_temp_dir();
+    let config_path = directory.path().join("data").join("config.toml");
+    fs::create_dir_all(
+        config_path
+            .parent()
+            .expect("config path should have parent"),
+    )
+    .expect("create temp config dir");
+    fs::write(
+        &config_path,
+        r#"
+[[logging.outputs]]
+kind = "file"
+path = "logs/"
+"#,
+    )
+    .expect("write config");
+
+    unsafe {
+        std::env::set_var(service::config::CONFIG_ENV_VAR, &config_path);
+    }
+    let error = service::config::load().expect_err("a directory is not a log file");
+
+    let message = error.to_string();
+    assert!(
+        message.contains("logging file output path `logs/` must end in a UTF-8 file name"),
+        "{message}"
     );
 }
 

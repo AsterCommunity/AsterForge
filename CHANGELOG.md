@@ -49,6 +49,55 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_logging` is the L0 logging facade (breaking, #295)** — the crate moves to L0 and
+  no longer depends on `aster_forge_config`; `tracing` stays its internal event bus and is not
+  re-exported.
+  - API: the level macros `error!`, `warn!`, `info!`, `debug!` and `trace!` (fields
+    `name = value`, `name = %display`, `name = ?debug` or the shorthand `name`, `%name`, `?name`,
+    then a required string-literal message), `span!`, `record!`, `enabled!`, `Span`,
+    `Instrument` (`instrument`, `in_current_span`, `with_current_dispatch`), the redacting
+    `Sensitive<T>` (no `Display`, no `Hash`, not a field value) and the shared field names in
+    `fields`. A field name on `fields::DENIED` (raw identifiers included, so `r#token` is refused
+    like `token`; `message` too, as it is the event body) and a message with `{` or `}` fail to
+    compile; a disabled level evaluates no field, and a disabled `span!` returns `Span::none()`
+    without evaluating its fields even before the first dispatcher is installed with
+    `tracing/log` on.
+  - `LoggingConfig` changes shape: `level` is a `LevelFilter` enum, per-module levels move to
+    `targets`, and `format`, `file`, `enable_rotation` and `max_backups` are replaced by
+    `outputs`, a list of `{ kind = "console", format }`, `{ kind = "file", path, format,
+    rotation, retention }` and `{ kind = "log" }`. Unknown keys are refused, so a section in the
+    old shape fails at load. `LoggingConfig::validate()` returns `LoggingConfigError`;
+    `aster_forge_config`'s new `logging` feature implements `ValidatableConfig` with it, and the
+    implementation in `aster_forge_logging` is gone.
+  - `init_logging(&config) -> LoggingInitResult` is replaced by
+    `Logging::from_config(&config).init() -> Result<LoggingGuard, LoggingInitError>`, with no
+    alias. Startup now fails where it used to warn: an unopenable log file (no stdout fallback),
+    an invalid `RUST_LOG`, and an already-installed subscriber or `log` logger.
+    `LoggingInitResult::warning` is removed; a valid `RUST_LOG` replaces `level` and `targets`
+    and is reported once at INFO after start.
+  - Filters use `target=level` semantics only, in config and in `RUST_LOG`: no span or field
+    directives and no regular expressions.
+  - File retention deletes only files named exactly `<stem>.<date>.<ext>` with a date valid for
+    the rotation, oldest first, and never the file the output has open, even after the clock
+    steps back behind newer files; tracing-appender's own pruning, which also matched neighbours
+    such as `aster.backup.log`, is off. Forge rotates the files itself, with the same names
+    tracing-appender's rolling appender gave them: when the next period's file cannot be opened,
+    the output keeps writing the current file, reports it on stderr once per failing period,
+    retries on later writes and prunes nothing until the rotation succeeds. A dated file that is
+    a symbolic link is refused, as retention could not tell it from its target.
+  - `validate()` allows at most one output of each kind (console, file, log): a second file
+    output is refused with `DuplicateOutput`, like a second console. A file name ending in `.` is
+    refused (`FilePath`).
+  - Outputs are cargo features: `fmt` (default: text or JSON to stdout or a rotating file) and
+    `log` (forwards each event with its span scope to a `log::Log`; `LogTarget::Logger` for a
+    logger handed over, `LogTarget::Installed` for one installed globally, such as `fast_log`).
+    `log`-only crates are bridged with `tracing-log`. Forge crates depend with
+    `default-features = false`.
+  - The new `test-support` feature provides `test_support::CapturedLogs`, scoped capture with
+    structured events.
+  - The workspace `tracing-subscriber` dependency no longer enables features; crates name the
+    ones they use. `templates/aster-service-actix` uses the new section and `init`.
+
 - **One wall clock for Forge (breaking, #219)** — `aster_forge_utils::time` holds the one
   `Clock` trait (`fn now(&self) -> chrono::DateTime<Utc>`), `SystemClock` and, behind the new
   test-only feature `test-support`, `ManualClock` (`new`/`set`/`advance`; a negative `advance`

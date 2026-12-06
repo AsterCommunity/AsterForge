@@ -725,6 +725,7 @@ dependencies = [
  "aster_forge_db",
  "aster_forge_db_migration",
  "aster_forge_events",
+ "aster_forge_logging",
  "aster_forge_redis",
  "aster_forge_test",
  "aster_forge_utils",
@@ -892,11 +893,14 @@ dependencies = [
 name = "aster_forge_logging"
 version = "0.1.0-alpha.3"
 dependencies = [
- "aster_forge_config",
- "aster_forge_test",
+ "log",
+ "pin-project-lite",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
  "tracing-appender",
+ "tracing-log",
  "tracing-subscriber",
 ]
 
@@ -6866,7 +6870,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sharded-slab",
- "smallvec",
  "thread_local",
  "tracing",
  "tracing-core",
