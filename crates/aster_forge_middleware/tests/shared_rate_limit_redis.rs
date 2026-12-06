@@ -341,7 +341,7 @@ async fn an_outage_applies_each_tiers_fallback_and_recovers() {
     container.restart().await;
     // The cache probes Redis again once its fallback cooldown has passed.
     let recovered = aster_forge_test::wait::wait_until(
-        Duration::from_secs(60),
+        Duration::from_mins(1),
         Duration::from_millis(250),
         || async {
             status(&local).await;
