@@ -1,0 +1,702 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord,
+    TaskPermanentFailure, TaskRetryUpdate, process_claimed_task, retry_at,
+    run_claimed_task_batch_with_store,
+};
+use crate::{
+    DispatchStats, TaskCoreError, TaskExecutionContext, TaskHeartbeatStore, TaskLease, TaskRecord,
+    TaskRetryClass, default_task_retry_delay_secs, task_lease_expires_at,
+};
+
+/// A product's retry delay is not trusted: negative retries now, out of range saturates,
+/// and nothing panics inside chrono's operators (#219).
+#[test]
+fn retry_at_never_panics_and_never_schedules_before_now() {
+    let now = DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap();
+    assert_eq!(retry_at(now, 5), now + chrono::TimeDelta::seconds(5));
+    assert_eq!(retry_at(now, 0), now);
+    assert_eq!(retry_at(now, -30), now);
+    assert_eq!(retry_at(now, i64::MIN), now);
+    assert_eq!(retry_at(now, i64::MAX), DateTime::<Utc>::MAX_UTC);
+    assert_eq!(
+        retry_at(DateTime::<Utc>::MAX_UTC, 1),
+        DateTime::<Utc>::MAX_UTC
+    );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TestKind {
+    Example,
+}
+
+impl std::fmt::Display for TestKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("example")
+    }
+}
+
+#[derive(Debug, Clone)]
+struct TestTask {
+    id: i64,
+    attempt_count: i32,
+    max_attempts: i32,
+    order: i32,
+    cancel_requested: bool,
+}
+
+impl TaskRecord<TestKind> for TestTask {
+    fn id(&self) -> i64 {
+        self.id
+    }
+
+    fn kind(&self) -> TestKind {
+        TestKind::Example
+    }
+
+    fn payload_json(&self) -> &'static str {
+        "{}"
+    }
+
+    fn result_json(&self) -> Option<&str> {
+        None
+    }
+}
+
+impl ExecutableTaskRecord<TestKind> for TestTask {
+    fn cancellation_requested(&self) -> bool {
+        self.cancel_requested
+    }
+    fn attempt_count(&self) -> i32 {
+        self.attempt_count
+    }
+
+    fn max_attempts(&self) -> i32 {
+        self.max_attempts
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum TestError {
+    #[error("{0}")]
+    Core(#[from] TaskCoreError),
+    #[error("{0}")]
+    Business(String),
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+enum OutcomeWrite {
+    #[default]
+    Commit,
+    Stale,
+    Cancel,
+}
+
+#[derive(Debug, Default)]
+struct StoreState {
+    process_results: VecDeque<std::result::Result<(), TestError>>,
+    process_gate: Option<Arc<tokio::sync::Notify>>,
+    cancellation_gate: Option<Arc<tokio::sync::Notify>>,
+    cancellation_checks: usize,
+    success_confirmation: Option<std::result::Result<bool, TestError>>,
+    heartbeat_touches: usize,
+    failed: usize,
+    retried: usize,
+    released: usize,
+    cancel_requested: bool,
+    canceled: usize,
+    retry_write: OutcomeWrite,
+    failed_write: OutcomeWrite,
+    wakes: usize,
+    transitions: Vec<&'static str>,
+    processed_order: Vec<i64>,
+    last_failed_steps: Option<String>,
+}
+
+#[derive(Clone)]
+struct TestStore {
+    state: Arc<Mutex<StoreState>>,
+}
+
+impl TestStore {
+    fn with_results(results: Vec<std::result::Result<(), TestError>>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(StoreState {
+                process_results: results.into(),
+                ..StoreState::default()
+            })),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, StoreState> {
+        self.state.lock().expect("store state should lock")
+    }
+}
+
+#[async_trait::async_trait]
+impl TaskHeartbeatStore for TestStore {
+    type Error = TestError;
+
+    async fn touch_task_heartbeat(
+        &self,
+        _lease: TaskLease,
+        _now: DateTime<Utc>,
+        _lease_expires_at: DateTime<Utc>,
+    ) -> std::result::Result<crate::TaskHeartbeatOutcome, Self::Error> {
+        self.state().heartbeat_touches += 1;
+        Ok(crate::TaskHeartbeatOutcome::Renewed)
+    }
+}
+
+#[async_trait::async_trait]
+impl ClaimedTaskExecutionStore<TestTask, TestKind> for TestStore {
+    async fn confirm_task_succeeded(
+        &self,
+        _: &TestTask,
+        _: TaskLease,
+    ) -> std::result::Result<bool, Self::Error> {
+        let state = self.state();
+        match &state.success_confirmation {
+            Some(value) => value.clone(),
+            None => Ok(true),
+        }
+    }
+
+    fn is_cancellation_requested_error(&self, error: &Self::Error) -> bool {
+        matches!(error,TestError::Core(error) if error.is_task_cancellation_requested())
+    }
+    async fn cancel_task_if_requested(
+        &self,
+        _: &TestTask,
+        _: TaskLease,
+    ) -> std::result::Result<bool, Self::Error> {
+        let gate = {
+            let mut state = self.state();
+            state.cancellation_checks += 1;
+            state.cancellation_gate.clone()
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        let mut state = self.state();
+        if state.cancel_requested {
+            state.cancel_requested = false;
+            state.canceled += 1;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn process_task(
+        &self,
+        task: &TestTask,
+        context: TaskExecutionContext,
+    ) -> std::result::Result<(), Self::Error> {
+        let (gate, result) = {
+            let mut state = self.state();
+            state.processed_order.push(task.id);
+            (
+                state.process_gate.clone(),
+                state.process_results.pop_front().unwrap_or(Ok(())),
+            )
+        };
+        if let Some(gate) = gate {
+            gate.notified().await;
+            context.ensure_active()?;
+        }
+        result
+    }
+
+    fn is_lease_lost_error(&self, error: &Self::Error) -> bool {
+        matches!(error, TestError::Core(error) if error.is_task_lease_lost())
+    }
+
+    fn is_lease_renewal_timed_out_error(&self, error: &Self::Error) -> bool {
+        matches!(error, TestError::Core(error) if error.is_task_lease_renewal_timed_out())
+    }
+
+    fn is_worker_shutdown_requested_error(&self, error: &Self::Error) -> bool {
+        matches!(error, TestError::Core(error) if error.is_task_worker_shutdown_requested())
+    }
+
+    fn retry_class(&self, _task: &TestTask, error: &Self::Error) -> TaskRetryClass {
+        match error {
+            TestError::Business(message) if message == "never" => TaskRetryClass::Never,
+            _ => TaskRetryClass::Auto,
+        }
+    }
+
+    fn storage_error(&self, error: &Self::Error) -> String {
+        error.to_string()
+    }
+
+    fn display_error(&self, storage_error: &str) -> String {
+        storage_error.to_string()
+    }
+
+    async fn failed_steps_json(&self, _task: &TestTask, display_error: &str) -> Option<String> {
+        Some(format!("failed:{display_error}"))
+    }
+
+    async fn mark_task_failed(
+        &self,
+        _task: &TestTask,
+        _lease: TaskLease,
+        failure: TaskPermanentFailure<'_>,
+    ) -> std::result::Result<bool, Self::Error> {
+        let mut state = self.state();
+        match state.failed_write {
+            OutcomeWrite::Stale => return Ok(false),
+            OutcomeWrite::Cancel => {
+                state.cancel_requested = true;
+                return Ok(false);
+            }
+            OutcomeWrite::Commit => {}
+        }
+        // Dated by the injected clock.
+        assert_eq!(failure.finished_at, test_start());
+        state.failed += 1;
+        state.last_failed_steps = failure.failed_steps_json.map(str::to_string);
+        Ok(true)
+    }
+
+    async fn mark_task_retry(
+        &self,
+        _task: &TestTask,
+        _lease: TaskLease,
+        retry: TaskRetryUpdate<'_>,
+    ) -> std::result::Result<bool, Self::Error> {
+        // Dated by the injected clock, plus the product's delay for the new attempt count.
+        assert_eq!(
+            retry.retry_at,
+            retry_at(
+                test_start(),
+                default_task_retry_delay_secs(retry.attempt_count)
+            )
+        );
+        let mut state = self.state();
+        match state.retry_write {
+            OutcomeWrite::Cancel => {
+                state.cancel_requested = true;
+                Ok(false)
+            }
+            OutcomeWrite::Stale => Ok(false),
+            OutcomeWrite::Commit => {
+                state.retried += 1;
+                Ok(true)
+            }
+        }
+    }
+
+    async fn release_task_for_shutdown(
+        &self,
+        _task: &TestTask,
+        _lease: TaskLease,
+    ) -> std::result::Result<bool, Self::Error> {
+        self.state().released += 1;
+        Ok(true)
+    }
+
+    fn record_task_transition(&self, _task: &TestTask, status: &'static str) {
+        self.state().transitions.push(status);
+    }
+
+    fn wake_dispatcher(&self) {
+        self.state().wakes += 1;
+    }
+}
+
+type TestExecutionConfig =
+    ClaimedTaskExecutionConfig<fn(DateTime<Utc>) -> DateTime<Utc>, fn(i32) -> i64>;
+
+/// The time the test clock reads.
+fn test_start() -> DateTime<Utc> {
+    DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
+}
+
+fn config() -> TestExecutionConfig {
+    ClaimedTaskExecutionConfig {
+        renewal_timeout: Duration::from_mins(1),
+        heartbeat_interval: Duration::from_mins(1),
+        lease_expires_at: |now| task_lease_expires_at(now, 60),
+        retry_delay_secs: default_task_retry_delay_secs,
+        clock: std::sync::Arc::new(aster_forge_utils::time::ManualClock::new(test_start())),
+    }
+}
+
+fn task(id: i64, attempt_count: i32, max_attempts: i32) -> TestTask {
+    TestTask {
+        id,
+        attempt_count,
+        max_attempts,
+        cancel_requested: false,
+        order: i32::try_from(id).expect("test id should fit in i32"),
+    }
+}
+
+#[tokio::test]
+async fn process_claimed_task_records_success() {
+    let store = TestStore::with_results(vec![Ok(())]);
+
+    let outcome = process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .expect("task should succeed");
+
+    assert_eq!(outcome.succeeded, 1);
+    assert_eq!(store.state().transitions, vec!["succeeded"]);
+}
+
+#[tokio::test]
+async fn process_claimed_task_retries_auto_failure_with_budget() {
+    let store = TestStore::with_results(vec![Err(TestError::Business("retry".to_string()))]);
+
+    let outcome = process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .expect("task should retry");
+
+    assert_eq!(outcome.retried, 1);
+    let state = store.state();
+    assert_eq!(state.retried, 1);
+    assert_eq!(state.wakes, 1);
+    assert_eq!(state.transitions, vec!["retry"]);
+}
+
+#[tokio::test]
+async fn process_claimed_task_fails_when_retry_budget_is_exhausted() {
+    let store = TestStore::with_results(vec![Err(TestError::Business("retry".to_string()))]);
+
+    let outcome = process_claimed_task(
+        store.clone(),
+        task(7, 2, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .expect("task should fail permanently");
+
+    assert_eq!(outcome.failed, 1);
+    let state = store.state();
+    assert_eq!(state.failed, 1);
+    assert_eq!(state.last_failed_steps.as_deref(), Some("failed:retry"));
+    assert_eq!(state.transitions, vec!["failed"]);
+}
+
+#[tokio::test]
+async fn process_claimed_task_releases_shutdown_without_failure() {
+    let lease = TaskLease::new(7, 2);
+    let store = TestStore::with_results(vec![Err(TestError::Core(
+        TaskCoreError::WorkerShutdownRequested {
+            task_id: lease.task_id,
+            processing_token: lease.processing_token,
+        },
+    ))]);
+
+    let outcome = process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        lease,
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .expect("shutdown should release");
+
+    assert_eq!(outcome, crate::TaskDispatchOutcome::default());
+    let state = store.state();
+    assert_eq!(state.released, 1);
+    assert_eq!(state.wakes, 1);
+    assert_eq!(state.failed, 0);
+    assert_eq!(state.retried, 0);
+    assert_eq!(state.transitions, [] as [&str; 0]);
+}
+
+#[tokio::test]
+async fn batch_runner_sorts_and_aggregates_claimed_tasks() {
+    let store = TestStore::with_results(vec![Ok(()), Ok(())]);
+    let claimed = vec![
+        (task(2, 0, 3), TaskLease::new(2, 1)),
+        (task(1, 0, 3), TaskLease::new(1, 1)),
+    ];
+
+    let stats = run_claimed_task_batch_with_store(
+        store.clone(),
+        claimed,
+        |(task, _)| task.order,
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .expect("batch should succeed");
+
+    assert_eq!(
+        stats,
+        DispatchStats {
+            canceled: 0,
+            claimed: 0,
+            succeeded: 2,
+            retried: 0,
+            failed: 0,
+        }
+    );
+    assert_eq!(store.state().processed_order, vec![1, 2]);
+}
+#[tokio::test]
+async fn reclaimed_cancellation_never_runs_the_product_handler() {
+    let store = TestStore::with_results(vec![Ok(())]);
+    store.state().cancel_requested = true;
+    let mut task = task(7, 0, 3);
+    task.cancel_requested = true;
+    let result = process_claimed_task(
+        store.clone(),
+        task,
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.canceled, 1);
+    assert_eq!(result.succeeded, 0);
+    assert_eq!(store.state().processed_order, [] as [i64; 0]);
+    assert_eq!(store.state().canceled, 1);
+}
+#[tokio::test]
+async fn a_cancellation_racing_retry_is_acknowledged_instead_of_requeued() {
+    let store = TestStore::with_results(vec![Err(TestError::Business("retry".to_string()))]);
+    store.state().retry_write = OutcomeWrite::Cancel;
+    let result = process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.canceled, 1);
+    assert_eq!(result.retried, 0);
+    assert_eq!(store.state().retried, 0);
+    assert_eq!(store.state().transitions, vec!["canceled"]);
+}
+#[tokio::test]
+async fn a_persisted_user_cancel_wins_over_process_shutdown() {
+    let store = TestStore::with_results(vec![Ok(())]);
+    store.state().cancel_requested = true;
+    let stop = CancellationToken::new();
+    stop.cancel();
+    let result = process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        stop,
+        config(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.canceled, 1);
+    assert_eq!(store.state().released, 0);
+    assert_eq!(store.state().processed_order, [] as [i64; 0]);
+}
+
+#[tokio::test]
+async fn cancellation_control_error_is_counted_as_canceled() {
+    let store = TestStore::with_results(vec![Err(TestError::Core(
+        TaskCoreError::CancellationRequested {
+            task_id: 7,
+            processing_token: 2,
+        },
+    ))]);
+    store.state().cancel_requested = true;
+    let result = process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.canceled, 1);
+    assert_eq!(result.succeeded, 0);
+    assert_eq!(store.state().canceled, 1);
+    assert_eq!(store.state().transitions, vec!["canceled"]);
+}
+
+#[tokio::test]
+async fn stale_cancellation_control_error_does_not_claim_a_cancel_transition() {
+    let store = TestStore::with_results(vec![Err(TestError::Core(
+        TaskCoreError::CancellationRequested {
+            task_id: 7,
+            processing_token: 2,
+        },
+    ))]);
+    let result = process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, crate::TaskDispatchOutcome::default());
+    assert_eq!(store.state().canceled, 0);
+    assert_eq!(store.state().transitions, [] as [&str; 0]);
+}
+
+#[tokio::test]
+async fn retry_and_failure_cas_conflicts_ignore_a_stale_worker() {
+    let retry = TestStore::with_results(vec![Err(TestError::Business("retry".to_string()))]);
+    retry.state().retry_write = OutcomeWrite::Stale;
+    let result = process_claimed_task(
+        retry.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, crate::TaskDispatchOutcome::default());
+    assert_eq!(retry.state().retried, 0);
+    assert_eq!(retry.state().transitions, [] as [&str; 0]);
+
+    let failed = TestStore::with_results(vec![Err(TestError::Business("never".to_string()))]);
+    failed.state().failed_write = OutcomeWrite::Stale;
+    let result = process_claimed_task(
+        failed.clone(),
+        task(7, 2, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result, crate::TaskDispatchOutcome::default());
+    assert_eq!(failed.state().failed, 0);
+    assert_eq!(failed.state().transitions, [] as [&str; 0]);
+}
+#[tokio::test(start_paused = true)]
+async fn heartbeats_renew_a_handler_waiting_longer_than_its_original_lease() {
+    let store = TestStore::with_results(vec![Ok(())]);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    store.state().process_gate = Some(gate.clone());
+    let mut configuration = config();
+    configuration.heartbeat_interval = Duration::from_millis(10);
+    configuration.renewal_timeout = Duration::from_millis(30);
+    let worker = tokio::spawn(process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        configuration,
+    ));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(store.state().heartbeat_touches >= 8);
+    assert!(!worker.is_finished());
+    gate.notify_one();
+    assert_eq!(worker.await.unwrap().unwrap().succeeded, 1);
+    let touches = store.state().heartbeat_touches;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        store.state().heartbeat_touches,
+        touches,
+        "execution completion must join heartbeat before return"
+    );
+}
+#[tokio::test]
+async fn permanent_failure_racing_a_cancellation_acknowledges_without_failure() {
+    let store = TestStore::with_results(vec![Err(TestError::Business("never".to_string()))]);
+    store.state().failed_write = OutcomeWrite::Cancel;
+    let result = process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.canceled, 1);
+    assert_eq!(result.failed, 0);
+    assert_eq!(store.state().failed, 0);
+    assert_eq!(store.state().transitions, vec!["canceled"]);
+}
+#[tokio::test(start_paused = true)]
+async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success() {
+    let store = TestStore::with_results(vec![Ok(())]);
+    let gate = Arc::new(tokio::sync::Notify::new());
+    store.state().cancellation_gate = Some(gate.clone());
+    let mut configuration = config();
+    configuration.heartbeat_interval = Duration::from_millis(10);
+    configuration.renewal_timeout = Duration::from_millis(30);
+    let worker = tokio::spawn(process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        configuration,
+    ));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(store.state().cancellation_checks, 1);
+    assert!(
+        store.state().heartbeat_touches >= 8,
+        "heartbeat must continue while cancel acknowledgement is pending"
+    );
+    assert!(!worker.is_finished());
+    // Model a takeover detected by the authoritative terminal-state/token read.
+    store.state().success_confirmation = Some(Ok(false));
+    store.state().cancellation_gate = None;
+    gate.notify_one();
+    assert_eq!(
+        worker.await.unwrap().unwrap(),
+        crate::TaskDispatchOutcome::default()
+    );
+    assert_eq!(store.state().transitions, [] as [&str; 0]);
+    let touches = store.state().heartbeat_touches;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(store.state().heartbeat_touches, touches);
+}
+
+#[tokio::test(start_paused = true)]
+async fn success_confirmation_failure_joins_heartbeat_without_reporting_success() {
+    let store = TestStore::with_results(vec![Ok(())]);
+    let expected = TestError::Business("confirmation unavailable".to_string());
+    store.state().success_confirmation = Some(Err(expected.clone()));
+    assert_eq!(
+        process_claimed_task(
+            store.clone(),
+            task(7, 0, 3),
+            TaskLease::new(7, 2),
+            CancellationToken::new(),
+            config()
+        )
+        .await
+        .unwrap_err(),
+        expected
+    );
+    assert_eq!(store.state().transitions, [] as [&str; 0]);
+    let touches = store.state().heartbeat_touches;
+    tokio::time::sleep(Duration::from_mins(2)).await;
+    assert_eq!(store.state().heartbeat_touches, touches);
+}
