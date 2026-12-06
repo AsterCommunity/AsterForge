@@ -51,16 +51,20 @@ fn only_deadlock_and_serialization_failures_prove_a_rollback() {
     assert_eq!(unclassified.database_error_kind(), None);
 }
 
-/// A connection failure at the boundary (`BEGIN` could get no connection) ran no statement: it is
+/// A connection failure at the boundary (`BEGIN` could not connect, or the pool handed out no
+/// connection in time) ran no statement: it is
 /// the retryable `DatabaseConnection`, as `DbError::from` maps it, and keeps its context. A lost
 /// connection on a statement stays a classified operation error that is not retryable.
 #[test]
 fn a_connection_failure_at_the_boundary_is_a_connection_error() {
     let refused = sea_orm::DbErr::Conn(sea_orm::RuntimeErr::Internal("refused".to_owned()));
-    let error = database_operation_with_context(&refused, "begin transaction");
-    assert!(matches!(error, DbError::DatabaseConnection(_)), "{error:?}");
-    assert!(error.is_retryable());
-    assert!(error.to_string().contains("begin transaction: "), "{error}");
+    let timed_out = sea_orm::DbErr::ConnectionAcquire(sea_orm::ConnAcquireErr::Timeout);
+    for failure in [refused, timed_out] {
+        let error = database_operation_with_context(&failure, "begin transaction");
+        assert!(matches!(error, DbError::DatabaseConnection(_)), "{error:?}");
+        assert!(error.is_retryable());
+        assert!(error.to_string().contains("begin transaction: "), "{error}");
+    }
     let custom = sea_orm::DbErr::Custom("rollback refused".to_owned());
     let error = database_operation_with_context(&custom, "rollback transaction");
     assert!(matches!(error, DbError::DatabaseOperation(_)), "{error:?}");

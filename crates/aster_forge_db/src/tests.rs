@@ -190,12 +190,12 @@ fn database_error_kind_classifies_driver_io_errors_by_kind() {
     assert_eq!(super::database_error_kind(&connect), None);
 }
 
-/// `DbErr::Conn` is a connection failure before any statement at both retry levels: the
-/// statement-level classifier and `DbError::is_retryable` agree, and so do they on every other
-/// error class.
+/// `DbErr::Conn` and `DbErr::ConnectionAcquire` are connection failures before any statement at
+/// both retry levels: the statement-level classifier and `DbError::is_retryable` agree, and so do
+/// they on every other error class.
 #[test]
 fn both_retry_levels_agree_on_driver_errors() {
-    use sea_orm::{DbErr, RuntimeErr};
+    use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
 
     let connect = DbErr::Conn(RuntimeErr::Internal("connection refused".to_owned()));
     assert!(crate::retry::is_retryable_sea_orm_error(&connect));
@@ -203,6 +203,14 @@ fn both_retry_levels_agree_on_driver_errors() {
     assert!(matches!(error, DbError::DatabaseConnection(_)), "{error:?}");
     assert!(error.is_retryable());
     assert!(error.to_string().contains("connection refused"));
+
+    for acquire in [ConnAcquireErr::Timeout, ConnAcquireErr::ConnectionClosed] {
+        let acquire = DbErr::ConnectionAcquire(acquire);
+        assert!(crate::retry::is_retryable_sea_orm_error(&acquire));
+        let error = DbError::from(acquire);
+        assert!(matches!(error, DbError::DatabaseConnection(_)), "{error:?}");
+        assert!(error.is_retryable());
+    }
 
     let custom = DbErr::Custom("deadlock".to_owned());
     assert!(!crate::retry::is_retryable_sea_orm_error(&custom));

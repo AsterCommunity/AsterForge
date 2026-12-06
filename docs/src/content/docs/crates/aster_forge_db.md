@@ -246,7 +246,8 @@ db_handles.close().await?;
 所有重试层的可重试判断都从 `database_error_kind` 派生，任何一层都不读取错误消息文本：
 
 - 连接获取失败（`ConnectionAcquire`/`Conn`）始终可重试——语句还没执行，重放不会重复。`DbError::from` 把
-  `DbErr::Conn` 映射为 `DbError::DatabaseConnection`（`is_retryable()` 为真），两层判断一致。
+  `DbErr::Conn` 和 `DbErr::ConnectionAcquire` 映射为 `DbError::DatabaseConnection`（`is_retryable()` 为真），
+  `transaction::begin`/`rollback` 也一样，两层判断一致。
 - `ConnectionLost` 不可重试（不在 `is_transient_locking()` 里，`DbError::is_retryable()` 也不算）：连接断在
   语句中途时，语句可能已经执行，`with_retry` 重放 autocommit 的非幂等写入会写两次。写入幂等的调用方自己决定
   重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）把它归为 `Retryable`。`COMMIT` 已经发出

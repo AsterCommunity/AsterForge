@@ -378,11 +378,15 @@ impl DbError {
 }
 
 impl From<sea_orm::DbErr> for DbError {
-    /// `DbErr::Conn` (connecting, or a connection the pool could not hand out) is
+    /// `DbErr::Conn` (connecting, or a connection the pool could not hand out) and
+    /// `DbErr::ConnectionAcquire` (the pool timed out or is closed) are
     /// [`DbError::DatabaseConnection`]: no statement ran, as [`retry::is_retryable_sea_orm_error`]
     /// also assumes. Every other error keeps its driver classification.
     fn from(value: sea_orm::DbErr) -> Self {
-        if matches!(value, sea_orm::DbErr::Conn(_)) {
+        if matches!(
+            value,
+            sea_orm::DbErr::Conn(_) | sea_orm::DbErr::ConnectionAcquire(_)
+        ) {
             return Self::database_connection(value);
         }
         match database_error_kind(&value) {

@@ -1051,6 +1051,11 @@ cutover: stop old instances before the new one migrates. (#139)
   levels agree; `transaction::begin` and `transaction::rollback` map it the same way. Code that
   matched `DbError::DatabaseOperation` for a connection failure matches
   `DbError::DatabaseConnection`.
+- **`DbErr::ConnectionAcquire` is `DbError::DatabaseConnection` (breaking, #288)** — the same
+  disagreement for a pool that timed out or was closed before handing out a connection:
+  `retry::is_retryable_sea_orm_error` retried it, `DbError::from` made it the non-retryable
+  `DbError::DatabaseOperation`. It is now `DbError::DatabaseConnection` (retryable), also from
+  `transaction::begin` and `transaction::rollback`.
 - **No direct system clock reads: `Clock` in tasks, runtime, config and audit, and a clippy ban
   on `Utc::now`, `Local::now` and `SystemTime::now` (breaking, #273)** — tasks, runtime and
   config still read the system clock directly, and a few unique names came from it:
