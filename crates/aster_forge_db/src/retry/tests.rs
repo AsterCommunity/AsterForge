@@ -263,7 +263,7 @@ fn calculate_delay_applies_jitter_and_hard_caps_max_delay() {
 
     for (attempt, min_ms, max_ms) in expected_bounds {
         for _ in 0..64 {
-            let delay_ms = duration_millis_u64(calculate_delay(&config, attempt));
+            let delay_ms = duration_to_u64_millis_saturating(calculate_delay(&config, attempt));
             assert!(
                 (min_ms..=max_ms).contains(&delay_ms),
                 "attempt {attempt} produced {delay_ms}ms outside [{min_ms}, {max_ms}]"

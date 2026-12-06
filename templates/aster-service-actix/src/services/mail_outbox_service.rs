@@ -28,7 +28,7 @@ pub async fn dispatch_due_with(
                 aster_forge_logging::info!(
                     mail_outbox_id = context.id,
                     template_code = %context.template_code,
-                    attempt_count,
+                    attempt = attempt_count,
                     "mail sent"
                 );
             },
@@ -36,7 +36,7 @@ pub async fn dispatch_due_with(
             |context, attempt_count, error_message| async move {
                 aster_forge_logging::warn!(
                     mail_outbox_id = context.id,
-                    attempt_count,
+                    attempt = attempt_count,
                     error = %error_message,
                     "mail delivery permanently failed"
                 );

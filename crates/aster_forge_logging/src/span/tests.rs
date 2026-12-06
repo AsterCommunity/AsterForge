@@ -82,11 +82,11 @@ fn record_takes_every_value_form() {
 #[test]
 fn span_field_forms() {
     let logs = CapturedLogs::new();
-    let (attempt, kind) = (1_u32, "probe");
+    let (attempt, task_kind) = (1_u32, "probe");
     logs.capture(|| {
         let bare = crate::span!(DEBUG, "bare");
         let trailing = crate::span!(DEBUG, "trailing", attempt,);
-        let shorthand = crate::span!(DEBUG, "shorthand", attempt, %kind, ?kind);
+        let shorthand = crate::span!(DEBUG, "shorthand", attempt, %task_kind, ?task_kind);
         for span in [bare, trailing, shorthand] {
             let _entered = span.enter();
             crate::debug!("inside");
