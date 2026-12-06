@@ -40,13 +40,22 @@ pub struct Inserted<'t, E: EntityTrait> {
 /// transaction commits without its stamp then stays epoch-dated, and already expired where it
 /// expires.
 ///
-/// One statement, and a taken key never ends the transaction: `INSERT … ON CONFLICT DO NOTHING`
-/// on `PostgreSQL` and `SQLite` (a failed statement would abort a `PostgreSQL` transaction), with
-/// the row's key from `RETURNING` or the insert itself; a plain `INSERT` on `MySQL`, whose
-/// duplicate-key error rolls back only the statement. Not `ON DUPLICATE KEY UPDATE`: its affected
-/// rows (1 for a match under the `CLIENT_FOUND_ROWS` flag sqlx sets) cannot tell an insert from a
-/// conflict on a table without an auto-increment key. A key a concurrent transaction is inserting
-/// waits for that transaction and then counts as taken if it committed.
+/// One statement, and a taken key never ends the transaction:
+///
+/// - `PostgreSQL` and `SQLite`: `INSERT … ON CONFLICT DO NOTHING` (a failed statement would abort
+///   a `PostgreSQL` transaction), any unique key; the existing row is not locked.
+/// - `MySQL`, a table with a generated key: `INSERT … ON DUPLICATE KEY UPDATE id = id`, which
+///   locks a taken row exclusively, and the generated id tells an insert (non-zero) from a
+///   conflict.
+/// - `MySQL`, a table whose key is given: a plain `INSERT`; its duplicate-key error rolls back
+///   only the statement and leaves `InnoDB`'s **shared** lock on the existing row until the
+///   transaction ends. Don't lock that row afterwards where a concurrent caller can hold the same
+///   shared lock: both would wait to upgrade, and `MySQL` aborts one as a deadlock.
+///   `ON DUPLICATE KEY UPDATE` cannot serve here: under the `CLIENT_FOUND_ROWS` flag sqlx sets,
+///   its affected-rows count is 1 for an insert and for an unchanged match alike.
+///
+/// A key a concurrent transaction is inserting waits for that transaction, and counts as taken
+/// if it committed.
 ///
 /// # Errors
 ///
@@ -59,13 +68,19 @@ where
     A: ActiveModelTrait + Send,
 {
     let insert = A::Entity::insert(row);
-    let inserted = if txn.get_database_backend() == DatabaseBackend::MySql {
-        insert.exec(txn).await
-    } else {
-        insert
-            .on_conflict(OnConflict::new().do_nothing().to_owned())
-            .exec(txn)
-            .await
+    let generated = <<A::Entity as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::auto_increment();
+    let on_conflict = match txn.get_database_backend() {
+        DatabaseBackend::MySql if generated => Some(
+            OnConflict::new()
+                .do_nothing_on(<A::Entity as EntityTrait>::PrimaryKey::iter())
+                .to_owned(),
+        ),
+        DatabaseBackend::MySql => None,
+        _ => Some(OnConflict::new().do_nothing().to_owned()),
+    };
+    let inserted = match on_conflict {
+        Some(on_conflict) => insert.on_conflict(on_conflict).exec(txn).await,
+        None => insert.exec(txn).await,
     };
     match inserted {
         Ok(result) => Ok(Some(Inserted {

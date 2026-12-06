@@ -271,11 +271,13 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, Forge
     .await
 }
 
-/// Both stores over a migrated database.
+/// Both stores over a migrated database, reading `clock` (each call migrates again, which finds
+/// nothing to run, so a test can have stores on several clocks).
 pub(crate) async fn stores(
     db: &DatabaseConnection,
+    clock: Arc<dyn Clock>,
 ) -> (ExternalIdentityStore, ExternalAuthFlowStore) {
-    let ready = migrate(db).await.expect("migrate");
+    let ready = migrate(db).await.expect("migrate").with_clock(clock);
     (
         ExternalIdentityStore::connect(&ready).expect("identity store"),
         ExternalAuthFlowStore::connect(&ready).expect("flow store"),

@@ -10,16 +10,16 @@
 //! Every write takes auth's [`AuthTxn`](aster_forge_auth::AuthTxn) witness at its stage of the
 //! global lock order (account → **flow** → mfa → cooldown → token → **identity**), locks its row
 //! first and reads the clock after the lock, so a write that waited records the time it ran at.
-//! Stored times have microsecond precision, as in the other Forge tables: every reading and every
-//! time derived from one goes through the shared check of [`aster_forge_utils::time`], so all
-//! three backends hold and compare the same values. There are no foreign keys to the product's
+//! The stores hold the product's clock as an [`aster_forge_db::clock::StoreClock`], which reads
+//! only with a lock witness (#286). Stored times have microsecond precision, as in the other
+//! Forge tables: every reading and every time derived from one goes through the shared check of
+//! [`aster_forge_utils::time`], so all three backends hold and compare the same values. There are no foreign keys to the product's
 //! accounts or providers (RFC 0001): the product calls the deletes its foreign-key cascades did
 //! before.
 
 use aster_forge_db::DbError;
+use aster_forge_db::lock::StampError;
 use aster_forge_db::schema::ReverseDns;
-use aster_forge_utils::time::{Clock, storable, stored_now};
-use chrono::{DateTime, TimeDelta, Utc};
 
 mod entity;
 mod flows;
@@ -130,16 +130,21 @@ pub enum ExternalAuthStoreError {
         /// Why it was refused.
         problem: ExternalAuthFieldProblem,
     },
-    /// The clock reads a time the stores cannot use ([`aster_forge_utils::time::stored_now`]:
-    /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`] (the last time every
-    /// backend stores), or inside a leap second), or reads so late that a new sign-in flow's
-    /// expiry would fall after that time (a flow lifetime is at most `u32::MAX` seconds, about
-    /// 136 years, so only a clock past the year 9863 gets there). A flow insert reads the clock
-    /// after its row is written, so this error, like [`Self::Database`], can come after a write:
-    /// the caller's transaction must roll back (`with_auth_transaction` does on `Err`), and a row
-    /// committed anyway still carries its placeholder times (the epoch), so it is already expired.
+    /// The clock, read under a row lock, reads a time the stores cannot use
+    /// ([`aster_forge_utils::time::stored_now`]: before the epoch, after
+    /// [`aster_forge_utils::time::LATEST_STORABLE`] (the last time every backend stores), or
+    /// inside a leap second). Nothing was written by the step that read it.
     #[error("the clock is outside the range the external auth stores can use")]
     Clock,
+    /// **A row was written**, then setting its times failed ([`StampError`]): the clock read
+    /// after the insert is unusable (as for [`Self::Clock`], or so late that a new sign-in flow's
+    /// expiry falls after [`aster_forge_utils::time::LATEST_STORABLE`]: a flow lifetime is at most
+    /// `u32::MAX` seconds, about 136 years, so only a clock past the year 9863 gets there), or the
+    /// update failed. The caller's transaction must roll back (`with_auth_transaction` does on
+    /// `Err`); a row committed anyway keeps its placeholder times (the epoch), so it is
+    /// epoch-dated and, for a flow, already expired.
+    #[error("an external auth row was written, then setting its times failed")]
+    AfterInsert(#[source] StampError),
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
     /// classification: retryable or not, commit outcome unknown, driver error kind.
     #[error("the external auth database operation failed")]
@@ -181,15 +186,4 @@ fn check_text(
         return Err(invalid(field, ExternalAuthFieldProblem::ContainsControl));
     }
     Ok(())
-}
-
-/// One reading through the shared check ([`stored_now`]), or [`ExternalAuthStoreError::Clock`].
-fn read_clock(clock: &dyn Clock) -> Result<DateTime<Utc>> {
-    stored_now(clock).map_err(|_| ExternalAuthStoreError::Clock)
-}
-
-/// `now + lifetime` as stored ([`storable`]), `None` past what every backend stores.
-fn stored_after(now: DateTime<Utc>, lifetime: TimeDelta) -> Option<DateTime<Utc>> {
-    now.checked_add_signed(lifetime)
-        .and_then(|at| storable(at).ok())
 }

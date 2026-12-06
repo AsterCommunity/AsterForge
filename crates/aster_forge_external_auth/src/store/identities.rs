@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 
 use aster_forge_auth::stage::Identity;
 use aster_forge_auth::{AccountId, AuthTxn};
+use aster_forge_db::clock::StoreClock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -140,6 +141,8 @@ pub struct IdentityPage {
 #[derive(Clone)]
 pub struct ExternalIdentityStore {
     db: DatabaseConnection,
+    /// Read only after a lock, by the kernel's link and sign-in ([`link`]).
+    clock: StoreClock,
 }
 
 impl std::fmt::Debug for ExternalIdentityStore {
@@ -159,9 +162,8 @@ impl ForgeStore for ExternalIdentityStore {
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
-        Self {
-            db: proof.into_connection(),
-        }
+        let (db, clock) = proof.into_parts();
+        Self { db, clock }
     }
 }
 
