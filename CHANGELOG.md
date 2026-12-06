@@ -1156,6 +1156,70 @@ cutover: stop old instances before the new one migrates. (#139)
     dependency, then adopt the same `disallowed-macros` entries and print lints (to be
     distributed through aster-automation's shared clippy contract).
 
+- **`aster_forge_external_auth`: typed errors without message strings; invalid stored provider
+  options fail (breaking, #307)** — every `ExternalAuthError` variant carried rendered text, which
+  included provider replies and reqwest errors (whose text names the request URL; QQ's carries the
+  access token). Now:
+  - `ExternalAuthError` variants: `InvalidInput { field: &'static str, problem }` (a refused
+    provider setting or submitted value), `DriverNotRegistered { kind }`,
+    `DriverAlreadyRegistered { kind }`, `DriverDescriptorMismatch { kind, described }`,
+    `ProtocolMismatch { kind, configured, expected }`, `Provider(ProviderFailure)`,
+    `InvalidStored { field: &'static str, problem }` (missing or malformed flow state, provider
+    options or allowed domains), `HttpClient(HttpClientBuildError)` (features `oauth2`/`oidc`) and
+    `Tls`. `Validation`, `Config`, `InvalidCredentials`, `State` and `Internal` are removed, with
+    their constructors (`validation_error`, `config_error`, `auth_invalid_credentials`,
+    `state_error`, `internal_error`, and the compatibility constructor `database_operation`), the
+    `MapExternalAuthErr` trait and `From<ValidationError>` (unused; it flattened the kind and
+    field). `Display` is fixed text with code-chosen field names, kinds, protocols and HTTP
+    status codes only.
+  - `ExternalAuthFieldProblem` is now always available (no longer behind `store`), is shared by
+    `InvalidInput`, `InvalidStored` and `ExternalAuthStoreError::InvalidEntry`, and gains the
+    URL, key, domain, path, Microsoft and JSON problems; no longer `#[non_exhaustive]`.
+  - `ProviderFailure` (new): the step (`ProviderStep`: discovery, JWKS, token exchange, ID token,
+    userinfo, emails, openid), the problem (`ProviderProblem`, with the HTTP status and the RFC
+    6749 `OAuth2ErrorCode`), and, behind never-log accessors, the provider's sanitized reply
+    (`reply()`) and the underlying error (`raw()`). `Display` and `Debug` show only the step, the
+    problem, the status and the code; it has no `source()`. `ProviderStep::is_discovery()` says
+    whether the configuration (not the sign-in) is at fault. A driver outside Forge builds one with
+    `ProviderFailure::new(step, problem)` and `.into()`.
+  - `normalize_required_field`, `normalize_optional_claim` and `normalize_manual_endpoint_input`
+    take the field as `&'static str`.
+  - `parse_external_auth_provider_options` returns `Result`: an empty value is no options, and a
+    value that does not decode is `InvalidStored { field: "options", problem: NotJson { line,
+    column } }` instead of a warning and the default options (fail fast: a Microsoft provider
+    whose stored tenant is corrupted no longer falls back to its legacy issuer URL or to the
+    `common` tenant).
+  - `ExternalAuthStoreError` is no longer `#[non_exhaustive]`; the token response types no longer
+    derive `Debug`.
+
+  Product adoption: Drive's and Yggdrasil's `From<ExternalAuthError>` match the new variants
+  (`InvalidInput` → validation, or configuration when a stored provider setting is refused
+  during a sign-in; `Provider` → unavailable when `problem()` is `Request`, otherwise validation
+  when `step().is_discovery()` and invalid credentials for the sign-in steps; `InvalidStored` →
+  their stored-state
+  error; `Driver*` → configuration), and their tests build typed errors instead of calling the
+  removed constructors; Drive's `ProfileDriver` test double returns
+  `ProviderFailure::new(..).into()` instead of `auth_invalid_credentials`; Drive's
+  `parse_external_auth_provider_options` calls handle the `Result`; Yggdrasil's
+  `normalize_required_field`/`normalize_optional_claim` wrappers take `&'static str`.
+- **`aster_forge_http`: an oversized response body is its own error (breaking, #307)** —
+  `BufferedHttpError::ResponseBody(String)` covered both a body over the limit and an interrupted
+  stream, as text. Now `ResponseTooLarge { limit }` is the oversized body and
+  `ResponseBody(reqwest::Error)` is only a read failure (the reqwest error, without its URL, is the
+  source). `read_reqwest_body_limited(response, max_bytes)` drops its `context` and `map_error`
+  parameters and returns the typed `ResponseBodyError` (`TooLarge { limit }`, `Read`), which
+  converts into `BufferedHttpError`. `aster_forge_external_auth` classifies both paths the same
+  way: an oversized discovery, JWKS or token response is `ProviderProblem::InvalidResponse`
+  (OIDC discovery reported it as `Request` before), an interrupted one is `Request`.
+
+  Product adoption: Drive's `read_reqwest_body_limited` calls (WOPI discovery, the OSS/OBS/COS/
+  Kodo/Azure CORS helpers, COS media metadata) drop the context argument and map
+  `ResponseBodyError` with `map_err` instead of passing a `String` mapper.
+- **`aster_forge_auth` error and problem enums are exhaustive (breaking, #307)** —
+  `AccountPublicIdError`, `SecondFactorBudgetError`, `MfaFieldProblem`, `MfaStoreError`,
+  `CooldownStoreError`, `VerificationFieldProblem` and `VerificationStoreError` are no longer
+  `#[non_exhaustive]` (R7): a new variant is a breaking change, and products drop their wildcard
+  arms.
 - **One Redis unavailability check; Redis errors are typed sources with fixed text (breaking,
   #307)** — the only structured Redis classifier was private to `aster_forge_cache`, events and
   config flattened Redis errors to `String`, and several errors printed their source twice or

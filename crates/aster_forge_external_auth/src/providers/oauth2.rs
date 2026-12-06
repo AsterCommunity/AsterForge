@@ -20,7 +20,10 @@ use crate::driver::{
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
 };
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
-use crate::{ExternalAuthError, MapExternalAuthErr, Result};
+use crate::{
+    ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderFailure, ProviderProblem,
+    ProviderReply, ProviderStep, Result,
+};
 
 const OAUTH2_DEFAULT_SCOPES: &str = "openid email profile";
 const OAUTH2_NAMESPACE_MAX_LEN: usize = 512;
@@ -58,7 +61,8 @@ impl OAuth2TokenRequest<'_> {
 #[derive(Default)]
 pub struct OAuth2ProviderDriver;
 
-#[derive(Debug, Deserialize)]
+/// No `Debug`: it holds the access token.
+#[derive(Deserialize)]
 struct OAuth2TokenResponse {
     access_token: String,
     #[serde(default)]
@@ -110,16 +114,9 @@ impl ExternalAuthProviderDriver for OAuth2ProviderDriver {
         provider: &ExternalAuthProviderConfig,
         redirect_uri: &str,
     ) -> Result<ExternalAuthAuthorizationStart> {
-        let authorization_url = require_url(
-            provider.authorization_url.as_deref(),
-            "authorization_url",
-            ExternalAuthError::config_error,
-        )?;
-        let mut authorization_url = validate_url(
-            authorization_url,
-            "authorization_url",
-            ExternalAuthError::config_error,
-        )?;
+        let authorization_url =
+            require_url(provider.authorization_url.as_deref(), "authorization_url")?;
+        let mut authorization_url = validate_url(authorization_url, "authorization_url")?;
         let state = format!("oauth2_{}", aster_forge_utils::id::new_short_token());
         let pkce_verifier = build_pkce_verifier();
         let pkce_challenge = build_pkce_challenge(&pkce_verifier);
@@ -148,9 +145,10 @@ impl ExternalAuthProviderDriver for OAuth2ProviderDriver {
         provider: &ExternalAuthProviderConfig,
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
-        let pkce_verifier = callback.pkce_verifier.ok_or_else(|| {
-            ExternalAuthError::database_operation("stored OAuth2 PKCE verifier is missing")
-        })?;
+        let pkce_verifier = callback.pkce_verifier.ok_or(ExternalAuthError::stored(
+            "pkce_verifier",
+            ExternalAuthFieldProblem::Missing,
+        ))?;
         let http_client = oauth2_http_client(provider)?;
         let token = exchange_code_for_token(
             &http_client,
@@ -168,35 +166,14 @@ impl ExternalAuthProviderDriver for OAuth2ProviderDriver {
         &self,
         provider: &ExternalAuthProviderConfig,
     ) -> Result<ExternalAuthProviderTestResult> {
-        let authorization_url = require_url(
-            provider.authorization_url.as_deref(),
-            "authorization_url",
-            ExternalAuthError::validation_error,
-        )?;
-        let token_url = require_url(
-            provider.token_url.as_deref(),
-            "token_url",
-            ExternalAuthError::validation_error,
-        )?;
-        let userinfo_url = require_url(
-            provider.userinfo_url.as_deref(),
-            "userinfo_url",
-            ExternalAuthError::validation_error,
-        )?;
-        validate_url(
-            authorization_url,
-            "authorization_url",
-            ExternalAuthError::validation_error,
-        )?;
-        validate_url(token_url, "token_url", ExternalAuthError::validation_error)?;
-        validate_url(
-            userinfo_url,
-            "userinfo_url",
-            ExternalAuthError::validation_error,
-        )?;
-        if provider.client_id.trim().is_empty() {
-            return Err(ExternalAuthError::validation_error("client_id is required"));
-        }
+        let authorization_url =
+            require_url(provider.authorization_url.as_deref(), "authorization_url")?;
+        let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
+        let userinfo_url = require_url(provider.userinfo_url.as_deref(), "userinfo_url")?;
+        validate_url(authorization_url, "authorization_url")?;
+        validate_url(token_url, "token_url")?;
+        validate_url(userinfo_url, "userinfo_url")?;
+        require_client_id(provider)?;
 
         Ok(ExternalAuthProviderTestResult {
             provider: self.descriptor().display_name.to_string(),
@@ -238,34 +215,58 @@ pub(super) fn oauth2_http_client(
     crate::default_outbound_http_client(
         provider,
         std::time::Duration::from_secs(TOKEN_ENDPOINT_TIMEOUT_SECS),
-        "failed to build OAuth2 HTTP client",
     )
 }
 
-pub(super) fn require_url<'a>(
-    value: Option<&'a str>,
-    field: &str,
-    error_fn: fn(String) -> ExternalAuthError,
-) -> Result<&'a str> {
+/// The configured endpoint `field`, refused when absent or blank.
+pub(super) fn require_url<'a>(value: Option<&'a str>, field: &'static str) -> Result<&'a str> {
     value
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| error_fn(format!("OAuth2 provider missing {field}")))
+        .ok_or(ExternalAuthError::invalid(
+            field,
+            ExternalAuthFieldProblem::Empty,
+        ))
 }
 
-pub(super) fn validate_url(
-    value: &str,
-    field: &str,
-    error_fn: fn(String) -> ExternalAuthError,
-) -> Result<Url> {
-    let parsed =
-        Url::parse(value).map_err(|error| error_fn(format!("invalid OAuth2 {field}: {error}")))?;
+/// Parses the configured endpoint `field`: an absolute `http` or `https` URL.
+pub(super) fn validate_url(value: &str, field: &'static str) -> Result<Url> {
+    let parsed = Url::parse(value).map_err(|error| {
+        ExternalAuthError::invalid(field, ExternalAuthFieldProblem::NotUrl(error))
+    })?;
     if !aster_forge_utils::url::has_http_scheme(&parsed) {
-        return Err(error_fn(format!(
-            "unsupported URL scheme for OAuth2 {field}, only http/https allowed"
-        )));
+        return Err(ExternalAuthError::invalid(
+            field,
+            ExternalAuthFieldProblem::NotHttpScheme,
+        ));
     }
     Ok(parsed)
+}
+
+/// Refuses a provider without a client ID.
+pub(super) fn require_client_id(provider: &ExternalAuthProviderConfig) -> Result<()> {
+    if provider.client_id.trim().is_empty() {
+        return Err(ExternalAuthError::invalid(
+            "client_id",
+            ExternalAuthFieldProblem::Empty,
+        ));
+    }
+    Ok(())
+}
+
+/// A failed request: the step and the transport error, kept only for
+/// [`ProviderFailure::raw`] (reqwest's text names the URL, which can carry a token).
+pub(super) fn request_failed(step: ProviderStep, error: reqwest::Error) -> ExternalAuthError {
+    ProviderFailure::new(step, ProviderProblem::Request)
+        .with_raw(error)
+        .into()
+}
+
+/// A response body that is not the expected document.
+pub(super) fn invalid_response(step: ProviderStep, error: reqwest::Error) -> ExternalAuthError {
+    ProviderFailure::new(step, ProviderProblem::InvalidResponse)
+        .with_raw(error)
+        .into()
 }
 
 fn build_pkce_verifier() -> String {
@@ -287,12 +288,8 @@ pub(super) async fn exchange_code_for_token(
     redirect_uri: &str,
     pkce_verifier: &str,
 ) -> Result<String> {
-    let token_url = require_url(
-        provider.token_url.as_deref(),
-        "token_url",
-        ExternalAuthError::config_error,
-    )?;
-    validate_url(token_url, "token_url", ExternalAuthError::config_error)?;
+    let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
+    validate_url(token_url, "token_url")?;
 
     let client_secret = provider
         .client_secret
@@ -318,25 +315,26 @@ pub(super) async fn exchange_code_for_token(
         send_token_request(http_client, token_request).await?
     };
     if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, "OAuth2 token exchange").await);
+        return Err(oauth2_endpoint_error(response, ProviderStep::TokenExchange).await);
     }
     let token_response = response
         .json::<OAuth2TokenResponse>()
         .await
-        .map_external_auth_err_ctx(
-            "OAuth2 token response is invalid",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(|error| invalid_response(ProviderStep::TokenExchange, error))?;
     if token_response.access_token.trim().is_empty() {
-        return Err(ExternalAuthError::auth_invalid_credentials(
-            "OAuth2 token response missing access_token",
+        return Err(ExternalAuthError::provider(
+            ProviderStep::TokenExchange,
+            ProviderProblem::MissingField {
+                field: "access_token",
+            },
         ));
     }
     if let Some(token_type) = token_response.token_type.as_deref()
         && !token_type.eq_ignore_ascii_case("bearer")
     {
-        return Err(ExternalAuthError::auth_invalid_credentials(
-            "OAuth2 token response returned unsupported token_type",
+        return Err(ExternalAuthError::provider(
+            ProviderStep::TokenExchange,
+            ProviderProblem::UnsupportedTokenType,
         ));
     }
     Ok(token_response.access_token)
@@ -372,64 +370,42 @@ async fn send_token_request(
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(form);
 
-    request.send().await.map_external_auth_err_ctx(
-        "OAuth2 token exchange failed",
-        ExternalAuthError::auth_invalid_credentials,
-    )
+    request
+        .send()
+        .await
+        .map_err(|error| request_failed(ProviderStep::TokenExchange, error))
 }
 
+/// The failure for a non-success response: its status, the `OAuth2` error code of its body, and
+/// the body's and `WWW-Authenticate`'s text for [`ProviderFailure::reply`].
 pub(super) async fn oauth2_endpoint_error(
     response: reqwest::Response,
-    context: &str,
+    step: ProviderStep,
 ) -> ExternalAuthError {
-    let status = response.status();
+    let status = response.status().as_u16();
     let www_authenticate = response
         .headers()
         .get(header::WWW_AUTHENTICATE)
         .and_then(|value| value.to_str().ok())
-        .map(sanitize_error_fragment)
-        .filter(|value| !value.is_empty());
-    let provider_error = response.json::<OAuth2ErrorResponse>().await.ok();
-
-    let mut details = Vec::new();
-    if let Some(error) = provider_error
+        .map(str::to_owned);
+    let body = response.json::<OAuth2ErrorResponse>().await.ok();
+    let error = body.as_ref().and_then(|body| body.error.as_deref());
+    let description = body
         .as_ref()
-        .and_then(|body| body.error.as_deref())
-        .map(sanitize_error_fragment)
-        .filter(|error| !error.is_empty())
-    {
-        details.push(format!("error={error}"));
-    }
-    if let Some(description) = provider_error
-        .as_ref()
-        .and_then(|body| body.error_description.as_deref())
-        .map(sanitize_error_fragment)
-        .filter(|description| !description.is_empty())
-    {
-        details.push(format!("description={description}"));
-    }
-    if let Some(www_authenticate) = www_authenticate {
-        details.push(format!("www-authenticate={www_authenticate}"));
-    }
-
-    if details.is_empty() {
-        ExternalAuthError::auth_invalid_credentials(format!("{context} failed ({status})"))
-    } else {
-        ExternalAuthError::auth_invalid_credentials(format!(
-            "{context} failed ({status}; {})",
-            details.join("; ")
-        ))
-    }
-}
-
-fn sanitize_error_fragment(value: &str) -> String {
-    value
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .take(128)
-        .collect::<String>()
-        .trim()
-        .to_string()
+        .and_then(|body| body.error_description.as_deref());
+    ProviderFailure::new(
+        step,
+        ProviderProblem::Status {
+            status,
+            error_code: error.map(OAuth2ErrorCode::parse),
+        },
+    )
+    .with_reply(ProviderReply::new(
+        error,
+        description,
+        www_authenticate.as_deref(),
+    ))
+    .into()
 }
 
 pub(super) async fn fetch_userinfo(
@@ -437,33 +413,22 @@ pub(super) async fn fetch_userinfo(
     provider: &ExternalAuthProviderConfig,
     access_token: &str,
 ) -> Result<Value> {
-    let userinfo_url = require_url(
-        provider.userinfo_url.as_deref(),
-        "userinfo_url",
-        ExternalAuthError::config_error,
-    )?;
-    validate_url(
-        userinfo_url,
-        "userinfo_url",
-        ExternalAuthError::config_error,
-    )?;
+    let userinfo_url = require_url(provider.userinfo_url.as_deref(), "userinfo_url")?;
+    validate_url(userinfo_url, "userinfo_url")?;
     let response = http_client
         .get(userinfo_url)
         .bearer_auth(access_token)
         .header(header::ACCEPT, "application/json")
         .send()
         .await
-        .map_external_auth_err_ctx(
-            "OAuth2 userinfo request failed",
-            ExternalAuthError::auth_invalid_credentials,
-        )?;
+        .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
     if !response.status().is_success() {
-        return Err(oauth2_endpoint_error(response, "OAuth2 userinfo request").await);
+        return Err(oauth2_endpoint_error(response, ProviderStep::Userinfo).await);
     }
-    response.json::<Value>().await.map_external_auth_err_ctx(
-        "OAuth2 userinfo response is invalid",
-        ExternalAuthError::auth_invalid_credentials,
-    )
+    response
+        .json::<Value>()
+        .await
+        .map_err(|error| invalid_response(ProviderStep::Userinfo, error))
 }
 
 pub(super) fn profile_from_userinfo(
@@ -479,18 +444,14 @@ pub(super) fn profile_from_userinfo(
                 None
             }
         })
-        .ok_or_else(|| {
-            ExternalAuthError::auth_invalid_credentials("OAuth2 userinfo missing subject")
-        })?;
-    let subject = validate_required_claim(&subject, "OAuth2 subject", OAUTH2_SUBJECT_MAX_LEN)?;
+        .ok_or_else(|| invalid_claim("subject"))?;
+    let subject = validate_required_claim(&subject, "subject", OAUTH2_SUBJECT_MAX_LEN)?;
 
     let email = extract_claim_string(userinfo, provider.email_claim.as_deref().unwrap_or("email"))
         .map(|email| email.trim().to_string())
         .filter(|email| !email.is_empty());
     if let Some(email) = email.as_deref() {
-        aster_forge_validation::email::validate_email(email).map_err(|_| {
-            ExternalAuthError::auth_invalid_credentials("OAuth2 email claim is invalid")
-        })?;
+        aster_forge_validation::email::validate_email(email).map_err(|_| invalid_claim("email"))?;
     }
 
     Ok(ExternalAuthProfile {
@@ -526,20 +487,43 @@ fn identity_namespace(provider: &ExternalAuthProviderConfig) -> Result<String> {
         .map(str::trim)
         .filter(|issuer| !issuer.is_empty())
     {
-        return validate_required_claim(issuer, "OAuth2 issuer", OAUTH2_NAMESPACE_MAX_LEN);
+        return validate_namespace(issuer, "issuer_url");
     }
-    let authorization_url = require_url(
-        provider.authorization_url.as_deref(),
-        "authorization_url",
-        ExternalAuthError::config_error,
-    )?;
-    let parsed = validate_url(
-        authorization_url,
-        "authorization_url",
-        ExternalAuthError::config_error,
-    )?;
-    let origin = parsed.origin().ascii_serialization();
-    validate_required_claim(&origin, "OAuth2 origin", OAUTH2_NAMESPACE_MAX_LEN)
+    let authorization_url =
+        require_url(provider.authorization_url.as_deref(), "authorization_url")?;
+    let parsed = validate_url(authorization_url, "authorization_url")?;
+    validate_namespace(&parsed.origin().ascii_serialization(), "authorization_url")
+}
+
+/// The identity namespace taken from the configured `field`: refused like a setting.
+fn validate_namespace(value: &str, field: &'static str) -> Result<String> {
+    match text_problem(value, OAUTH2_NAMESPACE_MAX_LEN) {
+        Some(problem) => Err(ExternalAuthError::invalid(field, problem)),
+        None => Ok(value.trim().to_string()),
+    }
+}
+
+/// Why a required text is unusable: empty, longer than `max_len` bytes, or with a control
+/// character.
+pub(super) fn text_problem(value: &str, max_len: usize) -> Option<ExternalAuthFieldProblem> {
+    let value = value.trim();
+    if value.is_empty() {
+        Some(ExternalAuthFieldProblem::Empty)
+    } else if value.len() > max_len {
+        Some(ExternalAuthFieldProblem::TooLong { max_bytes: max_len })
+    } else if value.chars().any(char::is_control) {
+        Some(ExternalAuthFieldProblem::ContainsControl)
+    } else {
+        None
+    }
+}
+
+/// A userinfo claim the driver cannot use.
+fn invalid_claim(claim: &'static str) -> ExternalAuthError {
+    ExternalAuthError::provider(
+        ProviderStep::Userinfo,
+        ProviderProblem::InvalidClaim { claim },
+    )
 }
 
 fn extract_claim_string(value: &Value, claim: &str) -> Option<String> {
@@ -575,14 +559,11 @@ fn extract_claim_value<'a>(value: &'a Value, claim: &str) -> Option<&'a Value> {
         .try_fold(value, |current, segment| current.get(segment))
 }
 
-fn validate_required_claim(value: &str, field: &str, max_len: usize) -> Result<String> {
-    let value = value.trim();
-    if value.is_empty() || value.len() > max_len || value.chars().any(char::is_control) {
-        return Err(ExternalAuthError::auth_invalid_credentials(format!(
-            "{field} claim is invalid"
-        )));
+fn validate_required_claim(value: &str, claim: &'static str, max_len: usize) -> Result<String> {
+    if text_problem(value, max_len).is_some() {
+        return Err(invalid_claim(claim));
     }
-    Ok(value.to_string())
+    Ok(value.trim().to_string())
 }
 
 fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
@@ -610,388 +591,4 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn provider() -> ExternalAuthProviderConfig {
-        ExternalAuthProviderConfig {
-            id: 1,
-            key: "generic".to_string(),
-            provider_kind: ExternalAuthProviderKind::GenericOAuth2,
-            protocol: ExternalAuthProtocol::OAuth2,
-            options: crate::types::ExternalAuthProviderOptions::default(),
-            issuer_url: None,
-            authorization_url: Some("https://id.example.com/oauth/authorize".to_string()),
-            token_url: Some("https://id.example.com/oauth/token".to_string()),
-            userinfo_url: Some("https://id.example.com/oauth/userinfo".to_string()),
-            client_id: "client".to_string(),
-            client_secret: None,
-            scopes: OAUTH2_DEFAULT_SCOPES.to_string(),
-            subject_claim: None,
-            username_claim: None,
-            display_name_claim: None,
-            email_claim: None,
-            email_verified_claim: None,
-            groups_claim: None,
-            avatar_url_claim: None,
-            outbound_http_user_agent: None,
-            #[cfg(any(feature = "oauth2", feature = "oidc"))]
-            outbound_http_client: None,
-        }
-    }
-
-    #[test]
-    fn profile_supports_json_pointer_and_dotted_claims() {
-        let mut provider = provider();
-        provider.subject_claim = Some("/user/id".to_string());
-        provider.username_claim = Some("user.login".to_string());
-        provider.email_claim = Some("mail.primary".to_string());
-        provider.email_verified_claim = Some("mail.verified".to_string());
-        let userinfo = serde_json::json!({
-            "user": { "id": 123, "login": "octo" },
-            "mail": { "primary": "octo@example.com", "verified": "true" },
-            "name": "Octo Cat"
-        });
-
-        let profile = profile_from_userinfo(&provider, &userinfo).expect("profile should parse");
-
-        assert_eq!(profile.subject, "123");
-        assert_eq!(profile.email.as_deref(), Some("octo@example.com"));
-        assert!(profile.email_verified);
-        assert_eq!(profile.preferred_username.as_deref(), Some("octo"));
-    }
-
-    #[test]
-    fn profile_defaults_unverified_when_claim_is_missing() {
-        let userinfo = serde_json::json!({
-            "id": "github-1",
-            "email": "user@example.com"
-        });
-
-        let profile = profile_from_userinfo(&provider(), &userinfo).expect("profile should parse");
-
-        assert_eq!(profile.subject, "github-1");
-        assert!(!profile.email_verified);
-    }
-
-    #[test]
-    fn validate_url_rejects_non_http_schemes() {
-        let err = validate_url(
-            "file:///tmp/token",
-            "token_url",
-            ExternalAuthError::config_error,
-        )
-        .expect_err("non-http OAuth2 URL should be rejected");
-
-        assert!(
-            err.to_string()
-                .contains("unsupported URL scheme for OAuth2 token_url")
-        );
-    }
-
-    #[test]
-    fn pkce_verifier_uses_valid_rfc7636_shape() {
-        let verifier = build_pkce_verifier();
-
-        assert!(verifier.len() >= 43);
-        assert!(verifier.len() <= 128);
-        assert!(
-            verifier
-                .chars()
-                .all(|ch| { ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~') })
-        );
-    }
-
-    #[actix_web::test]
-    async fn oauth2_http_client_uses_default_crate_user_agent_when_app_value_is_missing() {
-        let user_agent = observed_user_agent(None).await;
-
-        assert_eq!(user_agent.as_deref(), Some(crate::OUTBOUND_HTTP_USER_AGENT));
-    }
-
-    #[actix_web::test]
-    async fn oauth2_http_client_uses_application_user_agent() {
-        let user_agent = observed_user_agent(Some("AsterYggdrasil/0.1.0-beta.1")).await;
-
-        assert_eq!(user_agent.as_deref(), Some("AsterYggdrasil/0.1.0-beta.1"));
-    }
-
-    #[actix_web::test]
-    async fn oauth2_http_client_falls_back_for_blank_application_user_agent() {
-        let user_agent = observed_user_agent(Some(" \t\n ")).await;
-
-        assert_eq!(user_agent.as_deref(), Some(crate::OUTBOUND_HTTP_USER_AGENT));
-    }
-
-    async fn observed_user_agent(configured_user_agent: Option<&str>) -> Option<String> {
-        use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
-
-        async fn echo_user_agent(req: HttpRequest) -> HttpResponse {
-            let user_agent = req
-                .headers()
-                .get("User-Agent")
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string);
-            HttpResponse::Ok().json(user_agent)
-        }
-
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("listener should bind");
-        let addr = listener
-            .local_addr()
-            .expect("listener local address should resolve");
-        let server = HttpServer::new(|| App::new().route("/", web::get().to(echo_user_agent)))
-            .listen(listener)
-            .expect("server should listen")
-            .run();
-        let handle = server.handle();
-        actix_web::rt::spawn(server);
-
-        let mut provider = provider();
-        provider.outbound_http_user_agent = configured_user_agent.map(str::to_string);
-        let http_client = oauth2_http_client(&provider).expect("HTTP client should build");
-        let response = http_client
-            .get(format!("http://{addr}/"))
-            .send()
-            .await
-            .expect("request should succeed");
-        let user_agent = response
-            .json::<Option<String>>()
-            .await
-            .expect("response should decode");
-
-        handle.stop(true).await;
-        user_agent
-    }
-
-    #[actix_web::test]
-    async fn userinfo_error_includes_safe_provider_diagnostics() {
-        use actix_web::{App, HttpResponse, HttpServer, web};
-
-        async fn unauthorized_userinfo() -> HttpResponse {
-            HttpResponse::Unauthorized()
-                .append_header((
-                    "WWW-Authenticate",
-                    r#"Bearer error="insufficient_scope", error_description="missing openid""#,
-                ))
-                .json(serde_json::json!({
-                    "error": "invalid_token",
-                    "error_description": "missing openid scope"
-                }))
-        }
-
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("listener should bind");
-        let addr = listener
-            .local_addr()
-            .expect("listener address should exist");
-        let server =
-            HttpServer::new(|| App::new().route("/userinfo", web::get().to(unauthorized_userinfo)))
-                .listen(listener)
-                .expect("mock server should listen")
-                .run();
-        let handle = server.handle();
-        tokio::spawn(server);
-
-        let mut provider = provider();
-        provider.userinfo_url = Some(format!("http://127.0.0.1:{}/userinfo", addr.port()));
-        provider.outbound_http_client = Some(
-            crate::providers::test_support::http_builder()
-                .build()
-                .expect("HTTP client should build"),
-        );
-        let http_client = oauth2_http_client(&provider).expect("HTTP client should build");
-
-        let error = fetch_userinfo(&http_client, &provider, "opaque-access-token")
-            .await
-            .expect_err("userinfo should fail");
-        let message = error.to_string();
-
-        assert!(message.contains("OAuth2 userinfo request failed (401 Unauthorized"));
-        assert!(message.contains("error=invalid_token"));
-        assert!(message.contains("description=missing openid scope"));
-        assert!(message.contains("www-authenticate=Bearer"));
-
-        handle.stop(true).await;
-    }
-}
-
-#[cfg(test)]
-mod injected_transport_tests {
-    use super::*;
-    /// Serve one token response and retain the complete request for protocol assertions.
-    async fn token_endpoint(
-        status: &'static str,
-        body: &'static str,
-    ) -> (String, tokio::task::JoinHandle<String>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/token", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = Vec::new();
-            loop {
-                let mut chunk = [0; 4096];
-                let len = socket.read(&mut chunk).await.unwrap();
-                assert!(len > 0);
-                bytes.extend_from_slice(&chunk[..len]);
-                let request = String::from_utf8_lossy(&bytes);
-                if let Some(end) = request.find("\r\n\r\n") {
-                    let length = request[..end]
-                        .lines()
-                        .find_map(|line| {
-                            line.to_ascii_lowercase()
-                                .strip_prefix("content-length: ")
-                                .and_then(|value| value.parse::<usize>().ok())
-                        })
-                        .unwrap();
-                    if bytes.len() >= end + 4 + length {
-                        break;
-                    }
-                }
-            }
-            let response = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            socket.write_all(response.as_bytes()).await.unwrap();
-            String::from_utf8(bytes).unwrap()
-        });
-        (url, server)
-    }
-
-    #[tokio::test]
-    async fn injected_token_exchange_preserves_form_authentication_and_validates_token_response() {
-        for (secret, status, body, expected) in [
-            (
-                true,
-                "200 OK",
-                r#"{"access_token":"issued-token","token_type":"Bearer"}"#,
-                Ok("issued-token"),
-            ),
-            (
-                false,
-                "200 OK",
-                r#"{"access_token":"public-token"}"#,
-                Ok("public-token"),
-            ),
-            (
-                true,
-                "200 OK",
-                r#"{"access_token":" ","token_type":"Bearer"}"#,
-                Err("missing access_token"),
-            ),
-            (
-                true,
-                "200 OK",
-                r#"{"access_token":"token","token_type":"MAC"}"#,
-                Err("unsupported token_type"),
-            ),
-            (
-                true,
-                "400 Bad Request",
-                r#"{"error":"invalid_grant"}"#,
-                Err("400 Bad Request; error=invalid_grant"),
-            ),
-        ] {
-            let (url, server) = token_endpoint(status, body).await;
-            let mut provider = crate::registry::tests_for_transport_config();
-            provider.token_url = Some(url);
-            provider.client_secret = secret.then(|| "request-secret".into());
-            provider.outbound_http_client = Some(
-                crate::providers::test_support::http_builder()
-                    .no_proxy()
-                    .user_agent("TokenProduct/42")
-                    .build()
-                    .unwrap(),
-            );
-            let client = oauth2_http_client(&provider).unwrap();
-            let result = exchange_code_for_token(
-                &client,
-                &provider,
-                "a+b &",
-                "http://localhost/callback",
-                "verifier",
-            )
-            .await;
-            match (result, expected) {
-                (Ok(token), Ok(expected)) => assert_eq!(token, expected),
-                (Err(ExternalAuthError::InvalidCredentials(message)), Err(expected)) => {
-                    assert!(
-                        message.contains(expected),
-                        "unexpected authentication failure: {message}"
-                    );
-                }
-                other => panic!("unexpected token-exchange result: {other:?}"),
-            }
-            let request = server.await.unwrap();
-            assert!(request.starts_with("POST /token HTTP/1.1"));
-            assert!(request.contains("TokenProduct/42"));
-            let form = request.split_once("\r\n\r\n").unwrap().1;
-            let fields = url::form_urlencoded::parse(form.as_bytes())
-                .collect::<std::collections::HashMap<_, _>>();
-            assert_eq!(fields.get("code").unwrap(), "a+b &");
-            assert_eq!(fields.get("code_verifier").unwrap(), "verifier");
-            assert_eq!(fields.get("client_id").unwrap(), "client-id");
-            assert_eq!(fields.get("grant_type").unwrap(), "authorization_code");
-            assert_eq!(
-                fields.get("redirect_uri").unwrap(),
-                "http://localhost/callback"
-            );
-            if secret {
-                assert_eq!(fields.get("client_secret").unwrap(), "request-secret");
-            }
-            assert_eq!(fields.contains_key("client_secret"), secret);
-        }
-    }
-
-    #[test]
-    fn invalid_fallback_ua_is_an_initialization_error_and_debug_redacts_credentials() {
-        let mut provider = crate::registry::tests_for_transport_config();
-        provider.outbound_http_user_agent = Some("bad\r\nua".into());
-        assert!(oauth2_http_client(&provider).is_err());
-        let debug = format!("{provider:?}");
-        assert!(!debug.contains("client-secret"));
-        assert!(debug.contains("REDACTED"));
-    }
-
-    #[tokio::test]
-    async fn injected_transport_preserves_product_ua_and_redirect() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut bytes = [0; 2048];
-            let len = socket.read(&mut bytes).await.unwrap();
-            socket.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/forbidden\r\nContent-Length: 0\r\n\r\n").await.unwrap();
-            String::from_utf8_lossy(&bytes[..len]).to_string()
-        });
-        let mut provider = crate::registry::tests_for_transport_config();
-        provider.outbound_http_user_agent = Some("must-not-override-product".into());
-        provider.outbound_http_client = Some(
-            crate::providers::test_support::http_builder()
-                .no_proxy()
-                .user_agent("Product/42")
-                .build()
-                .unwrap(),
-        );
-        let client = oauth2_http_client(&provider).unwrap();
-        let response = client.get(url).send().await.unwrap();
-        assert_eq!(response.status(), 307);
-        assert!(server.await.unwrap().contains("Product/42"));
-    }
-
-    /// Verify this provider's injection entrypoint retains the product deadline.
-    #[tokio::test]
-    async fn injected_transport_preserves_product_timeout() {
-        let mut provider = crate::registry::tests_for_transport_config();
-        provider.outbound_http_client = Some(
-            crate::providers::test_support::http_builder()
-                .no_proxy()
-                .timeout(std::time::Duration::from_millis(50))
-                .build()
-                .unwrap(),
-        );
-        let client = oauth2_http_client(&provider).unwrap();
-        super::super::test_support::assert_injected_timeout(client).await;
-    }
-}
+mod tests;
