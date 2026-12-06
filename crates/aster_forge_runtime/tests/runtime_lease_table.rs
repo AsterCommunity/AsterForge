@@ -6,12 +6,18 @@
 //!   it, or with a column missing, startup fails naming exactly the gap; extending the domain
 //!   twice is refused before any database access; history entries the build does not know are
 //!   refused as unknown; the schema check follows the `PostgreSQL` search path.
-//! - **Facade**: acquire, the fence check after a takeover, release, the current holder; and on
-//!   `PostgreSQL` and `MySQL` the driver-dependent races: generations and stale writes, one winner
-//!   per takeover, same-owner reacquisition, takeover against renewal, a takeover waiting for an
-//!   open guarded transaction (also one that read the row before the transaction began), and the
-//!   current holder read past that transaction's row lock (`SQLite` serializes writers; its
-//!   semantics are the unit tests').
+//! - **Facade**: acquire, the fence check after a takeover, release, the current holder, the
+//!   stored timestamps and the single insert of a first acquisition.
+//! - **Interleavings** (`interleavings`, every backend, #240): pause points stop a claimant after
+//!   its insert or its read, and the other side runs in a scripted order: takeover contenders
+//!   released in three orders, same-owner reacquisitions reading one generation and the next,
+//!   takeover against renewal and against release in each order, a guarded write between a
+//!   takeover's read and its write, a failure after the insert, and owner ids differing in case.
+//! - **Driver races** (`races`, `PostgreSQL` and `MySQL`): generations and stale writes,
+//!   compare-and-sets of two contenders queued behind one row lock (a takeover and a same-owner
+//!   reacquisition), a takeover waiting for an open guarded transaction (also one that read the
+//!   row before the transaction began), and the current holder read past that transaction's row
+//!   lock. `SQLite` serializes writers, so its side of these is the interleavings.
 //! - **Adoption**: the legacy `runtime_leases` table discarded or imported by `legacy::import()`.
 
 mod common;
@@ -709,28 +715,6 @@ async fn assert_later_steps(
     );
 }
 
-/// Statements that lock every reader out of the lease table on one connection, and the one that
-/// lets them back in.
-fn reader_lock(backend: Backend) -> (&'static [&'static str], &'static str) {
-    match backend {
-        // In the default rollback journal an exclusive lock keeps every reader out.
-        Backend::Sqlite => (&["BEGIN EXCLUSIVE"], "ROLLBACK"),
-        #[cfg(feature = "database-container-tests")]
-        Backend::Postgres => (
-            &[
-                "BEGIN",
-                "LOCK TABLE aster_forge_runtime_leases IN ACCESS EXCLUSIVE MODE",
-            ],
-            "ROLLBACK",
-        ),
-        #[cfg(feature = "database-container-tests")]
-        Backend::MySql => (
-            &["LOCK TABLES aster_forge_runtime_leases WRITE"],
-            "UNLOCK TABLES",
-        ),
-    }
-}
-
 /// Records the kind of every query a connection runs.
 #[derive(Default)]
 struct QueryLog(std::sync::Mutex<Vec<aster_forge_db::DbQueryKind>>);
@@ -753,7 +737,7 @@ impl aster_forge_db::DbMetricsRecorder for QueryLog {
 
 /// The first acquisition of a lease is exactly one `INSERT` on the store's connection: no read
 /// before it and none after it (#211). Any statement after the insert could fail while the lease
-/// is already held; the lock probe below shows such a failure is reported, this shows none is
+/// is already held; `interleavings` shows such a failure is reported, this shows none is
 /// issued, wherever it would sit relative to the test hook.
 async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
     use aster_forge_db::DbQueryKind;
@@ -782,193 +766,12 @@ async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A failure after the insert cannot fail the first acquisition or skip a generation (#211).
-/// The acquisition is paused right after its insert (`runtime_lease_acquire.after_insert`) while
-/// another connection locks every reader out of the table: from then on, any statement on the
-/// store's connection fails with a retryable lock timeout, the failure that
-/// `ActiveModel::insert`'s read-back (on `MySQL`) turned into a takeover of the claimant's own
-/// row under generation 2, or into an error while holding the lease. The acquisition still
-/// returns generation 1, exactly one row exists, and it holds generation 1 for that owner.
-async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
+// --- Pause-point interleavings (every backend) ----------------------------------------------------
 
-    let database = TestDatabase::new(backend).await;
-    migrate_runtime(&database.db).await.expect("migrate");
-    // The store gets one connection whose lock waits end quickly, the locker another.
-    let store_db = database.second_connection().await;
-    aster_forge_db::lock_wait::short_lock_waits(&store_db)
-        .await
-        .expect("short lock waits");
-    let store = store_on(&store_db).await;
-    let locker = database.second_connection().await;
+#[path = "runtime_lease_table/interleavings.rs"]
+mod interleavings;
 
-    let scenario = Scenario::new();
-    let after_insert = scenario
-        .arm("runtime_lease_acquire.after_insert")
-        .expect("arm");
-    let claimant = store.clone();
-    let now = start();
-    let acquisition = scenario.spawn("acquire", async move {
-        claimant.try_acquire(&owner("node-a"), now, 30).await
-    });
-    let paused = after_insert
-        .reached()
-        .await
-        .expect("paused after the insert");
-    let (lock, unlock) = reader_lock(backend);
-    for statement in lock {
-        locker
-            .execute_unprepared(statement)
-            .await
-            .expect("lock readers out");
-    }
-    paused.release();
-    let acquired = acquisition.join().await.expect("acquire task");
-
-    // The lock is real for the read-back path: the read `ActiveModel::insert` issued after its
-    // insert now fails on the store's connection with a retryable lock timeout.
-    let read_back = read_lease_row(&store_db)
-        .await
-        .expect_err("readers are locked out");
-    assert_eq!(
-        DbError::from(read_back).database_error_kind(),
-        Some(DatabaseErrorKind::LockTimeout)
-    );
-    // An acquisition fails with the same error. It is not a duplicate key, so it is returned as
-    // it is.
-    let blocked = store
-        .try_acquire_lease("forge.lease.other", &owner("node-b"), now, 30)
-        .await
-        .expect_err("readers are locked out");
-    let RuntimeLeaseStoreError::Database(blocked) = blocked else {
-        panic!("expected a database error, got {blocked:?}");
-    };
-    assert_eq!(
-        blocked.database_error_kind(),
-        Some(DatabaseErrorKind::LockTimeout)
-    );
-    assert!(blocked.is_retryable());
-    locker.execute_unprepared(unlock).await.expect("unlock");
-    assert!(
-        read_lease_row(&store_db)
-            .await
-            .expect("the read works again")
-            .is_some(),
-        "the inserted row is there"
-    );
-
-    let acquired = acquired.unwrap_or_else(|error| {
-        panic!("the held lease was reported as failed: {error:?}");
-    });
-    assert_eq!(acquired, RuntimeLeaseAcquire::Acquired { generation: 1 });
-    assert_eq!(count_rows(&database.db, TABLE).await, 1, "exactly one row");
-    let row = stored_lease(&database.db).await;
-    assert_eq!(
-        (row.owner_id.as_str(), row.generation),
-        (owner("node-a").as_str(), 1),
-        "the returned fence is the stored one"
-    );
-    assert_fence_current(&store, &database.db, &fence("node-a", 1)).await;
-    locker.close().await.expect("close");
-    store_db.close().await.expect("close");
-    database.cleanup().await;
-}
-
-/// Owner ids compare byte for byte on every backend. A runtime id is lowercase, but a stored
-/// owner may not be: a row imported from the legacy table keeps the id it had. The holder's row
-/// here carries `node-a`'s id in upper case; the claimant `node-a` reads it expired and pauses
-/// before its compare-and-set (`runtime_lease_acquire.after_read`), and the holder renews
-/// meanwhile. The takeover then matches neither the owner (another id) nor expiry, so it does
-/// not happen: under a case-insensitive `owner_id` (`MySQL`'s default collation) it took the
-/// renewed lease over. `node-a`'s fence never renews or releases the holder's lease either.
-async fn owner_ids_differing_in_case_are_different_owners(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
-
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database).await;
-    let start = utc("2026-06-01T12:00:00Z");
-    assert_eq!(
-        acquire(&store, "node-a", start, 1).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
-    );
-    let holder = owner("node-a").as_str().to_uppercase();
-    update_lease(
-        &database.db,
-        "owner_id",
-        sea_orm::Value::from(holder.clone()),
-    )
-    .await;
-    let later = start + chrono::Duration::seconds(5);
-
-    let scenario = Scenario::new();
-    let after_read = scenario
-        .arm("runtime_lease_acquire.after_read")
-        .expect("arm");
-    let claimant = store.clone();
-    let takeover = scenario.spawn("takeover", async move {
-        acquire(&claimant, "node-a", later, 30).await
-    });
-    let paused = after_read.reached().await.expect("paused after the read");
-    // The holder renews its expired, untaken lease.
-    update_lease(
-        &database.db,
-        "expires_at",
-        sea_orm::Value::from(later + chrono::Duration::seconds(30)),
-    )
-    .await;
-    paused.release();
-    assert_eq!(
-        takeover.join().await.expect("takeover task"),
-        RuntimeLeaseAcquire::Standby {
-            owner: Some(RuntimeLeaseOwner {
-                owner_id: holder.clone(),
-                generation: 1,
-                expires_at: later + chrono::Duration::seconds(30),
-            }),
-        },
-        "a renewed lease is not taken over by an owner id differing only in case"
-    );
-
-    assert!(
-        !store
-            .renew(
-                &fence("node-a", 1),
-                later,
-                later + chrono::Duration::seconds(60)
-            )
-            .await
-            .expect("renew"),
-        "another owner's fence does not renew"
-    );
-    store
-        .release(&fence("node-a", 1), later)
-        .await
-        .expect("release");
-    let row = stored_lease(&database.db).await;
-    assert_eq!(
-        (row.owner_id.as_str(), row.generation, row.expires_at),
-        (holder.as_str(), 1, later + chrono::Duration::seconds(30)),
-        "another owner's fence does not release"
-    );
-    database.cleanup().await;
-}
-
-/// Sets `column` of the one lease row to `value` outside the store, as data an older release
-/// wrote.
-async fn update_lease(db: &DatabaseConnection, column: &str, value: sea_orm::Value) {
-    let update = Query::update()
-        .table(Alias::new(TABLE))
-        .value(Alias::new(column), value)
-        .to_owned();
-    db.execute(&update).await.expect("update the lease row");
-}
-
-/// The returned fence passes the fence check in a fresh transaction.
-async fn assert_fence_current(store: &Leases, db: &DatabaseConnection, fence: &RuntimeLeaseFence) {
-    with_transaction(db, async |txn| store.store.check_fence_in(txn, fence).await)
-        .await
-        .expect("the returned fence is current");
-}
+use interleavings::*;
 
 // --- Driver races (`PostgreSQL` and `MySQL`) -----------------------------------------------------
 
@@ -981,162 +784,10 @@ use races::*;
 
 // --- Adoption of the legacy table -------------------------------------------------------------
 
-/// A shipped product migration creating the legacy table (without `generation`).
-struct LegacyRuntimeLeases;
+#[path = "runtime_lease_table/adoption.rs"]
+mod adoption;
 
-impl MigrationName for LegacyRuntimeLeases {
-    fn name(&self) -> &'static str {
-        "m20260101_000001_runtime_leases"
-    }
-}
-
-#[async_trait::async_trait]
-impl MigrationTrait for LegacyRuntimeLeases {
-    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .create_table(legacy::create_runtime_leases_table(
-                manager.get_database_backend(),
-            ))
-            .await
-    }
-}
-
-/// The usual adoption migration: leases are short-lived, so the legacy table is discarded.
-struct DiscardRuntimeLeases;
-
-impl MigrationName for DiscardRuntimeLeases {
-    fn name(&self) -> &'static str {
-        "m20261204_000001_discard_runtime_leases"
-    }
-}
-
-#[async_trait::async_trait]
-impl MigrationTrait for DiscardRuntimeLeases {
-    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        legacy::import().discard(manager).await?;
-        Ok(())
-    }
-}
-
-struct PreAdoption;
-
-impl MigratorTrait for PreAdoption {
-    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(LegacyRuntimeLeases)]
-    }
-}
-
-struct Adopted;
-
-impl MigratorTrait for Adopted {
-    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![
-            Box::new(LegacyRuntimeLeases),
-            Box::new(DiscardRuntimeLeases),
-        ]
-    }
-}
-
-/// Seeds the legacy table with a lease `old-runtime` holds from `now` for 60 seconds.
-async fn seed_legacy_lease(db: &DatabaseConnection, now: DateTime<Utc>) {
-    let mut insert = Query::insert();
-    insert
-        .into_table(Alias::new("runtime_leases"))
-        .columns(
-            [
-                "lease_id",
-                "owner_id",
-                "expires_at",
-                "last_renewed_at",
-                "created_at",
-                "updated_at",
-            ]
-            .map(Alias::new),
-        )
-        .values_panic([
-            LEASE.into(),
-            "old-runtime".into(),
-            (now + chrono::Duration::seconds(60)).into(),
-            now.into(),
-            now.into(),
-            now.into(),
-        ]);
-    db.execute(&insert).await.expect("seed legacy lease");
-}
-
-/// Discarding drops the legacy table without copying: the next acquisition starts at generation
-/// 1 even though the old owner's lease had not expired.
-async fn adoption_discards_the_legacy_leases(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
-    )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
-    let now = utc("2026-06-01T12:00:00Z");
-    seed_legacy_lease(db, now).await;
-    let ready =
-        run_product_migrations::<Adopted>(db, ForgeMigrations::new().extend(migrations()), &lock())
-            .await
-            .expect("adopt");
-    assert!(!has_table(db, "runtime_leases").await);
-    assert_eq!(count_rows(db, TABLE).await, 0);
-    assert_eq!(
-        legacy::import()
-            .discard(&SchemaManager::new(db))
-            .await
-            .expect("discard again"),
-        LegacyImportOutcome::NoLegacyTable,
-        "a second discard finds nothing"
-    );
-    let store = Leases::connect(&ready);
-    assert_eq!(
-        acquire(&store, "node-a", now, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
-    );
-    database.cleanup().await;
-}
-
-/// Importing instead copies the lease without a `generation` column (the target's default 0), so
-/// the old owner stays the holder and the next takeover gets generation 1.
-async fn adoption_can_import_a_lease_without_generation(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
-    )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
-    let now = utc("2026-06-01T12:00:00Z");
-    seed_legacy_lease(db, now).await;
-    // The Forge table, with the product's history still holding only the legacy migration.
-    let ready = run_product_migrations::<PreAdoption>(
-        db,
-        ForgeMigrations::new().extend(migrations()),
-        &lock(),
-    )
-    .await
-    .expect("forge table");
-    let manager = SchemaManager::new(db);
-    assert_eq!(
-        legacy::import().run(&manager).await.expect("import"),
-        LegacyImportOutcome::Imported {
-            inserted: 1,
-            already_present: 0
-        }
-    );
-    let store = Leases::connect(&ready);
-    assert!(matches!(
-        acquire(&store, "node-a", now, 30).await,
-        RuntimeLeaseAcquire::Standby { owner: Some(owner) } if owner.owner_id == "old-runtime"
-    ));
-    assert_eq!(
-        acquire(&store, "node-a", now + chrono::Duration::seconds(61), 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
-    );
-    database.cleanup().await;
-}
+use adoption::*;
 
 // --- Backends -----------------------------------------------------------------------------------
 
@@ -1149,9 +800,14 @@ async fn contract(backend: Backend) {
     acquire_fence_takeover_release(backend).await;
     current_holder_follows_expiry_takeover_and_release(backend).await;
     stored_timestamps_equal_a_fresh_read(backend).await;
-    a_failure_after_the_insert_cannot_fail_the_acquisition(backend).await;
     the_first_acquisition_is_exactly_one_insert(backend).await;
+    a_failure_after_the_insert_cannot_fail_the_acquisition(backend).await;
     owner_ids_differing_in_case_are_different_owners(backend).await;
+    takeover_contenders_reading_one_generation_have_one_winner(backend).await;
+    same_owner_reacquisitions_hand_out_each_generation_once(backend).await;
+    a_renewal_and_a_takeover_exclude_each_other(backend).await;
+    a_release_and_a_takeover_in_every_order(backend).await;
+    a_guarded_write_between_a_takeovers_read_and_write_commits_first(backend).await;
     adoption_discards_the_legacy_leases(backend).await;
     adoption_can_import_a_lease_without_generation(backend).await;
 }
@@ -1169,10 +825,7 @@ async fn postgres_runtime_lease_table() {
     migrated(&database).await;
     let db = &database.db;
     assert_generations_and_stale_writes(db).await;
-    assert_one_winner_per_takeover(db).await;
-    assert_one_winner_for_same_owner_reacquire(db).await;
-    assert_same_owner_contenders_reading_one_generation_have_one_winner(&database).await;
-    assert_takeover_and_renewal_exclude_each_other(db).await;
+    queued_contenders_have_one_winner(&database).await;
     assert_schema_check_follows_search_path(db, &database.url().expect("url")).await;
     assert_takeover_waits_for_open_guarded_transaction(&database).await;
     assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(&database).await;
@@ -1188,9 +841,7 @@ async fn mysql_runtime_lease_table() {
     migrated(&database).await;
     let db = &database.db;
     assert_generations_and_stale_writes(db).await;
-    assert_one_winner_per_takeover(db).await;
-    assert_one_winner_for_same_owner_reacquire(db).await;
-    assert_takeover_and_renewal_exclude_each_other(db).await;
+    queued_contenders_have_one_winner(&database).await;
     assert_takeover_waits_for_open_guarded_transaction(&database).await;
     assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(&database).await;
     assert_current_holder_does_not_wait_for_the_fence_lock(db).await;
