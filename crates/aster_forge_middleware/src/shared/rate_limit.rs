@@ -1,9 +1,10 @@
 //! Framework-neutral rate-limit tiers, governor quotas and normalized keyed rate limiting.
 //!
-//! Every limiter is built from a [`RateLimitTier`] and the product's
+//! Every limiter is built from a
+//! [`RateLimitTier`](crate::shared::rate_limit::RateLimitTier) and the product's
 //! [`GcraLimiter`](aster_forge_cache::GcraLimiter), and runs in the mode the constructed cache
-//! selects (see [`RateLimitTier`]'s module): in process with `governor` on a memory cache, or
-//! once across the deployment on the cache's GCRA when the cache is shared (Redis).
+//! selects: in process with `governor` on a memory cache, or once across the deployment on the
+//! cache's GCRA when the cache is shared (Redis).
 //!
 //! Every in-process keyed limiter cleans up after itself: the request path
 //! runs an amortized sweep of expired buckets at most once per sweep interval

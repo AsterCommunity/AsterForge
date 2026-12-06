@@ -561,13 +561,13 @@ async fn test_the_scope_is_the_constructed_backends() {
 #[tokio::test]
 async fn test_a_startup_fallback_to_memory_is_process_scope() {
     use aster_forge_cache::{CacheScope, GcraLimiter, RedisEvictionPolicy};
-    let cache = create_cache_with_policy(
+    let cache = aster_forge_cache::create_cache_with_policy(
         &CacheConfig {
             backend: "redis".to_string(),
             endpoint: "not a redis url".into(),
             default_ttl: 60,
         },
-        CacheBackendFailurePolicy::FallbackToMemory,
+        aster_forge_cache::CacheBackendFailurePolicy::FallbackToMemory,
         aster_forge_cache::CacheMetrics::disabled(),
     )
     .await

@@ -6,7 +6,7 @@ pub(crate) mod client_ip;
 pub mod cors;
 /// CSRF tokens, source validation and typed errors.
 pub mod csrf;
-/// Governor quotas and normalized keyed limiting.
+/// Rate-limit tiers (in process or deployment-wide), governor quotas and normalized keyed limiting.
 pub mod rate_limit;
 /// Browser security header defaults.
 pub mod security_headers;
