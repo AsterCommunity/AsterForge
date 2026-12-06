@@ -1,0 +1,572 @@
+//! The bounded, non-recursive work-stack executor for recursive mutations.
+
+use crate::{
+    DavCancellation, DavDirectoryEnumerator, DavMutationFailure, DavResourceKind,
+    DavTraversalBudget, DavTraversalError,
+};
+
+use super::children::{
+    merge_transfer_children_or_stop, read_children, record_directory_read_failure,
+    stop_from_traversal,
+};
+use super::{
+    DavMutationCommand, DavMutationExecutorLimits, DavMutationOperation, DavMutationOutcome,
+    DavMutationPort, DavMutationRequest, DavMutationStepKind, DavMutationStop,
+    DavMutationTargetRole, Frame, Work,
+};
+
+/// Executes a bounded recursive COPY, MOVE, or DELETE.
+///
+/// A collection failure prunes that subtree. Failures in one child are recorded while eligible
+/// siblings continue. Collection removal is post-order and is skipped after any descendant
+/// failure, preserving namespace consistency.
+///
+/// # Errors
+///
+/// Invalid request shapes return a typed backend-style stop outcome rather than invoking the port.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the iterative state machine keeps queue accounting, frame propagation, and cancellation order visible in one loop"
+)]
+pub async fn execute_recursive_mutation<E, P, C>(
+    request: DavMutationRequest,
+    enumerator: &E,
+    port: &P,
+    cancellation: &C,
+    limits: DavMutationExecutorLimits,
+) -> DavMutationOutcome
+where
+    E: DavDirectoryEnumerator,
+    P: DavMutationPort,
+    C: DavCancellation,
+{
+    let operation = request.operation;
+    let destination_existed = request.destination_existed;
+    let recurse_collections = request.recurse_collections;
+    let request_target = request
+        .destination
+        .as_ref()
+        .unwrap_or(&request.source)
+        .clone();
+    let mut failures = Vec::new();
+    let mut stop = None;
+    let mut budget = match DavTraversalBudget::new(limits.traversal) {
+        Ok(budget)
+            if limits.directory_page_entries != 0 && limits.maximum_directory_entries != 0 =>
+        {
+            budget
+        }
+        Ok(budget) => {
+            return DavMutationOutcome {
+                operation,
+                request_target,
+                destination_existed,
+                failures,
+                stop: Some(DavMutationStop::InsufficientStorage),
+                progress: budget.progress(),
+            };
+        }
+        Err(error) => {
+            return DavMutationOutcome {
+                operation,
+                request_target,
+                destination_existed,
+                failures,
+                stop: Some(stop_from_traversal(error)),
+                progress: error.progress,
+            };
+        }
+    };
+
+    let root = match (
+        operation,
+        request.source_kind,
+        request.destination,
+        request.destination_kind,
+    ) {
+        (DavMutationOperation::Move, DavResourceKind::Collection, Some(_), _)
+            if !recurse_collections =>
+        {
+            return DavMutationOutcome {
+                operation,
+                request_target,
+                destination_existed,
+                failures,
+                stop: Some(DavMutationStop::Backend),
+                progress: budget.progress(),
+            };
+        }
+        (DavMutationOperation::Delete, kind, _, _) => Work::DeleteNode {
+            path: request.source,
+            is_collection: kind == DavResourceKind::Collection,
+            role: DavMutationTargetRole::Source,
+            depth: 0,
+            parent: None,
+        },
+        (
+            DavMutationOperation::Copy | DavMutationOperation::Move,
+            DavResourceKind::File,
+            Some(destination),
+            Some(DavResourceKind::Collection),
+        ) => Work::ReplaceWithFile {
+            source: request.source,
+            destination,
+            depth: 0,
+            parent: None,
+        },
+        (
+            DavMutationOperation::Copy | DavMutationOperation::Move,
+            DavResourceKind::File,
+            Some(destination),
+            _,
+        ) => Work::TransferFile {
+            source: request.source,
+            destination,
+            depth: 0,
+            parent: None,
+        },
+        (
+            DavMutationOperation::Copy | DavMutationOperation::Move,
+            DavResourceKind::Collection,
+            Some(destination),
+            _,
+        ) => Work::TransferDirectory {
+            source: request.source,
+            destination,
+            depth: 0,
+            parent: None,
+        },
+        _ => {
+            return DavMutationOutcome {
+                operation,
+                request_target,
+                destination_existed,
+                failures,
+                stop: Some(DavMutationStop::Backend),
+                progress: budget.progress(),
+            };
+        }
+    };
+
+    let mut work = vec![root];
+    if let Err(error) = budget.reserve_work(1) {
+        stop = Some(stop_from_traversal(error));
+    }
+    let mut frames = Vec::new();
+
+    while stop.is_none() {
+        if let Err(error) = budget.checkpoint(cancellation) {
+            stop = Some(stop_from_traversal(error));
+            break;
+        }
+        let Some(item) = work.pop() else {
+            break;
+        };
+        budget.complete_work();
+
+        match item {
+            Work::TransferFile {
+                source,
+                destination,
+                depth,
+                parent,
+            } => {
+                if let Err(error) = budget.visit(depth) {
+                    stop = Some(stop_from_traversal(error));
+                    continue;
+                }
+                let frame = parent.unwrap_or_else(|| {
+                    let frame = frames.len();
+                    frames.push(Frame {
+                        parent: None,
+                        failed: false,
+                    });
+                    frame
+                });
+                let step_kind = if operation == DavMutationOperation::Move {
+                    DavMutationStepKind::MoveFile
+                } else {
+                    DavMutationStepKind::CopyFile
+                };
+                let command = DavMutationCommand {
+                    operation,
+                    step: step_kind,
+                    role: DavMutationTargetRole::Destination,
+                    source,
+                    destination: Some(destination),
+                };
+                if let Err(error) = apply_step(
+                    port,
+                    command,
+                    frame,
+                    &mut frames,
+                    &mut failures,
+                    &mut budget,
+                )
+                .await
+                {
+                    stop = Some(stop_from_traversal(error));
+                }
+            }
+            Work::ReplaceWithFile {
+                source,
+                destination,
+                depth,
+                parent,
+            } => {
+                let frame = frames.len();
+                frames.push(Frame {
+                    parent,
+                    failed: false,
+                });
+                let next = [
+                    Work::DeleteNode {
+                        path: destination.clone(),
+                        is_collection: true,
+                        role: DavMutationTargetRole::Destination,
+                        depth,
+                        parent: Some(frame),
+                    },
+                    Work::FinalizeFileReplacement {
+                        source,
+                        destination,
+                        depth,
+                        frame,
+                    },
+                ];
+                if let Err(error) = budget.reserve_work(next.len()) {
+                    stop = Some(stop_from_traversal(error));
+                    continue;
+                }
+                work.extend(next.into_iter().rev());
+            }
+            Work::TransferDirectory {
+                source,
+                destination,
+                depth,
+                parent,
+            } => {
+                if let Err(error) = budget.visit(depth) {
+                    stop = Some(stop_from_traversal(error));
+                    continue;
+                }
+                let frame = frames.len();
+                frames.push(Frame {
+                    parent,
+                    failed: false,
+                });
+                let command = DavMutationCommand {
+                    operation,
+                    step: DavMutationStepKind::PrepareCollection,
+                    role: DavMutationTargetRole::Destination,
+                    source: source.clone(),
+                    destination: Some(destination.clone()),
+                };
+                let applied = match apply_step(
+                    port,
+                    command,
+                    frame,
+                    &mut frames,
+                    &mut failures,
+                    &mut budget,
+                )
+                .await
+                {
+                    Ok(applied) => applied,
+                    Err(error) => {
+                        stop = Some(stop_from_traversal(error));
+                        false
+                    }
+                };
+                if !applied {
+                    propagate_frame_failure(frame, &mut frames);
+                    continue;
+                }
+                if !recurse_collections {
+                    propagate_frame_failure(frame, &mut frames);
+                    continue;
+                }
+
+                let source_children =
+                    match read_children(enumerator, &source, cancellation, limits).await {
+                        Ok(children) => children,
+                        Err(error) => {
+                            record_directory_read_failure(
+                                error,
+                                source,
+                                frame,
+                                &mut frames,
+                                &mut failures,
+                                &mut budget,
+                                &mut stop,
+                            );
+                            propagate_frame_failure(frame, &mut frames);
+                            continue;
+                        }
+                    };
+                let destination_children =
+                    match read_children(enumerator, &destination, cancellation, limits).await {
+                        Ok(children) => children,
+                        Err(error) => {
+                            record_directory_read_failure(
+                                error,
+                                destination,
+                                frame,
+                                &mut frames,
+                                &mut failures,
+                                &mut budget,
+                                &mut stop,
+                            );
+                            propagate_frame_failure(frame, &mut frames);
+                            continue;
+                        }
+                    };
+                let Some(child_depth) = depth.checked_add(1) else {
+                    stop = Some(DavMutationStop::InsufficientStorage);
+                    continue;
+                };
+                let Some(mut next) = merge_transfer_children_or_stop(
+                    &destination,
+                    &source_children,
+                    &destination_children,
+                    child_depth,
+                    frame,
+                    &mut frames,
+                    &mut stop,
+                ) else {
+                    continue;
+                };
+                next.push(Work::FinalizeTransfer { source, frame });
+                if let Err(error) = budget.reserve_work(next.len()) {
+                    stop = Some(stop_from_traversal(error));
+                    continue;
+                }
+                work.extend(next.into_iter().rev());
+            }
+            Work::DeleteNode {
+                path,
+                is_collection: false,
+                role,
+                depth,
+                parent,
+            } => {
+                if let Err(error) = budget.visit(depth) {
+                    stop = Some(stop_from_traversal(error));
+                    continue;
+                }
+                let frame = parent.unwrap_or_else(|| {
+                    let frame = frames.len();
+                    frames.push(Frame {
+                        parent: None,
+                        failed: false,
+                    });
+                    frame
+                });
+                let command = DavMutationCommand {
+                    operation,
+                    step: DavMutationStepKind::DeleteFile,
+                    role,
+                    source: path,
+                    destination: None,
+                };
+                if let Err(error) = apply_step(
+                    port,
+                    command,
+                    frame,
+                    &mut frames,
+                    &mut failures,
+                    &mut budget,
+                )
+                .await
+                {
+                    stop = Some(stop_from_traversal(error));
+                }
+            }
+            Work::DeleteNode {
+                path,
+                is_collection: true,
+                role,
+                depth,
+                parent,
+            } => {
+                if let Err(error) = budget.visit(depth) {
+                    stop = Some(stop_from_traversal(error));
+                    continue;
+                }
+                let frame = frames.len();
+                frames.push(Frame {
+                    parent,
+                    failed: false,
+                });
+                let children = match read_children(enumerator, &path, cancellation, limits).await {
+                    Ok(children) => children,
+                    Err(error) => {
+                        record_directory_read_failure(
+                            error,
+                            path.clone(),
+                            frame,
+                            &mut frames,
+                            &mut failures,
+                            &mut budget,
+                            &mut stop,
+                        );
+                        propagate_frame_failure(frame, &mut frames);
+                        continue;
+                    }
+                };
+                let Some(child_depth) = depth.checked_add(1) else {
+                    stop = Some(DavMutationStop::InsufficientStorage);
+                    continue;
+                };
+                let mut next = Vec::with_capacity(children.len().saturating_add(1));
+                for child in children {
+                    next.push(Work::DeleteNode {
+                        path: child.path,
+                        is_collection: child.is_collection,
+                        role,
+                        depth: child_depth,
+                        parent: Some(frame),
+                    });
+                }
+                next.push(Work::FinalizeDelete { path, role, frame });
+                if let Err(error) = budget.reserve_work(next.len()) {
+                    stop = Some(stop_from_traversal(error));
+                    continue;
+                }
+                work.extend(next.into_iter().rev());
+            }
+            Work::FinalizeTransfer { source, frame } => {
+                if operation != DavMutationOperation::Move || frames[frame].failed {
+                    propagate_frame_failure(frame, &mut frames);
+                    continue;
+                }
+                let command = DavMutationCommand {
+                    operation,
+                    step: DavMutationStepKind::DeleteCollection,
+                    role: DavMutationTargetRole::Source,
+                    source,
+                    destination: None,
+                };
+                if let Err(error) = apply_step(
+                    port,
+                    command,
+                    frame,
+                    &mut frames,
+                    &mut failures,
+                    &mut budget,
+                )
+                .await
+                {
+                    stop = Some(stop_from_traversal(error));
+                }
+                propagate_frame_failure(frame, &mut frames);
+            }
+            Work::FinalizeFileReplacement {
+                source,
+                destination,
+                depth,
+                frame,
+            } => {
+                if frames[frame].failed {
+                    propagate_frame_failure(frame, &mut frames);
+                    continue;
+                }
+                if let Err(error) = budget.visit(depth) {
+                    stop = Some(stop_from_traversal(error));
+                    continue;
+                }
+                let step_kind = if operation == DavMutationOperation::Move {
+                    DavMutationStepKind::MoveFile
+                } else {
+                    DavMutationStepKind::CopyFile
+                };
+                let command = DavMutationCommand {
+                    operation,
+                    step: step_kind,
+                    role: DavMutationTargetRole::Destination,
+                    source,
+                    destination: Some(destination),
+                };
+                if let Err(error) = apply_step(
+                    port,
+                    command,
+                    frame,
+                    &mut frames,
+                    &mut failures,
+                    &mut budget,
+                )
+                .await
+                {
+                    stop = Some(stop_from_traversal(error));
+                }
+                propagate_frame_failure(frame, &mut frames);
+            }
+            Work::FinalizeDelete { path, role, frame } => {
+                if frames[frame].failed {
+                    propagate_frame_failure(frame, &mut frames);
+                    continue;
+                }
+                let command = DavMutationCommand {
+                    operation,
+                    step: DavMutationStepKind::DeleteCollection,
+                    role,
+                    source: path,
+                    destination: None,
+                };
+                if let Err(error) = apply_step(
+                    port,
+                    command,
+                    frame,
+                    &mut frames,
+                    &mut failures,
+                    &mut budget,
+                )
+                .await
+                {
+                    stop = Some(stop_from_traversal(error));
+                }
+                propagate_frame_failure(frame, &mut frames);
+            }
+        }
+    }
+
+    DavMutationOutcome {
+        operation,
+        request_target,
+        destination_existed,
+        failures,
+        stop,
+        progress: budget.progress(),
+    }
+}
+
+async fn apply_step<P: DavMutationPort>(
+    port: &P,
+    command: DavMutationCommand,
+    frame: usize,
+    frames: &mut [Frame],
+    failures: &mut Vec<DavMutationFailure>,
+    budget: &mut DavTraversalBudget,
+) -> Result<bool, DavTraversalError> {
+    match port.execute(command).await {
+        Ok(()) => {
+            budget.record_completed_mutation();
+            Ok(true)
+        }
+        Err(error) => {
+            frames[frame].failed = true;
+            budget.record_failure()?;
+            failures.push(error.into_failure());
+            Ok(false)
+        }
+    }
+}
+
+pub(super) fn propagate_frame_failure(frame: usize, frames: &mut [Frame]) {
+    if !frames[frame].failed {
+        return;
+    }
+    if let Some(parent) = frames[frame].parent {
+        frames[parent].failed = true;
+    }
+}
