@@ -1,6 +1,6 @@
 //! Shared infrastructure schema, instance recorder and one system sampler.
-use crate::edge::FailureEdge;
 use crate::{MetricResult, MetricsProvider, MetricsRecorder};
+use aster_forge_logging::FailureEdge;
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
 
