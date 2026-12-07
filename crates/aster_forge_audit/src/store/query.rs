@@ -10,9 +10,11 @@ use sea_orm::{
 use super::entity::{Column, Entity};
 use super::{AuditLogEntry, AuditLogStore, Result, database};
 
-/// Product-neutral cursor query for audit logs sorted by `(created_at, id)` descending.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct AuditLogQuery<'a> {
+/// The filters products apply to audit logs, shared by [`AuditLogQuery`] (the cursor listing)
+/// and [`AuditLogStore::export_csv`](super::AuditLogStore::export_csv). Every filter that is set
+/// must match; the default matches every row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AuditLogFilter<'a> {
     /// Optional actor user id filter.
     pub user_id: Option<i64>,
     /// Optional action wire value filter.
@@ -25,6 +27,39 @@ pub struct AuditLogQuery<'a> {
     pub after: Option<DateTime<Utc>>,
     /// Optional inclusive upper created-at bound.
     pub before: Option<DateTime<Utc>>,
+}
+
+impl AuditLogFilter<'_> {
+    /// The filter as a condition, owning its values.
+    pub(crate) fn condition(&self) -> Condition {
+        let mut condition = Condition::all();
+        if let Some(user_id) = self.user_id {
+            condition = condition.add(Column::UserId.eq(user_id));
+        }
+        if let Some(action) = self.action {
+            condition = condition.add(Column::Action.eq(action));
+        }
+        if let Some(entity_type) = self.entity_type {
+            condition = condition.add(Column::EntityType.eq(entity_type));
+        }
+        if let Some(entity_id) = self.entity_id {
+            condition = condition.add(Column::EntityId.eq(entity_id));
+        }
+        if let Some(after) = self.after {
+            condition = condition.add(Column::CreatedAt.gte(after));
+        }
+        if let Some(before) = self.before {
+            condition = condition.add(Column::CreatedAt.lte(before));
+        }
+        condition
+    }
+}
+
+/// Product-neutral cursor query for audit logs sorted by `(created_at, id)` descending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuditLogQuery<'a> {
+    /// The rows to list.
+    pub filter: AuditLogFilter<'a>,
     /// Requested page size. Clamped to `1..=200`.
     pub limit: u64,
     /// Cursor from the previous page, encoded as `(created_at, id)`.
@@ -120,27 +155,8 @@ impl AuditLogStore {
         &self,
         query: AuditLogQuery<'_>,
     ) -> Result<CursorSlice<AuditLogEntry>> {
-        let mut statement = Entity::find();
+        let mut statement = Entity::find().filter(query.filter.condition());
         let limit = query.limit.clamp(1, 200);
-
-        if let Some(user_id) = query.user_id {
-            statement = statement.filter(Column::UserId.eq(user_id));
-        }
-        if let Some(action) = query.action {
-            statement = statement.filter(Column::Action.eq(action));
-        }
-        if let Some(entity_type) = query.entity_type {
-            statement = statement.filter(Column::EntityType.eq(entity_type));
-        }
-        if let Some(entity_id) = query.entity_id {
-            statement = statement.filter(Column::EntityId.eq(entity_id));
-        }
-        if let Some(after) = query.after {
-            statement = statement.filter(Column::CreatedAt.gte(after));
-        }
-        if let Some(before) = query.before {
-            statement = statement.filter(Column::CreatedAt.lte(before));
-        }
         let count = statement.clone();
         if let Some((created_at, id)) = query.cursor {
             statement = statement.filter(

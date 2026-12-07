@@ -77,6 +77,23 @@ Gravatar 的全部 helper 都在这个模块；配置 key 由产品注册，产�
 
 `parse_bool_like(value)` 支持常见布尔字符串。适合环境变量和兼容配置读取。
 
+### csv
+
+主要 API：
+
+- `write_record(&mut Vec<u8>, cells)`：追加一条记录（字段用 `,` 分隔，以 CRLF 结尾）。
+- `CsvCell`：`Empty`、`Text(Cow<str>)`、`Integer(i64)`；`&str`、`String`、`i64` 和 `Option<_>`（`None` 是空单元格）都能 `into()`。
+- `ByteOrderMark { Omit, Utf8 }` 和 `UTF8_BOM`：文件开头是否带 UTF-8 BOM，由导出方选择。
+
+服务端导出的 CSV 通常会在电子表格里打开，攻击者控制的值（用户名、user-agent、文件名）以公式字符开头时会被当成公式执行（[OWASP CSV Injection](https://owasp.org/www-community/attacks/CSV_Injection)）。产品导出的每一个 CSV 都用这一个编码器：
+
+- 文本单元格一律中和：首字符是 `=`、`+`、`-`、`@`、Tab、CR、LF 或全角 `＝＋－＠`，或者这些字符前面只有空白时，加前缀 `'`。整数单元格不中和（`-5` 是数据，不是公式）。没有写入未中和文本的办法，列不会忘记中和。
+- 按 [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180) 第 2 节加引号：含 `,`、`"`、CR、LF 的字段放进双引号、内部 `"` 双写，所以值里的 `,` 或 `"` 不会为 RFC 4180 读取方开出新单元格（OWASP 描述的分隔符绕过）。
+- 只有一个空字段的记录写成 `""`，否则空行会被读成没有记录。
+- 编码固定 UTF-8；`write_record` 从不写 BOM。
+
+保证的前提是读取方按文件本来的格式（逗号分隔的 RFC 4180）解析。按别的分隔符分列的读取方（按 `;` 或 Tab 分列的区域设置）会把单元格边界放到值的中间，逐单元格的编码除非改写值本身，否则无法中和；给含 `;` 的字段加引号也没用，因为引号这时不在那个读取方的字段开头。响应用 `text/csv` 返回，电子表格会按逗号分隔打开。OWASP 也指出：运维人员在 Excel 里另存再打开之后，没有哪种编码还能保证安全；这里保护的是导出时的文件。审计日志的导出见 `aster_forge_audit` 的 `AuditLogStore::export_csv`，它用的就是这个编码器。
+
 ### backoff
 
 主要 API：
@@ -358,6 +375,7 @@ URL 和未经 percent-encoding 的原始凭据，并通过 `url::Url::set_userna
 - HTTP range 测试要覆盖 bounded/open-ended/suffix、end 截断、空文件、零 suffix、多段请求、
   `u64` 上界和 unsatisfiable offset。
 - trusted proxy 测试要覆盖多代理链。
+- CSV 测试要覆盖每个公式前缀（含全角和前导空白）、引号、内嵌 CR/LF、不加引号的 `;` 和 Tab、Unicode、单个空字段，并用独立的 RFC 4180 读取器（`csv` crate）读回。
 - 读墙钟的 store 要有 `ManualClock` 往回走的测试：已存储时间戳与读数的差为负时不 panic、不回绕、不提前放行。
 
 ## 参考项目

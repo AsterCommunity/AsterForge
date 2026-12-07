@@ -26,8 +26,9 @@
 //! Features:
 //!
 //! - `store`: the `aster_forge_audit_logs` table, owned by this crate (RFC 0001):
-//!   [`AuditLogStore`], a `ForgeStore` built from a `ForgeReady`, and the buffered
-//!   [`AuditWriter`] over it. Runtime-only consumers enable this alone.
+//!   [`AuditLogStore`], a `ForgeStore` built from a `ForgeReady`, the buffered
+//!   [`AuditWriter`] over it, and the streaming, formula-safe CSV export
+//!   ([`AuditLogStore::export_csv`]). Runtime-only consumers enable this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
 //!
@@ -48,6 +49,8 @@
 use std::future::Future;
 
 #[cfg(feature = "store")]
+mod csv_export;
+#[cfg(feature = "store")]
 mod db_writer;
 #[cfg(feature = "migrations")]
 mod migrations;
@@ -62,6 +65,11 @@ use aster_forge_runtime::{
 };
 
 #[cfg(feature = "store")]
+pub use csv_export::{
+    AUDIT_CSV_BATCH_SIZE, AuditCsvColumn, AuditCsvExport, AuditCsvExportError, AuditCsvLayout,
+    AuditCsvProductColumns, AuditLogColumn, NoProductColumns,
+};
+#[cfg(feature = "store")]
 pub use db_writer::{
     AUDIT_WRITER_START_PHASE, AuditLogBufferConfig, AuditRecordError, AuditWriter,
     AuditWriterPhaseError, DEFAULT_AUDIT_LOG_BATCH_SIZE, DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER,
@@ -73,7 +81,8 @@ pub use migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use store::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome, AuditLogEntry,
-    AuditLogField, AuditLogFieldProblem, AuditLogQuery, AuditLogStore, AuditLogStoreError, DOMAIN,
+    AuditLogField, AuditLogFieldProblem, AuditLogFilter, AuditLogOrder, AuditLogQuery,
+    AuditLogSortKey, AuditLogStore, AuditLogStoreError, DOMAIN,
 };
 
 /// Stable component name used for process lifecycle audit records.

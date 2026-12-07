@@ -25,12 +25,15 @@ use sea_orm::{
 pub(crate) mod digest;
 pub(crate) mod entity;
 mod entry;
+mod export;
 mod query;
 
 use digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
 use entity::{ActiveModel, Column, Entity, KeyColumn};
 pub use entry::{AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreateOutcome, AuditLogEntry};
-pub use query::AuditLogQuery;
+pub(crate) use export::ExportScan;
+pub use export::{AuditLogOrder, AuditLogSortKey};
+pub use query::{AuditLogFilter, AuditLogQuery};
 
 /// The audit domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.audit/<entry>`) and [`AuditLogStore`]'s `ForgeStore::DOMAIN`.
