@@ -122,6 +122,27 @@ fn counting_metrics() -> (
     (metrics, taken)
 }
 
+/// A configuration that must be refused, and the error kind it must be refused with.
+#[cfg(feature = "memory")]
+struct RefusedConfig {
+    case: &'static str,
+    config: CacheConfig,
+    expected: fn(&CacheError) -> bool,
+}
+
+#[cfg(feature = "memory")]
+const fn refused(
+    case: &'static str,
+    config: CacheConfig,
+    expected: fn(&CacheError) -> bool,
+) -> RefusedConfig {
+    RefusedConfig {
+        case,
+        config,
+        expected,
+    }
+}
+
 /// A configuration error fails the same way on every start, so `FallbackToMemory` returns it
 /// like `ReturnError` and builds nothing (#388): one case per configuration error kind this
 /// build can produce.
@@ -133,7 +154,7 @@ async fn fallback_to_memory_returns_every_configuration_error() {
         endpoint,
         default_ttl: 60,
     };
-    let mut cases: Vec<(&str, CacheConfig, fn(&CacheError) -> bool)> = vec![(
+    let mut cases = vec![refused(
         "unknown backend",
         config("memcached", CacheEndpoint::default()),
         |error| {
@@ -147,7 +168,7 @@ async fn fallback_to_memory_returns_every_configuration_error() {
         },
     )];
     #[cfg(not(feature = "redis"))]
-    cases.push((
+    cases.push(refused(
         "backend not compiled",
         config("redis", CacheEndpoint::url("redis://127.0.0.1:1")),
         |error| {
@@ -163,7 +184,7 @@ async fn fallback_to_memory_returns_every_configuration_error() {
     #[cfg(feature = "redis")]
     {
         use aster_forge_redis::RedisClientError;
-        cases.push((
+        cases.push(refused(
             "invalid URL",
             config("redis", CacheEndpoint::url("not a redis url")),
             |error| {
@@ -173,7 +194,7 @@ async fn fallback_to_memory_returns_every_configuration_error() {
                 )
             },
         ));
-        cases.push((
+        cases.push(refused(
             "invalid endpoint",
             config(
                 "redis",
@@ -191,14 +212,19 @@ async fn fallback_to_memory_returns_every_configuration_error() {
             },
         ));
         #[cfg(not(feature = "redis-rustls"))]
-        cases.push((
+        cases.push(refused(
             "TLS not compiled",
             config("redis", CacheEndpoint::url("rediss://127.0.0.1:1")),
             |error| matches!(error, CacheError::RedisClient(RedisClientError::Tls(_))),
         ));
     }
     let (metrics, taken) = counting_metrics();
-    for (case, config, expected) in cases {
+    for RefusedConfig {
+        case,
+        config,
+        expected,
+    } in cases
+    {
         for policy in [
             CacheBackendFailurePolicy::FallbackToMemory,
             CacheBackendFailurePolicy::ReturnError,
