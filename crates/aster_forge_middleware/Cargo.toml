@@ -70,7 +70,8 @@ checks = ["test"]
 [[package.metadata.aster-forge.test]]
 name = "shared-rate-limit-redis"
 features = ["shared-rate-limit-redis-tests"]
-tests = ["shared_rate_limit_redis"]
+# `lib` for the tier limiter after a startup fallback, which needs the cache's `redis`.
+tests = ["lib", "shared_rate_limit_redis"]
 services = ["redis"]
 checks = ["test"]
 
