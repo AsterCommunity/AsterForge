@@ -4,6 +4,7 @@
 //! The Forge entries always run first and in full, the stop names a migration rather than a
 //! count, and an unknown or already-applied name is refused.
 
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ReverseDns, TableSpec};
 use aster_forge_db_migration::test_support::{
     MigrateUntilError, ProductMigrationStop, run_product_migrations_until,
@@ -101,7 +102,7 @@ impl MigrationTrait for CreateTable {
             // The data migration: the old shape's rows move to the new table.
             manager
                 .get_connection()
-                .execute_unprepared("INSERT INTO product_new (id) SELECT id FROM product_old")
+                .execute_sql("INSERT INTO product_new (id) SELECT id FROM product_old")
                 .await?;
         }
         Ok(())
@@ -166,7 +167,7 @@ async fn an_upgrade_test_stops_before_the_data_migration(db: &DatabaseConnection
     );
     assert_eq!(count(db, FORGE_MIGRATION_TABLE).await, 1);
 
-    db.execute_unprepared("INSERT INTO product_old (id) VALUES (7), (8)")
+    db.execute_sql("INSERT INTO product_old (id) VALUES (7), (8)")
         .await
         .expect("rows in the old shape");
     run_product_migrations::<Product>(db, forge(), &lock())
@@ -279,6 +280,10 @@ async fn every_scenario(databases: [TestDatabase; 3]) {
 
 #[tokio::test]
 async fn sqlite_migrate_until() {
+    #[expect(
+        clippy::large_futures,
+        reason = "the test owns three databases and runs the whole migration path on each; it runs once, so the future's size costs nothing"
+    )]
     every_scenario([
         TestDatabase::sqlite("stepper"),
         TestDatabase::sqlite("stepper"),
@@ -291,6 +296,10 @@ async fn sqlite_migrate_until() {
 #[tokio::test]
 async fn postgres_migrate_until() {
     let suite = TestContainerSuite::new(SUITE);
+    #[expect(
+        clippy::large_futures,
+        reason = "the test owns three databases and runs the whole migration path on each; it runs once, so the future's size costs nothing"
+    )]
     every_scenario([
         TestDatabase::postgres(&suite, "stepper").await,
         TestDatabase::postgres(&suite, "stepper").await,
@@ -303,6 +312,10 @@ async fn postgres_migrate_until() {
 #[tokio::test]
 async fn mysql_migrate_until() {
     let suite = TestContainerSuite::new(SUITE);
+    #[expect(
+        clippy::large_futures,
+        reason = "the test owns three databases and runs the whole migration path on each; it runs once, so the future's size costs nothing"
+    )]
     every_scenario([
         TestDatabase::mysql(&suite, "stepper").await,
         TestDatabase::mysql(&suite, "stepper").await,
