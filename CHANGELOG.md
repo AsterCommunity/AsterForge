@@ -1263,6 +1263,25 @@ cutover: stop old instances before the new one migrates. (#139)
   - Tests: each of the three crates has the sets `redis-tls-default` and `redis-tls-none`, and
     `aster_forge_redis`'s `tls-selection` set builds isolated consumers that keep the defaults.
 
+- **Cache construction falls back to memory only when the backend is unavailable; `create_cache`
+  is removed (breaking, #388)** — `create_cache_with_policy` with
+  `CacheBackendFailurePolicy::FallbackToMemory` built a memory cache for every construction error,
+  so a typo in `[cache]`, an invalid Redis URL or endpoint, or a `rediss://` endpoint without a
+  Redis TLS backend started the service on memory with only a WARN. Configuration errors are now
+  returned under either policy (fail fast). The fallback covers only an unavailable backend: a
+  first connection that failed because Redis is unreachable. The new
+  `CacheError::is_unavailable()` makes that call with an exhaustive match on the error kinds, and
+  uses `RedisDriverError::is_unavailable()` for the Redis cases, so a Redis that refuses the
+  credentials is a configuration error too. `create_cache(config, metrics) -> Arc<dyn
+  CacheBackend>`, which behaved like the old `FallbackToMemory`, is removed (one API):
+  - **Migration:** replace `create_cache(&config, metrics).await` with
+    `create_cache_with_policy(&config, policy, metrics).await?`. Startup code picks the policy
+    it means (`FallbackToMemory` keeps degrading on an unreachable Redis); tests usually want
+    `ReturnError` and `.expect(..)`. A test that relied on an unknown backend name falling back
+    to memory configures `memory` instead. Call sites: AsterDrive 50 in 34 files, AsterYggdrasil
+    16 in 7 files (adoption branches `feat/forge-beta1-foundation`).
+  - The cache's unit tests moved from `lib.rs` to `src/tests.rs`.
+
 - **Forge drops rustls's ring provider: aws-lc-rs is the only one (breaking, RFC 0003 amendment
   2026-12-08)** — rustls 0.23.48 deprecated its ring provider for lacking post-quantum key
   exchange ([rustls#3487](https://github.com/rustls/rustls/pull/3487)), and rustls main, the 0.24
