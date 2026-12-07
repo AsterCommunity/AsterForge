@@ -333,6 +333,7 @@ async fn contract(backend: Backend) {
     the_range_scan_limit_is_bounded(backend).await;
     invalid_requests_write_nothing(backend).await;
     writes_follow_the_product_transaction(backend).await;
+    a_create_is_stamped_after_its_insert(backend).await;
     the_same_request_twice_is_one_row(backend).await;
     a_different_request_under_a_taken_key_conflicts(backend).await;
     keys_differing_in_case_are_distinct(backend).await;
@@ -472,8 +473,9 @@ use csv_export::{
     csv_export_writes_product_columns,
 };
 use facade::{
-    counts_and_deletes_at_their_bounds, cursor_pages_filter_and_clamp, facade_round_trip,
-    invalid_requests_write_nothing, writes_follow_the_product_transaction,
+    a_create_is_stamped_after_its_insert, counts_and_deletes_at_their_bounds,
+    cursor_pages_filter_and_clamp, facade_round_trip, invalid_requests_write_nothing,
+    writes_follow_the_product_transaction,
 };
 #[cfg(feature = "database-container-tests")]
 use idempotency::a_retry_in_an_older_snapshot;

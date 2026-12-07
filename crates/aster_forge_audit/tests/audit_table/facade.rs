@@ -327,6 +327,7 @@ pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
 
     let txn = transaction::begin(&db).await.expect("begin");
     let entry = store
+        .at(at(7, 0))
         .create_in(&txn, request("committed"))
         .await
         .expect("write")
@@ -341,6 +342,46 @@ pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
     transaction::commit(txn).await.expect("commit");
     assert_eq!(count_rows(&db, TABLE).await, 3);
     assert_eq!(entry.action, "committed");
+    assert!(
+        stored_entries(&store)
+            .await
+            .iter()
+            .all(|entry| entry.created_at == at(7, 0)),
+        "each dated by the store's clock"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The clock is read for a new row only after its insert (D1, #286): a create paused right after
+/// the insert, while the clock moves on, is dated with the later reading.
+pub(super) async fn a_create_is_stamped_after_its_insert(backend: Backend) {
+    use aster_forge_db::interleave::Scenario;
+
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
+    store.clock.set(at(10, 0));
+    let scenario = Scenario::new();
+    let inserted = scenario.arm("audit_log_create.after_insert").expect("arm");
+    let (creator, creator_db) = (store.store.clone(), db.clone());
+    let pending = scenario.spawn("create", async move {
+        create(&creator, &creator_db, request("late")).await
+    });
+    let paused = inserted.reached().await.expect("the insert ran");
+    store.clock.set(at(25, 7));
+    paused.release();
+    let entry = pending
+        .join()
+        .await
+        .expect("join")
+        .expect("create")
+        .created();
+    assert_eq!(
+        entry.created_at,
+        at(25, 7),
+        "read after the insert, not when the create started"
+    );
+    assert_eq!(stored_entries(&store).await, [entry]);
     db.close().await.expect("close");
     database.cleanup().await;
 }
