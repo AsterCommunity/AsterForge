@@ -6,8 +6,10 @@ use aster_forge_db::DbError;
 use aster_forge_validation::ValidationError;
 use sea_orm_migration::prelude::DbErr;
 
-/// Why [`super::CanonicalColumns::run`] refused or failed. Every variant but
-/// [`Self::Database`] leaves the table unchanged.
+/// Why [`super::CanonicalColumns::run`] refused or failed. No variant follows a row rewrite.
+/// Only [`Self::Database`] after the `MySQL` collation change, and [`Self::Refused`] from the
+/// check inside the rewrite transaction on `MySQL`, can follow that change; a rerun after fixing
+/// the cause completes the work.
 ///
 /// `Display` holds no stored value. A product migration returns it as a `DbErr` with `?`: the
 /// conversion writes the full report, every listed row with its key and stored value, into
@@ -25,12 +27,21 @@ pub enum CanonicalColumnsError {
         /// The configured name.
         name: &'static str,
     },
-    /// No column was configured.
-    #[error("no column to canonicalize is configured")]
+    /// No table, or a table without columns, was configured.
+    #[error("no table or column to canonicalize is configured")]
     NoColumns,
-    /// A column is configured twice, or is the key (compared without ASCII case).
-    #[error("column {column} is configured twice or is the key")]
+    /// A table is configured twice (compared without ASCII case).
+    #[error("table {table} is configured twice")]
+    DuplicateTable {
+        /// The repeated table.
+        table: &'static str,
+    },
+    /// A column is configured twice in its table, or is the table's key (compared without ASCII
+    /// case).
+    #[error("column {column} of table {table} is configured twice or is the key")]
     DuplicateColumn {
+        /// The table.
+        table: &'static str,
         /// The repeated column.
         column: &'static str,
     },
@@ -48,19 +59,28 @@ pub enum CanonicalColumnsError {
         /// The missing column.
         column: &'static str,
     },
-    /// Stored values do not parse, or rows of a unique column share a canonical value. Every one
-    /// is listed, in configuration order, then by key; nothing changed. Nothing is fixed
-    /// automatically: the operator corrects or renames the listed rows and starts again.
+    /// The key is neither the table's single-column primary key nor the only column of a unique
+    /// index: a rewrite by key could change several rows.
+    #[error("key {key} of table {table} is not a single-column primary key or unique index")]
+    KeyNotUnique {
+        /// The table.
+        table: &'static str,
+        /// The key column.
+        key: &'static str,
+    },
+    /// Stored values do not parse or do not fit their column once canonical, or rows of a unique
+    /// column share a canonical value. Every one is listed, in table and column configuration
+    /// order, then by key; no row was rewritten (see the type's note on the `MySQL` collation).
+    /// Nothing is fixed automatically: the operator corrects or renames the listed rows and
+    /// starts again.
     #[error(
-        "{table} holds {} values that do not parse and {} canonical values several rows share; \
-         nothing changed",
+        "{} stored values do not parse or fit and {} canonical values several rows share; \
+         no row was rewritten",
         .unparsable.len(),
         .collisions.len()
     )]
     Refused {
-        /// The table.
-        table: &'static str,
-        /// Every value that does not parse.
+        /// Every value that does not parse or fit.
         unparsable: Vec<UnparsableValue>,
         /// Every canonical value two or more rows of a unique column share.
         collisions: Vec<CanonicalCollision>,
@@ -94,65 +114,87 @@ impl From<DbErr> for CanonicalColumnsError {
 impl From<CanonicalColumnsError> for DbErr {
     fn from(error: CanonicalColumnsError) -> Self {
         match error {
-            CanonicalColumnsError::Database(DbError::Driver(driver)) => driver.into_driver(),
+            CanonicalColumnsError::Database(
+                DbError::Driver(driver) | DbError::CommitOutcomeUnknown(driver),
+            ) => driver.into_driver(),
             other => Self::Migration(other.report()),
         }
     }
 }
 
 impl CanonicalColumnsError {
-    /// `Display`, and for [`Self::Refused`] every listed row, one per line. Stored values are
-    /// written escaped (`{:?}`), so a value with a line break cannot forge a line.
+    /// `Display`, and for [`Self::Refused`] the listed rows, one per line, at most
+    /// [`REPORT_LINES`] of them and then how many more the error holds. Stored values are written
+    /// escaped (`{:?}`), so a value with a line break cannot forge a line.
     fn report(&self) -> String {
         let mut report = self.to_string();
-        if let Self::Refused {
+        let Self::Refused {
             unparsable,
             collisions,
-            ..
         } = self
-        {
-            report.push_str(
-                ". Correct or rename the listed rows (canonical values are what Forge's parsers \
-                 produce), then start again",
+        else {
+            return report;
+        };
+        report.push_str(
+            ". Correct or rename the listed rows (canonical values are what Forge's parsers \
+             produce), then start again",
+        );
+        let mut lines = Vec::with_capacity(unparsable.len() + collisions.len());
+        for value in unparsable {
+            lines.push(format!(
+                "{}.{} of key {}: {:?} does not parse or fit ({}: {})",
+                value.table,
+                value.column,
+                value.key,
+                value.stored,
+                value.problem.kind(),
+                value.problem.message()
+            ));
+        }
+        for collision in collisions {
+            let mut line = format!(
+                "{}.{} {:?} is the canonical value of",
+                collision.table, collision.column, collision.canonical
             );
-            for value in unparsable {
+            for (index, row) in collision.rows.iter().enumerate() {
+                let separator = if index == 0 { "" } else { "," };
                 // Writing to a String cannot fail.
-                let _ = write!(
-                    report,
-                    "\n- {} of key {}: {:?} does not parse ({}: {})",
-                    value.column,
-                    value.key,
-                    value.stored,
-                    value.problem.kind(),
-                    value.problem.message()
-                );
+                let _ = write!(line, "{separator} key {} ({:?})", row.key, row.stored);
             }
-            for collision in collisions {
-                let _ = write!(
-                    report,
-                    "\n- {} {:?} is the canonical value of",
-                    collision.column, collision.canonical
-                );
-                for (index, row) in collision.rows.iter().enumerate() {
-                    let separator = if index == 0 { "" } else { "," };
-                    let _ = write!(report, "{separator} key {} ({:?})", row.key, row.stored);
-                }
-            }
+            lines.push(line);
+        }
+        for line in lines.iter().take(REPORT_LINES) {
+            report.push_str("\n- ");
+            report.push_str(line);
+        }
+        if let Some(more) = lines
+            .len()
+            .checked_sub(REPORT_LINES)
+            .filter(|more| *more > 0)
+        {
+            let _ = write!(report, "\n- and {more} more");
         }
         report
     }
 }
 
+/// The most listed rows [`CanonicalColumnsError`]'s `DbErr` report writes; the error itself holds
+/// them all.
+const REPORT_LINES: usize = 100;
+
 /// A stored value that does not parse. `Debug` leaves the value out.
 #[derive(Clone, PartialEq, Eq)]
 pub struct UnparsableValue {
+    /// The table.
+    pub table: &'static str,
     /// The row's key.
     pub key: i64,
     /// The column.
     pub column: &'static str,
     /// The stored value. Personal data: for the operator fixing the row, never for logs.
     pub stored: String,
-    /// Why it does not parse ([`ValidationError::kind`]); it holds no value.
+    /// Why it does not parse ([`ValidationError::kind`]), or `TooLong` when its canonical form
+    /// exceeds the column's characters; it holds no value.
     pub problem: ValidationError,
 }
 
@@ -160,6 +202,7 @@ impl fmt::Debug for UnparsableValue {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("UnparsableValue")
+            .field("table", &self.table)
             .field("key", &self.key)
             .field("column", &self.column)
             .field("problem", &self.problem.kind())
@@ -170,6 +213,8 @@ impl fmt::Debug for UnparsableValue {
 /// A canonical value two or more rows of a unique column share. `Debug` leaves the values out.
 #[derive(Clone, PartialEq, Eq)]
 pub struct CanonicalCollision {
+    /// The table.
+    pub table: &'static str,
     /// The column.
     pub column: &'static str,
     /// The shared canonical value. Personal data: for the operator, never for logs.
@@ -182,6 +227,7 @@ impl fmt::Debug for CanonicalCollision {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("CanonicalCollision")
+            .field("table", &self.table)
             .field("column", &self.column)
             .field("rows", &self.rows)
             .finish_non_exhaustive()

@@ -1,22 +1,21 @@
-//! `migrations::CanonicalColumns` on a product's `users` table, on every backend (`SQLite`
-//! always; `PostgreSQL` and `MySQL` with `database-container-tests`), shaped like the products'
-//! (`AsterDrive`: `username` varchar(64) and `email` varchar(255), both unique, a nullable
-//! `pending_email`, and on `MySQL` the server's case- and accent-folding default collation and a
-//! `FULLTEXT` index over `username` and `email`).
+//! `migrations::CanonicalColumns` on `AsterDrive`'s schema, on every backend (`SQLite` always;
+//! `PostgreSQL` and `MySQL` with `database-container-tests`): `users` with `username`
+//! varchar(64), `email` and `pending_email` varchar(255), each with a unique index, and
+//! `user_email_claims` (#791) whose unique `email` claims both kinds of address; on `MySQL` the
+//! server's case- and accent-folding default collation and a `FULLTEXT` index over `username`
+//! and `email`. One call covers both tables, as Drive's adoption makes it.
 //!
-//! - **Rewrite**: mixed-case, padded and otherwise non-canonical rows become canonical; only rows
-//!   that differ are written; `NULL` stays `NULL`; a rerun changes nothing.
-//! - **Refusal**: unparsable values and canonical values shared in a unique column are all
-//!   listed and nothing changes (rows, and on `MySQL` the collation); once the operator fixes
-//!   them, the run goes through.
-//! - **`MySQL`**: every column becomes `utf8mb4_0900_bin` in one statement (the `FULLTEXT` index
-//!   requires it), keeping its type, length, nullability, comment and indexes; `Alice` and `alice`
-//!   then compare unequal; a column with a default is refused before anything changes.
-//! - **Product migration**: called from a product migration under `run_product_migrations`, a
-//!   refusal reaches the operator detail with every listed row and the migration is not recorded.
-//! - **Locking** (`PostgreSQL` and `MySQL`): a writer waits until the rewrite commits.
-//! - **Names and schema**: missing tables and columns are typed errors; names that are not plain
-//!   identifiers are refused before any statement.
+//! - **Rewrite** (`rewrite`): non-canonical rows of both tables become canonical, only rows that
+//!   differ are written, `NULL` stays, a rerun changes nothing; on `MySQL` every column becomes
+//!   `utf8mb4_0900_bin` keeping its type, length, nullability, comment and indexes, and `Alice`
+//!   and `alice` compare unequal afterwards.
+//! - **Refusal** (`refusal`): every unparsable value and every canonical value shared in a
+//!   unique column, in either table, is listed and nothing changes in either table (rows, and on
+//!   `MySQL` the collation); a pending case twin is refused, never a unique-index failure; a key
+//!   that is not unique, a `MySQL` column with a default and missing schema are typed errors.
+//! - **Product migration and locking** (`product`): a refusal under `run_product_migrations`
+//!   reaches the operator detail; a writer waits until the rewrite commits (`PostgreSQL`,
+//!   `MySQL`).
 
 #[expect(
     dead_code,
@@ -25,15 +24,12 @@
 mod database_support;
 
 use aster_forge_auth::migrations::{
-    CanonicalColumns, CanonicalColumnsError, CanonicalForm, CanonicalizeOutcome,
+    CanonicalColumns, CanonicalColumnsError, CanonicalForm, CanonicalTable, CanonicalizeOutcome,
 };
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_db_migration::{
-    ForgeMigrations, ForgeMigrationsError, big_integer_primary_key, run_product_migrations,
-};
-use aster_forge_validation::ValidationErrorKind;
+use aster_forge_db_migration::big_integer_primary_key;
 use aster_forge_validation::username::UsernamePolicy;
-use database_support::{Backend, TestDatabase, lock};
+use database_support::{Backend, TestDatabase};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};
 use sea_orm_migration::prelude::*;
 
@@ -42,17 +38,24 @@ const USERNAME: CanonicalForm = CanonicalForm::Username(UsernamePolicy::ASCII_4_
 const MYSQL_SEARCH_INDEX: &str = "ftx_users_search";
 
 /// One `users` row: id, username, email, pending email.
-type Row = (i64, String, String, Option<String>);
+type UserRow = (i64, String, String, Option<String>);
+/// One `user_email_claims` row: id, user id, email, kind.
+type ClaimRow = (i64, i64, String, String);
 
-fn users() -> CanonicalColumns {
-    CanonicalColumns::new("users", "id")
-        .unique("username", USERNAME)
-        .unique("email", CanonicalForm::Email)
-        .column("pending_email", CanonicalForm::Email)
+/// Drive's call: both tables in one run.
+fn drive() -> CanonicalColumns {
+    CanonicalColumns::new()
+        .table(
+            CanonicalTable::new("users", "id")
+                .unique("username", USERNAME)
+                .unique("email", CanonicalForm::Email)
+                .unique("pending_email", CanonicalForm::Email),
+        )
+        .table(CanonicalTable::new("user_email_claims", "id").unique("email", CanonicalForm::Email))
 }
 
-/// The product's `users` table as its own migration creates it.
-async fn create_users(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
+/// Drive's `users` (baseline) and `user_email_claims` (#791) as its migrations create them.
+async fn create_drive_schema(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
     manager
         .create_table(
             Table::create()
@@ -79,6 +82,55 @@ async fn create_users(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
                 .to_owned(),
         )
         .await?;
+    manager
+        .create_index(
+            Index::create()
+                .name("idx_users_pending_email")
+                .table(Alias::new("users"))
+                .col(Alias::new("pending_email"))
+                .unique()
+                .to_owned(),
+        )
+        .await?;
+    manager
+        .create_table(
+            Table::create()
+                .table(Alias::new("user_email_claims"))
+                .col(big_integer_primary_key(Alias::new("id")))
+                .col(
+                    ColumnDef::new(Alias::new("user_id"))
+                        .big_integer()
+                        .not_null(),
+                )
+                .col(
+                    ColumnDef::new(Alias::new("email"))
+                        .string_len(255)
+                        .not_null(),
+                )
+                .col(ColumnDef::new(Alias::new("kind")).string_len(16).not_null())
+                .foreign_key(
+                    ForeignKey::create()
+                        .from(Alias::new("user_email_claims"), Alias::new("user_id"))
+                        .to(Alias::new("users"), Alias::new("id"))
+                        .on_delete(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        )
+        .await?;
+    for (name, columns) in [
+        ("idx_user_email_claims_email", &["email"][..]),
+        ("idx_user_email_claims_user_kind", &["user_id", "kind"][..]),
+    ] {
+        let mut index = Index::create();
+        index
+            .name(name)
+            .table(Alias::new("user_email_claims"))
+            .unique();
+        for column in columns {
+            index.col(Alias::new(*column));
+        }
+        manager.create_index(index).await?;
+    }
     if manager.get_database_backend() == DatabaseBackend::MySql {
         let sql = aster_forge_db_migration::mysql_fulltext_index_sql(
             MYSQL_SEARCH_INDEX,
@@ -90,27 +142,25 @@ async fn create_users(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
     Ok(())
 }
 
-async fn new_users_table(backend: Backend) -> TestDatabase {
+async fn new_drive_database(backend: Backend) -> TestDatabase {
     let database = TestDatabase::new(backend).await;
-    create_users(&SchemaManager::new(&database.db))
+    create_drive_schema(&SchemaManager::new(&database.db))
         .await
-        .expect("create users");
+        .expect("create Drive's tables");
     database
 }
 
-async fn insert(
-    db: &DatabaseConnection,
-    id: i64,
-    username: &str,
-    email: &str,
-    pending: Option<&str>,
-) {
-    try_insert(db, id, username, email, pending)
-        .await
-        .expect("insert a user");
+fn placeholders(backend: DatabaseBackend, count: usize) -> String {
+    (1..=count)
+        .map(|index| match backend {
+            DatabaseBackend::Postgres => format!("${index}"),
+            _ => "?".to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
-async fn try_insert(
+async fn try_insert_user(
     db: &DatabaseConnection,
     id: i64,
     username: &str,
@@ -118,15 +168,12 @@ async fn try_insert(
     pending: Option<&str>,
 ) -> Result<(), DbErr> {
     let backend = db.get_database_backend();
-    let sql = match backend {
-        DatabaseBackend::Postgres => {
-            "INSERT INTO users (id, username, email, pending_email) VALUES ($1, $2, $3, $4)"
-        }
-        _ => "INSERT INTO users (id, username, email, pending_email) VALUES (?, ?, ?, ?)",
-    };
     db.execute_raw(Statement::from_sql_and_values(
         backend,
-        sql,
+        format!(
+            "INSERT INTO users (id, username, email, pending_email) VALUES ({})",
+            placeholders(backend, 4)
+        ),
         [
             id.into(),
             username.into(),
@@ -138,7 +185,39 @@ async fn try_insert(
     .map(|_| ())
 }
 
-async fn rows(db: &DatabaseConnection) -> Vec<Row> {
+async fn insert_claim(db: &DatabaseConnection, id: i64, user_id: i64, email: &str, kind: &str) {
+    let backend = db.get_database_backend();
+    db.execute_raw(Statement::from_sql_and_values(
+        backend,
+        format!(
+            "INSERT INTO user_email_claims (id, user_id, email, kind) VALUES ({})",
+            placeholders(backend, 4)
+        ),
+        [id.into(), user_id.into(), email.into(), kind.into()],
+    ))
+    .await
+    .expect("insert a claim");
+}
+
+/// A user and its claims, as Drive writes them: claim `2 * id - 1` for the email, `2 * id` for
+/// the pending address.
+async fn add_user(
+    db: &DatabaseConnection,
+    id: i64,
+    username: &str,
+    email: &str,
+    pending: Option<&str>,
+) {
+    try_insert_user(db, id, username, email, pending)
+        .await
+        .expect("insert a user");
+    insert_claim(db, 2 * id - 1, id, email, "email").await;
+    if let Some(pending) = pending {
+        insert_claim(db, 2 * id, id, pending, "pending_email").await;
+    }
+}
+
+async fn users(db: &DatabaseConnection) -> Vec<UserRow> {
     db.query_all_raw(Statement::from_string(
         db.get_database_backend(),
         "SELECT id, username, email, pending_email FROM users ORDER BY id",
@@ -157,13 +236,36 @@ async fn rows(db: &DatabaseConnection) -> Vec<Row> {
     .collect()
 }
 
-fn row(id: i64, username: &str, email: &str, pending: Option<&str>) -> Row {
+async fn claims(db: &DatabaseConnection) -> Vec<ClaimRow> {
+    db.query_all_raw(Statement::from_string(
+        db.get_database_backend(),
+        "SELECT id, user_id, email, kind FROM user_email_claims ORDER BY id",
+    ))
+    .await
+    .expect("read claims")
+    .iter()
+    .map(|row| {
+        (
+            row.try_get_by_index(0).expect("id"),
+            row.try_get_by_index(1).expect("user_id"),
+            row.try_get_by_index(2).expect("email"),
+            row.try_get_by_index(3).expect("kind"),
+        )
+    })
+    .collect()
+}
+
+fn user(id: i64, username: &str, email: &str, pending: Option<&str>) -> UserRow {
     (
         id,
         username.to_owned(),
         email.to_owned(),
         pending.map(str::to_owned),
     )
+}
+
+fn claim(id: i64, user_id: i64, email: &str, kind: &str) -> ClaimRow {
+    (id, user_id, email.to_owned(), kind.to_owned())
 }
 
 async fn count(db: &DatabaseConnection, sql: &str) -> i64 {
@@ -182,12 +284,16 @@ async fn run(
     columns.run(&SchemaManager::new(db)).await
 }
 
-/// `MySQL`'s description of every `users` column (name, type, nullability, comment,
-/// collation) and every index (name, uniqueness, type, columns).
-async fn mysql_catalog(
-    db: &DatabaseConnection,
-) -> (Vec<Vec<Option<String>>>, Vec<Vec<Option<String>>>) {
-    let read = async |sql: &str, width: usize| -> Vec<Vec<Option<String>>> {
+fn backend_is_mysql(db: &DatabaseConnection) -> bool {
+    db.get_database_backend() == DatabaseBackend::MySql
+}
+
+/// `MySQL`'s description of `table`: every column (name, type, nullability, comment, collation)
+/// and every index (name, uniqueness, type, columns).
+type MysqlCatalog = (Vec<Vec<Option<String>>>, Vec<Vec<Option<String>>>);
+
+async fn mysql_catalog(db: &DatabaseConnection, table: &str) -> MysqlCatalog {
+    let read = async |sql: String, width: usize| -> Vec<Vec<Option<String>>> {
         db.query_all_raw(Statement::from_string(DatabaseBackend::MySql, sql))
             .await
             .expect("catalog")
@@ -200,560 +306,48 @@ async fn mysql_catalog(
             .collect()
     };
     let columns = read(
-        "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_COMMENT, COLLATION_NAME \
-         FROM information_schema.COLUMNS \
-         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' ORDER BY ORDINAL_POSITION",
+        format!(
+            "SELECT COLUMN_NAME, COLUMN_TYPE, IS_NULLABLE, COLUMN_COMMENT, COLLATION_NAME \
+             FROM information_schema.COLUMNS \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{table}' ORDER BY ORDINAL_POSITION"
+        ),
         5,
     )
     .await;
     let indexes = read(
-        "SELECT INDEX_NAME, CAST(NON_UNIQUE AS CHAR), INDEX_TYPE, \
-         GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) \
-         FROM information_schema.STATISTICS \
-         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' \
-         GROUP BY INDEX_NAME, NON_UNIQUE, INDEX_TYPE ORDER BY INDEX_NAME",
+        format!(
+            "SELECT INDEX_NAME, CAST(NON_UNIQUE AS CHAR), INDEX_TYPE, \
+             GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) \
+             FROM information_schema.STATISTICS \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{table}' \
+             GROUP BY INDEX_NAME, NON_UNIQUE, INDEX_TYPE ORDER BY INDEX_NAME"
+        ),
         4,
     )
     .await;
     (columns, indexes)
 }
 
-fn collations(columns: &[Vec<Option<String>>]) -> Vec<(String, Option<String>)> {
-    columns
-        .iter()
-        .filter(|column| column[0].as_deref() != Some("id"))
-        .map(|column| (column[0].clone().expect("name"), column[4].clone()))
-        .collect()
-}
-
-// --- Rewrite ---------------------------------------------------------------------------------
-
-/// Non-canonical rows become canonical, only rows that differ are written, `NULL` stays, and a
-/// rerun changes nothing. On `MySQL` every column becomes byte-exact in one statement, keeping
-/// its type, nullability, comment and indexes (the unique ones and the `FULLTEXT` one), and
-/// `Alice` and `alice` compare unequal afterwards.
-async fn non_canonical_rows_are_rewritten(backend: Backend) {
-    let database = new_users_table(backend).await;
-    let db = &database.db;
-    insert(db, 1, "Alice-01", "Alice@Example.COM", None).await;
-    insert(db, 2, "bob_02", "bob@example.com", Some("Bob@New.Example")).await;
-    insert(db, 3, " CAROL ", "carol@example.com", None).await;
-    insert(db, 4, "dave", "dave@example.com", None).await;
-    let mysql = backend_is_mysql(db);
-    let before = if mysql {
-        Some(mysql_catalog(db).await)
+/// Both tables' `MySQL` catalogs, `None` elsewhere.
+async fn mysql_catalogs(db: &DatabaseConnection) -> Option<(MysqlCatalog, MysqlCatalog)> {
+    if backend_is_mysql(db) {
+        Some((
+            mysql_catalog(db, "users").await,
+            mysql_catalog(db, "user_email_claims").await,
+        ))
     } else {
         None
-    };
-    if mysql {
-        assert_eq!(
-            count(db, "SELECT COUNT(*) FROM users WHERE username = 'ALICE-01'").await,
-            1,
-            "the server default collation folds case before the run"
-        );
     }
-
-    let outcome = run(db, &users()).await.expect("canonicalize");
-    assert_eq!(
-        outcome,
-        CanonicalizeOutcome {
-            rewritten_rows: 3,
-            columns_made_byte_exact: if mysql { 3 } else { 0 },
-        }
-    );
-    assert_eq!(
-        rows(db).await,
-        [
-            row(1, "alice-01", "alice@example.com", None),
-            row(2, "bob_02", "bob@example.com", Some("bob@new.example")),
-            row(3, "carol", "carol@example.com", None),
-            row(4, "dave", "dave@example.com", None),
-        ]
-    );
-    assert_eq!(
-        count(db, "SELECT COUNT(*) FROM users WHERE username = 'ALICE-01'").await,
-        0,
-        "a canonical value compares byte for byte"
-    );
-
-    let snapshot = rows(db).await;
-    assert_eq!(
-        run(db, &users()).await.expect("rerun"),
-        CanonicalizeOutcome {
-            rewritten_rows: 0,
-            columns_made_byte_exact: 0,
-        },
-        "a rerun changes nothing"
-    );
-    assert_eq!(rows(db).await, snapshot);
-
-    if let Some((columns_before, indexes_before)) = before {
-        let (columns_after, indexes_after) = mysql_catalog(db).await;
-        assert_eq!(
-            collations(&columns_after),
-            [
-                ("username".to_owned(), Some("utf8mb4_0900_bin".to_owned())),
-                ("email".to_owned(), Some("utf8mb4_0900_bin".to_owned())),
-                (
-                    "pending_email".to_owned(),
-                    Some("utf8mb4_0900_bin".to_owned())
-                ),
-            ]
-        );
-        assert_ne!(collations(&columns_before), collations(&columns_after));
-        let shape = |columns: &[Vec<Option<String>>]| -> Vec<Vec<Option<String>>> {
-            columns.iter().map(|column| column[..4].to_vec()).collect()
-        };
-        assert_eq!(
-            shape(&columns_before),
-            shape(&columns_after),
-            "type, length, nullability and comment are kept"
-        );
-        assert_eq!(indexes_before, indexes_after, "every index is kept");
-        assert!(
-            indexes_after
-                .iter()
-                .any(|index| index[0].as_deref() == Some(MYSQL_SEARCH_INDEX)
-                    && index[2].as_deref() == Some("FULLTEXT")),
-            "{indexes_after:?}"
-        );
-        assert!(
-            indexes_after
-                .iter()
-                .any(|index| index[1].as_deref() == Some("0")
-                    && index[3].as_deref() == Some("username")),
-            "the unique index on username stays: {indexes_after:?}"
-        );
-    }
-    // The unique index compares bytes: a case variant is a different value now (the product
-    // stores only parsed values, so it never writes one).
-    let variant = try_insert(db, 9, "ALICE-01", "other@example.com", None).await;
-    assert!(variant.is_ok(), "{variant:?}");
-    let duplicate = try_insert(db, 10, "alice-01", "another@example.com", None).await;
-    assert!(duplicate.is_err(), "the unique index holds");
-    database.cleanup().await;
-}
-
-fn backend_is_mysql(db: &DatabaseConnection) -> bool {
-    db.get_database_backend() == DatabaseBackend::MySql
-}
-// --- Refusal ---------------------------------------------------------------------------------
-
-/// Unparsable values and canonical values shared in a unique column are all listed, and nothing
-/// changes: not the rows, and on `MySQL` not the collation (the DDL runs only after the check).
-/// A leading space survives `MySQL`'s padding collation, so ` bob-2` and `Bob-2` coexist on every
-/// backend; case twins only where the old column compared case (`SQLite`, `PostgreSQL`). Once
-/// the operator fixes the listed rows, the run goes through.
-async fn offenders_are_all_listed_and_nothing_changes(backend: Backend) {
-    let database = new_users_table(backend).await;
-    let db = &database.db;
-    let mysql = backend_is_mysql(db);
-    insert(db, 1, "Alice Smith", "alice@example.com", None).await;
-    insert(db, 2, " bob-2", "bob@example.com", None).await;
-    insert(db, 3, "Bob-2", "b2@example.com", Some("not an address")).await;
-    insert(db, 4, "abc", "abc@example.com", None).await;
-    insert(db, 5, "erin", "Erin@Example.com", None).await;
-    if !mysql {
-        insert(db, 6, "frank", "erin@example.com", None).await;
-    }
-    insert(db, 7, "grace", "grace@example.com", None).await;
-    let snapshot = rows(db).await;
-    let catalog = if mysql {
-        Some(mysql_catalog(db).await)
-    } else {
-        None
-    };
-
-    let error = run(db, &users()).await.expect_err("refused");
-    assert_every_offender_listed(&error, mysql);
-    assert_eq!(rows(db).await, snapshot, "no row changed");
-    if let Some(catalog) = catalog {
-        assert_eq!(mysql_catalog(db).await, catalog, "no column was altered");
-    }
-
-    // The operator renames and corrects the listed rows, then starts again.
-    for sql in [
-        "UPDATE users SET username = 'alice-smith' WHERE id = 1",
-        "UPDATE users SET username = 'bob-3' WHERE id = 2",
-        "UPDATE users SET pending_email = NULL WHERE id = 3",
-        "UPDATE users SET username = 'abcd' WHERE id = 4",
-        "DELETE FROM users WHERE id = 6",
-    ] {
-        db.execute_sql(sql).await.expect("fix");
-    }
-    run(db, &users())
-        .await
-        .expect("the fixed table goes through");
-    assert_eq!(
-        rows(db).await,
-        [
-            row(1, "alice-smith", "alice@example.com", None),
-            row(2, "bob-3", "bob@example.com", None),
-            row(3, "bob-2", "b2@example.com", None),
-            row(4, "abcd", "abc@example.com", None),
-            row(5, "erin", "erin@example.com", None),
-            row(7, "grace", "grace@example.com", None),
-        ]
-    );
-    database.cleanup().await;
-}
-
-/// The refusal of `offenders_are_all_listed_and_nothing_changes`, in order: the unparsable
-/// values by column then key, then the collisions by column (the email twins only where the old
-/// column compared case).
-fn assert_every_offender_listed(error: &CanonicalColumnsError, mysql: bool) {
-    let CanonicalColumnsError::Refused {
-        table,
-        unparsable,
-        collisions,
-    } = error
-    else {
-        panic!("{error:?}");
-    };
-    assert_eq!(*table, "users");
-    assert_eq!(
-        unparsable
-            .iter()
-            .map(|value| (
-                value.column,
-                value.key,
-                value.stored.as_str(),
-                value.problem.kind()
-            ))
-            .collect::<Vec<_>>(),
-        [
-            (
-                "username",
-                1,
-                "Alice Smith",
-                ValidationErrorKind::ForbiddenChar
-            ),
-            ("username", 4, "abc", ValidationErrorKind::TooShort),
-            (
-                "pending_email",
-                3,
-                "not an address",
-                ValidationErrorKind::Malformed
-            ),
-        ]
-    );
-    let mut expected = vec![(
-        "username",
-        "bob-2".to_owned(),
-        vec![(2, " bob-2".to_owned()), (3, "Bob-2".to_owned())],
-    )];
-    if !mysql {
-        expected.push((
-            "email",
-            "erin@example.com".to_owned(),
-            vec![
-                (5, "Erin@Example.com".to_owned()),
-                (6, "erin@example.com".to_owned()),
-            ],
-        ));
-    }
-    assert_eq!(
-        collisions
-            .iter()
-            .map(|collision| (
-                collision.column,
-                collision.canonical.clone(),
-                collision
-                    .rows
-                    .iter()
-                    .map(|row| (row.key, row.stored.clone()))
-                    .collect::<Vec<_>>(),
-            ))
-            .collect::<Vec<_>>(),
-        expected
-    );
-}
-
-/// A `MySQL` column whose definition the rewrite would lose (here a default) is refused, before
-/// anything changes; so is one that is not a `varchar`.
-#[cfg(feature = "database-container-tests")]
-async fn mysql_columns_it_cannot_rewrite_are_refused(backend: Backend) {
-    let database = new_users_table(backend).await;
-    let db = &database.db;
-    for sql in [
-        "ALTER TABLE users ADD COLUMN nickname varchar(64) NOT NULL DEFAULT 'anon'",
-        "ALTER TABLE users ADD COLUMN handle text NULL",
-    ] {
-        db.execute_sql(sql).await.expect("add a column");
-    }
-    insert(db, 1, "Alice", "alice@example.com", None).await;
-    let snapshot = rows(db).await;
-    let catalog = mysql_catalog(db).await;
-    for (column, problem) in [
-        (
-            "nickname",
-            aster_forge_auth::migrations::MysqlColumnProblem::HasDefault,
-        ),
-        (
-            "handle",
-            aster_forge_auth::migrations::MysqlColumnProblem::NotVarchar,
-        ),
-    ] {
-        let error = run(db, &users().column(column, USERNAME))
-            .await
-            .expect_err("refused");
-        assert!(
-            matches!(
-                error,
-                CanonicalColumnsError::UnsupportedMysqlColumn { table: "users", column: refused, problem: found }
-                    if refused == column && found == problem
-            ),
-            "{error:?}"
-        );
-    }
-    assert_eq!(rows(db).await, snapshot);
-    assert_eq!(mysql_catalog(db).await, catalog);
-    database.cleanup().await;
-}
-
-// --- Product migration -----------------------------------------------------------------------
-
-struct CreateUsers;
-
-impl MigrationName for CreateUsers {
-    fn name(&self) -> &'static str {
-        "m20261201_000001_create_users"
-    }
-}
-
-#[async_trait::async_trait]
-impl MigrationTrait for CreateUsers {
-    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        create_users(manager).await
-    }
-}
-
-struct CanonicalUsers;
-
-impl MigrationName for CanonicalUsers {
-    fn name(&self) -> &'static str {
-        "m20261209_000001_canonical_users"
-    }
-}
-
-#[async_trait::async_trait]
-impl MigrationTrait for CanonicalUsers {
-    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        users().run(manager).await?;
-        Ok(())
-    }
-}
-
-/// The release before adoption.
-struct Before;
-
-impl MigratorTrait for Before {
-    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(CreateUsers)]
-    }
-}
-
-/// The adoption release: one more migration, calling the helper.
-struct Adoption;
-
-impl MigratorTrait for Adoption {
-    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(CreateUsers), Box::new(CanonicalUsers)]
-    }
-}
-
-async fn recorded(db: &DatabaseConnection) -> i64 {
-    count(
-        db,
-        "SELECT COUNT(*) FROM seaql_migrations WHERE version = 'm20261209_000001_canonical_users'",
-    )
-    .await
-}
-
-/// Called from a product migration under `run_product_migrations` (inside the migration's own
-/// transaction on `SQLite` and `PostgreSQL`), a refusal stops the startup with every listed row in
-/// the operator detail, changes nothing and leaves the migration unrecorded; after the fix the
-/// next start applies it.
-async fn a_product_migration_reports_every_row_to_the_operator(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
-    run_product_migrations::<Before>(db, ForgeMigrations::new(), &lock())
-        .await
-        .expect("the release before adoption");
-    insert(db, 1, "Alice", "alice@example.com", None).await;
-    insert(db, 2, " alice", "a2@example.com", None).await;
-    insert(db, 3, "Carol\u{7}", "carol@example.com", None).await;
-    let snapshot = rows(db).await;
-
-    let error = run_product_migrations::<Adoption>(db, ForgeMigrations::new(), &lock())
-        .await
-        .expect_err("refused");
-    assert!(
-        matches!(
-            error,
-            ForgeMigrationsError::Lock(_) | ForgeMigrationsError::ProductMigrations(_)
-        ),
-        "{error:?}"
-    );
-    let detail = error.operator_detail().to_string();
-    for expected in [
-        "users holds 1 values that do not parse and 1 canonical values several rows share",
-        "- username of key 3: \"Carol\\u{7}\" does not parse (control_char:",
-        "- username \"alice\" is the canonical value of key 1 (\"Alice\"), key 2 (\" alice\")",
-    ] {
-        assert!(detail.contains(expected), "{expected} not in {detail}");
-    }
-    assert!(!error.to_string().contains("Alice"), "{error}");
-    assert_eq!(rows(db).await, snapshot);
-    assert_eq!(recorded(db).await, 0);
-
-    db.execute_sql("UPDATE users SET username = 'alice2' WHERE id = 2")
-        .await
-        .expect("rename");
-    db.execute_sql("UPDATE users SET username = 'carol' WHERE id = 3")
-        .await
-        .expect("correct");
-    run_product_migrations::<Adoption>(db, ForgeMigrations::new(), &lock())
-        .await
-        .expect("the adoption release");
-    assert_eq!(recorded(db).await, 1);
-    assert_eq!(
-        rows(db).await,
-        [
-            row(1, "alice", "alice@example.com", None),
-            row(2, "alice2", "a2@example.com", None),
-            row(3, "carol", "carol@example.com", None),
-        ]
-    );
-    database.cleanup().await;
-}
-
-// --- Names and schema ------------------------------------------------------------------------
-
-/// A missing table or column is a typed error, and a name that is not a plain identifier is
-/// refused before any statement (the table it would have dropped is still there).
-async fn names_and_missing_schema_are_refused(backend: Backend) {
-    let database = new_users_table(backend).await;
-    let db = &database.db;
-    insert(db, 1, "Alice", "alice@example.com", None).await;
-    let error = run(
-        db,
-        &CanonicalColumns::new("accounts", "id").unique("username", USERNAME),
-    )
-    .await
-    .expect_err("no table");
-    assert!(
-        matches!(
-            error,
-            CanonicalColumnsError::TableMissing { table: "accounts" }
-        ),
-        "{error:?}"
-    );
-    let error = run(db, &users().unique("login", USERNAME))
-        .await
-        .expect_err("no column");
-    assert!(
-        matches!(
-            error,
-            CanonicalColumnsError::ColumnMissing {
-                table: "users",
-                column: "login"
-            }
-        ),
-        "{error:?}"
-    );
-    let error = run(
-        db,
-        &CanonicalColumns::new("users", "uid").unique("username", USERNAME),
-    )
-    .await
-    .expect_err("no key");
-    assert!(
-        matches!(
-            error,
-            CanonicalColumnsError::ColumnMissing {
-                table: "users",
-                column: "uid"
-            }
-        ),
-        "{error:?}"
-    );
-    let error = run(
-        db,
-        &CanonicalColumns::new("users; DROP TABLE users", "id").unique("username", USERNAME),
-    )
-    .await
-    .expect_err("not an identifier");
-    assert!(
-        matches!(error, CanonicalColumnsError::InvalidName { .. }),
-        "{error:?}"
-    );
-    assert_eq!(rows(db).await, [row(1, "Alice", "alice@example.com", None)]);
-    database.cleanup().await;
-}
-
-// --- Locking ---------------------------------------------------------------------------------
-
-/// A writer that arrives while the rewrite holds the table (paused after its locking read)
-/// waits until the rewrite commits: the read, the check and the writes see one state.
-#[cfg(feature = "database-container-tests")]
-async fn writers_wait_for_the_rewrite(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
-    use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
-
-    let database = new_users_table(backend).await;
-    insert(&database.db, 1, "Alice", "alice@example.com", None).await;
-    let mut connections = database.independent_connections(2).await;
-    let scenario = Scenario::new();
-    let locked = scenario.arm("canonical_columns.locked").expect("arm");
-    let rewriter_db = connections.remove(0);
-    let rewriter = scenario.spawn("rewriter", async move {
-        let outcome = run(&rewriter_db, &users()).await;
-        rewriter_db.close().await.expect("close");
-        outcome
-    });
-    let holding = locked.reached().await.expect("the rewrite holds the table");
-
-    let writer_db = connections.remove(0);
-    let session = Session::of(&writer_db)
-        .await
-        .expect("session")
-        .expect("a network backend");
-    let mut writer = tokio::spawn(async move {
-        let inserted = try_insert(&writer_db, 2, "Zed-2", "zed@example.com", None).await;
-        writer_db.close().await.expect("close");
-        inserted
-    });
-    wait_for_lock_waiter(&database.db, &[session], &mut writer, "the insert waits").await;
-    holding.release();
-    let outcome = rewriter
-        .join()
-        .await
-        .expect("rewriter")
-        .expect("canonicalize");
-    assert_eq!(outcome.rewritten_rows, 1);
-    writer
-        .await
-        .expect("task")
-        .expect("the insert goes in after the commit");
-    assert_eq!(
-        rows(&database.db).await,
-        [
-            row(1, "alice", "alice@example.com", None),
-            row(2, "Zed-2", "zed@example.com", None),
-        ],
-        "the row inserted after the commit was not read by the rewrite"
-    );
-    database.cleanup().await;
 }
 
 // --- Backends --------------------------------------------------------------------------------
 
 async fn contract(backend: Backend) {
-    non_canonical_rows_are_rewritten(backend).await;
-    offenders_are_all_listed_and_nothing_changes(backend).await;
-    a_product_migration_reports_every_row_to_the_operator(backend).await;
-    names_and_missing_schema_are_refused(backend).await;
+    rewrite::non_canonical_rows_are_rewritten(backend).await;
+    refusal::offenders_of_both_tables_are_listed_and_nothing_changes(backend).await;
+    refusal::a_pending_twin_is_refused_not_a_unique_failure(backend).await;
+    refusal::keys_and_missing_schema_are_refused(backend).await;
+    product::a_product_migration_reports_every_row_to_the_operator(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -765,13 +359,22 @@ async fn sqlite_canonical_columns() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_canonical_columns() {
     contract(Backend::Postgres).await;
-    writers_wait_for_the_rewrite(Backend::Postgres).await;
+    refusal::a_value_too_long_once_canonical_is_refused(Backend::Postgres).await;
+    product::writers_wait_for_the_rewrite(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_canonical_columns() {
     contract(Backend::MySql).await;
-    mysql_columns_it_cannot_rewrite_are_refused(Backend::MySql).await;
-    writers_wait_for_the_rewrite(Backend::MySql).await;
+    refusal::a_value_too_long_once_canonical_is_refused(Backend::MySql).await;
+    refusal::mysql_columns_it_cannot_rewrite_are_refused(Backend::MySql).await;
+    product::writers_wait_for_the_rewrite(Backend::MySql).await;
 }
+
+#[path = "canonicalize/product.rs"]
+mod product;
+#[path = "canonicalize/refusal.rs"]
+mod refusal;
+#[path = "canonicalize/rewrite.rs"]
+mod rewrite;
