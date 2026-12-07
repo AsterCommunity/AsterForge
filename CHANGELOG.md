@@ -58,7 +58,7 @@ cutover: stop old instances before the new one migrates. (#139)
   on SQLite, whose writer pool is one connection, it waits for the connection the
   transaction holds until the pool's acquire timeout fails it. Products that read before their
   transaction to avoid that (AsterDrive's CLI `config set` and `config import`)
-  read inside it.
+  should read inside it.
 - **Test support for products' mail and config tests (#377)** — a test-only
   `test-support` feature on `aster_forge_mail` and `aster_forge_config` (enable it
   in `[dev-dependencies]` only; `database-container-tests` implies it):

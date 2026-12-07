@@ -126,7 +126,7 @@ impl fmt::Display for MailSettingsProblem {
 /// [`MailDeliveryError::InvalidAddress`]. `Display` is fixed text; the mail library's reason,
 /// which never holds the address either, is this error's `source()`, so a logged chain keeps it
 /// while no type of that library is part of Forge's API.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct MailAddressParseError(AddressError);
 
 impl MailAddressParseError {

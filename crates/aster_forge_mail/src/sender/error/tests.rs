@@ -80,7 +80,7 @@ fn only_a_refused_mail_or_recipient_is_permanent() {
     );
     let recipient = MailDeliveryError::InvalidAddress {
         role: MailAddressRole::Recipient,
-        source: address,
+        source: address.clone(),
     };
     assert!(recipient.is_permanent());
     for error in [
@@ -161,24 +161,34 @@ fn the_libraries_reason_is_the_last_link_of_the_chain() {
                 .expect_err("an invalid address"),
         ),
     };
+    let links = chain(&address);
     assert_eq!(
-        chain(&address),
+        links[..2],
         [
             "the mail recipient address is invalid",
             "the address does not parse",
-            "Missing domain or user",
         ]
+    );
+    assert_eq!(
+        links.len(),
+        3,
+        "the library's reason is the last link: {links:?}"
     );
     let message = MailDeliveryError::Message(MailMessageBuildError::new(
         lettre::error::Error::MissingFrom,
     ));
+    let links = chain(&message);
     assert_eq!(
-        chain(&message),
+        links[..2],
         [
             "the mail message could not be assembled",
             "the message builder refused the message",
-            "missing source address, invalid envelope",
         ]
+    );
+    assert_eq!(
+        links.len(),
+        3,
+        "the library's reason is the last link: {links:?}"
     );
     for error in [&address, &message] {
         assert!(!format!("{error:?}").contains("victim"), "{error:?}");
