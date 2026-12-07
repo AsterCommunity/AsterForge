@@ -12,11 +12,11 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ## Installation
 
-This checkout targets `0.1.0-alpha.7`. Check crates.io for published availability.
+This checkout targets `0.1.0-beta.1`. Check crates.io for published availability.
 
 ```toml
 [dependencies]
-aster_forge_db = "=0.1.0-alpha.7"
+aster_forge_db = "=0.1.0-beta.1"
 ```
 
 ## Features
@@ -33,7 +33,7 @@ that the name is a string and leaves no runtime code:
 
 ```toml
 [dev-dependencies]
-aster_forge_db = { version = "=0.1.0-alpha.7", features = ["test-support"] }
+aster_forge_db = { version = "=0.1.0-beta.1", features = ["test-support"] }
 ```
 
 `test-support` (and `database-container-tests`, which implies it) is test-only.
@@ -77,9 +77,9 @@ panics. The scenario composes with `transaction::test_support::fail_commit`.
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_db)
-- [Rust API reference](https://docs.rs/aster_forge_db/0.1.0-alpha.7)
+- [Rust API reference](https://docs.rs/aster_forge_db/0.1.0-beta.1)
 
-This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 

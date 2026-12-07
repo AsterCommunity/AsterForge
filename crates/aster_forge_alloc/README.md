@@ -14,7 +14,7 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ```toml
 [dependencies]
-aster_forge_alloc = "=0.1.0-alpha.1"
+aster_forge_alloc = "=0.1.0-beta.1"
 ```
 
 ## Features
@@ -26,9 +26,9 @@ Available features: `jemalloc`, `jemalloc-stats`. Select features according to t
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_alloc)
-- [Rust API reference](https://docs.rs/aster_forge_alloc/0.1.0-alpha.1)
+- [Rust API reference](https://docs.rs/aster_forge_alloc/0.1.0-beta.1)
 
-This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 

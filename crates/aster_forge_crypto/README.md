@@ -26,14 +26,14 @@ No algorithms are enabled by default; lowercase `bytes_to_hex` and error classif
 - `master-key`: the validated `MasterKey`, its generation and HKDF-SHA256 subkeys (`derive_subkey`), including `sha256`; no AEAD.
 - `secret-envelope`: existing v1 AES-256-GCM/HKDF-SHA256 envelope and the purpose-bound `SecretSealer`, including `master-key`.
 
-Select only the algorithms your application needs. Algorithms, fixed vectors and persisted formats are unchanged. These features are planned for `0.1.0-alpha.2`, which is not yet published.
+Select only the algorithms your application needs. Algorithms, fixed vectors and persisted formats are unchanged.
 
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_crypto)
-- [Rust API reference](https://docs.rs/aster_forge_crypto/0.1.0-alpha.2)
+- [Rust API reference](https://docs.rs/aster_forge_crypto/0.1.0-beta.1)
 
-This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 

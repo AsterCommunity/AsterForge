@@ -35,13 +35,13 @@ Part of [AsterForge](https://github.com/AsterCommunity/AsterForge), the product-
 
 ## Installation
 
-The current alpha uses `time` for UTC RFC3339 millisecond timestamps. Applications
+The current beta uses `time` for UTC RFC3339 millisecond timestamps. Applications
 may still inject their timestamp callback. Out-of-range clocks report
 `<timestamp unavailable>` without panicking inside the hook.
 
 ```toml
 [dependencies]
-aster_forge_panic = "=0.1.0-alpha.3"
+aster_forge_panic = "=0.1.0-beta.1"
 ```
 
 ## Documentation
@@ -49,7 +49,7 @@ aster_forge_panic = "=0.1.0-alpha.3"
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_panic)
 - [API reference](https://docs.rs/aster_forge_panic)
 
-This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 
