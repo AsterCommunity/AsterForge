@@ -80,9 +80,10 @@ pub use db_writer::{
 pub use migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use store::{
-    AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome, AuditLogEntry,
-    AuditLogField, AuditLogFieldProblem, AuditLogFilter, AuditLogOrder, AuditLogQuery,
-    AuditLogSortKey, AuditLogStore, AuditLogStoreError, DOMAIN,
+    AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome,
+    AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogFilter,
+    AuditLogOrder, AuditLogPage, AuditLogQuery, AuditLogQueryError, AuditLogSortKey,
+    AuditLogSortValue, AuditLogStore, AuditLogStoreError, DOMAIN,
 };
 
 /// Stable component name used for process lifecycle audit records.

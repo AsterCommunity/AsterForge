@@ -26,14 +26,15 @@ pub(crate) mod digest;
 pub(crate) mod entity;
 mod entry;
 mod export;
+mod order;
 mod query;
 
 use digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
 use entity::{ActiveModel, Column, Entity, KeyColumn};
 pub use entry::{AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreateOutcome, AuditLogEntry};
 pub(crate) use export::ExportScan;
-pub use export::{AuditLogOrder, AuditLogSortKey};
-pub use query::{AuditLogFilter, AuditLogQuery};
+pub use order::{AuditLogCursor, AuditLogOrder, AuditLogSortKey, AuditLogSortValue};
+pub use query::{AuditLogFilter, AuditLogPage, AuditLogQuery, AuditLogQueryError};
 
 /// The audit domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.audit/<entry>`) and [`AuditLogStore`]'s `ForgeStore::DOMAIN`.

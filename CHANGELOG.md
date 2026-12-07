@@ -79,6 +79,33 @@ cutover: stop old instances before the new one migrates. (#139)
     AuditLogFilter` field: `AuditLogQuery { action: Some(a), ..q }` becomes
     `AuditLogQuery { filter: AuditLogFilter { action: Some(a),
     ..AuditLogFilter::default() }, ..q }`.
+- **Audit listing in any order, and a created-at range scan (breaking)** —
+  `aster_forge_audit::AuditLogStore::find_with_filters_cursor` pages in any
+  `AuditLogOrder` (the seven sort keys of the CSV export, either direction,
+  nullable keys `NULL` last, ties broken by `id`), still keyset-paged with the
+  limit clamped to `1..=200` and the total read in the page's snapshot. The
+  listing, the range scan and `export_csv` page through one keyset query.
+  - **Breaking:** `AuditLogQuery` gains `order: AuditLogOrder` (the default is
+    the former newest-first order) and its `cursor` becomes
+    `Option<&AuditLogCursor>`; the method returns `AuditLogPage { items,
+    total, next_cursor }` (`has_more()`) instead of
+    `aster_forge_api::CursorSlice`, and fails with `AuditLogQueryError`
+    (`CursorOrderMismatch { cursor, query }`, `Database(DbError)`) instead of
+    `AuditLogStoreError`.
+  - `AuditLogCursor { direction, value: AuditLogSortValue, id }` is a position
+    in one order (`order()`): the store returns the next page's, a product
+    encodes its fields for the client and rebuilds it from them; a cursor sent
+    with another order is refused before the database is read.
+  - `find_created_between(start, end, after, limit)` returns the entries
+    created in `[start, end)` oldest first by `(created_at, id)`, after the
+    last entry of the previous page, at most `limit` (clamped to `1..=1000`);
+    an empty page ends the scan. It counts nothing and opens no snapshot, for
+    aggregating a time range in bounded memory.
+  - Migration: `AuditLogQuery { filter, limit, cursor: Some((created_at, id)) }`
+    becomes `AuditLogQuery { filter, order: AuditLogOrder::default(), limit,
+    cursor: Some(&AuditLogCursor { direction: SortOrder::Desc, value:
+    AuditLogSortValue::CreatedAt(created_at), id }) }`; read `page.has_more()`
+    and `page.next_cursor`.
 - **Formula-safe CSV records (#143)** — `aster_forge_utils::csv::write_record`
   appends one RFC 4180 record (CRLF-terminated) of `CsvCell`s (`Empty`,
   `Text`, `Integer`). Every text cell is neutralized against spreadsheet

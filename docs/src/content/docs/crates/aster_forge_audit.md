@@ -214,7 +214,8 @@ aster_forge_db::transaction::with_transaction(&db, async |txn| {
 | `count_created_between_with_actions` | 同上，限定 action；action 列表为空返回 0。 |
 | `count_distinct_users_created_between_with_actions` | 统计正数 user id 的去重数（系统事件 `0` 不计）。 |
 | `delete_before(cutoff)` | 删除 `created_at < cutoff` 的行，返回删除数。 |
-| `find_with_filters_cursor(AuditLogQuery { filter, limit, cursor })` | 按 `(created_at, id)` 倒序 cursor 分页，`filter` 是与 CSV 导出共用的 `AuditLogFilter`，`limit` 限制在 `1..=200`，返回 `aster_forge_api::CursorSlice<AuditLogEntry>`。 |
+| `find_with_filters_cursor(AuditLogQuery { filter, order, limit, cursor })` | 按 `order`（`AuditLogOrder`，与 CSV 导出相同的七个排序 key、两个方向，默认 `CreatedAt` 倒序）keyset 分页，`filter` 是与 CSV 导出共用的 `AuditLogFilter`，`limit` 限制在 `1..=200`，返回 `AuditLogPage { items, total, next_cursor }`（`has_more()`）；错误是 `AuditLogQueryError`。 |
+| `find_created_between(start, end, after, limit)` | 按 `(created_at, id)` 正序扫描 `[start, end)` 内的行，从 `after`（上一页的最后一条，第一页传 `None`）之后开始，至多 `limit` 条（限制在 `1..=1000`），空页表示结束。用于有界内存地聚合一个时间段：不计数、不开快照。 |
 | `export_csv(filter, order, layout, product)` | 流式 CSV 导出，见下文“CSV 导出”。 |
 
 幂等 key（`aster_forge_utils::idempotency_key::IdempotencyKey`，必填）标识一次审计事件：在第一次尝试前为这个事件生成一次（产品已有的事件 id，或随事件生成并保存的 UUID），该事件的每次重试都复用它，不要每次尝试重新生成。`<action>:<request id>` 只在一个请求对每个 action 至多记一条审计时才可用，而且只覆盖同一请求内的重试（客户端重试是新请求、新的 request id）；`legacy:` 前缀留给导入的旧行。key 按字节比较（`ddl::binary_key`），大小写不同就是不同的 key。请求摘要（`request_digest`）是 SHA-256，输入是带版本的标签 `com.astercosm.forge.audit/log-request/v1` 和除 `created_at` 以外的全部内容字段（字符串带长度前缀，可选值带存在字节），所以晚些时候重建的重试（新的 `created_at`）仍是同一条；编码由测试固定，改它需要新的版本标签和存量摘要的迁移。
@@ -229,7 +230,16 @@ aster_forge_db::transaction::with_transaction(&db, async |txn| {
 字段上限（字节）：`action`、`entity_type` 64，`entity_name` 255，`ip_address` 128，`user_agent` 512，`details` 65,535。`details` 列在 MySQL 上是 `TEXT`，最多 65,535 字节；这个上限在 Rust 里对三个后端统一校验，所以三个后端接受的记录相同，MySQL 也不会在非严格 `sql_mode` 下悄悄截断。
 - `Database(DbError)`：数据库操作失败。`Display` 固定为 “the audit log database operation failed”，不带驱动文本（驱动错误可能带出行里的值）；`DbError` 在变体里，也是 `source()`，保留驱动分类（可重试、提交结果未知、唯一约束、锁超时等）；驱动错误在它的 `DriverError` 里，`Debug` 和整条链都不打印驱动文本（#305）。
 
-`find_with_filters_cursor` 在一个只读快照（`aster_forge_db::transaction::with_read_snapshot`）里先数总数、再取这一页，所以 `total`、`items` 和 `has_more` 来自同一个提交状态：`total` 数的是这个快照里所有匹配的行（不只是当前页），`items` 是同一快照里的这一页，`has_more` 与两者一致。并发写入只会在下一次查询的快照里出现。
+`find_with_filters_cursor` 在一个只读快照（`aster_forge_db::transaction::with_read_snapshot`）里先数总数、再取这一页，所以 `total`、`items` 和 `has_more` 来自同一个提交状态：`total` 数的是这个快照里所有匹配的行（不只是当前页），`items` 是同一快照里的这一页，`next_cursor`（`has_more()`）与两者一致。并发写入只会在下一次查询的快照里出现。
+
+### 有序分页与范围扫描
+
+列表、范围扫描和 CSV 导出共用一条 keyset 查询：排序是全序（排序 key，再按 `id` 同方向），可空的 `EntityName`、`IpAddress` 两个方向都把 `NULL` 排在最后，每页严格从游标之后继续，不用 `OFFSET`。
+
+- **游标。** `AuditLogCursor { direction, value: AuditLogSortValue, id }` 是某一个排序里的位置：`value` 的变体就是排序 key（`Id` 不带值，`CreatedAt(DateTime)`、`UserId(i64)`、`Action(String)`、`EntityType(String)`、`EntityName(Option<String>)`、`IpAddress(Option<String>)`），`order()` 给出它所属的 `AuditLogOrder`。store 返回下一页的游标；产品把这三个字段编码给客户端，客户端带回来时再用它们构造游标。
+- **游标与排序绑定。** 游标只在自己的排序里有效：查询的 `order` 与 `cursor.order()` 不同（客户端换了排序却沿用旧游标）时，在读库之前返回 `AuditLogQueryError::CursorOrderMismatch { cursor, query }`，产品按 400 处理；数据库错误是 `AuditLogQueryError::Database(DbError)`。`Display` 是固定文本。
+- **跨页一致性。** 每页在自己的快照里读当页和总数；页与页之间按 keyset 继续，所以一行不会列出两次，第一页之前已提交且之后没被删除的行恰好列出一次；两页之间新提交的行只有排在游标之后时才出现。范围扫描同理：扫描开始前已提交且未删除的行恰好返回一次，扫描期间提交的行只有排在已返回的最后一条之后时才会返回。
+- **范围扫描。** `find_created_between` 返回完整的 `AuditLogEntry`，不另设投影类型：一行的 details 至多 64 KiB，一页的内存由 `limit` 封顶（Drive 的概览每页 1000 条）。它不复用列表接口，因为列表每页都要在快照里数一次总数，按页聚合整个时间段会把计数重复 N 次，而且列表的 `before` 是闭区间，聚合要的是 `[start, end)`。
 
 ### CSV 导出
 
@@ -269,7 +279,7 @@ let body = futures::stream::try_unfold(export, |mut export| async move {
 - **脱敏。** Forge 列按存储的值导出，只做公式中和：它们是产品记录的元数据，导出审计日志本来就是为了看它们。幂等 key 和请求摘要从不导出。details 不是 Forge 列：它的 schema 和哪些 key 是秘密属于产品，要导出 details 的产品自己提供这一列并在里面脱敏（Drive 按 key 名删除敏感字段，Yggdrasil 在写入时就把敏感配置值写成 `***REDACTED***`）。entity name 里可能有秘密的产品（Drive 的 share）同样用产品列替换。
 - **单元格编码。** 文本单元格一律中和：首字符是 `=`、`+`、`-`、`@`、Tab、CR、LF 或全角 `＝＋－＠`（OWASP CSV Injection 的列表），或者这些字符前面只有空白时，加前缀 `'`；整数不中和（`-5` 是数据）。含 `,`、`"`、CR、LF 的字段按 RFC 4180 加引号、`"` 双写；保证针对按逗号分隔解析的读取方，按 `;` 分列的区域设置的局限见 `aster_forge_utils` 文档的 csv 一节。记录以 CRLF 结尾；只有一个空字段的记录写成 `""`。编码固定 UTF-8，是否带 BOM 由产品在 `AuditCsvLayout::new(ByteOrderMark)` 里选（Excel 打开不带 BOM 的 UTF-8 CSV 会按本地代码页显示中文；带 BOM 时有些程序化读取方会把它算进第一个表头）。
 - **流式与内存。** `next_chunk` 依次返回 BOM 和表头、每页一块（每页至多 `AUDIT_CSV_BATCH_SIZE` = 500 行）、最后 `None`；没有匹配的导出只有表头。导出在两页之间只保留最后一行作为 keyset 游标，内存不随行数增长。它是普通的 async 拉取，crate 里没有 stream 或 HTTP 类型。`next_chunk` 在返回之前被取消（例如产品给它加了超时）时导出不前进，下一次调用重读同一页；出错后导出结束，再调返回 `None`；客户端断开时直接丢弃导出即可（不持有事务，DEBUG 日志记录写了多少行）。
-- **排序。** `AuditLogOrder` 的 `key` 是 `Id`、`CreatedAt`、`UserId`、`Action`、`EntityType`、`EntityName`、`IpAddress` 之一，后面总跟 `id` 同方向，排序是全序；`EntityName`、`IpAddress` 两个可空 key 的 `NULL` 两个方向都排在最后。默认（`CreatedAt` 倒序）与 `find_with_filters_cursor` 的顺序一致。
+- **排序。** `AuditLogOrder` 的 `key` 是 `Id`、`CreatedAt`、`UserId`、`Action`、`EntityType`、`EntityName`、`IpAddress` 之一，后面总跟 `id` 同方向，排序是全序；`EntityName`、`IpAddress` 两个可空 key 的 `NULL` 两个方向都排在最后。默认（`CreatedAt` 倒序）与 `find_with_filters_cursor` 的默认顺序一致；导出与列表走同一条 keyset 查询（见上文“有序分页与范围扫描”）。
 - **快照与一致性。** `export_csv` 在一个只读快照里读出匹配行的最大 id 和总数（`total()`，是预检数：产品用它在发送任何字节前检查自己的行数上限，实际写出的行数可能因下面的并发变化与它不同）。之后每页在自己的查询里读 id 不超过这个上界的行，页与页之间不持有事务：一个慢的或卡住的客户端不能因此长时间占住连接池里的连接（SQLite 的写连接池只有一个连接）和数据库最老的快照。代价是两种并发变化会让 `rows_written()` 与 `total()` 不同：id 在快照前分配、事务在快照后才提交的行，只有排在已导出的行之后时才会被导出（总数里没有它），已经越过它的位置时不会导出；导出期间被删除（保留期清理）的行不会被导出。其余匹配的行都恰好导出一次。#165 曾把整个导出放进一个读快照来让总数精确，这里有意不这样做。
 - **错误。** `AuditCsvExportError<E>`：`NoColumns`（布局没有列，读库之前拒绝）、`Store(AuditLogStoreError)`、`Product(E)`（产品的 `load_batch` 失败）。`Display` 是固定文本，原因在 `source()`。
 
@@ -432,7 +442,10 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 
 | 旧形态 | 新接入方式 |
 | --- | --- |
-| `AuditLogQuery { user_id, action, entity_type, entity_id, after, before, limit, cursor }` | `AuditLogQuery { filter: AuditLogFilter { user_id, action, entity_type, entity_id, after, before }, limit, cursor }`；同一个 `AuditLogFilter` 也是 `export_csv` 的过滤条件 |
+| `AuditLogQuery { user_id, action, entity_type, entity_id, after, before, limit, cursor }` | `AuditLogQuery { filter: AuditLogFilter { user_id, action, entity_type, entity_id, after, before }, order: AuditLogOrder::default(), limit, cursor }`（`cursor` 按下一行改成 `AuditLogCursor`）；同一个 `AuditLogFilter` 也是 `export_csv` 的过滤条件 |
+| `AuditLogQuery { filter, limit, cursor: Some((created_at, id)) }`，返回 `CursorSlice<AuditLogEntry>` | `AuditLogQuery { filter, order: AuditLogOrder::default(), limit, cursor: Some(&AuditLogCursor { direction: SortOrder::Desc, value: AuditLogSortValue::CreatedAt(created_at), id }) }`，返回 `AuditLogPage`（`items`、`total`、`next_cursor`、`has_more()`），错误是 `AuditLogQueryError` |
+| Drive 的 offset 分页 `find_with_filters` | 改成游标分页：`AdminAuditLogSortBy` 一一映射到 `AuditLogSortKey`，`order: AuditLogOrder { key, direction }`，翻页用 `next_cursor` |
+| Drive 的 `find_action_page_in_range(start, end, after, limit)` | `find_created_between(start, end, last.as_ref(), limit)`，`last` 是上一页的最后一条 `AuditLogEntry`，空页结束；batch_delete 的 details 从 `entry.details` 读 |
 | 产品自己的 CSV 导出（Drive `services/ops/audit/export.rs` 的分页、快照、`csv` crate 和 `neutralize_csv_formula`） | `AuditLogStore::export_csv`，产品列实现 `AuditCsvProductColumns`；其他 CSV（例如 Drive 的 workspace activity 导出）直接用 `aster_forge_utils::csv::write_record` |
 
 ## 产品边界
@@ -451,10 +464,10 @@ Forge 侧承接：
 - `server_shutdown` hook 与 manager flush 的顺序。
 - 调用方持有的 `AuditWriter`、显式生命周期、默认 buffering policy 和分类失败恢复边界。
 - `aster_forge_audit_logs` 表：entity、`AuditLogStore`、迁移条目、旧表导入。
-- 通用 cursor query、count、distinct user count、delete 和写入。
+- 任意排序的 cursor 列表、按创建时间的范围扫描、count、distinct user count、delete 和写入。
 - 审计日志的 CSV 导出：过滤、排序、快照边界和分页，单元格编码，Forge 列的值格式。
 
-测试覆盖：表由本 crate 的迁移经 `run_product_migrations` 建出（不用 `create_table_from_entity`），在 SQLite、PostgreSQL、MySQL 上验证启动契约（extend 后可 connect、未 extend 时缺表、删列后缺列、重复 extend、未知历史）、schema 与 entity 一致、facade 往返和各操作的边界、`create_in` 的返回值等于重新读取的行（含 1970、2000 年前和范围两端的亚微秒时间）、幂等写入（同一请求两次只有一行且重建的 `created_at` 不影响、逐字段的不同内容冲突且不写入、大小写不同的 key 各自成行、在 insert 之后被取消的原子创建（暂停点 `audit_log_create.after_insert`）随事务回滚、重试只写一行、更早快照里的事务内重试、八个并发创建只有一个 `Created`、批次重试不新增行、部分重叠只补缺的条目、批内重复 key、冲突批次整批回滚（在借来的 `TransactionRef` 产品事务里由产品回滚，批内重复 key 不写入）、并发批次各条只存一次、超过所有后端绑定参数上限的 6,000 条批次在 store 连接上分块写入、在产品事务里写入且重放不新增、中途失败的块之前的块保持已提交且 `unconfirmed` 正好是剩下的请求）、旧表导入（派生的 `legacy:<id>` key 和摘要、key 已被产品行占用时拒绝且旧表不加列）、CSV 导出（0、1、500、501 和超过两页的行数下每页至多 500 行并逐页交给产品、与列表相同的过滤结果、七个排序 key 两个方向跨页的顺序、快照之后提交的行不导出且导出中删除的行被跳过、上界和总数来自同一个快照（暂停点 `audit_log_export.after_max_id`）、PostgreSQL / MySQL 上晚提交的较小 id 会被导出、产品列与 Forge 列交错并同样中和、产品失败的传播、BOM、空结果只有表头、只记计数的 DEBUG 日志）；writer 侧覆盖用 key 重新写入的记录只存一次、超过 SQLite 绑定参数上限的 6,000 条 chunk 在一个事务里分多条语句写入、key 被占用的批次以 Permanent 冲突失败、构造无后台工作、startup 边界、threshold/delayed/manual flush、overflow 和在途容量、批次原子失败、原始错误、未知提交不重放、取消、drain timeout、并发 producer/stop、observer 隔离及数据库关闭顺序。
+测试覆盖：表由本 crate 的迁移经 `run_product_migrations` 建出（不用 `create_table_from_entity`），在 SQLite、PostgreSQL、MySQL 上验证启动契约（extend 后可 connect、未 extend 时缺表、删列后缺列、重复 extend、未知历史）、schema 与 entity 一致、facade 往返和各操作的边界、`create_in` 的返回值等于重新读取的行（含 1970、2000 年前和范围两端的亚微秒时间）、幂等写入（同一请求两次只有一行且重建的 `created_at` 不影响、逐字段的不同内容冲突且不写入、大小写不同的 key 各自成行、在 insert 之后被取消的原子创建（暂停点 `audit_log_create.after_insert`）随事务回滚、重试只写一行、更早快照里的事务内重试、八个并发创建只有一个 `Created`、批次重试不新增行、部分重叠只补缺的条目、批内重复 key、冲突批次整批回滚（在借来的 `TransactionRef` 产品事务里由产品回滚，批内重复 key 不写入）、并发批次各条只存一次、超过所有后端绑定参数上限的 6,000 条批次在 store 连接上分块写入、在产品事务里写入且重放不新增、中途失败的块之前的块保持已提交且 `unconfirmed` 正好是剩下的请求）、有序分页（七个排序 key 两个方向、每页 7 行跨越并列值和末尾 `NULL` 的翻页、过滤与排序组合、产品按字段重建的游标、换了排序的游标被拒绝）、范围扫描（`start` 处的行包含、`end` 处的行不包含、并列时间戳之间翻页、空区间、`limit` 限制在 `1..=1000`）、旧表导入（派生的 `legacy:<id>` key 和摘要、key 已被产品行占用时拒绝且旧表不加列）、CSV 导出（0、1、500、501 和超过两页的行数下每页至多 500 行并逐页交给产品、与列表相同的过滤结果、七个排序 key 两个方向跨页的顺序、快照之后提交的行不导出且导出中删除的行被跳过、上界和总数来自同一个快照（暂停点 `audit_log_export.after_max_id`）、PostgreSQL / MySQL 上晚提交的较小 id 会被导出、产品列与 Forge 列交错并同样中和、产品失败的传播、BOM、空结果只有表头、只记计数的 DEBUG 日志）；writer 侧覆盖用 key 重新写入的记录只存一次、超过 SQLite 绑定参数上限的 6,000 条 chunk 在一个事务里分多条语句写入、key 被占用的批次以 Permanent 冲突失败、构造无后台工作、startup 边界、threshold/delayed/manual flush、overflow 和在途容量、批次原子失败、原始错误、未知提交不重放、取消、drain timeout、并发 producer/stop、observer 隔离及数据库关闭顺序。
 
 运行 `cargo test -p aster_forge_audit`、`cargo test -p aster_forge_audit --features migrations`（SQLite）、
 `cargo test -p aster_forge_audit --all-features`（含 Docker PostgreSQL / MySQL 测试与 doctest）、

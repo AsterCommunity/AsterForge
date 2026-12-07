@@ -12,6 +12,9 @@
 //! - **Idempotent creates** (#232): a retry with the same key and content finds the stored row,
 //!   alone, in a batch, after a lost response and concurrently; a different content conflicts
 //!   and writes nothing.
+//! - **Ordered pages**: the cursor listing in every sort key and direction across page ends on
+//!   ties and `NULL`s, a cursor refused under another order, and the created-at range scan's
+//!   half-open bounds and limit.
 //! - **CSV export** (#143): bounded chunks, the listing's filters, every order across pages, the
 //!   snapshot bound, product columns, the byte order mark and an empty result.
 //! - **Adoption**: the legacy `audit_logs` table imported by `legacy::import()`, with derived
@@ -34,9 +37,9 @@ fn backend_is_postgres(db: &DatabaseConnection) -> bool {
 mod common;
 
 use aster_forge_audit::{
-    AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome, AuditLogEntry,
-    AuditLogField, AuditLogFieldProblem, AuditLogFilter, AuditLogQuery, AuditLogStore,
-    AuditLogStoreError, DOMAIN, legacy, migrations,
+    AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome,
+    AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogFilter,
+    AuditLogOrder, AuditLogQuery, AuditLogStore, AuditLogStoreError, DOMAIN, legacy, migrations,
 };
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
@@ -122,9 +125,57 @@ fn long(prefix: &str, length: usize) -> String {
 fn query(limit: u64) -> AuditLogQuery<'static> {
     AuditLogQuery {
         filter: AuditLogFilter::default(),
+        order: AuditLogOrder::default(),
         limit,
         cursor: None,
     }
+}
+
+/// Every row the cursor listing returns for `filter` in `order`, page by page through
+/// `next_cursor`: each page holds at most `limit` rows, has a cursor exactly when another page
+/// follows, and reports the same total.
+async fn list_all(
+    store: &AuditLogStore,
+    filter: AuditLogFilter<'_>,
+    order: AuditLogOrder,
+    limit: u64,
+) -> Vec<AuditLogEntry> {
+    let mut entries = Vec::new();
+    let mut cursor: Option<AuditLogCursor> = None;
+    let mut total = None;
+    for _ in 0..=10_000 {
+        let page = store
+            .find_with_filters_cursor(AuditLogQuery {
+                filter,
+                order,
+                limit,
+                cursor: cursor.as_ref(),
+            })
+            .await
+            .expect("list");
+        assert!(
+            <u64 as TryFrom<usize>>::try_from(page.items.len()).expect("small") <= limit,
+            "{order:?}"
+        );
+        assert_eq!(*total.get_or_insert(page.total), page.total, "{order:?}");
+        entries.extend(page.items.iter().cloned());
+        assert!(
+            <u64 as TryFrom<usize>>::try_from(entries.len()).expect("small") <= page.total,
+            "{order:?}: more rows listed than match"
+        );
+        let Some(next) = page.next_cursor else {
+            assert_eq!(
+                <u64 as TryFrom<usize>>::try_from(entries.len()).expect("small"),
+                page.total,
+                "{order:?}: the last page completes the total"
+            );
+            return entries;
+        };
+        assert_eq!(next.order(), order, "the cursor is a position in the order");
+        assert_eq!(next.id, page.items.last().expect("a full page").id);
+        cursor = Some(next);
+    }
+    panic!("{order:?}: the listing never ended")
 }
 
 /// The first `limit` rows of `action`, newest first.
@@ -204,6 +255,11 @@ async fn contract(backend: Backend) {
     facade_round_trip(backend).await;
     counts_and_deletes_at_their_bounds(backend).await;
     cursor_pages_filter_and_clamp(backend).await;
+    cursor_pages_follow_every_order(backend).await;
+    a_rebuilt_cursor_continues_the_order(backend).await;
+    a_cursor_from_another_order_is_refused(backend).await;
+    the_range_scan_is_half_open_and_ordered(backend).await;
+    the_range_scan_limit_is_bounded(backend).await;
     invalid_requests_write_nothing(backend).await;
     writes_follow_the_product_transaction(backend).await;
     the_same_request_twice_is_one_row(backend).await;
@@ -318,6 +374,8 @@ mod facade;
 mod idempotency;
 #[path = "audit_table/limits.rs"]
 mod limits;
+#[path = "audit_table/pages.rs"]
+mod pages;
 #[path = "audit_table/startup.rs"]
 mod startup;
 
@@ -356,6 +414,11 @@ use limits::{
     a_nul_in_any_string_is_refused_on_every_backend, created_at_is_limited_on_every_backend,
     details_are_limited_on_every_backend, driver_errors_keep_their_classification,
     returned_entries_equal_a_fresh_read, the_total_and_the_page_share_one_snapshot,
+};
+use pages::{
+    a_cursor_from_another_order_is_refused, a_rebuilt_cursor_continues_the_order,
+    cursor_pages_follow_every_order, the_range_scan_is_half_open_and_ordered,
+    the_range_scan_limit_is_bounded,
 };
 use startup::{
     a_dropped_column_fails_startup_with_that_column, extending_audit_twice_is_refused,

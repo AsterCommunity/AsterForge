@@ -1,14 +1,29 @@
-//! The reads: counts over a time range, and the cursor query.
+//! The reads: counts over a time range, the cursor listing in any order, and the created-at
+//! range scan.
 
-use aster_forge_api::CursorSlice;
+use aster_forge_api::SortOrder;
+use aster_forge_db::DbError;
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect, sea_query::Expr,
+    ColumnTrait, Condition, EntityTrait, ExprTrait, PaginatorTrait, QueryFilter, QuerySelect,
+    sea_query::Expr,
 };
 
 use super::entity::{Column, Entity};
-use super::{AuditLogEntry, AuditLogStore, Result, database};
+use super::order::keyset;
+use super::{
+    AuditLogCursor, AuditLogEntry, AuditLogOrder, AuditLogSortKey, AuditLogStore, Result, database,
+};
+
+/// The largest page [`AuditLogStore::find_with_filters_cursor`] returns.
+const LIST_LIMIT_MAX: u64 = 200;
+/// The largest page [`AuditLogStore::find_created_between`] returns.
+const SCAN_LIMIT_MAX: u64 = 1000;
+/// The range scan's order: oldest first.
+const CREATED_AT_ASC: AuditLogOrder = AuditLogOrder {
+    key: AuditLogSortKey::CreatedAt,
+    direction: SortOrder::Asc,
+};
 
 /// The filters products apply to audit logs, shared by [`AuditLogQuery`] (the cursor listing)
 /// and [`AuditLogStore::export_csv`](super::AuditLogStore::export_csv). Every filter that is set
@@ -55,15 +70,66 @@ impl AuditLogFilter<'_> {
     }
 }
 
-/// Product-neutral cursor query for audit logs sorted by `(created_at, id)` descending.
+/// One page of [`AuditLogStore::find_with_filters_cursor`] in any [`AuditLogOrder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditLogQuery<'a> {
     /// The rows to list.
     pub filter: AuditLogFilter<'a>,
+    /// The order of the rows; the default is newest first.
+    pub order: AuditLogOrder,
     /// Requested page size. Clamped to `1..=200`.
     pub limit: u64,
-    /// Cursor from the previous page, encoded as `(created_at, id)`.
-    pub cursor: Option<(DateTime<Utc>, i64)>,
+    /// Where the page starts: `None` for the first page, else the previous page's
+    /// [`AuditLogPage::next_cursor`], which must be a position in `order`.
+    pub cursor: Option<&'a AuditLogCursor>,
+}
+
+/// A page of the cursor listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuditLogPage {
+    /// The page's rows, in the query's order.
+    pub items: Vec<AuditLogEntry>,
+    /// Every row matching the filters, read in the same snapshot as `items`; the cursor does not
+    /// change it.
+    pub total: u64,
+    /// Where the next page starts; `None` on the last page.
+    pub next_cursor: Option<AuditLogCursor>,
+}
+
+impl AuditLogPage {
+    /// Whether another page follows.
+    #[must_use]
+    pub const fn has_more(&self) -> bool {
+        self.next_cursor.is_some()
+    }
+}
+
+/// Why [`AuditLogStore::find_with_filters_cursor`] failed.
+///
+/// `Display` is fixed text; [`Self::Database`] keeps the `DbError` as its `source()`.
+#[derive(Debug, thiserror::Error)]
+pub enum AuditLogQueryError {
+    /// The cursor is a position in another order than the query's (a client that changed the
+    /// sort but kept its cursor). Refused before the database is read; a product answers it as
+    /// a bad request.
+    #[error("the audit log cursor belongs to a different order than the query")]
+    CursorOrderMismatch {
+        /// The order the cursor was made in.
+        cursor: AuditLogOrder,
+        /// The order the query asked for.
+        query: AuditLogOrder,
+    },
+    /// A database operation failed. The `DbError` (its `source()`) carries Forge's
+    /// classification.
+    #[error("the audit log query failed")]
+    Database(#[from] DbError),
+}
+
+/// `created_at` in `[start, end)`.
+fn created_between(start: DateTime<Utc>, end: DateTime<Utc>) -> Condition {
+    Condition::all()
+        .add(Column::CreatedAt.gte(start))
+        .add(Column::CreatedAt.lt(end))
 }
 
 impl AuditLogStore {
@@ -78,8 +144,7 @@ impl AuditLogStore {
         end: DateTime<Utc>,
     ) -> Result<u64> {
         Entity::find()
-            .filter(Column::CreatedAt.gte(start))
-            .filter(Column::CreatedAt.lt(end))
+            .filter(created_between(start, end))
             .count(&self.db)
             .await
             .map_err(database)
@@ -100,8 +165,7 @@ impl AuditLogStore {
             return Ok(0);
         }
         Entity::find()
-            .filter(Column::CreatedAt.gte(start))
-            .filter(Column::CreatedAt.lt(end))
+            .filter(created_between(start, end))
             .filter(Column::Action.is_in(actions.iter().copied()))
             .count(&self.db)
             .await
@@ -128,8 +192,7 @@ impl AuditLogStore {
                 Expr::col(Column::UserId).count_distinct(),
                 "distinct_user_count",
             )
-            .filter(Column::CreatedAt.gte(start))
-            .filter(Column::CreatedAt.lt(end))
+            .filter(created_between(start, end))
             .filter(Column::Action.is_in(actions.iter().copied()))
             .filter(Column::UserId.gt(0))
             .into_tuple::<i64>()
@@ -142,49 +205,92 @@ impl AuditLogStore {
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
-    /// Finds audit logs with shared cursor filtering, newest first.
+    /// One page of the audit logs matching `query.filter`, in `query.order`, continuing after
+    /// `query.cursor`.
     ///
     /// The total and the page are read in one read-only snapshot
     /// (`aster_forge_db::transaction::with_read_snapshot`), so they describe the same committed
-    /// state: a row written concurrently is in both or in neither.
+    /// state: a row written concurrently is in both or in neither. Across pages the listing is
+    /// keyset-paged: each page reads the rows committed when it runs, strictly after the
+    /// cursor, so no row is listed twice, and every row committed before the first page and not
+    /// deleted since is listed once. A row committed between pages appears only when it sorts
+    /// after the cursor.
+    ///
+    /// # Errors
+    ///
+    /// [`AuditLogQueryError::CursorOrderMismatch`] when the cursor is a position in another
+    /// order, and [`AuditLogQueryError::Database`] when the database operation fails.
+    pub async fn find_with_filters_cursor(
+        &self,
+        query: AuditLogQuery<'_>,
+    ) -> std::result::Result<AuditLogPage, AuditLogQueryError> {
+        if let Some(cursor) = query.cursor
+            && cursor.order() != query.order
+        {
+            return Err(AuditLogQueryError::CursorOrderMismatch {
+                cursor: cursor.order(),
+                query: query.order,
+            });
+        }
+        let condition = query.filter.condition();
+        let limit = query.limit.clamp(1, LIST_LIMIT_MAX);
+        let count = Entity::find().filter(condition.clone());
+        let page = keyset(condition, query.order, query.cursor).limit(limit.saturating_add(1));
+
+        aster_forge_db::transaction::with_read_snapshot(&self.db, async |snapshot| {
+            let total = count.count(snapshot).await.map_err(DbError::from)?;
+            // Test hook: a write committed here must not reach the page read below.
+            aster_forge_db::pause_point!("audit_log_cursor.after_count");
+            let mut items: Vec<AuditLogEntry> = page
+                .all(snapshot)
+                .await
+                .map_err(DbError::from)?
+                .into_iter()
+                .map(AuditLogEntry::from)
+                .collect();
+            let has_more = u64::try_from(items.len()).unwrap_or(u64::MAX) > limit;
+            items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+            let next_cursor = items
+                .last()
+                .filter(|_| has_more)
+                .map(|last| AuditLogCursor::at(query.order, last));
+            Ok(AuditLogPage {
+                items,
+                total,
+                next_cursor,
+            })
+        })
+        .await
+    }
+
+    /// The rows created in `[start, end)` after `after`, oldest first by `(created_at, id)`: at
+    /// most `limit` of them, clamped to `1..=1000`. Pass the last entry of the previous page as
+    /// `after` (`None` for the first); an empty page ends the scan.
+    ///
+    /// This is the scan for aggregating a time range in bounded memory. Unlike
+    /// [`Self::find_with_filters_cursor`] it counts nothing and opens no snapshot: each page is
+    /// one keyset query reading the rows committed when it runs. No row is returned twice, and
+    /// every row in the range committed before the scan began and not deleted since is returned
+    /// once; a row committed during the scan is returned only when it sorts after the last entry
+    /// already returned. Entries are returned whole: a row holds
+    /// at most 64 KiB of details, so a page's memory is bounded by `limit`.
     ///
     /// # Errors
     ///
     /// Returns an error when the database operation fails.
-    pub async fn find_with_filters_cursor(
+    pub async fn find_created_between(
         &self,
-        query: AuditLogQuery<'_>,
-    ) -> Result<CursorSlice<AuditLogEntry>> {
-        let mut statement = Entity::find().filter(query.filter.condition());
-        let limit = query.limit.clamp(1, 200);
-        let count = statement.clone();
-        if let Some((created_at, id)) = query.cursor {
-            statement = statement.filter(
-                Condition::any().add(Column::CreatedAt.lt(created_at)).add(
-                    Condition::all()
-                        .add(Column::CreatedAt.eq(created_at))
-                        .add(Column::Id.lt(id)),
-                ),
-            );
-        }
-        let page = statement
-            .order_by_desc(Column::CreatedAt)
-            .order_by_desc(Column::Id)
-            .limit(limit.saturating_add(1));
-
-        aster_forge_db::transaction::with_read_snapshot(&self.db, async |snapshot| {
-            let total = count.count(snapshot).await.map_err(database)?;
-            // Test hook: a write committed here must not reach the page read below.
-            aster_forge_db::pause_point!("audit_log_cursor.after_count");
-            let items = page
-                .all(snapshot)
-                .await
-                .map_err(database)?
-                .into_iter()
-                .map(AuditLogEntry::from)
-                .collect();
-            Ok(CursorSlice::from_overfetch(items, total, limit))
-        })
-        .await
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        after: Option<&AuditLogEntry>,
+        limit: u64,
+    ) -> Result<Vec<AuditLogEntry>> {
+        let cursor = after.map(|entry| AuditLogCursor::at(CREATED_AT_ASC, entry));
+        let rows = keyset(created_between(start, end), CREATED_AT_ASC, cursor.as_ref())
+            .limit(limit.clamp(1, SCAN_LIMIT_MAX))
+            .all(&self.db)
+            .await
+            .map_err(database)?;
+        Ok(rows.into_iter().map(AuditLogEntry::from).collect())
     }
 }
