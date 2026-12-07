@@ -6,7 +6,7 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_runtime::*;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use std::sync::Arc;
@@ -28,13 +28,11 @@ fn request(id: i64) -> AuditLogCreate {
         details: None,
         ip_address: None,
         user_agent: None,
-        created_at: product_time(),
     }
 }
-/// The time the product's clock reads when these tests build a request: fixed, so a test pins the
-/// `created_at` it writes.
-fn product_time() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
+/// `seconds` after 1_800_000_000: a time a test's store clock reads.
+fn time(seconds: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp(1_800_000_000 + seconds, 0).expect("a valid time")
 }
 
 fn deadline() -> Instant {
@@ -183,11 +181,9 @@ async fn records_written_again_are_stored_once() {
     }
     writer.flush(deadline()).await.unwrap();
     assert_eq!(count(&db).await, 2);
-    // The replay, rebuilt later, plus a new record and a repeat inside the same batch.
+    // The replay, recorded again later, plus a new record and a repeat inside the same batch.
     for record in &records {
-        let mut replay = record.clone();
-        replay.created_at = product_time() + TimeDelta::seconds(5);
-        writer.record(replay).await.unwrap();
+        writer.record(record.clone()).await.unwrap();
     }
     let new = request(3);
     writer.record(new.clone()).await.unwrap();
@@ -217,6 +213,87 @@ async fn records_written_again_are_stored_once() {
         "nothing of the failed batch was written"
     );
     assert_eq!(writer.stop(deadline()).await.snapshot.queued, 2);
+    db.close().await.unwrap();
+}
+
+/// A record is dated with the store's clock when the writer accepts it, and keeps that time: a
+/// flush after the clock moved on stores it, as does a replay of the unconfirmed records
+/// (`AuditLogStore::create_many`) through a store whose clock reads later still.
+#[tokio::test]
+async fn records_keep_the_time_they_were_accepted() {
+    let db = sqlite().await;
+    let clock = aster_forge_utils::time::ManualClock::new(time(0));
+    let clocked = |db: &DatabaseConnection| {
+        let db = db.clone();
+        let clock = clock.clone();
+        async move {
+            let ready = SchemaPreflight::new(&db)
+                .require::<AuditLogStore>()
+                .run()
+                .await
+                .unwrap()
+                .with_clock(Arc::new(clock));
+            AuditLogStore::connect(&ready).unwrap()
+        }
+    };
+    let writer = AuditWriter::with_config(
+        clocked(&db).await,
+        AuditLogBufferConfig::new(8, 8, Duration::from_secs(30)),
+        OverflowPolicy::DirectWrite,
+        None,
+    );
+    writer.start().await.unwrap();
+    clock.set(time(10));
+    writer.record(request(1)).await.unwrap();
+    let accepted = writer.unconfirmed();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].created_at(), time(10), "dated when accepted");
+    assert_eq!(accepted[0].request().entity_id, Some(1));
+    clock.set(time(20));
+    writer.flush(deadline()).await.unwrap();
+    writer.stop(deadline()).await;
+    let stored = clocked(&db)
+        .await
+        .find_with_filters_cursor(AuditLogQuery {
+            filter: AuditLogFilter::default(),
+            order: AuditLogOrder::default(),
+            limit: 10,
+            cursor: None,
+        })
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        stored[0].created_at,
+        time(10),
+        "flushed later, dated when accepted"
+    );
+
+    // The same record replayed long after (as a product replays `unconfirmed` once the database
+    // is back), on a store whose clock reads later still.
+    db.execute_sql("DELETE FROM aster_forge_audit_logs")
+        .await
+        .unwrap();
+    clock.set(time(40));
+    clocked(&db).await.create_many(accepted).await.unwrap();
+    let stored = clocked(&db)
+        .await
+        .find_with_filters_cursor(AuditLogQuery {
+            filter: AuditLogFilter::default(),
+            order: AuditLogOrder::default(),
+            limit: 10,
+            cursor: None,
+        })
+        .await
+        .unwrap()
+        .items;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        stored[0].created_at,
+        time(10),
+        "replayed, dated when accepted"
+    );
     db.close().await.unwrap();
 }
 

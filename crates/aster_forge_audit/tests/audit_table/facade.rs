@@ -2,10 +2,11 @@
 
 use super::*;
 
-/// Every field at its limit, microsecond timestamps and extreme ids read back unchanged.
+/// Every field at its limit and extreme ids read back unchanged, each row dated with the store
+/// clock's reading at its create (microseconds).
 pub(super) async fn facade_round_trip(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     let full = AuditLogCreate {
         idempotency_key: key(&long("full:", 191)),
         user_id: i64::MAX,
@@ -16,7 +17,6 @@ pub(super) async fn facade_round_trip(backend: Backend) {
         details: Some(format!("{{\"d\":\"{}\"}}", long("d", 10_000))),
         ip_address: Some(long("2001:db8::", 128)),
         user_agent: Some(long("Agent/", 512)),
-        created_at: at(120, 500_001),
     };
     let sparse = AuditLogCreate {
         idempotency_key: key("s"),
@@ -28,14 +28,14 @@ pub(super) async fn facade_round_trip(backend: Backend) {
         details: None,
         ip_address: None,
         user_agent: None,
-        created_at: at(0, 1),
     };
     let mut written = Vec::new();
-    for requested in [full.clone(), sparse.clone()] {
-        let entry = create(&store, &db, requested.clone())
+    for (requested, created_at) in [(full.clone(), at(120, 500_001)), (sparse.clone(), at(0, 1))] {
+        let entry = create(store.at(created_at), &db, requested.clone())
             .await
             .expect("create")
             .created();
+        assert_eq!(entry.created_at, created_at, "the store's reading");
         assert_eq!(
             AuditLogCreate {
                 idempotency_key: entry.idempotency_key.clone(),
@@ -47,7 +47,6 @@ pub(super) async fn facade_round_trip(backend: Backend) {
                 details: entry.details.clone(),
                 ip_address: entry.ip_address.clone(),
                 user_agent: entry.user_agent.clone(),
-                created_at: entry.created_at,
             },
             requested
         );
@@ -67,7 +66,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
 /// leave out the system actor `0`; deletion is strictly before the cutoff.
 pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     let start = at(10, 0);
     let end = at(20, 0);
     let one_micro = Duration::microseconds(1);
@@ -80,12 +79,18 @@ pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
         (3, "update", end - one_micro),
         (4, "login", end),
     ] {
-        rows.push(AuditLogCreate {
-            user_id,
-            ..request(action, created_at)
-        });
+        rows.push((
+            AuditLogCreate {
+                user_id,
+                ..request(action)
+            },
+            created_at,
+        ));
     }
-    store.create_many(rows).await.expect("fixtures");
+    store
+        .create_many(accepted(rows).await)
+        .await
+        .expect("fixtures");
 
     assert_eq!(
         store
@@ -164,22 +169,31 @@ pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
 /// `1..=200`.
 pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     let same = at(50, 0);
     let mut fixtures = Vec::new();
     for index in 0..5 {
-        fixtures.push(AuditLogCreate {
-            user_id: 1,
-            ..request("login", same)
-        });
-        fixtures.push(AuditLogCreate {
-            user_id: 2,
-            entity_type: "profile".to_owned(),
-            entity_id: Some(index),
-            ..request("update", at(index, 0))
-        });
+        fixtures.push((
+            AuditLogCreate {
+                user_id: 1,
+                ..request("login")
+            },
+            same,
+        ));
+        fixtures.push((
+            AuditLogCreate {
+                user_id: 2,
+                entity_type: "profile".to_owned(),
+                entity_id: Some(index),
+                ..request("update")
+            },
+            at(index, 0),
+        ));
     }
-    store.create_many(fixtures).await.expect("fixtures");
+    store
+        .create_many(accepted(fixtures).await)
+        .await
+        .expect("fixtures");
 
     let seen: Vec<i64> = list_all(
         &store,
@@ -217,7 +231,7 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
         .expect("zero");
     assert_eq!(zero.items.len(), 1, "a zero limit is one");
     assert!(zero.has_more());
-    let many: Vec<AuditLogCreate> = (0..201).map(|_| request("bulk", at(100, 0))).collect();
+    let many = accepted((0..201).map(|_| (request("bulk"), at(100, 0)))).await;
     store.create_many(many).await.expect("bulk");
     let capped = store
         .find_with_filters_cursor(query(500))
@@ -233,13 +247,13 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
 /// Invalid requests insert nothing, even inside a batch; an empty batch is accepted.
 pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     let error = create(
         &store,
         &db,
         AuditLogCreate {
             action: String::new(),
-            ..request("x", product_time())
+            ..request("x")
         },
     )
     .await
@@ -255,18 +269,25 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
         "{error:?}"
     );
     store.create_many(Vec::new()).await.expect("empty batch");
+    let txn = transaction::begin(&db).await.expect("begin");
+    store
+        .create_many_in(&txn, Vec::new())
+        .await
+        .expect("empty atomic batch");
     let error = store
-        .create_many(vec![
-            request("valid", product_time()),
-            AuditLogCreate {
-                action: long("a", 65),
-                ..request("x", product_time())
-            },
-        ])
+        .create_many_in(
+            &txn,
+            vec![
+                request("valid"),
+                AuditLogCreate {
+                    action: long("a", 65),
+                    ..request("x")
+                },
+            ],
+        )
         .await
         .expect_err("one invalid request");
-    assert_eq!(error.unconfirmed.len(), 2, "refused before any write");
-    let error = error.error;
+    transaction::rollback(txn).await.expect("rollback");
     assert!(
         matches!(
             error,
@@ -287,17 +308,17 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
 /// it).
 pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     let txn = transaction::begin(&db).await.expect("begin");
     store
-        .create_in(&txn, request("rolled_back", product_time()))
+        .create_in(&txn, request("rolled_back"))
         .await
         .expect("write")
         .created();
     store
         .create_many_in(
             &transaction::TransactionRef::new(&txn),
-            vec![request("rolled_back", product_time())],
+            vec![request("rolled_back")],
         )
         .await
         .expect("write many");
@@ -306,17 +327,14 @@ pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
 
     let txn = transaction::begin(&db).await.expect("begin");
     let entry = store
-        .create_in(&txn, request("committed", product_time()))
+        .create_in(&txn, request("committed"))
         .await
         .expect("write")
         .created();
     store
         .create_many_in(
             &transaction::TransactionRef::new(&txn),
-            vec![
-                request("committed", product_time()),
-                request("committed", product_time()),
-            ],
+            vec![request("committed"), request("committed")],
         )
         .await
         .expect("write many");

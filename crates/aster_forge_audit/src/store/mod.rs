@@ -841,6 +841,11 @@ async fn store_chunk<C>(
 where
     C: ConnectionTrait,
 {
+    // An atomic batch reads the clock once, before the insert, rather than stamping each row
+    // after it as `create_row` does: telling which rows a multi-row insert wrote takes
+    // `RETURNING`, which `MySQL` lacks. The reading can precede the insert by the wait for
+    // another transaction inserting one of the same keys; `created_at` has no expiry semantics,
+    // so that only moves the recorded time.
     let created_at = match dating {
         Dating::Recorded => None,
         Dating::Clock(clock) => Some(

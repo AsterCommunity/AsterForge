@@ -16,7 +16,7 @@ pub(super) async fn the_audit_set_makes_the_store_ready(backend: Backend) {
         [TABLE]
     );
     let store = AuditLogStore::connect(&ready).expect("store");
-    create(&store, &db, request("server_start", product_time()))
+    create(&store, &db, request("server_start"))
         .await
         .expect("write")
         .created();

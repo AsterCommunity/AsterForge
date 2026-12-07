@@ -109,7 +109,12 @@ async fn recovery_file_preserves_unconfirmed_records_without_replay() {
     // commit stored.
     assert_eq!(
         envelope["records"][0]["idempotency_key"],
-        writer.unconfirmed()[0].idempotency_key.as_str()
+        writer.unconfirmed()[0].request().idempotency_key.as_str()
+    );
+    // And the time the writer accepted it, which a replay stores.
+    assert_eq!(
+        envelope["records"][0]["created_at"],
+        writer.unconfirmed()[0].created_at().to_rfc3339()
     );
     assert_eq!(writer.unconfirmed().len(), 1);
     #[cfg(unix)]

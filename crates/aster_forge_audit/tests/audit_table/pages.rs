@@ -8,13 +8,12 @@ use aster_forge_db::sort::SortOrder;
 use super::csv_export::{SORT_KEYS, expected_order};
 use super::*;
 
-/// Rows with many ties on every key and `NULL`s in both nullable keys.
-fn ordered_fixtures(rows: u64) -> Vec<AuditLogCreate> {
+/// Rows with many ties on every key and `NULL`s in both nullable keys, as a writer accepted them.
+async fn ordered_fixtures(rows: u64) -> Vec<AuditRecord> {
     let actions = ["pages.alpha", "pages.bravo", "pages.charlie"];
-    (0..rows)
-        .map(|index| {
-            let small =
-                |modulus: u64| <i64 as TryFrom<_>>::try_from(index % modulus).expect("small");
+    accepted((0..rows).map(|index| {
+        let small = |modulus: u64| <i64 as TryFrom<_>>::try_from(index % modulus).expect("small");
+        (
             AuditLogCreate {
                 user_id: small(3),
                 action: actions[<usize as TryFrom<_>>::try_from(index / 5 % 3).expect("small")]
@@ -24,10 +23,12 @@ fn ordered_fixtures(rows: u64) -> Vec<AuditLogCreate> {
                 .to_owned(),
                 entity_name: (index % 5 != 0).then(|| format!("name{}", index % 4)),
                 ip_address: (index % 4 != 0).then(|| format!("10.0.0.{}", index % 3)),
-                ..request("unused", at(small(9), 0))
-            }
-        })
-        .collect()
+                ..request("unused")
+            },
+            at(small(9), 0),
+        )
+    }))
+    .await
 }
 
 /// Every sort key in both directions, paged 7 rows at a time through `next_cursor`: the rows come
@@ -35,9 +36,9 @@ fn ordered_fixtures(rows: u64) -> Vec<AuditLogCreate> {
 /// `NULL`s. A filter combined with an order selects the filtered rows in that order.
 pub(super) async fn cursor_pages_follow_every_order(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     store
-        .create_many(ordered_fixtures(61))
+        .create_many(ordered_fixtures(61).await)
         .await
         .expect("fixtures");
     let entries = list_all(
@@ -89,9 +90,9 @@ pub(super) async fn cursor_pages_follow_every_order(backend: Backend) {
 /// from a position among the trailing `NULL`s.
 pub(super) async fn a_rebuilt_cursor_continues_the_order(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     store
-        .create_many(ordered_fixtures(30))
+        .create_many(ordered_fixtures(30).await)
         .await
         .expect("fixtures");
     let order = AuditLogOrder {
@@ -133,9 +134,9 @@ pub(super) async fn a_rebuilt_cursor_continues_the_order(backend: Backend) {
 /// before the database is read, naming both orders.
 pub(super) async fn a_cursor_from_another_order_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     store
-        .create_many(ordered_fixtures(5))
+        .create_many(ordered_fixtures(5).await)
         .await
         .expect("fixtures");
     let first = store
@@ -193,7 +194,7 @@ pub(super) async fn a_cursor_from_another_order_is_refused(backend: Backend) {
 /// timestamp, and an empty page ends the scan.
 pub(super) async fn the_range_scan_is_half_open_and_ordered(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     let (start, end) = (at(10, 0), at(20, 0));
     let times = [
         at(9, 999_999),
@@ -209,7 +210,7 @@ pub(super) async fn the_range_scan_is_half_open_and_ordered(backend: Backend) {
     let mut created = Vec::new();
     for time in times {
         created.push(
-            create(&store, &db, request("scan", time))
+            create(store.at(time), &db, request("scan"))
                 .await
                 .expect("fixture")
                 .created(),
@@ -271,9 +272,14 @@ pub(super) async fn the_range_scan_is_half_open_and_ordered(backend: Backend) {
 /// The range scan's limit is clamped to `1..=1000`.
 pub(super) async fn the_range_scan_limit_is_bounded(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
-    let rows: Vec<AuditLogCreate> = (0..1001).map(|_| request("bulk", at(5, 0))).collect();
-    store.create_many(rows).await.expect("fixtures");
+    let store = clocked(&db).await;
+    let txn = transaction::begin(&db).await.expect("begin");
+    store
+        .at(at(5, 0))
+        .create_many_in(&txn, (0..1001).map(|_| request("bulk")).collect())
+        .await
+        .expect("fixtures");
+    transaction::commit(txn).await.expect("commit");
     let (start, end) = (at(0, 0), at(10, 0));
     let zero = store
         .find_created_between(start, end, None, 0)
