@@ -570,15 +570,16 @@ async fn test_the_scope_is_the_constructed_backends() {
     assert_eq!(CacheScope::Shared.as_str(), "shared");
 }
 
-/// A Redis configuration that fell back to memory at startup is per process: the scope follows
-/// the backend constructed, never the configured name.
+/// A Redis configuration that fell back to memory at startup (Redis unreachable) is per process:
+/// the scope follows the backend constructed, never the configured name.
+#[cfg(feature = "redis")]
 #[tokio::test]
 async fn test_a_startup_fallback_to_memory_is_process_scope() {
     use aster_forge_cache::{CacheScope, GcraLimiter, RedisEvictionPolicy};
     let cache = aster_forge_cache::create_cache_with_policy(
         &CacheConfig {
             backend: "redis".to_string(),
-            endpoint: "not a redis url".into(),
+            endpoint: "redis://127.0.0.1:1".into(),
             default_ttl: 60,
         },
         aster_forge_cache::CacheBackendFailurePolicy::FallbackToMemory,
