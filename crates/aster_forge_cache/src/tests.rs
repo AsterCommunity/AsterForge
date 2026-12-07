@@ -92,7 +92,7 @@ fn cache_backend_normalization_trims_and_folds_ascii_case() {
 #[cfg(feature = "memory")]
 #[tokio::test]
 async fn create_cache_uses_normalized_memory_backend() {
-    let cache = super::create_cache_with_policy(
+    let cache = super::create_cache(
         &CacheConfig {
             backend: " MeMoRy ".to_string(),
             ..CacheConfig::default()
@@ -120,6 +120,38 @@ fn counting_metrics() -> (
     };
     let taken = move || std::mem::take(&mut *recorder.others.lock().unwrap());
     (metrics, taken)
+}
+
+#[cfg(feature = "redis")]
+/// Whether `aster_forge_redis` was built with a TLS backend: `redis-rustls` (a default feature)
+/// compiles one, and in a workspace build another crate may compile one too, so the tests probe
+/// the client builder instead of this crate's features.
+pub(crate) fn redis_tls_compiled() -> bool {
+    match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(
+        "rediss://127.0.0.1:1".into(),
+    )) {
+        Ok(_) => true,
+        Err(aster_forge_redis::RedisClientError::Tls(_)) => false,
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// A `rediss://` URL of a plaintext server that answers every connection the way Redis answers a
+/// TLS ClientHello: a protocol error line. rustls rejects that answer, so the connection fails
+/// as a TLS rejection, not as an outage (#388).
+#[cfg(feature = "redis")]
+fn plaintext_redis_url() -> String {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut hello = [0; 512];
+            let _ = stream.read(&mut hello);
+            let _ = stream.write_all(b"-ERR Protocol error: invalid multibulk length\r\n");
+        }
+    });
+    format!("rediss://localhost:{port}/")
 }
 
 /// A configuration that must be refused, and the error kind it must be refused with.
@@ -211,12 +243,25 @@ async fn fallback_to_memory_returns_every_configuration_error() {
                 )
             },
         ));
-        #[cfg(not(feature = "redis-rustls"))]
-        cases.push(refused(
-            "TLS not compiled",
-            config("redis", CacheEndpoint::url("rediss://127.0.0.1:1")),
-            |error| matches!(error, CacheError::RedisClient(RedisClientError::Tls(_))),
-        ));
+        if redis_tls_compiled() {
+            cases.push(refused(
+                "plaintext server behind rediss://",
+                config("redis", CacheEndpoint::url(plaintext_redis_url())),
+                |error| {
+                    matches!(
+                        error,
+                        CacheError::RedisClient(RedisClientError::Connect(driver))
+                            if !driver.is_unavailable()
+                    )
+                },
+            ));
+        } else {
+            cases.push(refused(
+                "TLS not compiled",
+                config("redis", CacheEndpoint::url("rediss://127.0.0.1:1")),
+                |error| matches!(error, CacheError::RedisClient(RedisClientError::Tls(_))),
+            ));
+        }
     }
     let (metrics, taken) = counting_metrics();
     for RefusedConfig {
@@ -229,8 +274,7 @@ async fn fallback_to_memory_returns_every_configuration_error() {
             CacheBackendFailurePolicy::FallbackToMemory,
             CacheBackendFailurePolicy::ReturnError,
         ] {
-            let Err(error) = super::create_cache_with_policy(&config, policy, metrics()).await
-            else {
+            let Err(error) = super::create_cache(&config, policy, metrics()).await else {
                 panic!("{case} under {policy:?} must be returned");
             };
             assert!(expected(&error), "{case} under {policy:?}: {error:?}");
@@ -252,7 +296,7 @@ async fn fallback_to_memory_covers_an_unreachable_redis_only() {
     };
     let (metrics, taken) = counting_metrics();
 
-    let cache = super::create_cache_with_policy(
+    let cache = super::create_cache(
         &unreachable,
         CacheBackendFailurePolicy::FallbackToMemory,
         metrics(),
@@ -262,7 +306,7 @@ async fn fallback_to_memory_covers_an_unreachable_redis_only() {
     assert_eq!(cache.backend_name(), "memory");
     assert_eq!(taken(), [crate::CacheEvent::StartupFellBackToMemory]);
 
-    let Err(error) = super::create_cache_with_policy(
+    let Err(error) = super::create_cache(
         &unreachable,
         CacheBackendFailurePolicy::ReturnError,
         metrics(),
@@ -280,7 +324,7 @@ async fn fallback_to_memory_covers_an_unreachable_redis_only() {
     assert_eq!(taken(), []);
 
     let memory = CacheConfig::default();
-    let _ = super::create_cache_with_policy(
+    let _ = super::create_cache(
         &memory,
         CacheBackendFailurePolicy::FallbackToMemory,
         metrics(),
@@ -329,7 +373,7 @@ fn cache_errors_classify_unavailability_by_kind() {
 #[cfg(feature = "memory")]
 #[tokio::test]
 async fn explicit_error_policy_rejects_unknown_backend() {
-    let Err(error) = super::create_cache_with_policy(
+    let Err(error) = super::create_cache(
         &CacheConfig {
             backend: "unknown".to_string(),
             ..CacheConfig::default()
@@ -362,7 +406,7 @@ async fn explicit_error_policy_rejects_unknown_backend() {
 #[cfg(all(feature = "memory", not(feature = "redis")))]
 #[tokio::test]
 async fn a_redis_backend_without_the_feature_names_the_feature() {
-    let Err(error) = super::create_cache_with_policy(
+    let Err(error) = super::create_cache(
         &CacheConfig {
             backend: " Redis ".to_string(),
             ..CacheConfig::default()
@@ -389,7 +433,7 @@ async fn a_redis_backend_without_the_feature_names_the_feature() {
 #[cfg(feature = "redis")]
 #[tokio::test]
 async fn explicit_error_policy_returns_redis_construction_error() {
-    let Err(error) = super::create_cache_with_policy(
+    let Err(error) = super::create_cache(
         &CacheConfig {
             backend: "redis".to_string(),
             endpoint: "not a redis url".into(),

@@ -5,8 +5,7 @@
 //! stay aligned with production dependencies.
 
 use aster_forge_cache::{
-    CacheBackend, CacheBackendFailurePolicy, CacheConfig, CacheEndpoint, CacheExt,
-    create_cache_with_policy,
+    CacheBackend, CacheBackendFailurePolicy, CacheConfig, CacheEndpoint, CacheExt, create_cache,
 };
 #[cfg(feature = "redis")]
 use aster_forge_test::{redis::RedisTestContainer, suite::TestContainerSuite};
@@ -16,7 +15,7 @@ use tokio::time::{Duration, Instant, sleep};
 
 /// The configured backend, or the test fails: no policy falls back here.
 async fn configured_cache(config: &CacheConfig) -> Arc<dyn CacheBackend> {
-    create_cache_with_policy(
+    create_cache(
         config,
         CacheBackendFailurePolicy::ReturnError,
         aster_forge_cache::CacheMetrics::disabled(),
@@ -61,7 +60,7 @@ async fn wait_for_redis_cache(endpoint: String) -> Arc<dyn aster_forge_cache::Ca
     };
 
     loop {
-        if let Ok(cache) = create_cache_with_policy(
+        if let Ok(cache) = create_cache(
             &config,
             CacheBackendFailurePolicy::ReturnError,
             aster_forge_cache::CacheMetrics::disabled(),
@@ -205,7 +204,7 @@ async fn test_redis_backend_with_a_wrong_password_does_not_fall_back() {
     let container =
         aster_forge_test::redis::AuthenticatedRedisTestContainer::start("cache-right-password")
             .await;
-    let Err(error) = create_cache_with_policy(
+    let Err(error) = create_cache(
         &CacheConfig {
             backend: "redis".to_string(),
             endpoint: CacheEndpoint::credentials(
@@ -238,7 +237,7 @@ async fn test_redis_backend_with_a_wrong_password_does_not_fall_back() {
 #[cfg(feature = "redis")]
 #[tokio::test]
 async fn test_redis_backend_with_invalid_url_can_return_the_construction_error() {
-    let Err(error) = create_cache_with_policy(
+    let Err(error) = create_cache(
         &CacheConfig {
             backend: "redis".to_string(),
             endpoint: "not a redis url".into(),
@@ -576,7 +575,7 @@ async fn test_the_scope_is_the_constructed_backends() {
 #[tokio::test]
 async fn test_a_startup_fallback_to_memory_is_process_scope() {
     use aster_forge_cache::{CacheScope, GcraLimiter, RedisEvictionPolicy};
-    let cache = aster_forge_cache::create_cache_with_policy(
+    let cache = aster_forge_cache::create_cache(
         &CacheConfig {
             backend: "redis".to_string(),
             endpoint: "redis://127.0.0.1:1".into(),

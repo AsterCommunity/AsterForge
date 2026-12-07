@@ -112,7 +112,9 @@ impl CacheError {
     /// Whether the error says the cache backend is unavailable (Redis unreachable or in a
     /// transient state), as opposed to a configuration error that fails the same way on every
     /// attempt: an invalid configuration, endpoint or URL, a TLS endpoint without a TLS backend,
-    /// or a Redis error waiting cannot fix (failed authentication, a refused command). Only an
+    /// a TLS handshake the client refuses (an untrusted or mismatched certificate, a `rediss://`
+    /// endpoint that answers in plaintext), or a Redis error waiting cannot fix (failed
+    /// authentication, a refused command). Only an
     /// unavailable backend may fall back ([`CacheBackendFailurePolicy::FallbackToMemory`]).
     ///
     /// The Redis cases follow
@@ -242,7 +244,7 @@ impl Default for CacheConfig {
     }
 }
 
-/// Controls how [`create_cache_with_policy`] handles a configured backend that is unavailable at
+/// Controls how [`create_cache`] handles a configured backend that is unavailable at
 /// startup, such as an unreachable Redis ([`CacheError::is_unavailable`]). A configuration error
 /// is returned under either policy (#388). Cache construction runs no GCRA checks; those belong
 /// to [`GcraLimiter::new`], which fails whatever this policy says.
@@ -545,20 +547,22 @@ impl CacheExt for dyn CacheBackend {
     }
 }
 
-/// Creates the configured cache backend; `failure_policy` decides what an unavailable backend
-/// does at startup.
+/// Creates the configured cache backend, the one cache constructor; `failure_policy` decides
+/// what an unavailable backend does at startup.
 ///
 /// # Errors
 ///
 /// A configuration error ([`CacheError::is_unavailable`] is false: an unknown or uncompiled
 /// backend, an invalid Redis URL or endpoint, a `rediss://` endpoint without a Redis TLS backend,
-/// or a Redis that refuses the connection deterministically, such as failed authentication)
+/// a TLS handshake the client refuses (an untrusted or mismatched certificate, a plaintext
+/// server behind `rediss://`), or a Redis that refuses the connection deterministically, such as
+/// failed authentication)
 /// returns [`CacheError`] whatever the policy: it would fail the same way on every start (#388).
 /// An unavailable backend (a first connection that failed because Redis is unreachable) returns
 /// it under [`CacheBackendFailurePolicy::ReturnError`]; under
 /// [`CacheBackendFailurePolicy::FallbackToMemory`] it builds a memory cache instead.
 #[cfg(feature = "memory")]
-pub async fn create_cache_with_policy(
+pub async fn create_cache(
     config: &CacheConfig,
     failure_policy: CacheBackendFailurePolicy,
     metrics: CacheMetrics,

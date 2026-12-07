@@ -260,10 +260,10 @@ impl GcraReady {
 /// use std::num::{NonZeroU32, NonZeroU64};
 /// use aster_forge_cache::{
 ///     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimitConfig,
-///     GcraLimiter, RedisEvictionPolicy, create_cache_with_policy,
+///     GcraLimiter, RedisEvictionPolicy, create_cache,
 /// };
 ///
-/// let cache = create_cache_with_policy(
+/// let cache = create_cache(
 ///     &CacheConfig::default(),
 ///     CacheBackendFailurePolicy::ReturnError,
 ///     CacheMetrics::disabled(),

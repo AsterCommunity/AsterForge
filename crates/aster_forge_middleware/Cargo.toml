@@ -70,9 +70,17 @@ checks = ["test"]
 [[package.metadata.aster-forge.test]]
 name = "shared-rate-limit-redis"
 features = ["shared-rate-limit-redis-tests"]
-# `lib` for the tier limiter after a startup fallback, which needs the cache's `redis`.
-tests = ["lib", "shared_rate_limit_redis"]
+tests = ["shared_rate_limit_redis"]
 services = ["redis"]
+checks = ["test"]
+
+# The tier limiter after a startup fallback to memory: only an unreachable Redis falls back
+# (#388), so the cache needs `redis`; nothing listens on the port, so no container.
+[[package.metadata.aster-forge.test]]
+name = "startup-fallback"
+features = ["shared-rate-limit-redis-tests"]
+tests = ["lib"]
+test-args = ["a_startup_fallback_to_memory"]
 checks = ["test"]
 
 # Axum-only middleware depends on no Actix crate.

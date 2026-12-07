@@ -2,15 +2,21 @@ use std::error::Error as _;
 
 use super::{RedisEventBus, RedisEventBusError};
 
-/// `redis-rustls` (a default feature) compiles rustls into `aster_forge_redis`, so a `rediss://`
-/// bus opens (it connects lazily); without it and without a backend chosen on
-/// `aster_forge_redis`, it fails at construction with the shared error naming the features
-/// (#386).
+/// With a Redis TLS backend a `rediss://` bus opens (it connects lazily); without one it fails
+/// at construction with the shared error naming the features. `redis-rustls` (a default feature)
+/// always compiles one; in a workspace build another crate may too, so the test probes
+/// `aster_forge_redis`'s client builder (#386).
 #[test]
 fn a_tls_endpoint_opens_only_with_a_redis_tls_backend() {
-    let result = RedisEventBus::from_url("rediss://cache.example:6380", "aster.events");
+    let endpoint = "rediss://cache.example:6380";
+    let compiled =
+        aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())).is_ok();
     if cfg!(feature = "redis-rustls") {
-        result.expect("redis-rustls compiles a Redis TLS backend");
+        assert!(compiled, "redis-rustls compiles a Redis TLS backend");
+    }
+    let result = RedisEventBus::from_url(endpoint, "aster.events");
+    if compiled {
+        result.expect("a Redis TLS backend is compiled in");
         return;
     }
     let Err(error) = result else {

@@ -257,7 +257,7 @@ async fn a_memory_cache_selects_the_in_process_limiter() {
 #[cfg(feature = "shared-rate-limit-redis-tests")]
 #[tokio::test]
 async fn a_startup_fallback_to_memory_selects_the_in_process_limiter() {
-    let cache = aster_forge_cache::create_cache_with_policy(
+    let cache = aster_forge_cache::create_cache(
         &aster_forge_cache::CacheConfig {
             backend: "redis".to_owned(),
             endpoint: "redis://127.0.0.1:1".into(),

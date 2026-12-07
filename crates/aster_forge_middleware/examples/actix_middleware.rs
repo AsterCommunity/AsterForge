@@ -6,7 +6,7 @@ use actix_web::{
 };
 use aster_forge_cache::{
     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimiter,
-    RedisEvictionPolicy, create_cache_with_policy,
+    RedisEvictionPolicy, create_cache,
 };
 use aster_forge_middleware::actix::{
     cors::{
@@ -106,7 +106,7 @@ async fn main() -> io::Result<()> {
     });
     // The product's cache and its one GCRA limiter, built once at startup. A memory cache keeps
     // each tier in process; a Redis cache makes every tier one limit across the deployment.
-    let cache = create_cache_with_policy(
+    let cache = create_cache(
         &CacheConfig::default(),
         CacheBackendFailurePolicy::ReturnError,
         CacheMetrics::disabled(),

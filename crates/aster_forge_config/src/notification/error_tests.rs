@@ -4,16 +4,22 @@ use tokio::sync::broadcast;
 
 use super::{ConfigChangeNotifier, InMemoryConfigNotifier};
 
-/// `redis-rustls` (a default feature) compiles rustls into `aster_forge_redis`, so a
-/// `rediss://` config sync endpoint is accepted; without it and without a backend chosen on
-/// `aster_forge_redis`, it fails at construction naming the features to enable (#386).
+/// With a Redis TLS backend a `rediss://` config sync endpoint is accepted; without one it
+/// fails at construction naming the features to enable. `redis-rustls` (a default feature)
+/// always compiles one; in a workspace build another crate may too, so the test probes
+/// `aster_forge_redis`'s client builder (#386).
 #[cfg(feature = "redis-pubsub")]
 #[test]
 fn a_tls_redis_endpoint_is_accepted_only_with_a_redis_tls_backend() {
-    let result =
-        crate::RedisConfigChangeNotifier::from_url("rediss://cache.example:6380", "aster:config");
+    let endpoint = "rediss://cache.example:6380";
+    let compiled =
+        aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())).is_ok();
     if cfg!(feature = "redis-rustls") {
-        result.expect("redis-rustls compiles a Redis TLS backend");
+        assert!(compiled, "redis-rustls compiles a Redis TLS backend");
+    }
+    let result = crate::RedisConfigChangeNotifier::from_url(endpoint, "aster:config");
+    if compiled {
+        result.expect("a Redis TLS backend is compiled in");
         return;
     }
     let Err(error) = result else {

@@ -34,7 +34,7 @@ Forge 不再支持 rustls 的 ring 加密实现。**aws-lc-rs 是唯一的 rustl
 产品使用 Redis 所经过的 `aster_forge_cache`、`aster_forge_events`、`aster_forge_config` 各增加一个**默认** feature：`redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]`（#386）。
 
 - **原因。** 按规则 3，产品要用 `rediss://`，还得另外依赖 `aster_forge_redis` 并在上面选后端。AsterYggdrasil 接入 beta.1 时没有这一行，`rediss://` 因此失效（构造时报 `TlsNotCompiled`）；AsterDrive 多写这一行也只是为了它。产品需要的是 rustls，所以在产品本来就依赖的这几个 crate 上把它设为默认。
-- **做法。** 这是弱依赖 feature（`?/`），只在 crate 的 Redis feature（`redis`、`redis-pubsub`）开启时生效，不开 Redis 就不编译 TLS。Cargo 把它合并到同一个 `aster_forge_redis` 上，三个 crate 里有一个保留默认 feature 就够了。
+- **做法。** 这是弱依赖 feature（`?/`），只在 crate 的 Redis feature（`redis`、`redis-pubsub`）开启时生效，不开 Redis 就不编译 TLS。Cargo 把它合并到同一个 `aster_forge_redis` 上，三个 crate 里有一个保留默认 feature 并开启 Redis feature 就够了。
 - **退出路径仍是显式的。** 要 `native-tls` 或不要 TLS 的产品，在用到的这几个 crate 上都写 `default-features = false`，再照旧在 `aster_forge_redis` 上选。保留默认又选 `native-tls`，会触发 `aster_forge_redis` 两个后端同开的 `compile_error!`，错误里写明两个 feature；驱动 crate 上「二选一或都不选」的规则不变。
 - **正文中被取代的部分。** 规则 3 多一个例外：这三个 crate 可以经默认 feature 做这一个 forward。规则 3 的其余内容不变并有扩展：其他 Forge crate，以及这三个 crate 之间（config 依赖 events），依赖它们时一律 `default-features = false`，也不开 `redis-rustls`，这样产品关掉的默认不会被 Forge 内部的依赖边重新打开。两条都由 `check-db-tls-selection.py` 检查。`aster_forge_config` 和 `aster_forge_events` 的 workspace 依赖项和 cache 一样改为 `default-features = false`。
 - **测试。** 每个 crate 有 `redis-tls-default` 测试集（开 Redis feature 且保留默认：`rediss://` 能通过客户端构造）和 `redis-tls-none` 测试集（`default-features = false`：`TlsNotCompiled`）；`aster_forge_redis` 的 `tls-selection` 测试集构建隔离的消费者，验证保留默认且没有 `aster_forge_redis` 依赖时只有 rustls + aws-lc-rs，再加 `native-tls` 时报编译错误。

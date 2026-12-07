@@ -72,7 +72,7 @@ let config = aster_forge_cache::CacheConfig {
     endpoint: "redis://127.0.0.1/".into(),
     default_ttl: 3600,
 };
-let cache = aster_forge_cache::create_cache_with_policy(
+let cache = aster_forge_cache::create_cache(
     &config,
     aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
     // aster_forge_metrics 的 CacheClientMetrics（`cache` feature），或产品自己的 recorder；
@@ -83,7 +83,7 @@ let cache = aster_forge_cache::create_cache_with_policy(
 ).await?;
 ```
 
-每个构造入口（`create_cache_with_policy`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入 recorder，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报 `CacheEvent`，不依赖调用方记得去记（见下文"指标"）。`aster_forge_metrics` 的 `CacheClientMetrics`（`cache` feature）是现成的 recorder。
+每个构造入口（`create_cache`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入 recorder，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报 `CacheEvent`，不依赖调用方记得去记（见下文"指标"）。`aster_forge_metrics` 的 `CacheClientMetrics`（`cache` feature）是现成的 recorder。
 
 缓存构造不涉及 GCRA：不读 `INFO`，不需要淘汰策略参数，也不要求 Redis 版本。只有用 GCRA 的产品才在启动时构造 `GcraLimiter`，由它做 Redis 版本与淘汰检查（见下文 GCRA 一节）。
 
@@ -109,12 +109,12 @@ default_ttl = 3600
 结构化 endpoint 可以反序列化原始 username/password；再次序列化配置时只保留非敏感的
 `base_url`，不会把凭据写入 JSON、TOML、日志或运行时快照。
 
-`create_cache_with_policy()` 是唯一的构造入口，返回 `Result<Arc<dyn CacheBackend>>`；调用方用 policy 显式决定配置的 backend **不可用**时怎么办（#388）：
+`create_cache()` 是唯一的构造入口，返回 `Result<Arc<dyn CacheBackend>>`；调用方用 policy 显式决定配置的 backend **不可用**时怎么办（#388）：
 
 - `CacheBackendFailurePolicy::ReturnError`：返回错误，由产品启动层映射和处理。
 - `CacheBackendFailurePolicy::FallbackToMemory`：只在 backend 不可用时（`CacheError::is_unavailable()` 为真，比如启动时 Redis 不可达）记录 warn、计数（`CacheEvent::StartupFellBackToMemory`）并创建 memory backend。
 
-**配置错误在两种 policy 下都返回 `Err`**（fail-fast）：未知或没编译的 backend、无效的 Redis URL 或 endpoint、没有 Redis TLS 后端时的 `rediss://`，以及 Redis 确定性拒绝的连接（如认证失败）。这些错误每次启动都会一样失败，降级到 memory 只会把配置错误藏起来。分类是 `CacheError::is_unavailable()` 对错误种类的穷尽 match，Redis 部分沿用 `RedisDriverError::is_unavailable()`，不看文本。原来的 `create_cache()`（等同于对任何错误都降级的 `FallbackToMemory`）已删除，改用 `create_cache_with_policy()`。
+**配置错误在两种 policy 下都返回 `Err`**（fail-fast）：未知或没编译的 backend、无效的 Redis URL 或 endpoint、没有 Redis TLS 后端时的 `rediss://`、客户端拒绝的 TLS 握手（证书不受信任或不匹配、`rediss://` 指向明文端口），以及 Redis 确定性拒绝的连接（如认证失败）。这些错误每次启动都会一样失败，降级到 memory 只会把配置错误藏起来。分类是 `CacheError::is_unavailable()` 对错误种类的穷尽 match，Redis 部分沿用 `RedisDriverError::is_unavailable()`（它按类型识别 rustls 的握手失败，不看文本）。原来那个任何错误都降级、直接返回 `Arc<dyn CacheBackend>` 的 `create_cache(config, metrics)` 已删除，`create_cache_with_policy` 改名为 `create_cache`。
 
 `CacheError` 的 `Display` 是固定文本，不含配置值、URL 或 Redis 自己的文本（#307）：
 
