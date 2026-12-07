@@ -96,7 +96,18 @@ pub(super) async fn find_reads_each_step_of_a_task(backend: Backend) {
         store.find(&KEY).await.expect("find").as_ref(),
         Some(&completed)
     );
+    after_the_first_run(&database, &store, completed).await;
+    database.cleanup().await;
+}
 
+/// The steps after the first completed run (`completed`): a release, another key, a later claim
+/// read back whole, and a claim owner written outside the store.
+async fn after_the_first_run(
+    database: &TestDatabase,
+    store: &Tasks,
+    completed: ScheduledTaskSnapshot,
+) {
+    let next_run_at = completed.next_run_at;
     // Claimed and released: the claim is gone, the last run stays.
     let second = store
         .at(next_run_at)
@@ -115,7 +126,7 @@ pub(super) async fn find_reads_each_step_of_a_task(backend: Backend) {
         store.find(&KEY).await.expect("find").as_ref(),
         Some(&ScheduledTaskSnapshot {
             last_claimed_at: Some(next_run_at),
-            ..completed.clone()
+            ..completed
         })
     );
 
@@ -150,5 +161,4 @@ pub(super) async fn find_reads_each_step_of_a_task(backend: Backend) {
         matches!(error, ScheduledTaskStoreError::Database(_)),
         "{error:?}"
     );
-    database.cleanup().await;
 }
