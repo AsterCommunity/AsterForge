@@ -31,9 +31,8 @@ use aster_forge_auth::migrations::{
 };
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::big_integer_primary_key;
-use aster_forge_test::database::TestDatabase;
 use aster_forge_validation::username::UsernamePolicy;
-use database_support::Backend;
+use database_support::{Backend, TestDatabase};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};
 use sea_orm_migration::prelude::*;
 
