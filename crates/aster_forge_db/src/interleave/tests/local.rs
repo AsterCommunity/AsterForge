@@ -5,7 +5,7 @@
 //! handler holds its `HttpRequest`, so none of them would compile with
 //! `Scenario::spawn`.
 
-use super::super::{InterleaveError, PausedTask, Scenario};
+use super::super::{InterleaveError, PausedTask, Scenario, TaskSpawn};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -217,6 +217,11 @@ async fn dropping_the_local_task_handle_before_its_first_poll_leaves_nothing_wai
             let step = scenario.arm("step").expect("arm");
 
             drop(scenario.spawn_local("a", step_through(Log::default(), "1", "2")));
+            // The future is dropped with the aborted task, never polled.
+            until("the aborted task is dropped", || {
+                scenario.shared.lock().tasks.is_empty()
+            })
+            .await;
 
             assert_eq!(
                 step.reached().await.expect_err("a was aborted"),
@@ -248,6 +253,7 @@ async fn local_join_times_out_naming_the_task_and_drops_it() {
                         point: "step",
                         hit: 1,
                     }],
+                    spawned: TaskSpawn::Local,
                     dropped: true,
                 }
             );
@@ -256,6 +262,41 @@ async fn local_join_times_out_naming_the_task_and_drops_it() {
             drop(paused);
         })
         .await;
+}
+
+#[tokio::test]
+async fn local_task_joined_outside_its_local_set_reports_the_local_set() {
+    let scenario = Scenario::new().with_timeout(SHORT);
+    let local = LocalSet::new();
+    let a = local
+        .run_until(async { scenario.spawn_local("a", async {}) })
+        .await;
+
+    // `a` was never polled, and the `LocalSet` does not run while the test
+    // joins outside it: the abort cannot drop the future either.
+    let error = a
+        .join()
+        .await
+        .expect_err("a cannot run outside its LocalSet");
+    assert_eq!(
+        error,
+        InterleaveError::TaskTimeout {
+            task: "a".to_owned(),
+            timeout: SHORT,
+            paused: Vec::new(),
+            spawned: TaskSpawn::Local,
+            dropped: false,
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "task `a` did not finish within 100ms (no task is paused); its future was not \
+         dropped after the abort: a poll did not yield, or its `LocalSet` is not running \
+         (join a local task inside the `LocalSet`)"
+    );
+    // Dropping the set drops the future and its registration.
+    drop(local);
+    assert!(scenario.shared.lock().tasks.is_empty());
 }
 
 #[tokio::test]

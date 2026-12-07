@@ -141,7 +141,7 @@ pub enum InterleaveError {
     #[error(
         "task `{task}` did not finish within {timeout:?} ({}){}",
         describe_paused(.paused),
-        if *.dropped { "" } else { "; its future was still running after the abort" }
+        describe_undropped(*.spawned, *.dropped)
     )]
     TaskTimeout {
         /// Label of the task.
@@ -150,9 +150,15 @@ pub enum InterleaveError {
         timeout: Duration,
         /// Tasks paused when the wait gave up, including this one if it was.
         paused: Vec<PausedTask>,
+        /// How the task was spawned, which decides what `dropped: false`
+        /// means.
+        spawned: TaskSpawn,
         /// Whether the aborted future was dropped, releasing what it held,
         /// within a second timeout. `false` means a poll did not yield (for
-        /// example blocking code), so the task may still be running.
+        /// example blocking code), so the task may still be running; for a
+        /// [`TaskSpawn::Local`] task it also means that its `LocalSet` is not
+        /// running, typically because the test joins the task outside
+        /// [`LocalSet::run_until`](tokio::task::LocalSet::run_until).
         dropped: bool,
     },
     /// The task panicked. The panic hook already printed its message and location to the test's
@@ -188,6 +194,27 @@ impl fmt::Display for PausedTask {
             "task `{}` paused at `{}` (hit {})",
             self.task, self.point, self.hit
         )
+    }
+}
+
+/// How a scenario task was spawned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskSpawn {
+    /// [`Scenario::spawn`]: on the Tokio runtime, which polls it on its own.
+    Runtime,
+    /// [`Scenario::spawn_local`]: on a `LocalSet`, which polls it only while
+    /// the set runs.
+    Local,
+}
+
+fn describe_undropped(spawned: TaskSpawn, dropped: bool) -> &'static str {
+    match (dropped, spawned) {
+        (true, _) => "",
+        (false, TaskSpawn::Runtime) => "; its future was still running after the abort",
+        (false, TaskSpawn::Local) => {
+            "; its future was not dropped after the abort: a poll did not yield, or its \
+             `LocalSet` is not running (join a local task inside the `LocalSet`)"
+        }
     }
 }
 
@@ -288,8 +315,11 @@ impl Scenario {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        let (future, registered) = self.register(task, future);
-        registered.into_task(tokio::spawn(future))
+        let (future, registration) = self.register(task, TaskSpawn::Runtime, future);
+        ScenarioTask {
+            handle: tokio::spawn(future),
+            registration,
+        }
     }
 
     /// Spawns a future that need not be `Send` on the current thread's
@@ -319,20 +349,25 @@ impl Scenario {
         F: Future + 'static,
         F::Output: 'static,
     {
-        let (future, registered) = self.register(task, future);
-        registered.into_task(tokio::task::spawn_local(future))
+        let (future, registration) = self.register(task, TaskSpawn::Local, future);
+        ScenarioTask {
+            handle: tokio::task::spawn_local(future),
+            registration,
+        }
     }
 
     /// Registers a task as running and scopes `future` to it; the caller only
-    /// chooses how to spawn the result. The registration is part of the
-    /// scoped future, so the task stops counting as running however that
-    /// future ends: completion, panic, abort, or drop before its first poll
-    /// (including a spawn that panics).
+    /// spawns the result, in the public method itself so that `#[track_caller]`
+    /// reaches the spawn. The running mark is part of the scoped future, so the
+    /// task stops counting as running however that future ends: completion,
+    /// panic, abort, or drop before its first poll (including a spawn that
+    /// panics).
     fn register<F: Future>(
         &self,
         task: &str,
+        spawned: TaskSpawn,
         future: F,
-    ) -> (TaskLocalFuture<ScopedTask, F>, Registered) {
+    ) -> (TaskLocalFuture<ScopedTask, F>, Registration) {
         let label: Arc<str> = Arc::from(task);
         let id = {
             let mut state = self.shared.lock();
@@ -351,34 +386,25 @@ impl Scenario {
                 task: id,
             },
         };
-        let registered = Registered {
+        let registration = Registration {
             task: id,
             label,
+            spawned,
             shared: Arc::clone(&self.shared),
             timeout: self.timeout,
         };
-        (CURRENT.scope(scoped, future), registered)
+        (CURRENT.scope(scoped, future), registration)
     }
 }
 
-/// A registered task waiting for the handle of its spawn.
-struct Registered {
+/// What a [`ScenarioTask`] knows about its task besides the join handle.
+#[derive(Debug)]
+struct Registration {
     task: u64,
     label: Arc<str>,
+    spawned: TaskSpawn,
     shared: Arc<Shared>,
     timeout: Duration,
-}
-
-impl Registered {
-    fn into_task<T>(self, handle: JoinHandle<T>) -> ScenarioTask<T> {
-        ScenarioTask {
-            handle,
-            task: self.task,
-            label: self.label,
-            shared: self.shared,
-            timeout: self.timeout,
-        }
-    }
 }
 
 /// An armed pause point.
@@ -621,17 +647,14 @@ impl Drop for Paused {
 #[must_use = "dropping a `ScenarioTask` aborts the task"]
 pub struct ScenarioTask<T> {
     handle: JoinHandle<T>,
-    task: u64,
-    label: Arc<str>,
-    shared: Arc<Shared>,
-    timeout: Duration,
+    registration: Registration,
 }
 
 impl<T> ScenarioTask<T> {
     /// Label the task was spawned with.
     #[must_use]
     pub fn label(&self) -> &str {
-        &self.label
+        &self.registration.label
     }
 
     /// Whether the task has finished, in any way.
@@ -646,7 +669,7 @@ impl<T> ScenarioTask<T> {
     /// returned by [`PausePoint::reached`], although Tokio drops the future
     /// only at its next poll.
     pub fn abort(&self) {
-        self.shared.cancel(self.task);
+        self.registration.shared.cancel(self.registration.task);
         self.handle.abort();
     }
 
@@ -660,7 +683,9 @@ impl<T> ScenarioTask<T> {
     ///   up to the timeout again for the abort to drop its future. The error's
     ///   `dropped` field says whether that happened; only then are the
     ///   resources the task held released. A task stuck in a poll that does
-    ///   not yield (blocking code) cannot be dropped and reports `false`.
+    ///   not yield (blocking code) cannot be dropped and reports `false`, and
+    ///   so does a local task whose `LocalSet` is not running: join a
+    ///   [`Scenario::spawn_local`] task inside its `LocalSet`.
     /// - [`InterleaveError::TaskPanicked`] when the task panicked (the panic hook printed the
     ///   message).
     /// - [`InterleaveError::TaskCancelled`] when the task was aborted.
@@ -670,26 +695,27 @@ impl<T> ScenarioTask<T> {
     /// Panics when the Tokio runtime has no time driver, like
     /// `tokio::time::timeout`.
     pub async fn join(mut self) -> Result<T, InterleaveError> {
-        match tokio::time::timeout(self.timeout, &mut self.handle).await {
+        match tokio::time::timeout(self.registration.timeout, &mut self.handle).await {
             Ok(Ok(output)) => Ok(output),
             Ok(Err(error)) if error.is_panic() => Err(InterleaveError::TaskPanicked {
-                task: self.label.to_string(),
+                task: self.registration.label.to_string(),
             }),
             Ok(Err(_)) => Err(InterleaveError::TaskCancelled {
-                task: self.label.to_string(),
+                task: self.registration.label.to_string(),
             }),
             Err(_) => {
-                let paused = self.shared.lock().paused_tasks();
+                let paused = self.registration.shared.lock().paused_tasks();
                 self.abort();
                 // An abort takes effect when the task next yields; wait for
                 // that, bounded, and report whether it happened.
-                let dropped = tokio::time::timeout(self.timeout, &mut self.handle)
+                let dropped = tokio::time::timeout(self.registration.timeout, &mut self.handle)
                     .await
                     .is_ok();
                 Err(InterleaveError::TaskTimeout {
-                    task: self.label.to_string(),
-                    timeout: self.timeout,
+                    task: self.registration.label.to_string(),
+                    timeout: self.registration.timeout,
                     paused,
+                    spawned: self.registration.spawned,
                     dropped,
                 })
             }

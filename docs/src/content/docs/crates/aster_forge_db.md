@@ -638,7 +638,7 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
 
   ```rust
   #[actix_web::test]
-  async fn link_waits_after_locking_the_flow() {
+  async fn link_waits_after_locking_the_flow() -> Result<(), InterleaveError> {
       let app = test::init_service(/* ... */).await;
       let scenario = Scenario::new();
       let locked = scenario.arm("link.flow_locked")?; // 产品服务里的暂停点
@@ -649,12 +649,15 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
       clock.advance(TimeDelta::minutes(10)); // 流程在等待中过期
       paused.release();
       assert_eq!(link.join().await?.status(), 400);
+      Ok(())
   }
   ```
 - **超时**：测试侧的等待（`reached()`、`join()`）受场景超时约束（默认 `DEFAULT_TIMEOUT` = 10 秒，
   `with_timeout` 可改），需要 Tokio 时间驱动（`#[tokio::test]` 默认开启）。`reached()` 超时返回 `NotReached`；
   `join()` 超时返回 `TaskTimeout`：先 abort 任务，再最多等一个超时窗口让 future 被 drop，`dropped` 字段说明是否
-  已 drop。只有 `dropped: true` 时任务持有的资源才已释放；在一次 poll 里阻塞、不让出的任务无法被 drop，报告
+  已 drop，`spawned`（`TaskSpawn::Runtime` / `TaskSpawn::Local`）说明任务怎么 spawn 的。只有 `dropped: true`
+  时任务持有的资源才已释放；`LocalSet` 没在运行时（例如把本地任务带出 `run_until` 再 `join`）本地任务同样无法被
+  drop，错误文本会点明；在一次 poll 里阻塞、不让出的任务无法被 drop，报告
   `false`。两者都写明
   点名或任务名，并列出此刻停在哪些点上的任务。停住的任务本身没有超时，它一直等测试放行。
   没有仍在运行的场景任务时 `reached()` 立即返回 `Unreachable`，不等超时。
@@ -998,7 +1001,8 @@ let others = OtherDbStore::connect(&ready)?;
   - 竞争者用**只有一个连接的连接池**，在竞争开始前取 `Session::of`（`SQLite` 返回 `None`），再用
     `wait_for_lock_waiter(observer, &[session], &mut contender, what)` 等到服务器显示它在等锁；多个竞争者各用一个
     连接池、一起等。`Session::of` 和 `short_lock_waits` 拒绝多连接的池。竞争者是 future 本身或它的
-    `JoinHandle`；`Scenario` 任务用 `tokio::spawn(task.join())` 包一层。竞争者先结束、或 30 秒内没等锁时
+    `JoinHandle`；`Scenario` 任务用 `tokio::spawn(task.join())` 包一层（`spawn_local` 的任务在它的 `LocalSet` 里用
+    `tokio::task::spawn_local(task.join())`）。竞争者先结束、或 30 秒内没等锁时
     panic，消息带 5 秒时和失败时的 `LockEvidence`（等待关系、锁、会话列表，MySQL 还有 `SHOW ENGINE INNODB
     STATUS` 的事务段）。
   - MySQL 上只读 `performance_schema.data_lock_waits`（行锁）和状态为 `PENDING` 的 `metadata_locks`
