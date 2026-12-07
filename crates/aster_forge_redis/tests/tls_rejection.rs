@@ -61,7 +61,7 @@ async fn untrusted_server() -> u16 {
     port
 }
 
-/// A plaintext server that answers a TLS ClientHello as Redis does: a protocol error line.
+/// A plaintext server that answers a TLS `ClientHello` as Redis does: a protocol error line.
 async fn plaintext_server() -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let port = listener.local_addr().expect("address").port();

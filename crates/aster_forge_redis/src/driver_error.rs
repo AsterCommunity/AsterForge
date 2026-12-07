@@ -69,7 +69,7 @@ impl RedisDriverError {
             || cause
                 .downcast_ref::<std::io::Error>()
                 .and_then(std::io::Error::get_ref)
-                .is_some_and(|inner| inner.is::<rustls::Error>())
+                .is_some_and(<dyn std::error::Error + Send + Sync>::is::<rustls::Error>)
     }
 
     /// Without rustls no I/O error is a TLS rejection: native-tls reports its handshake failures

@@ -137,7 +137,7 @@ pub(crate) fn redis_tls_compiled() -> bool {
 }
 
 /// A `rediss://` URL of a plaintext server that answers every connection the way Redis answers a
-/// TLS ClientHello: a protocol error line. rustls rejects that answer, so the connection fails
+/// TLS `ClientHello`: a protocol error line. rustls rejects that answer, so the connection fails
 /// as a TLS rejection, not as an outage (#388).
 #[cfg(feature = "redis")]
 fn plaintext_redis_url() -> String {
@@ -175,12 +175,9 @@ const fn refused(
     }
 }
 
-/// A configuration error fails the same way on every start, so `FallbackToMemory` returns it
-/// like `ReturnError` and builds nothing (#388): one case per configuration error kind this
-/// build can produce.
+/// Every configuration error kind this build can produce, as a configuration.
 #[cfg(feature = "memory")]
-#[tokio::test]
-async fn fallback_to_memory_returns_every_configuration_error() {
+fn refused_configs() -> Vec<RefusedConfig> {
     let config = |backend: &str, endpoint: CacheEndpoint| CacheConfig {
         backend: backend.to_owned(),
         endpoint,
@@ -263,6 +260,16 @@ async fn fallback_to_memory_returns_every_configuration_error() {
             ));
         }
     }
+    cases
+}
+
+/// A configuration error fails the same way on every start, so `FallbackToMemory` returns it
+/// like `ReturnError` and builds nothing (#388): one case per configuration error kind this
+/// build can produce.
+#[cfg(feature = "memory")]
+#[tokio::test]
+async fn fallback_to_memory_returns_every_configuration_error() {
+    let cases = refused_configs();
     let (metrics, taken) = counting_metrics();
     for RefusedConfig {
         case,
