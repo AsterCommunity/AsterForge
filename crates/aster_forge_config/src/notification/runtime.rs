@@ -41,6 +41,7 @@ impl ConfigSyncRuntime {
     }
 
     /// Creates a disabled runtime with a generated runtime ID.
+    #[must_use]
     pub fn disabled(namespace: ReverseDns) -> Self {
         Self::disabled_with_runtime_id(
             namespace,
@@ -58,6 +59,7 @@ impl ConfigSyncRuntime {
     }
 
     /// Creates a disabled runtime for tests and single-process defaults.
+    #[must_use]
     pub fn disabled_for_test(namespace: ReverseDns) -> Self {
         Self::disabled_with_runtime_id(namespace, "test-runtime")
     }

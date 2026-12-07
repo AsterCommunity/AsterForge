@@ -90,6 +90,7 @@ pub struct RuntimeLeaseConfig {
 
 impl RuntimeLeaseConfig {
     /// Creates runtime lease settings with conservative default intervals.
+    #[must_use]
     pub const fn new(lease_id: ReverseDns, owner_id: RuntimeId) -> Self {
         Self {
             lease_id,

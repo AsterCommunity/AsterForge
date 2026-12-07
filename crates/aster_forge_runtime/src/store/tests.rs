@@ -22,7 +22,8 @@ use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::ManualClock;
 
 const LEASE: &str = "aster.test";
-const LEASE_ID: aster_forge_utils::reverse_dns::ReverseDns =
+// A `static`: claims borrow it beyond the function that builds them.
+static LEASE_ID: aster_forge_utils::reverse_dns::ReverseDns =
     aster_forge_utils::reverse_dns::ReverseDns::new(LEASE);
 
 /// A product without migrations of its own.
@@ -128,7 +129,7 @@ fn claim(owner_id: &RuntimeId, ttl_secs: u64) -> RuntimeLeaseClaim<'_> {
 
 fn fence(owner_id: &str, generation: i64) -> RuntimeLeaseFence {
     RuntimeLeaseFence {
-        lease_id: LEASE_ID,
+        lease_id: LEASE_ID.clone(),
         owner_id: owner(owner_id),
         generation,
     }

@@ -760,7 +760,8 @@ async fn shutdown_during_a_deadline_stop_still_releases_the_lease() {
 
 #[tokio::test]
 async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
-    const TEST_BACKGROUND: aster_forge_utils::reverse_dns::ReverseDns =
+    // A `static`, not a `const`: the claim borrows it beyond this function.
+    static TEST_BACKGROUND: aster_forge_utils::reverse_dns::ReverseDns =
         aster_forge_utils::reverse_dns::ReverseDns::new("test.background");
     fn claim(owner: &RuntimeId) -> RuntimeLeaseClaim<'_> {
         RuntimeLeaseClaim {
@@ -774,7 +775,7 @@ async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
     let acquired = store.try_acquire(claim(&node_a)).await.expect("acquire");
     assert_eq!(acquired, RuntimeLeaseAcquire::Acquired { generation: 1 });
     let fence_a = RuntimeLeaseFence {
-        lease_id: TEST_BACKGROUND,
+        lease_id: TEST_BACKGROUND.clone(),
         owner_id: node_a.clone(),
         generation: 1,
     };
