@@ -55,18 +55,17 @@ SQLite 在所有构建里都走 sea-orm 的 `RETURNING` 路径（#293）：`sqli
 
 ### 数据库 TLS 后端
 
-**TLS 规则（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)，#166）：编译期三选一，默认 `rustls-aws-lc-rs`；运行时不做任何选择。**
+**TLS 规则（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)，#166）：编译期最多选一个，默认 `rustls-aws-lc-rs`；运行时不做任何选择。**
 
 | Feature | 含义 |
 | --- | --- |
 | `rustls-aws-lc-rs`（默认，推荐） | sqlx 的 rustls，provider 是 aws-lc-rs（`sqlx/tls-rustls-aws-lc-rs`，同时开启 `aster_forge_tls/aws-lc-rs`） |
-| `rustls-ring` | sqlx 的 rustls，provider 是 ring（`sqlx/tls-rustls-ring-webpki`，开启 `aster_forge_tls/ring`）；为兼容保留 |
 | `native-tls` | 平台 native TLS（sqlx 的 `tls-native-tls`，与 sea-orm 的 `runtime-tokio-native-tls` 相同） |
-| 任意两个同时开 | 编译错误：sqlx 无法按连接选择后端，两者都编译时会静默优先 native-tls（rustls 中优先 ring）。错误信息说明要关闭默认 features，并给出用 `cargo tree -e features -i aster_forge_db` 找到另一条依赖边的方法 |
+| 两个同时开 | 编译错误：sqlx 无法按连接选择后端，两者都编译时会静默优先 native-tls。错误信息说明要关闭默认 features，并给出用 `cargo tree -e features -i aster_forge_db` 找到另一条依赖边的方法 |
 | 都不开 | 允许（RFC 0001 OQ1）：只能明文连接（MySQL 8 默认的 `caching_sha2_password` 在明文连接上还需要 sqlx 的 `mysql-rsa`，由产品自己开启）。URL 要求 TLS（PostgreSQL 的 `sslmode=require`、`verify-ca`、`verify-full`；MySQL 的 `ssl-mode=REQUIRED`、`VERIFY_CA`、`VERIFY_IDENTITY`）时，`Database::open` 在连接前返回 `DbError::Tls`，source 是共享的 `aster_forge_tls::TlsNotCompiled`，写明要开启的 feature；不重试 |
 
-- TLS feature 只在开了网络后端（`postgres` 或 `mysql`）时才作用到 sqlx（`sqlx?/…`）：只开 `sqlite` 的构建不编数据库 TLS。rustls 两个 feature 仍然会选定 `aster_forge_tls` 的加密实现。
-- rustls 两个 feature 不经过 sea-orm 的 `runtime-tokio-rustls`：sea-orm 2.0.4 没有 aws-lc-rs 的 runtime feature，`runtime-tokio-rustls` 固定映射到 sqlx 的 ring。所以这个 crate 在所有构建里都开启 sea-orm 不带 TLS 的 `runtime-tokio`（没有 TLS 后端时照样能明文连接），rustls 两个 feature 再直接在 sqlx 上选 TLS（`Cargo.toml` 里的 `FIXME(TLS)` 写明了移除条件）。默认构建的普通依赖树里因此没有 ring。
+- TLS feature 只在开了网络后端（`postgres` 或 `mysql`）时才作用到 sqlx（`sqlx?/…`）：只开 `sqlite` 的构建不编数据库 TLS。`rustls-aws-lc-rs` 仍然会开启 `aster_forge_tls` 的加密实现。
+- `rustls-aws-lc-rs` 不经过 sea-orm 的 `runtime-tokio-rustls`：sea-orm 2.0.4 没有 aws-lc-rs 的 runtime feature，`runtime-tokio-rustls` 固定映射到 sqlx 的 ring。所以这个 crate 在所有构建里都开启 sea-orm 不带 TLS 的 `runtime-tokio`（没有 TLS 后端时照样能明文连接），`rustls-aws-lc-rs` 再直接在 sqlx 上选 TLS（`Cargo.toml` 里的 `FIXME(TLS)` 写明了移除条件）。默认构建的普通依赖树里因此没有 ring。
 - TLS 后端由产品在 `aster_forge_db` 上选一次（`aster_forge_db_migration` 转发同名 feature），其他 Forge crate 一律 `default-features = false`，不替产品选。产品直接依赖 sea-orm 时只开 `runtime-tokio`，不要开 `runtime-tokio-rustls`：它会带进 ring，`aster_forge_tls` 的编译期检查会拒绝。
 - 依赖 `aster_forge_db` 时写了 `default-features = false` 的产品必须自己点名一个后端，否则数据库连接只能明文。
 
