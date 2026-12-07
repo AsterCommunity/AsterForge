@@ -23,7 +23,8 @@ struct Cli {
 }
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Check internal dependency pins and local Cargo.lock entries.
+    /// Check internal dependency pins, local Cargo.lock entries, and that no publishable crates
+    /// form a dependency cycle (dev and build edges included).
     Check,
     /// Sync all local dependency pins and refresh Cargo.lock; never change package versions.
     Sync {
@@ -78,8 +79,21 @@ pub fn run() -> Result<()> {
     match cli.command {
         Command::Check => {
             let workspace = checked_workspace(&root)?;
+            let cycles = workspace.release_cycles();
+            if !cycles.is_empty() {
+                let issues = cycles
+                    .iter()
+                    .map(|cycle| crate::model::ReleaseIssue(cycle.to_string()))
+                    .collect::<Vec<_>>();
+                print_release_issues(&issues);
+                bail!(
+                    "found {} dependency cycle(s) among publishable crates",
+                    cycles.len()
+                );
+            }
             println!(
-                "Cargo release metadata is consistent ({} crates).",
+                "Cargo release metadata is consistent and publishable crates have no dependency \
+                 cycle ({} crates).",
                 workspace.package_count()
             );
         }

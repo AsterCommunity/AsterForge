@@ -45,12 +45,14 @@ name = "db"
 features = ["db"]
 checks = ["clippy", "test"]
 
-# The same contract on PostgreSQL and MySQL.
+# The same contract on PostgreSQL and MySQL, and `aster_forge_db_migration`'s runner with this
+# crate's set on all three backends (`forge_migrations`, which lives here so that crate needs no
+# dev-dependency on this one).
 [[package.metadata.aster-forge.test]]
 name = "containers"
 features = ["database-container-tests"]
 services = ["postgres", "mysql"]
-tests = ["lib", "runtime_lease_table"]
+tests = ["lib", "runtime_lease_table", "forge_migrations"]
 checks = ["test"]
 
 [package.metadata.docs.rs]
@@ -111,3 +113,8 @@ workspace = true
 name = "runtime_lease_table"
 path = "tests/runtime_lease_table.rs"
 required-features = ["migrations"]
+
+[[test]]
+name = "forge_migrations"
+path = "tests/forge_migrations.rs"
+required-features = ["database-container-tests"]

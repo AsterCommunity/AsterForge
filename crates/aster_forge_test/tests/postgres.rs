@@ -2,8 +2,10 @@
 //! isolation between suites against a real server.
 #![cfg(feature = "postgres")]
 
-use aster_forge_db::ExecuteSql as _;
+mod common;
+
 use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
+use common::execute;
 use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 fn unique_database_name(role: &str) -> String {
@@ -20,14 +22,18 @@ async fn postgres_database_can_clone_a_product_owned_template() {
         .create_shared_database(&unique_database_name("template"))
         .await;
     let template_connection = template.connect().await;
-    template_connection
-        .execute_sql("CREATE TABLE template_marker (id BIGINT PRIMARY KEY, value TEXT NOT NULL)")
-        .await
-        .expect("template schema should be created");
-    template_connection
-        .execute_sql("INSERT INTO template_marker (id, value) VALUES (1, 'copied')")
-        .await
-        .expect("template data should be created");
+    execute(
+        &template_connection,
+        "CREATE TABLE template_marker (id BIGINT PRIMARY KEY, value TEXT NOT NULL)",
+    )
+    .await
+    .expect("template schema should be created");
+    execute(
+        &template_connection,
+        "INSERT INTO template_marker (id, value) VALUES (1, 'copied')",
+    )
+    .await
+    .expect("template data should be created");
     template_connection
         .close()
         .await
@@ -102,12 +108,10 @@ async fn postgres_schema_fixture_reuses_rebuilds_and_recovers_missing_database()
         let name = container
             .ensure_schema_template(current, |db| async move {
                 builds.fetch_add(1, Ordering::SeqCst);
-                db.execute_sql("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+                execute(&db, "CREATE TABLE marker (id BIGINT PRIMARY KEY)")
                     .await
                     .unwrap();
-                db.execute_sql("INSERT INTO marker VALUES (1)")
-                    .await
-                    .unwrap();
+                execute(&db, "INSERT INTO marker VALUES (1)").await.unwrap();
             })
             .await;
         assert_eq!(name, resource);
@@ -121,7 +125,7 @@ async fn postgres_schema_fixture_reuses_rebuilds_and_recovers_missing_database()
     };
     let build = |db: sea_orm::DatabaseConnection| async move {
         builds.fetch_add(1, Ordering::SeqCst);
-        db.execute_sql("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+        execute(&db, "CREATE TABLE marker (id BIGINT PRIMARY KEY)")
             .await
             .unwrap();
     };

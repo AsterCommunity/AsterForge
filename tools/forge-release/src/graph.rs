@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use anyhow::{Result, bail};
 
-use crate::model::{CrateVersion, Metadata, ReleasePlan, Workspace};
+use crate::model::{CrateVersion, Metadata, ReleaseCycle, ReleaseEdge, ReleasePlan, Workspace};
 
 impl Workspace {
     /// Look up a workspace package by its Cargo name.
@@ -129,6 +129,56 @@ impl Workspace {
         Ok(ordered)
     }
 
+    /// Every cycle among publishable members, counting each internal dependency of any kind as
+    /// versioned, as `prepare` pins it. Any two crates of a cycle can never be released in one
+    /// batch, so `check` rejects them on the change that adds the edge.
+    pub fn release_cycles(&self) -> Vec<ReleaseCycle> {
+        let publishable = |name: &str| {
+            self.packages
+                .get(name)
+                .is_some_and(|package| package.publish.as_ref().is_none_or(|r| !r.is_empty()))
+        };
+        let mut edges: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+        for package in self.packages.values().filter(|p| publishable(&p.name)) {
+            for dependency in &package.dependencies {
+                if dependency.name != package.name
+                    && self.is_internal(dependency)
+                    && publishable(&dependency.name)
+                {
+                    edges
+                        .entry((package.name.clone(), dependency.name.clone()))
+                        .or_default()
+                        .insert(dependency.kind.clone().unwrap_or_else(|| "normal".into()));
+                }
+            }
+        }
+        let mut successors: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (from, to) in edges.keys() {
+            successors.entry(from).or_default().push(to);
+        }
+        strongly_connected(&successors)
+            .into_iter()
+            .filter(|component| component.len() > 1)
+            .map(|component| {
+                let members: BTreeSet<&str> = component.iter().copied().collect();
+                ReleaseCycle {
+                    crates: members.iter().map(|name| (*name).to_owned()).collect(),
+                    edges: edges
+                        .iter()
+                        .filter(|((from, to), _)| {
+                            members.contains(from.as_str()) && members.contains(to.as_str())
+                        })
+                        .map(|((from, to), kinds)| ReleaseEdge {
+                            from: from.clone(),
+                            to: to.clone(),
+                            kinds: kinds.clone(),
+                        })
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn versions(&self, names: &BTreeSet<String>) -> Vec<CrateVersion> {
         names
             .iter()
@@ -182,4 +232,60 @@ impl Workspace {
             .get(&dependency.name)
             .is_some_and(|package| dependency.path.as_deref() == package.manifest_path.parent())
     }
+}
+
+/// Tarjan's strongly connected components over `successors`, in a deterministic order.
+fn strongly_connected<'a>(successors: &BTreeMap<&'a str, Vec<&'a str>>) -> Vec<Vec<&'a str>> {
+    struct Search<'s, 'a> {
+        successors: &'s BTreeMap<&'a str, Vec<&'a str>>,
+        index: BTreeMap<&'a str, usize>,
+        low: BTreeMap<&'a str, usize>,
+        stack: Vec<&'a str>,
+        on_stack: BTreeSet<&'a str>,
+        components: Vec<Vec<&'a str>>,
+    }
+    impl<'a> Search<'_, 'a> {
+        fn visit(&mut self, node: &'a str) {
+            let index = self.index.len();
+            self.index.insert(node, index);
+            self.low.insert(node, index);
+            self.stack.push(node);
+            self.on_stack.insert(node);
+            for &next in self.successors.get(node).into_iter().flatten() {
+                if !self.index.contains_key(next) {
+                    self.visit(next);
+                    let low = self.low[node].min(self.low[next]);
+                    self.low.insert(node, low);
+                } else if self.on_stack.contains(next) {
+                    let low = self.low[node].min(self.index[next]);
+                    self.low.insert(node, low);
+                }
+            }
+            if self.low[node] == self.index[node] {
+                let mut component = Vec::new();
+                while let Some(member) = self.stack.pop() {
+                    self.on_stack.remove(member);
+                    component.push(member);
+                    if member == node {
+                        break;
+                    }
+                }
+                self.components.push(component);
+            }
+        }
+    }
+    let mut search = Search {
+        successors,
+        index: BTreeMap::new(),
+        low: BTreeMap::new(),
+        stack: Vec::new(),
+        on_stack: BTreeSet::new(),
+        components: Vec::new(),
+    };
+    for &node in successors.keys() {
+        if !search.index.contains_key(node) {
+            search.visit(node);
+        }
+    }
+    search.components
 }

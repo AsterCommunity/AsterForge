@@ -1199,6 +1199,19 @@ cutover: stop old instances before the new one migrates. (#139)
     acquisition past its deadline is released and the supervisor backs off;
     a generation at `i64::MAX` is refused (`GenerationExhausted`) instead of
     being reissued.
+- **One empty database per test on any backend in `aster_forge_test` (#365)** —
+  `MysqlTestContainer::create_database(name)` returns a `MysqlTestDatabase`
+  (`name`, `url`, `connect`, `cleanup`) that owns the database's lifecycle as
+  `PostgresTestDatabase` does on PostgreSQL: the name is registered to the
+  process before `CREATE DATABASE`, so a run that dies first leaves it to the
+  next run's cleanup. The new `aster_forge_test::database::TestDatabase`
+  (features `postgres` and/or `mysql`) is one handle over a file-backed SQLite
+  fixture (`TestDatabase::sqlite(scope)`), or an isolated database with a
+  unique name on a suite's shared PostgreSQL or MySQL container
+  (`TestDatabase::postgres(&suite, prefix)`, `TestDatabase::mysql(&suite, prefix)`),
+  with `url`, `connect` (a SQLite pool has one connection) and `cleanup`.
+  `aster_forge_db_migration`'s and `aster_forge_runtime`'s migration tests use
+  it in place of their own copies.
 
 ### Changed
 

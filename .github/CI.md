@@ -215,7 +215,12 @@ local package version identities, then validates the committed lock using Cargo
 in the runner checkout.
 The release bot records the corresponding changes in a separate reviewable PR.
 Forge Release Checks validates the tool on Linux/macOS/Windows and verifies a
-changed release plan against normalized package archives. Publication requires
+changed release plan against normalized package archives. Its `release-graph`
+job syncs the pins as Rust CI does, then runs `forge-release check`. That
+check fails on a dependency cycle among publishable crates, counting dev and
+build edges as versioned, because no release could publish both crates of a
+cycle together. The job runs on every pull request that changes a manifest,
+`Cargo.lock` or the tool. Publication requires
 both Rust CI and Forge Release Checks to succeed for the exact merge SHA, plus
 a same-repository, merged automation/forge-release PR that changes the plan.
 

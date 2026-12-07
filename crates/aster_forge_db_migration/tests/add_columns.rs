@@ -4,15 +4,6 @@
 //! pre-add columns still inserts and reads afterwards (rolling deploys). `PostgreSQL` and `MySQL`
 //! need `database-container-tests`.
 
-#[cfg_attr(
-    not(feature = "database-container-tests"),
-    expect(
-        dead_code,
-        reason = "the container databases are used with database-container-tests"
-    )
-)]
-mod common;
-
 use aster_forge_db::schema::{ReverseDns, TableSpec};
 use aster_forge_db_migration::test_support::{
     EntityTable, assert_expand_only, assert_forge_identifiers, assert_schema_equals_entities,
@@ -22,12 +13,18 @@ use aster_forge_db_migration::{
     ForgeMigrationSet, ForgeMigrations, ForgeTableName, MigrationLockOptions, ddl,
     run_product_migrations,
 };
-use aster_forge_test::temp::TestTempDir;
+use aster_forge_test::database::TestDatabase;
+#[cfg(feature = "database-container-tests")]
+use aster_forge_test::suite::TestContainerSuite;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
-    ActiveModelTrait, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, EntityTrait,
-    Set, Statement,
+    ActiveModelTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Set,
+    Statement,
 };
+
+/// The suite whose shared containers these tests' databases live on.
+#[cfg(feature = "database-container-tests")]
+const SUITE: &str = "aster-forge-db-migration-forge";
 
 const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.test.addcolumns");
 const TABLE: &str = "aster_forge_add_probe";
@@ -177,33 +174,17 @@ async fn insert_old(db: &DatabaseConnection, name: &str) -> i64 {
 
 /// Three fresh file-backed `SQLite` databases for `scenario`.
 async fn on_sqlite(scenario: impl AsyncFnOnce(&[DatabaseConnection; 3])) {
-    let directory = TestTempDir::new("add-columns");
-    let mut databases = Vec::new();
-    for file in ["a.sqlite", "b.sqlite", "c.sqlite"] {
-        databases.push(
-            Database::connect(common::sqlite_options(&directory, file))
-                .await
-                .expect("sqlite"),
-        );
-    }
-    let databases: [DatabaseConnection; 3] = databases.try_into().expect("three databases");
-    scenario(&databases).await;
-    for db in databases {
-        db.close().await.expect("close");
-    }
+    let handles = (0..3)
+        .map(|_| TestDatabase::sqlite("add-columns"))
+        .collect();
+    on_databases(handles, scenario).await;
 }
 
-/// Three fresh databases on a shared container for `scenario`, dropped afterwards.
-#[cfg(feature = "database-container-tests")]
-async fn on_container(postgres: bool, scenario: impl AsyncFnOnce(&[DatabaseConnection; 3])) {
-    let mut handles = Vec::new();
-    for _ in 0..3 {
-        handles.push(if postgres {
-            common::TestDatabase::postgres("add_columns").await
-        } else {
-            common::TestDatabase::mysql("add_columns").await
-        });
-    }
+/// `scenario` on a connection to each of the three `handles`, which are dropped afterwards.
+async fn on_databases(
+    handles: Vec<TestDatabase>,
+    scenario: impl AsyncFnOnce(&[DatabaseConnection; 3]),
+) {
     let mut databases = Vec::new();
     for handle in &handles {
         databases.push(handle.connect().await);
@@ -216,6 +197,21 @@ async fn on_container(postgres: bool, scenario: impl AsyncFnOnce(&[DatabaseConne
     for handle in handles {
         handle.cleanup().await;
     }
+}
+
+/// Three fresh databases on a shared container for `scenario`, dropped afterwards.
+#[cfg(feature = "database-container-tests")]
+async fn on_container(postgres: bool, scenario: impl AsyncFnOnce(&[DatabaseConnection; 3])) {
+    let suite = TestContainerSuite::new(SUITE);
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        handles.push(if postgres {
+            TestDatabase::postgres(&suite, "add_columns").await
+        } else {
+            TestDatabase::mysql(&suite, "add_columns").await
+        });
+    }
+    on_databases(handles, scenario).await;
 }
 
 /// Fresh: both entries together equal the new entity, and a rerun records nothing.

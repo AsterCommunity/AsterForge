@@ -90,6 +90,34 @@ connection.close().await.unwrap();
 database.cleanup().await;
 ```
 
+MySQL 同样由 Forge 持有隔离库生命周期：`MysqlTestContainer::create_database(name)` 返回
+`MysqlTestDatabase`（`name`、`url`、`connect`、`cleanup`），建库前先把库名登记到当前进程，
+所以测试在 `cleanup` 前中断时，下一次运行的 `start()` 会回收它。
+
+同一个测试要在 SQLite、PostgreSQL、MySQL 上各跑一遍时，用后端无关的
+`database::TestDatabase`（启用 `postgres` 和/或 `mysql` feature）。它把文件型 SQLite fixture 和
+共享容器上的隔离库收成一个句柄；容器库名为 `<prefix>_<16 位随机十六进制>`，跨测试、进程和运行都不重复：
+
+```rust
+use aster_forge_test::database::TestDatabase;
+use aster_forge_test::suite::TestContainerSuite;
+
+let suite = TestContainerSuite::new("myproduct-db");
+for database in [
+    TestDatabase::sqlite("myproduct-case"),
+    TestDatabase::postgres(&suite, "myproduct_case").await,
+    TestDatabase::mysql(&suite, "myproduct_case").await,
+] {
+    let connection = database.connect().await; // SQLite 连接池只有一个连接
+    // ... product migration and assertions
+    connection.close().await.unwrap();
+    database.cleanup().await;
+}
+```
+
+需要单个后端的专有能力（模板库、suite-scoped fixture、账号授权）时，直接使用对应容器的 API；
+需要自定义连接池参数时，用 `url()` 自行建连。
+
 需要复用已经完成 migration/seed 的模板库时，模板内容仍由产品负责，Forge 只负责安全建库、登记和清理：
 
 ```rust
@@ -182,7 +210,7 @@ docker ps -a --filter name=aster-test- \
 - 非 Unix 平台没有 `kill -0`，保守地假设进程存活，即孤儿资源不会被清理（功能正确，只是清理变懒）。
 - `PostgresTestContainer::create_database()` / `create_database_from_template()` 返回 `PostgresTestDatabase`，统一负责安全建库、连接重试、孤儿库清理和显式销毁。产品侧只负责数据库名称、模板内容、migration 与 seed 数据。
 - `remember_shared_resource()` / `forget_shared_resource()` 用于登记或移除 suite-scoped 的产品 fixture。它们不会随 producer PID 退出而进入 stale cleanup；产品必须以 fingerprint 驱动的协议显式清理 superseded resource。
-- MySQL helper 当前只提供 root 连接 URL；涉及产品用户授权时仍由产品测试 harness 负责，避免 Forge 猜测产品账号模型。
+- `MysqlTestContainer::create_database()` 返回 `MysqlTestDatabase`，与 PostgreSQL 一样负责安全建库、登记、孤儿库清理和显式销毁；连接 URL 使用 root 账号，涉及产品用户授权时仍由产品测试 harness 负责，避免 Forge 猜测产品账号模型。
 - `SmtpTestContainer` 封装 Mailpit 的 SMTP/API 端口和消息 API。`start()` 会同时等待 SMTP 和 HTTP API ready，返回后可以直接调用 `clear_messages()` / `message_count()`；产品测试只负责邮件业务配置与投递断言，不重复拼 Mailpit URL、启动重试或解析其 JSON。
 
 ## 真实子进程

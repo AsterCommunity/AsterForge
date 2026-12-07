@@ -13,23 +13,20 @@
 //! turns it green.
 
 use aster_forge_db::ExecuteSql as _;
-#[cfg_attr(
-    not(feature = "database-container-tests"),
-    expect(
-        dead_code,
-        reason = "the container databases are used with database-container-tests"
-    )
-)]
-mod common;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use aster_forge_db_migration::test_support::{
     EntityTable, assert_schema_equals_entities, capture_schema,
 };
-use aster_forge_test::temp::TestTempDir;
-use sea_orm_migration::sea_orm::{Database, DatabaseConnection};
+use aster_forge_test::database::TestDatabase;
+#[cfg(feature = "database-container-tests")]
+use aster_forge_test::suite::TestContainerSuite;
+use sea_orm_migration::sea_orm::DatabaseConnection;
+
+/// The suite whose shared containers these tests' databases live on.
+#[cfg(feature = "database-container-tests")]
+const SUITE: &str = "aster-forge-db-migration-forge";
 
 /// The table every capture case creates.
 const TABLE: &str = "aster_forge_t";
@@ -231,21 +228,15 @@ where
     );
 }
 
-/// A fresh file-backed `SQLite` database, removed with the returned directory.
-async fn sqlite() -> (DatabaseConnection, TestTempDir) {
-    let directory = TestTempDir::new("schema-case");
-    let db = Database::connect(common::sqlite_options(&directory, "case.db"))
-        .await
-        .expect("sqlite");
-    (db, directory)
+/// A fresh file-backed `SQLite` database, removed when its handle is dropped or cleaned up.
+async fn sqlite() -> (DatabaseConnection, TestDatabase) {
+    let database = TestDatabase::sqlite("schema-case");
+    (database.connect().await, database)
 }
 
 #[tokio::test]
 async fn sqlite_capture_cases() {
-    run_capture_cases("sqlite", sqlite, |directory| {
-        Box::pin(async move { drop(directory) })
-    })
-    .await;
+    run_capture_cases("sqlite", sqlite, |database| Box::pin(database.cleanup())).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -254,7 +245,8 @@ async fn postgres_capture_cases() {
     run_capture_cases(
         "postgres",
         async || {
-            let database = common::TestDatabase::postgres("schema_case").await;
+            let database =
+                TestDatabase::postgres(&TestContainerSuite::new(SUITE), "schema_case").await;
             (database.connect().await, database)
         },
         |database| Box::pin(database.cleanup()),
@@ -268,7 +260,8 @@ async fn mysql_capture_cases() {
     run_capture_cases(
         "mysql",
         async || {
-            let database = common::TestDatabase::mysql("schema_case").await;
+            let database =
+                TestDatabase::mysql(&TestContainerSuite::new(SUITE), "schema_case").await;
             (database.connect().await, database)
         },
         |database| Box::pin(database.cleanup()),
@@ -331,7 +324,7 @@ async fn rejects(
 
 /// Whether the check rejects a `SQLite` database migrated by `sql` against `tables`.
 async fn sqlite_rejects(sql: &str, tables: fn() -> Vec<EntityTable>) -> bool {
-    let ((migrated, _migrated_directory), (expected, _expected_directory)) =
+    let ((migrated, _migrated_database), (expected, _expected_database)) =
         (sqlite().await, sqlite().await);
     migrated.execute_sql(sql).await.expect("migrated");
     rejects(&migrated, &expected, tables).await
@@ -493,8 +486,9 @@ async fn mysql_binary_key_declaration() {
 /// Whether the check rejects a `MySQL` database migrated by `sql` against `tables`.
 #[cfg(feature = "database-container-tests")]
 async fn mysql_rejects(sql: &str, tables: fn() -> Vec<EntityTable>) -> bool {
-    let migrated_database = common::TestDatabase::mysql("schema_entity").await;
-    let expected_database = common::TestDatabase::mysql("schema_entity").await;
+    let suite = TestContainerSuite::new(SUITE);
+    let migrated_database = TestDatabase::mysql(&suite, "schema_entity").await;
+    let expected_database = TestDatabase::mysql(&suite, "schema_entity").await;
     let migrated = migrated_database.connect().await;
     let expected = expected_database.connect().await;
     migrated.execute_sql(sql).await.expect("migrated");

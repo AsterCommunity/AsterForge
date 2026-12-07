@@ -7,16 +7,19 @@
 //! this container test target); `PostgreSQL` and `MySQL` use the shared test services.
 
 use aster_forge_db::ExecuteSql as _;
-mod common;
 
 use aster_forge_db_migration::legacy::{
     DerivedColumn, DerivedValue, LegacyImport, LegacyImportError, LegacyImportOutcome,
 };
-use common::TestDatabase;
+use aster_forge_test::database::TestDatabase;
+use aster_forge_test::suite::TestContainerSuite;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
-    ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, QueryResult, Statement,
+    ConnectionTrait, DatabaseBackend, DatabaseConnection, QueryResult, Statement,
 };
+
+/// The suite whose shared containers these tests' databases live on.
+const SUITE: &str = "aster-forge-db-migration-forge";
 
 async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
     SchemaManager::new(db)
@@ -714,17 +717,10 @@ async fn names_follow_the_backend_case_rules(db: &DatabaseConnection) {
 
 #[tokio::test]
 async fn sqlite_derived_columns() {
-    let directory = aster_forge_test::temp::TestTempDir::new("forge-derived-columns");
-    let db = Database::connect(common::sqlite_options(&directory, "derived.db"))
-        .await
-        .expect("sqlite");
-    derived_columns(&db).await;
-    mapped_primary_key(&db).await;
-    names_follow_the_backend_case_rules(&db).await;
-    db.close().await.expect("close");
+    derived_columns_on(TestDatabase::sqlite("forge-derived-columns")).await;
 }
 
-async fn container_derived_columns(database: TestDatabase) {
+async fn derived_columns_on(database: TestDatabase) {
     let db = database.connect().await;
     derived_columns(&db).await;
     mapped_primary_key(&db).await;
@@ -735,10 +731,14 @@ async fn container_derived_columns(database: TestDatabase) {
 
 #[tokio::test]
 async fn postgres_derived_columns() {
-    container_derived_columns(TestDatabase::postgres("forge_derived").await).await;
+    derived_columns_on(
+        TestDatabase::postgres(&TestContainerSuite::new(SUITE), "forge_derived").await,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn mysql_derived_columns() {
-    container_derived_columns(TestDatabase::mysql("forge_derived").await).await;
+    derived_columns_on(TestDatabase::mysql(&TestContainerSuite::new(SUITE), "forge_derived").await)
+        .await;
 }

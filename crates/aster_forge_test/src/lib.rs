@@ -21,7 +21,7 @@ pub mod suite;
 pub mod wait;
 
 #[cfg(any(feature = "mysql", feature = "postgres"))]
-mod database;
+pub mod database;
 
 #[cfg(feature = "process")]
 pub mod process;
