@@ -196,3 +196,48 @@ async fn per_key_lock_keeps_the_newer_group() {
     b.join().await.expect("b finishes").expect("b refreshes");
     assert_eq!(snapshot.get(USER).as_deref(), Some("g2"));
 }
+
+/// The same race when the refresh runs under a caller whose future is not
+/// `Send`, as an actix-web handler holding its `HttpRequest`:
+/// `Scenario::spawn_local` drives it through the same pause point.
+#[tokio::test]
+async fn unserialized_refresh_under_a_caller_that_is_not_send() {
+    let db = policy_db().await;
+    let snapshot = Arc::new(PolicySnapshot::default());
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let scenario = Scenario::new();
+            let after_read = scenario.arm("policy_snapshot.after_read").expect("arm");
+
+            let a_db = db.clone();
+            let a_snapshot = Arc::clone(&snapshot);
+            let a = scenario.spawn_local("a", async move {
+                let request = std::rc::Rc::new(USER);
+                let refreshed = refresh(a_db, a_snapshot, *request).await;
+                drop(request);
+                refreshed
+            });
+            let a_paused = after_read.reached().await.expect("a has read");
+            assert_eq!(a_paused.task(), "a");
+
+            // B is `Send`: one scenario mixes both kinds of task.
+            change_group(&db, "g2").await;
+            after_read.pass(1);
+            scenario
+                .spawn("b", refresh(db.clone(), Arc::clone(&snapshot), USER))
+                .join()
+                .await
+                .expect("b finishes")
+                .expect("b refreshes");
+            assert_eq!(snapshot.get(USER).as_deref(), Some("g2"));
+
+            a_paused.release();
+            a.join().await.expect("a finishes").expect("a refreshes");
+        })
+        .await;
+    assert_eq!(
+        snapshot.get(USER).as_deref(),
+        Some("g1"),
+        "the race: the snapshot is stale although the database holds g2"
+    );
+}

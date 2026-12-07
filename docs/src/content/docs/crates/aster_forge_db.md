@@ -621,11 +621,36 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
   构建里没有任何代码、符号或依赖，`pause_point!(42)` 在任何构建里都编译失败；开启后只多一次
   task-local 查询。产品照 `fail_commit` 的方式只在 `[dev-dependencies]` 里开 feature，`cargo build --release`
   不会带上它；误开在普通依赖里时 release 构建直接失败（见[测试专用 feature 与 release 构建](#测试专用-feature-与-release-构建)）。名字必须是字符串字面量；宏只能写在 async 函数或 async 块里（开启后的展开会 `.await`）。
-- **作用域**：没有全局注册表。`Scenario::spawn` 在 Tokio task-local 上下文里运行 future，暂停点通过这个上下文
+- **作用域**：没有全局注册表。`Scenario::spawn`（以及非 `Send` future 用的 `Scenario::spawn_local`）在 Tokio
+  task-local 上下文里运行 future，暂停点通过这个上下文
   找到所属场景。不属于任何场景的任务、或场景没有 arm 的点，都直接返回，所以并行运行的测试即使用同名暂停点
   也互不影响。上下文跟随 future（嵌套调用、`join!`、`select!` 都算），但**不会**跨越 `tokio::spawn`、
-  `spawn_blocking` 或线程：被测操作自己 spawn 的子任务里的暂停点是 no-op，需要暂停时由测试通过场景 spawn
+  `spawn_local`、`spawn_blocking` 或线程：被测操作自己 spawn 的子任务里的暂停点是 no-op，需要暂停时由测试通过场景 spawn
   这段操作。
+- **非 `Send` 的 future**：`spawn` 要求 `Send + 'static`；持有 `!Send` 值跨过暂停点的操作（典型是 actix-web
+  handler 持有 `HttpRequest`，或 `test::init_service` 得到的 app）用 `spawn_local`，只要求 `'static`。两者共用同一套
+  登记、暂停、取消和超时逻辑，返回的 `ScenarioTask` 行为相同，唯一差别是 `spawn_local` 把任务放到当前线程的
+  `LocalSet` 上：`#[actix_web::test]` / `#[actix_rt::test]` 的测试体本来就跑在 actix-rt 的 `LocalSet` 里，直接调用即可；
+  `#[tokio::test]` 要把测试体包进 `LocalSet::new().run_until(async { ... })`。不在 `LocalSet` 里调用会像
+  `tokio::task::spawn_local` 一样 panic（位置指向测试里的调用处），场景里不留下任务。本地任务只在它的 `LocalSet`
+  运行时前进，所以 `reached()` / `join()` 要在 `LocalSet` 里 await；`LocalSet` 被 drop 时未完成的任务随之 drop，
+  `join()` 返回 `TaskCancelled`。
+
+  ```rust
+  #[actix_web::test]
+  async fn link_waits_after_locking_the_flow() {
+      let app = test::init_service(/* ... */).await;
+      let scenario = Scenario::new();
+      let locked = scenario.arm("link.flow_locked")?; // 产品服务里的暂停点
+      let link = scenario.spawn_local("link", async move {
+          test::call_service(&app, link_request()).await // 持有 HttpRequest，非 Send
+      });
+      let paused = locked.reached().await?;
+      clock.advance(TimeDelta::minutes(10)); // 流程在等待中过期
+      paused.release();
+      assert_eq!(link.join().await?.status(), 400);
+  }
+  ```
 - **超时**：测试侧的等待（`reached()`、`join()`）受场景超时约束（默认 `DEFAULT_TIMEOUT` = 10 秒，
   `with_timeout` 可改），需要 Tokio 时间驱动（`#[tokio::test]` 默认开启）。`reached()` 超时返回 `NotReached`；
   `join()` 超时返回 `TaskTimeout`：先 abort 任务，再最多等一个超时窗口让 future 被 drop，`dropped` 字段说明是否
