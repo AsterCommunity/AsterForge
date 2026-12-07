@@ -4,15 +4,26 @@
 //! details. The Redis test uses a real container so fallback behavior and wire-level round trips
 //! stay aligned with production dependencies.
 
-#[cfg(feature = "redis")]
-use aster_forge_cache::{CacheBackendFailurePolicy, create_cache_with_policy};
-use aster_forge_cache::{CacheConfig, CacheEndpoint, CacheExt, create_cache};
+use aster_forge_cache::{
+    CacheBackend, CacheBackendFailurePolicy, CacheConfig, CacheEndpoint, CacheExt,
+    create_cache_with_policy,
+};
 #[cfg(feature = "redis")]
 use aster_forge_test::{redis::RedisTestContainer, suite::TestContainerSuite};
-#[cfg(feature = "redis")]
 use std::sync::Arc;
 #[cfg(feature = "redis")]
 use tokio::time::{Duration, Instant, sleep};
+
+/// The configured backend, or the test fails: no policy falls back here.
+async fn configured_cache(config: &CacheConfig) -> Arc<dyn CacheBackend> {
+    create_cache_with_policy(
+        config,
+        CacheBackendFailurePolicy::ReturnError,
+        aster_forge_cache::CacheMetrics::disabled(),
+    )
+    .await
+    .expect("the configured cache builds")
+}
 
 fn cache_config(backend: &str, default_ttl: u64) -> CacheConfig {
     CacheConfig {
@@ -50,8 +61,13 @@ async fn wait_for_redis_cache(endpoint: String) -> Arc<dyn aster_forge_cache::Ca
     };
 
     loop {
-        let cache = create_cache(&config, aster_forge_cache::CacheMetrics::disabled()).await;
-        if cache.backend_name() == "redis" {
+        if let Ok(cache) = create_cache_with_policy(
+            &config,
+            CacheBackendFailurePolicy::ReturnError,
+            aster_forge_cache::CacheMetrics::disabled(),
+        )
+        .await
+        {
             return cache;
         }
         assert!(
@@ -64,11 +80,7 @@ async fn wait_for_redis_cache(endpoint: String) -> Arc<dyn aster_forge_cache::Ca
 
 #[tokio::test]
 async fn test_create_cache_memory_backend_preserves_runtime_semantics() {
-    let cache = create_cache(
-        &cache_config("memory", 60),
-        aster_forge_cache::CacheMetrics::disabled(),
-    )
-    .await;
+    let cache = configured_cache(&cache_config("memory", 60)).await;
 
     assert_eq!(cache.backend_name(), "memory");
     cache.health_check().await.unwrap();
@@ -97,11 +109,7 @@ async fn test_create_cache_memory_backend_preserves_runtime_semantics() {
 
 #[tokio::test]
 async fn test_memory_cache_round_trips_json_and_ignores_invalid_json() {
-    let cache = create_cache(
-        &cache_config("memory", 60),
-        aster_forge_cache::CacheMetrics::disabled(),
-    )
-    .await;
+    let cache = configured_cache(&cache_config("memory", 60)).await;
 
     assert_eq!(cache.backend_name(), "memory");
     cache.set("json", &vec!["alpha", "beta"], Some(60)).await;
@@ -116,11 +124,7 @@ async fn test_memory_cache_round_trips_json_and_ignores_invalid_json() {
 
 #[tokio::test]
 async fn test_memory_cache_delete_and_invalidate_prefix_remove_entries_and_reservations() {
-    let cache = create_cache(
-        &cache_config("unknown-backend", 60),
-        aster_forge_cache::CacheMetrics::disabled(),
-    )
-    .await;
+    let cache = configured_cache(&cache_config("memory", 60)).await;
 
     cache.set_bytes("folder:1", b"one".to_vec(), Some(60)).await;
     cache.set_bytes("folder:2", b"two".to_vec(), Some(60)).await;
@@ -150,11 +154,7 @@ async fn test_memory_cache_delete_and_invalidate_prefix_remove_entries_and_reser
 
 #[tokio::test]
 async fn test_memory_cache_set_if_absent_is_atomic_for_concurrent_callers() {
-    let cache = create_cache(
-        &cache_config("memory", 60),
-        aster_forge_cache::CacheMetrics::disabled(),
-    )
-    .await;
+    let cache = configured_cache(&cache_config("memory", 60)).await;
     let mut tasks = Vec::new();
 
     for i in 0..24 {
@@ -179,11 +179,7 @@ async fn test_memory_cache_set_if_absent_is_atomic_for_concurrent_callers() {
 
 #[tokio::test]
 async fn test_memory_cache_zero_ttl_entries_expire_immediately() {
-    let cache = create_cache(
-        &cache_config("memory", 60),
-        aster_forge_cache::CacheMetrics::disabled(),
-    )
-    .await;
+    let cache = configured_cache(&cache_config("memory", 60)).await;
 
     cache.set_bytes("expired", b"value".to_vec(), Some(0)).await;
     assert_eq!(cache.get_bytes("expired").await, None);
@@ -201,24 +197,42 @@ async fn test_memory_cache_zero_ttl_entries_expire_immediately() {
     );
 }
 
+/// A Redis that refuses the credentials fails the same way on every start, so
+/// `FallbackToMemory` returns the error instead of running on memory (#388).
 #[cfg(feature = "redis")]
 #[tokio::test]
-async fn test_redis_backend_with_invalid_url_falls_back_to_memory() {
-    let cache = create_cache(
+async fn test_redis_backend_with_a_wrong_password_does_not_fall_back() {
+    let container =
+        aster_forge_test::redis::AuthenticatedRedisTestContainer::start("cache-right-password")
+            .await;
+    let Err(error) = create_cache_with_policy(
         &CacheConfig {
             backend: "redis".to_string(),
-            endpoint: "not a redis url".into(),
+            endpoint: CacheEndpoint::credentials(
+                container.base_url(),
+                None,
+                Some("cache-wrong-password".to_owned()),
+            ),
             default_ttl: 60,
         },
+        CacheBackendFailurePolicy::FallbackToMemory,
         aster_forge_cache::CacheMetrics::disabled(),
     )
-    .await;
-
-    assert_eq!(cache.backend_name(), "memory");
-    cache
-        .set_bytes("fallback", b"value".to_vec(), Some(60))
-        .await;
-    assert_eq!(cache.get_bytes("fallback").await, Some(b"value".to_vec()));
+    .await
+    else {
+        panic!("a wrong password is a configuration error, not an outage");
+    };
+    assert!(!error.is_unavailable(), "{error:?}");
+    assert!(
+        matches!(
+            &error,
+            aster_forge_cache::CacheError::RedisClient(
+                aster_forge_redis::RedisClientError::Connect(_)
+            )
+        ),
+        "{error:?}"
+    );
+    assert!(!format!("{error} {error:?}").contains("cache-wrong-password"));
 }
 
 #[cfg(feature = "redis")]
