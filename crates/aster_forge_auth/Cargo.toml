@@ -301,6 +301,11 @@ path = "tests/decision_events.rs"
 required-features = ["mfa", "verification", "migrations"]
 
 [[test]]
+name = "canonicalize"
+path = "tests/canonicalize.rs"
+required-features = ["migrations"]
+
+[[test]]
 name = "login_backoff_redis"
 path = "tests/login_backoff_redis.rs"
 required-features = ["login-backoff-redis-tests"]
