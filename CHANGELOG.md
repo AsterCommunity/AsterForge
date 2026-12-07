@@ -49,6 +49,17 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Migration stepper for products' upgrade tests (#398)** — `aster_forge_db_migration`'s
+  `test-support` adds `test_support::run_product_migrations_until::<M>(db, forge, options,
+  stop)`. It is `run_product_migrations` itself: the same lock, the Forge entries first and in
+  full, the history check under the lock and the schema check after it. Only the product
+  migrator stops, before or through a named migration (`ProductMigrationStop::{Before,
+  Through}`), so an upgrade test writes rows in the old shape and then finishes with
+  `run_product_migrations`. A name that is not a product migration is
+  `MigrateUntilError::UnknownProductMigration` (before any database access). A name that is no
+  longer pending is `AlreadyApplied`. It replaces products' `MigratorTrait::up(Some(n))` calls,
+  which the clippy contract disallows. There is no rollback API. The crate's `test-support` now
+  enables `aster_forge_db/test-support`, so a release-profile build with it fails.
 - **`aster_forge_config`: reads inside the product's transaction (#377)** —
   `SystemConfigStore::find_in(txn, key)` and `list_all_in(txn)` take any
   `InTransaction`, like the other `_in` methods, and share one query each with
