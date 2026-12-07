@@ -73,14 +73,14 @@ fn request() -> AuditLogCreate {
     }
 }
 
-/// `seconds` after 1_800_000_000, the time a writer accepted a record.
+/// `seconds` after `1_800_000_000`, the time a writer accepted a record.
 fn accepted(seconds: i64) -> chrono::DateTime<Utc> {
     Utc.timestamp_opt(1_800_000_000 + seconds, 0)
         .single()
         .expect("time")
 }
 
-/// `request`, accepted `seconds` after 1_800_000_000.
+/// `request`, accepted `seconds` after `1_800_000_000`.
 fn record(request: AuditLogCreate, seconds: i64) -> AuditRecord {
     AuditRecord::accepted(request, accepted(seconds))
 }

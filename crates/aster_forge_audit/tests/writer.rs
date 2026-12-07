@@ -30,7 +30,7 @@ fn request(id: i64) -> AuditLogCreate {
         user_agent: None,
     }
 }
-/// `seconds` after 1_800_000_000: a time a test's store clock reads.
+/// `seconds` after `1_800_000_000`: a time a test's store clock reads.
 fn time(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000 + seconds, 0).expect("a valid time")
 }
@@ -160,7 +160,7 @@ async fn full_queue_direct_write_does_not_flush_or_acknowledge_queued_records() 
     );
     assert_eq!(count(&db).await, 1);
     assert_eq!(writer.unconfirmed().len(), 1);
-    assert_eq!(writer.unconfirmed()[0].entity_id, Some(1));
+    assert_eq!(writer.unconfirmed()[0].request().entity_id, Some(1));
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 2);
     assert_eq!(count(&db).await, 2);
     db.close().await.unwrap();

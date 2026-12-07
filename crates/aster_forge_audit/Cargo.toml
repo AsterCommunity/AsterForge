@@ -113,6 +113,8 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
 aster_forge_logging = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
+# `ManualClock`, the store clock the tests set per create (#394).
+aster_forge_utils = { workspace = true, features = ["test-support"] }
 chrono = { workspace = true, features = ["clock"] }
 # An independent RFC 4180 reader for the CSV export tests.
 csv.workspace = true
