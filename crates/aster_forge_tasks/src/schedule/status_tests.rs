@@ -49,7 +49,7 @@ async fn healthy_standby_is_ready_and_errors_loss_or_exit_are_not() {
         status: Some(status.clone()),
     };
     let claim = RuntimeLeaseClaim {
-        lease_id: "scheduler",
+        lease_id: &aster_forge_utils::reverse_dns::ReverseDns::new("com.example.scheduler"),
         owner_id: &super::tests::owner("standby"),
         ttl: Duration::from_secs(30),
     };
@@ -62,7 +62,7 @@ async fn healthy_standby_is_ready_and_errors_loss_or_exit_are_not() {
     ));
     assert!(status.ready());
     let fence = aster_forge_runtime::RuntimeLeaseFence {
-        lease_id: "scheduler".to_string(),
+        lease_id: aster_forge_utils::reverse_dns::ReverseDns::new("com.example.scheduler"),
         owner_id: super::tests::owner("standby"),
         generation: 1,
     };

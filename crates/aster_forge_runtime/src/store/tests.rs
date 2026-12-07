@@ -22,6 +22,8 @@ use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::ManualClock;
 
 const LEASE: &str = "aster.test";
+const LEASE_ID: aster_forge_utils::reverse_dns::ReverseDns =
+    aster_forge_utils::reverse_dns::ReverseDns::new(LEASE);
 
 /// A product without migrations of its own.
 struct NoProduct;
@@ -118,7 +120,7 @@ fn owner(name: &str) -> RuntimeId {
 
 fn claim(owner_id: &RuntimeId, ttl_secs: u64) -> RuntimeLeaseClaim<'_> {
     RuntimeLeaseClaim {
-        lease_id: LEASE,
+        lease_id: &LEASE_ID,
         owner_id,
         ttl: Duration::from_secs(ttl_secs),
     }
@@ -126,7 +128,7 @@ fn claim(owner_id: &RuntimeId, ttl_secs: u64) -> RuntimeLeaseClaim<'_> {
 
 fn fence(owner_id: &str, generation: i64) -> RuntimeLeaseFence {
     RuntimeLeaseFence {
-        lease_id: LEASE.to_string(),
+        lease_id: LEASE_ID,
         owner_id: owner(owner_id),
         generation,
     }

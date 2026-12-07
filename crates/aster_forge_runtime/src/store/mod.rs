@@ -30,6 +30,7 @@ use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -160,7 +161,7 @@ impl RuntimeLeaseDbStore {
         txn: &impl InTransaction,
         fence: &RuntimeLeaseFence,
     ) -> Result<(), RuntimeLeaseFenceError> {
-        let current = Entity::find_by_id(fence.lease_id.clone())
+        let current = Entity::find_by_id(fence.lease_id.as_str().to_owned())
             .one_for_update(txn)
             .await
             .map_err(DbError::from)?;
@@ -211,13 +212,13 @@ impl RuntimeLeaseDbStore {
     /// [`RuntimeLeaseStoreError::Database`] when the row cannot be read.
     pub async fn current_holder(
         &self,
-        lease_id: &str,
+        lease_id: &ReverseDns,
     ) -> Result<Option<RuntimeLeaseOwner>, RuntimeLeaseStoreError> {
         let now = self
             .clock
             .now_unlocked(WaitBound::NoLock)
             .map_err(RuntimeLeaseStoreError::Clock)?;
-        let row = Entity::find_by_id(lease_id.to_owned())
+        let row = Entity::find_by_id(lease_id.as_str().to_owned())
             .one(&self.db)
             .await
             .map_err(DbError::from)?;
@@ -282,7 +283,7 @@ async fn try_insert_lease(
 ) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
     let expires_at = runtime_lease_expires_at(now, claim.ttl);
     let inserted = Entity::insert(ActiveModel {
-        lease_id: Set(claim.lease_id.to_owned()),
+        lease_id: Set(claim.lease_id.as_str().to_owned()),
         owner_id: Set(claim.owner_id.as_str().to_owned()),
         expires_at: Set(expires_at),
         last_renewed_at: Set(now),
@@ -309,7 +310,15 @@ async fn try_insert_lease(
             })
         }
         Err(error) if error.database_error_kind() == Some(DatabaseErrorKind::UniqueConstraint) => {
-            acquire_existing_lease(db, claim.lease_id, claim.owner_id, now, expires_at, error).await
+            acquire_existing_lease(
+                db,
+                claim.lease_id.as_str(),
+                claim.owner_id,
+                now,
+                expires_at,
+                error,
+            )
+            .await
         }
         Err(error) => Err(error.into()),
     }

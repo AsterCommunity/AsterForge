@@ -75,9 +75,12 @@ fn expires_at_is_held_at_the_latest_storable_time_on_absurd_ttl() {
 
 #[test]
 fn safety_margin_defaults_to_a_fifth_of_the_ttl_and_stays_behind_the_renewal_tick() {
-    let base = RuntimeLeaseConfig::new("test.background", node('a'))
-        .ttl(Duration::from_secs(30))
-        .renew_interval(Duration::from_secs(10));
+    let base = RuntimeLeaseConfig::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("test.background"),
+        node('a'),
+    )
+    .ttl(Duration::from_secs(30))
+    .renew_interval(Duration::from_secs(10));
     assert_eq!(base.effective_safety_margin(), Duration::from_secs(6));
     assert_eq!(
         base.clone()
@@ -117,23 +120,33 @@ fn safety_margin_defaults_to_a_fifth_of_the_ttl_and_stays_behind_the_renewal_tic
     );
     // Zero TTL falls back to the 30s default before the margin is derived.
     assert_eq!(
-        RuntimeLeaseConfig::new("test.background", node('a'))
-            .ttl(Duration::ZERO)
-            .effective_safety_margin(),
+        RuntimeLeaseConfig::new(
+            aster_forge_utils::reverse_dns::ReverseDns::new("test.background"),
+            node('a')
+        )
+        .ttl(Duration::ZERO)
+        .effective_safety_margin(),
         Duration::from_secs(6)
     );
 }
 
 #[test]
 fn local_deadline_saturates_instead_of_panicking_on_absurd_ttl() {
-    let config =
-        RuntimeLeaseConfig::new("test.background", node('a')).ttl(Duration::from_secs(u64::MAX));
+    let config = RuntimeLeaseConfig::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("test.background"),
+        node('a'),
+    )
+    .ttl(Duration::from_secs(u64::MAX));
     assert_eq!(config.local_deadline(Instant::now()), None);
 }
 
 #[test]
 fn explicit_renew_interval_near_the_ttl_is_replaced_by_half_the_ttl() {
-    let base = RuntimeLeaseConfig::new("test.background", node('a')).ttl(Duration::from_secs(30));
+    let base = RuntimeLeaseConfig::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("test.background"),
+        node('a'),
+    )
+    .ttl(Duration::from_secs(30));
     let tick = Duration::from_nanos(1);
     let three_quarters = Duration::from_millis(22_500);
     assert_eq!(

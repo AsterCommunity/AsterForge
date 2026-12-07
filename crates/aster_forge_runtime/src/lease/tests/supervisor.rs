@@ -110,7 +110,7 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
         }
         let now = self.clock.now();
         let mut rows = self.rows.lock().await;
-        let previous = rows.get(claim.lease_id).cloned();
+        let previous = rows.get(claim.lease_id.as_str()).cloned();
         match previous {
             Some(row)
                 if row.owner_id != *claim.owner_id && !row.released && row.expires_at > now =>
@@ -152,7 +152,7 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
         }
 
         let mut rows = self.rows.lock().await;
-        match rows.get_mut(&fence.lease_id) {
+        match rows.get_mut(fence.lease_id.as_str()) {
             Some(row)
                 if row.owner_id == fence.owner_id
                     && row.generation == fence.generation
@@ -170,7 +170,7 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
 
     async fn release(&self, fence: &RuntimeLeaseFence) -> Result<(), Self::Error> {
         let mut rows = self.rows.lock().await;
-        if let Some(row) = rows.get_mut(&fence.lease_id)
+        if let Some(row) = rows.get_mut(fence.lease_id.as_str())
             && row.owner_id == fence.owner_id
             && row.generation == fence.generation
         {
@@ -235,10 +235,13 @@ fn spawn_supervisor(
 
 /// TTL 30s, renewal every 10s, default margin 6s: local deadline 24s after each send.
 fn deadline_config() -> RuntimeLeaseConfig {
-    RuntimeLeaseConfig::new("test.background", node('a'))
-        .ttl(Duration::from_secs(30))
-        .renew_interval(Duration::from_secs(10))
-        .standby_retry_interval(Duration::from_hours(1))
+    RuntimeLeaseConfig::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("test.background"),
+        node('a'),
+    )
+    .ttl(Duration::from_secs(30))
+    .renew_interval(Duration::from_secs(10))
+    .standby_retry_interval(Duration::from_hours(1))
 }
 
 const DEADLINE: Duration = Duration::from_secs(24);
@@ -423,10 +426,13 @@ async fn successful_renewal_moves_the_deadline_from_the_renewal_send_time() {
 /// Renew interval at or above the TTL is clamped to TTL/2 (5s for a 10s
 /// TTL) and the default margin is TTL/5 (2s), so the deadline is 8s.
 fn clamped_config() -> RuntimeLeaseConfig {
-    RuntimeLeaseConfig::new("test.background", node('a'))
-        .ttl(Duration::from_secs(10))
-        .renew_interval(Duration::from_secs(20))
-        .standby_retry_interval(Duration::from_hours(1))
+    RuntimeLeaseConfig::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("test.background"),
+        node('a'),
+    )
+    .ttl(Duration::from_secs(10))
+    .renew_interval(Duration::from_secs(20))
+    .standby_retry_interval(Duration::from_hours(1))
 }
 
 #[tokio::test(start_paused = true)]
@@ -616,9 +622,12 @@ async fn persistently_late_acquisitions_release_each_time_and_never_start_work()
 #[tokio::test]
 async fn a_renewal_resolving_after_the_deadline_does_not_extend_it() {
     // TTL 2s: renew every 1s, margin 400ms, deadline 1.6s after each send.
-    let config = RuntimeLeaseConfig::new("test.background", node('a'))
-        .ttl(Duration::from_secs(2))
-        .standby_retry_interval(Duration::from_hours(1));
+    let config = RuntimeLeaseConfig::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("test.background"),
+        node('a'),
+    )
+    .ttl(Duration::from_secs(2))
+    .standby_retry_interval(Duration::from_hours(1));
     let store = Arc::new(TestLeaseStore::default());
     // Every renewal answers 1s after it is sent, 400ms past its deadline.
     store
@@ -688,9 +697,12 @@ async fn shutdown_during_an_acquisition_releases_it_without_starting_work() {
 async fn sub_second_ttl_renews_before_its_deadline() {
     // TTL 500ms with the default 10s interval: renew every 250ms, margin
     // 100ms, deadline 400ms after each send.
-    let config = RuntimeLeaseConfig::new("test.background", node('a'))
-        .ttl(Duration::from_millis(500))
-        .standby_retry_interval(Duration::from_hours(1));
+    let config = RuntimeLeaseConfig::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("test.background"),
+        node('a'),
+    )
+    .ttl(Duration::from_millis(500))
+    .standby_retry_interval(Duration::from_hours(1));
     assert_eq!(
         config.effective_renew_interval(),
         Duration::from_millis(250)
@@ -748,9 +760,11 @@ async fn shutdown_during_a_deadline_stop_still_releases_the_lease() {
 
 #[tokio::test]
 async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
+    const TEST_BACKGROUND: aster_forge_utils::reverse_dns::ReverseDns =
+        aster_forge_utils::reverse_dns::ReverseDns::new("test.background");
     fn claim(owner: &RuntimeId) -> RuntimeLeaseClaim<'_> {
         RuntimeLeaseClaim {
-            lease_id: "test.background",
+            lease_id: &TEST_BACKGROUND,
             owner_id: owner,
             ttl: Duration::from_secs(30),
         }
@@ -760,7 +774,7 @@ async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
     let acquired = store.try_acquire(claim(&node_a)).await.expect("acquire");
     assert_eq!(acquired, RuntimeLeaseAcquire::Acquired { generation: 1 });
     let fence_a = RuntimeLeaseFence {
-        lease_id: "test.background".to_string(),
+        lease_id: TEST_BACKGROUND,
         owner_id: node_a.clone(),
         generation: 1,
     };
@@ -884,7 +898,10 @@ async fn takeover_after_a_stalled_leader_gets_the_next_generation() {
     let shutdown_b = CancellationToken::new();
     let handle_b = spawn_supervisor(
         store.clone(),
-        RuntimeLeaseConfig::new("test.background", node('b')),
+        RuntimeLeaseConfig::new(
+            aster_forge_utils::reverse_dns::ReverseDns::new("test.background"),
+            node('b'),
+        ),
         shutdown_b.clone(),
         follower.clone(),
     );

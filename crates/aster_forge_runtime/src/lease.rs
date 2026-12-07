@@ -53,6 +53,7 @@ use std::time::Duration;
 
 use aster_forge_logging::{FailureEdge, Instrument as _};
 use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::LATEST_STORABLE;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
@@ -67,8 +68,10 @@ const DEFAULT_SAFETY_MARGIN_DIVISOR: u32 = 5;
 /// Runtime lease settings for one singleton worker group.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeLeaseConfig {
-    /// Stable lease key shared by all service instances.
-    pub lease_id: String,
+    /// Stable lease key shared by all service instances: a reverse-DNS name under the product's
+    /// namespace (`com.astercosm.drive.background-tasks`). Renaming it changes which row the
+    /// instances contend for, so every instance must run the same release.
+    pub lease_id: ReverseDns,
     /// This process's runtime id ([`RuntimeId::generate`], once at startup): a fresh value on
     /// every start keeps an old stuck process and its restarted successor apart.
     pub owner_id: RuntimeId,
@@ -87,9 +90,9 @@ pub struct RuntimeLeaseConfig {
 
 impl RuntimeLeaseConfig {
     /// Creates runtime lease settings with conservative default intervals.
-    pub fn new(lease_id: impl Into<String>, owner_id: RuntimeId) -> Self {
+    pub const fn new(lease_id: ReverseDns, owner_id: RuntimeId) -> Self {
         Self {
-            lease_id: lease_id.into(),
+            lease_id,
             owner_id,
             ttl: DEFAULT_RUNTIME_LEASE_TTL,
             renew_interval: Duration::from_secs(10),
@@ -211,8 +214,8 @@ pub fn runtime_lease_expires_at(now: DateTime<Utc>, ttl: Duration) -> DateTime<U
 /// Acquisition request passed to a runtime lease store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuntimeLeaseClaim<'a> {
-    /// Stable lease key shared by all service instances.
-    pub lease_id: &'a str,
+    /// Stable lease key shared by all service instances ([`RuntimeLeaseConfig::lease_id`]).
+    pub lease_id: &'a ReverseDns,
     /// The claiming process's runtime id.
     pub owner_id: &'a RuntimeId,
     /// How long an acquisition lasts: the store stores
@@ -229,8 +232,8 @@ pub struct RuntimeLeaseClaim<'a> {
 /// documentation for the guarantees.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeLeaseFence {
-    /// Stable lease key shared by all service instances.
-    pub lease_id: String,
+    /// Stable lease key shared by all service instances ([`RuntimeLeaseConfig::lease_id`]).
+    pub lease_id: ReverseDns,
     /// The runtime id of the process that acquired the lease.
     pub owner_id: RuntimeId,
     /// Lease generation assigned to this acquisition (starts at 1).

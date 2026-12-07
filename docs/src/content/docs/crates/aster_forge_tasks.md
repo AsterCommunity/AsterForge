@@ -392,7 +392,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 aster_forge_tasks::run_leased_background_tasks(
     lease_store.clone(),
     // `instance`：进程启动时 `RuntimeId::generate()` 生成一次的 runtime id。
-    aster_forge_runtime::RuntimeLeaseConfig::new("aster_product.background_tasks", instance),
+    aster_forge_runtime::RuntimeLeaseConfig::new(BACKGROUND_TASKS_LEASE, instance), // `ReverseDns`
     shutdown_token,
     move |leased_shutdown_token, fence| {
         spawn_singleton_runtime_background_tasks(state.clone(), leased_shutdown_token, fence)

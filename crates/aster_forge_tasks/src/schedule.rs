@@ -349,7 +349,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
     ) -> LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, RecordFn> {
         let owner_id = self.owner_id;
         let lease_config =
-            aster_forge_runtime::RuntimeLeaseConfig::new(self.lease_id.as_str(), owner_id.clone())
+            aster_forge_runtime::RuntimeLeaseConfig::new(self.lease_id.clone(), owner_id.clone())
                 .ttl(self.lease_ttl)
                 .renew_interval(self.lease_renew_interval)
                 .standby_retry_interval(self.lease_standby_retry_interval)

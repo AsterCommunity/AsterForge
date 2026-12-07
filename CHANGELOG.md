@@ -1328,6 +1328,13 @@ cutover: stop old instances before the new one migrates. (#139)
     `ReverseDns` (validated when deserialized; `MetricsIdentity` no longer
     implements `Default`), and `MetricsProviderBuilder::with_profile(namespace:
     &ReverseDns, version)` checks only the version.
+  - `aster_forge_runtime` lease ids: `RuntimeLeaseConfig::new(lease_id:
+    ReverseDns, owner_id)` (now `const`), `RuntimeLeaseConfig.lease_id`,
+    `RuntimeLeaseFence.lease_id` and `RuntimeLeaseClaim.lease_id`
+    (`&ReverseDns`), and `RuntimeLeaseDbStore::current_holder(&ReverseDns)`.
+    Products already name their leases under their namespace
+    (`com.astercosm.drive.background-tasks`); a lease row under an old name
+    is short-lived and needs no migration.
   - The service template declares `PRODUCT_NAMESPACE`
     (`com.example.<crate>`) and leaves the config-sync topic to its default.
   `MigrationLockOptions::new(namespace)` stays a string: products keep their
