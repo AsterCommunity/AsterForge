@@ -74,6 +74,19 @@ cargo run --locked --manifest-path tools/forge-release/Cargo.toml -- prepare --a
 cargo run --locked --manifest-path tools/forge-release/Cargo.toml -- prepare --auto
 ```
 
+check verifies the internal dependency pins and the local Cargo.lock entries, and
+that no publishable crates form a dependency cycle. It counts every internal edge,
+dev and build ones included, as versioned, because that is the graph prepare
+produces: prepare pins every internal path dependency, and crates.io needs every
+versioned dependency, dev ones too, published first. So two crates in a cycle can
+never ship in one batch. prepare only notices this after merge, and only when both
+crates are selected, so check rejects it on the change that adds the edge and lists
+each cycle's edges with their kinds, for example
+`aster_forge_db -> aster_forge_test (dev); aster_forge_test -> aster_forge_db (dev)`.
+Remove one edge: when it exists only for a test, move that test into the crate that
+depends on the other. Forge Release Checks runs check, after the same pin sync as
+Rust CI, on every pull request that changes a manifest or Cargo.lock.
+
 For an explicit subset, use prepare --package NAME... instead of --auto. Prepare
 refuses already-published versions and regressions within the same release line;
 maintenance releases on older lines remain possible. It updates inherited,
@@ -101,7 +114,8 @@ is performed. Only the publish command without --dry-run can upload.
 ## Validation
 
 Tests use synthetic graphs, temporary Cargo workspaces, a local HTTP registry,
-and fake publishers. They cover dependency kinds and cycles, renamed and
+and fake publishers. They cover dependency kinds and cycles (including the
+workspace-wide cycle check), renamed and
 platform-specific declarations, unpublished/private/yanked versions, registry
 errors, concurrent edits, archive contents, partial publication retries and
 exact-commit workflow gates. Forge Release Checks runs the Rust suite on three
