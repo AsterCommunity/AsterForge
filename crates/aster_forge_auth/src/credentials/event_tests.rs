@@ -42,7 +42,7 @@ fn policy() -> PasswordHashPolicy {
     .unwrap()
 }
 
-async fn verifier() -> CredentialVerifier {
+async fn verifier() -> CredentialVerifier<UsernamePolicy> {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
     let backoff = LoginBackoff::with_clock(
         cache,

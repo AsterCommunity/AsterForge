@@ -32,7 +32,7 @@ no-default-features = true
 features = ["jwt", "credentials"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
-checks = ["test", "clippy", "doc"]
+checks = ["test", "doctest", "clippy", "doc"]
 
 # Password, login backoff and credentials with JWT disabled.
 [[package.metadata.aster-forge.test]]

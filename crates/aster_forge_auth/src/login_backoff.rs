@@ -8,8 +8,8 @@
 //!
 //! # Guarantee
 //!
-//! A bucket is the product's canonical identifier together with the client source
-//! ([`LoginBackoffKey`]),
+//! A bucket is the product's parsed identifier (a canonical login identifier, or an exact
+//! identifier in its namespace) together with the client source ([`LoginBackoffKey`]),
 //! so a source in backoff never delays the same identifier from any other source, and nothing one
 //! source does can lock the owner out elsewhere. Spraying one identifier from many sources is
 //! slowed only per source; products bound it with the password-hash cost of every attempt and
@@ -55,11 +55,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aster_forge_cache::CacheBackend;
-use aster_forge_validation::login::LoginIdentifier;
 
 use aster_forge_utils::time::{Clock, SystemClock};
 
-use crate::{AuthError, Result};
+use crate::{AuthError, CredentialIdentifier, Result};
 
 /// Upper bound for [`LoginBackoffPolicy::threshold`].
 pub const MAX_LOGIN_BACKOFF_THRESHOLD: u32 = 16;
@@ -191,17 +190,26 @@ impl Default for LoginBackoffPolicy {
     }
 }
 
-/// The bucket one login attempt is counted in: a canonical identifier and a client source.
+/// The bucket one login attempt is counted in: a parsed identifier and a client source.
 ///
-/// The identifier is a parsed [`LoginIdentifier`], so the bucket is always its canonical key:
-/// spelling variants the product resolves to one account (`Alice`, ` alice `, `ALICE`; an address
-/// in any ASCII case) share one bucket, and a raw string cannot reach it. The key hashes the
-/// canonical form as given and transforms nothing itself. Pass the same key to
+/// The identifier is a [`CredentialIdentifier`], so a raw string cannot reach a bucket:
+///
+/// - A [`LoginIdentifier`] is bucketed under its canonical key: spelling variants the product
+///   resolves to one account (`Alice`, ` alice `, `ALICE`; an address in any ASCII case) share one
+///   bucket.
+/// - An [`ExactIdentifier`] is bucketed under its namespace and its value as given: `My.Dav` and
+///   `my.dav` are two buckets, and the same value in another namespace, or equal to a username, is
+///   another bucket.
+///
+/// The key hashes that material as given and transforms nothing itself. Pass the same key to
 /// [`LoginBackoff::check`], [`LoginBackoff::record_failure`] and [`LoginBackoff::record_success`].
 ///
 /// IPv4 sources are used whole, IPv6 sources are reduced to their /64, and IPv4-mapped IPv6
 /// addresses (`::ffff:a.b.c.d`) count as the IPv4 address. Debug output never shows the identifier
 /// or source.
+///
+/// [`LoginIdentifier`]: aster_forge_validation::login::LoginIdentifier
+/// [`ExactIdentifier`]: crate::ExactIdentifier
 #[derive(Clone, PartialEq, Eq)]
 pub struct LoginBackoffKey {
     digest: String,
@@ -210,13 +218,19 @@ pub struct LoginBackoffKey {
 impl LoginBackoffKey {
     /// The bucket for `identifier` submitted from `source`.
     #[must_use]
-    pub fn new(identifier: &LoginIdentifier, source: IpAddr) -> Self {
+    pub fn new<I: CredentialIdentifier>(identifier: &I, source: IpAddr) -> Self {
         let source = login_backoff_source(source);
-        Self::from_parts(identifier.canonical(), &source.to_string())
+        Self::from_parts(&identifier.bucket_material(), &source.to_string())
     }
 
-    /// Hashes the identifier and the source label. The identifier comes first and the label
-    /// after the last newline, so no identifier/label pair can collide with another.
+    /// Hashes the identifier's bucket material and the source label. The material comes first
+    /// and the label after the last newline, so no material/label pair can collide with another.
+    /// A [`LoginIdentifier`]'s material is its canonical key (no newline, the digest input of
+    /// earlier releases unchanged); an [`ExactIdentifier`]'s is `exact`, its namespace and its
+    /// value on three lines, so the two kinds differ in their number of newlines.
+    ///
+    /// [`LoginIdentifier`]: aster_forge_validation::login::LoginIdentifier
+    /// [`ExactIdentifier`]: crate::ExactIdentifier
     fn from_parts(identifier: &str, source_label: &str) -> Self {
         Self {
             digest: aster_forge_crypto::sha256_hex(
@@ -512,6 +526,8 @@ mod event_tests;
 
 #[cfg(test)]
 mod tests {
+    use aster_forge_validation::login::LoginIdentifier;
+
     use super::*;
 
     fn ip(value: &str) -> IpAddr {
@@ -756,6 +772,64 @@ mod tests {
             LoginBackoffKey::new(&id("alice"), source),
             LoginBackoffKey::new(&id("alice"), ip("198.51.100.8"))
         );
+    }
+
+    /// Exact identifiers (#379) are bucketed under a kind tag, their namespace and their value as
+    /// given: no two spellings, namespaces or kinds share a bucket, and sources group as for login
+    /// identifiers.
+    #[test]
+    fn exact_keys_are_the_namespace_and_the_value_as_given() {
+        use aster_forge_utils::reverse_dns::ReverseDns;
+
+        use crate::ExactIdentifier;
+
+        const WEBDAV: ReverseDns = ReverseDns::new("com.example.drive.webdav");
+        const SFTP: ReverseDns = ReverseDns::new("com.example.drive.sftp");
+        let exact = |namespace: ReverseDns, value: &str| {
+            LoginBackoffKey::new(
+                &ExactIdentifier::new(namespace, value).unwrap(),
+                ip("198.51.100.7"),
+            )
+        };
+        assert_eq!(
+            exact(WEBDAV, "My.Dav").digest,
+            aster_forge_crypto::sha256_hex(
+                b"exact\ncom.example.drive.webdav\nMy.Dav\n198.51.100.7"
+            )
+        );
+        assert_eq!(exact(WEBDAV, "My.Dav"), exact(WEBDAV, "My.Dav"));
+        for (left, right) in [
+            ("My.Dav", "my.dav"),
+            ("dav", " dav"),
+            ("dav", "dav "),
+            ("\u{C9}@x.com", "E\u{301}@x.com"),
+        ] {
+            assert_ne!(
+                exact(WEBDAV, left),
+                exact(WEBDAV, right),
+                "{left:?} {right:?}"
+            );
+        }
+        for value in ["dav", "My.Dav", "alice@example.com"] {
+            assert_ne!(exact(WEBDAV, value), exact(SFTP, value), "{value:?}");
+        }
+        // A login identifier whose canonical key is the same text is another bucket.
+        for value in ["alice", "alice@example.com", "exact"] {
+            assert_ne!(
+                exact(WEBDAV, value),
+                LoginBackoffKey::new(&id(value), ip("198.51.100.7")),
+                "{value:?}"
+            );
+        }
+        let at = |source: &str| {
+            LoginBackoffKey::new(&ExactIdentifier::new(WEBDAV, "My.Dav").unwrap(), ip(source))
+        };
+        assert_eq!(at("::ffff:198.51.100.7"), at("198.51.100.7"));
+        assert_eq!(at("2001:db8::1"), at("2001:db8::2"));
+        assert_ne!(at("2001:db8::1"), at("2001:db8:0:1::1"));
+        assert_ne!(at("198.51.100.7"), at("198.51.100.8"));
+        let debug = format!("{:?}", at("198.51.100.7"));
+        assert!(!debug.contains("Dav") && !debug.contains("198.51") && !debug.contains("example"));
     }
 
     /// Spellings that do not parse never become a key: the caller has no identifier to pass.

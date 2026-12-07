@@ -129,7 +129,8 @@ let backoff = LoginBackoff::new(cache, "auth:login-failure", LoginBackoffPolicy:
 // 请求里：来源必须与 IP 限流器同一套可信代理解析。
 let source = aster_forge_middleware::actix::client_ip::real_ip_from_headers(
     req.headers(), peer_ip, &trusted_proxies);
-// 标识符先解析成 LoginIdentifier（用户名或 NormalizedEmail），查账号用的也是同一个值。
+// 标识符先解析成 CredentialIdentifier：登录用 LoginIdentifier（用户名或 NormalizedEmail），
+// WebDAV 账号这类独立命名空间用 ExactIdentifier；查账号用的也是同一个值。
 let identifier = aster_forge_validation::login::LoginIdentifier::parse(input, &USERNAMES)?;
 let key = LoginBackoffKey::new(&identifier, source);
 if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&key).await {
@@ -141,7 +142,9 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 **语义（AsterYggdrasil #96、#117 决定）**
 
-- 桶 = 产品解析出的 `LoginIdentifier` 的规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）+ 来源。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶，解析失败的输入拿不到 key。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
+- 桶 = 产品解析出的标识符（密封 trait `CredentialIdentifier`，只有下面两种）+ 来源，原始字符串拿不到 key，解析失败的输入也拿不到：
+  - `LoginIdentifier` 用规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶。
+  - `ExactIdentifier`（#379）用命名空间（`ReverseDns`，例如 `com.astercosm.drive.webdav`）+ 原样的值：不去空白、不转大小写、不做 Unicode 规范化，`My.Dav` 与 `my.dav` 是两个桶。摘要输入是 `exact`、命名空间、值、来源四行；`LoginIdentifier` 的输入只有规范形式和来源两行（用户名和邮箱都不含控制字符），所以同一个值在两个命名空间里、或者和某个用户名相同，都不会共用桶。`LoginIdentifier` 的摘要输入与之前的版本相同，升级不会清空正在进行的退避。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
 - 默认策略：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。`LoginBackoffPolicy::new(threshold, window, initial, max)` 可调，非法组合返回 `AuthError::InvalidPolicy`；窗口和最大延迟不超过 `MAX_LOGIN_BACKOFF_SECONDS`（30 天），保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
 - **计数窗口**：失败按注入的 `Arc<dyn aster_forge_utils::time::Clock>`（`LoginBackoff::with_clock`，整秒）的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
 - `check` 报告退避时产品不得再记录这次尝试：被拦截的尝试不计数，也不延长退避。恰好到截止时间的尝试放行；`retry_after_seconds` 至少为 1，且不超过策略最大延迟（即使截止时间由时钟偏快的实例写入）。
@@ -158,14 +161,16 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 ## 本地密码验证入口（`credentials`）
 
-`CredentialVerifier::verify` 是所有本地密码路径（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth、external-auth 按密码绑定）的唯一入口（#152），顺序由 API 决定，产品写不出错误的顺序。`credentials` 只依赖 `password` 和 `login-backoff`，不需要 JWT：
+`CredentialVerifier::verify` 是所有本地密码路径（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth、external-auth 按密码绑定）的唯一入口（#152），顺序由 API 决定，产品写不出错误的顺序。一个 verifier 服务一种标识符：`CredentialVerifier<P>` 的 `P: IdentifierParser` 决定提交的标识符怎么解析，用户名或邮箱登录用 `UsernamePolicy`（解析为 `LoginIdentifier`），WebDAV 账号这类独立命名空间用产品自己的解析器（解析为 `ExactIdentifier`，见下）。`credentials` 只依赖 `password` 和 `login-backoff`，不需要 JWT：
 
 ```toml
 aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["credentials"] }
 ```
 
 ```rust
-use aster_forge_auth::{CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff};
+use aster_forge_auth::{
+    CredentialAttempt, CredentialIdentifier, CredentialOutcome, CredentialVerifier, LoginBackoff,
+};
 use aster_forge_validation::username::UsernamePolicy;
 
 // 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
@@ -173,7 +178,7 @@ let verifier = CredentialVerifier::new(password_hash_runtime, backoff, UsernameP
 
 // 请求里：source 是经可信代理规则解析出的真实客户端 IP（aster_forge_middleware::client_ip）。
 let attempt = CredentialAttempt { identifier, password, source: real_client_ip };
-match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.canonical())).await? {
+match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_key())).await? {
     CredentialOutcome::Accepted(verified) => {
         // 密码已匹配，这里才看账号状态（禁用、待激活）、MFA，再签发会话；
         // 状态检查通过后若 verified.needs_rehash() 再重新哈希。
@@ -185,15 +190,38 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.canoni
 }
 ```
 
-- **顺序**：(1) 提交的标识符由 verifier 按产品唯一的 `UsernamePolicy` 解析为 `LoginIdentifier`（含 `@` 按邮箱，否则按用户名）；(2) 用规范标识符 + 来源检查 `LoginBackoff`，被退避的尝试不 lookup、不哈希、不记录；(3) 调用产品 lookup；(4) 排队取得**一个**哈希许可，完成一次密码验证（没有账号、账号没有本地密码或存储的 hash 不可用时对 dummy hash 验证，dummy 在构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成）；(5) 验证完成后再次检查退避：并发突发中的尝试如果在等待哈希预算期间桶已进入退避，返回 `Backoff` 而不是这次校验的结果，也不记录；(6) 账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
+- **顺序**：(1) 提交的标识符由 verifier 的 `IdentifierParser` 解析：`UsernamePolicy`（产品唯一的那一个）解析为 `LoginIdentifier`（含 `@` 按邮箱，否则按用户名），产品的精确解析器解析为 `ExactIdentifier`；(2) 用解析出的标识符 + 来源检查 `LoginBackoff`，被退避的尝试不 lookup、不哈希、不记录；(3) 调用产品 lookup；(4) 排队取得**一个**哈希许可，完成一次密码验证（没有账号、账号没有本地密码或存储的 hash 不可用时对 dummy hash 验证，dummy 在构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成）；(5) 验证完成后再次检查退避：并发突发中的尝试如果在等待哈希预算期间桶已进入退避，返回 `Backoff` 而不是这次校验的结果，也不记录；(6) 账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
 - **第二次检查是事后约束**：在第一次失败被记录前全部完成第二次检查的并发请求仍各自得到结果。需要严格上限时，按桶串行处理（例如在账号行锁内）。
 - **工作量**：空的、超长的或无法解析的标识符（默认上限 512 字节，`CredentialLimits` 可调，含边界）不检查退避、不 lookup、不哈希、不记录：没有任何账号能匹配它，能否解析只取决于公开规则而不取决于已存账号，所以快速拒绝不泄露信息，也不需要为它单独开一个退避桶。退避时什么都不做。空的或超长的密码（默认 1024 字节）不 lookup、不哈希，记录一次失败。其他所有情况（未知账号、无本地密码、不可用的 hash、密码错或对）恰好排队取得一个哈希许可，使用排队语义，不用 `try_verify_password`。
 - **记录**：已解析标识符的每个拒绝恰好记录一次失败，包括未知账号；接受记录成功（在产品的状态检查之前）。密码正确后的状态拒绝不记录失败。
 - **类型**：`CredentialRejection` 不透明，只有审计用的 `reason()`（`CredentialRejectionReason`，`#[non_exhaustive]`）。只有 `Backoff` 可区分（429），未知账号同样会退避，因此不泄露账号是否存在。
-- **账号匹配**：`CredentialAccount::login_key()` 返回查找匹配到的存储值（用户名或邮箱列），verifier 与规范键逐字节比较，不一致按未知账号处理（仍做 dummy 哈希）。产品列的排序规则比字节宽（大小写或重音不敏感）时，变体也进不了别的账号的退避桶。
+- **账号匹配**：`CredentialAccount::login_key()` 返回查找匹配到的存储值（用户名、邮箱或账号名列），verifier 与标识符的 `login_key()`（`LoginIdentifier` 的规范键、`ExactIdentifier` 的原样值）逐字节比较，不一致按未知账号处理（仍做 dummy 哈希）。产品列的排序规则比字节宽（大小写或重音不敏感）时，变体也进不了别的账号的退避桶。
 - **不可用的存储 hash**：存储的 hash 为空、损坏、是 bcrypt 等旧格式、过长或超出验证上限时，在**同一个许可、同一个 blocking 任务**里改验 dummy，记录警告并拒绝为 `UnusableStoredHash`，计入退避。它与未知账号一样只排队一次，紧张的哈希预算也无法区分二者。
 - **错误**：`CredentialError::Lookup(E)` 把产品错误作为 `source` 原样携带，`CredentialError::PasswordWork` 表示哈希无法执行（worker 关闭或失败）；两者的 `Display` 都是固定文本，不转发驱动或库的消息。两者都不记录退避。在密码哈希完成前取消 future 不记录任何东西，阻塞哈希仍在自己的许可上跑完；在记录阶段取消与退避自身的 `record_failure` / `record_success` 相同。
 - **已接受的剩余风险**：dummy hash 使用当前策略；仍保存旧参数的账号用它自己的参数验证（不额外再算一次 dummy），已存在账号与未知账号的耗时会有可测差异，差异大小取决于参数差距。`needs_rehash` 会在下次成功登录时把账号升级到当前策略，差异随之收敛。这一行为由测试固定，修改时同步修改本说明。
+- **精确标识符（`ExactIdentifier`，#379）**：WebDAV 账号等不是用户名也不是邮箱的账号名。`ExactIdentifier::new(namespace, value)` 只拒绝任何命名空间都不能安全保存的值：空值、超过 `MAX_EXACT_IDENTIFIER_BYTES`（255 字节）、含控制字符（`char::is_control`），错误是 `identifier` 字段的 `ValidationError`，不带输入。值原样保存（可以含 `@`、`.`、空格和大小写），`Debug` 只显示命名空间。产品更严格的规则放在自己的 `IdentifierParser` 里、在构造之前检查（Drive 的 WebDAV 账号是去掉首尾空白后 1–64 个不含 `:` 的可打印 ASCII，RFC 7617），被拒绝的输入与其他无法解析的标识符一样是 `MalformedIdentifier`，不碰退避桶、不 lookup、不哈希：
+
+  ```rust
+  use aster_forge_auth::{CredentialVerifier, ExactIdentifier, IdentifierParser};
+
+  #[derive(Debug, Clone, Copy)]
+  struct WebdavAccounts;
+
+  impl IdentifierParser for WebdavAccounts {
+      type Identifier = ExactIdentifier;
+      fn parse_identifier(&self, submitted: &str) -> Option<ExactIdentifier> {
+          if !webdav_username_is_valid(submitted) {
+              return None;
+          }
+          ExactIdentifier::new(WEBDAV_ACCOUNTS, submitted).ok()
+      }
+  }
+
+  let webdav = CredentialVerifier::new(password_hash_runtime.clone(), backoff.clone(), WebdavAccounts).await?;
+  webdav.verify(attempt, |account| repo.find_webdav_account(account.as_str())).await?;
+  ```
+
+  同时有两种标识符的产品建两个 verifier，可以共用一个 `LoginBackoff`（不同类型、不同命名空间不会共用桶）。退避、哈希许可、rehash 与 `LoginIdentifier` 完全相同。
 - **接入前提**：不符合当前 `UsernamePolicy` 的历史用户名无法再用用户名登录（解析失败即拒绝），产品接入前要先迁移这类用户名或让用户改用邮箱登录。
 - **产品保留**：用户名策略的取值、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
 
@@ -487,7 +515,7 @@ CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Wi
 | Drive JWT encode/decode | `JwtSigner` / `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
 | Drive 全局 JTI 锁与重复 refresh 流程 | `RefreshCoordinator` / `RefreshTokenService` / `classify_refresh` | 实例初始化、关闭、明确 stale 策略、HTTP 错误与指标 | 真正等待、多实例 CAS、取消、超限、回收、历史 replay |
 | Drive session 轮换 SQL 与 reuse 副作用 | `RefreshSessionStore` 提交契约 | writer 事务、账号状态、条件 SQL、版本递增、purge、安全审计、缓存失效 | CAS/revoke/audit/commit 故障回滚、跨账号/会话 fence、旧缓存回填 |
-| Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy` | 入口与顺序（验证码、令牌桶之后）、什么算失败、来源解析（`client_ip` + 可信代理）、429 渲染、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
+| Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、来源解析（`client_ip` + 可信代理）、429 渲染、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
 | Drive Cookie 与 session 管理 | JWT 的 sid/version/restriction 契约 | Cookie/CSRF、会话列表与撤销、access 撤销策略 | router、HttpOnly/Path/CSRF、单会话窗口、账号级撤销 |
 
 AsterDrive 的 `services/auth/local/tokens` 保存产品 policy/claims projection，`refresh` 实现事务 port，`db/repository` 保存 SQL 和实体；原始全局 JTI 锁、测试 hook 和重复 refresh 流程已经移除。Drive 旧 JWT 不兼容，升级后用户重新登录；Cookie、DTO 和 HTTP transport 不变，签发与刷新都读取同一份当前产品 TTL。
