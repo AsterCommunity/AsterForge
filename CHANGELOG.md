@@ -1121,8 +1121,15 @@ cutover: stop old instances before the new one migrates. (#139)
   With the feature, `interleave::Scenario` arms points, spawns labelled tasks, waits until a task
   is paused at a point (`PausePoint::reached`), lets other hits through
   (`pass`) and releases the paused one, so a test can force "A reads, B writes,
-  A writes" instead of relying on sleeps. Points are scoped to the scenario
-  through a Tokio task-local, so parallel tests never see each other's points.
+  A writes" instead of relying on sleeps. `Scenario::spawn` takes a `Send`
+  future; `Scenario::spawn_local` takes one that is not `Send` (an actix-web
+  handler holding its `HttpRequest`) and runs it on the current `LocalSet`,
+  which an actix test body already runs in. Both share the registration,
+  pauses, cancellation and timeouts, and return the same `ScenarioTask`;
+  `TaskTimeout` names how the task was spawned (`TaskSpawn`), so a local task
+  joined outside its `LocalSet` says so (#380). Points are scoped to the
+  scenario through a Tokio task-local, so parallel tests never see each
+  other's points.
   The test's waits (`reached`, `join`) are bounded and fail with an error
   naming the point or task and listing the paused tasks; a paused task itself
   waits for the test. `reached` fails at once when no task is running, and
