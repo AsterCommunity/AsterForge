@@ -19,7 +19,16 @@ rust-version = "1.95.0"
 license = "MIT"
 
 [workspace.dependencies]
-actix-web = "4.18.2"
+# actix-web's defaults without `cookies` (cookie 0.16, RUSTSEC-2026-0594), `compat` and `ws`, which
+# the service does not use; a product that reads or sets cookies enables `cookies-0_18`.
+actix-web = { version = "4.21.0", default-features = false, features = [
+    "compress-brotli",
+    "compress-gzip",
+    "compress-zstd",
+    "http2",
+    "macros",
+    "unicode",
+] }
 async-trait = "0.1"
 aster_forge_alloc = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_alloc" }
 aster_forge_api = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_api" }

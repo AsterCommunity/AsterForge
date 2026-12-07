@@ -3428,6 +3428,20 @@ cutover: stop old instances before the new one migrates. (#139)
   Downstream: AsterDrive can delete its manual WebDAV `retain_recent` sweep;
   AsterYggdrasil needs no wiring.
 
+### Security
+
+- **cookie 0.16 and h2 0.3 leave Forge's dependency graph.** The workspace `actix-web` dependency
+  enables no default features, and each crate names what it uses. `aster_forge_middleware`'s
+  `actix` feature reads the CSRF cookie through actix-web 4.21's `cookies-0_18` (cookie 0.18.3)
+  instead of the default `cookies` (cookie 0.16, RUSTSEC-2026-0594); the cookie is still
+  percent-decoded and the double-submit check is unchanged. Forge no longer compiles actix-web's
+  `cookies`, `http2` (h2 0.3, RUSTSEC-2026-0258), `compress-*`, `compat` or `ws` for a product:
+  a product that uses them enables them on its own `actix-web` dependency. Products should switch
+  their own cookie handling to `cookies-0_18` as well, or cookie 0.16 stays in their graph. The
+  service template now lists its actix-web features (keeping `http2` and compression, dropping
+  `cookies`, `compat` and `ws`). The two cargo-deny exceptions are removed; the rsa exception
+  (RUSTSEC-2023-0071) is rescoped to openidconnect 4.1.
+
 ## [2026-11-23 batch] - 2026-11-23
 
 Changes since `da09ee6b6ae57baba3a423438305e927ea51e475`. This batch selects
