@@ -184,8 +184,8 @@ async fn already_present(
         .map_err(database)?;
     let Some(existing) = existing else {
         // The insert skipped the row, yet no row holds its idempotency key: the row was deleted
-        // in between, or another unique key collided (a lagging identity sequence). A retry
-        // inserts it.
+        // in between, or another unique key collided (a lagging identity sequence, which every
+        // attempt advances by one). A retry inserts it once the key is free.
         return Err(MailOutboxStoreError::Database(DbError::Inferred {
             kind: DatabaseErrorKind::SerializationFailure,
             what: "the mail outbox row was not found under its idempotency key after the insert skipped it",

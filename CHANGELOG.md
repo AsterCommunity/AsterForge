@@ -1332,7 +1332,8 @@ cutover: stop old instances before the new one migrates. (#139)
     stopped between the two leaves a row dated at the Unix epoch. An insert that
     skipped the row on another unique key (a lagging identity sequence) and then
     finds no row under its key is a retryable serialization failure (it was a
-    `UniqueConstraint` error on `PostgreSQL`); the retry succeeds.
+    `UniqueConstraint` error on `PostgreSQL`); each attempt advances the
+    sequence, so retries succeed once it has passed the ids already taken.
   - `MailOutboxCreate` loses `now` and `next_attempt_at`: `create_in` inserts
     the row, then reads the store's clock under its lock and sets
     `created_at`, `updated_at` and `next_attempt_at`, so a queued mail is due

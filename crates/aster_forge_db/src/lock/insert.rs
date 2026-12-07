@@ -74,7 +74,7 @@ pub struct Inserted<'t, E: EntityTrait> {
 /// `None` says only that *some* unique key was taken, not which one. A caller that then looks
 /// for the row by its own key and finds none may report a retryable outcome only when every
 /// other unique key of its table collides transiently (a generated id behind a lagging
-/// sequence, which the failed insert advanced); a table with other unique keys that can collide
+/// sequence, which each failed insert advances by one, so retries pass it); a table with other unique keys that can collide
 /// persistently must not treat that outcome as retryable.
 ///
 /// # Errors

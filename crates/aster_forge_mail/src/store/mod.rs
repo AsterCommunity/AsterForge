@@ -263,7 +263,8 @@ impl MailOutboxStore {
     /// the key is a retryable `Database` error classified as a serialization failure, and
     /// nothing was written: the row was deleted in between, or another unique key collided
     /// (the insert skips any taken unique key; a lagging identity sequence on the primary key
-    /// is the realistic case), and a retry succeeds since the sequence has moved on.
+    /// is the realistic case). Each attempt advances the sequence by one, so the create succeeds
+    /// once the sequence has passed every id already taken: possibly after several retries.
     pub async fn create_in(
         &self,
         txn: &impl InTransaction,

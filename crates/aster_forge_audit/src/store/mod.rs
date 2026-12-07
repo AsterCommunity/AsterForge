@@ -307,7 +307,8 @@ impl AuditLogStore {
     /// under the key is a retryable `Database` error classified as a serialization failure,
     /// and nothing was written: the row was deleted in between, or another unique key collided
     /// (the insert skips any taken unique key; a lagging identity sequence on the primary key
-    /// is the realistic case), and a retry succeeds since the sequence has moved on.
+    /// is the realistic case). Each attempt advances the sequence by one, so the create succeeds
+    /// once the sequence has passed every id already taken: possibly after several retries.
     pub async fn create_in(
         &self,
         txn: &impl InTransaction,
@@ -326,8 +327,9 @@ impl AuditLogStore {
     /// is stored) and [`AuditLogStoreError::IdempotencyConflict`] when it differs; either refusal
     /// writes nothing. The entries are then split into chunks within the backend's
     /// bind-parameter limit ([`aster_forge_db::bind_limit`]), in record order. Each chunk is one
-    /// transaction: one multi-row `INSERT` skips every key already taken (the same conflict
-    /// clause as [`Self::create_in`]), and one locking read fetches the digest stored under every
+    /// transaction: one multi-row `INSERT` skips every idempotency key already taken
+    /// (`ON CONFLICT (idempotency_key) DO NOTHING`, `ON DUPLICATE KEY UPDATE id = id` on
+    /// `MySQL`), and one locking read fetches the digest stored under every
     /// key of the chunk. Each must equal its record's, or the chunk rolls back with
     /// [`AuditLogStoreError::IdempotencyConflict`]: a conflict found in the table undoes only the
     /// failing chunk, unlike a key repeated inside the batch, which is refused before any write.

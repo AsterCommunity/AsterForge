@@ -19,14 +19,17 @@ use super::{
 };
 
 /// Product-neutral request to insert one audit log row. It carries no time: the store dates the
-/// row from its own clock ([`AuditLogStore::create_in`], [`AuditLogStore::create_many_in`]), and
-/// the writer dates a record when it accepts it ([`crate::AuditWriter::record`], which hands
-/// back an [`AuditRecord`]).
+/// row from its own clock ([`super::AuditLogStore::create_in`],
+/// [`super::AuditLogStore::create_many_in`]), and the writer dates a record when it accepts it
+/// ([`crate::AuditWriter::record`], which returns the admission; the dated [`AuditRecord`]s a
+/// replay needs come from [`crate::AuditWriter::unconfirmed`]).
 ///
 /// A retry of a create is the same entry when it carries the same key and content. The store
-/// compares a retry with the stored row through a digest of the content: every field. A retry,
-/// however much later, returns [`AuditLogCreateOutcome::AlreadyPresent`] with the stored row,
-/// which keeps the first attempt's timestamp. A different content under the same key fails
+/// compares a retry with the stored row through a digest of the content: every field. While the
+/// first attempt's row exists, a retry, however much later, returns
+/// [`AuditLogCreateOutcome::AlreadyPresent`] with that row, which keeps the first attempt's
+/// timestamp; once retention ([`super::AuditLogStore::delete_before`]) has purged it, the retry
+/// creates the entry again, dated by the clock at the retry. A different content under the same key fails
 /// with [`AuditLogStoreError::IdempotencyConflict`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditLogCreate {
@@ -82,7 +85,7 @@ impl AuditLogCreate {
 
 /// An audit entry [`crate::AuditWriter::record`] accepted, dated with the store's clock when it
 /// was accepted: what [`crate::AuditWriter::unconfirmed`] hands back and
-/// [`AuditLogStore::create_many`] replays, so a replay, however much later, stores the time the
+/// [`super::AuditLogStore::create_many`] replays, so a replay, however much later, stores the time the
 /// event was recorded. Only the writer and [`crate::recovered`] (the operator's reconciliation
 /// of a recovery file) make one, so callers no longer pass times. The rows are dated by the
 /// store's configured clock, which the product supplies (`ForgeReady::with_clock`): this keeps
@@ -264,7 +267,7 @@ where
 }
 
 /// The insert skipped the row, yet no row holds its idempotency key: the row was deleted in
-/// between, or another unique key collided (a lagging identity sequence). A retry inserts it.
+/// between, or another unique key collided (a lagging identity sequence: each attempt advances the sequence by one, so the create succeeds once the sequence has passed every id already taken, after one retry per taken id).
 pub(super) fn key_disappeared() -> AuditLogStoreError {
     AuditLogStoreError::Database(DbError::Inferred {
         kind: DatabaseErrorKind::SerializationFailure,
