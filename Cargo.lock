@@ -803,7 +803,6 @@ version = "0.1.0-alpha.4"
 dependencies = [
  "aster_forge_db",
  "aster_forge_logging",
- "aster_forge_runtime",
  "aster_forge_test",
  "aster_forge_utils",
  "chrono",
@@ -1116,7 +1115,6 @@ dependencies = [
 name = "aster_forge_test"
 version = "0.1.0-alpha.5"
 dependencies = [
- "aster_forge_db",
  "aster_forge_http",
  "aster_forge_utils",
  "fs2",

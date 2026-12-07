@@ -2,9 +2,17 @@
 //! isolation between suites against a real server.
 #![cfg(feature = "postgres")]
 
-use aster_forge_db::ExecuteSql as _;
 use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, ExecResult, Statement};
+
+/// Runs one statement through the prepared-statement protocol, as
+/// `aster_forge_db::ExecuteSql::execute_sql` does. This crate's tests use `SeaORM` directly:
+/// `aster_forge_db` dev-depends on this crate, and a dev-dependency back on it would be a cycle
+/// that a release of both crates cannot publish.
+async fn execute<C: ConnectionTrait>(db: &C, sql: &str) -> Result<ExecResult, DbErr> {
+    db.execute_raw(Statement::from_string(db.get_database_backend(), sql))
+        .await
+}
 
 fn unique_database_name(role: &str) -> String {
     // Random, so names never repeat across runs whatever the clock reads.
@@ -20,14 +28,18 @@ async fn postgres_database_can_clone_a_product_owned_template() {
         .create_shared_database(&unique_database_name("template"))
         .await;
     let template_connection = template.connect().await;
-    template_connection
-        .execute_sql("CREATE TABLE template_marker (id BIGINT PRIMARY KEY, value TEXT NOT NULL)")
-        .await
-        .expect("template schema should be created");
-    template_connection
-        .execute_sql("INSERT INTO template_marker (id, value) VALUES (1, 'copied')")
-        .await
-        .expect("template data should be created");
+    execute(
+        &template_connection,
+        "CREATE TABLE template_marker (id BIGINT PRIMARY KEY, value TEXT NOT NULL)",
+    )
+    .await
+    .expect("template schema should be created");
+    execute(
+        &template_connection,
+        "INSERT INTO template_marker (id, value) VALUES (1, 'copied')",
+    )
+    .await
+    .expect("template data should be created");
     template_connection
         .close()
         .await
@@ -102,12 +114,10 @@ async fn postgres_schema_fixture_reuses_rebuilds_and_recovers_missing_database()
         let name = container
             .ensure_schema_template(current, |db| async move {
                 builds.fetch_add(1, Ordering::SeqCst);
-                db.execute_sql("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+                execute(&db, "CREATE TABLE marker (id BIGINT PRIMARY KEY)")
                     .await
                     .unwrap();
-                db.execute_sql("INSERT INTO marker VALUES (1)")
-                    .await
-                    .unwrap();
+                execute(&db, "INSERT INTO marker VALUES (1)").await.unwrap();
             })
             .await;
         assert_eq!(name, resource);
@@ -121,7 +131,7 @@ async fn postgres_schema_fixture_reuses_rebuilds_and_recovers_missing_database()
     };
     let build = |db: sea_orm::DatabaseConnection| async move {
         builds.fetch_add(1, Ordering::SeqCst);
-        db.execute_sql("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+        execute(&db, "CREATE TABLE marker (id BIGINT PRIMARY KEY)")
             .await
             .unwrap();
     };

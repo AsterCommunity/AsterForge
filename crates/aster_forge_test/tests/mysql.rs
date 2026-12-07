@@ -2,12 +2,20 @@
 //! connection-cache tuning against a real server.
 #![cfg(feature = "mysql")]
 
-use aster_forge_db::ExecuteSql as _;
 use aster_forge_test::{
     mysql::{MYSQL_TEST_MAX_CONNECTIONS, MYSQL_TEST_TABLE_DEFINITION_CACHE, MysqlTestContainer},
     suite::TestContainerSuite,
 };
-use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
+use sea_orm::{ConnectionTrait, Database, DbBackend, DbErr, ExecResult, Statement};
+
+/// Runs one statement through the prepared-statement protocol, as
+/// `aster_forge_db::ExecuteSql::execute_sql` does. This crate's tests use `SeaORM` directly:
+/// `aster_forge_db` dev-depends on this crate, and a dev-dependency back on it would be a cycle
+/// that a release of both crates cannot publish.
+async fn execute<C: ConnectionTrait>(db: &C, sql: &str) -> Result<ExecResult, DbErr> {
+    db.execute_raw(Statement::from_string(db.get_database_backend(), sql))
+        .await
+}
 
 fn unique_database_name(role: &str) -> String {
     // Random, so names never repeat across runs whatever the clock reads.
@@ -70,10 +78,12 @@ async fn mysql_shared_database_has_explicit_lifecycle() {
     let database = Database::connect(container.database_url(&database_name))
         .await
         .expect("shared MySQL database should accept connections");
-    database
-        .execute_sql("CREATE TABLE fixture_marker (id BIGINT PRIMARY KEY)")
-        .await
-        .expect("shared MySQL database should be writable");
+    execute(
+        &database,
+        "CREATE TABLE fixture_marker (id BIGINT PRIMARY KEY)",
+    )
+    .await
+    .expect("shared MySQL database should be writable");
     database
         .close()
         .await
@@ -115,12 +125,10 @@ async fn mysql_schema_fixture_reuses_rebuilds_and_recovers_missing_database() {
         let name = container
             .ensure_schema_template(current, |db| async move {
                 builds.fetch_add(1, Ordering::SeqCst);
-                db.execute_sql("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+                execute(&db, "CREATE TABLE marker (id BIGINT PRIMARY KEY)")
                     .await
                     .unwrap();
-                db.execute_sql("INSERT INTO marker VALUES (1)")
-                    .await
-                    .unwrap();
+                execute(&db, "INSERT INTO marker VALUES (1)").await.unwrap();
             })
             .await;
         assert_eq!(name, resource);
@@ -134,7 +142,7 @@ async fn mysql_schema_fixture_reuses_rebuilds_and_recovers_missing_database() {
     };
     let build = |db: sea_orm::DatabaseConnection| async move {
         builds.fetch_add(1, Ordering::SeqCst);
-        db.execute_sql("CREATE TABLE marker (id BIGINT PRIMARY KEY)")
+        execute(&db, "CREATE TABLE marker (id BIGINT PRIMARY KEY)")
             .await
             .unwrap();
     };
@@ -167,7 +175,7 @@ async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
         .await
         .expect("MySQL root connection should open");
     for name in [&stale, &live] {
-        root.execute_sql(&format!("CREATE DATABASE `{name}`"))
+        execute(&root, &format!("CREATE DATABASE `{name}`"))
             .await
             .expect("test database should be created");
     }
@@ -219,7 +227,7 @@ async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
         "a failed drop stays registered for the next run"
     );
 
-    root.execute_sql(&format!("DROP DATABASE `{live}`"))
+    execute(&root, &format!("DROP DATABASE `{live}`"))
         .await
         .expect("drop the live database");
     restarted.forget_resource(&live);

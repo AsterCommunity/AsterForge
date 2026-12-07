@@ -64,9 +64,10 @@ sea-orm = { workspace = true, optional = true }
 sqlx = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The container tests connect to PostgreSQL and MySQL: like every crate's tests, they select the
-# database backends on aster_forge_db (#293).
-aster_forge_db = { workspace = true, features = ["postgres", "mysql"] }
+# The container tests connect to PostgreSQL and MySQL in plaintext, with sea-orm's drivers
+# selected here rather than through `aster_forge_db` (#293): `aster_forge_db` dev-depends on this
+# crate, and crates.io cannot publish a release of both crates with a dev-dependency cycle.
+sea-orm = { workspace = true, features = ["sqlx-postgres", "sqlx-mysql"] }
 url.workspace = true
 
 [lints]
