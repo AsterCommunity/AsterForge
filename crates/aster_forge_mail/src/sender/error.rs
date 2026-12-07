@@ -179,50 +179,42 @@ impl SmtpFailureKind {
     }
 }
 
-/// An SMTP failure: its kind and reply code, with lettre's error kept inside.
+/// An SMTP failure: its kind and, for a refusal, the server's reply code.
 ///
-/// lettre's error carries the server's reply text, which can echo addresses and other message
-/// data, so `Display` and `Debug` show only [`Self::kind`] and [`Self::reply_code`], and the
-/// error has no `source()`. [`Self::raw`] returns lettre's error; never log it.
-#[derive(Clone)]
+/// That is all it keeps: the classification reads lettre's error once (its reply code and its
+/// timeout and TLS flags) and drops it, because lettre's error carries the server's reply text,
+/// which can echo addresses and other message data. So `Display` and `Debug` show only
+/// [`Self::kind`] and [`Self::reply_code`], the error has no `source()`, and no accessor hands
+/// the server's text out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmtpFailure {
     kind: SmtpFailureKind,
     reply_code: Option<u16>,
-    /// `None` only for a refusal built by `refused` (test support): lettre's errors have no
-    /// public constructor.
-    raw: Option<Arc<lettre::transport::smtp::Error>>,
 }
 
 impl SmtpFailure {
     /// Classifies lettre's error by its own signals.
-    pub(crate) fn new(error: lettre::transport::smtp::Error) -> Self {
-        let status = error.status();
+    pub(crate) fn new(error: &lettre::transport::smtp::Error) -> Self {
         let signal = if error.is_timeout() {
             Signal::Timeout
-        } else if is_tls(&error) {
+        } else if is_tls(error) {
             Signal::Tls
         } else if error.is_response() || error.is_client() {
             Signal::Protocol
         } else {
             Signal::Connection
         };
-        Self {
-            kind: kind_of(status, signal),
-            reply_code: status.map(u16::from),
-            raw: Some(Arc::new(error)),
-        }
+        Self::classified(error.status(), signal)
     }
 
     /// A refusal with `reply_code`, for a product test's [`MailSender`](crate::MailSender) that
     /// stands in for a server (feature `test-support`; enable it in `[dev-dependencies]` only).
     ///
-    /// It is classified by the same rule as a server's refusal with that code, so it is the
-    /// same failure in every respect a caller can observe ([`Self::kind`], [`Self::reply_code`],
-    /// `Display`, [`MailDeliveryError::is_permanent`], the outbox's retry or failure): a 5yz
-    /// reply is [`SmtpFailureKind::Permanent`], except the login replies 530, 534, 535 and 538,
-    /// which are [`SmtpFailureKind::Authentication`]; a 4yz reply is
-    /// [`SmtpFailureKind::Transient`]. Only [`Self::raw`] differs: there is no lettre error, so
-    /// it returns `None`.
+    /// It goes through the same classification as a server's refusal with that code, so it
+    /// equals that failure (`==`, and so in [`Self::kind`], [`Self::reply_code`], `Display`,
+    /// [`MailDeliveryError::is_permanent`] and the outbox's retry or failure): a 5yz reply is
+    /// [`SmtpFailureKind::Permanent`], except the login replies 530, 534, 535 and 538, which are
+    /// [`SmtpFailureKind::Authentication`]; a 4yz reply is [`SmtpFailureKind::Transient`].
     ///
     /// A test sender refusing every mail permanently returns
     /// `Err(MailDeliveryError::Smtp(SmtpFailure::refused(550).expect("a 5yz reply")))`.
@@ -232,13 +224,16 @@ impl SmtpFailure {
     #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn refused(reply_code: u16) -> Option<Self> {
-        let status = refusal_code(reply_code)?;
-        Some(Self {
-            // A reply code decides the kind whatever lettre's flags say.
-            kind: kind_of(Some(status), Signal::Protocol),
-            reply_code: Some(u16::from(status)),
-            raw: None,
-        })
+        // A reply code decides the kind whatever lettre's flags say.
+        refusal_code(reply_code).map(|status| Self::classified(Some(status), Signal::Protocol))
+    }
+
+    /// The one construction: the kind from [`kind_of`], and the reply code.
+    fn classified(status: Option<Code>, signal: Signal) -> Self {
+        Self {
+            kind: kind_of(status, signal),
+            reply_code: status.map(u16::from),
+        }
     }
 
     /// The kind of failure.
@@ -252,14 +247,6 @@ impl SmtpFailure {
     #[must_use]
     pub const fn reply_code(&self) -> Option<u16> {
         self.reply_code
-    }
-
-    /// lettre's error, with the server's reply text. Never log it: the text can echo
-    /// addresses and message data. For an operator's one-off diagnosis only. `None` only for a
-    /// refusal built by test support (`refused`), which has no lettre error.
-    #[must_use]
-    pub fn raw(&self) -> Option<&lettre::transport::smtp::Error> {
-        self.raw.as_deref()
     }
 }
 
@@ -278,16 +265,6 @@ impl fmt::Display for SmtpFailure {
             Some(code) => write!(formatter, " (reply {code})"),
             None => Ok(()),
         }
-    }
-}
-
-impl fmt::Debug for SmtpFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SmtpFailure")
-            .field("kind", &self.kind)
-            .field("reply_code", &self.reply_code)
-            .finish_non_exhaustive()
     }
 }
 

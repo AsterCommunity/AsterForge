@@ -71,8 +71,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `MailSender` returns, classified by the same rule as a server's (5yz
     `Permanent` except 530/534/535/538 `Authentication`, 4yz `Transient`), so
     `is_permanent()`, `Display` and the outbox's retry or failure match a real
-    refusal with that code; `None` for a code that is not a refusal. A test no
-    longer needs lettre to build an `InvalidAddress` for a permanent failure.
+    refusal with that code (they compare equal); `None` for a code that is not a
+    refusal. A test no longer needs lettre to build an `InvalidAddress` for a
+    permanent failure.
   - `SystemConfigStore::delete_any(key)` deletes any row, a system row included,
     to simulate a row lost outside the product (`delete_custom_in` keeps
     refusing system rows); `KeyNotFound` when no row has the key.
@@ -1766,11 +1767,12 @@ cutover: stop old instances before the new one migrates. (#139)
   `Delivery`, `Internal` and `InvalidMessage` are removed (a poisoned `MemoryMailSender` now
   recovers instead of failing). `Display` is fixed text with at most an SMTP reply code or the
   timeout in milliseconds: never server text, an address or a subject. `SmtpFailure` keeps
-  lettre's error inside: `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
+  only `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
   Timeout, Tls, Protocol, Connection}`, from lettre's reply code and flags, never its text;
-  530/534/535/538 are `Authentication`), `reply_code()`, and `raw()`, documented never to be
-  logged (an `Option`: `None` only for a test refusal built by `SmtpFailure::refused`, feature
-  `test-support`, which has no lettre error); it has no `source()`. `MailDeliveryError::is_permanent()` is the one classifier: an
+  530/534/535/538 are `Authentication`) and `reply_code()`: the
+  classification reads lettre's error once and drops it, so the server's reply text, which can
+  echo addresses, is neither kept nor reachable (no `raw()`, no `source()`). `SmtpFailure` is
+  `Copy` and `Eq`. `MailDeliveryError::is_permanent()` is the one classifier: an
   SMTP 5yz refusal other than authentication, or an unparsable recipient.
   `MailOutboxRetryPolicy::delivery_failure_decision(attempt_count, &MailDeliveryError)`
   replaces the `impl AsRef<str>` form and fails a permanent failure at once; others keep the

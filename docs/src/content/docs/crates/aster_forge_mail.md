@@ -291,9 +291,9 @@ pub fn runtime_sender(runtime_config: Arc<RuntimeConfig>) -> Arc<dyn aster_forge
 | `ClaimEnded` | outbox delivery 在 claim 结束后才发送，什么都没发 | 否 |
 | `NotSent` | outbox 的 `deliver` 没有发送就结束（返回 `Ok(())` 或产品自己的错误）；只有 dispatcher 产生它 | 否 |
 
-`SmtpFailure` 把 lettre 的错误包在里面（R4）：`Display` 和 `Debug` 只显示 `kind()` 和 `reply_code()`，没有 `source()`；`raw()` 返回 lettre 的原始错误（带服务器回复原文，可能回显地址），文档写明不得记录日志；它是 `Option`，只有测试构造的拒绝（见下）是 `None`。分类只看 lettre 自己的信号，不匹配回复文本：有回复码时，530 / 534 / 535 / 538（RFC 4954 的认证失败）是 `Authentication`，其余 5yz 是 `Permanent`，4yz 是 `Transient`；没有回复码时按 lettre 的标志分为 `Timeout`、`Tls`、`Protocol`（回复无法解析或客户端错误）和 `Connection`。认证失败虽然是 5yz，但改好设置后同一封邮件就能发出，所以不算永久失败。
+`SmtpFailure` 只保存 `kind()` 和 `reply_code()`（R4）：分类时读一次 lettre 的错误（回复码和超时、TLS 标志）后就丢弃它，因为它带着服务器回复原文，可能回显地址；所以 `Display` 和 `Debug` 只显示这两项，没有 `source()`，也没有交出服务器原文的访问器。`SmtpFailure` 是 `Copy`、`Eq`。分类只看 lettre 自己的信号，不匹配回复文本：有回复码时，530 / 534 / 535 / 538（RFC 4954 的认证失败）是 `Authentication`，其余 5yz 是 `Permanent`，4yz 是 `Transient`；没有回复码时按 lettre 的标志分为 `Timeout`、`Tls`、`Protocol`（回复无法解析或客户端错误）和 `Connection`。认证失败虽然是 5yz，但改好设置后同一封邮件就能发出，所以不算永久失败。
 
-产品测试里代替服务器的 `MailSender` 用 `SmtpFailure::refused(reply_code)`（feature `test-support`，只在 `[dev-dependencies]` 里开）构造拒绝：它走同一个分类规则，`kind()`、`reply_code()`、`Display`、`is_permanent()` 和 outbox 的重试/失败决定都和服务器以同一回复码拒绝时完全一样，只有 `raw()` 是 `None`；不是拒绝的回复码（400–599 之外，或第二位大于 5）返回 `None`。例如永久失败是 `Err(MailDeliveryError::Smtp(SmtpFailure::refused(550).expect("5yz")))`，测试不必为构造 `InvalidAddress` 依赖 lettre。
+产品测试里代替服务器的 `MailSender` 用 `SmtpFailure::refused(reply_code)`（feature `test-support`，只在 `[dev-dependencies]` 里开）构造拒绝：它走同一个分类规则，`kind()`、`reply_code()`、`Display`、`is_permanent()` 和 outbox 的重试/失败决定都和服务器以同一回复码拒绝时完全一样（两者 `==`）；不是拒绝的回复码（400–599 之外，或第二位大于 5）返回 `None`。例如永久失败是 `Err(MailDeliveryError::Smtp(SmtpFailure::refused(550).expect("5yz")))`，测试不必为构造 `InvalidAddress` 依赖 lettre。
 
 `is_permanent()` 是这个 crate 唯一的分类方法，只陈述事实：同一封邮件再发一次也会同样失败。要不要重试由调用方决定；outbox 对永久失败立即标记 failed，其余失败按退避重试，直到用完尝试次数。
 

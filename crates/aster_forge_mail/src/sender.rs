@@ -217,7 +217,7 @@ where
                 Ok(())
             }
             Ok(Err(error)) => {
-                let failure = SmtpFailure::new(error);
+                let failure = SmtpFailure::new(&error);
                 aster_forge_logging::debug!(
                     endpoint_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
@@ -352,7 +352,7 @@ fn with_tls(
     settings: &MailRuntimeSettings,
 ) -> MailSendResult<AsyncSmtpTransportBuilder> {
     let parameters = tls_parameters(&settings.smtp_host)
-        .map_err(|error| MailDeliveryError::Smtp(SmtpFailure::new(error)))?;
+        .map_err(|error| MailDeliveryError::Smtp(SmtpFailure::new(&error)))?;
     Ok(transport.tls(if settings.smtp_port == 465 {
         Tls::Wrapper(parameters)
     } else {

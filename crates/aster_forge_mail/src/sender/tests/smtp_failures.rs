@@ -83,23 +83,14 @@ async fn refusals_are_classified_by_their_reply_code() {
         assert_eq!(error.to_string(), text);
         assert_eq!(
             format!("{error:?}"),
-            format!("Smtp(SmtpFailure {{ kind: {kind:?}, reply_code: Some({code}), .. }})")
+            format!("Smtp(SmtpFailure {{ kind: {kind:?}, reply_code: Some({code}) }})")
         );
         assert_redacted(&error);
-        // The raw error keeps the server's text for the accessor documented "never log".
-        assert!(
-            failure
-                .raw()
-                .expect("a server's refusal")
-                .to_string()
-                .contains(REPLY_TEXT),
-            "{command} {code}"
-        );
     }
 }
 
 /// `SmtpFailure::refused` (test support) is the failure a server's refusal with the same code
-/// is, in all a caller observes but `raw()`: the kind, the reply code, `Display`, `Debug`,
+/// is (`==`), and so in all a caller observes: the kind, the reply code, `Display`, `Debug`,
 /// `is_permanent` and the `error_kind` log field. Every refusal class is covered (4yz, 5yz, the
 /// login replies) with both ends of each digit's range; codes that are not refusals are refused.
 #[tokio::test]
@@ -113,9 +104,9 @@ async fn a_test_refusal_is_classified_like_a_servers() {
             panic!("{code}: {real:?}");
         };
         let built = SmtpFailure::refused(code).expect("a refusal");
+        assert_eq!(&built, real_failure, "{code}");
         assert_eq!(built.kind(), real_failure.kind(), "{code}");
         assert_eq!(built.reply_code(), Some(code));
-        assert!(built.raw().is_none(), "{code}");
         let built = MailDeliveryError::Smtp(built);
         assert_eq!(built.to_string(), real.to_string(), "{code}");
         assert_eq!(format!("{built:?}"), format!("{real:?}"), "{code}");
