@@ -49,6 +49,33 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_config`: reads inside the product's transaction (#377)** —
+  `SystemConfigStore::find_in(txn, key)` and `list_all_in(txn)` take any
+  `InTransaction`, like the other `_in` methods, and share one query each with
+  `find` and `list_all`. They see the transaction's own uncommitted writes and
+  take no lock (decide and write with `lock_key_in`). Use them inside a
+  transaction: a pool read (`find`, `list_all`) there does not see its writes, and
+  on SQLite, whose writer pool is one connection, it waits for the connection the
+  transaction holds until the pool's acquire timeout fails it. Products that read before their
+  transaction to avoid that (AsterDrive's CLI `config set` and `config import`)
+  read inside it.
+- **Test support for products' mail and config tests (#377)** — a test-only
+  `test-support` feature on `aster_forge_mail` and `aster_forge_config` (enable it
+  in `[dev-dependencies]` only; `database-container-tests` implies it):
+  - `MailOutboxStore::find(id)` returns a row in whatever state dispatch left it
+    (status, attempts, `last_error`, payload cleared or kept), and
+    `find_latest(&[MailTemplateCode])` the most recently queued row among those
+    codes, whatever its status (`None` for none, or an empty slice); both return
+    `MailOutboxEntry`, so products stop reading the table with SQL.
+  - `SmtpFailure::refused(reply_code)` builds the refusal a product's test
+    `MailSender` returns, classified by the same rule as a server's (5yz
+    `Permanent` except 530/534/535/538 `Authentication`, 4yz `Transient`), so
+    `is_permanent()`, `Display` and the outbox's retry or failure match a real
+    refusal with that code; `None` for a code that is not a refusal. A test no
+    longer needs lettre to build an `InvalidAddress` for a permanent failure.
+  - `SystemConfigStore::delete_any(key)` deletes any row, a system row included,
+    to simulate a row lost outside the product (`delete_custom_in` keeps
+    refusing system rows); `KeyNotFound` when no row has the key.
 - **Streaming, formula-safe audit CSV export (breaking, #143)** —
   `aster_forge_audit::AuditLogStore::export_csv(filter, order, layout, product)`
   (feature `store`) exports the audit log as CSV in chunks of at most
@@ -1742,7 +1769,8 @@ cutover: stop old instances before the new one migrates. (#139)
   lettre's error inside: `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
   Timeout, Tls, Protocol, Connection}`, from lettre's reply code and flags, never its text;
   530/534/535/538 are `Authentication`), `reply_code()`, and `raw()`, documented never to be
-  logged; it has no `source()`. `MailDeliveryError::is_permanent()` is the one classifier: an
+  logged (an `Option`: `None` only for a test refusal built by `SmtpFailure::refused`, feature
+  `test-support`, which has no lettre error); it has no `source()`. `MailDeliveryError::is_permanent()` is the one classifier: an
   SMTP 5yz refusal other than authentication, or an unparsable recipient.
   `MailOutboxRetryPolicy::delivery_failure_decision(attempt_count, &MailDeliveryError)`
   replaces the `impl AsRef<str>` form and fails a permanent failure at once; others keep the

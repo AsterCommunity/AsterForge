@@ -248,7 +248,8 @@ impl SystemConfigStore {
     /// Inside a transaction, read with [`Self::list_all_in`] instead: this read takes another
     /// connection from the pool, so it does not see the transaction's uncommitted writes, and on
     /// `SQLite`, whose writer pool is one connection, it waits for the connection the transaction
-    /// holds and never completes while the transaction is open.
+    /// holds: it cannot run while the transaction is open, and fails once the pool's acquire
+    /// timeout runs out.
     ///
     /// # Errors
     ///
