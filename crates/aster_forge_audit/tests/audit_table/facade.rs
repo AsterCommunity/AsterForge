@@ -287,6 +287,11 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
         )
         .await
         .expect_err("one invalid request");
+    assert_eq!(
+        count_rows(&txn, TABLE).await,
+        0,
+        "refused before any write, in the transaction"
+    );
     transaction::rollback(txn).await.expect("rollback");
     assert!(
         matches!(

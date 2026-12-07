@@ -171,29 +171,83 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
     database.cleanup().await;
 }
 
-/// The response to a create is lost after its insert ran: the create is cancelled at the pause
-/// point right after the insert, so the caller never learns the outcome, and the product's
-/// transaction commits all the same (as when only the response to its COMMIT is lost). Retrying
-/// the same request returns the row the lost attempt stored, and there is exactly one.
+/// A lost response (#211): the create is cancelled at a pause point after it inserted and
+/// stamped its row, so the caller never learns the outcome, and the product's transaction
+/// commits all the same (as when only the response to its COMMIT is lost). Retrying the same
+/// request returns the row the lost attempt stored, with the times it was stamped with, and
+/// there is exactly one.
 pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend) {
     use aster_forge_db::interleave::{InterleaveError, Scenario};
 
     let (database, db) = backend.open().await;
+    let clock = ManualClock::new(at(40, 0));
     let store =
-        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
-            .expect("store");
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("login_code:session-9"),
         ..request("lost@example.com")
+    };
+    let scenario = Scenario::new();
+    let stamped = scenario.arm("mail_outbox_create.stamped").expect("arm");
+    let txn = std::sync::Arc::new(transaction::begin(&db).await.expect("begin"));
+    let (writer, writer_txn, lost) = (store.clone(), txn.clone(), mail.clone());
+    let create = scenario.spawn("create", async move {
+        writer.create_in(writer_txn.as_ref(), lost).await
+    });
+    let paused = stamped.reached().await.expect("paused after the stamp");
+    create.abort();
+    drop(paused);
+    assert!(matches!(
+        create.join().await,
+        Err(InterleaveError::TaskCancelled { .. })
+    ));
+    stamped.disarm();
+    let txn =
+        std::sync::Arc::into_inner(txn).expect("the cancelled create released the transaction");
+    transaction::commit(txn).await.expect("commit");
+
+    let MailOutboxCreateOutcome::AlreadyPresent(entry) =
+        enqueue(at_time(&store, &clock, at(90, 0)), &db, mail)
+            .await
+            .expect("the retry")
+    else {
+        panic!("the retry queued the mail a second time");
+    };
+    assert_eq!(count_rows(&db, TABLE).await, 1, "exactly one row");
+    assert_eq!(entry, fresh_entry(&db, entry.id).await);
+    assert_eq!(entry.to_address, "lost@example.com");
+    assert_eq!(
+        (entry.created_at, entry.next_attempt_at),
+        (at(40, 0), at(40, 0)),
+        "the lost attempt's stamp"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// What the `create_in` docs warn against: a create cancelled between its insert and its stamp,
+/// whose transaction the caller commits anyway, leaves the row with its placeholder times (the
+/// Unix epoch), due at once. A retry finds that row. The rule is to roll back after a cancelled
+/// or failed `create_in`.
+pub(super) async fn a_create_cancelled_before_its_stamp_commits_an_epoch_row(backend: Backend) {
+    use aster_forge_db::interleave::{InterleaveError, Scenario};
+
+    let (database, db) = backend.open().await;
+    let clock = ManualClock::new(at(40, 0));
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let mail = MailOutboxCreate {
+        idempotency_key: key("login_code:session-10"),
+        ..request("unstamped@example.com")
     };
     let scenario = Scenario::new();
     let after_insert = scenario
         .arm("mail_outbox_create.after_insert")
         .expect("arm");
     let txn = std::sync::Arc::new(transaction::begin(&db).await.expect("begin"));
-    let (writer, writer_txn, lost) = (store.clone(), txn.clone(), mail.clone());
+    let (writer, writer_txn, cancelled) = (store.clone(), txn.clone(), mail.clone());
     let create = scenario.spawn("create", async move {
-        writer.create_in(writer_txn.as_ref(), lost).await
+        writer.create_in(writer_txn.as_ref(), cancelled).await
     });
     let paused = after_insert
         .reached()
@@ -208,16 +262,25 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
     after_insert.disarm();
     let txn =
         std::sync::Arc::into_inner(txn).expect("the cancelled create released the transaction");
-    transaction::commit(txn).await.expect("commit");
+    transaction::commit(txn)
+        .await
+        .expect("commit, against the rule");
 
     let MailOutboxCreateOutcome::AlreadyPresent(entry) =
         enqueue(&store, &db, mail).await.expect("the retry")
     else {
         panic!("the retry queued the mail a second time");
     };
-    assert_eq!(count_rows(&db, TABLE).await, 1, "exactly one row");
-    assert_eq!(entry, fresh_entry(&db, entry.id).await);
-    assert_eq!(entry.to_address, "lost@example.com");
+    assert_eq!(
+        (entry.created_at, entry.updated_at, entry.next_attempt_at),
+        (
+            DateTime::UNIX_EPOCH,
+            DateTime::UNIX_EPOCH,
+            DateTime::UNIX_EPOCH
+        ),
+        "the placeholder times stay"
+    );
+    assert_eq!(count_rows(&db, TABLE).await, 1);
     db.close().await.expect("close");
     database.cleanup().await;
 }

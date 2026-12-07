@@ -154,7 +154,7 @@ async fn accepted(
         AuditLogBufferConfig::new(
             records.len() + 1,
             records.len() + 1,
-            std::time::Duration::from_secs(3_600),
+            std::time::Duration::from_hours(1),
         ),
         aster_forge_runtime::OverflowPolicy::Reject,
         None,

@@ -1,7 +1,7 @@
 //! Explicitly owned, buffered audit persistence over [`AuditLogStore`].
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +13,6 @@ use aster_forge_runtime::{
     RuntimeComponentKind, RuntimeComponentRegistry, StartupPhaseFailurePolicy, WriteFailure,
     WriteFailureClass, runtime_component,
 };
-use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -345,98 +344,6 @@ impl AuditWriter {
     }
 }
 
-#[derive(Serialize)]
-struct AuditRecoveryEnvelope {
-    version: u32,
-    requires_database_reconciliation: bool,
-    queued: usize,
-    direct_pending: usize,
-    batch_failure_records: usize,
-    batch_failure_class: Option<&'static str>,
-    direct_failure_class: Option<&'static str>,
-    records: Vec<AuditRecoveryRecord>,
-}
-
-#[derive(Serialize)]
-struct AuditRecoveryRecord {
-    idempotency_key: String,
-    user_id: i64,
-    action: String,
-    entity_type: String,
-    entity_id: Option<i64>,
-    entity_name: Option<String>,
-    details: Option<String>,
-    ip_address: Option<String>,
-    user_agent: Option<String>,
-    created_at: String,
-}
-
-impl From<AuditRecord> for AuditRecoveryRecord {
-    fn from(record: AuditRecord) -> Self {
-        let created_at = record.created_at().to_rfc3339();
-        let record = record.request().clone();
-        Self {
-            idempotency_key: record.idempotency_key.into_string(),
-            user_id: record.user_id,
-            action: record.action,
-            entity_type: record.entity_type,
-            entity_id: record.entity_id,
-            entity_name: record.entity_name,
-            details: record.details,
-            ip_address: record.ip_address,
-            user_agent: record.user_agent,
-            created_at,
-        }
-    }
-}
-
-fn failure_classification<E>(failure: Option<&WriteFailure<E>>) -> Option<&'static str> {
-    failure.map(|failure| match failure.class {
-        WriteFailureClass::Retryable => "Retryable",
-        WriteFailureClass::Permanent => "Permanent",
-        WriteFailureClass::UnknownCommit => "UnknownCommit",
-    })
-}
-
-/// Persists unconfirmed audit records after a drain attempt. The output is for operator
-/// reconciliation only and is never replayed by Forge.
-///
-/// The file (`version: 2`) carries each record's idempotency key, so writing the records again
-/// through [`AuditLogStore::create_many`] does not duplicate an entry whose row exists. It does
-/// re-create an entry whose row retention ([`AuditLogStore::delete_before`]) has purged since,
-/// which retention then removes again.
-///
-/// # Errors
-/// Returns filesystem, privacy validation, or serialization errors. No file is written when the
-/// writer has no unconfirmed records.
-pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Result<Option<PathBuf>> {
-    let snapshot = writer.snapshot();
-    if snapshot.state != BufferedWriterState::Stopped {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "stop the audit writer before preserving records",
-        ));
-    }
-    let records = writer.unconfirmed();
-    if records.is_empty() {
-        return Ok(None);
-    }
-    let envelope = AuditRecoveryEnvelope {
-        // Version 2 added each record's idempotency key (#232).
-        version: 2,
-        requires_database_reconciliation: true,
-        queued: snapshot.queued,
-        direct_pending: snapshot.direct_pending,
-        batch_failure_records: snapshot.batch_failure_records,
-        batch_failure_class: failure_classification(snapshot.batch_failure.as_ref()),
-        direct_failure_class: failure_classification(snapshot.direct_failure.as_ref()),
-        records: records.into_iter().map(Into::into).collect(),
-    };
-    let payload = serde_json::to_vec_pretty(&envelope)
-        .map_err(|error| io::Error::other(format!("serialize audit recovery: {error}")))?;
-    crate::recovery_file::write_private(directory, &payload).map(Some)
-}
-
 /// Stops the writer, preserves any unconfirmed records, and returns the service result.
 ///
 /// # Errors
@@ -452,7 +359,7 @@ pub async fn finish_audit<T>(
     let deadline = now.checked_add(drain_timeout);
     let report = writer.stop(deadline.unwrap_or(now)).await;
     let remaining = report.snapshot.queued + report.snapshot.direct_pending;
-    match preserve_unconfirmed(writer, directory) {
+    match crate::preserve_unconfirmed(writer, directory) {
         Ok(Some(path)) => Err(io::Error::other(format!(
             "{}; {remaining} unconfirmed audit records saved to {} for database reconciliation",
             result.err().map_or_else(
@@ -654,6 +561,22 @@ mod tests {
 
     fn key(value: &str) -> IdempotencyKey {
         IdempotencyKey::parse(value).expect("a valid key")
+    }
+
+    /// The store's clock errors never come from the writer's own writes, which replay recorded
+    /// times and stamp nothing; if one ever did, a broken clock does not mend on a retry, so the
+    /// writer would keep the batch rather than retry it.
+    #[test]
+    fn clock_failures_are_permanent() {
+        use aster_forge_db::lock::StampError;
+        use aster_forge_utils::time::TimestampProblem;
+
+        for error in [
+            AuditLogStoreError::Clock(TimestampProblem::LeapSecond),
+            AuditLogStoreError::AfterInsert(StampError::RowGone),
+        ] {
+            assert_eq!(classify_failure(error).class, WriteFailureClass::Permanent);
+        }
     }
 
     /// The record error stays small (Clippy's default 128-byte `result_large_err` threshold)

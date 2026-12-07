@@ -77,8 +77,8 @@ pub enum MailOutboxStoreError {
         problem: MailOutboxFieldProblem,
     },
     /// The idempotency key is already taken by a row created from a different request: another
-    /// mail, or the same mail with different content. Nothing was written. Retrying the same request fails the same way; the
-    /// caller reused a key for two requests.
+    /// mail, or the same mail with different content. Nothing was written. Retrying the same
+    /// request fails the same way; the caller reused a key for two requests.
     #[error("the mail outbox idempotency key is already used by a different request")]
     IdempotencyConflict,
     /// The dispatch clock read a time no backend stores the same way (a
@@ -90,9 +90,10 @@ pub enum MailOutboxStoreError {
     Clock(#[source] TimestampProblem),
     /// **A row was written**, then setting its times failed ([`StampError`]): the clock read
     /// after the insert gives a time no backend stores (as for [`Self::Clock`]), or the update
-    /// failed. The caller's transaction must roll back (`with_transaction` does on `Err`); a row
-    /// committed anyway keeps its placeholder times (the Unix epoch), so it is due at once and
-    /// epoch-dated.
+    /// failed (a `StampError::Database` may be retryable: a lock timeout or a deadlock). The
+    /// caller's transaction must roll back, never commit (`with_transaction` rolls back on
+    /// `Err`); a row committed anyway keeps its placeholder times (the Unix epoch), so it is due
+    /// at once and epoch-dated. Rerunning the transaction is safe.
     #[error("a mail outbox row was written, then setting its times failed")]
     AfterInsert(#[source] StampError),
     /// A database operation failed. The driver's text stays in the source, with Forge's
@@ -232,6 +233,11 @@ impl MailOutboxStore {
     ///   #286), and one `UPDATE` sets the times ([`aster_forge_db::lock::Inserted::stamp`]).
     ///   [`MailOutboxCreateOutcome::Created`] is built from the request, the id the insert
     ///   reported and the times the stamp wrote, never read back (#211).
+    ///
+    /// **Roll the transaction back after a `create_in` that failed or was cancelled**, never
+    /// commit it: the insert and the stamp are two statements, so a create stopped between them
+    /// leaves a row with its placeholder times (the Unix epoch) in the transaction.
+    ///
     /// - **Key taken:** the stored row is read (a locking read, so a transaction sees the latest
     ///   committed row) and its request digest compared with this request's. Equal is
     ///   [`MailOutboxCreateOutcome::AlreadyPresent`] with the row as it is now; different is
@@ -253,9 +259,11 @@ impl MailOutboxStore {
     /// [`MailOutboxStoreError::IdempotencyConflict`] when its key belongs to a different request,
     /// [`MailOutboxStoreError::AfterInsert`] when the row was inserted and setting its times
     /// failed (roll the transaction back), and [`MailOutboxStoreError::Database`] when a
-    /// statement fails. A row whose key the insert
-    /// found taken but the read then could not find (deleted in between) is a retryable
-    /// `Database` error classified as a serialization failure: nothing was written.
+    /// statement fails. An insert that skipped the row but whose read then finds no row under
+    /// the key is a retryable `Database` error classified as a serialization failure, and
+    /// nothing was written: the row was deleted in between, or another unique key collided
+    /// (the insert skips any taken unique key; a lagging identity sequence on the primary key
+    /// is the realistic case), and a retry succeeds since the sequence has moved on.
     pub async fn create_in(
         &self,
         txn: &impl InTransaction,

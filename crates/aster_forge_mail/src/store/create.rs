@@ -162,6 +162,8 @@ pub(super) async fn create_row(
         )
         .await
         .map_err(MailOutboxStoreError::AfterInsert)?;
+    // Test hook: the row is written and stamped in `txn`; only the outcome is left to return.
+    aster_forge_db::pause_point!("mail_outbox_create.stamped");
     Ok(MailOutboxCreateOutcome::Created(stored.into_entry(id, now)))
 }
 
@@ -181,11 +183,12 @@ async fn already_present(
         .await
         .map_err(database)?;
     let Some(existing) = existing else {
-        // The key was taken when the insert ran and is free now: the row was deleted in
-        // between. A retry inserts it.
+        // The insert skipped the row, yet no row holds its idempotency key: the row was deleted
+        // in between, or another unique key collided (a lagging identity sequence). A retry
+        // inserts it.
         return Err(MailOutboxStoreError::Database(DbError::Inferred {
             kind: DatabaseErrorKind::SerializationFailure,
-            what: "the mail outbox row holding the idempotency key disappeared",
+            what: "the mail outbox row was not found under its idempotency key after the insert skipped it",
         }));
     };
     if existing.request_digest.as_slice() != stored.digest.as_slice() {

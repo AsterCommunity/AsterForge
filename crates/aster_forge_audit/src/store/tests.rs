@@ -474,3 +474,11 @@ fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
     }
     shown
 }
+
+/// `AuditLogBatchError`, which `create_many` returns by value, fits the workspace's
+/// `large-error-threshold` (clippy.toml, raised to 160 bytes for it under #394).
+#[test]
+fn the_batch_error_fits_the_large_error_threshold() {
+    let size = std::mem::size_of::<super::AuditLogBatchError>();
+    assert!(size <= 160, "AuditLogBatchError is {size} bytes");
+}

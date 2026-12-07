@@ -1319,9 +1319,20 @@ cutover: stop old instances before the new one migrates. (#139)
     `AuditWriter::unconfirmed`, `AuditLogBatchError::unconfirmed` and
     `AuditLogStore::create_many` (the replay) now take and return
     `AuditRecord`s, so a replayed row keeps the time its event was recorded;
-    the recovery file keeps it too. New errors: `AuditLogStoreError::Clock`,
+    the recovery file keeps it too, and the new `aster_forge_audit::recovered`
+    reads it back for the operator's reconciliation (`version` 2,
+    `requires_database_reconciliation`, every key and time checked; typed
+    `AuditRecoveryError`). New errors: `AuditLogStoreError::Clock`,
     `AuditLogStoreError::AfterInsert` and `AuditRecordError::Clock`;
     `AuditLogField::CreatedAt` and `AuditLogFieldProblem::OutOfRange` are gone.
+    `AuditLogBatchError`'s `Display` counts "records unconfirmed" instead of
+    "requests unconfirmed".
+  - `create_in` (audit and mail) is an insert and then a stamp `UPDATE`: never
+    commit a transaction after a failed or cancelled `create_in`, since a create
+    stopped between the two leaves a row dated at the Unix epoch. An insert that
+    skipped the row on another unique key (a lagging identity sequence) and then
+    finds no row under its key is a retryable serialization failure (it was a
+    `UniqueConstraint` error on `PostgreSQL`); the retry succeeds.
   - `MailOutboxCreate` loses `now` and `next_attempt_at`: `create_in` inserts
     the row, then reads the store's clock under its lock and sets
     `created_at`, `updated_at` and `next_attempt_at`, so a queued mail is due
@@ -1337,7 +1348,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `ForgeReady` carrying the product's clock (`with_clock`; `SystemClock`
     otherwise). A replay passes `AuditWriter::unconfirmed()` to
     `AuditLogStore::create_many` unchanged; code that read a record's fields
-    goes through `AuditRecord::request()` and `AuditRecord::created_at()`.
+    goes through `AuditRecord::request()` and `AuditRecord::created_at()`. An
+    operator reconciles a recovery file with
+    `store.create_many(aster_forge_audit::recovered(&path)?)`.
 - **Credential verification and login backoff take an identifier type
   (breaking, #379)** — both identifier kinds implement the sealed
   `CredentialIdentifier`, whose `login_key()` is the one value lookups use and

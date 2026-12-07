@@ -4,9 +4,9 @@
 //! A create whose idempotency key is already taken compares its own digest with the stored one:
 //! equal is the same mail (a retry), different is a conflict. The digest covers only the content
 //! (template code, recipient address and name, payload), never a time: a retry, however much
-//! later, is the same mail and keeps the first row's times. The digest is fixed at insert, so the comparison holds whatever happened to the
-//! row since: a claim, a retry that moved `next_attempt_at`, a terminal state that cleared the
-//! payload.
+//! later, is the same mail and keeps the first row's times. The digest is fixed at insert, so
+//! the comparison holds whatever happened to the row since: a claim, a retry that moved
+//! `next_attempt_at`, a terminal state that cleared the payload.
 //!
 //! The encoding is a persistent contract, since stored digests are compared with digests computed
 //! by later builds: changing it needs a new version tag and a migration of the stored values. A

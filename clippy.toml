@@ -81,3 +81,9 @@ disallowed-macros = [
   { path = "log::error", reason = "use aster_forge_logging::error! (#295)", allow-invalid = true },
   { path = "log::log_enabled", reason = "use aster_forge_logging::enabled! (#295)", allow-invalid = true },
 ]
+
+# Forge-local: the largest error a public API returns by value. 160 bytes, not clippy's 128:
+# `aster_forge_audit::AuditLogBatchError` (an `AuditLogStoreError`, whose `AfterInsert` holds a
+# `StampError` around a `DbError`, plus the unconfirmed `Vec<AuditRecord>`) passed 128 when the
+# audit store began stamping its rows (#394, 2026-12-08). A size test in aster_forge_audit pins it.
+large-error-threshold = 160

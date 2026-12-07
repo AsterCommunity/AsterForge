@@ -224,3 +224,166 @@ async fn unsupported_recovery_platform_fails_closed() {
     );
     assert!(!path.exists());
 }
+
+/// The operator's reconciliation after a restart: the recovery file is all that is left of the
+/// writer's unconfirmed records, and `recovered` plus `AuditLogStore::create_many` store them
+/// with the times the writer accepted them, not the replay's.
+#[cfg(unix)]
+#[tokio::test]
+async fn recovered_records_replay_with_their_accepted_times() {
+    use aster_forge_test::temp::TestTempDir;
+    use aster_forge_utils::time::ManualClock;
+
+    let clocked = |db: DatabaseConnection, clock: &ManualClock| {
+        let clock = clock.clone();
+        async move {
+            let ready = SchemaPreflight::new(&db)
+                .require::<AuditLogStore>()
+                .run()
+                .await
+                .unwrap()
+                .with_clock(Arc::new(clock));
+            AuditLogStore::connect(&ready).unwrap()
+        }
+    };
+    // A writer whose every write fails: its table is dropped after the store was connected.
+    let failing_db = sqlite().await;
+    let accepting = ManualClock::new(time(10));
+    let writer = AuditWriter::with_config(
+        clocked(failing_db.clone(), &accepting).await,
+        AuditLogBufferConfig::new(4, 4, Duration::from_secs(30)),
+        OverflowPolicy::Reject,
+        None,
+    );
+    failing_db
+        .execute_sql("DROP TABLE aster_forge_audit_logs")
+        .await
+        .unwrap();
+    writer.start().await.unwrap();
+    writer.record(request(1)).await.unwrap();
+    accepting.set(time(11));
+    writer.record(request(2)).await.unwrap();
+    writer.stop(deadline()).await;
+    let directory = TestTempDir::new("audit-recovered");
+    let path = preserve_unconfirmed(&writer, &directory.path().canonicalize().unwrap())
+        .unwrap()
+        .expect("two unconfirmed records");
+
+    // After a restart, on a database that works, with a clock reading much later.
+    let db = sqlite().await;
+    let store = clocked(db.clone(), &ManualClock::new(time(9_000))).await;
+    let records = recovered(&path).unwrap();
+    assert_eq!(records, writer.unconfirmed(), "the records, field by field");
+    store.create_many(records.clone()).await.unwrap();
+    let mut stored = store
+        .find_with_filters_cursor(AuditLogQuery {
+            filter: AuditLogFilter::default(),
+            order: AuditLogOrder::default(),
+            limit: 10,
+            cursor: None,
+        })
+        .await
+        .unwrap()
+        .items;
+    stored.sort_by_key(|entry| entry.entity_id);
+    assert_eq!(
+        stored
+            .iter()
+            .map(|entry| (entry.entity_id, entry.created_at))
+            .collect::<Vec<_>>(),
+        [(Some(1), time(10)), (Some(2), time(11))],
+        "each row has the time its record was accepted"
+    );
+    // A second reconciliation of the same file stores nothing new.
+    store.create_many(recovered(&path).unwrap()).await.unwrap();
+    assert_eq!(count(&db).await, 2);
+    db.close().await.unwrap();
+    failing_db.close().await.unwrap();
+}
+
+/// `recovered` refuses a file it cannot replay faithfully, naming the problem and never a record
+/// value: another version, one that asks for no reconciliation, malformed JSON, an invalid key,
+/// an unreadable time and a time no backend stores.
+#[test]
+fn recovered_refuses_what_it_cannot_replay() {
+    use aster_forge_test::temp::TestTempDir;
+
+    let directory = TestTempDir::new("audit-recovered-refusals");
+    let file = |name: &str, version: u32, reconcile: bool, key: &str, created_at: &str| {
+        let path = directory.join(name);
+        let envelope = serde_json::json!({
+            "version": version,
+            "requires_database_reconciliation": reconcile,
+            "queued": 1,
+            "direct_pending": 0,
+            "batch_failure_records": 1,
+            "batch_failure_class": "Permanent",
+            "direct_failure_class": null,
+            "records": [{
+                "idempotency_key": key,
+                "user_id": 42,
+                "action": "secret_action",
+                "entity_type": "test_entity",
+                "entity_id": 1,
+                "entity_name": null,
+                "details": null,
+                "ip_address": null,
+                "user_agent": null,
+                "created_at": created_at,
+            }],
+        });
+        std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        path
+    };
+    let good_time = "2027-01-15T08:00:00.123456+00:00";
+    assert_eq!(
+        recovered(&file("ok.json", 2, true, "k:1", good_time))
+            .unwrap()
+            .len(),
+        1
+    );
+    let refused = |path: std::path::PathBuf| {
+        let error = recovered(&path).expect_err("refused");
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("secret_action"), "{shown}");
+        error
+    };
+    assert!(matches!(
+        refused(file("v1.json", 1, true, "k:1", good_time)),
+        AuditRecoveryError::UnsupportedVersion { found: 1 }
+    ));
+    assert!(matches!(
+        refused(file("v3.json", 3, true, "k:1", good_time)),
+        AuditRecoveryError::UnsupportedVersion { found: 3 }
+    ));
+    assert!(matches!(
+        refused(file("done.json", 2, false, "k:1", good_time)),
+        AuditRecoveryError::NotForReconciliation
+    ));
+    assert!(matches!(
+        refused(file("key.json", 2, true, "", good_time)),
+        AuditRecoveryError::InvalidKey { index: 0 }
+    ));
+    assert!(matches!(
+        refused(file("time.json", 2, true, "k:1", "yesterday")),
+        AuditRecoveryError::UnreadableTime { index: 0 }
+    ));
+    assert!(matches!(
+        refused(file("leap.json", 2, true, "k:1", "2016-12-31T23:59:60.5Z")),
+        AuditRecoveryError::UnstorableTime { index: 0, .. }
+    ));
+    let malformed = directory.join("malformed.json");
+    std::fs::write(
+        &malformed,
+        br#"{"version": 2, "records": [{"action": "secret_action""#,
+    )
+    .unwrap();
+    assert!(matches!(
+        refused(malformed),
+        AuditRecoveryError::Malformed { .. }
+    ));
+    assert!(matches!(
+        refused(directory.join("missing.json")),
+        AuditRecoveryError::Read(_)
+    ));
+}

@@ -413,6 +413,7 @@ async fn contract(backend: Backend) {
     a_request_rebuilt_at_another_time_is_already_present(backend).await;
     keys_differing_in_case_are_distinct(backend).await;
     a_retry_after_a_lost_response_finds_the_row(backend).await;
+    a_create_cancelled_before_its_stamp_commits_an_epoch_row(backend).await;
     concurrent_creates_of_one_request_queue_one_row(backend).await;
     #[cfg(feature = "database-container-tests")]
     if !matches!(backend, Backend::Sqlite) {
@@ -566,6 +567,7 @@ use facade::{
 #[cfg(feature = "database-container-tests")]
 use idempotency::a_retry_in_an_older_snapshot_finds_the_row;
 use idempotency::{
+    a_create_cancelled_before_its_stamp_commits_an_epoch_row,
     a_different_request_under_a_taken_key_conflicts,
     a_request_rebuilt_at_another_time_is_already_present,
     a_retry_after_a_lost_response_finds_the_row, concurrent_creates_of_one_request_queue_one_row,

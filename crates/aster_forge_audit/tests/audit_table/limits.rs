@@ -102,6 +102,7 @@ pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Bac
                 .create_many_in(&txn, vec![request("valid"), record])
                 .await
                 .expect_err("one NUL refuses the batch");
+            assert_eq!(count_rows(&txn, TABLE).await, 0, "refused before any write");
             transaction::rollback(txn).await.expect("rollback");
             assert!(
                 matches!(
@@ -161,6 +162,11 @@ pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
             .create_many_in(&txn, vec![request("range.out")])
             .await
             .expect_err("outside the range");
+        assert_eq!(
+            count_rows(&txn, TABLE).await,
+            2,
+            "the chunk wrote nothing, in the transaction"
+        );
         transaction::rollback(txn).await.expect("rollback");
         assert!(
             matches!(error, AuditLogStoreError::Clock(p) if p == problem),
@@ -334,8 +340,11 @@ fn backend_is_sqlite(db: &DatabaseConnection) -> bool {
     db.get_database_backend() == DatabaseBackend::Sqlite
 }
 
-/// A failed insert keeps the driver's classification: on `PostgreSQL` a row written with an
-/// explicit id leaves the identity sequence behind, so the next create collides on the key.
+/// A collision on another unique key is retryable, and the retry stores the row: on `PostgreSQL`
+/// a row written with an explicit id leaves the identity sequence behind, so the next create
+/// collides on the primary key. The insert skips any taken unique key (`insert_locked`), so the
+/// create finds no row under its idempotency key: a retryable serialization failure. The
+/// sequence moved on, so the retry gets the next id.
 pub(super) async fn driver_errors_keep_their_classification(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
@@ -349,14 +358,23 @@ pub(super) async fn driver_errors_keep_their_classification(backend: Backend) {
     .expect("explicit id");
     let result = create(&store, &db, request("next")).await;
     if backend_is_postgres(&db) {
-        let error = result.expect_err("the sequence still hands out 1");
+        let error = result
+            .map(AuditLogCreateOutcome::into_entry)
+            .expect_err("the sequence still hands out 1");
         let AuditLogStoreError::Database(error) = error else {
             panic!("expected a database error, got {error:?}");
         };
         assert_eq!(
             error.database_error_kind(),
-            Some(DatabaseErrorKind::UniqueConstraint)
+            Some(DatabaseErrorKind::SerializationFailure)
         );
+        assert!(error.is_retryable(), "{error:?}");
+        let retried = create(&store, &db, request("next"))
+            .await
+            .expect("the retry")
+            .created();
+        assert_eq!(retried.id, 2, "the sequence moved on");
+        assert_eq!(count_rows(&db, TABLE).await, 2);
     } else {
         assert_eq!(result.expect("next id").created().id, 2);
     }

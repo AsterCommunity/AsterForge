@@ -105,6 +105,9 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
             .create_many_in(&txn, vec![request("other"), different])
             .await
             .expect_err("a conflict in an atomic batch");
+        // A key repeated inside the batch is refused before any write; a conflict with the
+        // stored row may leave the batch's other row in the transaction, which rolls back.
+        assert!(count_rows(&txn, TABLE).await <= 2);
         transaction::rollback(txn).await.expect("rollback");
         assert!(
             matches!(error, AuditLogStoreError::IdempotencyConflict),
