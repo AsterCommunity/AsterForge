@@ -155,3 +155,100 @@ fn versioned_dev_dependency_precedes_consumer_even_in_dev_only_impact() {
         ["zsupport", "aconsumer"]
     );
 }
+
+#[test]
+fn release_cycles_reject_a_dev_only_cycle_and_name_its_edges() {
+    let workspace = graph(vec![
+        package("a", vec![dependency("z", Some("dev"))]),
+        package("z", vec![dependency("a", Some("dev"))]),
+        package("top", vec![dependency("a", None)]),
+    ]);
+    let cycles = workspace.release_cycles();
+    assert_eq!(cycles.len(), 1);
+    assert_eq!(cycles[0].crates, ["a", "z"]);
+    let message = cycles[0].to_string();
+    assert!(
+        message.contains("a, z: a -> z (dev); z -> a (dev)."),
+        "{message}"
+    );
+}
+
+#[test]
+fn release_cycles_count_unversioned_dev_edges_because_prepare_pins_them() {
+    let mut unversioned = dependency("z", Some("dev"));
+    unversioned.req = "*".into();
+    let workspace = graph(vec![
+        package("a", vec![unversioned]),
+        package("z", vec![dependency("a", None)]),
+    ]);
+    let cycles = workspace.release_cycles();
+    assert_eq!(cycles.len(), 1);
+    assert!(
+        cycles[0]
+            .to_string()
+            .contains("a -> z (dev); z -> a (normal)"),
+        "{}",
+        cycles[0]
+    );
+}
+
+#[test]
+fn release_cycles_list_every_kind_of_a_repeated_edge_and_every_cycle() {
+    let workspace = graph(vec![
+        package(
+            "a",
+            vec![dependency("b", None), dependency("b", Some("dev"))],
+        ),
+        package("b", vec![dependency("c", Some("build"))]),
+        package("c", vec![dependency("a", Some("dev"))]),
+        package("x", vec![dependency("y", Some("dev"))]),
+        package("y", vec![dependency("x", None)]),
+    ]);
+    let rendered: Vec<_> = workspace
+        .release_cycles()
+        .iter()
+        .map(|cycle| {
+            cycle
+                .edges
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(rendered.len(), 2, "{rendered:?}");
+    assert!(rendered.contains(&vec![
+        "a -> b (dev, normal)".to_owned(),
+        "b -> c (build)".to_owned(),
+        "c -> a (dev)".to_owned(),
+    ]));
+    assert!(rendered.contains(&vec![
+        "x -> y (dev)".to_owned(),
+        "y -> x (normal)".to_owned()
+    ]));
+}
+
+#[test]
+fn acyclic_graphs_and_unpublishable_members_have_no_release_cycle() {
+    // A dev edge that closes no cycle, like a crate's tests on the test-support crate.
+    let workspace = graph(vec![
+        package("util", vec![]),
+        package("support", vec![dependency("util", None)]),
+        package(
+            "base",
+            vec![dependency("util", None), dependency("support", Some("dev"))],
+        ),
+        package(
+            "top",
+            vec![dependency("base", None), dependency("support", Some("dev"))],
+        ),
+    ]);
+    assert!(workspace.release_cycles().is_empty());
+    // A crate that is never published cannot block a release.
+    let mut private = package("private", vec![dependency("a", None)]);
+    private.publish = Some(Vec::new());
+    let workspace = graph(vec![
+        package("a", vec![dependency("private", Some("dev"))]),
+        private,
+    ]);
+    assert!(workspace.release_cycles().is_empty());
+}

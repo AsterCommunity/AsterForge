@@ -42,6 +42,52 @@ pub struct Workspace {
     pub(crate) runtime_or_build_dependents: BTreeMap<String, BTreeSet<String>>,
 }
 
+/// One internal dependency of a publishable crate on another, with the Cargo kinds that declare
+/// it (`normal`, `build`, `dev`). A release pins every such edge to an exact version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseEdge {
+    pub from: String,
+    pub to: String,
+    pub kinds: BTreeSet<String>,
+}
+
+impl std::fmt::Display for ReleaseEdge {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kinds = self.kinds.iter().cloned().collect::<Vec<_>>().join(", ");
+        write!(formatter, "{} -> {} ({kinds})", self.from, self.to)
+    }
+}
+
+/// Publishable crates whose pinned dependencies form a cycle: crates.io needs every versioned
+/// dependency, dev ones included, to exist before a crate naming it is published, so no release
+/// can publish these crates together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReleaseCycle {
+    /// The crates of the cycle, sorted.
+    pub crates: Vec<String>,
+    /// Every edge between them, sorted.
+    pub edges: Vec<ReleaseEdge>,
+}
+
+impl std::fmt::Display for ReleaseCycle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let edges = self
+            .edges
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ");
+        write!(
+            formatter,
+            "dependency cycle among publishable crates {}: {edges}. No release can publish them \
+             together (crates.io needs every versioned dependency, dev ones included, published \
+             first, and prepare pins every internal path dependency); remove one edge, for a test \
+             by moving it into the crate that depends on the other",
+            self.crates.join(", ")
+        )
+    }
+}
+
 /// A package name and its current manifest version.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
