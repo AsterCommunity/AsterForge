@@ -215,7 +215,7 @@ impl<'a> WriteFixture<'a> {
         self.runtime.apply(saved.clone());
         notifier
             .publish_reload(ConfigReloadMessage::new(
-                "test-product",
+                aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
                 "writer",
                 [key],
                 ConfigNotificationSource::Api,
@@ -512,7 +512,7 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
             .expect("published")
             .expect("event"),
         ConfigChangeEvent::Reload(ConfigReloadMessage::new(
-            "test-product",
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
             "writer",
             ["ttl"],
             ConfigNotificationSource::Api
@@ -541,7 +541,7 @@ pub(super) async fn committed_writes_update_the_snapshot_then_publish(
             .expect("published")
             .expect("event"),
         ConfigChangeEvent::Reload(ConfigReloadMessage::new(
-            "test-product",
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product"),
             "writer",
             ["restart_ttl"],
             ConfigNotificationSource::Api

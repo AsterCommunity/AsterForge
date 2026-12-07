@@ -30,7 +30,8 @@ backend = "disabled"
 # Redis pubsub examples: "redis://127.0.0.1:6379/0" or
 # { base_url = "redis://127.0.0.1:6379/0", username = "", password = "RAW_PASSWORD" }.
 endpoint = ""
-topic = "{{project-name}}.config_reload"
+# Reverse-DNS topic; omitted, `<PRODUCT_NAMESPACE>.config_reload` (com.example.{{crate_name}}.config_reload).
+# topic = "com.example.{{crate_name}}.config_reload"
 
 [logging]
 # One of "off", "error", "warn", "info", "debug", "trace". A valid RUST_LOG ("info,sqlx=warn")

@@ -40,7 +40,7 @@ pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::ru
     .await?;
     let config_sync = aster_forge_config::build_config_sync_runtime_with_runtime_id(
         &config.config_sync,
-        env!("CARGO_PKG_NAME"),
+        crate::PRODUCT_NAMESPACE,
         instance.to_string(),
     )?;
     let mail_sender = aster_forge_mail::memory_sender();

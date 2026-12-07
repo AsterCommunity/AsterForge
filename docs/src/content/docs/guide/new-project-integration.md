@@ -388,9 +388,12 @@ let presented = entry.map(|entry| {
 启动时直接用 Forge builder，不要在产品仓库再写 backend match：
 
 ```rust
+// The product's reverse-DNS namespace; the default topic is `<namespace>.config_reload`.
+const PRODUCT_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.product");
+
 let config_sync = aster_forge_config::build_config_sync_runtime(
     &config.config_sync,
-    "aster_product",
+    PRODUCT_NAMESPACE,
 )?;
 ```
 

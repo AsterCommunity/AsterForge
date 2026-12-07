@@ -1304,6 +1304,35 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Reverse-DNS namespaces are typed (breaking, #392)** — the last public
+  APIs that took a product's reverse-DNS namespace as a string take
+  `aster_forge_utils::reverse_dns::ReverseDns`, like `ScheduledTaskKey`,
+  `LeasedScheduledRuntimeConfig` and the Forge domains already did; there are
+  no string overloads. Products pass their namespace constant instead of
+  `.as_str()`.
+  - `aster_forge_tasks::scheduled_task_dedupe_key(namespace: &ReverseDns,
+    task_name, scheduled_at)`. The key's format is unchanged.
+  - `aster_forge_config` config sync: `build_config_sync_runtime(config,
+    namespace: ReverseDns)` and `build_config_sync_runtime_with_runtime_id`,
+    every `ConfigSyncRuntime` constructor, `ConfigSyncRuntime::namespace()`
+    (`&ReverseDns`), `ConfigReloadMessage.namespace` and
+    `ConfigReloadWorkerConfig.namespace`. Decoding a reload payload validates
+    the namespace. `ConfigSyncConfig.topic` is an `Option<ReverseDns>`
+    (validated when deserialized): omitted, it is `<namespace>.config_reload`,
+    and `ConfigSyncConfig::topic_for(&namespace)` returns the topic in use.
+    `ConfigSyncConfig::default_topic()` (`aster.config_reload`, not reverse
+    DNS, used as a "derive it" sentinel) and `default_config_sync_topic(&str)`
+    are removed. A configured topic that is not a reverse-DNS name now fails
+    configuration loading.
+  - `aster_forge_metrics`: `MetricsIdentity.profile_namespace` is a
+    `ReverseDns` (validated when deserialized; `MetricsIdentity` no longer
+    implements `Default`), and `MetricsProviderBuilder::with_profile(namespace:
+    &ReverseDns, version)` checks only the version.
+  - The service template declares `PRODUCT_NAMESPACE`
+    (`com.example.<crate>`) and leaves the config-sync topic to its default.
+  `MigrationLockOptions::new(namespace)` stays a string: products keep their
+  existing lock namespaces, which are not reverse DNS.
+
 - **Credential verification and login backoff take an identifier type
   (breaking, #379)** — both identifier kinds implement the sealed
   `CredentialIdentifier`, whose `login_key()` is the one value lookups use and

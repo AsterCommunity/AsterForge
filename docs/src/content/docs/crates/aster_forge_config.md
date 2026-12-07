@@ -665,8 +665,10 @@ pub fn background_task_dispatch_interval_secs(runtime_config: &RuntimeConfig) ->
 `ConfigChangeNotifier` 只发布 reload 信号，不携带配置值：
 
 ```rust
+const PRODUCT_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.yggdrasil");
+
 let message = ConfigReloadMessage::new(
-    "aster_yggdrasil",
+    PRODUCT_NAMESPACE,
     runtime_id,
     ["site_name"],
     ConfigNotificationSource::Api,
@@ -708,7 +710,7 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 
 常规产品接入应该直接持有 `ConfigSyncRuntime`。它把 namespace、进程级 runtime ID、backend notifier、reload 发布和订阅 worker 绑定在一起，产品侧只需要：
 
-1. 启动时调用 `build_config_sync_runtime(&config.config_sync, "aster_product")`。
+1. 启动时调用 `build_config_sync_runtime(&config.config_sync, PRODUCT_NAMESPACE)`。namespace 是产品的反向域名 `ReverseDns`（产品的那个常量，例如 `com.astercosm.drive`），不接受字符串；`ConfigSyncRuntime::namespace()`、`ConfigReloadMessage.namespace` 和 `ConfigReloadWorkerConfig.namespace` 都是这个类型，解码 payload 时会校验，namespace 不合法的消息解码失败。
 2. 本地配置写入成功后调用 `runtime.publish_reload(keys, ConfigNotificationSource::Api).await`。
 3. 后台任务中优先调用 `runtime.run_reload_subscription_with_reconcile_and_observers(...)`。`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload_callback` 继续处理真实 pub/sub 通知，并可以按 `message.keys` 做精细缓存失效。
 4. 如果产品启用了 metrics，分别把 `ConfigReloadObservation` 和 `ConfigSyncConnectionObservation` 映射到产品 recorder。
@@ -722,8 +724,10 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 [config_sync]
 backend = "redis"
 endpoint = { base_url = "redis://cache.example:6379/0", username = "app", password = "RAW_PASSWORD" }
-topic = "aster_product.config_reload"
+topic = "com.astercosm.product.config_reload"
 ```
+
+`topic` 是可选的反向域名（`Option<ReverseDns>`，反序列化时校验，错误只说明违反的规则）：省略时是 `<namespace>.config_reload`，`ConfigSyncConfig::topic_for(&namespace)` 返回实际使用的 topic（配置的或推导的；推导结果超过 128 字节时返回 `config_sync.topic` 的 `InvalidSection`）。没有与 namespace 无关的默认 topic。Redis 把 topic 里的 `.` 换成 `:` 作为 channel。同一个 topic 上的实例才能互相收到通知，所以修改 topic 需要停掉所有实例再切换。
 
 产品负责 TOML、环境变量和 Secret 的字段来源及优先级，然后映射为完整 URL 或结构化模式。
 Forge 不感知产品环境变量名。结构化模式最终调用
