@@ -90,8 +90,7 @@ export const crateLayers: ForgeCrateLayer[] = [
 				translations: { en: 'Telemetry' },
 				crates: [
 					{ name: 'aster_forge_metrics', label: 'Metrics', guide: true },
-					{ name: 'aster_forge_observability', label: 'Observability', guide: true },
-					{ name: 'aster_forge_logging', label: 'Logging', guide: true }
+					{ name: 'aster_forge_observability', label: 'Observability', guide: true }
 				]
 			},
 			{
@@ -136,6 +135,7 @@ export const crateLayers: ForgeCrateLayer[] = [
 				translations: { en: 'General' },
 				crates: [
 					{ name: 'aster_forge_utils', label: 'Utils', guide: true },
+					{ name: 'aster_forge_logging', label: 'Logging', guide: true },
 					{ name: 'aster_forge_api', label: 'API', guide: true },
 					{ name: 'aster_forge_api_docs_macros', label: 'API docs macros', guide: true },
 					{ name: 'aster_forge_macros', label: 'Declarative macros', guide: true },

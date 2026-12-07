@@ -6,7 +6,7 @@ This service was generated from the AsterForge `aster-service-actix` template.
 
 - AsterForge project: [AsterCommunity/AsterForge](https://github.com/AsterCommunity/AsterForge)
 - AsterForge documentation: [forge.docs.astercosm.com](https://forge.docs.astercosm.com/)
-- AsterForge Rust API documentation: [forge.docs.astercosm.com/crates/rustdoc](https://forge.docs.astercosm.com/crates/rustdoc/)
+- AsterForge crates and their API documentation on docs.rs: [forge.docs.astercosm.com/crates](https://forge.docs.astercosm.com/crates/)
 - New project integration guide: [forge.docs.astercosm.com/guide/new-project-integration](https://forge.docs.astercosm.com/guide/new-project-integration)
 
 ## First Run
