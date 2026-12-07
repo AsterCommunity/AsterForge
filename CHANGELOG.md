@@ -906,7 +906,16 @@ cutover: stop old instances before the new one migrates. (#139)
   `Debug` hold no stored value; converted to `DbErr` with `?` the report (at
   most 100 rows, then a count) reaches the operator through
   `operator_detail()`. The adoption release must stop every old instance
-  first. The tests run it on AsterDrive's schema (`users` with unique
+  first. `check(manager)` runs the same checks as `run` before its first
+  change (names, catalog, every stored value) and returns the same
+  `Refused` report, with no DDL and no writes; uniqueness comes from the
+  `unique`/`column` declarations, not the catalog. A product whose upgrade
+  runs other DDL first (AsterYggdrasil drops the `pending_email` unique
+  index) calls it from a preflight migration before that DDL (#393). The
+  migration calling `run` comes after every migration that changes the
+  uniqueness of a listed column. On `MySQL` the byte-exact collation also
+  makes `LIKE` and `FULLTEXT` searches on these columns case-sensitive, so
+  product searches canonicalize their query the same way. The tests run it on AsterDrive's schema (`users` with unique
   `username`, `email` and `pending_email`, `user_email_claims`, and on `MySQL`
   the `FULLTEXT` index over `username` and `email`); AsterYggdrasil's
   adoption replaces its local `m20261209_000001_canonical_usernames` with
