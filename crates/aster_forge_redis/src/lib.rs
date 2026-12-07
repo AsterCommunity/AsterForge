@@ -6,10 +6,10 @@
 //! would silently merge, and redis-rs would pick one of them. This crate owns that choice, the
 //! way `aster_forge_db` owns the database one (RFC 0003, #166):
 //!
-//! - exactly one of `rustls-aws-lc-rs` (default), `rustls-ring` or `native-tls` chooses the
-//!   backend at compile time. Two are a compile error: redis-rs cannot choose per connection and
-//!   would silently use rustls. Each rustls feature also chooses the product-wide rustls crypto
-//!   provider in `aster_forge_tls`.
+//! - one of `rustls-aws-lc-rs` (default) or `native-tls` chooses the backend at compile time.
+//!   Both are a compile error: redis-rs cannot choose per connection and would silently use
+//!   rustls. `rustls-aws-lc-rs` also enables the product-wide rustls crypto provider in
+//!   `aster_forge_tls`.
 //! - None is allowed. An endpoint that requires TLS (`rediss://`, `valkeys://`) then fails at
 //!   construction with [`RedisClientError::Tls`], whose source names the features.
 //! - `aster_forge_cache`, `aster_forge_events` and `aster_forge_config` depend on this crate with
@@ -38,15 +38,11 @@
 
 // One TLS backend per crate (#166): redis-rs silently prefers rustls when both integrations are
 // compiled in, so a second one would leave the choice to a dependency edge.
-#[cfg(any(
-    all(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-    all(feature = "rustls-aws-lc-rs", feature = "native-tls"),
-    all(feature = "rustls-ring", feature = "native-tls"),
-))]
+#[cfg(all(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 compile_error!(
-    "aster_forge_redis: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls` choose the \
-     Redis TLS backend and are mutually exclusive; enable exactly one (or none), and find the \
-     edge that enabled another with `cargo tree -e features -i aster_forge_redis`"
+    "aster_forge_redis: features `rustls-aws-lc-rs` and `native-tls` choose the Redis TLS backend \
+     and are mutually exclusive; enable exactly one (or none), and find the edge that enabled the \
+     other with `cargo tree -e features -i aster_forge_redis`"
 );
 
 use std::time::Duration;
@@ -59,11 +55,7 @@ pub use redis;
 pub use redis::aio::ConnectionManager;
 
 /// Whether this build has a Redis TLS backend.
-const TLS_COMPILED: bool = cfg!(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-));
+const TLS_COMPILED: bool = cfg!(any(feature = "rustls-aws-lc-rs", feature = "native-tls"));
 
 /// Where to connect: a complete Redis URL, or a base URL plus raw credentials.
 #[derive(Clone, PartialEq, Eq)]

@@ -20,8 +20,8 @@
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
 //!
-//! The SMTP TLS backend is chosen at compile time (RFC 0003, #166): exactly one of
-//! `rustls-aws-lc-rs` (the default), `rustls-ring` or `native-tls`, or none, in which case
+//! The SMTP TLS backend is chosen at compile time (RFC 0003, #166): one of
+//! `rustls-aws-lc-rs` (the default) or `native-tls`, or none, in which case
 //! settings that require TLS fail with [`sender::MailDeliveryError::Tls`] before connecting.
 #![cfg_attr(
     not(test),
@@ -36,15 +36,11 @@
 )]
 
 // One SMTP TLS backend per crate (#166): lettre would otherwise pick between them silently.
-#[cfg(any(
-    all(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-    all(feature = "rustls-aws-lc-rs", feature = "native-tls"),
-    all(feature = "rustls-ring", feature = "native-tls"),
-))]
+#[cfg(all(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 compile_error!(
-    "aster_forge_mail: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls` choose this \
-     crate's SMTP TLS backend and are mutually exclusive; enable exactly one (or none), and find \
-     the edge that enabled another with `cargo tree -e features -i aster_forge_mail`"
+    "aster_forge_mail: features `rustls-aws-lc-rs` and `native-tls` choose this crate's SMTP TLS \
+     backend and are mutually exclusive; enable exactly one (or none), and find the edge that \
+     enabled the other with `cargo tree -e features -i aster_forge_mail`"
 );
 
 #[cfg(feature = "runtime-component")]

@@ -1,4 +1,4 @@
-//! A `rediss://` client completes a TLS handshake and a command under each rustls feature, with
+//! A `rediss://` client completes a TLS handshake and a command under `rustls-aws-lc-rs`, with
 //! no provider installed by anyone (RFC 0003 rule 5).
 //!
 //! redis-rs builds its TLS configuration with `rustls::ClientConfig::builder()`, which uses the
@@ -6,7 +6,7 @@
 //! because `aster_forge_tls` guarantees that exactly one provider is compiled in. Before the
 //! first connection there is no default; after it there is. This is the only test in its binary,
 //! so no other test can derive the default first.
-#![cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+#![cfg(feature = "rustls-aws-lc-rs")]
 
 use std::sync::Arc;
 
@@ -23,9 +23,6 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 async fn server() -> (u16, Vec<u8>, JoinHandle<Vec<String>>) {
     let certified =
         rcgen::generate_simple_self_signed(vec!["localhost".into()]).expect("certificate");
-    #[cfg(feature = "rustls-ring")]
-    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
-    #[cfg(feature = "rustls-aws-lc-rs")]
     let provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
     let config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()

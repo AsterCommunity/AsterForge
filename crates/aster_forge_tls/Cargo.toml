@@ -15,27 +15,15 @@ publish = true
 [package.metadata.aster-forge]
 layer = "L0"
 same-layer-deps = []
-# One rustls crypto provider per product (#166): both together are a compile error.
-exclusive-features = [["aws-lc-rs", "ring"]]
 
-# CI test sets (RFC 0002): each provider alone and none build and pass; both fail to compile.
+# CI test sets (RFC 0002): the provider and none build and pass.
 [[package.metadata.aster-forge.test]]
 name = "provider-aws-lc-rs"
 features = ["aws-lc-rs"]
 checks = ["test", "clippy"]
 
-[[package.metadata.aster-forge.test]]
-name = "provider-ring"
-features = ["ring"]
-checks = ["test", "clippy"]
-
-[[package.metadata.aster-forge.test]]
-name = "providers-both-rejected"
-features = ["aws-lc-rs", "ring"]
-expect = "compile-error"
-
-# Isolated consumers: two providers fail to compile, through Forge's features (`compile_error!`)
-# and through a third-party dependency enabling the other one on rustls directly (the probe).
+# An isolated consumer: a third-party dependency that enables another provider on rustls directly
+# fails to compile (the probe).
 [[package.metadata.aster-forge.test]]
 name = "mixed-provider-consumers"
 script = "scripts/test-http-crypto-features.py"
@@ -44,17 +32,15 @@ script = "scripts/test-http-crypto-features.py"
 features = ["aws-lc-rs"]
 
 [features]
-# No provider by default: only a crate's `rustls-<provider>` feature, chosen by the product,
+# No provider by default: only a crate's `rustls-aws-lc-rs` feature, chosen by the product,
 # enables one.
 default = []
-# rustls with the aws-lc-rs crypto provider.
+# rustls with the aws-lc-rs crypto provider, the only one Forge supports (RFC 0003).
 aws-lc-rs = ["dep:rustls", "rustls/aws_lc_rs"]
-# rustls with the ring crypto provider.
-ring = ["dep:rustls", "rustls/ring"]
 
 [dependencies]
-# To put the chosen provider into rustls itself and to check that rustls has no other (the
-# compile-time probe in `src/lib.rs`). Without default features (the workspace declaration), so
+# To put the provider into rustls itself and to check that rustls has no other (the compile-time
+# probe in `src/lib.rs`). Without default features (the workspace declaration), so
 # this crate adds no provider of its own.
 rustls = { workspace = true, optional = true }
 thiserror.workspace = true

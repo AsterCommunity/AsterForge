@@ -1,7 +1,7 @@
 //! The SMTP TLS backend (#166, #163) in each feature combination the crate's test sets build:
-//! rustls with aws-lc-rs (`generic`), rustls with ring (`tls-rustls-ring`), native TLS
-//! (`tls-native`) and none (`tls-none`). Plaintext delivers in every build; settings that require
-//! TLS fail before connecting without a backend, and never continue in plaintext with one.
+//! rustls with aws-lc-rs (`generic`), native TLS (`tls-native`) and none (`tls-none`). Plaintext
+//! delivers in every build; settings that require TLS fail before connecting without a backend,
+//! and never continue in plaintext with one.
 //!
 //! These deliver through `SmtpMailSender::send`, so they run in their own binary: the strict log
 //! assertions of the sender's unit tests capture the same callsites.
@@ -48,16 +48,12 @@ fn message() -> MailMessage {
 #[derive(Clone, Copy)]
 enum OnStartTls {
     /// It doesn't advertise STARTTLS at all.
-    #[cfg(any(
-        feature = "rustls-aws-lc-rs",
-        feature = "rustls-ring",
-        feature = "native-tls"
-    ))]
+    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
     NotOffered,
     /// It answers `220` and closes: it speaks no TLS.
     Close,
     /// It answers `220` and runs a TLS handshake with a self-signed certificate.
-    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+    #[cfg(feature = "rustls-aws-lc-rs")]
     SelfSigned,
 }
 
@@ -83,19 +79,15 @@ async fn peer(on_starttls: OnStartTls) -> (u16, JoinHandle<Vec<String>>) {
             commands.push(command.clone());
             let reply: &[u8] = if command.starts_with("EHLO") {
                 match on_starttls {
-                    #[cfg(any(
-                        feature = "rustls-aws-lc-rs",
-                        feature = "rustls-ring",
-                        feature = "native-tls"
-                    ))]
+                    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
                     OnStartTls::NotOffered => b"250 peer\r\n",
                     OnStartTls::Close => b"250-peer\r\n250 STARTTLS\r\n",
-                    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+                    #[cfg(feature = "rustls-aws-lc-rs")]
                     OnStartTls::SelfSigned => b"250-peer\r\n250 STARTTLS\r\n",
                 }
             } else if command == "STARTTLS" {
                 stream.write_all(b"220 go ahead\r\n").await.expect("reply");
-                #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+                #[cfg(feature = "rustls-aws-lc-rs")]
                 if let OnStartTls::SelfSigned = on_starttls {
                     // The client must refuse the certificate: the handshake fails.
                     let accepted = self_signed_acceptor()
@@ -129,15 +121,12 @@ async fn peer(on_starttls: OnStartTls) -> (u16, JoinHandle<Vec<String>>) {
 
 /// A rustls server with a certificate for `localhost` that no root store trusts. It names the
 /// build's provider, so nothing installs one.
-#[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+#[cfg(feature = "rustls-aws-lc-rs")]
 fn self_signed_acceptor() -> tokio_rustls::TlsAcceptor {
     use std::sync::Arc;
     use tokio_rustls::rustls::ServerConfig;
     use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).expect("certificate");
-    #[cfg(feature = "rustls-ring")]
-    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
-    #[cfg(feature = "rustls-aws-lc-rs")]
     let provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
     let config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
@@ -175,11 +164,7 @@ async fn plaintext_settings_deliver_in_every_build() {
 
 /// Settings that require TLS (STARTTLS, and implicit TLS on port 465) fail before any connection
 /// when no backend is compiled in, with the shared error naming the features to enable.
-#[cfg(not(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-)))]
+#[cfg(not(any(feature = "rustls-aws-lc-rs", feature = "native-tls")))]
 #[tokio::test]
 async fn settings_requiring_tls_fail_before_connecting_without_a_backend() {
     use std::error::Error as _;
@@ -206,7 +191,7 @@ async fn settings_requiring_tls_fail_before_connecting_without_a_backend() {
             "the SMTP settings require TLS, which this build lacks"
         );
         let source = error.source().expect("the shared error").to_string();
-        for feature in ["`rustls-aws-lc-rs`", "`rustls-ring`", "`native-tls`"] {
+        for feature in ["`rustls-aws-lc-rs`", "`native-tls`"] {
             assert!(source.contains(feature), "{source}");
         }
     }
@@ -219,11 +204,7 @@ async fn settings_requiring_tls_fail_before_connecting_without_a_backend() {
 
 /// STARTTLS settings upgrade with the compiled backend and never continue in plaintext: the peer
 /// sees `STARTTLS` and no `MAIL FROM`.
-#[cfg(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 #[tokio::test]
 async fn starttls_settings_never_fall_back_to_plaintext() {
     let (port, transcript) = peer(OnStartTls::Close).await;
@@ -250,11 +231,7 @@ async fn starttls_settings_never_fall_back_to_plaintext() {
 }
 
 /// A server that does not offer STARTTLS gets no mail from STARTTLS settings.
-#[cfg(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 #[tokio::test]
 async fn starttls_settings_refuse_a_server_without_starttls() {
     let (port, transcript) = peer(OnStartTls::NotOffered).await;
@@ -278,7 +255,7 @@ async fn starttls_settings_refuse_a_server_without_starttls() {
 /// Certificates are verified under rustls: a certificate that the webpki roots don't trust fails
 /// the handshake, and no mail goes out. No rustls provider is installed by anyone, and none ends up
 /// installed: lettre uses the one its feature selected.
-#[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+#[cfg(feature = "rustls-aws-lc-rs")]
 #[tokio::test]
 async fn an_untrusted_certificate_fails_the_handshake() {
     use tokio_rustls::rustls::crypto::CryptoProvider;

@@ -16,9 +16,9 @@ publish = true
 layer = "L0"
 same-layer-deps = ["aster_forge_tls"]
 # One TLS backend per crate (#166); the generic all-features run keeps the first.
-exclusive-features = [["rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored"]]
+exclusive-features = [["rustls-aws-lc-rs", "native-tls", "native-tls-vendored"]]
 
-# Isolated consumers: each feature alone and combined, dependency isolation (AWS-LC, ring, native TLS) and disabled APIs.
+# Isolated consumers: each feature alone and combined, dependency isolation (AWS-LC, native TLS, no ring) and disabled APIs.
 [[package.metadata.aster-forge.test]]
 name = "feature-consumers"
 script = "scripts/test-http-crypto-features.py"
@@ -26,13 +26,6 @@ toolchain = "msrv"
 
 # TLS backend (#166): exactly one per crate. Each alone builds and passes; two fail to compile.
 # Under rustls, a client builds and handshakes with no provider installed (RFC 0003 rule 5).
-[[package.metadata.aster-forge.test]]
-name = "tls-rustls-ring"
-no-default-features = true
-features = ["rustls-ring", "blocking"]
-tests = ["lib", "client", "policy", "no_provider_install", "no_provider_install_blocking"]
-checks = ["test", "clippy"]
-
 [[package.metadata.aster-forge.test]]
 name = "tls-rustls-aws-lc-rs"
 no-default-features = true
@@ -50,12 +43,12 @@ checks = ["test", "clippy"]
 [[package.metadata.aster-forge.test]]
 name = "tls-two-rejected"
 no-default-features = true
-features = ["rustls-ring", "native-tls"]
+features = ["rustls-aws-lc-rs", "native-tls"]
 expect = "compile-error"
 
 [package.metadata.docs.rs]
-# The default backend, rustls with aws-lc-rs (recommended); `rustls-ring` (supported for
-# compatibility) and the native-tls features are alternatives.
+# The default backend, rustls with aws-lc-rs (recommended); the native-tls features are the
+# alternative.
 features = ["rustls-aws-lc-rs", "blocking", "charset", "form", "http2", "json", "multipart", "query", "stream", "system-proxy"]
 
 [features]
@@ -71,29 +64,21 @@ stream = ["reqwest/stream"]
 http2 = ["reqwest/http2"]
 charset = ["reqwest/charset"]
 system-proxy = ["reqwest/system-proxy"]
-# The crate's TLS backend: exactly one of the three, or none (#166). A product chooses it; crates
-# that build on this one never do. Each rustls feature also chooses the product-wide crypto
-# provider in `aster_forge_tls`.
+# The crate's TLS backend: one of the two, or none (#166). A product chooses it; crates that build
+# on this one never do. `rustls-aws-lc-rs` also enables the product-wide crypto provider in
+# `aster_forge_tls`.
 rustls-aws-lc-rs = ["reqwest/rustls", "aster_forge_tls/aws-lc-rs"]
-# `dep:rustls`: reqwest's provider-less rustls needs rustls's feature-derived default first (see
-# `src/builder.rs`).
-# FIXME(TLS): reqwest has no ring provider feature, so ring goes through `rustls-no-provider` plus
-# rustls's feature-derived default; remove when reqwest offers a ring provider feature (tracked in
-# #249).
-rustls-ring = ["reqwest/rustls-no-provider", "dep:rustls", "aster_forge_tls/ring"]
 # `tokio-rustls/aws_lc_rs` is a dev-dependency feature, so it affects only this crate's own tests:
-# their TLS test server is rustls and, under native TLS, rustls has no provider otherwise. Under the
-# rustls features the server uses the client's provider, so the tests compile exactly one.
+# their TLS test server is rustls and, under native TLS, rustls has no provider otherwise. Under
+# `rustls-aws-lc-rs` the server uses the client's provider, so the tests compile exactly one.
 native-tls = ["reqwest/native-tls", "tokio-rustls/aws_lc_rs"]
 native-tls-vendored = ["native-tls", "reqwest/native-tls-vendored"]
 
 [dependencies]
-# `TlsNotCompiled` in every build; a provider only through the rustls features.
+# `TlsNotCompiled` in every build; the provider only through `rustls-aws-lc-rs`.
 aster_forge_tls.workspace = true
 http.workspace = true
 reqwest.workspace = true
-# Without default features (the workspace declaration): it adds no provider.
-rustls = { workspace = true, optional = true }
 thiserror.workspace = true
 serde = { workspace = true, optional = true }
 

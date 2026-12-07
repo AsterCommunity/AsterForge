@@ -18,9 +18,6 @@ use crate::{MailMessage, MailRecipient};
 async fn tls_peer() -> (u16, Vec<u8>, tokio::task::JoinHandle<Vec<String>>) {
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).expect("certificate");
     let der = cert.cert.der().to_vec();
-    #[cfg(feature = "rustls-ring")]
-    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
-    #[cfg(feature = "rustls-aws-lc-rs")]
     let provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
     let config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()

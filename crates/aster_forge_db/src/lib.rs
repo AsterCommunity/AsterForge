@@ -20,16 +20,12 @@
 )]
 
 // One TLS backend per crate (#166): sqlx silently prefers native-tls when both are compiled in,
-// and ring over aws-lc-rs, so a second one would leave the choice to a dependency edge.
-#[cfg(any(
-    all(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-    all(feature = "rustls-aws-lc-rs", feature = "native-tls"),
-    all(feature = "rustls-ring", feature = "native-tls"),
-))]
+// so a second one would leave the choice to a dependency edge.
+#[cfg(all(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 compile_error!(
-    "aster_forge_db: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls` choose the \
-     database TLS backend and are mutually exclusive; enable exactly one (or none), and find the \
-     edge that enabled another with `cargo tree -e features -i aster_forge_db`"
+    "aster_forge_db: features `rustls-aws-lc-rs` and `native-tls` choose the database TLS backend \
+     and are mutually exclusive; enable exactly one (or none), and find the edge that enabled the \
+     other with `cargo tree -e features -i aster_forge_db`"
 );
 
 pub mod bind_limit;

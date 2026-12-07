@@ -300,21 +300,13 @@ fn kind_of(status: Option<Code>, signal: Signal) -> SmtpFailureKind {
     }
 }
 
-#[cfg(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 fn is_tls(error: &lettre::transport::smtp::Error) -> bool {
     error.is_tls()
 }
 
 /// Without a TLS backend no connection uses TLS, and lettre has no TLS error kind.
-#[cfg(not(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-)))]
+#[cfg(not(any(feature = "rustls-aws-lc-rs", feature = "native-tls")))]
 const fn is_tls(_error: &lettre::transport::smtp::Error) -> bool {
     false
 }
