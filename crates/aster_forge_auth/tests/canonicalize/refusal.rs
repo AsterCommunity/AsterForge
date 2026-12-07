@@ -368,7 +368,7 @@ pub(super) async fn keys_and_missing_schema_are_refused(backend: Backend) {
 /// run refuses with `TooLong` before changing anything; in a varchar(7) it fits.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_value_too_long_once_canonical_is_refused(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = Fixture::open(backend).await;
     let db = &database.db;
     for (table, length) in [("short_handles", 6), ("handles", 7)] {
         let manager = SchemaManager::new(db);
