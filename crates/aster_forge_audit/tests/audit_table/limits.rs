@@ -306,11 +306,11 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
     );
     assert_eq!(ids.len(), 3);
     assert_eq!(
-        slice.has_more,
+        slice.has_more(),
         slice.total > <u64 as TryFrom<usize>>::try_from(ids.len()).expect("small"),
         "has_more agrees with the total"
     );
-    assert!(!slice.has_more);
+    assert!(!slice.has_more());
     // Afterwards both see the row.
     let after = store
         .find_with_filters_cursor(by_action("snap", 3))
@@ -318,7 +318,7 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
         .expect("after");
     assert_eq!(after.total, 4);
     assert_eq!(after.items[0].id, concurrent.id);
-    assert!(after.has_more);
+    assert!(after.has_more());
     writer.close().await.expect("close");
     database.cleanup().await;
 }

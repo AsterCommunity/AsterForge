@@ -180,26 +180,14 @@ pub(super) async fn csv_export_streams_in_bounded_chunks(backend: Backend) {
 
 /// Every id the cursor listing returns for `filter`, newest first.
 async fn listed_ids(store: &AuditLogStore, filter: AuditLogFilter<'static>) -> Vec<i64> {
-    let mut listed = Vec::new();
-    let mut cursor = None;
-    loop {
-        let page = store
-            .find_with_filters_cursor(AuditLogQuery {
-                filter,
-                limit: 200,
-                cursor,
-            })
-            .await
-            .expect("list");
-        listed.extend(page.items.iter().map(|item| item.id));
-        cursor = page.items.last().map(|item| (item.created_at, item.id));
-        if !page.has_more {
-            return listed;
-        }
-    }
+    list_all(store, filter, AuditLogOrder::default(), 200)
+        .await
+        .iter()
+        .map(|entry| entry.id)
+        .collect()
 }
 
-const SORT_KEYS: [AuditLogSortKey; 7] = [
+pub(super) const SORT_KEYS: [AuditLogSortKey; 7] = [
     AuditLogSortKey::Id,
     AuditLogSortKey::CreatedAt,
     AuditLogSortKey::UserId,
@@ -228,7 +216,7 @@ fn nulls_last(a: Option<&str>, b: Option<&str>, direction: SortOrder) -> Orderin
 }
 
 /// The ids of `entries` in `order`, computed here.
-fn expected_order(entries: &[AuditLogEntry], order: AuditLogOrder) -> Vec<i64> {
+pub(super) fn expected_order(entries: &[AuditLogEntry], order: AuditLogOrder) -> Vec<i64> {
     let direction = order.direction;
     let mut sorted = entries.to_vec();
     sorted.sort_by(|a, b| {
@@ -321,23 +309,7 @@ pub(super) async fn csv_export_orders_by_every_key(backend: Backend) {
 
 /// Every entry the cursor listing returns for `filter`.
 async fn all_entries(store: &AuditLogStore, filter: AuditLogFilter<'static>) -> Vec<AuditLogEntry> {
-    let mut entries = Vec::new();
-    let mut cursor = None;
-    loop {
-        let page = store
-            .find_with_filters_cursor(AuditLogQuery {
-                filter,
-                limit: 200,
-                cursor,
-            })
-            .await
-            .expect("list");
-        entries.extend(page.items.iter().cloned());
-        cursor = page.items.last().map(|item| (item.created_at, item.id));
-        if !page.has_more {
-            return entries;
-        }
-    }
+    list_all(store, filter, AuditLogOrder::default(), 200).await
 }
 
 /// Each filter alone and all together select exactly what the cursor listing selects with the

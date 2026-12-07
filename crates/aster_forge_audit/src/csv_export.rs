@@ -345,7 +345,7 @@ impl<P: AuditCsvProductColumns> AuditCsvExport<P> {
             .store
             .next_export_page(&self.scan, AUDIT_CSV_BATCH_SIZE)
             .await?;
-        let Some(last) = page.last().cloned() else {
+        let Some(last) = page.last() else {
             self.finish();
             return Ok(None);
         };

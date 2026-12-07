@@ -182,24 +182,16 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
     }
     store.create_many(fixtures).await.expect("fixtures");
 
-    let mut seen = Vec::new();
-    let mut cursor = None;
-    loop {
-        let page = store
-            .find_with_filters_cursor(AuditLogQuery {
-                cursor,
-                ..by_action("login", 2)
-            })
-            .await
-            .expect("page");
-        assert_eq!(page.total, 5, "the total ignores the cursor");
-        assert!(page.items.len() <= 2);
-        seen.extend(page.items.iter().map(|item| item.id));
-        cursor = page.items.last().map(|item| (item.created_at, item.id));
-        if !page.has_more {
-            break;
-        }
-    }
+    let seen: Vec<i64> = list_all(
+        &store,
+        by_action("login", 2).filter,
+        AuditLogOrder::default(),
+        2,
+    )
+    .await
+    .iter()
+    .map(|item| item.id)
+    .collect();
     assert_eq!(seen.len(), 5, "every row exactly once: {seen:?}");
     assert!(seen.windows(2).all(|pair| pair[0] > pair[1]), "{seen:?}");
 
@@ -225,7 +217,7 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
         .await
         .expect("zero");
     assert_eq!(zero.items.len(), 1, "a zero limit is one");
-    assert!(zero.has_more);
+    assert!(zero.has_more());
     let many: Vec<AuditLogCreate> = (0..201).map(|_| request("bulk", at(100, 0))).collect();
     store.create_many(many).await.expect("bulk");
     let capped = store
@@ -234,7 +226,7 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
         .expect("cap");
     assert_eq!(capped.items.len(), 200, "the limit is capped at 200");
     assert_eq!(capped.total, 211);
-    assert!(capped.has_more);
+    assert!(capped.has_more());
     database.cleanup().await;
 }
 

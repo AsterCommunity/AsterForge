@@ -84,7 +84,7 @@ migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
 database-container-tests = ["migrations"]
 
 [dependencies]
-# The cursor page `find_with_filters_cursor` returns.
+# `SortOrder`, the direction of `AuditLogOrder` and `AuditLogCursor`.
 aster_forge_api = { workspace = true, optional = true }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }

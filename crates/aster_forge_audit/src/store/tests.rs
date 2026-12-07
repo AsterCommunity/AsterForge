@@ -283,6 +283,14 @@ fn error_texts_are_fixed() {
     assert!(std::error::Error::source(&database).is_some());
     let shown = rendered(&database);
     assert!(!shown.contains("alice"), "{shown}");
+
+    let query = super::AuditLogQueryError::from(aster_forge_db::DbError::from(
+        sea_orm::DbErr::Custom("duplicate key (entity_name)=(alice)".to_owned()),
+    ));
+    assert_eq!(query.to_string(), "the audit log query failed");
+    assert!(std::error::Error::source(&query).is_some());
+    let shown = rendered(&query);
+    assert!(!shown.contains("alice"), "{shown}");
 }
 
 /// A batch folds requests repeating a key with the same content into one entry, whatever their
