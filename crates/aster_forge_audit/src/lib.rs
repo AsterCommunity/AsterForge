@@ -83,7 +83,7 @@ pub use store::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome,
     AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogFilter,
     AuditLogOrder, AuditLogPage, AuditLogQuery, AuditLogQueryError, AuditLogSortKey,
-    AuditLogSortValue, AuditLogStore, AuditLogStoreError, DOMAIN,
+    AuditLogSortValue, AuditLogStore, AuditLogStoreError, AuditRecord, DOMAIN,
 };
 
 /// Stable component name used for process lifecycle audit records.

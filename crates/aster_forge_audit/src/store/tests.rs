@@ -1,14 +1,14 @@
 //! Store logic that needs no database: entries, request validation and batch folding. The
 //! store's queries run against real databases in `tests/audit_table.rs`.
 
-use chrono::{SubsecRound, TimeZone, Utc};
+use chrono::{TimeZone, Utc};
 
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 
 use super::entity::{KeyColumn, Model};
 use super::{
     AuditLogCreate, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogStoreError,
-    StoredBatch,
+    AuditRecord, StoredBatch,
 };
 
 fn key(value: &str) -> IdempotencyKey {
@@ -70,8 +70,19 @@ fn request() -> AuditLogCreate {
         details: Some("d".repeat(65_535)),
         ip_address: Some("i".repeat(128)),
         user_agent: Some("u".repeat(512)),
-        created_at: Utc.timestamp_opt(1_800_000_000, 0).single().expect("time"),
     }
+}
+
+/// `seconds` after 1_800_000_000, the time a writer accepted a record.
+fn accepted(seconds: i64) -> chrono::DateTime<Utc> {
+    Utc.timestamp_opt(1_800_000_000 + seconds, 0)
+        .single()
+        .expect("time")
+}
+
+/// `request`, accepted `seconds` after 1_800_000_000.
+fn record(request: AuditLogCreate, seconds: i64) -> AuditRecord {
+    AuditRecord::accepted(request, accepted(seconds))
 }
 
 /// A named change to a valid request, and the exact refusal it must produce.
@@ -209,46 +220,6 @@ fn a_nul_in_any_string_field_is_refused() {
     );
 }
 
-fn utc(text: &str) -> chrono::DateTime<Utc> {
-    chrono::DateTime::parse_from_rfc3339(text)
-        .expect("timestamp")
-        .to_utc()
-}
-
-/// `created_at` is accepted exactly at 1000-01-01T00:00:00Z and 9999-12-31T23:59:59.999999Z
-/// (`MySQL`'s `datetime(6)` range) and refused one microsecond outside either bound, and at
-/// chrono's own extremes.
-#[test]
-fn created_at_is_limited_to_the_range_every_backend_stores() {
-    let min = utc("1000-01-01T00:00:00Z");
-    let max = utc("9999-12-31T23:59:59.999999Z");
-    assert_eq!(
-        min.timestamp_micros(),
-        super::AUDIT_LOG_CREATED_AT_MIN_MICROS
-    );
-    assert_eq!(
-        max.timestamp_micros(),
-        super::AUDIT_LOG_CREATED_AT_MAX_MICROS
-    );
-    let one = chrono::Duration::microseconds(1);
-    for (created_at, accepted) in [
-        (min, true),
-        (max, true),
-        (min - one, false),
-        (max + one, false),
-        (chrono::DateTime::<Utc>::MIN_UTC, false),
-        (chrono::DateTime::<Utc>::MAX_UTC, false),
-    ] {
-        let mut record = request();
-        record.created_at = created_at;
-        assert_eq!(
-            record.invalid_field(),
-            (!accepted).then_some((AuditLogField::CreatedAt, AuditLogFieldProblem::OutOfRange)),
-            "{created_at}"
-        );
-    }
-}
-
 /// The texts name the field and the rule; the database variant hides the driver text.
 #[test]
 fn error_texts_are_fixed() {
@@ -293,9 +264,9 @@ fn error_texts_are_fixed() {
     assert!(!shown.contains("alice"), "{shown}");
 }
 
-/// A batch folds requests repeating a key with the same content into one entry, whatever their
-/// `created_at`, and refuses a key repeated with any other content before the database is
-/// touched; distinct keys stay distinct, in request order.
+/// A replay folds records repeating a key with the same content into one entry, whatever the
+/// time each was accepted (the first one's is kept), and refuses a key repeated with any other
+/// content before the database is touched; distinct keys stay distinct, in record order.
 #[test]
 fn a_batch_folds_repeated_keys_and_refuses_different_content() {
     let first = AuditLogCreate {
@@ -303,16 +274,17 @@ fn a_batch_folds_repeated_keys_and_refuses_different_content() {
         ..request()
     };
     let base = || first.clone();
-    let later = AuditLogCreate {
-        created_at: base().created_at + chrono::Duration::seconds(5),
-        ..base()
-    };
     let other = AuditLogCreate {
         idempotency_key: key("other"),
         ..base()
     };
-    let batch =
-        StoredBatch::new(&[base(), later, other.clone(), base()]).expect("one entry per key");
+    let batch = StoredBatch::of_records(&[
+        record(base(), 0),
+        record(base(), 5),
+        record(other.clone(), 7),
+        record(base(), 9),
+    ])
+    .expect("one entry per key");
     assert_eq!(batch.outcome().entries, 2);
     let keys: Vec<&str> = batch
         .entries
@@ -327,9 +299,9 @@ fn a_batch_folds_repeated_keys_and_refuses_different_content() {
         ]
     );
     assert_eq!(
-        batch.entries[0].request.created_at,
-        base().created_at.trunc_subsecs(6),
-        "the first request of the key is stored"
+        (batch.entries[0].created_at, batch.entries[1].created_at),
+        (accepted(0), accepted(7)),
+        "the first record of each key is stored, with its own time"
     );
 
     let changes: [fn(&mut AuditLogCreate); 8] = [
@@ -349,7 +321,7 @@ fn a_batch_folds_repeated_keys_and_refuses_different_content() {
     for (index, change) in changes.into_iter().enumerate() {
         let mut different = base();
         change(&mut different);
-        let error = StoredBatch::new(&[base(), different])
+        let error = StoredBatch::of_requests(vec![base(), different])
             .err()
             .unwrap_or_else(|| panic!("change {index} was folded into the first request"));
         assert!(
@@ -358,7 +330,10 @@ fn a_batch_folds_repeated_keys_and_refuses_different_content() {
         );
     }
     assert_eq!(
-        StoredBatch::new(&[]).expect("empty").outcome().entries,
+        StoredBatch::of_records(&[])
+            .expect("empty")
+            .outcome()
+            .entries,
         0,
         "an empty batch has no entries"
     );
@@ -397,7 +372,7 @@ fn chunks_stay_within_the_bind_parameter_limit() {
                     ..request()
                 })
                 .collect();
-            let chunks = StoredBatch::new(&requests)
+            let chunks = StoredBatch::of_requests(requests.clone())
                 .expect("valid")
                 .into_chunks(backend);
             assert_eq!(chunks.len(), count.div_ceil(rows), "{backend:?} {count}");
@@ -430,12 +405,13 @@ fn chunks_stay_within_the_bind_parameter_limit() {
 fn batch_errors_show_no_values_or_driver_text() {
     use super::AuditLogBatchError;
 
-    let record = AuditLogCreate {
+    let request = AuditLogCreate {
         idempotency_key: key("secret-key"),
         entity_name: Some("alice-secret".to_owned()),
         details: Some(r#"{"token":"s3cr3t"}"#.to_owned()),
         ..request()
     };
+    let record = record(request, 0);
     let errors = [
         AuditLogStoreError::Database(aster_forge_db::DbError::Inferred {
             kind: aster_forge_db::DatabaseErrorKind::UniqueConstraint,
@@ -464,7 +440,7 @@ fn batch_errors_show_no_values_or_driver_text() {
         let displayed = failure.to_string();
         assert_eq!(
             displayed,
-            "an audit log batch stopped with 2 requests unconfirmed"
+            "an audit log batch stopped with 2 records unconfirmed"
         );
         for secret in ["alice-secret", "secret-key", "s3cr3t"] {
             assert!(!shown.contains(secret), "{shown}");

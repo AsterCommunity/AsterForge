@@ -17,9 +17,12 @@ use serde::Serialize;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+use aster_forge_utils::time::TimestampProblem;
+
 use crate::{
     AUDIT_LOGS_COMPONENT, AUDIT_MANAGER_COMPONENT, AUDIT_MANAGER_FLUSH_SHUTDOWN_PHASE,
     AuditLogCreate, AuditLogField, AuditLogFieldProblem, AuditLogStore, AuditLogStoreError,
+    AuditRecord,
 };
 
 /// Why [`AuditWriter::record`] did not accept a record.
@@ -41,6 +44,12 @@ pub enum AuditRecordError {
         /// Why it was refused.
         problem: AuditLogFieldProblem,
     },
+    /// The store's clock, read to date the record, gives a time no backend stores
+    /// ([`aster_forge_utils::time::stored_now`]: before the Unix epoch, after
+    /// [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap second, a
+    /// [`Clock`](aster_forge_utils::time::Clock) that breaks its contract). The record was not
+    /// admitted.
+    Clock(TimestampProblem),
     /// The writer has not started or is draining.
     NotRunning,
     /// The queue and the direct-write lane are full.
@@ -55,7 +64,7 @@ pub enum AuditRecordError {
 
 impl AuditRecordError {
     /// Maps a runtime admission failure, dropping the rejected record.
-    fn from_rejection(error: RecordError<AuditLogCreate, AuditLogStoreError>) -> Self {
+    fn from_rejection(error: RecordError<AuditRecord, AuditLogStoreError>) -> Self {
         match error {
             RecordError::Invalid {
                 error: AuditLogStoreError::InvalidEntry { field, problem },
@@ -65,7 +74,10 @@ impl AuditRecordError {
             // a database error here can only describe a failed write.
             RecordError::Invalid {
                 error:
-                    error @ (AuditLogStoreError::Database(_) | AuditLogStoreError::IdempotencyConflict),
+                    error @ (AuditLogStoreError::Database(_)
+                    | AuditLogStoreError::IdempotencyConflict
+                    | AuditLogStoreError::Clock(_)
+                    | AuditLogStoreError::AfterInsert(_)),
                 ..
             } => Self::DirectFailed(classify_failure(error)),
             RecordError::NotRunning(_) => Self::NotRunning,
@@ -83,6 +95,7 @@ impl std::fmt::Debug for AuditRecordError {
                 .field("field", field)
                 .field("problem", problem)
                 .finish(),
+            Self::Clock(problem) => formatter.debug_tuple("Clock").field(problem).finish(),
             Self::NotRunning => formatter.write_str("NotRunning"),
             Self::Full => formatter.write_str("Full"),
             Self::DirectFailed(failure) => formatter
@@ -100,6 +113,12 @@ impl std::fmt::Display for AuditRecordError {
                 write!(
                     formatter,
                     "audit record rejected as invalid: {field} {problem}"
+                )
+            }
+            Self::Clock(problem) => {
+                write!(
+                    formatter,
+                    "audit record rejected: the store clock read {problem}"
                 )
             }
             Self::NotRunning => formatter.write_str("audit writer is not running"),
@@ -181,7 +200,9 @@ impl Default for AuditLogBufferConfig {
 /// the chunks written before a failure. Nothing is lost meanwhile: the records stay in the writer
 /// and in the [`crate::preserve_unconfirmed`] file.
 pub struct AuditWriter {
-    writer: ManagedBatchWriter<AuditLogCreate, AuditLogStoreError>,
+    writer: ManagedBatchWriter<AuditRecord, AuditLogStoreError>,
+    /// Dates each record when it is accepted, with the store's clock.
+    store: AuditLogStore,
 }
 
 impl AuditWriter {
@@ -205,6 +226,7 @@ impl AuditWriter {
         overflow: OverflowPolicy,
         events: Option<mpsc::Sender<BufferedWriterEvent>>,
     ) -> Self {
+        let dating = store.clone();
         let writer = ManagedBatchWriter::new(
             BufferedBatchConfig::new(
                 config.queue_capacity,
@@ -213,21 +235,24 @@ impl AuditWriter {
             ),
             overflow,
             events,
-            move |requests: Vec<AuditLogCreate>| {
+            move |records: Vec<AuditRecord>| {
                 let store = store.clone();
                 async move {
                     // One transaction per chunk makes failure atomic and exposes uncertain commit
                     // outcomes; a chunk wider than the backend's bind-parameter limit runs as
                     // several statements inside it. No internal retries: the owner decides
                     // whether to retry, and a retry of the same records is idempotent.
-                    crate::store::create_rows(store.connection(), &requests)
+                    crate::store::create_rows(store.connection(), &records)
                         .await
                         .map(|_| ())
                         .map_err(classify_failure)
                 }
             },
         );
-        Self { writer }
+        Self {
+            writer,
+            store: dating,
+        }
     }
 
     /// Starts the owned worker exactly once; normally called by the runtime component.
@@ -237,8 +262,10 @@ impl AuditWriter {
     pub async fn start(&self) -> Result<(), BufferedWriterState> {
         self.writer.start().await
     }
-    /// Admits an audit record. `Queued` acknowledges memory only; `DirectPersisted` acknowledges
-    /// just this overflow record. A cancelled direct waiter does not revoke accepted admission.
+    /// Admits an audit record, dated now with the store's clock: the row keeps that time however
+    /// late it is written, a replay of [`Self::unconfirmed`] included. `Queued` acknowledges
+    /// memory only; `DirectPersisted` acknowledges just this overflow record. A cancelled direct
+    /// waiter does not revoke accepted admission.
     ///
     /// A rejected record is dropped: the error never carries (or prints) its contents. After
     /// [`AuditRecordError::DirectFailed`] the writer still owns the record and may persist it
@@ -247,8 +274,9 @@ impl AuditWriter {
     /// clone the request before calling.
     ///
     /// # Errors
-    /// [`AuditRecordError`] when the record is invalid, the writer is not running or full, or an
-    /// accepted direct write failed (the record then stays unconfirmed in this writer).
+    /// [`AuditRecordError`] when the record is invalid, the store's clock reads an unstorable
+    /// time, the writer is not running or full, or an accepted direct write failed (the record
+    /// then stays unconfirmed in this writer).
     pub async fn record(
         &self,
         request: AuditLogCreate,
@@ -256,8 +284,9 @@ impl AuditWriter {
         if let Some((field, problem)) = request.invalid_field() {
             return Err(AuditRecordError::Invalid { field, problem });
         }
+        let created_at = self.store.accepted_at().map_err(AuditRecordError::Clock)?;
         self.writer
-            .record(request)
+            .record(AuditRecord::accepted(request, created_at))
             .await
             .map_err(AuditRecordError::from_rejection)
     }
@@ -296,8 +325,9 @@ impl AuditWriter {
     pub fn snapshot(&self) -> BufferedWriterSnapshot<AuditLogStoreError> {
         self.writer.snapshot()
     }
-    /// Copies unacknowledged records for product-controlled reconciliation. Stop the writer
-    /// first for a stable recovery snapshot; these records must not be assumed absent from DB.
+    /// Copies unacknowledged records for product-controlled reconciliation, each with the time it
+    /// was accepted. Stop the writer first for a stable recovery snapshot; these records must not
+    /// be assumed absent from DB.
     ///
     /// Writing them again through [`AuditLogStore::create_many`] stores each entry once only
     /// while the row an earlier, unconfirmed attempt stored still exists: the key is checked
@@ -310,7 +340,7 @@ impl AuditWriter {
     /// included: separate those requests first, keep them for manual review (they stay in the
     /// [`crate::preserve_unconfirmed`] file), and replay the rest.
     #[must_use]
-    pub fn unconfirmed(&self) -> Vec<AuditLogCreate> {
+    pub fn unconfirmed(&self) -> Vec<AuditRecord> {
         self.writer.unconfirmed()
     }
 }
@@ -341,8 +371,10 @@ struct AuditRecoveryRecord {
     created_at: String,
 }
 
-impl From<AuditLogCreate> for AuditRecoveryRecord {
-    fn from(record: AuditLogCreate) -> Self {
+impl From<AuditRecord> for AuditRecoveryRecord {
+    fn from(record: AuditRecord) -> Self {
+        let created_at = record.created_at().to_rfc3339();
+        let record = record.request().clone();
         Self {
             idempotency_key: record.idempotency_key.into_string(),
             user_id: record.user_id,
@@ -353,7 +385,7 @@ impl From<AuditLogCreate> for AuditRecoveryRecord {
             details: record.details,
             ip_address: record.ip_address,
             user_agent: record.user_agent,
-            created_at: record.created_at.to_rfc3339(),
+            created_at,
         }
     }
 }
@@ -467,6 +499,9 @@ fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreErro
         AuditLogStoreError::IdempotencyConflict => {
             (WriteFailureClass::Permanent, "idempotency_conflict")
         }
+        // Neither reaches the writer, which writes recorded times and reads no clock.
+        AuditLogStoreError::Clock(_) => (WriteFailureClass::Permanent, "clock"),
+        AuditLogStoreError::AfterInsert(_) => (WriteFailureClass::Permanent, "after_insert"),
     };
     aster_forge_logging::debug!(
         class = class.as_str(),
@@ -683,7 +718,6 @@ mod tests {
             details: None,
             ip_address: Some(format!("192.0.2.1-{}", "z".repeat(200))),
             user_agent: Some(format!("agent-{}", "w".repeat(2000))),
-            created_at: chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
         };
         for (field, max_bytes) in [
             (AuditLogField::Action, 64),
@@ -717,7 +751,7 @@ mod tests {
     /// Neither `Debug` nor `Display` can show record contents: the error has none.
     #[test]
     fn record_error_mapping_drops_the_record() {
-        let record = crate::AuditLogCreate {
+        let request = crate::AuditLogCreate {
             idempotency_key: key("dropped-record"),
             user_id: 1,
             action: "secret_action".to_owned(),
@@ -727,8 +761,11 @@ mod tests {
             details: Some(r#"{"token":"s3cr3t"}"#.to_owned()),
             ip_address: Some("192.0.2.1".to_owned()),
             user_agent: None,
-            created_at: chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
         };
+        let record = AuditRecord::accepted(
+            request,
+            chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
+        );
         let invalid = aster_forge_runtime::RecordError::Invalid {
             item: record.clone(),
             error: AuditLogStoreError::InvalidEntry {
