@@ -18,6 +18,10 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
+/// The lease the leased-runtime tests run under.
+const TEST_LEASE: aster_forge_utils::reverse_dns::ReverseDns =
+    aster_forge_utils::reverse_dns::ReverseDns::new("test.background");
+
 use super::{
     BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP, BackgroundTaskDispatchBackoff,
     BackgroundTaskDispatchIteration, BackgroundTaskDispatchTrigger, BackgroundTasks, PeriodicTask,
@@ -189,12 +193,9 @@ async fn leased_background_tasks_shutdown_stops_owned_worker_group() {
     let stopped_tx = Arc::new(std::sync::Mutex::new(Some(stopped_tx)));
     let handle = tokio::spawn(run_leased_background_tasks(
         AlwaysAcquireLeaseStore,
-        RuntimeLeaseConfig::new(
-            aster_forge_utils::reverse_dns::ReverseDns::new("test.background"),
-            owner("runtime-a"),
-        )
-        .ttl(Duration::from_millis(100))
-        .renew_interval(Duration::from_millis(10)),
+        RuntimeLeaseConfig::new(TEST_LEASE, owner("runtime-a"))
+            .ttl(Duration::from_millis(100))
+            .renew_interval(Duration::from_millis(10)),
         shutdown_token.clone(),
         move |leased_shutdown_token, fence: RuntimeLeaseFence| {
             assert_eq!(

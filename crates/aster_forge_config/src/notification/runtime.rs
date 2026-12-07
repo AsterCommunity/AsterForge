@@ -28,6 +28,7 @@ pub struct ConfigSyncRuntime {
 impl ConfigSyncRuntime {
     /// Creates an enabled runtime from the product's reverse-DNS namespace, a runtime ID, and a
     /// notifier.
+    #[must_use]
     pub fn new(
         namespace: ReverseDns,
         runtime_id: impl Into<String>,
@@ -50,6 +51,7 @@ impl ConfigSyncRuntime {
     }
 
     /// Creates a disabled runtime with an explicit runtime ID.
+    #[must_use]
     pub fn disabled_with_runtime_id(namespace: ReverseDns, runtime_id: impl Into<String>) -> Self {
         Self {
             namespace,
@@ -65,6 +67,7 @@ impl ConfigSyncRuntime {
     }
 
     /// Creates an enabled runtime from an explicit notifier for tests.
+    #[must_use]
     pub fn with_notifier_for_test(
         namespace: ReverseDns,
         runtime_id: impl Into<String>,

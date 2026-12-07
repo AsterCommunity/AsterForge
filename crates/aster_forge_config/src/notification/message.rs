@@ -37,6 +37,7 @@ pub struct ConfigReloadMessage {
 
 impl ConfigReloadMessage {
     /// Creates a reload message and sorts/deduplicates keys.
+    #[must_use]
     pub fn new(
         namespace: ReverseDns,
         origin_runtime_id: impl Into<String>,
@@ -128,6 +129,7 @@ pub struct ConfigReloadWorkerConfig {
 
 impl ConfigReloadWorkerConfig {
     /// Creates a worker config.
+    #[must_use]
     pub fn new(namespace: ReverseDns, runtime_id: impl Into<String>) -> Self {
         Self {
             namespace,

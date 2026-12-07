@@ -333,3 +333,95 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
         .expect("config worker should not panic")
         .expect("config worker should finish successfully");
 }
+
+/// A reload hint in the format of a release before typed namespaces (`"namespace":"aster_drive"`)
+/// on the shared topic is skipped with a WARN, never delivered; the subscription stays up and the
+/// next valid hint arrives. Old and new instances therefore do not hear each other: the upgrade
+/// stops every instance first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
+    let redis = RedisTestContainer::start(test_suite()).await;
+    let topic = unique_topic("com.asterforge.config.legacy");
+    let config = ConfigSyncConfig {
+        backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
+        endpoint: redis.url().into(),
+        topic: Some(topic.clone()),
+    };
+    let publisher =
+        build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "publisher-legacy")
+            .expect("publisher runtime should build");
+    let subscriber =
+        build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "subscriber-legacy")
+            .expect("subscriber runtime should build");
+    let (reload_tx, mut reload_rx) = mpsc::unbounded_channel();
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let worker_observations = observations.clone();
+    let connection_observer = move |observation| {
+        worker_observations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(observation);
+    };
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    let worker_logs = logs.clone();
+    let shutdown = CancellationToken::new();
+    let worker_shutdown = shutdown.clone();
+    let worker = tokio::spawn(async move {
+        worker_logs
+            .capture_future(
+                subscriber.run_reload_subscription_with_reconcile_and_observers(
+                    worker_shutdown,
+                    || async { Ok(()) },
+                    move |message| {
+                        let reload_tx = reload_tx.clone();
+                        async move {
+                            reload_tx.send(message).expect("reload receiver stays open");
+                            Ok(())
+                        }
+                    },
+                    None,
+                    Some(&connection_observer),
+                ),
+            )
+            .await
+    });
+    wait_for_connection_ready(&observations).await;
+
+    // An old instance publishes on the same channel (the topic with '.' as ':').
+    let old_instance =
+        aster_forge_events::RedisEventBus::from_url(redis.url(), topic.as_str().replace('.', ":"))
+            .expect("raw publisher");
+    old_instance
+        .publish(
+            r#"{"namespace":"aster_drive","origin_runtime_id":"runtime-old","keys":["legacy"],"source":"api"}"#,
+        )
+        .await
+        .expect("publish the legacy hint");
+    publisher
+        .publish_reload(["current"], ConfigNotificationSource::Api)
+        .await
+        .expect("publish a current hint");
+    let message = tokio::time::timeout(Duration::from_secs(5), reload_rx.recv())
+        .await
+        .expect("the current hint arrives")
+        .expect("reload channel stays open");
+    assert_eq!(
+        message.keys,
+        vec!["current"],
+        "the legacy hint is never delivered"
+    );
+    assert!(reload_rx.try_recv().is_err(), "nothing else was delivered");
+    let warnings: Vec<_> = logs
+        .events()
+        .into_iter()
+        .filter(|event| event.message == "failed to parse Redis config reload message")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(!logs.text().contains("aster_drive"), "{}", logs.text());
+
+    shutdown.cancel();
+    worker
+        .await
+        .expect("subscriber task should not panic")
+        .expect("subscriber should stop cleanly");
+}

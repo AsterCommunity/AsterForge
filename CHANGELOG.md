@@ -1309,21 +1309,38 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_utils::reverse_dns::ReverseDns`, like `ScheduledTaskKey`,
   `LeasedScheduledRuntimeConfig` and the Forge domains already did; there are
   no string overloads. Products pass their namespace constant instead of
-  `.as_str()`.
+  `.as_str()`. **Upgrade with every instance stopped**: the values below
+  change for a product that moves from its old namespace (`aster_drive`) to
+  its reverse-DNS one (`com.astercosm.drive`), and old and new instances do
+  not interoperate.
   - `aster_forge_tasks::scheduled_task_dedupe_key(namespace: &ReverseDns,
-    task_name, scheduled_at)`. The key's format is unchanged.
+    task_name, scheduled_at)`. The key's format is unchanged, but its value
+    changes with the namespace: a scheduled firing whose key an old instance
+    already recorded gets a different key from the new release, so a firing
+    that straddles the upgrade can insert a second row.
   - `aster_forge_config` config sync: `build_config_sync_runtime(config,
     namespace: ReverseDns)` and `build_config_sync_runtime_with_runtime_id`,
     every `ConfigSyncRuntime` constructor, `ConfigSyncRuntime::namespace()`
     (`&ReverseDns`), `ConfigReloadMessage.namespace` and
-    `ConfigReloadWorkerConfig.namespace`. Decoding a reload payload validates
-    the namespace. `ConfigSyncConfig.topic` is an `Option<ReverseDns>`
-    (validated when deserialized): omitted, it is `<namespace>.config_reload`,
-    and `ConfigSyncConfig::topic_for(&namespace)` returns the topic in use.
-    `ConfigSyncConfig::default_topic()` (`aster.config_reload`, not reverse
-    DNS, used as a "derive it" sentinel) and `default_config_sync_topic(&str)`
-    are removed. A configured topic that is not a reverse-DNS name now fails
-    configuration loading.
+    `ConfigReloadWorkerConfig.namespace`. The namespace on the wire changes
+    with the product's (`aster_drive` → `com.astercosm.drive`). Decoding
+    validates it: a reload hint from an old instance fails to decode and is
+    skipped with a WARN per message (`failed to parse Redis config reload
+    message`), not counted as `IgnoredNamespace`, and old instances ignore the
+    new instances' hints as another namespace's. Config sync is broken both
+    ways while old and new instances run together.
+  - `ConfigSyncConfig.topic` is an `Option<ReverseDns>` (validated when
+    deserialized): omitted, it is `<namespace>.config_reload`, and
+    `ConfigSyncConfig::topic_for(&namespace)` returns the topic in use.
+    `ConfigSyncConfig::default_topic()` and `default_config_sync_topic(&str)`
+    are removed. `default_topic()` returned `aster.config_reload`, and a
+    configured topic equal to it meant "derive it from the namespace"; that
+    sentinel is gone. A deployment whose configuration says
+    `topic = "aster.config_reload"` now uses that topic literally (Redis
+    channel `aster:config_reload`), with no error at startup, while instances
+    built from the old release listen on `<namespace>.config_reload`. Remove
+    that line to get the derived topic. A configured topic that is not a
+    reverse-DNS name now fails configuration loading.
   - `aster_forge_metrics`: `MetricsIdentity.profile_namespace` is a
     `ReverseDns` (validated when deserialized; `MetricsIdentity` no longer
     implements `Default`), and `MetricsProviderBuilder::with_profile(namespace:
@@ -1332,9 +1349,11 @@ cutover: stop old instances before the new one migrates. (#139)
     ReverseDns, owner_id)` (now `const`), `RuntimeLeaseConfig.lease_id`,
     `RuntimeLeaseFence.lease_id` and `RuntimeLeaseClaim.lease_id`
     (`&ReverseDns`), and `RuntimeLeaseDbStore::current_holder(&ReverseDns)`.
-    Products already name their leases under their namespace
-    (`com.astercosm.drive.background-tasks`); a lease row under an old name
-    is short-lived and needs no migration.
+    A lease row under an old name is short-lived and needs no migration, but
+    renaming a lease means instances on the old and new release contend for
+    different rows and each can lead: every instance must run one version.
+    This includes product leases built at run time, such as AsterDrive's
+    per-follower remote-tunnel owner leases.
   - The service template declares `PRODUCT_NAMESPACE`
     (`com.example.<crate>`) and leaves the config-sync topic to its default.
   `MigrationLockOptions::new(namespace)` stays a string: products keep their

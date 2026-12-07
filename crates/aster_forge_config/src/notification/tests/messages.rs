@@ -72,6 +72,36 @@ fn transport_payload_decode_surfaces_malformed_messages() {
     assert!(decode_config_reload_transport_payload("{not-json").is_err());
 }
 
+/// Decoding validates the namespace: a payload from a release before typed namespaces
+/// (`aster_drive`) fails to decode like any malformed payload, and neither the error nor its
+/// `Debug` repeats the value. A valid reverse-DNS namespace decodes.
+#[test]
+fn transport_payload_decode_refuses_a_legacy_namespace() {
+    let legacy = r#"{"namespace":"aster_drive","origin_runtime_id":"runtime-old","keys":["site_name"],"source":"api"}"#;
+    let error = decode_config_reload_transport_payload(legacy).unwrap_err();
+    let mut chain = vec![error.to_string(), format!("{error:?}")];
+    let mut cause = std::error::Error::source(&error);
+    while let Some(link) = cause {
+        chain.push(link.to_string());
+        cause = link.source();
+    }
+    for text in &chain {
+        assert!(!text.contains("aster_drive"), "{text}");
+    }
+    assert!(
+        chain
+            .iter()
+            .any(|text| text.contains("reverse-DNS identifier")),
+        "{chain:?}"
+    );
+    let current = legacy.replace("aster_drive", "com.astercosm.drive");
+    let event = decode_config_reload_transport_payload(&current).unwrap();
+    assert_eq!(
+        event.reload_message().namespace.as_str(),
+        "com.astercosm.drive"
+    );
+}
+
 #[test]
 fn config_sync_config_defaults_to_disabled_namespace_topic() {
     let config = ConfigSyncConfig::default();
