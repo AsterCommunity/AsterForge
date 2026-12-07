@@ -1170,6 +1170,9 @@ cutover: stop old instances before the new one migrates. (#139)
     (`HRESULT::from_win32` is gone; the invalid-parameter failure is built from
     `ERROR_INVALID_PARAMETER`).
   - serde_json 1.0.157 fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+  - `aster_forge_process` probes and reaps the Unix process group with rustix's safe
+    `test_kill_process_group` / `waitpgid` instead of `unsafe` libc `kill` / `waitpid`, and no
+    longer depends on `libc`. Behaviour is unchanged.
 
 - **`aster_forge_webdav`: PROPFIND `propname` loads only what property names depend on (#351)**
   — no API changes; the response bodies are unchanged. RFC 4918 §9.1 returns property names

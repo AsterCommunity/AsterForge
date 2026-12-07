@@ -1,11 +1,15 @@
 //! Unix process-group backend.
 #![expect(
     unsafe_code,
-    reason = "Probes and reaps the Unix process group through libc `kill`/`waitpid` and calls process-wrap's unsafe `try_inner_child_mut`; no safe equivalent preserves the group-cleanup semantics."
+    reason = "Calls process-wrap's unsafe `try_inner_child_mut` to wait on the direct child; process-wrap offers no safe accessor."
 )]
 
 use crate::ProcessSpec;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
+use rustix::{
+    io::Errno,
+    process::{Pid, WaitOptions, test_kill_process_group, waitpgid},
+};
 use std::{
     io,
     process::{ExitStatus, Stdio},
@@ -41,7 +45,7 @@ pub(crate) fn spawn(spec: &ProcessSpec) -> io::Result<super::ProcessTree> {
 
 pub(crate) fn start_kill(child: &mut dyn ChildWrapper) -> io::Result<()> {
     match child.start_kill() {
-        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(Errno::SRCH.raw_os_error()) => Ok(()),
         result => result,
     }
 }
@@ -67,18 +71,14 @@ pub(crate) async fn wait_tree(
     // that is not a child subreaper, an adopted descendant can become a zombie
     // owned by PID 1 and remain visible to `kill(-pgid, 0)` indefinitely.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let group = group_pid(process_id)?;
     loop {
-        reap_group_children(process_id)?;
-        let group_id = i32::try_from(process_id)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "PID exceeds Unix range"))?;
-        // SAFETY: signal 0 only probes kernel process-group membership.
-        let result = unsafe { libc::kill(-group_id, 0) };
-        if result == -1 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::ESRCH) {
-                return Ok(());
-            }
-            return Err(error);
+        reap_group_children(group)?;
+        // `kill(-pgid, 0)`: signal 0 only probes process-group membership.
+        match test_kill_process_group(group) {
+            Ok(()) => {}
+            Err(Errno::SRCH) => return Ok(()),
+            Err(error) => return Err(error.into()),
         }
         if tokio::time::Instant::now() >= deadline {
             return Err(io::Error::new(
@@ -90,24 +90,24 @@ pub(crate) async fn wait_tree(
     }
 }
 
-fn reap_group_children(process_id: TreeIdentity) -> io::Result<()> {
-    let group_id = i32::try_from(process_id)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "PID exceeds Unix range"))?;
+/// The process group led by the direct child, whose PGID equals its PID.
+fn group_pid(process_id: TreeIdentity) -> io::Result<Pid> {
+    i32::try_from(process_id)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "PID outside the Unix range"))
+}
+
+/// Reaps every exited child in the group without blocking (`waitpid(-pgid, WNOHANG)`).
+fn reap_group_children(group: Pid) -> io::Result<()> {
     loop {
-        let mut status = 0;
-        // SAFETY: `status` is valid for the synchronous wait, and WNOHANG
-        // prevents this cleanup probe from blocking on a live descendant.
-        let result = unsafe { libc::waitpid(-group_id, &raw mut status, libc::WNOHANG) };
-        if result > 0 {
-            continue;
+        match waitpgid(group, WaitOptions::NOHANG) {
+            Ok(Some(_)) => {}
+            Ok(None) | Err(Errno::CHILD) => return Ok(()),
+            Err(error) => return Err(error.into()),
         }
-        if result == 0 {
-            return Ok(());
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ECHILD) {
-            return Ok(());
-        }
-        return Err(error);
     }
 }
+
+#[cfg(test)]
+mod tests;
