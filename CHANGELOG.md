@@ -72,8 +72,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `Permanent` except 530/534/535/538 `Authentication`, 4yz `Transient`), so
     `is_permanent()`, `Display` and the outbox's retry or failure match a real
     refusal with that code (they compare equal); `None` for a code that is not a
-    refusal. A test no longer needs lettre to build an `InvalidAddress` for a
-    permanent failure.
+    refusal. A product test builds a permanent failure with it (it cannot build
+    an `InvalidAddress`, whose source only Forge constructs).
   - `SystemConfigStore::delete_any(key)` deletes any row, a system row included,
     to simulate a row lost outside the product (`delete_custom_in` keeps
     refusing system rows); `KeyNotFound` when no row has the key.
@@ -1762,7 +1762,7 @@ cutover: stop old instances before the new one migrates. (#139)
   (breaking, #307)** — `MailDeliveryError` no longer carries message strings, and no longer
   derives `PartialEq`/`Eq` (it stays `Clone`). Its variants are `NotConfigured(MailSettingsProblem)`
   (`Missing`, `PartialCredentials`), `InvalidAddress { role: MailAddressRole, source:
-  AddressError }`, `Message(Arc<lettre::error::Error>)`, `Smtp(SmtpFailure)`, `TimedOut {
+  MailAddressParseError }`, `Message(MailMessageBuildError)`, `Smtp(SmtpFailure)`, `TimedOut {
   timeout: MailSendTimeout }`, `Tls(TlsNotCompiled)`, `ClaimEnded` and `NotSent`; `Config`,
   `Delivery`, `Internal` and `InvalidMessage` are removed (a poisoned `MemoryMailSender` now
   recovers instead of failing). `Display` is fixed text with at most an SMTP reply code or the
@@ -1772,7 +1772,10 @@ cutover: stop old instances before the new one migrates. (#139)
   530/534/535/538 are `Authentication`) and `reply_code()`: the
   classification reads lettre's error once and drops it, so the server's reply text, which can
   echo addresses, is neither kept nor reachable (no `raw()`, no `source()`). `SmtpFailure` is
-  `Copy` and `Eq`. `MailDeliveryError::is_permanent()` is the one classifier: an
+  `Copy` and `Eq`. No variant names a lettre type: `MailAddressParseError` and
+  `MailMessageBuildError` have fixed `Display` and keep lettre's reason (fixed text, never the
+  address) only as their `source()`, so logged chains keep it and a lettre upgrade is not a
+  Forge break. `MailDeliveryError::is_permanent()` is the one classifier: an
   SMTP 5yz refusal other than authentication, or an unparsable recipient.
   `MailOutboxRetryPolicy::delivery_failure_decision(attempt_count, &MailDeliveryError)`
   replaces the `impl AsRef<str>` form and fails a permanent failure at once; others keep the

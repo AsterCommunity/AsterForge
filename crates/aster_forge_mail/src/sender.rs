@@ -24,7 +24,8 @@ use crate::{MailMessage, MailRecipient, MailRuntimeSettings, RenderedMail};
 mod error;
 
 pub use error::{
-    MailAddressRole, MailDeliveryError, MailSettingsProblem, SmtpFailure, SmtpFailureKind,
+    MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,
+    MailSettingsProblem, SmtpFailure, SmtpFailureKind,
 };
 
 /// The longest one delivery through a [`MailSender`] may run ([`MailSender::send_timeout`]).
@@ -419,14 +420,16 @@ fn build_lettre_message(message: MailMessage) -> MailSendResult<Message> {
                         .body(message.html_body),
                 ),
         )
-        .map_err(|error| MailDeliveryError::Message(Arc::new(error)))
+        .map_err(|error| MailDeliveryError::Message(MailMessageBuildError::new(error)))
 }
 
 fn mailbox(recipient: MailRecipient, role: MailAddressRole) -> MailSendResult<Mailbox> {
-    let address = recipient
-        .address
-        .parse::<Address>()
-        .map_err(|source| MailDeliveryError::InvalidAddress { role, source })?;
+    let address = recipient.address.parse::<Address>().map_err(|error| {
+        MailDeliveryError::InvalidAddress {
+            role,
+            source: MailAddressParseError::new(error),
+        }
+    })?;
     Ok(Mailbox::new(recipient.display_name, address))
 }
 

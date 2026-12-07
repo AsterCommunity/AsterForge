@@ -283,8 +283,8 @@ pub fn runtime_sender(runtime_config: Arc<RuntimeConfig>) -> Arc<dyn aster_forge
 | 变体 | 含义 | `is_permanent()` |
 | --- | --- | --- |
 | `NotConfigured(MailSettingsProblem)` | 设置还不能发信：`Missing`（SMTP host 或发件地址为空）、`PartialCredentials`（用户名和密码只设了一个） | 否 |
-| `InvalidAddress { role, source }` | 某个地址解析失败；`role` 是 `MailAddressRole::Sender` / `Recipient`，`source` 是 lettre 的 `AddressError`（固定文本，不含地址） | 收件地址是，发件地址否 |
-| `Message(Arc<lettre::error::Error>)` | lettre 组装邮件失败 | 否 |
+| `InvalidAddress { role, source }` | 某个地址解析失败；`role` 是 `MailAddressRole::Sender` / `Recipient`，`source` 是 `MailAddressParseError`（固定文本，不含地址） | 收件地址是，发件地址否 |
+| `Message(MailMessageBuildError)` | 组装邮件失败 | 否 |
 | `Smtp(SmtpFailure)` | SMTP 交互失败，或为它构造 TLS 参数失败 | 只有 `SmtpFailureKind::Permanent` 是 |
 | `TimedOut { timeout }` | 超过发送超时被放弃；服务器可能已经收下 | 否 |
 | `Tls(TlsNotCompiled)` | 设置要求 TLS，但构建没有 SMTP TLS 后端 | 否 |
@@ -293,7 +293,9 @@ pub fn runtime_sender(runtime_config: Arc<RuntimeConfig>) -> Arc<dyn aster_forge
 
 `SmtpFailure` 只保存 `kind()` 和 `reply_code()`（R4）：分类时读一次 lettre 的错误（回复码和超时、TLS 标志）后就丢弃它，因为它带着服务器回复原文，可能回显地址；所以 `Display` 和 `Debug` 只显示这两项，没有 `source()`，也没有交出服务器原文的访问器。`SmtpFailure` 是 `Copy`、`Eq`。分类只看 lettre 自己的信号，不匹配回复文本：有回复码时，530 / 534 / 535 / 538（RFC 4954 的认证失败）是 `Authentication`，其余 5yz 是 `Permanent`，4yz 是 `Transient`；没有回复码时按 lettre 的标志分为 `Timeout`、`Tls`、`Protocol`（回复无法解析或客户端错误）和 `Connection`。认证失败虽然是 5yz，但改好设置后同一封邮件就能发出，所以不算永久失败。
 
-产品测试里代替服务器的 `MailSender` 用 `SmtpFailure::refused(reply_code)`（feature `test-support`，只在 `[dev-dependencies]` 里开）构造拒绝：它走同一个分类规则，`kind()`、`reply_code()`、`Display`、`is_permanent()` 和 outbox 的重试/失败决定都和服务器以同一回复码拒绝时完全一样（两者 `==`）；不是拒绝的回复码（400–599 之外，或第二位大于 5）返回 `None`。例如永久失败是 `Err(MailDeliveryError::Smtp(SmtpFailure::refused(550).expect("5yz")))`，测试不必为构造 `InvalidAddress` 依赖 lettre。
+产品测试里代替服务器的 `MailSender` 用 `SmtpFailure::refused(reply_code)`（feature `test-support`，只在 `[dev-dependencies]` 里开）构造拒绝：它走同一个分类规则，`kind()`、`reply_code()`、`Display`、`is_permanent()` 和 outbox 的重试/失败决定都和服务器以同一回复码拒绝时完全一样（两者 `==`）；不是拒绝的回复码（400–599 之外，或第二位大于 5）返回 `None`。例如永久失败是 `Err(MailDeliveryError::Smtp(SmtpFailure::refused(550).expect("5yz")))`，测试不必（也不能）构造 `InvalidAddress`。
+
+公开类型里没有 lettre 的类型（lettre 升级大版本不会变成 Forge 的 breaking change）：`MailAddressParseError` 和 `MailMessageBuildError` 只能由 Forge 构造，`Display` 是固定文本，lettre 给出的原因（固定文本，不含地址）只作为它们的 `source()`，所以按 R6 记录的错误链仍然带着它。
 
 `is_permanent()` 是这个 crate 唯一的分类方法，只陈述事实：同一封邮件再发一次也会同样失败。要不要重试由调用方决定；outbox 对永久失败立即标记 failed，其余失败按退避重试，直到用完尝试次数。
 

@@ -27,13 +27,13 @@ pub enum MailDeliveryError {
     InvalidAddress {
         /// Which address.
         role: MailAddressRole,
-        /// Why lettre refused it (fixed text, never the address).
+        /// The parser's refusal: fixed text, never the address.
         #[source]
-        source: AddressError,
+        source: MailAddressParseError,
     },
-    /// lettre could not assemble the message. Nothing was sent.
+    /// The message could not be assembled. Nothing was sent.
     #[error("the mail message could not be assembled")]
-    Message(#[source] Arc<lettre::error::Error>),
+    Message(#[source] MailMessageBuildError),
     /// The SMTP exchange failed, or the TLS parameters for it could not be built.
     #[error(transparent)]
     Smtp(SmtpFailure),
@@ -119,6 +119,55 @@ impl fmt::Display for MailSettingsProblem {
                 "the SMTP username and password must both be set or both be empty"
             }
         })
+    }
+}
+
+/// Why an address of a message does not parse, the source of
+/// [`MailDeliveryError::InvalidAddress`]. `Display` is fixed text; the mail library's reason,
+/// which never holds the address either, is this error's `source()`, so a logged chain keeps it
+/// while no type of that library is part of Forge's API.
+#[derive(Clone, Copy, Debug)]
+pub struct MailAddressParseError(AddressError);
+
+impl MailAddressParseError {
+    pub(crate) const fn new(error: AddressError) -> Self {
+        Self(error)
+    }
+}
+
+impl fmt::Display for MailAddressParseError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the address does not parse")
+    }
+}
+
+impl std::error::Error for MailAddressParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Why the message could not be assembled, the source of [`MailDeliveryError::Message`].
+/// `Display` is fixed text; the mail library's reason is this error's `source()`, as for
+/// [`MailAddressParseError`].
+#[derive(Clone, Debug)]
+pub struct MailMessageBuildError(Arc<lettre::error::Error>);
+
+impl MailMessageBuildError {
+    pub(crate) fn new(error: lettre::error::Error) -> Self {
+        Self(Arc::new(error))
+    }
+}
+
+impl fmt::Display for MailMessageBuildError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the message builder refused the message")
+    }
+}
+
+impl std::error::Error for MailMessageBuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.0)
     }
 }
 
