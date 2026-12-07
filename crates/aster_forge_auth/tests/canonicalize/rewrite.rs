@@ -15,6 +15,7 @@ pub(super) async fn non_canonical_rows_are_rewritten(backend: Backend) {
     add_user(db, 4, "dave", "dave@example.com", None).await;
     let mysql = backend_is_mysql(db);
     let before = mysql_catalogs(db).await;
+    check_passes_and_changes_nothing(db, before.as_ref()).await;
     if mysql {
         assert_eq!(
             count(db, "SELECT COUNT(*) FROM users WHERE username = 'ALICE-01'").await,
@@ -101,6 +102,28 @@ pub(super) async fn non_canonical_rows_are_rewritten(backend: Backend) {
     let duplicate = try_insert_user(db, 10, "alice-01", "another@example.com", None).await;
     assert!(duplicate.is_err(), "the unique index holds");
     database.cleanup().await;
+}
+
+/// `check` finds nothing to refuse where `run` will succeed, and changes nothing.
+async fn check_passes_and_changes_nothing(
+    db: &DatabaseConnection,
+    catalogs: Option<&(MysqlCatalog, MysqlCatalog)>,
+) {
+    let stored = (users(db).await, claims(db).await);
+    drive()
+        .check(&SchemaManager::new(db))
+        .await
+        .expect("nothing to refuse");
+    assert_eq!(
+        (users(db).await, claims(db).await),
+        stored,
+        "check writes nothing"
+    );
+    assert_eq!(
+        mysql_catalogs(db).await.as_ref(),
+        catalogs,
+        "check alters nothing"
+    );
 }
 
 /// The configured columns became `utf8mb4_0900_bin`, the others kept their collation, and every
