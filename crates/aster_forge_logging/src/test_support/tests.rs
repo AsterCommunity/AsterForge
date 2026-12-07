@@ -187,3 +187,5 @@ fn a_callsite_first_hit_outside_every_capture_is_captured_later() {
     logs.capture(shared_callsite);
     assert_eq!(logs.events().len(), 1);
 }
+
+mod registration_order;
