@@ -67,7 +67,7 @@ pub const DEFAULT_MAX_PASSWORD_BYTES: usize = 1024;
 /// [`CredentialRejectionReason::MalformedIdentifier`] like any other:
 ///
 /// ```
-/// use aster_forge_auth::{ExactIdentifier, IdentifierParser};
+/// use aster_forge_auth::{CredentialIdentifier, ExactIdentifier, IdentifierParser};
 /// use aster_forge_utils::reverse_dns::ReverseDns;
 ///
 /// const WEBDAV_ACCOUNTS: ReverseDns = ReverseDns::new("com.example.drive.webdav");
@@ -91,7 +91,7 @@ pub const DEFAULT_MAX_PASSWORD_BYTES: usize = 1024;
 /// }
 ///
 /// let parsed = WebdavAccounts.parse_identifier("My.Dav@host").unwrap();
-/// assert_eq!(parsed.as_str(), "My.Dav@host");
+/// assert_eq!(parsed.login_key(), "My.Dav@host");
 /// assert!(WebdavAccounts.parse_identifier("my:dav").is_none());
 /// ```
 pub trait IdentifierParser: Send + Sync {
@@ -519,6 +519,10 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         if !identifier_ok {
             return Ok(rejection(CredentialRejectionReason::InvalidInput));
         }
+        // The parsed key is bounded too: a `LoginIdentifier`'s canonical form can be longer
+        // than its input (a punycode domain is kept in Unicode, which can take more bytes). An
+        // exact identifier's key is its input, so this never refuses one the input check
+        // admitted.
         let Some(identifier) = self
             .identifiers
             .parse_identifier(attempt.identifier)

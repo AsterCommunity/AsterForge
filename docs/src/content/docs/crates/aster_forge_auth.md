@@ -199,10 +199,10 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 - **不可用的存储 hash**：存储的 hash 为空、损坏、是 bcrypt 等旧格式、过长或超出验证上限时，在**同一个许可、同一个 blocking 任务**里改验 dummy，记录警告并拒绝为 `UnusableStoredHash`，计入退避。它与未知账号一样只排队一次，紧张的哈希预算也无法区分二者。
 - **错误**：`CredentialError::Lookup(E)` 把产品错误作为 `source` 原样携带，`CredentialError::PasswordWork` 表示哈希无法执行（worker 关闭或失败）；两者的 `Display` 都是固定文本，不转发驱动或库的消息。两者都不记录退避。在密码哈希完成前取消 future 不记录任何东西，阻塞哈希仍在自己的许可上跑完；在记录阶段取消与退避自身的 `record_failure` / `record_success` 相同。
 - **已接受的剩余风险**：dummy hash 使用当前策略；仍保存旧参数的账号用它自己的参数验证（不额外再算一次 dummy），已存在账号与未知账号的耗时会有可测差异，差异大小取决于参数差距。`needs_rehash` 会在下次成功登录时把账号升级到当前策略，差异随之收敛。这一行为由测试固定，修改时同步修改本说明。
-- **精确标识符（`ExactIdentifier`，#379）**：WebDAV 账号等不是用户名也不是邮箱的账号名。`ExactIdentifier::new(namespace, value)` 只拒绝任何命名空间都不能安全保存的值：空值、超过 `MAX_EXACT_IDENTIFIER_BYTES`（255 字节）、含控制字符（`char::is_control`），错误是 `identifier` 字段的 `ValidationError`，不带输入。值原样保存（可以含 `@`、`.`、空格和大小写），`Debug` 只显示命名空间。产品更严格的规则放在自己的 `IdentifierParser` 里、在构造之前检查（Drive 的 WebDAV 账号是去掉首尾空白后 1–64 个不含 `:` 的可打印 ASCII，RFC 7617），被拒绝的输入与其他无法解析的标识符一样是 `MalformedIdentifier`，不碰退避桶、不 lookup、不哈希：
+- **精确标识符（`ExactIdentifier`，#379）**：WebDAV 账号等不是用户名也不是邮箱的账号名。`ExactIdentifier::new(namespace, value)` 只拒绝任何命名空间都不能安全保存的值：空值、超过 `MAX_EXACT_IDENTIFIER_BYTES`（255 字节）、含控制字符（`char::is_control`）或不可见的格式字符（Unicode Cf 类，如零宽空格、双向控制符，与用户名和邮箱解析一致），错误是 `identifier` 字段的 `ValidationError`，不带输入。值原样保存（可以含 `@`、`.`、空格和大小写），只通过 `CredentialIdentifier::login_key()` 读取（lookup 用的就是这个值），`Debug` 只显示命名空间。产品更严格的规则放在自己的 `IdentifierParser` 里、在构造之前检查（Drive 的 WebDAV 账号是去掉首尾空白后 1–64 个不含 `:` 的可打印 ASCII，RFC 7617），被拒绝的输入与其他无法解析的标识符一样是 `MalformedIdentifier`，不碰退避桶、不 lookup、不哈希：
 
   ```rust
-  use aster_forge_auth::{CredentialVerifier, ExactIdentifier, IdentifierParser};
+  use aster_forge_auth::{CredentialIdentifier, CredentialVerifier, ExactIdentifier, IdentifierParser};
 
   #[derive(Debug, Clone, Copy)]
   struct WebdavAccounts;
@@ -218,7 +218,7 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
   }
 
   let webdav = CredentialVerifier::new(password_hash_runtime.clone(), backoff.clone(), WebdavAccounts).await?;
-  webdav.verify(attempt, |account| repo.find_webdav_account(account.as_str())).await?;
+  webdav.verify(attempt, |account| repo.find_webdav_account(account.login_key())).await?;
   ```
 
   同时有两种标识符的产品建两个 verifier，可以共用一个 `LoginBackoff`（不同类型、不同命名空间不会共用桶）。退避、哈希许可、rehash 与 `LoginIdentifier` 完全相同。

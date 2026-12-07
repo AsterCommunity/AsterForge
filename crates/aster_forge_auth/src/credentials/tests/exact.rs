@@ -103,7 +103,7 @@ impl Surfaces {
                     source: SOURCE.parse().unwrap(),
                 },
                 |identifier: &ExactIdentifier| {
-                    let key = identifier.as_str().to_owned();
+                    let key = identifier.login_key().to_owned();
                     let found = accounts
                         .iter()
                         .find(|account| account.login.eq_ignore_ascii_case(&key))
@@ -177,7 +177,7 @@ async fn exact_identifiers_are_accepted_as_submitted_and_matched_byte_exactly() 
             panic!("{identifier}");
         };
         assert_eq!(verified.account().id, id);
-        assert_eq!(verified.identifier().as_str(), identifier);
+        assert_eq!(verified.identifier().login_key(), identifier);
         assert_eq!(verified.identifier().namespace(), &WEBDAV);
         assert_eq!(
             format!("{verified:?}"),
@@ -206,7 +206,7 @@ async fn exact_identifiers_are_accepted_as_submitted_and_matched_byte_exactly() 
     assert_eq!(surfaces.looked_up()[2..], spellings);
 }
 
-/// Input the parser refuses, by Forge's rules (empty, control characters, over
+/// Input the parser refuses, by Forge's rules (empty, control or format characters, over
 /// `MAX_EXACT_IDENTIFIER_BYTES`) or the product's (`:`), and input over the verifier's limit have
 /// no bucket: no backoff read or record, no lookup, no hash. The longest valid value is looked up.
 #[tokio::test]
@@ -228,6 +228,10 @@ async fn refused_exact_identifiers_touch_no_bucket() {
         ("\0dav", CredentialRejectionReason::MalformedIdentifier),
         ("dav\u{7F}", CredentialRejectionReason::MalformedIdentifier),
         ("dav\u{85}", CredentialRejectionReason::MalformedIdentifier),
+        (
+            "da\u{200B}v",
+            CredentialRejectionReason::MalformedIdentifier,
+        ),
         ("my:dav", CredentialRejectionReason::MalformedIdentifier),
         (
             over.as_str(),

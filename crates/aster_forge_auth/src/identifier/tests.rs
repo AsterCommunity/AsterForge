@@ -25,7 +25,6 @@ fn values_are_kept_exactly_as_given() {
         "x",
     ] {
         let identifier = exact(value);
-        assert_eq!(identifier.as_str(), value);
         assert_eq!(identifier.login_key(), value);
         assert_eq!(identifier.namespace(), &WEBDAV);
     }
@@ -44,14 +43,17 @@ fn values_are_kept_exactly_as_given() {
     );
 }
 
-/// Empty, over-length and control-character values are refused with a validation error that never
+/// Empty, over-length, control-character and format-character values are refused with a validation error that never
 /// contains the input; both sides of the byte limit, in ASCII and multi-byte text.
 #[test]
 fn invalid_values_are_refused_without_echoing_them() {
     let longest = "d".repeat(MAX_EXACT_IDENTIFIER_BYTES);
-    assert_eq!(exact(&longest).as_str().len(), MAX_EXACT_IDENTIFIER_BYTES);
+    assert_eq!(
+        exact(&longest).login_key().len(),
+        MAX_EXACT_IDENTIFIER_BYTES
+    );
     let multibyte_fits = format!("{}\u{E9}", "d".repeat(MAX_EXACT_IDENTIFIER_BYTES - 2));
-    assert_eq!(exact(&multibyte_fits).as_str(), multibyte_fits);
+    assert_eq!(exact(&multibyte_fits).login_key(), multibyte_fits);
 
     let over = "d".repeat(MAX_EXACT_IDENTIFIER_BYTES + 1);
     let multibyte_over = format!("{}\u{E9}", "d".repeat(MAX_EXACT_IDENTIFIER_BYTES - 1));
@@ -67,6 +69,12 @@ fn invalid_values_are_refused_without_echoing_them() {
         ("secret\u{7F}", ValidationErrorKind::ControlChar),
         ("secret\u{85}", ValidationErrorKind::ControlChar),
         ("secret\u{9F}", ValidationErrorKind::ControlChar),
+        // Invisible format characters (Cf), as the username and email parsers refuse them.
+        ("sec\u{200B}ret", ValidationErrorKind::ForbiddenChar),
+        ("\u{202E}secret", ValidationErrorKind::ForbiddenChar),
+        ("secret\u{AD}", ValidationErrorKind::ForbiddenChar),
+        ("\u{FEFF}secret", ValidationErrorKind::ForbiddenChar),
+        ("secret\u{E0001}", ValidationErrorKind::ForbiddenChar),
     ] {
         let error = ExactIdentifier::new(WEBDAV, value).unwrap_err();
         assert_eq!(error.kind(), kind, "{value:?}");

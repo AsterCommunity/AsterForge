@@ -149,6 +149,7 @@ login-backoff = [
     "dep:aster_forge_crypto",
     "aster_forge_crypto/sha256",
     "dep:aster_forge_validation",
+    "dep:unicode-properties",
 ]
 # The one local-password entry point: identifier parsing, backoff check,
 # lookup, one hash (dummy for unknown accounts), then the account. No JWT.
@@ -224,6 +225,8 @@ serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 tokio-util = { workspace = true, optional = true }
+# `ExactIdentifier` refuses Unicode format characters (category Cf), as the email parser does.
+unicode-properties = { workspace = true, optional = true }
 uuid.workspace = true
 zeroize = { workspace = true, optional = true }
 

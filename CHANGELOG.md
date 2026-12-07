@@ -883,11 +883,11 @@ cutover: stop old instances before the new one migrates. (#139)
   `CredentialVerifier::verify(attempt, lookup)`, the single path for every
   local password check (web login, Yggdrasil `authenticate`, WebDAV Basic
   auth, password linking). The order is fixed by the API: the identifier is
-  parsed by the verifier's `IdentifierParser` (a `LoginIdentifier` under the
-  product's `UsernamePolicy`, or an `ExactIdentifier`, #379) (empty,
+  parsed by the verifier's `IdentifierParser`, a `LoginIdentifier` under the
+  product's `UsernamePolicy` or an `ExactIdentifier` (#379); empty,
   oversized or unparsable identifiers are rejected at once, touching no
-  bucket, lookup or hash, since no account can match them); the login backoff
-  of the canonical identifier and source is checked (refused attempts do no
+  bucket, lookup or hash, since no account can match them; the login backoff
+  of the parsed identifier and source is checked (refused attempts do no
   lookup, no hash and are not recorded); the product's lookup runs; one queued
   hash permit verifies the password against the account's hash, or against a
   dummy hash made with the same policy when there is no account, no local
@@ -903,38 +903,20 @@ cutover: stop old instances before the new one migrates. (#139)
   fixed text and keep the lookup's error as their source. Accepted residual
   risk: a hash with older Argon2 parameters costs its own parameters, not the
   dummy's, until it is rehashed on login. (#152)
-- **Exact credential identifiers for product namespaces (breaking against
-  master, #379)** — `aster_forge_auth` (feature `login-backoff`) adds
-  `ExactIdentifier`: an account name in a reverse-DNS namespace (`ReverseDns`,
-  e.g. `com.astercosm.drive.webdav`) kept exactly as given, never trimmed,
+- **Exact credential identifiers for product namespaces (#379)** —
+  `aster_forge_auth` (feature `login-backoff`) adds `ExactIdentifier`: an
+  account name in a reverse-DNS namespace (`ReverseDns`, e.g.
+  `com.astercosm.drive.webdav`) kept exactly as given, never trimmed,
   case-folded or Unicode-normalized, so `WebDAV` accounts such as `My.Dav` or
   `dav@host` are no longer parsed as usernames or email addresses.
   `ExactIdentifier::new(namespace, value)` refuses an empty value, one over
-  `MAX_EXACT_IDENTIFIER_BYTES` (255) bytes and control characters with a
-  `ValidationError` for the `identifier` field; products check stricter rules
-  first. `Debug` shows the namespace, never the value. Both identifier kinds
-  implement the sealed `CredentialIdentifier` (`login_key()`, the value
-  lookups use and `CredentialAccount::login_key` is compared with byte for
-  byte):
-  - `LoginBackoffKey::new` takes `&impl CredentialIdentifier`. An exact
-    identifier's bucket hashes a kind tag, its namespace and its value, so the
-    same value in two namespaces, or equal to a username, never shares a
-    bucket; a `LoginIdentifier`'s bucket digest is unchanged.
-  - `CredentialVerifier<P>` is generic over its `IdentifierParser` `P`
-    (`parse_identifier(&str) -> Option<Identifier>`), one verifier per
-    identifier kind. `UsernamePolicy` implements it for `LoginIdentifier`;
-    a product implements it for its exact namespace, and an identifier its
-    rules refuse is a `MalformedIdentifier` rejection that touches no bucket,
-    lookup or hash. `verify`'s lookup receives `&P::Identifier`;
-    `CredentialOutcome<A, I>` and `VerifiedCredential<A, I>` carry the
-    identifier type; `username_policy()` is renamed `identifier_parser()`.
-
-  **Migration:** `CredentialVerifier::new(hasher, backoff, POLICY)` is
-  unchanged; name the type `CredentialVerifier<UsernamePolicy>` and the outcome
-  `CredentialOutcome<A, LoginIdentifier>`, and look accounts up by
-  `identifier.login_key()` or the parsed `LoginIdentifier` as before. A
-  `WebDAV` surface builds a second verifier with its own parser (it may share
-  the `LoginBackoff`) and looks accounts up by `ExactIdentifier::as_str()`.
+  `MAX_EXACT_IDENTIFIER_BYTES` (255) bytes, control characters and invisible
+  format characters (Cf) with a `ValidationError` for the `identifier` field;
+  products check stricter rules first. `Debug` shows the namespace, never the
+  value. Its bucket hashes a kind tag, the namespace and the value, so the
+  same value in two namespaces, or equal to a username, never shares a
+  bucket. The verifier and backoff changes that accept it are under
+  "Changed".
 
 - **Validated master keys and purpose-bound secret sealing (breaking for
   deployments with weak keys)** — `aster_forge_crypto`'s new `master-key`
@@ -1274,6 +1256,30 @@ cutover: stop old instances before the new one migrates. (#139)
   it in place of their own copies.
 
 ### Changed
+
+- **Credential verification and login backoff take an identifier type
+  (breaking, #379)** — both identifier kinds implement the sealed
+  `CredentialIdentifier`, whose `login_key()` is the one value lookups use and
+  `CredentialAccount::login_key` is compared with byte for byte (a
+  `LoginIdentifier`'s canonical key, an `ExactIdentifier`'s value as given).
+  - `LoginBackoffKey::new` takes `&impl CredentialIdentifier`. A
+    `LoginIdentifier`'s bucket digest is unchanged, so live backoff state
+    survives the upgrade.
+  - `CredentialVerifier<P>` is generic over its `IdentifierParser` `P`
+    (`parse_identifier(&str) -> Option<Identifier>`), one verifier per
+    identifier kind. `UsernamePolicy` implements it for `LoginIdentifier`; a
+    product implements it for its exact namespace, and an identifier its rules
+    refuse is a `MalformedIdentifier` rejection that touches no bucket, lookup
+    or hash. `verify`'s lookup receives `&P::Identifier`;
+    `CredentialOutcome<A, I>` and `VerifiedCredential<A, I>` carry the
+    identifier type; `username_policy()` is renamed `identifier_parser()`.
+
+  **Migration:** `CredentialVerifier::new(hasher, backoff, POLICY)` is
+  unchanged; name the type `CredentialVerifier<UsernamePolicy>` and the outcome
+  `CredentialOutcome<A, LoginIdentifier>`, and look accounts up by the parsed
+  `LoginIdentifier` as before. A `WebDAV` surface builds a second verifier with
+  its own parser (it may share the `LoginBackoff`) and looks accounts up by
+  `identifier.login_key()`.
 
 - **Forge drops rustls's ring provider: aws-lc-rs is the only one (breaking, RFC 0003 amendment
   2026-12-08)** — rustls 0.23.48 deprecated its ring provider for lacking post-quantum key

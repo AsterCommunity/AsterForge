@@ -64,13 +64,17 @@ impl sealed::Sealed for LoginIdentifier {
 /// The value is kept exactly as submitted: never trimmed, case-folded or Unicode-normalized, so
 /// `My.Dav`, `my.dav` and ` My.Dav` are three identifiers, and `dav@host` is not an email address.
 /// [`new`](Self::new) only rejects what no namespace can hold safely: an empty value, one over
-/// [`MAX_EXACT_IDENTIFIER_BYTES`] bytes and one containing a control character. A product with
+/// [`MAX_EXACT_IDENTIFIER_BYTES`] bytes, and one containing a control character or an invisible
+/// format character (Unicode category Cf, such as zero-width spaces and bidi controls, which the
+/// username and email parsers refuse too). A product with
 /// stricter rules (Drive's `WebDAV` accounts are printable ASCII without `:`, as RFC 7617 requires
 /// of a Basic user-id) checks them before constructing it, in its
 /// `IdentifierParser` (feature `credentials`) when it verifies passwords.
 ///
 /// The namespace keeps backoff buckets apart: the same value in two namespaces, or equal to a
-/// username, never shares a bucket. `Debug` shows the namespace and never the value.
+/// username, never shares a bucket. The value is read through
+/// [`CredentialIdentifier::login_key`], the one key the product looks the account up by. `Debug`
+/// shows the namespace and never the value.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ExactIdentifier {
     namespace: ReverseDns,
@@ -84,8 +88,9 @@ impl ExactIdentifier {
     /// # Errors
     ///
     /// A [`ValidationError`] for the `identifier` field: `Empty`, `TooLong` (over
-    /// [`MAX_EXACT_IDENTIFIER_BYTES`] bytes) or `ControlChar` (any [`char::is_control`]). The
-    /// error never contains the input.
+    /// [`MAX_EXACT_IDENTIFIER_BYTES`] bytes), `ControlChar` (any [`char::is_control`]) or
+    /// `ForbiddenChar` (a Unicode format character, category Cf). The error never contains the
+    /// input.
     pub fn new(namespace: ReverseDns, value: &str) -> Result<Self, ValidationError> {
         if value.is_empty() {
             return Err(ValidationError::new(
@@ -108,6 +113,13 @@ impl ExactIdentifier {
                 "identifier must not contain control characters",
             ));
         }
+        if value.chars().any(is_format_char) {
+            return Err(ValidationError::new(
+                ValidationErrorKind::ForbiddenChar,
+                FIELD,
+                "identifier must not contain invisible format characters",
+            ));
+        }
         Ok(Self {
             namespace,
             value: value.to_owned(),
@@ -119,12 +131,13 @@ impl ExactIdentifier {
     pub const fn namespace(&self) -> &ReverseDns {
         &self.namespace
     }
+}
 
-    /// The value, exactly as given.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.value
-    }
+/// Unicode format characters (general category Cf: zero-width spaces, bidi controls, the soft
+/// hyphen): invisible, so two names that differ only by them look identical.
+fn is_format_char(c: char) -> bool {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    c.general_category() == GeneralCategory::Format
 }
 
 impl std::fmt::Debug for ExactIdentifier {
@@ -138,6 +151,7 @@ impl std::fmt::Debug for ExactIdentifier {
 }
 
 impl CredentialIdentifier for ExactIdentifier {
+    /// The value, exactly as given.
     fn login_key(&self) -> &str {
         &self.value
     }
