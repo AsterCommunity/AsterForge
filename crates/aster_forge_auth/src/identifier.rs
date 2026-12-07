@@ -66,10 +66,10 @@ impl sealed::Sealed for LoginIdentifier {
 /// [`new`](Self::new) only rejects what no namespace can hold safely: an empty value, one over
 /// [`MAX_EXACT_IDENTIFIER_BYTES`] bytes, and one containing a control character or an invisible
 /// format character (Unicode category Cf, such as zero-width spaces and bidi controls, which the
-/// username and email parsers refuse too). A product with
-/// stricter rules (Drive's `WebDAV` accounts are printable ASCII without `:`, as RFC 7617 requires
-/// of a Basic user-id) checks them before constructing it, in its
-/// `IdentifierParser` (feature `credentials`) when it verifies passwords.
+/// username and email parsers refuse too). A product with stricter rules (Drive's `WebDAV`
+/// accounts are 1–64 bytes of visible ASCII without `:`, as RFC 7617 requires of a Basic user-id)
+/// checks them before constructing it, in its `IdentifierParser` (feature `credentials`) when it
+/// verifies passwords.
 ///
 /// The namespace keeps backoff buckets apart: the same value in two namespaces, or equal to a
 /// username, never shares a bucket. The value is read through

@@ -72,7 +72,8 @@ pub const DEFAULT_MAX_PASSWORD_BYTES: usize = 1024;
 ///
 /// const WEBDAV_ACCOUNTS: ReverseDns = ReverseDns::new("com.example.drive.webdav");
 ///
-/// /// `WebDAV` account names: printable ASCII without `:` (RFC 7617), exact.
+/// /// `WebDAV` account names: 1–64 bytes of visible ASCII (`0x21..=0x7e`, no space)
+/// /// without `:` (RFC 7617), exact.
 /// #[derive(Debug, Clone, Copy)]
 /// struct WebdavAccounts;
 ///
@@ -80,10 +81,10 @@ pub const DEFAULT_MAX_PASSWORD_BYTES: usize = 1024;
 ///     type Identifier = ExactIdentifier;
 ///
 ///     fn parse_identifier(&self, submitted: &str) -> Option<ExactIdentifier> {
-///         let printable = submitted
+///         let visible = submitted
 ///             .bytes()
 ///             .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b':');
-///         if !printable {
+///         if !(1..=64).contains(&submitted.len()) || !visible {
 ///             return None;
 ///         }
 ///         ExactIdentifier::new(WEBDAV_ACCOUNTS, submitted).ok()
@@ -93,6 +94,8 @@ pub const DEFAULT_MAX_PASSWORD_BYTES: usize = 1024;
 /// let parsed = WebdavAccounts.parse_identifier("My.Dav@host").unwrap();
 /// assert_eq!(parsed.login_key(), "My.Dav@host");
 /// assert!(WebdavAccounts.parse_identifier("my:dav").is_none());
+/// assert!(WebdavAccounts.parse_identifier("my dav").is_none());
+/// assert!(WebdavAccounts.parse_identifier(&"d".repeat(65)).is_none());
 /// ```
 pub trait IdentifierParser: Send + Sync {
     /// The identifier kind this parser produces.
