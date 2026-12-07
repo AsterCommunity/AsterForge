@@ -3,7 +3,8 @@
 //! Every macro expands to `tracing` through [`__private`](crate::__private), plus constant
 //! assertions over the field names and the message. The assertions are `const _` items, so they
 //! are evaluated by `cargo check` and cost nothing at run time; a disabled level evaluates no
-//! field expression, exactly as `tracing` does.
+//! field expression, exactly as `tracing` does. Before its callsite each macro calls
+//! `__private::prepare_callsite`, which is empty unless `test-support` is compiled in.
 
 /// Munches the shared field grammar for the event and span macros.
 ///
@@ -20,6 +21,7 @@ macro_rules! __fields {
             $crate::__private::message_is_plain($message),
             "log messages are plain literals without `{{` or `}}`; put values in fields"
         );
+        $crate::__private::prepare_callsite();
         $crate::__private::event!($crate::__private::Level::$level, $($fields)* $message)
     }};
     // A span ends after its last field. The level is checked before the span is built: with
@@ -27,6 +29,7 @@ macro_rules! __fields {
     // disabled span's fields to log them through `log`.
     (@span [$level:ident, $name:literal] [$($checks:tt)*] [$($fields:tt)*]) => {{
         $($checks)*
+        $crate::__private::prepare_callsite();
         if $crate::__private::enabled!(
             kind: $crate::__private::Kind::SPAN,
             target: ::core::module_path!(),
@@ -275,9 +278,10 @@ macro_rules! __record {
 /// field.
 #[macro_export]
 macro_rules! enabled {
-    ($level:ident) => {
+    ($level:ident) => {{
+        $crate::__private::prepare_callsite();
         $crate::__private::enabled!($crate::__private::Level::$level)
-    };
+    }};
 }
 
 #[cfg(test)]

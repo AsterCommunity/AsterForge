@@ -449,16 +449,24 @@ where
     })
 }
 
-/// The entry names recorded in [`FORGE_MIGRATION_TABLE`]; empty when the table does not exist.
+/// The entry names recorded in [`FORGE_MIGRATION_TABLE`]; empty when the table does not exist in
+/// the schema migrations create tables in (`current_schema()` on `PostgreSQL`, the current
+/// database on `MySQL`, `main` on `SQLite`).
 async fn recorded_forge_migrations<C>(db: &C) -> Result<Vec<String>, DbErr>
 where
     C: ConnectionTrait,
 {
     let backend = db.get_database_backend();
     let exists_sql = match backend {
+        // In `current_schema()`, where `CREATE TABLE` puts the table and sea-orm-migration's own
+        // probes look, not along `search_path`: a history table in a later schema of the path
+        // (another role's `public`) is not this one. Once the table exists there, the unqualified
+        // reads and sea-orm-migration's writes resolve to it: only `pg_catalog` and `pg_temp`
+        // precede `current_schema()` in name resolution.
         DatabaseBackend::Postgres => {
-            // Resolved along `search_path`, like the unqualified reads of the table.
-            "SELECT CAST(CASE WHEN to_regclass($1::text) IS NULL THEN 0 ELSE 1 END AS BIGINT)"
+            "SELECT CAST(COUNT(*) AS BIGINT) FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = $1::text"
         }
         DatabaseBackend::MySql => {
             "SELECT CAST(COUNT(*) AS SIGNED) FROM information_schema.tables \

@@ -9,7 +9,7 @@ use aster_forge_db::interleave::Scenario;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use aster_forge_db::lock::{LockedOne, LockingSelect};
+use aster_forge_db::lock::{Locked, LockedOne, LockingSelect};
 use aster_forge_db::transaction::test_support::fail_commit;
 use aster_forge_db::transaction::{
     TransactionEffects, TransactionOutcome, with_effects, with_read_snapshot, with_transaction,
@@ -205,14 +205,14 @@ async fn assert_locked_reads_serialize(
     );
 
     let after = with_transaction(db, async |txn| {
-        match lock_row::Entity::find_by_id(1)
-            .one_for_update(txn)
-            .await
-            .map_err(DbError::from)?
-        {
-            LockedOne::Found(row) => Ok::<_, DbError>(Some(row.into_row())),
-            LockedOne::Absent => Ok(None),
-        }
+        Ok::<_, DbError>(
+            lock_row::Entity::find_by_id(1)
+                .one_for_update(txn)
+                .await
+                .map_err(DbError::from)?
+                .into_option()
+                .map(Locked::into_row),
+        )
     })
     .await
     .expect("locked read should succeed once the holder committed")

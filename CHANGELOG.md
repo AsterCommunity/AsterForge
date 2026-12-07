@@ -1243,6 +1243,12 @@ cutover: stop old instances before the new one migrates. (#139)
   with `url`, `connect` (a SQLite pool has one connection) and `cleanup`.
   `aster_forge_db_migration`'s and `aster_forge_runtime`'s migration tests use
   it in place of their own copies.
+- **`LockedOne::into_option` (#373)** — `aster_forge_db::lock::LockedOne::into_option(self)
+  -> Option<Locked<'t, M>>` replaces the `match` every caller wrote for "the locked row, if
+  any". It keeps the `Locked` witness; `Absent` becomes `None`, which locked nothing and is no
+  witness for a clock reading. There is no `LockedOne` accessor that drops the witness: a caller
+  that wants only the model writes `.into_option().map(Locked::into_row)`. Product adoption:
+  replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
 
@@ -1364,9 +1370,14 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_external_auth` depends on `aster_forge_logging` (`default-features = false`),
     and `aster_forge_auth` depends on it unconditionally (it was optional behind `login-backoff`
     and `mfa`).
-  - `aster_forge_logging::test_support::CapturedLogs` keeps a second, permanent dispatcher
-    registered: while it was the only one, `tracing-core` cached a callsite first hit on a test
-    thread that captured nothing as "never", and a parallel test's capture lost the event.
+  - `aster_forge_logging::test_support::CapturedLogs` captures every event of its scope
+    whichever thread registered the callsite first (#375). While at most one dispatcher is
+    registered, `tracing-core` computes a callsite's first interest from the registering
+    thread's default without a lock, so a test thread that captured nothing could store
+    "never" after a parallel test's first capture had rebuilt the cache, and that capture lost
+    the callsite's events. With `test-support` compiled in, the macros register two permanent
+    dispatchers that capture nothing before their first callsite registers (`CapturedLogs::new`
+    does too), so every later registration asks every dispatcher under `tracing-core`'s lock.
   - Product adoption: record the authenticated account on the request span with
     `record!(span, account_id = ..)` instead of `user_id`; update assertions on the `Debug`
     output of the types above; a log query on the old WARN lines now finds one WARN per outage
@@ -3127,6 +3138,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **`aster_forge_db_migration` finds Forge's PostgreSQL tables in the schema `CREATE` targets
+  (#376)** — `run_product_migrations`, `inspect_forge_history` and
+  `verify_forge_migrations_applied` looked for `aster_forge_migrations` along the whole
+  `search_path`, while the table is created in `current_schema()`. A role with its own schema
+  (`search_path = "$user", public`) found another role's `public.aster_forge_migrations` and
+  failed with "permission denied" instead of creating and using its own. The check now looks
+  only in `current_schema()`, like sea-orm-migration's probes; `test_support::capture_schema`
+  captures the table there too. MySQL (`DATABASE()`) and SQLite (`main`) already looked in the
+  one schema they create in. Single-schema deployments see no change.
 - **`aster_forge_webdav` protocol fixes against RFC 4918, RFC 3253 and RFC 9110 (#337)** — no
   API changes; what products observe:
   - `execute_recursive_mutation` reports a step that committed with its real status (RFC 4918
