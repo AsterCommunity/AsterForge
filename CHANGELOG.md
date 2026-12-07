@@ -1239,6 +1239,12 @@ cutover: stop old instances before the new one migrates. (#139)
   with `url`, `connect` (a SQLite pool has one connection) and `cleanup`.
   `aster_forge_db_migration`'s and `aster_forge_runtime`'s migration tests use
   it in place of their own copies.
+- **`LockedOne::into_option` (#373)** — `aster_forge_db::lock::LockedOne::into_option(self)
+  -> Option<Locked<'t, M>>` replaces the `match` every caller wrote for "the locked row, if
+  any". It keeps the `Locked` witness; `Absent` becomes `None`, which locked nothing and is no
+  witness for a clock reading. There is no `LockedOne` accessor that drops the witness: a caller
+  that wants only the model writes `.into_option().map(Locked::into_row)`. Product adoption:
+  replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
 

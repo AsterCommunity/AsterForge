@@ -148,7 +148,18 @@ pub enum LockedOne<'t, M> {
     Absent,
 }
 
-impl<M> LockedOne<'_, M> {
+impl<'t, M> LockedOne<'t, M> {
+    /// The locked row, if one matched, still as a witness: `Absent` becomes `None`, which
+    /// locked nothing and is no witness for a clock reading. Giving up the witness stays
+    /// explicit: `into_option().map(Locked::into_row)`, after the clock reading that needs it.
+    #[must_use]
+    pub fn into_option(self) -> Option<Locked<'t, M>> {
+        match self {
+            Self::Found(locked) => Some(locked),
+            Self::Absent => None,
+        }
+    }
+
     fn of(row: Option<M>) -> Self {
         row.map_or(Self::Absent, |row| Self::Found(Locked::new(row)))
     }

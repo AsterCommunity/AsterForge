@@ -763,6 +763,10 @@ let rows = item::Entity::find().filter(item::Column::OwnerId.eq(owner)).all_for_
 let owner = user.row(); // 或 user.into_row()
 ```
 
+只需要“锁住的那一行（如果有）”时用 `LockedOne::into_option()`（#373）：`Found` 变成仍是见证的 `Some(Locked)`，
+`Absent` 变成 `None`（什么也没锁，不能作为读时钟的见证）。没有直接丢掉见证的 `LockedOne` 方法，只要模型时写
+`.into_option().map(Locked::into_row)`，并且放在需要见证的时钟读取之后。
+
 - PostgreSQL/MySQL 生成 `SELECT ... FOR UPDATE`。SQLite 没有行锁，查询保持原样：Forge 的 SQLite
   写事务从 BEGIN 起持有数据库写锁（`BEGIN IMMEDIATE`，见[事务](#事务)），与同一文件上的所有其他写者互斥，
   包括其他写池和其他进程。

@@ -73,6 +73,23 @@ fn sqlite_query_is_left_unchanged() {
     assert!(!locked.contains("FOR UPDATE"));
 }
 
+/// `into_option` keeps a found row's witness, which the clock still reads after; `Absent`
+/// becomes `None`.
+#[test]
+fn into_option_keeps_the_witness_and_maps_absent_to_none() {
+    let clock = StoreClock::new(Arc::new(ManualClock::new(
+        DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
+    )));
+    let found = LockedOne::of(Some(item::Model { id: 2, value: 20 }))
+        .into_option()
+        .expect("a found row");
+    let now = clock.now(&found).expect("stored");
+    assert_eq!(now.timestamp(), 1_800_000_000);
+    assert_eq!(found.into_row(), item::Model { id: 2, value: 20 });
+
+    assert!(LockedOne::<item::Model>::of(None).into_option().is_none());
+}
+
 /// A found row is a witness the clock reads after; an absent one is `Absent`; every row of
 /// `all_for_update` is one.
 #[tokio::test]
