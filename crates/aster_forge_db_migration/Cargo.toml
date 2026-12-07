@@ -189,6 +189,8 @@ name = "coordination_containers"
 path = "tests/coordination_containers.rs"
 required-features = ["database-container-tests"]
 
+# TODO(1.0): the derived columns of `aster_forge_db_migration::legacy` on every backend; remove
+# when every product has squashed its migration history (#399).
 [[test]]
 name = "legacy_derived_columns"
 path = "tests/legacy_derived_columns.rs"

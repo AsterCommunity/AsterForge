@@ -34,6 +34,10 @@ pub struct MailOutboxCreate {
     /// product (the action and its id, for example `password_reset:<request id>`), never from a
     /// fresh random value per attempt. Keys starting with `legacy:` are taken by imported legacy
     /// rows.
+    ///
+    /// TODO(1.0): the reserved `legacy:<id>` key keeps imported legacy rows apart from new mail;
+    /// remove when every product has squashed its migration history and no imported row's key can
+    /// still collide (#399).
     pub idempotency_key: IdempotencyKey,
     /// The product's template code.
     pub template_code: MailTemplateCode,

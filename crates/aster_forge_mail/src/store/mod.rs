@@ -625,6 +625,9 @@ fn claimable_condition(now: DateTime<Utc>) -> Condition {
                 .add(
                     Condition::any()
                         .add(Column::ClaimStaleAt.lte(now))
+                        // TODO(1.0): a processing row without a deadline is one imported from the
+                        // legacy `mail_outbox` table; remove when every product has squashed its
+                        // migration history and every imported claim has been delivered (#399).
                         .add(Column::ClaimStaleAt.is_null()),
                 ),
         )

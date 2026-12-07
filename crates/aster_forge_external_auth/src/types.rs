@@ -32,6 +32,9 @@ pub enum ExternalAuthProviderKind {
     #[cfg_attr(feature = "sea-orm", sea_orm(string_value = "oidc"))]
     Oidc,
     /// Generic `OAuth2` authorization-code provider with manually configured endpoints.
+    // TODO(1.0): `oauth2` is the provider kind's earlier wire name, kept so stored provider
+    // configurations and API clients that still send it keep working; remove when every product
+    // has rewritten stored values to `generic_oauth2` (#399).
     #[serde(rename = "generic_oauth2", alias = "oauth2")]
     #[cfg_attr(feature = "sea-orm", sea_orm(string_value = "generic_oauth2"))]
     GenericOAuth2,

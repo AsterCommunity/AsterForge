@@ -22,6 +22,8 @@ pub enum HttpValidatorError {
 }
 
 /// Formats a system time as an IMF-fixdate HTTP date.
+// TODO(1.0): the unchecked formatter kept beside `try_format_http_date` for existing callers;
+// remove when no product calls `format_http_date` (#399).
 #[deprecated(note = "use try_format_http_date to validate the supported HTTP-date range")]
 #[must_use]
 pub fn format_http_date(time: SystemTime) -> String {

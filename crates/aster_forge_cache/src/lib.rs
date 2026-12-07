@@ -196,6 +196,9 @@ pub struct CacheConfig {
     #[serde(default = "CacheConfig::default_backend")]
     pub backend: String,
     /// Backend endpoint. Redis uses a Redis connection URL.
+    // TODO(1.0): `redis_url` is the field's pre-Forge name, kept so old `[cache]` sections still
+    // load; remove when every product's shipped configuration and documentation uses `endpoint`
+    // (#399).
     #[serde(default, alias = "redis_url")]
     pub endpoint: CacheEndpoint,
     /// Default time-to-live, in seconds, for entries that do not specify an explicit TTL.

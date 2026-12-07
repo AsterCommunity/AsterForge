@@ -53,6 +53,8 @@ where
 }
 
 /// Backwards-compatible name for the shared event reconnect policy.
+// TODO(1.0): an alias of `EventReconnectPolicy` kept from before the policy was shared; remove
+// when no product names `RedisEventReconnectPolicy` (#399).
 pub type RedisEventReconnectPolicy = EventReconnectPolicy;
 
 /// Redis-backed transient event publisher and reconnecting subscriber.

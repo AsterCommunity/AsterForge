@@ -1125,7 +1125,7 @@ cutover: stop old instances before the new one migrates. (#139)
     Forge table (#287).
   - `.discard(manager)` drops short-lived state (leases, login flows, pending
     tokens) without importing it.
-  The module is marked `TODO(v1.0.0)`: it is deleted once AsterDrive (0.9.0
+  The module is marked `TODO(1.0)`: it is deleted once AsterDrive (0.9.0
   or 1.0.0) and AsterYggdrasil (0.1.0) have squashed their migration
   histories.
 - **SQLite migration lock** — `with_migration_lock` starts the SQLite callback

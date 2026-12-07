@@ -128,6 +128,8 @@ name = "audit_table"
 path = "tests/audit_table.rs"
 required-features = ["migrations"]
 
+# TODO(1.0): pins the frozen legacy `audit_logs` builders of `aster_forge_audit::legacy`; remove
+# when every product has squashed its migration history (#399).
 [[test]]
 name = "legacy_schema"
 path = "tests/legacy_schema.rs"
