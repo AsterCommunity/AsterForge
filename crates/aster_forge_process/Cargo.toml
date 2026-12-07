@@ -1,6 +1,6 @@
 [package]
 name = "aster_forge_process"
-version = "0.1.0-alpha.4"
+version = "0.1.0-beta.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -36,7 +36,8 @@ tokio = { workspace = true, features = ["io-util", "process", "sync", "time"] }
 tokio-util.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
+# The process-group probe and reaping (`kill(-pgid, 0)`, `waitpid(-pgid, WNOHANG)`) as safe calls.
+rustix.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [

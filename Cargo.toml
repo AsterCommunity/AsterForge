@@ -76,31 +76,31 @@ print_stdout = "deny"
 undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
-aster_forge_alloc = { path = "crates/aster_forge_alloc", version = "=0.1.0-alpha.2" }
-aster_forge_api = { path = "crates/aster_forge_api", version = "=0.1.0-alpha.2" }
-aster_forge_auth = { path = "crates/aster_forge_auth", version = "=0.1.0-alpha.6", default-features = false }
-aster_forge_cache = { path = "crates/aster_forge_cache", version = "=0.1.0-alpha.5", default-features = false }
-aster_forge_cloud_files_core = { path = "crates/aster_forge_cloud_files/core", version = "=0.1.0-alpha.3" }
-aster_forge_config = { path = "crates/aster_forge_config", version = "=0.1.0-alpha.5" }
-aster_forge_config_macros = { path = "crates/aster_forge_config_macros", version = "=0.1.0-alpha.2" }
-aster_forge_crypto = { path = "crates/aster_forge_crypto", version = "=0.1.0-alpha.4" }
-aster_forge_db = { path = "crates/aster_forge_db", version = "=0.1.0-alpha.7", default-features = false }
-aster_forge_db_migration = { path = "crates/aster_forge_db_migration", version = "=0.1.0-alpha.4", default-features = false }
-aster_forge_events = { path = "crates/aster_forge_events", version = "=0.1.0-alpha.4" }
+aster_forge_alloc = { path = "crates/aster_forge_alloc", version = "=0.1.0-beta.1" }
+aster_forge_api = { path = "crates/aster_forge_api", version = "=0.1.0-beta.1" }
+aster_forge_auth = { path = "crates/aster_forge_auth", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_cache = { path = "crates/aster_forge_cache", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_cloud_files_core = { path = "crates/aster_forge_cloud_files/core", version = "=0.1.0-beta.1" }
+aster_forge_config = { path = "crates/aster_forge_config", version = "=0.1.0-beta.1" }
+aster_forge_config_macros = { path = "crates/aster_forge_config_macros", version = "=0.1.0-beta.1" }
+aster_forge_crypto = { path = "crates/aster_forge_crypto", version = "=0.1.0-beta.1" }
+aster_forge_db = { path = "crates/aster_forge_db", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_db_migration = { path = "crates/aster_forge_db_migration", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_events = { path = "crates/aster_forge_events", version = "=0.1.0-beta.1" }
 # No TLS through the workspace: only a product (or a test that acts as one) chooses a backend.
-aster_forge_http = { path = "crates/aster_forge_http", version = "=0.1.0-alpha.4", default-features = false }
+aster_forge_http = { path = "crates/aster_forge_http", version = "=0.1.0-beta.1", default-features = false }
 # No output through the workspace: only a product selects logging outputs (#295).
-aster_forge_logging = { path = "crates/aster_forge_logging", version = "=0.1.0-alpha.3", default-features = false }
-aster_forge_metrics = { path = "crates/aster_forge_metrics", version = "=0.1.0-alpha.6", default-features = false }
-aster_forge_observability = { path = "crates/aster_forge_observability", version = "=0.1.0-alpha.6", default-features = false }
-aster_forge_runtime = { path = "crates/aster_forge_runtime", version = "=0.1.0-alpha.5" }
-aster_forge_tasks = { path = "crates/aster_forge_tasks", version = "=0.1.0-alpha.5", default-features = false }
-aster_forge_test = { path = "crates/aster_forge_test", version = "=0.1.0-alpha.5" }
-aster_forge_tls = { path = "crates/aster_forge_tls", version = "=0.1.0-alpha.1", default-features = false }
-aster_forge_redis = { path = "crates/aster_forge_redis", version = "=0.1.0-alpha.1", default-features = false }
-aster_forge_utils = { path = "crates/aster_forge_utils", version = "=0.1.0-alpha.4" }
-aster_forge_validation = { path = "crates/aster_forge_validation", version = "=0.1.0-alpha.2" }
-aster_forge_xml = { path = "crates/aster_forge_xml", version = "=0.1.0-alpha.4" }
+aster_forge_logging = { path = "crates/aster_forge_logging", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_metrics = { path = "crates/aster_forge_metrics", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_observability = { path = "crates/aster_forge_observability", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_runtime = { path = "crates/aster_forge_runtime", version = "=0.1.0-beta.1" }
+aster_forge_tasks = { path = "crates/aster_forge_tasks", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_test = { path = "crates/aster_forge_test", version = "=0.1.0-beta.1" }
+aster_forge_tls = { path = "crates/aster_forge_tls", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_redis = { path = "crates/aster_forge_redis", version = "=0.1.0-beta.1", default-features = false }
+aster_forge_utils = { path = "crates/aster_forge_utils", version = "=0.1.0-beta.1" }
+aster_forge_validation = { path = "crates/aster_forge_validation", version = "=0.1.0-beta.1" }
+aster_forge_xml = { path = "crates/aster_forge_xml", version = "=0.1.0-beta.1" }
 libc = { version = "0.2" }
 log = { version = "0.4.35", features = ["std"] }
 proptest = { version = "1.12.0" }
@@ -116,7 +116,7 @@ opentelemetry_sdk = { version = "0.33.1", default-features = false, features = [
 opentelemetry-prometheus = { version = "0.33.1", default-features = false }
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "metrics"] }
 prost = "0.14"
-actix-web = "4.20.0"
+actix-web = "4.21.0"
 axum = "0.8.9"
 aes-gcm = "0.11"
 async-trait = "0.1"
@@ -145,12 +145,12 @@ http-body-util = "0.1"
 httpdate = "1"
 idna = { version = "1.1.0" }
 ipnet = "2.12.3"
-lettre = { version = "0.11.24", default-features = false, features = ["builder", "smtp-transport"] }
+lettre = { version = "0.11.25", default-features = false, features = ["builder", "smtp-transport"] }
 md-5 = "0.11"
 moka = { version = "0.12.16", features = ["future"] }
 parking_lot = "0.13"
 percent-encoding = "2.3"
-pin-project-lite = "0.2.18"
+pin-project-lite = "0.2.19"
 process-wrap = { version = "11.0.0", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
 proc-macro2 = "1"
 proc-macro-crate = "3.5.0"
@@ -159,7 +159,7 @@ quick-xml = { version = "0.42", default-features = false }
 quote = "1"
 openidconnect = { version = "4.1.0", default-features = false }
 rand = { version = "0.10.4", default-features = false, features = ["std", "std_rng", "thread_rng"] }
-redis = { version = "1.8.3", default-features = false, features = ["connection-manager", "tokio-comp", "script"] }
+redis = { version = "1.8.4", default-features = false, features = ["connection-manager", "tokio-comp", "script"] }
 rcgen = "0.14"
 reqwest = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
@@ -175,7 +175,7 @@ sqlx = { version = "0.9.1", default-features = false }
 # `[patch]` it: a patch applies only to this workspace, not to products.
 sea-orm-migration = { version = "2.0.4", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 sha1 = "0.11"
 sha2 = "0.11"
 prometheus = { version = "0.14", default-features = false }
@@ -198,8 +198,8 @@ tracing-log = { version = "0.2", default-features = false, features = ["std", "l
 # No features through the workspace: `aster_forge_logging` builds a `log`-only output without
 # `fmt`, so each crate names the features it uses.
 tracing-subscriber = { version = "0.3", default-features = false }
-tikv-jemalloc-ctl = "0.7"
+tikv-jemalloc-ctl = "0.8"
 utoipa = { version = "6.0.0", features = ["chrono", "repr"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-windows = { version = "0.62.2", default-features = false }
+windows = { version = "0.101.0", default-features = false }

@@ -19,8 +19,6 @@ The TLS backend is chosen at compile time, one per crate: `rustls-aws-lc-rs` (th
 
 Bounded response reads work without the `stream` feature.
 
-These feature boundaries are planned for `0.1.0-alpha.2`, which is not yet published; use the matching release or Git revision.
-
 ## Sharing clients
 
 `HttpClient::clone()` is a cheap shared handle: it reuses the same underlying
@@ -52,9 +50,9 @@ cargo run -p aster_forge_http --example shared_client
 ## Documentation
 
 - [Integration guide and ownership boundaries](https://forge.docs.astercosm.com/crates/aster_forge_http)
-- [Rust API reference](https://docs.rs/aster_forge_http/0.1.0-alpha.2)
+- [Rust API reference](https://docs.rs/aster_forge_http/0.1.0-beta.1)
 
-This is an alpha release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
+This is a beta release; public APIs may change. Product business rules, authorization and user-facing error mapping remain in the consuming application.
 
 ## License
 
