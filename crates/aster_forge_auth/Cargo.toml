@@ -159,8 +159,14 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 # `with_auth_transaction` begins. Never selects a database TLS backend.
 store = ["dep:aster_forge_db", "dep:sea-orm"]
 # The Forge migration sets of the enabled capabilities, for the component that
-# runs the migrations.
-migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
+# runs the migrations, and `migrations::CanonicalColumns`, the one-time rewrite of
+# stored usernames and email addresses that products call from their own migration.
+migrations = [
+    "store",
+    "dep:aster_forge_db_migration",
+    "dep:aster_forge_validation",
+    "dep:sea-orm-migration",
+]
 # Second factors: TOTP and recovery codes in Forge-owned tables (domain
 # `com.astercosm.forge.auth.mfa`, `mfa::migrations()` with `migrations`), and
 # the second-factor attempt budget on the cache's `GcraLimiter`.

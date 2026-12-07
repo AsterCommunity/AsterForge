@@ -7,7 +7,10 @@
 //! permissions, audit events, and error presentation. Refresh sessions are accessed through
 //! `RefreshSessionStore`, so the JWT, password, backoff and credentials code does not depend on
 //! `SeaORM` or a product schema. Feature `store` adds [`AccountId`] stores: the lock-order witness
-//! of auth writes (`AuthTxn`, `with_auth_transaction`) over a `SeaORM` transaction.
+//! of auth writes (`AuthTxn`, `with_auth_transaction`) over a `SeaORM` transaction. Feature
+//! `migrations` adds the Forge migration sets of the enabled capabilities and
+//! [`migrations::CanonicalColumns`], the one-time rewrite of stored usernames and email
+//! addresses to their canonical form that products run from their own migration.
 //!
 //! The default `jwt` feature signs and verifies compact JWTs with Forge HMAC. The runtime
 //! `JwtPolicy` selects HS256, HS384, or HS512. Password, login backoff, and credentials can be
@@ -80,6 +83,9 @@ pub use refresh::{
     RefreshRotationRequest, RefreshSession, RefreshSessionStore, RefreshStoreOutcome,
     RefreshTokenService, classify_refresh,
 };
+
+#[cfg(feature = "migrations")]
+pub mod migrations;
 
 #[cfg(feature = "mfa")]
 pub mod mfa;
