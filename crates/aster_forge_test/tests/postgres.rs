@@ -2,17 +2,11 @@
 //! isolation between suites against a real server.
 #![cfg(feature = "postgres")]
 
-use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
-use sea_orm::{ConnectionTrait, DbBackend, DbErr, ExecResult, Statement};
+mod common;
 
-/// Runs one statement through the prepared-statement protocol, as
-/// `aster_forge_db::ExecuteSql::execute_sql` does. This crate's tests use `SeaORM` directly:
-/// `aster_forge_db` dev-depends on this crate, and a dev-dependency back on it would be a cycle
-/// that a release of both crates cannot publish.
-async fn execute<C: ConnectionTrait>(db: &C, sql: &str) -> Result<ExecResult, DbErr> {
-    db.execute_raw(Statement::from_string(db.get_database_backend(), sql))
-        .await
-}
+use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
+use common::execute;
+use sea_orm::{ConnectionTrait, DbBackend, Statement};
 
 fn unique_database_name(role: &str) -> String {
     // Random, so names never repeat across runs whatever the clock reads.

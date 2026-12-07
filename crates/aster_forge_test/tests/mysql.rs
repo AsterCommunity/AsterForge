@@ -2,20 +2,14 @@
 //! connection-cache tuning against a real server.
 #![cfg(feature = "mysql")]
 
+mod common;
+
 use aster_forge_test::{
     mysql::{MYSQL_TEST_MAX_CONNECTIONS, MYSQL_TEST_TABLE_DEFINITION_CACHE, MysqlTestContainer},
     suite::TestContainerSuite,
 };
-use sea_orm::{ConnectionTrait, Database, DbBackend, DbErr, ExecResult, Statement};
-
-/// Runs one statement through the prepared-statement protocol, as
-/// `aster_forge_db::ExecuteSql::execute_sql` does. This crate's tests use `SeaORM` directly:
-/// `aster_forge_db` dev-depends on this crate, and a dev-dependency back on it would be a cycle
-/// that a release of both crates cannot publish.
-async fn execute<C: ConnectionTrait>(db: &C, sql: &str) -> Result<ExecResult, DbErr> {
-    db.execute_raw(Statement::from_string(db.get_database_backend(), sql))
-        .await
-}
+use common::execute;
+use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
 
 fn unique_database_name(role: &str) -> String {
     // Random, so names never repeat across runs whatever the clock reads.
