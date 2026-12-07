@@ -878,6 +878,32 @@ cutover: stop old instances before the new one migrates. (#139)
   input contains `@`, otherwise a username, and `canonical()` is the one key
   account lookup and login backoff share. (#157)
 
+- **Stored usernames and email addresses made canonical (#378)** —
+  `aster_forge_auth::migrations::CanonicalColumns` (feature `migrations`) is
+  the one-time rewrite a product calls from its own migration before it
+  adopts `CredentialVerifier` and the other byte-exact lookups: without it a
+  stored `Alice` never matches the canonical `alice` (`verify("Alice", ...)`
+  is `Rejected(UnknownAccount)`). `CanonicalColumns::new(table, key)` takes
+  the columns of one product table, `.unique(column, form)` for unique
+  columns and `.column(column, form)` for values that may repeat, with
+  `CanonicalForm::Username(policy)` (`UsernamePolicy::parse`) or
+  `CanonicalForm::Email` (`NormalizedEmail::parse`), never SQL `LOWER()`.
+  `run(manager)` reads every row first and refuses with
+  `CanonicalColumnsError::Refused`, listing every value that does not parse
+  and every canonical value two rows of a unique column share (key, column,
+  stored value, `ValidationErrorKind`), changing nothing; on `MySQL` it then
+  makes every column that is not yet `utf8mb4_0900_bin` byte-exact in one
+  `ALTER TABLE` (keeping length, nullability, comment and indexes; the
+  columns of one `FULLTEXT` index are listed together), and finally rewrites
+  the rows that differ in one transaction that holds writers off. A rerun
+  changes nothing. `Display` and `Debug` hold no stored value; converted to
+  `DbErr` with `?` the full report reaches the operator through
+  `operator_detail()`. The adoption release must stop every old instance
+  first. The tests run it on a table shaped like AsterDrive's `users`
+  (`username`, `email`, `pending_email`, and on `MySQL` its `FULLTEXT` index
+  over `username` and `email`); AsterYggdrasil's adoption replaces its local
+  `m20261209_000001_canonical_usernames` with it.
+
 - **One credential-verification entry point** — `aster_forge_auth`'s new
   `credentials` feature (no JWT needed) adds
   `CredentialVerifier::verify(attempt, lookup)`, the single path for every
