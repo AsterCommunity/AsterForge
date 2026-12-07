@@ -196,8 +196,8 @@ tracing-log = { version = "0.2", default-features = false, features = ["std", "l
 # No features through the workspace: `aster_forge_logging` builds a `log`-only output without
 # `fmt`, so each crate names the features it uses.
 tracing-subscriber = { version = "0.3", default-features = false }
-tikv-jemalloc-ctl = "0.7"
+tikv-jemalloc-ctl = "0.8"
 utoipa = { version = "6.0.0", features = ["chrono", "repr"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-windows = { version = "0.62.2", default-features = false }
+windows = { version = "0.101.0", default-features = false }

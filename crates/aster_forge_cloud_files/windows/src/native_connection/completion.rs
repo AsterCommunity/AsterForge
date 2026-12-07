@@ -312,7 +312,7 @@ pub(super) fn fail_fetch_snapshot(
     let info = snapshot.info();
     let Some((offset, length)) = failure_range(snapshot.required_range(), info.file_size()) else {
         return Err(windows::core::Error::from_hresult(
-            windows::core::HRESULT::from_win32(87),
+            windows::Win32::Foundation::ERROR_INVALID_PARAMETER.into(),
         ));
     };
     execute_fetch_failure(
