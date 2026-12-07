@@ -12,8 +12,6 @@
 //! publish (crates.io needs every versioned dependency, dev ones included, to exist first).
 
 use aster_forge_db::ExecuteSql as _;
-#[path = "forge_migrations/support.rs"]
-mod support;
 
 use aster_forge_db::SchemaGap;
 use aster_forge_db::schema::{ForgeReady, ReverseDns, SchemaCheckError, TableSpec};
@@ -28,12 +26,18 @@ use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
 use aster_forge_runtime::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseDbStore, RuntimeLeaseStore,
 };
+use aster_forge_test::database::TestDatabase;
+use aster_forge_test::suite::TestContainerSuite;
 use sea_orm_migration::async_trait::async_trait;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement,
 };
-use support::TestDatabase;
+
+/// The suite whose shared containers these tests' databases live on.
+fn suite() -> TestContainerSuite {
+    TestContainerSuite::new("aster-forge-runtime-forge-migrations")
+}
 
 /// A product with one migration that relies on the Forge tables existing.
 struct Product;
@@ -540,18 +544,11 @@ async fn run_all(db: &DatabaseConnection, second: &DatabaseConnection) {
 
 #[tokio::test]
 async fn sqlite_forge_migrator() {
-    let directory = aster_forge_test::temp::TestTempDir::new("forge-migrator");
-    let options = support::sqlite_options(&directory, "forge.db");
-    let db = Database::connect(options.clone()).await.expect("sqlite");
-    let second = Database::connect(options).await.expect("sqlite");
-    run_all(&db, &second).await;
-    second.close().await.expect("close");
-    db.close().await.expect("close");
+    run_all_on(TestDatabase::sqlite("forge-migrator")).await;
 }
 
-#[tokio::test]
-async fn postgres_forge_migrator() {
-    let database = TestDatabase::postgres("forge_migrator").await;
+/// Every scenario on `database`, through two pools.
+async fn run_all_on(database: TestDatabase) {
     let db = database.connect().await;
     let second = database.connect().await;
     run_all(&db, &second).await;
@@ -560,11 +557,16 @@ async fn postgres_forge_migrator() {
     database.cleanup().await;
 }
 
+#[tokio::test]
+async fn postgres_forge_migrator() {
+    run_all_on(TestDatabase::postgres(&suite(), "forge_migrator").await).await;
+}
+
 /// A connection whose `search_path` names another schema: both histories and every table land
 /// in that schema, and only that schema verifies.
 #[tokio::test]
 async fn postgres_runs_and_verifies_in_the_configured_schema() {
-    let database = TestDatabase::postgres("forge_schema_path").await;
+    let database = TestDatabase::postgres(&suite(), "forge_schema_path").await;
     let public = database.connect().await;
     public
         .execute_sql("CREATE SCHEMA app")
@@ -610,13 +612,7 @@ async fn postgres_runs_and_verifies_in_the_configured_schema() {
 
 #[tokio::test]
 async fn mysql_forge_migrator() {
-    let database = TestDatabase::mysql("forge_migrator").await;
-    let db = database.connect().await;
-    let second = database.connect().await;
-    run_all(&db, &second).await;
-    second.close().await.expect("close");
-    db.close().await.expect("close");
-    database.cleanup().await;
+    run_all_on(TestDatabase::mysql(&suite(), "forge_migrator").await).await;
 }
 
 /// A product start: open the writer, migrate, attach the reader.
