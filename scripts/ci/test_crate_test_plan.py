@@ -403,15 +403,17 @@ class TestFeatureConfiguration:
         assert self.configs(pkg(features={"default": []})) == ["--no-default-features"]
 
     def test_a_feature_enabling_two_exclusive_members_is_skipped(self):
-        package = pkg(features={"aws": [], "ring": [], "both": ["aws", "ring"], "x": []}, exclusive=[["aws", "ring"]])
+        package = pkg(
+            features={"aws": [], "native": [], "both": ["aws", "native"], "x": []}, exclusive=[["aws", "native"]]
+        )
         assert self.configs(package) == [
             "--no-default-features --features aws",
-            "--no-default-features --features ring",
+            "--no-default-features --features native",
             "--no-default-features --features x",
         ]
 
     def test_full_validation_also_tests_every_compatible_feature(self):
-        package = pkg(features={"default": ["aws"], "aws": [], "ring": [], "x": []}, exclusive=[["aws", "ring"]])
+        package = pkg(features={"default": ["aws"], "aws": [], "native": [], "x": []}, exclusive=[["aws", "native"]])
         assert self.configs(package, full=True)[-1] == "--no-default-features --features aws,default,x"
         # Without exclusive groups the compatible build is --all-features, unless an earlier
         # configuration already enables everything.
@@ -505,7 +507,7 @@ class TestFeatureConfiguration:
             features={
                 "default": ["aws"],
                 "aws": [],
-                "ring": [],
+                "native": [],
                 "pool": [],
                 "cli": [],
                 "mac": [],
@@ -513,9 +515,9 @@ class TestFeatureConfiguration:
                 "containers": ["pool"],
                 "broken": [],
             },
-            exclusive=[["aws", "ring"]],
+            exclusive=[["aws", "native"]],
             sets=[
-                {"name": "pool", "no-default-features": True, "features": ["pool", "ring"], "checks": ["test"]},
+                {"name": "pool", "no-default-features": True, "features": ["pool", "native"], "checks": ["test"]},
                 {"name": "cli", "features": ["cli"]},
                 {"name": "mac", "features": ["mac"], "os": ["macos"], "checks": ["test"]},
                 {"name": "lint", "features": ["lint"], "checks": ["clippy"]},
@@ -526,7 +528,7 @@ class TestFeatureConfiguration:
         everything = pkg(
             "all", features={"default": ["x"], "x": [], "y": []}, sets=[{"name": "all", "all-features": True}]
         )
-        # `ring` is dropped by its exclusive group; macOS-only, Clippy-only, service and
+        # `native` is dropped by its exclusive group; macOS-only, Clippy-only, service and
         # compile-error sets add nothing.
         assert plan.coverage_features([db, everything], ROOT) == ["all/x", "all/y", "db/cli", "db/pool"]
 

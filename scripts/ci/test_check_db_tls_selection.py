@@ -81,7 +81,7 @@ class TestDbTlsSelection:
     def test_a_feature_selecting_the_db_backend_fails(self):
         for value in [
             "aster_forge_db/rustls-aws-lc-rs",
-            "aster_forge_db/rustls-ring",
+            "aster_forge_db/native-tls",
             "aster_forge_db?/native-tls",
             "aster_forge_db_migration/rustls-aws-lc-rs",
         ]:
@@ -181,7 +181,7 @@ class TestDbTlsSelection:
             "redis?/tokio-native-tls-comp",
             "redis/tls-rustls",
             "aster_forge_redis/native-tls",
-            "aster_forge_redis/rustls-ring",
+            "aster_forge_redis/rustls-aws-lc-rs",
         ]:
             self.assert_one_error(
                 errors(pkg("cache", {"redis": ["dep:redis", value]})),
@@ -236,7 +236,7 @@ class TestDbTlsSelection:
     def test_intermediate_crates_never_choose_the_http_backend(self):
         # RFC 0003: a backend feature, a forward of one, or http's default (rustls-aws-lc-rs).
         self.assert_one_error(
-            errors(pkg("metrics", deps=[("aster_forge_http", None, ["blocking", "rustls-ring"], False)])),
+            errors(pkg("metrics", deps=[("aster_forge_http", None, ["blocking", "rustls-aws-lc-rs"], False)])),
             "HTTP TLS",
         )
         self.assert_one_error(
@@ -259,10 +259,10 @@ class TestDbTlsSelection:
             errors(
                 pkg(
                     "aster_forge_http",
-                    {"rustls-ring": ["reqwest/rustls-no-provider", "aster_forge_tls/ring"]},
+                    {"rustls-aws-lc-rs": ["reqwest/rustls", "aster_forge_tls/aws-lc-rs"]},
                     [dep("aster_forge_tls"), dep("reqwest")],
                 ),
-                pkg("aster_forge_tls", {"ring": ["dep:rustls", "rustls/ring"]}, [dep("rustls")], layer="L0"),
+                pkg("aster_forge_tls", {"aws-lc-rs": ["dep:rustls", "rustls/aws_lc_rs"]}, [dep("rustls")], layer="L0"),
             )
             == []
         )

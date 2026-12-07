@@ -5,8 +5,7 @@ Builds an isolated consumer (outside the workspace, so workspace feature unifica
 leak) that enables every Redis feature of aster_forge_cache, aster_forge_events and
 aster_forge_config, and checks, for each choice on aster_forge_redis:
 
-- `rustls-aws-lc-rs` / `rustls-ring`: redis-rs resolves to tokio-rustls-comp only, and rustls to
-  that provider only;
+- `rustls-aws-lc-rs`: redis-rs resolves to tokio-rustls-comp only, and rustls to aws-lc-rs only;
 - `native-tls`: tokio-native-tls-comp only, and no rustls;
 - none: no TLS integration at all;
 - two: the build fails with aster_forge_redis's compile error.
@@ -27,7 +26,6 @@ RUSTLS = "tokio-rustls-comp"
 NATIVE = "tokio-native-tls-comp"
 CHOICES = {
     "rustls-aws-lc-rs": ["rustls-aws-lc-rs"],
-    "rustls-ring": ["rustls-ring"],
     "native-tls": ["native-tls"],
     "none": [],
     "two": ["rustls-aws-lc-rs", "native-tls"],
@@ -86,7 +84,6 @@ def main() -> int:
         path = consumer(Path(directory))
         expected = {
             "rustls-aws-lc-rs": ({RUSTLS}, {"aws_lc_rs"}),
-            "rustls-ring": ({RUSTLS}, {"ring"}),
             "native-tls": ({NATIVE}, None),
             "none": (set(), None),
             "two": ({RUSTLS, NATIVE}, {"aws_lc_rs"}),
@@ -103,14 +100,13 @@ def main() -> int:
                     f"{choice}: rustls resolves {sorted(providers)}, expected {sorted(provider)}"
                 )
             print(f"PASS redis TLS resolves to {sorted(got) or 'none'} with aster_forge_redis/{choice}", flush=True)
-        for choice in ("rustls-ring", "native-tls", "none"):
+        for choice in ("rustls-aws-lc-rs", "native-tls", "none"):
             result = cargo(path, "check", "--features", choice)
             assert result.returncode == 0, result.stderr
             print(f"PASS consumer builds with aster_forge_redis/{choice}", flush=True)
         result = cargo(path, "check", "--features", "two")
         assert (
-            result.returncode
-            and "aster_forge_redis: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls`" in result.stderr
+            result.returncode and "aster_forge_redis: features `rustls-aws-lc-rs` and `native-tls`" in result.stderr
         ), result.stderr
         print("PASS two backends fail with aster_forge_redis's compile error", flush=True)
     return 0
