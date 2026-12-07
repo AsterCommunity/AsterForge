@@ -9,6 +9,14 @@ use super::*;
 pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
     let database = TestDatabase::new(backend).await;
     let store = migrated(&database).await;
+    let released_marker = async || {
+        store
+            .store
+            .find(LEASE)
+            .await
+            .expect("find")
+            .map(|row| row.is_released())
+    };
     let find = async || {
         store
             .store
@@ -34,6 +42,7 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
     let acquired = stored_lease(&database.db).await;
     assert_eq!(find().await.as_ref(), Some(&acquired));
     assert_eq!(acquired.created_at, given);
+    assert_eq!(released_marker().await, Some(false));
 
     let renewed_at = given + chrono::Duration::seconds(10);
     assert!(
@@ -54,6 +63,11 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
     let expired_at = renewed.expires_at;
     assert_eq!(holder_at(&database.db, LEASE, expired_at).await, None);
     assert_eq!(find().await.as_ref(), Some(&renewed));
+    assert_eq!(
+        released_marker().await,
+        Some(false),
+        "expired is not released"
+    );
 
     // A takeover updates the row in place: created_at stays, the owner and generation move.
     assert_eq!(
@@ -74,6 +88,8 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
     let released = find().await.expect("the released row");
     assert_eq!(released, stored_lease(&database.db).await);
     assert_eq!(released.expires_at, DateTime::UNIX_EPOCH);
+    assert_eq!(released_marker().await, Some(true), "the release marker");
+    assert_eq!(holder_at(&database.db, LEASE, expired_at).await, None);
 
     assert_eq!(
         store.store.find("forge.lease.other").await.expect("find"),

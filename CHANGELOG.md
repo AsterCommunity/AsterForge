@@ -82,8 +82,8 @@ cutover: stop old instances before the new one migrates. (#139)
     claim and finish times, so a test sees whether a runtime ran the task.
   - `RuntimeLeaseDbStore::find(lease_id)` (`aster_forge_runtime`) returns a
     `RuntimeLeaseSnapshot`: the stored owner, generation and expiry (expired or released
-    included, unlike `current_holder`), `last_renewed_at`, `created_at` (kept by a
-    takeover) and `updated_at`.
+    included, unlike `current_holder`; `is_released()` reads the release marker),
+    `last_renewed_at`, `created_at` (kept by a takeover) and `updated_at`.
   - `SystemConfigStore::delete_any(key)` deletes any row, a system row included,
     to simulate a row lost outside the product (`delete_custom_in` keeps
     refusing system rows); `KeyNotFound` when no row has the key.

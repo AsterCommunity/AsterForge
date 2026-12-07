@@ -26,6 +26,15 @@ pub struct RuntimeLeaseSnapshot {
     pub updated_at: DateTime<Utc>,
 }
 
+impl RuntimeLeaseSnapshot {
+    /// Whether the lease was released: a release keeps the row and sets its expiry to the Unix
+    /// epoch, the marker this reads.
+    #[must_use]
+    pub fn is_released(&self) -> bool {
+        self.owner.expires_at == DateTime::<Utc>::UNIX_EPOCH
+    }
+}
+
 /// Test support (feature `test-support`): enable the feature in `[dev-dependencies]` only.
 impl RuntimeLeaseDbStore {
     /// The row of `lease_id` as stored, or `None` when the lease was never acquired. Unlike
