@@ -43,7 +43,7 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 | `secret-envelope` | 现有 v1 AES-256-GCM/HKDF-SHA256 envelope 与绑定用途的 `SecretSealer`；同时启用 `master-key` |
 
 未启用的算法模块和 API 不参与编译，算法及持久化格式不改变。`aster_forge_auth/password` 只领取 `password`；external-auth 的 state/token 摘要只领取 `sha256`。
-这是 alpha.1 之后的 feature 收紧；旧消费者须显式补齐 feature，不能依赖 workspace 里其他成员的 feature 合并。HTTP 的 rustls/AWS-LC/ring 是 TLS provider 选择，与这里的算法能力选择分别配置。
+这是 alpha.1 之后的 feature 收紧；旧消费者须显式补齐 feature，不能依赖 workspace 里其他成员的 feature 合并。HTTP 的 rustls/AWS-LC 是 TLS provider 选择，与这里的算法能力选择分别配置。
 
 ## 密码哈希
 

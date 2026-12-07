@@ -16,11 +16,7 @@ pub struct HttpClientBuilder {
     idle_timeout: Duration,
     idle_per_host: usize,
     proxy: ProxyPolicy,
-    #[cfg(any(
-        feature = "rustls-aws-lc-rs",
-        feature = "rustls-ring",
-        feature = "native-tls"
-    ))]
+    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
     roots: Vec<reqwest::Certificate>,
     pinned: Vec<(String, Vec<SocketAddr>)>,
     observer: Option<Arc<dyn HttpObserver>>,
@@ -41,11 +37,7 @@ impl Default for HttpClientBuilder {
             idle_timeout: Duration::from_secs(90),
             idle_per_host: 8,
             proxy: ProxyPolicy::System,
-            #[cfg(any(
-                feature = "rustls-aws-lc-rs",
-                feature = "rustls-ring",
-                feature = "native-tls"
-            ))]
+            #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
             roots: Vec::new(),
             pinned: Vec::new(),
             observer: None,
@@ -157,11 +149,7 @@ impl HttpClientBuilder {
         self
     }
     /// Extend server trust roots while retaining certificate and hostname verification.
-    #[cfg(any(
-        feature = "rustls-aws-lc-rs",
-        feature = "rustls-ring",
-        feature = "native-tls"
-    ))]
+    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
     pub fn add_root_certificate(mut self, value: reqwest::Certificate) -> Self {
         self.roots.push(value);
         self
@@ -207,9 +195,7 @@ impl HttpClientBuilder {
         }
         // The crate's one compiled backend, named explicitly, so reqwest's own default never
         // applies (a dependency unifying another reqwest TLS feature cannot switch it).
-        #[cfg(feature = "rustls-ring")]
-        derive_rustls_default();
-        #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+        #[cfg(feature = "rustls-aws-lc-rs")]
         {
             builder = builder.tls_backend_rustls();
         }
@@ -217,11 +203,7 @@ impl HttpClientBuilder {
         {
             builder = builder.tls_backend_native();
         }
-        #[cfg(any(
-            feature = "rustls-aws-lc-rs",
-            feature = "rustls-ring",
-            feature = "native-tls"
-        ))]
+        #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
         for certificate in self.roots {
             builder = builder.add_root_certificate(certificate);
         }
@@ -262,9 +244,7 @@ impl HttpClientBuilder {
         }
         // The crate's one compiled backend, named explicitly, so reqwest's own default never
         // applies (a dependency unifying another reqwest TLS feature cannot switch it).
-        #[cfg(feature = "rustls-ring")]
-        derive_rustls_default();
-        #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+        #[cfg(feature = "rustls-aws-lc-rs")]
         {
             builder = builder.tls_backend_rustls();
         }
@@ -272,11 +252,7 @@ impl HttpClientBuilder {
         {
             builder = builder.tls_backend_native();
         }
-        #[cfg(any(
-            feature = "rustls-aws-lc-rs",
-            feature = "rustls-ring",
-            feature = "native-tls"
-        ))]
+        #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
         for certificate in self.roots {
             builder = builder.add_root_certificate(certificate);
         }
@@ -285,25 +261,6 @@ impl HttpClientBuilder {
         }
         builder.build().map_err(HttpClientBuildError::Transport)
     }
-}
-
-/// Lets rustls derive its process default provider from its features, before reqwest needs it.
-///
-/// reqwest's provider-less rustls (`rustls-no-provider`, our `rustls-ring`) reads only an
-/// *installed* default (reqwest-0.13.5 `src/async_impl/client.rs:721`,
-/// `CryptoProvider::get_default`) and panics without one (`:2499`); it never derives one from
-/// rustls's features. `rustls::ClientConfig::builder()` runs rustls's own feature-derived
-/// initialization, the path redis-rs takes: with ring the only provider compiled into rustls, this
-/// chooses nothing, and a provider the application installed first stays. Under
-/// `rustls-aws-lc-rs` reqwest uses aws-lc-rs without a default.
-///
-/// FIXME(TLS): bypasses reqwest's missing ring feature (`rustls-no-provider` reads only an
-/// installed default, reqwest-0.13.5 `src/async_impl/client.rs:721`, panics at `:2499`) by
-/// triggering rustls's feature-derived default; remove when reqwest offers a ring provider feature
-/// or derives the default itself (tracked in #249).
-#[cfg(feature = "rustls-ring")]
-fn derive_rustls_default() {
-    drop(rustls::ClientConfig::builder());
 }
 
 #[cfg(test)]

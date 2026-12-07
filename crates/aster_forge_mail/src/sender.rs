@@ -14,11 +14,7 @@ use async_trait::async_trait;
 use lettre::message::{Mailbox, MultiPart, SinglePart, header::ContentType};
 use lettre::transport::smtp::AsyncSmtpTransportBuilder;
 use lettre::transport::smtp::authentication::Credentials;
-#[cfg(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 use lettre::transport::smtp::client::{Tls, TlsParameters, TlsParametersBuilder};
 use lettre::{Address, AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use tokio::time::timeout;
@@ -350,11 +346,7 @@ fn build_transport(
 }
 
 /// Implicit TLS on port 465, STARTTLS (required, never optional) on any other port.
-#[cfg(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 fn with_tls(
     transport: AsyncSmtpTransportBuilder,
     settings: &MailRuntimeSettings,
@@ -369,11 +361,7 @@ fn with_tls(
 }
 
 /// Settings that require TLS in a build without a backend fail before any connection.
-#[cfg(not(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-)))]
+#[cfg(not(any(feature = "rustls-aws-lc-rs", feature = "native-tls")))]
 fn with_tls(
     _transport: AsyncSmtpTransportBuilder,
     _settings: &MailRuntimeSettings,
@@ -388,23 +376,18 @@ fn with_tls(
 /// hostname verification on, and under rustls the webpki root store by name, the store lettre's
 /// `rustls-tls` used before (#166). Naming it needs lettre's `webpki-roots`, and another crate's
 /// lettre root feature (`rustls-native-certs`) can't switch it.
-#[cfg(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 fn tls_parameters_builder(host: &str) -> TlsParametersBuilder {
     let builder = TlsParameters::builder(host.to_owned());
-    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+    #[cfg(feature = "rustls-aws-lc-rs")]
     let builder =
         builder.certificate_store(lettre::transport::smtp::client::CertificateStore::WebpkiRoots);
     builder
 }
 
 /// The crate's one compiled backend, named explicitly. lettre's rustls uses the provider its
-/// feature selected (`aws-lc-rs` or `ring`), or an application-installed default; Forge
-/// installs none.
-#[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+/// feature selected (`aws-lc-rs`), or an application-installed default; Forge installs none.
+#[cfg(feature = "rustls-aws-lc-rs")]
 fn tls_parameters(host: &str) -> Result<TlsParameters, lettre::transport::smtp::Error> {
     tls_parameters_builder(host).build_rustls()
 }
@@ -453,13 +436,9 @@ mod tests {
     mod security_regressions;
     mod send_timeout;
     mod smtp_failures;
-    #[cfg(any(
-        feature = "rustls-aws-lc-rs",
-        feature = "rustls-ring",
-        feature = "native-tls"
-    ))]
+    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
     mod starttls_injection;
-    #[cfg(any(feature = "rustls-aws-lc-rs", feature = "rustls-ring"))]
+    #[cfg(feature = "rustls-aws-lc-rs")]
     mod tls_handshake;
     use super::{
         MailDeliveryError, MailSendTimeout, MemoryMailSender, SmtpMailSender, send_rendered_with,

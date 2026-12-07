@@ -5,11 +5,7 @@ use super::require_tls;
 #[test]
 fn require_tls_reflects_the_compiled_backend() {
     let result = require_tls("an https:// endpoint");
-    if cfg!(any(
-        feature = "rustls-aws-lc-rs",
-        feature = "rustls-ring",
-        feature = "native-tls"
-    )) {
+    if cfg!(any(feature = "rustls-aws-lc-rs", feature = "native-tls")) {
         assert_eq!(result, Ok(()));
     } else {
         let error = result.expect_err("no TLS backend");

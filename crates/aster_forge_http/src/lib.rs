@@ -12,15 +12,11 @@
 )]
 
 // One TLS backend per crate (#166): reqwest would otherwise pick between two silently.
-#[cfg(any(
-    all(feature = "rustls-aws-lc-rs", feature = "rustls-ring"),
-    all(feature = "rustls-aws-lc-rs", feature = "native-tls"),
-    all(feature = "rustls-ring", feature = "native-tls"),
-))]
+#[cfg(all(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 compile_error!(
-    "aster_forge_http: features `rustls-aws-lc-rs`, `rustls-ring` and `native-tls` choose this \
-     crate's TLS backend and are mutually exclusive; enable exactly one (or none), and find the \
-     edge that enabled another with `cargo tree -e features -i aster_forge_http`"
+    "aster_forge_http: features `rustls-aws-lc-rs` and `native-tls` choose this crate's TLS \
+     backend and are mutually exclusive; enable exactly one (or none), and find the edge that \
+     enabled the other with `cargo tree -e features -i aster_forge_http`"
 );
 
 mod builder;

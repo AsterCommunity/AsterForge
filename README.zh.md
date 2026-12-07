@@ -56,7 +56,7 @@ crate 名统一使用 `aster_forge_` 前缀，与 crates.io 上的名字一致�
 | [`aster_forge_db`](https://forge.docs.astercosm.com/crates/aster_forge_db/) | 连接、事务、行锁与锁见证、store 时钟、分页、`ForgeStore` 与 `ForgeReady`；不拥有表 |
 | [`aster_forge_db_migration`](https://forge.docs.astercosm.com/crates/aster_forge_db_migration/) | 带独立历史表的迁移执行器、迁移锁、DDL 与导入 helper；不拥有表 |
 | [`aster_forge_logging`](https://forge.docs.astercosm.com/crates/aster_forge_logging/) | 日志门面、`LoggingConfig` 与输出；所有 Forge crate 都通过它记日志 |
-| [`aster_forge_tls`](https://forge.docs.astercosm.com/crates/aster_forge_tls/) | 产品级唯一的 rustls 加密实现（aws-lc-rs 或 ring）与共享的 `TlsNotCompiled` 错误 |
+| [`aster_forge_tls`](https://forge.docs.astercosm.com/crates/aster_forge_tls/) | 产品级唯一的 rustls 加密实现（aws-lc-rs）与共享的 `TlsNotCompiled` 错误 |
 | [`aster_forge_http`](https://forge.docs.astercosm.com/crates/aster_forge_http/) | 出站 HTTP 客户端机制 |
 | [`aster_forge_redis`](https://forge.docs.astercosm.com/crates/aster_forge_redis/) | Redis 客户端构造；唯一选择 Redis TLS 的 crate |
 | [`aster_forge_crypto`](https://forge.docs.astercosm.com/crates/aster_forge_crypto/) | 密码哈希、摘要、HMAC 与密钥信封 |
@@ -113,7 +113,7 @@ crate 名统一使用 `aster_forge_` 前缀，与 crates.io 上的名字一致�
 从 crates.io 依赖你用到的 crate。有两项选择**由产品做一次**，做在拥有它们的 crate 上（[RFC 0003](https://forge.docs.astercosm.com/rfcs/0003-tls-backends-and-crypto-provider/)）：
 
 - **数据库后端**（`sqlite`、`postgres`、`mysql`）和**数据库 TLS 后端**是 `aster_forge_db_migration` 的 feature，由它转发给 `aster_forge_db`。不跑迁移的产品在 `aster_forge_db` 上选。两个 crate 默认都启用全部三个后端和 `rustls-aws-lc-rs`。
-- **HTTP、邮件和 Redis 的 TLS** 是 `aster_forge_http`、`aster_forge_mail`、`aster_forge_redis` 各自的 feature：`rustls-aws-lc-rs`（默认）、`rustls-ring`、`native-tls` 三选一。同一次构建里所有用 rustls 的地方必须是同一个加密实现，出现第二个会编译失败。
+- **HTTP、邮件和 Redis 的 TLS** 是 `aster_forge_http`、`aster_forge_mail`、`aster_forge_redis` 各自的 feature：`rustls-aws-lc-rs`（默认）、`native-tls` 二选一。整个产品的 rustls 加密实现都是 aws-lc-rs，任何依赖给 rustls 打开第二个都会编译失败。不支持 ring（rustls 0.23.48 已弃用它的 ring provider）。
 
 其他 Forge crate 从不选择后端。领域 crate 的表随 `store` feature 提供，`migrations` 再加上它的迁移条目。
 

@@ -1242,6 +1242,25 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Forge drops rustls's ring provider: aws-lc-rs is the only one (breaking, RFC 0003 amendment
+  2026-12-08)** — rustls 0.23.48 deprecated its ring provider for lacking post-quantum key
+  exchange ([rustls#3487](https://github.com/rustls/rustls/pull/3487)), and rustls main, the 0.24
+  line, removed it ([rustls#3499](https://github.com/rustls/rustls/pull/3499)). Removed features:
+  - `aster_forge_http`: `rustls-ring` (and its `rustls::ClientConfig::builder()` call before
+    building a client, which existed only for reqwest's provider-less rustls);
+  - `aster_forge_mail`: `rustls-ring`;
+  - `aster_forge_db` and `aster_forge_db_migration`: `rustls-ring`;
+  - `aster_forge_redis`: `rustls-ring`;
+  - `aster_forge_tls`: `ring` (and the two-provider `compile_error!`; the compile-time probe that
+    fails a build in which any dependency enables rustls's ring stays).
+
+  Each driver crate now chooses at most one of `rustls-aws-lc-rs` (the default) or `native-tls`;
+  `TlsNotCompiled` names those two. **Migration:** use `rustls-aws-lc-rs`, the default (or
+  `native-tls` where aws-lc-rs cannot be built). The dev-dependencies `testcontainers` and `rcgen`
+  use aws-lc-rs too, so no Forge build reaches ring. rustls 0.24 requires an explicit
+  `CryptoProvider`, so the feature-derived process default (RFC 0003 rule 5) is revisited when
+  Forge moves to it.
+
 - **Dependencies upgraded for beta.1.** Compatible upgrades (actix-web 4.21.0, lettre 0.11.25,
   redis 1.8.4, serde_json 1.0.157, pin-project-lite 0.2.19, plus a lock refresh) and two
   incompatible ones:

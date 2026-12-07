@@ -43,11 +43,7 @@ fn urls_that_require_tls_are_recognized() {
 #[test]
 fn a_url_requiring_tls_needs_a_backend() {
     let result = super::require_tls_backend("postgres://db.example/app?sslmode=require");
-    if cfg!(any(
-        feature = "rustls-aws-lc-rs",
-        feature = "rustls-ring",
-        feature = "native-tls"
-    )) {
+    if cfg!(any(feature = "rustls-aws-lc-rs", feature = "native-tls")) {
         assert!(result.is_ok());
     } else {
         let error = result.expect_err("no TLS backend");

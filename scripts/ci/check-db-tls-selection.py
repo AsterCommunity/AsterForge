@@ -4,15 +4,14 @@ and the rustls provider.
 
 RFC 0003: driver crates (http, mail, db, redis) choose their backend at compile time; intermediate
 crates never do, and depend on driver crates with `default-features = false` (a driver crate's
-default selects `rustls-aws-lc-rs`). The rustls crypto provider (`aster_forge_tls/aws-lc-rs` or
-`/ring`, or `rustls/aws_lc_rs` or `/ring`) is selected only by driver crates and aster_forge_tls.
+default selects `rustls-aws-lc-rs`). The rustls crypto provider (`aster_forge_tls/aws-lc-rs`, or
+a provider feature of `rustls` itself) is selected only by driver crates and aster_forge_tls.
 
 
 RFC 0001 (open question 1, extended by #166): a product picks each TLS backend once, on its owner
 crate, and Cargo's feature unification carries the choice to the driver:
 
-- the database runtime and TLS backend on `aster_forge_db` (`rustls-aws-lc-rs`, `rustls-ring` or
-  `native-tls`), which `aster_forge_db_migration` forwards; the driver is sqlx (directly for
+- the database runtime and TLS backend on `aster_forge_db` (`rustls-aws-lc-rs` or `native-tls`), which `aster_forge_db_migration` forwards; the driver is sqlx (directly for
   rustls, through sea-orm and sea-orm-migration otherwise);
 - the Redis TLS backend on `aster_forge_redis` (same features); the driver is redis-rs;
 - the database backends (#293, RFC 0003 "Database backends") on `aster_forge_db_migration` when a
@@ -93,7 +92,7 @@ class Family(NamedTuple):
 
 
 # RFC 0003: a driver crate's backend features (its default selects `rustls-aws-lc-rs`).
-DRIVER_TLS_FEATURES = frozenset({"rustls-aws-lc-rs", "rustls-ring", "native-tls", "native-tls-vendored", "default"})
+DRIVER_TLS_FEATURES = frozenset({"rustls-aws-lc-rs", "native-tls", "native-tls-vendored", "default"})
 # The crates that choose a TLS backend (RFC 0003): only they may select the rustls provider.
 DRIVER_CRATES = frozenset({"aster_forge_http", "aster_forge_mail", "aster_forge_db", "aster_forge_redis"})
 
@@ -158,7 +157,8 @@ FAMILIES = (
         driver_defaults=frozenset({"reqwest"}),
     ),
     # The product-wide rustls crypto provider: driver crates select it through aster_forge_tls,
-    # which alone puts it into rustls.
+    # which alone puts it into rustls. `ring` stays listed so that any crate enabling rustls's ring
+    # provider, which Forge does not support (RFC 0003), is flagged.
     Family(
         "rustls provider",
         DRIVER_CRATES | {"aster_forge_tls"},

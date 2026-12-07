@@ -655,11 +655,8 @@ fn url_requires_tls(database_url: &str) -> bool {
 /// A URL that requires TLS fails before any connection in a build without a TLS backend, naming
 /// the feature to enable (RFC 0003 rule 4), instead of a driver error on every retry.
 fn require_tls_backend(database_url: &str) -> Result<()> {
-    if cfg!(any(
-        feature = "rustls-aws-lc-rs",
-        feature = "rustls-ring",
-        feature = "native-tls"
-    )) || !url_requires_tls(database_url)
+    if cfg!(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))
+        || !url_requires_tls(database_url)
     {
         return Ok(());
     }

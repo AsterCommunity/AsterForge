@@ -9,7 +9,7 @@ title: "RFC 0003: TLS backends and the rustls crypto provider"
 | Date | 2026-12-03 |
 | Tracking issue | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
 | Related | RFC 0001 (#178), RFC 0002 (#195), #166, #163, #215, #218, #293 |
-| Revision | 2026-12-03: rule 5 corrected, because reqwest under `rustls-ring` relies on the process default as well as redis; both now install it through `aster_forge_tls::install_default_provider()`; same day: rule 5 changed to features alone, with Forge checking at compile time that rustls has exactly one provider compiled in; nothing is installed at runtime. On 2026-12-04, #269 moved JWT to Forge HMAC; 2026-12-06: new section [Database backends](#database-backends-293) (#293): `sqlite`, `postgres` and `mysql` are selected once, on `aster_forge_db_migration` or `aster_forge_db`, the same way as the TLS backend |
+| Revision | 2026-12-03: rule 5 corrected, because reqwest under `rustls-ring` relies on the process default as well as redis; both now install it through `aster_forge_tls::install_default_provider()`; same day: rule 5 changed to features alone, with Forge checking at compile time that rustls has exactly one provider compiled in; nothing is installed at runtime. On 2026-12-04, #269 moved JWT to Forge HMAC; 2026-12-06: new section [Database backends](#database-backends-293) (#293): `sqlite`, `postgres` and `mysql` are selected once, on `aster_forge_db_migration` or `aster_forge_db`, the same way as the TLS backend; 2026-12-08: ring support removed, see [Amendment: ring removed](#amendment-2026-12-08-ring-removed) |
 
 ## Summary
 
@@ -18,6 +18,16 @@ A Forge crate that wraps a TLS library is a **driver crate**: `aster_forge_http`
 The rustls **crypto provider** (aws-lc-rs or ring) must be the same across the whole product. A new L0 crate, `aster_forge_tls`, makes the providers mutually exclusive at compile time. **aws-lc-rs is the default, and it is what AsterCommunity products use.** ring stays supported for compatibility, for other projects that depend on Forge.
 
 Intermediate crates (external_auth, metrics, cache, events, config, audit and others) never choose TLS for the product. Only the product chooses.
+
+## Amendment (2026-12-08): ring removed
+
+Forge no longer supports rustls's ring crypto provider. **aws-lc-rs is the only rustls provider**, and each driver crate chooses at most one of `rustls-aws-lc-rs` (the default) or `native-tls`.
+
+- **Why.** rustls 0.23.48 deprecated its ring provider for lacking post-quantum key exchange ([rustls#3487](https://github.com/rustls/rustls/pull/3487), merged 2026-12-03: `crypto::ring::default_provider` is `#[deprecated]`, "no support for post-quantum algorithms"), and rustls main, the 0.24 line, dropped it ([rustls#3499](https://github.com/rustls/rustls/pull/3499), merged 2026-12-07); its maintainers will not maintain it any more. Forge's ring test sets ran Clippy with `-D warnings` and failed on the deprecation.
+- **Removed features.** `rustls-ring` on `aster_forge_http`, `aster_forge_mail`, `aster_forge_db`, `aster_forge_db_migration` and `aster_forge_redis`; `ring` on `aster_forge_tls`. No alias remains (pre-1.0). Migration: use `rustls-aws-lc-rs`, the default; a build environment that cannot build aws-lc-rs uses `native-tls`.
+- **What this supersedes in the body.** Rule 1's feature column has two features, not three. Rule 2's `aster_forge_tls` has only `aws-lc-rs`, so its two-provider `compile_error!` is gone, and "ring remains as a compatibility option" (and the rejected alternative "aws-lc-rs only") no longer hold. In rule 5 the compile-time probe stays and now checks only that no dependency enabled rustls's ring provider; the reqwest `rustls-no-provider` caveat and `aster_forge_http`'s `ClientConfig::builder()` call are gone with `rustls-ring`, and the probe's module name is pinned by the `mixed-provider-consumers` test set. The ring test sets (`tls-rustls-ring`, `provider-ring`, `providers-both-rejected`) are removed.
+- **Test builds.** The dev-dependencies `testcontainers` and `rcgen` use their aws-lc-rs features, so no Forge build reaches ring: `cargo tree --workspace --all-features -e normal,build,dev --target all -i ring` is empty.
+- **Next.** rustls 0.24 requires an explicit `CryptoProvider` when building a `ClientConfig` or `ServerConfig`, so rule 5's feature-derived process default needs revisiting when Forge moves to rustls 0.24. That is out of scope for this amendment.
 
 ## Background
 

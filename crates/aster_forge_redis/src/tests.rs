@@ -8,11 +8,7 @@ fn url(value: &str) -> RedisEndpoint {
 fn tls_is_compiled_exactly_with_a_backend_feature() {
     assert_eq!(
         TLS_COMPILED,
-        cfg!(any(
-            feature = "rustls-aws-lc-rs",
-            feature = "rustls-ring",
-            feature = "native-tls"
-        ))
+        cfg!(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))
     );
 }
 
@@ -39,11 +35,7 @@ fn plaintext_endpoints_build_with_or_without_a_tls_backend() {
     client(&password_only).expect("password only");
 }
 
-#[cfg(not(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-)))]
+#[cfg(not(any(feature = "rustls-aws-lc-rs", feature = "native-tls")))]
 #[test]
 fn a_tls_endpoint_without_a_backend_is_the_shared_error_naming_the_features() {
     use std::error::Error as _;
@@ -72,12 +64,7 @@ fn a_tls_endpoint_without_a_backend_is_the_shared_error_naming_the_features() {
             "the Redis endpoint requires TLS, which this build lacks"
         );
         let source = error.source().expect("the shared error").to_string();
-        for needle in [
-            "`rustls-aws-lc-rs`",
-            "`rustls-ring`",
-            "`native-tls`",
-            "aster_forge_redis",
-        ] {
+        for needle in ["`rustls-aws-lc-rs`", "`native-tls`", "aster_forge_redis"] {
             assert!(source.contains(needle), "{source}");
         }
     }
@@ -91,11 +78,7 @@ fn a_tls_endpoint_without_a_backend_is_the_shared_error_naming_the_features() {
     assert!(!format!("{error} {error:?}").contains("secret"));
 }
 
-#[cfg(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 #[test]
 fn a_tls_endpoint_builds_with_a_backend() {
     client(&url("rediss://cache.example:6380")).expect("rediss");

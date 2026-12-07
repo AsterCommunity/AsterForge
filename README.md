@@ -56,7 +56,7 @@ Crate names use the `aster_forge_` prefix and match their crates.io names. They 
 | [`aster_forge_db`](https://forge.docs.astercosm.com/crates/aster_forge_db/) | Connections, transactions, row locks and lock witnesses, store clocks, pagination, `ForgeStore` and `ForgeReady`; owns no tables |
 | [`aster_forge_db_migration`](https://forge.docs.astercosm.com/crates/aster_forge_db_migration/) | Migration runner with its own history table, migration lock, DDL and import helpers; owns no tables |
 | [`aster_forge_logging`](https://forge.docs.astercosm.com/crates/aster_forge_logging/) | Logging facade, `LoggingConfig` and outputs; every Forge crate logs through it |
-| [`aster_forge_tls`](https://forge.docs.astercosm.com/crates/aster_forge_tls/) | The product-wide rustls crypto provider (aws-lc-rs or ring) and the shared `TlsNotCompiled` error |
+| [`aster_forge_tls`](https://forge.docs.astercosm.com/crates/aster_forge_tls/) | The product-wide rustls crypto provider (aws-lc-rs) and the shared `TlsNotCompiled` error |
 | [`aster_forge_http`](https://forge.docs.astercosm.com/crates/aster_forge_http/) | Outbound HTTP client mechanics |
 | [`aster_forge_redis`](https://forge.docs.astercosm.com/crates/aster_forge_redis/) | Redis client construction; the only crate that selects Redis TLS |
 | [`aster_forge_crypto`](https://forge.docs.astercosm.com/crates/aster_forge_crypto/) | Password hashing, digests, HMAC and secret envelopes |
@@ -113,7 +113,7 @@ Crate names use the `aster_forge_` prefix and match their crates.io names. They 
 Depend on the crates you use from crates.io. Two choices are made **once, by the product**, on the crates that own them ([RFC 0003](https://forge.docs.astercosm.com/en/rfcs/0003-tls-backends-and-crypto-provider/)):
 
 - **Database backends** (`sqlite`, `postgres`, `mysql`) and the **database TLS backend** are features of `aster_forge_db_migration`, which forwards them to `aster_forge_db`. A product without migrations selects them on `aster_forge_db`. Both crates enable all three backends and `rustls-aws-lc-rs` by default.
-- **TLS for HTTP, mail and Redis** is a feature of `aster_forge_http`, `aster_forge_mail` and `aster_forge_redis`: exactly one of `rustls-aws-lc-rs` (the default), `rustls-ring` or `native-tls`. All rustls users in a build must agree on one crypto provider; a second one fails to compile.
+- **TLS for HTTP, mail and Redis** is a feature of `aster_forge_http`, `aster_forge_mail` and `aster_forge_redis`: one of `rustls-aws-lc-rs` (the default) or `native-tls`. The rustls crypto provider is aws-lc-rs across the product; a second one, enabled on rustls by any dependency, fails to compile. ring is not supported (rustls deprecated its ring provider in 0.23.48).
 
 Other Forge crates never select a backend. A domain crate's tables come with its `store` feature, and `migrations` adds its migration entries.
 

@@ -9,7 +9,7 @@ title: "RFC 0003：TLS 后端与 rustls 加密实现"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#248](https://github.com/AsterCommunity/AsterForge/issues/248) |
 | 相关 | RFC 0001（#178）、RFC 0002（#195）、#166、#163、#215、#218、#293 |
-| 修订 | 2026-12-03：规则 5 更正，依赖进程默认值的不只 redis，还有 `rustls-ring` 下的 reqwest；改为由 `aster_forge_tls::install_default_provider()` 统一安装；同日：规则 5 改为只由 feature 决定，Forge 在编译期检查 rustls中只编进一个加密实现，运行时不安装任何东西；2026-12-04：#269 将 JWT 迁移到 Forge HMAC；2026-12-06：新增「数据库后端」一节（#293）：`sqlite`、`postgres`、`mysql` 和 TLS 后端一样只选一次，选在 `aster_forge_db_migration` 或 `aster_forge_db` 上 |
+| 修订 | 2026-12-03：规则 5 更正，依赖进程默认值的不只 redis，还有 `rustls-ring` 下的 reqwest；改为由 `aster_forge_tls::install_default_provider()` 统一安装；同日：规则 5 改为只由 feature 决定，Forge 在编译期检查 rustls中只编进一个加密实现，运行时不安装任何东西；2026-12-04：#269 将 JWT 迁移到 Forge HMAC；2026-12-06：新增「数据库后端」一节（#293）：`sqlite`、`postgres`、`mysql` 和 TLS 后端一样只选一次，选在 `aster_forge_db_migration` 或 `aster_forge_db` 上；2026-12-08：移除 ring 支持，见「修订（2026-12-08）：移除 ring」一节 |
 
 ## 摘要
 
@@ -18,6 +18,16 @@ Forge 中凡是包装了 TLS 库的 crate，我们称为**驱动 crate**，包�
 rustls 的**加密实现**（aws-lc-rs 或 ring）在整个产品内必须统一，由一个新的 L0 crate `aster_forge_tls` 在编译期保证互斥。**默认、也是 AsterCommunity 产品使用的加密实现是 aws-lc-rs**；ring 只作为兼容选项保留，留给其他依赖 Forge 的项目。
 
 中间 crate（external_auth、metrics、cache、events、config、audit 等）一律不替产品选 TLS，只有产品能选。
+
+## 修订（2026-12-08）：移除 ring
+
+Forge 不再支持 rustls 的 ring 加密实现。**aws-lc-rs 是唯一的 rustls 加密实现**，每个驱动 crate 在 `rustls-aws-lc-rs`（默认）和 `native-tls` 中最多选一个。
+
+- **原因。** rustls 0.23.48 因 ring 不支持后量子密钥交换弃用了它的 ring provider（[rustls#3487](https://github.com/rustls/rustls/pull/3487)，2026-12-03 合并：`crypto::ring::default_provider` 标为 `#[deprecated]`，"no support for post-quantum algorithms"），rustls main（0.24 线）已删除它（[rustls#3499](https://github.com/rustls/rustls/pull/3499)，2026-12-07 合并），维护者表示不再维护。Forge 的 ring 测试集用 `-D warnings` 跑 Clippy，因这个弃用而失败。
+- **移除的 feature。** `aster_forge_http`、`aster_forge_mail`、`aster_forge_db`、`aster_forge_db_migration`、`aster_forge_redis` 的 `rustls-ring`；`aster_forge_tls` 的 `ring`。不保留别名（1.0 之前）。迁移：改用默认的 `rustls-aws-lc-rs`；构建环境编不了 aws-lc-rs 时用 `native-tls`。
+- **正文中被取代的部分。** 规则 1 的 feature 从三个变为两个。规则 2 的 `aster_forge_tls` 只剩 `aws-lc-rs`，两个加密实现同时打开的 `compile_error!` 随之删除；「ring 作为兼容选项保留」以及不采用方案中的「只支持 aws-lc-rs」不再成立。规则 5 的编译期检查保留，现在只检查没有依赖给 rustls 打开 ring；reqwest `rustls-no-provider` 的说明和 `aster_forge_http` 里调用 `ClientConfig::builder()` 的做法随 `rustls-ring` 一起删除，检查所依赖的模块名改由 `mixed-provider-consumers` 测试集钉住。ring 的测试集（`tls-rustls-ring`、`provider-ring`、`providers-both-rejected`）已删除。
+- **测试构建。** dev-dependency `testcontainers` 和 `rcgen` 改用各自的 aws-lc-rs feature，Forge 的任何构建都不再带进 ring：`cargo tree --workspace --all-features -e normal,build,dev --target all -i ring` 为空。
+- **后续。** rustls 0.24 构造 `ClientConfig`、`ServerConfig` 时必须显式传入 `CryptoProvider`，所以 Forge 升级到 rustls 0.24 时，需要重新审视规则 5 中按 feature 推出进程默认值的做法。这不在本次修订范围内。
 
 ## 背景
 

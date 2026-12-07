@@ -15,7 +15,7 @@ aster_forge_http = { git = "https://github.com/AsterCommunity/AsterForge", featu
 
 The only default feature is the TLS backend `rustls-aws-lc-rs`. Select request encodings (`json`, `form`, `query`, `multipart`), `stream`, `blocking`, `http2`, `charset`, and `system-proxy` independently.
 
-The TLS backend is chosen at compile time, one per crate: `rustls-aws-lc-rs` (the default and the recommendation), `rustls-ring` (supported for compatibility) or `native-tls` / `native-tls-vendored`; two are a compile error, none means plaintext only. There is no runtime selection, and no provider to install: the rustls provider is product-wide through `aster_forge_tls`. Crates that build on this one depend on it with `default-features = false` and leave the choice to the product.
+The TLS backend is chosen at compile time, one per crate: `rustls-aws-lc-rs` (the default and the recommendation) or `native-tls` / `native-tls-vendored`; both are a compile error, none means plaintext only. There is no runtime selection, and no provider to install: the rustls provider is product-wide through `aster_forge_tls`. Crates that build on this one depend on it with `default-features = false` and leave the choice to the product.
 
 Bounded response reads work without the `stream` feature.
 

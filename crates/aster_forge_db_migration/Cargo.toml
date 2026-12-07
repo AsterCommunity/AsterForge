@@ -16,7 +16,7 @@ publish = true
 layer = "L0"
 same-layer-deps = ["aster_forge_db", "aster_forge_logging", "aster_forge_utils"]
 # Forwarded TLS backends exclude each other (#166); the generic all-features run keeps the first.
-exclusive-features = [["rustls-aws-lc-rs", "rustls-ring", "native-tls"]]
+exclusive-features = [["rustls-aws-lc-rs", "native-tls"]]
 
 # CI test sets (RFC 0002). Every test that starts PostgreSQL or MySQL sits behind the test-only
 # `database-container-tests`: the import's derived columns, the schema-equals-entity check,
@@ -121,7 +121,7 @@ test-args = ["--ignored"]
 checks = ["test"]
 
 [package.metadata.docs.rs]
-# The default backend (rustls with aws-lc-rs); `rustls-ring` and `native-tls` are alternatives.
+# The default backend (rustls with aws-lc-rs); `native-tls` is the alternative.
 # `test-support` and `database-container-tests` are test-only.
 features = []
 
@@ -137,7 +137,6 @@ postgres = ["aster_forge_db/postgres", "sea-orm-migration/sqlx-postgres"]
 mysql = ["aster_forge_db/mysql", "sea-orm-migration/sqlx-mysql"]
 # Forwarded to `aster_forge_db`, which selects sqlx's TLS backend for both crates.
 rustls-aws-lc-rs = ["aster_forge_db/rustls-aws-lc-rs"]
-rustls-ring = ["aster_forge_db/rustls-ring"]
 native-tls = ["aster_forge_db/native-tls"]
 # Test support for crates that own Forge tables (`test_support`): the identifier
 # and schema-equals-entity checks. Dev-dependencies only.

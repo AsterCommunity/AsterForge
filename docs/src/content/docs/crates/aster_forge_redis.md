@@ -12,14 +12,13 @@ Cargo 会把所有 crate 对 `redis` 的 feature 合并到同一个 `redis` crat
 
 ## TLS 后端
 
-**TLS 规则（RFC 0003，#166）：编译期三选一，默认 `rustls-aws-lc-rs`；运行时不做任何选择。**
+**TLS 规则（RFC 0003，#166）：编译期最多选一个，默认 `rustls-aws-lc-rs`；运行时不做任何选择。**
 
 | Feature | 含义 |
 | --- | --- |
 | `rustls-aws-lc-rs`（默认，推荐） | Redis TLS 使用 rustls，加密 provider 是 aws-lc-rs（同时开启 `aster_forge_tls/aws-lc-rs`） |
-| `rustls-ring` | rustls，provider 是 ring（开启 `aster_forge_tls/ring`）；为兼容保留；需 `default-features = false` |
 | `native-tls` | 平台 native TLS；需 `default-features = false` |
-| 任意两个同时开 | 编译错误：redis-rs 无法按连接选择后端，两者都在时会静默用 rustls。错误信息给出用 `cargo tree -e features -i aster_forge_redis` 找到另一条依赖边的方法 |
+| 两个同时开 | 编译错误：redis-rs 无法按连接选择后端，两者都在时会静默用 rustls。错误信息给出用 `cargo tree -e features -i aster_forge_redis` 找到另一条依赖边的方法 |
 | 都不开 | 允许。`redis://` 照常可用；`rediss://`、`valkeys://` 在构造时返回 `RedisClientError::Tls`，source 是共享的 `aster_forge_tls::TlsNotCompiled`，写明要开启的 feature |
 
 产品在自己的依赖里选一次：
@@ -52,6 +51,6 @@ Forge 内部 crate 依赖它时一律 `default-features = false`，不带 TLS fe
 - 单元测试：`RedisDriverError::is_unavailable` 对每种 kind 的判定；带密码和查询参数的 URL 被拒绝时，redis-rs 的原文含该值，而 `RedisDriverError` 和 `RedisClientError` 的 `Display`、`Debug` 不含；服务端回复只显示代码词；每个 `RedisClientError` 的 `source()` 能 downcast 到原类型；连不上的端口是 `Connect` 且 `is_unavailable()`。
 
 - `tls-two-rejected`：两个后端同时开启必须编译失败。
-- 默认（`rustls-aws-lc-rs`）、`tls-rustls-ring`、`tls-native`、`tls-none`：各自的单元测试，包括无 TLS 时 `rediss://` 的共享错误。两个 rustls 组合还跑 `tests/rediss_handshake.rs`：本地 rustls 服务端（显式指定 provider，不安装默认）与 `rediss://` 客户端完成握手和 `PING`，断言握手前没有进程默认 provider、握手后有，即全程没人安装。
+- 默认（`rustls-aws-lc-rs`）、`tls-native`、`tls-none`：各自的单元测试，包括无 TLS 时 `rediss://` 的共享错误。rustls 组合还跑 `tests/rediss_handshake.rs`：本地 rustls 服务端（显式指定 provider，不安装默认）与 `rediss://` 客户端完成握手和 `PING`，断言握手前没有进程默认 provider、握手后有，即全程没人安装。
 - `tls-selection`：`scripts/test-redis-tls-selection.py` 在 workspace 外建一个消费方，同时开启 cache、events、config 的全部 Redis feature，检查 `redis` 最终只解析到 `aster_forge_redis` 上选的那一个后端（或一个都没有）、rustls 只带对应的 provider，并确认两个都开时编译失败。
 - `feature-consumers`：`scripts/test-http-crypto-features.py` 检查默认构建的普通依赖树里没有 ring。

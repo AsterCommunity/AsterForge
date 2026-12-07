@@ -2,11 +2,7 @@
 //! TLS trust roots and hostname validation, and blocking-factory identity selection.
 mod support;
 
-#[cfg(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -148,11 +144,7 @@ async fn idle_read_timer_does_not_become_a_whole_download_deadline() {
         .unwrap();
 }
 
-#[cfg(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 fn certificate() -> (
     reqwest::Certificate,
     Arc<tokio_rustls::rustls::ServerConfig>,
@@ -164,11 +156,7 @@ fn certificate() -> (
     let cert = rcgen::generate_simple_self_signed(vec!["provider.test".into()]).unwrap();
     let root = reqwest::Certificate::from_der(cert.cert.der()).unwrap();
     let key = PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-    // The server names its provider: nothing installs one, and the test must also pass when a
-    // workspace build compiles both into rustls.
-    #[cfg(feature = "rustls-ring")]
-    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
-    #[cfg(not(feature = "rustls-ring"))]
+    // The server names its provider: nothing installs one.
     let provider = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider();
     let config = ServerConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
@@ -181,11 +169,7 @@ fn certificate() -> (
         .unwrap();
     (root, Arc::new(config))
 }
-#[cfg(any(
-    feature = "rustls-aws-lc-rs",
-    feature = "rustls-ring",
-    feature = "native-tls"
-))]
+#[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 #[tokio::test]
 async fn added_trust_roots_preserve_certificate_and_hostname_validation() {
     let (root, config) = certificate();
@@ -233,11 +217,7 @@ async fn added_trust_roots_preserve_certificate_and_hostname_validation() {
 
 #[cfg(all(
     feature = "blocking",
-    any(
-        feature = "rustls-aws-lc-rs",
-        feature = "rustls-ring",
-        feature = "native-tls"
-    )
+    any(feature = "rustls-aws-lc-rs", feature = "native-tls")
 ))]
 #[test]
 fn blocking_factory_preserves_proxy_dns_tls_root_and_no_redirect_contracts() {
@@ -364,11 +344,7 @@ fn blocking_default_identity_and_invalid_identity_are_explicit() {
 
 #[cfg(all(
     feature = "blocking",
-    any(
-        feature = "rustls-aws-lc-rs",
-        feature = "rustls-ring",
-        feature = "native-tls"
-    )
+    any(feature = "rustls-aws-lc-rs", feature = "native-tls")
 ))]
 #[test]
 fn blocking_tls_selection_preserves_trust_and_hostname_validation() {
