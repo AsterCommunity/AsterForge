@@ -2,6 +2,7 @@
 
 use super::*;
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
+use aster_forge_test::database::TestDatabase;
 use std::time::Duration;
 use tokio::sync::Notify;
 

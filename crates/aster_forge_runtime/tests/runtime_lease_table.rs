@@ -38,7 +38,6 @@ use aster_forge_runtime::{
     RuntimeLeaseFenceError, RuntimeLeaseOwner, RuntimeLeaseStore, RuntimeLeaseStoreError, legacy,
     migrations,
 };
-use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, Utc};

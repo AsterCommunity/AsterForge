@@ -24,6 +24,13 @@ pub enum Backend {
 impl Backend {
     /// An empty database on this backend. Close its pools before
     /// [`TestDatabase::cleanup`] drops it.
+    #[cfg_attr(
+        not(feature = "database-container-tests"),
+        expect(
+            clippy::unused_async,
+            reason = "only the container backends await their setup"
+        )
+    )]
     pub async fn database(self) -> TestDatabase {
         match self {
             Self::Sqlite => TestDatabase::sqlite("audit-table"),
