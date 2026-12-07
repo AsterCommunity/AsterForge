@@ -1812,7 +1812,7 @@ cutover: stop old instances before the new one migrates. (#139)
   Migration: match the new variants (or use `to_string()`, now safe to show) in
   `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`. Only Forge's SMTP
   sender produces `Smtp`, `InvalidAddress` and `Message`; a test fake returns
-  `Smtp(SmtpFailure::refused(code))` (feature `test-support`), and another production
+  `Smtp(SmtpFailure::refused(code).expect("a 4yz or 5yz code"))` (feature `test-support`), and another production
   `MailSender` returns `NotConfigured` or `TimedOut` (both retried) instead of `Delivery(text)`.
   A permanent refusal from a non-SMTP sender needs a Forge variant once such a sender exists.
 - **`DbErr::Conn` and `DbErr::ConnectionAcquire` are retryable connection failures (breaking,
