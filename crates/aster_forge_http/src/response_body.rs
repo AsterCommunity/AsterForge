@@ -1,3 +1,5 @@
+use crate::HttpTransportError;
+
 /// Why [`read_reqwest_body_limited`] returned no body.
 ///
 /// `Display` is fixed text with at most the byte limit; it never shows the body.
