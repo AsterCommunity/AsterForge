@@ -153,15 +153,14 @@ fn fresh_key() -> IdempotencyKey {
     IdempotencyKey::parse(&uuid::Uuid::new_v4().to_string()).expect("a UUID is a valid key")
 }
 
-fn request(to_address: &str, now: DateTime<Utc>) -> MailOutboxCreate {
+/// A request to `to_address` with a fresh key; the store stamps its times from its clock.
+fn request(to_address: &str) -> MailOutboxCreate {
     MailOutboxCreate {
         idempotency_key: fresh_key(),
         template_code: MailTemplateCode::new("login_email_code"),
         to_address: to_address.to_owned(),
         to_name: Some("Operator".to_owned()),
         payload_json: StoredMailPayload::from(r#"{"code":"123456"}"#.to_owned()),
-        next_attempt_at: now,
-        now,
     }
 }
 
@@ -408,6 +407,7 @@ async fn contract(backend: Backend) {
     facade_round_trip(backend).await;
     invalid_requests_write_nothing(backend).await;
     create_in_follows_the_product_transaction(backend).await;
+    a_create_is_stamped_after_its_insert(backend).await;
     the_same_request_twice_is_one_row(backend).await;
     a_different_request_under_a_taken_key_conflicts(backend).await;
     a_request_rebuilt_at_another_time_is_already_present(backend).await;
@@ -560,7 +560,8 @@ use delivery::{
     every_delivery_of_a_row_carries_its_message_id,
 };
 use facade::{
-    create_in_follows_the_product_transaction, facade_round_trip, invalid_requests_write_nothing,
+    a_create_is_stamped_after_its_insert, create_in_follows_the_product_transaction,
+    facade_round_trip, invalid_requests_write_nothing,
 };
 #[cfg(feature = "database-container-tests")]
 use idempotency::a_retry_in_an_older_snapshot_finds_the_row;

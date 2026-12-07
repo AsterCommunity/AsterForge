@@ -11,21 +11,18 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("password_reset:42"),
-        next_attempt_at: at(10, 5) + Duration::nanoseconds(300),
-        ..request("retry@example.com", at(0, 0))
+        ..request("retry@example.com")
     };
-    let created = enqueue(&store, &db, first.clone())
+    let created = enqueue(at_time(&store, &clock, at(10, 5)), &db, first.clone())
         .await
         .expect("create")
         .created();
     assert_eq!(created.idempotency_key, key("password_reset:42"));
-    let retry = MailOutboxCreate {
-        now: at(5, 0),
-        next_attempt_at: at(10, 5) + Duration::nanoseconds(999),
-        ..first.clone()
-    };
+    let retry = first.clone();
     assert_eq!(
-        enqueue(&store, &db, retry.clone()).await.expect("retry"),
+        enqueue(at_time(&store, &clock, at(15, 0)), &db, retry.clone())
+            .await
+            .expect("retry"),
         MailOutboxCreateOutcome::AlreadyPresent(created.clone())
     );
     assert_eq!(count_rows(&db, TABLE).await, 1);
@@ -66,7 +63,7 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
             .expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("verify:7"),
-        ..request("first@example.com", at(0, 0))
+        ..request("first@example.com")
     };
     let created = enqueue(&store, &db, first.clone())
         .await
@@ -108,44 +105,43 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
     database.cleanup().await;
 }
 
-/// A retry rebuilt later, with a fresh `next_attempt_at` and `now` (earlier or later, by a
-/// microsecond or by minutes), is the same mail: `AlreadyPresent` with the stored row, which keeps
-/// the first create's schedule. Only the content is compared, never a time.
+/// A retry at another time (earlier or later, by a microsecond or by minutes, on the store's
+/// clock) is the same mail: `AlreadyPresent` with the stored row, which keeps the first create's
+/// times. Only the content is compared, never a time.
 pub(super) async fn a_request_rebuilt_at_another_time_is_already_present(backend: Backend) {
     let (database, db) = backend.open().await;
+    let clock = ManualClock::new(at(10, 0));
     let store =
-        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
-            .expect("store");
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("verify:rebuilt"),
-        next_attempt_at: at(10, 0),
-        ..request("rebuilt@example.com", at(0, 0))
+        ..request("rebuilt@example.com")
     };
     let created = enqueue(&store, &db, first.clone())
         .await
         .expect("create")
         .created();
-    for (next_attempt_at, now) in [
-        (at(10, 0) + Duration::microseconds(1), at(0, 0)),
-        (at(10, 0) - Duration::microseconds(1), at(0, 0)),
-        (at(40, 0), at(40, 0)),
-        (at(5, 0), at(30, 0)),
+    for retried_at in [
+        at(10, 0) + Duration::microseconds(1),
+        at(10, 0) - Duration::microseconds(1),
+        at(40, 0),
+        at(5, 0),
     ] {
-        let rebuilt = MailOutboxCreate {
-            next_attempt_at,
-            now,
-            ..first.clone()
-        };
         assert_eq!(
-            enqueue(&store, &db, rebuilt).await.expect("rebuilt retry"),
+            enqueue(at_time(&store, &clock, retried_at), &db, first.clone())
+                .await
+                .expect("rebuilt retry"),
             MailOutboxCreateOutcome::AlreadyPresent(created.clone()),
-            "a retry at {next_attempt_at} is the same mail"
+            "a retry at {retried_at} is the same mail"
         );
     }
     assert_eq!(count_rows(&db, TABLE).await, 1);
     let stored = fresh_entry(&db, created.id).await;
     assert_eq!(stored, created);
-    assert_eq!(stored.next_attempt_at, at(10, 0));
+    assert_eq!(
+        (stored.created_at, stored.next_attempt_at),
+        (at(10, 0), at(10, 0))
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -163,7 +159,7 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
             &db,
             MailOutboxCreate {
                 idempotency_key: key(value),
-                ..request("case@example.com", at(0, 0))
+                ..request("case@example.com")
             },
         )
         .await
@@ -188,7 +184,7 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
             .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("login_code:session-9"),
-        ..request("lost@example.com", at(3, 4))
+        ..request("lost@example.com")
     };
     let scenario = Scenario::new();
     let after_insert = scenario
@@ -238,7 +234,7 @@ pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend)
             .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("snapshot:1"),
-        ..request("snapshot@example.com", at(0, 0))
+        ..request("snapshot@example.com")
     };
     let other = second_connection(&database).await;
     let txn = transaction::begin(&db).await.expect("begin");
@@ -269,7 +265,7 @@ pub(super) async fn concurrent_creates_of_one_request_queue_one_row(backend: Bac
             .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("invite:team-3:user-8"),
-        ..request("race@example.com", at(0, 0))
+        ..request("race@example.com")
     };
     let mut connections = Vec::new();
     for _ in 0..WRITERS {

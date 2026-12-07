@@ -9,12 +9,11 @@ pub(super) async fn dispatch_marks_sent_and_retry(backend: Backend) {
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
-    let due = SystemClock.now() - Duration::seconds(5);
-    let sent = enqueue(&store, &db, request("ok@example.com", due))
+    let sent = enqueue(&store, &db, request("ok@example.com"))
         .await
         .expect("row")
         .created();
-    enqueue(&store, &db, request("down@example.com", due))
+    enqueue(&store, &db, request("down@example.com"))
         .await
         .expect("row")
         .created();
@@ -65,7 +64,7 @@ pub(super) async fn every_delivery_of_a_row_carries_its_message_id(backend: Back
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
-    let row = enqueue(&store, &db, request("message-id@example.com", due))
+    let row = enqueue(&store, &db, request("message-id@example.com"))
         .await
         .expect("row")
         .created();
@@ -126,7 +125,7 @@ pub(super) async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Bac
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
-    let row = enqueue(&store, &db, request("unsent@example.com", due))
+    let row = enqueue(&store, &db, request("unsent@example.com"))
         .await
         .expect("row")
         .created();
@@ -167,10 +166,7 @@ pub(super) async fn a_product_template_code_round_trips(backend: Backend) {
         &db,
         MailOutboxCreate {
             template_code: QUOTA_WARNING,
-            ..request(
-                "quota@example.com",
-                SystemClock.now() - Duration::seconds(1),
-            )
+            ..request("quota@example.com")
         },
     )
     .await
@@ -211,17 +207,10 @@ pub(super) async fn a_stored_code_breaking_the_rules_fails_the_listing(backend: 
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
-    let row = enqueue(
-        &store,
-        &db,
-        request(
-            "tampered@example.com",
-            SystemClock.now() - Duration::seconds(1),
-        ),
-    )
-    .await
-    .expect("row")
-    .created();
+    let row = enqueue(&store, &db, request("tampered@example.com"))
+        .await
+        .expect("row")
+        .created();
     db.execute_sql(&format!(
         "UPDATE {TABLE} SET template_code = 'Login-Code' WHERE id = {}",
         row.id

@@ -16,14 +16,10 @@ pub(super) async fn the_mail_set_makes_the_store_ready(backend: Backend) {
         [TABLE]
     );
     let store = MailOutboxStore::connect_with(&ready, instance()).expect("store");
-    enqueue(
-        &store,
-        &db,
-        request("operator@example.com", SystemClock.now()),
-    )
-    .await
-    .expect("write")
-    .created();
+    enqueue(&store, &db, request("operator@example.com"))
+        .await
+        .expect("write")
+        .created();
     assert_eq!(store.count_active().await.expect("count"), 1);
     let preflight = SchemaPreflight::new(&db)
         .require::<MailOutboxStore>()
