@@ -23,6 +23,12 @@ test = ["pytest>=9.2.0"]
 [tool.uv]
 package = false
 
+# Give the shared lockfile a project-level default independent of user-level defaults.
+[[tool.uv.index]]
+name = "tencent-pypi"
+url = "https://mirrors.cloud.tencent.com/pypi/simple/"
+default = true
+
 [tool.pytest.ini_options]
 testpaths = ["scripts"]
 pythonpath = ["scripts/ci"]
