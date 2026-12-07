@@ -149,8 +149,6 @@ const fn template_code_rule(problem: MailOutboxFieldProblem) -> &'static str {
         MailOutboxFieldProblem::InvalidCharacter => {
             "a mail template code may contain only a-z, 0-9 and '_'"
         }
-        // A timestamp rule: `validate_template_code` never returns it.
-        MailOutboxFieldProblem::Timestamp(_) => "a mail template code is invalid",
     }
 }
 
