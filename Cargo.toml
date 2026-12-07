@@ -163,7 +163,8 @@ quote = "1"
 openidconnect = { version = "4.1.0", default-features = false }
 rand = { version = "0.10.4", default-features = false, features = ["std", "std_rng", "thread_rng"] }
 redis = { version = "1.8.4", default-features = false, features = ["connection-manager", "tokio-comp", "script"] }
-rcgen = "0.14"
+# Test certificates only. aws-lc-rs, not its default ring: Forge's one crypto provider (RFC 0003).
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 reqwest = { version = "0.13", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 # No database driver through the workspace: only `aster_forge_db` and `aster_forge_db_migration`
@@ -184,12 +185,10 @@ sha2 = "0.11"
 prometheus = { version = "0.14", default-features = false }
 subtle = "2"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
-# FIXME(TLS): testcontainers defaults to `ring` (bollard's `ssl`) and its `aws-lc-rs` feature
-# chooses the other provider, so either one would put a provider into rustls next to the one the
-# crate under test chose; without both, bollard's provider-less rustls uses the process default
-# the test build's single provider decides (Docker is reached over a Unix socket anyway); remove
-# when testcontainers stops choosing a rustls provider by default (tracked in #249).
-testcontainers = { version = "0.28", default-features = false, features = ["reusable-containers"] }
+# Not testcontainers's default `ring` (bollard's `ssl`, a provider Forge does not support): its
+# `aws-lc-rs`, the one provider Forge's rustls features choose (RFC 0003), so a test build has
+# exactly that one whichever TLS backend the crate under test chose.
+testcontainers = { version = "0.28", default-features = false, features = ["aws-lc-rs", "reusable-containers"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12"] }
