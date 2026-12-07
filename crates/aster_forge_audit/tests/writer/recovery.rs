@@ -265,7 +265,9 @@ async fn recovered_records_replay_with_their_accepted_times() {
     writer.record(request(2)).await.unwrap();
     writer.stop(deadline()).await;
     let directory = TestTempDir::new("audit-recovered");
-    let path = preserve_unconfirmed(&writer, &directory.path().canonicalize().unwrap())
+    // A directory the recovery file creates itself, owner-only.
+    let recovery_directory = directory.path().canonicalize().unwrap().join("private");
+    let path = preserve_unconfirmed(&writer, &recovery_directory)
         .unwrap()
         .expect("two unconfirmed records");
 
