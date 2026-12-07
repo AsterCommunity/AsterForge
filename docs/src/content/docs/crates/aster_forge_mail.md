@@ -136,6 +136,7 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 - `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`MailOutboxCreateOutcome`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。读出的 `template_code` 也按 `MailTemplateCode` 的规则校验：表外写入的非法值让列出失败（`Database` 错误），不会以未校验的 code 进入投递。
 - `migrations`（隐含 `store`）：`migrations()` 和 `legacy`（冻结的旧 `mail_outbox` builder 与 `legacy::import()`，返回 `aster_forge_db_migration::legacy::LegacyImport`）。只开 `store` 的运行时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - 两个 feature 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次（`rustls` 或 `native-tls`）。旧的 `persistence` feature 已删除。
+- `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：产品测试检查 outbox 的读取 `MailOutboxStore::find` / `find_latest`（见下）和测试 sender 用的 `SmtpFailure::refused`。
 
 如果产品要接入 `mail_outbox_component(...)`，开启：
 
@@ -201,6 +202,10 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 - 时间精度：store 写入的每个时间（`next_attempt_at`、`now`，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都先向下截断到微秒，这是三个后端都能保存的最细精度。`create_in` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都是截断后的值。
 - 时间校验：请求里的 `next_attempt_at` 和 `now` 经过 utils 的共享校验 `aster_forge_utils::time::storable`（所有 store 共用一个，不再各写一份）：截断到微秒；落在闰秒内（`23:59:60`，三个后端存法各不相同：SQLite 原样保留，PostgreSQL 存成下一秒，MySQL 直接拒绝）或超出 `1000-01-01T00:00:00Z` 到 `9999-12-31T23:59:59.499999Z`（`LATEST_STORABLE`）时，以 `InvalidEntry { field: NextAttemptAt / Now, problem: Timestamp(TimestampProblem::…) }` 拒绝，不写入任何行。`dispatch_due` 读 store 的时钟（`StoreClock`，#286：构造时从 `ForgeReady` 得到，默认 `SystemClock`，测试用 `ready.with_clock(..)` 注入；claim 在行锁之后凭 `Locked` 见证读，列出、标记和剩余窗口不加锁读并写明可能等待的锁），读数是共享的 `stored_now` 形式：`Clock` 的契约保证读数已是整微秒且不落在闰秒内（`SystemClock` 和 `ManualClock` 把闰秒停在 `23:59:59.999999`），store 不再自己钳制；落在闰秒内的读数（违反契约的自定义时钟）、早于 Unix epoch 或超出上述范围的读数让这一步以 `MailOutboxStoreError::Clock` 失败，不写入；亚微秒部分只会被截断，不会失败。claim 截止时间和 retry 时间超过 `LATEST_STORABLE` 时封顶在那里。
 - `count_active()`：统计 pending/retry row。
+- 测试读取（feature `test-support`）：生产代码只经过意图 API 读 outbox，产品测试需要检查流程入队了什么、dispatch 之后行变成什么样，不必再用 SQL 读表。两者都经 store 的连接、在事务外读，返回和其他路径相同的 `MailOutboxEntry`：
+  - `find(id)`：这一行的当前状态（`status`、`attempt_count`、`last_error`，sent/failed 之后 `payload_json` 是 `StoredMailPayload::CLEARED_JSON`），没有这一行是 `None`。
+  - `find_latest(&[MailTemplateCode])`：这些 code 里最近入队的一行（id 最大），不按状态过滤；没有匹配或传空切片是 `None`。测试从它取刚入队的验证链接或邀请；自己检查 `status` / `payload_json`，这样已经发出（payload 已清空）的邮件不会被误当成更早的 pending 行。
+  - 产品自己的 `deliver` 无法渲染的行（产品不发送的合法 code、无法解码的 payload）照常用 `create_in` 入队：`create_in` 接受任何合法的 `MailTemplateCode` 和任意 payload 文本，不需要另一个插入入口。
 - `dispatch_due(config, sender, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `sender: &Arc<dyn MailSender>` 是这轮所有投递使用的 sender，它的 `send_timeout()` 限定每次投递并决定接管窗口。
   - 时间来源是 store 的时钟：构造 store 的 `ForgeReady` 带的时钟（默认 `SystemClock`，测试用 `ready.with_clock(..)` 注入 `ManualClock`），`dispatch_due` 不接收时钟参数（#286）。
@@ -258,6 +263,8 @@ store
 
 `MailSender` 除了 `send` 还要求 `send_timeout()`：经这个 sender 的一次投递最长可以运行多久。outbox dispatcher 超过它就放弃投递，并从它派生接管窗口（#239）。`MailSendTimeout::new(duration)` 在构造时校验：为零返回 `MailSendTimeoutError::Zero`，超过 `MailSendTimeout::MAX`（1 小时）返回 `MailSendTimeoutError::TooLong { max_secs }`；启动时构造一次，非法值让启动失败。`MailSendTimeout::DEFAULT` 是 15 秒。
 
+只有 Forge 的 SMTP sender 会产生 `MailDeliveryError::Smtp`、`InvalidAddress` 和 `Message`（它们的载荷没有公开构造函数）。测试里代替服务器的 sender 返回 `Smtp(SmtpFailure::refused(code).expect("a 4yz or 5yz code"))`（feature `test-support`）。产品自己实现的生产 sender 只能返回 `NotConfigured` 或 `TimedOut`，outbox 都会重试；它目前无法报告永久拒绝，等真的出现这种 sender 时再给 Forge 加变体，不预先提供公开构造函数。
+
 `SmtpMailSender::new(settings_provider, timeout)` 是唯一的构造函数，在每次投递前调用 `settings_provider`，因此产品侧可以继续从自己的 runtime config 快照读取最新 SMTP 设置：
 
 ```rust
@@ -278,15 +285,19 @@ pub fn runtime_sender(runtime_config: Arc<RuntimeConfig>) -> Arc<dyn aster_forge
 | 变体 | 含义 | `is_permanent()` |
 | --- | --- | --- |
 | `NotConfigured(MailSettingsProblem)` | 设置还不能发信：`Missing`（SMTP host 或发件地址为空）、`PartialCredentials`（用户名和密码只设了一个） | 否 |
-| `InvalidAddress { role, source }` | 某个地址解析失败；`role` 是 `MailAddressRole::Sender` / `Recipient`，`source` 是 lettre 的 `AddressError`（固定文本，不含地址） | 收件地址是，发件地址否 |
-| `Message(Arc<lettre::error::Error>)` | lettre 组装邮件失败 | 否 |
+| `InvalidAddress { role, source }` | 某个地址解析失败；`role` 是 `MailAddressRole::Sender` / `Recipient`，`source` 是 `MailAddressParseError`（固定文本，不含地址） | 收件地址是，发件地址否 |
+| `Message(MailMessageBuildError)` | 组装邮件失败 | 否 |
 | `Smtp(SmtpFailure)` | SMTP 交互失败，或为它构造 TLS 参数失败 | 只有 `SmtpFailureKind::Permanent` 是 |
 | `TimedOut { timeout }` | 超过发送超时被放弃；服务器可能已经收下 | 否 |
 | `Tls(TlsNotCompiled)` | 设置要求 TLS，但构建没有 SMTP TLS 后端 | 否 |
 | `ClaimEnded` | outbox delivery 在 claim 结束后才发送，什么都没发 | 否 |
 | `NotSent` | outbox 的 `deliver` 没有发送就结束（返回 `Ok(())` 或产品自己的错误）；只有 dispatcher 产生它 | 否 |
 
-`SmtpFailure` 把 lettre 的错误包在里面（R4）：`Display` 和 `Debug` 只显示 `kind()` 和 `reply_code()`，没有 `source()`；`raw()` 返回 lettre 的原始错误（带服务器回复原文，可能回显地址），文档写明不得记录日志。分类只看 lettre 自己的信号，不匹配回复文本：有回复码时，530 / 534 / 535 / 538（RFC 4954 的认证失败）是 `Authentication`，其余 5yz 是 `Permanent`，4yz 是 `Transient`；没有回复码时按 lettre 的标志分为 `Timeout`、`Tls`、`Protocol`（回复无法解析或客户端错误）和 `Connection`。认证失败虽然是 5yz，但改好设置后同一封邮件就能发出，所以不算永久失败。
+`SmtpFailure` 只保存 `kind()` 和 `reply_code()`（R4）：分类时读一次 lettre 的错误（回复码和超时、TLS 标志）后就丢弃它，因为它带着服务器回复原文，可能回显地址；所以 `Display` 和 `Debug` 只显示这两项，没有 `source()`，也没有交出服务器原文的访问器。`SmtpFailure` 是 `Copy`、`Eq`。分类只看 lettre 自己的信号，不匹配回复文本：有回复码时，530 / 534 / 535 / 538（RFC 4954 的认证失败）是 `Authentication`，其余 5yz 是 `Permanent`，4yz 是 `Transient`；没有回复码时按 lettre 的标志分为 `Timeout`、`Tls`、`Protocol`（回复无法解析或客户端错误）和 `Connection`。认证失败虽然是 5yz，但改好设置后同一封邮件就能发出，所以不算永久失败。
+
+产品测试里代替服务器的 `MailSender` 用 `SmtpFailure::refused(reply_code)`（feature `test-support`，只在 `[dev-dependencies]` 里开）构造拒绝：它走同一个分类规则，`kind()`、`reply_code()`、`Display`、`is_permanent()` 和 outbox 的重试/失败决定都和服务器以同一回复码拒绝时完全一样（两者 `==`）；不是拒绝的回复码（400–599 之外，或第二位大于 5）返回 `None`。例如永久失败是 `Err(MailDeliveryError::Smtp(SmtpFailure::refused(550).expect("5yz")))`，测试不必（也不能）构造 `InvalidAddress`。
+
+公开类型里没有 lettre 的类型（lettre 升级大版本不会变成 Forge 的 breaking change）：`MailAddressParseError` 和 `MailMessageBuildError` 只能由 Forge 构造，`Display` 是固定文本，lettre 给出的原因（固定文本，不含地址）只作为它们的 `source()`，所以按 R6 记录的错误链仍然带着它。
 
 `is_permanent()` 是这个 crate 唯一的分类方法，只陈述事实：同一封邮件再发一次也会同样失败。要不要重试由调用方决定；outbox 对永久失败立即标记 failed，其余失败按退避重试，直到用完尝试次数。
 
@@ -675,6 +686,8 @@ Forge 测试覆盖：
 - `MailTemplateCode` 的边界：64 字节通过、65 字节 `TooLong`，空值、开头字符和字符集各自的问题，长度先于字符检查，serde 往返和非法输入；
 - 产品自己的 code（不在原来 8 个之内、恰好 64 字节）在 SQLite、PostgreSQL 和 MySQL 上经过入队、claim、投递原样读回，导入的旧行按原字符串读回，表外写入的非法 code 让列出以 `Database` 错误失败；
 - `create_in` 的返回值和 `deliver` 拿到的 claim 后的行都等于重新读取的行（SQLite、PostgreSQL、MySQL，含 1970、2000 年前和存储范围两端（1000 年起、`LATEST_STORABLE` 止）的亚微秒时间）；请求里落在闰秒内的时间（闰秒的第一和最后一纳秒）以 `Timestamp(LeapSecond)` 拒绝且不写入，闰秒前一纳秒正常存为 `23:59:59.999999`，设在闰秒内的 `ManualClock` 读出 `23:59:59.999999`，claim 后的行等于重新读取的行，下一秒到期的行不会被提前 claim，返回闰秒的自定义时钟让 dispatch 以 `Clock` 失败且不写入；时钟回拨一小时时 retry 行不会提前 claim、processing 行不会提前被接管，时间再前进后两者照常恢复；insert 之后的失败不会让 `create_in` 报错（暂停在 `mail_outbox_create.after_insert`，在同一事务里删掉刚写入的行，回读就会失败），返回值等于 insert 写入的行；
+- 测试读取（`test-support`，三个后端）：`find` 在 pending、retry、sent、failed 每种状态下都等于用 SQL 重新读取的行，不存在的 id（0、负数、最大 id + 1、`i64::MAX`）是 `None`；`find_latest` 返回给定 code 里 id 最大的一行（与 code 顺序无关，不论状态，最新的已发送行也算），其他 code 的行不影响，没有匹配或空切片是 `None`；
+- 产品无法渲染的行（三个后端）：经 `create_in` 入队的未知 code 和无法解码的 payload，`deliver` 返回自己的错误、不发送，行以 unsent 错误 retry、code 和 payload 保留、`on_sent` 不运行，最后一次尝试后 failed、payload 清空、`on_failed` 运行一次；测试 sender 返回的 `SmtpFailure::refused(550)` 第一次就 failed，`450` 和 `535` retry，`last_error` 是拒绝的固定文本；`refused` 对 400–559 的每类回复码（含 RFC 4954 认证码和每位数字的两端）和脚本化 SMTP 对端以同一码拒绝时的真实失败逐项相等，非拒绝码返回 `None`；
 - 幂等入队（#232，三个后端）：同一请求两次是一行（发送并清空 payload 之后仍是 `AlreadyPresent`），用其他 `next_attempt_at`/`now`（早或晚 1 微秒、几分钟）重建的请求是 `AlreadyPresent`，保留第一次的调度时间；同键不同内容逐字段是 `IdempotencyConflict`，行不变；`Key`/`key`/`KEY` 是三行；暂停在 insert 之后取消 `create_in`、产品事务照常提交（响应丢失）再重试得到 `AlreadyPresent`，恰好一行；8 个连接各在自己的事务里并发提交同一请求恰好一个 `Created`（SQLite 上它们在 `BEGIN IMMEDIATE` 处排队）；`with_transaction` 里直接传事务和经 `TransactionRef` 借出各写一行，回滚没有行、提交两行、再次提交都是 `AlreadyPresent`；导入的旧行键为 `legacy:<id>`、摘要与同内容请求一致，产品已占用的 `legacy:<id>` 让导入在任何写入之前以 `Conflicts` 拒绝，旧表不加列；摘要编码由独立计算的值钉住；
 - SMTP TLS（`tests/smtp_tls.rs` 和 `sender::tests::tls_handshake`，在 `rustls-aws-lc-rs`、`native-tls` 和不开后端三种构建下各跑一遍）：明文设置在每种构建下都能投递；不开后端时，要求 TLS 的设置（STARTTLS 和 465）在连接之前以 `Tls(TlsNotCompiled)` 失败；有后端时 STARTTLS 设置从不退回明文，服务器不提供 STARTTLS 就不发信；rustls 下不受信任的证书让握手失败，用 crate 自己的 TLS 参数加上测试根证书能完成握手并投递，全程没有人安装 provider；
 - `scripts/test-http-crypto-features.py aster_forge_mail`：每个后端单独、以及不开后端都能编译，各自只带自己的 TLS 栈（rustls 下 lettre 带 `webpki-roots`、不带 `rustls-tls`），混用后端（http rustls + mail native-tls）能编译，默认构建没有 ring；

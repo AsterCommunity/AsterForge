@@ -4,7 +4,8 @@
 use lettre::transport::smtp::response::{Category, Code, Detail, Severity};
 
 use super::{
-    MailAddressRole, MailDeliveryError, MailSettingsProblem, Signal, SmtpFailureKind, kind_of,
+    MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,
+    MailSettingsProblem, Signal, SmtpFailureKind, kind_of,
 };
 use crate::MailSendTimeout;
 
@@ -72,12 +73,14 @@ fn without_a_reply_code_lettres_flags_decide() {
 #[test]
 fn only_a_refused_mail_or_recipient_is_permanent() {
     let timeout = MailSendTimeout::DEFAULT;
-    let address = "not an address"
-        .parse::<lettre::Address>()
-        .expect_err("an invalid address");
+    let address = MailAddressParseError::new(
+        "not an address"
+            .parse::<lettre::Address>()
+            .expect_err("an invalid address"),
+    );
     let recipient = MailDeliveryError::InvalidAddress {
         role: MailAddressRole::Recipient,
-        source: address,
+        source: address.clone(),
     };
     assert!(recipient.is_permanent());
     for error in [
@@ -97,9 +100,11 @@ fn only_a_refused_mail_or_recipient_is_permanent() {
 
 #[test]
 fn display_is_fixed_text() {
-    let address = "not an address"
-        .parse::<lettre::Address>()
-        .expect_err("an invalid address");
+    let address = MailAddressParseError::new(
+        "not an address"
+            .parse::<lettre::Address>()
+            .expect_err("an invalid address"),
+    );
     for (error, text) in [
         (
             MailDeliveryError::NotConfigured(MailSettingsProblem::Missing),
@@ -130,5 +135,62 @@ fn display_is_fixed_text() {
         ),
     ] {
         assert_eq!(error.to_string(), text);
+    }
+}
+
+/// The mail library's reason stays in the source chain under Forge's fixed text, so a logged
+/// chain keeps it, while the variants expose no type of that library.
+#[test]
+fn the_libraries_reason_is_the_last_link_of_the_chain() {
+    use std::error::Error as _;
+
+    let chain = |error: &MailDeliveryError| {
+        let mut links = vec![error.to_string()];
+        let mut source = error.source();
+        while let Some(link) = source {
+            links.push(link.to_string());
+            source = link.source();
+        }
+        links
+    };
+    let address = MailDeliveryError::InvalidAddress {
+        role: MailAddressRole::Recipient,
+        source: MailAddressParseError::new(
+            "victim-at-example.net"
+                .parse::<lettre::Address>()
+                .expect_err("an invalid address"),
+        ),
+    };
+    let links = chain(&address);
+    assert_eq!(
+        links[..2],
+        [
+            "the mail recipient address is invalid",
+            "the address does not parse",
+        ]
+    );
+    assert_eq!(
+        links.len(),
+        3,
+        "the library's reason is the last link: {links:?}"
+    );
+    let message = MailDeliveryError::Message(MailMessageBuildError::new(
+        lettre::error::Error::MissingFrom,
+    ));
+    let links = chain(&message);
+    assert_eq!(
+        links[..2],
+        [
+            "the mail message could not be assembled",
+            "the message builder refused the message",
+        ]
+    );
+    assert_eq!(
+        links.len(),
+        3,
+        "the library's reason is the last link: {links:?}"
+    );
+    for error in [&address, &message] {
+        assert!(!format!("{error:?}").contains("victim"), "{error:?}");
     }
 }

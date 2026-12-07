@@ -765,6 +765,13 @@ async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
     database.cleanup().await;
 }
 
+// --- Test-support read -----------------------------------------------------------------------------
+
+#[path = "runtime_lease_table/snapshot.rs"]
+mod snapshot;
+
+use snapshot::find_reads_the_row_as_stored;
+
 // --- Pause-point interleavings (every backend) ----------------------------------------------------
 
 #[path = "runtime_lease_table/interleavings.rs"]
@@ -798,6 +805,7 @@ async fn contract(backend: Backend) {
     unknown_runtime_history_is_refused(backend).await;
     acquire_fence_takeover_release(backend).await;
     current_holder_follows_expiry_takeover_and_release(backend).await;
+    find_reads_the_row_as_stored(backend).await;
     stored_timestamps_equal_a_fresh_read(backend).await;
     the_first_acquisition_is_exactly_one_insert(backend).await;
     a_failure_after_the_insert_cannot_fail_the_acquisition(backend).await;
