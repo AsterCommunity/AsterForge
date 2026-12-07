@@ -124,9 +124,12 @@ fn text(row: &QueryResult, index: usize) -> String {
 }
 
 /// Every line describing the table, each `<kind> <definition>`. The columns of `pg_attribute`
-/// that change behavior are listed; everything else is text the server deparses itself.
+/// that change behavior are listed; everything else is text the server deparses itself. The table
+/// is the one in `current_schema()`, where the migrations create it, as [`super::forge_tables`]
+/// lists them, never one found further along `search_path`.
 const POSTGRES: &str = "\
-WITH t AS (SELECT to_regclass(quote_ident($1)) AS oid)
+WITH t AS (SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = current_schema() AND c.relname = $1::text)
 SELECT 'table', c.relkind::text || ' ' || c.relpersistence::text || ' '
     || coalesce(array_to_string(c.reloptions, ','), '')
 FROM pg_class c JOIN t ON c.oid = t.oid

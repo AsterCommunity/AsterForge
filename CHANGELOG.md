@@ -3123,6 +3123,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **`aster_forge_db_migration` finds Forge's PostgreSQL tables in the schema `CREATE` targets
+  (#376)** — `run_product_migrations`, `inspect_forge_history` and
+  `verify_forge_migrations_applied` looked for `aster_forge_migrations` along the whole
+  `search_path`, while the table is created in `current_schema()`. A role with its own schema
+  (`search_path = "$user", public`) found another role's `public.aster_forge_migrations` and
+  failed with "permission denied" instead of creating and using its own. The check now looks
+  only in `current_schema()`, like sea-orm-migration's probes; `test_support::capture_schema`
+  captures the table there too. MySQL (`DATABASE()`) and SQLite (`main`) already looked in the
+  one schema they create in. Single-schema deployments see no change.
 - **`aster_forge_webdav` protocol fixes against RFC 4918, RFC 3253 and RFC 9110 (#337)** — no
   API changes; what products observe:
   - `execute_recursive_mutation` reports a step that committed with its real status (RFC 4918
