@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use aster_forge_db::schema::ForgeReady;
-use sea_orm::DatabaseConnection;
 use sea_orm_migration::MigratorTrait;
+use sea_orm_migration::sea_orm::DatabaseConnection;
 
 use crate::forge::product_steps::{ProductMigrationStop, ProductSteps};
 use crate::{ForgeMigrations, ForgeMigrationsError, MigrationLockOptions};
