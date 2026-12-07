@@ -2,33 +2,24 @@ use std::error::Error as _;
 
 use super::{RedisEventBus, RedisEventBusError};
 
-/// The TLS backend is the product's choice on `aster_forge_redis`; without one, a `rediss://`
-/// bus fails at construction with the shared error naming the features. Which branch runs
-/// depends on the build (no backend in this crate's own sets, one in workspace builds).
+/// `redis-rustls` (a default feature) compiles rustls into `aster_forge_redis`, so a `rediss://`
+/// bus opens (it connects lazily); without it and without a backend chosen on
+/// `aster_forge_redis`, it fails at construction with the shared error naming the features
+/// (#386).
 #[test]
-fn a_tls_endpoint_needs_the_products_redis_tls_backend() {
-    let endpoint = "rediss://cache.example:6380";
-    let result = RedisEventBus::from_url(endpoint, "aster.events");
-    match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())) {
-        Ok(_) => {
-            result.expect("a TLS backend is compiled in");
-        }
-        Err(aster_forge_redis::RedisClientError::Tls(missing)) => {
-            let Err(error) = result else {
-                panic!("rediss:// without a TLS backend must be refused");
-            };
-            assert!(
-                matches!(
-                    &error,
-                    RedisEventBusError::Open(aster_forge_redis::RedisClientError::Tls(found))
-                        if *found == missing
-                ),
-                "{error:?}"
-            );
-            assert_eq!(missing.krate, "aster_forge_redis");
-        }
-        Err(other) => panic!("{other:?}"),
+fn a_tls_endpoint_opens_only_with_a_redis_tls_backend() {
+    let result = RedisEventBus::from_url("rediss://cache.example:6380", "aster.events");
+    if cfg!(feature = "redis-rustls") {
+        result.expect("redis-rustls compiles a Redis TLS backend");
+        return;
     }
+    let Err(error) = result else {
+        panic!("rediss:// without a TLS backend must be refused");
+    };
+    let RedisEventBusError::Open(aster_forge_redis::RedisClientError::Tls(missing)) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(missing.krate, "aster_forge_redis");
 }
 
 #[test]

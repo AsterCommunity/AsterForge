@@ -4,9 +4,8 @@ title: "aster_forge_cache"
 
 > API 参考：[docs.rs/aster_forge_cache](https://docs.rs/aster_forge_cache)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-默认 features（`memory`）不编译 Redis，也不编译 TLS。`redis` feature 启用 Redis backend，但**不选 TLS 后端**：Redis TLS 由产品在
-[`aster_forge_redis`](/crates/aster_forge_redis/) 上选一次（`rustls-aws-lc-rs` 默认，或 `native-tls`），cache、events、config 共用这一个选择（#166）。
-产品没有编译 TLS 后端时，`rediss://` endpoint 在构造时返回 `CacheError::RedisClient(RedisClientError::Tls(TlsNotCompiled))`，信息写明要开启的 feature。
+默认 features（`memory`、`redis-rustls`）不编译 Redis，也不编译 TLS。`redis` feature 启用 Redis backend。默认 feature `redis-rustls` 在 Redis 开启时选 rustls（aws-lc-rs）：它是弱依赖 feature `aster_forge_redis?/rustls-aws-lc-rs`，不开 Redis 就不编译 TLS（#386，[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/) 2026-12-08 修订）。保留默认 feature 的产品不需要 `aster_forge_redis` 依赖就能用 `rediss://`；Cargo 合并 feature 后，cache、events、config 共用 `aster_forge_redis` 上的这一个选择。要 native-tls 或不要 TLS 的产品在用到的这几个 crate 上都写 `default-features = false`，再在 [`aster_forge_redis`](/crates/aster_forge_redis/) 上选；保留默认又选 native-tls 会得到 `aster_forge_redis` 两个后端同开的编译错误。
+没有编译 TLS 后端时，`rediss://` endpoint 在构造时返回 `CacheError::RedisClient(RedisClientError::Tls(TlsNotCompiled))`，信息写明要开启的 feature。
 
 `aster_forge_cache` 提供共享缓存抽象和内存/Redis 后端构造。公共 API 是 byte-oriented 的 object-safe trait，并通过扩展 trait 提供 JSON 便利方法。
 
@@ -33,7 +32,8 @@ title: "aster_forge_cache"
 可选 feature：
 
 - `bloom`：启用并发 Bloom filter 和原子流式重建 session。
-- `redis`：启用 Redis backend，连接经 `aster_forge_redis` 构造（URL 或 base URL 加凭据、`ConnectionManager` 的超时和重连上限）。Redis backend 内部使用 memory fallback，所以会自动启用 `memory`。TLS 后端在 `aster_forge_redis` 上选。
+- `redis`：启用 Redis backend，连接经 `aster_forge_redis` 构造（URL 或 base URL 加凭据、`ConnectionManager` 的超时和重连上限）。Redis backend 内部使用 memory fallback，所以会自动启用 `memory`。TLS 后端见上文：默认 `redis-rustls`，否则在 `aster_forge_redis` 上选。
+- `redis-rustls`（默认）：`redis` 开启时给 `aster_forge_redis` 选 `rustls-aws-lc-rs`。
 - `runtime-component`：启用 `cache_health_component(...)` 等 runtime health 组件。
 
 只使用内存缓存时：

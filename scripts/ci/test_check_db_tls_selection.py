@@ -192,6 +192,66 @@ class TestDbTlsSelection:
         # Redis features that select no TLS pass.
         assert errors(pkg("cache", {"redis": ["dep:redis", "redis/script", "dep:aster_forge_redis"]})) == []
 
+    def test_redis_consumers_may_default_to_rustls_only_through_redis_rustls(self):
+        allowed = {"redis-rustls": ["aster_forge_redis?/rustls-aws-lc-rs"], "default": ["redis-rustls"]}
+        for consumer in ["aster_forge_cache", "aster_forge_events", "aster_forge_config"]:
+            assert errors(pkg(consumer, allowed)) == []
+            # Another forward, or the same one under another name, is still a selection.
+            for name, value in [
+                ("redis-rustls", "aster_forge_redis/rustls-aws-lc-rs"),
+                ("redis-rustls", "aster_forge_redis?/native-tls"),
+                ("redis-tls", "aster_forge_redis?/rustls-aws-lc-rs"),
+            ]:
+                self.assert_one_error(errors(pkg(consumer, {name: [value]})), consumer, f"`{value}`", "Redis")
+        # Only the three consumers may write it.
+        self.assert_one_error(
+            errors(pkg("aster_forge_metrics", {"redis-rustls": ["aster_forge_redis?/rustls-aws-lc-rs"]})),
+            "aster_forge_metrics",
+            "`aster_forge_redis?/rustls-aws-lc-rs`",
+        )
+
+    def test_depending_on_a_redis_consumer_with_its_defaults_selects_rustls(self):
+        for consumer in ["aster_forge_cache", "aster_forge_events", "aster_forge_config"]:
+            self.assert_one_error(
+                errors(pkg("aster_forge_middleware", deps=[(consumer, None, [], True)])),
+                f"dependency `{consumer}` uses its default features",
+                "Redis",
+                "redis-rustls",
+            )
+            self.assert_one_error(
+                errors(pkg("aster_forge_middleware", deps=[(consumer, None, ["redis-rustls"], False)])),
+                f"dependency `{consumer}` is declared with ['redis-rustls']",
+            )
+            self.assert_one_error(
+                errors(
+                    pkg(
+                        "aster_forge_middleware",
+                        {"cache": [f"{consumer}?/redis-rustls"]},
+                        [(consumer, None, [], False)],
+                    )
+                ),
+                f"`{consumer}?/redis-rustls`",
+            )
+        # The consumers among themselves too: config on events with defaults would choose for a
+        # product that turned config's defaults off.
+        self.assert_one_error(
+            errors(pkg("aster_forge_config", deps=[("aster_forge_events", None, ["redis"], True)])),
+            "aster_forge_config: dependency `aster_forge_events` uses its default features",
+        )
+        # Without defaults and with other features, they select nothing; a dev-dependency is exempt.
+        assert (
+            errors(
+                pkg(
+                    "aster_forge_metrics",
+                    deps=[
+                        ("aster_forge_cache", None, ["redis"], False),
+                        ("aster_forge_config", "dev", ["redis-pubsub"], True),
+                    ],
+                )
+            )
+            == []
+        )
+
     def test_aster_forge_redis_with_default_features_selects_a_backend(self):
         self.assert_one_error(
             errors(pkg("events", deps=[("aster_forge_redis", None, [], True)])),

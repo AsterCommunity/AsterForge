@@ -1242,6 +1242,27 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Redis TLS by default through cache, events and config (breaking, #386, RFC 0003 amendment
+  2026-12-08)** — `aster_forge_cache`, `aster_forge_events` and `aster_forge_config` each have a
+  new default feature, `redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]`. It takes effect
+  only with their Redis feature (`redis`, `redis-pubsub`), so a product that keeps their defaults
+  accepts `rediss://` with no `aster_forge_redis` dependency. Before, it got `TlsNotCompiled`
+  unless it selected a backend on `aster_forge_redis` itself.
+  - **Migration (rustls):** delete the `aster_forge_redis` lines that only selected
+    `rustls-aws-lc-rs` (AsterDrive's workspace entry and dependency). Keep the defaults of the
+    three crates: AsterYggdrasil drops `default-features = false` from `aster_forge_cache`, whose
+    `memory` feature its dependency line already lists.
+  - **Migration (native-tls or no TLS):** set `default-features = false` on each of the three
+    crates you use (re-adding `memory` on cache if needed), and keep selecting on
+    `aster_forge_redis`. Keeping a default and selecting `native-tls` fails to compile with
+    `aster_forge_redis`'s two-backend error.
+  - Forge-internal edges stay neutral: the workspace entries for `aster_forge_config` and
+    `aster_forge_events` are now `default-features = false`, like cache's, and
+    `check-db-tls-selection.py` fails any other dependency on the three with default features or
+    `redis-rustls`.
+  - Tests: each of the three crates has the sets `redis-tls-default` and `redis-tls-none`, and
+    `aster_forge_redis`'s `tls-selection` set builds isolated consumers that keep the defaults.
+
 - **Forge drops rustls's ring provider: aws-lc-rs is the only one (breaking, RFC 0003 amendment
   2026-12-08)** — rustls 0.23.48 deprecated its ring provider for lacking post-quantum key
   exchange ([rustls#3487](https://github.com/rustls/rustls/pull/3487)), and rustls main, the 0.24

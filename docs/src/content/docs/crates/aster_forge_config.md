@@ -97,7 +97,8 @@ aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `database-container-tests`：仅测试用，在 PostgreSQL / MySQL 容器上跑表测试。
 
 原来的 `sea-orm`、`sea-orm-native-tls` 和 `sea-orm-core` feature 已删除（#172 D7）：配置值枚举上的 `DeriveActiveEnum` 现在只在 `store` 内部使用，产品不再需要也不能用 Forge 的配置枚举去定义自己的 SeaORM 实体。
-- `redis-pubsub`：启用 `RedisConfigChangeNotifier`，并通过 `aster_forge_events` 复用 Redis transport 和可重连 subscription supervisor；它只用于跨进程 reload 通知，不表示配置值存储在 Redis。它不选 Redis TLS 后端：产品在 [`aster_forge_redis`](/crates/aster_forge_redis/) 上选（#166）。
+- `redis-pubsub`：启用 `RedisConfigChangeNotifier`，并通过 `aster_forge_events` 复用 Redis transport 和可重连 subscription supervisor；它只用于跨进程 reload 通知，不表示配置值存储在 Redis。它的 Redis TLS 后端由默认 feature `redis-rustls` 选（下一条）。
+- `redis-rustls`（默认）：`redis-pubsub` 开启时给 `aster_forge_redis` 选 `rustls-aws-lc-rs`。默认 feature `redis-rustls` 在 Redis 开启时选 rustls（aws-lc-rs）：它是弱依赖 feature `aster_forge_redis?/rustls-aws-lc-rs`，不开 Redis 就不编译 TLS（#386，[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/) 2026-12-08 修订）。保留默认 feature 的产品不需要 `aster_forge_redis` 依赖就能用 `rediss://`；Cargo 合并 feature 后，cache、events、config 共用 `aster_forge_redis` 上的这一个选择。要 native-tls 或不要 TLS 的产品在用到的这几个 crate 上都写 `default-features = false`，再在 [`aster_forge_redis`](/crates/aster_forge_redis/) 上选；保留默认又选 native-tls 会得到 `aster_forge_redis` 两个后端同开的编译错误。
 
 ```toml
 aster_forge_config = {

@@ -13,7 +13,13 @@ crate, and Cargo's feature unification carries the choice to the driver:
 
 - the database runtime and TLS backend on `aster_forge_db` (`rustls-aws-lc-rs` or `native-tls`), which `aster_forge_db_migration` forwards; the driver is sqlx (directly for
   rustls, through sea-orm and sea-orm-migration otherwise);
-- the Redis TLS backend on `aster_forge_redis` (same features); the driver is redis-rs;
+- the Redis TLS backend on `aster_forge_redis` (same features); the driver is redis-rs. The
+  Redis consumers `aster_forge_cache`, `aster_forge_events` and `aster_forge_config` are the one
+  exception to "intermediate crates never choose" (#386, RFC 0003 amendment of 2026-12-08): each
+  has the default feature `redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]`, so a product
+  that keeps their defaults gets rustls, and one that wants native-tls or no TLS sets
+  `default-features = false` on them. Every other crate, and each of them on the others, depends
+  on them with `default-features = false` and never enables `redis-rustls`;
 - the database backends (#293, RFC 0003 "Database backends") on `aster_forge_db_migration` when a
   product depends on it, else on `aster_forge_db` (`sqlite`, `postgres`, `mysql`); the drivers are
   sea-orm's, sea-orm-migration's and sqlx's per-database features (`sqlx-sqlite`, `postgres`, ...).
@@ -76,6 +82,12 @@ class Family(NamedTuple):
     # Drivers whose own default features make the choice (reqwest's `default-tls`, rustls's
     # `aws_lc_rs`), so depending on them with defaults, or forwarding `<driver>/default`, selects.
     driver_defaults: frozenset[str] = frozenset()
+    # Consumers whose default feature `default_feature` makes the choice through the one forward
+    # `default_value` (#386): only that forward is theirs to write, and depending on them with
+    # defaults, or enabling that feature or `default`, selects.
+    defaulters: frozenset[str] = frozenset()
+    default_feature: str = ""
+    default_value: str = ""
 
     def selects(self, dependency: str, feature: str) -> bool:
         # A driver first: aster_forge_tls both selects the provider (an owner) and is selected.
@@ -88,7 +100,13 @@ class Family(NamedTuple):
             return "tls" in feature or (prefix is not None and feature.startswith(prefix))
         if dependency in self.owners:
             return feature in self.owner_features
+        if dependency in self.defaulters:
+            return feature in (self.default_feature, "default")
         return False
+
+    def allows(self, package: str, feature: str, value: str) -> bool:
+        """Whether `value` in `package`'s feature `feature` is the one forward a defaulter may write."""
+        return package in self.defaulters and feature == self.default_feature and value == self.default_value
 
 
 # RFC 0003: a driver crate's backend features (its default selects `rustls-aws-lc-rs`).
@@ -119,6 +137,9 @@ DATABASE_DRIVER_FEATURES = frozenset(
     }
 )
 DATABASE_OWNERS = frozenset({"aster_forge_db", "aster_forge_db_migration"})
+# The Redis consumers whose default feature `redis-rustls` selects rustls on aster_forge_redis
+# (#386).
+REDIS_DEFAULTERS = frozenset({"aster_forge_cache", "aster_forge_events", "aster_forge_config"})
 DATABASE_DRIVERS = frozenset({"sea-orm", "sea-orm-migration", "sqlx", "sqlx-core"})
 
 
@@ -147,6 +168,9 @@ FAMILIES = (
         frozenset({"redis"}),
         None,
         owner_features=DRIVER_TLS_FEATURES,
+        defaulters=REDIS_DEFAULTERS,
+        default_feature="redis-rustls",
+        default_value="aster_forge_redis?/rustls-aws-lc-rs",
     ),
     Family(
         "HTTP",
@@ -217,7 +241,7 @@ def feature_violations(package: dict) -> list[tuple[Family, str]]:
                 # A forward to a dev-only dependency selects nothing in a shipping build.
                 continue
             family = family_of(dependency, feature)
-            if family is not None and not owns(package, family):
+            if family is not None and not owns(package, family) and not family.allows(package["name"], name, value):
                 found.append((family, f"feature `{name}` enables `{value}`"))
     return found
 
@@ -237,6 +261,7 @@ def dependency_violations(package: dict) -> list[tuple[Family, str]]:
             elif dependency.get("uses_default_features") and (
                 (family.default_selects and name in family.owners and name not in family.drivers)
                 or name in family.driver_defaults
+                or name in family.defaulters
             ):
                 found.append((family, f"dependency `{name}` uses its default features (which select a backend)"))
     return found
@@ -251,6 +276,14 @@ def advice(family: Family) -> str:
             "aster_forge_db_migration if it depends on it, otherwise on aster_forge_db; depend on them "
             f"with default-features = false and no backend feature, and use {drivers} without "
             "database driver features"
+        )
+    if family.defaulters:
+        consumers = ", ".join(sorted(family.defaulters))
+        return (
+            f"only {owners} selects the {family.name} TLS backend (RFC 0001, #166), and {consumers} "
+            f"only through their default `{family.default_feature}` (#386): depend on {owners} and on "
+            f"them with default-features = false and no TLS feature, and use {drivers} without runtime "
+            "or TLS features"
         )
     return (
         f"only {owners} {'select' if len(family.owners) > 1 else 'selects'} the {family.name} TLS "

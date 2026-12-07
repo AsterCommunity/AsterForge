@@ -4,7 +4,7 @@ title: "aster_forge_redis"
 
 > API 参考：[docs.rs/aster_forge_redis](https://docs.rs/aster_forge_redis)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_redis` 是 L0 crate，负责构造 Redis 客户端，并且是**唯一选择 Redis TLS 后端的地方**，就像 `aster_forge_db` 选择数据库 TLS 一样（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)，#166）。`aster_forge_cache`、`aster_forge_events` 和 `aster_forge_config` 都经它连接 Redis，自己不选 TLS。
+`aster_forge_redis` 是 L0 crate，负责构造 Redis 客户端，并且是**唯一选择 Redis TLS 后端的地方**，就像 `aster_forge_db` 选择数据库 TLS 一样（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)，#166）。`aster_forge_cache`、`aster_forge_events` 和 `aster_forge_config` 都经它连接 Redis；它们唯一的例外是默认 feature `redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]`（#386，RFC 0003 2026-12-08 修订），所以保留它们默认 feature 的产品不需要在这里写依赖就有 rustls。
 
 ## 为什么只能有一个地方选
 
@@ -21,7 +21,7 @@ Cargo 会把所有 crate 对 `redis` 的 feature 合并到同一个 `redis` crat
 | 两个同时开 | 编译错误：redis-rs 无法按连接选择后端，两者都在时会静默用 rustls。错误信息给出用 `cargo tree -e features -i aster_forge_redis` 找到另一条依赖边的方法 |
 | 都不开 | 允许。`redis://` 照常可用；`rediss://`、`valkeys://` 在构造时返回 `RedisClientError::Tls`，source 是共享的 `aster_forge_tls::TlsNotCompiled`，写明要开启的 feature |
 
-产品在自己的依赖里选一次：
+产品在自己的依赖里选一次。保留 cache、events、config 默认 feature 的产品已经选了 rustls，不需要这一行；要 native-tls 或不要 TLS 时，先在这三个 crate 上写 `default-features = false`：
 
 ```toml
 # rustls + aws-lc-rs（默认）
@@ -30,7 +30,7 @@ aster_forge_redis = { git = "https://github.com/AsterCommunity/AsterForge" }
 aster_forge_redis = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["native-tls"] }
 ```
 
-Forge 内部 crate 依赖它时一律 `default-features = false`，不带 TLS feature；`scripts/ci/check-db-tls-selection.py` 检查只有 `aster_forge_redis` 选 Redis TLS（cache、events、config 以及其他 crate 不能开启 `redis` 的 TLS feature，也不能用 `aster_forge_redis` 的默认 feature）。
+Forge 内部 crate 依赖它时一律 `default-features = false`，不带 TLS feature；`scripts/ci/check-db-tls-selection.py` 检查只有 `aster_forge_redis` 选 Redis TLS（cache、events、config 以及其他 crate 不能开启 `redis` 的 TLS feature，也不能用 `aster_forge_redis` 的默认 feature），cache、events、config 只能经 `redis-rustls` 这一个 forward 选，其他 crate（以及这三个互相之间）依赖它们时一律 `default-features = false`，也不能开 `redis-rustls`。
 
 **不安装 provider。** redis-rs 用 `rustls::ClientConfig::builder()` 构造 TLS 配置，读的是 rustls 的进程默认 provider；`aster_forge_tls` 保证 rustls 里恰好只有一个 provider，rustls 便按 feature 自己推出默认。产品启动时什么都不用调用。这依赖 redis-rs 不接受调用方构造的 rustls 配置（[redis-rs#2601](https://github.com/redis-rs/redis-rs/issues/2601)，#249 跟踪），`Cargo.toml` 里的 `FIXME(TLS)` 写明了移除条件。
 

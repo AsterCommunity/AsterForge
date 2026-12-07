@@ -279,28 +279,42 @@ fn the_redis_version_is_checked_at_both_sides_of_five() {
     );
 }
 
-/// The TLS backend is the product's choice on `aster_forge_redis`; without one, a `rediss://`
-/// cache fails at construction, before any connection, with the shared error.
+/// `redis-rustls` (a default feature) compiles rustls into `aster_forge_redis`: a `rediss://`
+/// cache gets past the client builder and fails only at the connection (nothing listens on port
+/// 1). Sets `redis-tls-default` and `redis-tls-none` (#386).
+#[cfg(feature = "redis-rustls")]
 #[tokio::test]
-async fn a_tls_endpoint_needs_the_products_redis_tls_backend() {
-    let endpoint = "rediss://cache.example:6380";
-    let missing =
-        match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())) {
-            // With a backend this would try to connect; aster_forge_redis covers that case.
-            Ok(_) => return,
-            Err(aster_forge_redis::RedisClientError::Tls(missing)) => missing,
-            Err(other) => panic!("{other:?}"),
-        };
+async fn a_tls_endpoint_is_accepted_with_the_default_redis_tls_backend() {
+    let endpoint = "rediss://127.0.0.1:1";
+    aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into()))
+        .expect("redis-rustls compiles a Redis TLS backend");
     let Err(error) = super::RedisCache::new(endpoint, 60, crate::CacheMetrics::disabled()).await
     else {
-        panic!("rediss:// without a TLS backend must be refused");
+        panic!("nothing listens on port 1");
     };
     assert!(
         matches!(
             &error,
-            crate::CacheError::RedisClient(aster_forge_redis::RedisClientError::Tls(found))
-                if *found == missing
+            crate::CacheError::RedisClient(aster_forge_redis::RedisClientError::Connect(_))
         ),
         "{error:?}"
     );
+}
+
+/// With `default-features = false` and no backend chosen on `aster_forge_redis`, a `rediss://`
+/// cache fails at construction, before any connection, with the shared `TlsNotCompiled`.
+#[cfg(not(feature = "redis-rustls"))]
+#[tokio::test]
+async fn a_tls_endpoint_without_a_redis_tls_backend_is_tls_not_compiled() {
+    let Err(error) =
+        super::RedisCache::new("rediss://127.0.0.1:1", 60, crate::CacheMetrics::disabled()).await
+    else {
+        panic!("rediss:// without a TLS backend must be refused");
+    };
+    let crate::CacheError::RedisClient(aster_forge_redis::RedisClientError::Tls(missing)) = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(missing.krate, "aster_forge_redis");
+    assert!(missing.what.contains("rediss://"), "{missing:?}");
 }

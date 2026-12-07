@@ -25,17 +25,41 @@ tests = ["cache", "redis_container"]
 services = ["redis"]
 checks = ["test"]
 
+# The Redis TLS default (#386): with `redis` and the default features, `redis-rustls` compiles
+# rustls and a `rediss://` endpoint gets past the client builder; with `default-features = false`
+# and no backend on aster_forge_redis, it fails with `TlsNotCompiled`.
+[[package.metadata.aster-forge.test]]
+name = "redis-tls-default"
+features = ["redis"]
+tests = ["lib"]
+test-args = ["a_tls_endpoint"]
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "redis-tls-none"
+no-default-features = true
+features = ["redis"]
+tests = ["lib"]
+test-args = ["a_tls_endpoint"]
+checks = ["test", "clippy"]
+
 [package.metadata.docs.rs]
-# The Redis backend. The TLS backend is the product's choice on aster_forge_redis.
+# The Redis backend, with `redis-rustls` (default) as its TLS backend.
 features = ["bloom", "redis", "runtime-component"]
 
 [features]
-default = ["memory"]
+default = ["memory", "redis-rustls"]
 bloom = ["dep:bloomfilter", "dep:parking_lot"]
 memory = []
-# The Redis backend. It selects no TLS backend: the product selects one on
-# aster_forge_redis (#166).
+# The Redis backend. Its TLS backend is `redis-rustls` (default) or the product's choice on
+# aster_forge_redis.
 redis = ["memory", "dep:aster_forge_redis", "dep:redis"]
+# rustls with aws-lc-rs on aster_forge_redis, when `redis` is on (a weak dependency feature: a
+# build without Redis pulls no TLS). A product that wants native-tls or no TLS sets
+# `default-features = false` here and selects the backend on aster_forge_redis; keeping this and
+# selecting native-tls there is aster_forge_redis's two-backend compile error (#386, RFC 0003
+# amendment of 2026-12-08).
+redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]
 runtime-component = ["dep:aster_forge_runtime"]
 
 [dependencies]

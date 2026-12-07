@@ -24,6 +24,24 @@ tests = ["redis_config_sync"]
 services = ["redis"]
 checks = ["test"]
 
+# The Redis TLS default (#386): with `redis-pubsub` and the default features, `redis-rustls` compiles
+# rustls and a `rediss://` endpoint gets past the client builder; with `default-features = false`
+# and no backend on aster_forge_redis, it fails with `TlsNotCompiled`.
+[[package.metadata.aster-forge.test]]
+name = "redis-tls-default"
+features = ["redis-pubsub"]
+tests = ["lib"]
+test-args = ["a_tls_redis_endpoint"]
+checks = ["test"]
+
+[[package.metadata.aster-forge.test]]
+name = "redis-tls-none"
+no-default-features = true
+features = ["redis-pubsub"]
+tests = ["lib"]
+test-args = ["a_tls_redis_endpoint"]
+checks = ["test", "clippy"]
+
 # The generated-secrets write-back tests; `generated-secrets` is off by default.
 [[package.metadata.aster-forge.test]]
 name = "generated-secrets"
@@ -75,13 +93,19 @@ checks = ["test"]
 features = ["db", "generated-secrets", "openapi", "redis-pubsub", "store", "migrations"]
 
 [features]
-default = []
+default = ["redis-rustls"]
 openapi = ["dep:utoipa"]
 # Generated secret keys written back to `config.toml` (`generated_secrets`).
 generated-secrets = ["dep:toml_edit"]
-# Redis Pub/Sub config sync through aster_forge_events. It selects no TLS backend: the product
-# selects one on aster_forge_redis (#166).
+# Redis Pub/Sub config sync through aster_forge_events. Its TLS backend is `redis-rustls`
+# (default) or the product's choice on aster_forge_redis.
 redis-pubsub = ["dep:redis", "dep:aster_forge_redis", "aster_forge_events/redis"]
+# rustls with aws-lc-rs on aster_forge_redis, when `redis-pubsub` is on (a weak dependency feature: a
+# build without Redis pulls no TLS). A product that wants native-tls or no TLS sets
+# `default-features = false` here and selects the backend on aster_forge_redis; keeping this and
+# selecting native-tls there is aster_forge_redis's two-backend compile error (#386, RFC 0003
+# amendment of 2026-12-08).
+redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]
 # `ValidatableConfig` for `aster_forge_db::DatabaseConfigInput`, so a product's root config embeds it
 # directly (#197). It selects no database TLS backend.
 db = ["dep:aster_forge_db"]
@@ -105,7 +129,8 @@ aster_forge_events = { workspace = true }
 # Config logs through it, and `LoggingConfig` is a section (`ValidatableConfig`). Never a logging
 # output: the product selects them (#295).
 aster_forge_logging.workspace = true
-# Only to recognize a missing Redis TLS backend in notifier errors; no TLS feature (#166).
+# To recognize a missing Redis TLS backend in notifier errors; `redis-rustls` selects rustls on it
+# (#386).
 aster_forge_redis = { workspace = true, optional = true }
 aster_forge_utils = { workspace = true }
 chrono.workspace = true
@@ -122,8 +147,9 @@ toml_edit = { workspace = true, optional = true }
 utoipa = { workspace = true, optional = true }
 
 [dev-dependencies]
-# No Redis or database TLS backend: the tests check what a product without one gets, and the
-# database tests connect to their containers in plaintext; `test-support` arms pause points.
+# No database TLS backend, and no Redis one beyond `redis-rustls`: the tests check what a product
+# without one gets, and the database tests connect to their containers in plaintext;
+# `test-support` arms pause points.
 aster_forge_db = { workspace = true, features = ["test-support"] }
 # The backends the tests run on, selected as a product does (#293).
 aster_forge_db_migration = { workspace = true, features = ["test-support", "sqlite", "postgres", "mysql"] }
