@@ -14,10 +14,10 @@ fn utc(text: &str) -> DateTime<Utc> {
 /// ends of `MySQL`'s `datetime(6)` range. The claimed row `deliver` receives, built from the
 /// listing and a clock reading with sub-microsecond digits, equals a fresh read too.
 pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let sub_micro = Duration::nanoseconds(999);
     let cases = [
         (at(0, 1) + sub_micro, at(0, 1)),
@@ -43,7 +43,7 @@ pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
         // `now` and `next_attempt_at` differ, so a swap between them shows.
         let entry = enqueue(
             &store,
-            &database.db,
+            &db,
             MailOutboxCreate {
                 next_attempt_at: written,
                 ..request("returned@example.com", at(1, 2) + sub_micro)
@@ -59,7 +59,7 @@ pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
         assert_eq!(entry.created_at, at(1, 2));
         returned.push(entry);
     }
-    let txn = transaction::begin(&database.db).await.expect("begin");
+    let txn = transaction::begin(&db).await.expect("begin");
     let in_txn = store
         .create_in(&txn, request("in-txn@example.com", at(5, 7) + sub_micro))
         .await
@@ -70,7 +70,7 @@ pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
     returned.push(in_txn);
 
     // A fresh read, on a connection the creates never used.
-    let reader = database.second_connection().await;
+    let reader = second_connection(&database).await;
     for entry in &returned {
         assert_eq!(
             &fresh_entry(&reader, entry.id).await,
@@ -107,6 +107,7 @@ pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
         assert_eq!(claimed, fresh, "the claimed row is the stored row");
     }
     reader.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -188,25 +189,25 @@ async fn leap_second_requests_are_refused(
 /// claim deadline counts from it, the claimed row equals a fresh read, and a row due at the next
 /// second is not claimed early.
 pub(super) async fn leap_seconds_are_refused_or_held(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let before = utc("2016-12-31T23:59:59.999999Z");
     let next_second = utc("2017-01-01T00:00:00Z");
-    leap_second_requests_are_refused(&store, &database.db, before).await;
-    assert_eq!(count_rows(&database.db, TABLE).await, 0);
+    leap_second_requests_are_refused(&store, &db, before).await;
+    assert_eq!(count_rows(&db, TABLE).await, 0);
 
     // The nanosecond before the leap second is an ordinary time.
     let last_nano = utc("2016-12-31T23:59:59.999999999Z");
-    let due = enqueue(&store, &database.db, request("due@example.com", last_nano))
+    let due = enqueue(&store, &db, request("due@example.com", last_nano))
         .await
         .expect("create")
         .created();
     assert_eq!(due.next_attempt_at, before);
     let early = enqueue(
         &store,
-        &database.db,
+        &db,
         MailOutboxCreate {
             next_attempt_at: next_second,
             ..request("early@example.com", before)
@@ -215,7 +216,7 @@ pub(super) async fn leap_seconds_are_refused_or_held(backend: Backend) {
     .await
     .expect("create")
     .created();
-    let reader = database.second_connection().await;
+    let reader = second_connection(&database).await;
     assert_eq!(fresh_entry(&reader, due.id).await, due);
     assert_eq!(fresh_entry(&reader, early.id).await, early);
 
@@ -258,6 +259,7 @@ pub(super) async fn leap_seconds_are_refused_or_held(backend: Backend) {
     assert_eq!(sent.updated_at, before);
     assert_eq!(fresh_entry(&reader, early.id).await, early, "not due yet");
     reader.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -271,9 +273,9 @@ pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backen
         }
     }
 
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db)
+        &migrate_mail(&db)
             .await
             .expect("migrate")
             .with_clock(Arc::new(Broken)),
@@ -282,7 +284,7 @@ pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backen
     .expect("store");
     let due = enqueue(
         &store,
-        &database.db,
+        &db,
         request("due@example.com", utc("2016-12-31T23:59:59Z")),
     )
     .await
@@ -305,11 +307,8 @@ pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backen
         ),
         "{error:?}"
     );
-    assert_eq!(
-        fresh_entry(&database.db, due.id).await,
-        due,
-        "nothing written"
-    );
+    assert_eq!(fresh_entry(&db, due.id).await, due, "nothing written");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -321,12 +320,12 @@ pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backen
 pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_early(
     backend: Backend,
 ) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let start = instant();
-    let (store, clock) = dispatcher(&database.db, start).await;
+    let (store, clock) = dispatcher(&db, start).await;
     // A dispatcher whose clock stays at `start` while `clock` steps back.
-    let (steady, _steady_clock) = dispatcher(&database.db, start).await;
-    let retry = enqueue(&store, &database.db, request("retry@example.com", start))
+    let (steady, _steady_clock) = dispatcher(&db, start).await;
+    let retry = enqueue(&store, &db, request("retry@example.com", start))
         .await
         .expect("row")
         .created();
@@ -348,7 +347,7 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
         );
 
     // A row claimed at `start` whose delivery is still running while the clock steps back.
-    let stuck = enqueue(&store, &database.db, request("stuck@example.com", start))
+    let stuck = enqueue(&store, &db, request("stuck@example.com", start))
         .await
         .expect("row")
         .created();
@@ -387,11 +386,11 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
         "an hour behind: the retry is not due and the processing row is not stale"
     );
     assert_eq!(
-        fresh_entry(&database.db, retry.id).await.status,
+        fresh_entry(&db, retry.id).await.status,
         MailOutboxStatus::Retry
     );
     assert_eq!(
-        fresh_entry(&database.db, stuck.id).await.status,
+        fresh_entry(&db, stuck.id).await.status,
         MailOutboxStatus::Sent
     );
 
@@ -408,6 +407,7 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
         1,
         "exactly at the retry"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -419,12 +419,10 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
 pub(super) async fn a_failure_after_the_insert_cannot_fail_the_create(backend: Backend) {
     use aster_forge_db::interleave::Scenario;
 
-    let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db).await.expect("migrate"),
-        instance(),
-    )
-    .expect("store");
+    let (database, db) = backend.open().await;
+    let store =
+        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+            .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("once:1"),
         ..request("once@example.com", at(30, 0))
@@ -434,7 +432,7 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_create(backend: B
     let after_insert = scenario
         .arm("mail_outbox_create.after_insert")
         .expect("arm");
-    let txn = std::sync::Arc::new(transaction::begin(&database.db).await.expect("begin"));
+    let txn = std::sync::Arc::new(transaction::begin(&db).await.expect("begin"));
     let (writer, writer_txn) = (store.clone(), txn.clone());
     let create = scenario.spawn("create", async move {
         writer.create_in(writer_txn.as_ref(), mail).await
@@ -474,5 +472,6 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_create(backend: B
         })
         .created();
     assert_eq!(entry, written, "the entry is the row the insert wrote");
+    db.close().await.expect("close");
     database.cleanup().await;
 }

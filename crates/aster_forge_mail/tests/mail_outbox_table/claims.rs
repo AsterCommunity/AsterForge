@@ -5,14 +5,14 @@ use super::*;
 /// A row is due exactly at `next_attempt_at` on the injected clock, not a tick before; a failed
 /// delivery schedules the retry from the same clock, due exactly `retry_delay_secs(1)` later.
 pub(super) async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
     enqueue(
         &store,
-        &database.db,
+        &db,
         MailOutboxCreate {
             now: due - Duration::seconds(1),
             ..request("due@example.com", due)
@@ -54,18 +54,19 @@ pub(super) async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
         "exactly at the retry"
     );
     assert_eq!(store.count_active().await.expect("count"), 0, "sent");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A processing row can be taken over exactly the takeover window (`processing_stale`) after its claim on the
 /// injected clock, not a tick before.
 pub(super) async fn a_processing_row_is_taken_over_exactly_when_stale(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let claimed = instant();
-    let (store, _clock) = dispatcher(&database.db, claimed).await;
+    let (store, _clock) = dispatcher(&db, claimed).await;
     enqueue(
         &store,
-        &database.db,
+        &db,
         request("stuck@example.com", claimed - Duration::seconds(1)),
     )
     .await
@@ -73,7 +74,7 @@ pub(super) async fn a_processing_row_is_taken_over_exactly_when_stale(backend: B
     .created();
     let stale = claimed + takeover_window();
     let seen = std::sync::Mutex::new(Vec::new());
-    let (taker, taker_clock) = dispatcher(&database.db, stale).await;
+    let (taker, taker_clock) = dispatcher(&db, stale).await;
     let (taker, taker_clock, seen_ref) = (&taker, &taker_clock, &seen);
     let stats = store
         .dispatch_due(
@@ -97,6 +98,7 @@ pub(super) async fn a_processing_row_is_taken_over_exactly_when_stale(backend: B
         [0, 1],
         "no takeover a tick before stale, a takeover exactly at it"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -105,10 +107,10 @@ pub(super) async fn a_processing_row_is_taken_over_exactly_when_stale(backend: B
 /// one-second timeout looks at the row: not at the end of its own, shorter window (where the
 /// taker's window used to decide), not a tick before the claimant's deadline, and exactly at it.
 pub(super) async fn a_takeover_waits_for_the_claimants_own_deadline(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let claimed = instant();
-    let (long_store, _long_clock) = dispatcher(&database.db, claimed).await;
-    let (short_store, short_clock) = dispatcher(&database.db, claimed).await;
+    let (long_store, _long_clock) = dispatcher(&db, claimed).await;
+    let (short_store, short_clock) = dispatcher(&db, claimed).await;
     let (long, short) = (
         test_sender(std::time::Duration::from_hours(1), 0),
         test_sender(std::time::Duration::from_secs(1), 0),
@@ -121,22 +123,22 @@ pub(super) async fn a_takeover_waits_for_the_claimants_own_deadline(backend: Bac
     assert!(short_window < long_window);
     let row = enqueue(
         &long_store,
-        &database.db,
+        &db,
         request("long@example.com", claimed - Duration::seconds(1)),
     )
     .await
     .expect("row")
     .created();
     let seen = std::sync::Mutex::new(Vec::new());
-    let (db, short_store, short_clock, short, seen_ref) =
-        (&database.db, &short_store, &short_clock, &short, &seen);
+    let (db_ref, short_store, short_clock, short, seen_ref) =
+        (&db, &short_store, &short_clock, &short, &seen);
     let stats = long_store
         .dispatch_due(
             &threshold_config(),
             &long,
             |delivery| async move {
                 assert_eq!(
-                    fresh_entry(db, delivery.row().id).await.claim_stale_at,
+                    fresh_entry(db_ref, delivery.row().id).await.claim_stale_at,
                     Some(claimed + long_window),
                     "the claim records the claimant's own deadline"
                 );
@@ -162,8 +164,9 @@ pub(super) async fn a_takeover_waits_for_the_claimants_own_deadline(backend: Bac
         "no takeover at the taker's window or a tick before the claimant's deadline, one at it"
     );
     assert_eq!((stats.claimed, stats.claims_lost), (1, 1), "taken over");
-    let taken = fresh_entry(&database.db, row.id).await;
+    let taken = fresh_entry(&db, row.id).await;
     assert_eq!(taken.status, MailOutboxStatus::Sent, "the takeover's send");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -212,21 +215,21 @@ fn spawn_pass(
 /// ten minutes early, and another dispatcher could take the row over while this one still
 /// sends.)
 pub(super) async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let listed_at = instant();
     let row = enqueue(
         &store,
-        &database.db,
+        &db,
         request("delayed@example.com", listed_at - Duration::seconds(1)),
     )
     .await
     .expect("row")
     .created();
     clock.set(listed_at);
-    let other = database.second_connection().await;
+    let other = second_connection(&database).await;
     // `BEGIN IMMEDIATE` holds the writer lock on SQLite; the row lock elsewhere.
     let holder = transaction::begin(&other).await.expect("begin");
     if !matches!(backend, Backend::Sqlite) {
@@ -242,13 +245,7 @@ pub(super) async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backe
     let scenario = aster_forge_db::interleave::Scenario::new();
     let locked = scenario.arm("mail_outbox_claim.locked").expect("arm");
     let delivered = Delivered::default();
-    let pass = spawn_pass(
-        &scenario,
-        &store,
-        &database.db,
-        &memory_sender(),
-        &delivered,
-    );
+    let pass = spawn_pass(&scenario, &store, &db, &memory_sender(), &delivered);
     transaction::rollback(holder)
         .await
         .expect("release the lock");
@@ -265,6 +262,7 @@ pub(super) async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backe
         "the claim time and deadline are from after the lock"
     );
     other.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -274,14 +272,14 @@ pub(super) async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backe
 /// released unsent (due again at once, attempt count unchanged, the reason as its error); to
 /// exactly the send timeout before it, the next pass delivers.
 pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = instant();
     let row = enqueue(
         &store,
-        &database.db,
+        &db,
         request("late@example.com", first - Duration::seconds(1)),
     )
     .await
@@ -295,7 +293,7 @@ pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backe
 
     // One tick short: released unsent.
     let delivered = Delivered::default();
-    let pass = spawn_pass(&scenario, &store, &database.db, &sender, &delivered);
+    let pass = spawn_pass(&scenario, &store, &db, &sender, &delivered);
     let paused = committed.reached().await.expect("the claim committed");
     let released_at = first + takeover_window() - send_timeout + TICK;
     clock.set(released_at);
@@ -312,7 +310,7 @@ pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backe
         "never delivered"
     );
     assert!(captured(&sender).is_empty(), "nothing sent");
-    let released = fresh_entry(&database.db, row.id).await;
+    let released = fresh_entry(&db, row.id).await;
     assert_eq!(
         (
             released.status,
@@ -335,7 +333,7 @@ pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backe
     // Exactly the send timeout left: delivered.
     let second = released_at;
     clock.set(second);
-    let pass = spawn_pass(&scenario, &store, &database.db, &sender, &delivered);
+    let pass = spawn_pass(&scenario, &store, &db, &sender, &delivered);
     let paused = committed.reached().await.expect("the claim committed");
     clock.set(second + takeover_window() - send_timeout);
     paused.release();
@@ -348,5 +346,6 @@ pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backe
         "delivered from the second claim"
     );
     assert_eq!(captured(&sender).len(), 1, "sent once");
+    db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -35,7 +35,7 @@ use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
-use database_support::{Backend, NoProduct, TestDatabase, lock};
+use database_support::{Backend, NoProduct, independent_connections, lock};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::SchemaManager;
@@ -114,11 +114,8 @@ async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsE
 
 /// The store over a migrated database, reading `clock` (each call migrates again, which finds
 /// nothing to run, so a test can have stores on several clocks).
-async fn ready_store(database: &TestDatabase, clock: Arc<dyn Clock>) -> VerificationTokenStore {
-    let ready = migrate(&database.db)
-        .await
-        .expect("migrate")
-        .with_clock(clock);
+async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn Clock>) -> VerificationTokenStore {
+    let ready = migrate(db).await.expect("migrate").with_clock(clock);
     VerificationTokenStore::connect_with(&ready, key()).expect("store")
 }
 
@@ -363,11 +360,11 @@ async fn mysql_verification() {
 /// table), so it needs `mfa` too. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 #[cfg(feature = "mfa")]
 async fn schema_snapshot(backend: Backend) {
-    let current = TestDatabase::new(backend).await;
-    let released = TestDatabase::new(backend).await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
-        &current.db,
-        &released.db,
+        &current_db,
+        &released_db,
         [
             aster_forge_auth::mfa::migrations(),
             aster_forge_auth::verification::migrations(),
@@ -375,7 +372,9 @@ async fn schema_snapshot(backend: Backend) {
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
     .await;
+    current_db.close().await.expect("close");
     current.cleanup().await;
+    released_db.close().await.expect("close");
     released.cleanup().await;
 }
 

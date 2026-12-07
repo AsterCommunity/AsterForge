@@ -93,11 +93,10 @@ struct StoredRow {
     payload_json: String,
 }
 
-async fn stored_row(database: &TestDatabase, id: i64) -> StoredRow {
-    let row = database
-        .db
+async fn stored_row(db: &DatabaseConnection, id: i64) -> StoredRow {
+    let row = db
         .query_one_raw(Statement::from_string(
-            database.backend(),
+            db.get_database_backend(),
             format!(
                 "SELECT status, attempt_count, processing_started_at, payload_json FROM {TABLE} \
                  WHERE id = {id}"
@@ -136,7 +135,7 @@ use aster_forge_mail::{
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{Clock, ManualClock, SystemClock, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
-use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_mail};
+use common::{Backend, NoProduct, at, lock, migrate_mail, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 use std::sync::Arc;
@@ -490,16 +489,18 @@ fn the_store_and_the_set_share_the_domain() {
 /// #169): it matches what the set creates, and released entries never change. Regenerate with
 /// `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = TestDatabase::new(backend).await;
-    let released = TestDatabase::new(backend).await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
-        &current.db,
-        &released.db,
+        &current_db,
+        &released_db,
         [aster_forge_mail::migrations()],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
     .await;
+    current_db.close().await.expect("close");
     current.cleanup().await;
+    released_db.close().await.expect("close");
     released.cleanup().await;
 }
 

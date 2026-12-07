@@ -4,8 +4,8 @@ use super::*;
 
 /// The MFA set creates both tables and the store connects from its `ForgeReady`.
 pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let ready = migrate_mfa(&database.db).await.expect("migrate");
+    let (database, db) = backend.open().await;
+    let ready = migrate_mfa(&db).await.expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -23,14 +23,15 @@ pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
             recovery_codes_remaining: 0
         }
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Without the MFA domain extended the store refuses to connect, naming exactly both tables and
 /// the domain to extend; no MFA table exists.
 pub(super) async fn without_the_mfa_domain_the_store_names_both_tables(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let ready = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+    let (database, db) = backend.open().await;
+    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
     let error = MfaStore::connect_with(&ready, keys()).expect_err("mfa not extended");
@@ -48,8 +49,9 @@ pub(super) async fn without_the_mfa_domain_the_store_names_both_tables(backend: 
             .contains("extend `com.astercosm.forge.auth.mfa`'s migrations"),
         "{error}"
     );
-    assert!(!has_table(&database.db, TOTP_TABLE).await);
-    assert!(!has_table(&database.db, RECOVERY_TABLE).await);
+    assert!(!has_table(&db, TOTP_TABLE).await);
+    assert!(!has_table(&db, RECOVERY_TABLE).await);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -111,20 +113,19 @@ mod auth_domain {
 /// domain from the build later (the `mfa` feature toggled off, say) is refused as unknown history
 /// naming exactly that domain's entries, before any change.
 pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let both = || {
         ForgeMigrations::new()
             .extend(auth_domain::set())
             .extend(aster_forge_auth::mfa::migrations())
     };
-    let ready = run_product_migrations::<NoProduct>(&database.db, both(), &lock())
+    let ready = run_product_migrations::<NoProduct>(&db, both(), &lock())
         .await
         .expect("both domains");
     MfaStore::connect_with(&ready, keys()).expect("mfa store");
-    let rows = database
-        .db
+    let rows = db
         .query_all_raw(Statement::from_string(
-            database.backend(),
+            db.get_database_backend(),
             "SELECT version FROM aster_forge_migrations ORDER BY version".to_owned(),
         ))
         .await
@@ -143,12 +144,12 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
             auth_domain::ENTRY,
         ]
     );
-    run_product_migrations::<NoProduct>(&database.db, both(), &lock())
+    run_product_migrations::<NoProduct>(&db, both(), &lock())
         .await
         .expect("again: nothing to do");
 
     let without_mfa = ForgeMigrations::new().extend(auth_domain::set());
-    let error = run_product_migrations::<NoProduct>(&database.db, without_mfa, &lock())
+    let error = run_product_migrations::<NoProduct>(&db, without_mfa, &lock())
         .await
         .expect_err("mfa dropped from the build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
@@ -163,12 +164,13 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
     );
 
     let without_auth = ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations());
-    let error = run_product_migrations::<NoProduct>(&database.db, without_auth, &lock())
+    let error = run_product_migrations::<NoProduct>(&db, without_auth, &lock())
         .await
         .expect_err("auth dropped from the build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
         panic!("expected unknown history, got {error:?}");
     };
     assert_eq!(unknown.unknown, [auth_domain::ENTRY]);
+    db.close().await.expect("close");
     database.cleanup().await;
 }

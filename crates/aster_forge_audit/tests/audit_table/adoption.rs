@@ -167,50 +167,47 @@ async fn ids(db: &DatabaseConnection, table: &str) -> Vec<i64> {
 
 /// A fresh install: the legacy migration creates an empty table, the import drops it.
 pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let ready = adopt(&database.db).await.expect("fresh install");
-    assert!(!has_table(&database.db, "audit_logs").await);
+    let (database, db) = backend.open().await;
+    let ready = adopt(&db).await.expect("fresh install");
+    assert!(!has_table(&db, "audit_logs").await);
     let store = AuditLogStore::connect(&ready).expect("store");
     assert_eq!(
-        create(&store, &database.db, request("first", product_time()))
+        create(&store, &db, request("first", product_time()))
             .await
             .expect("write")
             .created()
             .id,
         1
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// An upgrade moves every row unchanged with its id, drops the legacy table, and new rows get
 /// ids past the imported ones; a rerun changes nothing.
 pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
     )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
-    seed_legacy(db, &[3, 40]).await;
-    let before = rows(db, "audit_logs").await;
-    let store = AuditLogStore::connect(&adopt(db).await.expect("adopt")).expect("store");
-    assert_eq!(rows(db, TABLE).await, before, "every row moved unchanged");
-    assert!(!has_table(db, "audit_logs").await);
-    imported_rows_keep_their_requests(&store, db).await;
-    let next = create(
-        &store,
-        &database.db,
-        request("after.import", product_time()),
-    )
-    .await
-    .expect("new row")
-    .created()
-    .id;
+    PreAdoption::up(&db, None).await.expect("legacy schema");
+    seed_legacy(&db, &[3, 40]).await;
+    let before = rows(&db, "audit_logs").await;
+    let store = AuditLogStore::connect(&adopt(&db).await.expect("adopt")).expect("store");
+    assert_eq!(rows(&db, TABLE).await, before, "every row moved unchanged");
+    assert!(!has_table(&db, "audit_logs").await);
+    imported_rows_keep_their_requests(&store, &db).await;
+    let next = create(&store, &db, request("after.import", product_time()))
+        .await
+        .expect("new row")
+        .created()
+        .id;
     assert!(next > 40, "{next}");
-    let after = rows(db, TABLE).await;
-    adopt(db).await.expect("rerun");
-    assert_eq!(rows(db, TABLE).await, after, "a rerun changes nothing");
+    let after = rows(&db, TABLE).await;
+    adopt(&db).await.expect("rerun");
+    assert_eq!(rows(&db, TABLE).await, after, "a rerun changes nothing");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -264,12 +261,11 @@ async fn imported_rows_keep_their_requests(store: &AuditLogStore, db: &DatabaseC
 /// refused before anything is written: the legacy table stays as it was (no column added), the
 /// Forge row is unchanged.
 pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     // The legacy schema and the Forge table, before the adoption migration runs.
     let store = AuditLogStore::connect(
         &run_product_migrations::<PreAdoption>(
-            db,
+            &db,
             ForgeMigrations::new().extend(migrations()),
             &lock(),
         )
@@ -279,7 +275,7 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
     .expect("store");
     let taken = create(
         &store,
-        &database.db,
+        &db,
         AuditLogCreate {
             idempotency_key: key("legacy:7"),
             ..request("product", at(0, 0))
@@ -288,10 +284,10 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
     .await
     .expect("a product row under the legacy key")
     .created();
-    seed_legacy(db, &[7]).await;
-    let before = rows(db, "audit_logs").await;
+    seed_legacy(&db, &[7]).await;
+    let before = rows(&db, "audit_logs").await;
     // The import a product's adoption migration runs, called directly to see its typed error.
-    let manager = SchemaManager::new(db);
+    let manager = SchemaManager::new(&db);
     let error = legacy::import()
         .run(&manager)
         .await
@@ -304,8 +300,8 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
         ),
         "{error:?}"
     );
-    assert!(has_table(db, "audit_logs").await, "the legacy table stays");
-    assert_eq!(rows(db, "audit_logs").await, before, "its rows unchanged");
+    assert!(has_table(&db, "audit_logs").await, "the legacy table stays");
+    assert_eq!(rows(&db, "audit_logs").await, before, "its rows unchanged");
     for column in ["idempotency_key", "request_digest"] {
         assert!(
             !manager
@@ -316,6 +312,7 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
         );
     }
     assert_eq!(stored_entries(&store).await, [taken]);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -323,34 +320,30 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
 /// the `PostgreSQL` sequence restarts at 1.
 pub(super) async fn ids_below_one_restart_the_sequence(backend: Backend) {
     for seeded in [&[-1_i64][..], &[-5, 0][..]] {
-        let database = TestDatabase::new(backend).await;
-        let db = &database.db;
+        let (database, db) = backend.open().await;
         #[expect(
             clippy::disallowed_methods,
             reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
         )]
-        PreAdoption::up(db, None).await.expect("legacy schema");
-        seed_legacy(db, seeded).await;
-        assert_eq!(ids(db, "audit_logs").await, seeded, "{seeded:?} seeded");
-        let store = AuditLogStore::connect(&adopt(db).await.expect("adopt")).expect("store");
+        PreAdoption::up(&db, None).await.expect("legacy schema");
+        seed_legacy(&db, seeded).await;
+        assert_eq!(ids(&db, "audit_logs").await, seeded, "{seeded:?} seeded");
+        let store = AuditLogStore::connect(&adopt(&db).await.expect("adopt")).expect("store");
         assert_eq!(
-            ids(db, TABLE).await,
+            ids(&db, TABLE).await,
             seeded,
             "{seeded:?} imported unchanged"
         );
-        let next = create(
-            &store,
-            &database.db,
-            request("after.import", product_time()),
-        )
-        .await
-        .expect("new row")
-        .created()
-        .id;
+        let next = create(&store, &db, request("after.import", product_time()))
+            .await
+            .expect("new row")
+            .created()
+            .id;
         assert!(next >= 1, "{seeded:?}: next id {next}");
         if db.get_database_backend() == DatabaseBackend::Postgres {
             assert_eq!(next, 1, "{seeded:?}");
         }
+        db.close().await.expect("close");
         database.cleanup().await;
     }
 }
@@ -359,16 +352,15 @@ pub(super) async fn ids_below_one_restart_the_sequence(backend: Backend) {
 /// `PostgreSQL` also a column differing from an expected one only in case); fixing it and
 /// rerunning adopts.
 pub(super) async fn an_unexpected_legacy_column_is_refused(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
     )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
-    seed_legacy(db, &[3, 40]).await;
+    PreAdoption::up(&db, None).await.expect("legacy schema");
+    seed_legacy(&db, &[3, 40]).await;
     let mut extra = vec!["extra_note"];
-    if backend_is_postgres(db) {
+    if backend_is_postgres(&db) {
         // `PostgreSQL` keeps quoted names case-sensitive: `"ACTION"` is another column.
         extra.push("\"ACTION\"");
     }
@@ -378,8 +370,8 @@ pub(super) async fn an_unexpected_legacy_column_is_refused(backend: Backend) {
         ))
         .await
         .expect("extra column");
-        let before = rows(db, "audit_logs").await;
-        let error = adopt(db).await.expect_err("unexpected column");
+        let before = rows(&db, "audit_logs").await;
+        let error = adopt(&db).await.expect_err("unexpected column");
         // The import's refusal reaches the operator through `operator_detail` only.
         assert!(
             matches!(&error, ForgeMigrationsError::ProductMigrations(_))
@@ -390,35 +382,39 @@ pub(super) async fn an_unexpected_legacy_column_is_refused(backend: Backend) {
             "{}",
             error.operator_detail()
         );
-        assert_eq!(rows(db, "audit_logs").await, before, "the source is kept");
+        assert_eq!(rows(&db, "audit_logs").await, before, "the source is kept");
         assert!(
-            !has_table(db, TABLE).await || count_rows(db, TABLE).await == 0,
+            !has_table(&db, TABLE).await || count_rows(&db, TABLE).await == 0,
             "nothing imported"
         );
         db.execute_sql(&format!("ALTER TABLE audit_logs DROP COLUMN {column}"))
             .await
             .expect("drop extra column");
     }
-    adopt(db).await.expect("adopt after the fix");
-    assert_eq!(count_rows(db, TABLE).await, 2);
+    adopt(&db).await.expect("adopt after the fix");
+    assert_eq!(count_rows(&db, TABLE).await, 2);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// An import interrupted after its copy resumes by only dropping; an already imported row that
 /// differs is a conflict; naming the Forge table as the source is refused.
 pub(super) async fn an_interrupted_import_resumes(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
     )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
-    seed_legacy(db, &[3, 40]).await;
-    run_product_migrations::<PreAdoption>(db, ForgeMigrations::new().extend(migrations()), &lock())
-        .await
-        .expect("forge table");
-    let manager = SchemaManager::new(db);
+    PreAdoption::up(&db, None).await.expect("legacy schema");
+    seed_legacy(&db, &[3, 40]).await;
+    run_product_migrations::<PreAdoption>(
+        &db,
+        ForgeMigrations::new().extend(migrations()),
+        &lock(),
+    )
+    .await
+    .expect("forge table");
+    let manager = SchemaManager::new(&db);
     // What the interrupted copy wrote: the legacy row with its derived key (the digest, never
     // compared for an imported row, is a placeholder here).
     let columns = LEGACY_COLUMNS.join(", ");
@@ -456,7 +452,7 @@ pub(super) async fn an_interrupted_import_resumes(backend: Backend) {
     ] {
         assert!(matches!(result, Err(LegacyImportError::ForgeTable { .. })));
     }
-    assert!(has_table(db, TABLE).await);
+    assert!(has_table(&db, TABLE).await);
     assert_eq!(
         legacy::import().run(&manager).await.expect("resume"),
         LegacyImportOutcome::Imported {
@@ -471,5 +467,6 @@ pub(super) async fn an_interrupted_import_resumes(backend: Backend) {
     let renamed = legacy::import().from_table("product_audit");
     assert_eq!(renamed.source(), "product_audit");
     assert_eq!(renamed.target(), TABLE);
+    db.close().await.expect("close");
     database.cleanup().await;
 }

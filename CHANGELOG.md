@@ -1293,8 +1293,10 @@ cutover: stop old instances before the new one migrates. (#139)
   unique name on a suite's shared PostgreSQL or MySQL container
   (`TestDatabase::postgres(&suite, prefix)`, `TestDatabase::mysql(&suite, prefix)`),
   with `url`, `connect` (a SQLite pool has one connection) and `cleanup`.
-  `aster_forge_db_migration`'s and `aster_forge_runtime`'s migration tests use
-  it in place of their own copies.
+  `aster_forge_db_migration`'s migration tests and the database tests of
+  `aster_forge_audit`, `aster_forge_auth`, `aster_forge_config`,
+  `aster_forge_external_auth`, `aster_forge_mail`, `aster_forge_runtime` and
+  `aster_forge_tasks` (#366) use it in place of their own copies.
 - **`LockedOne::into_option` (#373)** — `aster_forge_db::lock::LockedOne::into_option(self)
   -> Option<Locked<'t, M>>` replaces the `match` every caller wrote for "the locked row, if
   any". It keeps the `Locked` witness; `Absent` becomes `None`, which locked nothing and is no

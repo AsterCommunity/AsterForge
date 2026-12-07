@@ -6,13 +6,12 @@ use super::*;
 /// (TOTP step and recovery code) is still accepted once the budget refills. Scopes keep budgets
 /// apart. And with both tables dropped, a limited attempt still answers: it never queries.
 pub(super) async fn an_exhausted_budget_never_touches_the_store(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
-    let secret = enrol(db, &store, ALICE, &clock).await;
+    let store = ready_store(&db, clock.clone()).await;
+    let secret = enrol(&db, &store, ALICE, &clock).await;
     let codes =
-        in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 2)).expect("codes");
+        in_txn!(&db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 2)).expect("codes");
     let recovery = codes.codes()[0].to_owned();
 
     // The budget's own clock, so refilling it does not move the TOTP window.
@@ -39,18 +38,18 @@ pub(super) async fn an_exhausted_budget_never_touches_the_store(backend: Backend
     let wrong = wrong_code(&secret_bytes(&secret), clock.now());
     for _ in 0..2 {
         assert_eq!(
-            verify(db, &store, ALICE, &login, &wrong).await,
+            verify(&db, &store, ALICE, &login, &wrong).await,
             SecondFactorOutcome::Rejected
         );
     }
     assert_eq!(
-        verify(db, &store, ALICE, &login, &code).await,
+        verify(&db, &store, ALICE, &login, &code).await,
         SecondFactorOutcome::Limited {
             retry_after: Duration::from_mins(1)
         }
     );
     assert_eq!(
-        use_code(db, &store, ALICE, &login, &recovery).await,
+        use_code(&db, &store, ALICE, &login, &recovery).await,
         SecondFactorOutcome::Limited {
             retry_after: Duration::from_mins(1)
         }
@@ -66,60 +65,60 @@ pub(super) async fn an_exhausted_budget_never_touches_the_store(backend: Backend
     );
     // Another account and another scope have their own budgets.
     assert_eq!(
-        verify(db, &store, BOB, &login, &wrong).await,
+        verify(&db, &store, BOB, &login, &wrong).await,
         SecondFactorOutcome::Rejected
     );
     assert_eq!(
-        use_code(db, &store, ALICE, &sensitive, "AAAA-AAAA-AAAA-AAAA").await,
+        use_code(&db, &store, ALICE, &sensitive, "AAAA-AAAA-AAAA-AAAA").await,
         SecondFactorOutcome::Rejected
     );
     // Refilled: the code the limited attempt carried is still unspent.
     budget_clock.advance(60);
     assert_eq!(
-        verify(db, &store, ALICE, &login, &code).await,
+        verify(&db, &store, ALICE, &login, &code).await,
         SecondFactorOutcome::Accepted
     );
     budget_clock.advance(60);
     assert_eq!(
-        use_code(db, &store, ALICE, &login, &recovery).await,
+        use_code(&db, &store, ALICE, &login, &recovery).await,
         SecondFactorOutcome::Accepted
     );
 
     // The two refills are spent again. Take the tables away: a limited attempt does not query.
-    execute(db, &format!("DROP TABLE {RECOVERY_TABLE}")).await;
-    execute(db, &format!("DROP TABLE {TOTP_TABLE}")).await;
+    execute(&db, &format!("DROP TABLE {RECOVERY_TABLE}")).await;
+    execute(&db, &format!("DROP TABLE {TOTP_TABLE}")).await;
     assert_eq!(
-        verify(db, &store, ALICE, &login, &code).await,
+        verify(&db, &store, ALICE, &login, &code).await,
         SecondFactorOutcome::Limited {
             retry_after: Duration::from_mins(1)
         }
     );
     assert_eq!(
-        use_code(db, &store, ALICE, &login, &recovery).await,
+        use_code(&db, &store, ALICE, &login, &recovery).await,
         SecondFactorOutcome::Limited {
             retry_after: Duration::from_mins(1)
         }
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A full bucket map refuses a new account's budget: not admitted, as an error, and the store is
 /// not touched (the tables are gone). Neither account has a factor, so any code is `Rejected`.
 pub(super) async fn a_full_budget_map_is_not_admitted(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     let cache: Arc<dyn CacheBackend> = Arc::new(
         MemoryCache::new(60, CacheMetrics::disabled()).with_gcra_capacity(NonZeroUsize::MIN),
     );
     let budget = budget_on(cache, &clock, 5, 60, "com.example.test.mfa-login").await;
     assert_eq!(
-        verify(db, &store, ALICE, &budget, "000000").await,
+        verify(&db, &store, ALICE, &budget, "000000").await,
         SecondFactorOutcome::Rejected
     );
-    execute(db, &format!("DROP TABLE {TOTP_TABLE}")).await;
-    let error = in_txn!(db, BOB, |auth| store
+    execute(&db, &format!("DROP TABLE {TOTP_TABLE}")).await;
+    let error = in_txn!(&db, BOB, |auth| store
         .verify_totp_in(&auth, &budget, "000000"))
     .expect_err("the map is full");
     assert!(
@@ -129,6 +128,7 @@ pub(super) async fn a_full_budget_map_is_not_admitted(backend: Backend) {
         ),
         "{error:?}"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -146,7 +146,7 @@ enum Fault {
 }
 
 /// Installs `fault` the way each backend raises from a trigger.
-async fn inject_fault(database: &TestDatabase, fault: Fault) {
+async fn inject_fault(db: &DatabaseConnection, fault: Fault) {
     let (name, event, row, precondition) = match fault {
         Fault::CodeInsertAfterOldCodesDeleted => (
             "forge_fault_code_insert",
@@ -163,8 +163,7 @@ async fn inject_fault(database: &TestDatabase, fault: Fault) {
             format!("(SELECT COUNT(*) FROM {TOTP_TABLE} WHERE account_id = OLD.account_id) = 0"),
         ),
     };
-    let db = &database.db;
-    match database.backend() {
+    match db.get_database_backend() {
         DatabaseBackend::Sqlite => {
             execute(
                 db,
@@ -218,35 +217,35 @@ async fn inject_fault(database: &TestDatabase, fault: Fault) {
 /// so the first write did happen. Afterwards the old codes and the factor still work. A helper
 /// that committed on a store error would keep the first write and fail here.
 pub(super) async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
-    let secret = enrol(db, &store, ALICE, &clock).await;
+    let secret = enrol(&db, &store, ALICE, &clock).await;
     let codes =
-        in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 3)).expect("codes");
+        in_txn!(&db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 3)).expect("codes");
 
-    inject_fault(&database, Fault::CodeInsertAfterOldCodesDeleted).await;
-    let error = in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 3))
+    inject_fault(&db, Fault::CodeInsertAfterOldCodesDeleted).await;
+    let error = in_txn!(&db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 3))
         .expect_err("the insert fails after the delete");
     assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
     assert_eq!(
-        use_code(db, &store, ALICE, &budget, codes.codes()[0]).await,
+        use_code(&db, &store, ALICE, &budget, codes.codes()[0]).await,
         SecondFactorOutcome::Accepted,
         "the old codes survived the failed replacement"
     );
 
-    inject_fault(&database, Fault::CodeDeleteAfterFactorDeleted).await;
-    let error = in_txn!(db, ALICE, |auth| store.delete_account_in(&auth))
+    inject_fault(&db, Fault::CodeDeleteAfterFactorDeleted).await;
+    let error = in_txn!(&db, ALICE, |auth| store.delete_account_in(&auth))
         .expect_err("the recovery-code delete fails after the factor delete");
     assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
     clock.set(T0 + 2 * STEP);
     assert_eq!(
-        verify(db, &store, ALICE, &budget, &code_at(&secret, clock.now())).await,
+        verify(&db, &store, ALICE, &budget, &code_at(&secret, clock.now())).await,
         SecondFactorOutcome::Accepted,
         "the factor survived the failed delete"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -332,11 +331,10 @@ impl CacheBackend for RedisDown {
 /// nothing (`Budget(NoDecision(Unavailable))`, the store untouched, so the code still verifies
 /// once Redis is back).
 pub(super) async fn each_budget_fallback_applies_while_redis_is_down(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
-    let secret = enrol(db, &store, ALICE, &clock).await;
+    let store = ready_store(&db, clock.clone()).await;
+    let secret = enrol(&db, &store, ALICE, &clock).await;
     let down = |fallback| {
         let clock = clock.clone();
         async move {
@@ -360,7 +358,7 @@ pub(super) async fn each_budget_fallback_applies_while_redis_is_down(backend: Ba
     clock.set(T0 + 2 * STEP);
     let code = code_at(&secret, clock.now());
     let refusing = down(GcraFallback::Refuse).await;
-    let error = in_txn!(db, ALICE, |auth| store
+    let error = in_txn!(&db, ALICE, |auth| store
         .verify_totp_in(&auth, &refusing, &code))
     .expect_err("Refuse admits nothing while Redis is down");
     assert!(
@@ -375,16 +373,17 @@ pub(super) async fn each_budget_fallback_applies_while_redis_is_down(backend: Ba
 
     let local = down(GcraFallback::Local).await;
     assert_eq!(
-        verify(db, &store, ALICE, &local, &code).await,
+        verify(&db, &store, ALICE, &local, &code).await,
         SecondFactorOutcome::Accepted,
         "Local checks, and the refused attempt spent nothing"
     );
     assert!(
         matches!(
-            verify(db, &store, ALICE, &local, &code).await,
+            verify(&db, &store, ALICE, &local, &code).await,
             SecondFactorOutcome::Limited { .. }
         ),
         "the local bucket (burst 1) limits"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
