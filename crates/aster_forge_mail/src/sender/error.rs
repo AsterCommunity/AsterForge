@@ -188,7 +188,9 @@ impl SmtpFailureKind {
 pub struct SmtpFailure {
     kind: SmtpFailureKind,
     reply_code: Option<u16>,
-    raw: Arc<lettre::transport::smtp::Error>,
+    /// `None` only for a refusal built by `refused` (test support): lettre's errors have no
+    /// public constructor.
+    raw: Option<Arc<lettre::transport::smtp::Error>>,
 }
 
 impl SmtpFailure {
@@ -207,8 +209,36 @@ impl SmtpFailure {
         Self {
             kind: kind_of(status, signal),
             reply_code: status.map(u16::from),
-            raw: Arc::new(error),
+            raw: Some(Arc::new(error)),
         }
+    }
+
+    /// A refusal with `reply_code`, for a product test's [`MailSender`](crate::MailSender) that
+    /// stands in for a server (feature `test-support`; enable it in `[dev-dependencies]` only).
+    ///
+    /// It is classified by the same rule as a server's refusal with that code, so it is the
+    /// same failure in every respect a caller can observe ([`Self::kind`], [`Self::reply_code`],
+    /// `Display`, [`MailDeliveryError::is_permanent`], the outbox's retry or failure): a 5yz
+    /// reply is [`SmtpFailureKind::Permanent`], except the login replies 530, 534, 535 and 538,
+    /// which are [`SmtpFailureKind::Authentication`]; a 4yz reply is
+    /// [`SmtpFailureKind::Transient`]. Only [`Self::raw`] differs: there is no lettre error, so
+    /// it returns `None`.
+    ///
+    /// A test sender refusing every mail permanently returns
+    /// `Err(MailDeliveryError::Smtp(SmtpFailure::refused(550).expect("a 5yz reply")))`.
+    ///
+    /// Returns `None` for a code that is not a refusal: outside 400 to 599, or with a second
+    /// digit above 5 (RFC 5321 §4.2.1).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn refused(reply_code: u16) -> Option<Self> {
+        let status = refusal_code(reply_code)?;
+        Some(Self {
+            // A reply code decides the kind whatever lettre's flags say.
+            kind: kind_of(Some(status), Signal::Protocol),
+            reply_code: Some(u16::from(status)),
+            raw: None,
+        })
     }
 
     /// The kind of failure.
@@ -225,10 +255,11 @@ impl SmtpFailure {
     }
 
     /// lettre's error, with the server's reply text. Never log it: the text can echo
-    /// addresses and message data. For an operator's one-off diagnosis only.
+    /// addresses and message data. For an operator's one-off diagnosis only. `None` only for a
+    /// refusal built by test support (`refused`), which has no lettre error.
     #[must_use]
-    pub fn raw(&self) -> &lettre::transport::smtp::Error {
-        &self.raw
+    pub fn raw(&self) -> Option<&lettre::transport::smtp::Error> {
+        self.raw.as_deref()
     }
 }
 
@@ -298,6 +329,42 @@ fn kind_of(status: Option<Code>, signal: Signal) -> SmtpFailureKind {
             Signal::Connection => SmtpFailureKind::Connection,
         },
     }
+}
+
+/// The lettre code of a refusal (4yz or 5yz with a second digit of at most 5), or `None`.
+#[cfg(any(test, feature = "test-support"))]
+const fn refusal_code(reply_code: u16) -> Option<Code> {
+    let severity = match reply_code / 100 {
+        4 => Severity::TransientNegativeCompletion,
+        5 => Severity::PermanentNegativeCompletion,
+        _ => return None,
+    };
+    let category = match reply_code / 10 % 10 {
+        0 => Category::Syntax,
+        1 => Category::Information,
+        2 => Category::Connections,
+        3 => Category::Unspecified3,
+        4 => Category::Unspecified4,
+        5 => Category::MailSystem,
+        _ => return None,
+    };
+    let detail = match reply_code % 10 {
+        0 => Detail::Zero,
+        1 => Detail::One,
+        2 => Detail::Two,
+        3 => Detail::Three,
+        4 => Detail::Four,
+        5 => Detail::Five,
+        6 => Detail::Six,
+        7 => Detail::Seven,
+        8 => Detail::Eight,
+        _ => Detail::Nine,
+    };
+    Some(Code {
+        severity,
+        category,
+        detail,
+    })
 }
 
 #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
