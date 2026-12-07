@@ -12,6 +12,8 @@
 //! - **Idempotent creates** (#232): a retry with the same key and content finds the stored row,
 //!   alone, in a batch, after a lost response and concurrently; a different content conflicts
 //!   and writes nothing.
+//! - **CSV export** (#143): bounded chunks, the listing's filters, every order across pages, the
+//!   snapshot bound, product columns, the byte order mark and an empty result.
 //! - **Adoption**: the legacy `audit_logs` table imported by `legacy::import()`, with derived
 //!   `legacy:<id>` keys.
 
@@ -33,8 +35,8 @@ mod common;
 
 use aster_forge_audit::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome, AuditLogEntry,
-    AuditLogField, AuditLogFieldProblem, AuditLogQuery, AuditLogStore, AuditLogStoreError, DOMAIN,
-    legacy, migrations,
+    AuditLogField, AuditLogFieldProblem, AuditLogFilter, AuditLogQuery, AuditLogStore,
+    AuditLogStoreError, DOMAIN, legacy, migrations,
 };
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
@@ -119,14 +121,20 @@ fn long(prefix: &str, length: usize) -> String {
 
 fn query(limit: u64) -> AuditLogQuery<'static> {
     AuditLogQuery {
-        user_id: None,
-        action: None,
-        entity_type: None,
-        entity_id: None,
-        after: None,
-        before: None,
+        filter: AuditLogFilter::default(),
         limit,
         cursor: None,
+    }
+}
+
+/// The first `limit` rows of `action`, newest first.
+fn by_action(action: &'static str, limit: u64) -> AuditLogQuery<'static> {
+    AuditLogQuery {
+        filter: AuditLogFilter {
+            action: Some(action),
+            ..AuditLogFilter::default()
+        },
+        ..query(limit)
     }
 }
 
@@ -225,6 +233,19 @@ async fn contract(backend: Backend) {
     a_nul_in_any_string_is_refused_on_every_backend(backend).await;
     created_at_is_limited_on_every_backend(backend).await;
     returned_entries_equal_a_fresh_read(backend).await;
+    csv_export_streams_in_bounded_chunks(backend).await;
+    csv_export_orders_by_every_key(backend).await;
+    csv_export_applies_the_listing_filters(backend).await;
+    csv_export_of_nothing_is_the_header(backend).await;
+    csv_export_writes_product_columns(backend).await;
+    csv_export_is_bounded_by_its_snapshot(backend).await;
+    csv_export_reads_its_bound_and_total_in_one_snapshot(backend).await;
+    #[cfg(feature = "database-container-tests")]
+    if !matches!(backend, Backend::Sqlite) {
+        csv_export_includes_a_lower_id_committed_late(backend).await;
+    }
+    csv_export_logs_counts_only(backend).await;
+    csv_export_survives_a_cancelled_chunk(backend).await;
 }
 
 #[tokio::test]
@@ -289,6 +310,8 @@ async fn mysql_schema_snapshot() {
 mod adoption;
 #[path = "audit_table/batches.rs"]
 mod batches;
+#[path = "audit_table/csv_export.rs"]
+mod csv_export;
 #[path = "audit_table/facade.rs"]
 mod facade;
 #[path = "audit_table/idempotency.rs"]
@@ -307,6 +330,15 @@ use batches::{
     a_batch_above_the_bind_parameter_limit_is_stored, a_conflicting_batch_writes_nothing,
     a_failed_chunk_keeps_the_chunks_before_it, a_retried_batch_creates_nothing_new,
     a_stored_batch_logs_entries_and_already_present, concurrent_batches_store_each_entry_once,
+};
+#[cfg(feature = "database-container-tests")]
+use csv_export::csv_export_includes_a_lower_id_committed_late;
+use csv_export::{
+    csv_export_applies_the_listing_filters, csv_export_is_bounded_by_its_snapshot,
+    csv_export_logs_counts_only, csv_export_of_nothing_is_the_header,
+    csv_export_orders_by_every_key, csv_export_reads_its_bound_and_total_in_one_snapshot,
+    csv_export_streams_in_bounded_chunks, csv_export_survives_a_cancelled_chunk,
+    csv_export_writes_product_columns,
 };
 use facade::{
     counts_and_deletes_at_their_bounds, cursor_pages_filter_and_clamp, facade_round_trip,

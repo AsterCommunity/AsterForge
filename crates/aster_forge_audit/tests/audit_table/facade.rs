@@ -187,10 +187,8 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
     loop {
         let page = store
             .find_with_filters_cursor(AuditLogQuery {
-                action: Some("login"),
-                limit: 2,
                 cursor,
-                ..query(2)
+                ..by_action("login", 2)
             })
             .await
             .expect("page");
@@ -207,12 +205,14 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
 
     let filtered = store
         .find_with_filters_cursor(AuditLogQuery {
-            user_id: Some(2),
-            action: Some("update"),
-            entity_type: Some("profile"),
-            entity_id: Some(3),
-            after: Some(at(3, 0)),
-            before: Some(at(3, 0)),
+            filter: AuditLogFilter {
+                user_id: Some(2),
+                action: Some("update"),
+                entity_type: Some("profile"),
+                entity_id: Some(3),
+                after: Some(at(3, 0)),
+                before: Some(at(3, 0)),
+            },
             ..query(10)
         })
         .await
