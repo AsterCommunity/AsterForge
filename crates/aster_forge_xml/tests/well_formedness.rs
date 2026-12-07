@@ -3,9 +3,9 @@
 use std::io::{BufReader, Cursor};
 
 use aster_forge_xml::{
-    BorrowedDocument, OwnedDocument, XmlDataProblem, XmlError, XmlNamespaceBindingProblem,
-    XmlSafetyError, XmlSafetyPolicy, XmlStreamEvent, XmlStreamReader, XmlStreamWriter,
-    XmlSyntaxProblem, validate_xml_input,
+    BorrowedDocument, ElementRef, OwnedDocument, XmlDataProblem, XmlError,
+    XmlNamespaceBindingProblem, XmlSafetyError, XmlSafetyPolicy, XmlStreamEvent, XmlStreamReader,
+    XmlStreamWriter, XmlSyntaxProblem, validate_xml_input,
 };
 
 fn stream(input: &[u8]) -> Result<(), XmlError> {
@@ -328,4 +328,271 @@ fn namespaces_3_and_6_2_accept_default_undeclaration_and_the_xml_prefix_bound_to
         let output = writer.finish().expect("finish");
         assert_accepted(&output);
     }
+}
+
+/// Namespaces in XML 1.0 §7: "element and attribute names MUST match the production for
+/// `QName`" (§4: `QName ::= PrefixedName | UnprefixedName`, each part an `NCName`, which is an XML 1.0 §2.3
+/// `Name` without `:`). The stream reader used to accept every row whose name has a valid first
+/// character after a prefix it could resolve.
+#[test]
+fn namespaces_4_and_7_reject_names_that_are_not_qualified_names() {
+    for input in [
+        // `NameStartChar` excludes digits, `-`, `.` and U+00B7.
+        b"<1a/>".as_slice(),
+        b"<r><1a/></r>",
+        b"<r><-a></-a></r>",
+        b"<.a/>",
+        "<\u{B7}a/>".as_bytes(),
+        // An empty prefix or local part, or a second colon.
+        b"<:a/>",
+        b"<a:/>",
+        br#"<a:b:c xmlns:a="urn:a"/>"#,
+        br#"<r xmlns:a="urn:a"><a:b:c></a:b:c></r>"#,
+        // The element name is checked before its prefix is resolved.
+        b"<p:1a/>",
+        // Attribute names.
+        br#"<r 1a="v"/>"#,
+        br#"<r :a="v"/>"#,
+        br#"<r xmlns:a="urn:a" a:="v"/>"#,
+        br#"<r xmlns:a="urn:a" a:b:c="v"/>"#,
+        br#"<r><c xmlns:a="urn:a" a:1b="v"/></r>"#,
+        // Declaration names: `xmlns:` declares no prefix, and a prefix is an `NCName`.
+        br#"<r xmlns:="urn:x"/>"#,
+        br#"<r xmlns:1x="urn:x"/>"#,
+        br#"<r xmlns:a:b="urn:x"/>"#,
+    ] {
+        assert_rejected(input, XmlSyntaxProblem::InvalidName);
+    }
+}
+
+#[test]
+fn namespaces_4_and_7_accept_qualified_names() {
+    for input in [
+        "<_a-b.c/>",
+        "<\u{E9}/>",
+        "<a\u{B7}b\u{0301}/>",
+        "<\u{540D}/>",
+        "<r xmlns:p=\"urn:p\" p:a-b.c=\"1\" _x=\"2\"><p:\u{E9}/></r>",
+    ] {
+        assert_accepted(input.as_bytes());
+    }
+}
+
+/// Namespaces in XML 1.0 §5, Namespace constraint: Prefix Declared: "The namespace prefix, unless
+/// it is xml or xmlns, MUST have been declared in a namespace declaration attribute in either the
+/// start-tag of the element where the prefix is used or in an ancestor element". §3: "Element names
+/// MUST NOT have the prefix xmlns." Every reader reports one problem; the stream reader used to
+/// report `UnknownPrefix` and accepted the `xmlns` element prefix.
+#[test]
+fn namespaces_5_rejects_unbound_prefixes_with_one_problem() {
+    for input in [
+        b"<p:r/>".as_slice(),
+        b"<p:r></p:r>",
+        br#"<r p:a="1"/>"#,
+        br#"<p:r p:a="1"/>"#,
+        // A declaration's scope ends with its element, empty or not.
+        br#"<r><c xmlns:p="urn:p"/><p:d/></r>"#,
+        br#"<r><c xmlns:p="urn:p"></c><p:d/></r>"#,
+        br#"<r><c xmlns:p="urn:p"/><d p:a="1"/></r>"#,
+        // A default namespace binds no prefix.
+        br#"<r xmlns="urn:x"><p:c/></r>"#,
+        // The `xmlns` prefix is bound only for declarations.
+        b"<xmlns:r/>",
+        br#"<r xmlns:p="urn:p"><xmlns:c/></r>"#,
+        // An attribute's prefix is checked before its value is decoded.
+        br#"<r p:a="&bogus;"/>"#,
+    ] {
+        assert_rejected(input, XmlSyntaxProblem::UnboundPrefix);
+    }
+}
+
+#[test]
+fn namespaces_5_accepts_prefixes_declared_in_scope() {
+    for input in [
+        b"<xml:r/>".as_slice(),
+        br#"<r xml:lang="en"/>"#,
+        br#"<p:r xmlns:p="urn:p"><p:c p:a="1"/></p:r>"#,
+        br#"<r xmlns:p="urn:p"><c><p:d/></c></r>"#,
+        br#"<r><p:c xmlns:p="urn:p" p:a="1"/></r>"#,
+    ] {
+        assert_accepted(input);
+    }
+}
+
+/// Namespaces in XML 1.0 §2.3: "In a namespace declaration, the URI reference is the normalized
+/// value of the attribute, so replacement of XML character and entity references has already been
+/// done before any comparison." The `xml` prefix bound to its own namespace name spelled with a
+/// reference is legal (§3, "It MAY, but need not, be declared"); the stream reader used to compare
+/// the raw value and reject it as `XmlPrefixRebound`.
+#[test]
+fn namespaces_2_3_compare_the_normalized_reserved_namespace_name() {
+    for input in [
+        br#"<r xmlns:xml="http://www.w3.org/XML/1998/namespac&#x65;" xml:lang="en"/>"#.as_slice(),
+        br#"<r><c xmlns:xml="http&#58;//www.w3.org/XML/1998/namespace"></c></r>"#,
+        br#"<xml:r xmlns:xml="http://www.w3.org/XML/1998/namespac&#101;"/>"#,
+    ] {
+        assert_accepted(input);
+    }
+}
+
+/// One element's or attribute's qualified name and namespace name.
+type Expanded = (String, Option<String>);
+
+fn document_names<S: AsRef<[u8]>>(root: ElementRef<'_, S>) -> Vec<Expanded> {
+    let mut names = Vec::new();
+    for element in root.descendants() {
+        names.push((
+            element.qualified_name().to_owned(),
+            element.namespace().map(str::to_owned),
+        ));
+        for attribute in element.attributes() {
+            names.push((
+                attribute.qualified_name().to_owned(),
+                attribute.namespace().map(str::to_owned),
+            ));
+        }
+    }
+    names
+}
+
+/// The stream's names in document order, as [`document_names`] lists them: each element, then its
+/// attributes other than namespace declarations (which the documents do not list). Every end tag's
+/// namespace name must equal its start tag's.
+fn stream_names(input: &[u8]) -> Vec<Expanded> {
+    let mut reader = XmlStreamReader::new(BufReader::new(input), XmlSafetyPolicy::untrusted())
+        .expect("stream reader");
+    let mut names = Vec::new();
+    let mut open = Vec::new();
+    loop {
+        let (start, empty) = match reader.read_event().expect("stream event") {
+            XmlStreamEvent::Start(start) => (start, false),
+            XmlStreamEvent::Empty(start) => (start, true),
+            XmlStreamEvent::End(end) => {
+                let name = end.name();
+                assert_eq!(
+                    open.pop(),
+                    Some((
+                        name.qualified().to_owned(),
+                        name.namespace().map(str::to_owned)
+                    ))
+                );
+                continue;
+            }
+            XmlStreamEvent::Eof => return names,
+            _ => continue,
+        };
+        let name = start.name();
+        let element = (
+            name.qualified().to_owned(),
+            name.namespace().map(str::to_owned),
+        );
+        names.push(element.clone());
+        if !empty {
+            open.push(element);
+        }
+        for attribute in start.attributes() {
+            let attribute = attribute.expect("attribute");
+            let name = attribute.name().expect("attribute name");
+            if name.qualified() == "xmlns" || name.qualified().starts_with("xmlns:") {
+                continue;
+            }
+            names.push((
+                name.qualified().to_owned(),
+                name.namespace().map(str::to_owned),
+            ));
+        }
+    }
+}
+
+/// Namespaces in XML 1.0 §2.3: every reader reports a name's namespace name as the declaration's
+/// normalized value. `StreamName::namespace` used to return the raw value (`DA&#x56;:`).
+#[test]
+fn namespaces_2_3_every_reader_reports_the_normalized_namespace_name() {
+    let input = br#"<D:propfind xmlns:D="DA&#x56;:" xmlns="urn:d&#x65;fault" xmlns:x="urn:a&amp;b"><D:prop x:attr="1" D:attr="2" plain="3"><child/><x:e xmlns:x="urn:&#x73;hadow" x:a="4"></x:e><x:e/></D:prop><D:href xmlns="DA&#86;:"><leaf/></D:href></D:propfind>"#;
+    let borrowed = BorrowedDocument::parse(input.as_slice()).expect("borrowed document");
+    let owned = OwnedDocument::from_reader(Cursor::new(input)).expect("owned document");
+    let expected = document_names(borrowed.root());
+    let names = |names: &[(&str, Option<&str>)]| -> Vec<Expanded> {
+        names
+            .iter()
+            .map(|(name, namespace)| ((*name).to_owned(), namespace.map(str::to_owned)))
+            .collect()
+    };
+    assert_eq!(
+        expected,
+        names(&[
+            ("D:propfind", Some("DAV:")),
+            ("D:prop", Some("DAV:")),
+            ("x:attr", Some("urn:a&b")),
+            ("D:attr", Some("DAV:")),
+            ("plain", None),
+            ("child", Some("urn:default")),
+            ("x:e", Some("urn:shadow")),
+            ("x:a", Some("urn:shadow")),
+            ("x:e", Some("urn:a&b")),
+            ("D:href", Some("DAV:")),
+            ("leaf", Some("DAV:")),
+        ])
+    );
+    assert_eq!(document_names(owned.root()), expected);
+    assert_eq!(stream_names(input), expected);
+
+    let mut reader = XmlStreamReader::new(
+        BufReader::new(input.as_slice()),
+        XmlSafetyPolicy::untrusted(),
+    )
+    .expect("stream reader");
+    let XmlStreamEvent::Start(root) = reader.read_event().expect("root") else {
+        panic!("the root is a start tag");
+    };
+    assert!(root.name().matches("propfind", Some("DAV:")));
+    let XmlStreamEvent::Start(prop) = reader.read_event().expect("prop") else {
+        panic!("D:prop is a start tag");
+    };
+    assert!(prop.name().matches("prop", Some("DAV:")));
+    assert_eq!(
+        prop.attribute_ns("attr", Some("DAV:"))
+            .expect("attribute")
+            .as_deref(),
+        Some("2")
+    );
+    assert_eq!(
+        prop.attribute_ns("attr", Some("urn:a&b"))
+            .expect("attribute")
+            .as_deref(),
+        Some("1")
+    );
+}
+
+/// `capture_current` declares the namespace names the captured subtree inherits. It used to copy the
+/// raw value and escape it again, so `DA&#x56;:` became the namespace name `DA&#x56;:` and
+/// `urn:a&amp;b` became `urn:a&amp;b` in the capture.
+#[test]
+fn capture_declares_the_normalized_inherited_namespace_names() {
+    let input = br#"<D:multistatus xmlns:D="DA&#x56;:" xmlns:x="urn:a&amp;b" xmlns="urn:d&#x65;fault"><D:response><x:e x:a="1"/><plain/></D:response></D:multistatus>"#;
+    let mut reader = XmlStreamReader::new(
+        BufReader::new(input.as_slice()),
+        XmlSafetyPolicy::untrusted(),
+    )
+    .expect("stream reader");
+    assert!(matches!(
+        reader.read_event().expect("root"),
+        XmlStreamEvent::Start(_)
+    ));
+    let XmlStreamEvent::Start(response) = reader.read_event().expect("response") else {
+        panic!("the response is a start tag");
+    };
+    assert!(response.name().matches("response", Some("DAV:")));
+    let captured = reader.capture_current(1024).expect("capture");
+    let root = captured.document().root();
+    assert_eq!(root.namespace(), Some("DAV:"));
+    assert_eq!(
+        document_names(root),
+        vec![
+            ("D:response".to_owned(), Some("DAV:".to_owned())),
+            ("x:e".to_owned(), Some("urn:a&b".to_owned())),
+            ("x:a".to_owned(), Some("urn:a&b".to_owned())),
+            ("plain".to_owned(), Some("urn:default".to_owned())),
+        ]
+    );
 }

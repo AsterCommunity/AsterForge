@@ -3,7 +3,8 @@ use std::io::{self, Cursor, Write};
 
 use aster_forge_xml::{
     BorrowedDocument, NodeRef, OwnedDocument, ParseOptions, XmlError, XmlSafetyError,
-    XmlSafetyPolicy, is_valid_xml_local_name, validate_xml_input, xml_root_local_name,
+    XmlSafetyPolicy, XmlSyntaxProblem, is_valid_xml_local_name, validate_xml_input,
+    xml_root_local_name,
 };
 
 #[test]
@@ -362,7 +363,7 @@ fn rejects_invalid_or_unbound_namespace_prefixes() {
     }
     assert!(matches!(
         BorrowedDocument::parse(br#"<root xmlns:1x="urn:no"/>"#.as_slice()),
-        Err(XmlError::Safety(XmlSafetyError::Malformed))
+        Err(XmlError::InvalidXml(error)) if error.problem() == XmlSyntaxProblem::InvalidName
     ));
     validate_xml_input(br#"<p:root xmlns:p="urn:valid%20namespace"/>"#, policy)
         .expect("valid percent-encoded namespace");

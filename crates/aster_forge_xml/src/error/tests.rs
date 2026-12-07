@@ -69,38 +69,27 @@ fn namespace_binding_problems_have_fixed_text() {
     );
 }
 
-/// quick-xml's four resolver verdicts map to the problems the shared rule returns, and keep the
-/// raw error (which quotes the document) out of `Display`.
+/// The name and prefix problems every reader reports have fixed text that never quotes the name.
 #[test]
-fn quick_xml_binding_errors_map_to_the_shared_problems() {
-    for (error, expected) in [
-        (
-            NamespaceError::InvalidXmlnsPrefixBind("canary".into()),
-            XmlNamespaceBindingProblem::XmlnsPrefixDeclared,
-        ),
-        (
-            NamespaceError::InvalidXmlPrefixBind("canary".into()),
-            XmlNamespaceBindingProblem::XmlPrefixRebound,
-        ),
-        (
-            NamespaceError::InvalidPrefixForXml("canary".into()),
-            XmlNamespaceBindingProblem::XmlNamespaceBound,
-        ),
-        (
-            NamespaceError::InvalidPrefixForXmlns("canary".into()),
-            XmlNamespaceBindingProblem::XmlnsNamespaceBound,
-        ),
-    ] {
-        let syntax = XmlSyntaxError::parser(error);
-        assert_eq!(
-            syntax.problem(),
-            XmlSyntaxProblem::NamespaceBinding(expected)
-        );
-        assert!(syntax.raw().is_some());
-        assert!(!syntax.to_string().contains("canary"), "{syntax}");
-    }
+fn name_and_prefix_problems_have_fixed_text() {
     assert_eq!(
-        XmlSyntaxError::parser(NamespaceError::UnknownPrefix("canary".into())).problem(),
-        XmlSyntaxProblem::Namespace
+        XmlError::from(XmlSyntaxError::new(XmlSyntaxProblem::InvalidName)).to_string(),
+        "invalid XML: a name is not an XML qualified name"
     );
+    assert_eq!(
+        XmlError::from(XmlSyntaxError::new(XmlSyntaxProblem::UnboundPrefix)).to_string(),
+        "invalid XML: a prefix has no namespace binding"
+    );
+}
+
+/// quick-xml's namespace errors other than the binding limit are one problem, with the raw error
+/// (which quotes the document) kept out of `Display`.
+#[test]
+fn quick_xml_namespace_errors_are_one_problem() {
+    let syntax = XmlSyntaxError::parser(quick_xml::name::NamespaceError::UnknownPrefix(
+        "canary".into(),
+    ));
+    assert_eq!(syntax.problem(), XmlSyntaxProblem::Namespace);
+    assert!(syntax.raw().is_some());
+    assert!(!syntax.to_string().contains("canary"), "{syntax}");
 }

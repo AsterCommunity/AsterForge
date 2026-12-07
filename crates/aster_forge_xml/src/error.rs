@@ -2,8 +2,6 @@
 
 use std::fmt;
 
-use quick_xml::name::NamespaceError;
-
 /// Failures produced while applying an [`XmlSafetyPolicy`](crate::XmlSafetyPolicy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum XmlSafetyError {
@@ -117,20 +115,8 @@ impl XmlSyntaxError {
             quick_xml::Error::InvalidAttr(_) => XmlSyntaxProblem::Attribute,
             quick_xml::Error::Encoding(_) => XmlSyntaxProblem::Encoding,
             quick_xml::Error::Escape(_) => XmlSyntaxProblem::Reference,
-            // quick-xml's resolver checks four of the binding rules before this crate sees the
-            // declaration; its verdicts map to the same problems the shared rule returns.
-            quick_xml::Error::Namespace(NamespaceError::InvalidXmlnsPrefixBind(_)) => {
-                XmlSyntaxProblem::NamespaceBinding(XmlNamespaceBindingProblem::XmlnsPrefixDeclared)
-            }
-            quick_xml::Error::Namespace(NamespaceError::InvalidXmlPrefixBind(_)) => {
-                XmlSyntaxProblem::NamespaceBinding(XmlNamespaceBindingProblem::XmlPrefixRebound)
-            }
-            quick_xml::Error::Namespace(NamespaceError::InvalidPrefixForXml(_)) => {
-                XmlSyntaxProblem::NamespaceBinding(XmlNamespaceBindingProblem::XmlNamespaceBound)
-            }
-            quick_xml::Error::Namespace(NamespaceError::InvalidPrefixForXmlns(_)) => {
-                XmlSyntaxProblem::NamespaceBinding(XmlNamespaceBindingProblem::XmlnsNamespaceBound)
-            }
+            // Every reader checks a declaration with the shared binding rule before it reaches
+            // quick-xml's resolver, so the resolver's own binding verdicts never get here.
             quick_xml::Error::Namespace(_) => XmlSyntaxProblem::Namespace,
         };
         Self {
@@ -204,11 +190,12 @@ pub enum XmlSyntaxProblem {
     Namespace,
     /// A namespace declaration breaks a binding rule of Namespaces in XML 1.0.
     NamespaceBinding(XmlNamespaceBindingProblem),
-    /// A prefix has no namespace binding.
-    UnknownPrefix {
-        /// Whose prefix: `element namespace` or `attribute namespace`.
-        of: &'static str,
-    },
+    /// An element or attribute name is not a `QName`: a `Name` (XML 1.0 §2.3) with at most one
+    /// colon, and a non-empty `NCName` on each side of it (Namespaces in XML 1.0 §4, §7).
+    InvalidName,
+    /// An element or attribute prefix is not bound to a namespace name in scope (Namespaces in XML
+    /// 1.0 §5, Prefix Declared), including an element with the `xmlns` prefix (§3).
+    UnboundPrefix,
     /// An element appears where only text is allowed.
     NestedElement,
     /// More items than the document arena can index.
@@ -239,7 +226,8 @@ impl fmt::Display for XmlSyntaxProblem {
             Self::Reference => f.write_str("a character or entity reference is invalid"),
             Self::Namespace => f.write_str("a namespace declaration is invalid"),
             Self::NamespaceBinding(problem) => write!(f, "{problem}"),
-            Self::UnknownPrefix { of } => write!(f, "the {of} prefix has no binding"),
+            Self::InvalidName => f.write_str("a name is not an XML qualified name"),
+            Self::UnboundPrefix => f.write_str("a prefix has no namespace binding"),
             Self::NestedElement => f.write_str("an element appears where only text is allowed"),
             Self::TooMany { what } => write!(f, "too many {what}"),
             Self::OutsideSource => f.write_str("a value lies outside the XML source"),

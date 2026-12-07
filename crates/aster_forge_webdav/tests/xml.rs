@@ -251,6 +251,49 @@ fn propfind_absent_body_and_namespace_forms() {
     }
 }
 
+/// Namespaces in XML 1.0 §2.3: a namespace name is the declaration's normalized value, so `DAV:`
+/// spelled with a character reference is the `DAV:` namespace, both for the request grammar and
+/// for the owned element a product persists.
+#[test]
+fn dav_namespace_written_with_a_character_reference_is_dav() {
+    for xml in [
+        br#"<D:propfind xmlns:D="DA&#x56;:"><D:propname/></D:propfind>"#.as_slice(),
+        br#"<propfind xmlns="DA&#86;:"><propname/></propfind>"#,
+    ] {
+        assert_eq!(
+            parse_propfind_request(xml).unwrap(),
+            DavPropfindRequest::PropName
+        );
+    }
+    let DavPropfindRequest::Prop(properties) = parse_propfind_request(
+        br#"<D:propfind xmlns:D="DA&#x56;:"><D:prop><D:getetag/></D:prop></D:propfind>"#,
+    )
+    .unwrap() else {
+        panic!("expected prop");
+    };
+    assert_eq!(properties.len(), 1);
+    assert_eq!(properties[0].name, "getetag");
+    assert_eq!(properties[0].namespace.as_deref(), Some("DAV:"));
+
+    let xml = br#"<D:owner xmlns:D="DA&#x56;:"><D:href>/u</D:href></D:owner>"#;
+    for element in [
+        DavXmlElement::parse(xml).unwrap(),
+        DavXmlElement::parse_reader(Cursor::new(xml)).unwrap(),
+    ] {
+        assert_eq!(
+            element,
+            DavXmlElement::parse(element.to_bytes().unwrap().as_slice()).unwrap()
+        );
+        assert_eq!(element.namespace.as_deref(), Some("DAV:"));
+        assert_eq!(
+            element.namespaces.get("D").map(String::as_str),
+            Some("DAV:")
+        );
+        let href = element.child_elements().next().unwrap();
+        assert_eq!(href.namespace.as_deref(), Some("DAV:"));
+    }
+}
+
 #[test]
 fn propfind_qname_collisions_do_not_activate_dav_controls() {
     for xml in [
