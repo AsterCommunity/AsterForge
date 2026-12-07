@@ -43,6 +43,36 @@ async fn pass(store: &MailOutboxStore, clock: &ManualClock, at: DateTime<Utc>, m
         .expect("dispatch");
 }
 
+/// The state each row of [`test_support_reads_return_the_stored_rows`] was left in, as `find`
+/// returned it.
+fn assert_dispatch_states(
+    sent: &MailOutboxEntry,
+    failed: &MailOutboxEntry,
+    retried: &MailOutboxEntry,
+    pending: &MailOutboxEntry,
+) {
+    assert_eq!(sent.status, MailOutboxStatus::Sent);
+    assert_eq!(sent.payload_json.as_ref(), StoredMailPayload::CLEARED_JSON);
+    assert_eq!(sent.last_error, None);
+    assert!(sent.sent_at.is_some());
+    assert_eq!(failed.status, MailOutboxStatus::Failed);
+    assert_eq!(
+        failed.payload_json.as_ref(),
+        StoredMailPayload::CLEARED_JSON
+    );
+    assert_eq!(failed.attempt_count, 1);
+    assert!(failed.last_error.is_some());
+    assert_eq!(retried.status, MailOutboxStatus::Retry);
+    assert_eq!(
+        retried.payload_json.as_ref(),
+        r#"{"token":"down-retry@example.com"}"#
+    );
+    assert_eq!(retried.attempt_count, 1);
+    assert!(retried.last_error.is_some());
+    assert_eq!(pending.status, MailOutboxStatus::Pending);
+    assert_eq!(pending.attempt_count, 0);
+}
+
 /// `find` returns each row as a fresh SQL read does, in every state dispatch leaves it (sent and
 /// failed with the payload cleared, retry with the error and the payload kept, pending as
 /// queued), and `None` for an id no row has. `find_latest` returns the highest id among the given
@@ -93,26 +123,7 @@ pub(super) async fn test_support_reads_return_the_stored_rows(backend: Backend) 
     }
     let [sent, failed, retried, pending, invitation] =
         <[MailOutboxEntry; 5]>::try_from(found).expect("five rows");
-    assert_eq!(sent.status, MailOutboxStatus::Sent);
-    assert_eq!(sent.payload_json.as_ref(), StoredMailPayload::CLEARED_JSON);
-    assert_eq!(sent.last_error, None);
-    assert!(sent.sent_at.is_some());
-    assert_eq!(failed.status, MailOutboxStatus::Failed);
-    assert_eq!(
-        failed.payload_json.as_ref(),
-        StoredMailPayload::CLEARED_JSON
-    );
-    assert_eq!(failed.attempt_count, 1);
-    assert!(failed.last_error.is_some());
-    assert_eq!(retried.status, MailOutboxStatus::Retry);
-    assert_eq!(
-        retried.payload_json.as_ref(),
-        r#"{"token":"down-retry@example.com"}"#
-    );
-    assert_eq!(retried.attempt_count, 1);
-    assert!(retried.last_error.is_some());
-    assert_eq!(pending.status, MailOutboxStatus::Pending);
-    assert_eq!(pending.attempt_count, 0);
+    assert_dispatch_states(&sent, &failed, &retried, &pending);
     for missing in [0, -1, invitation.id + 1, i64::MAX] {
         assert_eq!(store.find(missing).await.expect("find"), None, "{missing}");
     }
