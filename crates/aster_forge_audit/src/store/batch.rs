@@ -6,7 +6,6 @@ use std::num::NonZeroUsize;
 
 use aster_forge_db::clock::{StoreClock, WaitBound};
 use aster_forge_db::transaction::InTransaction;
-use chrono::{DateTime, Utc};
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Iterable,
     QueryFilter, QuerySelect, TryInsertResult,
@@ -196,7 +195,7 @@ pub(super) async fn create_rows_in_chunks(
             Err(error) => {
                 let unconfirmed = records
                     .into_iter()
-                    .filter(|record| !confirmed.contains(record.request.idempotency_key.as_str()))
+                    .filter(|record| !confirmed.contains(record.request().idempotency_key.as_str()))
                     .collect();
                 return Err(AuditLogBatchError { error, unconfirmed });
             }
