@@ -3438,8 +3438,10 @@ cutover: stop old instances before the new one migrates. (#139)
   `cookies`, `http2` (h2 0.3, RUSTSEC-2026-0258), `compress-*`, `compat` or `ws` for a product:
   a product that uses them enables them on its own `actix-web` dependency. Products should switch
   their own cookie handling to `cookies-0_18` as well, or cookie 0.16 stays in their graph. The
-  service template now lists its actix-web features (keeping `http2` and compression, dropping
-  `cookies`, `compat` and `ws`). The two cargo-deny exceptions are removed; the rsa exception
+  service template now lists its actix-web features (compression and macros, without `cookies`,
+  `http2`, `compat` or `ws`: generated services speak HTTP/1.1 behind the gateway or CDN that
+  terminates HTTP/2), so h2 0.3 leaves it too and its audit exception is removed; it also moves
+  to `tikv-jemallocator` 0.8 to match Forge's `tikv-jemalloc-ctl` 0.8. The two cargo-deny exceptions are removed; the rsa exception
   (RUSTSEC-2023-0071) is rescoped to openidconnect 4.1.
 
 ## [2026-11-23 batch] - 2026-11-23

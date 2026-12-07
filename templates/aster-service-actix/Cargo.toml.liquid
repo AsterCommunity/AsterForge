@@ -19,13 +19,13 @@ rust-version = "1.95.0"
 license = "MIT"
 
 [workspace.dependencies]
-# actix-web's defaults without `cookies` (cookie 0.16, RUSTSEC-2026-0594), `compat` and `ws`, which
-# the service does not use; a product that reads or sets cookies enables `cookies-0_18`.
+# actix-web's defaults without `cookies` (cookie 0.16, RUSTSEC-2026-0594), `http2` (h2 0.3,
+# RUSTSEC-2026-0258), `compat` and `ws`. The service speaks HTTP/1.1 behind the gateway or CDN
+# that terminates HTTP/2; a product that reads or sets cookies enables `cookies-0_18`.
 actix-web = { version = "4.21.0", default-features = false, features = [
     "compress-brotli",
     "compress-gzip",
     "compress-zstd",
-    "http2",
     "macros",
     "unicode",
 ] }
@@ -61,7 +61,7 @@ serde_json = "1.0.154"
 # product; bollard's provider-less rustls then uses the product's provider.
 testcontainers = { version = "0.28", default-features = false }
 thiserror = "2"
-tikv-jemallocator = "0.7"
+tikv-jemallocator = "0.8"
 tokio = "1"
 tokio-util = "0.7"
 toml = "1.1"
