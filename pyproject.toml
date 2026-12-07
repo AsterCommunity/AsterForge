@@ -23,6 +23,14 @@ test = ["pytest>=9.2.0"]
 [tool.uv]
 package = false
 
+# The index the lockfile records and CI downloads from. It is set here so that a contributor's
+# user-level mirror (uv.toml) never leaks into uv.lock: CI runners cannot reliably reach regional
+# mirrors (#358).
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true
+
 [tool.pytest.ini_options]
 testpaths = ["scripts"]
 pythonpath = ["scripts/ci"]
