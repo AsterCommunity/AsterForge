@@ -17,7 +17,7 @@ Forge XML 负责：
 - 正确处理 default namespace、prefix shadowing、undeclaration 和 attribute namespace。
 - 统一限制输入字节、深度、元素、属性、文本和事件数量。
 - 默认拒绝 DTD、自定义 entity、多个 root、尾部垃圾和非法编码。
-- 按 XML 1.0 和 Namespaces in XML 1.0 拒绝：expanded name 相同的属性（§6.3，含两个 prefix 绑定同一 namespace）、root 外的 CDATA/字符引用/非 `S` 空白（§2.1、§2.8 `Misc`）、不在文档开头或重复出现的 XML declaration（§2.8）、含 `--` 或以 `-` 结尾的 comment（§2.5），以及违反 Namespaces in XML 1.0 §3/§5 绑定规则的 namespace 声明（声明 `xmlns` 前缀、把 `xml` 绑到别的 namespace、把 XML 或 `xmlns` 的 namespace name 绑给其他前缀或设为 default、`xmlns:p=""` 取消前缀绑定、值不是 URI reference；`xmlns=""` 和 `xmlns:xml` 绑定自身 URI 合法）。scanner、DOM 和 stream reader 规则一致，名称字符表和绑定规则在 crate 内只有一份，writer 也用同一份。
+- 按 XML 1.0 和 Namespaces in XML 1.0 拒绝：expanded name 相同的属性（§6.3，含两个 prefix 绑定同一 namespace）、root 外的 CDATA/字符引用/非 `S` 空白（§2.1、§2.8 `Misc`）、不在文档开头或重复出现的 XML declaration（§2.8）、含 `--` 或以 `-` 结尾的 comment（§2.5），以及违反 Namespaces in XML 1.0 §3/§5 绑定规则的 namespace 声明（声明 `xmlns` 前缀、把 `xml` 绑到别的 namespace、把 XML 或 `xmlns` 的 namespace name 绑给其他前缀或设为 default、`xmlns:p=""` 取消前缀绑定、值不是 URI reference；`xmlns=""` 和 `xmlns:xml` 绑定自身 URI 合法）、不是 `QName` 的元素/属性/声明名（XML 1.0 §2.3、Namespaces §4/§7，如 `<1a/>`、`<a:b:c>`、`xmlns:="…"`），以及作用域内没有绑定的前缀（Namespaces §5，含 `xmlns` 前缀的元素名，§3）。namespace name 一律取声明的 normalized value（Namespaces §2.3）：`xmlns:D="DA&#x56;:"` 在 DOM 和 stream reader 上都是 `DAV:`。scanner、DOM 和 stream reader 规则一致，名称字符表和绑定规则在 crate 内只有一份，writer 也用同一份。
 - 对任意 `BufRead` 做有界流式读取，并允许直接跳过或只保留选中的 subtree。
 - 对任意 `Write` 直接生成 XML，并检查 document state、namespace binding、名称、字符、深度、属性数和输出字节上限。
 - 通过 `is_valid_xml_local_name` 复用同一 XML 1.0 `NCName` 字符规则，供静态协议 descriptor
@@ -98,7 +98,7 @@ loop {
 }
 ```
 
-`XmlStreamReader` 复用 event buffer，只保留当前事件、namespace resolver 和与深度成正比的 namespace state，不保留完整 token 列表或 DOM。`capture_current(max_bytes)` 只 materialize 当前 subtree，并自动补齐祖先作用域内、该 subtree 独立解析所需的 namespace declaration；`skip_current()` 继续执行完整安全和 well-formedness 检查，但不会保留被跳过节点。
+`XmlStreamReader` 复用 event buffer，只保留当前事件、namespace resolver 和与深度成正比的 namespace state，不保留完整 token 列表或 DOM。`capture_current(max_bytes)` 只 materialize 当前 subtree，并自动补齐祖先作用域内、该 subtree 独立解析所需的 namespace declaration（值为 normalized namespace name）；`skip_current()` 继续执行完整安全和 well-formedness 检查，但不会保留被跳过节点。
 
 事件 name、processing-instruction 和文本内容在 `quick-xml 0.42` 中直接以 UTF-8 字符串暴露，因此
 `StreamStart::name`、`StreamEnd::name`、`StreamProcessingInstruction::target/content` 不再返回
@@ -179,7 +179,7 @@ let method = xml_root_local_name(body, XmlSafetyPolicy::untrusted())?;
 ## 错误边界
 
 - `XmlError::Safety`：输入越过 `XmlSafetyPolicy`。
-- `XmlError::InvalidXml(XmlSyntaxError)`：底层 XML 结构错误。`problem()` 返回 `XmlSyntaxProblem`，其中 `DuplicateAttribute`、`ContentOutsideRoot`、`MisplacedDeclaration`、`CommentDoubleHyphen` 各自对应一条被违反的 well-formedness 规则，`NamespaceBinding(XmlNamespaceBindingProblem)` 说明违反了哪条 namespace 绑定规则（DOM 和 stream reader 对同一文档报告同一个值，scanner 仍报 `XmlSafetyError::Malformed`）；quick-xml 的原始错误只在 `raw()` 里，它会引用文档里的名字和文本，不要写日志。
+- `XmlError::InvalidXml(XmlSyntaxError)`：底层 XML 结构错误。`problem()` 返回 `XmlSyntaxProblem`，其中 `DuplicateAttribute`、`ContentOutsideRoot`、`MisplacedDeclaration`、`CommentDoubleHyphen` 各自对应一条被违反的 well-formedness 规则，`InvalidName` 表示名字不是 `QName`，`UnboundPrefix` 表示前缀没有绑定，`NamespaceBinding(XmlNamespaceBindingProblem)` 说明违反了哪条 namespace 绑定规则（DOM 和 stream reader 对同一文档报告同一个值，scanner 仍报 `XmlSafetyError::Malformed`）；quick-xml 的原始错误只在 `raw()` 里，它会引用文档里的名字和文本，不要写日志。
 - `XmlError::InvalidData(XmlDataProblem)`：writer state、name、namespace 或 XML value 不合法；namespace 声明违反绑定规则时是 `InvalidNamespaceBinding(XmlNamespaceBindingProblem)`，与 reader 报告的值相同。
 - `XmlError::Io`：reader/writer 的底层 I/O 失败，`io::Error` 是 `source()`。
 

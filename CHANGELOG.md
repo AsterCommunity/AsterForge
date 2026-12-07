@@ -3085,6 +3085,31 @@ cutover: stop old instances before the new one migrates. (#139)
   `XmlSyntaxProblem::Namespace` from the stream reader, for a binding violation match
   `NamespaceBinding`; `XmlDataProblem::InvalidNamespaceBinding` patterns take a field (`(_)`).
 
+- **`aster_forge_xml` stream reader matches the documents on names and namespace names
+  (breaking, #354)** — `XmlStreamReader` and the documents (`BorrowedDocument`, `OwnedDocument`,
+  `ValidatedXml`) accepted different documents and reported different namespace names:
+  - Names: the stream reader now checks every element, attribute and declaration name with the
+    scanner's and documents' `QName` rule (XML 1.0 §2.3, Namespaces in XML 1.0 §4, §7). It used to
+    accept `<1a/>`, `<a:b:c xmlns:a="urn:a"/>`, `<r xmlns:="urn:x"/>` and similar.
+  - Namespace names: every path binds a prefix to the declaration's normalized value (Namespaces
+    in XML 1.0 §2.3). `StreamName::namespace()` returns `DAV:` for `xmlns:D="DA&#x56;:"` (it
+    returned `DA&#x56;:`), `xmlns:xml` bound to its own namespace name spelled with a character
+    reference is accepted on the stream path (it was `XmlPrefixRebound`), and `capture_current`
+    declares the normalized namespace names the subtree inherits. The stream reader keeps its own
+    scope on quick-xml's `NamespaceResolver` instead of `NsReader`; `XmlStreamReader`'s API is
+    unchanged.
+  - One problem per rule on every path: `XmlSyntaxProblem::InvalidName` for a name that is not a
+    `QName`, and `XmlSyntaxProblem::UnboundPrefix` for an element or attribute prefix with no
+    binding in scope, including an element with the `xmlns` prefix (Namespaces §3, §5), which the
+    stream reader used to accept. The documents reported both as `XmlSafetyError::Malformed`;
+    `XmlSyntaxProblem::UnknownPrefix { of }`, which the stream reader reported, is removed. The
+    scanner still reports `XmlSafetyError::Malformed`.
+  Migration: products that matched `XmlSyntaxProblem::UnknownPrefix { .. }` match
+  `UnboundPrefix`; products that match `XmlSyntaxProblem` exhaustively add `InvalidName` and
+  `UnboundPrefix`; products that matched `XmlSafetyError::Malformed` from a document for a bad
+  name or an unbound prefix match the new problems. `aster_forge_webdav` maps both to
+  `DavXmlError::Malformed` as before.
+
 - **`aster_forge_mail` keeps the SMTP password and mail content out of `Debug` output (#307)** —
   `MailRuntimeSettings` now writes its `Debug` by hand: `smtp_password` shows as
   `Some(<redacted>)` when a password is set (by the same trim rule as `is_ready_for_delivery`)

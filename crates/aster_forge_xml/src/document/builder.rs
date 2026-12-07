@@ -10,8 +10,8 @@ use quick_xml::events::{BytesStart, Event};
 
 use crate::syntax::{
     check_declaration_is_first, check_namespace_binding, check_text_outside_root,
-    check_unique_expanded_names, configure_reader, content_outside_root, map_quick_xml_error_at,
-    qualified_name_parts, split_qualified_name,
+    check_unique_expanded_names, configure_reader, content_outside_root, invalid_name,
+    map_quick_xml_error_at, qualified_name_parts, split_qualified_name, unbound_prefix,
 };
 use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
@@ -206,7 +206,7 @@ impl<'a> DocumentBuilder<'a> {
         }
         let start_name = start.name();
         let qualified_name = start_name.as_ref();
-        let (prefix, _) = qualified_name_parts(qualified_name).ok_or(XmlSafetyError::Malformed)?;
+        let (prefix, _) = qualified_name_parts(qualified_name).ok_or_else(invalid_name)?;
         let parent_scope = self.open.last().and_then(|id| {
             let NodeKind::Element(element) = &self.nodes[id.index()].kind else {
                 return None;
@@ -225,7 +225,7 @@ impl<'a> DocumentBuilder<'a> {
             let attribute =
                 attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             let name = attribute.key.as_ref();
-            qualified_name_parts(name).ok_or(XmlSafetyError::Malformed)?;
+            qualified_name_parts(name).ok_or_else(invalid_name)?;
             if name == "xmlns" || name.starts_with("xmlns:") {
                 let namespace_prefix = name.strip_prefix("xmlns:").unwrap_or("");
                 let uri = attribute
@@ -277,7 +277,7 @@ impl<'a> DocumentBuilder<'a> {
                 .resolve_namespace(namespace_scope, prefix)
                 .is_none()
         {
-            return Err(XmlSafetyError::Malformed.into());
+            return Err(unbound_prefix());
         }
 
         let first_attribute = self.attributes.len();
@@ -297,7 +297,7 @@ impl<'a> DocumentBuilder<'a> {
                     .resolve_namespace(namespace_scope, prefix)
                     .is_none()
             {
-                return Err(XmlSafetyError::Malformed.into());
+                return Err(unbound_prefix());
             }
             let value = attribute
                 .normalized_value(XmlVersion::Explicit1_0)
@@ -339,7 +339,7 @@ impl<'a> DocumentBuilder<'a> {
             if let Some(prefix) = prefix {
                 let namespace = view
                     .resolve_namespace(scope, prefix)
-                    .ok_or(XmlSafetyError::Malformed)?;
+                    .ok_or_else(unbound_prefix)?;
                 expanded_names.push((namespace, local_name));
             }
         }

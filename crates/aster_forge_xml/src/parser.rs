@@ -10,7 +10,8 @@ use quick_xml::events::{BytesStart, Event};
 use crate::syntax::{
     XML_NAMESPACE_URI, check_declaration_is_first, check_namespace_binding,
     check_text_outside_root, check_unique_expanded_names, configure_reader, content_outside_root,
-    map_quick_xml_error_at, qualified_name_parts, split_qualified_name,
+    invalid_name, map_quick_xml_error_at, qualified_name_parts, split_qualified_name,
+    unbound_prefix,
 };
 use crate::{DEFAULT_XML_MAX_DEPTH, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
@@ -365,8 +366,7 @@ fn scan_element(
     }
     let start_name = start.name();
     let qualified_name = start_name.as_ref();
-    let (prefix, local_name) =
-        qualified_name_parts(qualified_name).ok_or(XmlSafetyError::Malformed)?;
+    let (prefix, local_name) = qualified_name_parts(qualified_name).ok_or_else(invalid_name)?;
     let binding_start = state.bindings.len();
     let mut attribute_count = 0usize;
 
@@ -379,7 +379,7 @@ fn scan_element(
         }
         let attribute = attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
         let name = attribute.key.as_ref();
-        qualified_name_parts(name).ok_or(XmlSafetyError::Malformed)?;
+        qualified_name_parts(name).ok_or_else(invalid_name)?;
         if name == "xmlns" || name.starts_with("xmlns:") {
             let namespace_prefix = name.strip_prefix("xmlns:").unwrap_or("");
             let uri = attribute
@@ -401,7 +401,7 @@ fn scan_element(
     if let Some(prefix) = prefix
         && state.namespace(prefix).is_none()
     {
-        return Err(XmlSafetyError::Malformed.into());
+        return Err(unbound_prefix());
     }
     let mut expanded_names = Vec::new();
     for attribute in start.attributes() {
@@ -412,7 +412,7 @@ fn scan_element(
         }
         let (prefix, local_name) = split_qualified_name(name);
         if let Some(prefix) = prefix {
-            let namespace = state.namespace(prefix).ok_or(XmlSafetyError::Malformed)?;
+            let namespace = state.namespace(prefix).ok_or_else(unbound_prefix)?;
             expanded_names.push((namespace, local_name));
         }
     }

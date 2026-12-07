@@ -62,6 +62,53 @@ fn reuses_validated_values_and_captures_equivalent_mixed_content() {
     assert!(captured.contains("A&amp;"));
 }
 
+/// A declaration's value is not kept with the normalized attribute values, so every value, the
+/// declarations' included, must still come back normalized and in its own position: declarations
+/// before, between and after normalized values, through `value`, `into_value` and the lookups.
+#[test]
+fn declaration_values_stay_normalized_and_keep_later_values_aligned() {
+    let input = br#"<D:r a="1&amp;" xmlns:D="DA&#x56;:" b="x&#9;y" xmlns:p="urn:&#x70;" p:c="&lt;" d="plain" xmlns="urn:d"/>"#;
+    let mut reader = reader(input);
+    let XmlStreamEvent::Empty(root) = reader.read_event().expect("root") else {
+        panic!("expected an empty root");
+    };
+    assert!(root.name().matches("r", Some("DAV:")));
+    let expected = [
+        ("a", None, "1&"),
+        ("xmlns:D", Some("http://www.w3.org/2000/xmlns/"), "DAV:"),
+        ("b", None, "x\ty"),
+        ("xmlns:p", Some("http://www.w3.org/2000/xmlns/"), "urn:p"),
+        ("p:c", Some("urn:p"), "<"),
+        ("d", None, "plain"),
+        ("xmlns", None, "urn:d"),
+    ];
+    let attributes = root
+        .attributes()
+        .map(|attribute| attribute.expect("attribute"))
+        .collect::<Vec<_>>();
+    assert_eq!(attributes.len(), expected.len());
+    for (attribute, (qualified, namespace, value)) in attributes.iter().zip(expected) {
+        let name = attribute.name().expect("name");
+        assert_eq!((name.qualified(), name.namespace()), (qualified, namespace));
+        assert_eq!(attribute.value().expect("value"), value, "{qualified}");
+    }
+    for (attribute, (qualified, _, value)) in attributes.into_iter().zip(expected) {
+        assert_eq!(attribute.into_value().expect("value"), value, "{qualified}");
+    }
+    for (qualified, _, value) in expected {
+        assert_eq!(
+            root.attribute(qualified).expect("lookup").as_deref(),
+            Some(value)
+        );
+    }
+    assert_eq!(
+        root.attribute_ns("c", Some("urn:p"))
+            .expect("lookup")
+            .as_deref(),
+        Some("<")
+    );
+}
+
 #[test]
 fn skips_unselected_subtrees_without_a_token_stack() {
     let input =

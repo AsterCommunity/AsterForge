@@ -80,9 +80,8 @@ fn is_name_char(character: char) -> bool {
 /// with `uri` the attribute's normalized value.
 ///
 /// Every reader and the writer call this one rule for every declaration; each maps the problem to
-/// its own error. The checks run in the order of [`XmlNamespaceBindingProblem`]'s variants, which
-/// is also the order quick-xml's resolver checks the first four in, so the stream reader reports
-/// the same problem whichever of the two finds it.
+/// its own error. The checks run in the order of [`XmlNamespaceBindingProblem`]'s variants. The
+/// stream reader binds a declaration in quick-xml's resolver only after this rule accepts it.
 pub(crate) fn check_namespace_binding(
     prefix: &str,
     uri: &str,
@@ -184,6 +183,22 @@ pub(crate) fn check_text_outside_root(raw: &str) -> Result<(), XmlError> {
 /// XML 1.0 §2.1 and §2.8 `Misc`: CDATA and references never appear outside the root element.
 pub(crate) fn content_outside_root() -> XmlError {
     XmlSyntaxError::new(XmlSyntaxProblem::ContentOutsideRoot).into()
+}
+
+/// Namespaces in XML 1.0 §7: "element and attribute names MUST match the production for
+/// `QName`" ([`qualified_name_parts`]).
+pub(crate) fn invalid_name() -> XmlError {
+    XmlSyntaxError::new(XmlSyntaxProblem::InvalidName).into()
+}
+
+/// Namespaces in XML 1.0 §5, Namespace constraint: Prefix Declared (on `STag`, `ETag`,
+/// `EmptyElemTag` and `Attribute`): "The namespace prefix, unless it is xml or xmlns, MUST have
+/// been declared in a namespace declaration attribute in either the start-tag of the element where
+/// the prefix is used or in an ancestor element (i.e., an element in whose content the prefixed
+/// markup occurs)." §3 adds "Element names MUST NOT have the prefix xmlns", so an element with
+/// that prefix is reported the same way.
+pub(crate) fn unbound_prefix() -> XmlError {
+    XmlSyntaxError::new(XmlSyntaxProblem::UnboundPrefix).into()
 }
 
 /// XML 1.0 §2.8 `prolog ::= XMLDecl? Misc* (doctypedecl Misc*)?`: the XML declaration, if

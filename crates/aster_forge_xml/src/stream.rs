@@ -8,13 +8,16 @@ use quick_xml::XmlVersion;
 use quick_xml::escape::unescape;
 use quick_xml::events::attributes::{Attribute, Attributes as QuickAttributes};
 use quick_xml::events::{BytesCData, BytesEnd, BytesPI, BytesStart, BytesText, Event};
-use quick_xml::name::{NamespaceResolver, PrefixDeclaration, ResolveResult};
-use quick_xml::reader::NsReader;
+use quick_xml::name::{NamespaceResolver, PrefixDeclaration};
+use quick_xml::reader::Reader;
 use quick_xml::writer::Writer;
 
+mod namespaces;
+
+use self::namespaces::{StreamNamespaces, resolved};
 use crate::syntax::{
-    check_declaration_is_first, check_namespace_binding, check_text_outside_root,
-    check_unique_expanded_names, configure_reader, content_outside_root, map_quick_xml_error,
+    check_declaration_is_first, check_text_outside_root, configure_reader, content_outside_root,
+    map_quick_xml_error,
 };
 use crate::{
     ValidatedXml, XmlDataProblem, XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError,
@@ -42,8 +45,11 @@ impl<'a> StreamName<'a> {
         self.local
     }
 
-    /// Returns the resolved namespace URI, or `None` when the name is unprefixed and no
+    /// Returns the resolved namespace name, or `None` when the name is unprefixed and no
     /// default namespace applies.
+    ///
+    /// This is the declaration's normalized attribute value (Namespaces in XML 1.0 §2.3), the
+    /// value the documents return: `xmlns:D="DA&#x56;:"` gives `DAV:`.
     #[must_use]
     pub fn namespace(self) -> Option<&'a str> {
         self.namespace
@@ -181,10 +187,7 @@ impl<'a> StreamAttribute<'a> {
     pub fn name(&self) -> Result<StreamName<'_>, XmlError> {
         let qualified = self.raw.key.into_inner();
         let local = self.raw.key.local_name().into_inner();
-        let namespace = resolve_namespace(
-            &self.resolver.resolve_attribute(self.raw.key).0,
-            "attribute namespace",
-        )?;
+        let namespace = resolved(&self.resolver.resolve_attribute(self.raw.key).0)?;
         Ok(StreamName {
             qualified,
             local,
@@ -351,7 +354,8 @@ struct StreamState {
 
 /// A streaming XML reader that enforces [`XmlSafetyPolicy`] without retaining a full document.
 pub struct XmlStreamReader<R: BufRead> {
-    reader: NsReader<Take<R>>,
+    reader: Reader<Take<R>>,
+    namespaces: StreamNamespaces,
     buffer: Vec<u8>,
     cached_attribute_values: Vec<CachedAttributeValue>,
     state: StreamState,
@@ -374,13 +378,11 @@ impl<R: BufRead> XmlStreamReader<R> {
         let read_limit = usize_to_u64(read_limit, "XML stream byte limit").unwrap_or(u64::MAX);
         let max_input_bytes_u64 =
             usize_to_u64(policy.max_input_bytes, "XML stream byte limit").unwrap_or(u64::MAX);
-        let mut reader = NsReader::from_reader(reader.take(read_limit));
+        let mut reader = Reader::from_reader(reader.take(read_limit));
         configure_reader(reader.config_mut());
-        reader
-            .resolver_mut()
-            .set_max_namespace_bindings(policy.max_namespace_bindings);
         Ok(Self {
             reader,
+            namespaces: StreamNamespaces::new(policy.max_namespace_bindings),
             buffer: Vec::new(),
             cached_attribute_values: Vec::new(),
             state: StreamState {
@@ -405,15 +407,12 @@ impl<R: BufRead> XmlStreamReader<R> {
     ///
     /// Returns an error for underlying I/O failures, malformed or invalidly encoded XML, forbidden
     /// document constructs, or any configured safety-limit violation.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "The event match keeps reader state transitions adjacent to each XML event kind."
-    )]
     pub fn read_event(&mut self) -> Result<XmlStreamEvent<'_>, XmlError> {
         if self.state.finished {
             return Ok(XmlStreamEvent::Eof);
         }
         self.state.current_start_available = false;
+        self.namespaces.close_pending();
         self.buffer.clear();
         self.cached_attribute_values.clear();
         let event = self
@@ -424,44 +423,31 @@ impl<R: BufRead> XmlStreamReader<R> {
         count_event(&mut self.state, &event)?;
 
         match event {
-            Event::Start(start) => {
-                let namespace = begin_element(
-                    &mut self.state,
-                    &self.reader,
-                    &start,
-                    false,
-                    &mut self.cached_attribute_values,
-                )?;
-                Ok(XmlStreamEvent::Start(StreamStart {
-                    raw: start,
-                    namespace,
-                    resolver: self.reader.resolver(),
-                    cached_attribute_values: &self.cached_attribute_values,
-                }))
-            }
-            Event::Empty(start) => {
-                let namespace = begin_element(
-                    &mut self.state,
-                    &self.reader,
-                    &start,
-                    true,
-                    &mut self.cached_attribute_values,
-                )?;
-                Ok(XmlStreamEvent::Empty(StreamStart {
-                    raw: start,
-                    namespace,
-                    resolver: self.reader.resolver(),
-                    cached_attribute_values: &self.cached_attribute_values,
-                }))
-            }
+            Event::Start(start) => begin_element(
+                &mut self.state,
+                &mut self.namespaces,
+                start,
+                false,
+                &mut self.cached_attribute_values,
+            )
+            .map(XmlStreamEvent::Start),
+            Event::Empty(start) => begin_element(
+                &mut self.state,
+                &mut self.namespaces,
+                start,
+                true,
+                &mut self.cached_attribute_values,
+            )
+            .map(XmlStreamEvent::Empty),
             Event::End(end) => {
                 if self.state.depth == 0 {
                     return Err(XmlSafetyError::Malformed.into());
                 }
-                let namespace = resolve_namespace(
-                    &self.reader.resolver().resolve_element(end.name()).0,
-                    "element namespace",
-                )?;
+                // The end tag is resolved in its element's scope, which closes with the next
+                // event.
+                self.namespaces.close_after_event();
+                let namespace =
+                    resolved(&self.namespaces.resolver().resolve_element(end.name()).0)?;
                 self.state.depth -= 1;
                 if self.state.depth == 0 {
                     self.state.root_complete = true;
@@ -590,7 +576,9 @@ impl<R: BufRead> XmlStreamReader<R> {
         else {
             return Err(XmlDataProblem::IncompleteStartBuffer.into());
         };
-        for (prefix, namespace) in self.reader.resolver().bindings() {
+        // The scope holds normalized namespace names; `push_attribute` escapes each one again, so
+        // the captured subtree declares the namespace names its ancestors declared.
+        for (prefix, namespace) in self.namespaces.resolver().bindings() {
             let already_declared = captured_start.attributes().any(|attribute| {
                 let Ok(attribute) = attribute else {
                     return false;
@@ -675,7 +663,7 @@ impl<R: BufRead> XmlStreamReader<R> {
 }
 
 fn check_stream_position<R: BufRead>(
-    reader: &NsReader<Take<R>>,
+    reader: &Reader<Take<R>>,
     state: &StreamState,
 ) -> Result<(), XmlError> {
     if reader.buffer_position() > state.max_input_bytes_u64 {
@@ -696,13 +684,13 @@ fn count_event(state: &mut StreamState, event: &Event<'_>) -> Result<(), XmlErro
     Ok(())
 }
 
-fn begin_element<'a, R: BufRead>(
+fn begin_element<'a>(
     state: &mut StreamState,
-    reader: &'a NsReader<Take<R>>,
-    start: &BytesStart<'_>,
+    namespaces: &'a mut StreamNamespaces,
+    start: BytesStart<'a>,
     empty: bool,
-    cached_attribute_values: &mut Vec<CachedAttributeValue>,
-) -> Result<Option<&'a str>, XmlError> {
+    cached_attribute_values: &'a mut Vec<CachedAttributeValue>,
+) -> Result<StreamStart<'a>, XmlError> {
     if state.depth == 0 && state.root_complete {
         return Err(XmlSafetyError::Malformed.into());
     }
@@ -714,57 +702,12 @@ fn begin_element<'a, R: BufRead>(
         return Err(XmlSafetyError::TooManyElements.into());
     }
     state.elements += 1;
-    let mut expanded_names = Vec::new();
-    // Every declaration on the element is checked before any prefix is resolved, as the scanner
-    // and the document builder do, so a broken declaration is reported as itself rather than as
-    // the unknown prefix it leaves behind.
-    let mut unknown_attribute_prefix = false;
-    for (index, attribute) in start.attributes().enumerate() {
-        let attribute = attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-        if index >= state.policy.max_attributes_per_element {
-            return Err(XmlSafetyError::TooManyAttributes.into());
-        }
-        let value = attribute
-            .normalized_value(XmlVersion::Explicit1_0)
-            .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-        if let Some(declaration) = attribute.key.as_namespace_binding() {
-            // quick-xml's resolver has already checked the reserved prefixes and names on the raw
-            // value; the shared rule checks all of them on the normalized value (Namespaces in
-            // XML 1.0 §3: "the URI reference is the normalized value of the attribute").
-            let prefix = match declaration {
-                PrefixDeclaration::Default => "",
-                PrefixDeclaration::Named(prefix) => prefix,
-            };
-            check_namespace_binding(prefix, &value).map_err(|problem| {
-                XmlSyntaxError::new(XmlSyntaxProblem::NamespaceBinding(problem))
-            })?;
-        }
-        match reader.resolver().resolve_attribute(attribute.key) {
-            (ResolveResult::Unbound, _) => {}
-            (ResolveResult::Unknown(_), _) => unknown_attribute_prefix = true,
-            (ResolveResult::Bound(namespace), local_name) => {
-                // The resolver keeps the declaration's raw value; compare the normalized one.
-                let namespace = unescape(namespace.into_inner())
-                    .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-                expanded_names.push((namespace, local_name.into_inner()));
-            }
-        }
-        if let Cow::Owned(value) = value {
-            cached_attribute_values.push(CachedAttributeValue { index, value });
-        }
+    namespaces.open_element(&start, state.policy.max_attributes_per_element)?;
+    if empty {
+        namespaces.close_after_event();
     }
-    let namespace = resolve_namespace(
-        &reader.resolver().resolve_element(start.name()).0,
-        "element namespace",
-    )?;
-    if unknown_attribute_prefix {
-        return Err(XmlSyntaxError::new(XmlSyntaxProblem::UnknownPrefix {
-            of: "attribute namespace",
-        })
-        .into());
-    }
-
-    check_unique_expanded_names(&mut expanded_names)?;
+    let namespaces = &*namespaces;
+    let namespace = namespaces.check_element(&start, cached_attribute_values)?;
 
     state.root_seen = true;
     if empty {
@@ -776,7 +719,12 @@ fn begin_element<'a, R: BufRead>(
         state.current_start_depth = depth;
         state.current_start_available = true;
     }
-    Ok(namespace)
+    Ok(StreamStart {
+        raw: start,
+        namespace,
+        resolver: namespaces.resolver(),
+        cached_attribute_values,
+    })
 }
 
 fn count_text(state: &mut StreamState, value: &str) -> Result<(), XmlError> {
@@ -786,19 +734,6 @@ fn count_text(state: &mut StreamState, value: &str) -> Result<(), XmlError> {
     }
     state.text_bytes += value.len();
     Ok(())
-}
-
-fn resolve_namespace<'a>(
-    result: &ResolveResult<'a>,
-    label: &'static str,
-) -> Result<Option<&'a str>, XmlError> {
-    match result {
-        ResolveResult::Unbound => Ok(None),
-        ResolveResult::Bound(namespace) => Ok(Some(namespace.into_inner())),
-        ResolveResult::Unknown(_) => {
-            Err(XmlSyntaxError::new(XmlSyntaxProblem::UnknownPrefix { of: label }).into())
-        }
-    }
 }
 
 fn decode_text<'a>(text: &BytesText<'a>) -> Result<Cow<'a, str>, XmlError> {
