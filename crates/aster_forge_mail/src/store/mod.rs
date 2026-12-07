@@ -35,6 +35,8 @@ mod create;
 pub(crate) mod digest;
 pub(crate) mod entity;
 mod entry;
+#[cfg(feature = "test-support")]
+mod test_support;
 
 pub use create::MailOutboxCreate;
 use create::create_row;
@@ -155,7 +157,9 @@ const MARK_WAIT: WaitBound = WaitBound::RowLocksOf("a dispatcher's claim of the 
 /// in `claimed_by`) and cloned where mail is enqueued or dispatched (clones share the pool).
 /// Products enqueue with [`Self::create_in`] (in a transaction: their own, or one opened for the
 /// mail alone), dispatch with [`Self::dispatch_due`], and read the backlog with
-/// [`Self::count_active`]; claiming and marking rows stay inside [`Self::dispatch_due`].
+/// [`Self::count_active`]; claiming and marking rows stay inside [`Self::dispatch_due`]. Product
+/// tests inspect rows with `find` and `find_latest` (feature `test-support`, dev-dependencies
+/// only).
 ///
 /// The entity is crate-private and there is no other constructor:
 ///

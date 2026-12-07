@@ -15,6 +15,8 @@
 //!   database implementation of `ScheduledTaskStore`. Runtime-only consumers enable this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
+//! - `test-support` (implies `store`; `[dev-dependencies]` only): `ScheduledTaskDbStore::find`,
+//!   a catalogued task's state for product tests.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -131,6 +133,8 @@ pub use steps::{
     TaskStepInfo, TaskStepSpec, TaskStepStatus, initial_task_steps_from_specs,
     mark_active_step_failed, set_task_step_active, set_task_step_skipped, set_task_step_succeeded,
 };
+#[cfg(feature = "test-support")]
+pub use store::ScheduledTaskSnapshot;
 #[cfg(feature = "store")]
 pub use store::{
     DOMAIN, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,

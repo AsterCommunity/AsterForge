@@ -1,3 +1,5 @@
+use crate::HttpTransportError;
+
 /// Why [`read_reqwest_body_limited`] returned no body.
 ///
 /// `Display` is fixed text with at most the byte limit; it never shows the body.
@@ -9,10 +11,10 @@ pub enum ResponseBodyError {
         /// The limit in bytes.
         limit: usize,
     },
-    /// The response stream failed before the end of the body. The source is reqwest's error with
-    /// the request URL removed (a URL can carry a token).
+    /// The response stream failed before the end of the body; [`HttpTransportError::kind`]
+    /// says how.
     #[error("reading the response body failed")]
-    Read(#[source] reqwest::Error),
+    Read(#[source] HttpTransportError),
 }
 
 /// Reads a reqwest response body while enforcing a strict byte limit.
@@ -39,7 +41,7 @@ pub async fn read_reqwest_body_limited(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| ResponseBodyError::Read(error.without_url()))?
+        .map_err(|error| ResponseBodyError::Read(HttpTransportError::from(error)))?
     {
         extend_body_limited(&mut body, &chunk, max_bytes)?;
     }

@@ -27,13 +27,13 @@ pub enum MailDeliveryError {
     InvalidAddress {
         /// Which address.
         role: MailAddressRole,
-        /// Why lettre refused it (fixed text, never the address).
+        /// The parser's refusal: fixed text, never the address.
         #[source]
-        source: AddressError,
+        source: MailAddressParseError,
     },
-    /// lettre could not assemble the message. Nothing was sent.
+    /// The message could not be assembled. Nothing was sent.
     #[error("the mail message could not be assembled")]
-    Message(#[source] Arc<lettre::error::Error>),
+    Message(#[source] MailMessageBuildError),
     /// The SMTP exchange failed, or the TLS parameters for it could not be built.
     #[error(transparent)]
     Smtp(SmtpFailure),
@@ -122,6 +122,55 @@ impl fmt::Display for MailSettingsProblem {
     }
 }
 
+/// Why an address of a message does not parse, the source of
+/// [`MailDeliveryError::InvalidAddress`]. `Display` is fixed text; the mail library's reason,
+/// which never holds the address either, is this error's `source()`, so a logged chain keeps it
+/// while no type of that library is part of Forge's API.
+#[derive(Clone, Debug)]
+pub struct MailAddressParseError(AddressError);
+
+impl MailAddressParseError {
+    pub(crate) const fn new(error: AddressError) -> Self {
+        Self(error)
+    }
+}
+
+impl fmt::Display for MailAddressParseError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the address does not parse")
+    }
+}
+
+impl std::error::Error for MailAddressParseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+/// Why the message could not be assembled, the source of [`MailDeliveryError::Message`].
+/// `Display` is fixed text; the mail library's reason is this error's `source()`, as for
+/// [`MailAddressParseError`].
+#[derive(Clone, Debug)]
+pub struct MailMessageBuildError(Arc<lettre::error::Error>);
+
+impl MailMessageBuildError {
+    pub(crate) fn new(error: lettre::error::Error) -> Self {
+        Self(Arc::new(error))
+    }
+}
+
+impl fmt::Display for MailMessageBuildError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the message builder refused the message")
+    }
+}
+
+impl std::error::Error for MailMessageBuildError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&*self.0)
+    }
+}
+
 /// Which address of a message [`MailDeliveryError::InvalidAddress`] refers to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailAddressRole {
@@ -179,35 +228,60 @@ impl SmtpFailureKind {
     }
 }
 
-/// An SMTP failure: its kind and reply code, with lettre's error kept inside.
+/// An SMTP failure: its kind and, for a refusal, the server's reply code.
 ///
-/// lettre's error carries the server's reply text, which can echo addresses and other message
-/// data, so `Display` and `Debug` show only [`Self::kind`] and [`Self::reply_code`], and the
-/// error has no `source()`. [`Self::raw`] returns lettre's error; never log it.
-#[derive(Clone)]
+/// That is all it keeps: the classification reads lettre's error once (its reply code and its
+/// timeout and TLS flags) and drops it, because lettre's error carries the server's reply text,
+/// which can echo addresses and other message data. So `Display` and `Debug` show only
+/// [`Self::kind`] and [`Self::reply_code`], the error has no `source()`, and no accessor hands
+/// the server's text out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SmtpFailure {
     kind: SmtpFailureKind,
     reply_code: Option<u16>,
-    raw: Arc<lettre::transport::smtp::Error>,
 }
 
 impl SmtpFailure {
     /// Classifies lettre's error by its own signals.
-    pub(crate) fn new(error: lettre::transport::smtp::Error) -> Self {
-        let status = error.status();
+    pub(crate) fn new(error: &lettre::transport::smtp::Error) -> Self {
         let signal = if error.is_timeout() {
             Signal::Timeout
-        } else if is_tls(&error) {
+        } else if is_tls(error) {
             Signal::Tls
         } else if error.is_response() || error.is_client() {
             Signal::Protocol
         } else {
             Signal::Connection
         };
+        Self::classified(error.status(), signal)
+    }
+
+    /// A refusal with `reply_code`, for a product test's [`MailSender`](crate::MailSender) that
+    /// stands in for a server (feature `test-support`; enable it in `[dev-dependencies]` only).
+    ///
+    /// It goes through the same classification as a server's refusal with that code, so it
+    /// equals that failure (`==`, and so in [`Self::kind`], [`Self::reply_code`], `Display`,
+    /// [`MailDeliveryError::is_permanent`] and the outbox's retry or failure): a 5yz reply is
+    /// [`SmtpFailureKind::Permanent`], except the login replies 530, 534, 535 and 538, which are
+    /// [`SmtpFailureKind::Authentication`]; a 4yz reply is [`SmtpFailureKind::Transient`].
+    ///
+    /// A test sender refusing every mail permanently returns
+    /// `Err(MailDeliveryError::Smtp(SmtpFailure::refused(550).expect("a 5yz reply")))`.
+    ///
+    /// Returns `None` for a code that is not a refusal: outside 400 to 599, or with a second
+    /// digit above 5 (RFC 5321 §4.2.1).
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn refused(reply_code: u16) -> Option<Self> {
+        // A reply code decides the kind whatever lettre's flags say.
+        refusal_code(reply_code).map(|status| Self::classified(Some(status), Signal::Protocol))
+    }
+
+    /// The one construction: the kind from [`kind_of`], and the reply code.
+    fn classified(status: Option<Code>, signal: Signal) -> Self {
         Self {
             kind: kind_of(status, signal),
             reply_code: status.map(u16::from),
-            raw: Arc::new(error),
         }
     }
 
@@ -222,13 +296,6 @@ impl SmtpFailure {
     #[must_use]
     pub const fn reply_code(&self) -> Option<u16> {
         self.reply_code
-    }
-
-    /// lettre's error, with the server's reply text. Never log it: the text can echo
-    /// addresses and message data. For an operator's one-off diagnosis only.
-    #[must_use]
-    pub fn raw(&self) -> &lettre::transport::smtp::Error {
-        &self.raw
     }
 }
 
@@ -247,16 +314,6 @@ impl fmt::Display for SmtpFailure {
             Some(code) => write!(formatter, " (reply {code})"),
             None => Ok(()),
         }
-    }
-}
-
-impl fmt::Debug for SmtpFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SmtpFailure")
-            .field("kind", &self.kind)
-            .field("reply_code", &self.reply_code)
-            .finish_non_exhaustive()
     }
 }
 
@@ -298,6 +355,42 @@ fn kind_of(status: Option<Code>, signal: Signal) -> SmtpFailureKind {
             Signal::Connection => SmtpFailureKind::Connection,
         },
     }
+}
+
+/// The lettre code of a refusal (4yz or 5yz with a second digit of at most 5), or `None`.
+#[cfg(any(test, feature = "test-support"))]
+const fn refusal_code(reply_code: u16) -> Option<Code> {
+    let severity = match reply_code / 100 {
+        4 => Severity::TransientNegativeCompletion,
+        5 => Severity::PermanentNegativeCompletion,
+        _ => return None,
+    };
+    let category = match reply_code / 10 % 10 {
+        0 => Category::Syntax,
+        1 => Category::Information,
+        2 => Category::Connections,
+        3 => Category::Unspecified3,
+        4 => Category::Unspecified4,
+        5 => Category::MailSystem,
+        _ => return None,
+    };
+    let detail = match reply_code % 10 {
+        0 => Detail::Zero,
+        1 => Detail::One,
+        2 => Detail::Two,
+        3 => Detail::Three,
+        4 => Detail::Four,
+        5 => Detail::Five,
+        6 => Detail::Six,
+        7 => Detail::Seven,
+        8 => Detail::Eight,
+        _ => Detail::Nine,
+    };
+    Some(Code {
+        severity,
+        category,
+        detail,
+    })
 }
 
 #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]

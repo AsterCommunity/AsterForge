@@ -479,6 +479,8 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
     Ok(())
 }
 
+// AsterYggdrasil 的升级先删掉 pending_email 的唯一索引再规范化，所以在那条 DDL 之前的
+// 预检 migration 里用同一个 builder 调用 check，最后的 migration 再调用 run。
 // AsterYggdrasil：username 和 email 都有唯一索引，登录按字节比较两者。
 // 接入分支上 pending_email 不再唯一（待验证地址不占位），用 column。
 CanonicalColumns::new()
@@ -500,6 +502,9 @@ CanonicalColumns::new()
 - **幂等、不可逆**：再跑一次时所有值已规范、MySQL 列已是二进制排序规则，什么都不改（`CanonicalizeOutcome { rewritten_rows: 0, columns_made_byte_exact: 0 }`）。原来的大小写不保留。
 - **名称**：表、key 和列名必须是普通标识符（ASCII 字母、数字、下划线，不以数字开头，1 到 63 字节），在任何语句之前检查（`InvalidName`）；同一张表声明两次是 `DuplicateTable`，同一列声明两次或与 key 同名是 `DuplicateColumn`，没有表或表没有列是 `NoColumns`；表或列不存在是 `TableMissing` / `ColumnMissing`。
 - **错误边界**：`Display` 不含任何存的值，`UnparsableValue`、`CanonicalCollision`、`StoredValue` 的 `Debug` 也不含。产品 migration 用 `?` 把它转成 `DbErr` 时，报告（前 100 行的表、key 和转义后的值，之后只写剩余数量；错误本身保留全部）写进 `DbErr::Migration`，只通过启动错误的 `operator_detail()` 给运维看；语句失败（包括提交结果未知）时原样传出驱动的 `DbErr`。
+- **预检 `check`**：`CanonicalColumns::check(manager)` 只做 `run` 在第一次改动之前做的事（名称、catalog、每个已存值的解析/容量/冲突检查），同样的 `Refused` 报告，不执行 DDL、不写任何行。`run` 自己用的是同一段检查代码。唯一性只看 `unique`/`column` 声明，不看 catalog：预检跑在升级前的 schema 上，那时某列可能还带着升级要删掉的唯一索引。升级里还有其他 DDL（MySQL 上无法回滚）时，产品在升级的第一个 migration 里用和后面 `run` 相同的 builder 调用 `check`，在任何 DDL 之前失败。
+- **迁移顺序**：调用 `run` 的 migration 必须排在所有改变所列列唯一性的 migration 之后（例如删掉一个不同旧写法会撞上的唯一索引，或新增一个），调用 `check` 的预检排在它们所有之前。
+- **MySQL 上的搜索**：改成 `utf8mb4_0900_bin` 后，这些列上的 `LIKE` 和 `FULLTEXT` `MATCH` 也变成区分大小写。产品对这些列的搜索要用同样的方式规范化查询（用户名搜索把查询转小写），否则大小写混合的输入搜不到。
 - **部署**：接入这一版要停掉所有旧实例再迁移：旧实例会拿规范输入去查旧值，迁移期间也可能写入不规范的值。
 
 ## 决策日志

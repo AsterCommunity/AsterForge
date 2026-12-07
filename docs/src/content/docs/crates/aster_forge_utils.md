@@ -336,7 +336,7 @@ Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 
 适合 external auth callback、CORS origin、公开 base URL 等配置规范化。`public_site_*` helper 只处理产品无关的 origin 解析、去重、请求 origin 匹配和 URL 拼接；产品侧仍然保留具体 config key、runtime snapshot、日志上下文和错误映射。
 
 URL helper 的 `field` / `label` 参数是 `&'static str`，作为错误里的字段名；失败返回
-`UtilsError::InvalidUrl { field, problem: UrlProblem }`，`problem` 说明违反的规则（`Empty`、`NotAbsolute(url::ParseError)`、
+`UtilsError::InvalidUrl { field, problem: UrlProblem }`，`problem` 说明违反的规则（`Empty`、`NotAbsolute(UrlParseProblem)`（Forge 自己的语法规则枚举，不是 `url` crate 的 `ParseError`）、
 `NotHttp`、`HasUserinfo`、`HasQuery`、`HasPath`、`Wildcard` 等），从不包含 URL 本身。
 
 `url_with_credentials(base_url, username, password, field)` 接收不含 userinfo 的绝对 base

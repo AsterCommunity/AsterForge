@@ -1,5 +1,6 @@
 //! Unit tests of the shared outbox dispatcher, retry policy and value types.
 
+mod drain;
 mod failures;
 mod send_timeout;
 mod unsent_delivery;
@@ -132,9 +133,11 @@ fn retry_policy_classifies_delivery_failures() {
     // A permanent failure ends the row at its first attempt, with attempts left.
     let permanent = MailDeliveryError::InvalidAddress {
         role: MailAddressRole::Recipient,
-        source: "victim-at-example.net"
-            .parse::<lettre::Address>()
-            .expect_err("an invalid address"),
+        source: crate::MailAddressParseError::new(
+            "victim-at-example.net"
+                .parse::<lettre::Address>()
+                .expect_err("an invalid address"),
+        ),
     };
     assert_eq!(
         MailOutboxRetryPolicy::new(6, DEFAULT_ERROR_MAX_LEN)

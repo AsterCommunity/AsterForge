@@ -9,6 +9,9 @@
 //!   differ are written, `NULL` stays, a rerun changes nothing; on `MySQL` every column becomes
 //!   `utf8mb4_0900_bin` keeping its type, length, nullability, comment and indexes, and `Alice`
 //!   and `alice` compare unequal afterwards.
+//! - **Check** (`CanonicalColumns::check`, in `rewrite` and `refusal`): passes where `run` succeeds
+//!   and refuses with the same lists where `run` refuses, changing nothing (rows, and on `MySQL`
+//!   the catalog); uniqueness comes from the `unique`/`column` declarations, not the catalog.
 //! - **Refusal** (`refusal`): every unparsable value and every canonical value shared in a
 //!   unique column, in either table, is listed and nothing changes in either table (rows, and on
 //!   `MySQL` the collation); a pending case twin is refused, never a unique-index failure; a key
@@ -346,6 +349,7 @@ async fn contract(backend: Backend) {
     rewrite::non_canonical_rows_are_rewritten(backend).await;
     refusal::offenders_of_both_tables_are_listed_and_nothing_changes(backend).await;
     refusal::a_pending_twin_is_refused_not_a_unique_failure(backend).await;
+    refusal::declarations_decide_uniqueness_not_the_catalog(backend).await;
     refusal::keys_and_missing_schema_are_refused(backend).await;
     product::a_product_migration_reports_every_row_to_the_operator(backend).await;
 }

@@ -7,7 +7,9 @@ use std::error::Error as _;
 use crate::test_smtp::{
     RECIPIENT, REPLY_TEXT, TIMEOUT, closed_port, message, refusing_peer, settings,
 };
-use crate::{MailDeliveryError, MailSendTimeout, MailSender, SmtpFailureKind, SmtpMailSender};
+use crate::{
+    MailDeliveryError, MailSendTimeout, MailSender, SmtpFailure, SmtpFailureKind, SmtpMailSender,
+};
 
 async fn send_through(port: u16) -> MailDeliveryError {
     let sender = SmtpMailSender::new(move || settings(port), MailSendTimeout::DEFAULT);
@@ -81,14 +83,55 @@ async fn refusals_are_classified_by_their_reply_code() {
         assert_eq!(error.to_string(), text);
         assert_eq!(
             format!("{error:?}"),
-            format!("Smtp(SmtpFailure {{ kind: {kind:?}, reply_code: Some({code}), .. }})")
+            format!("Smtp(SmtpFailure {{ kind: {kind:?}, reply_code: Some({code}) }})")
         );
         assert_redacted(&error);
-        // The raw error keeps the server's text for the accessor documented "never log".
-        assert!(
-            failure.raw().to_string().contains(REPLY_TEXT),
-            "{command} {code}"
-        );
+    }
+}
+
+/// `SmtpFailure::refused` (test support) is the failure a server's refusal with the same code
+/// is (`==`), and so in all a caller observes: the kind, the reply code, `Display`, `Debug`,
+/// `is_permanent` and the `error_kind` log field. Every refusal class is covered (4yz, 5yz, the
+/// login replies) with both ends of each digit's range; codes that are not refusals are refused.
+#[tokio::test]
+async fn a_test_refusal_is_classified_like_a_servers() {
+    for code in [
+        400, 421, 450, 451, 452, 454, 459, 500, 501, 530, 531, 534, 535, 538, 550, 551, 552, 553,
+        554, 555, 559,
+    ] {
+        let real = send_through(refusing_peer("RCPT", code).await).await;
+        let MailDeliveryError::Smtp(real_failure) = &real else {
+            panic!("{code}: {real:?}");
+        };
+        let built = SmtpFailure::refused(code).expect("a refusal");
+        assert_eq!(&built, real_failure, "{code}");
+        assert_eq!(built.kind(), real_failure.kind(), "{code}");
+        assert_eq!(built.reply_code(), Some(code));
+        let built = MailDeliveryError::Smtp(built);
+        assert_eq!(built.to_string(), real.to_string(), "{code}");
+        assert_eq!(format!("{built:?}"), format!("{real:?}"), "{code}");
+        assert_eq!(built.is_permanent(), real.is_permanent(), "{code}");
+        assert_eq!(built.error_kind(), real.error_kind(), "{code}");
+        assert_redacted(&built);
+    }
+    for code in [
+        0,
+        1,
+        99,
+        200,
+        250,
+        354,
+        399,
+        460,
+        469,
+        560,
+        599,
+        600,
+        999,
+        4500,
+        u16::MAX,
+    ] {
+        assert!(SmtpFailure::refused(code).is_none(), "{code}");
     }
 }
 
