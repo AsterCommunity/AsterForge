@@ -32,6 +32,8 @@
 //!   inside one.
 //! - **Backward clock** (#219): a dispatch clock stepping back an hour claims nothing early and
 //!   takes nothing over early; nothing panics or wraps.
+//! - **Test-support reads**: `find` returns each row as a fresh read does in every dispatch
+//!   state, and `find_latest` the newest row among some template codes, whatever its status.
 //! - **Adoption**: the legacy `mail_outbox` table imported by `legacy::import()`.
 
 use aster_forge_db::ExecuteSql as _;
@@ -442,6 +444,7 @@ async fn contract(backend: Backend) {
     a_contract_breaking_clock_fails_the_dispatch(backend).await;
     a_clock_stepping_backwards_claims_and_takes_over_nothing_early(backend).await;
     a_failure_after_the_insert_cannot_fail_the_create(backend).await;
+    test_support_reads_return_the_stored_rows(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;
     adoption_refuses_a_taken_legacy_key(backend).await;
@@ -532,6 +535,8 @@ mod delivery;
 mod facade;
 #[path = "mail_outbox_table/idempotency.rs"]
 mod idempotency;
+#[path = "mail_outbox_table/reads.rs"]
+mod reads;
 #[path = "mail_outbox_table/startup.rs"]
 mod startup;
 #[path = "mail_outbox_table/takeovers.rs"]
@@ -569,6 +574,7 @@ use idempotency::{
     a_retry_after_a_lost_response_finds_the_row, concurrent_creates_of_one_request_queue_one_row,
     keys_differing_in_case_are_distinct, the_same_request_twice_is_one_row,
 };
+use reads::test_support_reads_return_the_stored_rows;
 use startup::{
     a_dropped_column_fails_startup_with_that_column, extending_mail_twice_is_refused,
     the_mail_set_makes_the_store_ready, unknown_mail_history_is_refused,

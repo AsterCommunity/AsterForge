@@ -8,6 +8,9 @@
 //!   refused as unknown.
 //! - **Facade**: a round trip at the field limits, seeding, pages, audiences, rewrites, deletes
 //!   and rollbacks; keys compared byte for byte on every backend.
+//! - **Reads in a transaction**: `find_in` and `list_all_in` see the transaction's own writes
+//!   and never wait for its connection (`SQLite`'s one writer connection included); the
+//!   test-support `delete_any` deletes system rows too.
 //! - **Locks (#172 D3)**: a second holder of a key's lock, on another connection (a second pool
 //!   on the same file for `SQLite`), waits until the first commits and then reads what it
 //!   committed; with a short lock wait it fails with a retryable lock timeout instead.
@@ -199,6 +202,8 @@ async fn contract(backend: Backend) {
     page_limits_at_the_cap(backend).await;
     transactional_writes(backend).await;
     keys_compare_byte_for_byte(backend).await;
+    reads_in_a_transaction_see_its_writes(backend).await;
+    delete_any_removes_any_row(backend).await;
     a_second_holder_waits_and_reads_the_committed_value(backend).await;
 }
 
@@ -294,6 +299,8 @@ mod boundary;
 mod facade;
 #[path = "system_config_table/locking.rs"]
 mod locking;
+#[path = "system_config_table/reads.rs"]
+mod reads;
 #[path = "system_config_table/store.rs"]
 mod store;
 
@@ -306,6 +313,7 @@ use facade::{
     seeding_pages_and_audiences, transactional_writes,
 };
 use locking::a_second_holder_waits_and_reads_the_committed_value;
+use reads::{delete_any_removes_any_row, reads_in_a_transaction_see_its_writes};
 use store::{
     a_dropped_column_fails_startup_with_that_column, extending_config_twice_is_refused,
     the_config_set_makes_the_store_ready, unknown_config_history_is_refused,
