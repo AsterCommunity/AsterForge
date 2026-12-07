@@ -127,6 +127,8 @@ bytes = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["serde"] }
 time = { version = "0.3.55", default-features = false, features = ["std", "formatting", "macros"] }
 cookie = { version = "0.18", features = ["percent-encode"] }
+# Test-only: an independent RFC 4180 reader for `aster_forge_utils::csv` and audit's CSV export.
+csv = "1.4"
 data-encoding = "2.11"
 criterion = { version = "0.8", features = ["async_tokio"] }
 fs2 = "0.4"

@@ -59,9 +59,10 @@ no-default-features = true
 features = ["sqlite", "postgres", "mysql", "native-tls"]
 checks = ["clippy"]
 
-# Database backends (#293). SQLite alone runs the SQLite suite; the lib's tests are SQLite-based,
-# so the network backends alone and no backend run Clippy over every target (with
-# `test-support`), and build in an isolated consumer as a product does, outside the workspace.
+# Database backends (#293): each alone, and none, runs the tests its build has (the lib's SQLite
+# cases and the SQLite-backed targets need `sqlite`; the backend-free unit tests run in every
+# build) and Clippy over every target (with `test-support`), and builds in an isolated consumer as
+# a product does, outside the workspace.
 [[package.metadata.aster-forge.test]]
 name = "backend-sqlite"
 no-default-features = true
@@ -72,19 +73,19 @@ checks = ["test", "clippy"]
 name = "backend-postgres"
 no-default-features = true
 features = ["postgres", "rustls-aws-lc-rs", "test-support"]
-checks = ["clippy"]
+checks = ["test", "clippy"]
 
 [[package.metadata.aster-forge.test]]
 name = "backend-mysql"
 no-default-features = true
 features = ["mysql", "rustls-aws-lc-rs", "test-support"]
-checks = ["clippy"]
+checks = ["test", "clippy"]
 
 [[package.metadata.aster-forge.test]]
 name = "backend-none"
 no-default-features = true
 features = ["test-support"]
-checks = ["clippy"]
+checks = ["test", "clippy"]
 
 [[package.metadata.aster-forge.test]]
 name = "backend-sqlite-isolated"
@@ -140,9 +141,9 @@ native-tls = ["aster_forge_db/native-tls"]
 # Test support for crates that own Forge tables (`test_support`): the identifier
 # and schema-equals-entity checks. Dev-dependencies only.
 test-support = []
-# Test-only: the tests that start PostgreSQL and MySQL containers, with their drivers.
-# Dev-dependencies only.
-database-container-tests = ["test-support", "postgres", "mysql"]
+# Test-only: the tests that start PostgreSQL and MySQL containers, with the drivers they use: each
+# suite runs its cases on SQLite too. Dev-dependencies only.
+database-container-tests = ["test-support", "sqlite", "postgres", "mysql"]
 
 [dependencies]
 # The schema mechanism (`ForgeStore`, `ForgeReady`) the runner verifies and returns.
@@ -172,12 +173,12 @@ toml_edit.workspace = true
 [[test]]
 name = "add_columns"
 path = "tests/add_columns.rs"
-required-features = ["test-support"]
+required-features = ["test-support", "sqlite"]
 
 [[test]]
 name = "schema_cases"
 path = "tests/schema_cases.rs"
-required-features = ["test-support"]
+required-features = ["test-support", "sqlite"]
 
 [[test]]
 name = "backend_links"

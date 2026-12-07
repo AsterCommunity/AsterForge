@@ -427,6 +427,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "sqlite")]
     async fn query_ids(
         db: &sea_orm_migration::sea_orm::DatabaseConnection,
         sql: String,
@@ -442,6 +443,7 @@ mod tests {
     }
 
     /// Source rows whose key is a matching FTS rowid.
+    #[cfg(feature = "sqlite")]
     async fn matches(db: &sea_orm_migration::sea_orm::DatabaseConnection, query: &str) -> Vec<i64> {
         query_ids(
             db,
@@ -455,6 +457,7 @@ mod tests {
     }
 
     /// The FTS rows themselves, by rowid: a stale key would hide from [`matches`].
+    #[cfg(feature = "sqlite")]
     async fn fts_rowids(
         db: &sea_orm_migration::sea_orm::DatabaseConnection,
         query: &str,
@@ -471,6 +474,7 @@ mod tests {
 
     /// The generated statements against a real `SQLite`: backfill, insert,
     /// update and delete stay in sync with a table keyed by `user_id`.
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_fts_with_custom_rowid_column_stays_in_sync() {
         use sea_orm_migration::sea_orm::Database;

@@ -404,12 +404,15 @@ fn stable_advisory_key(namespace: &str) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "sqlite")]
     use aster_forge_db::ExecuteSql as _;
+    #[cfg(feature = "sqlite")]
     use sea_orm_migration::sea_orm::{Database, DbErr};
 
+    #[cfg(feature = "sqlite")]
+    use super::with_migration_lock;
     use super::{
         MigrationLockError, MigrationLockOptions, MigrationLockOptionsProblem, stable_advisory_key,
-        with_migration_lock,
     };
 
     #[test]
@@ -455,6 +458,7 @@ mod tests {
     }
 
     /// Refused options never reach the database.
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn invalid_options_fail_before_any_database_access() {
         let database = Database::connect("sqlite::memory:").await.unwrap();
@@ -471,6 +475,7 @@ mod tests {
         ));
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_callback_commits_on_success() {
         let database = Database::connect("sqlite::memory:").await.unwrap();
@@ -495,6 +500,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn sqlite_callback_error_rolls_back_and_is_preserved() {
         let database = Database::connect("sqlite::memory:").await.unwrap();

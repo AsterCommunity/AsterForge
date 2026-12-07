@@ -27,7 +27,7 @@ Default features: none.
 
 Available features:
 
-- `store`: the `aster_forge_audit_logs` table through `AuditLogStore` (built from a verified `ForgeReady`) and the buffered `AuditWriter`, including private recovery-file preservation. It selects no database TLS backend; the product selects one on `aster_forge_db`.
+- `store`: the `aster_forge_audit_logs` table through `AuditLogStore` (built from a verified `ForgeReady`), the buffered `AuditWriter`, including private recovery-file preservation, and the streaming, formula-safe CSV export `AuditLogStore::export_csv`. It selects no database TLS backend; the product selects one on `aster_forge_db`.
 - `migrations`: implies `store`; the domain's Forge migration set `migrations()` and the legacy-table import `legacy`.
 - `database-container-tests`: test-only PostgreSQL and MySQL tests.
 

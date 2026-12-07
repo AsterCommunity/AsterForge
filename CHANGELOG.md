@@ -49,6 +49,49 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Streaming, formula-safe audit CSV export (breaking, #143)** —
+  `aster_forge_audit::AuditLogStore::export_csv(filter, order, layout, product)`
+  (feature `store`) exports the audit log as CSV in chunks of at most
+  `AUDIT_CSV_BATCH_SIZE` (500) rows: `AuditCsvExport::next_chunk` returns the
+  header, then one chunk per keyset page, then `None`, holding one page at a
+  time and no transaction between pages. `total()` is read with the page bound
+  (the largest matching id) in one read snapshot: a preflight count products
+  check their row limit against before sending anything. The rows written
+  (`rows_written()`) can differ from it: a row whose id was allocated before the
+  snapshot but committed after it is exported only when it sorts after the rows
+  already exported, and a row deleted during the export is skipped. A
+  `next_chunk` cancelled before it returns moves nothing, so the next call
+  reads the same page again.
+  - **Rows.** The filters are `AuditLogFilter`, shared with the cursor listing;
+    the order is `AuditLogOrder { key: AuditLogSortKey, direction }` over `Id`,
+    `CreatedAt`, `UserId`, `Action`, `EntityType`, `EntityName` and `IpAddress`,
+    always followed by `id` (nullable keys `NULL` last); the default is the
+    listing's `CreatedAt` descending.
+  - **Columns.** `AuditCsvLayout` lists the columns with the product's labels:
+    Forge-owned `AuditLogColumn`s (stable value formats; `CreatedAt` is RFC 3339
+    UTC with milliseconds) and product columns from an
+    `AuditCsvProductColumns` implementation (one `load_batch` per page, then
+    `cell`), in any order; `NoProductColumns` exports Forge columns only. The
+    idempotency key, the request digest and the details payload are never Forge
+    columns: a product that exports details supplies and redacts that column.
+  - **Errors.** `AuditCsvExportError<E>`: `NoColumns`, `Store`, `Product(E)`.
+  - **Breaking:** `AuditLogQuery`'s six filter fields move into its new `filter:
+    AuditLogFilter` field: `AuditLogQuery { action: Some(a), ..q }` becomes
+    `AuditLogQuery { filter: AuditLogFilter { action: Some(a),
+    ..AuditLogFilter::default() }, ..q }`.
+- **Formula-safe CSV records (#143)** — `aster_forge_utils::csv::write_record`
+  appends one RFC 4180 record (CRLF-terminated) of `CsvCell`s (`Empty`,
+  `Text`, `Integer`). Every text cell is neutralized against spreadsheet
+  formulas as OWASP's CSV injection guidance lists: a leading `=`, `+`, `-`,
+  `@`, tab, CR, LF or full-width `＝＋－＠`, also after leading whitespace, gets
+  a `'` prefix; integers are not. Fields containing `,`, `"`, CR or LF are
+  quoted with `"` doubled; a record of one empty field is `""`. The guarantee
+  is for readers that parse the file as comma-separated RFC 4180.
+  `ByteOrderMark { Omit, Utf8 }` and `UTF8_BOM` let an exporter choose the
+  file's first bytes. Compared with AsterDrive's current exports, the
+  deliberate differences are the CRLF terminator and the LF, full-width and
+  after-whitespace prefixes.
+
 - **Deployment-wide rate limiting on a shared cache (breaking, #190)** — every
   `aster_forge_middleware` rate limiter is now one `RateLimitTier` (an id, its
   `GcraLimitConfig`, its `GcraFallback` and its `RateLimitMetrics`) built on the

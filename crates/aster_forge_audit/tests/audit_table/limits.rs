@@ -34,10 +34,7 @@ pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
     .expect("exactly 65,535 bytes")
     .created();
     let read = store
-        .find_with_filters_cursor(AuditLogQuery {
-            action: Some("details.limit"),
-            ..query(1)
-        })
+        .find_with_filters_cursor(by_action("details.limit", 1))
         .await
         .expect("read");
     assert_eq!(read.items, std::slice::from_ref(&at_limit));
@@ -137,10 +134,7 @@ pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
         assert_eq!(entry.created_at, created_at);
     }
     let read = store
-        .find_with_filters_cursor(AuditLogQuery {
-            action: Some("range.edge"),
-            ..query(10)
-        })
+        .find_with_filters_cursor(by_action("range.edge", 10))
         .await
         .expect("read");
     let stored: Vec<_> = read.items.iter().map(|item| item.created_at).collect();
@@ -232,10 +226,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
     )
     .expect("reader store");
     let mut fresh = fresh_store
-        .find_with_filters_cursor(AuditLogQuery {
-            action: Some("returned"),
-            ..query(10)
-        })
+        .find_with_filters_cursor(by_action("returned", 10))
         .await
         .expect("read")
         .items;
@@ -250,10 +241,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
         .await
         .expect("create many");
     let many: Vec<DateTime<Utc>> = fresh_store
-        .find_with_filters_cursor(AuditLogQuery {
-            action: Some("many"),
-            ..query(10)
-        })
+        .find_with_filters_cursor(by_action("many", 10))
         .await
         .expect("read many")
         .items
@@ -290,12 +278,7 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
     let after_count = scenario.arm("audit_log_cursor.after_count").expect("arm");
     let reader = store.clone();
     let page = scenario.spawn("page", async move {
-        reader
-            .find_with_filters_cursor(AuditLogQuery {
-                action: Some("snap"),
-                ..query(3)
-            })
-            .await
+        reader.find_with_filters_cursor(by_action("snap", 3)).await
     });
     let paused = after_count.reached().await.expect("paused after the count");
 
@@ -330,10 +313,7 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
     assert!(!slice.has_more);
     // Afterwards both see the row.
     let after = store
-        .find_with_filters_cursor(AuditLogQuery {
-            action: Some("snap"),
-            ..query(3)
-        })
+        .find_with_filters_cursor(by_action("snap", 3))
         .await
         .expect("after");
     assert_eq!(after.total, 4);

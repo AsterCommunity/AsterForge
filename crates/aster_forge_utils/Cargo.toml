@@ -52,6 +52,8 @@ uuid.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
+# An independent RFC 4180 reader for the `csv` module's tests.
+csv.workspace = true
 percent-encoding.workspace = true
 tokio.workspace = true
 
