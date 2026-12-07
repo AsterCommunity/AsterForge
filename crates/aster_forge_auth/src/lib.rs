@@ -9,7 +9,7 @@
 //! `SeaORM` or a product schema. Feature `store` adds [`AccountId`] stores: the lock-order witness
 //! of auth writes (`AuthTxn`, `with_auth_transaction`) over a `SeaORM` transaction. Feature
 //! `migrations` adds the Forge migration sets of the enabled capabilities and
-//! [`migrations::CanonicalColumns`], the one-time rewrite of stored usernames and email
+//! `migrations::CanonicalColumns`, the one-time rewrite of stored usernames and email
 //! addresses to their canonical form that products run from their own migration.
 //!
 //! The default `jwt` feature signs and verifies compact JWTs with Forge HMAC. The runtime

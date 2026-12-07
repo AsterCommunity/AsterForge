@@ -187,7 +187,7 @@ impl CanonicalColumns {
                 mysql::columns_to_alter(db, self.table, self.column_names().collect()).await?;
             if !pending.is_empty() {
                 // Refuse before the DDL, which MySQL cannot roll back.
-                self.plan(self.read_rows(db, backend, false).await?)?;
+                self.plan(&self.read_rows(db, backend, false).await?)?;
                 mysql::make_byte_exact(manager, self.table, &pending).await?;
                 columns_made_byte_exact = pending.len();
             }
@@ -205,7 +205,7 @@ impl CanonicalColumns {
                 .read_rows(txn, backend, backend == DatabaseBackend::MySql)
                 .await?;
             aster_forge_db::pause_point!("canonical_columns.locked");
-            let rewrites = self.plan(rows)?;
+            let rewrites = self.plan(&rows)?;
             for rewrite in &rewrites {
                 self.write(txn, backend, rewrite).await?;
             }
@@ -327,13 +327,13 @@ impl CanonicalColumns {
     /// The rewrites `rows` need, or the refusal listing every value that does not parse and
     /// every canonical value two rows of a unique column share. Pure, so the decision is tested
     /// without a database.
-    fn plan(&self, rows: Vec<StoredRow>) -> Result<Vec<Rewrite>, CanonicalColumnsError> {
+    fn plan(&self, rows: &[StoredRow]) -> Result<Vec<Rewrite>, CanonicalColumnsError> {
         let mut unparsable = Vec::new();
         let mut collisions = Vec::new();
         let mut rewrites: BTreeMap<i64, Vec<(&'static str, String)>> = BTreeMap::new();
         for (index, column) in self.columns.iter().enumerate() {
             let mut holders: BTreeMap<String, Vec<StoredValue>> = BTreeMap::new();
-            for row in &rows {
+            for row in rows {
                 let Some(stored) = row.values.get(index).and_then(Option::as_deref) else {
                     continue;
                 };

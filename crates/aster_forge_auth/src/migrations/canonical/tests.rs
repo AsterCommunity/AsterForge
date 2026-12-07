@@ -87,7 +87,7 @@ fn names_are_checked_before_anything_else() {
 #[test]
 fn only_values_that_differ_are_rewritten() {
     let rewrites = users()
-        .plan(vec![
+        .plan(&[
             row(1, "alice", "alice@example.com", None),
             row(2, "Bob-1", "bob@example.com", Some("Bob@Example.COM")),
             row(3, " carol ", "CAROL@example.com", None),
@@ -114,7 +114,7 @@ fn only_values_that_differ_are_rewritten() {
     );
     assert_eq!(
         users()
-            .plan(vec![row(1, "alice", "alice@example.com", None)])
+            .plan(&[row(1, "alice", "alice@example.com", None)])
             .expect("canonical"),
         Vec::new()
     );
@@ -123,7 +123,7 @@ fn only_values_that_differ_are_rewritten() {
 #[test]
 fn every_offender_is_listed_and_nothing_is_planned() {
     let error = users()
-        .plan(vec![
+        .plan(&[
             row(1, "Alice", "alice@example.com", None),
             row(2, "alice", "a@example.com", None),
             row(3, "Alice Smith", "smith@example.com", None),
@@ -219,7 +219,7 @@ fn null_values_are_left_alone() {
         },
     ];
     assert_eq!(
-        columns.plan(rows).expect("plan"),
+        columns.plan(&rows).expect("plan"),
         vec![Rewrite {
             key: 2,
             values: vec![("pending_email", "b@x.example".to_owned())],
@@ -230,7 +230,7 @@ fn null_values_are_left_alone() {
 #[test]
 fn display_and_debug_hold_no_value_and_the_report_lists_every_row() {
     let error = users()
-        .plan(vec![
+        .plan(&[
             row(1, "Alice", "alice@example.com", None),
             row(2, "alice", "bob@example.com", None),
             row(3, "bad\nname", "carol@example.com", None),

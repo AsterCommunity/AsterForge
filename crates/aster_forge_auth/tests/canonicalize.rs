@@ -365,11 +365,48 @@ async fn offenders_are_all_listed_and_nothing_changes(backend: Backend) {
     };
 
     let error = run(db, &users()).await.expect_err("refused");
+    assert_every_offender_listed(&error, mysql);
+    assert_eq!(rows(db).await, snapshot, "no row changed");
+    if let Some(catalog) = catalog {
+        assert_eq!(mysql_catalog(db).await, catalog, "no column was altered");
+    }
+
+    // The operator renames and corrects the listed rows, then starts again.
+    for sql in [
+        "UPDATE users SET username = 'alice-smith' WHERE id = 1",
+        "UPDATE users SET username = 'bob-3' WHERE id = 2",
+        "UPDATE users SET pending_email = NULL WHERE id = 3",
+        "UPDATE users SET username = 'abcd' WHERE id = 4",
+        "DELETE FROM users WHERE id = 6",
+    ] {
+        db.execute_sql(sql).await.expect("fix");
+    }
+    run(db, &users())
+        .await
+        .expect("the fixed table goes through");
+    assert_eq!(
+        rows(db).await,
+        [
+            row(1, "alice-smith", "alice@example.com", None),
+            row(2, "bob-3", "bob@example.com", None),
+            row(3, "bob-2", "b2@example.com", None),
+            row(4, "abcd", "abc@example.com", None),
+            row(5, "erin", "erin@example.com", None),
+            row(7, "grace", "grace@example.com", None),
+        ]
+    );
+    database.cleanup().await;
+}
+
+/// The refusal of `offenders_are_all_listed_and_nothing_changes`, in order: the unparsable
+/// values by column then key, then the collisions by column (the email twins only where the old
+/// column compared case).
+fn assert_every_offender_listed(error: &CanonicalColumnsError, mysql: bool) {
     let CanonicalColumnsError::Refused {
         table,
         unparsable,
         collisions,
-    } = &error
+    } = error
     else {
         panic!("{error:?}");
     };
@@ -430,36 +467,6 @@ async fn offenders_are_all_listed_and_nothing_changes(backend: Backend) {
             .collect::<Vec<_>>(),
         expected
     );
-    assert_eq!(rows(db).await, snapshot, "no row changed");
-    if let Some(catalog) = catalog {
-        assert_eq!(mysql_catalog(db).await, catalog, "no column was altered");
-    }
-
-    // The operator renames and corrects the listed rows, then starts again.
-    for sql in [
-        "UPDATE users SET username = 'alice-smith' WHERE id = 1",
-        "UPDATE users SET username = 'bob-3' WHERE id = 2",
-        "UPDATE users SET pending_email = NULL WHERE id = 3",
-        "UPDATE users SET username = 'abcd' WHERE id = 4",
-        "DELETE FROM users WHERE id = 6",
-    ] {
-        db.execute_sql(sql).await.expect("fix");
-    }
-    run(db, &users())
-        .await
-        .expect("the fixed table goes through");
-    assert_eq!(
-        rows(db).await,
-        [
-            row(1, "alice-smith", "alice@example.com", None),
-            row(2, "bob-3", "bob@example.com", None),
-            row(3, "bob-2", "b2@example.com", None),
-            row(4, "abcd", "abc@example.com", None),
-            row(5, "erin", "erin@example.com", None),
-            row(7, "grace", "grace@example.com", None),
-        ]
-    );
-    database.cleanup().await;
 }
 
 /// A `MySQL` column whose definition the rewrite would lose (here a default) is refused, before
@@ -509,7 +516,7 @@ async fn mysql_columns_it_cannot_rewrite_are_refused(backend: Backend) {
 struct CreateUsers;
 
 impl MigrationName for CreateUsers {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "m20261201_000001_create_users"
     }
 }
@@ -524,7 +531,7 @@ impl MigrationTrait for CreateUsers {
 struct CanonicalUsers;
 
 impl MigrationName for CanonicalUsers {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "m20261209_000001_canonical_users"
     }
 }
