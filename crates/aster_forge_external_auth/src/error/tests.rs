@@ -43,7 +43,8 @@ fn invalid_input_names_the_field_and_the_rule() {
 fn a_url_problem_keeps_the_parser_reason_but_not_the_value() {
     let error = url::Url::parse("not a url https://secret.example/?token=canary")
         .expect_err("not an absolute URL");
-    let error = ExternalAuthError::invalid("token_url", ExternalAuthFieldProblem::NotUrl(error));
+    let error =
+        ExternalAuthError::invalid("token_url", ExternalAuthFieldProblem::NotUrl(error.into()));
     assert_eq!(
         error.to_string(),
         "token_url must be an absolute URL (relative URL without a base)"

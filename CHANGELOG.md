@@ -1353,6 +1353,28 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_http` and URL errors: Forge-owned error types, no third-party error in the
+  API (breaking, #389)** — `HttpClientBuildError` is an opaque struct (was an enum with
+  `Transport(reqwest::Error)`). `BufferedHttpError::{Transport, ResponseBody}` and
+  `ResponseBodyError::Read` carry the new `HttpTransportError` (was `reqwest::Error`), whose
+  `kind()` is `HttpTransportKind::{Timeout, Connect, Request, Exchange}`, the crate's one
+  classifier, from reqwest's flags. `HttpTransportError: From<reqwest::Error>` applies it to the
+  `reqwest::Error` that `HttpClient::execute` / `HttpRequestBuilder::send` return (they keep
+  reqwest's request, response and error types on purpose: the crate is a thin reqwest
+  wrapper). `HttpOutcome` is `Response | Failed(HttpTransportKind) | Cancelled` (was
+  `Response | Timeout | Connect | Transport | Cancelled`). `Display` is fixed per kind and
+  `Debug` shows only the kind. reqwest's error, with its URL removed, is the `source()` of both
+  error types (`&dyn Error`), so logged chains keep it. `BufferedHttpError::ResponseBuild` is
+  removed: the buffered response is assembled from typed parts and cannot fail.
+  `aster_forge_utils::url::UrlProblem::NotAbsolute` and `aster_forge_external_auth`'s
+  `ExternalAuthFieldProblem::NotUrl` carry the new `aster_forge_utils::url::UrlParseProblem`
+  (`RelativeWithoutBase`, `EmptyHost`, `InvalidDomain`, `InvalidIpAddress`, `InvalidPort`,
+  `Other`) instead of `url::ParseError`. Migration: map `HttpClientBuildError` as a whole (it is
+  a configuration error, not a transient one) instead of matching `Transport(reqwest_error)`.
+  Branch on `HttpTransportError::kind()` (`HttpTransportError::from(error).kind()` on a
+  `send()` error) instead of `reqwest::Error::is_timeout()` / `is_connect()`. Match
+  `HttpOutcome::Failed(kind)`, and drop `ResponseBuild` arms. A caller that walked the source
+  chain for an `io::Error` still can.
 - **Credential verification and login backoff take an identifier type
   (breaking, #379)** — both identifier kinds implement the sealed
   `CredentialIdentifier`, whose `login_key()` is the one value lookups use and
@@ -1754,7 +1776,7 @@ cutover: stop old instances before the new one migrates. (#139)
 - **`aster_forge_http`: an oversized response body is its own error (breaking, #307)** —
   `BufferedHttpError::ResponseBody(String)` covered both a body over the limit and an interrupted
   stream, as text. Now `ResponseTooLarge { limit }` is the oversized body and
-  `ResponseBody(reqwest::Error)` is only a read failure (the reqwest error, without its URL, is the
+  `ResponseBody` is only a read failure (reqwest's error, without its URL, is the
   source). `read_reqwest_body_limited(response, max_bytes)` drops its `context` and `map_error`
   parameters and returns the typed `ResponseBodyError` (`TooLarge { limit }`, `Read`), which
   converts into `BufferedHttpError`. `aster_forge_external_auth` classifies both paths the same
@@ -2478,7 +2500,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `rustls-aws-lc-rs`; `default-features = false, features = ["native-tls"]` for native TLS);
   remove `rustls-*` / `native-tls*` from `aster_forge_external_auth` and `aster_forge_metrics`
   dependencies (enable them on `aster_forge_http` instead); match
-  `HttpClientBuildError::Transport` only; add arms for `MetricError::Tls` and `ExternalAuthError::Tls`; drop any application
+  `HttpClientBuildError` as a whole (opaque since #389); add arms for `MetricError::Tls` and `ExternalAuthError::Tls`; drop any application
   provider installation (keeping it is harmless: an installed provider wins over the derived
   one). A crate of the product that depends on
   `aster_forge_http` with default features while another selects `native-tls` now fails to
@@ -2895,8 +2917,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_http` keeps both as a legal build, because reqwest chooses per client. With both
     compiled in, `HttpClientBuilder::build()` / `build_blocking()` without `.tls_backend(..)` now
     fail with `HttpClientBuildError::TlsBackendNotChosen` instead of silently using native-tls.
-    Both return `Result<_, HttpClientBuildError>` (was `reqwest::Error`); the reqwest failure is
-    `HttpClientBuildError::Transport`, with the reqwest error as its source. `TlsBackend` and
+    Both return `Result<_, HttpClientBuildError>` (was `reqwest::Error`), an opaque error with
+    the reqwest error as its source (#389). `TlsBackend` and
     `tls_backend()` always exist (no variants without a TLS feature). New: `HttpClientBuilder`
     is `Clone`; `resolved_tls_backend()`; `settings()` → `HttpClientSettings` /
     `HttpProxySetting`. Migration: map the new error type; products that compile both backends
