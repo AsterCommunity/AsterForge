@@ -41,6 +41,8 @@ use crate::{
 };
 
 pub(crate) mod entity;
+#[cfg(feature = "test-support")]
+mod test_support;
 
 use entity::{ActiveModel, Column, Entity, Model};
 
@@ -241,20 +243,31 @@ impl ForgeStore for SystemConfigStore {
 }
 
 impl SystemConfigStore {
-    /// Every row, by ascending id.
+    /// Every row, by ascending id, read through the store's connection outside any transaction.
+    ///
+    /// Inside a transaction, read with [`Self::list_all_in`] instead: this read takes another
+    /// connection from the pool, so it does not see the transaction's uncommitted writes, and on
+    /// `SQLite`, whose writer pool is one connection, it waits for the connection the transaction
+    /// holds and never completes while the transaction is open.
     ///
     /// # Errors
     ///
     /// [`SystemConfigStoreError::Database`] when the query fails.
     pub async fn list_all(&self) -> Result<Vec<SystemConfigEntry>> {
-        Ok(Entity::find()
-            .order_by_asc(Column::Id)
-            .all(&self.db)
-            .await
-            .map_err(database)?
-            .into_iter()
-            .map(Model::into_entry)
-            .collect())
+        list_entries(&self.db).await
+    }
+
+    /// Every row, by ascending id, read inside the caller's transaction `txn`, its own uncommitted
+    /// writes included. The read takes no lock: on `PostgreSQL` and `MySQL` another transaction
+    /// can change a row before `txn` commits. To decide on a row's value and write, lock it
+    /// with [`Self::lock_key_in`]. (On `SQLite` a write transaction holds the database writer
+    /// lock from its `BEGIN`, so no other writer changes anything before it ends.)
+    ///
+    /// # Errors
+    ///
+    /// [`SystemConfigStoreError::Database`] when the query fails.
+    pub async fn list_all_in(&self, txn: &impl InTransaction) -> Result<Vec<SystemConfigEntry>> {
+        list_entries(txn).await
     }
 
     /// One page by ascending id, after `request.after_id`: an `aster_forge_api` cursor slice
@@ -285,13 +298,29 @@ impl SystemConfigStore {
         Ok(CursorSlice::from_overfetch(items, total, limit))
     }
 
-    /// The row with `key`.
+    /// The row with `key`, read through the store's connection outside any transaction. Inside
+    /// a transaction, read with [`Self::find_in`] (see [`Self::list_all`] for why).
     ///
     /// # Errors
     ///
     /// [`SystemConfigStoreError::Database`] when the query fails.
     pub async fn find(&self, key: &str) -> Result<Option<SystemConfigEntry>> {
-        Ok(find_model(&self.db, key).await?.map(Model::into_entry))
+        find_entry(&self.db, key).await
+    }
+
+    /// The row with `key`, read inside the caller's transaction `txn`, its own uncommitted writes
+    /// included, without a lock (see [`Self::list_all_in`]; to decide on the value and write,
+    /// use [`Self::lock_key_in`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SystemConfigStoreError::Database`] when the query fails.
+    pub async fn find_in(
+        &self,
+        txn: &impl InTransaction,
+        key: &str,
+    ) -> Result<Option<SystemConfigEntry>> {
+        find_entry(txn, key).await
     }
 
     /// The custom rows `audience` may see, by key.
@@ -510,12 +539,26 @@ impl SystemConfigStore {
     }
 }
 
-async fn find_model<C: ConnectionTrait>(db: &C, key: &str) -> Result<Option<Model>> {
-    Entity::find()
+/// Every row by ascending id on `db`: the store's connection or the caller's transaction.
+async fn list_entries<C: ConnectionTrait>(db: &C) -> Result<Vec<SystemConfigEntry>> {
+    Ok(Entity::find()
+        .order_by_asc(Column::Id)
+        .all(db)
+        .await
+        .map_err(database)?
+        .into_iter()
+        .map(Model::into_entry)
+        .collect())
+}
+
+/// The row with `key` on `db`: the store's connection or the caller's transaction.
+async fn find_entry<C: ConnectionTrait>(db: &C, key: &str) -> Result<Option<SystemConfigEntry>> {
+    Ok(Entity::find()
         .filter(Column::Key.eq(key))
         .one(db)
         .await
-        .map_err(database)
+        .map_err(database)?
+        .map(Model::into_entry))
 }
 
 /// Locks the row with `key` until `txn` ends and returns it as read under the lock (see
@@ -608,9 +651,8 @@ async fn upsert_row(
     let existing = match insert_or_lock(txn, new_row, request.key).await? {
         InsertOrLock::Inserted(inserted) => {
             stamp(clock, inserted).await?;
-            return find_model(txn, request.key)
+            return find_entry(txn, request.key)
                 .await?
-                .map(Model::into_entry)
                 .ok_or_else(|| key_not_found(request.key));
         }
         InsertOrLock::Locked(existing) => existing,

@@ -27,10 +27,10 @@ script = "scripts/ci/check-db-runtime-isolation.py"
 toolchain = "msrv"
 
 # The table and its migrations sit behind `store` and `migrations`, which the default-feature
-# run leaves off.
+# run leaves off; the table tests also read rows through `test-support`.
 [[package.metadata.aster-forge.test]]
 name = "migrations"
-features = ["migrations"]
+features = ["migrations", "test-support"]
 tests = ["lib", "mail_outbox_table"]
 checks = ["test", "doctest"]
 
@@ -110,8 +110,11 @@ store = ["dep:aster_forge_db", "dep:chrono", "dep:sea-orm"]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
+# Test-only: reads of the outbox for product tests (`MailOutboxStore::find`, `find_latest`).
+# Enable it in `[dev-dependencies]`, never in `[dependencies]`.
+test-support = ["store"]
 # Test-only: PostgreSQL and MySQL container tests.
-database-container-tests = ["migrations"]
+database-container-tests = ["migrations", "test-support"]
 runtime-component = [
     "dep:aster_forge_runtime",
     "dep:aster_forge_tasks",
@@ -168,4 +171,4 @@ uuid = { workspace = true, features = ["v4"] }
 [[test]]
 name = "mail_outbox_table"
 path = "tests/mail_outbox_table.rs"
-required-features = ["migrations"]
+required-features = ["migrations", "test-support"]
