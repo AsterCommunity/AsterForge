@@ -17,7 +17,10 @@ async fn actual_export_matches_reviewed_wire_contract_and_resource() {
             instance_id: "boot-1".into(),
         })
         .unwrap()
-        .with_profile("com.astercosm.example", METRICS_PROFILE_VERSION)
+        .with_profile(
+            &aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.example"),
+            METRICS_PROFILE_VERSION,
+        )
         .unwrap()
         .with_prometheus()
         .unwrap()

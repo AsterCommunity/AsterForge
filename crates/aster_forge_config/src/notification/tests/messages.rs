@@ -11,7 +11,7 @@ async fn in_memory_notifier_publish_without_subscribers_is_ok() {
     // succeeded must not report failure just because nobody is listening.
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "runtime-a",
             ["feature_enabled"],
             ConfigNotificationSource::Api,
@@ -27,7 +27,7 @@ async fn in_memory_notifier_broadcasts_reload_messages() {
 
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "runtime-a",
             ["b", "a", "a"],
             ConfigNotificationSource::Api,
@@ -37,7 +37,7 @@ async fn in_memory_notifier_broadcasts_reload_messages() {
 
     let event = subscription.recv().await.unwrap();
     let ConfigChangeEvent::Reload(message) = event;
-    assert_eq!(message.namespace, "aster_test");
+    assert_eq!(message.namespace, TEST_NAMESPACE);
     assert_eq!(message.origin_runtime_id, "runtime-a");
     assert_eq!(message.keys, vec!["a".to_string(), "b".to_string()]);
 }
@@ -45,7 +45,7 @@ async fn in_memory_notifier_broadcasts_reload_messages() {
 #[test]
 fn reload_message_round_trips_json() {
     let message = ConfigReloadMessage::new(
-        "aster_test",
+        TEST_NAMESPACE,
         "runtime-a",
         ["feature_enabled"],
         ConfigNotificationSource::Cli,
@@ -60,7 +60,7 @@ fn reload_message_round_trips_json() {
 #[test]
 fn transport_payload_decode_surfaces_malformed_messages() {
     let message = ConfigReloadMessage::new(
-        "aster_test",
+        TEST_NAMESPACE,
         "runtime-a",
         ["feature_enabled"],
         ConfigNotificationSource::Cli,
@@ -73,13 +73,17 @@ fn transport_payload_decode_surfaces_malformed_messages() {
 }
 
 #[test]
-fn config_sync_config_defaults_to_disabled_generic_topic() {
+fn config_sync_config_defaults_to_disabled_namespace_topic() {
     let config = ConfigSyncConfig::default();
 
     assert!(!config.enabled());
     assert_eq!(config.backend, CONFIG_SYNC_BACKEND_DISABLED);
     assert_eq!(config.endpoint, ConfigSyncEndpoint::default());
-    assert_eq!(config.topic, "aster.config_reload");
+    assert_eq!(config.topic, None);
+    assert_eq!(
+        config.topic_for(&TEST_NAMESPACE).unwrap().as_str(),
+        "com.astercosm.test.config_reload"
+    );
 }
 
 #[test]
@@ -87,7 +91,7 @@ fn config_sync_config_deserializes_structured_credentials_and_redacts_debug() {
     let raw_username = "sync-user@example.com";
     let raw_password = "sync#[]{}^+=*@:/?%secret";
     let config: ConfigSyncConfig = serde_json::from_str(&format!(
-        r#"{{"backend":"redis","endpoint":{{"base_url":"redis://cache.example/0","username":"{raw_username}","password":"{raw_password}"}},"topic":"aster.config_reload"}}"#,
+        r#"{{"backend":"redis","endpoint":{{"base_url":"redis://cache.example/0","username":"{raw_username}","password":"{raw_password}"}},"topic":"com.astercosm.test.config-reload"}}"#,
     ))
     .unwrap();
 
@@ -113,34 +117,76 @@ fn config_sync_config_deserializes_structured_credentials_and_redacts_debug() {
 
 #[test]
 fn config_sync_runtime_holds_namespace_runtime_id_and_notifier() {
-    let disabled = ConfigSyncRuntime::disabled_with_runtime_id("aster_test", "runtime-a");
-    assert_eq!(disabled.namespace(), "aster_test");
+    let disabled = ConfigSyncRuntime::disabled_with_runtime_id(TEST_NAMESPACE, "runtime-a");
+    assert_eq!(disabled.namespace(), &TEST_NAMESPACE);
     assert_eq!(disabled.runtime_id(), "runtime-a");
     assert!(!disabled.enabled());
     assert!(disabled.notifier().is_none());
 
     let notifier: SharedConfigChangeNotifier = Arc::new(InMemoryConfigNotifier::default());
-    let enabled = ConfigSyncRuntime::new("aster_test", "runtime-b", notifier);
-    assert_eq!(enabled.namespace(), "aster_test");
+    let enabled = ConfigSyncRuntime::new(TEST_NAMESPACE, "runtime-b", notifier);
+    assert_eq!(enabled.namespace(), &TEST_NAMESPACE);
     assert_eq!(enabled.runtime_id(), "runtime-b");
     assert!(enabled.enabled());
     assert!(enabled.notifier().is_some());
     assert_eq!(
         enabled.worker_config(),
-        ConfigReloadWorkerConfig::new("aster_test", "runtime-b")
+        ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "runtime-b")
     );
 }
 
 #[test]
 fn config_sync_runtime_builds_disabled_defaults() {
-    let runtime = build_config_sync_runtime(&ConfigSyncConfig::default(), "aster_test").unwrap();
+    let runtime = build_config_sync_runtime(&ConfigSyncConfig::default(), TEST_NAMESPACE).unwrap();
 
     assert!(!runtime.enabled());
-    assert_eq!(runtime.namespace(), "aster_test");
+    assert_eq!(runtime.namespace(), &TEST_NAMESPACE);
     assert!(runtime.runtime_id().starts_with("runtime-"));
+}
+
+/// The topic is a reverse-DNS name: a configured one wins over the namespace's, an invalid one
+/// fails to deserialize with the rule (never the value), and a derived one past 128 bytes is a
+/// `config_sync.topic` error naming the rule. Exactly 128 bytes is accepted.
+#[test]
+fn config_sync_topic_is_typed_and_derived_from_the_namespace() {
+    let configured: ConfigSyncConfig =
+        serde_json::from_str(r#"{"topic":"com.example.reload"}"#).unwrap();
     assert_eq!(
-        default_config_sync_topic("aster_test"),
-        "aster_test.config_reload"
+        configured.topic_for(&TEST_NAMESPACE).unwrap().as_str(),
+        "com.example.reload"
+    );
+    for topic in [
+        "aster.config_reload!",
+        "aster_drive",
+        "Com.example.reload",
+        "..",
+    ] {
+        let error = serde_json::from_str::<ConfigSyncConfig>(&format!(r#"{{"topic":"{topic}"}}"#))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("reverse-DNS identifier"), "{topic}: {error}");
+        assert!(!error.contains(topic), "{topic}: {error}");
+    }
+    // `.config_reload` adds 14 bytes: a 114-byte namespace derives exactly 128, 115 one more.
+    let namespace = |len: usize| {
+        ReverseDns::parse(&format!("{}.{}", "a".repeat(63), "b".repeat(len - 64))).unwrap()
+    };
+    let derived = ConfigSyncConfig::default()
+        .topic_for(&namespace(114))
+        .unwrap();
+    assert_eq!(derived.as_str().len(), 128);
+    let error = ConfigSyncConfig::default()
+        .topic_for(&namespace(115))
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            ConfigCoreError::InvalidSection {
+                section: "config_sync.topic",
+                ..
+            }
+        ),
+        "{error:?}"
     );
 }
 
@@ -148,12 +194,12 @@ fn config_sync_runtime_builds_disabled_defaults() {
 fn config_sync_runtime_can_use_explicit_runtime_id() {
     let runtime = build_config_sync_runtime_with_runtime_id(
         &ConfigSyncConfig::default(),
-        "aster_test",
+        TEST_NAMESPACE,
         "runtime-explicit",
     )
     .unwrap();
 
     assert!(!runtime.enabled());
-    assert_eq!(runtime.namespace(), "aster_test");
+    assert_eq!(runtime.namespace(), &TEST_NAMESPACE);
     assert_eq!(runtime.runtime_id(), "runtime-explicit");
 }

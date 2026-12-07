@@ -420,14 +420,16 @@ key 的类型是 `aster_forge_utils::idempotency_key::IdempotencyKey`（最多 1
 - 外部幂等请求：使用产品自己的稳定 key。
 
 ```rust
+const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.yggdrasil");
+
 let key = aster_forge_tasks::scheduled_task_dedupe_key(
-    "aster_yggdrasil",
+    &NAMESPACE,
     "audit-cleanup",
     scheduled_at,
 )?;
 ```
 
-`scheduled_task_dedupe_key` 的格式是 `schedule:<namespace>:<task_name>:<RFC 3339 秒级时间>`；namespace 或任务名含空格、控制字符或非 ASCII 时返回 `IdempotencyKeyError::InvalidCharacter`，总长超过 191 字节时返回 `TooLong`。
+`scheduled_task_dedupe_key` 的格式是 `schedule:<namespace>:<task_name>:<RFC 3339 秒级时间>`。namespace 是产品的反向域名 `ReverseDns`（和 `ScheduledTaskKey`、`LeasedScheduledRuntimeConfig` 用的同一个），不接受字符串；任务名含空格、控制字符或非 ASCII 时返回 `IdempotencyKeyError::InvalidCharacter`，总长超过 191 字节时返回 `TooLong`。
 
 产品 repository 应该在 unique conflict 后按 `dedupe_key` 查询并返回已有 row。这样就算两个进程同时认为自己可以 enqueue，同一个逻辑触发点也只会落一条任务记录。
 

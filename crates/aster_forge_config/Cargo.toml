@@ -107,7 +107,8 @@ aster_forge_events = { workspace = true }
 aster_forge_logging.workspace = true
 # Only to recognize a missing Redis TLS backend in notifier errors; no TLS feature (#166).
 aster_forge_redis = { workspace = true, optional = true }
-aster_forge_utils = { workspace = true }
+# `ReverseDns` deserializes in `ConfigSyncConfig` and `ConfigReloadMessage`.
+aster_forge_utils = { workspace = true, features = ["serde"] }
 chrono.workspace = true
 futures.workspace = true
 redis = { workspace = true, optional = true }

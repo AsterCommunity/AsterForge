@@ -1,3 +1,4 @@
+use aster_forge_utils::reverse_dns::ReverseDns;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "redis-pubsub")]
 use std::sync::Arc;
@@ -119,10 +120,12 @@ pub struct ConfigSyncConfig {
     /// Broker endpoint URL. Redis uses a Redis URL.
     #[serde(default)]
     pub endpoint: ConfigSyncEndpoint,
-    /// Logical reload topic. Transports may map this to a channel, exchange,
-    /// subject, or routing key.
-    #[serde(default = "ConfigSyncConfig::default_topic")]
-    pub topic: String,
+    /// Logical reload topic, a reverse-DNS name. Transports may map this to a channel, exchange,
+    /// subject, or routing key. Omitted, it is `<namespace>.config_reload` for the product
+    /// namespace the runtime is built with ([`Self::topic_for`]). Instances only hear each other
+    /// on the same topic.
+    #[serde(default)]
+    pub topic: Option<ReverseDns>,
 }
 
 impl Default for ConfigSyncConfig {
@@ -130,7 +133,7 @@ impl Default for ConfigSyncConfig {
         Self {
             backend: Self::default_backend(),
             endpoint: ConfigSyncEndpoint::default(),
-            topic: Self::default_topic(),
+            topic: None,
         }
     }
 }
@@ -142,10 +145,19 @@ impl ConfigSyncConfig {
         CONFIG_SYNC_BACKEND_DISABLED.to_string()
     }
 
-    /// Returns the default logical reload topic.
-    #[must_use]
-    pub fn default_topic() -> String {
-        "aster.config_reload".to_string()
+    /// The topic reload hints travel on for the product `namespace`: the configured
+    /// [`Self::topic`], or `<namespace>.config_reload`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigCoreError::InvalidSection`] for `config_sync.topic` when no topic is configured and
+    /// the derived one is longer than a reverse-DNS name may be (`namespace` over 113 bytes).
+    pub fn topic_for(&self, namespace: &ReverseDns) -> Result<ReverseDns> {
+        match &self.topic {
+            Some(topic) => Ok(topic.clone()),
+            None => ReverseDns::parse(&format!("{namespace}.config_reload"))
+                .map_err(|error| ConfigCoreError::invalid_section("config_sync.topic", error)),
+        }
     }
 
     /// Returns whether cross-process sync is enabled.
@@ -186,16 +198,10 @@ impl crate::ValidatableConfig for ConfigSyncConfig {
     }
 }
 
-/// Returns the conventional config-sync topic for a product namespace.
-#[must_use]
-pub fn default_config_sync_topic(namespace: &str) -> String {
-    format!("{}.config_reload", namespace.trim())
-}
-
 /// Builds a namespaced config-sync runtime from static config.
 ///
 /// This common backend factory owns backend dispatch, runtime ID generation, and
-/// transport-specific topic mapping. Product crates only pass their namespace
+/// transport-specific topic mapping. Product crates only pass their reverse-DNS namespace
 /// and provide their reload callback to [`ConfigSyncRuntime::run_reload_subscription`].
 ///
 /// # Errors
@@ -203,7 +209,7 @@ pub fn default_config_sync_topic(namespace: &str) -> String {
 /// Returns [`ConfigCoreError`] when the sync backend, endpoint, topic, credentials, or runtime id is invalid.
 pub fn build_config_sync_runtime(
     config: &ConfigSyncConfig,
-    namespace: &str,
+    namespace: ReverseDns,
 ) -> Result<ConfigSyncRuntime> {
     build_config_sync_runtime_with_runtime_id(
         config,
@@ -222,17 +228,16 @@ pub fn build_config_sync_runtime(
 /// Returns [`ConfigCoreError`] when the sync backend, endpoint, topic, credentials, or runtime id is invalid.
 pub fn build_config_sync_runtime_with_runtime_id(
     config: &ConfigSyncConfig,
-    namespace: &str,
+    namespace: ReverseDns,
     runtime_id: impl Into<String>,
 ) -> Result<ConfigSyncRuntime> {
-    let namespace = namespace.trim();
     let runtime_id = runtime_id.into();
-    let topic = config_sync_topic(config, namespace);
     match config.backend.trim().to_ascii_lowercase().as_str() {
         "" | "disabled" | "none" => Ok(ConfigSyncRuntime::disabled_with_runtime_id(
             namespace, runtime_id,
         )),
         CONFIG_SYNC_BACKEND_REDIS => {
+            let topic = config.topic_for(&namespace)?;
             build_redis_config_sync_runtime(config, namespace, runtime_id, &topic)
         }
         _ => Err(invalid(
@@ -241,21 +246,13 @@ pub fn build_config_sync_runtime_with_runtime_id(
         )),
     }
 }
-fn config_sync_topic(config: &ConfigSyncConfig, namespace: &str) -> String {
-    let topic = config.topic.trim();
-    if topic.is_empty() || topic == ConfigSyncConfig::default_topic() {
-        default_config_sync_topic(namespace)
-    } else {
-        topic.to_string()
-    }
-}
 
 #[cfg(feature = "redis-pubsub")]
 fn build_redis_config_sync_runtime(
     config: &ConfigSyncConfig,
-    namespace: &str,
+    namespace: ReverseDns,
     runtime_id: String,
-    topic: &str,
+    topic: &ReverseDns,
 ) -> Result<ConfigSyncRuntime> {
     let channel = redis_channel_from_topic(topic);
     let notifier = match &config.endpoint {
@@ -291,14 +288,14 @@ fn build_redis_config_sync_runtime(
 #[cfg(not(feature = "redis-pubsub"))]
 fn build_redis_config_sync_runtime(
     _config: &ConfigSyncConfig,
-    _namespace: &str,
+    _namespace: ReverseDns,
     _runtime_id: String,
-    _topic: &str,
+    _topic: &ReverseDns,
 ) -> Result<ConfigSyncRuntime> {
     Err(REDIS_NOT_COMPILED)
 }
 
 #[cfg(any(feature = "redis-pubsub", test))]
-pub(super) fn redis_channel_from_topic(topic: &str) -> String {
-    topic.trim().replace('.', ":")
+pub(super) fn redis_channel_from_topic(topic: &ReverseDns) -> String {
+    topic.as_str().replace('.', ":")
 }

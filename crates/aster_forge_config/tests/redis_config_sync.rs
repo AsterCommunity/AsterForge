@@ -11,8 +11,18 @@ use aster_forge_config::{
 };
 use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContainer};
 use aster_forge_test::suite::TestContainerSuite;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+/// The namespace both runtimes of a test share.
+const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.test");
+
+/// A topic of its own per test run: `<prefix>.t<uuid>` (a segment starts with a letter).
+fn unique_topic(prefix: &str) -> ReverseDns {
+    ReverseDns::parse(&format!("{prefix}.t{}", uuid::Uuid::new_v4().simple()))
+        .expect("a reverse-DNS topic")
+}
 
 fn test_suite() -> &'static TestContainerSuite {
     static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
@@ -32,11 +42,11 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
             None,
             Some("config-retry-test".to_string()),
         ),
-        topic: format!("asterforge.config.retry.{}", uuid::Uuid::new_v4().simple()),
+        topic: Some(unique_topic("com.asterforge.config.retry")),
     };
-    let publisher = build_config_sync_runtime_with_runtime_id(&config, "aster_test", "publisher")
+    let publisher = build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "publisher")
         .expect("publisher runtime should build");
-    let subscriber = build_config_sync_runtime_with_runtime_id(&config, "aster_test", "subscriber")
+    let subscriber = build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "subscriber")
         .expect("subscriber runtime should build");
     let authoritative = Arc::new(AtomicUsize::new(1));
     let snapshot = Arc::new(AtomicUsize::new(0));
@@ -178,13 +188,12 @@ async fn raw_reserved_password_delivers_config_reload() {
             None,
             Some(password.to_string()),
         ),
-        topic: format!("asterforge.config.auth.{}", uuid::Uuid::new_v4().simple()),
+        topic: Some(unique_topic("com.asterforge.config.auth")),
     };
-    let publisher =
-        build_config_sync_runtime_with_runtime_id(&config, "aster_test", "publisher-auth")
-            .expect("credentialed publisher should build");
+    let publisher = build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "publisher-auth")
+        .expect("credentialed publisher should build");
     let subscriber =
-        build_config_sync_runtime_with_runtime_id(&config, "aster_test", "subscriber-auth")
+        build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "subscriber-auth")
             .expect("credentialed subscriber should build");
     let (reload_tx, mut reload_rx) = mpsc::unbounded_channel();
     let observations = Arc::new(Mutex::new(Vec::new()));
@@ -236,17 +245,16 @@ async fn raw_reserved_password_delivers_config_reload() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
     let redis = RedisTestContainer::start(test_suite()).await;
-    let topic = format!("asterforge.config.{}", uuid::Uuid::new_v4().simple());
     let config = ConfigSyncConfig {
         backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
         endpoint: redis.url().into(),
-        topic,
+        topic: Some(unique_topic("com.asterforge.config")),
     };
     let publisher =
-        build_config_sync_runtime_with_runtime_id(&config, "aster_test", "publisher-runtime")
+        build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "publisher-runtime")
             .expect("publisher runtime should build");
     let subscriber =
-        build_config_sync_runtime_with_runtime_id(&config, "aster_test", "subscriber-runtime")
+        build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "subscriber-runtime")
             .expect("subscriber runtime should build");
 
     let reconciles = Arc::new(std::sync::atomic::AtomicUsize::new(0));

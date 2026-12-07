@@ -1,7 +1,10 @@
 //! Provider contract tests: atomic duplicate registration, label schemas, profile validation,
 //! instrument budgets, shutdown behavior, and resource merging.
 use aster_forge_metrics::*;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use std::time::Duration;
+
+const EXAMPLE: ReverseDns = ReverseDns::new("com.astercosm.example");
 
 #[test]
 fn duplicate_otel_names_reject_different_kinds_and_units_without_catalog_changes() {
@@ -50,30 +53,26 @@ fn integer_label_schema_must_be_unique_and_a_subset_of_declared_keys() {
     }
 }
 
+/// The namespace is a `ReverseDns`, valid by construction up to its 128-byte limit; the version
+/// is checked here.
 #[test]
-fn profile_rejects_missing_oversized_and_control_character_identity() {
-    for (namespace, version) in [
-        ("", "v1"),
-        (" ", "v1"),
-        ("aster", ""),
-        ("aster", "\t"),
-        ("aster\n", "v1"),
-        ("aster", "v1\0"),
-        (&"a".repeat(129), "v1"),
-        ("aster", &"v".repeat(129)),
-    ] {
+fn profile_rejects_missing_oversized_and_control_character_versions() {
+    for version in ["", " ", "\t", "v1\0", &"v".repeat(129)] {
         assert!(matches!(
             MetricsProvider::builder()
-                .with_profile(namespace, version)
+                .with_profile(&EXAMPLE, version)
                 .err(),
             Some(MetricError::InvalidConfiguration {
-                field: "metrics.profile.namespace" | "metrics.profile.version",
+                field: "metrics.profile.version",
                 ..
             })
         ));
     }
+    let longest =
+        ReverseDns::parse(&format!("{}.{}.c", "a".repeat(63), "b".repeat(62))).expect("128 bytes");
+    assert_eq!(longest.as_str().len(), 128);
     MetricsProvider::builder()
-        .with_profile(&"a".repeat(128), &"v".repeat(128))
+        .with_profile(&longest, &"v".repeat(128))
         .unwrap()
         .build()
         .unwrap();
@@ -165,7 +164,7 @@ async fn profile_resource_merge_retains_all_explicit_identity_and_omits_empty_fi
         let builder = MetricsProvider::builder();
         let builder = if profile_first {
             builder
-                .with_profile("com.astercosm.example", METRICS_PROFILE_VERSION)
+                .with_profile(&EXAMPLE, METRICS_PROFILE_VERSION)
                 .unwrap()
         } else {
             builder
@@ -182,7 +181,7 @@ async fn profile_resource_merge_retains_all_explicit_identity_and_omits_empty_fi
             builder
         } else {
             builder
-                .with_profile("com.astercosm.example", METRICS_PROFILE_VERSION)
+                .with_profile(&EXAMPLE, METRICS_PROFILE_VERSION)
                 .unwrap()
         };
         let provider = builder.with_prometheus().unwrap().build().unwrap();

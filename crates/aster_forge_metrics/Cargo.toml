@@ -114,7 +114,8 @@ aster_forge_crypto = { workspace = true, optional = true }
 aster_forge_cache = { workspace = true, optional = true }
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true, optional = true }
-aster_forge_utils.workspace = true
+# `ReverseDns` deserializes in `MetricsIdentity`.
+aster_forge_utils = { workspace = true, features = ["serde"] }
 prometheus = { workspace = true, optional = true }
 sysinfo.workspace = true
 serde.workspace = true
@@ -125,6 +126,8 @@ tokio-util.workspace = true
 [dev-dependencies]
 # `CapturedLogs`, for the edge-triggered export and sampler failure reports.
 aster_forge_logging = { workspace = true, features = ["test-support"] }
+# Reads a `MetricsIdentity` as configuration does, to check its `ReverseDns` validation.
+serde_json.workspace = true
 
 [[test]]
 name = "cache_recorder"

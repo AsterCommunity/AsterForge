@@ -28,7 +28,7 @@ async fn reload_supervisor_recovers_from_initial_subscribe_failures_and_reconcil
         let mut reload = |_| async { Ok(()) };
         run_config_reload_supervisor_inner(
             worker_notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             zero_reconnect_policy(),
             worker_shutdown,
             Some(&mut reconcile),
@@ -94,7 +94,7 @@ async fn reload_supervisor_subscribes_before_reconcile_to_close_startup_race() {
             async move {
                 reconcile_notifier
                     .publish_reload(ConfigReloadMessage::new(
-                        "aster_test",
+                        TEST_NAMESPACE,
                         "node-b",
                         ["during_reconcile"],
                         ConfigNotificationSource::Api,
@@ -111,7 +111,7 @@ async fn reload_supervisor_subscribes_before_reconcile_to_close_startup_race() {
         };
         run_config_reload_supervisor_inner(
             worker_notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             zero_reconnect_policy(),
             worker_shutdown,
             Some(&mut reconcile),
@@ -161,7 +161,7 @@ async fn lagged_subscription_reconnects_and_reconciles_without_reload_observatio
                     for key in ["first", "second"] {
                         lag_sender
                             .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
-                                "aster_test",
+                                TEST_NAMESPACE,
                                 "node-b",
                                 [key],
                                 ConfigNotificationSource::Api,
@@ -175,7 +175,7 @@ async fn lagged_subscription_reconnects_and_reconciles_without_reload_observatio
         let mut reload = |_| async { Ok(()) };
         run_config_reload_supervisor_inner(
             worker_notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             zero_reconnect_policy(),
             worker_shutdown,
             Some(&mut reconcile),
@@ -238,7 +238,7 @@ async fn stable_subscription_resets_reconnect_attempt_sequence() {
         let mut reload = |_| async { Ok(()) };
         run_config_reload_supervisor_inner(
             worker_notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             policy,
             worker_shutdown,
             Some(&mut reconcile),
@@ -305,7 +305,7 @@ async fn reload_supervisor_reconnects_after_subscription_closes_and_reconciles_a
         let mut reload = |_| async { Ok(()) };
         run_config_reload_supervisor_inner(
             worker_notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             zero_reconnect_policy(),
             worker_shutdown,
             Some(&mut reconcile),
@@ -386,7 +386,7 @@ async fn reload_supervisor_keeps_subscription_after_reconcile_error() {
         };
         run_config_reload_supervisor_inner(
             worker_notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             zero_reconnect_policy(),
             worker_shutdown,
             Some(&mut reconcile),
@@ -406,7 +406,7 @@ async fn reload_supervisor_keeps_subscription_after_reconcile_error() {
     .unwrap();
     sender
         .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "node-b",
             ["feature"],
             ConfigNotificationSource::Api,
@@ -446,7 +446,7 @@ async fn reload_supervisor_shutdown_interrupts_reconnect_backoff() {
         let mut reload = |_| async { Ok(()) };
         run_config_reload_supervisor_inner(
             notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             policy,
             worker_shutdown,
             Some(&mut reconcile),
@@ -488,7 +488,7 @@ async fn reload_supervisor_shutdown_interrupts_pending_subscribe() {
         let mut reload = |_| async { Ok(()) };
         run_config_reload_supervisor_inner(
             worker_notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             zero_reconnect_policy(),
             worker_shutdown,
             Some(&mut reconcile),
@@ -573,7 +573,7 @@ async fn one_disconnect_gives_one_warn() {
                 let mut reload = |_| async { Ok(()) };
                 run_config_reload_supervisor_inner(
                     worker_notifier,
-                    ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+                    ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
                     zero_reconnect_policy(),
                     worker_shutdown,
                     Some(&mut reconcile),
@@ -660,7 +660,7 @@ async fn repeated_reconcile_failures_warn_once_and_recover_at_info() {
                 let mut reload = |_| async { Ok(()) };
                 run_config_reload_supervisor_inner(
                     notifier,
-                    ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+                    ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
                     zero_reconnect_policy(),
                     worker_shutdown,
                     Some(&mut reconcile),
