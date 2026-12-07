@@ -64,6 +64,44 @@ cutover: stop old instances before the new one migrates. (#139)
   error) instead of matching `Transport(reqwest_error)`. Branch on `HttpTransportError::kind()`
   instead of `reqwest::Error::is_timeout()` / `is_connect()`, and drop `ResponseBuild` arms. A
   caller that walked the source chain for an `io::Error` still can.
+- **`aster_forge_config`: reads inside the product's transaction (#377)** —
+  `SystemConfigStore::find_in(txn, key)` and `list_all_in(txn)` take any
+  `InTransaction`, like the other `_in` methods, and share one query each with
+  `find` and `list_all`. They see the transaction's own uncommitted writes and
+  take no lock (decide and write with `lock_key_in`). Use them inside a
+  transaction: a pool read (`find`, `list_all`) there does not see its writes, and
+  on SQLite, whose writer pool is one connection, it waits for the connection the
+  transaction holds until the pool's acquire timeout fails it. Products that read before their
+  transaction to avoid that (AsterDrive's CLI `config set` and `config import`)
+  should read inside it.
+- **Test support for products' mail, config, scheduled-task and lease tests (#377)** — a
+  test-only `test-support` feature on `aster_forge_mail`, `aster_forge_config`,
+  `aster_forge_tasks` and `aster_forge_runtime` (enable it in `[dev-dependencies]` only; `database-container-tests`
+  implies it; it enables `aster_forge_db/test-support`, so a release-profile build with it
+  fails):
+  - `MailOutboxStore::find(id)` returns a row in whatever state dispatch left it
+    (status, attempts, `last_error`, payload cleared or kept), and
+    `find_latest(&[MailTemplateCode])` the most recently queued row among those
+    codes, whatever its status (`None` for none, or an empty slice); both return
+    `MailOutboxEntry`, so products stop reading the table with SQL.
+  - `SmtpFailure::refused(reply_code)` builds the refusal a product's test
+    `MailSender` returns, classified by the same rule as a server's (5yz
+    `Permanent` except 530/534/535/538 `Authentication`, 4yz `Transient`), so
+    `is_permanent()`, `Display` and the outbox's retry or failure match a real
+    refusal with that code (they compare equal); `None` for a code that is not a
+    refusal. A product test builds a permanent failure with it (it cannot build
+    an `InvalidAddress`, whose source only Forge constructs).
+  - `ScheduledTaskDbStore::find(&ScheduledTaskKey)` (`aster_forge_tasks`) returns a
+    `ScheduledTaskSnapshot`: display name, next run, the claim the row holds (equal to the
+    `ScheduledTaskClaim` the claim returned, its expiry moved on by renewals), and the last
+    claim and finish times, so a test sees whether a runtime ran the task.
+  - `RuntimeLeaseDbStore::find(lease_id)` (`aster_forge_runtime`) returns a
+    `RuntimeLeaseSnapshot`: the stored owner, generation and expiry (expired or released
+    included, unlike `current_holder`; `is_released()` reads the release marker),
+    `last_renewed_at`, `created_at` (kept by a takeover) and `updated_at`.
+  - `SystemConfigStore::delete_any(key)` deletes any row, a system row included,
+    to simulate a row lost outside the product (`delete_custom_in` keeps
+    refusing system rows); `KeyNotFound` when no row has the key.
 - **Streaming, formula-safe audit CSV export (breaking, #143)** —
   `aster_forge_audit::AuditLogStore::export_csv(filter, order, layout, product)`
   (feature `store`) exports the audit log as CSV in chunks of at most
@@ -893,6 +931,49 @@ cutover: stop old instances before the new one migrates. (#139)
   input contains `@`, otherwise a username, and `canonical()` is the one key
   account lookup and login backoff share. (#157)
 
+- **Stored usernames and email addresses made canonical (#378)** —
+  `aster_forge_auth::migrations::CanonicalColumns` (feature `migrations`) is
+  the one-time rewrite a product calls from its own migration before it
+  adopts `CredentialVerifier` and the other byte-exact lookups: without it a
+  stored `Alice` never matches the canonical `alice` (`verify("Alice", ...)`
+  is `Rejected(UnknownAccount)`). `CanonicalColumns::new().table(..)` takes
+  every product table that holds the same values (AsterDrive's `users` and
+  `user_email_claims` together), each a `CanonicalTable::new(table, key)`
+  with `.unique(column, form)` for unique columns and `.column(column, form)`
+  for values that may repeat, with `CanonicalForm::Username(policy)`
+  (`UsernamePolicy::parse`) or `CanonicalForm::Email`
+  (`NormalizedEmail::parse`), never SQL `LOWER()`. `run(manager)` checks the
+  catalog (every key a single-column primary key or unique index, else
+  `KeyNotUnique`; each column's character capacity), reads every row of
+  every table and refuses with `CanonicalColumnsError::Refused`, listing
+  every value that does not parse or would not fit its column once canonical
+  and every canonical value two rows of a unique column share (table, key,
+  column, stored value, `ValidationErrorKind`), changing no table; on `MySQL`
+  it then makes every column that is not yet `utf8mb4_0900_bin` byte-exact,
+  one `ALTER TABLE` per table (keeping length, nullability, comment and
+  indexes; the columns of one `FULLTEXT` index are listed together), and
+  finally rewrites the rows that differ in one transaction that holds writers
+  off every table and checks again. A refusal of that second check on
+  `MySQL` rewrites no row but keeps the collation change; a rerun after
+  fixing the rows completes it. A rerun changes nothing. `Display` and
+  `Debug` hold no stored value; converted to `DbErr` with `?` the report (at
+  most 100 rows, then a count) reaches the operator through
+  `operator_detail()`. The adoption release must stop every old instance
+  first. `check(manager)` runs the same checks as `run` before its first
+  change (names, catalog, every stored value) and returns the same
+  `Refused` report, with no DDL and no writes; uniqueness comes from the
+  `unique`/`column` declarations, not the catalog. A product whose upgrade
+  runs other DDL first (AsterYggdrasil drops the `pending_email` unique
+  index) calls it from a preflight migration before that DDL (#393). The
+  migration calling `run` comes after every migration that changes the
+  uniqueness of a listed column. On `MySQL` the byte-exact collation also
+  makes `LIKE` and `FULLTEXT` searches on these columns case-sensitive, so
+  product searches canonicalize their query the same way. The tests run it on AsterDrive's schema (`users` with unique
+  `username`, `email` and `pending_email`, `user_email_claims`, and on `MySQL`
+  the `FULLTEXT` index over `username` and `email`); AsterYggdrasil's
+  adoption replaces its local `m20261209_000001_canonical_usernames` with
+  it.
+
 - **One credential-verification entry point** — `aster_forge_auth`'s new
   `credentials` feature (no JWT needed) adds
   `CredentialVerifier::verify(attempt, lookup)`, the single path for every
@@ -1136,8 +1217,15 @@ cutover: stop old instances before the new one migrates. (#139)
   With the feature, `interleave::Scenario` arms points, spawns labelled tasks, waits until a task
   is paused at a point (`PausePoint::reached`), lets other hits through
   (`pass`) and releases the paused one, so a test can force "A reads, B writes,
-  A writes" instead of relying on sleeps. Points are scoped to the scenario
-  through a Tokio task-local, so parallel tests never see each other's points.
+  A writes" instead of relying on sleeps. `Scenario::spawn` takes a `Send`
+  future; `Scenario::spawn_local` takes one that is not `Send` (an actix-web
+  handler holding its `HttpRequest`) and runs it on the current `LocalSet`,
+  which an actix test body already runs in. Both share the registration,
+  pauses, cancellation and timeouts, and return the same `ScenarioTask`;
+  `TaskTimeout` names how the task was spawned (`TaskSpawn`), so a local task
+  joined outside its `LocalSet` says so (#380). Points are scoped to the
+  scenario through a Tokio task-local, so parallel tests never see each
+  other's points.
   The test's waits (`reached`, `join`) are bounded and fail with an error
   naming the point or task and listing the paused tasks; a paused task itself
   waits for the test. `reached` fails at once when no task is running, and
@@ -1267,8 +1355,10 @@ cutover: stop old instances before the new one migrates. (#139)
   unique name on a suite's shared PostgreSQL or MySQL container
   (`TestDatabase::postgres(&suite, prefix)`, `TestDatabase::mysql(&suite, prefix)`),
   with `url`, `connect` (a SQLite pool has one connection) and `cleanup`.
-  `aster_forge_db_migration`'s and `aster_forge_runtime`'s migration tests use
-  it in place of their own copies.
+  `aster_forge_db_migration`'s migration tests and the database tests of
+  `aster_forge_audit`, `aster_forge_auth`, `aster_forge_config`,
+  `aster_forge_external_auth`, `aster_forge_mail`, `aster_forge_runtime` and
+  `aster_forge_tasks` (#366) use it in place of their own copies.
 - **`LockedOne::into_option` (#373)** — `aster_forge_db::lock::LockedOne::into_option(self)
   -> Option<Locked<'t, M>>` replaces the `match` every caller wrote for "the locked row, if
   any". It keeps the `Locked` witness; `Absent` becomes `None`, which locked nothing and is no
@@ -1799,15 +1889,20 @@ cutover: stop old instances before the new one migrates. (#139)
   (breaking, #307)** — `MailDeliveryError` no longer carries message strings, and no longer
   derives `PartialEq`/`Eq` (it stays `Clone`). Its variants are `NotConfigured(MailSettingsProblem)`
   (`Missing`, `PartialCredentials`), `InvalidAddress { role: MailAddressRole, source:
-  AddressError }`, `Message(Arc<lettre::error::Error>)`, `Smtp(SmtpFailure)`, `TimedOut {
+  MailAddressParseError }`, `Message(MailMessageBuildError)`, `Smtp(SmtpFailure)`, `TimedOut {
   timeout: MailSendTimeout }`, `Tls(TlsNotCompiled)`, `ClaimEnded` and `NotSent`; `Config`,
   `Delivery`, `Internal` and `InvalidMessage` are removed (a poisoned `MemoryMailSender` now
   recovers instead of failing). `Display` is fixed text with at most an SMTP reply code or the
   timeout in milliseconds: never server text, an address or a subject. `SmtpFailure` keeps
-  lettre's error inside: `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
+  only `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
   Timeout, Tls, Protocol, Connection}`, from lettre's reply code and flags, never its text;
-  530/534/535/538 are `Authentication`), `reply_code()`, and `raw()`, documented never to be
-  logged; it has no `source()`. `MailDeliveryError::is_permanent()` is the one classifier: an
+  530/534/535/538 are `Authentication`) and `reply_code()`: the
+  classification reads lettre's error once and drops it, so the server's reply text, which can
+  echo addresses, is neither kept nor reachable (no `raw()`, no `source()`). `SmtpFailure` is
+  `Copy` and `Eq`. No variant names a lettre type: `MailAddressParseError` and
+  `MailMessageBuildError` have fixed `Display` and keep lettre's reason (fixed text, never the
+  address) only as their `source()`, so logged chains keep it and a lettre upgrade is not a
+  Forge break. `MailDeliveryError::is_permanent()` is the one classifier: an
   SMTP 5yz refusal other than authentication, or an unparsable recipient.
   `MailOutboxRetryPolicy::delivery_failure_decision(attempt_count, &MailDeliveryError)`
   replaces the `impl AsRef<str>` form and fails a permanent failure at once; others keep the
@@ -1821,8 +1916,11 @@ cutover: stop old instances before the new one migrates. (#139)
   failures are logged as `error = &e as &dyn std::error::Error`. `StoredMailPayload`'s `Debug`
   shows only its length. The retry policy moves to `outbox/retry.rs` (same public paths).
   Migration: match the new variants (or use `to_string()`, now safe to show) in
-  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`; a custom
-  `MailSender` returns `MailDeliveryError::TimedOut` or `Smtp` instead of `Delivery(text)`.
+  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`. Only Forge's SMTP
+  sender produces `Smtp`, `InvalidAddress` and `Message`; a test fake returns
+  `Smtp(SmtpFailure::refused(code).expect("a 4yz or 5yz code"))` (feature `test-support`), and another production
+  `MailSender` returns `NotConfigured` or `TimedOut` (both retried) instead of `Delivery(text)`.
+  A permanent refusal from a non-SMTP sender needs a Forge variant once such a sender exists.
 - **`DbErr::Conn` and `DbErr::ConnectionAcquire` are retryable connection failures (breaking,
   #288)** — `DbError::from` mapped `sea_orm::DbErr::Conn` (connecting, or a connection the pool
   could not hand out) and `DbErr::ConnectionAcquire` (the pool timed out or was closed) to a

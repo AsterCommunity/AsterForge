@@ -106,6 +106,7 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 - `UsernamePolicy::new(min, max, extra)` 是 `const fn`：额外字符只能是 ASCII 标点且不能含 `@`（保证与邮箱不歧义），非法策略在 `const` 中编译失败。策略只允许 ASCII，所以大小写折叠就是 ASCII 小写化。
 - `derive(hint)` 从 provider 的首选用户名或邮箱本地部分推导候选（小写、保留允许字符、`.` 与空格换成第一个额外字符、截断到上限，不足下限为 `None`）；`with_suffix(base, suffix)` 生成冲突时的下一个候选。external sign-in 用它们生成用户名，产品不再各自复制长度逻辑。
 - 错误是字段 `username` 的 `ValidationError`（`ControlChar`、`Empty`、`TooShort`、`TooLong`、`NonAscii`、`ForbiddenChar`），不包含输入。
+- 已有用户名的产品接入时，在自己的 migration 里调用一次 `aster_forge_auth::migrations::CanonicalColumns`（见 [aster_forge_auth](/crates/aster_forge_auth/) 的「已存值规范化」），保存同一批值的表放在同一次调用里：用产品的策略解析每个已存值，有解析不了、放不下或规范值冲突的行就全部列出并拒绝、什么都不改；否则 MySQL 先把列改成 `utf8mb4_0900_bin`，再在一个事务里改写不规范的行。升级里还有其他无法回滚的 DDL 时，先在预检 migration 里调用同一个 builder 的 `check`（只检查、不改动）。
 
 ## Email Policy
 

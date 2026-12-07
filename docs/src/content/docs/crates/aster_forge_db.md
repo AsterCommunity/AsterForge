@@ -621,15 +621,43 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
   构建里没有任何代码、符号或依赖，`pause_point!(42)` 在任何构建里都编译失败；开启后只多一次
   task-local 查询。产品照 `fail_commit` 的方式只在 `[dev-dependencies]` 里开 feature，`cargo build --release`
   不会带上它；误开在普通依赖里时 release 构建直接失败（见[测试专用 feature 与 release 构建](#测试专用-feature-与-release-构建)）。名字必须是字符串字面量；宏只能写在 async 函数或 async 块里（开启后的展开会 `.await`）。
-- **作用域**：没有全局注册表。`Scenario::spawn` 在 Tokio task-local 上下文里运行 future，暂停点通过这个上下文
+- **作用域**：没有全局注册表。`Scenario::spawn`（以及非 `Send` future 用的 `Scenario::spawn_local`）在 Tokio
+  task-local 上下文里运行 future，暂停点通过这个上下文
   找到所属场景。不属于任何场景的任务、或场景没有 arm 的点，都直接返回，所以并行运行的测试即使用同名暂停点
   也互不影响。上下文跟随 future（嵌套调用、`join!`、`select!` 都算），但**不会**跨越 `tokio::spawn`、
-  `spawn_blocking` 或线程：被测操作自己 spawn 的子任务里的暂停点是 no-op，需要暂停时由测试通过场景 spawn
+  `spawn_local`、`spawn_blocking` 或线程：被测操作自己 spawn 的子任务里的暂停点是 no-op，需要暂停时由测试通过场景 spawn
   这段操作。
+- **非 `Send` 的 future**：`spawn` 要求 `Send + 'static`；持有 `!Send` 值跨过暂停点的操作（典型是 actix-web
+  handler 持有 `HttpRequest`，或 `test::init_service` 得到的 app）用 `spawn_local`，只要求 `'static`。两者共用同一套
+  登记、暂停、取消和超时逻辑，返回的 `ScenarioTask` 行为相同，唯一差别是 `spawn_local` 把任务放到当前线程的
+  `LocalSet` 上：`#[actix_web::test]` / `#[actix_rt::test]` 的测试体本来就跑在 actix-rt 的 `LocalSet` 里，直接调用即可；
+  `#[tokio::test]` 要把测试体包进 `LocalSet::new().run_until(async { ... })`。不在 `LocalSet` 里调用会像
+  `tokio::task::spawn_local` 一样 panic，场景里不留下任务。本地任务只在它的 `LocalSet`
+  运行时前进，所以 `reached()` / `join()` 要在 `LocalSet` 里 await；`LocalSet` 被 drop 时未完成的任务随之 drop，
+  `join()` 返回 `TaskCancelled`。
+
+  ```rust
+  #[actix_web::test]
+  async fn link_waits_after_locking_the_flow() -> Result<(), InterleaveError> {
+      let app = test::init_service(/* ... */).await;
+      let scenario = Scenario::new();
+      let locked = scenario.arm("link.flow_locked")?; // 产品服务里的暂停点
+      let link = scenario.spawn_local("link", async move {
+          test::call_service(&app, link_request()).await // 持有 HttpRequest，非 Send
+      });
+      let paused = locked.reached().await?;
+      clock.advance(TimeDelta::minutes(10)); // 流程在等待中过期
+      paused.release();
+      assert_eq!(link.join().await?.status(), 400);
+      Ok(())
+  }
+  ```
 - **超时**：测试侧的等待（`reached()`、`join()`）受场景超时约束（默认 `DEFAULT_TIMEOUT` = 10 秒，
   `with_timeout` 可改），需要 Tokio 时间驱动（`#[tokio::test]` 默认开启）。`reached()` 超时返回 `NotReached`；
   `join()` 超时返回 `TaskTimeout`：先 abort 任务，再最多等一个超时窗口让 future 被 drop，`dropped` 字段说明是否
-  已 drop。只有 `dropped: true` 时任务持有的资源才已释放；在一次 poll 里阻塞、不让出的任务无法被 drop，报告
+  已 drop，`spawned`（`TaskSpawn::Runtime` / `TaskSpawn::Local`）说明任务怎么 spawn 的。只有 `dropped: true`
+  时任务持有的资源才已释放；`LocalSet` 没在运行时（例如把本地任务带出 `run_until` 再 `join`）本地任务同样无法被
+  drop，错误文本会点明；在一次 poll 里阻塞、不让出的任务无法被 drop，报告
   `false`。两者都写明
   点名或任务名，并列出此刻停在哪些点上的任务。停住的任务本身没有超时，它一直等测试放行。
   没有仍在运行的场景任务时 `reached()` 立即返回 `Unreachable`，不等超时。
@@ -973,7 +1001,8 @@ let others = OtherDbStore::connect(&ready)?;
   - 竞争者用**只有一个连接的连接池**，在竞争开始前取 `Session::of`（`SQLite` 返回 `None`），再用
     `wait_for_lock_waiter(observer, &[session], &mut contender, what)` 等到服务器显示它在等锁；多个竞争者各用一个
     连接池、一起等。`Session::of` 和 `short_lock_waits` 拒绝多连接的池。竞争者是 future 本身或它的
-    `JoinHandle`；`Scenario` 任务用 `tokio::spawn(task.join())` 包一层。竞争者先结束、或 30 秒内没等锁时
+    `JoinHandle`；`Scenario` 任务用 `tokio::spawn(task.join())` 包一层（`spawn_local` 的任务在它的 `LocalSet` 里用
+    `tokio::task::spawn_local(task.join())`）。竞争者先结束、或 30 秒内没等锁时
     panic，消息带 5 秒时和失败时的 `LockEvidence`（等待关系、锁、会话列表，MySQL 还有 `SHOW ENGINE INNODB
     STATUS` 的事务段）。
   - MySQL 上只读 `performance_schema.data_lock_waits`（行锁）和状态为 `PENDING` 的 `metadata_locks`

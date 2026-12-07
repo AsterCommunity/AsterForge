@@ -34,9 +34,8 @@ fn ordered_fixtures(rows: u64) -> Vec<AuditLogCreate> {
 /// in exactly the order computed here, each once, with page ends on ties and among the trailing
 /// `NULL`s. A filter combined with an order selects the filtered rows in that order.
 pub(super) async fn cursor_pages_follow_every_order(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     store
         .create_many(ordered_fixtures(61))
         .await
@@ -82,15 +81,15 @@ pub(super) async fn cursor_pages_follow_every_order(backend: Backend) {
             );
         }
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A cursor a product rebuilt from its wire form continues exactly where the store's did, also
 /// from a position among the trailing `NULL`s.
 pub(super) async fn a_rebuilt_cursor_continues_the_order(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     store
         .create_many(ordered_fixtures(30))
         .await
@@ -126,15 +125,15 @@ pub(super) async fn a_rebuilt_cursor_continues_the_order(backend: Backend) {
     assert_eq!(page.total, 30, "the cursor does not change the total");
     assert!(!page.has_more());
     assert_eq!(page.next_cursor, None);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A cursor is valid only in its own order: another key or the other direction is refused,
 /// before the database is read, naming both orders.
 pub(super) async fn a_cursor_from_another_order_is_refused(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     store
         .create_many(ordered_fixtures(5))
         .await
@@ -184,6 +183,7 @@ pub(super) async fn a_cursor_from_another_order_is_refused(backend: Backend) {
         .await
         .expect("its own order");
     assert_eq!(next.items.len(), 2);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -192,9 +192,8 @@ pub(super) async fn a_cursor_from_another_order_is_refused(backend: Backend) {
 /// microsecond before it is in. Pages continue after the last entry, also between rows sharing a
 /// timestamp, and an empty page ends the scan.
 pub(super) async fn the_range_scan_is_half_open_and_ordered(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let (start, end) = (at(10, 0), at(20, 0));
     let times = [
         at(9, 999_999),
@@ -210,7 +209,7 @@ pub(super) async fn the_range_scan_is_half_open_and_ordered(backend: Backend) {
     let mut created = Vec::new();
     for time in times {
         created.push(
-            create(&store, &database.db, request("scan", time))
+            create(&store, &db, request("scan", time))
                 .await
                 .expect("fixture")
                 .created(),
@@ -265,14 +264,14 @@ pub(super) async fn the_range_scan_is_half_open_and_ordered(backend: Backend) {
             "[{from}, {to}) holds nothing"
         );
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// The range scan's limit is clamped to `1..=1000`.
 pub(super) async fn the_range_scan_limit_is_bounded(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let rows: Vec<AuditLogCreate> = (0..1001).map(|_| request("bulk", at(5, 0))).collect();
     store.create_many(rows).await.expect("fixtures");
     let (start, end) = (at(0, 0), at(10, 0));
@@ -291,5 +290,6 @@ pub(super) async fn the_range_scan_limit_is_bounded(backend: Backend) {
         .await
         .expect("tail");
     assert_eq!(tail.len(), 1);
+    db.close().await.expect("close");
     database.cleanup().await;
 }

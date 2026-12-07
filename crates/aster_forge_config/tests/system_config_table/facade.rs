@@ -7,8 +7,8 @@ use super::*;
 /// text, sensitivity, the authenticated audience and the largest actor id. What the upsert
 /// returns equals a fresh read through every read path.
 pub(super) async fn facade_round_trip(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     let key: String = "键🔑k".repeat(42) + "ab";
     assert_eq!(key.chars().count(), 128);
     let mut value = String::from("it's \"quoted\"\nline two\t键 🔑 ");
@@ -35,7 +35,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
     assert_eq!(written.updated_by, Some(i64::MAX));
 
     let reader = SystemConfigStore::connect_with(
-        &SchemaPreflight::new(&database.second_connection().await)
+        &SchemaPreflight::new(&second_connection(&database).await)
             .require::<SystemConfigStore>()
             .run()
             .await
@@ -65,10 +65,11 @@ pub(super) async fn facade_round_trip(backend: Backend) {
             .expect("public"),
         Vec::new()
     );
-    let locked = with_transaction(&database.db, async |txn| store.lock_key_in(txn, &key).await)
+    let locked = with_transaction(&db, async |txn| store.lock_key_in(txn, &key).await)
         .await
         .expect("lock");
     assert_eq!(locked, written, "the lock returns the stored row");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -92,8 +93,8 @@ async fn seed_custom_rows(store: &SystemConfigStore) {
 
 /// Seeding (with the deprecated-key cleanup), the cursor pages and the audiences.
 pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     store
         .upsert(upsert("retired_key", "old"))
         .await
@@ -176,6 +177,7 @@ pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
         paged.extend(page.items);
     }
     assert_eq!(paged, all, "the pages cover every row once, by id");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -183,8 +185,8 @@ pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
 /// 0, 1, 99, 100, 101 and `u64::MAX` return 1, 1, 99, 100, 100 and 100 rows, and the cursor after
 /// a capped page continues with the rest.
 pub(super) async fn page_limits_at_the_cap(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     for index in 0..102 {
         store
             .upsert(upsert(&format!("custom.page.{index:03}"), "value"))
@@ -230,14 +232,15 @@ pub(super) async fn page_limits_at_the_cap(backend: Backend) {
     let mut all = first.items;
     all.extend(rest.items);
     assert_eq!(all, store.list_all().await.expect("list"));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A rewrite keeps the last editor, deletes refuse system rows, and every transactional write
 /// rolls back with the product's transaction.
 pub(super) async fn transactional_writes(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     store.ensure_defaults().await.expect("seed");
     seed_custom_rows(&store).await;
 
@@ -246,7 +249,7 @@ pub(super) async fn transactional_writes(backend: Backend) {
         .await
         .expect("find")
         .expect("row");
-    let rewritten = with_transaction(&database.db, async |txn| {
+    let rewritten = with_transaction(&db, async |txn| {
         store
             .rewrite_value_in(txn, "custom.public", |value| Some(value.to_uppercase()))
             .await
@@ -268,7 +271,7 @@ pub(super) async fn transactional_writes(backend: Backend) {
 
     // Every transactional write rolls back with the product's transaction.
     let snapshot = store.list_all().await.expect("list");
-    let txn = transaction::begin(&database.db).await.expect("begin");
+    let txn = transaction::begin(&db).await.expect("begin");
     store
         .upsert_in(&txn, upsert("custom.new", "inserted"))
         .await
@@ -290,12 +293,12 @@ pub(super) async fn transactional_writes(backend: Backend) {
     transaction::rollback(txn).await.expect("rollback");
     assert_eq!(store.list_all().await.expect("list"), snapshot);
 
-    with_transaction(&database.db, async |txn| {
+    with_transaction(&db, async |txn| {
         store.delete_custom_in(txn, "custom.private").await
     })
     .await
     .expect("delete");
-    let error = with_transaction(&database.db, async |txn| {
+    let error = with_transaction(&db, async |txn| {
         store.delete_custom_in(txn, "site_name").await
     })
     .await
@@ -305,6 +308,7 @@ pub(super) async fn transactional_writes(backend: Backend) {
         "{error:?}"
     );
     assert_eq!(store.find("custom.private").await.expect("find"), None);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -312,8 +316,8 @@ pub(super) async fn transactional_writes(backend: Backend) {
 /// only in case or accent are distinct rows, each written, seeded, locked, rewritten and deleted
 /// on its own.
 pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     let upper = store
         .upsert(SystemConfigUpsert {
             visibility: Some(ConfigVisibility::Public),
@@ -349,7 +353,7 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
             Some(row)
         );
     }
-    with_transaction(&database.db, async |txn| {
+    with_transaction(&db, async |txn| {
         assert_eq!(store.lock_key_in(txn, "foo").await?.value, "foo");
         assert!(
             store
@@ -370,5 +374,6 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
     assert_eq!(values("föo").await.as_deref(), Some("föo"));
     assert_eq!(values("foo ").await.as_deref(), Some("foo "));
     assert_eq!(store.find("SITE_NAME").await.expect("find"), Some(upper));
+    db.close().await.expect("close");
     database.cleanup().await;
 }

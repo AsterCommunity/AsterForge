@@ -513,6 +513,7 @@ impl Drop for PanickingCancellationGuard {
 
 #[path = "writer/lifecycle.rs"]
 mod lifecycle;
+#[cfg(feature = "database-container-tests")]
 #[path = "writer/postgres.rs"]
 mod postgres;
 #[path = "writer/recovery.rs"]

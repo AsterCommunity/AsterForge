@@ -6,11 +6,10 @@ use super::*;
 /// without an email or with an empty one, a password offer with an email) reads as no offer:
 /// fail closed.
 pub(super) async fn stored_offers_fail_closed(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
-    let (_, store) = stores(db, clock.clone()).await;
-    let (flow, _) = pending_flow(db, &store, "tampered").await;
+    let (_, store) = stores(&db, clock.clone()).await;
+    let (flow, _) = pending_flow(&db, &store, "tampered").await;
     for (basis, email) in [
         ("magic", "NULL"),
         ("confirmed_email", "NULL"),
@@ -25,7 +24,7 @@ pub(super) async fn stored_offers_fail_closed(backend: Backend) {
         .await
         .expect("tamper");
         assert_eq!(
-            lock_pending(db, &store, &flow, &browser())
+            lock_pending(&db, &store, &flow, &browser())
                 .await
                 .expect("live")
                 .offer,
@@ -33,40 +32,40 @@ pub(super) async fn stored_offers_fail_closed(backend: Backend) {
             "{basis} with {email}"
         );
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// `delete_expired` deletes at most `limit` expired flows, login flows first, and never a live
 /// one.
 pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
-    let (_, store) = stores(db, clock.clone()).await;
+    let (_, store) = stores(&db, clock.clone()).await;
     for index in 0..3 {
         let (state, binding) = (StateHash::of(&format!("old-{index}")), browser());
-        start(db, &store, new_login(&state, &binding))
+        start(&db, &store, new_login(&state, &binding))
             .await
             .expect("start");
     }
-    pending_flow(db, &store, "old-pending").await;
+    pending_flow(&db, &store, "old-pending").await;
     clock.set(T0 + i64::from(PENDING_TTL));
     let (state, binding) = (StateHash::of("live"), browser());
-    start(db, &store, new_login(&state, &binding))
+    start(&db, &store, new_login(&state, &binding))
         .await
         .expect("live login");
-    pending_flow(db, &store, "live-pending").await;
+    pending_flow(&db, &store, "live-pending").await;
     // Expired: the 3 old logins, the old pending flow and the login it was made from.
     let two = NonZeroU32::new(2).expect("limit");
     assert_eq!(store.delete_expired(two).await.expect("delete"), 2);
-    assert_eq!(count(db, LOGIN_TABLE).await, 4);
+    assert_eq!(count(&db, LOGIN_TABLE).await, 4);
     assert_eq!(
         store.delete_expired(NonZeroU32::MAX).await.expect("delete"),
         3
     );
-    assert_eq!(count(db, LOGIN_TABLE).await, 2, "the live logins stay");
+    assert_eq!(count(&db, LOGIN_TABLE).await, 2, "the live logins stay");
     assert_eq!(
-        count(db, PENDING_TABLE).await,
+        count(&db, PENDING_TABLE).await,
         1,
         "the live pending flow stays"
     );
@@ -77,19 +76,19 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
             .expect("nothing left"),
         0
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A failure reading the pending table keeps the login flows the same call already deleted: the
 /// pending table is gone, the call fails, and the expired login flows are deleted anyway.
 pub(super) async fn a_failed_pending_read_keeps_the_login_cleanup(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
-    let (_, store) = stores(db, clock.clone()).await;
+    let (_, store) = stores(&db, clock.clone()).await;
     for index in 0..2 {
         let (state, binding) = (StateHash::of(&format!("stale-{index}")), browser());
-        start(db, &store, new_login(&state, &binding))
+        start(&db, &store, new_login(&state, &binding))
             .await
             .expect("start");
     }
@@ -101,17 +100,17 @@ pub(super) async fn a_failed_pending_read_keeps_the_login_cleanup(backend: Backe
         store.delete_expired(NonZeroU32::MAX).await,
         Err(ExternalAuthStoreError::Database(_))
     ));
-    assert_eq!(count(db, LOGIN_TABLE).await, 0, "the login cleanup stays");
+    assert_eq!(count(&db, LOGIN_TABLE).await, 0, "the login cleanup stays");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Values a column cannot hold are refused before any write, and a zero lifetime is refused; an
 /// expiry at the last storable second is accepted, and a clock before the epoch fails.
 pub(super) async fn values_are_refused_before_writing(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
-    let (_, store) = stores(db, clock.clone()).await;
+    let (_, store) = stores(&db, clock.clone()).await;
     let (state, binding) = (StateHash::of("refused"), browser());
     let long_nonce = "n".repeat(513);
     let long_uri = format!("https://{}", "u".repeat(2041));
@@ -141,7 +140,7 @@ pub(super) async fn values_are_refused_before_writing(backend: Backend) {
             ExternalAuthFieldProblem::Empty,
         ),
     ] {
-        let error = start(db, &store, flow).await.expect_err("refused");
+        let error = start(&db, &store, flow).await.expect_err("refused");
         assert!(
             matches!(error, ExternalAuthStoreError::InvalidEntry { field: f, problem: p } if f == field && p == problem),
             "{error}"
@@ -158,23 +157,24 @@ pub(super) async fn values_are_refused_before_writing(backend: Backend) {
     let edge = StateHash::of("edge");
     clock.set(253_402_300_799 - i64::from(LOGIN_TTL));
     assert_eq!(
-        start(db, &store, new_login(&edge, &binding))
+        start(&db, &store, new_login(&edge, &binding))
             .await
             .expect("expires at the last storable second"),
         at(253_402_300_799)
     );
     clock.set(-1);
     assert!(matches!(
-        start(db, &store, new_login(&state, &binding)).await,
+        start(&db, &store, new_login(&state, &binding)).await,
         Err(ExternalAuthStoreError::AfterInsert(StampError::Clock(
             TimestampProblem::BeforeUnixEpoch
         )))
     ));
     assert_eq!(
-        count(db, LOGIN_TABLE).await,
+        count(&db, LOGIN_TABLE).await,
         1,
         "only the edge flow was written"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -184,18 +184,20 @@ pub(super) async fn values_are_refused_before_writing(backend: Backend) {
 /// flows alike; a caller that swallows the error and commits keeps a row dated at the epoch,
 /// which no step takes and the cleanup removes.
 pub(super) async fn an_expiry_past_the_stored_range_fails_after_the_insert(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
-    let (_, store) = stores(db, clock.clone()).await;
+    let (_, store) = stores(&db, clock.clone()).await;
     let binding = browser();
-    let origin = consumed_origin(db, &store, "late-origin").await;
-    let (logins, pendings) = (count(db, LOGIN_TABLE).await, count(db, PENDING_TABLE).await);
+    let origin = consumed_origin(&db, &store, "late-origin").await;
+    let (logins, pendings) = (
+        count(&db, LOGIN_TABLE).await,
+        count(&db, PENDING_TABLE).await,
+    );
     // One second past the last start whose expiry is storable: the clock reading itself is
     // storable, `now + lifetime` is not.
     clock.set(253_402_300_799 - i64::from(LOGIN_TTL) + 1);
     let late = StateHash::of("late");
-    let error = start(db, &store, new_login(&late, &binding))
+    let error = start(&db, &store, new_login(&late, &binding))
         .await
         .expect_err("login expiry past the stored range");
     assert!(
@@ -206,7 +208,7 @@ pub(super) async fn an_expiry_past_the_stored_range_fails_after_the_insert(backe
         "{error}"
     );
     clock.set(253_402_300_799 - i64::from(PENDING_TTL) + 1);
-    let error = insert_pending(db, &store, &origin, &FlowHash::of("late"), false)
+    let error = insert_pending(&db, &store, &origin, &FlowHash::of("late"), false)
         .await
         .expect_err("pending expiry past the stored range");
     assert!(
@@ -217,18 +219,18 @@ pub(super) async fn an_expiry_past_the_stored_range_fails_after_the_insert(backe
         "{error}"
     );
     assert_eq!(
-        count(db, LOGIN_TABLE).await,
+        count(&db, LOGIN_TABLE).await,
         logins,
         "the login insert rolled back"
     );
     assert_eq!(
-        count(db, PENDING_TABLE).await,
+        count(&db, PENDING_TABLE).await,
         pendings,
         "the pending insert rolled back"
     );
     // A caller that ignores the error and commits anyway.
     clock.set(253_402_300_799 - i64::from(LOGIN_TTL) + 1);
-    let swallowed: Outcome<()> = with_auth_transaction(db, async |auth| {
+    let swallowed: Outcome<()> = with_auth_transaction(&db, async |auth| {
         let flow_stage = auth.advance::<Flow>();
         let inserted = store
             .insert_login_in(&flow_stage, new_login(&late, &binding), ttl(LOGIN_TTL))
@@ -242,7 +244,7 @@ pub(super) async fn an_expiry_past_the_stored_range_fails_after_the_insert(backe
     .await;
     swallowed.expect("committed anyway");
     let row = login_flow::Entity::find_by_id(late.as_str().to_owned())
-        .one(db)
+        .one(&db)
         .await
         .expect("read")
         .expect("the committed row");
@@ -253,11 +255,12 @@ pub(super) async fn an_expiry_past_the_stored_range_fails_after_the_insert(backe
     );
     clock.set(T0);
     assert!(
-        consume_login(db, &store, &late, &binding)
+        consume_login(&db, &store, &late, &binding)
             .await
             .expect("consume")
             .is_none(),
         "already expired"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }

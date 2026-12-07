@@ -36,15 +36,14 @@ async fn race_consume(
 /// Eight consumers of one link, then of one code, each on its own connection after a barrier:
 /// exactly one wins, and no contender fails (on `SQLite` they wait for the write lock).
 pub(super) async fn concurrent_consumers_have_one_winner(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let link = issue_link(&database.db, &store, ALICE, &RESET, None).await;
-    let code = issue_code(&database.db, &store, ALICE, 20).await;
+    let store = ready_store(&db, clock.clone()).await;
+    let link = issue_link(&db, &store, ALICE, &RESET, None).await;
+    let code = issue_code(&db, &store, ALICE, 20).await;
     for secret in [Some(link.secret().clone()), None] {
         let barrier = Arc::new(tokio::sync::Barrier::new(8));
-        let tasks: Vec<_> = database
-            .independent_connections(8)
+        let tasks: Vec<_> = independent_connections(&database, 8)
             .await
             .into_iter()
             .map(|db| {
@@ -68,18 +67,18 @@ pub(super) async fn concurrent_consumers_have_one_winner(backend: Backend) {
         }
         assert_eq!(winners, 1, "exactly one winner");
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Eight issues for one purpose and subject, concurrently on their own connections (the row
 /// does not exist yet): all complete, with no deadlock, and exactly one link is live.
 pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
+    let store = ready_store(&db, clock.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
-    let tasks: Vec<_> = database
-        .independent_connections(8)
+    let tasks: Vec<_> = independent_connections(&database, 8)
         .await
         .into_iter()
         .map(|db| {
@@ -114,7 +113,8 @@ pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
         }
     }
     assert_eq!(live, 1, "the last issue superseded the others");
-    assert_eq!(row_count(&database.db).await, 1);
+    assert_eq!(row_count(&db).await, 1);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -140,12 +140,12 @@ async fn issue_task(db: DatabaseConnection, store: VerificationTokenStore) -> Ou
 /// the store's first statement is structurally after every other writer.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = ready_store(&database, ManualClock::at(T0)).await;
-    issue_link(&database.db, &store, ALICE, &RESET, None).await;
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, ManualClock::at(T0)).await;
+    issue_link(&db, &store, ALICE, &RESET, None).await;
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 7));
-    let waiting = ready_store(&database, clock.clone()).await;
-    let mut connections = database.independent_connections(2).await;
+    let waiting = ready_store(&db, clock.clone()).await;
+    let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
     let holder = connections.pop().expect("holder");
     let holding = aster_forge_db::transaction::begin(&holder)
@@ -154,14 +154,14 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
     holding
         .execute_sql(&format!(
             "SELECT subject FROM {TABLE} WHERE subject = '{}' AND purpose = '{}' FOR UPDATE",
-            account_subject(&database.db, ALICE).await.as_str(),
+            account_subject(&db, ALICE).await.as_str(),
             RESET.as_str()
         ))
         .await
         .expect("lock the row");
     let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let mut issue = tokio::spawn(issue_task(waiter, waiting));
-    wait_for_lock_waiter(&database.db, &[session], &mut issue, "issue waits").await;
+    wait_for_lock_waiter(&db, &[session], &mut issue, "issue waits").await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await
@@ -177,11 +177,12 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
         at(T0 + 7 + 600),
         "the clock is read after the lock wait"
     );
-    let record = confirm_link(&database.db, &store, &RESET, issued.secret().expose())
+    let record = confirm_link(&db, &store, &RESET, issued.secret().expose())
         .await
         .expect("the issue is live");
     assert_eq!(record.issued_at(), at(T0 + 7));
     holder.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -190,18 +191,18 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
 /// live with its own target. Without the lock the re-issue would commit meanwhile and the
 /// consumer's write would spend the new token.
 pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
+    let store = ready_store(&db, clock.clone()).await;
     let old = VerificationTarget::new("old@example.com").expect("target");
     let new = VerificationTarget::new("new@example.com").expect("target");
-    let first = issue_link(&database.db, &store, ALICE, &EMAIL_CHANGE, Some(&old)).await;
+    let first = issue_link(&db, &store, ALICE, &EMAIL_CHANGE, Some(&old)).await;
     let found = store
         .find_link(&EMAIL_CHANGE, first.secret())
         .await
         .expect("find")
         .expect("live");
-    let mut connections = database.independent_connections(2).await;
+    let mut connections = independent_connections(&database, 2).await;
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_tokens.locked").expect("arm");
 
@@ -234,7 +235,7 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
     // The re-issue waits for the consumer's lock (`SQLite` has no session to observe).
     let mut issuer = tokio::spawn(issuer.join());
     if let Some(session) = issuer_session {
-        wait_for_lock_waiter(&database.db, &[session], &mut issuer, "re-issue waits").await;
+        wait_for_lock_waiter(&db, &[session], &mut issuer, "re-issue waits").await;
     }
     consumer_holds.release();
     let record = consumer
@@ -250,15 +251,11 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
         .expect("task")
         .expect("issuer")
         .expect("re-issued");
-    let record = confirm_link(
-        &database.db,
-        &store,
-        &EMAIL_CHANGE,
-        second.secret().expose(),
-    )
-    .await
-    .expect("the re-issue is live");
+    let record = confirm_link(&db, &store, &EMAIL_CHANGE, second.secret().expose())
+        .await
+        .expect("the re-issue is live");
     assert_eq!(record.target(), Some(&new));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -266,16 +263,16 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
 /// waiting; once it commits, the consumer finds the fence moved and consumes nothing, and the
 /// re-issued link stays live.
 pub(super) async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let first = issue_link(&database.db, &store, ALICE, &RESET, None).await;
+    let store = ready_store(&db, clock.clone()).await;
+    let first = issue_link(&db, &store, ALICE, &RESET, None).await;
     let found = store
         .find_link(&RESET, first.secret())
         .await
         .expect("find")
         .expect("live");
-    let mut connections = database.independent_connections(2).await;
+    let mut connections = independent_connections(&database, 2).await;
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_tokens.locked").expect("arm");
 
@@ -294,7 +291,7 @@ pub(super) async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     // The consumer waits for the issuer's lock (`SQLite` has no session to observe).
     let mut consumer = tokio::spawn(consumer.join());
     if let Some(session) = consumer_session {
-        wait_for_lock_waiter(&database.db, &[session], &mut consumer, "consumer waits").await;
+        wait_for_lock_waiter(&db, &[session], &mut consumer, "consumer waits").await;
     }
     issuer_holds.release();
     let second = issuer.join().await.expect("issuer").expect("re-issued");
@@ -308,10 +305,11 @@ pub(super) async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
         "the fence refused the superseded issue"
     );
     assert!(
-        confirm_link(&database.db, &store, &RESET, second.secret().expose())
+        confirm_link(&db, &store, &RESET, second.secret().expose())
             .await
             .is_some(),
         "the re-issue was not spent"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }

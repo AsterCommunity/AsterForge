@@ -10,8 +10,9 @@ use aster_forge_db_migration::test_support::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_test::database::TestDatabase;
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::{Database, DatabaseBackend, DatabaseConnection};
+use sea_orm_migration::sea_orm::DatabaseBackend;
 
 use super::{legacy, m20261204_000001_scheduled_tasks, migrations, names};
 use crate::ScheduledTaskDbStore;
@@ -195,96 +196,57 @@ impl MigratorTrait for NoProduct {
 
 /// Migrates `migrated` with the tasks set only and compares it with the entity built on
 /// `expected`.
-async fn schema_equals_entity(migrated: &DatabaseConnection, expected: &DatabaseConnection) {
+async fn schema_equals_entity(migrated: TestDatabase, expected: TestDatabase) {
+    let (migrated_db, expected_db) = (migrated.connect().await, expected.connect().await);
     run_product_migrations::<NoProduct>(
-        migrated,
+        &migrated_db,
         ForgeMigrations::new().extend(migrations()),
         &MigrationLockOptions::new("aster-forge-tasks-schema-test"),
     )
     .await
     .expect("tasks migrations");
-    assert_schema_equals_entities(migrated, expected, [scheduled_tasks_table()]).await;
+    assert_schema_equals_entities(&migrated_db, &expected_db, [scheduled_tasks_table()]).await;
+    migrated_db.close().await.expect("close");
+    expected_db.close().await.expect("close");
+    migrated.cleanup().await;
+    expected.cleanup().await;
 }
 
 #[tokio::test]
 async fn sqlite_schema_equals_entity() {
-    let directory = aster_forge_test::temp::TestTempDir::new("tasks-schema");
-    let connect = |file: &str| {
-        let mut options = sea_orm_migration::sea_orm::ConnectOptions::new(
-            aster_forge_test::temp::sqlite_database_url(directory.join(file)),
-        );
-        options.max_connections(1);
-        options
-    };
-    let migrated = Database::connect(connect("migrated.db"))
-        .await
-        .expect("sqlite");
-    let expected = Database::connect(connect("expected.db"))
-        .await
-        .expect("sqlite");
-    schema_equals_entity(&migrated, &expected).await;
-    migrated.close().await.expect("close");
-    expected.close().await.expect("close");
+    schema_equals_entity(
+        TestDatabase::sqlite("tasks-schema"),
+        TestDatabase::sqlite("tasks-schema"),
+    )
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
 mod containers {
-    use aster_forge_db::ExecuteSql as _;
-    use aster_forge_test::mysql::MysqlTestContainer;
-    use aster_forge_test::postgres::PostgresTestContainer;
+    use aster_forge_test::database::TestDatabase;
     use aster_forge_test::suite::TestContainerSuite;
-    use sea_orm_migration::sea_orm::Database;
 
     fn suite() -> TestContainerSuite {
         TestContainerSuite::new("aster-forge-tasks-schema")
     }
 
-    fn unique(prefix: &str) -> String {
-        format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
-    }
-
     #[tokio::test]
     async fn postgres_schema_equals_entity() {
-        let container = PostgresTestContainer::start(&suite()).await;
-        let migrated_database = container.create_database(&unique("tasks_migrated")).await;
-        let expected_database = container.create_database(&unique("tasks_expected")).await;
-        let migrated = migrated_database.connect().await;
-        let expected = expected_database.connect().await;
-        super::schema_equals_entity(&migrated, &expected).await;
-        migrated.close().await.expect("close");
-        expected.close().await.expect("close");
-        migrated_database.cleanup().await;
-        expected_database.cleanup().await;
+        let suite = suite();
+        super::schema_equals_entity(
+            TestDatabase::postgres(&suite, "tasks_migrated").await,
+            TestDatabase::postgres(&suite, "tasks_expected").await,
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn mysql_schema_equals_entity() {
-        let container = MysqlTestContainer::start(&suite()).await;
-        let names = [unique("tasks_migrated"), unique("tasks_expected")];
-        let root = Database::connect(container.root_url())
-            .await
-            .expect("mysql root");
-        for name in &names {
-            container.remember_resource(name);
-            root.execute_sql(&format!("CREATE DATABASE `{name}`"))
-                .await
-                .expect("create database");
-        }
-        let migrated = Database::connect(container.database_url(&names[0]))
-            .await
-            .expect("migrated");
-        let expected = Database::connect(container.database_url(&names[1]))
-            .await
-            .expect("expected");
-        super::schema_equals_entity(&migrated, &expected).await;
-        migrated.close().await.expect("close");
-        expected.close().await.expect("close");
-        for name in &names {
-            root.execute_sql(&format!("DROP DATABASE IF EXISTS `{name}`"))
-                .await
-                .expect("drop database");
-            container.forget_resource(name);
-        }
-        root.close().await.expect("close root");
+        let suite = suite();
+        super::schema_equals_entity(
+            TestDatabase::mysql(&suite, "tasks_migrated").await,
+            TestDatabase::mysql(&suite, "tasks_expected").await,
+        )
+        .await;
     }
 }

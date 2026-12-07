@@ -58,21 +58,21 @@ fn spawn_holder(
 /// signal; the waiting contender's busy wait is not observable, so there the test only checks
 /// what it reads after the commit.
 pub(super) async fn a_second_holder_waits_and_reads_the_committed_value(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     store
         .upsert(upsert(LOCKED_KEY, "before"))
         .await
         .expect("row");
-    let second = database.second_connection().await;
-    let impatient = database.second_connection().await;
+    let second = second_connection(&database).await;
+    let impatient = second_connection(&database).await;
     short_lock_waits(&impatient)
         .await
         .expect("short lock waits");
     let (locked_tx, locked) = oneshot::channel();
     let (release, release_rx) = oneshot::channel();
     let holder = spawn_holder(
-        database.db.clone(),
+        db.clone(),
         store.clone(),
         Some("decided by the holder"),
         locked_tx,
@@ -93,7 +93,7 @@ pub(super) async fn a_second_holder_waits_and_reads_the_committed_value(backend:
         tokio::pin!(attempt);
         if let Some(session) = session {
             wait_for_lock_waiter(
-                &database.db,
+                &db,
                 &[session],
                 &mut attempt,
                 "the contender locked while the holder held the lock",
@@ -118,5 +118,6 @@ pub(super) async fn a_second_holder_waits_and_reads_the_committed_value(backend:
     );
     second.close().await.expect("close");
     impatient.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }

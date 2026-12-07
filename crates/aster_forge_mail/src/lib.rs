@@ -16,6 +16,9 @@
 //! - `migrations` (implies `store`): the domain's Forge migration set
 //!   `migrations()` and the legacy-table import (`legacy`), for the component
 //!   that runs the migrations.
+//! - `test-support` (implies `store`; `[dev-dependencies]` only): reads of the outbox for
+//!   product tests (`MailOutboxStore::find`, `find_latest`) and `SmtpFailure::refused`, the
+//!   refusal a test sender returns.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -83,9 +86,10 @@ pub use outbox::{
     retry_mark_sent, truncate_error,
 };
 pub use sender::{
-    MailAddressRole, MailDeliveryError, MailSendResult, MailSendTimeout, MailSendTimeoutError,
-    MailSender, MailSettingsProblem, MemoryMailSender, SmtpFailure, SmtpFailureKind,
-    SmtpMailSender, memory_sender, memory_sender_ref, send_rendered_with, smtp_sender,
+    MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,
+    MailSendResult, MailSendTimeout, MailSendTimeoutError, MailSender, MailSettingsProblem,
+    MemoryMailSender, SmtpFailure, SmtpFailureKind, SmtpMailSender, memory_sender,
+    memory_sender_ref, send_rendered_with, smtp_sender,
 };
 #[cfg(feature = "store")]
 pub use store::{

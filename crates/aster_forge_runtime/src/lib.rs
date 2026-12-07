@@ -16,6 +16,8 @@
 //!   Runtime-only consumers enable this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and
 //!   the legacy-table import (`legacy`), for the component that runs the migrations.
+//! - `test-support` (implies `store`; `[dev-dependencies]` only): `RuntimeLeaseDbStore::find`,
+//!   a lease row as stored, for product tests.
 //! - `db`: the `database` runtime component and health check over `aster_forge_db`
 //!   handles.
 //!
@@ -97,5 +99,7 @@ pub use startup::{
     create_runtime_temp_dir_guard, ensure_runtime_temp_dir, run_optional_startup_phase,
     run_required_startup_phase,
 };
+#[cfg(feature = "test-support")]
+pub use store::RuntimeLeaseSnapshot;
 #[cfg(feature = "store")]
 pub use store::{DOMAIN, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError};

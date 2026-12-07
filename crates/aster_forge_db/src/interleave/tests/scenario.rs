@@ -1,6 +1,6 @@
 //! The scenario API: ordering, release, timeouts, scoping and task failures.
 
-use super::super::{InterleaveError, PausedTask, Scenario};
+use super::super::{InterleaveError, PausedTask, Scenario, TaskSpawn};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -516,6 +516,7 @@ async fn join_times_out_naming_the_task_and_where_it_waits() {
                 point: "step",
                 hit: 1,
             }],
+            spawned: TaskSpawn::Runtime,
             dropped: true,
         }
     );
@@ -546,6 +547,7 @@ async fn join_reports_a_task_that_does_not_yield_to_the_abort() {
             task: "a".to_owned(),
             timeout: SHORT,
             paused: Vec::new(),
+            spawned: TaskSpawn::Runtime,
             dropped: false,
         }
     );

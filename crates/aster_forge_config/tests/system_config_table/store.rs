@@ -5,8 +5,8 @@ use super::*;
 /// An empty database plus the config set gives a `ForgeReady` the store connects from, and the
 /// store works; a runtime that runs no migrations gets the same proof from the preflight.
 pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let ready = migrate_config(&database.db).await.expect("migrate");
+    let (database, db) = backend.open().await;
+    let ready = migrate_config(&db).await.expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -23,7 +23,7 @@ pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
             deprecated_deleted: 0,
         }
     );
-    let preflight = SchemaPreflight::new(&database.db)
+    let preflight = SchemaPreflight::new(&db)
         .require::<SystemConfigStore>()
         .run()
         .await
@@ -34,14 +34,15 @@ pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
         reader.list_all().await.expect("list"),
         store.list_all().await.expect("list")
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Without the config set, the store refuses to connect and names exactly the missing table and
 /// the domain to extend; the preflight reports the same table missing on the database.
 pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let ready = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+    let (database, db) = backend.open().await;
+    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
     let error = SystemConfigStore::connect_with(&ready, SEED_CONFIG).expect_err("not extended");
@@ -58,7 +59,7 @@ pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend
             .contains("extend `com.astercosm.forge.config`'s migrations"),
         "{error}"
     );
-    let error = SchemaPreflight::new(&database.db)
+    let error = SchemaPreflight::new(&db)
         .require::<SystemConfigStore>()
         .run()
         .await
@@ -67,19 +68,18 @@ pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend
         panic!("expected a schema gap, got {error:?}");
     };
     assert_eq!(outdated.gaps(), [SchemaGap::Table(TABLE)]);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A column dropped after the migrations ran fails the next startup with exactly that column.
 pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    migrate_config(&database.db).await.expect("migrate");
-    database
-        .db
-        .execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN namespace"))
+    let (database, db) = backend.open().await;
+    migrate_config(&db).await.expect("migrate");
+    db.execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN namespace"))
         .await
         .expect("drop column");
-    let error = migrate_config(&database.db).await.expect_err("column gone");
+    let error = migrate_config(&db).await.expect_err("column gone");
     let ForgeMigrationsError::Schema(SchemaCheckError::SchemaOutdated(outdated)) = &error else {
         panic!("expected a schema gap, got {error:?}");
     };
@@ -90,14 +90,15 @@ pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Bac
             columns: vec!["namespace"],
         }]
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Extending the config domain twice is an assembly error before any database access.
 pub(super) async fn extending_config_twice_is_refused(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let error = run_product_migrations::<NoProduct>(
-        &database.db,
+        &db,
         ForgeMigrations::new()
             .extend(migrations())
             .extend(migrations()),
@@ -114,19 +115,20 @@ pub(super) async fn extending_config_twice_is_refused(backend: Backend) {
         "{error:?}"
     );
     assert!(
-        !has_table(&database.db, FORGE_MIGRATION_TABLE).await,
+        !has_table(&db, FORGE_MIGRATION_TABLE).await,
         "nothing touched the database"
     );
-    assert!(!has_table(&database.db, TABLE).await);
+    assert!(!has_table(&db, TABLE).await);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// History entries this build does not know stop startup before any change: the config entries
 /// when the domain is no longer extended, and a config entry from a newer build.
 pub(super) async fn unknown_config_history_is_refused(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    migrate_config(&database.db).await.expect("migrate");
-    let error = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+    let (database, db) = backend.open().await;
+    migrate_config(&db).await.expect("migrate");
+    let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect_err("config dropped from the build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
@@ -137,24 +139,23 @@ pub(super) async fn unknown_config_history_is_refused(backend: Backend) {
         ["com.astercosm.forge.config/m20261204_000001_system_config"]
     );
     let future = "com.astercosm.forge.config/m20991231_000001_future";
-    database
-        .db
-        .execute_raw(Statement::from_sql_and_values(
-            database.backend(),
-            placeholders(
-                database.backend(),
-                "INSERT INTO aster_forge_migrations (version, applied_at) VALUES (?, 0)",
-            ),
-            [future.into()],
-        ))
-        .await
-        .expect("record a future entry");
-    let error = migrate_config(&database.db)
+    db.execute_raw(Statement::from_sql_and_values(
+        db.get_database_backend(),
+        placeholders(
+            db.get_database_backend(),
+            "INSERT INTO aster_forge_migrations (version, applied_at) VALUES (?, 0)",
+        ),
+        [future.into()],
+    ))
+    .await
+    .expect("record a future entry");
+    let error = migrate_config(&db)
         .await
         .expect_err("entry from a newer build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
         panic!("expected unknown history, got {error:?}");
     };
     assert_eq!(unknown.unknown, [future]);
+    db.close().await.expect("close");
     database.cleanup().await;
 }

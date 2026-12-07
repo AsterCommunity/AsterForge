@@ -113,12 +113,11 @@ async fn expired_lease(store: &Leases, holder: &str) {
 /// with the first as holder; the row holds the first's owner, generation and expiry.
 pub(super) async fn takeover_contenders_reading_one_generation_have_one_winner(backend: Backend) {
     const CONTENDERS: [&str; 3] = ["node-b", "node-c", "node-d"];
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db).await;
     let now = start();
     for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
-        clear_leases(db).await;
+        clear_leases(&db).await;
         expired_lease(&store, "node-old").await;
         let scenario = Scenario::new();
         let after_read = scenario.arm(AFTER_READ).expect("arm");
@@ -145,8 +144,9 @@ pub(super) async fn takeover_contenders_reading_one_generation_have_one_winner(b
                 CONTENDERS[index]
             );
         }
-        assert_eq!(held(db).await, holding(winner, 2, claimed_until(now)));
+        assert_eq!(held(&db).await, holding(winner, 2, claimed_until(now)));
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -158,9 +158,8 @@ pub(super) async fn takeover_contenders_reading_one_generation_have_one_winner(b
 /// superseded fences (generations 1 and 2, the same owner) then neither renew, release nor pass
 /// the fence check, and the current one does.
 pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db).await;
     let now = start();
     assert_eq!(
         acquire(&store, "node-a", now, 30).await,
@@ -186,7 +185,7 @@ pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(back
         RuntimeLeaseAcquire::Acquired { generation: 3 },
         "the third read generation 2"
     );
-    assert_eq!(held(db).await, holding("node-a", 3, claimed_until(later)));
+    assert_eq!(held(&db).await, holding("node-a", 3, claimed_until(later)));
 
     for stale in [1, 2] {
         let stale_fence = fence("node-a", stale);
@@ -200,7 +199,7 @@ pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(back
         store.release(&stale_fence, later).await.expect("release");
         assert!(
             matches!(
-                guarded_write(&store, db, &stale_fence, stale).await,
+                guarded_write(&store, &db, &stale_fence, stale).await,
                 Err(RuntimeLeaseFenceError::Superseded { held: refused, current: Some(3) })
                     if refused == stale
             ),
@@ -208,14 +207,15 @@ pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(back
         );
     }
     assert_eq!(
-        held(db).await,
+        held(&db).await,
         holding("node-a", 3, claimed_until(later)),
         "the superseded fences changed nothing"
     );
-    guarded_write(&store, db, &fence("node-a", 3), 3)
+    guarded_write(&store, &db, &fence("node-a", 3), 3)
         .await
         .expect("the current fence passes");
-    assert_eq!(guarded_rows(db).await, vec![3]);
+    assert_eq!(guarded_rows(&db).await, vec![3]);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -230,9 +230,8 @@ pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(back
 /// - the takeover's compare-and-set lands first: it takes generation 2, and the renewal finds
 ///   its fence superseded.
 pub(super) async fn a_renewal_and_a_takeover_exclude_each_other(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db).await;
     let now = start();
     let renewed_until = now + chrono::Duration::seconds(45);
 
@@ -252,9 +251,9 @@ pub(super) async fn a_renewal_and_a_takeover_exclude_each_other(backend: Backend
         standby("node-a", 1, renewed_until),
         "the takeover read an expired lease, but the renewed one is not taken over"
     );
-    assert_eq!(held(db).await, holding("node-a", 1, renewed_until));
+    assert_eq!(held(&db).await, holding("node-a", 1, renewed_until));
 
-    clear_leases(db).await;
+    clear_leases(&db).await;
     expired_lease(&store, "node-a").await;
     let takeover = Claimant::read(
         &scenario,
@@ -276,7 +275,8 @@ pub(super) async fn a_renewal_and_a_takeover_exclude_each_other(backend: Backend
             .expect("renew"),
         "the renewal after the takeover finds its fence superseded"
     );
-    assert_eq!(held(db).await, holding("node-b", 2, claimed_until(now)));
+    assert_eq!(held(&db).await, holding("node-b", 2, claimed_until(now)));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -290,9 +290,8 @@ pub(super) async fn a_renewal_and_a_takeover_exclude_each_other(backend: Backend
 ///   claimant stands by on what it read and writes nothing; the row stays released, and the
 ///   claimant's next attempt acquires generation 2.
 pub(super) async fn a_release_and_a_takeover_in_every_order(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db).await;
     let now = start();
     let scenario = Scenario::new();
     let after_read = scenario.arm(AFTER_READ).expect("arm");
@@ -308,18 +307,18 @@ pub(super) async fn a_release_and_a_takeover_in_every_order(backend: Backend) {
         RuntimeLeaseAcquire::Acquired { generation: 2 },
         "a release between the read and the write keeps the generation the takeover read"
     );
-    assert_eq!(held(db).await, holding("node-b", 2, claimed_until(now)));
+    assert_eq!(held(&db).await, holding("node-b", 2, claimed_until(now)));
     store
         .release(&fence("node-a", 1), now)
         .await
         .expect("release");
     assert_eq!(
-        held(db).await,
+        held(&db).await,
         holding("node-b", 2, claimed_until(now)),
         "the old holder's late release does not release the new holder"
     );
 
-    clear_leases(db).await;
+    clear_leases(&db).await;
     assert_eq!(
         acquire(&store, "node-a", now, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
@@ -335,7 +334,7 @@ pub(super) async fn a_release_and_a_takeover_in_every_order(backend: Backend) {
         "the claimant decides on the live lease it read"
     );
     assert_eq!(
-        held(db).await,
+        held(&db).await,
         holding("node-a", 1, DateTime::UNIX_EPOCH),
         "the standby wrote nothing"
     );
@@ -343,6 +342,7 @@ pub(super) async fn a_release_and_a_takeover_in_every_order(backend: Backend) {
         acquire(&store, "node-b", now, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 2 }
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -354,15 +354,14 @@ pub(super) async fn a_release_and_a_takeover_in_every_order(backend: Backend) {
 pub(super) async fn a_guarded_write_between_a_takeovers_read_and_write_commits_first(
     backend: Backend,
 ) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db).await;
     let now = start();
     expired_lease(&store, "node-a").await;
     let scenario = Scenario::new();
     let after_read = scenario.arm(AFTER_READ).expect("arm");
     let takeover = Claimant::read(&scenario, &after_read, &store, "takeover", "node-b", now).await;
-    guarded_write(&store, db, &fence("node-a", 1), 1)
+    guarded_write(&store, &db, &fence("node-a", 1), 1)
         .await
         .expect("the expired, untaken lease still fences the old holder's write");
     assert_eq!(
@@ -370,7 +369,7 @@ pub(super) async fn a_guarded_write_between_a_takeovers_read_and_write_commits_f
         RuntimeLeaseAcquire::Acquired { generation: 2 }
     );
     assert!(matches!(
-        guarded_write(&store, db, &fence("node-a", 1), 2)
+        guarded_write(&store, &db, &fence("node-a", 1), 2)
             .await
             .expect_err("superseded"),
         RuntimeLeaseFenceError::Superseded {
@@ -378,7 +377,8 @@ pub(super) async fn a_guarded_write_between_a_takeovers_read_and_write_commits_f
             current: Some(2)
         }
     ));
-    assert_eq!(guarded_rows(db).await, vec![1]);
+    assert_eq!(guarded_rows(&db).await, vec![1]);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -414,15 +414,15 @@ fn reader_lock(backend: Backend) -> (&'static [&'static str], &'static str) {
 /// row under generation 2, or into an error while holding the lease. The acquisition still
 /// returns generation 1, exactly one row exists, and it holds generation 1 for that owner.
 pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    migrate_runtime(&database.db).await.expect("migrate");
+    let (database, db) = backend.open().await;
+    migrate_runtime(&db).await.expect("migrate");
     // The store gets one connection whose lock waits end quickly, the locker another.
-    let store_db = database.second_connection().await;
+    let store_db = second_connection(&database).await;
     aster_forge_db::lock_wait::short_lock_waits(&store_db)
         .await
         .expect("short lock waits");
     let store = store_on(&store_db).await;
-    let locker = database.second_connection().await;
+    let locker = second_connection(&database).await;
 
     let scenario = Scenario::new();
     let after_insert = scenario
@@ -487,16 +487,17 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backe
         panic!("the held lease was reported as failed: {error:?}");
     });
     assert_eq!(acquired, RuntimeLeaseAcquire::Acquired { generation: 1 });
-    assert_eq!(count_rows(&database.db, TABLE).await, 1, "exactly one row");
-    let row = stored_lease(&database.db).await;
+    assert_eq!(count_rows(&db, TABLE).await, 1, "exactly one row");
+    let row = stored_lease(&db).await;
     assert_eq!(
         (row.owner_id.as_str(), row.generation),
         (owner("node-a").as_str(), 1),
         "the returned fence is the stored one"
     );
-    assert_fence_current(&store, &database.db, &fence("node-a", 1)).await;
+    assert_fence_current(&store, &db, &fence("node-a", 1)).await;
     locker.close().await.expect("close");
     store_db.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -508,20 +509,15 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backe
 /// not happen: under a case-insensitive `owner_id` (`MySQL`'s default collation) it took the
 /// renewed lease over. `node-a`'s fence never renews or releases the holder's lease either.
 pub(super) async fn owner_ids_differing_in_case_are_different_owners(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db).await;
     let start = utc("2026-06-01T12:00:00Z");
     assert_eq!(
         acquire(&store, "node-a", start, 1).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
     let holder = owner("node-a").as_str().to_uppercase();
-    update_lease(
-        &database.db,
-        "owner_id",
-        sea_orm::Value::from(holder.clone()),
-    )
-    .await;
+    update_lease(&db, "owner_id", sea_orm::Value::from(holder.clone())).await;
     let later = start + chrono::Duration::seconds(5);
 
     let scenario = Scenario::new();
@@ -533,7 +529,7 @@ pub(super) async fn owner_ids_differing_in_case_are_different_owners(backend: Ba
     let paused = after_read.reached().await.expect("paused after the read");
     // The holder renews its expired, untaken lease.
     update_lease(
-        &database.db,
+        &db,
         "expires_at",
         sea_orm::Value::from(later + chrono::Duration::seconds(30)),
     )
@@ -566,12 +562,13 @@ pub(super) async fn owner_ids_differing_in_case_are_different_owners(backend: Ba
         .release(&fence("node-a", 1), later)
         .await
         .expect("release");
-    let row = stored_lease(&database.db).await;
+    let row = stored_lease(&db).await;
     assert_eq!(
         (row.owner_id.as_str(), row.generation, row.expires_at),
         (holder.as_str(), 1, later + chrono::Duration::seconds(30)),
         "another owner's fence does not release"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
