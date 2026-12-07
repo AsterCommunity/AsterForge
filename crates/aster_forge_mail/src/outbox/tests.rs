@@ -1,5 +1,6 @@
 //! Unit tests of the shared outbox dispatcher, retry policy and value types.
 
+mod drain;
 mod failures;
 mod send_timeout;
 mod unsent_delivery;

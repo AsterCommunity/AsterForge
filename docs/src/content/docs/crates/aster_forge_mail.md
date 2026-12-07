@@ -263,6 +263,8 @@ store
 
 `MailSender` 除了 `send` 还要求 `send_timeout()`：经这个 sender 的一次投递最长可以运行多久。outbox dispatcher 超过它就放弃投递，并从它派生接管窗口（#239）。`MailSendTimeout::new(duration)` 在构造时校验：为零返回 `MailSendTimeoutError::Zero`，超过 `MailSendTimeout::MAX`（1 小时）返回 `MailSendTimeoutError::TooLong { max_secs }`；启动时构造一次，非法值让启动失败。`MailSendTimeout::DEFAULT` 是 15 秒。
 
+只有 Forge 的 SMTP sender 会产生 `MailDeliveryError::Smtp`、`InvalidAddress` 和 `Message`（它们的载荷没有公开构造函数）。测试里代替服务器的 sender 返回 `Smtp(SmtpFailure::refused(code))`（feature `test-support`）。产品自己实现的生产 sender 只能返回 `NotConfigured` 或 `TimedOut`，outbox 都会重试；它目前无法报告永久拒绝，等真的出现这种 sender 时再给 Forge 加变体，不预先提供公开构造函数。
+
 `SmtpMailSender::new(settings_provider, timeout)` 是唯一的构造函数，在每次投递前调用 `settings_provider`，因此产品侧可以继续从自己的 runtime config 快照读取最新 SMTP 设置：
 
 ```rust

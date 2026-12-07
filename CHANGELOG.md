@@ -59,9 +59,9 @@ cutover: stop old instances before the new one migrates. (#139)
   transaction holds until the pool's acquire timeout fails it. Products that read before their
   transaction to avoid that (AsterDrive's CLI `config set` and `config import`)
   should read inside it.
-- **Test support for products' mail, config and scheduled-task tests (#377)** — a
-  test-only `test-support` feature on `aster_forge_mail`, `aster_forge_config` and
-  `aster_forge_tasks` (enable it in `[dev-dependencies]` only; `database-container-tests`
+- **Test support for products' mail, config, scheduled-task and lease tests (#377)** — a
+  test-only `test-support` feature on `aster_forge_mail`, `aster_forge_config`,
+  `aster_forge_tasks` and `aster_forge_runtime` (enable it in `[dev-dependencies]` only; `database-container-tests`
   implies it; it enables `aster_forge_db/test-support`, so a release-profile build with it
   fails):
   - `MailOutboxStore::find(id)` returns a row in whatever state dispatch left it
@@ -80,6 +80,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `ScheduledTaskSnapshot`: display name, next run, the claim the row holds (equal to the
     `ScheduledTaskClaim` the claim returned, its expiry moved on by renewals), and the last
     claim and finish times, so a test sees whether a runtime ran the task.
+  - `RuntimeLeaseDbStore::find(lease_id)` (`aster_forge_runtime`) returns a
+    `RuntimeLeaseSnapshot`: the stored owner, generation and expiry (expired or released
+    included, unlike `current_holder`), `last_renewed_at`, `created_at` (kept by a
+    takeover) and `updated_at`.
   - `SystemConfigStore::delete_any(key)` deletes any row, a system row included,
     to simulate a row lost outside the product (`delete_custom_in` keeps
     refusing system rows); `KeyNotFound` when no row has the key.
@@ -1806,8 +1810,11 @@ cutover: stop old instances before the new one migrates. (#139)
   failures are logged as `error = &e as &dyn std::error::Error`. `StoredMailPayload`'s `Debug`
   shows only its length. The retry policy moves to `outbox/retry.rs` (same public paths).
   Migration: match the new variants (or use `to_string()`, now safe to show) in
-  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`; a custom
-  `MailSender` returns `MailDeliveryError::TimedOut` or `Smtp` instead of `Delivery(text)`.
+  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`. Only Forge's SMTP
+  sender produces `Smtp`, `InvalidAddress` and `Message`; a test fake returns
+  `Smtp(SmtpFailure::refused(code))` (feature `test-support`), and another production
+  `MailSender` returns `NotConfigured` or `TimedOut` (both retried) instead of `Delivery(text)`.
+  A permanent refusal from a non-SMTP sender needs a Forge variant once such a sender exists.
 - **`DbErr::Conn` and `DbErr::ConnectionAcquire` are retryable connection failures (breaking,
   #288)** — `DbError::from` mapped `sea_orm::DbErr::Conn` (connecting, or a connection the pool
   could not hand out) and `DbErr::ConnectionAcquire` (the pool timed out or was closed) to a

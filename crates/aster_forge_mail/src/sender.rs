@@ -85,6 +85,15 @@ pub enum MailSendTimeoutError {
 pub type MailSendResult<T> = std::result::Result<T, MailDeliveryError>;
 
 /// Product-neutral mail sender trait.
+///
+/// Forge's senders are [`SmtpMailSender`] and [`MemoryMailSender`]. Only Forge's SMTP sender
+/// produces [`MailDeliveryError::Smtp`], [`MailDeliveryError::InvalidAddress`] and
+/// [`MailDeliveryError::Message`] (their payloads have no public constructor). A test fake
+/// standing in for a server returns `Smtp(SmtpFailure::refused(code))` (feature
+/// `test-support`). Another production sender can return
+/// [`MailDeliveryError::NotConfigured`] and [`MailDeliveryError::TimedOut`], both retried by the
+/// outbox; it has no way to report a permanent refusal yet, which needs a Forge variant once
+/// such a sender exists.
 #[async_trait]
 pub trait MailSender: Send + Sync {
     /// Sends a fully rendered message.
