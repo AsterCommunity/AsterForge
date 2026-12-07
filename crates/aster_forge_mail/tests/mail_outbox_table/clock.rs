@@ -382,7 +382,7 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
 /// back, and a retry queues the mail exactly once (#211). The create is paused right after its
 /// insert (`mail_outbox_create.after_insert`), and the test, in the same transaction, deletes the
 /// inserted row: the stamp then finds no row (`StampError::RowGone`).
-pub(super) async fn a_failure_after_the_insert_cannot_fail_the_create(backend: Backend) {
+pub(super) async fn a_failed_stamp_rolls_back_and_a_retry_queues_once(backend: Backend) {
     use aster_forge_db::interleave::Scenario;
     use aster_forge_db::lock::StampError;
 

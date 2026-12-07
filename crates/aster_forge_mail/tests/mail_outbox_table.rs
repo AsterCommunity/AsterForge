@@ -440,7 +440,7 @@ async fn contract(backend: Backend) {
     leap_seconds_are_refused_or_held(backend).await;
     a_contract_breaking_clock_fails_the_dispatch(backend).await;
     a_clock_stepping_backwards_claims_and_takes_over_nothing_early(backend).await;
-    a_failure_after_the_insert_cannot_fail_the_create(backend).await;
+    a_failed_stamp_rolls_back_and_a_retry_queues_once(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;
     adoption_refuses_a_taken_legacy_key(backend).await;
@@ -551,7 +551,7 @@ use claims::{
 use clock::{
     a_clock_stepping_backwards_claims_and_takes_over_nothing_early,
     a_contract_breaking_clock_fails_the_dispatch,
-    a_failure_after_the_insert_cannot_fail_the_create, leap_seconds_are_refused_or_held,
+    a_failed_stamp_rolls_back_and_a_retry_queues_once, leap_seconds_are_refused_or_held,
     returned_rows_equal_a_fresh_read,
 };
 use delivery::{
