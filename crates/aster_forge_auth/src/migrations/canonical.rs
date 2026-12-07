@@ -105,6 +105,18 @@ impl CanonicalForm {
 /// kept. Inside `run_product_migrations` the transaction of step 4 is a savepoint of the
 /// migration's own transaction (`SQLite`, and `PostgreSQL` unless disabled).
 ///
+/// [`Self::check`] performs steps 1 and 2 alone and changes nothing: the preflight a product runs
+/// before the rest of an upgrade that changes the schema.
+///
+/// Order within the product's migrations: the migration that calls `run` comes after every
+/// migration that changes the uniqueness of a listed column (dropping an index that different old
+/// spellings of one canonical value would violate, or adding one), and a preflight calling
+/// `check` comes before them all.
+///
+/// On `MySQL` the byte-exact collation also makes `LIKE` and `FULLTEXT` `MATCH` on these columns
+/// case-sensitive: a product's search over them must canonicalize its query the same way (a
+/// username search lowercases the query) or it stops finding mixed-case input.
+///
 /// The adoption release must stop every instance before the new one migrates: an older instance
 /// would look canonical input up against the old values, and could store non-canonical values
 /// meanwhile.
@@ -336,6 +348,13 @@ struct Refusal {
     collisions: Vec<CanonicalCollision>,
 }
 
+/// What the catalog confirmed about every table, in configuration order: its shape, and on
+/// `MySQL` the columns not yet byte-exact (empty elsewhere).
+struct Prepared {
+    shapes: Vec<TableShape>,
+    pending: Vec<Vec<mysql::PendingColumn>>,
+}
+
 impl CanonicalColumns {
     /// No table yet; add them with [`Self::table`].
     #[must_use]
@@ -348,6 +367,39 @@ impl CanonicalColumns {
     pub fn table(mut self, table: CanonicalTable) -> Self {
         self.tables.push(table);
         self
+    }
+
+    /// Checks, without changing anything, what [`Self::run`] checks before its first change:
+    /// steps 1 and 2 of the type's description, the names, the catalog (every table and column
+    /// exists, every key identifies one row, on `MySQL` every column that is not byte-exact yet is
+    /// one `run` can alter) and every stored value (it parses and fits its column once canonical,
+    /// and no two rows of a [`CanonicalTable::unique`] column share a canonical value). It runs no
+    /// DDL and writes nothing, so a product calls it from a preflight migration that runs before
+    /// the rest of its upgrade, which may change the schema in ways that cannot be undone on
+    /// `MySQL`. Uniqueness comes from the [`CanonicalTable::unique`] and
+    /// [`CanonicalTable::column`] declarations, never from the catalog: the preflight sees the
+    /// schema as it is before the upgrade, where a column may still carry an index the upgrade
+    /// drops. `run` performs this same check itself.
+    ///
+    /// ```ignore
+    /// // The upgrade's first migration, before any of its DDL; the same builder as the
+    /// // migration that later calls `run`.
+    /// async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+    ///     canonical_logins().check(manager).await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    ///
+    /// The rows are read without locks: the check proves the stored values at that moment, and
+    /// `run` checks again under its locks.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::run`], except that nothing follows a change: every error leaves the database as
+    /// it was.
+    pub async fn check(&self, manager: &SchemaManager<'_>) -> Result<(), CanonicalColumnsError> {
+        let prepared = self.prepare(manager).await?;
+        self.check_rows(manager, &prepared.shapes).await.map(|_| ())
     }
 
     /// Canonicalizes the configured columns as the type describes.
@@ -367,34 +419,18 @@ impl CanonicalColumns {
         &self,
         manager: &SchemaManager<'_>,
     ) -> Result<CanonicalizeOutcome, CanonicalColumnsError> {
-        self.check_names()?;
         let db = manager.get_connection();
         let backend = manager.get_database_backend();
-        let mut shapes = Vec::with_capacity(self.tables.len());
-        for table in &self.tables {
-            shapes.push(catalog::inspect(manager, table).await?);
-        }
+        let Prepared { shapes, pending } = self.prepare(manager).await?;
 
         let mut columns_made_byte_exact = 0;
-        if backend == DatabaseBackend::MySql {
-            let mut pending = Vec::with_capacity(self.tables.len());
-            for table in &self.tables {
-                pending.push(
-                    mysql::columns_to_alter(db, table.name, table.column_names().collect()).await?,
-                );
-            }
-            if pending.iter().any(|columns| !columns.is_empty()) {
-                // Refuse before the DDL, which MySQL cannot roll back.
-                let mut rows = Vec::with_capacity(self.tables.len());
-                for table in &self.tables {
-                    rows.push(table.read_rows(db, backend, false).await?);
-                }
-                self.plan(&shapes, &rows)?;
-                for (table, columns) in self.tables.iter().zip(&pending) {
-                    if !columns.is_empty() {
-                        mysql::make_byte_exact(manager, table.name, columns).await?;
-                        columns_made_byte_exact += columns.len();
-                    }
+        if pending.iter().any(|columns| !columns.is_empty()) {
+            // Refuse before the DDL, which MySQL cannot roll back: the same check as `check`.
+            self.check_rows(manager, &shapes).await?;
+            for (table, columns) in self.tables.iter().zip(&pending) {
+                if !columns.is_empty() {
+                    mysql::make_byte_exact(manager, table.name, columns).await?;
+                    columns_made_byte_exact += columns.len();
                 }
             }
         }
@@ -446,6 +482,44 @@ impl CanonicalColumns {
             );
         }
         Ok(outcome)
+    }
+
+    /// Step 1 of the type's description: the names, then the catalog of every table.
+    async fn prepare(
+        &self,
+        manager: &SchemaManager<'_>,
+    ) -> Result<Prepared, CanonicalColumnsError> {
+        self.check_names()?;
+        let db = manager.get_connection();
+        let mut shapes = Vec::with_capacity(self.tables.len());
+        for table in &self.tables {
+            shapes.push(catalog::inspect(manager, table).await?);
+        }
+        let mut pending = Vec::with_capacity(self.tables.len());
+        if manager.get_database_backend() == DatabaseBackend::MySql {
+            for table in &self.tables {
+                pending.push(
+                    mysql::columns_to_alter(db, table.name, table.column_names().collect()).await?,
+                );
+            }
+        }
+        Ok(Prepared { shapes, pending })
+    }
+
+    /// Step 2 of the type's description: every row of every table, read without locks, and the
+    /// refusal or the rewrites they need. The one check `check` and `run` share before any change.
+    async fn check_rows(
+        &self,
+        manager: &SchemaManager<'_>,
+        shapes: &[TableShape],
+    ) -> Result<Vec<Vec<Rewrite>>, CanonicalColumnsError> {
+        let db = manager.get_connection();
+        let backend = manager.get_database_backend();
+        let mut rows = Vec::with_capacity(self.tables.len());
+        for table in &self.tables {
+            rows.push(table.read_rows(db, backend, false).await?);
+        }
+        self.plan(shapes, &rows)
     }
 
     /// Refuses names that are not plain identifiers, no columns, a table named twice, and a
