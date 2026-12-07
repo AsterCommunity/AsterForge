@@ -4,26 +4,11 @@
 use std::error::Error as _;
 use std::time::Duration;
 
-use super::{HttpClientBuildError, HttpTransportError, HttpTransportKind};
-use crate::{BufferedHttpError, execute_reqwest_buffered_limited};
+use tokio::io::AsyncReadExt as _;
 
-/// A token in every test URL, which no rendering may show.
-const CANARY: &str = "canary-token";
-
-/// Every rendering of `error` and of each link of its source chain, which must not show the
-/// canary. Returns the chain's length.
-fn assert_redacted(error: &dyn std::error::Error) -> usize {
-    let mut links = 0;
-    let mut link = Some(error);
-    while let Some(current) = link {
-        for text in [current.to_string(), format!("{current:?}")] {
-            assert!(!text.contains(CANARY), "{text}");
-        }
-        links += 1;
-        link = current.source();
-    }
-    links
-}
+use super::{HttpTransportError, HttpTransportKind};
+use crate::test_support::{CANARY, assert_redacted};
+use crate::{BufferedHttpError, HttpOutcome, execute_reqwest_buffered_limited};
 
 /// A listener that accepts and never answers.
 async fn silent_peer() -> (tokio::net::TcpListener, std::net::SocketAddr) {
@@ -38,6 +23,20 @@ async fn silent_peer() -> (tokio::net::TcpListener, std::net::SocketAddr) {
 async fn closed_port() -> std::net::SocketAddr {
     let (listener, address) = silent_peer().await;
     drop(listener);
+    address
+}
+
+/// A peer that accepts one connection, reads the request and closes it before any response.
+async fn hanging_up_peer() -> std::net::SocketAddr {
+    let (listener, address) = silent_peer().await;
+    tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut request = [0_u8; 1024];
+        let _ = socket.read(&mut request).await;
+        drop(socket);
+    });
     address
 }
 
@@ -80,7 +79,16 @@ async fn each_kind_comes_from_reqwests_flags_with_fixed_text() {
         "the HTTP request could not be built"
     );
 
-    for error in [&refused, &timed_out, &unbuildable] {
+    // Connected, sent, then the peer closed the connection before any response.
+    let hung_up = transport_of(
+        &client,
+        format!("http://{}/?token={CANARY}", hanging_up_peer().await),
+    )
+    .await;
+    assert_eq!(hung_up.kind(), HttpTransportKind::Exchange);
+    assert_eq!(hung_up.to_string(), "the HTTP exchange failed");
+
+    for error in [&refused, &timed_out, &unbuildable, &hung_up] {
         assert_eq!(
             format!("{error:?}"),
             format!("HttpTransportError {{ kind: {:?}, .. }}", error.kind())
@@ -90,6 +98,33 @@ async fn each_kind_comes_from_reqwests_flags_with_fixed_text() {
             "reqwest's error is the source: {error:?}"
         );
     }
+}
+
+/// The `reqwest::Error` that `HttpClient::execute` returns converts with the same classifier and
+/// the same redaction, and the observer saw the same kind.
+#[tokio::test]
+async fn an_execute_error_converts_with_the_one_classifier() {
+    #[derive(Default)]
+    struct Last(std::sync::Mutex<Option<HttpOutcome>>);
+    impl crate::HttpObserver for Last {
+        fn observe(&self, observation: crate::HttpObservation) {
+            *self.0.lock().expect("outcome") = Some(observation.outcome);
+        }
+    }
+    let observer = std::sync::Arc::new(Last::default());
+    let client = crate::test_support::builder()
+        .observer(observer.clone())
+        .build()
+        .expect("client");
+    let url = format!("http://{}/?token={CANARY}", closed_port().await);
+    let request = reqwest::Request::new(reqwest::Method::GET, url.parse().expect("url"));
+    let error = HttpTransportError::from(client.execute(request).await.expect_err("refused"));
+    assert_eq!(error.kind(), HttpTransportKind::Connect);
+    assert!(assert_redacted(&error) >= 2);
+    assert_eq!(
+        *observer.0.lock().expect("outcome"),
+        Some(HttpOutcome::Failed(HttpTransportKind::Connect))
+    );
 }
 
 #[test]
@@ -102,19 +137,17 @@ fn a_client_build_error_has_fixed_text_and_reqwests_error_as_its_source() {
     assert_eq!(error.to_string(), "the HTTP client could not be configured");
     assert_eq!(format!("{error:?}"), "HttpClientBuildError { .. }");
     assert!(error.source().is_some());
-    let _: &HttpClientBuildError = &error;
 }
 
+/// The blocking builder reports the same error the same way.
+#[cfg(feature = "blocking")]
 #[test]
-fn the_kind_is_the_observers_classification() {
-    use crate::HttpOutcome;
-
-    for (kind, outcome) in [
-        (HttpTransportKind::Timeout, HttpOutcome::Timeout),
-        (HttpTransportKind::Connect, HttpOutcome::Connect),
-        (HttpTransportKind::Request, HttpOutcome::Transport),
-        (HttpTransportKind::Exchange, HttpOutcome::Transport),
-    ] {
-        assert_eq!(HttpOutcome::from(kind), outcome, "{kind:?}");
-    }
+fn a_blocking_client_build_error_has_the_same_shape() {
+    let error = crate::test_support::builder()
+        .user_agent("bad\nagent")
+        .build_blocking()
+        .expect_err("reqwest refuses the header value");
+    assert_eq!(error.to_string(), "the HTTP client could not be configured");
+    assert_eq!(format!("{error:?}"), "HttpClientBuildError { .. }");
+    assert!(error.source().is_some());
 }

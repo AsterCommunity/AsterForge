@@ -35,9 +35,27 @@ pub use tls::require_tls;
 
 #[cfg(test)]
 mod test_support {
+    /// A token in the test URLs, which no rendering of an error may show.
+    pub const CANARY: &str = "canary-token";
+
     /// A builder as a product makes one. Nothing installs a rustls provider: tests run the way a
     /// product does (RFC 0003 rule 5).
     pub fn builder() -> crate::HttpClientBuilder {
         crate::HttpClient::builder()
+    }
+
+    /// Asserts that neither `Display` nor `Debug` of `error`, or of any link of its source
+    /// chain, shows [`CANARY`]. Returns the chain's length.
+    pub fn assert_redacted(error: &dyn std::error::Error) -> usize {
+        let mut links = 0;
+        let mut link = Some(error);
+        while let Some(current) = link {
+            for text in [current.to_string(), format!("{current:?}")] {
+                assert!(!text.contains(CANARY), "{text}");
+            }
+            links += 1;
+            link = current.source();
+        }
+        links
     }
 }

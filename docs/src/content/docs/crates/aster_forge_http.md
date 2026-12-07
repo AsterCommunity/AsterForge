@@ -93,9 +93,9 @@ let response = aster_forge_http::execute_reqwest_buffered_limited(
 
 ## 错误类型（#389）
 
-本 crate 包装 reqwest，所以请求和响应类型（`reqwest::Request`、`reqwest::Response`、`http::Request` / `Response`）就是 reqwest 和 `http` 的类型，这是有意的；`HttpClient::execute` / `HttpRequestBuilder::send` 仍返回 `reqwest::Error`（47 拍板不在范围内）。**错误类型**是 Forge 自己的，reqwest 大版本升级不会因此变成 Forge 的 breaking change：
+本 crate 包装 reqwest，所以请求和响应类型（`reqwest::Request`、`reqwest::Response`、`http::Request` / `Response`）就是 reqwest 和 `http` 的类型，这是有意的；`HttpClient::execute` / `HttpRequestBuilder::send` 仍返回 `reqwest::Error`（有意保留，见 #389）。**错误类型**是 Forge 自己的，reqwest 大版本升级不会因此变成 Forge 的 breaking change：
 
-- `HttpTransportError`：`kind()` 返回 `HttpTransportKind`——`Timeout`（连接、读或总超时）、`Connect`（DNS、TCP、TLS 或 proxy 握手失败，请求未发出）、`Request`（请求无法由各部分构造，未发送）、`Exchange`（连接之后交换失败：连接断开、响应流提前结束）。分类只看 reqwest 的标志（超时优先于连接失败），是本 crate 唯一的分类：observer 看到的 `HttpOutcome` 由它转换（`Request` 和 `Exchange` 都是 `Transport`）。`Display` 按 kind 是固定文本，`Debug` 只显示 kind；reqwest 的错误去掉请求 URL（URL 可能带凭据）后只作为 `source()`。
+- `HttpTransportError`：`kind()` 返回 `HttpTransportKind`——`Timeout`（连接、读或总超时）、`Connect`（DNS、TCP、TLS 或 proxy 握手失败，请求未发出）、`Request`（请求无法由各部分构造，未发送）、`Exchange`（其余所有失败：连接后断开或在响应完成前关闭、响应正文流失败等）。分类只看 reqwest 的标志（超时优先于连接失败），是本 crate 唯一的分类：observer 看到的 `HttpOutcome` 是 `Response`、`Failed(HttpTransportKind)` 或 `Cancelled`，失败时带的就是同一个 kind。`execute` / `send` 返回的 `reqwest::Error` 用 `HttpTransportError::from(error)` 转换，同样去掉 URL、按同一个分类器分类，调用方据 `kind()` 分支，而不是调用 reqwest 的 `is_timeout()` 等。`Display` 按 kind 是固定文本，`Debug` 只显示 kind；reqwest 的错误去掉请求 URL（URL 可能带凭据）后只作为 `source()`。
 - `HttpClientBuildError`：见上。
 
 调用方按 `kind()` 或变体分支，不解析文本，也不对 `source()` 向下转型成 reqwest 的类型（那会把 reqwest 版本重新变成自己的依赖）。
@@ -212,7 +212,7 @@ ACME directory、nonce、账户 JWS、CA 重试和协议响应上限继续属于
 
 ## 观测与检查
 
-`HttpObserver` 只接收 method、status、outcome、duration，不接收 URL、header、响应正文。
+`HttpObserver` 只接收 method、status、outcome（`HttpOutcome::{Response, Failed(HttpTransportKind), Cancelled}`）、duration，不接收 URL、header、响应正文。
 观测边界是开始执行到响应头，不是响应体 EOF；future 被 drop 记录 Cancelled。
 文件传输的完整生命周期指标仍由产品负责，observer 不把短期响应头成功冒充传输完成。
 `HttpRequestBuilder::build` 保留签名入口，`send` 和 `execute` 都经过同一观测边界。

@@ -173,8 +173,8 @@ pub enum ExternalAuthFieldProblem {
     EdgeHyphen,
     /// The number is zero.
     NotPositive,
-    /// The value is not an absolute URL.
-    NotUrl(url::ParseError),
+    /// The value is not an absolute URL; the problem names the syntax rule, never the value.
+    NotUrl(aster_forge_utils::url::UrlParseProblem),
     /// The URL's scheme is neither `http` nor `https`.
     NotHttpScheme,
     /// The URL is not `https`, nor `http` on a loopback host.

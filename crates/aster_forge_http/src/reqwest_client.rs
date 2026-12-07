@@ -40,7 +40,7 @@ pub async fn execute_reqwest_buffered_limited(
     request: http::Request<Vec<u8>>,
     max_response_bytes: usize,
 ) -> Result<http::Response<Vec<u8>>, BufferedHttpError> {
-    let transport = |error| BufferedHttpError::Transport(HttpTransportError::new(error));
+    let transport = |error| BufferedHttpError::Transport(HttpTransportError::from(error));
     let request = reqwest::Request::try_from(request).map_err(transport)?;
     let response = client.execute(request).await.map_err(transport)?;
     let status = response.status();
@@ -149,9 +149,12 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nContent-Length: 64\r\nConnection: close\r\n\r\npartial",
         )
         .await;
-        let request = http::Request::get(format!("http://{address}/discovery?token=canary"))
-            .body(Vec::new())
-            .expect("test request should build");
+        let request = http::Request::get(format!(
+            "http://{address}/discovery?token={}",
+            crate::test_support::CANARY
+        ))
+        .body(Vec::new())
+        .expect("test request should build");
 
         let error = execute_reqwest_buffered_limited(
             &crate::test_support::builder().build().unwrap(),
@@ -172,8 +175,10 @@ mod tests {
             error.to_string(),
             "outbound HTTP response body could not be read"
         );
-        // The source is reqwest's error without the request URL.
-        let source = std::error::Error::source(&error).expect("the read error is the source");
-        assert!(!source.to_string().contains("canary"), "{source}");
+        // The whole chain, reqwest's error included, leaves the request URL out.
+        assert!(
+            crate::test_support::assert_redacted(&error) >= 3,
+            "the read failure, then reqwest's error and its causes"
+        );
     }
 }

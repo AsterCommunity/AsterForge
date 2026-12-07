@@ -9,8 +9,8 @@
 use std::fmt;
 
 /// What kind of transport failure an [`HttpTransportError`] is, from reqwest's own flags (never
-/// its text). The crate's one classification: [`HttpOutcome`](crate::HttpOutcome) reports the
-/// same kinds to observers.
+/// its text). The crate's one classification: an observer's
+/// [`HttpOutcome::Failed`](crate::HttpOutcome::Failed) carries it too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HttpTransportKind {
     /// A deadline elapsed: the connect, read or total timeout.
@@ -19,8 +19,8 @@ pub enum HttpTransportKind {
     Connect,
     /// The request could not be built from its parts. Nothing was sent.
     Request,
-    /// The exchange failed after connecting: the connection broke, or the response stream ended
-    /// early.
+    /// Any other failure reqwest reports: the connection broke or closed before the response
+    /// completed, the response body stream failed, or another error after connecting.
     Exchange,
 }
 
@@ -46,16 +46,21 @@ pub struct HttpTransportError {
     raw: reqwest::Error,
 }
 
-impl HttpTransportError {
-    /// Classifies `error` and drops its URL.
-    pub(crate) fn new(error: reqwest::Error) -> Self {
+/// Classifies reqwest's error with the crate's one classifier and drops its URL. Use it on the
+/// `reqwest::Error` that [`HttpClient::execute`](crate::HttpClient::execute) and
+/// [`HttpRequestBuilder::send`](crate::HttpRequestBuilder::send) return, to branch on
+/// [`HttpTransportError::kind`] instead of reqwest's own flags.
+impl From<reqwest::Error> for HttpTransportError {
+    fn from(error: reqwest::Error) -> Self {
         let raw = error.without_url();
         Self {
             kind: HttpTransportKind::of(&raw),
             raw,
         }
     }
+}
 
+impl HttpTransportError {
     /// The kind of failure.
     #[must_use]
     pub const fn kind(&self) -> HttpTransportKind {

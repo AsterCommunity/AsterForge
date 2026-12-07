@@ -238,7 +238,10 @@ async fn exchange_microsoft_callback(
         let verifier = CoreIdTokenVerifier::new_public_client(
             ClientId::new(provider.client_id.clone()),
             IssuerUrl::new(provider.require_issuer_url()?.to_string()).map_err(|error| {
-                ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error))
+                ExternalAuthError::invalid(
+                    "issuer_url",
+                    ExternalAuthFieldProblem::NotUrl(error.into()),
+                )
             })?,
             metadata.jwks().clone(),
         )
@@ -459,7 +462,7 @@ fn rejected_discovery_issuer(problem: ProviderProblem) -> ExternalAuthError {
 /// Parses a configured issuer URL (or one derived from it).
 fn parse_issuer_url(value: &str) -> Result<reqwest::Url> {
     reqwest::Url::parse(value).map_err(|error| {
-        ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error))
+        ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error.into()))
     })
 }
 

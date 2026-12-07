@@ -232,7 +232,7 @@ pub(super) fn require_url<'a>(value: Option<&'a str>, field: &'static str) -> Re
 /// Parses the configured endpoint `field`: an absolute `http` or `https` URL.
 pub(super) fn validate_url(value: &str, field: &'static str) -> Result<Url> {
     let parsed = Url::parse(value).map_err(|error| {
-        ExternalAuthError::invalid(field, ExternalAuthFieldProblem::NotUrl(error))
+        ExternalAuthError::invalid(field, ExternalAuthFieldProblem::NotUrl(error.into()))
     })?;
     if !aster_forge_utils::url::has_http_scheme(&parsed) {
         return Err(ExternalAuthError::invalid(

@@ -2,7 +2,7 @@
 //! reuse across clones, deadlines, streamed bodies, and distinct failure boundaries.
 mod support;
 
-use aster_forge_http::{HttpObservation, HttpObserver, HttpOutcome};
+use aster_forge_http::{HttpObservation, HttpObserver, HttpOutcome, HttpTransportKind};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -85,7 +85,10 @@ async fn observer_distinguishes_timeout_and_dropped_request_cancellation() {
         .unwrap();
     assert!(client.get(url).send().await.unwrap_err().is_timeout());
     task.await.unwrap();
-    assert_eq!(events.0.lock().unwrap()[0].outcome, HttpOutcome::Timeout);
+    assert_eq!(
+        events.0.lock().unwrap()[0].outcome,
+        HttpOutcome::Failed(HttpTransportKind::Timeout)
+    );
     let (url, task) = server(b"", Duration::from_millis(100)).await;
     let client = support::builder()
         .no_proxy()
@@ -310,11 +313,17 @@ async fn preparation_connect_and_protocol_failures_have_distinct_observation_bou
     let url = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
     assert!(client.get(url).send().await.unwrap_err().is_connect());
-    assert_eq!(events.0.lock().unwrap()[0].outcome, HttpOutcome::Connect);
+    assert_eq!(
+        events.0.lock().unwrap()[0].outcome,
+        HttpOutcome::Failed(HttpTransportKind::Connect)
+    );
     let (url, task) = server(b"not-an-http-response\r\n\r\n", Duration::ZERO).await;
     assert!(client.get(url).send().await.is_err());
     task.await.unwrap();
-    assert_eq!(events.0.lock().unwrap()[1].outcome, HttpOutcome::Transport);
+    assert_eq!(
+        events.0.lock().unwrap()[1].outcome,
+        HttpOutcome::Failed(HttpTransportKind::Exchange)
+    );
     assert_eq!(events.0.lock().unwrap()[1].status, None);
 }
 

@@ -41,7 +41,7 @@ pub async fn read_reqwest_body_limited(
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|error| ResponseBodyError::Read(HttpTransportError::new(error)))?
+        .map_err(|error| ResponseBodyError::Read(HttpTransportError::from(error)))?
     {
         extend_body_limited(&mut body, &chunk, max_bytes)?;
     }

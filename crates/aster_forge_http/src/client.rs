@@ -7,28 +7,11 @@ use std::time::{Duration, Instant};
 pub enum HttpOutcome {
     /// The exchange reached response headers.
     Response,
-    /// A deadline elapsed before response headers arrived.
-    Timeout,
-    /// The connection or proxy handshake failed before the request was sent.
-    Connect,
-    /// A non-timeout transport error occurred mid-exchange.
-    Transport,
+    /// The exchange failed before response headers, classified like the transport error it
+    /// returned ([`HttpTransportError::kind`](crate::HttpTransportError::kind)).
+    Failed(crate::HttpTransportKind),
     /// The caller cancelled or dropped the request before completion.
     Cancelled,
-}
-
-/// The outcome an observer sees for a failed exchange: the transport error's own kind (the
-/// crate's one classification).
-impl From<crate::HttpTransportKind> for HttpOutcome {
-    fn from(kind: crate::HttpTransportKind) -> Self {
-        match kind {
-            crate::HttpTransportKind::Timeout => Self::Timeout,
-            crate::HttpTransportKind::Connect => Self::Connect,
-            crate::HttpTransportKind::Request | crate::HttpTransportKind::Exchange => {
-                Self::Transport
-            }
-        }
-    }
 }
 
 /// Deliberately excludes URL, headers, credentials and response bodies.
@@ -155,7 +138,8 @@ impl HttpClient {
                 guard.observation.outcome = HttpOutcome::Response;
             }
             Err(error) => {
-                guard.observation.outcome = crate::HttpTransportKind::of(error).into();
+                guard.observation.outcome =
+                    HttpOutcome::Failed(crate::HttpTransportKind::of(error));
             }
         }
         result
