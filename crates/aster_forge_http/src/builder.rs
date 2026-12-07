@@ -1,5 +1,5 @@
 //! The only reqwest pool construction point. No arbitrary redirect/TLS bypass hooks.
-use crate::{HttpClient, HttpObserver};
+use crate::{HttpClient, HttpClientBuildError, HttpObserver};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 /// Product-neutral client assembly. Redirects and automatic retries are always disabled.
@@ -43,13 +43,6 @@ impl Default for HttpClientBuilder {
             observer: None,
         }
     }
-}
-/// Why [`HttpClientBuilder::build`] or [`HttpClientBuilder::build_blocking`] made no client.
-#[derive(Debug, thiserror::Error)]
-pub enum HttpClientBuildError {
-    /// reqwest rejected the client configuration; its error is the source.
-    #[error("the HTTP client could not be configured")]
-    Transport(#[source] reqwest::Error),
 }
 
 /// Where a client sends requests, as configured on an [`HttpClientBuilder`].
@@ -169,8 +162,7 @@ impl HttpClientBuilder {
     /// Create a new, independent connection pool. Clone the returned handle to share it.
     /// Construction configures transport resources but sends no HTTP request.
     /// # Errors
-    /// [`HttpClientBuildError::Transport`] for a reqwest configuration error, before any request
-    /// is sent.
+    /// [`HttpClientBuildError`] for a reqwest configuration error, before any request is sent.
     pub fn build(self) -> Result<HttpClient, HttpClientBuildError> {
         let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -210,7 +202,7 @@ impl HttpClientBuilder {
         for (host, addrs) in self.pinned {
             builder = builder.resolve_to_addrs(&host, &addrs);
         }
-        let client = builder.build().map_err(HttpClientBuildError::Transport)?;
+        let client = builder.build().map_err(HttpClientBuildError::new)?;
         Ok(match self.observer {
             Some(observer) => HttpClient::observed(client, observer),
             None => client.into(),
@@ -259,7 +251,7 @@ impl HttpClientBuilder {
         for (host, addrs) in self.pinned {
             builder = builder.resolve_to_addrs(&host, &addrs);
         }
-        builder.build().map_err(HttpClientBuildError::Transport)
+        builder.build().map_err(HttpClientBuildError::new)
     }
 }
 

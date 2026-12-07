@@ -21,12 +21,14 @@ compile_error!(
 
 mod builder;
 mod client;
+mod error;
 mod reqwest_client;
 mod response_body;
 mod tls;
 
-pub use builder::{HttpClientBuildError, HttpClientBuilder, HttpClientSettings, HttpProxySetting};
+pub use builder::{HttpClientBuilder, HttpClientSettings, HttpProxySetting};
 pub use client::{HttpClient, HttpObservation, HttpObserver, HttpOutcome, HttpRequestBuilder};
+pub use error::{HttpClientBuildError, HttpTransportError, HttpTransportKind};
 pub use reqwest_client::{BufferedHttpError, execute_reqwest_buffered_limited};
 pub use response_body::{ResponseBodyError, read_reqwest_body_limited};
 pub use tls::require_tls;

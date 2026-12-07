@@ -1,24 +1,20 @@
-use super::{ResponseBodyError, read_reqwest_body_limited};
+use super::{HttpTransportError, ResponseBodyError, read_reqwest_body_limited};
 
 /// Errors produced while adapting a buffered `http` request to reqwest.
 #[derive(Debug, thiserror::Error)]
 pub enum BufferedHttpError {
-    /// The request could not be converted or sent.
+    /// The request could not be converted or sent; [`HttpTransportError::kind`] says how.
     #[error("outbound HTTP transport failed")]
-    Transport(#[source] reqwest::Error),
+    Transport(#[source] HttpTransportError),
     /// The declared or observed response body is longer than the configured limit.
     #[error("outbound HTTP response body exceeds {limit} bytes")]
     ResponseTooLarge {
         /// The limit in bytes.
         limit: usize,
     },
-    /// The response stream failed before the end of the body. The source is reqwest's error with
-    /// the request URL removed.
+    /// The response stream failed before the end of the body.
     #[error("outbound HTTP response body could not be read")]
-    ResponseBody(#[source] reqwest::Error),
-    /// The buffered response could not be assembled.
-    #[error("outbound HTTP response could not be assembled")]
-    ResponseBuild(#[source] http::Error),
+    ResponseBody(#[source] HttpTransportError),
 }
 
 impl From<ResponseBodyError> for BufferedHttpError {
@@ -37,19 +33,16 @@ impl From<ResponseBodyError> for BufferedHttpError {
 ///
 /// # Errors
 ///
-/// Returns a transport error when the request cannot be converted or sent, a response-body error
-/// when the configured limit is exceeded or streaming fails, or a response-build error when the
-/// buffered response cannot be reconstructed.
+/// Returns a transport error when the request cannot be converted or sent, and a response-body
+/// error when the configured limit is exceeded or streaming fails.
 pub async fn execute_reqwest_buffered_limited(
     client: &super::HttpClient,
     request: http::Request<Vec<u8>>,
     max_response_bytes: usize,
 ) -> Result<http::Response<Vec<u8>>, BufferedHttpError> {
-    let request = reqwest::Request::try_from(request).map_err(BufferedHttpError::Transport)?;
-    let response = client
-        .execute(request)
-        .await
-        .map_err(BufferedHttpError::Transport)?;
+    let transport = |error| BufferedHttpError::Transport(HttpTransportError::new(error));
+    let request = reqwest::Request::try_from(request).map_err(transport)?;
+    let response = client.execute(request).await.map_err(transport)?;
     let status = response.status();
     let version = response.version();
     let headers = response.headers().clone();
@@ -57,11 +50,12 @@ pub async fn execute_reqwest_buffered_limited(
         .await
         .map_err(BufferedHttpError::from)?;
 
-    let mut builder = http::Response::builder().status(status).version(version);
-    for (name, value) in &headers {
-        builder = builder.header(name, value);
-    }
-    builder.body(body).map_err(BufferedHttpError::ResponseBuild)
+    // Assembled from typed parts, so it cannot fail.
+    let mut buffered = http::Response::new(body);
+    *buffered.status_mut() = status;
+    *buffered.version_mut() = version;
+    *buffered.headers_mut() = headers;
+    Ok(buffered)
 }
 
 #[cfg(test)]
@@ -168,7 +162,10 @@ mod tests {
         .expect_err("an interrupted body should fail");
 
         assert!(
-            matches!(error, BufferedHttpError::ResponseBody(_)),
+            matches!(
+                &error,
+                BufferedHttpError::ResponseBody(read) if read.kind() == crate::HttpTransportKind::Exchange
+            ),
             "{error:?}"
         );
         assert_eq!(

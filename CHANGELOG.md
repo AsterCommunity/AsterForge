@@ -49,6 +49,21 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_http`: Forge-owned error types, no reqwest error in the API (breaking,
+  #389)** — `HttpClientBuildError` is an opaque struct (was an enum with
+  `Transport(reqwest::Error)`). `BufferedHttpError::{Transport, ResponseBody}` and
+  `ResponseBodyError::Read` carry the new `HttpTransportError` (was `reqwest::Error`), whose
+  `kind()` is `HttpTransportKind::{Timeout, Connect, Request, Exchange}`, classified from
+  reqwest's flags by the crate's one classifier, which `HttpOutcome` now also comes from
+  (`From<HttpTransportKind>`). `Display` is fixed per kind and `Debug` shows only the kind.
+  reqwest's error, with its URL removed, is the `source()` of both types (`&dyn Error`), so
+  logged chains keep it. `BufferedHttpError::ResponseBuild` is removed: the buffered response is
+  assembled from typed parts and cannot fail. Request and response types stay reqwest's and
+  `http`'s on purpose, and `HttpClient::execute` / `HttpRequestBuilder::send` still return
+  `reqwest::Error`. Migration: map `HttpClientBuildError` as a whole (it is a configuration
+  error) instead of matching `Transport(reqwest_error)`. Branch on `HttpTransportError::kind()`
+  instead of `reqwest::Error::is_timeout()` / `is_connect()`, and drop `ResponseBuild` arms. A
+  caller that walked the source chain for an `io::Error` still can.
 - **Streaming, formula-safe audit CSV export (breaking, #143)** —
   `aster_forge_audit::AuditLogStore::export_csv(filter, order, layout, product)`
   (feature `store`) exports the audit log as CSV in chunks of at most

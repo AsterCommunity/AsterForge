@@ -17,6 +17,20 @@ pub enum HttpOutcome {
     Cancelled,
 }
 
+/// The outcome an observer sees for a failed exchange: the transport error's own kind (the
+/// crate's one classification).
+impl From<crate::HttpTransportKind> for HttpOutcome {
+    fn from(kind: crate::HttpTransportKind) -> Self {
+        match kind {
+            crate::HttpTransportKind::Timeout => Self::Timeout,
+            crate::HttpTransportKind::Connect => Self::Connect,
+            crate::HttpTransportKind::Request | crate::HttpTransportKind::Exchange => {
+                Self::Transport
+            }
+        }
+    }
+}
+
 /// Deliberately excludes URL, headers, credentials and response bodies.
 #[derive(Clone, Debug)]
 pub struct HttpObservation {
@@ -141,13 +155,7 @@ impl HttpClient {
                 guard.observation.outcome = HttpOutcome::Response;
             }
             Err(error) => {
-                guard.observation.outcome = if error.is_timeout() {
-                    HttpOutcome::Timeout
-                } else if error.is_connect() {
-                    HttpOutcome::Connect
-                } else {
-                    HttpOutcome::Transport
-                };
+                guard.observation.outcome = crate::HttpTransportKind::of(error).into();
             }
         }
         result

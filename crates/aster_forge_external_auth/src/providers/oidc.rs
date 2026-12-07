@@ -355,8 +355,7 @@ pub(super) fn transport_problem(error: &aster_forge_http::BufferedHttpError) -> 
             ProviderProblem::InvalidResponse
         }
         aster_forge_http::BufferedHttpError::Transport(_)
-        | aster_forge_http::BufferedHttpError::ResponseBody(_)
-        | aster_forge_http::BufferedHttpError::ResponseBuild(_) => ProviderProblem::Request,
+        | aster_forge_http::BufferedHttpError::ResponseBody(_) => ProviderProblem::Request,
     }
 }
 
