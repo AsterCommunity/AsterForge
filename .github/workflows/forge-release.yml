@@ -1,8 +1,10 @@
 name: Publish Forge release plan
 on:
+  # Only master can carry a merged release PR; pull request completions never publish.
   workflow_run:
     workflows: [Rust CI, Forge Release Checks]
     types: [completed]
+    branches: [master]
   workflow_dispatch:
     inputs:
       revision:
@@ -19,6 +21,13 @@ concurrency:
   queue: max
 jobs:
   gate:
+    # The gate script ignores a completion that is not a successful master run of this
+    # repository; skipping it here frees the shared `forge-release` queue without taking a runner.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'master' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read

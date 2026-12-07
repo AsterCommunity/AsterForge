@@ -1,8 +1,11 @@
 name: Prepare Forge release PR
 on:
+  # Only master's Rust CI can prepare a release: a completion on a pull request branch would only
+  # queue a skipped run in the shared `forge-release` group, ahead of the one that matters.
   workflow_run:
     workflows: [Rust CI]
     types: [completed]
+    branches: [master]
   workflow_dispatch:
 permissions:
   contents: read

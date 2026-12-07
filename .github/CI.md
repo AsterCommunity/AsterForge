@@ -214,6 +214,11 @@ local package version identities, then validates the committed lock using Cargo
 --locked. Missing third-party entries remain failures. These edits exist only
 in the runner checkout.
 The release bot records the corresponding changes in a separate reviewable PR.
+Prepare Forge release PR and Publish Forge release plan share the `forge-release`
+concurrency group and queue in order, so they subscribe only to completions on
+`master` (`workflow_run.branches`), and Publish's gate job is skipped, without a
+runner, unless that completion succeeded. Pull request CI therefore never queues
+release runs ahead of the one a master merge needs.
 Forge Release Checks validates the tool on Linux/macOS/Windows and verifies a
 changed release plan against normalized package archives. Its `release-graph`
 job syncs the pins as Rust CI does, then runs `forge-release check`. That
