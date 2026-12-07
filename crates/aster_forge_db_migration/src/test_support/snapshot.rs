@@ -419,7 +419,8 @@ fn write(
     std::fs::write(path, text).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
 }
 
-#[cfg(test)]
+// The check runs on SQLite, so these cases, the parser's included, need its driver.
+#[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use std::path::Path;
 

@@ -152,6 +152,12 @@ uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-sqli
 Every test that starts a container sits behind the test-only `database-container-tests` and runs in
 the `containers` set (RFC 0002, declared in `Cargo.toml`); a new container target joins that set.
 
+A test that opens SQLite is gated on `sqlite`: `#[cfg(feature = "sqlite")]` on the unit test, or
+`sqlite` in the target's `required-features` (`database-container-tests` includes it, since the
+container suites run their cases on SQLite too). Full Validation's `feature-tests` runs
+`cargo test -p` for each feature configuration on its own, where no other workspace member
+supplies the driver.
+
 Coordination changes also require real PostgreSQL and MySQL concurrency coverage through
 `aster_forge_test`, plus a downstream product migration test through a local patch.
 
