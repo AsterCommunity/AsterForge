@@ -133,7 +133,13 @@ pub(super) async fn offenders_of_both_tables_are_listed_and_nothing_changes(back
     );
     assert_eq!(mysql_catalogs(db).await, catalogs, "no column was altered");
 
-    // The operator renames and corrects the listed rows, then starts again.
+    the_operator_fixes_the_rows_and_starts_again(db).await;
+    database.cleanup().await;
+}
+
+/// The fix of `offenders_of_both_tables_are_listed_and_nothing_changes`: the operator renames
+/// and corrects the listed rows, then starts again, and the run goes through.
+async fn the_operator_fixes_the_rows_and_starts_again(db: &DatabaseConnection) {
     for sql in [
         "UPDATE users SET username = 'alice-smith' WHERE id = 1",
         "UPDATE users SET username = 'bob-3' WHERE id = 2",
@@ -172,7 +178,6 @@ pub(super) async fn offenders_of_both_tables_are_listed_and_nothing_changes(back
             "grace@example.com",
         ]
     );
-    database.cleanup().await;
 }
 
 /// Two pending addresses that differ only in case (on `MySQL`, whose folding unique index never
@@ -332,7 +337,7 @@ pub(super) async fn a_value_too_long_once_canonical_is_refused(backend: Backend)
             ValidationErrorKind::TooLong
         )]
     );
-    assert!(collisions.is_empty());
+    assert!(collisions.is_empty(), "{collisions:?}");
     assert_eq!(
         count(
             db,
