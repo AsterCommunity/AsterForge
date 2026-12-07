@@ -16,8 +16,9 @@ use sea_orm_migration::async_trait::async_trait;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 
-use super::common::{TestDatabase, lock};
+use super::common::{lock, second_connection};
 use super::{TABLE, has_table};
+use aster_forge_test::database::TestDatabase;
 
 /// The legacy table the products' shipped migrations created.
 const LEGACY: &str = "system_config";
@@ -799,18 +800,18 @@ async fn concurrent_starts(
     assert_eq!(history(first, "seaql_migrations").await, names::<Gated>());
 }
 
-/// Every adoption scenario on `database`, then two starters at once on two connections.
-pub(super) async fn adoption(database: &TestDatabase) {
-    let db = &database.db;
+/// Every adoption scenario on `db`, then two starters at once on two more connections to
+/// `database`.
+pub(super) async fn adoption(database: &TestDatabase, db: &DatabaseConnection) {
     fresh_install(db).await;
     upgrade_then_rerun(db).await;
     precheck_failures_change_nothing(db).await;
     import_outcomes(db).await;
     byte_duplicate_keys_are_refused(db).await;
     nocase_legacy_keys_import_as_distinct_rows(db).await;
-    let second = database.second_connection().await;
-    let impatient = database.second_connection().await;
-    if database.backend() == DatabaseBackend::Sqlite {
+    let second = second_connection(database).await;
+    let impatient = second_connection(database).await;
+    if db.get_database_backend() == DatabaseBackend::Sqlite {
         impatient
             .execute_sql("PRAGMA busy_timeout = 50")
             .await

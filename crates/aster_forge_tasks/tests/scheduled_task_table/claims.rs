@@ -6,8 +6,9 @@ use super::*;
 /// checked on both sides. Microsecond `now` values exercise the backends' timestamp precision in
 /// the claim-timestamp predicate.
 pub(super) async fn the_store_round_trip(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = store_on(&database).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = store_on(&db).await;
     let now = at(0, 123_456);
     store
         .at(now)
@@ -26,9 +27,7 @@ pub(super) async fn the_store_round_trip(backend: Backend) {
     let task_id = KEY.id();
     assert_eq!(task_id, "com.astercosm.forge.test:cleanup");
     assert_eq!(
-        column(&database.db, &task_id, "display_name")
-            .await
-            .as_deref(),
+        column(&db, &task_id, "display_name").await.as_deref(),
         Some("Cleanup v2")
     );
 
@@ -94,6 +93,7 @@ pub(super) async fn the_store_round_trip(backend: Backend) {
     );
 
     complete_only_the_current_claim(&store, &claim, taken, now).await;
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -200,8 +200,9 @@ async fn complete_only_the_current_claim(
 /// The claim expiry is the exact takeover boundary: one microsecond before it the claim blocks,
 /// at it another runtime takes over.
 pub(super) async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = store_on(&database).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = store_on(&db).await;
     let now = at(0, 250_000);
     store
         .at(now)
@@ -231,14 +232,16 @@ pub(super) async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend
         .expect("claim")
         .expect("expired claim is reclaimable");
     assert_eq!(taken.owner_id, owner("runtime-b"));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// The longest key fills the id column exactly on every backend, and keys whose parts differ
 /// only in where a segment ends are distinct rows: the id is unambiguous.
 pub(super) async fn catalog_limits_and_distinct_keys(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = store_on(&database).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = store_on(&db).await;
     let mut namespace = String::from("com.");
     while namespace.len() + 61 < REVERSE_DNS_MAX_LEN {
         namespace.push_str(&"n".repeat(60));
@@ -269,15 +272,11 @@ pub(super) async fn catalog_limits_and_distinct_keys(backend: Backend) {
             .await
             .expect("ensure task");
         assert_eq!(
-            column(&database.db, &key.id(), "namespace")
-                .await
-                .as_deref(),
+            column(&db, &key.id(), "namespace").await.as_deref(),
             Some(key.namespace().as_str())
         );
         assert_eq!(
-            column(&database.db, &key.id(), "task_name")
-                .await
-                .as_deref(),
+            column(&db, &key.id(), "task_name").await.as_deref(),
             Some(key.name().as_str())
         );
         let claim = store
@@ -292,6 +291,7 @@ pub(super) async fn catalog_limits_and_distinct_keys(backend: Backend) {
             .expect("due");
         assert_eq!(&claim.key, key);
     }
-    assert_eq!(count_rows(&database.db, TABLE).await, 4);
+    assert_eq!(count_rows(&db, TABLE).await, 4);
+    db.close().await.expect("close");
     database.cleanup().await;
 }

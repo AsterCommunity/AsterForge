@@ -4,9 +4,9 @@ use super::*;
 
 /// Every field at its limit, microsecond timestamps and extreme ids read back unchanged.
 pub(super) async fn facade_round_trip(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let full = AuditLogCreate {
         idempotency_key: key(&long("full:", 191)),
         user_id: i64::MAX,
@@ -33,7 +33,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
     };
     let mut written = Vec::new();
     for requested in [full.clone(), sparse.clone()] {
-        let entry = create(&store, &database.db, requested.clone())
+        let entry = create(&store, &db, requested.clone())
             .await
             .expect("create")
             .created();
@@ -60,15 +60,16 @@ pub(super) async fn facade_round_trip(backend: Backend) {
         .expect("read")
         .items;
     assert_eq!(read, written, "newest first, field by field");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Counts are over `[start, end)`; action filters with no actions count nothing; distinct users
 /// leave out the system actor `0`; deletion is strictly before the cutoff.
 pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let start = at(10, 0);
     let end = at(20, 0);
     let one_micro = Duration::microseconds(1);
@@ -156,6 +157,7 @@ pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
         5,
         "the row exactly at the cutoff stays"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -163,9 +165,9 @@ pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
 /// cursor continues exactly after the last row, filters combine, and the limit is clamped to
 /// `1..=200`.
 pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let same = at(50, 0);
     let mut fixtures = Vec::new();
     for index in 0..5 {
@@ -227,17 +229,18 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
     assert_eq!(capped.items.len(), 200, "the limit is capped at 200");
     assert_eq!(capped.total, 211);
     assert!(capped.has_more());
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Invalid requests insert nothing, even inside a batch; an empty batch is accepted.
 pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let error = create(
         &store,
-        &database.db,
+        &db,
         AuditLogCreate {
             action: String::new(),
             ..request("x", product_time())
@@ -278,7 +281,8 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
         ),
         "{error:?}"
     );
-    assert_eq!(count_rows(&database.db, TABLE).await, 0);
+    assert_eq!(count_rows(&db, TABLE).await, 0);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -286,10 +290,10 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
 /// transaction itself or lent through a `TransactionRef` (as `aster_forge_auth`'s witness lends
 /// it).
 pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
-    let txn = transaction::begin(&database.db).await.expect("begin");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let txn = transaction::begin(&db).await.expect("begin");
     store
         .create_in(&txn, request("rolled_back", product_time()))
         .await
@@ -303,9 +307,9 @@ pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
         .await
         .expect("write many");
     transaction::rollback(txn).await.expect("rollback");
-    assert_eq!(count_rows(&database.db, TABLE).await, 0);
+    assert_eq!(count_rows(&db, TABLE).await, 0);
 
-    let txn = transaction::begin(&database.db).await.expect("begin");
+    let txn = transaction::begin(&db).await.expect("begin");
     let entry = store
         .create_in(&txn, request("committed", product_time()))
         .await
@@ -322,7 +326,8 @@ pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
         .await
         .expect("write many");
     transaction::commit(txn).await.expect("commit");
-    assert_eq!(count_rows(&database.db, TABLE).await, 3);
+    assert_eq!(count_rows(&db, TABLE).await, 3);
     assert_eq!(entry.action, "committed");
+    db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -6,12 +6,11 @@ use super::*;
 /// is stored and read back whole, one byte more is `InvalidEntry` before any write. `MySQL` runs
 /// in strict mode, so an oversized value could not be truncated silently either.
 pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
-    if database.backend() == DatabaseBackend::MySql {
-        let mode: String = database
-            .db
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    if db.get_database_backend() == DatabaseBackend::MySql {
+        let mode: String = db
             .query_one_raw(Statement::from_string(
                 DatabaseBackend::MySql,
                 "SELECT @@SESSION.sql_mode",
@@ -24,7 +23,7 @@ pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
     }
     let at_limit = create(
         &store,
-        &database.db,
+        &db,
         AuditLogCreate {
             details: Some("d".repeat(65_535)),
             ..request("details.limit", product_time())
@@ -42,7 +41,7 @@ pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
 
     let error = create(
         &store,
-        &database.db,
+        &db,
         AuditLogCreate {
             details: Some("d".repeat(65_536)),
             ..request("details.over", product_time())
@@ -61,7 +60,8 @@ pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
         ),
         "{error:?}"
     );
-    assert_eq!(count_rows(&database.db, TABLE).await, 1, "nothing written");
+    assert_eq!(count_rows(&db, TABLE).await, 1, "nothing written");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -72,9 +72,9 @@ type StringField = (AuditLogField, fn(&mut AuditLogCreate, String));
 /// on every backend (`PostgreSQL` cannot store it, so all three refuse it the same way), alone or
 /// inside a batch, and nothing is written.
 pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let fields: [StringField; 6] = [
         (AuditLogField::Action, |r, v| r.action = v),
         (AuditLogField::EntityType, |r, v| r.entity_type = v),
@@ -87,7 +87,7 @@ pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Bac
         for value in ["\0ab", "a\0b", "ab\0"] {
             let mut record = request("nul", product_time());
             set(&mut record, value.to_owned());
-            let error = create(&store, &database.db, record.clone())
+            let error = create(&store, &db, record.clone())
                 .await
                 .map(AuditLogCreateOutcome::into_entry)
                 .expect_err("a NUL is refused");
@@ -114,20 +114,21 @@ pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Bac
             );
         }
     }
-    assert_eq!(count_rows(&database.db, TABLE).await, 0, "nothing written");
+    assert_eq!(count_rows(&db, TABLE).await, 0, "nothing written");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// `created_at` at both ends of the range every backend stores round-trips exactly; one
 /// microsecond outside either end is `InvalidEntry { CreatedAt, OutOfRange }` and nothing is written.
 pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let min = utc("1000-01-01T00:00:00Z");
     let max = utc("9999-12-31T23:59:59.999999Z");
     for created_at in [min, max] {
-        let entry = create(&store, &database.db, request("range.edge", created_at))
+        let entry = create(&store, &db, request("range.edge", created_at))
             .await
             .expect("an edge of the range is stored")
             .created();
@@ -142,7 +143,7 @@ pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
 
     let one = Duration::microseconds(1);
     for created_at in [min - one, max + one] {
-        let error = create(&store, &database.db, request("range.out", created_at))
+        let error = create(&store, &db, request("range.out", created_at))
             .await
             .map(AuditLogCreateOutcome::into_entry)
             .expect_err("outside the range");
@@ -158,10 +159,11 @@ pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
         );
     }
     assert_eq!(
-        count_rows(&database.db, TABLE).await,
+        count_rows(&db, TABLE).await,
         2,
         "nothing outside was written"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -170,9 +172,9 @@ pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
 /// before 1970 and 2000 (where `PostgreSQL`'s wire format counts from) and at both ends of the
 /// range. `create_many` stores the same truncated values.
 pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let sub_micro = Duration::nanoseconds(999);
     let cases = [
         (at(0, 1) + sub_micro, at(0, 1)),
@@ -195,7 +197,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
     ];
     let mut returned = Vec::new();
     for (created_at, stored) in cases {
-        let entry = create(&store, &database.db, request("returned", created_at))
+        let entry = create(&store, &db, request("returned", created_at))
             .await
             .expect("create")
             .created();
@@ -205,7 +207,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
         );
         returned.push(entry);
     }
-    let txn = transaction::begin(&database.db).await.expect("begin");
+    let txn = transaction::begin(&db).await.expect("begin");
     let in_txn = store
         .create_in(&txn, request("returned", at(5, 7) + sub_micro))
         .await
@@ -216,7 +218,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
     returned.push(in_txn);
 
     // A fresh read, on a connection the creates never used.
-    let reader = database.second_connection().await;
+    let reader = second_connection(&database).await;
     let fresh_store = AuditLogStore::connect(
         &SchemaPreflight::new(&reader)
             .require::<AuditLogStore>()
@@ -250,6 +252,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
         .collect();
     assert_eq!(many, [at(9, 3), utc("1969-12-31T23:59:59Z")]);
     reader.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -260,17 +263,15 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
 pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) {
     use aster_forge_db::interleave::Scenario;
 
-    let database = TestDatabase::new(backend).await;
-    if backend_is_sqlite(&database.db) {
+    let database = backend.database().await;
+    let db = database.connect().await;
+    if backend_is_sqlite(&db) {
         // A WAL reader keeps its snapshot while another connection commits.
-        database
-            .db
-            .execute_sql("PRAGMA journal_mode=WAL")
+        db.execute_sql("PRAGMA journal_mode=WAL")
             .await
             .expect("wal");
     }
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let seeded: Vec<AuditLogCreate> = (0..3).map(|i| request("snap", at(i, 0))).collect();
     store.create_many(seeded).await.expect("seed");
 
@@ -282,7 +283,7 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
     });
     let paused = after_count.reached().await.expect("paused after the count");
 
-    let writer = database.second_connection().await;
+    let writer = second_connection(&database).await;
     let second = AuditLogStore::connect(
         &SchemaPreflight::new(&writer)
             .require::<AuditLogStore>()
@@ -320,6 +321,7 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
     assert_eq!(after.items[0].id, concurrent.id);
     assert!(after.has_more());
     writer.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -330,9 +332,9 @@ fn backend_is_sqlite(db: &DatabaseConnection) -> bool {
 /// A failed insert keeps the driver's classification: on `PostgreSQL` a row written with an
 /// explicit id leaves the identity sequence behind, so the next create collides on the key.
 pub(super) async fn driver_errors_keep_their_classification(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
-    let store = AuditLogStore::connect(&migrate_audit(db).await.expect("migrate")).expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     db.execute_sql(&format!(
         "INSERT INTO {TABLE} (id, idempotency_key, request_digest, user_id, action, entity_type, \
          created_at) VALUES (1, 'explicit:1', {digest}, 0, 'explicit', 'test', \
@@ -341,8 +343,8 @@ pub(super) async fn driver_errors_keep_their_classification(backend: Backend) {
     ))
     .await
     .expect("explicit id");
-    let result = create(&store, &database.db, request("next", product_time())).await;
-    if backend_is_postgres(db) {
+    let result = create(&store, &db, request("next", product_time())).await;
+    if backend_is_postgres(&db) {
         let error = result.expect_err("the sequence still hands out 1");
         let AuditLogStoreError::Database(error) = error else {
             panic!("expected a database error, got {error:?}");
@@ -354,5 +356,6 @@ pub(super) async fn driver_errors_keep_their_classification(backend: Backend) {
     } else {
         assert_eq!(result.expect("next id").created().id, 2);
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }

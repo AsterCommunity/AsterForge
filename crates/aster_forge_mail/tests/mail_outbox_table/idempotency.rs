@@ -5,16 +5,17 @@ use super::*;
 /// A retry with the same key and request returns the stored row and writes nothing, whatever
 /// happened to the row since: still pending, claimed, or sent with its payload cleared.
 pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("password_reset:42"),
         next_attempt_at: at(10, 5) + Duration::nanoseconds(300),
         ..request("retry@example.com", at(0, 0))
     };
-    let created = enqueue(&store, &database.db, first.clone())
+    let created = enqueue(&store, &db, first.clone())
         .await
         .expect("create")
         .created();
@@ -25,12 +26,10 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
         ..first.clone()
     };
     assert_eq!(
-        enqueue(&store, &database.db, retry.clone())
-            .await
-            .expect("retry"),
+        enqueue(&store, &db, retry.clone()).await.expect("retry"),
         MailOutboxCreateOutcome::AlreadyPresent(created.clone())
     );
-    assert_eq!(count_rows(&database.db, TABLE).await, 1);
+    assert_eq!(count_rows(&db, TABLE).await, 1);
 
     // Deliver it: the row is sent and its payload cleared; the retry still matches.
     let stats = at_time(&store, &clock, at(20, 0))
@@ -44,7 +43,7 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
         .await
         .expect("dispatch");
     assert_eq!(stats.sent, 1);
-    let MailOutboxCreateOutcome::AlreadyPresent(sent) = enqueue(&store, &database.db, retry)
+    let MailOutboxCreateOutcome::AlreadyPresent(sent) = enqueue(&store, &db, retry)
         .await
         .expect("retry after the send")
     else {
@@ -53,25 +52,25 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
     assert_eq!(sent.id, created.id);
     assert_eq!(sent.status, MailOutboxStatus::Sent);
     assert_eq!(sent.payload_json, StoredMailPayload::cleared());
-    assert_eq!(sent, fresh_entry(&database.db, created.id).await);
-    assert_eq!(count_rows(&database.db, TABLE).await, 1);
+    assert_eq!(sent, fresh_entry(&db, created.id).await);
+    assert_eq!(count_rows(&db, TABLE).await, 1);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A different content under a taken key is refused, field by field, and the stored row is
 /// unchanged.
 pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db).await.expect("migrate"),
-        instance(),
-    )
-    .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store =
+        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+            .expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("verify:7"),
         ..request("first@example.com", at(0, 0))
     };
-    let created = enqueue(&store, &database.db, first.clone())
+    let created = enqueue(&store, &db, first.clone())
         .await
         .expect("create")
         .created();
@@ -93,7 +92,7 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
             ..first.clone()
         },
     ] {
-        let error = enqueue(&store, &database.db, different)
+        let error = enqueue(&store, &db, different)
             .await
             .expect_err("a conflict");
         assert!(
@@ -105,8 +104,9 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
             "the mail outbox idempotency key is already used by a different request"
         );
     }
-    assert_eq!(count_rows(&database.db, TABLE).await, 1);
-    assert_eq!(fresh_entry(&database.db, created.id).await, created);
+    assert_eq!(count_rows(&db, TABLE).await, 1);
+    assert_eq!(fresh_entry(&db, created.id).await, created);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -114,18 +114,17 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
 /// microsecond or by minutes), is the same mail: `AlreadyPresent` with the stored row, which keeps
 /// the first create's schedule. Only the content is compared, never a time.
 pub(super) async fn a_request_rebuilt_at_another_time_is_already_present(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db).await.expect("migrate"),
-        instance(),
-    )
-    .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store =
+        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+            .expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("verify:rebuilt"),
         next_attempt_at: at(10, 0),
         ..request("rebuilt@example.com", at(0, 0))
     };
-    let created = enqueue(&store, &database.db, first.clone())
+    let created = enqueue(&store, &db, first.clone())
         .await
         .expect("create")
         .created();
@@ -141,33 +140,31 @@ pub(super) async fn a_request_rebuilt_at_another_time_is_already_present(backend
             ..first.clone()
         };
         assert_eq!(
-            enqueue(&store, &database.db, rebuilt)
-                .await
-                .expect("rebuilt retry"),
+            enqueue(&store, &db, rebuilt).await.expect("rebuilt retry"),
             MailOutboxCreateOutcome::AlreadyPresent(created.clone()),
             "a retry at {next_attempt_at} is the same mail"
         );
     }
-    assert_eq!(count_rows(&database.db, TABLE).await, 1);
-    let stored = fresh_entry(&database.db, created.id).await;
+    assert_eq!(count_rows(&db, TABLE).await, 1);
+    let stored = fresh_entry(&db, created.id).await;
     assert_eq!(stored, created);
     assert_eq!(stored.next_attempt_at, at(10, 0));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Keys compare byte for byte on every backend: `Key` and `key` are two rows, even under
 /// `MySQL`, whose default collation would fold them together.
 pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db).await.expect("migrate"),
-        instance(),
-    )
-    .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store =
+        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+            .expect("store");
     for value in ["Key", "key", "KEY"] {
         enqueue(
             &store,
-            &database.db,
+            &db,
             MailOutboxCreate {
                 idempotency_key: key(value),
                 ..request("case@example.com", at(0, 0))
@@ -177,7 +174,8 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
         .expect("create")
         .created();
     }
-    assert_eq!(count_rows(&database.db, TABLE).await, 3);
+    assert_eq!(count_rows(&db, TABLE).await, 3);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -188,12 +186,11 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
 pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend) {
     use aster_forge_db::interleave::{InterleaveError, Scenario};
 
-    let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db).await.expect("migrate"),
-        instance(),
-    )
-    .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store =
+        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+            .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("login_code:session-9"),
         ..request("lost@example.com", at(3, 4))
@@ -202,7 +199,7 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
     let after_insert = scenario
         .arm("mail_outbox_create.after_insert")
         .expect("arm");
-    let txn = std::sync::Arc::new(transaction::begin(&database.db).await.expect("begin"));
+    let txn = std::sync::Arc::new(transaction::begin(&db).await.expect("begin"));
     let (writer, writer_txn, lost) = (store.clone(), txn.clone(), mail.clone());
     let create = scenario.spawn("create", async move {
         writer.create_in(writer_txn.as_ref(), lost).await
@@ -222,15 +219,15 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
         std::sync::Arc::into_inner(txn).expect("the cancelled create released the transaction");
     transaction::commit(txn).await.expect("commit");
 
-    let MailOutboxCreateOutcome::AlreadyPresent(entry) = enqueue(&store, &database.db, mail)
-        .await
-        .expect("the retry")
+    let MailOutboxCreateOutcome::AlreadyPresent(entry) =
+        enqueue(&store, &db, mail).await.expect("the retry")
     else {
         panic!("the retry queued the mail a second time");
     };
-    assert_eq!(count_rows(&database.db, TABLE).await, 1, "exactly one row");
-    assert_eq!(entry, fresh_entry(&database.db, entry.id).await);
+    assert_eq!(count_rows(&db, TABLE).await, 1, "exactly one row");
+    assert_eq!(entry, fresh_entry(&db, entry.id).await);
     assert_eq!(entry.to_address, "lost@example.com");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -240,18 +237,17 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
 /// writer: the other connection could not commit while this transaction reads.)
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db).await.expect("migrate"),
-        instance(),
-    )
-    .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store =
+        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+            .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("snapshot:1"),
         ..request("snapshot@example.com", at(0, 0))
     };
-    let other = database.second_connection().await;
-    let txn = transaction::begin(&database.db).await.expect("begin");
+    let other = second_connection(&database).await;
+    let txn = transaction::begin(&db).await.expect("begin");
     // The first read starts the transaction's snapshot, before the row exists.
     assert_eq!(count_rows(&txn, TABLE).await, 0);
     let created = enqueue(&store, &other, mail.clone())
@@ -262,6 +258,7 @@ pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend)
     transaction::commit(txn).await.expect("commit");
     assert_eq!(outcome, MailOutboxCreateOutcome::AlreadyPresent(created));
     other.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -272,19 +269,18 @@ pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend)
 /// committed row: the ordering is structural there, the outcome the same.
 pub(super) async fn concurrent_creates_of_one_request_queue_one_row(backend: Backend) {
     const WRITERS: usize = 8;
-    let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db).await.expect("migrate"),
-        instance(),
-    )
-    .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store =
+        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+            .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("invite:team-3:user-8"),
         ..request("race@example.com", at(0, 0))
     };
     let mut connections = Vec::new();
     for _ in 0..WRITERS {
-        connections.push(database.second_connection().await);
+        connections.push(second_connection(&database).await);
     }
     let start = std::sync::Arc::new(tokio::sync::Barrier::new(WRITERS));
     let mut writers = Vec::new();
@@ -311,9 +307,10 @@ pub(super) async fn concurrent_creates_of_one_request_queue_one_row(backend: Bac
     assert_eq!(created.len(), 1, "exactly one writer queued the row");
     assert_eq!(present.len(), WRITERS - 1);
     assert!(present.iter().all(|entry| *entry == created[0]));
-    assert_eq!(count_rows(&database.db, TABLE).await, 1);
+    assert_eq!(count_rows(&db, TABLE).await, 1);
     for connection in connections {
         connection.close().await.expect("close");
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -14,8 +14,9 @@ use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db::transaction::with_transaction;
 
-use super::common::{Backend, TestDatabase};
+use super::common::{Backend, second_connection};
 use super::{COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, migrated, upsert};
+use sea_orm::DatabaseConnection;
 
 /// Row-lock interleavings, run on `PostgreSQL` and `MySQL` only. `SQLite` has no row locks:
 /// Forge's write transactions begin `IMMEDIATE`, so an operation holds the database writer lock
@@ -49,7 +50,7 @@ fn promoting_config() -> SystemConfigStoreConfig {
 /// decided on its older read. Returns the operation's and the concurrent write's results, both
 /// finished.
 async fn interleave<A, AF, B, BF>(
-    database: &TestDatabase,
+    db: &DatabaseConnection,
     contender: &sea_orm::DatabaseConnection,
     point: &'static str,
     operation: A,
@@ -74,7 +75,7 @@ where
     let paused = after_lock.reached().await.expect("the operation locked");
     let mut concurrent = tokio::spawn(concurrent());
     wait_for_lock_waiter(
-        &database.db,
+        db,
         &[session],
         &mut concurrent,
         "the concurrent write did not wait for the locked row",
@@ -94,21 +95,22 @@ where
 /// stays sensitive. Before the fix the concurrent upsert committed first and the first upsert,
 /// on its older read, passed the add-only check and overwrote the value.
 async fn an_upsert_decides_on_the_locked_row(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     store
         .upsert(upsert(LOCKED_KEY, "plain"))
         .await
         .expect("row");
-    let second = database.second_connection().await;
+    let second = second_connection(&database).await;
     let (first, other) = (store.clone(), store.clone());
-    let db = database.db.clone();
+    let operation_db = db.clone();
     let (cleared, sensitive) = interleave(
-        &database,
+        &db,
         &second.clone(),
         "system_config_upsert.after_lock",
         move || async move {
-            with_transaction(&db, async |txn| {
+            with_transaction(&operation_db, async |txn| {
                 first
                     .upsert_in(
                         txn,
@@ -145,6 +147,7 @@ async fn an_upsert_decides_on_the_locked_row(backend: Backend) {
     assert!(sensitive.expect("the second upsert follows").is_sensitive);
     let row = store.find(LOCKED_KEY).await.expect("find").expect("row");
     assert_eq!((row.value.as_str(), row.is_sensitive), ("secret", true));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -152,13 +155,14 @@ async fn an_upsert_decides_on_the_locked_row(backend: Backend) {
 /// system row waits, and then seeds the system default. Before the fix the seeding committed
 /// first and the delete removed the now-system row by id.
 async fn a_delete_decides_on_the_locked_row(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     store
         .upsert(upsert(LOCKED_KEY, "custom"))
         .await
         .expect("row");
-    let seeding_db = database.second_connection().await;
+    let seeding_db = second_connection(&database).await;
     let seeding = SystemConfigStore::connect_with(
         &SchemaPreflight::new(&seeding_db)
             .require::<SystemConfigStore>()
@@ -169,13 +173,13 @@ async fn a_delete_decides_on_the_locked_row(backend: Backend) {
     )
     .expect("store");
     let custom_store = store.clone();
-    let db = database.db.clone();
+    let operation_db = db.clone();
     let (deleted, seeded) = interleave(
-        &database,
+        &db,
         &seeding_db,
         "system_config_delete.after_lock",
         move || async move {
-            with_transaction(&db, async |txn| {
+            with_transaction(&operation_db, async |txn| {
                 custom_store.delete_custom_in(txn, LOCKED_KEY).await
             })
             .await
@@ -196,6 +200,7 @@ async fn a_delete_decides_on_the_locked_row(backend: Backend) {
         (row.source, row.value.as_str()),
         (ConfigSource::System, "4")
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -203,18 +208,19 @@ async fn a_delete_decides_on_the_locked_row(backend: Backend) {
 /// the fix the upsert committed first and the rewrite wrote the rewritten older value over it,
 /// keeping the upsert's `updated_at` and `updated_by`.
 async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     store.upsert(upsert(LOCKED_KEY, "old")).await.expect("row");
-    let second = database.second_connection().await;
+    let second = second_connection(&database).await;
     let (rewriter, writer) = (store.clone(), store.clone());
-    let db = database.db.clone();
+    let operation_db = db.clone();
     let (rewritten, written) = interleave(
-        &database,
+        &db,
         &second.clone(),
         "system_config_rewrite.after_lock",
         move || async move {
-            with_transaction(&db, async |txn| {
+            with_transaction(&operation_db, async |txn| {
                 rewriter
                     .rewrite_value_in(txn, LOCKED_KEY, |value| Some(value.to_uppercase()))
                     .await
@@ -241,5 +247,6 @@ async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
     written.expect("the upsert follows");
     let row = store.find(LOCKED_KEY).await.expect("find").expect("row");
     assert_eq!((row.value.as_str(), row.updated_by), ("new", Some(7)));
+    db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -38,24 +38,25 @@ impl FirstOutcome {
 /// (`a_taken_over_claim_cannot_overwrite_the_takeover` runs the same takeover within one
 /// instance, where `claimed_by` cannot tell the claims apart).
 pub(super) async fn a_takeover_records_the_new_claimant(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let claimed = instant();
     let takeover_at = claimed + takeover_window();
     let (first_id, second_id) = (&instance(), &instance());
     let first_store = MailOutboxStore::connect_with(
-        &ready_at(&database.db, &ManualClock::new(claimed)).await,
+        &ready_at(&db, &ManualClock::new(claimed)).await,
         first_id.clone(),
     )
     .expect("store");
     let second_store = MailOutboxStore::connect_with(
-        &ready_at(&database.db, &ManualClock::new(takeover_at)).await,
+        &ready_at(&db, &ManualClock::new(takeover_at)).await,
         second_id.clone(),
     )
     .expect("store");
-    let db = &database.db;
+    let db_ref = &db;
     let row = enqueue(
         &first_store,
-        &database.db,
+        &db,
         request("claimant@example.com", claimed - Duration::seconds(1)),
     )
     .await
@@ -73,7 +74,7 @@ pub(super) async fn a_takeover_records_the_new_claimant(backend: Backend) {
                     let delivered = delivery.row();
                     assert_eq!(delivered.claimed_by.as_ref(), Some(first_id));
                     assert_eq!(
-                        fresh_entry(db, delivered.id).await.claimed_by,
+                        fresh_entry(db_ref, delivered.id).await.claimed_by,
                         Some(first_id.clone())
                     );
                     first_delivering.notify_one();
@@ -96,7 +97,7 @@ pub(super) async fn a_takeover_records_the_new_claimant(backend: Backend) {
                     let taken = delivery.row();
                     assert_eq!(taken.claimed_by.as_ref(), Some(second_id));
                     assert_eq!(
-                        fresh_entry(db, taken.id).await.claimed_by,
+                        fresh_entry(db_ref, taken.id).await.claimed_by,
                         Some(second_id.clone()),
                         "the takeover overwrote the claimant"
                     );
@@ -123,13 +124,14 @@ pub(super) async fn a_takeover_records_the_new_claimant(backend: Backend) {
     );
     assert_eq!((first_stats.claimed, first_stats.claims_lost), (1, 1));
     assert_eq!((takeover_stats.claimed, takeover_stats.sent), (1, 1));
-    let sent = fresh_entry(&database.db, row.id).await;
+    let sent = fresh_entry(&db, row.id).await;
     assert_eq!(sent.status, MailOutboxStatus::Sent);
     assert_eq!(
         sent.claimed_by,
         Some(second_id.clone()),
         "the sent mark keeps the claimant"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -141,14 +143,15 @@ pub(super) async fn a_taken_over_claim_cannot_overwrite_the_takeover(
     backend: Backend,
     outcome: FirstOutcome,
 ) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let claimed = instant();
     let takeover_at = claimed + takeover_window();
-    let (store, _clock) = dispatcher(&database.db, claimed).await;
-    let (taker, _taker_clock) = dispatcher(&database.db, takeover_at).await;
+    let (store, _clock) = dispatcher(&db, claimed).await;
+    let (taker, _taker_clock) = dispatcher(&db, takeover_at).await;
     let row = enqueue(
         &store,
-        &database.db,
+        &db,
         request("contended@example.com", claimed - Duration::seconds(1)),
     )
     .await
@@ -173,7 +176,7 @@ pub(super) async fn a_taken_over_claim_cannot_overwrite_the_takeover(
             .await
             .expect("first dispatch");
         // The takeover is still delivering: the row must still be its claim.
-        let row_now = stored_row(&database, row.id).await;
+        let row_now = stored_row(&db, row.id).await;
         release_takeover.notify_one();
         (stats, row_now)
     };
@@ -228,7 +231,7 @@ pub(super) async fn a_taken_over_claim_cannot_overwrite_the_takeover(
         "{outcome:?}: the takeover's outcome stands"
     );
     assert_eq!(
-        stored_row(&database, row.id).await,
+        stored_row(&db, row.id).await,
         StoredRow {
             status: "sent".to_owned(),
             attempt_count: 0,
@@ -237,6 +240,7 @@ pub(super) async fn a_taken_over_claim_cannot_overwrite_the_takeover(
         },
         "{outcome:?}"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -245,17 +249,18 @@ pub(super) async fn a_taken_over_claim_cannot_overwrite_the_takeover(
 /// one's stale listing. Every delivery sees the row as claimed, so this row is delivered exactly
 /// `max_attempts` times.
 pub(super) async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let first_at = instant();
-    let (store, clock) = dispatcher(&database.db, first_at).await;
+    let (store, clock) = dispatcher(&db, first_at).await;
     let created = first_at - Duration::seconds(10);
-    enqueue(&store, &database.db, request("first@example.com", created))
+    enqueue(&store, &db, request("first@example.com", created))
         .await
         .expect("row")
         .created();
     let contended = enqueue(
         &store,
-        &database.db,
+        &db,
         MailOutboxCreate {
             now: created + TICK,
             ..request("contended@example.com", created)
@@ -269,7 +274,7 @@ pub(super) async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: 
     // The second dispatcher's retry is due exactly at the first one's clock.
     let second_at = first_at - Duration::seconds(policy.retry_delay_secs(1));
     let deliveries = std::sync::Mutex::new(Vec::new());
-    let (second_store, _second_clock) = dispatcher(&database.db, second_at).await;
+    let (second_store, _second_clock) = dispatcher(&db, second_at).await;
 
     // Delivers at `now`: records the attempt count and claim, and fails the contended row.
     let (deliveries_ref, contended_id) = (&deliveries, contended.id);
@@ -337,7 +342,7 @@ pub(super) async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: 
         [0, 1],
         "exactly max_attempts deliveries, each with the stored attempt count"
     );
-    let failed = stored_row(&database, contended.id).await;
+    let failed = stored_row(&db, contended.id).await;
     assert_eq!(
         (failed.status.as_str(), failed.attempt_count),
         ("failed", 2)
@@ -346,5 +351,6 @@ pub(super) async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: 
         claimed_at(&store, &clock, first_at + Duration::days(1)).await,
         0
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }

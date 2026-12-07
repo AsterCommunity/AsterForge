@@ -6,9 +6,9 @@ use super::*;
 /// overlapping stored entries creates only the missing ones; a key repeated inside a batch with
 /// the same content is one entry, stored with the first request's timestamp.
 pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let requests: Vec<AuditLogCreate> = (0..3)
         .map(|index| AuditLogCreate {
             idempotency_key: key(&format!("export:{index}")),
@@ -36,7 +36,7 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
         "the retry created nothing and changed nothing"
     );
 
-    let txn = transaction::begin(&database.db).await.expect("begin");
+    let txn = transaction::begin(&db).await.expect("begin");
     let outcome = store
         .create_many_in(&txn, rebuilt.clone())
         .await
@@ -72,6 +72,7 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
         at(3, 0),
         "the first request of the key"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -81,14 +82,14 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
 /// product rolls back; a key repeated inside the batch is refused before any write, so the
 /// product's own entry may still commit.
 pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let stored = AuditLogCreate {
         idempotency_key: key("payment.refund:1"),
         ..request("payment.refund", at(0, 0))
     };
-    let first = create(&store, &database.db, stored.clone())
+    let first = create(&store, &db, stored.clone())
         .await
         .expect("create")
         .created();
@@ -133,7 +134,7 @@ pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
         assert_eq!(stored_entries(&store).await, expected, "batch {index}");
 
         // In a product transaction, lent as a `TransactionRef` (no savepoint possible).
-        let txn = transaction::begin(&database.db).await.expect("begin");
+        let txn = transaction::begin(&db).await.expect("begin");
         let product = store
             .create_in(&txn, request("product.write", at(5, 0)))
             .await
@@ -166,6 +167,7 @@ pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
             "batch {index}: nothing of the batch committed"
         );
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -189,28 +191,29 @@ fn above_every_bind_limit(prefix: &str) -> Vec<AuditLogCreate> {
 /// connection (in chunks) and in a product transaction, and a replay of it
 /// creates nothing new.
 pub(super) async fn a_batch_above_the_bind_parameter_limit_is_stored(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let requests = above_every_bind_limit("replay");
     let outcome = store
         .create_many(requests.clone())
         .await
         .expect("a large batch");
     assert_eq!(batch_entries(outcome), 6_000);
-    assert_eq!(count_rows(&database.db, TABLE).await, 6_000);
+    assert_eq!(count_rows(&db, TABLE).await, 6_000);
     let outcome = store.create_many(requests).await.expect("the replay");
     assert_eq!(batch_entries(outcome), 6_000);
-    assert_eq!(count_rows(&database.db, TABLE).await, 6_000, "nothing new");
+    assert_eq!(count_rows(&db, TABLE).await, 6_000, "nothing new");
 
-    let txn = transaction::begin(&database.db).await.expect("begin");
+    let txn = transaction::begin(&db).await.expect("begin");
     let outcome = store
         .create_many_in(&txn, above_every_bind_limit("in-transaction"))
         .await
         .expect("a large batch in a transaction");
     assert_eq!(batch_entries(outcome), 6_000);
     transaction::commit(txn).await.expect("commit");
-    assert_eq!(count_rows(&database.db, TABLE).await, 12_000);
+    assert_eq!(count_rows(&db, TABLE).await, 12_000);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -218,14 +221,14 @@ pub(super) async fn a_batch_above_the_bind_parameter_limit_is_stored(backend: Ba
 /// names exactly the requests left unconfirmed, a suffix of the batch here, and writing them
 /// again (without the conflicting one) completes it.
 pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let requests = above_every_bind_limit("progress");
     let last = requests.last().expect("a request").clone();
     create(
         &store,
-        &database.db,
+        &db,
         AuditLogCreate {
             details: Some("a different entry".to_owned()),
             ..last.clone()
@@ -251,7 +254,7 @@ pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) 
         "the unconfirmed requests are the failed chunk and everything after it"
     );
     assert_eq!(
-        count_rows(&database.db, TABLE).await,
+        count_rows(&db, TABLE).await,
         <i64 as TryFrom<usize>>::try_from(confirmed + 1).expect("small"),
         "the confirmed chunks and the conflicting row, nothing of the failed chunk"
     );
@@ -260,7 +263,8 @@ pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) 
         .filter(|request| request.idempotency_key != last.idempotency_key)
         .collect();
     store.create_many(retry).await.expect("the rest");
-    assert_eq!(count_rows(&database.db, TABLE).await, 6_000);
+    assert_eq!(count_rows(&db, TABLE).await, 6_000);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -270,8 +274,9 @@ pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) 
 /// retry of the batch is safe, which is what the writers here do.
 pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
     const WRITERS: usize = 4;
-    let database = TestDatabase::new(backend).await;
-    migrate_audit(&database.db).await.expect("migrate");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    migrate_audit(&db).await.expect("migrate");
     let requests: Vec<AuditLogCreate> = (0..5)
         .map(|index| AuditLogCreate {
             idempotency_key: key(&format!("import:{index}")),
@@ -280,7 +285,7 @@ pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
         .collect();
     let mut connections = Vec::new();
     for _ in 0..WRITERS {
-        let connection = database.second_connection().await;
+        let connection = second_connection(&database).await;
         let store = AuditLogStore::connect(
             &SchemaPreflight::new(&connection)
                 .require::<AuditLogStore>()
@@ -320,10 +325,11 @@ pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
         let outcome = writer.await.expect("writer task").expect("batch");
         assert_eq!(batch_entries(outcome), 5);
     }
-    assert_eq!(count_rows(&database.db, TABLE).await, 5);
+    assert_eq!(count_rows(&db, TABLE).await, 5);
     for (connection, _) in connections {
         connection.close().await.expect("close");
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -334,9 +340,9 @@ pub(super) async fn a_stored_batch_logs_entries_and_already_present(backend: Bac
     use aster_forge_logging::Level;
     use aster_forge_logging::test_support::CapturedLogs;
 
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let requests: Vec<AuditLogCreate> = (0..3)
         .map(|index| AuditLogCreate {
             idempotency_key: key(&format!("logged:{index}")),
@@ -361,10 +367,11 @@ pub(super) async fn a_stored_batch_logs_entries_and_already_present(backend: Bac
     assert_eq!(stored.len(), 1, "{}", logs.text());
     assert_eq!(stored[0].level, Level::Debug);
     assert_eq!(stored[0].field("entries"), Some("4"));
-    let expected = (database.db.get_database_backend() != DatabaseBackend::MySql).then_some("3");
+    let expected = (db.get_database_backend() != DatabaseBackend::MySql).then_some("3");
     assert_eq!(stored[0].field("already_present"), expected, "{backend:?}");
     let text = logs.text();
     assert!(!text.contains("logged:"), "{text}");
     assert!(!text.contains("logged-action"), "{text}");
+    db.close().await.expect("close");
     database.cleanup().await;
 }

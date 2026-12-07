@@ -36,7 +36,7 @@ use aster_forge_tasks::{
 use aster_forge_utils::reverse_dns::{REVERSE_DNS_MAX_LEN, ReverseDns};
 use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, Utc};
-use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_tasks};
+use common::{Backend, NoProduct, at, lock, migrate_tasks, recorded_connection, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 
@@ -144,8 +144,8 @@ async fn column(db: &DatabaseConnection, task_id: &str, name: &str) -> Option<St
     .expect("text")
 }
 
-async fn store_on(database: &TestDatabase) -> Tasks {
-    Tasks::connect(&migrate_tasks(&database.db).await.expect("migrate"))
+async fn store_on(db: &DatabaseConnection) -> Tasks {
+    Tasks::connect(&migrate_tasks(db).await.expect("migrate"))
 }
 
 // --- Startup contract -------------------------------------------------------------------------
@@ -204,16 +204,20 @@ fn the_store_and_the_set_share_the_domain() {
 /// (`schema/<backend>/aster_forge_scheduled_tasks.sql`, #169): it matches what the set creates,
 /// and released entries never change. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = TestDatabase::new(backend).await;
-    let released = TestDatabase::new(backend).await;
+    let current = backend.database().await;
+    let current_db = current.connect().await;
+    let released = backend.database().await;
+    let released_db = released.connect().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
-        &current.db,
-        &released.db,
+        &current_db,
+        &released_db,
         [migrations()],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
     .await;
+    current_db.close().await.expect("close");
     current.cleanup().await;
+    released_db.close().await.expect("close");
     released.cleanup().await;
 }
 

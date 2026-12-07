@@ -5,8 +5,9 @@ use super::*;
 /// The set creates both auth tables, the store connects, and a rerun changes nothing. Without the
 /// set the store refuses to connect, naming its table and the domain, and nothing is created.
 pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let ready = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
     let error = CooldownStore::connect_with(&ready, key()).expect_err("not extended");
@@ -18,9 +19,9 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
             .contains("extend `com.astercosm.forge.auth`'s migrations"),
         "{error}"
     );
-    assert!(!has_table(&database.db, TABLE).await);
+    assert!(!has_table(&db, TABLE).await);
 
-    let ready = migrate(&database.db).await.expect("migrate");
+    let ready = migrate(&db).await.expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -37,16 +38,17 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
-        start(&database.db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
-    let rerun = migrate(&database.db).await.expect("rerun");
+    let rerun = migrate(&db).await.expect("rerun");
     let store = CooldownStore::connect_with(&rerun.with_clock(clock), key()).expect("store again");
     assert_eq!(
-        start(&database.db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         cooling(60),
         "the rerun kept the data"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -54,15 +56,15 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
 /// second left at `t0 + 59`, started again at `t0 + 60`. The refusals did not move the end: the
 /// second cooldown ends at `t0 + 120`, not 60 seconds after the last refusal.
 pub(super) async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     let decide = async |at: i64| {
         clock.set(at);
-        start(db, &store, &RESET, &subjects, period(60)).await
+        start(&db, &store, &RESET, &subjects, period(60)).await
     };
     assert_eq!(decide(T0).await, CooldownDecision::Started);
     assert_eq!(decide(T0).await, cooling(60));
@@ -80,38 +82,40 @@ pub(super) async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
         "the refusals did not extend it"
     );
     assert_eq!(decide(T0 + 120).await, CooldownDecision::Started);
-    assert_eq!(row_count(db).await, 1);
+    assert_eq!(row_count(&db).await, 1);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// `retry_after` never exceeds the caller's period: after the period shrinks (a configuration
 /// change) the answer is capped at the new period, while the stored end stays.
 pub(super) async fn retry_after_stays_within_the_period(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(600)).await,
+        start(&db, &store, &RESET, &subjects, period(600)).await,
         CooldownDecision::Started
     );
     clock.set(T0 + 1);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(10)).await,
+        start(&db, &store, &RESET, &subjects, period(10)).await,
         cooling(10)
     );
     clock.set(T0 + 599);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(10)).await,
+        start(&db, &store, &RESET, &subjects, period(10)).await,
         cooling(1)
     );
     clock.set(T0 + 600);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(10)).await,
+        start(&db, &store, &RESET, &subjects, period(10)).await,
         CooldownDecision::Started
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -119,35 +123,36 @@ pub(super) async fn retry_after_stays_within_the_period(backend: Backend) {
 /// microsecond before `t0 + 60.5 s`, with the wait rounded up to one second, and starts exactly
 /// at it.
 pub(super) async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     clock.advance_micros(500_000);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
     clock.advance_micros(59_400_000);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         cooling(1),
         "0.6 s left rounds up"
     );
     clock.advance_micros(599_999);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         cooling(1),
         "one microsecond left"
     );
     clock.advance_micros(1);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started,
         "exactly at the end"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -155,45 +160,46 @@ pub(super) async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend)
 /// period away, but the refusal still asks for at most the period, and nothing panics or wraps.
 /// The cooldown ends when the clock reaches the stored end again.
 pub(super) async fn a_clock_stepping_back_waits_at_most_the_period(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
     clock.advance(-3_600);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         cooling(60),
         "an hour behind: clamped to the period"
     );
     clock.set(T0 + 59);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         cooling(1)
     );
     clock.set(T0 + 60);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A start whose transaction rolls back (the send failed) leaves no cooldown.
 pub(super) async fn a_rollback_leaves_no_cooldown(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     let rolled_back: Result<(), aster_forge_db::DbError> =
-        with_auth_transaction(db, async |auth| {
+        with_auth_transaction(&db, async |auth| {
             let cooling = auth.advance::<Cooldown>();
             let decision = store
                 .try_start_in(&cooling, &RESET, &subjects, period(60))
@@ -204,10 +210,11 @@ pub(super) async fn a_rollback_leaves_no_cooldown(backend: Backend) {
         })
         .await;
     assert!(rolled_back.is_err());
-    assert_eq!(row_count(db).await, 0);
+    assert_eq!(row_count(&db).await, 0);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(60)).await,
+        start(&db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }

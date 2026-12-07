@@ -5,12 +5,12 @@ use super::*;
 /// Eight starts for one address, each on its own connection after a barrier: exactly one
 /// starts, the others refuse, and none fails (on `SQLite` they wait for the write lock).
 pub(super) async fn concurrent_starts_have_one_winner(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
+    let store = ready_store(&db, clock.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
-    let tasks: Vec<_> = database
-        .independent_connections(8)
+    let tasks: Vec<_> = independent_connections(&database, 8)
         .await
         .into_iter()
         .map(|db| {
@@ -42,7 +42,8 @@ pub(super) async fn concurrent_starts_have_one_winner(backend: Backend) {
         }
     }
     assert_eq!(started, 1, "exactly one start");
-    assert_eq!(row_count(&database.db).await, 1);
+    assert_eq!(row_count(&db).await, 1);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -51,10 +52,11 @@ pub(super) async fn concurrent_starts_have_one_winner(backend: Backend) {
 /// then waits for that same row, because both lock in digest order. Without the order the
 /// second would lock the other row first, and the first would deadlock on it once released.
 pub(super) async fn overlapping_starts_in_opposite_orders_queue(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let mut connections = database.independent_connections(2).await;
+    let store = ready_store(&db, clock.clone()).await;
+    let mut connections = independent_connections(&database, 2).await;
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_cooldowns.locked").expect("arm");
 
@@ -86,7 +88,7 @@ pub(super) async fn overlapping_starts_in_opposite_orders_queue(backend: Backend
     let session = Session::of(&second_db).await.unwrap();
     let mut second = tokio::spawn(spawn("second", second_db, true).join());
     if let Some(session) = session {
-        wait_for_lock_waiter(&database.db, &[session], &mut second, "second waits").await;
+        wait_for_lock_waiter(&db, &[session], &mut second, "second waits").await;
     }
     first_holds.release();
     assert_eq!(
@@ -97,6 +99,7 @@ pub(super) async fn overlapping_starts_in_opposite_orders_queue(backend: Backend
         second.await.unwrap().expect("second").expect("no deadlock"),
         cooling(60)
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -134,10 +137,11 @@ async fn start_in_two_calls(
 /// call); the second, also starting with flow 1, waits for it (seen in the lock-wait view on
 /// `PostgreSQL` and `MySQL`); both finish, and the second finds both cooldowns running.
 pub(super) async fn separate_starts_in_one_order_queue(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let mut connections = database.independent_connections(2).await;
+    let store = ready_store(&db, clock.clone()).await;
+    let mut connections = independent_connections(&database, 2).await;
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_cooldowns.locked").expect("arm");
     let first = scenario.spawn(
@@ -152,7 +156,7 @@ pub(super) async fn separate_starts_in_one_order_queue(backend: Backend) {
     let second = scenario.spawn("second", start_in_two_calls(second_db, store.clone(), 1, 2));
     let mut second = tokio::spawn(second.join());
     if let Some(session) = session {
-        wait_for_lock_waiter(&database.db, &[session], &mut second, "second waits").await;
+        wait_for_lock_waiter(&db, &[session], &mut second, "second waits").await;
     }
     first_holds.release();
     assert_eq!(
@@ -163,6 +167,7 @@ pub(super) async fn separate_starts_in_one_order_queue(backend: Backend) {
         second.await.unwrap().expect("second").expect("no deadlock"),
         [cooling(60), cooling(60)]
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -174,10 +179,11 @@ pub(super) async fn separate_starts_in_one_order_queue(backend: Backend) {
 /// serializes write transactions (`BEGIN IMMEDIATE`) and cannot deadlock here.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn separate_starts_in_opposite_orders_can_deadlock(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let mut connections = database.independent_connections(2).await;
+    let store = ready_store(&db, clock.clone()).await;
+    let mut connections = independent_connections(&database, 2).await;
     let scenario = Scenario::new();
     let locked = scenario.arm("verification_cooldowns.locked").expect("arm");
     let first = scenario.spawn(
@@ -191,7 +197,7 @@ pub(super) async fn separate_starts_in_opposite_orders_can_deadlock(backend: Bac
     let session = Session::of(&second_db).await.unwrap().expect("not SQLite");
     let second = scenario.spawn("second", start_in_two_calls(second_db, store.clone(), 2, 1));
     let mut second = tokio::spawn(second.join());
-    wait_for_lock_waiter(&database.db, &[session], &mut second, "second waits").await;
+    wait_for_lock_waiter(&db, &[session], &mut second, "second waits").await;
     first_holds.release();
     let outcomes = [
         first.join().await.expect("first"),
@@ -215,6 +221,7 @@ pub(super) async fn separate_starts_in_opposite_orders_can_deadlock(backend: Bac
             .any(|outcome| matches!(outcome, Ok(decisions) if *decisions == [CooldownDecision::Started; 2])),
         "the other finished: {outcomes:?}"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -228,13 +235,14 @@ pub(super) async fn separate_starts_in_opposite_orders_can_deadlock(backend: Bac
 /// other writer.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let manual = ManualClock::at(T0);
-    let store = ready_store(&database, manual.clone()).await;
+    let store = ready_store(&db, manual.clone()).await;
     let alice = address("alice@example.com");
     assert_eq!(
         start(
-            &database.db,
+            &db,
             &store,
             &RESET,
             &[CooldownSubject::Address(&alice)],
@@ -243,7 +251,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
         .await,
         CooldownDecision::Started
     );
-    let mut connections = database.independent_connections(2).await;
+    let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
     let holder = connections.pop().expect("holder");
     let holding = aster_forge_db::transaction::begin(&holder)
@@ -254,7 +262,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
         .await
         .expect("lock the row");
     let clock = Arc::new(LockAwareClock::new(T0 + 30, T0 + 67));
-    let task_store = ready_store(&database, clock.clone()).await;
+    let task_store = ready_store(&db, clock.clone()).await;
     let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let mut starting = tokio::spawn(async move {
         let alice = address("alice@example.com");
@@ -270,7 +278,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
         waiter.close().await.expect("close");
         decision
     });
-    wait_for_lock_waiter(&database.db, &[session], &mut starting, "start waits").await;
+    wait_for_lock_waiter(&db, &[session], &mut starting, "start waits").await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await
@@ -289,7 +297,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
     manual.set(T0 + 67 + 59);
     assert_eq!(
         start(
-            &database.db,
+            &db,
             &store,
             &RESET,
             &[CooldownSubject::Address(&alice)],
@@ -300,5 +308,6 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
         "the cooldown runs from the time after the wait"
     );
     holder.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }

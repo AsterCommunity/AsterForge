@@ -115,13 +115,13 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
 /// itself (`owner_or_expired` holds for both, so only the generation separates them).
 pub(super) async fn assert_contenders_queued_behind_a_row_lock_have_one_winner(
     database: &TestDatabase,
+    db: &DatabaseConnection,
     holder: &'static str,
     acquired_at: DateTime<Utc>,
     contenders: [&'static str; 2],
 ) {
     use aster_forge_db::interleave::Scenario;
 
-    let db = &database.db;
     reset(db).await;
     let store = races_store(db).await;
     assert_eq!(
@@ -200,9 +200,13 @@ pub(super) async fn assert_contenders_queued_behind_a_row_lock_have_one_winner(
 
 /// The row-locked race for a takeover of an expired lease by two other owners, and for two
 /// reacquisitions by the holder of a live lease.
-pub(super) async fn queued_contenders_have_one_winner(database: &TestDatabase) {
+pub(super) async fn queued_contenders_have_one_winner(
+    database: &TestDatabase,
+    db: &DatabaseConnection,
+) {
     assert_contenders_queued_behind_a_row_lock_have_one_winner(
         database,
+        db,
         "node-old",
         start() - chrono::Duration::seconds(60),
         ["node-b", "node-c"],
@@ -210,6 +214,7 @@ pub(super) async fn queued_contenders_have_one_winner(database: &TestDatabase) {
     .await;
     assert_contenders_queued_behind_a_row_lock_have_one_winner(
         database,
+        db,
         "node-a",
         start(),
         ["node-a", "node-a"],
@@ -219,7 +224,7 @@ pub(super) async fn queued_contenders_have_one_winner(database: &TestDatabase) {
 
 /// A connection of its own for a contender, and its session for the lock-wait probe.
 async fn contender_connection(database: &TestDatabase) -> (DatabaseConnection, Session) {
-    let db = database.second_connection().await;
+    let db = second_connection(database).await;
     let session = Session::of(&db)
         .await
         .expect("session")
@@ -231,8 +236,10 @@ async fn contender_connection(database: &TestDatabase) -> (DatabaseConnection, S
 /// waits for that transaction: the takeover's session (a store on a connection
 /// of its own) is seen waiting for a lock, the guarded write commits first,
 /// then the takeover gets the next generation and the old fence is rejected.
-pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(database: &TestDatabase) {
-    let db = &database.db;
+pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
+    database: &TestDatabase,
+    db: &DatabaseConnection,
+) {
     reset(db).await;
     let store = races_store(db).await;
     let (contender_db, session) = contender_connection(database).await;
@@ -293,10 +300,10 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(database:
 /// transaction is open, and this fails.
 pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(
     database: &TestDatabase,
+    db: &DatabaseConnection,
 ) {
     use aster_forge_db::interleave::Scenario;
 
-    let db = &database.db;
     reset(db).await;
     let store = races_store(db).await;
     let (contender_db, session) = contender_connection(database).await;

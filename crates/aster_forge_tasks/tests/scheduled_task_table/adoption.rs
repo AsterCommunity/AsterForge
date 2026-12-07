@@ -73,14 +73,16 @@ async fn adopt(
 
 /// A fresh install: the legacy migration creates an empty table, the import drops it.
 pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let ready = adopt(&database.db).await.expect("fresh install");
-    assert!(!has_table(&database.db, "scheduled_tasks").await);
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let ready = adopt(&db).await.expect("fresh install");
+    assert!(!has_table(&db, "scheduled_tasks").await);
     Tasks::connect(&ready)
         .at(at(0, 0))
         .ensure_scheduled_task(entry())
         .await
         .expect("write");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -135,25 +137,25 @@ async fn legacy_ids(db: &DatabaseConnection) -> Vec<String> {
 /// An upgrade moves the catalog to the reverse-DNS namespace with each task's next run and drops
 /// the legacy table; the moved row is claimable under its new key at its kept schedule.
 pub(super) async fn adoption_keeps_the_next_run(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
     )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
+    PreAdoption::up(&db, None).await.expect("legacy schema");
     let next_run = at(100, 5);
     seed_legacy(
-        db,
+        &db,
         &[("aster_forge:cleanup", LEGACY_NAMESPACE, "cleanup")],
         next_run,
     )
     .await;
-    let store = Tasks::connect(&adopt(db).await.expect("adopt"));
-    assert!(!has_table(db, "scheduled_tasks").await);
-    assert_eq!(count_rows(db, TABLE).await, 1);
+    let store = Tasks::connect(&adopt(&db).await.expect("adopt"));
+    assert!(!has_table(&db, "scheduled_tasks").await);
+    assert_eq!(count_rows(&db, TABLE).await, 1);
     assert_eq!(
-        column(db, &KEY.id(), "namespace").await.as_deref(),
+        column(&db, &KEY.id(), "namespace").await.as_deref(),
         Some("com.astercosm.forge.test")
     );
     assert!(
@@ -172,6 +174,7 @@ pub(super) async fn adoption_keeps_the_next_run(backend: Backend) {
         .expect("due at the imported next run");
     assert_eq!(claim.scheduled_at, next_run);
     assert_eq!(claim.key, KEY);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -220,10 +223,10 @@ async fn refused_import(
 /// in a namespace no rename maps, an invalid legacy name, and rows that two renames would fold
 /// into one key.
 pub(super) async fn adoption_refuses_unplaceable_rows(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let refused = async |rows: &[(&str, &str, &str)], renames: &[NamespaceRename]| {
-        refused_import(db, rows, renames).await
+        refused_import(&db, rows, renames).await
     };
 
     let error = refused(
@@ -287,15 +290,16 @@ pub(super) async fn adoption_refuses_unplaceable_rows(backend: Backend) {
         }]
     );
 
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Renames that are ambiguous or do not fit the legacy column are refused, and nothing changes.
 pub(super) async fn adoption_refuses_bad_renames(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let refused = async |rows: &[(&str, &str, &str)], renames: &[NamespaceRename]| {
-        refused_import(db, rows, renames).await
+        refused_import(&db, rows, renames).await
     };
     let rows = [("aster_forge:cleanup", LEGACY_NAMESPACE, "cleanup")];
     let ambiguous = [
@@ -332,16 +336,17 @@ pub(super) async fn adoption_refuses_bad_renames(backend: Backend) {
             legacy: LEGACY_NAMESPACE
         }
     ));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A rerun after an interruption between the rename and the copy: rows already under the target
 /// namespace are taken as renamed, the rest are renamed, and everything is copied once.
 pub(super) async fn adoption_resumes_after_the_rename(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     legacy_only(
-        db,
+        &db,
         &[
             (
                 "com.astercosm.forge.test:cleanup",
@@ -357,7 +362,7 @@ pub(super) async fn adoption_resumes_after_the_rename(backend: Backend) {
     )
     .await;
     let outcome = legacy::import(RENAMES)
-        .run(&SchemaManager::new(db))
+        .run(&SchemaManager::new(&db))
         .await
         .expect("import");
     assert_eq!(
@@ -367,16 +372,17 @@ pub(super) async fn adoption_resumes_after_the_rename(backend: Backend) {
             already_present: 0
         }
     );
-    assert!(!has_table(db, "scheduled_tasks").await);
+    assert!(!has_table(&db, "scheduled_tasks").await);
     for id in [
         "com.astercosm.forge.test:cleanup",
         "com.astercosm.forge.test:audit-cleanup",
     ] {
         assert_eq!(
-            column(db, id, "namespace").await.as_deref(),
+            column(&db, id, "namespace").await.as_deref(),
             Some("com.astercosm.forge.test"),
             "{id}"
         );
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
