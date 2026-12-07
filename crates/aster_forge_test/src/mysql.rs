@@ -1,15 +1,15 @@
 //! Shared reusable `MySQL` container for integration tests.
 //!
-//! The container provides a root connection to the default `mysql` system database. Creating
-//! per-test databases and granting product users stays with the product test harness, which can
-//! register database names via [`crate::state::SharedContainerState::remember_resource`]: the
-//! databases a process of an earlier run left behind are dropped when a later run starts the
-//! container.
+//! The container provides a root connection to the default `mysql` system database and isolated
+//! per-test databases ([`MysqlTestContainer::create_database`]). Granting product users stays with
+//! the product test harness, which can also register database names it creates itself via
+//! [`crate::state::SharedContainerState::remember_resource`]: the databases a process of an
+//! earlier run left behind are dropped when a later run starts the container.
 
 use crate::database::connect_with_retry;
 use crate::state::{ContainerLease, ContainerStateLock, SharedContainerEndpoint};
 use crate::suite::TestContainerSuite;
-use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement};
+use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement};
 use testcontainers::core::{ContainerAsync, IntoContainerPort};
 use testcontainers::{GenericImage, ImageExt, runners::AsyncRunner};
 
@@ -27,6 +27,14 @@ pub struct MysqlTestContainer {
     suite: TestContainerSuite,
     _container: Option<ContainerAsync<GenericImage>>,
     _lease: ContainerLease,
+}
+
+/// Isolated `MySQL` database owned by one test process.
+pub struct MysqlTestDatabase {
+    name: String,
+    url: String,
+    root_url: String,
+    suite: TestContainerSuite,
 }
 
 impl MysqlTestContainer {
@@ -234,6 +242,38 @@ impl MysqlTestContainer {
         lock.save(&state);
     }
 
+    /// Creates and registers an isolated database for a product test.
+    ///
+    /// The name is registered to this process before the database exists, so a run that dies
+    /// before [`MysqlTestDatabase::cleanup`] leaves it to the next run's `start`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the database name is invalid, shared state fails, or the root connection,
+    /// `CREATE DATABASE`, or connection shutdown fails.
+    pub async fn create_database(&self, name: &str) -> MysqlTestDatabase {
+        assert_valid_database_name(name);
+        self.remember_resource(name);
+
+        let root = connect_with_retry(&self.root_url, "MySQL").await;
+        root.execute_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            format!("CREATE DATABASE {}", quote_identifier(name)),
+        ))
+        .await
+        .unwrap_or_else(|error| panic!("failed to create MySQL test database {name}: {error}"));
+        root.close()
+            .await
+            .unwrap_or_else(|error| panic!("failed to close MySQL admin connection: {error}"));
+
+        MysqlTestDatabase {
+            name: name.to_owned(),
+            url: self.database_url(name),
+            root_url: self.root_url.clone(),
+            suite: self.suite.clone(),
+        }
+    }
+
     /// Creates a suite-scoped database for a product-owned reusable fixture.
     ///
     /// Products own user grants, migrations, and fingerprint validation. This helper owns only
@@ -316,6 +356,55 @@ impl MysqlTestContainer {
         root.close()
             .await
             .unwrap_or_else(|error| panic!("failed to close MySQL admin connection: {error}"));
+    }
+}
+
+impl MysqlTestDatabase {
+    /// Returns the isolated database name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the root connection URL for this database.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Connects to this database, retrying while the service becomes ready.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the database does not accept a connection before the readiness timeout.
+    pub async fn connect(&self) -> DatabaseConnection {
+        connect_with_retry(&self.url, "MySQL").await
+    }
+
+    /// Drops this database and removes it from the shared resource registry.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the root connection, database drop, connection shutdown, or shared-state
+    /// update fails.
+    pub async fn cleanup(&self) {
+        let root = connect_with_retry(&self.root_url, "MySQL").await;
+        root.execute_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            format!("DROP DATABASE IF EXISTS {}", quote_identifier(&self.name)),
+        ))
+        .await
+        .unwrap_or_else(|error| {
+            panic!("failed to drop MySQL test database {}: {error}", self.name)
+        });
+        root.close()
+            .await
+            .unwrap_or_else(|error| panic!("failed to close MySQL admin connection: {error}"));
+
+        let lock = ContainerStateLock::acquire(&self.suite, "mysql");
+        let mut state = lock.load();
+        state.forget_resource(std::process::id(), &self.name);
+        lock.save(&state);
     }
 }
 
