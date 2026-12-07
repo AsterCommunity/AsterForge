@@ -632,7 +632,7 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
   登记、暂停、取消和超时逻辑，返回的 `ScenarioTask` 行为相同，唯一差别是 `spawn_local` 把任务放到当前线程的
   `LocalSet` 上：`#[actix_web::test]` / `#[actix_rt::test]` 的测试体本来就跑在 actix-rt 的 `LocalSet` 里，直接调用即可；
   `#[tokio::test]` 要把测试体包进 `LocalSet::new().run_until(async { ... })`。不在 `LocalSet` 里调用会像
-  `tokio::task::spawn_local` 一样 panic（位置指向测试里的调用处），场景里不留下任务。本地任务只在它的 `LocalSet`
+  `tokio::task::spawn_local` 一样 panic，场景里不留下任务。本地任务只在它的 `LocalSet`
   运行时前进，所以 `reached()` / `join()` 要在 `LocalSet` 里 await；`LocalSet` 被 drop 时未完成的任务随之 drop，
   `join()` 返回 `TaskCancelled`。
 

@@ -295,9 +295,9 @@ async fn panic_in_a_local_task_is_reported_and_leaves_another_paused() {
 
             let a = scenario.spawn_local("a", step_through(log.clone(), "a:1", "a:2"));
             let a_paused = step.reached().await.expect("a pauses");
-            let held = Rc::new(());
+            let b_log = log.clone();
             let b = scenario.spawn_local("b", async move {
-                let _held = held;
+                b_log.push("b");
                 panic!("b failed while a was paused");
             });
             assert_eq!(
@@ -310,7 +310,7 @@ async fn panic_in_a_local_task_is_reported_and_leaves_another_paused() {
 
             a_paused.release();
             a.join().await.expect("a finishes after b's panic");
-            assert_eq!(log.steps(), ["a:1", "a:2"]);
+            assert_eq!(log.steps(), ["a:1", "b", "a:2"]);
         })
         .await;
 }
