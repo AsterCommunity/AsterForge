@@ -59,9 +59,11 @@ cutover: stop old instances before the new one migrates. (#139)
   transaction holds until the pool's acquire timeout fails it. Products that read before their
   transaction to avoid that (AsterDrive's CLI `config set` and `config import`)
   should read inside it.
-- **Test support for products' mail and config tests (#377)** — a test-only
-  `test-support` feature on `aster_forge_mail` and `aster_forge_config` (enable it
-  in `[dev-dependencies]` only; `database-container-tests` implies it):
+- **Test support for products' mail, config and scheduled-task tests (#377)** — a
+  test-only `test-support` feature on `aster_forge_mail`, `aster_forge_config` and
+  `aster_forge_tasks` (enable it in `[dev-dependencies]` only; `database-container-tests`
+  implies it; it enables `aster_forge_db/test-support`, so a release-profile build with it
+  fails):
   - `MailOutboxStore::find(id)` returns a row in whatever state dispatch left it
     (status, attempts, `last_error`, payload cleared or kept), and
     `find_latest(&[MailTemplateCode])` the most recently queued row among those
@@ -74,6 +76,10 @@ cutover: stop old instances before the new one migrates. (#139)
     refusal with that code (they compare equal); `None` for a code that is not a
     refusal. A product test builds a permanent failure with it (it cannot build
     an `InvalidAddress`, whose source only Forge constructs).
+  - `ScheduledTaskDbStore::find(&ScheduledTaskKey)` (`aster_forge_tasks`) returns a
+    `ScheduledTaskSnapshot`: display name, next run, the claim the row holds (equal to the
+    `ScheduledTaskClaim` the claim returned, its expiry moved on by renewals), and the last
+    claim and finish times, so a test sees whether a runtime ran the task.
   - `SystemConfigStore::delete_any(key)` deletes any row, a system row included,
     to simulate a row lost outside the product (`delete_custom_in` keeps
     refusing system rows); `KeyNotFound` when no row has the key.

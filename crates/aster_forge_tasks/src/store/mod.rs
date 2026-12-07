@@ -32,8 +32,12 @@ use crate::{
 };
 
 pub(crate) mod entity;
+#[cfg(feature = "test-support")]
+mod test_support;
 
 use entity::{ActiveModel, Column, Entity, Model};
+#[cfg(feature = "test-support")]
+pub use test_support::ScheduledTaskSnapshot;
 
 /// The tasks domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.tasks/<entry>`) and [`ScheduledTaskDbStore`]'s `ForgeStore::DOMAIN`.

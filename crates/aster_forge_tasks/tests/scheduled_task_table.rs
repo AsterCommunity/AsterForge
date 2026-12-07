@@ -9,6 +9,8 @@
 //! - **Facade**: the `ScheduledTaskStore` round trip (ensure, claim, renew, release, complete) with
 //!   its ownership fences at their boundaries, the catalog at its field limits, and the ensure's
 //!   insert: no read after it, and a failure after it cannot fail the ensure (#211).
+//! - **Test-support read**: `find` returns a task's row after each runtime step (feature
+//!   `test-support`).
 //! - **Adoption**: the legacy `scheduled_tasks` table imported by `legacy::import()`.
 
 use aster_forge_db::ExecuteSql as _;
@@ -169,6 +171,7 @@ async fn contract(backend: Backend) {
     catalog_limits_and_distinct_keys(backend).await;
     the_first_ensure_is_exactly_one_insert(backend).await;
     a_failure_after_the_insert_cannot_fail_the_ensure(backend).await;
+    find_reads_each_step_of_a_task(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_keeps_the_next_run(backend).await;
     adoption_refuses_unplaceable_rows(backend).await;
@@ -253,6 +256,8 @@ mod adoption;
 mod claims;
 #[path = "scheduled_task_table/ensure.rs"]
 mod ensure;
+#[path = "scheduled_task_table/snapshot.rs"]
+mod snapshot;
 #[path = "scheduled_task_table/startup.rs"]
 mod startup;
 
@@ -267,6 +272,7 @@ use claims::{
 use ensure::{
     a_failure_after_the_insert_cannot_fail_the_ensure, the_first_ensure_is_exactly_one_insert,
 };
+use snapshot::find_reads_each_step_of_a_task;
 use startup::{
     a_dropped_column_fails_startup_with_that_column, extending_tasks_twice_is_refused,
     the_tasks_set_makes_the_store_ready, unknown_tasks_history_is_refused,
