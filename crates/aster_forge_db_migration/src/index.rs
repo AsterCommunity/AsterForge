@@ -125,16 +125,18 @@ fn validate_mysql_identifier(identifier: &str) -> Result<(), DbErr> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "sqlite")]
     use aster_forge_db::ExecuteSql as _;
+    #[cfg(feature = "sqlite")]
+    use sea_orm_migration::sea_orm::Database;
+    use sea_orm_migration::sea_orm::DatabaseBackend;
     use sea_orm_migration::sea_orm::sea_query::{
         MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder,
     };
-    use sea_orm_migration::sea_orm::{Database, DatabaseBackend};
 
-    use super::{
-        drop_index_for_backend, drop_index_if_exists, rename_mysql_index_if_exists,
-        validate_mysql_identifier,
-    };
+    use super::{drop_index_for_backend, validate_mysql_identifier};
+    #[cfg(feature = "sqlite")]
+    use super::{drop_index_if_exists, rename_mysql_index_if_exists};
 
     #[test]
     fn drop_index_sql_respects_backend_capabilities() {
@@ -161,6 +163,7 @@ mod tests {
         assert!(validate_mysql_identifier("idx` DROP TABLE users").is_err());
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn drop_index_if_exists_is_idempotent_on_sqlite() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
@@ -179,6 +182,7 @@ mod tests {
             .unwrap();
     }
 
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn mysql_index_rename_rejects_non_mysql_connections() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
@@ -193,6 +197,8 @@ mod tests {
 
         assert!(error.to_string().contains("requires a MySQL connection"));
     }
+
+    #[cfg(feature = "sqlite")]
     #[tokio::test]
     async fn hostile_index_name_cannot_execute_a_second_statement() {
         let db = sea_orm_migration::sea_orm::Database::connect("sqlite::memory:")
