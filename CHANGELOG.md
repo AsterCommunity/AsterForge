@@ -883,26 +883,34 @@ cutover: stop old instances before the new one migrates. (#139)
   the one-time rewrite a product calls from its own migration before it
   adopts `CredentialVerifier` and the other byte-exact lookups: without it a
   stored `Alice` never matches the canonical `alice` (`verify("Alice", ...)`
-  is `Rejected(UnknownAccount)`). `CanonicalColumns::new(table, key)` takes
-  the columns of one product table, `.unique(column, form)` for unique
-  columns and `.column(column, form)` for values that may repeat, with
-  `CanonicalForm::Username(policy)` (`UsernamePolicy::parse`) or
-  `CanonicalForm::Email` (`NormalizedEmail::parse`), never SQL `LOWER()`.
-  `run(manager)` reads every row first and refuses with
-  `CanonicalColumnsError::Refused`, listing every value that does not parse
-  and every canonical value two rows of a unique column share (key, column,
-  stored value, `ValidationErrorKind`), changing nothing; on `MySQL` it then
-  makes every column that is not yet `utf8mb4_0900_bin` byte-exact in one
-  `ALTER TABLE` (keeping length, nullability, comment and indexes; the
-  columns of one `FULLTEXT` index are listed together), and finally rewrites
-  the rows that differ in one transaction that holds writers off. A rerun
-  changes nothing. `Display` and `Debug` hold no stored value; converted to
-  `DbErr` with `?` the full report reaches the operator through
+  is `Rejected(UnknownAccount)`). `CanonicalColumns::new().table(..)` takes
+  every product table that holds the same values (AsterDrive's `users` and
+  `user_email_claims` together), each a `CanonicalTable::new(table, key)`
+  with `.unique(column, form)` for unique columns and `.column(column, form)`
+  for values that may repeat, with `CanonicalForm::Username(policy)`
+  (`UsernamePolicy::parse`) or `CanonicalForm::Email`
+  (`NormalizedEmail::parse`), never SQL `LOWER()`. `run(manager)` checks the
+  catalog (every key a single-column primary key or unique index, else
+  `KeyNotUnique`; each column's character capacity), reads every row of
+  every table and refuses with `CanonicalColumnsError::Refused`, listing
+  every value that does not parse or would not fit its column once canonical
+  and every canonical value two rows of a unique column share (table, key,
+  column, stored value, `ValidationErrorKind`), changing no table; on `MySQL`
+  it then makes every column that is not yet `utf8mb4_0900_bin` byte-exact,
+  one `ALTER TABLE` per table (keeping length, nullability, comment and
+  indexes; the columns of one `FULLTEXT` index are listed together), and
+  finally rewrites the rows that differ in one transaction that holds writers
+  off every table and checks again. A refusal of that second check on
+  `MySQL` rewrites no row but keeps the collation change; a rerun after
+  fixing the rows completes it. A rerun changes nothing. `Display` and
+  `Debug` hold no stored value; converted to `DbErr` with `?` the report (at
+  most 100 rows, then a count) reaches the operator through
   `operator_detail()`. The adoption release must stop every old instance
-  first. The tests run it on a table shaped like AsterDrive's `users`
-  (`username`, `email`, `pending_email`, and on `MySQL` its `FULLTEXT` index
-  over `username` and `email`); AsterYggdrasil's adoption replaces its local
-  `m20261209_000001_canonical_usernames` with it.
+  first. The tests run it on AsterDrive's schema (`users` with unique
+  `username`, `email` and `pending_email`, `user_email_claims`, and on `MySQL`
+  the `FULLTEXT` index over `username` and `email`); AsterYggdrasil's
+  adoption replaces its local `m20261209_000001_canonical_usernames` with
+  it.
 
 - **One credential-verification entry point** — `aster_forge_auth`'s new
   `credentials` feature (no JWT needed) adds
