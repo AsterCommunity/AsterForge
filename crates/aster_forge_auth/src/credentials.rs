@@ -2,14 +2,18 @@
 //!
 //! Every path that accepts a local password (web login, protocol endpoints
 //! such as Yggdrasil `authenticate`, `WebDAV` Basic auth, linking an external
-//! identity by password) calls [`CredentialVerifier::verify`]. Its shape makes
+//! identity by password) calls [`CredentialVerifier::verify`], on the verifier
+//! of its identifier kind. Its shape makes
 //! the safe order the only order:
 //!
-//! 1. The submitted identifier is parsed into a [`LoginIdentifier`]. An empty,
-//!    oversized or unparsable identifier is rejected at once: no account can
-//!    match it, and whether an input parses depends only on public rules, never
-//!    on stored accounts, so answering it fast reveals nothing.
-//! 2. The [`LoginBackoff`] bucket of the canonical identifier and source is
+//! 1. The submitted identifier is parsed by the verifier's [`IdentifierParser`]:
+//!    into a [`LoginIdentifier`] (a username or an email address) by a
+//!    [`UsernamePolicy`], or into an [`ExactIdentifier`] (an account name in a
+//!    product namespace, such as a `WebDAV` account) by the product's parser. An
+//!    empty, oversized or unparsable identifier is rejected at once: no account
+//!    can match it, and whether an input parses depends only on public rules,
+//!    never on stored accounts, so answering it fast reveals nothing.
+//! 2. The [`LoginBackoff`] bucket of the parsed identifier and source is
 //!    checked, and again after the hash. A refused attempt does no lookup and
 //!    no hash (or never learns the hash's result) and is not recorded.
 //! 3. The product's lookup runs, and the password is verified against the
@@ -39,9 +43,12 @@ use std::sync::Arc;
 use aster_forge_validation::login::LoginIdentifier;
 use aster_forge_validation::username::UsernamePolicy;
 
+#[cfg(doc)]
+use crate::ExactIdentifier;
 use crate::password::StoredHashCheck;
 use crate::{
-    LoginBackoff, LoginBackoffDecision, LoginBackoffKey, PasswordHashRuntime, PasswordWorkError,
+    CredentialIdentifier, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, PasswordHashRuntime,
+    PasswordWorkError,
 };
 
 /// Default longest identifier accepted, in bytes.
@@ -50,13 +57,72 @@ pub const DEFAULT_MAX_IDENTIFIER_BYTES: usize = 512;
 /// rejected without hashing, so request bodies cannot buy unbounded hash work.
 pub const DEFAULT_MAX_PASSWORD_BYTES: usize = 1024;
 
+/// How a [`CredentialVerifier`] parses submitted identifiers: the one
+/// identifier kind of its login surface, under the product's rules.
+///
+/// A [`UsernamePolicy`] parses [`LoginIdentifier`]s (an email address when the
+/// input contains `@`, otherwise a username under the policy). For an
+/// [`ExactIdentifier`] namespace the product writes the parser, so its
+/// stricter rules run inside the verifier and an input they refuse is a
+/// [`CredentialRejectionReason::MalformedIdentifier`] like any other:
+///
+/// ```
+/// use aster_forge_auth::{CredentialIdentifier, ExactIdentifier, IdentifierParser};
+/// use aster_forge_utils::reverse_dns::ReverseDns;
+///
+/// const WEBDAV_ACCOUNTS: ReverseDns = ReverseDns::new("com.example.drive.webdav");
+///
+/// /// `WebDAV` account names: 1–64 bytes of visible ASCII (`0x21..=0x7e`, no space)
+/// /// without `:` (RFC 7617), exact.
+/// #[derive(Debug, Clone, Copy)]
+/// struct WebdavAccounts;
+///
+/// impl IdentifierParser for WebdavAccounts {
+///     type Identifier = ExactIdentifier;
+///
+///     fn parse_identifier(&self, submitted: &str) -> Option<ExactIdentifier> {
+///         let visible = submitted
+///             .bytes()
+///             .all(|byte| (0x21..=0x7e).contains(&byte) && byte != b':');
+///         if !(1..=64).contains(&submitted.len()) || !visible {
+///             return None;
+///         }
+///         ExactIdentifier::new(WEBDAV_ACCOUNTS, submitted).ok()
+///     }
+/// }
+///
+/// let parsed = WebdavAccounts.parse_identifier("My.Dav@host").unwrap();
+/// assert_eq!(parsed.login_key(), "My.Dav@host");
+/// assert!(WebdavAccounts.parse_identifier("my:dav").is_none());
+/// assert!(WebdavAccounts.parse_identifier("my dav").is_none());
+/// assert!(WebdavAccounts.parse_identifier(&"d".repeat(65)).is_none());
+/// ```
+pub trait IdentifierParser: Send + Sync {
+    /// The identifier kind this parser produces.
+    type Identifier: CredentialIdentifier;
+
+    /// The identifier `submitted` names, or `None` when it is not one. Must
+    /// depend only on the input and public rules, never on stored accounts:
+    /// a refusal is answered at once, with no backoff bucket, lookup or hash.
+    fn parse_identifier(&self, submitted: &str) -> Option<Self::Identifier>;
+}
+
+impl IdentifierParser for UsernamePolicy {
+    type Identifier = LoginIdentifier;
+
+    fn parse_identifier(&self, submitted: &str) -> Option<LoginIdentifier> {
+        LoginIdentifier::parse(submitted, self).ok()
+    }
+}
+
 /// An account as the verifier sees it: the login value it was found by and
 /// its local password hash.
 pub trait CredentialAccount: Send {
-    /// The account's stored login value the lookup matched (its username or
-    /// email column, as stored). The verifier compares it byte for byte with
-    /// the identifier's canonical key and treats a mismatch as an unknown
-    /// account, so a lookup whose collation matches more spellings (for
+    /// The account's stored login value the lookup matched (its username,
+    /// email or account-name column, as stored). The verifier compares it byte
+    /// for byte with the identifier's
+    /// [`login_key`](CredentialIdentifier::login_key) and treats a mismatch as
+    /// an unknown account, so a lookup whose collation matches more spellings (for
     /// example accent- or case-insensitive) can never reach an account under
     /// a backoff bucket other than its own.
     fn login_key(&self) -> &str;
@@ -69,8 +135,8 @@ pub trait CredentialAccount: Send {
 /// One submitted credential.
 #[derive(Clone, Copy)]
 pub struct CredentialAttempt<'a> {
-    /// The identifier as submitted (username or email); the verifier hands it
-    /// to the product's normalizer.
+    /// The identifier as submitted; the verifier parses it with its
+    /// [`IdentifierParser`].
     pub identifier: &'a str,
     /// The password as submitted.
     pub password: &'a str,
@@ -136,9 +202,9 @@ impl Default for CredentialLimits {
 /// Result of [`CredentialVerifier::verify`].
 #[derive(Debug)]
 #[must_use]
-pub enum CredentialOutcome<A> {
+pub enum CredentialOutcome<A, I> {
     /// The password matched; the account is the product's to check further.
-    Accepted(VerifiedCredential<A>),
+    Accepted(VerifiedCredential<A, I>),
     /// The attempt was rejected. Map every rejection to one client response.
     Rejected(CredentialRejection),
     /// The identifier and source are backing off; nothing was looked up,
@@ -153,13 +219,13 @@ pub enum CredentialOutcome<A> {
 
 /// An account whose password matched. `Debug` hides the account and the login identifier: the
 /// product's account type may print its login and password hash.
-pub struct VerifiedCredential<A> {
+pub struct VerifiedCredential<A, I> {
     account: A,
-    identifier: LoginIdentifier,
+    identifier: I,
     needs_rehash: bool,
 }
 
-impl<A> std::fmt::Debug for VerifiedCredential<A> {
+impl<A, I> std::fmt::Debug for VerifiedCredential<A, I> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("VerifiedCredential")
@@ -170,7 +236,7 @@ impl<A> std::fmt::Debug for VerifiedCredential<A> {
     }
 }
 
-impl<A> VerifiedCredential<A> {
+impl<A, I> VerifiedCredential<A, I> {
     /// The account the product looked up.
     #[must_use]
     pub const fn account(&self) -> &A {
@@ -185,7 +251,7 @@ impl<A> VerifiedCredential<A> {
 
     /// The parsed identifier the account was looked up by.
     #[must_use]
-    pub const fn identifier(&self) -> &LoginIdentifier {
+    pub const fn identifier(&self) -> &I {
         &self.identifier
     }
 
@@ -220,8 +286,8 @@ impl CredentialRejection {
 pub enum CredentialRejectionReason {
     /// The identifier or password was empty or over its limit.
     InvalidInput,
-    /// The identifier is neither an email address nor a username under the
-    /// verifier's policy.
+    /// The verifier's [`IdentifierParser`] refused the identifier (for a
+    /// [`UsernamePolicy`]: neither an email address nor a username under it).
     MalformedIdentifier,
     /// No account has this identifier.
     UnknownAccount,
@@ -278,32 +344,38 @@ impl<E> CredentialError<E> {
 }
 
 /// Verifies local passwords in the one safe order. Construct one per process
-/// with [`new`](Self::new) and share clones.
+/// and login surface with [`new`](Self::new) and share clones.
+///
+/// `P` is the surface's [`IdentifierParser`]: a [`UsernamePolicy`] for
+/// username-or-email logins, the product's parser for exact account names
+/// (for example `WebDAV` accounts). A product with both kinds builds one
+/// verifier per kind; they may share one [`LoginBackoff`], since
+/// identifiers of different kinds or namespaces never share a bucket.
 #[derive(Clone)]
-pub struct CredentialVerifier {
+pub struct CredentialVerifier<P> {
     hasher: PasswordHashRuntime,
     backoff: LoginBackoff,
     dummy_hash: Arc<str>,
     limits: CredentialLimits,
-    usernames: UsernamePolicy,
+    identifiers: P,
 }
 
-impl std::fmt::Debug for CredentialVerifier {
+impl<P: std::fmt::Debug> std::fmt::Debug for CredentialVerifier<P> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("CredentialVerifier")
             .field("backoff", &self.backoff)
             .field("limits", &self.limits)
-            .field("usernames", &self.usernames)
+            .field("identifiers", &self.identifiers)
             .finish_non_exhaustive()
     }
 }
 
-impl CredentialVerifier {
+impl<P: IdentifierParser> CredentialVerifier<P> {
     /// A verifier over the product's password-hash runtime, login backoff
-    /// (use [`LoginBackoff::disabled`] when rate limiting is off) and username
-    /// policy: the product's one policy, the same it registers and derives
-    /// usernames with; identifiers without `@` are parsed with it.
+    /// (use [`LoginBackoff::disabled`] when rate limiting is off) and
+    /// identifier parser. For a [`UsernamePolicy`] that is the product's one
+    /// policy, the same it registers and derives usernames with.
     ///
     /// Hashes a random secret with the runtime's policy once, as the dummy
     /// that unknown identifiers are verified against, so their cost matches
@@ -315,7 +387,7 @@ impl CredentialVerifier {
     pub async fn new(
         hasher: PasswordHashRuntime,
         backoff: LoginBackoff,
-        usernames: UsernamePolicy,
+        identifiers: P,
     ) -> Result<Self, PasswordWorkError> {
         let dummy_hash = hasher
             .hash_password(&uuid::Uuid::new_v4().to_string())
@@ -325,14 +397,14 @@ impl CredentialVerifier {
             backoff,
             dummy_hash: Arc::from(dummy_hash),
             limits: CredentialLimits::default(),
-            usernames,
+            identifiers,
         })
     }
 
-    /// The username policy in use.
+    /// The identifier parser in use.
     #[must_use]
-    pub const fn username_policy(&self) -> &UsernamePolicy {
-        &self.usernames
+    pub const fn identifier_parser(&self) -> &P {
+        &self.identifiers
     }
 
     /// Replaces the input limits.
@@ -350,14 +422,15 @@ impl CredentialVerifier {
 
     /// Checks one credential.
     ///
-    /// The submitted identifier is parsed into a [`LoginIdentifier`] (an
-    /// email address when it contains `@`, otherwise a username under
-    /// [`username_policy`](Self::username_policy)); the backoff bucket and the
-    /// lookup both use its canonical key, so case variants share one bucket.
-    /// `lookup` finds the account by that identifier (by its canonical key,
-    /// compared byte-exactly); it runs only after the backoff admitted the
-    /// attempt, and its result reaches the caller only inside
-    /// [`CredentialOutcome::Accepted`].
+    /// The submitted identifier is parsed by the
+    /// [`identifier_parser`](Self::identifier_parser); the backoff bucket and
+    /// the lookup both use the parsed identifier, so the spellings a
+    /// [`LoginIdentifier`] canonicalizes share one bucket, and an
+    /// [`ExactIdentifier`] is bucketed and matched exactly as submitted.
+    /// `lookup` finds the account by that identifier (by its
+    /// [`login_key`](CredentialIdentifier::login_key), compared byte-exactly);
+    /// it runs only after the backoff admitted the attempt, and its result
+    /// reaches the caller only inside [`CredentialOutcome::Accepted`].
     ///
     /// Work per outcome, so response time does not reveal whether an account
     /// exists:
@@ -400,10 +473,10 @@ impl CredentialVerifier {
         &self,
         attempt: CredentialAttempt<'_>,
         lookup: L,
-    ) -> Result<CredentialOutcome<A>, CredentialError<E>>
+    ) -> Result<CredentialOutcome<A, P::Identifier>, CredentialError<E>>
     where
         A: CredentialAccount,
-        L: FnOnce(&LoginIdentifier) -> F,
+        L: FnOnce(&P::Identifier) -> F,
         F: Future<Output = Result<Option<A>, E>>,
     {
         let result = self.verify_attempt(attempt, lookup).await;
@@ -438,10 +511,10 @@ impl CredentialVerifier {
         &self,
         attempt: CredentialAttempt<'_>,
         lookup: L,
-    ) -> Result<CredentialOutcome<A>, CredentialError<E>>
+    ) -> Result<CredentialOutcome<A, P::Identifier>, CredentialError<E>>
     where
         A: CredentialAccount,
-        L: FnOnce(&LoginIdentifier) -> F,
+        L: FnOnce(&P::Identifier) -> F,
         F: Future<Output = Result<Option<A>, E>>,
     {
         let identifier_ok = !attempt.identifier.is_empty()
@@ -449,9 +522,14 @@ impl CredentialVerifier {
         if !identifier_ok {
             return Ok(rejection(CredentialRejectionReason::InvalidInput));
         }
-        let Some(identifier) = LoginIdentifier::parse(attempt.identifier, &self.usernames)
-            .ok()
-            .filter(|identifier| identifier.canonical().len() <= self.limits.max_identifier_bytes)
+        // The parsed key is bounded too: a `LoginIdentifier`'s canonical form can be longer
+        // than its input (a punycode domain is kept in Unicode, which can take more bytes). An
+        // exact identifier's key is its input, so this never refuses one the input check
+        // admitted.
+        let Some(identifier) = self
+            .identifiers
+            .parse_identifier(attempt.identifier)
+            .filter(|identifier| identifier.login_key().len() <= self.limits.max_identifier_bytes)
         else {
             return Ok(rejection(CredentialRejectionReason::MalformedIdentifier));
         };
@@ -472,12 +550,12 @@ impl CredentialVerifier {
                 .await);
         }
 
-        // Only an account stored under exactly this canonical key is this
-        // identifier's account.
+        // Only an account stored under exactly this key is this identifier's
+        // account.
         let account = lookup(&identifier)
             .await
             .map_err(CredentialError::Lookup)?
-            .filter(|account| account.login_key() == identifier.canonical());
+            .filter(|account| account.login_key() == identifier.login_key());
         let check = self
             .hasher
             .verify_stored_or_dummy(
@@ -517,7 +595,10 @@ impl CredentialVerifier {
     /// Attempts that passed the first check together (a concurrent burst)
     /// queue for the hash budget; once earlier ones pushed the bucket into
     /// backoff, later ones must neither learn their result nor be counted.
-    async fn backoff_after_hash<A>(&self, key: &LoginBackoffKey) -> Option<CredentialOutcome<A>> {
+    async fn backoff_after_hash<A>(
+        &self,
+        key: &LoginBackoffKey,
+    ) -> Option<CredentialOutcome<A, P::Identifier>> {
         match self.backoff.check(key).await {
             LoginBackoffDecision::Backoff {
                 retry_after_seconds,
@@ -532,14 +613,14 @@ impl CredentialVerifier {
         &self,
         key: &LoginBackoffKey,
         reason: CredentialRejectionReason,
-    ) -> CredentialOutcome<A> {
+    ) -> CredentialOutcome<A, P::Identifier> {
         let _ = self.backoff.record_failure(key).await;
         rejection(reason)
     }
 }
 
 /// A rejection that records nothing.
-const fn rejection<A>(reason: CredentialRejectionReason) -> CredentialOutcome<A> {
+const fn rejection<A, I>(reason: CredentialRejectionReason) -> CredentialOutcome<A, I> {
     CredentialOutcome::Rejected(CredentialRejection { reason })
 }
 

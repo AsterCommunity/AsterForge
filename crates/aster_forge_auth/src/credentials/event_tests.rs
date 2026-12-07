@@ -42,7 +42,7 @@ fn policy() -> PasswordHashPolicy {
     .unwrap()
 }
 
-async fn verifier() -> CredentialVerifier {
+async fn verifier() -> CredentialVerifier<UsernamePolicy> {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
     let backoff = LoginBackoff::with_clock(
         cache,
@@ -183,4 +183,110 @@ async fn a_verified_credential_hides_the_account_and_identifier_in_debug() {
         "VerifiedCredential { account: \"<redacted>\", identifier: \"<redacted>\", needs_rehash: false }"
     );
     assert!(!debug.contains(&hash), "{debug}");
+}
+
+/// An exact namespace's parser (#379), for the exact path's events.
+#[derive(Debug)]
+struct ExactAccounts;
+
+impl IdentifierParser for ExactAccounts {
+    type Identifier = crate::ExactIdentifier;
+
+    fn parse_identifier(&self, submitted: &str) -> Option<crate::ExactIdentifier> {
+        crate::ExactIdentifier::new(
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.drive.webdav"),
+            submitted,
+        )
+        .ok()
+    }
+}
+
+/// The exact path logs the same events as the login path, with neither the identifier, its
+/// namespace, the password nor the source.
+#[tokio::test]
+async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
+    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
+    let backoff = LoginBackoff::with_clock(
+        cache,
+        "test:login",
+        LoginBackoffPolicy::new(1, 900, 2, 60).unwrap(),
+        Arc::new(ManualClock::new(
+            chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
+        )),
+    );
+    let hasher = PasswordHashRuntime::with_policy(1, policy()).unwrap();
+    let verifier = CredentialVerifier::new(hasher, backoff, ExactAccounts)
+        .await
+        .unwrap();
+    let hash = hash_password_with_policy(PASSWORD, &policy()).unwrap();
+    let source: IpAddr = "198.51.100.77".parse().unwrap();
+    let attempt = |identifier, password| CredentialAttempt {
+        identifier,
+        password,
+        source,
+    };
+    let found = |login: &'static str| {
+        let hash = hash.clone();
+        async move { Ok::<_, std::io::Error>(Some(Account { login, hash })) }
+    };
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        let outcome = verifier
+            .verify(attempt("Canary.Dav@host", PASSWORD), |_| {
+                found("Canary.Dav@host")
+            })
+            .await
+            .unwrap();
+        assert!(matches!(outcome, CredentialOutcome::Accepted(_)));
+        let outcome = verifier
+            .verify(attempt("canary\u{200B}dav", PASSWORD), |_| found("x"))
+            .await
+            .unwrap();
+        assert!(matches!(outcome, CredentialOutcome::Rejected(_)));
+        // Another case of a stored name: an unknown account, which starts the backoff.
+        let outcome = verifier
+            .verify(attempt("canary.dav@host", PASSWORD), |_| {
+                found("Canary.Dav@host")
+            })
+            .await
+            .unwrap();
+        assert!(matches!(outcome, CredentialOutcome::Rejected(_)));
+        let outcome = verifier
+            .verify(attempt("canary.dav@host", PASSWORD), |_| {
+                found("canary.dav@host")
+            })
+            .await
+            .unwrap();
+        assert!(matches!(outcome, CredentialOutcome::Backoff { .. }));
+    })
+    .await;
+
+    let events: Vec<_> = logs
+        .events()
+        .into_iter()
+        .filter(|event| event.message == "credential verified")
+        .collect();
+    let fields: Vec<_> = events
+        .iter()
+        .map(|event| {
+            assert_eq!(event.level, Level::Debug);
+            (
+                event.field("outcome").unwrap(),
+                event.field("reason").or(event.field("needs_rehash")),
+            )
+        })
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("accepted", Some("false")),
+            ("rejected", Some("malformed_identifier")),
+            ("rejected", Some("unknown_account")),
+            ("backoff", None),
+        ]
+    );
+    let text = logs.text();
+    for secret in ["anary", "Dav", "webdav", "198.51.100.77"] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
 }

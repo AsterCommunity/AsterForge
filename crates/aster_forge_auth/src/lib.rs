@@ -92,6 +92,10 @@ pub mod verification;
 pub use verification::DOMAIN;
 
 #[cfg(feature = "login-backoff")]
+mod identifier;
+#[cfg(feature = "login-backoff")]
+pub use identifier::{CredentialIdentifier, ExactIdentifier, MAX_EXACT_IDENTIFIER_BYTES};
+#[cfg(feature = "login-backoff")]
 mod login_backoff;
 #[cfg(feature = "login-backoff")]
 pub use login_backoff::{
@@ -111,5 +115,5 @@ mod credentials;
 pub use credentials::{
     CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome,
     CredentialRejection, CredentialRejectionReason, CredentialVerifier,
-    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, VerifiedCredential,
+    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
 };
