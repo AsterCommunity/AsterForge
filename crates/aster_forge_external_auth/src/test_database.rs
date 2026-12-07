@@ -1,19 +1,18 @@
-//! Test support: empty databases for the external auth tables, one per call (a file-backed
-//! `SQLite` database, or one database on the shared `PostgreSQL` and `MySQL` test containers with
+//! Test support: the backends the external auth table tests run on (one empty
+//! `aster_forge_test::database::TestDatabase` per call, a file-backed `SQLite` database or one
+//! database on the shared `PostgreSQL` and `MySQL` test containers with
 //! `database-container-tests`), the migrated stores, and hand-set clocks.
 
-#[cfg(feature = "database-container-tests")]
-use aster_forge_db::ExecuteSql as _;
 use std::sync::Arc;
 
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db_migration::{
     ForgeMigrations, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
 };
-use aster_forge_test::temp::{TestTempDir, sqlite_database_url};
+use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectOptions, Database, DatabaseConnection};
+use sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use crate::ExternalIdentityStore;
@@ -29,21 +28,26 @@ pub(crate) enum Backend {
     MySql,
 }
 
-/// One empty database and the handle that drops it.
-pub(crate) struct TestDatabase {
-    pub(crate) db: DatabaseConnection,
-    owner: Owner,
-}
-
-enum Owner {
-    Sqlite(TestTempDir),
-    #[cfg(feature = "database-container-tests")]
-    Postgres(
-        aster_forge_test::postgres::PostgresTestContainer,
-        aster_forge_test::postgres::PostgresTestDatabase,
-    ),
-    #[cfg(feature = "database-container-tests")]
-    MySql(aster_forge_test::mysql::MysqlTestContainer, String),
+impl Backend {
+    /// An empty database on this backend. Its `connect()` pool on `SQLite` is a single
+    /// connection, as the stores' writer pool is in a product. Close its pools before
+    /// [`TestDatabase::cleanup`] drops it.
+    #[cfg_attr(
+        not(feature = "database-container-tests"),
+        expect(
+            clippy::unused_async,
+            reason = "only the container backends await their setup"
+        )
+    )]
+    pub(crate) async fn database(self) -> TestDatabase {
+        match self {
+            Self::Sqlite => TestDatabase::sqlite("external-auth-tables"),
+            #[cfg(feature = "database-container-tests")]
+            Self::Postgres => TestDatabase::postgres(suite(), "external").await,
+            #[cfg(feature = "database-container-tests")]
+            Self::MySql => TestDatabase::mysql(suite(), "external").await,
+        }
+    }
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -55,140 +59,45 @@ fn suite() -> &'static aster_forge_test::suite::TestContainerSuite {
     })
 }
 
-#[cfg(feature = "database-container-tests")]
-fn unique(prefix: &str) -> String {
-    format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
+/// `n` connections for transactions that race. On `PostgreSQL` and `MySQL` they are
+/// [`independent_connections`], so the transactions really run at once and wait on row locks,
+/// and a test observes a contender's wait through its session
+/// (`aster_forge_db::lock_wait::Session::of`). On `SQLite` they share `db`, the one-connection
+/// writer pool, as the stores' writer does in a product, so the transactions run one after
+/// another.
+pub(crate) async fn racing_connections(
+    database: &TestDatabase,
+    db: &DatabaseConnection,
+    n: usize,
+) -> Vec<DatabaseConnection> {
+    if db.get_database_backend() != DatabaseBackend::Sqlite {
+        return independent_connections(database, n).await;
+    }
+    let mut connections = Vec::with_capacity(n);
+    for _ in 0..n {
+        db.ping().await.expect("the shared writer pool");
+        connections.push(db.clone());
+    }
+    connections
 }
 
-/// A pool of exactly one connection to a container database.
-#[cfg(feature = "database-container-tests")]
-async fn one_connection(url: &str) -> DatabaseConnection {
-    let mut options = ConnectOptions::new(url);
-    options.max_connections(1);
-    Database::connect(options)
-        .await
-        .expect("a one-connection pool")
-}
-
-fn sqlite_options(directory: &TestTempDir) -> ConnectOptions {
-    // One connection per pool: the store's writer pool on `SQLite` is a single connection.
-    let mut options = ConnectOptions::new(sqlite_database_url(directory.join("external.db")));
-    options.max_connections(1);
-    options
-}
-
-impl TestDatabase {
-    pub(crate) async fn new(backend: Backend) -> Self {
-        match backend {
-            Backend::Sqlite => {
-                let directory = TestTempDir::new("external-auth-tables");
-                let db = Database::connect(sqlite_options(&directory))
-                    .await
-                    .expect("sqlite");
-                Self {
-                    db,
-                    owner: Owner::Sqlite(directory),
-                }
-            }
-            #[cfg(feature = "database-container-tests")]
-            Backend::Postgres => {
-                let container =
-                    aster_forge_test::postgres::PostgresTestContainer::start(suite()).await;
-                let database = container.create_database(&unique("external")).await;
-                let db = database.connect().await;
-                Self {
-                    db,
-                    owner: Owner::Postgres(container, database),
-                }
-            }
-            #[cfg(feature = "database-container-tests")]
-            Backend::MySql => {
-                let container = aster_forge_test::mysql::MysqlTestContainer::start(suite()).await;
-                let name = unique("external");
-                container.remember_resource(&name);
-                let root = Database::connect(container.root_url())
-                    .await
-                    .expect("mysql root");
-                root.execute_sql(&format!("CREATE DATABASE `{name}`"))
-                    .await
-                    .expect("create database");
-                root.close().await.expect("close root");
-                let db = Database::connect(container.database_url(&name))
-                    .await
-                    .expect("mysql");
-                Self {
-                    db,
-                    owner: Owner::MySql(container, name),
-                }
-            }
-        }
+/// `n` independent pools of exactly one connection each on `database`: on `SQLite` each is its
+/// own writer pool on the same file, as two product processes would open it.
+pub(crate) async fn independent_connections(
+    database: &TestDatabase,
+    n: usize,
+) -> Vec<DatabaseConnection> {
+    let mut connections = Vec::with_capacity(n);
+    for _ in 0..n {
+        let mut options = ConnectOptions::new(database.url());
+        options.max_connections(1);
+        connections.push(
+            Database::connect(options)
+                .await
+                .expect("a one-connection pool"),
+        );
     }
-
-    /// `n` connections for transactions that race. On `PostgreSQL` and `MySQL` they are
-    /// independent pools of exactly one connection each, so the transactions really run at once
-    /// and wait on row locks, and a test observes a contender's wait through its session
-    /// (`aster_forge_db::lock_wait::Session::of`). On `SQLite` they share the one-connection
-    /// writer pool, as the stores' writer does in a product, so the transactions run one after
-    /// another.
-    pub(crate) async fn racing_connections(&self, n: usize) -> Vec<DatabaseConnection> {
-        let mut connections = Vec::with_capacity(n);
-        for _ in 0..n {
-            connections.push(match &self.owner {
-                Owner::Sqlite(_) => {
-                    self.db.ping().await.expect("the shared writer pool");
-                    self.db.clone()
-                }
-                #[cfg(feature = "database-container-tests")]
-                Owner::Postgres(_, database) => one_connection(database.url()).await,
-                #[cfg(feature = "database-container-tests")]
-                Owner::MySql(container, name) => {
-                    one_connection(&container.database_url(name)).await
-                }
-            });
-        }
-        connections
-    }
-
-    /// `n` independent pools on this database: on `SQLite` each is its own one-connection writer
-    /// pool on the same file, as two product processes would open it; on `PostgreSQL` and
-    /// `MySQL` the same as [`Self::racing_connections`].
-    pub(crate) async fn independent_connections(&self, n: usize) -> Vec<DatabaseConnection> {
-        match &self.owner {
-            Owner::Sqlite(directory) => {
-                let mut connections = Vec::with_capacity(n);
-                for _ in 0..n {
-                    connections.push(
-                        Database::connect(sqlite_options(directory))
-                            .await
-                            .expect("another sqlite pool"),
-                    );
-                }
-                connections
-            }
-            #[cfg(feature = "database-container-tests")]
-            _ => self.racing_connections(n).await,
-        }
-    }
-
-    pub(crate) async fn cleanup(self) {
-        self.db.close().await.expect("close");
-        match self.owner {
-            Owner::Sqlite(directory) => drop(directory),
-            #[cfg(feature = "database-container-tests")]
-            Owner::Postgres(_container, database) => database.cleanup().await,
-            #[cfg(feature = "database-container-tests")]
-            Owner::MySql(container, name) => {
-                let root = Database::connect(container.root_url())
-                    .await
-                    .expect("mysql root");
-                root.execute_sql(&format!("DROP DATABASE IF EXISTS `{name}`"))
-                    .await
-                    .expect("drop database");
-                root.close().await.expect("close root");
-                container.forget_resource(&name);
-            }
-        }
-    }
+    connections
 }
 
 /// A product without migrations of its own.

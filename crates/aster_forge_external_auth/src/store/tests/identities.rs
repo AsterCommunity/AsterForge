@@ -17,7 +17,7 @@ use chrono::DateTime;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection};
 
 use super::super::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot, SignIn};
-use crate::test_database::{Backend, NoProduct, SecondsClock, TestDatabase, lock, stores};
+use crate::test_database::{Backend, NoProduct, SecondsClock, lock, racing_connections, stores};
 use crate::{
     ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, ExternalIdentity,
     ExternalIdentityStore, IdentityId, IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE,
@@ -150,14 +150,16 @@ async fn find(store: &ExternalIdentityStore, key: (&str, &str)) -> Option<Extern
 /// The set makes the stores ready and a rerun is a no-op; without it the identity store refuses
 /// to connect, naming its table.
 async fn the_set_makes_the_store_ready(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let bare = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let bare = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
     let error = ExternalIdentityStore::connect(&bare).expect_err("not verified");
     assert!(error.to_string().contains(TABLE), "{error}");
-    stores(&database.db, SecondsClock::at(T0)).await;
-    stores(&database.db, SecondsClock::at(T0)).await;
+    stores(&db, SecondsClock::at(T0)).await;
+    stores(&db, SecondsClock::at(T0)).await;
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -166,12 +168,12 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
 /// A link records its time and snapshots; find and the account's list return it; a sign-in
 /// through the linking provider records the sign-in time and only the snapshots it carries.
 async fn link_and_sign_in_round_trip(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(db, clock.clone()).await;
+    let (store, _) = stores(&db, clock.clone()).await;
     let LinkOutcome::Linked(identity) = link(
-        db,
+        &db,
         &store,
         ALICE,
         GITHUB,
@@ -202,7 +204,7 @@ async fn link_and_sign_in_round_trip(backend: Backend) {
 
     clock.set(T0 + 60);
     let SignIn::Recorded(signed) = sign_in(
-        db,
+        &db,
         &store,
         &identity,
         GITHUB,
@@ -228,19 +230,20 @@ async fn link_and_sign_in_round_trip(backend: Backend) {
         "kept"
     );
     assert_eq!(find(&store, (ISSUER, "alice-sub")).await, Some(signed));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Each unique key decides its outcome, read back from the row that holds it; nothing is written
 /// but the first link.
 async fn link_outcomes_follow_the_unique_keys(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(db, clock.clone()).await;
-    let first = linked(db, &store, ALICE, GITHUB, (ISSUER, "s1")).await;
+    let (store, _) = stores(&db, clock.clone()).await;
+    let first = linked(&db, &store, ALICE, GITHUB, (ISSUER, "s1")).await;
     let none = ProfileSnapshot::default();
-    let attempt = |account, provider, key| link(db, &store, account, provider, key, none);
+    let attempt = |account, provider, key| link(&db, &store, account, provider, key, none);
     assert_eq!(
         attempt(ALICE, GITHUB, (ISSUER, "s1")).await.expect("again"),
         LinkOutcome::AlreadyThisAccount(first.clone())
@@ -268,28 +271,29 @@ async fn link_outcomes_follow_the_unique_keys(backend: Backend) {
         attempt(ALICE, GITHUB, (ISSUER, "s2")).await.expect("slot"),
         LinkOutcome::ProviderSlotTaken
     );
-    assert_eq!(row_count(db).await, 1);
+    assert_eq!(row_count(&db).await, 1);
     assert!(matches!(
         attempt(ALICE, MIRROR, (ISSUER, "s2"))
             .await
             .expect("mirror slot"),
         LinkOutcome::Linked(_)
     ));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Keys compare byte for byte on every backend: case and a trailing space make distinct
 /// identities (`MySQL`'s default collation would merge them).
 async fn identity_keys_are_exact(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(db, clock.clone()).await;
-    let upper = linked(db, &store, ALICE, GITHUB, (ISSUER, "AbC")).await;
-    let lower = linked(db, &store, BOB, GITHUB, (ISSUER, "abc")).await;
-    let spaced = linked(db, &store, CAROL, GITHUB, (ISSUER, "abc ")).await;
+    let (store, _) = stores(&db, clock.clone()).await;
+    let upper = linked(&db, &store, ALICE, GITHUB, (ISSUER, "AbC")).await;
+    let lower = linked(&db, &store, BOB, GITHUB, (ISSUER, "abc")).await;
+    let spaced = linked(&db, &store, CAROL, GITHUB, (ISSUER, "abc ")).await;
     let other_issuer = linked(
-        db,
+        &db,
         &store,
         ALICE,
         MIRROR,
@@ -304,6 +308,7 @@ async fn identity_keys_are_exact(backend: Backend) {
         Some(other_issuer)
     );
     assert_eq!(find(&store, (ISSUER, "ABC")).await, None);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -311,10 +316,10 @@ async fn identity_keys_are_exact(backend: Backend) {
 /// `MySQL`'s index); one byte more, an empty value or a control character is refused before any
 /// write.
 async fn key_lengths_are_limited(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(db, clock.clone()).await;
+    let (store, _) = stores(&db, clock.clone()).await;
     // Multi-byte characters: the limit is in bytes, which every backend's column holds.
     let namespace_512 = format!("https://{}", "é".repeat(252));
     assert_eq!(namespace_512.len(), 512);
@@ -341,7 +346,7 @@ async fn key_lengths_are_limited(backend: Backend) {
             subject_255.as_str(),
         ),
     ] {
-        let identity = linked(db, &store, account, provider, (namespace, subject)).await;
+        let identity = linked(&db, &store, account, provider, (namespace, subject)).await;
         assert_eq!(find(&store, (namespace, subject)).await, Some(identity));
     }
     let too_long = |field, max_bytes| ExternalAuthStoreError::InvalidEntry {
@@ -361,7 +366,7 @@ async fn key_lengths_are_limited(backend: Backend) {
         ),
     ] {
         let error = link(
-            db,
+            &db,
             &store,
             ALICE,
             GITHUB,
@@ -388,7 +393,7 @@ async fn key_lengths_are_limited(backend: Backend) {
         );
     }
     let error = link(
-        db,
+        &db,
         &store,
         ALICE,
         GITHUB,
@@ -404,26 +409,28 @@ async fn key_lengths_are_limited(backend: Backend) {
         error.to_string(),
         too_long(ExternalAuthField::Email, 255).to_string()
     );
-    assert_eq!(row_count(db).await, 4, "refused links wrote nothing");
+    assert_eq!(row_count(&db).await, 4, "refused links wrote nothing");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// The provider fence: an identity signs in only through the provider it was linked through; a
 /// second provider with the same namespace gets `ProviderMismatch` and writes nothing.
 async fn the_provider_fence(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(db, clock.clone()).await;
-    let identity = linked(db, &store, ALICE, GITHUB, (ISSUER, "alice")).await;
+    let (store, _) = stores(&db, clock.clone()).await;
+    let identity = linked(&db, &store, ALICE, GITHUB, (ISSUER, "alice")).await;
     clock.set(T0 + 5);
     assert_eq!(
-        sign_in(db, &store, &identity, MIRROR, ProfileSnapshot::default())
+        sign_in(&db, &store, &identity, MIRROR, ProfileSnapshot::default())
             .await
             .expect("sign in"),
         SignIn::ProviderMismatch
     );
     assert_eq!(find(&store, (ISSUER, "alice")).await, Some(identity));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -431,35 +438,36 @@ async fn the_provider_fence(backend: Backend) {
 /// after an unlink and a link of the same key to another account; an account cannot unlink
 /// another account's identity.
 async fn a_sign_in_is_fenced_on_the_found_identity(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(db, clock.clone()).await;
+    let (store, _) = stores(&db, clock.clone()).await;
     let none = ProfileSnapshot::default();
-    let found = linked(db, &store, ALICE, GITHUB, (ISSUER, "alice")).await;
-    assert!(!unlink(db, &store, BOB, found.id).await.expect("bob"));
-    assert!(unlink(db, &store, ALICE, found.id).await.expect("unlink"));
-    assert!(!unlink(db, &store, ALICE, found.id).await.expect("again"));
+    let found = linked(&db, &store, ALICE, GITHUB, (ISSUER, "alice")).await;
+    assert!(!unlink(&db, &store, BOB, found.id).await.expect("bob"));
+    assert!(unlink(&db, &store, ALICE, found.id).await.expect("unlink"));
+    assert!(!unlink(&db, &store, ALICE, found.id).await.expect("again"));
     assert_eq!(
-        sign_in(db, &store, &found, GITHUB, none)
+        sign_in(&db, &store, &found, GITHUB, none)
             .await
             .expect("sign in"),
         SignIn::NotLinked
     );
-    let relinked = linked(db, &store, BOB, GITHUB, (ISSUER, "alice")).await;
+    let relinked = linked(&db, &store, BOB, GITHUB, (ISSUER, "alice")).await;
     assert_eq!(
-        sign_in(db, &store, &found, GITHUB, none)
+        sign_in(&db, &store, &found, GITHUB, none)
             .await
             .expect("stale"),
         SignIn::NotLinked,
         "the key now belongs to another link"
     );
     assert!(matches!(
-        sign_in(db, &store, &relinked, GITHUB, none)
+        sign_in(&db, &store, &relinked, GITHUB, none)
             .await
             .expect("current"),
         SignIn::Recorded(_)
     ));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -467,11 +475,12 @@ async fn a_sign_in_is_fenced_on_the_found_identity(backend: Backend) {
 /// nothing (`NotLinked`), on every backend. The unlink pauses after its delete with the row lock
 /// held; on `PostgreSQL` and `MySQL` the sign-in is seen waiting for that lock.
 async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(&database.db, clock.clone()).await;
-    let found = linked(&database.db, &store, ALICE, GITHUB, (ISSUER, "a")).await;
-    let mut connections = database.racing_connections(2).await;
+    let (store, _) = stores(&db, clock.clone()).await;
+    let found = linked(&db, &store, ALICE, GITHUB, (ISSUER, "a")).await;
+    let mut connections = racing_connections(&database, &db, 2).await;
     let (signer, unlinker) = (
         connections.pop().expect("one"),
         connections.pop().expect("two"),
@@ -492,7 +501,7 @@ async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
     });
     // `SQLite` has no session to observe (its racing connections share the writer pool).
     if let Some(session) = session {
-        wait_for_lock_waiter(&database.db, &[session], &mut signing, "sign-in waits").await;
+        wait_for_lock_waiter(&db, &[session], &mut signing, "sign-in waits").await;
     }
     paused.release();
     assert!(unlinking.join().await.expect("join").expect("unlink"));
@@ -500,6 +509,7 @@ async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
         signing.await.expect("task").expect("sign in"),
         SignIn::NotLinked
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -507,13 +517,14 @@ async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
 /// time after the wait. Another transaction holds the row; the clock reads `T0 + 1` while it is
 /// held and `T0 + 9` after.
 async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let (store, _) = stores(&database.db, SecondsClock::at(T0)).await;
-    let found = linked(&database.db, &store, ALICE, GITHUB, (ISSUER, "a")).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let (store, _) = stores(&db, SecondsClock::at(T0)).await;
+    let found = linked(&db, &store, ALICE, GITHUB, (ISSUER, "a")).await;
     // The waiter's store, built before anything holds a lock.
     let clock = Arc::new(LockAwareClock::new(T0 + 1, T0 + 9));
-    let (waiting, _) = stores(&database.db, clock.clone()).await;
-    let mut connections = database.racing_connections(2).await;
+    let (waiting, _) = stores(&db, clock.clone()).await;
+    let mut connections = racing_connections(&database, &db, 2).await;
     let (waiter, holder) = (
         connections.pop().expect("one"),
         connections.pop().expect("two"),
@@ -533,7 +544,7 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
         let (store, found) = (waiting, found.clone());
         async move { sign_in(&waiter, &store, &found, GITHUB, ProfileSnapshot::default()).await }
     });
-    wait_for_lock_waiter(&database.db, &[session], &mut signing, "sign-in waits").await;
+    wait_for_lock_waiter(&db, &[session], &mut signing, "sign-in waits").await;
     clock.release();
     aster_forge_db::transaction::commit(holding)
         .await
@@ -543,18 +554,19 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
     };
     assert_eq!(signed.last_login_at, Some(at(T0 + 9)));
     assert_eq!(clock.reads_while_held(), 0, "no clock read before the lock");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Eight accounts link one identity at once: exactly one `Linked`, every other
 /// `IdentityTaken`, one row.
 async fn concurrent_links_of_one_identity(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(&database.db, clock.clone()).await;
+    let (store, _) = stores(&db, clock.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
-    let tasks: Vec<_> = database
-        .racing_connections(8)
+    let tasks: Vec<_> = racing_connections(&database, &db, 8)
         .await
         .into_iter()
         .enumerate()
@@ -588,7 +600,8 @@ async fn concurrent_links_of_one_identity(backend: Backend) {
         .filter(|outcome| **outcome == LinkOutcome::IdentityTaken)
         .count();
     assert_eq!((linked, taken), (1, 7), "{outcomes:?}");
-    assert_eq!(row_count(&database.db).await, 1);
+    assert_eq!(row_count(&db).await, 1);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -596,10 +609,11 @@ async fn concurrent_links_of_one_identity(backend: Backend) {
 /// after it commits: `IdentityTaken`, never a unique-violation error. The first link pauses
 /// after its insert; on `PostgreSQL` and `MySQL` the second is seen waiting.
 async fn a_waiting_link_reads_the_winner(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(&database.db, clock.clone()).await;
-    let mut connections = database.racing_connections(2).await;
+    let (store, _) = stores(&db, clock.clone()).await;
+    let mut connections = racing_connections(&database, &db, 2).await;
     let (second, first) = (
         connections.pop().expect("one"),
         connections.pop().expect("two"),
@@ -643,7 +657,7 @@ async fn a_waiting_link_reads_the_winner(backend: Backend) {
     let mut loser = tokio::spawn(loser.join());
     // `SQLite` has no session to observe (its racing connections share the writer pool).
     if let Some(session) = session {
-        wait_for_lock_waiter(&database.db, &[session], &mut loser, "link waits").await;
+        wait_for_lock_waiter(&db, &[session], &mut loser, "link waits").await;
     }
     paused.release();
     assert!(matches!(
@@ -654,17 +668,18 @@ async fn a_waiting_link_reads_the_winner(backend: Backend) {
         loser.await.expect("task").expect("join").expect("second"),
         LinkOutcome::IdentityTaken
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A link whose callback fails afterwards rolls back with it.
 async fn a_link_rolls_back_with_the_transaction(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(db, clock.clone()).await;
+    let (store, _) = stores(&db, clock.clone()).await;
     let (namespace, subject) = (ns(ISSUER), sub("rolled"));
-    let result: Outcome<()> = with_auth_transaction(db, async |auth| {
+    let result: Outcome<()> = with_auth_transaction(&db, async |auth| {
         let identity = auth.account_locked(ALICE).advance::<Identity>();
         let outcome = store
             .link_in(
@@ -682,7 +697,8 @@ async fn a_link_rolls_back_with_the_transaction(backend: Backend) {
     })
     .await;
     assert!(matches!(result, Err(ExternalAuthStoreError::Clock)));
-    assert_eq!(row_count(db).await, 0);
+    assert_eq!(row_count(&db).await, 0);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -691,17 +707,17 @@ async fn a_link_rolls_back_with_the_transaction(backend: Backend) {
 /// Pages are ordered by link time then id, hold at most the limit (clamped to the maximum), never
 /// repeat or skip an identity when one is unlinked between pages, and show only the account's.
 async fn pages_are_stable(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(db, clock.clone()).await;
+    let (store, _) = stores(&db, clock.clone()).await;
     let mut expected = Vec::new();
     for (index, time) in [T0, T0, T0 + 1, T0 + 2, T0 + 2].into_iter().enumerate() {
         clock.set(time);
         let provider = ProviderId::new(10 + i64::try_from(index).expect("index"));
-        expected.push(linked(db, &store, ALICE, provider, (ISSUER, &format!("a{index}"))).await);
+        expected.push(linked(&db, &store, ALICE, provider, (ISSUER, &format!("a{index}"))).await);
     }
-    linked(db, &store, BOB, GITHUB, (ISSUER, "bob")).await;
+    linked(&db, &store, BOB, GITHUB, (ISSUER, "bob")).await;
     let two = NonZeroU32::new(2).expect("limit");
     let first = store
         .list_for_account(ALICE, None, two)
@@ -712,7 +728,7 @@ async fn pages_are_stable(backend: Backend) {
     assert_eq!(cursor, expected[1].cursor());
     // Unlinking a seen identity changes nothing ahead of the cursor.
     assert!(
-        unlink(db, &store, ALICE, expected[0].id)
+        unlink(&db, &store, ALICE, expected[0].id)
             .await
             .expect("unlink")
     );
@@ -733,6 +749,7 @@ async fn pages_are_stable(backend: Backend) {
         .expect("clamped");
     assert_eq!(all.items, expected[1..]);
     assert_eq!(MAX_IDENTITY_PAGE, 100);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -740,15 +757,15 @@ async fn pages_are_stable(backend: Backend) {
 /// the next page the rest: 103 identities of one account, all linked in the same second (so the
 /// order is by id).
 async fn an_oversized_page_is_clamped(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(db, clock.clone()).await;
+    let (store, _) = stores(&db, clock.clone()).await;
     let mut expected = Vec::new();
     for index in 0..103_i64 {
         expected.push(
             linked(
-                db,
+                &db,
                 &store,
                 CAROL,
                 ProviderId::new(1_000 + index),
@@ -771,28 +788,29 @@ async fn an_oversized_page_is_clamped(backend: Backend) {
         .expect("rest");
     assert_eq!(rest.items, expected[100..]);
     assert_eq!(rest.next, None);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Account deletion removes the held account's identities only; provider deletion, in a
 /// transaction holding no account, removes the provider's identities of every account.
 async fn deletes_replace_the_cascades(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let database = backend.database().await;
+    let db = database.connect().await;
     let clock = SecondsClock::at(T0);
-    let (store, _) = stores(db, clock.clone()).await;
-    linked(db, &store, ALICE, GITHUB, (ISSUER, "a1")).await;
-    linked(db, &store, ALICE, MIRROR, (ISSUER, "a2")).await;
-    linked(db, &store, BOB, GITHUB, (ISSUER, "b1")).await;
-    let bob_mirror = linked(db, &store, BOB, MIRROR, (ISSUER, "b2")).await;
-    let removed: Outcome<u64> = with_auth_transaction(db, async |auth| {
+    let (store, _) = stores(&db, clock.clone()).await;
+    linked(&db, &store, ALICE, GITHUB, (ISSUER, "a1")).await;
+    linked(&db, &store, ALICE, MIRROR, (ISSUER, "a2")).await;
+    linked(&db, &store, BOB, GITHUB, (ISSUER, "b1")).await;
+    let bob_mirror = linked(&db, &store, BOB, MIRROR, (ISSUER, "b2")).await;
+    let removed: Outcome<u64> = with_auth_transaction(&db, async |auth| {
         let held = auth.account_locked(ALICE).advance::<Identity>();
         store.delete_account_in(&held).await
     })
     .await;
     assert_eq!(removed.expect("delete account"), 2);
-    assert_eq!(row_count(db).await, 2);
-    let removed: Outcome<u64> = with_auth_transaction(db, async |auth| {
+    assert_eq!(row_count(&db).await, 2);
+    let removed: Outcome<u64> = with_auth_transaction(&db, async |auth| {
         let anonymous: AuthTxn<'_, Identity, NoAccount> = auth.advance();
         store.delete_for_provider_in(&anonymous, GITHUB).await
     })
@@ -800,17 +818,17 @@ async fn deletes_replace_the_cascades(backend: Backend) {
     assert_eq!(removed.expect("delete provider"), 1);
     assert_eq!(find(&store, (ISSUER, "b1")).await, None);
     assert_eq!(find(&store, (ISSUER, "b2")).await, Some(bob_mirror));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// D6: with the table dropped at runtime, a database error's `Display` has no driver text and its
 /// `source()` is the classified `DbError`, whose `Debug` and chain print none either (#261).
 async fn database_errors_hide_driver_text(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let (store, _) = stores(&database.db, SecondsClock::at(T0)).await;
-    database
-        .db
-        .execute_sql(&format!("DROP TABLE {TABLE}"))
+    let database = backend.database().await;
+    let db = database.connect().await;
+    let (store, _) = stores(&db, SecondsClock::at(T0)).await;
+    db.execute_sql(&format!("DROP TABLE {TABLE}"))
         .await
         .expect("drop");
     let error = store
@@ -825,6 +843,7 @@ async fn database_errors_hide_driver_text(backend: Backend) {
     assert!(source.downcast_ref::<aster_forge_db::DbError>().is_some());
     let shown = rendered(&error);
     assert!(!shown.contains(TABLE), "{shown}");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 

@@ -1,8 +1,8 @@
-//! The writer against `PostgreSQL`: constraint failures, blocked drains and safe retries.
+//! The writer against `PostgreSQL` (feature `database-container-tests`): constraint failures,
+//! blocked drains and safe retries.
 
 use super::*;
 
-#[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn postgres_audit_writer_contract() {
     use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
@@ -42,7 +42,6 @@ async fn postgres_audit_writer_contract() {
     }
 }
 
-#[cfg(feature = "database-container-tests")]
 async fn postgres_constraint_failure(db: &DatabaseConnection) {
     use aster_forge_db::DatabaseErrorKind;
     db.execute_sql("CREATE UNIQUE INDEX audit_entity_unique ON aster_forge_audit_logs (entity_id)")
@@ -70,7 +69,6 @@ async fn postgres_constraint_failure(db: &DatabaseConnection) {
     assert_eq!(writer.stop(deadline()).await.snapshot.queued, 2);
 }
 
-#[cfg(feature = "database-container-tests")]
 async fn postgres_blocked_drain(db: &DatabaseConnection) {
     let lock = aster_forge_db::transaction::begin(db).await.unwrap();
     lock.execute_sql("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
@@ -99,7 +97,6 @@ async fn postgres_blocked_drain(db: &DatabaseConnection) {
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 0);
 }
 
-#[cfg(feature = "database-container-tests")]
 async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     // A dedicated one-connection writer pool makes the session lock timeout deterministic.
     let mut options = sea_orm::ConnectOptions::new(url);
