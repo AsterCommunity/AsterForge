@@ -4,8 +4,7 @@ use super::*;
 
 /// The MFA set creates both tables and the store connects from its `ForgeReady`.
 pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = migrate_mfa(&db).await.expect("migrate");
     assert_eq!(
         ready
@@ -31,8 +30,7 @@ pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
 /// Without the MFA domain extended the store refuses to connect, naming exactly both tables and
 /// the domain to extend; no MFA table exists.
 pub(super) async fn without_the_mfa_domain_the_store_names_both_tables(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
@@ -115,8 +113,7 @@ mod auth_domain {
 /// domain from the build later (the `mfa` feature toggled off, say) is refused as unknown history
 /// naming exactly that domain's entries, before any change.
 pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let both = || {
         ForgeMigrations::new()
             .extend(auth_domain::set())

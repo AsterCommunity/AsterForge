@@ -5,8 +5,7 @@ use super::*;
 /// `revoke_in` removes one purpose's token and says whether it was live; `revoke_subject_in`
 /// removes every token of a subject and no other.
 pub(super) async fn revocation_removes_tokens(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let reset = issue_link(&db, &store, ALICE, &RESET, None).await;
@@ -61,8 +60,7 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
 /// `delete_expired` deletes at most `limit` expired rows, oldest first, across its batches of
 /// 256, and never a live one.
 pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     // 260 expired tokens (one per flow subject, issued a second apart) and one live one.
@@ -129,8 +127,7 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
 /// re-issuing instance's clock lags the deleter's by more than the lifetime (so the new expiry is
 /// also past by the deleter's clock): the delete matches the issue it selected, not the time.
 pub(super) async fn delete_expired_spares_a_re_issue_from_a_lagging_clock(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let issuer_clock = ManualClock::at(T0);
     let store = ready_store(&db, issuer_clock.clone()).await;
     let deleter_store = ready_store(&db, ManualClock::at(T0 + 20)).await;
@@ -186,8 +183,7 @@ pub(super) async fn delete_expired_spares_a_re_issue_from_a_lagging_clock(backen
 /// D6: with the table dropped at runtime, a database error's `Display` has no driver text and its
 /// `source()` is the classified `DbError`.
 pub(super) async fn database_errors_hide_driver_text(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     db.execute_sql(&format!("DROP TABLE {TABLE}"))

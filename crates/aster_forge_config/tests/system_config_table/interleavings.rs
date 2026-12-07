@@ -95,8 +95,7 @@ where
 /// stays sensitive. Before the fix the concurrent upsert committed first and the first upsert,
 /// on its older read, passed the add-only check and overwrote the value.
 async fn an_upsert_decides_on_the_locked_row(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store
         .upsert(upsert(LOCKED_KEY, "plain"))
@@ -155,8 +154,7 @@ async fn an_upsert_decides_on_the_locked_row(backend: Backend) {
 /// system row waits, and then seeds the system default. Before the fix the seeding committed
 /// first and the delete removed the now-system row by id.
 async fn a_delete_decides_on_the_locked_row(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store
         .upsert(upsert(LOCKED_KEY, "custom"))
@@ -208,8 +206,7 @@ async fn a_delete_decides_on_the_locked_row(backend: Backend) {
 /// the fix the upsert committed first and the rewrite wrote the rewritten older value over it,
 /// keeping the upsert's `updated_at` and `updated_by`.
 async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store.upsert(upsert(LOCKED_KEY, "old")).await.expect("row");
     let second = second_connection(&database).await;

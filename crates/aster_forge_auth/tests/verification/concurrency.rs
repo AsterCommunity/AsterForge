@@ -36,8 +36,7 @@ async fn race_consume(
 /// Eight consumers of one link, then of one code, each on its own connection after a barrier:
 /// exactly one wins, and no contender fails (on `SQLite` they wait for the write lock).
 pub(super) async fn concurrent_consumers_have_one_winner(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let link = issue_link(&db, &store, ALICE, &RESET, None).await;
@@ -75,8 +74,7 @@ pub(super) async fn concurrent_consumers_have_one_winner(backend: Backend) {
 /// Eight issues for one purpose and subject, concurrently on their own connections (the row
 /// does not exist yet): all complete, with no deadlock, and exactly one link is live.
 pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
@@ -142,8 +140,7 @@ async fn issue_task(db: DatabaseConnection, store: VerificationTokenStore) -> Ou
 /// the store's first statement is structurally after every other writer.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = ready_store(&db, ManualClock::at(T0)).await;
     issue_link(&db, &store, ALICE, &RESET, None).await;
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 7));
@@ -194,8 +191,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
 /// live with its own target. Without the lock the re-issue would commit meanwhile and the
 /// consumer's write would spend the new token.
 pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let old = VerificationTarget::new("old@example.com").expect("target");
@@ -267,8 +263,7 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
 /// waiting; once it commits, the consumer finds the fence moved and consumes nothing, and the
 /// re-issued link stays live.
 pub(super) async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let first = issue_link(&db, &store, ALICE, &RESET, None).await;

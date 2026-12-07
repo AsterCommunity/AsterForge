@@ -5,8 +5,7 @@ use super::*;
 /// An empty database plus the audit set gives a `ForgeReady` the store connects from, and the
 /// store works.
 pub(super) async fn the_audit_set_makes_the_store_ready(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = migrate_audit(&db).await.expect("migrate");
     assert_eq!(
         ready
@@ -35,8 +34,7 @@ pub(super) async fn the_audit_set_makes_the_store_ready(backend: Backend) {
 /// Without the audit set, the store refuses to connect and names exactly the missing table and
 /// the domain to extend; the preflight reports the same table missing on the database.
 pub(super) async fn without_the_audit_set_the_table_is_missing(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
@@ -70,8 +68,7 @@ pub(super) async fn without_the_audit_set_the_table_is_missing(backend: Backend)
 
 /// A column dropped after the migrations ran fails the next startup with exactly that column.
 pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_audit(&db).await.expect("migrate");
     db.execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN user_agent"))
         .await
@@ -109,8 +106,7 @@ pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Bac
 
 /// Extending the audit domain twice is an assembly error before any database access.
 pub(super) async fn extending_audit_twice_is_refused(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let error = run_product_migrations::<NoProduct>(
         &db,
         ForgeMigrations::new()
@@ -140,8 +136,7 @@ pub(super) async fn extending_audit_twice_is_refused(backend: Backend) {
 /// History entries this build does not know stop startup before any change: an audit entry from
 /// a newer build, and the audit entries when the domain is no longer extended.
 pub(super) async fn unknown_audit_history_is_refused(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_audit(&db).await.expect("migrate");
 
     let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())

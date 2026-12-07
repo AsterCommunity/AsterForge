@@ -150,8 +150,7 @@ async fn find(store: &ExternalIdentityStore, key: (&str, &str)) -> Option<Extern
 /// The set makes the stores ready and a rerun is a no-op; without it the identity store refuses
 /// to connect, naming its table.
 async fn the_set_makes_the_store_ready(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let bare = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
@@ -168,8 +167,7 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
 /// A link records its time and snapshots; find and the account's list return it; a sign-in
 /// through the linking provider records the sign-in time and only the snapshots it carries.
 async fn link_and_sign_in_round_trip(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let LinkOutcome::Linked(identity) = link(
@@ -237,8 +235,7 @@ async fn link_and_sign_in_round_trip(backend: Backend) {
 /// Each unique key decides its outcome, read back from the row that holds it; nothing is written
 /// but the first link.
 async fn link_outcomes_follow_the_unique_keys(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let first = linked(&db, &store, ALICE, GITHUB, (ISSUER, "s1")).await;
@@ -285,8 +282,7 @@ async fn link_outcomes_follow_the_unique_keys(backend: Backend) {
 /// Keys compare byte for byte on every backend: case and a trailing space make distinct
 /// identities (`MySQL`'s default collation would merge them).
 async fn identity_keys_are_exact(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let upper = linked(&db, &store, ALICE, GITHUB, (ISSUER, "AbC")).await;
@@ -316,8 +312,7 @@ async fn identity_keys_are_exact(backend: Backend) {
 /// `MySQL`'s index); one byte more, an empty value or a control character is refused before any
 /// write.
 async fn key_lengths_are_limited(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     // Multi-byte characters: the limit is in bytes, which every backend's column holds.
@@ -417,8 +412,7 @@ async fn key_lengths_are_limited(backend: Backend) {
 /// The provider fence: an identity signs in only through the provider it was linked through; a
 /// second provider with the same namespace gets `ProviderMismatch` and writes nothing.
 async fn the_provider_fence(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let identity = linked(&db, &store, ALICE, GITHUB, (ISSUER, "alice")).await;
@@ -438,8 +432,7 @@ async fn the_provider_fence(backend: Backend) {
 /// after an unlink and a link of the same key to another account; an account cannot unlink
 /// another account's identity.
 async fn a_sign_in_is_fenced_on_the_found_identity(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let none = ProfileSnapshot::default();
@@ -475,8 +468,7 @@ async fn a_sign_in_is_fenced_on_the_found_identity(backend: Backend) {
 /// nothing (`NotLinked`), on every backend. The unlink pauses after its delete with the row lock
 /// held; on `PostgreSQL` and `MySQL` the sign-in is seen waiting for that lock.
 async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let found = linked(&db, &store, ALICE, GITHUB, (ISSUER, "a")).await;
@@ -517,8 +509,7 @@ async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
 /// time after the wait. Another transaction holds the row; the clock reads `T0 + 1` while it is
 /// held and `T0 + 9` after.
 async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let (store, _) = stores(&db, SecondsClock::at(T0)).await;
     let found = linked(&db, &store, ALICE, GITHUB, (ISSUER, "a")).await;
     // The waiter's store, built before anything holds a lock.
@@ -561,8 +552,7 @@ async fn a_sign_in_reads_the_clock_after_the_lock(backend: Backend) {
 /// Eight accounts link one identity at once: exactly one `Linked`, every other
 /// `IdentityTaken`, one row.
 async fn concurrent_links_of_one_identity(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
@@ -609,8 +599,7 @@ async fn concurrent_links_of_one_identity(backend: Backend) {
 /// after it commits: `IdentityTaken`, never a unique-violation error. The first link pauses
 /// after its insert; on `PostgreSQL` and `MySQL` the second is seen waiting.
 async fn a_waiting_link_reads_the_winner(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let mut connections = racing_connections(&database, &db, 2).await;
@@ -674,8 +663,7 @@ async fn a_waiting_link_reads_the_winner(backend: Backend) {
 
 /// A link whose callback fails afterwards rolls back with it.
 async fn a_link_rolls_back_with_the_transaction(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let (namespace, subject) = (ns(ISSUER), sub("rolled"));
@@ -707,8 +695,7 @@ async fn a_link_rolls_back_with_the_transaction(backend: Backend) {
 /// Pages are ordered by link time then id, hold at most the limit (clamped to the maximum), never
 /// repeat or skip an identity when one is unlinked between pages, and show only the account's.
 async fn pages_are_stable(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let mut expected = Vec::new();
@@ -757,8 +744,7 @@ async fn pages_are_stable(backend: Backend) {
 /// the next page the rest: 103 identities of one account, all linked in the same second (so the
 /// order is by id).
 async fn an_oversized_page_is_clamped(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let mut expected = Vec::new();
@@ -795,8 +781,7 @@ async fn an_oversized_page_is_clamped(backend: Backend) {
 /// Account deletion removes the held account's identities only; provider deletion, in a
 /// transaction holding no account, removes the provider's identities of every account.
 async fn deletes_replace_the_cascades(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     linked(&db, &store, ALICE, GITHUB, (ISSUER, "a1")).await;
@@ -825,8 +810,7 @@ async fn deletes_replace_the_cascades(backend: Backend) {
 /// D6: with the table dropped at runtime, a database error's `Display` has no driver text and its
 /// `source()` is the classified `DbError`, whose `Debug` and chain print none either (#261).
 async fn database_errors_hide_driver_text(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let (store, _) = stores(&db, SecondsClock::at(T0)).await;
     db.execute_sql(&format!("DROP TABLE {TABLE}"))
         .await

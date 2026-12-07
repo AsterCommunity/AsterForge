@@ -5,8 +5,7 @@ use super::*;
 /// The set creates the table, the store connects, and a rerun changes nothing. Without the set
 /// the store refuses to connect, naming the table and the domain, and nothing is created.
 pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
@@ -43,8 +42,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
 /// A link round-trips with its target and binding, and is consumed once; no column holds the
 /// secret.
 pub(super) async fn links_are_single_use_and_never_stored(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let target = VerificationTarget::new("new@example.com")
@@ -99,8 +97,7 @@ pub(super) async fn links_are_single_use_and_never_stored(backend: Backend) {
 /// A code is stored keyed and bound (never its digits or their plain SHA-256), and is accepted
 /// once.
 pub(super) async fn codes_are_keyed_and_single_use(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let issued = issue_code(&db, &store, ALICE, 5).await;
@@ -145,8 +142,7 @@ pub(super) async fn codes_are_keyed_and_single_use(backend: Backend) {
 /// Issuing again supersedes at once: the old link and code stop verifying, a link found before
 /// the re-issue consumes nothing, and a token of the other kind replaces either.
 pub(super) async fn issuing_again_supersedes(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
 
@@ -232,8 +228,7 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
 
 /// After consumption, issuing again gives a working token.
 pub(super) async fn a_consumed_token_is_issued_again(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let first = issue_link(&db, &store, ALICE, &RESET, None).await;
@@ -255,8 +250,7 @@ pub(super) async fn a_consumed_token_is_issued_again(backend: Backend) {
 /// Tokens verify only for their purpose and subject; a refusal for another subject spends
 /// nothing of the right subject's code.
 pub(super) async fn purpose_and_subject_bind_tokens(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let link = issue_link(&db, &store, ALICE, &RESET, None).await;

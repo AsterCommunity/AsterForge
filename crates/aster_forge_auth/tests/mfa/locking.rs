@@ -30,8 +30,7 @@ impl Clock for AdmittedSignal {
 /// the clock read can run, and `SQLite` exposes no lock wait a test could observe.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let staging = TestClock::at(T0);
     let store = ready_store(&db, staging.clone()).await;
     let enrollment = stage(&db, &store, ALICE).await;
@@ -103,8 +102,7 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
 /// at once and inserted afterwards, so the wait came after the reading.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 50));
     let store = ready_store(&db, clock.clone()).await;
     let mut connections = independent_connections(&database, 2).await;
@@ -153,8 +151,7 @@ pub(super) async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: 
 /// Recovery codes need the clock, so the first ones lock an empty factor row (#286): it is no
 /// TOTP factor or enrolment, for the status or for the removal.
 pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let codes =
@@ -208,8 +205,7 @@ async fn hold_the_factor_lock(holder: &DatabaseConnection) -> sea_orm::DatabaseT
 /// verification's `secret_envelope` and the confirmation's `pending_envelope` fences match only
 /// the exact envelope.
 pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let _store = ready_store(&db, TestClock::at(T0)).await;
     let at = "'2026-01-01 00:00:00'";
     for hash in ["abc", "ABC", "abc "] {
@@ -263,8 +259,7 @@ pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
 /// backend: the verification pauses after matching the code (`mfa_totp.verify.matched`), and the
 /// replacement runs in its own transaction, between the two statements.
 pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;

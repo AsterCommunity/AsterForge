@@ -6,8 +6,7 @@ use super::*;
 /// checked on both sides. Microsecond `now` values exercise the backends' timestamp precision in
 /// the claim-timestamp predicate.
 pub(super) async fn the_store_round_trip(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = store_on(&db).await;
     let now = at(0, 123_456);
     store
@@ -200,8 +199,7 @@ async fn complete_only_the_current_claim(
 /// The claim expiry is the exact takeover boundary: one microsecond before it the claim blocks,
 /// at it another runtime takes over.
 pub(super) async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = store_on(&db).await;
     let now = at(0, 250_000);
     store
@@ -239,8 +237,7 @@ pub(super) async fn claim_expiry_is_the_exact_takeover_boundary(backend: Backend
 /// The longest key fills the id column exactly on every backend, and keys whose parts differ
 /// only in where a segment ends are distinct rows: the id is unambiguous.
 pub(super) async fn catalog_limits_and_distinct_keys(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = store_on(&db).await;
     let mut namespace = String::from("com.");
     while namespace.len() + 61 < REVERSE_DNS_MAX_LEN {

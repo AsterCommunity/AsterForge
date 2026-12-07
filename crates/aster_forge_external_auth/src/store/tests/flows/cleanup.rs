@@ -6,8 +6,7 @@ use super::*;
 /// without an email or with an empty one, a password offer with an email) reads as no offer:
 /// fail closed.
 pub(super) async fn stored_offers_fail_closed(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let (flow, _) = pending_flow(&db, &store, "tampered").await;
@@ -40,8 +39,7 @@ pub(super) async fn stored_offers_fail_closed(backend: Backend) {
 /// `delete_expired` deletes at most `limit` expired flows, login flows first, and never a live
 /// one.
 pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     for index in 0..3 {
@@ -85,8 +83,7 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
 /// A failure reading the pending table keeps the login flows the same call already deleted: the
 /// pending table is gone, the call fails, and the expired login flows are deleted anyway.
 pub(super) async fn a_failed_pending_read_keeps_the_login_cleanup(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     for index in 0..2 {
@@ -111,8 +108,7 @@ pub(super) async fn a_failed_pending_read_keeps_the_login_cleanup(backend: Backe
 /// Values a column cannot hold are refused before any write, and a zero lifetime is refused; an
 /// expiry at the last storable second is accepted, and a clock before the epoch fails.
 pub(super) async fn values_are_refused_before_writing(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let (state, binding) = (StateHash::of("refused"), browser());
@@ -188,8 +184,7 @@ pub(super) async fn values_are_refused_before_writing(backend: Backend) {
 /// flows alike; a caller that swallows the error and commits keeps a row dated at the epoch,
 /// which no step takes and the cleanup removes.
 pub(super) async fn an_expiry_past_the_stored_range_fails_after_the_insert(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let binding = browser();

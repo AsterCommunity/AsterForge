@@ -63,8 +63,7 @@ async fn hold_an_insert(
 /// An upsert of a key another transaction is inserting waits for that insert, then inserts the
 /// key itself and dates it after the wait.
 async fn an_upsert_dates_its_insert_after_the_wait(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let waiter = second_connection(&database).await;
     let session = Session::of(&waiter)
         .await
@@ -110,8 +109,7 @@ async fn an_upsert_dates_its_insert_after_the_wait(backend: Backend) {
 /// `ensure_system_value_if_missing` of a key another transaction is inserting waits for that
 /// insert, then inserts the key itself and dates it after the wait.
 async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let waiter = second_connection(&database).await;
     let session = Session::of(&waiter)
         .await
@@ -158,8 +156,7 @@ async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
 /// once and is dated `T0`; the second waits for another transaction's insert of its key and is
 /// dated after the wait.
 async fn seeding_dates_each_insert_after_its_own_wait(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let waiter = second_connection(&database).await;
     let session = Session::of(&waiter)
         .await

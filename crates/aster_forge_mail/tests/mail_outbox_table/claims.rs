@@ -5,8 +5,7 @@ use super::*;
 /// A row is due exactly at `next_attempt_at` on the injected clock, not a tick before; a failed
 /// delivery schedules the retry from the same clock, due exactly `retry_delay_secs(1)` later.
 pub(super) async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
@@ -62,8 +61,7 @@ pub(super) async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
 /// A processing row can be taken over exactly the takeover window (`processing_stale`) after its claim on the
 /// injected clock, not a tick before.
 pub(super) async fn a_processing_row_is_taken_over_exactly_when_stale(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let claimed = instant();
     let (store, _clock) = dispatcher(&db, claimed).await;
     enqueue(
@@ -109,8 +107,7 @@ pub(super) async fn a_processing_row_is_taken_over_exactly_when_stale(backend: B
 /// one-second timeout looks at the row: not at the end of its own, shorter window (where the
 /// taker's window used to decide), not a tick before the claimant's deadline, and exactly at it.
 pub(super) async fn a_takeover_waits_for_the_claimants_own_deadline(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let claimed = instant();
     let (long_store, _long_clock) = dispatcher(&db, claimed).await;
     let (short_store, short_clock) = dispatcher(&db, claimed).await;
@@ -218,8 +215,7 @@ fn spawn_pass(
 /// ten minutes early, and another dispatcher could take the row over while this one still
 /// sends.)
 pub(super) async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
@@ -276,8 +272,7 @@ pub(super) async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backe
 /// released unsent (due again at once, attempt count unchanged, the reason as its error); to
 /// exactly the send timeout before it, the next pass delivers.
 pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");

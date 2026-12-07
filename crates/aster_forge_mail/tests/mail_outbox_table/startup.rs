@@ -5,8 +5,7 @@ use super::*;
 /// An empty database plus the mail set gives a `ForgeReady` the store connects from, and the
 /// store works; a runtime that runs no migrations gets the same proof from the preflight.
 pub(super) async fn the_mail_set_makes_the_store_ready(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = migrate_mail(&db).await.expect("migrate");
     assert_eq!(
         ready
@@ -39,8 +38,7 @@ pub(super) async fn the_mail_set_makes_the_store_ready(backend: Backend) {
 /// Without the mail set, the store refuses to connect and names exactly the missing table and
 /// the domain to extend; the preflight reports the same table missing on the database.
 pub(super) async fn without_the_mail_set_the_table_is_missing(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
@@ -74,8 +72,7 @@ pub(super) async fn without_the_mail_set_the_table_is_missing(backend: Backend) 
 
 /// A column dropped after the migrations ran fails the next startup with exactly that column.
 pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_mail(&db).await.expect("migrate");
     db.execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN last_error"))
         .await
@@ -97,8 +94,7 @@ pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Bac
 
 /// Extending the mail domain twice is an assembly error before any database access.
 pub(super) async fn extending_mail_twice_is_refused(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let error = run_product_migrations::<NoProduct>(
         &db,
         ForgeMigrations::new()
@@ -128,8 +124,7 @@ pub(super) async fn extending_mail_twice_is_refused(backend: Backend) {
 /// History entries this build does not know stop startup before any change: the mail entries
 /// when the domain is no longer extended, and a mail entry from a newer build.
 pub(super) async fn unknown_mail_history_is_refused(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_mail(&db).await.expect("migrate");
 
     let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())

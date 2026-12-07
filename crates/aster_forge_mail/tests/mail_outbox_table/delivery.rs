@@ -5,8 +5,7 @@ use super::*;
 /// One dispatch pass: the delivered row is marked sent with its payload cleared, the failing one
 /// goes to retry with the delivery error; neither stays due.
 pub(super) async fn dispatch_marks_sent_and_retry(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
@@ -61,8 +60,7 @@ pub(super) async fn dispatch_marks_sent_and_retry(backend: Backend) {
 /// lost, RFC 5321 §4.5.3.2.6), so the row is retried and delivered again: both messages carry
 /// the row's key and the same id.
 pub(super) async fn every_delivery_of_a_row_carries_its_message_id(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
@@ -123,8 +121,7 @@ pub(super) async fn every_delivery_of_a_row_carries_its_message_id(backend: Back
 /// sending (one that kept an earlier row's outcome, for example) leaves the row for a retry with
 /// the unsent error and its payload.
 pub(super) async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
@@ -161,8 +158,7 @@ pub(super) async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Bac
 /// delivery unchanged, and is stored as written.
 pub(super) async fn a_product_template_code_round_trips(backend: Backend) {
     const QUOTA_WARNING: MailTemplateCode = MailTemplateCode::new("quota_warning_90");
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
@@ -211,8 +207,7 @@ pub(super) async fn a_product_template_code_round_trips(backend: Backend) {
 /// A row whose stored code breaks the rules (written outside the store) fails the listing with
 /// a database error instead of reaching delivery as an unchecked code.
 pub(super) async fn a_stored_code_breaking_the_rules_fails_the_listing(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");

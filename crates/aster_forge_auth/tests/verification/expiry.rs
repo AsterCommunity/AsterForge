@@ -5,8 +5,7 @@ use super::*;
 /// An account subject needs the transaction to hold that account: another account or none is
 /// refused before anything is written. Flow subjects work without an account.
 pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let alice = account_subject(&db, ALICE).await;
@@ -85,8 +84,7 @@ pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
 
 /// `expires_at - 1` is live and `expires_at` is dead, for links and codes.
 pub(super) async fn tokens_expire_exactly_at_expires_at(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let link = issue_link(&db, &store, ALICE, &RESET, None).await;
@@ -140,8 +138,7 @@ pub(super) async fn tokens_expire_exactly_at_expires_at(backend: Backend) {
 /// later, live one microsecond before and dead at it. The clock stepping back an hour after the
 /// issue only keeps it live longer (until the clock reaches `expires_at` again), never panics.
 pub(super) async fn tokens_expire_at_the_microsecond_and_survive_a_backward_step(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     clock.advance_micros(250_000);
@@ -183,8 +180,7 @@ pub(super) async fn tokens_expire_at_the_microsecond_and_survive_a_backward_step
 /// A lifetime cap ends a token early; a cap not after the store's time is refused, and the
 /// callback's error rolls the issue back.
 pub(super) async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let capped = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
@@ -240,8 +236,7 @@ pub(super) async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
 /// `max - 1` misses then the right code is accepted; `max` misses exhaust it; a malformed code
 /// spends one attempt; a rolled-back miss spends nothing.
 pub(super) async fn codes_count_attempts(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let alice = account_subject(&db, ALICE).await;

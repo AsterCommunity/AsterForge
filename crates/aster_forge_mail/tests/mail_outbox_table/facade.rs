@@ -4,8 +4,7 @@ use super::*;
 
 /// Every field at its limit and microsecond timestamps read back unchanged.
 pub(super) async fn facade_round_trip(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
@@ -49,8 +48,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
 
 /// Invalid requests are refused before anything is written, exactly one byte past each limit.
 pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
@@ -131,8 +129,7 @@ impl std::fmt::Display for ProductError {
 /// `aster_forge_auth`'s witness lends it); a retry of a committed request inside another
 /// transaction, lent or not, finds the row.
 pub(super) async fn create_in_follows_the_product_transaction(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");

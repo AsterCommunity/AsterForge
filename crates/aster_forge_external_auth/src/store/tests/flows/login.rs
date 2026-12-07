@@ -5,8 +5,7 @@ use super::*;
 /// A login flow is consumed once, by its own browser, until it expires at `expires_at` exactly.
 /// Another browser's callback consumes nothing, so it cannot burn the flow.
 pub(super) async fn login_flows_are_bound_and_single_use(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let (state, binding) = (StateHash::of("state-1"), browser());
@@ -69,8 +68,7 @@ pub(super) async fn login_flows_are_bound_and_single_use(backend: Backend) {
 
 /// Eight callbacks of one flow at once: exactly one gets it.
 pub(super) async fn concurrent_callbacks_have_one_winner(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let (state, binding) = (StateHash::of("raced"), browser());
@@ -114,8 +112,7 @@ pub(super) async fn concurrent_callbacks_have_one_winner(backend: Backend) {
 /// by the time after the wait. The clock reads one second before expiry while another
 /// transaction holds the row and the expiry itself after; the waiting callback gets nothing.
 pub(super) async fn a_callback_reads_the_clock_after_the_lock(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let (_, store) = stores(&db, SecondsClock::at(T0)).await;
     // The waiter's store, built before anything holds a lock.
     let expires = T0 + i64::from(LOGIN_TTL);
@@ -158,8 +155,7 @@ pub(super) async fn a_callback_reads_the_clock_after_the_lock(backend: Backend) 
 
 /// A consumption whose callback fails afterwards rolls back: the flow stays consumable.
 pub(super) async fn a_consumption_rolls_back_with_the_transaction(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let (state, binding) = (StateHash::of("rolled"), browser());
@@ -190,8 +186,7 @@ pub(super) async fn a_consumption_rolls_back_with_the_transaction(backend: Backe
 /// one microsecond after the reading is live and reads back with that expiry, and one whose
 /// expiry is one microsecond before it is dead.
 pub(super) async fn login_expiry_has_microsecond_precision(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let (live, dead, binding) = (
@@ -231,8 +226,7 @@ pub(super) async fn login_expiry_has_microsecond_precision(backend: Backend) {
 /// first rolls back; the second, paused right after its insert, has read no clock yet, and its
 /// flow is created at `T0 + 60`.
 pub(super) async fn a_login_insert_reads_the_clock_after_the_insert(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let (_, store) = stores(&db, SecondsClock::at(T0)).await;
     // The waiter's store, built before anything holds a lock.
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 60));

@@ -204,8 +204,7 @@ async fn contract(backend: Backend) {
 
 /// The write-boundary scenarios, on one migrated database.
 async fn write_boundary(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db, WRITE_CONFIG).await;
     writes_are_verbatim(&db, &store).await;
     validation_failures_change_nothing(&db, &store).await;
@@ -217,8 +216,7 @@ async fn write_boundary(backend: Backend) {
 }
 
 async fn legacy_adoption(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     adoption::adoption(&database, &db).await;
     db.close().await.expect("close");
     database.cleanup().await;
@@ -262,10 +260,8 @@ fn the_store_and_the_set_share_the_domain() {
 /// (`schema/<backend>/aster_forge_system_config.sql`, #169): it matches what the set creates,
 /// and released entries never change. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = backend.database().await;
-    let current_db = current.connect().await;
-    let released = backend.database().await;
-    let released_db = released.connect().await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
         &current_db,
         &released_db,

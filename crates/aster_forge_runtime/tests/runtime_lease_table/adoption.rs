@@ -88,8 +88,7 @@ async fn seed_legacy_lease(db: &DatabaseConnection, now: DateTime<Utc>) {
 /// Discarding drops the legacy table without copying: the next acquisition starts at generation
 /// 1 even though the old owner's lease had not expired.
 pub(super) async fn adoption_discards_the_legacy_leases(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
@@ -126,8 +125,7 @@ pub(super) async fn adoption_discards_the_legacy_leases(backend: Backend) {
 /// Importing instead copies the lease without a `generation` column (the target's default 0), so
 /// the old owner stays the holder and the next takeover gets generation 1.
 pub(super) async fn adoption_can_import_a_lease_without_generation(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"

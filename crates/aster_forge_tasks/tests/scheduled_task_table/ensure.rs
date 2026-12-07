@@ -60,8 +60,7 @@ impl aster_forge_db::DbMetricsRecorder for QueryLog {
 pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
     use aster_forge_db::DbQueryKind;
 
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_tasks(&db).await.expect("migrate");
     let log = std::sync::Arc::new(QueryLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
@@ -143,8 +142,7 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: B
     use aster_forge_db::interleave::Scenario;
     use aster_forge_db::{DatabaseErrorKind, DbError};
 
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_tasks(&db).await.expect("migrate");
     // The store gets one connection whose lock waits end quickly, the locker another.
     let store_db = second_connection(&database).await;

@@ -5,8 +5,7 @@ use super::*;
 /// Codes are used at most once, only for their account, in any input form; replacing them
 /// invalidates the old set.
 pub(super) async fn recovery_codes_are_single_use_and_per_account(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
@@ -81,8 +80,7 @@ pub(super) async fn recovery_codes_are_single_use_and_per_account(backend: Backe
 /// Counts are 1 to 32; a refused count changes nothing: after each refused request the
 /// account's code rows (hash and whether used) are exactly the ones before it.
 pub(super) async fn recovery_code_counts_are_1_to_32(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let all = in_txn!(&db, ALICE, |auth| store
@@ -129,8 +127,7 @@ pub(super) async fn recovery_code_counts_are_1_to_32(backend: Backend) {
 /// Concurrent uses of one recovery code, each in its own transaction on its own connection:
 /// exactly one succeeds.
 pub(super) async fn concurrent_recovery_code_use_has_one_winner(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let codes =
@@ -150,8 +147,7 @@ pub(super) async fn concurrent_recovery_code_use_has_one_winner(backend: Backend
 
 /// Deleting an account's factors removes its rows only.
 pub(super) async fn deleting_an_account_removes_its_factors_only(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     for account in [ALICE, BOB] {
@@ -193,8 +189,7 @@ pub(super) async fn deleting_an_account_removes_its_factors_only(backend: Backen
 /// A rolled-back transaction spends nothing: the product's flow and the spent code commit
 /// together or not at all.
 pub(super) async fn a_rolled_back_check_spends_nothing(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
@@ -236,8 +231,7 @@ pub(super) async fn a_rolled_back_check_spends_nothing(backend: Backend) {
 /// `with_auth_transaction`: the callback gets the witness, never the raw transaction; its `Ok`
 /// commits what it spent, and an error rolls it back.
 pub(super) async fn with_auth_transaction_commits_or_rolls_back(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;

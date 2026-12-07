@@ -6,8 +6,7 @@ use super::*;
 /// every code of the same or an earlier step than the last accepted one is rejected. The
 /// confirming code cannot be replayed at login.
 pub(super) async fn totp_window_edges_and_replay(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
@@ -82,8 +81,7 @@ pub(super) async fn totp_window_edges_and_replay(backend: Backend) {
 /// them in again for 62 075 369).
 pub(super) async fn shared_digits_are_not_accepted_again_when_the_window_moves(backend: Backend) {
     const FIRST: i64 = 62_075_368;
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
@@ -108,8 +106,7 @@ pub(super) async fn shared_digits_are_not_accepted_again_when_the_window_moves(b
 /// A staged secret confirms up to 299 s after staging; at exactly 300 s and at 301 s it has
 /// expired. No row, no staged secret and a wrong code are all `Rejected`.
 pub(super) async fn enrolment_expires_exactly_at_300_seconds(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
@@ -165,8 +162,7 @@ pub(super) async fn enrolment_expires_exactly_at_300_seconds(backend: Backend) {
 
 /// Re-enrolling keeps the active secret until the new one is confirmed, then replaces it.
 pub(super) async fn re_enrolment_replaces_the_secret_only_when_confirmed(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
@@ -233,8 +229,7 @@ pub(super) async fn re_enrolment_replaces_the_secret_only_when_confirmed(backend
 /// An envelope copied to another account, or from the pending slot to the active one, does not
 /// open: `SecretUnreadable`, never `Accepted`.
 pub(super) async fn secrets_are_bound_to_their_account_and_slot(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
@@ -292,8 +287,7 @@ pub(super) async fn secrets_are_bound_to_their_account_and_slot(backend: Backend
 /// A store with a new key and the previous one opens old secrets and seals them again with the
 /// new key when it accepts a code; afterwards the new key alone opens them.
 pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let ready = migrate_mfa(&db)
         .await
@@ -357,8 +351,7 @@ pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
 /// Concurrent verifications of one code, each in its own transaction on its own connection:
 /// exactly one is accepted.
 pub(super) async fn concurrent_verifications_of_one_code_have_one_winner(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     adopt_fixed(&db, &store, ALICE).await;

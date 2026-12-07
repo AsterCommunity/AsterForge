@@ -5,8 +5,7 @@ use super::*;
 /// The set creates both auth tables, the store connects, and a rerun changes nothing. Without the
 /// set the store refuses to connect, naming its table and the domain, and nothing is created.
 pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
@@ -56,8 +55,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
 /// second left at `t0 + 59`, started again at `t0 + 60`. The refusals did not move the end: the
 /// second cooldown ends at `t0 + 120`, not 60 seconds after the last refusal.
 pub(super) async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");
@@ -90,8 +88,7 @@ pub(super) async fn a_cooldown_refuses_until_the_period_ends(backend: Backend) {
 /// `retry_after` never exceeds the caller's period: after the period shrinks (a configuration
 /// change) the answer is capped at the new period, while the stored end stays.
 pub(super) async fn retry_after_stays_within_the_period(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");
@@ -123,8 +120,7 @@ pub(super) async fn retry_after_stays_within_the_period(backend: Backend) {
 /// microsecond before `t0 + 60.5 s`, with the wait rounded up to one second, and starts exactly
 /// at it.
 pub(super) async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");
@@ -160,8 +156,7 @@ pub(super) async fn a_cooldown_ends_exactly_at_the_microsecond(backend: Backend)
 /// period away, but the refusal still asks for at most the period, and nothing panics or wraps.
 /// The cooldown ends when the clock reaches the stored end again.
 pub(super) async fn a_clock_stepping_back_waits_at_most_the_period(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");
@@ -192,8 +187,7 @@ pub(super) async fn a_clock_stepping_back_waits_at_most_the_period(backend: Back
 
 /// A start whose transaction rolls back (the send failed) leaves no cooldown.
 pub(super) async fn a_rollback_leaves_no_cooldown(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");

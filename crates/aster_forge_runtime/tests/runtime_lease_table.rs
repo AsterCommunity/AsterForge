@@ -240,8 +240,7 @@ async fn migrated(db: &DatabaseConnection) -> Leases {
 /// An empty database plus the runtime set gives a `ForgeReady` the store connects from, and the
 /// store works; a runtime that runs no migrations gets the same proof from the preflight.
 async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = migrate_runtime(&db).await.expect("migrate");
     assert_eq!(
         ready
@@ -269,8 +268,7 @@ async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
 /// Without the runtime set, the store refuses to connect and names exactly the missing table and
 /// the domain to extend; the preflight reports the same table missing on the database.
 async fn without_the_runtime_set_the_table_is_missing(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
@@ -303,8 +301,7 @@ async fn without_the_runtime_set_the_table_is_missing(backend: Backend) {
 
 /// A column dropped after the migrations ran fails the next startup with exactly that column.
 async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_runtime(&db).await.expect("migrate");
     db.execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN generation"))
         .await
@@ -326,8 +323,7 @@ async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
 
 /// Extending the runtime domain twice is an assembly error before any database access.
 async fn extending_runtime_twice_is_refused(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let error = run_product_migrations::<NoProduct>(
         &db,
         ForgeMigrations::new()
@@ -357,8 +353,7 @@ async fn extending_runtime_twice_is_refused(backend: Backend) {
 /// History entries this build does not know stop startup before any change: the runtime entries
 /// when the domain is no longer extended, and a runtime entry from a newer build.
 async fn unknown_runtime_history_is_refused(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_runtime(&db).await.expect("migrate");
     let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
@@ -400,8 +395,7 @@ async fn unknown_runtime_history_is_refused(backend: Backend) {
 /// release: the new leader keeps writing until it releases, and the next owner gets the next
 /// generation.
 async fn acquire_fence_takeover_release(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db).await;
     let now = start();
     assert_eq!(
@@ -449,8 +443,7 @@ async fn acquire_fence_takeover_release(backend: Backend) {
 /// owner's claim agrees with it: standby exactly while there is a holder, carrying the same
 /// holder.
 async fn current_holder_follows_expiry_takeover_and_release(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db).await;
     let holder = async |now: DateTime<Utc>| holder_at(&db, LEASE, now).await;
     let given = utc("2026-06-01T12:00:00.123456789Z");
@@ -587,8 +580,7 @@ async fn stored_lease(db: &DatabaseConnection) -> StoredLease {
 /// that every written field moves and every kept one is seen to stay. A contender's standby
 /// reports the stored expiry. The contender has a pool of its own; `reader` only reads.
 async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db).await;
     let reader = second_connection(&database).await;
     let contender_db = second_connection(&database).await;
@@ -748,8 +740,7 @@ impl aster_forge_db::DbMetricsRecorder for QueryLog {
 async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
     use aster_forge_db::DbQueryKind;
 
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_runtime(&db).await.expect("migrate");
     let log = std::sync::Arc::new(QueryLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
@@ -829,8 +820,7 @@ async fn sqlite_runtime_lease_table() {
 #[tokio::test]
 async fn postgres_runtime_lease_table() {
     contract(Backend::Postgres).await;
-    let database = Backend::Postgres.database().await;
-    let db = database.connect().await;
+    let (database, db) = Backend::Postgres.open().await;
     migrated(&db).await;
     assert_generations_and_stale_writes(&db).await;
     queued_contenders_have_one_winner(&database, &db).await;
@@ -846,8 +836,7 @@ async fn postgres_runtime_lease_table() {
 #[tokio::test]
 async fn mysql_runtime_lease_table() {
     contract(Backend::MySql).await;
-    let database = Backend::MySql.database().await;
-    let db = database.connect().await;
+    let (database, db) = Backend::MySql.open().await;
     migrated(&db).await;
     assert_generations_and_stale_writes(&db).await;
     queued_contenders_have_one_winner(&database, &db).await;
@@ -869,10 +858,8 @@ fn the_store_and_the_set_share_the_domain() {
 /// (`schema/<backend>/aster_forge_runtime_leases.sql`, #169): it matches what the set creates,
 /// and released entries never change. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = backend.database().await;
-    let current_db = current.connect().await;
-    let released = backend.database().await;
-    let released_db = released.connect().await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
         &current_db,
         &released_db,

@@ -38,8 +38,7 @@ impl FirstOutcome {
 /// (`a_taken_over_claim_cannot_overwrite_the_takeover` runs the same takeover within one
 /// instance, where `claimed_by` cannot tell the claims apart).
 pub(super) async fn a_takeover_records_the_new_claimant(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let claimed = instant();
     let takeover_at = claimed + takeover_window();
     let (first_id, second_id) = (&instance(), &instance());
@@ -143,8 +142,7 @@ pub(super) async fn a_taken_over_claim_cannot_overwrite_the_takeover(
     backend: Backend,
     outcome: FirstOutcome,
 ) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let claimed = instant();
     let takeover_at = claimed + takeover_window();
     let (store, _clock) = dispatcher(&db, claimed).await;
@@ -249,8 +247,7 @@ pub(super) async fn a_taken_over_claim_cannot_overwrite_the_takeover(
 /// one's stale listing. Every delivery sees the row as claimed, so this row is delivered exactly
 /// `max_attempts` times.
 pub(super) async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let first_at = instant();
     let (store, clock) = dispatcher(&db, first_at).await;
     let created = first_at - Duration::seconds(10);

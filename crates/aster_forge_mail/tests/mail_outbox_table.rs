@@ -489,10 +489,8 @@ fn the_store_and_the_set_share_the_domain() {
 /// #169): it matches what the set creates, and released entries never change. Regenerate with
 /// `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = backend.database().await;
-    let current_db = current.connect().await;
-    let released = backend.database().await;
-    let released_db = released.connect().await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
         &current_db,
         &released_db,

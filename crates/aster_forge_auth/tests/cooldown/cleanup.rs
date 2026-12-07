@@ -5,8 +5,7 @@ use super::*;
 /// `delete_expired` deletes at most `limit` ended cooldowns, oldest first, across its batches of
 /// 256, and never a running one.
 pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     // 260 cooldowns (one per flow, started a second apart) that end, and one that runs.
@@ -61,8 +60,7 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
 /// restarting instance's clock lags the cleanup's by more than the period (so the new end is
 /// still before the cleanup's `now`): the delete is fenced on the `available_at` it selected.
 pub(super) async fn a_restart_during_cleanup_survives_clock_skew(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let cleanup_store = ready_store(&db, ManualClock::at(T0 + 100)).await;
@@ -111,8 +109,7 @@ pub(super) async fn a_restart_during_cleanup_survives_clock_skew(backend: Backen
 /// D6: with the table dropped at runtime, a database error's `Display` has no driver text and its
 /// `source()` is the classified `DbError`.
 pub(super) async fn database_errors_hide_driver_text(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     db.execute_sql(&format!("DROP TABLE {TABLE}"))

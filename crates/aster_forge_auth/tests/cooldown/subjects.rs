@@ -5,8 +5,7 @@ use super::*;
 /// A cooldown is per purpose and subject: another purpose, another address, an account or a
 /// flow are not cooling down.
 pub(super) async fn purposes_and_subjects_are_independent(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let alice = address("alice@example.com");
@@ -62,8 +61,7 @@ pub(super) async fn purposes_and_subjects_are_independent(backend: Backend) {
 /// An address cools down in an anonymous transaction, every spelling of it alike, and the table
 /// holds only its keyed digest: no address bytes, and not its plain SHA-256.
 pub(super) async fn addresses_cool_down_without_an_account_and_are_never_stored(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let spelled = address("  Alice@Example.COM");
@@ -114,8 +112,7 @@ pub(super) async fn addresses_cool_down_without_an_account_and_are_never_stored(
 /// An account subject starts only in a transaction holding that account: another account or
 /// none is `AccountNotHeld`, and nothing is written.
 pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let alice = account_subject(&db, ALICE).await;
@@ -160,8 +157,7 @@ pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
 /// the longest wait, and the others stay free. A subject listed twice counts once; no subjects
 /// is refused.
 pub(super) async fn several_subjects_start_all_or_nothing(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let a = address("a@example.com");
@@ -257,8 +253,7 @@ pub(super) async fn several_subjects_start_all_or_nothing(backend: Backend) {
 /// A clock before the epoch, or one whose cooldown would end after 9999-12-31, is `Clock`, and
 /// nothing is started; a cooldown ending exactly at the last storable second starts.
 pub(super) async fn the_clock_stays_within_what_backends_store(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(-1);
     let store = ready_store(&db, clock.clone()).await;
     let a = address("a@example.com");

@@ -102,8 +102,7 @@ impl AuditCsvProductColumns for CountingPages {
 /// `AUDIT_CSV_BATCH_SIZE` rows, at the boundaries 0, 1, the batch size and one above it, and on
 /// a run of more than two pages. Rows come newest first, each exactly once.
 pub(super) async fn csv_export_streams_in_bounded_chunks(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let batch = <usize as TryFrom<_>>::try_from(AUDIT_CSV_BATCH_SIZE).expect("batch size");
     for (action, rows) in [
@@ -245,8 +244,7 @@ pub(super) fn expected_order(entries: &[AuditLogEntry], order: AuditLogOrder) ->
 /// `NULL`s, so the keyset continues correctly from every kind of page end. The values are
 /// lowercase ASCII, which every backend's default collation orders like Rust.
 pub(super) async fn csv_export_orders_by_every_key(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let actions = ["order.alpha", "order.bravo", "order.charlie"];
     let rows = 2 * AUDIT_CSV_BATCH_SIZE + 101;
@@ -317,8 +315,7 @@ async fn all_entries(store: &AuditLogStore, filter: AuditLogFilter<'static>) -> 
 /// Each filter alone and all together select exactly what the cursor listing selects with the
 /// same `AuditLogFilter`; the time bounds are inclusive.
 pub(super) async fn csv_export_applies_the_listing_filters(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let mut fixtures = Vec::new();
     for index in 0..12_i64 {
@@ -413,8 +410,7 @@ pub(super) async fn csv_export_applies_the_listing_filters(backend: Backend) {
 /// An export that matches nothing is the header alone; with a byte order mark the file starts
 /// with it. Labels are the product's, localized or not, and encoded like any cell.
 pub(super) async fn csv_export_of_nothing_is_the_header(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     for (byte_order_mark, prefix) in [
         (ByteOrderMark::Omit, &[][..]),
@@ -522,8 +518,7 @@ impl AuditCsvProductColumns for Actors {
 /// a hostile value is neutralized and quoted like a Forge cell. A failed load ends the export
 /// with the product's error; the export returns nothing after it.
 pub(super) async fn csv_export_writes_product_columns(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     store
         .create_many(vec![
@@ -613,8 +608,7 @@ pub(super) async fn csv_export_writes_product_columns(backend: Backend) {
 /// The snapshot bounds the export: a row committed after it is not exported, and a row deleted
 /// during the export is skipped (`rows_written` then falls short of `total`).
 pub(super) async fn csv_export_is_bounded_by_its_snapshot(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let rows = AUDIT_CSV_BATCH_SIZE + 10;
     let requests: Vec<AuditLogCreate> = (0..rows)
@@ -665,8 +659,7 @@ pub(super) async fn csv_export_is_bounded_by_its_snapshot(backend: Backend) {
 pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend: Backend) {
     use aster_forge_db::interleave::Scenario;
 
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     if db.get_database_backend() == DatabaseBackend::Sqlite {
         // A WAL reader keeps its snapshot while another connection commits.
         db.execute_sql("PRAGMA journal_mode=WAL")
@@ -729,8 +722,7 @@ pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend
 /// writer, so it cannot interleave this way.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn csv_export_includes_a_lower_id_committed_late(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let writer = second_connection(&database).await;
     let late = transaction::begin(&writer).await.expect("begin");
@@ -773,8 +765,7 @@ pub(super) async fn csv_export_logs_counts_only(backend: Backend) {
     use aster_forge_logging::Level;
     use aster_forge_logging::test_support::CapturedLogs;
 
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     store
         .create_many(vec![request("logged.export", at(1, 0))])
@@ -871,8 +862,7 @@ impl AuditCsvProductColumns for StallsOnce {
 /// the next call reads the same page again, and every row is exported exactly once. The
 /// export's `Debug` shows progress and counts, never a row.
 pub(super) async fn csv_export_survives_a_cancelled_chunk(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let rows = AUDIT_CSV_BATCH_SIZE + 1;
     let requests: Vec<AuditLogCreate> = (0..rows)

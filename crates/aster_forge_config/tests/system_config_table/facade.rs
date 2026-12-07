@@ -7,8 +7,7 @@ use super::*;
 /// text, sensitivity, the authenticated audience and the largest actor id. What the upsert
 /// returns equals a fresh read through every read path.
 pub(super) async fn facade_round_trip(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     let key: String = "键🔑k".repeat(42) + "ab";
     assert_eq!(key.chars().count(), 128);
@@ -94,8 +93,7 @@ async fn seed_custom_rows(store: &SystemConfigStore) {
 
 /// Seeding (with the deprecated-key cleanup), the cursor pages and the audiences.
 pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store
         .upsert(upsert("retired_key", "old"))
@@ -187,8 +185,7 @@ pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
 /// 0, 1, 99, 100, 101 and `u64::MAX` return 1, 1, 99, 100, 100 and 100 rows, and the cursor after
 /// a capped page continues with the rest.
 pub(super) async fn page_limits_at_the_cap(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     for index in 0..102 {
         store
@@ -242,8 +239,7 @@ pub(super) async fn page_limits_at_the_cap(backend: Backend) {
 /// A rewrite keeps the last editor, deletes refuse system rows, and every transactional write
 /// rolls back with the product's transaction.
 pub(super) async fn transactional_writes(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store.ensure_defaults().await.expect("seed");
     seed_custom_rows(&store).await;
@@ -320,8 +316,7 @@ pub(super) async fn transactional_writes(backend: Backend) {
 /// only in case or accent are distinct rows, each written, seeded, locked, rewritten and deleted
 /// on its own.
 pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     let upper = store
         .upsert(SystemConfigUpsert {

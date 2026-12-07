@@ -113,8 +113,7 @@ async fn expired_lease(store: &Leases, holder: &str) {
 /// with the first as holder; the row holds the first's owner, generation and expiry.
 pub(super) async fn takeover_contenders_reading_one_generation_have_one_winner(backend: Backend) {
     const CONTENDERS: [&str; 3] = ["node-b", "node-c", "node-d"];
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db).await;
     let now = start();
     for order in [[0, 1, 2], [1, 2, 0], [2, 0, 1]] {
@@ -159,8 +158,7 @@ pub(super) async fn takeover_contenders_reading_one_generation_have_one_winner(b
 /// superseded fences (generations 1 and 2, the same owner) then neither renew, release nor pass
 /// the fence check, and the current one does.
 pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db).await;
     let now = start();
     assert_eq!(
@@ -232,8 +230,7 @@ pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(back
 /// - the takeover's compare-and-set lands first: it takes generation 2, and the renewal finds
 ///   its fence superseded.
 pub(super) async fn a_renewal_and_a_takeover_exclude_each_other(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db).await;
     let now = start();
     let renewed_until = now + chrono::Duration::seconds(45);
@@ -293,8 +290,7 @@ pub(super) async fn a_renewal_and_a_takeover_exclude_each_other(backend: Backend
 ///   claimant stands by on what it read and writes nothing; the row stays released, and the
 ///   claimant's next attempt acquires generation 2.
 pub(super) async fn a_release_and_a_takeover_in_every_order(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db).await;
     let now = start();
     let scenario = Scenario::new();
@@ -358,8 +354,7 @@ pub(super) async fn a_release_and_a_takeover_in_every_order(backend: Backend) {
 pub(super) async fn a_guarded_write_between_a_takeovers_read_and_write_commits_first(
     backend: Backend,
 ) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db).await;
     let now = start();
     expired_lease(&store, "node-a").await;
@@ -419,8 +414,7 @@ fn reader_lock(backend: Backend) -> (&'static [&'static str], &'static str) {
 /// row under generation 2, or into an error while holding the lease. The acquisition still
 /// returns generation 1, exactly one row exists, and it holds generation 1 for that owner.
 pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_runtime(&db).await.expect("migrate");
     // The store gets one connection whose lock waits end quickly, the locker another.
     let store_db = second_connection(&database).await;
@@ -515,8 +509,7 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backe
 /// not happen: under a case-insensitive `owner_id` (`MySQL`'s default collation) it took the
 /// renewed lease over. `node-a`'s fence never renews or releases the holder's lease either.
 pub(super) async fn owner_ids_differing_in_case_are_different_owners(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db).await;
     let start = utc("2026-06-01T12:00:00Z");
     assert_eq!(

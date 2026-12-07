@@ -73,8 +73,7 @@ async fn adopt(
 
 /// A fresh install: the legacy migration creates an empty table, the import drops it.
 pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = adopt(&db).await.expect("fresh install");
     assert!(!has_table(&db, "scheduled_tasks").await);
     Tasks::connect(&ready)
@@ -137,8 +136,7 @@ async fn legacy_ids(db: &DatabaseConnection) -> Vec<String> {
 /// An upgrade moves the catalog to the reverse-DNS namespace with each task's next run and drops
 /// the legacy table; the moved row is claimable under its new key at its kept schedule.
 pub(super) async fn adoption_keeps_the_next_run(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
@@ -223,8 +221,7 @@ async fn refused_import(
 /// in a namespace no rename maps, an invalid legacy name, and rows that two renames would fold
 /// into one key.
 pub(super) async fn adoption_refuses_unplaceable_rows(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let refused = async |rows: &[(&str, &str, &str)], renames: &[NamespaceRename]| {
         refused_import(&db, rows, renames).await
     };
@@ -296,8 +293,7 @@ pub(super) async fn adoption_refuses_unplaceable_rows(backend: Backend) {
 
 /// Renames that are ambiguous or do not fit the legacy column are refused, and nothing changes.
 pub(super) async fn adoption_refuses_bad_renames(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let refused = async |rows: &[(&str, &str, &str)], renames: &[NamespaceRename]| {
         refused_import(&db, rows, renames).await
     };
@@ -343,8 +339,7 @@ pub(super) async fn adoption_refuses_bad_renames(backend: Backend) {
 /// A rerun after an interruption between the rename and the copy: rows already under the target
 /// namespace are taken as renamed, the rest are renamed, and everything is copied once.
 pub(super) async fn adoption_resumes_after_the_rename(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     legacy_only(
         &db,
         &[

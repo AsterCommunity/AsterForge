@@ -84,8 +84,7 @@ async fn adopt(
 /// A fresh install: the legacy migration creates an empty table, the import drops it, and the
 /// first row gets id 1.
 pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = adopt(&db).await.expect("fresh install");
     assert!(!has_table(&db, "mail_outbox").await);
     let store = MailOutboxStore::connect_with(&ready, instance()).expect("store");
@@ -144,8 +143,7 @@ async fn imported_rows_keep_their_requests(store: &MailOutboxStore, db: &Databas
 /// new rows get ids past the imported ones. An imported processing row has no claim deadline: its
 /// dispatcher stopped before the hard cutover, so the first dispatch claims it at once.
 pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
@@ -239,8 +237,7 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
 /// refused before anything is written: the legacy table stays as it was (no column added), the
 /// Forge row is unchanged.
 pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     // The legacy schema and the Forge table, before the adoption migration runs.
     let store = MailOutboxStore::connect_with(
         &run_product_migrations::<PreAdoption>(

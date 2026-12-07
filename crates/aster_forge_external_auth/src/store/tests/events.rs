@@ -65,8 +65,7 @@ async fn start_login(
 
 #[tokio::test]
 async fn flow_decisions_are_debug_events_without_flow_secrets() {
-    let database = Backend::Sqlite.database().await;
-    let db = database.connect().await;
+    let (database, db) = Backend::Sqlite.open().await;
     let clock = SecondsClock::at(T0);
     let (_, flows) = stores(&db, clock.clone()).await;
     let lifetime = FlowLifetime::from_secs(300).expect("lifetime");
@@ -159,8 +158,7 @@ async fn flow_decisions_are_debug_events_without_flow_secrets() {
 
 #[tokio::test]
 async fn identity_decisions_are_debug_events_without_personal_data() {
-    let database = Backend::Sqlite.database().await;
-    let db = database.connect().await;
+    let (database, db) = Backend::Sqlite.open().await;
     let (identities, _) = stores(&db, SecondsClock::at(T0)).await;
     let namespace = IdentityNamespace::new("https://github.com").expect("namespace");
     let subject = IdentitySubject::new("canary-subject").expect("subject");

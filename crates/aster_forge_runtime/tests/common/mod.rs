@@ -21,23 +21,18 @@ pub enum Backend {
 }
 
 impl Backend {
-    /// An empty database on this backend. Close its pools before
-    /// [`TestDatabase::cleanup`] drops it.
-    #[cfg_attr(
-        not(feature = "database-container-tests"),
-        expect(
-            clippy::unused_async,
-            reason = "only the container backends await their setup"
-        )
-    )]
-    pub async fn database(self) -> TestDatabase {
-        match self {
+    /// An empty database on this backend and its main pool ([`TestDatabase::connect`]). Close
+    /// the pool (and any other) before [`TestDatabase::cleanup`] drops the database.
+    pub async fn open(self) -> (TestDatabase, DatabaseConnection) {
+        let database = match self {
             Self::Sqlite => TestDatabase::sqlite("runtime-lease-table"),
             #[cfg(feature = "database-container-tests")]
             Self::Postgres => TestDatabase::postgres(suite(), "runtime").await,
             #[cfg(feature = "database-container-tests")]
             Self::MySql => TestDatabase::mysql(suite(), "runtime").await,
-        }
+        };
+        let db = database.connect().await;
+        (database, db)
     }
 }
 

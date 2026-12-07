@@ -58,8 +58,7 @@ fn spawn_holder(
 /// signal; the waiting contender's busy wait is not observable, so there the test only checks
 /// what it reads after the commit.
 pub(super) async fn a_second_holder_waits_and_reads_the_committed_value(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store
         .upsert(upsert(LOCKED_KEY, "before"))

@@ -6,8 +6,7 @@ use super::*;
 /// store's connection and in a product transaction, even when it is rebuilt later with another
 /// `created_at`: the stored row keeps the first attempt's timestamp.
 pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let first = AuditLogCreate {
         idempotency_key: key("user.login:request-42"),
@@ -52,8 +51,7 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
 /// The same request with any one content field changed, under a taken key, is refused as a
 /// conflict naming no value, alone or in a batch, and nothing is written.
 pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let first = AuditLogCreate {
         idempotency_key: key("team.invite:7"),
@@ -114,8 +112,7 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
 /// Keys compare byte for byte on every backend: `Key`, `key` and `KEY` are three rows, even
 /// under `MySQL`, whose default collation would fold them together.
 pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     for value in ["Key", "key", "KEY"] {
         create(
@@ -154,8 +151,7 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
 pub(super) async fn a_cancelled_create_stores_nothing_and_a_retry_one_row(backend: Backend) {
     use aster_forge_db::interleave::{InterleaveError, Scenario};
 
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let entry = AuditLogCreate {
         idempotency_key: key("file.delete:request-9"),
@@ -211,8 +207,7 @@ pub(super) async fn a_cancelled_create_stores_nothing_and_a_retry_one_row(backen
 ///   the retry in a fresh snapshot finds the rows.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let other = second_connection(&database).await;
     let other_store = AuditLogStore::connect(
@@ -354,8 +349,7 @@ async fn repeatable_read(db: &DatabaseConnection) -> sea_orm::DatabaseTransactio
 /// every other one returns it.
 pub(super) async fn concurrent_creates_of_one_request_store_one_row(backend: Backend) {
     const WRITERS: usize = 8;
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     migrate_audit(&db).await.expect("migrate");
     let entry = AuditLogCreate {
         idempotency_key: key("role.grant:request-3"),

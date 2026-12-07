@@ -5,8 +5,7 @@ use super::*;
 /// A retry with the same key and request returns the stored row and writes nothing, whatever
 /// happened to the row since: still pending, claimed, or sent with its payload cleared.
 pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
@@ -61,8 +60,7 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
 /// A different content under a taken key is refused, field by field, and the stored row is
 /// unchanged.
 pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
@@ -114,8 +112,7 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
 /// microsecond or by minutes), is the same mail: `AlreadyPresent` with the stored row, which keeps
 /// the first create's schedule. Only the content is compared, never a time.
 pub(super) async fn a_request_rebuilt_at_another_time_is_already_present(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
@@ -156,8 +153,7 @@ pub(super) async fn a_request_rebuilt_at_another_time_is_already_present(backend
 /// Keys compare byte for byte on every backend: `Key` and `key` are two rows, even under
 /// `MySQL`, whose default collation would fold them together.
 pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
@@ -186,8 +182,7 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
 pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend) {
     use aster_forge_db::interleave::{InterleaveError, Scenario};
 
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
@@ -237,8 +232,7 @@ pub(super) async fn a_retry_after_a_lost_response_finds_the_row(backend: Backend
 /// writer: the other connection could not commit while this transaction reads.)
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
@@ -269,8 +263,7 @@ pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend)
 /// committed row: the ordering is structural there, the outcome the same.
 pub(super) async fn concurrent_creates_of_one_request_queue_one_row(backend: Backend) {
     const WRITERS: usize = 8;
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");

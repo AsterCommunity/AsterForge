@@ -5,8 +5,7 @@ use super::*;
 /// A product's own secret, decrypted with its key and context (here `AsterDrive`'s v1 fixture),
 /// is adopted as the active secret and verifies; a secret of the wrong size is refused.
 pub(super) async fn a_product_secret_is_adopted(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let drive_secret = aster_forge_crypto::decrypt_secret(
@@ -78,8 +77,7 @@ pub(super) async fn a_product_secret_is_adopted(backend: Backend) {
 /// current window is refused after the factor row's lock: rolled back, nothing stays; committed
 /// anyway, only the empty factor row the lock inserted stays, and no factor.
 pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0 + 7);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
@@ -176,8 +174,7 @@ pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Ba
 /// or so late that an enrolment's expiry would pass `LATEST_STORABLE` (by one microsecond), is
 /// `Clock`, with nothing written.
 pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let secret = [3_u8; 20];
@@ -274,8 +271,7 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
 
 /// Labels are checked before anything is read or written.
 pub(super) async fn invalid_labels_write_nothing(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let long = "x".repeat(256);

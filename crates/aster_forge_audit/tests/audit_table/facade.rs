@@ -4,8 +4,7 @@ use super::*;
 
 /// Every field at its limit, microsecond timestamps and extreme ids read back unchanged.
 pub(super) async fn facade_round_trip(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let full = AuditLogCreate {
         idempotency_key: key(&long("full:", 191)),
@@ -67,8 +66,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
 /// Counts are over `[start, end)`; action filters with no actions count nothing; distinct users
 /// leave out the system actor `0`; deletion is strictly before the cutoff.
 pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let start = at(10, 0);
     let end = at(20, 0);
@@ -165,8 +163,7 @@ pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
 /// cursor continues exactly after the last row, filters combine, and the limit is clamped to
 /// `1..=200`.
 pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let same = at(50, 0);
     let mut fixtures = Vec::new();
@@ -235,8 +232,7 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
 
 /// Invalid requests insert nothing, even inside a batch; an empty batch is accepted.
 pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let error = create(
         &store,
@@ -290,8 +286,7 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
 /// transaction itself or lent through a `TransactionRef` (as `aster_forge_auth`'s witness lends
 /// it).
 pub(super) async fn writes_follow_the_product_transaction(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let txn = transaction::begin(&db).await.expect("begin");
     store

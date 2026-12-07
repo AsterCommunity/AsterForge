@@ -6,8 +6,7 @@ use super::*;
 /// (TOTP step and recovery code) is still accepted once the budget refills. Scopes keep budgets
 /// apart. And with both tables dropped, a limited attempt still answers: it never queries.
 pub(super) async fn an_exhausted_budget_never_touches_the_store(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let secret = enrol(&db, &store, ALICE, &clock).await;
@@ -107,8 +106,7 @@ pub(super) async fn an_exhausted_budget_never_touches_the_store(backend: Backend
 /// A full bucket map refuses a new account's budget: not admitted, as an error, and the store is
 /// not touched (the tables are gone). Neither account has a factor, so any code is `Rejected`.
 pub(super) async fn a_full_budget_map_is_not_admitted(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let cache: Arc<dyn CacheBackend> = Arc::new(
@@ -219,8 +217,7 @@ async fn inject_fault(db: &DatabaseConnection, fault: Fault) {
 /// so the first write did happen. Afterwards the old codes and the factor still work. A helper
 /// that committed on a store error would keep the first write and fail here.
 pub(super) async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
@@ -334,8 +331,7 @@ impl CacheBackend for RedisDown {
 /// nothing (`Budget(NoDecision(Unavailable))`, the store untouched, so the code still verifies
 /// once Redis is back).
 pub(super) async fn each_budget_fallback_applies_while_redis_is_down(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let secret = enrol(&db, &store, ALICE, &clock).await;

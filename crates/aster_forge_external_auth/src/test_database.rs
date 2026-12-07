@@ -29,24 +29,19 @@ pub(crate) enum Backend {
 }
 
 impl Backend {
-    /// An empty database on this backend. Its `connect()` pool on `SQLite` is a single
-    /// connection, as the stores' writer pool is in a product. Close its pools before
-    /// [`TestDatabase::cleanup`] drops it.
-    #[cfg_attr(
-        not(feature = "database-container-tests"),
-        expect(
-            clippy::unused_async,
-            reason = "only the container backends await their setup"
-        )
-    )]
-    pub(crate) async fn database(self) -> TestDatabase {
-        match self {
+    /// An empty database on this backend and its main pool ([`TestDatabase::connect`]). Close
+    /// the pool (and any other) before [`TestDatabase::cleanup`] drops the database.
+    /// On `SQLite` the pool is a single connection, as the stores' writer pool is in a product.
+    pub(crate) async fn open(self) -> (TestDatabase, DatabaseConnection) {
+        let database = match self {
             Self::Sqlite => TestDatabase::sqlite("external-auth-tables"),
             #[cfg(feature = "database-container-tests")]
             Self::Postgres => TestDatabase::postgres(suite(), "external").await,
             #[cfg(feature = "database-container-tests")]
             Self::MySql => TestDatabase::mysql(suite(), "external").await,
-        }
+        };
+        let db = database.connect().await;
+        (database, db)
     }
 }
 

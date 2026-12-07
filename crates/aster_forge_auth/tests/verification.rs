@@ -360,10 +360,8 @@ async fn mysql_verification() {
 /// table), so it needs `mfa` too. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 #[cfg(feature = "mfa")]
 async fn schema_snapshot(backend: Backend) {
-    let current = backend.database().await;
-    let current_db = current.connect().await;
-    let released = backend.database().await;
-    let released_db = released.connect().await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
         &current_db,
         &released_db,

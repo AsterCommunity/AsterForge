@@ -38,8 +38,7 @@ async fn consume_on(
 /// holds the flow gets `None` once the first commits: no busy error and no second payload. Login
 /// flows, then pending flows.
 pub(super) async fn independent_pools_consume_once(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let (state, binding) = (StateHash::of("two-pools"), browser());
@@ -113,8 +112,7 @@ pub(super) async fn independent_pools_consume_once(backend: Backend) {
 /// and consumed only by that browser; an offer is recorded and replaced while it is live, and an
 /// offer or consumption after the consumption finds it closed.
 pub(super) async fn pending_flows_follow_their_browser(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let (flow, created) = pending_flow(&db, &store, "pending-1").await;
@@ -199,8 +197,7 @@ pub(super) async fn pending_flows_follow_their_browser(backend: Backend) {
 /// an hour after the insert keeps it live (no wrap, no panic); eight concurrent consumptions of
 /// a live one have exactly one winner.
 pub(super) async fn pending_flows_expire_and_are_consumed_once(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let (expiring, _) = pending_flow(&db, &store, "expiring").await;
@@ -265,8 +262,7 @@ pub(super) async fn pending_flows_expire_and_are_consumed_once(backend: Backend)
 
 /// Pending flows also compare their expiry at microsecond precision on every backend.
 pub(super) async fn pending_expiry_has_microsecond_precision(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (_, store) = stores(&db, clock.clone()).await;
     let (live, _) = pending_flow(&db, &store, "micro-live").await;
@@ -294,8 +290,7 @@ pub(super) async fn pending_expiry_has_microsecond_precision(backend: Backend) {
 /// D1 for the pending insert (`PostgreSQL` and `MySQL`), as for login flows: a pending flow whose
 /// insert waited for another transaction's insert of the same key is dated after the wait.
 pub(super) async fn a_pending_insert_reads_the_clock_after_the_insert(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let (_, store) = stores(&db, SecondsClock::at(T0)).await;
     // The waiter's store, built before anything holds a lock.
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 60));

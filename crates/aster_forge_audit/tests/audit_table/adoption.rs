@@ -167,8 +167,7 @@ async fn ids(db: &DatabaseConnection, table: &str) -> Vec<i64> {
 
 /// A fresh install: the legacy migration creates an empty table, the import drops it.
 pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let ready = adopt(&db).await.expect("fresh install");
     assert!(!has_table(&db, "audit_logs").await);
     let store = AuditLogStore::connect(&ready).expect("store");
@@ -187,8 +186,7 @@ pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
 /// An upgrade moves every row unchanged with its id, drops the legacy table, and new rows get
 /// ids past the imported ones; a rerun changes nothing.
 pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
@@ -263,8 +261,7 @@ async fn imported_rows_keep_their_requests(store: &AuditLogStore, db: &DatabaseC
 /// refused before anything is written: the legacy table stays as it was (no column added), the
 /// Forge row is unchanged.
 pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     // The legacy schema and the Forge table, before the adoption migration runs.
     let store = AuditLogStore::connect(
         &run_product_migrations::<PreAdoption>(
@@ -323,8 +320,7 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
 /// the `PostgreSQL` sequence restarts at 1.
 pub(super) async fn ids_below_one_restart_the_sequence(backend: Backend) {
     for seeded in [&[-1_i64][..], &[-5, 0][..]] {
-        let database = backend.database().await;
-        let db = database.connect().await;
+        let (database, db) = backend.open().await;
         #[expect(
             clippy::disallowed_methods,
             reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
@@ -356,8 +352,7 @@ pub(super) async fn ids_below_one_restart_the_sequence(backend: Backend) {
 /// `PostgreSQL` also a column differing from an expected one only in case); fixing it and
 /// rerunning adopts.
 pub(super) async fn an_unexpected_legacy_column_is_refused(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
@@ -405,8 +400,7 @@ pub(super) async fn an_unexpected_legacy_column_is_refused(backend: Backend) {
 /// An import interrupted after its copy resumes by only dropping; an already imported row that
 /// differs is a conflict; naming the Forge table as the source is refused.
 pub(super) async fn an_interrupted_import_resumes(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"

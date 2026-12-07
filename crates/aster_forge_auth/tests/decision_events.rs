@@ -104,8 +104,7 @@ async fn issue_code_and_link(
 
 #[tokio::test]
 async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
-    let database = Backend::Sqlite.database().await;
-    let db = database.connect().await;
+    let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
     let store =
@@ -197,8 +196,7 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
 
 #[tokio::test]
 async fn cooldowns_log_each_decision_with_the_wait() {
-    let database = Backend::Sqlite.database().await;
-    let db = database.connect().await;
+    let (database, db) = Backend::Sqlite.open().await;
     let ready = ready(&db, Arc::new(ManualClock::new(at(T0)))).await;
     let store = CooldownStore::connect_with(&ready, CooldownKey::derive(&master())).expect("store");
     let address = aster_forge_validation::email::NormalizedEmail::parse("canary@example.com")
@@ -249,8 +247,7 @@ async fn cooldowns_log_each_decision_with_the_wait() {
 
 #[tokio::test]
 async fn second_factor_checks_log_the_outcome_and_never_the_code() {
-    let database = Backend::Sqlite.database().await;
-    let db = database.connect().await;
+    let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
     let store =

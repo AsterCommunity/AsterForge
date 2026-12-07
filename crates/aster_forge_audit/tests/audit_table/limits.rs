@@ -6,8 +6,7 @@ use super::*;
 /// is stored and read back whole, one byte more is `InvalidEntry` before any write. `MySQL` runs
 /// in strict mode, so an oversized value could not be truncated silently either.
 pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     if db.get_database_backend() == DatabaseBackend::MySql {
         let mode: String = db
@@ -72,8 +71,7 @@ type StringField = (AuditLogField, fn(&mut AuditLogCreate, String));
 /// on every backend (`PostgreSQL` cannot store it, so all three refuse it the same way), alone or
 /// inside a batch, and nothing is written.
 pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let fields: [StringField; 6] = [
         (AuditLogField::Action, |r, v| r.action = v),
@@ -122,8 +120,7 @@ pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Bac
 /// `created_at` at both ends of the range every backend stores round-trips exactly; one
 /// microsecond outside either end is `InvalidEntry { CreatedAt, OutOfRange }` and nothing is written.
 pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let min = utc("1000-01-01T00:00:00Z");
     let max = utc("9999-12-31T23:59:59.999999Z");
@@ -172,8 +169,7 @@ pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
 /// before 1970 and 2000 (where `PostgreSQL`'s wire format counts from) and at both ends of the
 /// range. `create_many` stores the same truncated values.
 pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     let sub_micro = Duration::nanoseconds(999);
     let cases = [
@@ -263,8 +259,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
 pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) {
     use aster_forge_db::interleave::Scenario;
 
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     if backend_is_sqlite(&db) {
         // A WAL reader keeps its snapshot while another connection commits.
         db.execute_sql("PRAGMA journal_mode=WAL")
@@ -332,8 +327,7 @@ fn backend_is_sqlite(db: &DatabaseConnection) -> bool {
 /// A failed insert keeps the driver's classification: on `PostgreSQL` a row written with an
 /// explicit id leaves the identity sequence behind, so the next create collides on the key.
 pub(super) async fn driver_errors_keep_their_classification(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
     db.execute_sql(&format!(
         "INSERT INTO {TABLE} (id, idempotency_key, request_digest, user_id, action, entity_type, \

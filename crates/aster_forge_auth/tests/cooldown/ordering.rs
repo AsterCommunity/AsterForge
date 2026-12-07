@@ -5,8 +5,7 @@ use super::*;
 /// Eight starts for one address, each on its own connection after a barrier: exactly one
 /// starts, the others refuse, and none fails (on `SQLite` they wait for the write lock).
 pub(super) async fn concurrent_starts_have_one_winner(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
@@ -52,8 +51,7 @@ pub(super) async fn concurrent_starts_have_one_winner(backend: Backend) {
 /// then waits for that same row, because both lock in digest order. Without the order the
 /// second would lock the other row first, and the first would deadlock on it once released.
 pub(super) async fn overlapping_starts_in_opposite_orders_queue(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let mut connections = independent_connections(&database, 2).await;
@@ -137,8 +135,7 @@ async fn start_in_two_calls(
 /// call); the second, also starting with flow 1, waits for it (seen in the lock-wait view on
 /// `PostgreSQL` and `MySQL`); both finish, and the second finds both cooldowns running.
 pub(super) async fn separate_starts_in_one_order_queue(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let mut connections = independent_connections(&database, 2).await;
@@ -179,8 +176,7 @@ pub(super) async fn separate_starts_in_one_order_queue(backend: Backend) {
 /// serializes write transactions (`BEGIN IMMEDIATE`) and cannot deadlock here.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn separate_starts_in_opposite_orders_can_deadlock(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let mut connections = independent_connections(&database, 2).await;
@@ -235,8 +231,7 @@ pub(super) async fn separate_starts_in_opposite_orders_can_deadlock(backend: Bac
 /// other writer.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let manual = ManualClock::at(T0);
     let store = ready_store(&db, manual.clone()).await;
     let alice = address("alice@example.com");

@@ -14,8 +14,7 @@ fn utc(text: &str) -> DateTime<Utc> {
 /// ends of `MySQL`'s `datetime(6)` range. The claimed row `deliver` receives, built from the
 /// listing and a clock reading with sub-microsecond digits, equals a fresh read too.
 pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
@@ -190,8 +189,7 @@ async fn leap_second_requests_are_refused(
 /// claim deadline counts from it, the claimed row equals a fresh read, and a row due at the next
 /// second is not claimed early.
 pub(super) async fn leap_seconds_are_refused_or_held(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
@@ -275,8 +273,7 @@ pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backen
         }
     }
 
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store = MailOutboxStore::connect_with(
         &migrate_mail(&db)
             .await
@@ -323,8 +320,7 @@ pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backen
 pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_early(
     backend: Backend,
 ) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let start = instant();
     let (store, clock) = dispatcher(&db, start).await;
     // A dispatcher whose clock stays at `start` while `clock` steps back.
@@ -423,8 +419,7 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
 pub(super) async fn a_failure_after_the_insert_cannot_fail_the_create(backend: Backend) {
     use aster_forge_db::interleave::Scenario;
 
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");

@@ -132,10 +132,8 @@ async fn migrate(db: &DatabaseConnection) {
 }
 
 async fn schema_equals_entity(backend: Backend) {
-    let migrated = backend.database().await;
-    let migrated_db = migrated.connect().await;
-    let expected = backend.database().await;
-    let expected_db = expected.connect().await;
+    let (migrated, migrated_db) = backend.open().await;
+    let (expected, expected_db) = backend.open().await;
     migrate(&migrated_db).await;
     assert_schema_equals_entities(&migrated_db, &expected_db, entity_tables()).await;
     migrated_db.close().await.expect("close");
@@ -148,10 +146,8 @@ async fn schema_equals_entity(backend: Backend) {
 /// creates, and released entries never change. Regenerate with
 /// `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = backend.database().await;
-    let current_db = current.connect().await;
-    let released = backend.database().await;
-    let released_db = released.connect().await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
         &current_db,
         &released_db,
@@ -525,8 +521,7 @@ async fn imported(db: &DatabaseConnection) -> Vec<(i64, i64, i64, String, String
 /// snapshots and times come along; the flows are dropped; on `PostgreSQL` the sequence moved, so
 /// the next row gets a new id; a rerun finds no legacy table.
 async fn adoption_moves_identities(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
@@ -611,8 +606,7 @@ async fn adoption_moves_identities(backend: Backend) {
 /// changes; an interrupted import (rows copied, legacy table not dropped) resumes by dropping;
 /// an already copied row with another account is a conflict; the flow imports only discard.
 async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
@@ -711,8 +705,7 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
 /// a derived column: (`account_id`, `provider_id`) is checked on its legacy source `user_id`.
 /// (A product's own unique index rules this out; the check guards a table that lost it.)
 async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
-    let database = backend.database().await;
-    let db = database.connect().await;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
