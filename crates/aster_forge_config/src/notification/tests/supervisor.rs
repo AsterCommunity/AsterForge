@@ -55,9 +55,9 @@ async fn reload_supervisor_recovers_from_initial_subscribe_failures_and_reconcil
     assert_eq!(
         states,
         vec![
-            ConfigSyncConnectionState::Disconnected,
-            ConfigSyncConnectionState::Reconnecting,
-            ConfigSyncConnectionState::Recovered,
+            EventConnectionState::Disconnected,
+            EventConnectionState::Reconnecting,
+            EventConnectionState::Recovered,
         ]
     );
     assert_eq!(
@@ -268,7 +268,7 @@ async fn stable_subscription_resets_reconnect_attempt_sequence() {
     let recovered_attempts = observer
         .snapshot()
         .into_iter()
-        .filter(|observation| observation.state == ConfigSyncConnectionState::Recovered)
+        .filter(|observation| observation.state == EventConnectionState::Recovered)
         .map(|observation| observation.reconnect_attempt)
         .collect::<Vec<_>>();
     assert_eq!(recovered_attempts, vec![1, 1]);
@@ -341,10 +341,10 @@ async fn reload_supervisor_reconnects_after_subscription_closes_and_reconciles_a
     assert_eq!(
         states,
         vec![
-            ConfigSyncConnectionState::Connected,
-            ConfigSyncConnectionState::Disconnected,
-            ConfigSyncConnectionState::Reconnecting,
-            ConfigSyncConnectionState::Recovered,
+            EventConnectionState::Connected,
+            EventConnectionState::Disconnected,
+            EventConnectionState::Reconnecting,
+            EventConnectionState::Recovered,
         ]
     );
 
@@ -461,7 +461,7 @@ async fn reload_supervisor_shutdown_interrupts_reconnect_backoff() {
         while !observer
             .snapshot()
             .iter()
-            .any(|observation| observation.state == ConfigSyncConnectionState::Reconnecting)
+            .any(|observation| observation.state == EventConnectionState::Reconnecting)
         {
             tokio::task::yield_now().await;
         }

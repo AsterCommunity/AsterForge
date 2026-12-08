@@ -18,8 +18,9 @@
 //! it. See `aster_forge_db_migration::legacy` for the guarantees of the import and the hard
 //! cutover the adoption release needs.
 //!
-//! TODO(v1.0.0): delete this module, with `aster_forge_db_migration::legacy`, once the products
-//! have squashed their migration histories.
+//! TODO(1.0): this module keeps the frozen legacy `system_config` builders and their import for
+//! products' shipped migrations, together with `aster_forge_db_migration::legacy`; remove when
+//! every product has squashed its migration history into a baseline (#399).
 
 use aster_forge_db_migration::legacy::LegacyImport;
 use sea_orm_migration::sea_orm::DatabaseBackend;

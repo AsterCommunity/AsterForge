@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use aster_forge_config::{
     CONFIG_SYNC_BACKEND_REDIS, ConfigCoreError, ConfigNotificationSource, ConfigSyncConfig,
-    ConfigSyncConnectionObservation, ConfigSyncConnectionState, ConfigSyncEndpoint,
-    build_config_sync_runtime_with_runtime_id,
+    ConfigSyncConnectionObservation, ConfigSyncEndpoint, build_config_sync_runtime_with_runtime_id,
 };
+use aster_forge_events::EventConnectionState;
 use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContainer};
 use aster_forge_test::suite::TestContainerSuite;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -126,7 +126,7 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
 
 async fn wait_for_connection_state(
     observations: &Arc<Mutex<Vec<ConfigSyncConnectionObservation>>>,
-    expected: ConfigSyncConnectionState,
+    expected: EventConnectionState,
 ) {
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -157,7 +157,7 @@ async fn wait_for_connection_ready(
                 .any(|observation| {
                     matches!(
                         observation.state,
-                        ConfigSyncConnectionState::Connected | ConfigSyncConnectionState::Recovered
+                        EventConnectionState::Connected | EventConnectionState::Recovered
                     )
                 });
             if ready {
@@ -307,10 +307,10 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
     assert_eq!(before.keys, vec!["before_outage"]);
 
     redis.stop().await;
-    wait_for_connection_state(&observations, ConfigSyncConnectionState::Disconnected).await;
-    wait_for_connection_state(&observations, ConfigSyncConnectionState::Reconnecting).await;
+    wait_for_connection_state(&observations, EventConnectionState::Disconnected).await;
+    wait_for_connection_state(&observations, EventConnectionState::Reconnecting).await;
     redis.restart().await;
-    wait_for_connection_state(&observations, ConfigSyncConnectionState::Recovered).await;
+    wait_for_connection_state(&observations, EventConnectionState::Recovered).await;
     assert!(
         reconciles.load(std::sync::atomic::Ordering::SeqCst) >= 2,
         "initial connection and recovery should both reconcile"

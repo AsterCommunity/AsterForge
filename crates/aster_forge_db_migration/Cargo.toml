@@ -180,6 +180,8 @@ sea-orm.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 # The schema-case manifest (tests/fixtures/schema_cases/cases.toml).
 toml_edit.workspace = true
+# Unique database names for the container tests.
+uuid.workspace = true
 
 [[test]]
 name = "add_columns"
@@ -200,6 +202,8 @@ name = "coordination_containers"
 path = "tests/coordination_containers.rs"
 required-features = ["database-container-tests"]
 
+# TODO(1.0): the derived columns of `aster_forge_db_migration::legacy` on every backend; remove
+# when every product has squashed its migration history (#399).
 [[test]]
 name = "legacy_derived_columns"
 path = "tests/legacy_derived_columns.rs"

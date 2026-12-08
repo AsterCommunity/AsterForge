@@ -18,7 +18,7 @@ mod sqlite;
 #[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum DatabaseUrl {
-    /// A complete database URL. Existing percent-encoded URLs use this compatibility mode.
+    /// A complete database URL, credentials percent-encoded in it.
     Url(String),
     /// A base URL without userinfo plus raw credentials that Forge injects safely.
     Credentials {
@@ -47,7 +47,7 @@ impl DatabaseUrl {
         }
     }
 
-    /// Returns the complete URL when this input uses compatibility mode.
+    /// Returns the complete URL when this input is one.
     #[must_use]
     pub fn as_url(&self) -> Option<&str> {
         match self {
@@ -56,7 +56,7 @@ impl DatabaseUrl {
         }
     }
 
-    /// Returns the complete URL mutably when this input uses compatibility mode.
+    /// Returns the complete URL mutably when this input is one.
     pub fn as_url_mut(&mut self) -> Option<&mut String> {
         match self {
             Self::Url(url) => Some(url),

@@ -35,7 +35,7 @@ pub use notifier::{
 pub use runtime::ConfigSyncRuntime;
 pub use supervisor::{
     ConfigReloadObservation, ConfigReloadObserver, ConfigSyncConnectionObservation,
-    ConfigSyncConnectionObserver, ConfigSyncConnectionState, run_config_reload_supervisor,
+    ConfigSyncConnectionObserver, run_config_reload_supervisor,
     run_config_reload_supervisor_with_observers, run_config_reload_worker,
     run_config_reload_worker_with_observer,
 };

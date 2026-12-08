@@ -21,13 +21,6 @@ pub enum HttpValidatorError {
     InvalidHttpDate,
 }
 
-/// Formats a system time as an IMF-fixdate HTTP date.
-#[deprecated(note = "use try_format_http_date to validate the supported HTTP-date range")]
-#[must_use]
-pub fn format_http_date(time: SystemTime) -> String {
-    httpdate::fmt_http_date(time)
-}
-
 /// Validates that a system time is representable as an HTTP date without formatting it.
 ///
 /// # Errors
@@ -612,13 +605,9 @@ mod tests {
     }
 
     #[test]
-    #[expect(
-        deprecated,
-        reason = "The compatibility assertion verifies the deprecated formatter on a validated time."
-    )]
     fn http_dates_round_trip_and_reject_invalid_values() {
         let time = UNIX_EPOCH + Duration::from_secs(784_111_777);
-        let formatted = super::format_http_date(time);
+        let formatted = try_format_http_date(time).expect("a time in the HTTP-date range");
 
         assert_eq!(formatted, "Sun, 06 Nov 1994 08:49:37 GMT");
         assert_eq!(parse_http_date(&formatted), Ok(time));
@@ -626,7 +615,6 @@ mod tests {
             parse_http_date("not a date"),
             Err(HttpValidatorError::InvalidHttpDate)
         );
-        assert_eq!(try_format_http_date(time), Ok(formatted));
         assert_eq!(validate_http_date(time), Ok(()));
         assert_eq!(
             try_format_http_date(UNIX_EPOCH - Duration::from_secs(1)),

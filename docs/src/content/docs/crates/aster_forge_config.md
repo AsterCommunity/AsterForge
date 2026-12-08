@@ -705,7 +705,6 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 - `ConfigReloadObserver`
 - `ConfigSyncConnectionObservation`
 - `ConfigSyncConnectionObserver`
-- `ConfigSyncConnectionState`
 - `ConfigReloadWorkerConfig`
 - `handle_config_reload_notification()`
 - `run_config_reload_supervisor()`
@@ -722,8 +721,8 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 
 产品侧如果需要构造静态配置或测试数据，优先使用 `CONFIG_SYNC_BACKEND_DISABLED` 和 `CONFIG_SYNC_BACKEND_REDIS`，不要在各仓库散写 backend 字符串。
 
-`ConfigSyncConfig.endpoint` 是 untagged `ConfigSyncEndpoint`。已有 Redis URL 字符串继续兼容；
-原始凭据使用结构化模式：
+`ConfigSyncConfig.endpoint` 是 untagged `ConfigSyncEndpoint`，两种写法都是正常配置：完整的 Redis URL 字符串，
+或者用结构化模式写原始凭据：
 
 ```toml
 [config_sync]

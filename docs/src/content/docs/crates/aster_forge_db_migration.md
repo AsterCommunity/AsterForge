@@ -222,7 +222,7 @@ let ready = run_product_migrations::<Migrator>(
 采用 `aster_forge_` 表之前，产品在自己的 migration 里用 Forge 导出的 builder 建过无前缀的表（`runtime_leases`、`scheduled_tasks`、`mail_outbox`、`audit_logs`、`system_config`）。外部认证的旧表（`external_auth_identities`、`external_auth_login_flows`、`external_auth_email_verification_flows`）是产品自己建的，没有冻结的 builder，只有导入：`aster_forge_external_auth::legacy::identities().run(manager)` 导入身份，两张流程表用 `login_flows()` / `pending_flows()` 的 `discard(manager)` 删除，见 [aster_forge_external_auth](/crates/aster_forge_external_auth/)。验证 token、冷却和 MFA 表没有导入路径：产品的旧 token 在接入时丢弃，MFA 用 `MfaStore::adopt_totp_secret_in` 导入，见 [aster_forge_auth](/crates/aster_forge_auth/)。这些 migration 已经发布，不能修改行为。
 
 - **冻结的旧 builder**：拥有每张表的领域 crate 的 `legacy` 模块（`aster_forge_audit::legacy`、`aster_forge_mail::legacy`、`aster_forge_tasks::legacy`、`aster_forge_runtime::legacy`、`aster_forge_config::legacy`）原样保留这些 builder、表名、索引名和列名常量（SQL 在每个后端上逐字节由测试钉住）。它们只有两个用途：产品**已发布**的 migration 继续生成原来的旧表（只把导入路径从 `aster_forge_db::` 改成该表的 `legacy` 模块，如 `aster_forge_config::legacy::`，SQL 完全相同），以及作为导入 helper 的源形状。新 migration 不得使用。本 crate 的 `legacy` 只留共用的导入机制 `LegacyImport`。
-- **TODO(v1.0.0) 删除**：产品把 migration 历史压成 baseline（AsterDrive 在 0.9.0 或 1.0.0，AsterYggdrasil 在 0.1.0）之后，没有已发布 migration 再引用旧形状，`legacy` 模块随之删除。
+- **TODO(1.0) 删除**：产品把 migration 历史压成 baseline（AsterDrive 在 0.9.0 或 1.0.0，AsterYggdrasil 在 0.1.0）之后，没有已发布 migration 再引用旧形状，`legacy` 模块随之删除。
 - **导入 migration**：每张旧表一条普通的产品 migration，追加在产品自己的列表末尾（它在 Forge migration 之后运行）：
 
 ```rust
