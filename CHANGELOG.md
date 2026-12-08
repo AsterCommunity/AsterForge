@@ -1463,9 +1463,8 @@ cutover: stop old instances before the new one migrates. (#139)
     Arc::new(SystemClock);`, then `Clock::new(time_source.clone())`, and pass `time_source.clone()`
     to `LoginBackoff::new`, `GcraLimiter::new`, `JwtSigner::new` and `JwtVerifier::new`. Tests
     build the source from their `ManualClock` (`Arc::new(manual.clone())`) the same way.
-  - Not changed: `ForgeReady` still defaults its stores' clock to `SystemClock` until
-    `with_clock(clock)` sets the product's (the stores are not built by a public constructor of
-    their own); the OTLP exporter's last-success timestamp reads `SystemClock` directly
+  - `ForgeReady`'s default store clock (`SystemClock` until `with_clock(clock)`) is tracked in
+    #445. The OTLP exporter's last-success timestamp keeps reading `SystemClock` directly
     (exemption 4 of #404, an operator diagnostic).
 
 - **`check_fence_in` returns its lock witness (breaking, #441)** —
