@@ -56,6 +56,14 @@ services = ["postgres", "mysql"]
 tests = ["lib"]
 checks = ["test"]
 
+# The dedicated providers' tests (GitHub, Google, Microsoft and QQ replies and their rules): the
+# generic set builds the default features, which have none of them.
+[[package.metadata.aster-forge.test]]
+name = "providers"
+features = ["github", "google", "microsoft", "qq"]
+tests = ["lib"]
+checks = ["test"]
+
 # Each provider feature alone, as a product with one sign-in method builds it. The implicit
 # `feature-builds` set only checks these builds, and `cargo check` does not fail on warnings.
 [[package.metadata.aster-forge.test]]
