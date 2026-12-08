@@ -51,8 +51,9 @@ as authoritative for migration coordination and schema helpers.
   `ForgeMigrationsError::UnknownHistory` and recovery advice; keep it typed and actionable.
 - Each table's entries form its domain's set, in a fixed order; sets run in domain order whatever
   the `extend` order, except that the domains a set names with `requires` run before it. An entry
-  references another domain's table only through a `ForgeForeignKey` (always `ON DELETE RESTRICT`)
-  and only when its set requires that domain; there is no other cross-domain DDL.
+  references another domain's table only through a `ForgeForeignKey` on its `CreateForgeTable`
+  (always `ON DELETE RESTRICT`), and only when its set requires that domain (the snapshot check
+  fails otherwise); there is no other cross-domain DDL.
   A schema change appends its entry at the end of its set. Entry names are `[a-z][a-z0-9_]*`, at
   most 126 bytes; a domain extended twice or an entry name used twice is an assembly error. The
   sequence counts from `000001` within each domain (the domain prefix keeps names apart); the sets

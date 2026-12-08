@@ -53,8 +53,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `ForgeMigrationSet::requires(domain)` runs that domain's entries first and allows foreign keys
   to its tables. A required domain that is not extended
   (`ForgeMigrationsAssemblyError::MissingRequiredDomain`) and a cycle (`RequirementCycle`) are
-  refused before any database access. `ForgeForeignKey` builds a key, always
-  `ON DELETE RESTRICT`. Sets without requirements run in the same order as before, and no set has
+  refused before any database access. `CreateForgeTable::foreign_keys` declares
+  `ForgeForeignKey`s, always `ON DELETE RESTRICT`. Sets without requirements run in the same order as before, and no set has
   one yet. In `test_support`, `EntityTable::foreign_key` declares a key, and
   `assert_schema_snapshot` takes the required sets of other crates (breaking: pass
   `ForgeMigrations::new()` for none).

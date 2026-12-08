@@ -21,9 +21,7 @@ use aster_forge_test::database::TestDatabase;
 use aster_forge_test::suite::TestContainerSuite;
 use aster_forge_utils::time::SystemClock;
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::{
-    ConnectionTrait as _, DatabaseBackend, DatabaseConnection, Statement,
-};
+use sea_orm_migration::sea_orm::{DatabaseBackend, DatabaseConnection, Statement};
 
 /// The suite whose shared containers these tests' databases live on.
 #[cfg(feature = "database-container-tests")]
@@ -119,11 +117,13 @@ const CREATE_CHILDREN: CreateForgeTable = CreateForgeTable::new(
                     .big_integer()
                     .not_null(),
             )
-            .foreign_key(&mut PARENT_KEY.statement(CHILDREN))
             .to_owned()
     },
     &[],
-);
+)
+.foreign_keys(&[PARENT_KEY]);
+/// The same table without its key.
+const CREATE_CHILDREN_WITHOUT_KEY: CreateForgeTable = CREATE_CHILDREN.foreign_keys(&[]);
 
 fn parent_set() -> ForgeMigrationSet {
     ForgeMigrationSet::new(PARENT, vec![TableSpec::of::<parents::Entity>()]).entry(CREATE_PARENTS)
@@ -203,22 +203,21 @@ async fn the_key_restricts(db: &DatabaseConnection) {
     db.execute_sql(delete_parent).await.expect("free now");
 }
 
-fn child_tables(with_key: bool) -> Vec<EntityTable> {
+fn child_tables(key: Option<ForgeForeignKey>) -> Vec<EntityTable> {
     let children = EntityTable::of::<children::Entity>();
     vec![
         EntityTable::of::<notes::Entity>(),
-        if with_key {
-            children.foreign_key(PARENT_KEY)
-        } else {
-            children
+        match key {
+            Some(key) => children.foreign_key(key),
+            None => children,
         },
     ]
 }
 
-async fn contract(databases: [TestDatabase; 4]) {
-    let [fresh, upgraded, expected, undeclared] = databases;
+async fn contract(databases: [TestDatabase; 3]) {
+    let [fresh, upgraded, expected] = databases;
     let (fresh_db, upgraded_db) = (fresh.connect().await, upgraded.connect().await);
-    let (expected_db, undeclared_db) = (expected.connect().await, undeclared.connect().await);
+    let expected_db = expected.connect().await;
 
     // A missing required domain is refused before the database is touched.
     let error = migrate(&fresh_db, ForgeMigrations::new().extend(child_set()))
@@ -279,18 +278,14 @@ async fn contract(databases: [TestDatabase; 4]) {
         .await
         .expect("the existing table was kept");
 
-    // Both databases have the declared schema; an undeclared key is a difference.
-    let parent = || ForgeMigrations::new().extend(parent_set());
-    assert_schema_equals_entities(&fresh_db, &expected_db, parent(), child_tables(true)).await;
-    let (migrated, scratch) = (upgraded_db.clone(), undeclared_db.clone());
-    let refused = tokio::spawn(async move {
-        assert_schema_equals_entities(&migrated, &scratch, parent(), child_tables(false)).await;
-    })
+    // The migrated schema is the declared one, with the key.
+    assert_schema_equals_entities(
+        &fresh_db,
+        &expected_db,
+        ForgeMigrations::new().extend(parent_set()),
+        child_tables(Some(PARENT_KEY)),
+    )
     .await;
-    assert!(
-        refused.is_err_and(|error| error.is_panic()),
-        "the migrated key was not declared"
-    );
     the_key_restricts(&fresh_db).await;
     the_key_restricts(&upgraded_db).await;
 
@@ -298,7 +293,6 @@ async fn contract(databases: [TestDatabase; 4]) {
         (fresh_db, fresh),
         (upgraded_db, upgraded),
         (expected_db, expected),
-        (undeclared_db, undeclared),
     ] {
         db.close().await.expect("close");
         database.cleanup().await;
@@ -325,34 +319,121 @@ async fn a_new_required_domain(database: TestDatabase) {
     database.cleanup().await;
 }
 
+/// The message of the assertion `check` fails with; empty when it passes.
+async fn failure(check: impl Future<Output = ()> + Send + 'static) -> String {
+    match tokio::spawn(check).await {
+        Ok(()) => String::new(),
+        Err(error) => error
+            .into_panic()
+            .downcast::<String>()
+            .map_or_else(|_| "another panic".to_owned(), |message| *message),
+    }
+}
+
+/// The schema check compares the key in both directions, and its name.
+#[tokio::test]
+async fn a_missing_undeclared_or_different_key_is_a_difference() {
+    const OTHER_KEY: ForgeForeignKey = ForgeForeignKey::new(
+        "fk_aster_forge_req_children_other",
+        "parent_id",
+        PARENTS,
+        "id",
+    );
+    for (entry, declared, matches) in [
+        (CREATE_CHILDREN, Some(PARENT_KEY), true),
+        (CREATE_CHILDREN, None, false),
+        (CREATE_CHILDREN, Some(OTHER_KEY), false),
+        (CREATE_CHILDREN_WITHOUT_KEY, Some(PARENT_KEY), false),
+        (CREATE_CHILDREN_WITHOUT_KEY, None, true),
+    ] {
+        let (migrated, expected) = (sqlite(), sqlite());
+        let (migrated_db, expected_db) = (migrated.connect().await, expected.connect().await);
+        let set = ForgeMigrationSet::new(CHILD, Vec::new())
+            .requires(PARENT)
+            .entry(CREATE_NOTES)
+            .entry(entry);
+        migrate(
+            &migrated_db,
+            ForgeMigrations::new().extend(set).extend(parent_set()),
+        )
+        .await
+        .expect("migrate");
+        let message = failure(async move {
+            assert_schema_equals_entities(
+                &migrated_db,
+                &expected_db,
+                ForgeMigrations::new().extend(parent_set()),
+                child_tables(declared),
+            )
+            .await;
+        })
+        .await;
+        if matches {
+            assert_eq!(message, "");
+        } else {
+            assert!(
+                message.contains("aster_forge_req_children differs from its entity"),
+                "{message}"
+            );
+        }
+    }
+}
+
+/// What the snapshot check of `sets` says, with `required` from other crates. No snapshot is
+/// committed for these tables, so it always fails.
+async fn snapshot_failure(required: ForgeMigrations, sets: Vec<ForgeMigrationSet>) -> String {
+    let directory = aster_forge_test::temp::TestTempDir::new("requirements-snapshot");
+    let (current, released) = (sqlite(), sqlite());
+    let (current_db, released_db) = (current.connect().await, released.connect().await);
+    let path = directory.path().to_owned();
+    failure(async move {
+        assert_schema_snapshot(&current_db, &released_db, required, sets, &path).await;
+    })
+    .await
+}
+
 /// A crate's snapshots, with a required set from another crate: it runs first and has no
 /// snapshot of its own.
 #[tokio::test]
 async fn snapshots_run_the_required_sets_first() {
-    let directory = aster_forge_test::temp::TestTempDir::new("requirements-snapshot");
-    let backend_directory = directory.path().join("sqlite");
-    std::fs::create_dir_all(&backend_directory).expect("directory");
-    let check = async |required: ForgeMigrations| {
-        let (current, released) = (sqlite(), sqlite());
-        let (current_db, released_db) = (current.connect().await, released.connect().await);
-        let path = directory.path().to_owned();
-        tokio::spawn(async move {
-            assert_schema_snapshot(&current_db, &released_db, required, [child_set()], &path).await;
-        })
-        .await
-        .expect_err("no snapshot is committed for these tables")
-        .into_panic()
-        .downcast::<String>()
-        .map_or_else(|_| String::new(), |message| *message)
-    };
-    let missing = check(ForgeMigrations::new()).await;
+    let missing = snapshot_failure(ForgeMigrations::new(), vec![child_set()]).await;
     assert!(missing.contains("which is not extended"), "{missing}");
-    let complete = check(ForgeMigrations::new().extend(parent_set())).await;
+    let parent = ForgeMigrations::new().extend(parent_set());
+    let complete = snapshot_failure(parent, vec![child_set()]).await;
     assert!(
         complete.contains("aster_forge_req_children.sql: no snapshot"),
         "{complete}"
     );
     assert!(!complete.contains("aster_forge_req_parents"), "{complete}");
+}
+
+/// A key to a domain the set does not require fails the snapshot check, also where the parent's
+/// domain sorts first and every backend would accept the order.
+#[tokio::test]
+async fn a_key_without_its_requirement_fails_the_snapshot_check() {
+    const EARLY_PARENT: ReverseDns = ReverseDns::new("com.astercosm.forge.test.a-parent");
+    const LATE_CHILD: ReverseDns = ReverseDns::new("com.astercosm.forge.test.b-child");
+    let parent = || {
+        ForgeMigrationSet::new(EARLY_PARENT, vec![TableSpec::of::<parents::Entity>()])
+            .entry(CREATE_PARENTS)
+    };
+    let child = || {
+        ForgeMigrationSet::new(LATE_CHILD, vec![TableSpec::of::<children::Entity>()])
+            .entry(CREATE_CHILDREN)
+    };
+    let undeclared = "aster_forge_req_children has a foreign key to aster_forge_req_parents, but \
+                      its set (com.astercosm.forge.test.b-child) does not require";
+    // In another crate's set, and in the same crate's.
+    let message = snapshot_failure(ForgeMigrations::new().extend(parent()), vec![child()]).await;
+    assert!(message.contains(undeclared), "{message}");
+    let message = snapshot_failure(ForgeMigrations::new(), vec![child(), parent()]).await;
+    assert!(message.contains(undeclared), "{message}");
+    // The parent's set is nowhere: `SQLite` creates the key anyway.
+    let message = snapshot_failure(ForgeMigrations::new(), vec![child()]).await;
+    assert!(message.contains(undeclared), "{message}");
+    let declared = vec![child().requires(EARLY_PARENT), parent()];
+    let message = snapshot_failure(ForgeMigrations::new(), declared).await;
+    assert!(!message.contains("has a foreign key"), "{message}");
 }
 
 fn sqlite() -> TestDatabase {
@@ -361,7 +442,7 @@ fn sqlite() -> TestDatabase {
 
 #[tokio::test]
 async fn sqlite_requirements() {
-    contract([sqlite(), sqlite(), sqlite(), sqlite()]).await;
+    Box::pin(contract([sqlite(), sqlite(), sqlite()])).await;
     a_new_required_domain(sqlite()).await;
 }
 
@@ -370,13 +451,8 @@ async fn sqlite_requirements() {
 async fn postgres_requirements() {
     let suite = TestContainerSuite::new(SUITE);
     let database = async || TestDatabase::postgres(&suite, "requirements").await;
-    contract([
-        database().await,
-        database().await,
-        database().await,
-        database().await,
-    ])
-    .await;
+    let databases = [database().await, database().await, database().await];
+    Box::pin(contract(databases)).await;
     a_new_required_domain(database().await).await;
 }
 
@@ -385,12 +461,7 @@ async fn postgres_requirements() {
 async fn mysql_requirements() {
     let suite = TestContainerSuite::new(SUITE);
     let database = async || TestDatabase::mysql(&suite, "requirements").await;
-    contract([
-        database().await,
-        database().await,
-        database().await,
-        database().await,
-    ])
-    .await;
+    let databases = [database().await, database().await, database().await];
+    Box::pin(contract(databases)).await;
     a_new_required_domain(database().await).await;
 }

@@ -207,9 +207,10 @@ impl ForgeIndex {
 /// not ask to remove. The name starts with `fk_aster_forge_` and, like the columns, fits 63 bytes
 /// (`MySQL` needs it to be unique in the database).
 ///
-/// Put [`Self::statement`] in the entry's `CREATE TABLE` (`SQLite` cannot add one later), and name
+/// Declare it on the entry ([`CreateForgeTable::foreign_keys`](crate::CreateForgeTable)), and name
 /// the parent's domain with [`ForgeMigrationSet::requires`](crate::ForgeMigrationSet::requires)
-/// when it is another one.
+/// when it is another one. Give `column` an index (a delete of the parent looks it up; only
+/// `MySQL` adds one itself). Once released, the parent column and its unique key are frozen.
 ///
 /// ```
 /// use aster_forge_db_migration::{ForgeForeignKey, ForgeTableName};
@@ -283,12 +284,11 @@ impl ForgeForeignKey {
         self.column
     }
 
-    /// The constraint of `table`, for its `CREATE TABLE` (`TableCreateStatement::foreign_key`).
-    #[must_use]
-    pub fn statement(&self, table: ForgeTableName) -> ForeignKeyCreateStatement {
+    /// The constraint of `table`, for its `CREATE TABLE`.
+    pub(crate) fn statement(&self, table: &'static str) -> ForeignKeyCreateStatement {
         ForeignKey::create()
             .name(self.name)
-            .from(Alias::new(table.as_str()), Alias::new(self.column))
+            .from(Alias::new(table), Alias::new(self.column))
             .to(
                 Alias::new(self.parent.as_str()),
                 Alias::new(self.parent_column),

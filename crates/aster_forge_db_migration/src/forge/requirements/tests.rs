@@ -26,6 +26,8 @@ fn required_domains_run_first_and_nothing_else_moves() {
         (vec![(D, A), (C, B)], [A, B, C, D]),
         // D is pulled in front of B; A and C keep their places.
         (vec![(B, D)], [A, D, B, C]),
+        // Several required domains run by name, whatever the order of the calls.
+        (vec![(A, D), (A, C)], [C, D, A, B]),
         // Through another domain, and required twice.
         (vec![(A, C), (C, D), (B, D)], [D, C, A, B]),
     ] {
@@ -73,6 +75,11 @@ fn a_cycle_is_refused_with_its_domains() {
         error,
         ForgeMigrationsAssemblyError::RequirementCycle(vec![B, C]),
         "only the domains of the cycle"
+    );
+    assert_eq!(
+        error.to_string(),
+        "Forge migration domains require each other in a circle (com.example.b -> com.example.c \
+         -> com.example.b); remove one `requires`"
     );
     assert_eq!(
         order(&[set(A, &[A])]),

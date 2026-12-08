@@ -11,8 +11,11 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aster_forge_db::schema::TableSpec;
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::{DatabaseBackend, DatabaseConnection};
+use sea_orm_migration::sea_orm::{
+    ConnectionTrait as _, DatabaseBackend, DatabaseConnection, Statement,
+};
 
 use super::capture::{SchemaCapture, capture_schema};
 use super::forge_tables;
@@ -85,18 +88,14 @@ async fn check(
     let backend_directory = directory.join(backend_name(backend));
     let declared: Vec<&str> = sets
         .iter()
-        .flat_map(|set| {
-            set.tables()
-                .iter()
-                .map(aster_forge_db::schema::TableSpec::table)
-        })
+        .flat_map(|set| set.tables().iter().map(TableSpec::table))
         .collect();
     stray_files(&backend_directory, &declared);
     // The sets share the two databases, in the order a product runs them.
     let ordered = run_order(required.sets.iter().chain(sets))
         .unwrap_or_else(|error| panic!("the sets do not assemble: {error}"));
     let mut failures = Vec::new();
-    for set in ordered {
+    for set in &ordered {
         if !sets.iter().any(|own| own.domain() == set.domain()) {
             run(current, set.entries()).await;
             run(released, set.entries()).await;
@@ -112,11 +111,55 @@ async fn check(
         )
         .await;
     }
+    if backend == DatabaseBackend::Sqlite {
+        undeclared_requirements(current, &ordered, &mut failures).await;
+    }
     assert!(
         failures.is_empty(),
         "schema snapshots ({backend:?}):\n{}",
         failures.join("\n")
     );
+}
+
+/// Fails each foreign key to a table of a domain its set does not require. Such a key works
+/// wherever the parent's domain happens to run first, and breaks in a product that does not extend
+/// it. The entries are the same on every backend, so the check reads `SQLite`'s catalog only.
+async fn undeclared_requirements(
+    db: &DatabaseConnection,
+    sets: &[&ForgeMigrationSet],
+    failures: &mut Vec<String>,
+) {
+    let domain_of = |table: &str| {
+        sets.iter()
+            .find(|set| set.tables().iter().any(|spec| spec.table() == table))
+            .map(|set| set.domain())
+    };
+    for set in sets {
+        for table in set.tables().iter().map(TableSpec::table) {
+            let rows = db
+                .query_all_raw(Statement::from_sql_and_values(
+                    DatabaseBackend::Sqlite,
+                    "SELECT DISTINCT \"table\" FROM pragma_foreign_key_list(?)",
+                    [table.into()],
+                ))
+                .await
+                .unwrap_or_else(|error| panic!("foreign keys of {table}: {error}"));
+            for row in rows {
+                let parent: String = row
+                    .try_get_by_index(0)
+                    .unwrap_or_else(|error| panic!("parent of {table}: {error}"));
+                let declared = domain_of(&parent)
+                    .is_some_and(|domain| domain == set.domain() || set.requires.contains(domain));
+                if !declared {
+                    failures.push(format!(
+                        "{table} has a foreign key to {parent}, but its set ({}) does not require \
+                         that table's domain; add `.requires(..)` to the set",
+                        set.domain()
+                    ));
+                }
+            }
+        }
+    }
 }
 
 async fn check_set(
@@ -445,7 +488,8 @@ mod tests {
 
     use super::{Snapshot, check};
     use crate::{
-        AddForgeColumns, AddedColumn, CreateForgeTable, ForgeMigrationSet, ForgeTableName,
+        AddForgeColumns, AddedColumn, CreateForgeTable, ForgeMigrationSet, ForgeMigrations,
+        ForgeTableName,
     };
 
     const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.test.snapshot");

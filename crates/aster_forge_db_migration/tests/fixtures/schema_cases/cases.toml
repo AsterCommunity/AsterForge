@@ -60,7 +60,7 @@ what = "an extra generated column"
 [[case]]
 id = "foreign-key-action"
 origin = "new"
-backends = ["postgres"]
+backends = ["sqlite", "postgres", "mysql"]
 what = "a foreign key and its action"
 
 [[case]]

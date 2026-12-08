@@ -8,7 +8,7 @@ use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::sea_query::ColumnSpec;
 use sea_orm_migration::sea_orm::{DatabaseBackend, EntityTrait, Schema};
 
-use crate::{ForgeForeignKey, ForgeTableName};
+use crate::ForgeForeignKey;
 
 /// One table as its entity describes it, plus what the entity cannot express and its migration
 /// entries create: named indexes, byte-wise key columns, and foreign keys to tables whose entity
@@ -139,7 +139,7 @@ impl EntityTable {
                 key.name(),
                 key.column()
             );
-            statement.foreign_key(&mut key.statement(ForgeTableName::new(table)));
+            statement.foreign_key(&mut key.statement(table));
         }
         statement
     }

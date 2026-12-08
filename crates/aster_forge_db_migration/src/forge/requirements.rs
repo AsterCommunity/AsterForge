@@ -36,6 +36,16 @@ pub(crate) fn run_order<'a>(
     Ok(order.sets)
 }
 
+/// `a -> b -> a`, for the error.
+pub(super) fn circle(domains: &[ReverseDns]) -> String {
+    domains
+        .iter()
+        .chain(domains.first())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(" -> ")
+}
+
 struct Order<'a, 'm> {
     by_domain: &'m BTreeMap<&'a ReverseDns, &'a ForgeMigrationSet>,
     placed: BTreeSet<&'a ReverseDns>,

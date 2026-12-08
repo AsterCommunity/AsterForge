@@ -43,11 +43,13 @@ title: "RFC 0001: Crate layers and domain-owned tables"
 
 - **Why.** Forge is getting an account table. Rows that belong to an account (second factors, external identities) are in other domains, and without a foreign key nothing but code review keeps them from naming an account that does not exist.
 - **Declared.** `ForgeMigrationSet::requires(domain)`. A product that extends the set without the required domain is refused at startup, before any database access, with an error that names both. Domains that require each other in a circle are refused the same way.
-- **Order.** Sets still run in domain order whatever the order of `extend` calls. Only a required domain moves, to right before the first set that needs it. Entries that already ran are never run again or reordered: after a requirement is added, an existing deployment runs only the entries its history lacks.
+- **Order.** Sets still run in domain order whatever the order of `extend` calls. Only a required domain moves, to right before the first set that needs it; several run by name. Entries that already ran are never run again or reordered: after a requirement is added, an existing deployment runs only the entries its history lacks.
 - **Always `ON DELETE RESTRICT`.** Keys are built with `ForgeForeignKey`, which has no other action: one domain's delete never silently removes another domain's rows. The domain that owns them deletes them through its store.
-- **In `CREATE TABLE` only.** SQLite cannot add a foreign key to an existing table. A released table gets one only by a rebuild, which is not an expand step.
-- **Unchanged.** Foreign keys are the only cross-domain DDL. Products' own migrations still do not reference Forge tables.
-- **Checked.** Declared keys are part of `assert_schema_equals_entities` (`EntityTable::foreign_key`) and of the schema snapshots. A key without `requires` is found by review: PostgreSQL and MySQL refuse it only when the parent's domain happens to sort later.
+- **In `CREATE TABLE` only.** Keys are declared on the entry that creates the table (`CreateForgeTable::foreign_keys`), as indexes are. SQLite adds a key to an existing column only by rebuilding the table, which is not an expand step, so a released table gets no new key.
+- **What a key freezes.** Once released, the parent column and its unique key do not change. The referencing column has an index, because deleting a parent looks its rows up.
+- **Products: published keys only.** A domain can publish a key that products' tables may reference. The first and only one is the account table's `id`, so a product's profile row cannot outlive or precede its account. The product's foreign key is `ON DELETE RESTRICT`. It can rely on the table, because the product's migrations run after Forge's, and Forge never changes or drops a published key. Everything else about Forge-owned tables stays closed to products: no other references, no DDL, no writes.
+- **Unchanged.** Foreign keys are the only cross-domain DDL.
+- **Checked.** Declared keys are part of `assert_schema_equals_entities` (`EntityTable::foreign_key`) and of the schema snapshots. The snapshot check also fails for a key to a domain the set does not require, whatever the two domains are called.
 
 ## Background: the problem is the crate boundaries
 
