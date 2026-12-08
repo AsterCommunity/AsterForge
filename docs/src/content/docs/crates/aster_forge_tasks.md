@@ -239,7 +239,7 @@ trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的�
 | `TaskHeartbeatStore::touch_task_heartbeat(lease, lease_ttl)`；`run_task_heartbeat_loop` / `spawn_task_heartbeat_with_interval(.., lease_ttl)` | `LeaseTtl` | heartbeat store：一条带围栏的 `UPDATE`，`now_unlocked(WaitBound::RowLocksOf(..))`，写 heartbeat 时间和 `lease_ttl.expires_at(now)`；读数因等待变旧只会让 lease 变短 |
 | `TaskRetryUpdate { retry_delay, .. }` | 重试延迟 | `mark_task_retry`：一次读数决定 `retry.retry_at(now)`、`updated_at` 和失败步骤的时间 |
 | `TaskPermanentFailure`（不带时间） | 无 | `mark_task_failed`：一次读数决定 `finished_at`、`updated_at`、保留期 `expires_at` 和失败步骤的时间 |
-| `ClaimedTaskExecutionConfig::new(heartbeat_interval, lease_ttl, retry_delay_secs)` | 无时钟 | 内存续约超时由 `lease_ttl.renewal_timeout(heartbeat_interval)` 推出；心跳间隔为零或不短于这个超时（第一次心跳在一个间隔之后，会让健康的任务超时）时返回 `TaskCoreError::HeartbeatTooSlow`：心跳至多每半个 lease 一次 |
+| `ClaimedTaskExecutionConfig::new(heartbeat_interval, lease_ttl, retry_delay_secs)` | 无时钟 | 内存续约超时由 `lease_ttl.renewal_timeout(heartbeat_interval)` 推出；心跳间隔为零、超过半个 lease，或不短于这个超时（第一次心跳在一个间隔之后，会让健康的任务超时）时返回 `TaskCoreError::HeartbeatTooSlow`：心跳至多每半个 lease 一次 |
 | `PeriodicTask.clock: Clock`、`run_recorded_task_iteration(name, task_name, state, &hooks, &Clock, &FailureEdge)` | Forge 自己读 | 任务体的开始/结束时间（`now_unlocked(WaitBound::NoLock)`，交给 record hook）；读数不可存时跳过记录，按边沿记日志（第一次 WARN，持续 DEBUG，恢复 INFO）。scheduled task 缺开始时间只跳过记录，仍用结束时间完成这次 firing |
 | `ScheduledTaskStore::clock()`（`ScheduledTaskDbStore` 返回 `ForgeReady` 带来的那个） | Forge 自己读 | scheduled task 任务体的开始/结束时间，与 store 自己的时间同源；completion 的 `finished_at`（存为 `last_finished_at`），`next_run_at` 由 store 自己的读数加 `interval` 算出（#418）；`LeasedScheduledRuntimeConfig::new` 不再接收时钟 |
 | `initial_task_steps_from_specs`、`set_task_step_*`、`mark_active_step_failed`（最后一个参数 `at: DateTime<Utc>`） | 纯函数 | 调用方用自己锁之后的那次读数 |

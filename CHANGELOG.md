@@ -1440,8 +1440,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `ClaimedTaskExecutionConfig` is built by `ClaimedTaskExecutionConfig::new(heartbeat_interval,
     lease_ttl, retry_delay_secs)`, which derives the renewal timeout
     (`lease_ttl.renewal_timeout(heartbeat_interval)`) and refuses, with the new
-    `TaskCoreError::HeartbeatTooSlow`, a zero interval or one not shorter than that timeout (the
-    first heartbeat comes one interval in, so it would time out a healthy task). The new `LeaseTtl`
+    `TaskCoreError::HeartbeatTooSlow`, a zero interval, one longer than half the lease, or one not
+    shorter than that timeout (the first heartbeat comes one interval in, so it would time out a
+    healthy task). The new `LeaseTtl`
     (`from_secs(NonZeroU32)`, `const`) replaces `task_lease_expires_at` and
     `task_lease_renewal_timeout`, which are removed. The step helpers take `at: DateTime<Utc>`.
     `ScheduledTaskStore` gains `clock()`; `LeasedScheduledRuntimeConfig::new` and
