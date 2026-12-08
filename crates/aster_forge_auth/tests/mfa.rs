@@ -539,6 +539,7 @@ async fn contract(backend: Backend) {
     the_mfa_set_makes_the_store_ready(backend).await;
     without_the_mfa_domain_the_store_names_both_tables(backend).await;
     the_auth_and_mfa_domains_extend_together(backend).await;
+    the_factor_tables_reference_accounts(backend).await;
     totp_window_edges_and_replay(backend).await;
     shared_digits_are_not_accepted_again_when_the_window_moves(backend).await;
     enrolment_expires_exactly_at_300_seconds(backend).await;
@@ -624,8 +625,8 @@ use recovery::{
     recovery_code_counts_are_1_to_32, recovery_codes_are_single_use_and_per_account,
 };
 use schema::{
-    the_auth_and_mfa_domains_extend_together, the_mfa_set_makes_the_store_ready,
-    without_the_mfa_domain_the_store_names_both_tables,
+    the_auth_and_mfa_domains_extend_together, the_factor_tables_reference_accounts,
+    the_mfa_set_makes_the_store_ready, without_the_mfa_domain_the_store_names_both_tables,
 };
 use totp::{
     concurrent_verifications_of_one_code_have_one_winner, enrolment_expires_exactly_at_300_seconds,

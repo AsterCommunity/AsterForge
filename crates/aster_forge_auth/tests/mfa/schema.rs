@@ -237,3 +237,43 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// Both tables reference the account table, `ON DELETE RESTRICT`: no factor or code without its
+/// account, and an account that has them cannot be deleted from under them.
+pub(super) async fn the_factor_tables_reference_accounts(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, TestClock::at(T0)).await;
+    adopt_fixed(&db, &store, ALICE).await;
+    in_txn!(store, &db, ALICE, |auth| store
+        .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<1>()))
+    .expect("codes");
+    let unknown = 999;
+    let at = "'2026-01-01 00:00:00'";
+    for (table, sql) in [
+        (
+            TOTP_TABLE,
+            format!("INSERT INTO {TOTP_TABLE} (account_id, updated_at) VALUES ({unknown}, {at})"),
+        ),
+        (
+            RECOVERY_TABLE,
+            format!(
+                "INSERT INTO {RECOVERY_TABLE} (account_id, code_hash, used_at, created_at) \
+                 VALUES ({unknown}, 'orphan', NULL, {at})"
+            ),
+        ),
+    ] {
+        assert!(
+            db.execute_sql(&sql).await.is_err(),
+            "{table}: no row without its account"
+        );
+    }
+    assert!(
+        db.execute_sql(&format!("DELETE FROM {ACCOUNTS_TABLE} WHERE id = {ALICE}"))
+            .await
+            .is_err(),
+        "an account with factors is never deleted"
+    );
+    assert_eq!(count_rows(&db, TOTP_TABLE, ALICE).await, 1);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
