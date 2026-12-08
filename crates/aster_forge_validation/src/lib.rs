@@ -192,5 +192,36 @@ impl std::fmt::Debug for ValidationError {
     }
 }
 
+/// The longest submitted text, in bytes, that the email, username and login identifier parsers
+/// read: longer input is `TooLong` before it is scanned, trimmed or normalized, so the work an
+/// unauthenticated request can cause is bounded whatever it sends.
+///
+/// The limit is on the spelling, not on the value (an address has at most 254 bytes once
+/// normalized), so it leaves room for the longest spelling of a deliverable address:
+///
+/// - A spelling takes at most 4 bytes per byte of what it stands for. The worst cases are a
+///   4-byte compatibility letter for an ASCII one (`U+1D41A` for `a`), and a 2-byte letter written
+///   as such a letter and two 2-byte marks.
+/// - A domain label can be written as its Unicode form or as its punycode form, so it takes at
+///   most 4 bytes per byte of both forms together.
+/// - The normalized address has at most 254 bytes, and the ASCII form of its domain at most 253
+///   (RFC 1035): 4 × (254 + 253) = 2028 bytes, rounded up to 2 KiB.
+///
+/// Surrounding whitespace and the invisible characters domain mapping drops (variation selectors)
+/// count too: they can be repeated without end, so no limit could allow every such spelling.
+pub const MAX_INPUT_BYTES: usize = 2048;
+
+/// Refuses `input` over [`MAX_INPUT_BYTES`], without reading it.
+pub(crate) fn check_input_len(field: &'static str, input: &str) -> Result<()> {
+    if input.len() > MAX_INPUT_BYTES {
+        return Err(ValidationError::new(
+            ValidationErrorKind::TooLong,
+            field,
+            format!("{field} input exceeds {MAX_INPUT_BYTES} bytes"),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests;

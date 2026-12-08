@@ -64,7 +64,12 @@ impl VerificationSubject {
                 VerificationFieldProblem::NotPositive,
             ));
         }
-        Ok(Self(format!("{ACCOUNT_PREFIX}{account}")))
+        Ok(Self(Self::encoded_account(account)))
+    }
+
+    /// The stored form of `account`'s subject.
+    pub(super) fn encoded_account(account: AccountId) -> String {
+        format!("{ACCOUNT_PREFIX}{account}")
     }
 
     /// A Forge flow (an external sign-in's pending flow), by the SHA-256 digest of its token.

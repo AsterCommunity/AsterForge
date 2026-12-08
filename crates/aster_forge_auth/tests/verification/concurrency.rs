@@ -13,7 +13,7 @@ async fn race_consume(
         Some(secret) => store.find_link(&RESET, secret).await?,
         None => None,
     };
-    let won = with_auth_transaction(&db, async |auth| {
+    let won = with_transaction(&AuthConnection::new(&db), async |auth| {
         let held = auth.account_locked(ALICE);
         let subject = VerificationSubject::account_of(&held)?;
         let token = held.advance::<Token>();

@@ -8,10 +8,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use aster_forge_auth::stage::Flow;
-use aster_forge_auth::{AccountId, with_auth_transaction};
+use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_db::interleave::Scenario;
 use aster_forge_db::lock::StampError;
 use aster_forge_db::lock_wait::{Session, assert_contends, short_lock_waits, wait_for_lock_waiter};
+use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
@@ -79,7 +80,7 @@ async fn start(
     store: &ExternalAuthFlowStore,
     flow: NewLoginFlow<'_>,
 ) -> Outcome<chrono::DateTime<chrono::Utc>> {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let flow_stage = auth.advance::<Flow>();
         store
             .insert_login_in(&flow_stage, flow, ttl(LOGIN_TTL))
@@ -94,7 +95,7 @@ async fn consume_login(
     state: &StateHash,
     binding: &BrowserBinding,
 ) -> Outcome<Option<LoginFlow>> {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let flow_stage = auth.advance::<Flow>();
         store.consume_login_in(&flow_stage, state, binding).await
     })
@@ -131,7 +132,7 @@ async fn insert_pending(
         IdentityNamespace::new("https://github.com").expect("namespace"),
         IdentitySubject::new("12345").expect("subject"),
     );
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let flow_stage = auth.advance::<Flow>();
         let created = store
             .insert_pending_in(
@@ -174,7 +175,7 @@ async fn start_rolled_back(
     store: &ExternalAuthFlowStore,
     flow: NewLoginFlow<'_>,
 ) -> Outcome<()> {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let flow_stage = auth.advance::<Flow>();
         store
             .insert_login_in(&flow_stage, flow, ttl(LOGIN_TTL))
@@ -208,11 +209,12 @@ async fn lock_pending(
     flow: &FlowHash,
     binding: &BrowserBinding,
 ) -> Option<PendingFlow> {
-    let locked: Outcome<Option<PendingFlow>> = with_auth_transaction(db, async |auth| {
-        let flow_stage = auth.advance::<Flow>();
-        store.lock_pending_in(&flow_stage, flow, binding).await
-    })
-    .await;
+    let locked: Outcome<Option<PendingFlow>> =
+        with_transaction(&AuthConnection::new(db), async |auth| {
+            let flow_stage = auth.advance::<Flow>();
+            store.lock_pending_in(&flow_stage, flow, binding).await
+        })
+        .await;
     locked.expect("lock")
 }
 
@@ -223,7 +225,7 @@ async fn offer(
     binding: &BrowserBinding,
     offer: LinkOffer,
 ) -> Outcome<Option<PendingFlow>> {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let flow_stage = auth.advance::<Flow>();
         store.offer_in(&flow_stage, flow, binding, offer).await
     })
@@ -236,7 +238,7 @@ async fn consume_pending(
     flow: &FlowHash,
     binding: &BrowserBinding,
 ) -> Outcome<Option<PendingFlow>> {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let flow_stage = auth.advance::<Flow>();
         store.consume_pending_in(&flow_stage, flow, binding).await
     })

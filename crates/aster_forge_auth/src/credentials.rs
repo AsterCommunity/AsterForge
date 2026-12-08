@@ -388,7 +388,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         Ok(Self {
             hasher,
             backoff,
-            dummy_hash: Arc::from(dummy_hash),
+            dummy_hash: Arc::from(dummy_hash.as_str()),
             limits: CredentialLimits::default(),
             identifiers,
         })

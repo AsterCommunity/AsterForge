@@ -221,7 +221,7 @@ impl MailOutboxStore {
     ///
     /// `txn` is any [`InTransaction`]: the product's transaction (`&txn` for one it owns, `txn`
     /// itself inside a `with_transaction` callback, `&auth.transaction()` inside
-    /// `with_auth_transaction`, a `TransactionRef` by value), so the mail is queued only when the product's writes commit. A
+    /// an auth transaction, a `TransactionRef` by value), so the mail is queued only when the product's writes commit. A
     /// mail queued on its own runs in a `with_transaction` of its own. A pool does not compile.
     /// It must reach the database the store was connected to.
     ///

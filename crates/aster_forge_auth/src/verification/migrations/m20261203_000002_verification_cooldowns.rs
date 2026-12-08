@@ -27,14 +27,14 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .if_not_exists()
         // Both key columns compare byte for byte: `MySQL`'s default collation would fold case
         // and pad trailing spaces, merging distinct purposes or digests.
-        .col(binary_key(backend, names::PURPOSE, 128).not_null())
         .col(binary_key(backend, names::SUBJECT_DIGEST, 64).not_null())
+        .col(binary_key(backend, names::PURPOSE, 128).not_null())
         .col(timestamp(backend, names::AVAILABLE_AT).not_null())
         .primary_key(
             Index::create()
                 .name(names::COOLDOWN_PRIMARY_KEY)
-                .col(Alias::new(names::PURPOSE))
-                .col(Alias::new(names::SUBJECT_DIGEST)),
+                .col(Alias::new(names::SUBJECT_DIGEST))
+                .col(Alias::new(names::PURPOSE)),
         )
         .to_owned()
 }

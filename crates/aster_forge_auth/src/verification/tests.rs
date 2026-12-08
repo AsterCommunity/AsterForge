@@ -15,7 +15,8 @@ use super::secret::{
 use super::store::expiry;
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{CodeAttempts, CodeDigits, TokenTtl, VerificationField, VerificationFieldProblem};
-use crate::{AccountId, with_auth_transaction};
+use crate::{AccountId, AuthConnection};
+use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
 
 fn invalid(
@@ -32,7 +33,7 @@ async fn account_subject(account: i64) -> Result<VerificationSubject, Verificati
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.max_connections(1);
     let db = Database::connect(options).await.expect("sqlite");
-    let subject = with_auth_transaction(&db, async |auth| {
+    let subject = with_transaction(&AuthConnection::new(&db), async |auth| {
         let held = auth.account_locked(AccountId::new(account));
         Ok::<_, DbError>(VerificationSubject::account_of(&held))
     })

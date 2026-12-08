@@ -36,6 +36,7 @@ use std::{future::Future, ops::AsyncFnOnce, panic::Location, pin::Pin, time::Dur
 mod effects;
 mod in_transaction;
 mod snapshot;
+mod source;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
@@ -43,6 +44,7 @@ pub use effects::{TransactionEffects, with_effects, with_effects_retry};
 pub(crate) use in_transaction::lend;
 pub use in_transaction::{InTransaction, TransactionRef};
 pub use snapshot::{begin_read_snapshot, with_read_snapshot};
+pub use source::{Fresh, TransactionSource};
 
 /// A connection that starts **top-level** transactions.
 ///
@@ -51,7 +53,7 @@ pub use snapshot::{begin_read_snapshot, with_read_snapshot};
 /// reads see the outer transaction's uncommitted writes. Boundaries whose
 /// guarantees depend on a real commit or a committed snapshot
 /// ([`with_effects`], [`with_effects_retry`], [`with_read_snapshot`],
-/// [`begin_read_snapshot`]) therefore accept only a root connection. Code that
+/// [`begin_read_snapshot`]) therefore begin only on a root connection. Code that
 /// takes part in a caller's transaction composes through `*_on(txn, effects)`
 /// functions instead of opening a nested boundary.
 ///
@@ -463,6 +465,10 @@ fn commit_outcome_known_rolled_back(kind: Option<crate::DatabaseErrorKind>) -> b
 /// `DbError::CommitOutcomeUnknown`, because the server may have committed the transaction even
 /// though the client did not receive a success response.
 ///
+/// The callback returns a boxed `Send` future, so the whole boundary is `Send` when the callback
+/// itself, its result and `should_retry` are. It therefore runs on a connection and receives
+/// `&C::Transaction`, not another [`TransactionSource`]'s handle.
+///
 /// Use [`crate::retry::RetryConfig::deadlock`] as the config profile: deadlock and
 /// serialization conflicts resolve inside short lock-wait windows, so the fast profile fits.
 ///
@@ -477,7 +483,7 @@ pub fn with_transaction_retry<C, F, T, E, P>(
     should_retry: P,
 ) -> impl Future<Output = std::result::Result<T, E>>
 where
-    C: sea_orm::TransactionTrait,
+    C: sea_orm::TransactionTrait<Transaction: 'static>,
     F: for<'txn> FnMut(
         &'txn C::Transaction,
     )
@@ -510,6 +516,9 @@ where
 
 /// Runs a transaction callback with consistent tracing and rollback guarding.
 ///
+/// `db` decides what the callback receives ([`TransactionSource`]): a connection gives
+/// `&DatabaseTransaction`.
+///
 /// The callback may return a product-specific error type. Forge-created transaction boundary
 /// errors are converted through `E: From<DbError>`, while callback errors are preserved unchanged.
 ///
@@ -517,13 +526,13 @@ where
 ///
 /// Returns an error when transaction setup, execution, or finalization fails.
 #[track_caller]
-pub fn with_transaction<C, F, T, E>(
-    db: &C,
+pub fn with_transaction<S, F, T, E>(
+    db: &S,
     operation: F,
 ) -> impl Future<Output = std::result::Result<T, E>>
 where
-    C: sea_orm::TransactionTrait,
-    F: for<'txn> AsyncFnOnce(&'txn C::Transaction) -> std::result::Result<T, E>,
+    S: TransactionSource,
+    F: for<'txn> AsyncFnOnce(S::Handle<'txn>) -> std::result::Result<T, E>,
     E: From<DbError> + std::fmt::Display,
 {
     let span = boundary_span(BoundaryKind::Transaction, Location::caller());
@@ -567,18 +576,18 @@ fn boundary_span(kind: BoundaryKind, location: &'static Location<'static>) -> Sp
 /// Runs one begin -> callback -> commit/rollback boundary and reports how it ended.
 ///
 /// `attempt` (1-based) only labels the diagnostics of a retried boundary.
-async fn run_transaction<C, F, T, E>(
-    db: &C,
+async fn run_transaction<S, F, T, E>(
+    db: &S,
     attempt: u32,
     operation: F,
 ) -> (std::result::Result<T, E>, TransactionOutcome)
 where
-    C: sea_orm::TransactionTrait,
-    F: for<'txn> AsyncFnOnce(&'txn C::Transaction) -> std::result::Result<T, E>,
+    S: TransactionSource,
+    F: for<'txn> AsyncFnOnce(S::Handle<'txn>) -> std::result::Result<T, E>,
     E: From<DbError>,
 {
     let mut observation = TransactionObservation::new(attempt);
-    let txn = match begin(db).await {
+    let txn = match begin(db.connection()).await {
         Ok(txn) => txn,
         Err(error) => {
             observation.finish(BoundaryEnd::BeginError);
@@ -586,7 +595,7 @@ where
         }
     };
     observation.phase("callback");
-    match operation(&txn).await {
+    match operation(S::open(Fresh::new(&txn))).await {
         Ok(value) => {
             observation.phase("commit");
             match commit(txn).await {

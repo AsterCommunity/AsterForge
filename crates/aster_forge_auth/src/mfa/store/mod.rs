@@ -171,7 +171,7 @@ pub enum MfaStoreError {
     /// Unlike [`Self::InvalidEntry`], this refusal comes after a write: "now" is read under the
     /// factor row's lock (D1, #286), and taking that lock inserts an empty factor row (no
     /// secret, no enrolment: no factor) when the account had none. Return it from the
-    /// `with_auth_transaction` callback so the transaction rolls back; committed anyway, the
+    /// transaction callback so the transaction rolls back; committed anyway, the
     /// account keeps that empty row, and still no factor.
     #[error("the adopted TOTP last used step lies after the current acceptance window")]
     AdoptedStepAfterTheWindow,
@@ -319,7 +319,7 @@ fn aad(account: AccountId, slot: Slot) -> String {
 ///
 /// Every write takes an [`AuthTxn`] at the `Mfa` stage of the lock order (account → flow →
 /// **mfa** → cooldown → token → identity) and runs in the transaction of the product's
-/// [`with_auth_transaction`](crate::with_auth_transaction) call, so the product's flow and the
+/// transaction of an [`AuthConnection`](crate::AuthConnection), so the product's flow and the
 /// spent code commit together, and an error the callback returns rolls both back. The clock is
 /// read after the MFA row lock, and one reading is used for the step and every timestamp of the
 /// operation. The lock is the account's factor row: a write that needs the time and finds no row
@@ -597,7 +597,7 @@ impl MfaStore {
     /// [`MfaStoreError::Budget`] when the budget gave no decision (nothing verified),
     /// [`MfaStoreError::SecretUnreadable`], [`MfaStoreError::Clock`] and
     /// [`MfaStoreError::Database`]. The attempt stays counted; return the error from the
-    /// `with_auth_transaction` callback so the transaction rolls back.
+    /// transaction callback so the transaction rolls back.
     pub async fn verify_totp_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
@@ -661,11 +661,11 @@ impl MfaStore {
     /// ([`super::DEFAULT_RECOVERY_CODES`] is the usual count) and returns them, to show once.
     ///
     /// The old codes are deleted before the new ones are inserted, in the auth transaction. On
-    /// an error, return it from the `with_auth_transaction` callback so the transaction rolls
+    /// an error, return it from the transaction callback so the transaction rolls
     /// back: committing could keep the deletion without the new codes. Cancelling the whole
-    /// `with_auth_transaction` call rolls back too, but cancelling only this method's future
+    /// transaction call rolls back too, but cancelling only this method's future
     /// inside the callback (a `timeout` around it, say) does not end the transaction: return that
-    /// timeout from the callback as an error, never swallow it and return `Ok`. Show the codes only after `with_auth_transaction` returned `Ok` (committed),
+    /// timeout from the callback as an error, never swallow it and return `Ok`. Show the codes only after the transaction call returned `Ok` (committed),
     /// so the user never writes down codes that were not stored.
     ///
     /// # Errors
@@ -832,13 +832,13 @@ impl MfaStore {
     /// decides who may do either.
     ///
     /// Two statements run in the auth transaction (the TOTP row, then the recovery codes). On an
-    /// error, return it from the `with_auth_transaction` callback so the transaction rolls back:
+    /// error, return it from the transaction callback so the transaction rolls back:
     /// committing after the first statement could remove the TOTP secret and keep the recovery
-    /// codes. Cancelling the whole `with_auth_transaction` call rolls back too, but cancelling only
+    /// codes. Cancelling the whole transaction call rolls back too, but cancelling only
     /// this method's future inside the callback (a `timeout` around it, say) does not end the
     /// transaction: return that timeout from the callback as an error, never swallow it and return
     /// `Ok`. Report the reset only after
-    /// `with_auth_transaction` returned `Ok` (committed).
+    /// the transaction call returned `Ok` (committed).
     ///
     /// # Errors
     ///

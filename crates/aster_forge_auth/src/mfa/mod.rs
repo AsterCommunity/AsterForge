@@ -5,9 +5,9 @@
 //!   (domain [`MFA_DOMAIN`], `com.astercosm.forge.auth.mfa`). It stages, confirms and verifies
 //!   TOTP secrets, replaces and consumes recovery codes, and removes an account's factors. Every
 //!   write runs in the product's transaction through an [`AuthTxn`](crate::AuthTxn) at the
-//!   [`Mfa`](crate::stage::Mfa) stage of the lock order, inside one
-//!   [`with_auth_transaction`](crate::with_auth_transaction) call: its writes commit or roll back
-//!   with the callback's result.
+//!   [`Mfa`](crate::stage::Mfa) stage of the lock order, in a transaction of an
+//!   [`AuthConnection`](crate::AuthConnection): its writes commit or roll back with the
+//!   callback's result.
 //! - [`SecondFactorBudget`] is the attempt budget, one GCRA tier per account on the cache's
 //!   `GcraLimiter`: every check spends one attempt before any other work.
 //! - `migrations()` (with feature `migrations`) is the MFA domain's migration set. A product
@@ -35,7 +35,7 @@
 //!
 //! // Login, second step, in one auth transaction: the product locks the account row and its
 //! // login flow, then the MFA check runs.
-//! let outcome = with_auth_transaction(&db, async |auth| {
+//! let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
 //!     lock_account_row(&auth.transaction(), account).await?; // the product's `SELECT … FOR UPDATE`
 //!     let flow = auth.account_locked(account).advance::<Flow>();
 //!     lock_login_flow(&flow.transaction(), &flow_token).await?; // the product's flow row

@@ -116,7 +116,7 @@ impl CooldownDecision {
 ///
 /// Every start takes an [`AuthTxn`] at the `Cooldown` stage of the lock order (account → flow →
 /// mfa → **cooldown** → token → identity) inside the product's
-/// [`with_auth_transaction`](crate::with_auth_transaction) call; anonymous requests use it
+/// transaction of an [`AuthConnection`](crate::AuthConnection); anonymous requests use it
 /// without an account. It locks its rows first, in digest order, and reads the clock after the
 /// locks (an [`aster_forge_db::clock::Clock`], which reads only with a lock witness, #286),
 /// so a start that waited decides at the time it ran. Times have microsecond precision (the
@@ -130,7 +130,7 @@ impl CooldownDecision {
 /// same way, cools down where [`Self::delete_expired`] never looks, and nothing reports it.
 ///
 /// A start returns its error for the callback to return, so the transaction rolls back.
-/// Cancelling the whole `with_auth_transaction` call rolls back too, but cancelling only the
+/// Cancelling the whole transaction call rolls back too, but cancelling only the
 /// start's future inside the callback (a `timeout` around it, say) does not end the transaction:
 /// a start cancelled after its locks may leave dead placeholder rows, or a started cooldown the
 /// caller never saw. Return such a timeout from the callback as an error, never swallow it and
@@ -214,6 +214,26 @@ async fn ensure_locked<'t>(
 }
 
 impl CooldownStore {
+    /// Deletes every cooldown of the account the transaction holds, of every purpose, for the
+    /// product's account deletion, in its transaction: a later account with the same id must not
+    /// inherit them. Returns how many it deleted. The cooldown of the account's address stays: it
+    /// belongs to the address ([`CooldownSubject::Address`]).
+    ///
+    /// # Errors
+    ///
+    /// [`CooldownStoreError::Database`]; return it from the callback.
+    pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Cooldown>) -> Result<u64> {
+        let digest = self
+            .key
+            .digest(&VerificationSubject::encoded_account(txn.account()));
+        let removed = cooldown::Entity::delete_many()
+            .filter(cooldown::Column::SubjectDigest.eq(digest))
+            .exec(&txn.transaction())
+            .await
+            .map_err(database)?;
+        Ok(removed.rows_affected)
+    }
+
     /// Starts the cooldown of `purpose` for every subject in `subjects`, all or nothing: when
     /// none is cooling down, each now runs until `now + period` and the answer is
     /// [`CooldownDecision::Started`]; when any is, nothing changes and the answer is
@@ -234,7 +254,7 @@ impl CooldownStore {
     /// transactions that start overlapping rows in opposite orders across calls can deadlock:
     /// `PostgreSQL` and `MySQL` then abort one, whose call fails with
     /// [`CooldownStoreError::Database`], a retryable deadlock (`DbError::is_retryable`); retry the
-    /// whole `with_auth_transaction` call. `SQLite` serializes write transactions and does not
+    /// whole transaction call. `SQLite` serializes write transactions and does not
     /// deadlock here.
     ///
     /// # Errors

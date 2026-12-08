@@ -9,8 +9,8 @@
 //!
 //! **(open →) account → flow → mfa → cooldown → token → identity**
 //!
-//! Only [`with_auth_transaction`] makes one, at the start of the transaction it runs, and the
-//! witness only moves forward ([`AuthTxn::account_locked`], [`AuthTxn::advance`]). Each store's
+//! Only a transaction boundary over an [`AuthConnection`] makes one, at the start of the
+//! transaction, and the witness only moves forward ([`AuthTxn::account_locked`], [`AuthTxn::advance`]). Each store's
 //! methods take the stage whose locks they take. So Forge's stores cannot lock an earlier stage
 //! after a later one: building a witness, moving backwards, keeping an earlier stage or
 //! controlling the transaction through the witness does not compile. The product's own SQL
@@ -43,10 +43,12 @@ impl std::fmt::Display for AccountId {
 }
 
 pub use public_id::{AccountPublicId, AccountPublicIdError};
+pub use session_version::SessionVersion;
 #[cfg(feature = "store")]
-pub use witness::{AuthTxn, Precedes, stage, with_auth_transaction};
+pub use witness::{AuthConnection, AuthTxn, Precedes, stage};
 
 mod public_id;
+mod session_version;
 
 #[cfg(feature = "store")]
 mod witness;

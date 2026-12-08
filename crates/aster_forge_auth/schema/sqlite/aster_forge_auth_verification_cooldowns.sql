@@ -8,5 +8,5 @@ index CREATE INDEX "idx_aster_forge_auth_verification_cooldowns_available_at" ON
 table def "available_at" "timestamp_with_timezone_text" NOT NULL
 table def "purpose" "varchar" ( 128 ) NOT NULL
 table def "subject_digest" "varchar" ( 64 ) NOT NULL
-table def CONSTRAINT "pk-aster_forge_auth_verification_cooldowns" PRIMARY KEY ( "purpose" , "subject_digest" )
+table def CONSTRAINT "pk-aster_forge_auth_verification_cooldowns" PRIMARY KEY ( "subject_digest" , "purpose" )
 table options 

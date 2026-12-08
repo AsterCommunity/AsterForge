@@ -12,7 +12,8 @@ use super::{
     CooldownSubject,
 };
 use crate::verification::{VerificationFieldProblem, VerificationSubject};
-use crate::{AccountId, with_auth_transaction};
+use crate::{AccountId, AuthConnection};
+use aster_forge_db::transaction::with_transaction;
 
 fn master() -> MasterKey {
     MasterKey::new("k".repeat(16) + &"0123456789abcdef".repeat(2)).expect("master key")
@@ -22,7 +23,7 @@ async fn account_subject(account: i64) -> VerificationSubject {
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.max_connections(1);
     let db = Database::connect(options).await.expect("sqlite");
-    let subject = with_auth_transaction(&db, async |auth| {
+    let subject = with_transaction(&AuthConnection::new(&db), async |auth| {
         Ok::<_, DbError>(VerificationSubject::account_of(
             &auth.account_locked(AccountId::new(account)),
         ))

@@ -5,7 +5,8 @@
 use std::num::NonZeroU32;
 
 use aster_forge_auth::stage::{Flow, Identity};
-use aster_forge_auth::{AccountId, with_auth_transaction};
+use aster_forge_auth::{AccountId, AuthConnection};
+use aster_forge_db::transaction::with_transaction;
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
 
@@ -42,7 +43,7 @@ async fn start_login(
     binding: &BrowserBinding,
     lifetime: FlowLifetime,
 ) {
-    with_auth_transaction(db, async |auth| -> Outcome<_> {
+    with_transaction(&AuthConnection::new(db), async |auth| -> Outcome<_> {
         flows
             .insert_login_in(
                 &auth.advance::<Flow>(),
@@ -77,7 +78,7 @@ async fn flow_decisions_are_debug_events_without_flow_secrets() {
 
     logs.capture_future(async {
         start_login(&db, &flows, &state, &binding, lifetime).await;
-        let origin = with_auth_transaction(&db, async |auth| -> Outcome<_> {
+        let origin = with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
             flows
                 .consume_login_in(&auth.advance::<Flow>(), &state, &binding)
                 .await
@@ -86,7 +87,7 @@ async fn flow_decisions_are_debug_events_without_flow_secrets() {
         .expect("consume")
         .expect("live");
         // A second callback finds the flow consumed.
-        with_auth_transaction(&db, async |auth| -> Outcome<_> {
+        with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
             flows
                 .consume_login_in(&auth.advance::<Flow>(), &state, &binding)
                 .await
@@ -94,7 +95,7 @@ async fn flow_decisions_are_debug_events_without_flow_secrets() {
         .await
         .expect("consume again");
         let flow = FlowHash::of("canary-flow");
-        with_auth_transaction(&db, async |auth| -> Outcome<_> {
+        with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
             flows
                 .insert_pending_in(
                     &auth.advance::<Flow>(),
@@ -113,7 +114,7 @@ async fn flow_decisions_are_debug_events_without_flow_secrets() {
         })
         .await
         .expect("pending");
-        with_auth_transaction(&db, async |auth| -> Outcome<_> {
+        with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
             flows
                 .consume_pending_in(&auth.advance::<Flow>(), &flow, &binding)
                 .await
@@ -165,7 +166,7 @@ async fn identity_decisions_are_debug_events_without_personal_data() {
     let logs = CapturedLogs::new();
 
     logs.capture_future(async {
-        let linked = with_auth_transaction(&db, async |auth| -> Outcome<_> {
+        let linked = with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
             identities
                 .link_in(
                     &auth.account_locked(ALICE).advance::<Identity>(),
@@ -186,7 +187,7 @@ async fn identity_decisions_are_debug_events_without_personal_data() {
         let super::super::identities::link::LinkOutcome::Linked(identity) = linked else {
             panic!("linked");
         };
-        let signed_in = with_auth_transaction(&db, async |auth| -> Outcome<_> {
+        let signed_in = with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
             identities
                 .sign_in_in(
                     &auth.advance::<Identity>(),
@@ -202,7 +203,7 @@ async fn identity_decisions_are_debug_events_without_personal_data() {
         .await
         .expect("sign in");
         assert_eq!(signed_in.as_str(), "provider_mismatch");
-        let unlinked = with_auth_transaction(&db, async |auth| -> Outcome<_> {
+        let unlinked = with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
             identities
                 .unlink_in(
                     &auth.account_locked(ALICE).advance::<Identity>(),

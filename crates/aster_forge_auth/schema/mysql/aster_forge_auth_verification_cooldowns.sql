@@ -5,7 +5,7 @@
 -- entry com.astercosm.forge.auth/m20261203_000002_verification_cooldowns
 -- current schema
 item KEY `idx_aster_forge_auth_verification_cooldowns_available_at` (`available_at`)
-item PRIMARY KEY (`purpose`,`subject_digest`)
+item PRIMARY KEY (`subject_digest`,`purpose`)
 item `available_at` datetime(6) NOT NULL
 item `purpose` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `subject_digest` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL

@@ -294,7 +294,7 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 ///
 /// Every write takes an [`AuthTxn`] at the `Token` stage of the lock order (account → flow →
 /// mfa → cooldown → **token** → identity) inside the product's
-/// [`with_auth_transaction`](crate::with_auth_transaction) call; anonymous flows (a `flow:`
+/// transaction of an [`AuthConnection`](crate::AuthConnection); anonymous flows (a `flow:`
 /// subject) use it without an account. Each write locks its row first and reads the clock after
 /// the lock, so a write that waited records the time it ran at: the store holds the product's
 /// clock as an [`aster_forge_db::clock::Clock`], which reads only with a lock witness
@@ -310,7 +310,7 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 /// one migrated the same way, writes where those never look, and nothing reports it.
 ///
 /// Every write returns its error for the callback to return, so the transaction rolls back.
-/// Cancelling the whole `with_auth_transaction` call rolls back too, but cancelling only a
+/// Cancelling the whole transaction call rolls back too, but cancelling only a
 /// method's future inside the callback (a `timeout` around it, say) does not end the transaction:
 /// an issue cancelled after its lock may leave its dead placeholder row, and a code check may have
 /// spent its attempt. Return such a timeout from the callback as an error, never swallow it and
@@ -437,7 +437,7 @@ impl VerificationTokenStore {
     /// `min(now + lifetime, lifetime's not_after)` (microseconds, [`Lifetime::not_after`]
     /// truncated to them), with `now` read from the store's clock after the row lock.
     ///
-    /// Mail the secret only after `with_auth_transaction` returned `Ok` (committed), keyed by
+    /// Mail the secret only after the transaction call returned `Ok` (committed), keyed by
     /// the [`IssueId`].
     ///
     /// # Errors
@@ -754,22 +754,17 @@ impl VerificationTokenStore {
         Ok(live(&row, now))
     }
 
-    /// Removes every token of `subject`, of every purpose, live or not: what a foreign key's
-    /// cascade did when the product deletes the account (there is no foreign key across
-    /// domains). Returns the number of rows removed.
+    /// Deletes every token of the account the transaction holds, of every purpose, live or not,
+    /// for the product's account deletion, in its transaction (there is no foreign key across
+    /// domains). Returns how many it deleted. Delete the account's cooldowns too
+    /// ([`super::CooldownStore::delete_account_in`]).
     ///
     /// # Errors
     ///
-    /// [`VerificationStoreError::AccountNotHeld`] for an account subject the transaction does
-    /// not hold; [`VerificationStoreError::Database`].
-    pub async fn revoke_subject_in<H: Holder>(
-        &self,
-        txn: &AuthTxn<'_, Token, H>,
-        subject: &VerificationSubject,
-    ) -> Result<u64> {
-        check_holder(txn, subject)?;
+    /// [`VerificationStoreError::Database`]; return it from the callback.
+    pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Token>) -> Result<u64> {
         let removed = token::Entity::delete_many()
-            .filter(token::Column::Subject.eq(subject.as_str()))
+            .filter(token::Column::Subject.eq(VerificationSubject::encoded_account(txn.account())))
             .exec(&txn.transaction())
             .await
             .map_err(database)?;
