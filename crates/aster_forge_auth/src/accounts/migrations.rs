@@ -19,6 +19,6 @@ pub(super) mod names;
 /// ```
 #[must_use]
 pub fn migrations() -> ForgeMigrationSet {
-    ForgeMigrationSet::new(super::ACCOUNTS_DOMAIN, super::AccountStore::tables())
+    ForgeMigrationSet::new(crate::ACCOUNTS_DOMAIN, super::AccountStore::tables())
         .entry(m20261208_000001_accounts::ENTRY)
 }

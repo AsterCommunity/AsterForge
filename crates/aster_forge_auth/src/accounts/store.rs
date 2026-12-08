@@ -10,7 +10,8 @@ use super::error::{AccountStoreError, Result};
 use super::held::{AccountLock, Created, Held, SessionLock, SignInLock};
 use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind};
-use super::{ACCOUNTS_DOMAIN, rows};
+use super::rows;
+use crate::ACCOUNTS_DOMAIN;
 use crate::account::stage::{NoAccount, Open};
 use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
 

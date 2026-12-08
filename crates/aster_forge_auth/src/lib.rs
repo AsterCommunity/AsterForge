@@ -82,9 +82,9 @@ mod setting;
 #[cfg(any(feature = "jwt", feature = "login-backoff"))]
 mod time;
 
-pub use account::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion};
 #[cfg(feature = "store")]
-pub use account::{AuthConnection, AuthTxn, Precedes, stage};
+pub use account::{ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AuthConnection, AuthTxn, Precedes, stage};
+pub use account::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion};
 #[cfg(feature = "jwt")]
 pub use coordinator::RefreshCoordinator;
 pub use error::{AuthError, Result};
@@ -119,8 +119,6 @@ pub use setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};
 
 #[cfg(feature = "accounts")]
 pub mod accounts;
-#[cfg(feature = "accounts")]
-pub use accounts::ACCOUNTS_DOMAIN;
 
 #[cfg(feature = "migrations")]
 pub mod migrations;

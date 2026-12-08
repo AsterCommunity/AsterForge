@@ -12,9 +12,10 @@ use sea_orm_migration::prelude::*;
 
 use super::entity::Entity;
 use super::{Insert, insert, insert_with_ids};
+use crate::ACCOUNTS_DOMAIN;
 use crate::AccountPublicId;
 use crate::accounts::migrations::{m20261208_000001_accounts, migrations, names};
-use crate::accounts::{ACCOUNTS_DOMAIN, AccountStore, AccountStoreError, NewAccount, NewStanding};
+use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::username::Username;
 
