@@ -1540,7 +1540,8 @@ cutover: stop old instances before the new one migrates. (#139)
   since keys are case-sensitive and variables only set lowercase ones, a path is compared as
   written. `EnvironmentKeys::collisions()` (#432) lists every key that more than one variable
   sets, or that one variable sets while another sets something below it (`ASTER__OLD` and
-  `ASTER__OLD__X`), as an `EnvironmentCollision` (`key()`, an `EnvironmentKeyPath`; `names()`,
+  `ASTER__OLD__X`; a negative subscript may be any element, so `ASTER__OLD[-1]` collides with
+  `ASTER__OLD[0]`), as an `EnvironmentCollision` (`key()`, an `EnvironmentKeyPath`; `names()`,
   sorted; a `Display` naming both, never a value): config-rs applies them in `HashMap` order, so
   the effective value would be random. Products refuse to start while it is non-empty, and
   AsterDrive drops its own normalizer (`validate_environment_key_collisions`), which could not

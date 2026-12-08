@@ -101,8 +101,12 @@ impl EnvironmentKeys {
     /// a secret that means a random effective secret. Two variables collide when they set the
     /// same key (`ASTER__AUTH__JWT_SECRET` and `aster__auth.jwt_secret`), or when one sets a key
     /// and another sets something below it (`ASTER__OLD` and `ASTER__OLD__X` or `ASTER__OLD[0]`):
-    /// the outcome then depends on the order too. Such a group is reported once, at the
-    /// outermost key, with every variable in it. Keys are compared as config-rs places them
+    /// the outcome then depends on the order too. A negative subscript counts from the end of the
+    /// array, whose length the names do not tell, so it may land on any element: `old[-1]`
+    /// collides with `old[0]` and `old[1]` (but `old[0]` and `old[1]` do not collide, and neither
+    /// do `old[-1]` and `old[-2]`). Variables linked this way, directly or through others, form
+    /// one collision, reported at its first key in key order (the outermost one for a key and the
+    /// keys below it), with every variable in it. Keys are compared as config-rs places them
     /// (see the type documentation), so names that do not parse as a path collide only with the
     /// same literal key. Variable names are not secret, values are never read.
     ///
@@ -124,25 +128,54 @@ impl EnvironmentKeys {
     /// );
     /// ```
     pub fn collisions(&self) -> impl Iterator<Item = EnvironmentCollision<'_>> {
-        let mut entries = self.keys.iter().peekable();
-        std::iter::from_fn(move || {
-            loop {
-                let (path, names) = entries.next()?;
-                let mut group: Vec<&str> = names.iter().map(String::as_str).collect();
-                // Keys below `path` sort right after it.
-                while let Some((_, names)) = entries.next_if(|(below, _)| below.starts_with(path)) {
-                    group.extend(names.iter().map(String::as_str));
-                }
-                if group.len() > 1 {
-                    group.sort_unstable();
-                    return Some(EnvironmentCollision {
-                        key: EnvironmentKeyPath(path),
-                        names: group,
-                    });
+        let keys: Vec<(&Vec<Segment>, &Vec<String>)> = self.keys.iter().collect();
+        // Union-find over the keys, in key order: a component's root is its first key.
+        let mut root: Vec<usize> = (0..keys.len()).collect();
+        let find = |root: &mut Vec<usize>, mut key: usize| {
+            while root[key] != key {
+                root[key] = root[root[key]];
+                key = root[key];
+            }
+            key
+        };
+        for later in 0..keys.len() {
+            for earlier in 0..later {
+                if may_overlap(keys[earlier].0, keys[later].0) {
+                    let (first, second) = (find(&mut root, earlier), find(&mut root, later));
+                    root[first.max(second)] = first.min(second);
                 }
             }
+        }
+        let mut groups: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
+        for (index, (_, names)) in keys.iter().enumerate() {
+            let group = find(&mut root, index);
+            groups
+                .entry(group)
+                .or_default()
+                .extend(names.iter().map(String::as_str));
+        }
+        groups.into_iter().filter_map(move |(first, mut names)| {
+            (names.len() > 1).then(|| {
+                names.sort_unstable();
+                EnvironmentCollision {
+                    key: EnvironmentKeyPath(keys[first].0),
+                    names,
+                }
+            })
         })
     }
+}
+
+/// Whether config-rs may write `left` and `right` to overlapping places: one is a prefix of the
+/// other, segment by segment, where a negative subscript may be any element of its array.
+fn may_overlap(left: &[Segment], right: &[Segment]) -> bool {
+    left.iter().zip(right).all(|pair| match pair {
+        (Segment::Key(left), Segment::Key(right)) => left == right,
+        (Segment::Index(left), Segment::Index(right)) => {
+            left == right || (*left < 0) != (*right < 0)
+        }
+        _ => false,
+    })
 }
 
 /// Variables that set one key, or a key and something below it: see

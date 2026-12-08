@@ -304,3 +304,51 @@ fn the_collision_message_and_sets_agree() {
     assert!(set.sets(&["old", "x"]));
     assert_eq!(set.collisions().count(), 1);
 }
+
+/// A negative subscript counts from the end of an array whose length the names do not tell, so
+/// it may be any element: it collides with every non-negative one, and links them into one
+/// collision. Two non-negative or two negative subscripts are distinct elements.
+#[test]
+fn negative_subscripts_may_alias_any_element() {
+    assert_eq!(
+        collisions(&["ASTER__OLD[-1]", "ASTER__OLD[0]"]),
+        [collision("old[-1]", &["ASTER__OLD[-1]", "ASTER__OLD[0]"])]
+    );
+    // `[-1]` links `[0]` and `[1]`, which do not collide on their own.
+    assert_eq!(
+        collisions(&["ASTER__OLD[0]", "ASTER__OLD[1]"]),
+        NO_COLLISIONS
+    );
+    assert_eq!(
+        collisions(&["ASTER__OLD[0]", "ASTER__OLD[1]", "ASTER__OLD[-1]"]),
+        [collision(
+            "old[-1]",
+            &["ASTER__OLD[-1]", "ASTER__OLD[0]", "ASTER__OLD[1]"]
+        )]
+    );
+    assert_eq!(
+        collisions(&["ASTER__OLD[-1]", "ASTER__OLD[-2]"]),
+        NO_COLLISIONS
+    );
+    // Below an element too, and only within one array.
+    assert_eq!(
+        collisions(&["ASTER__OLD[-1].NAME", "aster__old[2].name"]),
+        [collision(
+            "old[-1].name",
+            &["ASTER__OLD[-1].NAME", "aster__old[2].name"]
+        )]
+    );
+    assert_eq!(
+        collisions(&["ASTER__OLD[-1].NAME", "ASTER__OLD[2].PATH"]),
+        NO_COLLISIONS
+    );
+    assert_eq!(
+        collisions(&["ASTER__OLD[-1]", "ASTER__OTHER[0]"]),
+        NO_COLLISIONS
+    );
+    // The whole array and a negative element: the array is first in key order.
+    assert_eq!(
+        collisions(&["ASTER__OLD", "ASTER__OLD[-1]"]),
+        [collision("old", &["ASTER__OLD", "ASTER__OLD[-1]"])]
+    );
+}
