@@ -1,5 +1,5 @@
-//! The names a Forge entry declares, checked when they are built: [`ForgeTableName`] and
-//! [`ForgeIndex`]. Their constructors are `const fn`s that assert the Forge prefix and
+//! The names a Forge entry declares, checked when they are built: [`ForgeTableName`],
+//! [`ForgeIndex`] and [`ForgeForeignKey`]. Their constructors are `const fn`s that assert the Forge prefix and
 //! `PostgreSQL`'s 63-byte identifier limit, and every entry is a `const` item, so a name that breaks
 //! a rule fails the build.
 
@@ -17,6 +17,8 @@ pub(crate) const FORGE_IDENTIFIER_MAX_LEN: usize = 63;
 const TABLE_PREFIX: &str = "aster_forge_";
 /// The prefix of every index a Forge entry names.
 const INDEX_PREFIX: &str = "idx_aster_forge_";
+/// The prefix of every foreign key a Forge entry names.
+const FOREIGN_KEY_PREFIX: &str = "fk_aster_forge_";
 /// The suffix of the primary key constraint `PostgreSQL` names after the table.
 const PRIMARY_KEY_SUFFIX: &str = "_pkey";
 
@@ -197,6 +199,102 @@ impl ForgeIndex {
             statement.unique();
         }
         statement
+    }
+}
+
+/// A foreign key from one column of a Forge table to a column of another Forge table, always
+/// `ON DELETE RESTRICT`: deleting a referenced row fails instead of removing rows its domain did
+/// not ask to remove. The name starts with `fk_aster_forge_` and, like the columns, fits 63 bytes
+/// (`MySQL` needs it to be unique in the database).
+///
+/// Put [`Self::statement`] in the entry's `CREATE TABLE` (`SQLite` cannot add one later), and name
+/// the parent's domain with [`ForgeMigrationSet::requires`](crate::ForgeMigrationSet::requires)
+/// when it is another one.
+///
+/// ```
+/// use aster_forge_db_migration::{ForgeForeignKey, ForgeTableName};
+///
+/// const PARENT: ForgeTableName = ForgeTableName::new("aster_forge_parents");
+/// const KEY: ForgeForeignKey =
+///     ForgeForeignKey::new("fk_aster_forge_children_parent_id", "parent_id", PARENT, "id");
+/// assert_eq!(KEY.name(), "fk_aster_forge_children_parent_id");
+/// ```
+///
+/// ```compile_fail
+/// use aster_forge_db_migration::{ForgeForeignKey, ForgeTableName};
+///
+/// const PARENT: ForgeTableName = ForgeTableName::new("aster_forge_parents");
+/// const KEY: ForgeForeignKey = ForgeForeignKey::new("children_parent", "parent_id", PARENT, "id");
+/// ```
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct ForgeForeignKey {
+    name: &'static str,
+    column: &'static str,
+    parent: ForgeTableName,
+    parent_column: &'static str,
+}
+
+impl ForgeForeignKey {
+    /// The foreign key `name` from `column` to `parent_column` of `parent`.
+    ///
+    /// # Panics
+    ///
+    /// When `name` lacks the `fk_aster_forge_` prefix, or a name is empty or over 63 bytes: a
+    /// compile error in a `const` item.
+    #[must_use]
+    pub const fn new(
+        name: &'static str,
+        column: &'static str,
+        parent: ForgeTableName,
+        parent_column: &'static str,
+    ) -> Self {
+        assert!(
+            starts_with(name, FOREIGN_KEY_PREFIX) && name.len() > FOREIGN_KEY_PREFIX.len(),
+            "a Forge foreign key name starts with `fk_aster_forge_`"
+        );
+        assert!(
+            name.len() <= FORGE_IDENTIFIER_MAX_LEN,
+            "a Forge foreign key name fits PostgreSQL's 63 bytes"
+        );
+        assert!(
+            !column.is_empty()
+                && column.len() <= FORGE_IDENTIFIER_MAX_LEN
+                && !parent_column.is_empty()
+                && parent_column.len() <= FORGE_IDENTIFIER_MAX_LEN,
+            "a Forge foreign key column name fits PostgreSQL's 63 bytes"
+        );
+        Self {
+            name,
+            column,
+            parent,
+            parent_column,
+        }
+    }
+
+    /// The constraint name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// The referencing column.
+    #[must_use]
+    pub const fn column(&self) -> &'static str {
+        self.column
+    }
+
+    /// The constraint of `table`, for its `CREATE TABLE` (`TableCreateStatement::foreign_key`).
+    #[must_use]
+    pub fn statement(&self, table: ForgeTableName) -> ForeignKeyCreateStatement {
+        ForeignKey::create()
+            .name(self.name)
+            .from(Alias::new(table.as_str()), Alias::new(self.column))
+            .to(
+                Alias::new(self.parent.as_str()),
+                Alias::new(self.parent_column),
+            )
+            .on_delete(ForeignKeyAction::Restrict)
+            .to_owned()
     }
 }
 
