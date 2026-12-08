@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use aster_forge_utils::numbers::i64_to_u64;
-use aster_forge_xml::{BorrowedDocument, ValidatedXml, XmlSafetyPolicy, validate_xml_input};
+use aster_forge_xml::{
+    BorrowedDocument, OwnedDocument, XmlFragment, XmlSafetyPolicy, validate_xml_input,
+};
 use support::{
     cpu_fixtures, multistatus, validate_forge_stream, walk_forge_stream, walk_quick_xml_events,
     walk_quick_xml_ns_buffered, write_forge_multistatus, write_quick_xml_multistatus,
@@ -147,9 +149,16 @@ fn run_child(mode: &str, fixture_name: &str) {
             black_box(&document);
             finish_measurement()
         }
-        "forge_validated_owned" => {
-            let document = ValidatedXml::new(input.clone()).expect("fixture should parse");
+        "forge_arena_owned" => {
+            let document =
+                OwnedDocument::parse(input.clone().into()).expect("fixture should parse");
             black_box(&document);
+            finish_measurement()
+        }
+        "forge_fragment" => {
+            let fragment = XmlFragment::from_stored(&input, XmlSafetyPolicy::untrusted())
+                .expect("fixture should parse");
+            black_box(&fragment);
             finish_measurement()
         }
         "xmltree_owned" => {
@@ -310,7 +319,8 @@ fn main() {
     for fixture_name in ["propfind", "wopi", "multistatus_1000", "multistatus_10000"] {
         for mode in [
             "forge_arena_borrowed",
-            "forge_validated_owned",
+            "forge_arena_owned",
+            "forge_fragment",
             "roxmltree_borrowed",
             "xmltree_owned",
             "validate_plus_xmltree",

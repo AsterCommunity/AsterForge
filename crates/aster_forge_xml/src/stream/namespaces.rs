@@ -16,13 +16,13 @@ use std::borrow::Cow;
 use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
 use quick_xml::name::{
-    Namespace, NamespaceError, NamespaceResolver, PrefixDeclaration, ResolveResult,
+    Namespace, NamespaceError, NamespaceResolver, PrefixDeclaration, QName, ResolveResult,
 };
 
 use super::CachedAttributeValue;
 use crate::syntax::{
-    check_namespace_binding, check_unique_expanded_names, invalid_name, map_quick_xml_error,
-    qualified_name_parts, split_qualified_name, unbound_prefix,
+    check_attribute_text, check_namespace_binding, check_unique_expanded_names, invalid_name,
+    map_quick_xml_error, qualified_name_parts, split_qualified_name, unbound_prefix,
 };
 use crate::{XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
@@ -32,6 +32,8 @@ pub(super) struct StreamNamespaces {
     /// The last event was an empty element or an end tag, whose scope stays open while the caller
     /// inspects that event and closes when the next one is read.
     pending_pop: bool,
+    /// The `xml:lang` values in scope, each with the level of its element.
+    languages: Vec<(u16, String)>,
 }
 
 impl StreamNamespaces {
@@ -41,6 +43,7 @@ impl StreamNamespaces {
         Self {
             resolver,
             pending_pop: false,
+            languages: Vec::new(),
         }
     }
 
@@ -53,7 +56,16 @@ impl StreamNamespaces {
         if self.pending_pop {
             self.resolver.pop();
             self.pending_pop = false;
+            let level = self.resolver.level();
+            while self.languages.last().is_some_and(|(of, _)| *of > level) {
+                self.languages.pop();
+            }
         }
+    }
+
+    /// Returns the `xml:lang` value in scope.
+    pub(super) fn language(&self) -> Option<&str> {
+        self.languages.last().map(|(_, language)| language.as_str())
     }
 
     /// Closes the current element's scope when the next event is read.
@@ -88,6 +100,12 @@ impl StreamNamespaces {
             }
             qualified_name_parts(attribute.key.into_inner()).ok_or_else(invalid_name)?;
             let Some(declaration) = attribute.key.as_namespace_binding() else {
+                // `check_element` reports an invalid value, in the order it documents.
+                if attribute.key.into_inner() == "xml:lang"
+                    && let Ok(language) = attribute.normalized_value(XmlVersion::Explicit1_0)
+                {
+                    self.languages.push((level, language.into_owned()));
+                }
                 continue;
             };
             // Namespaces in XML 1.0 §3: "The attribute's normalized value MUST be either a URI
@@ -126,6 +144,7 @@ impl StreamNamespaces {
         start: &BytesStart<'_>,
         cached: &mut Vec<CachedAttributeValue>,
     ) -> Result<Option<&str>, XmlError> {
+        check_attribute_text(start)?;
         // Namespaces in XML 1.0 §3: "Element names MUST NOT have the prefix xmlns." quick-xml's
         // resolver binds `xmlns` for its declarations; for an element it is unbound, as in the
         // scanner and the documents.
@@ -153,6 +172,17 @@ impl StreamNamespaces {
         }
         check_unique_expanded_names(&mut expanded_names)?;
         Ok(namespace)
+    }
+}
+
+/// Returns the namespace name of an element called `name`, or `None` when it is in no namespace.
+pub(super) fn element_namespace<'a>(
+    resolver: &'a NamespaceResolver,
+    name: &str,
+) -> Option<&'a str> {
+    match resolver.resolve_element(QName(name)).0 {
+        ResolveResult::Bound(namespace) => Some(namespace.into_inner()),
+        ResolveResult::Unbound | ResolveResult::Unknown(_) => None,
     }
 }
 

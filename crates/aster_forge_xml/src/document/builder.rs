@@ -5,14 +5,13 @@ use std::borrow::Cow;
 use aster_forge_utils::numbers::{usize_to_u32, usize_to_u64};
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
-use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::syntax::{
-    check_declaration_is_first, check_namespace_binding, check_text_outside_root,
-    check_unique_expanded_names, configure_reader, content_outside_root, invalid_name,
-    map_quick_xml_error_at, qualified_name_parts, split_qualified_name, trim_xml_whitespace,
-    unbound_prefix,
+    check_attribute_text, check_character_data, check_declaration_is_first,
+    check_namespace_binding, check_text_outside_root, check_unique_expanded_names,
+    configure_reader, content_outside_root, decode_reference, invalid_name, map_quick_xml_error_at,
+    qualified_name_parts, split_qualified_name, trim_xml_whitespace, unbound_prefix,
 };
 use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
@@ -96,14 +95,13 @@ impl<'a> DocumentBuilder<'a> {
                     if self.open.is_empty() {
                         check_text_outside_root(raw)?;
                     }
-                    let value = unescape(raw)
-                        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-                    self.push_text(value)?;
+                    check_character_data(raw)?;
+                    self.push_text(text.xml10_content())?;
                 }
                 Event::CData(_) | Event::GeneralRef(_) if self.open.is_empty() => {
                     return Err(content_outside_root());
                 }
-                Event::CData(text) => self.cdata_node(Cow::Borrowed(text.as_ref()))?,
+                Event::CData(text) => self.cdata_node(text.xml10_content())?,
                 Event::Comment(comment) => {
                     let value = self.source_value(comment.as_ref())?;
                     self.push_content(NodeKind::Comment(value))?;
@@ -119,25 +117,7 @@ impl<'a> DocumentBuilder<'a> {
                     self.push_content(NodeKind::ProcessingInstruction { target, content })?;
                 }
                 Event::GeneralRef(reference) => {
-                    let value = if let Some(character) = reference
-                        .resolve_char_ref()
-                        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?
-                    {
-                        Cow::Owned(character.to_string())
-                    } else {
-                        Cow::Owned(
-                            match reference.as_ref() {
-                                "amp" => "&",
-                                "lt" => "<",
-                                "gt" => ">",
-                                "apos" => "'",
-                                "quot" => "\"",
-                                _ => return Err(XmlSafetyError::ExternalEntity.into()),
-                            }
-                            .to_owned(),
-                        )
-                    };
-                    self.push_text(value)?;
+                    self.push_text(Cow::Owned(decode_reference(&reference)?.into_owned()))?;
                 }
                 Event::Decl(_) => check_declaration_is_first(self.event_count == 1)?,
                 Event::DocType(_) => {
@@ -279,6 +259,7 @@ impl<'a> DocumentBuilder<'a> {
             }
             active_scope = scope.parent;
         }
+        check_attribute_text(start)?;
         if let Some(prefix) = prefix
             && self
                 .arena_view()

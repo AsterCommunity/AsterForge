@@ -16,6 +16,7 @@
 
 mod document;
 mod error;
+mod fragment;
 mod parser;
 mod stream;
 mod syntax;
@@ -23,13 +24,13 @@ mod writer;
 
 pub use document::{
     AttributeRef, Attributes, BorrowedDocument, ChildElements, Children, DescendantElements,
-    ElementRef, NodeId, NodeRef, OwnedDocument, ProcessingInstructionRef, SourceSpan, ValidatedXml,
-    XmlDocument,
+    ElementRef, NodeId, NodeRef, OwnedDocument, ProcessingInstructionRef, SourceSpan, XmlDocument,
 };
 pub use error::{
     XmlDataProblem, XmlError, XmlNamespaceBindingProblem, XmlSafetyError, XmlSyntaxError,
     XmlSyntaxProblem,
 };
+pub use fragment::XmlFragment;
 pub use parser::{ParseOptions, XmlSafetyPolicy, validate_xml_input, xml_root_local_name};
 pub use stream::{
     StreamAttribute, StreamAttributes, StreamCData, StreamComment, StreamEnd, StreamName,

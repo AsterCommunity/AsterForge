@@ -8,9 +8,7 @@ use std::sync::Arc;
 use aster_forge_utils::numbers::{u32_to_usize, u64_to_usize, usize_to_u32, usize_to_u64};
 
 use crate::syntax::XML_NAMESPACE_URI;
-use crate::{
-    ParseOptions, XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError, XmlSyntaxProblem,
-};
+use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
 mod builder;
 mod nodes;
@@ -397,60 +395,6 @@ impl XmlDocument<Arc<[u8]>> {
             return Err(XmlSafetyError::InputTooLarge.into());
         }
         Self::parse_with_options(Arc::from(source), options)
-    }
-}
-
-/// A cheap-to-clone, validated XML document retaining the exact original bytes.
-#[derive(Debug, Clone)]
-pub struct ValidatedXml(Arc<OwnedDocument>);
-
-impl ValidatedXml {
-    /// Validates and owns XML bytes under the default untrusted-input policy.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the bytes violate the default XML safety or well-formedness contract.
-    pub fn new(bytes: impl Into<Arc<[u8]>>) -> Result<Self, XmlError> {
-        Self::with_policy(bytes, XmlSafetyPolicy::untrusted())
-    }
-
-    /// Validates and owns XML bytes under `policy`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when `policy` is invalid or the bytes violate a configured safety or
-    /// well-formedness rule.
-    pub fn with_policy(
-        bytes: impl Into<Arc<[u8]>>,
-        policy: XmlSafetyPolicy,
-    ) -> Result<Self, XmlError> {
-        let source = bytes.into();
-        let document =
-            XmlDocument::parse_with_options(source, &ParseOptions::new().safety_policy(policy))?;
-        Ok(Self(Arc::new(document)))
-    }
-
-    /// Reads, validates, and owns XML under the default untrusted-input policy.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when reading fails or the input violates the default XML safety or
-    /// well-formedness contract.
-    pub fn from_reader<R: Read>(reader: R) -> Result<Self, XmlError> {
-        let document = OwnedDocument::from_reader(reader)?;
-        Ok(Self(Arc::new(document)))
-    }
-
-    /// Returns the validated source bytes exactly as provided.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        self.0.source()
-    }
-
-    /// Returns the validated owned document for traversal.
-    #[must_use]
-    pub fn document(&self) -> &OwnedDocument {
-        &self.0
     }
 }
 

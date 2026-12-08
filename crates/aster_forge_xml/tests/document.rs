@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use aster_forge_xml::{
-    BorrowedDocument, NodeRef, ParseOptions, ValidatedXml, XmlDocument, XmlSafetyError,
+    BorrowedDocument, NodeRef, ParseOptions, XmlDocument, XmlSafetyError, is_xml_whitespace,
 };
 
 fn inside(source: &[u8], value: &[u8]) -> bool {
@@ -39,6 +39,66 @@ fn decoded_entities_use_the_owned_value_pool_only_when_needed() {
     assert_eq!(root.attribute("escaped"), Some("a&b"));
     assert_eq!(root.text().as_deref(), Some("before&after"));
     assert!(document.allocated_value_count() >= 2);
+}
+
+/// Text and the references in it are one run of character data, so they are one node, trimmed
+/// once. Markup, CDATA included, ends a run.
+#[test]
+fn a_run_of_character_data_is_one_node() {
+    let source = "<r> Tom &amp; Jerry&#32;<b/> &#x20; <![CDATA[ c ]]> d<!--x-->e </r>";
+    let nodes = |trim| {
+        let options = ParseOptions::new().trim_whitespace(trim);
+        let document = BorrowedDocument::parse_with_options(source.as_bytes(), &options)
+            .expect("document should parse");
+        document
+            .root()
+            .children()
+            .map(|node| match node {
+                NodeRef::Text(text) => format!("text {text:?}"),
+                NodeRef::CData(text) => format!("cdata {text:?}"),
+                NodeRef::Element(element) => format!("<{}>", element.name()),
+                NodeRef::Comment(_) => "comment".to_owned(),
+                NodeRef::ProcessingInstruction(_) => "instruction".to_owned(),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        nodes(false),
+        [
+            r#"text " Tom & Jerry ""#,
+            "<b>",
+            r#"text "   ""#,
+            r#"cdata " c ""#,
+            r#"text " d""#,
+            "comment",
+            r#"text "e ""#,
+        ]
+    );
+    assert_eq!(
+        nodes(true),
+        [
+            r#"text "Tom & Jerry""#,
+            "<b>",
+            r#"cdata "c""#,
+            r#"text "d""#,
+            "comment",
+            r#"text "e""#,
+        ]
+    );
+}
+
+/// XML 1.0 §2.3 `S` is four characters. Other Unicode white space is character data.
+#[test]
+fn trimming_removes_only_xml_white_space() {
+    let document = BorrowedDocument::parse_with_options(
+        "<r> \t\r\n\u{a0}x\u{2003} </r>".as_bytes(),
+        &ParseOptions::new().trim_whitespace(true),
+    )
+    .expect("document should parse");
+    assert_eq!(document.root().text().as_deref(), Some("\u{a0}x\u{2003}"));
+    assert!(is_xml_whitespace(" \t\r\n"));
+    assert!(is_xml_whitespace(""));
+    assert!(!is_xml_whitespace(" \u{a0}"));
 }
 
 #[test]
@@ -121,17 +181,6 @@ fn descendants_preserve_depth_first_document_order() {
         .collect();
 
     assert_eq!(names, ["root", "a", "b", "c", "d"]);
-}
-
-#[test]
-fn validated_xml_owns_exact_bytes_and_clones_cheaply() {
-    let source = br#"<owner xmlns="DAV:"><href>mailto:a@example.test</href></owner>"#.to_vec();
-    let validated = ValidatedXml::new(source.clone()).expect("validated XML");
-    let cloned = validated.clone();
-
-    assert_eq!(validated.as_bytes(), source);
-    assert_eq!(cloned.as_bytes(), source);
-    assert_eq!(validated.document().root().namespace(), Some("DAV:"));
 }
 
 #[test]

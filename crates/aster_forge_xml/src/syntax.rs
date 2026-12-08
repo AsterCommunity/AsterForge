@@ -1,9 +1,13 @@
 //! Shared XML syntax and parser error classification.
 
+use std::borrow::Cow;
+
+use quick_xml::events::{BytesRef, BytesStart};
 use quick_xml::reader::Config;
 
 use crate::{
-    XmlError, XmlNamespaceBindingProblem, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem,
+    XmlDataProblem, XmlError, XmlNamespaceBindingProblem, XmlSafetyError, XmlSyntaxError,
+    XmlSyntaxProblem,
 };
 
 pub(crate) const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
@@ -45,6 +49,89 @@ pub(crate) fn trim_xml_whitespace(value: &str) -> &str {
 
 const fn is_xml_whitespace_byte(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// Returns the prefix that an attribute named `name` declares (`""` for `xmlns`), or `None` when it
+/// is no namespace declaration.
+pub(crate) fn namespace_declaration_prefix(name: &str) -> Option<&str> {
+    if name == "xmlns" {
+        Some("")
+    } else {
+        name.strip_prefix("xmlns:")
+    }
+}
+
+/// Checks that `value` has only characters of XML 1.0 §2.2 `Char`.
+pub(crate) fn validate_xml_text(value: &str) -> Result<(), XmlError> {
+    if value.chars().all(|character| {
+        matches!(character, '\u{9}' | '\u{A}' | '\u{D}')
+            || ('\u{20}'..='\u{D7FF}').contains(&character)
+            || ('\u{E000}'..='\u{FFFD}').contains(&character)
+            || ('\u{10000}'..='\u{10FFFF}').contains(&character)
+    }) {
+        Ok(())
+    } else {
+        Err(XmlDataProblem::ForbiddenCharacter.into())
+    }
+}
+
+/// XML 1.0 §2.4: "The right angle bracket (>) [...] MUST, for compatibility, be escaped [...] when
+/// it appears in the string " ]]> " in content, when that string is not marking the end of a CDATA
+/// section." quick-xml does not check it. A reference ends a text event, so `raw` holds the whole
+/// string if it appears.
+pub(crate) fn check_character_data(raw: &str) -> Result<(), XmlError> {
+    if raw.contains("]]>") {
+        Err(XmlSyntaxError::new(XmlSyntaxProblem::CdataEndInText).into())
+    } else {
+        Ok(())
+    }
+}
+
+/// XML 1.0 §3.1 `STag ::= '<' Name (S Attribute)* S? '>'`: white space comes before every
+/// attribute; and Well-formedness constraint No < in Attribute Values: "The replacement text of any
+/// entity referred to directly or indirectly in an attribute value MUST NOT contain a <", nor does
+/// `AttValue` itself. quick-xml checks neither.
+pub(crate) fn check_attribute_text(start: &BytesStart<'_>) -> Result<(), XmlError> {
+    let mut quote = None;
+    let mut after_value = false;
+    for byte in start.attributes_raw().bytes() {
+        let valid = if let Some(open) = quote {
+            if byte == open {
+                quote = None;
+                after_value = true;
+            }
+            byte != b'<'
+        } else {
+            let separated = !after_value || is_xml_whitespace_byte(byte);
+            after_value = false;
+            if matches!(byte, b'"' | b'\'') {
+                quote = Some(byte);
+            }
+            separated
+        };
+        if !valid {
+            return Err(XmlSyntaxError::new(XmlSyntaxProblem::Attribute).into());
+        }
+    }
+    Ok(())
+}
+
+/// Resolves a character reference or one of the five predefined entities.
+pub(crate) fn decode_reference(reference: &BytesRef<'_>) -> Result<Cow<'static, str>, XmlError> {
+    if let Some(character) = reference
+        .resolve_char_ref()
+        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?
+    {
+        return Ok(Cow::Owned(character.to_string()));
+    }
+    Ok(Cow::Borrowed(match reference.as_ref() {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "apos" => "'",
+        "quot" => "\"",
+        _ => return Err(XmlSafetyError::ExternalEntity.into()),
+    }))
 }
 
 /// Returns whether `name` is one XML Namespaces `NCName` local name.
@@ -188,10 +275,7 @@ pub(crate) fn configure_reader(config: &mut Config) {
 /// §2.3 `S ::= (#x20 | #x9 | #xD | #xA)+`: outside the root element the only character data is
 /// literal whitespace. `char::is_whitespace` is wider than `S` and must not be used here.
 pub(crate) fn check_text_outside_root(raw: &str) -> Result<(), XmlError> {
-    if raw
-        .bytes()
-        .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-    {
+    if is_xml_whitespace(raw) {
         Ok(())
     } else {
         Err(content_outside_root())

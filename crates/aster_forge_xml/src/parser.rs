@@ -1,17 +1,14 @@
 //! Event-based XML validation and shared parsing limits.
 
-use std::borrow::Cow;
-
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
-use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 
 use crate::syntax::{
-    XML_NAMESPACE_URI, check_declaration_is_first, check_namespace_binding,
-    check_text_outside_root, check_unique_expanded_names, configure_reader, content_outside_root,
-    invalid_name, map_quick_xml_error_at, qualified_name_parts, split_qualified_name,
-    unbound_prefix,
+    XML_NAMESPACE_URI, check_attribute_text, check_character_data, check_declaration_is_first,
+    check_namespace_binding, check_text_outside_root, check_unique_expanded_names,
+    configure_reader, content_outside_root, decode_reference, invalid_name, map_quick_xml_error_at,
+    qualified_name_parts, split_qualified_name, unbound_prefix,
 };
 use crate::{DEFAULT_XML_MAX_DEPTH, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
@@ -88,7 +85,9 @@ pub struct ParseOptions {
     /// Drops text that is XML white space only and trims the rest, once per run of character
     /// data: text and the entity and character references in it form one run, so the white space
     /// around a reference, as in `Tom &amp; Jerry`, is kept. CDATA sections are trimmed on their
-    /// own. Use it only where white space is formatting; character data keeps it.
+    /// own. Use it only where white space is formatting.
+    /// [`XmlFragment::from_element`](crate::XmlFragment::from_element) is not affected: a fragment
+    /// keeps all character data.
     pub trim_whitespace: bool,
 }
 
@@ -326,17 +325,15 @@ fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlE
                 if state.frames.is_empty() {
                     check_text_outside_root(raw)?;
                 }
-                let value =
-                    unescape(raw).map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-                state.count_text(value.as_ref(), options.safety)?;
+                check_character_data(raw)?;
+                state.count_text(&text.xml10_content(), options.safety)?;
             }
             Event::CData(_) | Event::GeneralRef(_) if state.frames.is_empty() => {
                 return Err(content_outside_root());
             }
-            Event::CData(text) => state.count_text(text.as_ref(), options.safety)?,
+            Event::CData(text) => state.count_text(&text.xml10_content(), options.safety)?,
             Event::GeneralRef(reference) => {
-                let value = decode_reference(&reference)?;
-                state.count_text(value.as_ref(), options.safety)?;
+                state.count_text(&decode_reference(&reference)?, options.safety)?;
             }
             Event::Decl(_) => check_declaration_is_first(state.events == 1)?,
             Event::DocType(_) => {
@@ -401,6 +398,7 @@ fn scan_element(
         }
     }
 
+    check_attribute_text(start)?;
     if let Some(prefix) = prefix
         && state.namespace(prefix).is_none()
     {
@@ -428,23 +426,4 @@ fn scan_element(
         qualified_name: qualified_name.to_owned(),
         binding_start,
     })
-}
-
-fn decode_reference<'a>(
-    reference: &quick_xml::events::BytesRef<'a>,
-) -> Result<Cow<'a, str>, XmlError> {
-    if let Some(character) = reference
-        .resolve_char_ref()
-        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?
-    {
-        return Ok(Cow::Owned(character.to_string()));
-    }
-    Ok(Cow::Borrowed(match reference.as_ref() {
-        "amp" => "&",
-        "lt" => "<",
-        "gt" => ">",
-        "apos" => "'",
-        "quot" => "\"",
-        _ => return Err(XmlSafetyError::ExternalEntity.into()),
-    }))
 }

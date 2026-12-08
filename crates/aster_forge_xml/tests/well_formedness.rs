@@ -165,6 +165,54 @@ fn xml_2_5_accepts_comments_with_single_hyphens() {
     assert_accepted(b"<a><!-- a - b --><!----><!---x--></a>");
 }
 
+/// XML 1.0 §2.4: character data contains no `]]>`, which ends only a CDATA section.
+#[test]
+fn xml_2_4_rejects_a_cdata_end_in_text() {
+    for input in [
+        b"<a>]]></a>".as_slice(),
+        b"<a>x]]]>y</a>",
+        b"<a><b/>&amp;]]></a>",
+    ] {
+        assert_rejected(input, XmlSyntaxProblem::CdataEndInText);
+    }
+    for input in [
+        b"<a k=\"]]>\">]]&gt;]&#93;>]] >]]<!---->></a>".as_slice(),
+        b"<a><![CDATA[]]]]>></a>",
+    ] {
+        assert_accepted(input);
+    }
+}
+
+/// XML 1.0 §3.1 `STag ::= '<' Name (S Attribute)* S? '>'`, and Well-formedness constraint: No < in
+/// Attribute Values.
+#[test]
+fn xml_3_1_rejects_attributes_without_white_space_and_values_with_a_less_than_sign() {
+    for input in [
+        br#"<a k="1"l="2"/>"#.as_slice(),
+        br"<a k='1'l='2'></a>",
+        br#"<a><b xmlns:p="p"p:k="1"/></a>"#,
+        br#"<a k="<"/>"#,
+        br"<a k='1' l='x<y'></a>",
+    ] {
+        assert_rejected(input, XmlSyntaxProblem::Attribute);
+    }
+    assert_accepted(b"<a k = '\"' l\n=\n\"'>&lt;\"\tm='' ></a >");
+}
+
+/// XML 1.0 §2.11: a literal CRLF or CR is read as one line feed, in text and in CDATA. A carriage
+/// return written as a reference stays.
+#[test]
+fn xml_2_11_normalizes_line_ends() {
+    let input = b"<a>1\r\n2\r3\n4&#13;\n5\r\r\n<![CDATA[6\r\n7\r]]></a>";
+    let expected = "1\n2\n3\n4\r\n5\n\n6\n7\n";
+    let document = BorrowedDocument::parse(input.as_slice()).expect("document");
+    assert_eq!(document.root().text().as_deref(), Some(expected));
+    let mut reader =
+        XmlStreamReader::new(input.as_slice(), XmlSafetyPolicy::untrusted()).expect("reader");
+    assert!(matches!(reader.read_event(), Ok(XmlStreamEvent::Start(_))));
+    assert_eq!(reader.read_text_current().expect("text"), expected);
+}
+
 const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 const XMLNS_NAMESPACE: &str = "http://www.w3.org/2000/xmlns/";
 
@@ -584,7 +632,9 @@ fn capture_declares_the_normalized_inherited_namespace_names() {
     };
     assert!(response.name().matches("response", Some("DAV:")));
     let captured = reader.capture_current(1024).expect("capture");
-    let root = captured.document().root();
+    assert_eq!(captured.namespace(), Some("DAV:"));
+    let document = BorrowedDocument::parse(captured.as_str().as_bytes()).expect("captured XML");
+    let root = document.root();
     assert_eq!(root.namespace(), Some("DAV:"));
     assert_eq!(
         document_names(root),

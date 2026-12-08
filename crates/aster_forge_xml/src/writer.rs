@@ -6,9 +6,13 @@ use quick_xml::events::{BytesCData, BytesDecl, BytesEnd, BytesPI, BytesStart, By
 use quick_xml::writer::Writer;
 
 use crate::syntax::{
-    XML_NAMESPACE_URI, XMLNS_NAMESPACE_URI, check_namespace_binding, qualified_name_parts,
+    XML_NAMESPACE_URI, XMLNS_NAMESPACE_URI, check_namespace_binding, namespace_declaration_prefix,
+    qualified_name_parts, validate_xml_text,
 };
-use crate::{ValidatedXml, XmlDataProblem, XmlError, XmlSafetyError, is_valid_xml_local_name};
+use crate::{
+    XmlDataProblem, XmlError, XmlFragment, XmlSafetyError, is_valid_xml_local_name,
+    is_xml_whitespace,
+};
 
 const DEFAULT_MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_MAX_DEPTH: usize = 128;
@@ -250,7 +254,7 @@ impl<W: Write> XmlStreamWriter<W> {
     /// overflow, or sink I/O failure.
     pub fn text(&mut self, value: &str) -> Result<(), XmlError> {
         validate_xml_text(value)?;
-        if self.depth == 0 && !value.chars().all(char::is_whitespace) {
+        if self.depth == 0 && !is_xml_whitespace(value) {
             return Err(XmlDataProblem::TextOutsideRoot.into());
         }
         self.write_event(Event::Text(BytesText::new(value)))
@@ -327,53 +331,32 @@ impl<W: Write> XmlStreamWriter<W> {
         }
     }
 
-    /// Embeds one already validated, self-contained XML root below the current element.
+    /// Writes a fragment below the current element, with its text as it is.
+    ///
+    /// A fragment declares every namespace it uses, so the writer's own bindings do not change its
+    /// meaning. Its bytes count toward the output limit.
     ///
     /// # Errors
     ///
-    /// Returns an error when no parent element is open, the subtree would inherit an incompatible
-    /// default namespace, exceeds writer depth or attribute limits, exceeds the output bound, or the
-    /// sink fails.
-    pub fn validated_subtree(&mut self, subtree: &ValidatedXml) -> Result<(), XmlError> {
+    /// Returns an error when no parent element is open, the fragment would exceed the writer's
+    /// depth, attribute, namespace or output limit, or the sink fails.
+    pub fn write_fragment(&mut self, fragment: &XmlFragment) -> Result<(), XmlError> {
         if self.depth == 0 {
-            return Err(XmlDataProblem::SubtreeWithoutParent.into());
+            return Err(XmlDataProblem::FragmentWithoutParent.into());
         }
-        let caller_has_default_namespace = self.resolve_namespace("").is_some();
-        for element in subtree.document().root().descendants() {
-            if caller_has_default_namespace
-                && element.prefix().is_none()
-                && element.namespace().is_none()
-            {
-                return Err(XmlDataProblem::SubtreeInheritsDefaultNamespace.into());
-            }
-            if element.lexical_attribute_count() > self.options.max_attributes_per_element {
-                return Err(XmlSafetyError::TooManyAttributes.into());
-            }
-            if self
-                .bindings
-                .len()
-                .saturating_add(element.namespace_binding_count())
-                > self.options.max_namespace_bindings
-            {
-                return Err(XmlSafetyError::TooManyNamespaces.into());
-            }
-            let mut relative_depth = 1usize;
-            let mut parent = element.parent();
-            while let Some(element) = parent {
-                relative_depth = relative_depth
-                    .checked_add(1)
-                    .ok_or(XmlSafetyError::TooDeep)?;
-                parent = element.parent();
-            }
-            let combined_depth = self
-                .depth
-                .checked_add(relative_depth)
-                .ok_or(XmlSafetyError::TooDeep)?;
-            if combined_depth > self.options.max_depth {
-                return Err(XmlSafetyError::TooDeep.into());
-            }
+        let shape = fragment.shape();
+        if self.depth.saturating_add(shape.depth) > self.options.max_depth {
+            return Err(XmlSafetyError::TooDeep.into());
         }
-        self.write_raw(subtree.document().root().raw_xml())
+        if shape.attributes > self.options.max_attributes_per_element {
+            return Err(XmlSafetyError::TooManyAttributes.into());
+        }
+        if self.bindings.len().saturating_add(shape.namespace_bindings)
+            > self.options.max_namespace_bindings
+        {
+            return Err(XmlSafetyError::TooManyNamespaces.into());
+        }
+        self.write_raw(fragment.as_str().as_bytes())
     }
 
     /// Returns the number of bytes written to the output sink so far.
@@ -580,27 +563,6 @@ impl<W: Write> XmlStreamWriter<W> {
         } else {
             Err(XmlError::Io(error))
         }
-    }
-}
-
-fn namespace_declaration_prefix(name: &str) -> Option<&str> {
-    if name == "xmlns" {
-        Some("")
-    } else {
-        name.strip_prefix("xmlns:")
-    }
-}
-
-fn validate_xml_text(value: &str) -> Result<(), XmlError> {
-    if value.chars().all(|character| {
-        matches!(character, '\u{9}' | '\u{A}' | '\u{D}')
-            || ('\u{20}'..='\u{D7FF}').contains(&character)
-            || ('\u{E000}'..='\u{FFFD}').contains(&character)
-            || ('\u{10000}'..='\u{10FFFF}').contains(&character)
-    }) {
-        Ok(())
-    } else {
-        Err(XmlDataProblem::ForbiddenCharacter.into())
     }
 }
 
