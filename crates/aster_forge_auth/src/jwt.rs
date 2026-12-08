@@ -337,8 +337,7 @@ impl JwtSigner {
         claims.jti = Some(refresh_jti.clone());
         claims.exp = refresh_expires_at;
         let refresh_token = encode_token(&claims, &self.key, self.domain.algorithm)?;
-        if self.domain.exceeds_budget(&access_token) || self.domain.exceeds_budget(&refresh_token)
-        {
+        if self.domain.exceeds_budget(&access_token) || self.domain.exceeds_budget(&refresh_token) {
             return Err(AuthError::TokenTooLarge);
         }
         Ok(AuthTokenPair {

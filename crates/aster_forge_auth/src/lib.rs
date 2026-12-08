@@ -13,28 +13,39 @@
 //! addresses to their canonical form that products run from their own migration.
 //!
 //! The default `jwt` feature signs and verifies compact JWTs with Forge HMAC. The runtime
-//! `JwtPolicy` selects HS256, HS384, or HS512. Password, login backoff, and credentials can be
+//! `JwtDomain` selects HS256, HS384, or HS512. Password, login backoff, and credentials can be
 //! used separately with default features disabled.
+//!
+//! A duration or a count these APIs take from product configuration is a [`Bounded`] setting with
+//! its range in its type (`TokenLifetime`, `PasswordHashConcurrency`, ...): a constant out of range
+//! does not compile, and a configured value is refused where it is parsed, with a
+//! [`SettingError`].
 //!
 //! ```
 //! # #[cfg(feature = "jwt")]
 //! # fn main() -> aster_forge_auth::Result<()> {
 //! use std::sync::Arc;
-//! use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-//!     AccountPublicId, RandomIdSource, Restriction, SessionId, SessionVersion};
+//! use aster_forge_auth::{AccountPublicId, AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner,
+//!     JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion, TokenLifetime,
+//!     TokenLifetimes};
 //! use aster_forge_utils::time::{SystemClock, TimeSource};
 //!
 //! // The process's one time source, built once at startup: the same `Arc` goes to
 //! // `aster_forge_db::clock::Clock::new` and to every type that reads time (#443).
 //! let source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 //! let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
-//! let policy = JwtPolicy::new("product", "local-web", 900, 604_800)?;
-//! let signer = JwtSigner::new(key.clone(), policy.clone(), source.clone(), Arc::new(RandomIdSource));
-//! let verifier = JwtVerifier::new(key, policy, source);
+//! let domain = JwtDomain::new("product", "local-web")?;
+//! let signer = JwtSigner::new(key.clone(), domain.clone(), source.clone(), Arc::new(RandomIdSource));
+//! let verifier = JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), source);
 //! // The account's public id, read from the product's column; never its internal id.
 //! let account = AccountPublicId::generate();
+//! // Chosen for each issuance; a product reads them from its live configuration.
+//! let lifetimes = TokenLifetimes {
+//!     access: TokenLifetime::secs::<900>(),
+//!     refresh: TokenLifetime::secs::<604_800>(),
+//! };
 //! let pair = signer.issue(account, SessionId::new("session-1")?,
-//!     SessionVersion::new(1), Restriction::None)?;
+//!     SessionVersion::new(1), Restriction::None, lifetimes)?;
 //! let verified = verifier.verify(&pair.access_token, AuthTokenType::Access)?;
 //! assert_eq!(verified.claims().sub, account);
 //! // Product persists the session before publishing pair, and checks current authorization.
@@ -62,11 +73,11 @@ mod coordinator;
 mod error;
 #[cfg(feature = "jwt")]
 mod ids;
-mod setting;
 #[cfg(feature = "jwt")]
 mod jwt;
 #[cfg(feature = "jwt")]
 mod refresh;
+mod setting;
 #[cfg(any(feature = "jwt", feature = "login-backoff"))]
 mod time;
 
@@ -76,6 +87,19 @@ pub use account::{AuthTxn, Precedes, stage, with_auth_transaction};
 #[cfg(feature = "jwt")]
 pub use coordinator::RefreshCoordinator;
 pub use error::{AuthError, Result};
+#[cfg(feature = "jwt")]
+pub use ids::{IdSource, RandomIdSource, RefreshJti, SessionId};
+#[cfg(feature = "jwt")]
+pub use jwt::{
+    AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtSigner, JwtVerifier,
+    Restriction, SessionVersion, TokenClaims, TokenLifetimes, VerifiedToken,
+};
+#[cfg(feature = "jwt")]
+pub use refresh::{
+    ClientContext, RefreshDecision, RefreshError, RefreshOutcome, RefreshPolicy, RefreshRejection,
+    RefreshRotationRequest, RefreshSession, RefreshSessionStore, RefreshStoreOutcome,
+    RefreshTokenService, classify_refresh,
+};
 pub use setting::{
     AuthSetting, Bounded, BoundedSetting, CountSetting, DurationSetting, SettingError,
     SettingProblem,
@@ -84,26 +108,13 @@ pub use setting::{
 pub use setting::{BackoffSeconds, BackoffSecondsBounds, BackoffThreshold, BackoffThresholdBounds};
 #[cfg(feature = "credentials")]
 pub use setting::{InputBytes, InputBytesBounds};
-#[cfg(feature = "password")]
-pub use setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};
 #[cfg(feature = "jwt")]
 pub use setting::{
     JwtLeeway, JwtLeewayBounds, RefreshConcurrency, RefreshConcurrencyBounds, ReuseWindow,
     ReuseWindowBounds, TokenBytes, TokenBytesBounds, TokenLifetime, TokenLifetimeBounds,
 };
-#[cfg(feature = "jwt")]
-pub use ids::{IdSource, RandomIdSource, RefreshJti, SessionId};
-#[cfg(feature = "jwt")]
-pub use jwt::{
-    AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-    Restriction, SessionVersion, TokenClaims, VerifiedToken,
-};
-#[cfg(feature = "jwt")]
-pub use refresh::{
-    ClientContext, RefreshDecision, RefreshError, RefreshOutcome, RefreshPolicy, RefreshRejection,
-    RefreshRotationRequest, RefreshSession, RefreshSessionStore, RefreshStoreOutcome,
-    RefreshTokenService, classify_refresh,
-};
+#[cfg(feature = "password")]
+pub use setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};
 
 #[cfg(feature = "migrations")]
 pub mod migrations;

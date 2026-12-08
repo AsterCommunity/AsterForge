@@ -68,12 +68,12 @@ async fn fixture(threshold: u32, concurrency: u32) -> Fixture {
         cache,
         "test:login",
         LoginBackoffPolicy::new(
-crate::BackoffThreshold::try_from(threshold).unwrap(),
-crate::BackoffSeconds::secs::<900>(),
-crate::BackoffSeconds::secs::<2>(),
-crate::BackoffSeconds::secs::<60>(),
-)
-.unwrap(),
+            crate::BackoffThreshold::try_from(threshold).unwrap(),
+            crate::BackoffSeconds::secs::<900>(),
+            crate::BackoffSeconds::secs::<2>(),
+            crate::BackoffSeconds::secs::<60>(),
+        )
+        .unwrap(),
         Arc::new(fixed(NOW)),
     );
     let hasher = PasswordHashRuntime::with_policy(

@@ -84,13 +84,10 @@ async fn every_rejection_is_the_same_opaque_outcome() {
 #[tokio::test]
 async fn input_limits_are_inclusive() {
     let fixture = fixture(16, 2).await;
-    let verifier = fixture
-        .verifier
-        .clone()
-        .with_limits(CredentialLimits::new(
-            crate::InputBytes::new::<5>(),
-            crate::InputBytes::new::<11>(),
-        ));
+    let verifier = fixture.verifier.clone().with_limits(CredentialLimits::new(
+        crate::InputBytes::new::<5>(),
+        crate::InputBytes::new::<11>(),
+    ));
     let run = |identifier: &'static str, password: &'static str| {
         let verifier = verifier.clone();
         let accounts = fixture.accounts.clone();

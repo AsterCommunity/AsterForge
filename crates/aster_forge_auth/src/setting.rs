@@ -31,7 +31,6 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 use std::str::FromStr;
-use std::time::Duration;
 
 /// A setting's range and name. Implemented only by Forge's marker types (the trait is sealed):
 /// the bounds are Forge's guarantees, not the product's.
@@ -75,7 +74,12 @@ impl<S: BoundedSetting> Bounded<S> {
 
     /// The value, for a constant `N` the compiler has checked.
     const fn constant<const N: u32>() -> Self {
-        const { assert!(S::MIN <= N && N <= S::MAX, "the value is outside the setting's range") };
+        const {
+            assert!(
+                S::MIN <= N && N <= S::MAX,
+                "the value is outside the setting's range"
+            )
+        };
         Self(N, PhantomData)
     }
 }
@@ -91,12 +95,6 @@ impl<S: DurationSetting> Bounded<S> {
     #[must_use]
     pub const fn as_secs(self) -> u32 {
         self.0
-    }
-
-    /// The value as a [`Duration`].
-    #[must_use]
-    pub fn as_duration(self) -> Duration {
-        Duration::from_secs(u64::from(self.0))
     }
 }
 
@@ -214,22 +212,17 @@ pub enum AuthSetting {
     JwtLeeway,
     /// The largest JWT issued or parsed (`TokenBytes`).
     TokenBytes,
-    /// The window in which a refresh replay counts as stale
-    /// (`ReuseWindow`).
+    /// The window in which a refresh replay counts as stale (`ReuseWindow`).
     ReuseWindow,
-    /// The refresh requests one instance serializes at once
-    /// (`RefreshConcurrency`).
+    /// The refresh requests one instance serializes at once (`RefreshConcurrency`).
     RefreshConcurrency,
-    /// The password hash jobs one instance runs at once
-    /// (`PasswordHashConcurrency`).
+    /// The password hash jobs one instance runs at once (`PasswordHashConcurrency`).
     PasswordHashConcurrency,
-    /// The failures that start a login backoff
-    /// (`BackoffThreshold`).
+    /// The failures that start a login backoff (`BackoffThreshold`).
     BackoffThreshold,
     /// A login backoff window or delay (`BackoffSeconds`).
     BackoffSeconds,
-    /// The longest identifier or password a credential check reads
-    /// (`InputBytes`).
+    /// The longest identifier or password a credential check reads (`InputBytes`).
     InputBytes,
     /// A verification link's or code's lifetime (`verification::TokenTtl`).
     VerificationTokenTtl,
@@ -320,8 +313,8 @@ impl SettingError {
 
 // The settings. Each marker is uninhabited: it only names a setting and its range.
 
-/// An access or refresh token's lifetime: 1 second to 365 days. A token issued at any time the clock can read
-/// expires at a representable time, so issuing never fails on the lifetime.
+/// An access or refresh token's lifetime: 1 second to 365 days. A token issued at any time the
+/// clock can read expires at a representable time, so issuing never fails on the lifetime.
 #[cfg(feature = "jwt")]
 #[derive(Debug)]
 pub enum TokenLifetimeBounds {}

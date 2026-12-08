@@ -1,11 +1,11 @@
 //! Executable product-port fixture for issuance, authentication, refresh, replay and shutdown.
 //! This in-memory store demonstrates atomic results, not a production persistence schema.
 use aster_forge_auth::{
-    AccountPublicId, AuthError, AuthTokenType, ClientContext, JwtKey, JwtPolicy, JwtSigner,
-    JwtVerifier, RandomIdSource, RefreshCoordinator, RefreshDecision, RefreshOutcome,
+    AccountPublicId, AuthError, AuthTokenType, ClientContext, JwtDomain, JwtKey, JwtLeeway,
+    JwtSigner, JwtVerifier, RandomIdSource, RefreshCoordinator, RefreshDecision, RefreshOutcome,
     RefreshPolicy, RefreshRejection, RefreshRotationRequest, RefreshSession, RefreshSessionStore,
     RefreshStoreOutcome, RefreshTokenService, Restriction, Result, SessionId, SessionVersion,
-    classify_refresh,
+    TokenLifetime, TokenLifetimes, classify_refresh,
 };
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_utils::time::{SystemClock, TimeSource};
@@ -79,20 +79,25 @@ impl RefreshSessionStore for Store {
 async fn main() -> std::result::Result<(), Box<dyn Error>> {
     let source: Arc<dyn TimeSource> = Arc::new(SystemClock);
     let clock = Clock::new(source.clone());
-    let policy = JwtPolicy::new("example-product", "local-web", 900, 604_800)?;
+    let domain = JwtDomain::new("example-product", "local-web")?;
+    // A product reads them from its live configuration for each issuance.
+    let lifetimes = TokenLifetimes {
+        access: TokenLifetime::secs::<900>(),
+        refresh: TokenLifetime::secs::<604_800>(),
+    };
     let key = JwtKey::hmac([42; 32])?; // Fixture only; products load independent high-entropy keys.
     let signer = JwtSigner::new(
         key.clone(),
-        policy.clone(),
+        domain.clone(),
         source.clone(),
         Arc::new(RandomIdSource),
     );
-    let verifier = JwtVerifier::new(key, policy, source);
+    let verifier = JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), source);
     // The account's public id from the product's column; never its internal id.
     let subject = AccountPublicId::generate();
     let sid = SessionId::new("session-1")?;
     let version = SessionVersion::new(1);
-    let pair = signer.issue(subject, sid.clone(), version, Restriction::None)?;
+    let pair = signer.issue(subject, sid.clone(), version, Restriction::None, lifetimes)?;
     let store = Arc::new(Store {
         state: Mutex::new((
             version,
@@ -125,13 +130,13 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
     );
     assert!(matches!(
         service
-            .refresh(&pair.refresh_token, ClientContext::default())
+            .refresh(&pair.refresh_token, ClientContext::default(), lifetimes)
             .await?,
         RefreshOutcome::Rotated(_)
     ));
     assert_eq!(
         service
-            .refresh(&pair.refresh_token, ClientContext::default())
+            .refresh(&pair.refresh_token, ClientContext::default(), lifetimes)
             .await?,
         RefreshOutcome::Rejected(RefreshRejection::ReuseDetected)
     );

@@ -8,22 +8,13 @@ use zeroize::Zeroizing;
 
 use super::error::{Result, VerificationField, VerificationFieldProblem, invalid};
 use super::policy::CodePolicy;
-use crate::BoundedSetting as _;
-use crate::setting::CodeDigitsBounds;
+use super::subject::{VerificationPurpose, VerificationSubject};
+use crate::setting::{BoundedSetting as _, CodeDigitsBounds};
 
 /// The fewest digits of a code, for reading entered codes.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the bound is 6: it fits u8"
-)]
-const MIN_CODE_DIGITS: u8 = CodeDigitsBounds::MIN as u8;
+const MIN_CODE_DIGITS: usize = CodeDigitsBounds::MIN as usize;
 /// The most digits of a code, for reading entered codes.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "the bound is 10: it fits u8"
-)]
-const MAX_CODE_DIGITS: u8 = CodeDigitsBounds::MAX as u8;
-use super::subject::{VerificationPurpose, VerificationSubject};
+const MAX_CODE_DIGITS: usize = CodeDigitsBounds::MAX as usize;
 
 /// Bytes of randomness in a link secret.
 const LINK_SECRET_BYTES: usize = 32;
@@ -154,7 +145,7 @@ impl std::fmt::Debug for CodeHashKey {
 /// A code of `policy`'s digits, uniformly random. Zeroed on drop.
 pub(super) fn generate_code(policy: CodePolicy) -> Zeroizing<String> {
     let mut rng = rand::rng();
-    let mut code = Zeroizing::new(String::with_capacity(usize::from(MAX_CODE_DIGITS)));
+    let mut code = Zeroizing::new(String::with_capacity(MAX_CODE_DIGITS));
     for _ in 0..policy.digits().get() {
         code.push(char::from(b'0' + rng.random_range(0..10_u8)));
     }
@@ -183,14 +174,13 @@ pub(super) fn fresh_code(
 /// ASCII digits. A malformed input is hashed as this fixed-size dummy instead, so it costs the
 /// same and never matches.
 pub(super) fn code_input(input: &str) -> Option<&[u8]> {
-    let digits = MIN_CODE_DIGITS..=MAX_CODE_DIGITS;
-    (u8::try_from(input.len()).is_ok_and(|length| digits.contains(&length))
+    ((MIN_CODE_DIGITS..=MAX_CODE_DIGITS).contains(&input.len())
         && input.bytes().all(|byte| byte.is_ascii_digit()))
     .then_some(input.as_bytes())
 }
 
 /// The bytes hashed for a malformed code: never a code (not digits).
-pub(super) const MALFORMED_CODE: &[u8; MAX_CODE_DIGITS as usize] = b"xxxxxxxxxx";
+pub(super) const MALFORMED_CODE: &[u8; MAX_CODE_DIGITS] = b"xxxxxxxxxx";
 
 /// The fence of one issue of a token: 128 random bits as 32 lowercase hex characters. Issuing
 /// again (superseding) gives a new one, so a token found before a re-issue is never consumed

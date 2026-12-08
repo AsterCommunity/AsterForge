@@ -29,8 +29,8 @@
 //! # use aster_forge_auth::stage::{Cooldown, Token};
 //! # use aster_forge_auth::verification::{
 //! #     CodeHashKey, CooldownDecision, CooldownKey, CooldownPeriod, CooldownStore,
-//! #     CooldownStoreError, CooldownSubject, IssueId, Lifetime, LinkSecret, VerificationPurpose,
-//! #     VerificationStoreError, VerificationSubject, VerificationTokenStore,
+//! #     CooldownStoreError, CooldownSubject, IssueId, Lifetime, LinkSecret, TokenTtl,
+//! #     VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTokenStore,
 //! # };
 //! # use aster_forge_auth::{AccountId, with_auth_transaction};
 //! # use aster_forge_crypto::MasterKey;
@@ -75,7 +75,7 @@
 //!
 //! // Startup: `ready` is what `run_product_migrations` returned with `verification::migrations()`
 //! // extended and the process's `Clock` passed (the stores read that clock); `reset_cooldown` is
-//! // a `CooldownPeriod` from the configuration (checked at load).
+//! // a `CooldownPeriod` parsed from the configuration.
 //! let tokens = VerificationTokenStore::connect_with(&ready, CodeHashKey::derive(&master_key))?;
 //! let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
 //!
@@ -94,7 +94,7 @@
 //!         return Ok(None);
 //!     }
 //!     let token = cooling.advance::<Token>();
-//!     let lifetime = Lifetime::from_secs(3600)?;
+//!     let lifetime = Lifetime::new(TokenTtl::secs::<3600>());
 //!     Ok(Some(tokens.issue_link_in(&token, &RESET, &subject, None, lifetime).await?))
 //! })
 //! .await?;
@@ -132,6 +132,9 @@ mod secret;
 pub(crate) mod store;
 mod subject;
 
+pub use crate::setting::{
+    CodeAttempts, CodeAttemptsBounds, CodeDigits, CodeDigitsBounds, TokenTtl, TokenTtlBounds,
+};
 pub use cooldown::{
     COOLDOWN_KEY_LABEL, CooldownDecision, CooldownField, CooldownKey, CooldownPeriod,
     CooldownPeriodBounds, CooldownStore, CooldownStoreError, CooldownSubject,
@@ -139,9 +142,6 @@ pub use cooldown::{
 pub use error::{VerificationField, VerificationFieldProblem, VerificationStoreError};
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
-pub use crate::setting::{
-    CodeAttempts, CodeAttemptsBounds, CodeDigits, CodeDigitsBounds, TokenTtl, TokenTtlBounds,
-};
 pub use policy::{CodePolicy, Lifetime};
 pub use secret::{
     CODE_HASH_KEY_LABEL, CodeHashKey, IssueId, LINK_SECRET_CHARS, LinkSecret,

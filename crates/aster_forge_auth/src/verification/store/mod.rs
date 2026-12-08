@@ -837,9 +837,6 @@ struct Issue<'a> {
     lifetime: Lifetime,
 }
 
-/// `min(now + secs, not_after)` as stored: the shared [`storable`] check truncates to
-/// microseconds. `now` is a stored reading, so `now + secs` (at most 30 days later) never
-/// overflows chrono.
 /// The attempts column of `policy`'s code.
 #[expect(
     clippy::cast_possible_truncation,
@@ -849,6 +846,9 @@ const fn attempts(policy: CodePolicy) -> i16 {
     policy.max_attempts().get() as i16
 }
 
+/// `min(now + ttl, not_after)` as stored: the shared [`storable`] check truncates to
+/// microseconds. `now` is a stored reading, so `now + ttl` (at most 30 days later) never
+/// overflows chrono.
 pub(super) fn expiry(now: DateTime<Utc>, lifetime: Lifetime) -> Result<DateTime<Utc>> {
     let by_ttl = now + TimeDelta::seconds(i64::from(lifetime.ttl().as_secs()));
     let expires_at = lifetime.cap().map_or(by_ttl, |cap| by_ttl.min(cap));

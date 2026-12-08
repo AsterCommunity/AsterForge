@@ -19,9 +19,9 @@ use zeroize::Zeroizing;
 
 use super::budget::{Admission, SecondFactorBudget, SecondFactorBudgetError};
 use super::recovery::{RecoveryCodeHash, RecoveryCodes};
-use crate::setting::RecoveryCodeCount;
 use super::totp::{TotpSecret, TotpStep, matching_step, parse_code, provisioning_uri};
 use crate::account::stage::Mfa;
+use crate::setting::RecoveryCodeCount;
 use crate::{AccountId, AuthTxn};
 
 pub(crate) mod entity;

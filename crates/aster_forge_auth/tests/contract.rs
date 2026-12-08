@@ -19,36 +19,40 @@ impl IdSource for TestIds {
         RefreshJti::new("refresh-jti-secret")
     }
 }
-fn policy() -> JwtDomain {
+fn domain() -> JwtDomain {
     JwtDomain::new("issuer", "local-web").unwrap()
 }
+const LIFETIMES: TokenLifetimes = TokenLifetimes {
+    access: TokenLifetime::secs::<60>(),
+    refresh: TokenLifetime::secs::<600>(),
+};
 fn signer(at: i64) -> JwtSigner {
     JwtSigner::new(
         JwtKey::hmac(KEY).unwrap(),
-        policy(),
+        domain(),
         Arc::new(fixed(at)),
         Arc::new(TestIds),
     )
 }
 fn verifier(at: i64) -> JwtVerifier {
     JwtVerifier::new(
-JwtKey::hmac(KEY).unwrap(),
-policy(),
-JwtLeeway::secs::<0>(),
-Arc::new(fixed(at)),
-)
+        JwtKey::hmac(KEY).unwrap(),
+        domain(),
+        JwtLeeway::secs::<0>(),
+        Arc::new(fixed(at)),
+    )
 }
 fn pair() -> AuthTokenPair {
     signer(NOW)
         .issue(
-"dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+            "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
                 .parse::<AccountPublicId>()
                 .unwrap(),
-SessionId::new("session-1").unwrap(),
-SessionVersion::new(7),
-Restriction::None,
-LIFETIMES,
-)
+            SessionId::new("session-1").unwrap(),
+            SessionVersion::new(7),
+            Restriction::None,
+            LIFETIMES,
+        )
         .unwrap()
 }
 fn claims() -> Value {
@@ -84,12 +88,12 @@ fn pairs_bind_the_public_id_to_one_session_and_distinct_purposes() {
         for restriction in [Restriction::None, Restriction::MustChangePassword] {
             let pair = signer(NOW)
                 .issue(
-subject,
-SessionId::new("session-1").unwrap(),
-SessionVersion::new(7),
-restriction,
-LIFETIMES,
-)
+                    subject,
+                    SessionId::new("session-1").unwrap(),
+                    SessionVersion::new(7),
+                    restriction,
+                    LIFETIMES,
+                )
                 .unwrap();
             let access = verifier(NOW)
                 .verify(&pair.access_token, AuthTokenType::Access)
@@ -251,11 +255,11 @@ fn strict_namespace_and_claim_types_prevent_cross_product_or_cross_protocol_use(
 fn key_and_algorithm_are_checked_even_for_validly_signed_tokens() {
     let token = signed(&claims());
     let wrong = JwtVerifier::new(
-JwtKey::hmac([b'z'; 64]).unwrap(),
-policy(),
-JwtLeeway::secs::<0>(),
-Arc::new(fixed(NOW)),
-);
+        JwtKey::hmac([b'z'; 64]).unwrap(),
+        domain(),
+        JwtLeeway::secs::<0>(),
+        Arc::new(fixed(NOW)),
+    );
     assert_eq!(
         wrong.verify(&token, AuthTokenType::Refresh),
         Err(AuthError::InvalidToken)
@@ -269,11 +273,11 @@ Arc::new(fixed(NOW)),
         let payload = URL_SAFE_NO_PAD.encode(claims().to_string());
         let token = sign_input(&format!("{header}.{payload}"), algorithm);
         let validator = JwtVerifier::new(
-JwtKey::hmac(KEY).unwrap(),
-policy().with_algorithm(algorithm),
-JwtLeeway::secs::<0>(),
-Arc::new(fixed(NOW)),
-);
+            JwtKey::hmac(KEY).unwrap(),
+            domain().with_algorithm(algorithm),
+            JwtLeeway::secs::<0>(),
+            Arc::new(fixed(NOW)),
+        );
         assert!(validator.verify(&token, AuthTokenType::Refresh).is_ok());
         if algorithm != JwtAlgorithm::Hs256 {
             assert_eq!(
@@ -308,21 +312,21 @@ fn exclusive_expiry_inclusive_not_before_and_future_issuance_boundaries() {
         Err(AuthError::Expired)
     );
     let skew = JwtVerifier::new(
-JwtKey::hmac(KEY).unwrap(),
-policy(),
-JwtLeeway::secs::<5>(),
-Arc::new(fixed(NOW + 64)),
-);
+        JwtKey::hmac(KEY).unwrap(),
+        domain(),
+        JwtLeeway::secs::<5>(),
+        Arc::new(fixed(NOW + 64)),
+    );
     assert!(
         skew.verify(&pair.access_token, AuthTokenType::Access)
             .is_ok()
     );
     let skew_end = JwtVerifier::new(
-JwtKey::hmac(KEY).unwrap(),
-policy(),
-JwtLeeway::secs::<5>(),
-Arc::new(fixed(NOW + 65)),
-);
+        JwtKey::hmac(KEY).unwrap(),
+        domain(),
+        JwtLeeway::secs::<5>(),
+        Arc::new(fixed(NOW + 65)),
+    );
     assert_eq!(
         skew_end.verify(&pair.access_token, AuthTokenType::Access),
         Err(AuthError::Expired)
@@ -355,14 +359,14 @@ fn negative_inconsistent_and_overflowing_times_fail_without_panics() {
     }
     assert_eq!(
         signer(-1).issue(
-"dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+            "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
                 .parse::<AccountPublicId>()
                 .unwrap(),
-SessionId::new("s").unwrap(),
-SessionVersion::new(1),
-Restriction::None,
-LIFETIMES,
-),
+            SessionId::new("s").unwrap(),
+            SessionVersion::new(1),
+            Restriction::None,
+            LIFETIMES,
+        ),
         Err(AuthError::InvalidPolicy)
     );
     // The latest reading a clock can return still issues: whole seconds of chrono's range are
@@ -370,19 +374,19 @@ LIFETIMES,
     let latest = chrono::DateTime::<chrono::Utc>::MAX_UTC;
     let issued = JwtSigner::new(
         JwtKey::hmac(KEY).unwrap(),
-        policy(),
+        domain(),
         Arc::new(ManualClock::new(latest)),
         Arc::new(TestIds),
     )
     .issue(
-"dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+        "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
             .parse::<AccountPublicId>()
             .unwrap(),
-SessionId::new("s").unwrap(),
-SessionVersion::new(1),
-Restriction::None,
-LIFETIMES,
-)
+        SessionId::new("s").unwrap(),
+        SessionVersion::new(1),
+        Restriction::None,
+        LIFETIMES,
+    )
     .unwrap();
     assert_eq!(issued.refresh_expires_at, latest.timestamp() + 600);
     let mut value = claims();
@@ -391,11 +395,11 @@ LIFETIMES,
     value["iat"] = json!(latest.timestamp() - 100);
     value["exp"] = json!(i64::MAX);
     let edge = JwtVerifier::new(
-JwtKey::hmac(KEY).unwrap(),
-policy(),
-JwtLeeway::secs::<10>(),
-Arc::new(ManualClock::new(latest)),
-);
+        JwtKey::hmac(KEY).unwrap(),
+        domain(),
+        JwtLeeway::secs::<10>(),
+        Arc::new(ManualClock::new(latest)),
+    );
     assert!(edge.verify(&signed(&value), AuthTokenType::Refresh).is_ok());
 }
 
@@ -415,29 +419,109 @@ fn malformed_and_oversized_tokens_fail_before_unbounded_parsing() {
         verifier(NOW).verify(&"x".repeat(16385), AuthTokenType::Access),
         Err(AuthError::TokenTooLarge)
     );
-    let pair = pair();
-    let boundary = pair.refresh_token.len();
-    let exact = JwtVerifier::new(
-JwtKey::hmac(KEY).unwrap(),
-policy().with_max_token_bytes(TokenBytes::try_from(u32::try_from(boundary).unwrap()).unwrap()),
-JwtLeeway::secs::<0>(),
-Arc::new(fixed(NOW)),
-);
-    assert!(
-        exact
-            .verify(&pair.refresh_token, AuthTokenType::Refresh)
-            .is_ok()
-    );
-    let too_small = JwtVerifier::new(
-JwtKey::hmac(KEY).unwrap(),
-policy().with_max_token_bytes(TokenBytes::try_from(u32::try_from(boundary - 1).unwrap()).unwrap()),
-JwtLeeway::secs::<0>(),
-Arc::new(fixed(NOW)),
-);
+    let token = signed(&long_claims());
+    for (limit, expected) in [
+        (token.len() - 1, Err(AuthError::TokenTooLarge)),
+        (token.len(), Ok(())),
+        (token.len() + 1, Ok(())),
+    ] {
+        assert_eq!(
+            verifier_with_budget(limit)
+                .verify(&token, AuthTokenType::Refresh)
+                .map(drop),
+            expected,
+            "{limit}"
+        );
+    }
+}
+
+/// Claims whose signed token is a little over 1 KiB, the smallest size budget.
+fn long_claims() -> Value {
+    let mut value = claims();
+    value["sid"] = json!("s".repeat(256));
+    value["jti"] = json!("j".repeat(256));
+    value["session_version"] = json!(u64::MAX);
+    value
+}
+
+fn verifier_with_budget(bytes: usize) -> JwtVerifier {
+    let budget = TokenBytes::try_from(u32::try_from(bytes).unwrap()).unwrap();
+    JwtVerifier::new(
+        JwtKey::hmac(KEY).unwrap(),
+        domain().with_max_token_bytes(budget),
+        JwtLeeway::secs::<0>(),
+        Arc::new(fixed(NOW)),
+    )
+}
+
+/// The size budget applies to both tokens of an issued pair; a pair at the budget is issued.
+#[test]
+fn a_pair_over_the_size_budget_is_not_issued() {
+    let long = JwtDomain::new("i".repeat(256), "a".repeat(256)).unwrap();
+    let issue = |domain: JwtDomain| {
+        JwtSigner::new(
+            JwtKey::hmac(KEY).unwrap(),
+            domain,
+            Arc::new(fixed(NOW)),
+            Arc::new(TestIds),
+        )
+        .issue(
+            "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+                .parse::<AccountPublicId>()
+                .unwrap(),
+            SessionId::new("s".repeat(256)).unwrap(),
+            SessionVersion::new(7),
+            Restriction::None,
+            LIFETIMES,
+        )
+    };
+    let pair = issue(long.clone()).unwrap();
+    // The refresh token is the longer one: it carries the refresh identity.
+    assert!(pair.refresh_token.len() > pair.access_token.len());
+    let budget = |bytes: usize| TokenBytes::try_from(u32::try_from(bytes).unwrap()).unwrap();
+    let exact = budget(pair.refresh_token.len());
     assert_eq!(
-        too_small.verify(&pair.refresh_token, AuthTokenType::Refresh),
+        issue(long.clone().with_max_token_bytes(exact)),
+        Ok(pair.clone())
+    );
+    let one_less = budget(pair.refresh_token.len() - 1);
+    assert_eq!(
+        issue(long.with_max_token_bytes(one_less)),
         Err(AuthError::TokenTooLarge)
     );
+}
+
+/// Each issuance takes its own lifetimes: one signer serves live configuration.
+#[test]
+fn lifetimes_are_chosen_per_issuance() {
+    let signer = signer(NOW);
+    for (access, refresh) in [(1, 31_536_000), (900, 604_800), (31_536_000, 1)] {
+        let lifetime = |secs: u32| TokenLifetime::try_from(secs).unwrap();
+        let pair = signer
+            .issue(
+                "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+                    .parse::<AccountPublicId>()
+                    .unwrap(),
+                SessionId::new("s").unwrap(),
+                SessionVersion::new(1),
+                Restriction::None,
+                TokenLifetimes {
+                    access: lifetime(access),
+                    refresh: lifetime(refresh),
+                },
+            )
+            .unwrap();
+        assert_eq!(pair.access_expires_at, NOW + i64::from(access));
+        assert_eq!(pair.refresh_expires_at, NOW + i64::from(refresh));
+        let verifier = verifier(NOW);
+        for (token, kind, secs) in [
+            (&pair.access_token, AuthTokenType::Access, access),
+            (&pair.refresh_token, AuthTokenType::Refresh, refresh),
+        ] {
+            let verified = verifier.verify(token, kind).unwrap();
+            assert_eq!(verified.claims().exp, NOW + i64::from(secs));
+        }
+    }
 }
 
 #[test]
@@ -569,38 +653,27 @@ fn the_header_is_exactly_the_one_forge_issues() {
 
     let token = signed(&claims());
     assert!(verifier(NOW).verify(&token, AuthTokenType::Refresh).is_ok());
-    for limit in [token.len() - 1, token.len(), token.len() + 1] {
-        let verifier = JwtVerifier::new(
-JwtKey::hmac(KEY).unwrap(),
-policy().with_max_token_bytes(TokenBytes::try_from(u32::try_from(limit).unwrap()).unwrap()),
-JwtLeeway::secs::<0>(),
-Arc::new(fixed(NOW)),
-);
-        let result = verifier.verify(&token, AuthTokenType::Refresh);
-        if limit < token.len() {
-            assert_eq!(result, Err(AuthError::TokenTooLarge));
-        } else {
-            assert!(result.is_ok());
-        }
-    }
 }
 
 #[test]
-fn policy_key_budget_and_version_limits_are_checked() {
+fn domain_key_and_version_limits_are_checked() {
     assert!(JwtDomain::new("", "web").is_err());
     assert!(JwtDomain::new("issuer", " ").is_err());
-    assert!(JwtDomain::new("issuer", "web").is_err());
-    assert!(JwtDomain::new("issuer", "web").is_err());
-    assert!(policy().with_leeway(u64::MAX).is_err());
-    assert!(policy().with_max_token_bytes(0).is_err());
+    assert!(JwtDomain::new("i".repeat(257), "web").is_err());
+    assert!(JwtDomain::new("issuer", "we\nb").is_err());
+    assert_eq!(
+        domain().max_token_bytes(),
+        JwtDomain::DEFAULT_MAX_TOKEN_BYTES
+    );
+    assert_eq!(domain().algorithm(), JwtAlgorithm::Hs256);
     assert_eq!(JwtKey::hmac([0; 31]).unwrap_err(), AuthError::KeyTooShort);
     assert!(JwtKey::hmac([0; 32]).is_ok());
     let short = JwtVerifier::new(
-JwtKey::hmac([0; 32]).unwrap(),
-policy().with_algorithm(JwtAlgorithm::Hs512),
-JwtLeeway::secs::<0>(),
-Arc::new(fixed(NOW)),
-);
+        JwtKey::hmac([0; 32]).unwrap(),
+        domain().with_algorithm(JwtAlgorithm::Hs512),
+        JwtLeeway::secs::<0>(),
+        Arc::new(fixed(NOW)),
+    );
     assert_eq!(
         short.verify(&signed(&claims()), AuthTokenType::Refresh),
         Err(AuthError::KeyTooShort)
@@ -625,20 +698,20 @@ fn access_cannot_carry_a_refresh_identity_and_generation_failures_do_not_leak_pa
     );
     let failed = JwtSigner::new(
         JwtKey::hmac(KEY).unwrap(),
-        policy(),
+        domain(),
         Arc::new(fixed(NOW)),
         Arc::new(FailedIds),
     );
     assert_eq!(
         failed.issue(
-"dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
+            "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
                 .parse::<AccountPublicId>()
                 .unwrap(),
-SessionId::new("s").unwrap(),
-SessionVersion::new(7),
-Restriction::None,
-LIFETIMES,
-),
+            SessionId::new("s").unwrap(),
+            SessionVersion::new(7),
+            Restriction::None,
+            LIFETIMES,
+        ),
         Err(AuthError::Encoding)
     );
 }

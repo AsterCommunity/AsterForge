@@ -240,15 +240,16 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
             cache,
             "test:login",
             LoginBackoffPolicy::new(
-crate::BackoffThreshold::new::<3>(),
-crate::BackoffSeconds::secs::<900>(),
-crate::BackoffSeconds::secs::<2>(),
-crate::BackoffSeconds::secs::<60>(),
-)
-.unwrap(),
+                crate::BackoffThreshold::new::<3>(),
+                crate::BackoffSeconds::secs::<900>(),
+                crate::BackoffSeconds::secs::<2>(),
+                crate::BackoffSeconds::secs::<60>(),
+            )
+            .unwrap(),
             Arc::new(fixed(NOW)),
         );
-        let hasher = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
+        let hasher =
+            PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
         let mut fixture = fixture(3, 1).await;
         fixture.verifier = CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)
             .await
@@ -295,7 +296,10 @@ crate::BackoffSeconds::secs::<60>(),
 async fn the_dummy_hash_follows_the_runtime_policy() {
     for memory_kib in [8, 16] {
         let verifier = CredentialVerifier::new(
-            PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(memory_kib)),
+            PasswordHashRuntime::with_policy(
+                PasswordHashConcurrency::new::<1>(),
+                policy(memory_kib),
+            ),
             LoginBackoff::disabled(),
             UsernamePolicy::ASCII_4_TO_16,
         )

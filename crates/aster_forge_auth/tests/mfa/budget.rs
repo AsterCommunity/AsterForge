@@ -10,8 +10,9 @@ pub(super) async fn an_exhausted_budget_never_touches_the_store(backend: Backend
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let secret = enrol(&db, &store, ALICE, &clock).await;
-    let codes =
-        in_txn!(&db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 2)).expect("codes");
+    let codes = in_txn!(&db, ALICE, |auth| store
+        .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<2>()))
+    .expect("codes");
     let recovery = codes.codes()[0].to_owned();
 
     // The budget's own clock, so refilling it does not move the TOTP window.
@@ -222,12 +223,14 @@ pub(super) async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backen
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
     let secret = enrol(&db, &store, ALICE, &clock).await;
-    let codes =
-        in_txn!(&db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 3)).expect("codes");
+    let codes = in_txn!(&db, ALICE, |auth| store
+        .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<3>()))
+    .expect("codes");
 
     inject_fault(&db, Fault::CodeInsertAfterOldCodesDeleted).await;
-    let error = in_txn!(&db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 3))
-        .expect_err("the insert fails after the delete");
+    let error = in_txn!(&db, ALICE, |auth| store
+        .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<3>()))
+    .expect_err("the insert fails after the delete");
     assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
     assert_eq!(
         use_code(&db, &store, ALICE, &budget, codes.codes()[0]).await,

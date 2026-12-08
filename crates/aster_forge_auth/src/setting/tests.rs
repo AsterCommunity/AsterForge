@@ -134,7 +134,10 @@ const DAY: u32 = 24 * 60 * 60;
 #[test]
 fn jwt_settings_have_their_documented_ranges() {
     use AuthSetting as A;
-    assert_eq!(range::<TokenLifetimeBounds>(), (1, 365 * DAY, A::TokenLifetime));
+    assert_eq!(
+        range::<TokenLifetimeBounds>(),
+        (1, 365 * DAY, A::TokenLifetime)
+    );
     assert_eq!(range::<JwtLeewayBounds>(), (0, 300, A::JwtLeeway));
     assert_eq!(range::<TokenBytesBounds>(), (1024, 65_536, A::TokenBytes));
     assert_eq!(range::<ReuseWindowBounds>(), (1, 300, A::ReuseWindow));
@@ -179,7 +182,10 @@ fn credential_settings_have_their_documented_ranges() {
 #[test]
 fn verification_settings_have_their_documented_ranges() {
     use AuthSetting as A;
-    assert_eq!(range::<TokenTtlBounds>(), (1, 30 * DAY, A::VerificationTokenTtl));
+    assert_eq!(
+        range::<TokenTtlBounds>(),
+        (1, 30 * DAY, A::VerificationTokenTtl)
+    );
     assert_eq!(range::<CooldownPeriodBounds>(), (1, DAY, A::CooldownPeriod));
     assert_eq!(range::<CodeDigitsBounds>(), (6, 10, A::CodeDigits));
     assert_eq!(range::<CodeAttemptsBounds>(), (1, 20, A::CodeAttempts));
@@ -205,12 +211,4 @@ fn the_longest_token_lifetime_never_overflows_an_expiry() {
             .checked_add(i64::from(TokenLifetimeBounds::MAX))
             .is_some()
     );
-}
-
-#[cfg(feature = "jwt")]
-#[test]
-fn durations_read_as_seconds_and_as_a_duration() {
-    let lifetime = TokenLifetime::secs::<900>();
-    assert_eq!(lifetime.as_secs(), 900);
-    assert_eq!(lifetime.as_duration(), Duration::from_secs(900));
 }

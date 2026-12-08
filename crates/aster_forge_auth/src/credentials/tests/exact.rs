@@ -53,15 +53,18 @@ async fn surfaces(threshold: u32, cache: Arc<dyn CacheBackend>, hasher_policy: u
         cache,
         "test:login",
         LoginBackoffPolicy::new(
-crate::BackoffThreshold::try_from(threshold).unwrap(),
-crate::BackoffSeconds::secs::<900>(),
-crate::BackoffSeconds::secs::<2>(),
-crate::BackoffSeconds::secs::<60>(),
-)
-.unwrap(),
+            crate::BackoffThreshold::try_from(threshold).unwrap(),
+            crate::BackoffSeconds::secs::<900>(),
+            crate::BackoffSeconds::secs::<2>(),
+            crate::BackoffSeconds::secs::<60>(),
+        )
+        .unwrap(),
         Arc::new(fixed(NOW)),
     );
-    let hasher = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(hasher_policy));
+    let hasher = PasswordHashRuntime::with_policy(
+        PasswordHashConcurrency::new::<1>(),
+        policy(hasher_policy),
+    );
     let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
     let exact = |namespace| {
         CredentialVerifier::new(

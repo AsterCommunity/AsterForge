@@ -29,9 +29,9 @@ mod key;
 #[cfg(feature = "test-support")]
 mod test_support;
 
+pub use crate::setting::{CooldownPeriod, CooldownPeriodBounds};
 pub use error::{CooldownField, CooldownStoreError};
 pub use key::{COOLDOWN_KEY_LABEL, CooldownKey};
-pub use crate::setting::{CooldownPeriod, CooldownPeriodBounds};
 
 use entity as cooldown;
 use error::{Result, invalid};

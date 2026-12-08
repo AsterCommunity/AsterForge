@@ -1,7 +1,9 @@
 use aster_forge_validation::login::LoginIdentifier;
 
 use super::*;
-use crate::{AuthSetting, BackoffSecondsBounds, BackoffThresholdBounds, BoundedSetting, SettingError};
+use crate::{
+    AuthSetting, BackoffSecondsBounds, BackoffThresholdBounds, BoundedSetting, SettingError,
+};
 
 fn ip(value: &str) -> IpAddr {
     value.parse().unwrap()
@@ -148,7 +150,13 @@ fn policy_validation_rejects_and_accepts_every_edge() {
         (3, 900, 2, max + 1, Refusal::Setting(Seconds)),
         (3, 900, 2, u32::MAX, Refusal::Setting(Seconds)),
         (3, 900, 10, 9, Refusal::Policy),
-        (3, 900, 1, (1 << MAX_LOGIN_BACKOFF_DOUBLINGS) + 1, Refusal::Policy),
+        (
+            3,
+            900,
+            1,
+            (1 << MAX_LOGIN_BACKOFF_DOUBLINGS) + 1,
+            Refusal::Policy,
+        ),
         (1, max, 1, max, Refusal::Policy),
     ] {
         assert_eq!(

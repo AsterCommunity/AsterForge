@@ -4,10 +4,7 @@
 
 use super::recovery::{RecoveryCodeHash, RecoveryCodes, normalize};
 use super::totp::{TotpSecret, matching_step, parse_code, parse_code_chars, provisioning_uri};
-use super::{
-    MAX_TOTP_LABEL_BYTES, MAX_TOTP_SECRET_BYTES, RECOVERY_CODE_CHARS,
-    TOTP_STEP_SECONDS,
-};
+use super::{MAX_TOTP_LABEL_BYTES, MAX_TOTP_SECRET_BYTES, RECOVERY_CODE_CHARS, TOTP_STEP_SECONDS};
 
 const RFC_SECRET: &[u8] = b"12345678901234567890";
 

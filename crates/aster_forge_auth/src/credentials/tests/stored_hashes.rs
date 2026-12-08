@@ -214,12 +214,12 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
             cache,
             "test:login",
             LoginBackoffPolicy::new(
-crate::BackoffThreshold::new::<3>(),
-crate::BackoffSeconds::secs::<900>(),
-crate::BackoffSeconds::secs::<2>(),
-crate::BackoffSeconds::secs::<60>(),
-)
-.unwrap(),
+                crate::BackoffThreshold::new::<3>(),
+                crate::BackoffSeconds::secs::<900>(),
+                crate::BackoffSeconds::secs::<2>(),
+                crate::BackoffSeconds::secs::<60>(),
+            )
+            .unwrap(),
             Arc::new(clock.clone()),
         ),
         UsernamePolicy::ASCII_4_TO_16,
@@ -305,12 +305,12 @@ async fn an_unparsable_identifier_touches_no_bucket() {
             cache,
             "test:login",
             LoginBackoffPolicy::new(
-crate::BackoffThreshold::new::<1>(),
-crate::BackoffSeconds::secs::<900>(),
-crate::BackoffSeconds::secs::<2>(),
-crate::BackoffSeconds::secs::<60>(),
-)
-.unwrap(),
+                crate::BackoffThreshold::new::<1>(),
+                crate::BackoffSeconds::secs::<900>(),
+                crate::BackoffSeconds::secs::<2>(),
+                crate::BackoffSeconds::secs::<60>(),
+            )
+            .unwrap(),
             Arc::new(fixed(NOW)),
         ),
         UsernamePolicy::ASCII_4_TO_16,
