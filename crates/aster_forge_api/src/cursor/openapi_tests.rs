@@ -25,8 +25,10 @@ impl ApiResponseCode for Code {
     }
 }
 
+// Products register their item types; the cursor needs no registration.
 #[derive(OpenApi)]
 #[openapi(components(schemas(
+    Item,
     ApiResponse<CursorPage<Item, String>, Code>,
     ApiResponse<CursorPage<Item, IdCursor>, Code>,
     CursorPage<Item, String>,
