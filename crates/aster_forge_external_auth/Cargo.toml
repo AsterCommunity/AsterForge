@@ -56,6 +56,44 @@ services = ["postgres", "mysql"]
 tests = ["lib"]
 checks = ["test"]
 
+# Each provider feature alone, as a product with one sign-in method builds it. The implicit
+# `feature-builds` set only checks these builds, and `cargo check` does not fail on warnings.
+[[package.metadata.aster-forge.test]]
+name = "oidc-only"
+no-default-features = true
+features = ["oidc"]
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "oauth2-only"
+no-default-features = true
+features = ["oauth2"]
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "github-only"
+no-default-features = true
+features = ["github"]
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "google-only"
+no-default-features = true
+features = ["google"]
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "microsoft-only"
+no-default-features = true
+features = ["microsoft"]
+checks = ["clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "qq-only"
+no-default-features = true
+features = ["qq"]
+checks = ["clippy"]
+
 # Both HTTP TLS backends compiled in: fallback clients are a configuration error and injected
 # clients are used as given (#166).
 [package.metadata.docs.rs]
