@@ -330,15 +330,12 @@ async fn failure(check: impl Future<Output = ()> + Send + 'static) -> String {
     }
 }
 
-/// The schema check compares the key in both directions, and its name.
+/// The schema check compares the key in both directions. `SQLite` stores no name for it; the
+/// `foreign-key-action` schema case compares names on the other backends.
 #[tokio::test]
 async fn a_missing_undeclared_or_different_key_is_a_difference() {
-    const OTHER_KEY: ForgeForeignKey = ForgeForeignKey::new(
-        "fk_aster_forge_req_children_other",
-        "parent_id",
-        PARENTS,
-        "id",
-    );
+    const OTHER_KEY: ForgeForeignKey =
+        ForgeForeignKey::new("fk_aster_forge_req_children_id", "id", PARENTS, "id");
     for (entry, declared, matches) in [
         (CREATE_CHILDREN, Some(PARENT_KEY), true),
         (CREATE_CHILDREN, None, false),
