@@ -269,7 +269,7 @@ fn gated(
     fail: bool,
 ) -> (Writer, Arc<Mutex<Vec<Vec<usize>>>>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let writes = seen.clone();
+    let attempts = seen.clone();
     let writer = Writer::new(
         config(capacity, batch),
         OverflowPolicy::DirectWrite,
@@ -277,8 +277,8 @@ fn gated(
         None,
         move |records| {
             let gate = gate.clone();
-            let first = !writes.lock().unwrap().contains(&records);
-            writes.lock().unwrap().push(records.clone());
+            let first = !attempts.lock().unwrap().contains(&records);
+            attempts.lock().unwrap().push(records.clone());
             async move {
                 if records == [slow] && first {
                     gate.acquire().await.unwrap().forget();

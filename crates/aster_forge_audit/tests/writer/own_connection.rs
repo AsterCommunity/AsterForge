@@ -507,7 +507,7 @@ async fn a_locked_table_holds_no_request(db: &DatabaseConnection, url: &str) {
         Err(AuditRecordError::Full)
     ));
     assert!(
-        started.elapsed() - waited < Duration::from_secs(1),
+        started.elapsed().saturating_sub(waited) < Duration::from_secs(1),
         "Full at once"
     );
     holder.execute_unprepared_sql(unlock, None).await.unwrap();
