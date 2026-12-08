@@ -48,8 +48,12 @@ pub struct DavPartialPutPlan {
 /// Product write operation selected from the declared PUT compatibility capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DavPutWritePlan {
-    /// Replace the complete representation using ordinary PUT semantics.
-    Replace,
+    /// Replace the complete representation using ordinary PUT semantics, with
+    /// [`DavWriteSystem::open_write`](crate::DavWriteSystem::open_write).
+    Replace {
+        /// Whether the write may create the target, replace it, or both.
+        mode: DavWriteMode,
+    },
     /// Replace one byte range relative to the current selected representation.
     Partial(DavPartialPutPlan),
     /// Execute the explicitly enabled private header contract in the product adapter.
@@ -64,8 +68,6 @@ pub enum DavPutWritePlan {
 pub struct DavPutPlan {
     /// Whether the target had a stored representation before this request.
     pub resource_existed: bool,
-    /// Whether the backend may create the target, replace it, or both.
-    pub mode: DavWriteMode,
     /// Content-Length declared by the request, used only as a size hint.
     pub content_length_hint: Option<u64>,
     /// Write operation the product adapter must execute.
@@ -152,22 +154,12 @@ pub fn plan_put_request(
     }
     let content_length_hint = match &write {
         DavPutWritePlan::Partial(partial) => Some(partial.length),
-        DavPutWritePlan::Replace | DavPutWritePlan::PrivateUpdateRange { .. } => {
+        DavPutWritePlan::Replace { .. } | DavPutWritePlan::PrivateUpdateRange { .. } => {
             content_length_hint(headers)
         }
     };
-    // A request with both `If-Match: *` and `If-None-Match: *` failed its conditions above.
-    let mode =
-        if matches!(write, DavPutWritePlan::Partial(_)) || header_equals(headers, IF_MATCH, "*") {
-            DavWriteMode::ReplaceOnly
-        } else if header_equals(headers, IF_NONE_MATCH, "*") {
-            DavWriteMode::CreateOnly
-        } else {
-            DavWriteMode::CreateOrReplace
-        };
     Ok(DavPutPlan {
         resource_existed: resource.exists,
-        mode,
         content_length_hint,
         write,
     })
@@ -223,7 +215,26 @@ fn plan_put_write(
     if has_private_range {
         return plan_private_update_range(snapshot, headers);
     }
-    Ok((DavPutWritePlan::Replace, DavWritePrecondition::Optional))
+    Ok((
+        DavPutWritePlan::Replace {
+            mode: replace_mode(headers),
+        },
+        DavWritePrecondition::Optional,
+    ))
+}
+
+/// RFC 9110 §13.1.1 and §13.1.2: an `If-Match` of any form holds only for an existing
+/// representation, and `If-None-Match: *` only for a missing one. Both were evaluated already, but
+/// the target can appear or disappear before the backend opens the write, so the backend checks
+/// again. A request with both failed its conditions before this.
+fn replace_mode(headers: &HeaderMap) -> DavWriteMode {
+    if headers.contains_key(IF_MATCH) {
+        DavWriteMode::ReplaceOnly
+    } else if header_equals(headers, IF_NONE_MATCH, "*") {
+        DavWriteMode::CreateOnly
+    } else {
+        DavWriteMode::CreateOrReplace
+    }
 }
 
 fn plan_partial_put(

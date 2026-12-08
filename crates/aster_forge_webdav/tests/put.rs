@@ -84,9 +84,13 @@ fn ordinary_put_selects_replace_create_modes_and_expected_length_precedence() {
     let plan =
         plan_put_request(&snapshot, &headers, DavPutResourceState::Missing).expect("PUT plan");
     assert!(!plan.resource_existed);
-    assert_eq!(plan.mode, DavWriteMode::CreateOnly);
     assert_eq!(plan.content_length_hint, Some(8));
-    assert_eq!(plan.write, DavPutWritePlan::Replace);
+    assert_eq!(
+        plan.write,
+        DavPutWritePlan::Replace {
+            mode: DavWriteMode::CreateOnly
+        }
+    );
 
     headers.insert(
         "X-Expected-Entity-Length",
@@ -131,35 +135,70 @@ fn put_requires_the_method_and_rejects_undeclared_partial_write_headers() {
     }
 }
 
-/// RFC 9110 §13.1.1 and §13.1.2: `If-Match: *` and `If-None-Match: *` decide whether the backend
+/// RFC 9110 §13.1.1 and §13.1.2: `If-Match` and `If-None-Match: *` decide whether the backend
 /// may create the target, replace it, or both. It decides again when it opens the write.
+///
+/// `If-Match: "v1"` holds only while v1 exists. If a DELETE commits between this plan and the
+/// write, a `CreateOrReplace` write would create the file again, against the client's condition
+/// and over the other client's delete. `ReplaceOnly` makes the backend fail with `NotFound`.
 #[test]
-fn rfc9110_13_1_put_selects_the_write_mode_from_the_star_conditions() {
+fn rfc9110_13_1_put_selects_the_write_mode_from_its_conditions() {
     let snapshot = ordinary_put_snapshot();
-    for (header, state, expected) in [
-        (None, existing(Some("v1")), DavWriteMode::CreateOrReplace),
+    for (header, value, state, expected) in [
         (
             None,
+            "",
+            existing(Some("v1")),
+            DavWriteMode::CreateOrReplace,
+        ),
+        (
+            None,
+            "",
             DavPutResourceState::Missing,
             DavWriteMode::CreateOrReplace,
         ),
         (
             Some(IF_MATCH),
+            "*",
+            existing(Some("v1")),
+            DavWriteMode::ReplaceOnly,
+        ),
+        (
+            Some(IF_MATCH),
+            "\"v1\"",
+            existing(Some("v1")),
+            DavWriteMode::ReplaceOnly,
+        ),
+        (
+            Some(IF_MATCH),
+            "\"v0\", \"v1\"",
             existing(Some("v1")),
             DavWriteMode::ReplaceOnly,
         ),
         (
             Some(IF_NONE_MATCH),
+            "*",
             DavPutResourceState::Missing,
             DavWriteMode::CreateOnly,
+        ),
+        // An entity tag in `If-None-Match` does not exclude an existing target.
+        (
+            Some(IF_NONE_MATCH),
+            "\"v0\"",
+            existing(Some("v1")),
+            DavWriteMode::CreateOrReplace,
         ),
     ] {
         let mut headers = HeaderMap::new();
         if let Some(header) = &header {
-            headers.insert(header, HeaderValue::from_static("*"));
+            headers.insert(header, HeaderValue::from_static(value));
         }
         let plan = plan_put_request(&snapshot, &headers, state).expect("PUT plan");
-        assert_eq!(plan.mode, expected, "{header:?}");
+        assert_eq!(
+            plan.write,
+            DavPutWritePlan::Replace { mode: expected },
+            "{header:?}: {value}"
+        );
     }
 }
 
@@ -177,8 +216,6 @@ fn partial_put_parses_exact_inclusive_ranges_without_allocating_a_body() {
             plan_put_request(&snapshot, &headers, existing(Some("v1"))).expect("valid partial PUT");
         assert_eq!(plan.content_length_hint, Some(length));
         assert!(plan.resource_existed);
-        // A partial write changes the existing representation and never creates one.
-        assert_eq!(plan.mode, DavWriteMode::ReplaceOnly);
         assert!(matches!(
             plan.write,
             DavPutWritePlan::Partial(partial)

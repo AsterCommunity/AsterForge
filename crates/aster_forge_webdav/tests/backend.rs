@@ -31,7 +31,6 @@ fn filesystem_errors_map_exhaustively_to_protocol_backend_categories() {
 
 fn write_options() -> DavWriteOptions {
     DavWriteOptions {
-        mode: DavWriteMode::ReplaceOnly,
         expected_length: None,
         checksum: None,
         credentials: DavMutationCredentials::without_tokens(DavPrincipal::Anonymous),
@@ -40,7 +39,7 @@ fn write_options() -> DavWriteOptions {
 
 #[derive(Clone, Default)]
 struct RecordingWriteSystem {
-    opened: Arc<Mutex<Vec<DavWriteOptions>>>,
+    opened: Arc<Mutex<Vec<(DavWriteMode, DavWriteOptions)>>>,
     writes: Arc<Mutex<Vec<(u64, Bytes)>>>,
 }
 
@@ -78,12 +77,13 @@ impl DavWriteSystem for RecordingWriteSystem {
     fn open_write<'a>(
         &'a self,
         _path: &'a aster_forge_webdav::DavPath,
+        mode: DavWriteMode,
         options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> {
         self.opened
             .lock()
             .expect("open log should not be poisoned")
-            .push(options);
+            .push((mode, options));
         let writes = Arc::clone(&self.writes);
         std::future::ready(Ok(RecordingWriteHandle {
             writes,
@@ -172,8 +172,8 @@ fn sequential_and_random_write_ports_have_distinct_operations() {
         let mut writer = sequential
             .open_write(
                 &path,
+                DavWriteMode::CreateOrReplace,
                 DavWriteOptions {
-                    mode: DavWriteMode::CreateOrReplace,
                     expected_length: Some(3),
                     ..write_options()
                 },
@@ -187,7 +187,7 @@ fn sequential_and_random_write_ports_have_distinct_operations() {
         writer.finish().await.expect("finish should commit");
         assert_eq!(sequential.writes.lock().expect("writes").len(), 1);
         sequential
-            .open_write(&path, write_options())
+            .open_write(&path, DavWriteMode::ReplaceOnly, write_options())
             .await
             .expect("second writer should open")
             .abort()

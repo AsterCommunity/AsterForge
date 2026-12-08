@@ -235,32 +235,30 @@ pub trait DavIfStateResolver: Send + Sync {
     -> Result<DavIfResourceState, DavBackendError>;
 }
 
-/// Whether a write may create its target, replace it, or both (RFC 9110 §9.3.4, §13.1.1,
-/// §13.1.2).
+/// Whether a complete write may create its target, replace it, or both (RFC 9110 §9.3.4,
+/// §13.1.1, §13.1.2).
 ///
 /// The backend decides it atomically when it opens the write, because the target can appear or
 /// disappear after the conditional headers were evaluated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DavWriteMode {
-    /// A PUT without `If-Match: *` or `If-None-Match: *`: create the target, or replace it.
+    /// A PUT without `If-Match` or `If-None-Match: *`: create the target, or replace it.
     CreateOrReplace,
     /// `If-None-Match: *`: create the target, and fail with
     /// [`DavBackendErrorKind::AlreadyExists`] if it exists.
     CreateOnly,
-    /// `If-Match: *`, and every partial write: change the existing target, and fail with
+    /// `If-Match`, with `*` or entity tags: replace the existing target, and fail with
     /// [`DavBackendErrorKind::NotFound`] if it is gone.
     ReplaceOnly,
 }
 
-/// Write contract selected by the protocol planner.
+/// What every write passes to the backend: the planned size, a checksum, and the credentials.
 ///
-/// A sequential write ([`DavWriteSystem`]) always replaces the whole representation. A random
-/// write ([`DavRandomWriteSystem`]) changes only the ranges it writes, and is always
-/// [`DavWriteMode::ReplaceOnly`].
+/// A complete write ([`DavWriteSystem::open_write`]) gets a [`DavWriteMode`] as well. A random
+/// write ([`DavRandomWriteSystem::open_random_write`]) changes ranges of an existing
+/// representation and never creates one, so it has no mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavWriteOptions {
-    /// Whether the write may create its target, replace it, or both.
-    pub mode: DavWriteMode,
     /// Planned final length, when the protocol layer can determine it up front.
     pub expected_length: Option<u64>,
     /// Integrity checksum the adapter should verify across the committed write, when provided.
@@ -405,10 +403,11 @@ pub trait DavWriteSystem: Send + Sync {
     /// Sequential write handle type produced by this system.
     type Handle: DavWriteHandle;
 
-    /// Opens a sequential write under the given options and returns its handle.
+    /// Opens a sequential write that replaces the whole representation, as `mode` allows.
     fn open_write<'a>(
         &'a self,
         path: &'a DavPath,
+        mode: DavWriteMode,
         options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
 }
@@ -436,7 +435,8 @@ pub trait DavRandomWriteSystem: Send + Sync {
     /// Random-write handle type produced by this system.
     type Handle: DavRandomWriteHandle;
 
-    /// Opens an explicit-offset write under the given options and returns its handle.
+    /// Opens an explicit-offset write of an existing representation and returns its handle. It
+    /// fails with [`DavBackendErrorKind::NotFound`] if the representation is gone.
     fn open_random_write<'a>(
         &'a self,
         path: &'a DavPath,
