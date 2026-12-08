@@ -141,7 +141,9 @@ fn raw_xml_is_exact_after_a_byte_order_mark() {
     assert_eq!(document.root().raw_xml(), b"<r><p>x</p><q/></r>");
     let children = document.root().child_elements();
     assert_eq!(
-        children.map(|child| child.raw_xml()).collect::<Vec<_>>(),
+        children
+            .map(aster_forge_xml::ElementRef::raw_xml)
+            .collect::<Vec<_>>(),
         [b"<p>x</p>".as_slice(), b"<q/>"]
     );
 }
