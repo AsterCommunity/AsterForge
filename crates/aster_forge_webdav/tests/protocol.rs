@@ -10,7 +10,7 @@ use aster_forge_webdav::{
     DavRequestHead, DavRequestOrigin, Depth, IfHeader, IfStateCondition, child_relative_path,
     destination_relative_path, enforce_if_header, href_for_relative, parent_relative_path,
     parse_copy_depth, parse_delete_depth, parse_if_header, parse_lock_depth, parse_lock_timeout,
-    parse_lock_token_header, parse_move_depth, parse_propfind_depth,
+    parse_lock_token_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
 };
 use async_trait::async_trait;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
@@ -672,6 +672,31 @@ fn lock_token_header_requires_one_nonempty_angle_bracketed_token() {
         HeaderValue::from_bytes(&[0xff]).expect("test header value"),
     );
     assert!(parse_lock_token_header(&non_utf8).is_err());
+}
+
+/// RFC 4918 §10.6: `Overwrite` is `T` or `F`, and an absent header means `T`.
+#[test]
+fn rfc4918_10_6_overwrite_defaults_to_t() {
+    assert_eq!(
+        parse_overwrite(&HeaderMap::new()).ok(),
+        Some(DavOverwrite::Allowed)
+    );
+    for (value, expected) in [
+        ("T", DavOverwrite::Allowed),
+        ("t", DavOverwrite::Allowed),
+        ("F", DavOverwrite::Forbidden),
+        (" f ", DavOverwrite::Forbidden),
+    ] {
+        assert_eq!(
+            parse_overwrite(&headers("Overwrite", value)).ok(),
+            Some(expected),
+            "{value}"
+        );
+    }
+    assert_eq!(
+        parse_overwrite(&headers("Overwrite", "yes")).map_err(|error| error.kind()),
+        Err(DavProtocolErrorKind::BadRequest)
+    );
 }
 
 #[test]
