@@ -748,6 +748,30 @@ async fn queued_token_is_revalidated_when_expired_during_the_first_transaction()
     assert_eq!(coordinator.tracked_ids(), 0);
 }
 
+/// The rotated pair and the session the store records live the lifetimes of this call, not the
+/// ones the presented token was issued with.
+#[tokio::test]
+async fn each_refresh_uses_the_lifetimes_it_is_given() {
+    let f = Fixture::new(None, None, None);
+    let service = f.service(RefreshCoordinator::default(), RefreshPolicy::Strict);
+    let changed = TokenLifetimes {
+        access: TokenLifetime::secs::<120>(),
+        refresh: TokenLifetime::secs::<1200>(),
+    };
+    let RefreshOutcome::Rotated(pair) = service
+        .refresh(&f.pair.refresh_token, client(), changed)
+        .await
+        .unwrap()
+    else {
+        panic!("expected rotation")
+    };
+    assert_eq!(pair.access_expires_at, NOW + 120);
+    assert_eq!(pair.refresh_expires_at, NOW + 1200);
+    let state = f.store.state.lock().await;
+    let session = state.session.as_ref().unwrap();
+    assert_eq!(session.refresh_expires_at, NOW + 1200);
+}
+
 #[tokio::test]
 async fn pure_classifier_checks_window_owner_session_previous_jti_and_spoofable_evidence() {
     let f = Fixture::new(None, None, None);
