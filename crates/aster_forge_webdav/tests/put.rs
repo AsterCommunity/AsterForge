@@ -1,15 +1,15 @@
 //! Contract tests for `PUT` plans: content handling, preconditions, and capability snapshots.
 
 use aster_forge_webdav::{
-    DavBackendErrorKind, DavCapabilityDeclaration, DavCapabilitySnapshot, DavExtensionPackage,
-    DavExtensionSet, DavMethod, DavMethodSet, DavPartialPutCapability, DavPath,
-    DavPrivateUpdateRangeCapability, DavProtocolErrorKind, DavPutPlanError, DavPutResourceState,
-    DavPutWritePlan, DavResourceState, DavVersioningCapabilities, DavVersioningState,
-    DavWriteCapabilities, DavWriteMode, DavWritePrecondition, plan_capabilities, plan_put_request,
-    put_plan_error_response, put_success_response,
+    DavCapabilityDeclaration, DavCapabilitySnapshot, DavExtensionPackage, DavExtensionSet,
+    DavMethod, DavMethodSet, DavPartialPutCapability, DavPath, DavPrivateUpdateRangeCapability,
+    DavProtocolErrorKind, DavPutPlanError, DavPutResourceState, DavPutWritePlan, DavResourceState,
+    DavVersioningCapabilities, DavVersioningState, DavWriteCapabilities, DavWriteError,
+    DavWriteMode, DavWritePrecondition, plan_capabilities, plan_put_request,
+    put_plan_error_response, put_success_response, write_error_response,
 };
 use http::header::{
-    CONTENT_LENGTH, CONTENT_LOCATION, CONTENT_RANGE, ETAG, IF_MATCH, IF_NONE_MATCH,
+    CACHE_CONTROL, CONTENT_LENGTH, CONTENT_LOCATION, CONTENT_RANGE, ETAG, IF_MATCH, IF_NONE_MATCH,
     IF_UNMODIFIED_SINCE,
 };
 use http::{HeaderMap, HeaderValue, StatusCode};
@@ -199,10 +199,11 @@ fn rfc9110_13_1_put_selects_the_write_mode_from_its_conditions() {
 }
 
 /// Opens a write on a one-file store as [`DavWriteMode`] documents it, and commits it.
-fn write_file(file_exists: &mut bool, mode: DavWriteMode) -> Result<(), DavBackendErrorKind> {
+fn write_file(file_exists: &mut bool, mode: DavWriteMode) -> Result<(), DavWriteError> {
     match (mode, *file_exists) {
-        (DavWriteMode::CreateOnly, true) => Err(DavBackendErrorKind::AlreadyExists),
-        (DavWriteMode::ReplaceOnly, false) => Err(DavBackendErrorKind::NotFound),
+        (DavWriteMode::CreateOnly, true) | (DavWriteMode::ReplaceOnly, false) => {
+            Err(DavWriteError::PreconditionFailed)
+        }
         _ => {
             *file_exists = true;
             Ok(())
@@ -211,7 +212,8 @@ fn write_file(file_exists: &mut bool, mode: DavWriteMode) -> Result<(), DavBacke
 }
 
 /// RFC 9110 §13.1.1: `If-Match: "v1"` holds only while v1 exists. A DELETE that commits between
-/// the plan and the write must not be undone by the write.
+/// the plan and the write must not be undone by the write, and the answer is the 412 the client
+/// would have got had the DELETE come first.
 #[test]
 fn rfc9110_13_1_1_if_match_does_not_recreate_a_file_deleted_after_the_plan() {
     for if_match in ["*", "\"v1\""] {
@@ -225,12 +227,11 @@ fn rfc9110_13_1_1_if_match_does_not_recreate_a_file_deleted_after_the_plan() {
 
         // Another client's DELETE committed here.
         let mut file_exists = false;
-        assert_eq!(
-            write_file(&mut file_exists, mode),
-            Err(DavBackendErrorKind::NotFound),
-            "{if_match}"
-        );
+        let error = write_file(&mut file_exists, mode).expect_err(if_match);
         assert!(!file_exists, "{if_match}");
+        let response = write_error_response("/webdav", &error);
+        assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(response.headers.get(CACHE_CONTROL).unwrap(), "no-store");
     }
 }
 

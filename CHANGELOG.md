@@ -1532,7 +1532,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `DavLockError::ParentLocked(refusal)`. `NotUsable` (the token was submitted, but the principal
     may not use the lock) replaces the `token_submitted: bool` these used to carry, and
     `DavBlockingLock`'s fields are private: `index()` and `refusal(..)` read it.
-  - `DavWriteError::{Locked, Backend}` replaces `DavLockEnforcementError`. `enforce_unlocked` and
+  - `DavWriteError::{Locked, PreconditionFailed, Backend}` replaces `DavLockEnforcementError`. `enforce_unlocked` and
     `enforce_parent_unlocked` return it, and so do the backend methods that open or commit a change
     of one resource: `DavFileSystem::create_dir`, `open_write`, `open_random_write`, both `finish`
     methods and `DavVersionControlPort::version_control`. `create_dir` could not report a lock at
@@ -1561,7 +1561,9 @@ cutover: stop old instances before the new one migrates. (#139)
       `DavWriteSystem::open_write`; `DavWriteOptions` has none. A partial write therefore cannot
       create its target, and `X-Update-Range` on a missing target is now `PartialTargetMissing`
       (409), like `Content-Range`. Every `If-Match` plans `ReplaceOnly`, entity tags included, so
-      a file deleted after the plan is not created again (RFC 9110 §9.3.4, §13.1.1, §13.1.2).
+      a file deleted after the plan is not created again. A write that the mode does not allow is
+      `DavWriteError::PreconditionFailed`, which `write_error_response` answers with 412 (RFC 9110
+      §9.3.4, §13.1.1, §13.1.2).
     - `DavDownloadMethod::{Get, Head}` replaces `head_only` in `plan_download_response` and
       `plan_download_response_with_multi_range`.
     - `DavTreeDepth::{Zero, Infinity}` replaces `DavMutationRequest::recurse_collections`
@@ -1590,7 +1592,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `actix::lock_enforcement_error_response(error, prefix)` | `actix::into_response(write_error_response(prefix, &error))` |
   | `DavLockSystem::lock` that creates a resource | Return `ParentLocked(blocking.refusal(&lock_root))` for a lock on the parent; the LOCK handler answers `write_error_response(prefix, &refusal.into())` |
   | `shared: bool`, `deep: bool` on locks; `deep` arguments | `scope: DavLockScope::{Exclusive, Shared}`, `depth: DavTreeDepth::{Zero, Infinity}`; `conflicting_locks(path, depth)`, `enforce_unlocked(locks, path, depth, ..)`, `blocking_lock(target, depth, ..)` |
-  | `DavWriteOptions { truncate, create, create_new, .. }`; `plan.create`, `plan.create_new` | `open_write(path, mode, options)` with the `mode` of `DavPutWritePlan::Replace { mode }`. In `open_write`: `mode == CreateOnly` and the target exists is `AlreadyExists`; `mode == ReplaceOnly` and it is missing is `NotFound` |
+  | `DavWriteOptions { truncate, create, create_new, .. }`; `plan.create`, `plan.create_new` | `open_write(path, mode, options)` with the `mode` of `DavPutWritePlan::Replace { mode }`. In `open_write`: `CreateOnly` and the target exists, or `ReplaceOnly` and it is missing, is `DavWriteError::PreconditionFailed`, and so is an entity tag that changed since the plan |
   | `plan_download_response*(headers, head_only, ..)` | `plan_download_response*(headers, DavDownloadMethod::Get` or `Head`, ..)` |
   | `recurse_collections: plan.recursive_collection`, `plan.destination_deep` | `depth: plan.depth`; `enforce_unlocked(locks, destination, plan.destination_depth, ..)` |
   | `patch.set` from `parse_proppatch_request` | `patch.action == DavPropertyPatchAction::Set` |
