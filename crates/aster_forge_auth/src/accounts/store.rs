@@ -1,0 +1,280 @@
+//! [`AccountStore`].
+
+use aster_forge_db::clock::Clock;
+use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_validation::login::LoginIdentifier;
+use chrono::{DateTime, Utc};
+use sea_orm::{ConnectionTrait, DatabaseConnection};
+
+use super::error::{AccountStoreError, Result};
+use super::held::{AccountLock, Created, Held, SessionLock, SignInLock};
+use super::model::{Account, LoginAccount, NewAccount};
+use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionProof};
+use super::{ACCOUNTS_DOMAIN, rows};
+use crate::account::stage::{NoAccount, Open};
+use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
+
+/// The `aster_forge_auth_accounts` table (feature `accounts`); see the
+/// [module documentation](super).
+///
+/// It is a `ForgeStore` of [`ACCOUNTS_DOMAIN`]: built only from a `ForgeReady` whose verified set
+/// contains the table (`accounts::migrations()` extended). Every transaction passed to it must be
+/// on that same database.
+#[derive(Clone)]
+pub struct AccountStore {
+    db: DatabaseConnection,
+    clock: Clock,
+}
+
+impl std::fmt::Debug for AccountStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AccountStore")
+            .finish_non_exhaustive()
+    }
+}
+
+impl ForgeStore for AccountStore {
+    const DOMAIN: ReverseDns = ACCOUNTS_DOMAIN;
+    type Config = ();
+
+    fn tables() -> Vec<TableSpec> {
+        rows::tables()
+    }
+
+    fn assemble(proof: Verified<Self>, (): ()) -> Self {
+        let (db, clock) = proof.into_parts();
+        Self { db, clock }
+    }
+}
+
+impl AccountStore {
+    /// Locks the live account `id`, the first lock of the order. For work that no session
+    /// authorises: a product's own token refresh (check the old token again under this lock), a
+    /// system task. Call it before any other statement of the transaction, the product's earlier
+    /// locks aside.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::CorruptRow`], [`AccountStoreError::Clock`] or
+    /// [`AccountStoreError::Database`]; nothing was written.
+    pub async fn lock<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        id: AccountId,
+    ) -> Result<AccountLock<'t>> {
+        Ok(match self.hold(auth, id).await? {
+            Some(held) => AccountLock::Held(held),
+            None => AccountLock::NotFound,
+        })
+    }
+
+    /// Locks the account a first factor passed for, to issue its session in this transaction. It
+    /// is [`SignInLock::Refused`] when the account may not sign in, or its session version moved
+    /// since the factor passed.
+    ///
+    /// A product that answers "activate your account first" reads [`Account::standing`] before
+    /// this.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock`].
+    pub async fn lock_first_factor<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        by: &FirstFactor,
+    ) -> Result<SignInLock<'t>> {
+        Ok(
+            match self
+                .hold_signed_in(auth, by.account, by.session_version)
+                .await?
+            {
+                Some(held) => SignInLock::Held(held),
+                None => SignInLock::Refused,
+            },
+        )
+    }
+
+    /// Locks the account of a session, for something its user does. The session is judged under
+    /// the lock: it is [`SessionLock::SignInAgain`] when the account's sessions were ended, the
+    /// account may no longer sign in, or the sign-in is not `recency`.
+    ///
+    /// Insert everything that gives access in this transaction: with [`Recency::Recent`] a passkey
+    /// or an app password, with [`Recency::Any`] a share.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock`].
+    pub async fn lock_session<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        by: &SessionProof,
+        recency: Recency,
+    ) -> Result<SessionLock<'t>> {
+        let session = by.0;
+        Ok(
+            match self
+                .hold_signed_in(auth, session.account, session.session_version)
+                .await?
+            {
+                Some(held)
+                    if recency == Recency::Any
+                        || is_recent(session.signed_in_at, held.locked_at()) =>
+                {
+                    SessionLock::Held(held)
+                }
+                _ => SessionLock::SignInAgain,
+            },
+        )
+    }
+
+    /// Creates an active account and returns it locked. It inserts without reading first, and a
+    /// taken name or address leaves the transaction usable. With both taken it reports the
+    /// username.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`] when the insert failed, and
+    /// [`AccountStoreError::AfterInsert`] after it: return it, so the transaction rolls back.
+    pub async fn create<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        new: NewAccount<'_>,
+    ) -> Result<Created<'t>> {
+        Ok(
+            match rows::insert(&auth.transaction(), &self.clock, new).await? {
+                rows::Insert::Inserted(account, now) => {
+                    Created::Held(Held::new(auth.account_locked(account.id()), account, now))
+                }
+                rows::Insert::UsernameTaken => Created::UsernameTaken,
+                rows::Insert::EmailTaken => Created::EmailTaken,
+            },
+        )
+    }
+
+    /// Ends every session of the account ("sign out everywhere"), and every first factor that
+    /// passed but has no session yet. Returns the new version, which [`Held::account`] has too.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::SessionVersionExhausted`] or [`AccountStoreError::Database`]; nothing
+    /// was written.
+    pub async fn bump_session_version<S>(&self, held: &mut Held<'_, S>) -> Result<SessionVersion> {
+        let account = held.account().id();
+        let exhausted = || AccountStoreError::SessionVersionExhausted { account };
+        let next = held
+            .account()
+            .session_version()
+            .next()
+            .map_err(|_| exhausted())?;
+        let stored = i64::try_from(next.value()).map_err(|_| exhausted())?;
+        rows::set_session_version(
+            &held.auth().transaction(),
+            account,
+            stored,
+            held.locked_at(),
+        )
+        .await?;
+        held.account_mut().session_version = next;
+        Ok(next)
+    }
+
+    /// Stores a stronger hash of the password that just passed
+    /// ([`VerifiedCredential::needs_rehash`](crate::VerifiedCredential::needs_rehash)), in one
+    /// statement outside any transaction. It returns `false` and writes nothing when the hash is
+    /// no longer the one `login` was read with: a password changed meanwhile is never undone.
+    /// Sessions stay.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`].
+    pub async fn rehash(&self, login: &LoginAccount, new: &PasswordHash) -> Result<bool> {
+        match &login.password_hash {
+            Some(old) => rows::replace_hash(&self.db, login.account.id(), old, new).await,
+            None => Ok(false),
+        }
+    }
+
+    /// The live account `id`.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::CorruptRow`] or [`AccountStoreError::Database`].
+    pub async fn find_in(
+        &self,
+        conn: &impl ConnectionTrait,
+        id: AccountId,
+    ) -> Result<Option<Account>> {
+        rows::find(conn, id).await
+    }
+
+    /// The live account with the public id `public_id` (a token's `sub`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::find_in`].
+    pub async fn find_public_in(
+        &self,
+        conn: &impl ConnectionTrait,
+        public_id: AccountPublicId,
+    ) -> Result<Option<Account>> {
+        rows::find_public(conn, public_id).await
+    }
+
+    /// The live account `identifier` names, with its hash: the lookup of
+    /// [`CredentialVerifier::verify`](crate::CredentialVerifier::verify).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::find_in`].
+    pub async fn find_login_in(
+        &self,
+        conn: &impl ConnectionTrait,
+        identifier: &LoginIdentifier,
+    ) -> Result<Option<LoginAccount>> {
+        rows::find_login(conn, identifier).await
+    }
+
+    /// Whether any account ever existed, deleted ones included. First-run setup asks this, under
+    /// the product's own setup lock: counting live accounts would offer the setup again once every
+    /// account is deleted.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`].
+    pub async fn any_ever_in(&self, conn: &impl ConnectionTrait) -> Result<bool> {
+        rows::any_ever(conn).await
+    }
+
+    /// The live account `id`, locked.
+    async fn hold<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        id: AccountId,
+    ) -> Result<Option<Held<'t>>> {
+        Ok(rows::lock(&auth.transaction(), &self.clock, id)
+            .await?
+            .map(|(account, now)| Held::new(auth.account_locked(id), account, now)))
+    }
+
+    /// The account `id`, locked, if it may sign in and its sessions still are of `version`.
+    async fn hold_signed_in<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        id: AccountId,
+        version: SessionVersion,
+    ) -> Result<Option<Held<'t>>> {
+        Ok(self.hold(auth, id).await?.filter(|held| {
+            held.account().may_sign_in() && held.account().session_version() == version
+        }))
+    }
+}
+
+/// Whether the sign-in lies within [`RECENT_SIGN_IN`] of `now`. Another instance's clock may run
+/// ahead of this one's by as much; a sign-in further in the future is not recent.
+fn is_recent(signed_in_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    now.signed_duration_since(signed_in_at)
+        .abs()
+        .to_std()
+        .is_ok_and(|age| age <= RECENT_SIGN_IN)
+}

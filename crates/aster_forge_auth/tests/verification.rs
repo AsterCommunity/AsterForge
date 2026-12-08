@@ -370,8 +370,8 @@ async fn mysql_verification() {
 /// The release schema snapshots of every auth table (`schema/<backend>/aster_forge_auth_*.sql`,
 /// #169): they match what the crate's migration sets create, and released entries never change.
 /// The check takes all of the crate's sets at once (a snapshot without its table is a removed
-/// table), so it needs `mfa` too. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
-#[cfg(feature = "mfa")]
+/// table), so it needs `accounts` and `mfa` too. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
+#[cfg(all(feature = "accounts", feature = "mfa"))]
 async fn schema_snapshot(backend: Backend) {
     let (current, current_db) = backend.open().await;
     let (released, released_db) = backend.open().await;
@@ -380,6 +380,7 @@ async fn schema_snapshot(backend: Backend) {
         &released_db,
         aster_forge_db_migration::ForgeMigrations::new(),
         [
+            aster_forge_auth::accounts::migrations(),
             aster_forge_auth::mfa::migrations(),
             aster_forge_auth::verification::migrations(),
         ],
@@ -392,19 +393,19 @@ async fn schema_snapshot(backend: Backend) {
     released.cleanup().await;
 }
 
-#[cfg(feature = "mfa")]
+#[cfg(all(feature = "accounts", feature = "mfa"))]
 #[tokio::test]
 async fn sqlite_schema_snapshot() {
     schema_snapshot(Backend::Sqlite).await;
 }
 
-#[cfg(all(feature = "mfa", feature = "database-container-tests"))]
+#[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn postgres_schema_snapshot() {
     schema_snapshot(Backend::Postgres).await;
 }
 
-#[cfg(all(feature = "mfa", feature = "database-container-tests"))]
+#[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_schema_snapshot() {
     schema_snapshot(Backend::MySql).await;
