@@ -160,8 +160,8 @@ pub struct ConfigMigrationReport {
 }
 
 impl ConfigMigrationReport {
-    /// The applied migrations, described by key path (`renamed auth.mfa_secret_key to
-    /// auth.master_key`); empty when the file needed none.
+    /// The applied migrations, described by key path, such as
+    /// `renamed auth.mfa_secret_key to auth.master_key`; empty when the file needed none.
     #[must_use]
     pub fn applied(&self) -> &[String] {
         &self.applied
@@ -494,14 +494,13 @@ fn check_declarations(plan: &ConfigMigrations<'_>) -> Result<(), ConfigMigration
                     return declaration(name, "the old and the new key are the same");
                 }
             }
-            ConfigMigration::Remove { key, .. } if key.is_empty() => {
+            ConfigMigration::Remove { key: [], .. } => {
                 return declaration("remove".to_owned(), "the key path is empty");
             }
-            ConfigMigration::Remove { .. } => {}
             ConfigMigration::Transform(transform) if transform.keys.is_empty() => {
                 return declaration(transform_name(transform), "it names no keys");
             }
-            ConfigMigration::Transform(_) => {}
+            ConfigMigration::Remove { .. } | ConfigMigration::Transform(_) => {}
         }
     }
     Ok(())

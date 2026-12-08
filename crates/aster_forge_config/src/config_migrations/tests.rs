@@ -376,6 +376,10 @@ fn legacy_logging_refusals_name_the_key() {
     }
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a transform's signature: this one never refuses"
+)]
 fn leaves_its_key(_: &mut dyn TableLike) -> Result<(), TransformRefusal> {
     Ok(())
 }
