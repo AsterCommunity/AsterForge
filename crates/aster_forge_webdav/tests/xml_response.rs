@@ -3,9 +3,9 @@
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    DavErrorCondition, DavLockDepth, DavLockScope, DavLockXml, DavMultiStatusItem,
-    DavMultiStatusLimits, DavPropStat, DavXmlElement, DavXmlNode, dav_dead_property_element,
-    dav_element, dav_error_element, dav_lock_discovery_element, dav_lock_response_element,
+    DavErrorCondition, DavLockScope, DavLockXml, DavMultiStatusItem, DavMultiStatusLimits,
+    DavPropStat, DavTreeDepth, DavXmlElement, DavXmlNode, dav_dead_property_element, dav_element,
+    dav_error_element, dav_lock_discovery_element, dav_lock_response_element,
     dav_multistatus_bytes, dav_property_child_element, dav_property_name_element,
     dav_property_text_element, dav_supported_lock_element,
 };
@@ -123,7 +123,7 @@ fn lockdiscovery_covers_owner_timeout_scope_depth_token_and_root() {
             owner: Some(owner),
             timeout: Some(Duration::from_mins(2)),
             scope: DavLockScope::Exclusive,
-            depth: DavLockDepth::Infinity,
+            depth: DavTreeDepth::Infinity,
             root_href: "/webdav/a%20b".to_owned(),
         },
         DavLockXml {
@@ -131,7 +131,7 @@ fn lockdiscovery_covers_owner_timeout_scope_depth_token_and_root() {
             owner: None,
             timeout: None,
             scope: DavLockScope::Shared,
-            depth: DavLockDepth::Zero,
+            depth: DavTreeDepth::Zero,
             root_href: "/webdav/shared".to_owned(),
         },
     ];
@@ -140,7 +140,7 @@ fn lockdiscovery_covers_owner_timeout_scope_depth_token_and_root() {
     assert!(output.contains("<D:shared"), "{output}");
     assert!(output.contains("Second-120"), "{output}");
     assert!(output.contains("Infinite"), "{output}");
-    assert!(output.contains("Infinity"), "{output}");
+    assert!(output.contains("<D:depth>infinity</D:depth>"), "{output}");
     assert!(output.contains("urn:uuid:a%20b"), "{output}");
     assert!(output.contains("用户 &amp; owner"), "{output}");
     let parsed = DavXmlElement::parse(output.as_bytes()).expect("lockdiscovery XML");

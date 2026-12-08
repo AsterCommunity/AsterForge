@@ -351,7 +351,7 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
 3. 已认证的 principal 就是锁的创建者（§6.4）。
 
 产品只提供事实：请求的 `DavPrincipal`，以及每把锁的 `DavLock::creator`。判断由 Forge 完成，没有跳过检查的开关。
-预检（`enforce_unlocked`）和 backend 在写事务内的复核使用同一个判断：`credentials.blocking_lock(target, depth, locks, now)`。`depth` 和锁的深度都是 `DavLockDepth::{Zero, Infinity}`，锁的范围是 `DavLockScope::{Exclusive, Shared}`。
+预检（`enforce_unlocked`）和 backend 在写事务内的复核使用同一个判断：`credentials.blocking_lock(target, depth, locks, now)`。`depth` 和锁的深度都是 `DavTreeDepth::{Zero, Infinity}`，锁的范围是 `DavLockScope::{Exclusive, Shared}`。
 它针对整组锁作答，因为共享锁的规则无法逐把判断。`DavLockFacts::root` 是从层级顶端到锁根的节点，可以是 URL 路径的各段，
 也可以是产品自己的资源 id，只要与 `target` 用同一套层级，并且同级节点互不相同。
 
@@ -364,7 +364,7 @@ let credentials = aster_forge_webdav::resolve_mutation_credentials(
     prefix,
 )
 .await?;
-aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, DavLockDepth::Zero, &credentials).await?;
+aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, DavTreeDepth::Zero, &credentials).await?;
 ```
 
 - `DavPrincipalId` 是不透明的稳定标识，只用于比较，不会发给客户端。

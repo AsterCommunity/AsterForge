@@ -232,6 +232,33 @@ pub enum DavOverwrite {
     Forbidden,
 }
 
+/// How much of a resource tree something covers or changes: the resource alone, or the resource
+/// and everything below it.
+///
+/// These are the two depths a lock can have (RFC 4918 §9.10.3) and the two a COPY, MOVE or
+/// DELETE can act on (§9.6.1, §9.8.3, §9.9.2). In a lock check, an operation is `Infinity` when it
+/// changes the members of an existing collection too, so that the locks below it count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavTreeDepth {
+    /// The resource itself.
+    Zero,
+    /// The resource and everything below it.
+    Infinity,
+}
+
+impl TryFrom<Depth> for DavTreeDepth {
+    type Error = DavProtocolError;
+
+    /// `Depth: 1` names no tree depth; methods that accept it handle it before converting.
+    fn try_from(depth: Depth) -> Result<Self, Self::Error> {
+        match depth {
+            Depth::Zero => Ok(Self::Zero),
+            Depth::Infinity => Ok(Self::Infinity),
+            Depth::One => Err(DavProtocolError::bad_request("Invalid Depth header")),
+        }
+    }
+}
+
 /// Parses `Overwrite`, defaulting to [`DavOverwrite::Allowed`] when the header is absent
 /// (RFC 4918 §10.6).
 ///

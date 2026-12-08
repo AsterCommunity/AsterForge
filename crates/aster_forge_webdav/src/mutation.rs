@@ -6,7 +6,7 @@ use crate::response::{no_store_empty_response, xml_document_response};
 use crate::{
     DavBackendErrorKind, DavDirectoryPageLimits, DavErrorCondition, DavLockRefusal,
     DavMultiStatusError, DavMutationFailure, DavOverwrite, DavPath, DavResourceKind, DavResponse,
-    DavTraversalLimits, DavXmlError, dav_error_element, delete_success_response,
+    DavTraversalLimits, DavTreeDepth, DavXmlError, dav_error_element, delete_success_response,
     mutation_multistatus_response_with_limits, mutation_success_response, same_resource_path,
 };
 
@@ -32,7 +32,7 @@ pub enum DavMutationOperation {
 ///
 /// Each step checks the locks of its own targets in its transaction, with one
 /// [`blocking_lock`](crate::DavMutationCredentials::blocking_lock) call for each, at
-/// [`DavLockDepth::Zero`](crate::DavLockDepth::Zero),
+/// [`DavTreeDepth::Zero`](crate::DavTreeDepth::Zero),
 /// because members have their own steps:
 ///
 /// | Step | Targets |
@@ -321,21 +321,11 @@ pub struct DavMutationRequest {
     /// already rejected a destination it saw. Tree transfers and steps check again when they write,
     /// and with [`DavOverwrite::Forbidden`] no member of the destination is deleted.
     pub overwrite: DavOverwrite,
-    /// Whether a collection's members are transferred too: `Zero` only for a `Depth: 0` COPY.
-    pub depth: DavMutationDepth,
-}
-
-/// Depth of a COPY, MOVE or DELETE of a collection (RFC 4918 §9.6.1, §9.8.3, §9.9.2).
-///
-/// `Infinity` includes every member. `Zero` is valid only for COPY, which then creates the
-/// destination collection with the source's properties and none of its members. A file has no
-/// members, and either value transfers it alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DavMutationDepth {
-    /// The collection itself.
-    Zero,
-    /// The collection and all its members.
-    Infinity,
+    /// Whether a collection's members are transferred too. `Zero` is valid only for COPY, which
+    /// then creates the destination collection with the source's properties and none of its
+    /// members (RFC 4918 §9.8.3); a MOVE or DELETE of a collection is always `Infinity`. A file has
+    /// no members, and either value transfers it alone.
+    pub depth: DavTreeDepth,
 }
 
 /// Terminal reason when bounded execution stops before draining its work queue.

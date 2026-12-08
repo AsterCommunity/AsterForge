@@ -18,7 +18,7 @@ type Facts<'a> = DavLockFacts<'a, u8>;
 
 fn protects(lock: &Facts<'_>, resource: &[u8]) -> bool {
     resource == lock.root
-        || (lock.depth == DavLockDepth::Infinity && resource.starts_with(lock.root))
+        || (lock.depth == DavTreeDepth::Infinity && resource.starts_with(lock.root))
 }
 
 /// Alice submits [`SUBMITTED`] and nothing else.
@@ -40,7 +40,7 @@ fn is_blocked(changed: &[Vec<u8>], locks: &[Facts<'_>]) -> bool {
 
 struct Operation {
     target: &'static [u8],
-    depth: DavLockDepth,
+    depth: DavTreeDepth,
     /// Every resource the operation changes.
     changed: Vec<Vec<u8>>,
 }
@@ -61,8 +61,8 @@ impl Comparison {
             .iter()
             .flat_map(|target| {
                 [
-                    (*target, DavLockDepth::Zero),
-                    (*target, DavLockDepth::Infinity),
+                    (*target, DavTreeDepth::Zero),
+                    (*target, DavTreeDepth::Infinity),
                 ]
             })
             .map(|(target, depth)| {
@@ -70,7 +70,7 @@ impl Comparison {
                     .iter()
                     .filter(|resource| {
                         resource.as_slice() == target
-                            || (depth == DavLockDepth::Infinity && resource.starts_with(target))
+                            || (depth == DavTreeDepth::Infinity && resource.starts_with(target))
                     })
                     .cloned()
                     .collect();
@@ -136,10 +136,10 @@ fn rfc4918_the_decision_agrees_with_a_check_of_every_resource() {
     let mut locks = Vec::new();
     for root in ROOTS {
         for (depth, scope) in [
-            (DavLockDepth::Zero, DavLockScope::Exclusive),
-            (DavLockDepth::Zero, DavLockScope::Shared),
-            (DavLockDepth::Infinity, DavLockScope::Exclusive),
-            (DavLockDepth::Infinity, DavLockScope::Shared),
+            (DavTreeDepth::Zero, DavLockScope::Exclusive),
+            (DavTreeDepth::Zero, DavLockScope::Shared),
+            (DavTreeDepth::Infinity, DavLockScope::Exclusive),
+            (DavTreeDepth::Infinity, DavLockScope::Shared),
         ] {
             for (creator, token) in [
                 (Some(&alice), SUBMITTED),

@@ -2,7 +2,7 @@
 //!
 //! The hierarchy here is made of numbers, as a product that identifies resources by id would use.
 
-use aster_forge_webdav::{DavLockDepth, DavLockFacts, DavLockRefusal, DavLockScope};
+use aster_forge_webdav::{DavLockFacts, DavLockRefusal, DavLockScope, DavTreeDepth};
 
 use super::*;
 
@@ -21,10 +21,10 @@ fn not_submitted(lock_root: &str) -> DavLockRefusal {
 }
 
 /// A lock's root and its depth.
-type Root = (&'static [u32], DavLockDepth);
+type Root = (&'static [u32], DavTreeDepth);
 
-const ZERO: DavLockDepth = DavLockDepth::Zero;
-const INF: DavLockDepth = DavLockDepth::Infinity;
+const ZERO: DavTreeDepth = DavTreeDepth::Zero;
+const INF: DavTreeDepth = DavTreeDepth::Infinity;
 const SHARED: DavLockScope = DavLockScope::Shared;
 const EXCLUSIVE: DavLockScope = DavLockScope::Exclusive;
 

@@ -4,8 +4,8 @@ use http::StatusCode;
 
 use crate::resource::is_inside;
 use crate::{
-    DavCancellation, DavDirectoryEnumerator, DavMutationDepth, DavMutationFailure, DavOverwrite,
-    DavResourceKind, DavTraversalBudget, DavTraversalError,
+    DavCancellation, DavDirectoryEnumerator, DavMutationFailure, DavOverwrite, DavResourceKind,
+    DavTraversalBudget, DavTraversalError, DavTreeDepth,
 };
 
 use super::children::{
@@ -109,7 +109,7 @@ where
         request.destination_kind,
     ) {
         (DavMutationOperation::Move, DavResourceKind::Collection, Some(_), _)
-            if members == DavMutationDepth::Zero =>
+            if members == DavTreeDepth::Zero =>
         {
             return DavMutationOutcome {
                 operation,
@@ -355,7 +355,7 @@ where
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
-                if members == DavMutationDepth::Zero {
+                if members == DavTreeDepth::Zero {
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }

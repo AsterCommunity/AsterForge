@@ -48,11 +48,11 @@ pub use backend::{
     DavBackendError, DavBackendErrorKind, DavContentStream, DavDirectoryEntry,
     DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageRequest, DavDownloadOpenError,
     DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLock, DavLockAcquireRequest,
-    DavLockAcquireResult, DavLockDepth, DavLockError, DavLockPreflightError, DavLockRefusal,
-    DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem, DavMetaData, DavOpenedDownload,
-    DavProp, DavRandomWriteHandle, DavRandomWriteSystem, DavRepresentation, DavResourceKind,
-    DavWriteError, DavWriteHandle, DavWriteMode, DavWriteOptions, DavWriteSystem, FsError,
-    FsFuture, FsResult, LsFuture,
+    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRefusal, DavLockRemoval,
+    DavLockRenewal, DavLockScope, DavLockSystem, DavMetaData, DavOpenedDownload, DavProp,
+    DavRandomWriteHandle, DavRandomWriteSystem, DavRepresentation, DavResourceKind, DavWriteError,
+    DavWriteHandle, DavWriteMode, DavWriteOptions, DavWriteSystem, FsError, FsFuture, FsResult,
+    LsFuture,
 };
 pub use capability::{
     DavAccessControlExtension, DavAccessControlSupport, DavActivityExtension, DavActivitySupport,
@@ -126,10 +126,10 @@ pub use multistatus::{
     multistatus_stream_response, multistatus_stream_response_with_cancellation,
 };
 pub use mutation::{
-    DavMutationCommand, DavMutationComposeError, DavMutationDepth, DavMutationExecutorLimits,
-    DavMutationOperation, DavMutationOutcome, DavMutationPort, DavMutationRequest,
-    DavMutationStepError, DavMutationStepKind, DavMutationStop, DavMutationTargetRole,
-    DavTreeTransfer, DavTreeTransferOutcome, execute_recursive_mutation, mutation_outcome_response,
+    DavMutationCommand, DavMutationComposeError, DavMutationExecutorLimits, DavMutationOperation,
+    DavMutationOutcome, DavMutationPort, DavMutationRequest, DavMutationStepError,
+    DavMutationStepKind, DavMutationStop, DavMutationTargetRole, DavTreeTransfer,
+    DavTreeTransferOutcome, execute_recursive_mutation, mutation_outcome_response,
 };
 pub use patch::{DavPatchPlan, DavPatchPlanError, patch_plan_error_response, plan_patch_request};
 pub use path::{
@@ -148,11 +148,11 @@ pub use property::{
     propfind_request_label, propfind_xml_error_response, proppatch_xml_error_response,
 };
 pub use protocol::{
-    DavIfEvaluationError, DavOverwrite, DavProtocolError, DavProtocolErrorKind, Depth, Destination,
-    IfHeader, IfResourceGroup, IfStateCondition, IfStateList, destination_relative_path,
-    enforce_if_header, enforce_if_header_with_backends, parse_copy_depth, parse_delete_depth,
-    parse_if_header, parse_lock_depth, parse_lock_timeout, parse_lock_token_header,
-    parse_move_depth, parse_overwrite, parse_propfind_depth,
+    DavIfEvaluationError, DavOverwrite, DavProtocolError, DavProtocolErrorKind, DavTreeDepth,
+    Depth, Destination, IfHeader, IfResourceGroup, IfStateCondition, IfStateList,
+    destination_relative_path, enforce_if_header, enforce_if_header_with_backends,
+    parse_copy_depth, parse_delete_depth, parse_if_header, parse_lock_depth, parse_lock_timeout,
+    parse_lock_token_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
 };
 pub use put::{
     DavPartialPutPlan, DavPutPlan, DavPutPlanError, DavPutResourceState, DavPutResponseError,

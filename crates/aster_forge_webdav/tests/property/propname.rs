@@ -114,7 +114,7 @@ fn sample_lock() -> aster_forge_webdav::DavLockXml {
         owner: None,
         timeout: Some(Duration::from_mins(2)),
         scope: DavLockScope::Exclusive,
-        depth: DavLockDepth::Zero,
+        depth: DavTreeDepth::Zero,
         root_href: "/documents/".to_owned(),
     }
 }

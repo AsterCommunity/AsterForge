@@ -8,10 +8,10 @@ use std::time::SystemTime;
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavCancellationToken, DavDirectoryEntry,
     DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageLimits, DavDirectoryPageRequest,
-    DavLockRefusal, DavMetaData, DavMultiStatusLimits, DavMutationCommand, DavMutationDepth,
+    DavLockRefusal, DavMetaData, DavMultiStatusLimits, DavMutationCommand,
     DavMutationExecutorLimits, DavMutationOperation, DavMutationPort, DavMutationRequest,
     DavMutationStepError, DavMutationStepKind, DavMutationStop, DavNeverCancelled, DavOverwrite,
-    DavPath, DavResourceKind, DavResponseBody, DavTraversalLimits, DavTreeTransfer,
+    DavPath, DavResourceKind, DavResponseBody, DavTraversalLimits, DavTreeDepth, DavTreeTransfer,
     DavTreeTransferOutcome, FsError, execute_recursive_mutation, mutation_outcome_response,
 };
 use http::StatusCode;
@@ -456,7 +456,7 @@ fn request(operation: DavMutationOperation) -> DavMutationRequest {
         destination_kind: None,
         destination_existed: false,
         overwrite: DavOverwrite::Allowed,
-        depth: DavMutationDepth::Infinity,
+        depth: DavTreeDepth::Infinity,
     }
 }
 
@@ -659,7 +659,7 @@ fn file_request_uses_one_authoritative_step_and_composes_success() {
                 destination_kind: Some(DavResourceKind::File),
                 destination_existed: true,
                 overwrite: DavOverwrite::Allowed,
-                depth: DavMutationDepth::Zero,
+                depth: DavTreeDepth::Zero,
             },
             &Enumerator::default(),
             &port,
@@ -694,7 +694,7 @@ fn file_replacement_deletes_destination_collection_postorder_before_transfer() {
                 destination_kind: Some(DavResourceKind::Collection),
                 destination_existed: true,
                 overwrite: DavOverwrite::Allowed,
-                depth: DavMutationDepth::Zero,
+                depth: DavTreeDepth::Zero,
             },
             &enumerator,
             &port,
@@ -747,7 +747,7 @@ fn failed_collection_replacement_does_not_transfer_file() {
                 destination_kind: Some(DavResourceKind::Collection),
                 destination_existed: true,
                 overwrite: DavOverwrite::Allowed,
-                depth: DavMutationDepth::Zero,
+                depth: DavTreeDepth::Zero,
             },
             &enumerator,
             &port,
@@ -821,7 +821,7 @@ fn depth_zero_collection_only_prepares_destination() {
         let enumerator = Enumerator::default().with("/source/", vec![Entry::file("ignored")]);
         let port = Port::default();
         let mut request = request(DavMutationOperation::Copy);
-        request.depth = DavMutationDepth::Zero;
+        request.depth = DavTreeDepth::Zero;
         let outcome = execute_recursive_mutation(
             request,
             &enumerator,
@@ -862,7 +862,7 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
                 destination_kind: Some(DavResourceKind::File),
                 destination_existed: true,
                 overwrite: DavOverwrite::Allowed,
-                depth: DavMutationDepth::Zero,
+                depth: DavTreeDepth::Zero,
             },
             &Enumerator::default(),
             &port,

@@ -10,10 +10,10 @@ use crate::response::{
     backend_error_response, no_store_empty_response, xml_request_error_response,
 };
 use crate::{
-    DavBackendError, DavBackendErrorKind, DavErrorCondition, DavLock, DavLockDepth, DavLockError,
-    DavLockFacts, DavLockRefusal, DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem,
-    DavLockXml, DavMutationCredentials, DavPath, DavPrincipal, DavProtocolError, DavRequestHead,
-    DavResponse, DavWriteError, DavXmlElement, DavXmlError, Depth, dav_error_element,
+    DavBackendError, DavBackendErrorKind, DavErrorCondition, DavLock, DavLockError, DavLockFacts,
+    DavLockRefusal, DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem, DavLockXml,
+    DavMutationCredentials, DavPath, DavPrincipal, DavProtocolError, DavRequestHead, DavResponse,
+    DavTreeDepth, DavWriteError, DavXmlElement, DavXmlError, dav_error_element,
     dav_lock_discovery_element, dav_lock_response_element, href_for_dav_path, parse_lock_request,
     parse_lock_timeout,
 };
@@ -30,7 +30,7 @@ pub enum DavLockPlan {
         /// Requested scope.
         scope: DavLockScope,
         /// Requested depth: `Depth: 0` or `infinity`, which is also the default (§9.10.3).
-        depth: DavLockDepth,
+        depth: DavTreeDepth,
     },
     /// Refresh an existing lock submitted through an `If` header token.
     Refresh {
@@ -67,7 +67,7 @@ pub enum DavLockPlanError {
 pub async fn enforce_unlocked(
     lock_system: &dyn DavLockSystem,
     path: &DavPath,
-    depth: DavLockDepth,
+    depth: DavTreeDepth,
     credentials: &DavMutationCredentials,
 ) -> Result<(), DavWriteError> {
     let now = lock_system.now()?;
@@ -102,7 +102,7 @@ pub async fn enforce_parent_unlocked(
 ) -> Result<(), DavWriteError> {
     match path.parent() {
         Some(parent) => {
-            enforce_unlocked(lock_system, &parent, DavLockDepth::Zero, credentials).await
+            enforce_unlocked(lock_system, &parent, DavTreeDepth::Zero, credentials).await
         }
         None => Ok(()),
     }
@@ -251,13 +251,11 @@ pub fn plan_lock_request(
     }
 
     let request = parse_lock_request(body)?;
-    let depth = match request_head.depth {
-        Some(Depth::Zero) => DavLockDepth::Zero,
-        Some(Depth::Infinity) => DavLockDepth::Infinity,
-        Some(Depth::One) | None => {
-            return Err(DavProtocolError::bad_request("LOCK Depth was not parsed").into());
-        }
-    };
+    // RFC 4918 §9.10.3: a LOCK has depth 0 or infinity.
+    let depth: DavTreeDepth = request_head
+        .depth
+        .ok_or_else(|| DavProtocolError::bad_request("LOCK Depth was not parsed"))?
+        .try_into()?;
     Ok(DavLockPlan::Acquire {
         owner: request.owner,
         timeout,

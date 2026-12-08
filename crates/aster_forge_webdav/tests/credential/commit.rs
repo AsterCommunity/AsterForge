@@ -2,7 +2,7 @@
 //! the same response.
 
 use aster_forge_webdav::{
-    DavLockDepth, DavLockFacts, DavResponse, DavResponseBody, write_error_response,
+    DavLockFacts, DavResponse, DavResponseBody, DavTreeDepth, write_error_response,
 };
 
 use super::*;
@@ -29,7 +29,7 @@ impl DavFileSystem for Backend<'_> {
                 let root = lock.path.segments().collect::<Vec<_>>();
                 let facts = [DavLockFacts::new(lock, &root)];
                 if let Some(blocking) =
-                    credentials.blocking_lock(&parent, DavLockDepth::Zero, &facts, NOW)
+                    credentials.blocking_lock(&parent, DavTreeDepth::Zero, &facts, NOW)
                 {
                     return Err(blocking.refusal((*lock.path).clone()).into());
                 }

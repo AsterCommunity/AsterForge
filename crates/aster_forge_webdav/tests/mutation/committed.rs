@@ -116,7 +116,7 @@ fn rfc4918_9_6_committed_last_delete_is_reported_as_deleted() {
         destination_kind: None,
         destination_existed: false,
         overwrite: DavOverwrite::Allowed,
-        depth: DavMutationDepth::Infinity,
+        depth: DavTreeDepth::Infinity,
     };
     let (outcome, commands) = run_cancelled_after_commit(request, &Enumerator::default(), 1);
 
@@ -150,7 +150,7 @@ fn rfc4918_9_8_committed_last_copy_is_reported_as_created() {
         destination_kind: None,
         destination_existed: false,
         overwrite: DavOverwrite::Allowed,
-        depth: DavMutationDepth::Infinity,
+        depth: DavTreeDepth::Infinity,
     };
     let (outcome, _) = run_cancelled_after_commit(request, &Enumerator::default(), 1);
 

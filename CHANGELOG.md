@@ -1549,10 +1549,10 @@ cutover: stop old instances before the new one migrates. (#139)
     - `DavOverwrite::{Allowed, Forbidden}` (RFC 4918 §10.6, `T` and `F`) in `DavRequestHead`,
       `DavMutationRequest`, `DavMutationCommand`, `DavTreeTransfer`, `plan_copy_move_request` and
       `parse_overwrite`, which still defaults to `Allowed` when the header is absent.
-    - `DavLockScope::{Exclusive, Shared}` (§14.13) replaces `shared` and `DavLockDepth::{Zero,
+    - `DavLockScope::{Exclusive, Shared}` (§14.13) replaces `shared` and `DavTreeDepth::{Zero,
       Infinity}` (§9.10.3) replaces `deep` in `DavLock`, `DavLockAcquireRequest` (and `new`),
       `DavLockFacts`, `DavLockPlan::Acquire`, `DavLockXml` and `DavLockRequestBody`. The depth of an
-      operation in a lock check is a `DavLockDepth` too: `enforce_unlocked`,
+      operation in a lock check is a `DavTreeDepth` too: `enforce_unlocked`,
       `DavMutationCredentials::blocking_lock` and `DavLockSystem::conflicting_locks`.
     - `DavWriteMode::{CreateOrReplace, CreateOnly, ReplaceOnly}` replaces `truncate`, `create` and
       `create_new` in `DavWriteOptions` and `create`, `create_new` in `DavPutPlan`. Three bools
@@ -1561,9 +1561,9 @@ cutover: stop old instances before the new one migrates. (#139)
       say `create` (RFC 9110 §9.3.4, §13.1.1, §13.1.2).
     - `DavDownloadMethod::{Get, Head}` replaces `head_only` in `plan_download_response` and
       `plan_download_response_with_multi_range`.
-    - `DavMutationDepth::{Zero, Infinity}` replaces `DavMutationRequest::recurse_collections`
+    - `DavTreeDepth::{Zero, Infinity}` replaces `DavMutationRequest::recurse_collections`
       (now `depth`) and `DavCopyMovePlan::recursive_collection` (now `depth`).
-      `DavCopyMovePlan::destination_deep` is `destination_depth: DavLockDepth`, ready for the
+      `DavCopyMovePlan::destination_deep` is `destination_depth: DavTreeDepth`, ready for the
       destination's lock check.
     - `DavPropertyPatchAction::{Set, Remove}` replaces `DavPropertyPatchRequest::set` (now
       `action`).
@@ -1583,7 +1583,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `DavMutationStepError::locked(path, lock_root, token_submitted)` | `locked(path, blocking.refusal(lock_root))` |
   | `actix::lock_enforcement_error_response(error, prefix)` | `actix::into_response(write_error_response(prefix, &error))` |
   | `DavLockSystem::lock` that creates a resource | Return `ParentLocked(blocking.refusal(lock_root))` for a lock on the parent; the LOCK handler answers `write_error_response(prefix, &refusal.into())` |
-  | `shared: bool`, `deep: bool` on locks; `deep` arguments | `scope: DavLockScope::{Exclusive, Shared}`, `depth: DavLockDepth::{Zero, Infinity}`; `conflicting_locks(path, depth)`, `enforce_unlocked(locks, path, depth, ..)`, `blocking_lock(target, depth, ..)` |
+  | `shared: bool`, `deep: bool` on locks; `deep` arguments | `scope: DavLockScope::{Exclusive, Shared}`, `depth: DavTreeDepth::{Zero, Infinity}`; `conflicting_locks(path, depth)`, `enforce_unlocked(locks, path, depth, ..)`, `blocking_lock(target, depth, ..)` |
   | `DavWriteOptions { truncate, create, create_new, .. }`; `plan.create`, `plan.create_new` | `DavWriteOptions { mode: plan.mode, .. }`. In `open_write`: `mode == CreateOnly` and the target exists is `AlreadyExists`; `mode == ReplaceOnly` and it is missing is `NotFound` |
   | `plan_download_response*(headers, head_only, ..)` | `plan_download_response*(headers, DavDownloadMethod::Get` or `Head`, ..)` |
   | `recurse_collections: plan.recursive_collection`, `plan.destination_deep` | `depth: plan.depth`; `enforce_unlocked(locks, destination, plan.destination_depth, ..)` |

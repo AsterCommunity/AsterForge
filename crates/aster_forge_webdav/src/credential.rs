@@ -8,8 +8,8 @@
 use std::time::SystemTime;
 
 use crate::{
-    DavFileSystem, DavIfEvaluationError, DavLock, DavLockDepth, DavLockRefusal, DavLockScope,
-    DavLockSystem, DavPath, DavRequestHead, IfHeader, IfStateCondition,
+    DavFileSystem, DavIfEvaluationError, DavLock, DavLockRefusal, DavLockScope, DavLockSystem,
+    DavPath, DavRequestHead, DavTreeDepth, IfHeader, IfStateCondition,
     enforce_if_header_with_backends,
 };
 
@@ -99,7 +99,7 @@ impl DavMutationCredentials {
     ///
     /// # One call for each target
     ///
-    /// `locks` holds every lock that protects `target` or, at [`DavLockDepth::Infinity`], anything
+    /// `locks` holds every lock that protects `target` or, at [`DavTreeDepth::Infinity`], anything
     /// below it. `depth` is `Infinity` only for an existing collection whose members the operation
     /// changes too. **Each target
     /// gets its own call with its own locks.** In one merged set, a lock on a member would clear
@@ -127,7 +127,7 @@ impl DavMutationCredentials {
     pub fn blocking_lock<N: PartialEq>(
         &self,
         target: &[N],
-        depth: DavLockDepth,
+        depth: DavTreeDepth,
         locks: &[DavLockFacts<'_, N>],
         now: SystemTime,
     ) -> Option<DavBlockingLock> {
@@ -151,14 +151,14 @@ impl DavMutationCredentials {
                 let (root, whole_tree) = if protects(lock.root, lock.depth, target) {
                     (
                         target,
-                        lock.depth == DavLockDepth::Infinity && depth == DavLockDepth::Infinity,
+                        lock.depth == DavTreeDepth::Infinity && depth == DavTreeDepth::Infinity,
                     )
                 } else {
-                    (lock.root, lock.depth == DavLockDepth::Infinity)
+                    (lock.root, lock.depth == DavTreeDepth::Infinity)
                 };
                 !active().any(|(_, own)| {
                     own.scope == DavLockScope::Shared
-                        && (own.depth == DavLockDepth::Infinity || !whole_tree)
+                        && (own.depth == DavTreeDepth::Infinity || !whole_tree)
                         && protects(own.root, own.depth, root)
                         && self.satisfies(own.token, own.creator)
                 })
@@ -200,7 +200,7 @@ pub struct DavLockFacts<'a, N> {
     /// Nodes from the top of the hierarchy to the lock root.
     pub root: &'a [N],
     /// The lock root alone, or everything below it too.
-    pub depth: DavLockDepth,
+    pub depth: DavTreeDepth,
     /// Exclusive or shared.
     pub scope: DavLockScope,
     /// Lock token.
@@ -256,8 +256,8 @@ impl DavBlockingLock {
 }
 
 /// Reports whether a lock on `root` protects the resource at `target` (RFC 4918 §6.1 and §7.4).
-pub(crate) fn protects<N: PartialEq>(root: &[N], depth: DavLockDepth, target: &[N]) -> bool {
-    target.starts_with(root) && (depth == DavLockDepth::Infinity || target.len() == root.len())
+pub(crate) fn protects<N: PartialEq>(root: &[N], depth: DavTreeDepth, target: &[N]) -> bool {
+    target.starts_with(root) && (depth == DavTreeDepth::Infinity || target.len() == root.len())
 }
 
 /// Reports whether a lock has expired. A lock without a timeout does not expire.

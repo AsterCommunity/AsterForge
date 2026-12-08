@@ -11,7 +11,7 @@ use bytes::Bytes;
 use futures::Stream;
 
 use crate::credential::protects;
-use crate::{DavMutationCredentials, DavPath, DavPrincipalId, DavXmlElement};
+use crate::{DavMutationCredentials, DavPath, DavPrincipalId, DavTreeDepth, DavXmlElement};
 
 /// Stream used for product-independent `WebDAV` content transfer.
 pub type DavContentStream =
@@ -508,7 +508,7 @@ pub struct DavLock {
     /// Exclusive or shared.
     pub scope: DavLockScope,
     /// The lock root alone, or the whole subtree below it.
-    pub depth: DavLockDepth,
+    pub depth: DavTreeDepth,
 }
 
 /// The scope of a lock (RFC 4918 §6.1, §14.13).
@@ -518,18 +518,6 @@ pub enum DavLockScope {
     Exclusive,
     /// Other principals may hold shared locks on the same resources (§6.2).
     Shared,
-}
-
-/// The depth of a lock, which RFC 4918 §9.10.3 limits to `0` and `infinity`.
-///
-/// It is also the depth of an operation in a lock check: `Infinity` for an existing collection
-/// whose members the operation changes too, so that the locks below it count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DavLockDepth {
-    /// The resource itself.
-    Zero,
-    /// The resource and everything below it.
-    Infinity,
 }
 
 impl DavLock {
@@ -602,7 +590,7 @@ pub struct DavLockAcquireRequest<'a> {
     /// Exclusive or shared.
     pub scope: DavLockScope,
     /// The lock root alone, or the whole subtree below it.
-    pub depth: DavLockDepth,
+    pub depth: DavTreeDepth,
     creator: DavPrincipalId,
     credentials: DavMutationCredentials,
 }
@@ -619,7 +607,7 @@ impl<'a> DavLockAcquireRequest<'a> {
         owner: Option<&'a DavXmlElement>,
         timeout: Option<Duration>,
         scope: DavLockScope,
-        depth: DavLockDepth,
+        depth: DavTreeDepth,
         credentials: DavMutationCredentials,
     ) -> Result<Self, DavLockError> {
         let creator = credentials
@@ -773,10 +761,10 @@ pub trait DavLockSystem: Send + Sync {
         &'a self,
         collection: &'a DavPath,
     ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
-    /// Returns the locks that protect `path` and, at [`DavLockDepth::Infinity`], anything below it.
+    /// Returns the locks that protect `path` and, at [`DavTreeDepth::Infinity`], anything below it.
     fn conflicting_locks(
         &self,
         path: &DavPath,
-        depth: DavLockDepth,
+        depth: DavTreeDepth,
     ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>>;
 }

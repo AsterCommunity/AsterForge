@@ -1,8 +1,8 @@
 //! The whole-tree attempt that precedes per-node execution of a COPY or MOVE.
 
-use crate::{DavCopyMoveMethod, DavOverwrite, DavPath};
+use crate::{DavCopyMoveMethod, DavOverwrite, DavPath, DavTreeDepth};
 
-use super::{DavMutationDepth, DavMutationOperation, Work};
+use super::{DavMutationOperation, Work};
 
 /// A COPY or MOVE in which the source or the replaced destination is a collection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub enum DavTreeTransferOutcome {
 pub(super) fn tree_transfer(
     operation: DavMutationOperation,
     root: &Work,
-    depth: DavMutationDepth,
+    depth: DavTreeDepth,
     overwrite: DavOverwrite,
 ) -> Option<DavTreeTransfer<'_>> {
     let method = match operation {
@@ -49,7 +49,7 @@ pub(super) fn tree_transfer(
             source,
             destination,
             ..
-        } if depth == DavMutationDepth::Infinity => (source, destination),
+        } if depth == DavTreeDepth::Infinity => (source, destination),
         Work::ReplaceWithFile { source, file, .. } => (source, file),
         _ => return None,
     };

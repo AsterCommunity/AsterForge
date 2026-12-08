@@ -5,9 +5,9 @@ use http::{HeaderValue, StatusCode};
 
 use crate::response::no_store_empty_response;
 use crate::{
-    DavBackendError, DavErrorCondition, DavFileSystem, DavLockDepth, DavMultiStatusError,
-    DavMultiStatusItem, DavMultiStatusLimits, DavMutationDepth, DavOverwrite, DavPath,
-    DavResourceKind, DavResponse, Depth, FsError, dav_multistatus_bytes, href_for_dav_path,
+    DavBackendError, DavErrorCondition, DavFileSystem, DavMultiStatusError, DavMultiStatusItem,
+    DavMultiStatusLimits, DavOverwrite, DavPath, DavResourceKind, DavResponse, DavTreeDepth, Depth,
+    FsError, dav_multistatus_bytes, href_for_dav_path,
 };
 
 /// COPY or MOVE operation selected by the request method.
@@ -24,10 +24,10 @@ pub enum DavCopyMoveMethod {
 pub struct DavCopyMovePlan {
     /// `Infinity` when the source is a collection whose members the operation transfers too;
     /// pass it on as [`DavMutationRequest::depth`](crate::DavMutationRequest::depth).
-    pub depth: DavMutationDepth,
+    pub depth: DavTreeDepth,
     /// Depth of the lock check on the destination: `Infinity` when an existing collection there
     /// is replaced, or a collection with members arrives.
-    pub destination_depth: DavLockDepth,
+    pub destination_depth: DavTreeDepth,
 }
 
 /// Protocol failure selected after source/destination metadata is known.
@@ -235,15 +235,15 @@ pub fn plan_copy_move_request(
     }
     let destination_depth =
         if recursive_collection || destination_kind == Some(DavResourceKind::Collection) {
-            DavLockDepth::Infinity
+            DavTreeDepth::Infinity
         } else {
-            DavLockDepth::Zero
+            DavTreeDepth::Zero
         };
     Ok(DavCopyMovePlan {
         depth: if recursive_collection {
-            DavMutationDepth::Infinity
+            DavTreeDepth::Infinity
         } else {
-            DavMutationDepth::Zero
+            DavTreeDepth::Zero
         },
         destination_depth,
     })

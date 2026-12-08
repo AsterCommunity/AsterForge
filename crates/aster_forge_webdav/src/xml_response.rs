@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use crate::{
-    DavLockDepth, DavLockScope, DavRequestedProperty, DavXmlElement, DavXmlNode, encode_href,
+    DavLockScope, DavRequestedProperty, DavTreeDepth, DavXmlElement, DavXmlNode, encode_href,
 };
 
 /// One `<D:propstat>` group in a multistatus response.
@@ -102,7 +102,7 @@ pub struct DavLockXml {
     /// Exclusive or shared.
     pub scope: DavLockScope,
     /// `0` or `infinity`.
-    pub depth: DavLockDepth,
+    pub depth: DavTreeDepth,
     /// Encoded href of the lock root.
     pub root_href: String,
 }
@@ -254,8 +254,9 @@ fn active_lock_element(lock: &DavLockXml) -> DavXmlElement {
     active.children.push(DavXmlNode::Element(dav_text_element(
         "depth",
         match lock.depth {
-            DavLockDepth::Infinity => "Infinity",
-            DavLockDepth::Zero => "0",
+            // RFC 4918 §14.4: `depth` is "0", "1" or "infinity".
+            DavTreeDepth::Infinity => "infinity",
+            DavTreeDepth::Zero => "0",
         },
     )));
     if let Some(owner) = &lock.owner {
