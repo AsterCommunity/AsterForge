@@ -38,19 +38,23 @@ let ready = run_product_migrations::<Migrator>(
 .await?;
 ```
 
-store 读的时钟默认是 `SystemClock`，随 `ForgeReady` 交给每个 store（`Clock`，#286）：store 凭锁见证读它，无锁读时写明
-`WaitBound`，方法不接收时钟参数。测试要控制时间时，在构造 store 之前换掉它：
+store 读的时钟默认是 `SystemClock`，随 `ForgeReady` 交给每个 store（`aster_forge_db::clock::Clock`，#286、#404）：store 凭锁见证读它，
+无锁读时写明 `WaitBound`，方法不接收时钟参数。产品在启动时建一个 `Clock` 句柄，交给 `with_clock` 并留一份自己读；测试要控制
+时间时，在构造 store 之前换成包着 `ManualClock` 的句柄：
 
 ```rust
 use std::sync::Arc;
 
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_utils::time::ManualClock;
 use chrono::DateTime;
 
-// 克隆共享同一个读数：测试推进 clock，从这个 ready 构造的所有 store 一起看到。
-let clock = ManualClock::new(DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time"));
-let ready = ready.with_clock(Arc::new(clock.clone()));
-clock.advance(chrono::TimeDelta::seconds(30));
+// 克隆共享同一个读数：测试推进 manual，从这个 ready 构造的所有 store 和测试自己的 clock 一起看到。
+let manual = ManualClock::new(DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time"));
+let clock = Clock::new(Arc::new(manual.clone()));
+let ready = ready.with_clock(clock.clone());
+manual.advance(chrono::TimeDelta::seconds(30));
+let expected = clock.now_unlocked(WaitBound::NoLock)?; // 期望值也经同一个句柄读
 ```
 
 拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）、`aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）、`aster_forge_runtime::migrations()`（领域 `com.astercosm.forge.runtime`）、`aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`）、`aster_forge_auth::verification::migrations()`（领域 `com.astercosm.forge.auth`）、`aster_forge_auth::mfa::migrations()`（领域 `com.astercosm.forge.auth.mfa`）和 `aster_forge_external_auth::migrations()`（领域 `com.astercosm.forge.external_auth`）已经照搬。本 crate 不再提供任何表的迁移集合，也没有表 feature。领域 crate 的结构（以 `aster_forge_audit` 为准）：

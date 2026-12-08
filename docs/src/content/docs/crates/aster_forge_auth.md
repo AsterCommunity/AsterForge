@@ -104,7 +104,7 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 鉴权拒绝与基础设施失败是两回事。`Ok(Rejected(ReuseDetected))` 意味着必要安全动作已经提交，HTTP 401 不能把撤销回滚；DB、audit、CAS 或 commit 失败是 `Err`，没有可用新 token，也不能宣称撤销成功。提交后的缓存/通知失败与事务失败分开处理；权限检查不能被旧缓存回填恢复。
 
-`current_refresh_valid_until` 保存验证时的 `exp + leeway`，使用宽整数防止溢出。产品取得数据库锁后必须从可信时钟更新请求的 `now` 再分类；数据库锁等待不能延长凭据有效期。Drive 使用取得账号锁后的时间，已有过期凭据不得触发旋转或重放撤销。
+`current_refresh_valid_until` 保存验证时的 `exp + leeway`，使用宽整数防止溢出。`RefreshRotationRequest` 不带时间（#404）：store 在锁住账号行之后用自己的 `aster_forge_db::clock::Clock` 读一次（`clock.now(&locked)?.timestamp()`），把它作为 `classify_refresh(request, session, now)` 的第三个参数；数据库锁等待因此不能延长凭据有效期，已过期的凭据不会触发旋转或重放撤销。`classify_refresh` 是纯函数；`RefreshTokenService::new` 不再接收时钟（它唯一的读数就是原来请求里的 `now`）。
 
 `RefreshPolicy::Strict` 是默认。产品可以显式选择 `SameClientWithin { seconds }`：只有同账号、同 sid、活跃且未过期 session 的立即前一枚 JTI，在非负时间窗口内、非空 UA 匹配且 IP 不冲突，才分类为 stale。stale 始终拒绝且没有新 token；窗口不是宽限授权。UA/IP 可伪造，只是产品接受风险后的拒绝分类信号。更旧的 replay 根据签名 sid 定位活跃 session 后仍分类 reuse；跨账号/会话、缺失和撤销状态不触发别的账号撤销。
 
