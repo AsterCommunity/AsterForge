@@ -78,8 +78,8 @@ impl<S: BoundedSetting> Bounded<S> {
             assert!(
                 S::MIN <= N && N <= S::MAX,
                 "the value is outside the setting's range"
-            )
-        };
+            );
+        }
         Self(N, PhantomData)
     }
 }

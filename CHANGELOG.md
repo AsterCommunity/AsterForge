@@ -1563,6 +1563,40 @@ cutover: stop old instances before the new one migrates. (#139)
     `validate_sections()` then `validate()` pairs (AsterDrive `prepare_common`, AsterYggdrasil
     `prepare_common_state`, AsterDrive's CLI after its `database.url` override) with
     `config.validate()?`.
+- **`aster_forge_auth`: bounded settings are checked types, and lifetimes come with each issuance
+  (breaking, #475)** — every duration and count the crate takes from product configuration is a
+  `Bounded<S>` with its range in its type. A constant out of range does not compile
+  (`TokenLifetime::secs::<900>()`, `PasswordHashConcurrency::new::<2>()`); a configured value is
+  refused where it is parsed (`TryFrom<u32>`, `FromStr`, deserialization) with one `SettingError`
+  that names the setting and its range, never the input.
+  - `JwtDomain::new(issuer, audience)` replaces `JwtPolicy`: the algorithm and size budget stay on
+    it, the lifetimes and the leeway do not. `JwtVerifier::new(key, domain, leeway, clock)` takes a
+    `JwtLeeway`; `JwtSigner::issue`, `RefreshTokenService::refresh` and
+    `refresh_with_cancellation` take `TokenLifetimes { access, refresh }`. A verifier no longer
+    needs placeholder lifetimes, and one signer serves live configuration.
+  - New ranges: `TokenLifetime` 1 second to 365 days (any lifetime up to `i64::MAX` used to pass
+    the policy check, and the sum with the clock could then overflow and fail every issuance),
+    `JwtLeeway` 0 to 300 seconds, `TokenBytes` 1 to 64 KiB, `ReuseWindow` 1 to 300 seconds,
+    `RefreshConcurrency` 1 to 65536, `PasswordHashConcurrency` 1 to 64, `InputBytes` 1 byte to
+    64 KiB. Unchanged ranges: `BackoffThreshold`, `BackoffSeconds`, `verification::TokenTtl` (30
+    days), `CooldownPeriod` (1 day), `CodeDigits`, `CodeAttempts` and `mfa::RecoveryCodeCount`.
+  - Taking these types: `RefreshPolicy::SameClientWithin { window }` (was `seconds`),
+    `RefreshCoordinator::new`, `PasswordHashRuntime::new` and `with_policy`,
+    `CredentialLimits::new` and `CodePolicy::new` (none of these constructors fails any more),
+    `LoginBackoffPolicy::new` (still checks the cap against the initial delay),
+    `Lifetime::new(TokenTtl)` (was `Lifetime::from_secs`) and
+    `MfaStore::replace_recovery_codes_in`. The getters and `DEFAULT_*` constants return them too.
+  - Removed: `CooldownPeriod::from_secs`, `MAX_COOLDOWN_SECS`, `MAX_LIFETIME_SECS`,
+    `MIN_CODE_DIGITS`, `MAX_CODE_DIGITS`, `MAX_CODE_ATTEMPTS`, `MAX_RECOVERY_CODES`,
+    `MAX_LOGIN_BACKOFF_SECONDS`, `MAX_LOGIN_BACKOFF_THRESHOLD` (each range is the marker type's
+    `BoundedSetting::MIN` and `MAX`, for example `TokenTtlBounds::MAX`),
+    `PasswordWorkError::InvalidConcurrency`, and the error fields `CooldownField::Period`,
+    `VerificationField::{Lifetime, CodeDigits, CodeAttempts}` and `MfaField::RecoveryCodeCount`.
+  - **Migration (products):** give static configuration fields these types. For runtime settings,
+    parse with `FromStr` both when a value is saved and when it is loaded. A stored value that does
+    not parse is refused at startup with an error that names the key; on a runtime reload keep the
+    last good value and log a WARN. Do not clamp it or fall back to the default. Tokens, stored
+    rows and the JWT wire format are unchanged.
 - **One time source per process: no constructor builds its own `SystemClock` (breaking,
   #443)** — the types that read an `aster_forge_utils::time::TimeSource` directly (#426's
   exemptions) take the process's one source in their one constructor, the same

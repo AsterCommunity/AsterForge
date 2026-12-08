@@ -354,7 +354,7 @@ fn recovery_code_normalization_stops_at_the_seventeenth_character() {
 #[test]
 fn secrets_and_codes_are_redacted() {
     assert_eq!(format!("{:?}", rfc()), "TotpSecret(..)");
-    let (codes, hashes) = RecoveryCodes::generate(2);
+    let (codes, hashes) = RecoveryCodes::generate(super::RecoveryCodeCount::new::<2>());
     let shown = format!("{codes:?}");
     assert!(shown.contains("count: 2"), "{shown}");
     for code in codes.codes() {

@@ -43,38 +43,77 @@ aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", defau
 
 默认内核不引入 HTTP 框架、SeaORM、Redis、OpenAPI 或产品实体。
 
-`JwtPolicy::new` 默认 HS256。产品可用 `with_algorithm` 选择唯一接受的 HMAC 算法：
+`JwtDomain::new(issuer, audience)` 默认 HS256。产品可用 `with_algorithm` 选择唯一接受的 HMAC 算法：
 
 ```rust
-let policy = JwtPolicy::new("aster-gate", "aster-gate-web", 900, 604_800)?
+let domain = JwtDomain::new("aster-gate", "aster-gate-web")?
     .with_algorithm(JwtAlgorithm::Hs512);
 let key = JwtKey::hmac(product_hs512_key_bytes)?; // 独立高熵且至少 64 字节
 ```
 
-HS256/384/512 的 HMAC key 至少分别为 32/48/64 字节；`JwtAlgorithm::minimum_key_bytes()` 是公开的 `const fn`，产品可在加载最终配置后复用它做启动校验。长度检查不等于熵检查。`JwtKey::hmac` 对不足 32 字节的输入返回 `AuthError::KeyTooShort`；签发/验证时若不满足所选算法的长度下限，也返回同一错误，而其他非法 policy 仍返回 `InvalidPolicy`。错误不包含密钥内容，具体配置字段、实际/期望字节数和最终 HTTP 映射由产品补充。产品加载高熵签名 key，负责轮换和用途隔离，不复用 AEAD master key。相同算法、密钥和 claims 继续生成相同的 token，升级时沿用密钥和策略即可保留现有会话。JWT 内容是签名而非加密，不应放入秘密。
+HS256/384/512 的 HMAC key 至少分别为 32/48/64 字节；`JwtAlgorithm::minimum_key_bytes()` 是公开的 `const fn`，产品可在加载最终配置后复用它做启动校验。长度检查不等于熵检查。`JwtKey::hmac` 对不足 32 字节的输入返回 `AuthError::KeyTooShort`；签发/验证时若不满足所选算法的长度下限，也返回同一错误，而非法的 issuer/audience 仍返回 `InvalidPolicy`。错误不包含密钥内容，具体配置字段、实际/期望字节数和最终 HTTP 映射由产品补充。产品加载高熵签名 key，负责轮换和用途隔离，不复用 AEAD master key。相同算法、密钥和 claims 继续生成相同的 token，升级时沿用密钥、issuer、audience 和算法即可保留现有会话。JWT 内容是签名而非加密，不应放入秘密。
+
+## 有界设置
+
+auth 从产品配置接收的每个时长和数量都是一个类型，范围写在类型里（`Bounded<S>`，#475）。API 只接受这些类型，所以没有检查过的数字到不了 Forge：
+
+| 类型 | 范围 | 用在 |
+| --- | --- | --- |
+| `TokenLifetime` | 1 秒到 365 天 | `TokenLifetimes { access, refresh }`，每次签发时传入 |
+| `JwtLeeway` | 0 到 300 秒 | `JwtVerifier::new` |
+| `TokenBytes` | 1 KiB 到 64 KiB（默认 16 KiB） | `JwtDomain::with_max_token_bytes` |
+| `ReuseWindow` | 1 到 300 秒 | `RefreshPolicy::SameClientWithin { window }` |
+| `RefreshConcurrency` | 1 到 65536（默认 1024） | `RefreshCoordinator::new` |
+| `PasswordHashConcurrency` | 1 到 64（默认 2） | `PasswordHashRuntime::new` / `with_policy` |
+| `BackoffThreshold`、`BackoffSeconds` | 1 到 16；1 秒到 30 天 | `LoginBackoffPolicy::new` |
+| `InputBytes` | 1 字节到 64 KiB | `CredentialLimits::new` |
+| `verification::TokenTtl` | 1 秒到 30 天 | `Lifetime::new` |
+| `verification::CooldownPeriod` | 1 秒到 1 天 | `CooldownStore::try_start_in` |
+| `verification::CodeDigits`、`CodeAttempts` | 6 到 10；1 到 20 | `CodePolicy::new` |
+| `mfa::RecoveryCodeCount` | 1 到 32（默认 10） | `MfaStore::replace_recovery_codes_in` |
+
+```rust
+// 常量：越界编译不过。时长用 secs，数量用 new。
+const ACCESS_DEFAULT: TokenLifetime = TokenLifetime::secs::<900>();
+const HASH_JOBS: PasswordHashConcurrency = PasswordHashConcurrency::new::<2>();
+
+// 静态配置：字段直接用这个类型，反序列化时检查。
+#[derive(serde::Deserialize)]
+struct AuthConfig { password_hash_max_concurrency: PasswordHashConcurrency }
+
+// 运行时配置存的是字符串：保存时的 normalize 和加载都用 FromStr。
+let access: TokenLifetime = stored.parse()?; // SettingError：哪个设置、允许的范围，不带输入
+```
+
+存储的值解析不了时：**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值并记 WARN。不要在启动时退回默认值。
 
 ## JWT 线格式
 
-JWT 使用三段式 compact JWS。验签在解码前检查长度上限，要求规范的无填充 Base64URL，并以策略指定的算法校验原始签名输入。`crit` 和 `b64: false` 会被拒绝。MAC 验证成功后才读取 claims，时间检查使用注入的 `Clock` 和既有 leeway 规则。
+JWT 使用三段式 compact JWS。验签在解码前检查长度上限，要求规范的无填充 Base64URL，并以 `JwtDomain` 指定的算法校验原始签名输入。`crit` 和 `b64: false` 会被拒绝。MAC 验证成功后才读取 claims，时间检查使用注入的 `Clock` 和既有 leeway 规则。
 
 ## 最小接入
 
 ```rust
 use std::sync::Arc;
-use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-    AccountPublicId, RandomIdSource, Restriction, SessionId, SessionVersion};
+use aster_forge_auth::{AccountPublicId, AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner,
+    JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion, TokenLifetimes};
 use aster_forge_utils::time::TimeSource;
 
 // time_source：进程唯一的时间来源，启动时建一次（#443）。
-fn example(signing_key_bytes: &[u8], time_source: Arc<dyn TimeSource>) -> aster_forge_auth::Result<()> {
+// lifetimes：产品为这次签发从运行时配置读出的时长。
+fn example(
+    signing_key_bytes: &[u8],
+    time_source: Arc<dyn TimeSource>,
+    lifetimes: TokenLifetimes,
+) -> aster_forge_auth::Result<()> {
     let key = JwtKey::hmac(signing_key_bytes)?;
-    let policy = JwtPolicy::new("aster-drive", "aster-drive-web", 900, 604_800)?;
-    let signer = JwtSigner::new(key.clone(), policy.clone(), time_source.clone(), Arc::new(RandomIdSource));
-    let verifier = JwtVerifier::new(key, policy, time_source);
+    let domain = JwtDomain::new("aster-drive", "aster-drive-web")?;
+    let signer = JwtSigner::new(key.clone(), domain.clone(), time_source.clone(), Arc::new(RandomIdSource));
+    let verifier = JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), time_source);
     // 账号的公开 id，从产品自己的列读出；绝不是内部 id。
     let account = AccountPublicId::generate();
     let pair = signer.issue(account, SessionId::new("session-1")?,
-        SessionVersion::new(1), Restriction::None)?;
+        SessionVersion::new(1), Restriction::None, lifetimes)?;
     let verified = verifier.verify(&pair.access_token, AuthTokenType::Access)?;
     assert_eq!(verified.claims().sub, account);
     // 产品先提交会话创建，再发送 pair；鉴权还需要当前账号状态和有效授权。
@@ -94,7 +133,7 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 ## 运行时资源
 
-产品初始化一个 `RefreshCoordinator`，与 HTTP 实例一起持有，所有 request-scoped service 使用它的 clone；TTL 热更新可重新构建 signer/verifier，但不能每次重建锁表。默认请求预算 1024，包含执行中和等待同 JTI 的请求；超限立即拒绝。正常返回、store 错误、等待取消和 future drop 都释放 permit 和 JTI entry。
+产品初始化一个 `RefreshCoordinator`，与 HTTP 实例一起持有，所有 request-scoped service 使用它的 clone；token 时长随每次 `refresh(token, client, lifetimes)` 传入，热更新不需要重建 signer 或 service；coordinator 的锁表不能每次重建。默认请求预算 1024，包含执行中和等待同 JTI 的请求；超限立即拒绝。正常返回、store 错误、等待取消和 future drop 都释放 permit 和 JTI entry。
 
 `close()` 停止接纳新请求并唤醒等待者。产品在 HTTP drain 后关闭 writer；已经进入 store 的事务允许完成。显式取消只在等待和进入 persistence 前生效，避免把已提交结果错误描述成未执行。如果调用方直接丢弃 future，store 必须保证未提交事务 rollback-on-drop；提交后响应丢失的旧 refresh 仍然不能再成功。
 
@@ -111,7 +150,7 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 `current_refresh_valid_until` 保存验证时的 `exp + leeway`，使用宽整数防止溢出。`RefreshRotationRequest` 不带时间（#404）：store 在锁住账号行之后用自己的 `aster_forge_db::clock::Clock` 读一次（`clock.now(&locked)?.timestamp()`），把它作为 `classify_refresh(request, session, now)` 的第三个参数；数据库锁等待因此不能延长凭据有效期，已过期的凭据不会触发旋转或重放撤销。`classify_refresh` 是纯函数；`RefreshTokenService::new` 不再接收时钟（它唯一的读数就是原来请求里的 `now`）。
 
-`RefreshPolicy::Strict` 是默认。产品可以显式选择 `SameClientWithin { seconds }`：只有同账号、同 sid、活跃且未过期 session 的立即前一枚 JTI，在非负时间窗口内、非空 UA 匹配且 IP 不冲突，才分类为 stale。stale 始终拒绝且没有新 token；窗口不是宽限授权。UA/IP 可伪造，只是产品接受风险后的拒绝分类信号。更旧的 replay 根据签名 sid 定位活跃 session 后仍分类 reuse；跨账号/会话、缺失和撤销状态不触发别的账号撤销。
+`RefreshPolicy::Strict` 是默认。产品可以显式选择 `SameClientWithin { window }`（`ReuseWindow`）：只有同账号、同 sid、活跃且未过期 session 的立即前一枚 JTI，在非负时间窗口内、非空 UA 匹配且 IP 不冲突，才分类为 stale。stale 始终拒绝且没有新 token；窗口不是宽限授权。UA/IP 可伪造，只是产品接受风险后的拒绝分类信号。更旧的 replay 根据签名 sid 定位活跃 session 后仍分类 reuse；跨账号/会话、缺失和撤销状态不触发别的账号撤销。
 
 ## 授权与错误边界
 
@@ -151,7 +190,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 - 桶 = 产品解析出的标识符（密封 trait `CredentialIdentifier`，只有下面两种）+ 来源，原始字符串拿不到 key，解析失败的输入也拿不到：
   - `LoginIdentifier` 用规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶。
   - `ExactIdentifier`（#379）用命名空间（`ReverseDns`，例如 `com.astercosm.drive.webdav`）+ 原样的值：不去空白、不转大小写、不做 Unicode 规范化，`My.Dav` 与 `my.dav` 是两个桶。摘要输入是 `exact`、命名空间、值、来源四行；`LoginIdentifier` 的输入只有规范形式和来源两行（用户名和邮箱都不含控制字符），所以同一个值在两个命名空间里、或者和某个用户名相同，都不会共用桶。`LoginIdentifier` 的摘要输入与之前的版本相同，升级不会清空正在进行的退避。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
-- 默认策略：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。`LoginBackoffPolicy::new(threshold, window, initial, max)` 可调，非法组合返回 `AuthError::InvalidPolicy`；窗口和最大延迟不超过 `MAX_LOGIN_BACKOFF_SECONDS`（30 天），保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
+- 默认策略：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。`LoginBackoffPolicy::new(threshold, window, initial, max)` 可调：各值的范围在类型里（`BackoffThreshold`、`BackoffSeconds`），最大延迟小于初始延迟或超过初始延迟 2^16 倍时返回 `AuthError::InvalidPolicy`。`BackoffSeconds` 不超过 30 天，保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
 - **计数窗口**：失败按注入的 `Arc<dyn aster_forge_utils::time::TimeSource>`（`LoginBackoff::new` 的最后一个参数，整秒；#443 起没有自带系统时钟的构造函数）的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
 - `check` 报告退避时产品不得再记录这次尝试：被拦截的尝试不计数，也不延长退避。恰好到截止时间的尝试放行；`retry_after_seconds` 至少为 1，且不超过策略最大延迟（即使截止时间由时钟偏快的实例写入）。
 - 什么算失败由产品决定：未知标识符必须与密码错误同样记录，否则退避会暴露账号是否存在；密码正确就 `record_success`，即使随后账号策略拒绝登录，账号主人也不会被推入退避。用户名与邮箱是不同的桶，原语不合并标识符（合并会泄露邮箱与用户名的对应关系）。
@@ -337,7 +376,7 @@ match outcome {
 - **URI**：`otpauth://totp/{issuer}:{account}?secret=…&issuer=…&algorithm=SHA1&digits=6&period=30`，标签中除 RFC 3986 unreserved 字符外都做百分号编码，与 AsterDrive 逐字节一致。标签为空、含冒号或超过 255 字节返回 `InvalidEntry`。
 - **封装**：用产品的 `MasterKey` 和 Forge 固定的 context `com.astercosm.forge.auth.mfa/totp-secret/v1` 封装，AAD 绑定账号和槽位（`totp:{account}:active` / `…:pending`）。复制到别的账号、或从待确认槽挪到活动槽的信封打不开，返回 `SecretUnreadable`，不会返回 `Accepted`。`MfaSecretKeys::with_previous` 支持轮换：旧 key 打开的 secret 在下次接受时用新 key 重新封装。
 - **替换恢复码**：先删旧码再插新码，都在 auth 事务里。出错时把错误从 `with_auth_transaction` 的回调返回，事务回滚，否则提交会留下"旧码已删、新码未插"。取消整个 `with_auth_transaction` 调用也会回滚；但只取消回调里这个方法的 future（比如单独给它套 `timeout`）不会结束事务，这个超时必须作为错误从回调返回，不能吞掉后返回 `Ok`。`with_auth_transaction` 返回 `Ok`（已提交）后再展示新码。
-- **恢复码**：默认 10 个（1 到 32 个），每个 16 个 base32 字符（80 位随机），显示为 `XXXX-XXXX-XXXX-XXXX`，只返回一次。存储的是带固定前缀的 SHA-256：80 位随机量离线无法暴力破解，所以快速哈希足够，按索引查找并用一条条件更新消费（`used_at IS NULL`）。每个码至多使用一次，并发时也一样，且不会被别的账号用掉；输入里的空白和 `-` 忽略、字母转大写。`replace_recovery_codes_in` 整组替换。
+- **恢复码**：默认 10 个（`RecoveryCodeCount`，1 到 32 个），每个 16 个 base32 字符（80 位随机），显示为 `XXXX-XXXX-XXXX-XXXX`，只返回一次。存储的是带固定前缀的 SHA-256：80 位随机量离线无法暴力破解，所以快速哈希足够，按索引查找并用一条条件更新消费（`used_at IS NULL`）。每个码至多使用一次，并发时也一样，且不会被别的账号用掉；输入里的空白和 `-` 忽略、字母转大写。`replace_recovery_codes_in` 整组替换。
 - **尝试预算**：`SecondFactorBudget` 是 cache 的 `GcraLimiter` 上每个账号一个 GCRA 档位（产品 `[rate_limit]` 里的一个 `GcraLimitConfig`），用 `scope` 区分登录和敏感操作；Redis 不可用时的降级策略由产品在构造时传入 `GcraFallback`，没有默认值。**推荐 `GcraFallback::Local`**：运行中降级而不是失败（启动时 fail-fast，运行时降级），代价是 Redis 不可用期间预算变成每个实例各自一份（见下文 N × `burst_size`）。每次检查在任何 MFA store 操作**之前**扣一次尝试（产品在同一事务里自己的锁更早）：超出预算的尝试直接返回 `Limited { retry_after }`，不查询也不写入 MFA 表，所以用不掉账号主人当前的码。到达 store 的次数取决于 bucket 在哪：共享 Redis 时所有实例共用每个账号一个 bucket，并发突发最多 `burst_size` 次到达 store，之后每 `seconds_per_request` 一次；memory cache 下，以及 Redis 不可用且产品选了 `Local` 时，每个实例各有一个 bucket，N 个实例的突发最多 N × `burst_size` 次，回填也是每 `seconds_per_request` N 次；选了 `Refuse` 时，Redis 不可用期间每次检查都返回 `MfaStoreError::Budget`，没有人能通过二次验证，直到 Redis 恢复。通过的尝试同样消耗预算（GCRA 没有重置，靠时间回填）。bucket 表满或 cache 给不出判定时返回 `MfaStoreError::Budget`，按"不放行"处理，也不碰 store。
 - **时钟**：store 构造时从 `ForgeReady` 得到的时钟（`Clock`，#286；生成 `ForgeReady` 时传入，没有默认值，#445；测试传包着 `ManualClock` 的句柄），方法不接收时钟参数。在 MFA 行锁之后读取（需要时间却还没有因子行的写入——第一次注册、导入、生成恢复码——先 ensure 一行空因子行再读，恢复码的使用按那一个码行的锁读），读数是`Clock` 读数的存储形式，一次读数同时用于步数计算（读数的整秒）和这次操作的所有时间戳（微秒）。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或晚到注册过期时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999，三种后端都能存的最晚时间）时返回 `MfaStoreError::Clock`（这一步最多已插入那行空因子行，回滚事务即可）；`adopt_totp_secret_in` 的 `enabled_at` 经共享的 `storable` 校验（截断到微秒；闰秒或超出 1000-01-01T00:00:00 到 `LATEST_STORABLE` 时 `InvalidEntry { AdoptedEnabledAt, Timestamp(TimestampProblem::…) }`）。上界对所有后端统一，取 MySQL 文档写明的 `DATETIME` 范围（最严格的那个）。
 - **事务**：所有写入都在产品的一次 `with_auth_transaction` 调用里（`*_in(&AuthTxn<'_, Mfa>, …)`）。产品的 flow 消费和 Forge 消费的码一起提交；回调返回错误时一起回滚，码（或步数）恢复可用，但已经在 cache 里扣掉的预算尝试不会退还。
@@ -354,7 +393,8 @@ match outcome {
 ```rust
 use aster_forge_auth::stage::Token;
 use aster_forge_auth::verification::{
-    CodeHashKey, Lifetime, LinkSecret, VerificationPurpose, VerificationSubject, VerificationTokenStore,
+    CodeHashKey, Lifetime, LinkSecret, TokenTtl, VerificationPurpose, VerificationSubject,
+    VerificationTokenStore,
 };
 use aster_forge_auth::with_auth_transaction;
 use aster_forge_db::schema::ForgeStore as _; // VerificationTokenStore::connect_with
@@ -373,7 +413,7 @@ let issued = with_auth_transaction(&db, async |auth| {
     let held = auth.account_locked(account);
     let subject = VerificationSubject::account_of(&held)?;
     let token = held.advance::<Token>();
-    tokens.issue_link_in(&token, &RESET, &subject, None, Lifetime::from_secs(3600)?).await
+    tokens.issue_link_in(&token, &RESET, &subject, None, Lifetime::new(TokenTtl::secs::<3600>())).await
 })
 .await?;
 // 提交后再发邮件，幂等键用 issued.issue_id()
@@ -402,8 +442,8 @@ with_auth_transaction(&db, async |auth| {
 - **单次、统一回答**：链接只能消费一次；验证码在尝试次数内只能通过一次。未知、过期、已用、被覆盖、被围栏（fence）挡住、次数用尽、用途或主体不对，一律是 `None` 或 `CodeVerdict::Rejected`，不区分。
 - **围栏**：每次签发有新的 `IssueId`（32 位 hex），`IssuedLink`、`IssuedCode`、`VerificationRecord`、`PendingVerification` 上都有，用作邮件幂等键。`find_link` 拿到的 `FoundLink` 记住它找到的那次签发；之后有重新签发时，`consume_link_in` 什么都不消费。
 - **新码不重复旧码**：签发验证码时在行锁内读出被覆盖的码的哈希，新码与它相同就重新生成，旧邮件里的码不会对新签发生效。
-- **尝试次数**：`CodePolicy::new(digits 6..=10, max_attempts 1..=20, Lifetime)`。错码和格式不对的输入（不是 6 到 10 位 ASCII 数字，按固定的假值做 HMAC，耗时相同）都扣一次活码的尝试次数。扣次数是这个事务里的写入，**回调返回 `Ok` 并提交后才算数**；回滚会把它还回去。
-- **过期与时钟**：store 的时钟（`Clock`，#286，与 MFA 相同），在行锁之后读取（`find_link`、`find_pending` 是不加锁的普通读，`WaitBound::NoLock`；`delete_expired` 写明它可能等持锁的 token 事务），读数是`Clock` 读数的存储形式，一次读数用于这次操作的所有时间；所有时间都精确到微秒。`Lifetime::from_secs(1..=30 天)`，可以用 `.not_after(cap)`（`CodePolicy::not_after` 同理）封顶：过期时间 = `min(now + secs, cap)`（经共享的 `storable` 截断到微秒），结果不晚于 `now` 时返回 `InvalidEntry { NotAfter, NotInTheFuture }`，cap 落在闰秒内时返回 `InvalidEntry { NotAfter, Timestamp(LeapSecond) }`；先封顶再检查 `LATEST_STORABLE` 上限，超出才返回 `Clock`。`expires_at` 前一微秒仍有效，`expires_at` 起失效；时钟往回走只会让 token 多活一段，直到时钟再走到 `expires_at`。
+- **尝试次数**：`CodePolicy::new(CodeDigits, CodeAttempts, Lifetime)`（6 到 10 位，1 到 20 次）。错码和格式不对的输入（不是 6 到 10 位 ASCII 数字，按固定的假值做 HMAC，耗时相同）都扣一次活码的尝试次数。扣次数是这个事务里的写入，**回调返回 `Ok` 并提交后才算数**；回滚会把它还回去。
+- **过期与时钟**：store 的时钟（`Clock`，#286，与 MFA 相同），在行锁之后读取（`find_link`、`find_pending` 是不加锁的普通读，`WaitBound::NoLock`；`delete_expired` 写明它可能等持锁的 token 事务），读数是`Clock` 读数的存储形式，一次读数用于这次操作的所有时间；所有时间都精确到微秒。`Lifetime::new(TokenTtl)`（1 秒到 30 天），可以用 `.not_after(cap)`（`CodePolicy::not_after` 同理）封顶：过期时间 = `min(now + ttl, cap)`（经共享的 `storable` 截断到微秒），结果不晚于 `now` 时返回 `InvalidEntry { NotAfter, NotInTheFuture }`，cap 落在闰秒内时返回 `InvalidEntry { NotAfter, Timestamp(LeapSecond) }`；先封顶再检查 `LATEST_STORABLE` 上限，超出才返回 `Clock`。`expires_at` 前一微秒仍有效，`expires_at` 起失效；时钟往回走只会让 token 多活一段，直到时钟再走到 `expires_at`。
 - **加锁**：签发先做 ensure-and-lock（`INSERT … ON CONFLICT DO UPDATE` 插入一个已失效的占位行或什么都不改，拿到行的排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），再读时钟、再 `UPDATE`；从不把共享锁升级成排他锁，并发签发排队而不是死锁。消费和撤销用 `SELECT … FOR UPDATE`（SQLite 上同样由 `BEGIN IMMEDIATE` 的写锁保证）。锁序阶段是 `Token`（account → flow → mfa → cooldown → **token** → identity）。
 - **其余操作**：`find_pending`（不带 secret，用于"验证码已发送"页面）、`revoke_in`（删一个用途的 token，返回是否撤销了有效 token）、`revoke_subject_in`（删账号时删掉它所有用途的 token，替代以前的外键级联）、`delete_expired(limit)`（每批最多 256 行，总数不超过 `limit`，最旧的先删；删除按 select 时读到的 `issue_id` 匹配，select 与 delete 之间被重新签发的行不会被删，即使重新签发的实例时钟落后超过有效期、新过期时间按删除方时钟也已过去）。表的行数上限是不同的（用途, 主体）对数，过期行直到 `delete_expired` 才删。
 - **测试读取**（feature `test-support`，只在 `[dev-dependencies]` 里开，它会启用 `aster_forge_db/test-support`，release profile 构建会被拒绝）：`list(purpose)` 返回这个用途存着的每个 token（`VerificationTokenSnapshot`：`subject`、`kind`、`issued_at`、`expires_at`、`consumed_at`、`attempts_left`（存储的剩余次数；消费后的验证码可能仍大于 0，是否还能验证看 `live`），以及按 store 时钟本次读数判断的 `live`，和 `find_link`/`find_pending` 用同一条规则），有效的、已消费的、已过期的都在，按主体排序，每个主体最多一行（再次签发原地取代）。产品测试据此断言"取代之后每个用途只剩一个有效 token"（`iter().filter(|t| t.live).count()`）或读某个主体签发与过期的时间，不必用 SQL 读表。中断的签发留下的占位行 `issued_at` 是 Unix epoch，且永远不 `live`。只读，没有测试用的写入：让链接过期请推进注入的时钟。
@@ -441,7 +481,7 @@ let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
         return Ok(None); // 什么都不签发、不发送；匿名请求照常回答"已发送"
     }
     let token = cooling.advance::<Token>();
-    let lifetime = Lifetime::from_secs(3600)?;
+    let lifetime = Lifetime::new(TokenTtl::secs::<3600>());
     Ok(Some(tokens.issue_link_in(&token, &RESET, &subject, None, lifetime).await?))
 })
 .await?;
@@ -453,7 +493,7 @@ let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
 - **判定**：`try_start_in(&AuthTxn<'_, Cooldown, H>, &purpose, &[subjects], period)`。所有主体都不在冷却时，每个都开始冷却到 `now + period`，返回 `Started`；任何一个还在冷却时什么都不改，返回 `CoolingDown { retry_after }`（各主体里最长的等待，1 秒到 `period`）。在 `t0` 开始的冷却在 `t0 + period - 1` 拒绝（还剩 1 秒），在 `t0 + period` 重新开始。拒绝从不延长冷却。同一主体列两次只算一次；空列表返回 `InvalidEntry { Subjects, Empty }`。周期调短后 `retry_after` 封顶为新周期，但已存的结束时间不变。
 - **事务**：开始冷却是调用方事务里的写入：回调返回 `Err` 回滚时冷却也没开始（发送失败不留冷却），实例之间精确一致（没有缓存、没有降级）。没有用 GCRA：它无法随签发事务回滚，`Fallback::Local` 也会破坏多实例精确性。
 - **加锁与时钟**：先按 digest 排序，逐行 ensure-and-lock（`INSERT … ON CONFLICT DO UPDATE` 插入一个 `available_at` 为 epoch 的占位行或什么都不改，拿到排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），每行在自己的锁下读出（`SELECT … FOR UPDATE`），之后才读时钟（store 的 `Clock`，#286，凭最后一行的 ensure 见证读，存储形式，微秒）。剩余等待向上取整为整秒，并钳制在 1 秒到冷却期之间：时钟往回走时存储的结束时间离读数可能超过冷却期，`retry_after` 仍不超过冷却期。所以并发的两次调用即使主体集合重叠、列出顺序相反，也会排队而不是死锁，等过锁的那次按等待之后的时间判定。**这个顺序只覆盖一次调用**：行锁一直持有到事务结束，同一事务里的第二次调用在第一次之后加锁。一个决定的所有主体放进一次调用；流程需要分开的决定时（邮箱变更：账号还在冷却就拒绝，新地址还在冷却只是不发邮件），每个事务都按同一顺序调用（先账号、后地址）。两个事务跨调用以相反顺序锁住重叠的行会死锁：PostgreSQL 和 MySQL 会中止其中一个，它的调用返回 `CooldownStoreError::Database`，`DbError` 是可重试的死锁，重试整个 `with_auth_transaction` 调用即可；SQLite 串行化写事务，不会在这里死锁。锁序阶段是 `Cooldown`（account → flow → mfa → **cooldown** → token → identity）；匿名请求在 `NoAccount` 下用，方法对 holder 泛型。
-- **周期**：`CooldownPeriod::from_secs(1..=86400)`，serde 按秒数读写，0、超过一天和非整数在加载配置时被拒绝（fail fast）。
+- **周期**：`CooldownPeriod`（1 秒到 1 天），常量用 `CooldownPeriod::secs::<60>()`，配置值经 serde 或 `FromStr` 解析，0、超过一天和非整数在加载时被拒绝（fail fast，见「有界设置」）。
 - **清理与上限**：`delete_expired(limit)` 删除冷却已结束的行（包括被拒绝的多主体请求留下的占位行），每批最多 256 行，总数不超过 `limit`，最旧的先删，不删期间重新开始的行：删除时按选中时读到的 `available_at` 匹配，即使重新开始冷却的实例时钟比清理慢了超过一个周期也一样。表的行数上限是不同的（用途, 主体）对数，结束的行直到 `delete_expired` 才删。
 - **测试读取**（feature `test-support`）：`find(purpose, CooldownSubject)` 返回这个用途和主体存着的冷却结束时间（`available_at`，从这时起可以再开始）；没有行时是 `None`，被拒绝的多主体请求为其余主体留下的占位行（`available_at` 为 Unix epoch，从未开始冷却）也是 `None`，被 `delete_expired` 清理后同样是 `None`。结束之后仍然读得到，测试据此断言开始冷却时按锁后读数盖上的时间。主体按同一个 key 摘要后查找，表里仍然没有明文主体。
 - **同一个数据库与取消**：和 token 一样，`try_start_in` 拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务，否则冷却写到 `delete_expired` 看不到的地方且不报错。出错时把错误从回调返回让事务回滚；只取消回调里 `try_start_in` 的 future（外面套 `timeout`）不会结束事务，可能留下占位行，或开始了一个调用方没看到的冷却，所以超时必须作为错误从回调返回。
