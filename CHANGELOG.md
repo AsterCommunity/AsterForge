@@ -1458,8 +1458,9 @@ cutover: stop old instances before the new one migrates. (#139)
     may be the cause or may have committed. Retried the same way and given up at the tenth such
     failure of one write. `Permanent` and `UnknownCommit` are never retried. An exhaustive `match`
     adds the arm; the audit recovery file can name the class `Suspect`.
-  - `AuditWriter`: an unreachable database, a failed `BEGIN` and a lock conflict are `Retryable`;
-    a connection lost during a batch (any socket error, #288) and a `COMMIT` whose answer was lost
+  - `AuditWriter`: an unreachable database, a failed `BEGIN`, a lock conflict and a server that is
+    read-only or going away (`PostgreSQL` `25006`, `57P01` to `57P03`; `MySQL` `1290`, `1836`) are
+    `Retryable`; a connection lost during a batch (any socket error, #288) and a `COMMIT` whose answer was lost
     are `Suspect`, since each entry's idempotency key lets the retry find what was stored. An entry
     retention purged before the retry is stored again with its original time, until the next
     purge. Rejected records and unclassified database errors stay `Permanent`.

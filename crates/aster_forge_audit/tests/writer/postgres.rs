@@ -18,6 +18,7 @@ async fn postgres_audit_writer_contract() {
         "constraint",
         "timeout",
         "retry",
+        "read_only",
     ] {
         let fixture = container
             .create_database(&format!("audit_{}", uuid::Uuid::new_v4().simple()))
@@ -33,6 +34,7 @@ async fn postgres_audit_writer_contract() {
             "runtime_cancel_panic" => cancellation_panic_cleanup_contract(db.clone()).await,
             "constraint" => postgres_constraint_failure(&db).await,
             "timeout" => postgres_blocked_drain(&db).await,
+            "read_only" => postgres_read_only_server(fixture.url(), &db).await,
             _ => postgres_safe_retry(fixture.url(), &db).await,
         }
         if !case.starts_with("runtime") {
@@ -132,6 +134,48 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     );
     assert_eq!(writer.snapshot().persisted, 0);
     aster_forge_db::transaction::rollback(lock).await.unwrap();
+    writer.flush(deadline()).await.unwrap();
+    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 1);
+    assert_eq!(count(db).await, 1);
+    writer_db.close().await.unwrap();
+}
+
+/// A server that turned read-only (a failover) refuses the batch with `25006`, a `Retryable`
+/// failure: the writer stores the batch once the server accepts writes again.
+async fn postgres_read_only_server(url: &str, db: &DatabaseConnection) {
+    // One connection, so the session setting reaches the writer's transactions.
+    let mut options = sea_orm::ConnectOptions::new(url);
+    options.max_connections(1);
+    let writer_db = sea_orm::Database::connect(options).await.unwrap();
+    let writer = writer(&writer_db, 2, 1, Duration::from_secs(30)).await;
+    writer.start().await.unwrap();
+    writer_db
+        .execute_sql("SET default_transaction_read_only = on")
+        .await
+        .unwrap();
+    writer.record(request(1)).await.unwrap();
+    assert!(matches!(
+        writer.flush(Instant::now() + Duration::from_secs(1)).await,
+        Err(BufferFlushError::Deadline)
+    ));
+    let snapshot = writer.snapshot();
+    assert!(snapshot.batch_retry.is_some());
+    let failure = snapshot.batch_failure.expect("a refused write");
+    assert_eq!(failure.class, WriteFailureClass::Retryable);
+    let WriteFailureCause::Persistence(error) = failure.cause else {
+        panic!("lost database error")
+    };
+    let AuditLogStoreError::Database(aster_forge_db::DbError::Driver(driver)) = &*error else {
+        panic!("expected a driver error, got {error:?}")
+    };
+    assert_eq!(
+        driver.code(),
+        aster_forge_db::SqlState::parse("25006").map(aster_forge_db::DriverCode::SqlState)
+    );
+    writer_db
+        .execute_sql("SET default_transaction_read_only = off")
+        .await
+        .unwrap();
     writer.flush(deadline()).await.unwrap();
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 1);
     assert_eq!(count(db).await, 1);

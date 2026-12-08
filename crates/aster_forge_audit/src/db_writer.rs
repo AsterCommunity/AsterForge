@@ -189,7 +189,7 @@ impl Default for AuditLogBufferConfig {
 /// failures at the product boundary.
 ///
 /// The writer rides out database failures itself ([`ManagedBatchWriter`] has the backoff): an
-/// unreachable database or a lock conflict is retried until it ends, a connection or `COMMIT`
+/// unreachable or read-only database server or a lock conflict is retried until it ends, a connection or `COMMIT`
 /// answer lost during a batch up to its tenth failure. Replaying an unknown commit is safe here
 /// because every record carries its idempotency key: rows it stored are found, not written twice,
 /// while they exist. If retention ([`AuditLogStore::delete_expired`]) purged one before the retry,
@@ -431,6 +431,10 @@ fn classify_database(error: &DbError) -> (WriteFailureClass, &'static str) {
         DbError::Driver(driver) if driver.stage() == DriverStage::Begin => {
             (WriteFailureClass::Retryable, "begin_failed")
         }
+        // The server said so itself and committed nothing: `COMMIT` failures are handled above.
+        DbError::Driver(driver) if driver.code().is_some_and(server_refuses_writes) => {
+            (WriteFailureClass::Retryable, "server_refuses_writes")
+        }
         // The session ended during the batch (a restart, a failover, a network failure): the
         // server ended it, or the socket failed, whatever its error kind.
         DbError::Driver(driver)
@@ -440,6 +444,22 @@ fn classify_database(error: &DbError) -> (WriteFailureClass, &'static str) {
             (WriteFailureClass::Suspect, "connection_lost")
         }
         _ => (WriteFailureClass::Permanent, "database_error"),
+    }
+}
+
+/// Whether the server refused a statement for its own state, whatever the records: it is read-only
+/// (a failover demoted it) or going away. A server configured read-only by mistake reports the same
+/// codes; retrying it is harmless and ends when the operator fixes it.
+fn server_refuses_writes(code: DriverCode) -> bool {
+    match code {
+        // read_only_sql_transaction, admin_shutdown, crash_shutdown, cannot_connect_now.
+        DriverCode::SqlState(state) => {
+            matches!(state.as_str(), "25006" | "57P01" | "57P02" | "57P03")
+        }
+        // ER_OPTION_PREVENTS_STATEMENT names the option only in its text, but `read_only` and
+        // `super_read_only` are the ones that refuse the store's statements; ER_READ_ONLY_MODE.
+        DriverCode::MySql(number) => matches!(number, 1290 | 1836),
+        DriverCode::Sqlite(_) | DriverCode::Io(_) => false,
     }
 }
 
@@ -796,6 +816,31 @@ mod tests {
                 "{kind:?}"
             );
         }
+    }
+
+    /// A read-only or departing server is told by its native code alone; other refusals are not.
+    #[test]
+    fn a_server_that_refuses_writes_is_known_by_its_code() {
+        let state = |code| DriverCode::SqlState(aster_forge_db::SqlState::parse(code).unwrap());
+        for code in ["25006", "57P01", "57P02", "57P03"] {
+            assert!(server_refuses_writes(state(code)), "{code}");
+        }
+        // In an aborted transaction, query canceled, database dropped, no privilege, unique.
+        for code in ["25P02", "57014", "57P04", "42501", "23505"] {
+            assert!(!server_refuses_writes(state(code)), "{code}");
+        }
+        for number in [1290, 1836] {
+            assert!(server_refuses_writes(DriverCode::MySql(number)), "{number}");
+        }
+        // Table access denied, duplicate entry, server shutdown (a lost connection).
+        for number in [1142, 1062, 1053] {
+            assert!(
+                !server_refuses_writes(DriverCode::MySql(number)),
+                "{number}"
+            );
+        }
+        // SQLITE_READONLY is the file's permissions, not a failover.
+        assert!(!server_refuses_writes(DriverCode::Sqlite(8)));
     }
 
     /// Safe to write again because of the idempotency keys, but possibly the records' own fault:

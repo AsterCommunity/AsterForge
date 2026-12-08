@@ -342,7 +342,8 @@ direct slot 仅允许一个未确认记录，两条 lane 由同一 worker 公平
 每个 chunk 使用 Forge transaction/store 写入。事务内不重试，由 buffered writer 按分类自动重试（#457，退避和
 drain 行为见 `aster_forge_runtime` 的 Buffered Batch Writer），产品不需要调用任何方法：
 
-- 连不上数据库、`BEGIN` 失败、锁冲突标为 Retryable，一直重试到恢复。
+- 连不上数据库、`BEGIN` 失败、锁冲突、服务器只读或正在关闭（按错误码：PostgreSQL `25006`、`57P01`–`57P03`，MySQL `1290`、`1836`）标为 Retryable，一直重试到恢复。
+  故障切换后连接池可能仍连着已降级的只读服务器，要等连接被替换（sqlx 默认最长 30 分钟）才会恢复，见 #467。
 - 写入途中断线、`COMMIT` 的应答丢失标为 Suspect：每条记录带幂等 key，重写时已提交的行会被找到，不会写第二遍。
   也可能是某条记录让服务器出错，所以同一批第 10 次这样失败后放弃。
 - 参数/约束失败、未分类的数据库错误标为 Permanent，不重试。
