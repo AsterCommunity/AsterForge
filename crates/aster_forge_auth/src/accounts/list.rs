@@ -176,7 +176,8 @@ pub enum AccountSortKey {
     Id,
     /// The username.
     Username,
-    /// The address.
+    /// The address. A row without one (which the store never writes for a live account) sorts
+    /// after every address: last ascending, first descending, on every database.
     Email,
     /// The status (`active` before `disabled` ascending). No index covers this order with its id
     /// tiebreak: fine at the size of an account table.
@@ -204,17 +205,19 @@ impl Default for AccountOrder {
     }
 }
 
-/// An account's value of one [`AccountSortKey`]. The variant names the key.
+/// A row's value of one [`AccountSortKey`], as the database holds it, so a row the store cannot
+/// read still has a position. The variant names the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountSortValue {
     /// [`AccountSortKey::Id`]: the id alone orders the accounts.
     Id,
     /// [`AccountSortKey::Username`].
     Username(String),
-    /// [`AccountSortKey::Email`].
-    Email(String),
-    /// [`AccountSortKey::Status`].
-    Status(AccountStatus),
+    /// [`AccountSortKey::Email`]; `None` for a row without an address.
+    Email(Option<String>),
+    /// [`AccountSortKey::Status`]: the stored text ([`AccountStatus::as_str`] for the statuses
+    /// the store writes).
+    Status(String),
     /// [`AccountSortKey::CreatedAt`].
     CreatedAt(DateTime<Utc>),
 }
@@ -231,42 +234,25 @@ impl AccountSortValue {
             Self::CreatedAt(_) => AccountSortKey::CreatedAt,
         }
     }
-
-    fn of(key: AccountSortKey, account: &Account) -> Self {
-        match key {
-            AccountSortKey::Id => Self::Id,
-            AccountSortKey::Username => Self::Username(account.username().to_owned()),
-            AccountSortKey::Email => Self::Email(account.email().to_owned()),
-            AccountSortKey::Status => Self::Status(account.status()),
-            AccountSortKey::CreatedAt => Self::CreatedAt(account.created_at()),
-        }
-    }
 }
 
 /// A position in one [`AccountOrder`]: the next page holds the accounts strictly after the one
 /// whose sort value is `value` and whose id is `id`. It is valid only in the order it was made in
 /// ([`Self::order`]). A product that sends it to a client encodes the three fields and builds it
-/// again from them; the username and address in a value are the client's to see anyway, since the
-/// page showed them.
+/// again from them. The value is the last row's, readable or not: when that row was set aside as
+/// unreadable, the page did not show its username or address, so a product that must not reveal
+/// them seals the cursor before sending it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountCursor {
     /// The direction of the order.
     pub direction: SortOrder,
-    /// The sort value of the last account of the previous page.
+    /// The sort value of the last row of the previous page.
     pub value: AccountSortValue,
     /// Its id.
     pub id: AccountId,
 }
 
 impl AccountCursor {
-    pub(super) fn at(order: AccountOrder, account: &Account) -> Self {
-        Self {
-            direction: order.direction,
-            value: AccountSortValue::of(order.key, account),
-            id: account.id(),
-        }
-    }
-
     /// The order this cursor is a position in.
     #[must_use]
     pub const fn order(&self) -> AccountOrder {

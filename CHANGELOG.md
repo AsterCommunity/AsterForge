@@ -117,8 +117,10 @@ cutover: stop old instances before the new one migrates. (#139)
     next_cursor }`) and `labels_in` (names for history, live or deleted, `AccountsRead`).
   - A row the store never writes (an unknown status or standing, a broken public id) is set aside
     from every list as `UnreadableAccount { account, column }` and logged with its id and column,
-    never its value; the rest of the list shows and paging goes on past it. Single reads and locks
-    still refuse it (`CorruptRow`).
+    never its value; the rest of the list shows and paging goes on past it: a cursor holds the last
+    row's sort value as stored (`AccountSortValue::Status(String)`, `Email(Option<String>)`, a row
+    without an address sorting last ascending), so even a page of only such rows has a position.
+    Single reads and locks still refuse it (`CorruptRow`).
   - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
     root with feature `store`, for domains whose tables reference accounts.
 - **`aster_forge_validation::email::fold_like_email` (#230)** — the folding `NormalizedEmail::parse`

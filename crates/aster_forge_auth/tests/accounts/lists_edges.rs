@@ -331,3 +331,74 @@ pub(super) async fn a_cursor_survives_its_accounts_deletion(backend: Backend) {
     assert_eq!(next.ids(), [accounts[2].id(), accounts[3].id()]);
     close(database, db).await;
 }
+
+/// A page of only unreadable rows still has a position, from the value the database holds: under
+/// the status order (a status the store never writes) and the address order (a live row without
+/// an address, which sorts last ascending and first descending), paging goes past every such
+/// row and reports each once.
+pub(super) async fn paging_passes_pages_of_unreadable_rows(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let accounts = named(&db, &store, &["anna", "bert", "carl", "dora", "emil"]).await;
+    let broken = [(accounts[1].id(), "bert"), (accounts[3].id(), "dora")];
+    let filter = AccountFilter::default();
+    for (key, column, break_it) in [
+        (AccountSortKey::Status, "status", "status = 'frozen'"),
+        (AccountSortKey::Email, "email", "email = NULL"),
+    ] {
+        for (id, _) in broken {
+            execute(
+                &db,
+                &format!("UPDATE {TABLE} SET {break_it} WHERE id = {id}"),
+            )
+            .await;
+        }
+        for direction in [SortOrder::Asc, SortOrder::Desc] {
+            let order = AccountOrder { key, direction };
+            let mut seen = Vec::new();
+            let mut unreadable = Vec::new();
+            let mut cursor = None;
+            for _ in 0..10 {
+                let page = store
+                    .page_in(
+                        &db,
+                        AccountPageQuery {
+                            filter: &filter,
+                            scope: None,
+                            order,
+                            limit: 1,
+                            cursor: cursor.as_ref(),
+                        },
+                    )
+                    .await
+                    .expect("a page");
+                seen.extend(page.ids());
+                unreadable.extend(page.unreadable);
+                let Some(next) = page.next_cursor else { break };
+                cursor = Some(next);
+            }
+            seen.sort();
+            unreadable.sort_by_key(|row| row.account);
+            assert_eq!(
+                seen,
+                [0, 2, 4].map(|index| accounts[index].id()),
+                "{key:?} {direction:?}: every readable account"
+            );
+            assert_eq!(
+                unreadable,
+                broken.map(|(account, _)| UnreadableAccount { account, column }),
+                "{key:?} {direction:?}: each unreadable row once"
+            );
+        }
+        for (id, name) in broken {
+            execute(
+                &db,
+                &format!(
+                    "UPDATE {TABLE} SET status = 'active', email = '{name}@x.example' \
+                     WHERE id = {id}"
+                ),
+            )
+            .await;
+        }
+    }
+    close(database, db).await;
+}

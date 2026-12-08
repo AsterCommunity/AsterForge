@@ -6,7 +6,7 @@ use std::num::NonZeroUsize;
 use aster_forge_db::bind_limit::items_per_statement;
 use aster_forge_db::sort::{SortOrder, order_by_column_with_id, order_by_id};
 use sea_orm::ExprTrait as _;
-use sea_orm::sea_query::{Expr, IntoColumnRef, LikeExpr, Query};
+use sea_orm::sea_query::{Expr, IntoColumnRef, LikeExpr, NullOrdering, Order, Query};
 use sea_orm::{
     ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, PaginatorTrait as _,
     QueryFilter as _, QueryOrder as _, QuerySelect as _, Select,
@@ -21,7 +21,7 @@ use crate::accounts::list::{
     AccountScope, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor, DeletedPage,
     PAGE_LIMIT_MAX, SearchFields, UnreadableAccount,
 };
-use crate::accounts::model::{Account, AccountStatus, DeletedAccount};
+use crate::accounts::model::{Account, DeletedAccount};
 
 /// The deleted accounts: the start of their page, and of nothing else.
 fn deleted() -> Select<Entity> {
@@ -149,44 +149,63 @@ fn keyset(
     order: AccountOrder,
     cursor: Option<&AccountCursor>,
 ) -> Select<Entity> {
-    let column = match order.key {
-        AccountSortKey::Id => None,
-        AccountSortKey::Username => Some(Column::Username),
-        AccountSortKey::Email => Some(Column::Email),
-        AccountSortKey::Status => Some(Column::Status),
-        AccountSortKey::CreatedAt => Some(Column::CreatedAt),
-    };
     let query = match cursor {
         None => query,
-        Some(cursor) => {
-            let id = cursor.id.get();
-            let after = |column: Column, value: sea_orm::Value| match order.direction {
-                SortOrder::Asc => Condition::any().add(column.gt(value.clone())).add(
-                    Condition::all()
-                        .add(column.eq(value))
-                        .add(Column::Id.gt(id)),
-                ),
-                SortOrder::Desc => Condition::any().add(column.lt(value.clone())).add(
-                    Condition::all()
-                        .add(column.eq(value))
-                        .add(Column::Id.lt(id)),
-                ),
-            };
-            query.filter(match &cursor.value {
-                AccountSortValue::Id => match order.direction {
-                    SortOrder::Asc => Condition::all().add(Column::Id.gt(id)),
-                    SortOrder::Desc => Condition::all().add(Column::Id.lt(id)),
-                },
-                AccountSortValue::Username(value) => after(Column::Username, value.clone().into()),
-                AccountSortValue::Email(value) => after(Column::Email, value.clone().into()),
-                AccountSortValue::Status(value) => after(Column::Status, value.as_str().into()),
-                AccountSortValue::CreatedAt(value) => after(Column::CreatedAt, (*value).into()),
-            })
-        }
+        Some(cursor) => query.filter(after(cursor)),
     };
-    match column {
-        None => order_by_id(query, Column::Id, order.direction),
-        Some(column) => order_by_column_with_id(query, column, order.direction, Column::Id),
+    let column = match order.key {
+        AccountSortKey::Id => return order_by_id(query, Column::Id, order.direction),
+        AccountSortKey::Username => Column::Username,
+        AccountSortKey::Email => {
+            // A row without an address sorts after every address, on every database.
+            let (direction, nulls) = match order.direction {
+                SortOrder::Asc => (Order::Asc, NullOrdering::Last),
+                SortOrder::Desc => (Order::Desc, NullOrdering::First),
+            };
+            let query = query.order_by_with_nulls(Column::Email, direction, nulls);
+            return order_by_id(query, Column::Id, order.direction);
+        }
+        AccountSortKey::Status => Column::Status,
+        AccountSortKey::CreatedAt => Column::CreatedAt,
+    };
+    order_by_column_with_id(query, column, order.direction, Column::Id)
+}
+
+/// The rows strictly after `cursor` in its order, the id breaking ties.
+fn after(cursor: &AccountCursor) -> Condition {
+    let id = cursor.id.get();
+    let ascending = cursor.direction == SortOrder::Asc;
+    let id_after = if ascending {
+        Column::Id.gt(id)
+    } else {
+        Column::Id.lt(id)
+    };
+    let past = |column: Column, value: sea_orm::Value| {
+        let beyond = if ascending {
+            column.gt(value.clone())
+        } else {
+            column.lt(value.clone())
+        };
+        Condition::any()
+            .add(beyond)
+            .add(Condition::all().add(column.eq(value)).add(id_after.clone()))
+    };
+    match &cursor.value {
+        AccountSortValue::Id => Condition::all().add(id_after),
+        AccountSortValue::Username(value) => past(Column::Username, value.clone().into()),
+        AccountSortValue::Status(value) => past(Column::Status, value.clone().into()),
+        AccountSortValue::CreatedAt(value) => past(Column::CreatedAt, (*value).into()),
+        // Rows without an address come last ascending and first descending.
+        AccountSortValue::Email(Some(value)) if ascending => {
+            past(Column::Email, value.clone().into()).add(Column::Email.is_null())
+        }
+        AccountSortValue::Email(Some(value)) => past(Column::Email, value.clone().into()),
+        AccountSortValue::Email(None) if ascending => {
+            Condition::all().add(Column::Email.is_null()).add(id_after)
+        }
+        AccountSortValue::Email(None) => Condition::any()
+            .add(Condition::all().add(Column::Email.is_null()).add(id_after))
+            .add(Column::Email.is_not_null()),
     }
 }
 
@@ -210,21 +229,13 @@ pub(in crate::accounts) async fn page(
         .await?;
     let has_more = u64::try_from(rows.len()).unwrap_or(u64::MAX) > limit;
     rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-    // The next page starts after the last row read, readable or not, so a corrupt row never
-    // stops the paging; only a row whose sort value itself is unusable falls back to the last
-    // readable one, and that row is reported again on the next page. A page holding only such
-    // rows has no position to continue from and ends the paging; the store never writes them.
-    let last_row = rows.last().and_then(|row| cursor_of_row(query.order, row));
+    // The next page starts after the last row read, readable or not, from its stored sort value,
+    // so an unreadable row never stops the paging.
+    let next_cursor = rows
+        .last()
+        .filter(|_| has_more)
+        .map(|row| cursor_of_row(query.order, row));
     let (items, unreadable) = readable(rows, Account::try_from);
-    let next_cursor = if has_more {
-        last_row.or_else(|| {
-            items
-                .last()
-                .map(|last| AccountCursor::at(query.order, last))
-        })
-    } else {
-        None
-    };
     Ok(AccountPage {
         items,
         unreadable,
@@ -232,24 +243,20 @@ pub(in crate::accounts) async fn page(
     })
 }
 
-/// The position of a raw row in `order`, when its sort value is one the store writes.
-fn cursor_of_row(order: AccountOrder, row: &Model) -> Option<AccountCursor> {
+/// The position of a row in `order`, from its stored sort value.
+fn cursor_of_row(order: AccountOrder, row: &Model) -> AccountCursor {
     let value = match order.key {
         AccountSortKey::Id => AccountSortValue::Id,
         AccountSortKey::Username => AccountSortValue::Username(row.username.clone()),
-        AccountSortKey::Email => AccountSortValue::Email(row.email.clone()?),
-        AccountSortKey::Status => AccountSortValue::Status(match row.status.as_str() {
-            "active" => AccountStatus::Active,
-            "disabled" => AccountStatus::Disabled,
-            _ => return None,
-        }),
+        AccountSortKey::Email => AccountSortValue::Email(row.email.clone()),
+        AccountSortKey::Status => AccountSortValue::Status(row.status.clone()),
         AccountSortKey::CreatedAt => AccountSortValue::CreatedAt(row.created_at),
     };
-    Some(AccountCursor {
+    AccountCursor {
         direction: order.direction,
         value,
         id: AccountId::new(row.id),
-    })
+    }
 }
 
 /// One page of deleted accounts, newest deletion first, and their total, on `conn`.
