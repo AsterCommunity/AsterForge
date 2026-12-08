@@ -23,6 +23,7 @@ item `id` bigint NOT NULL AUTO_INCREMENT
 item `idempotency_key` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `ip_address` varchar(128) DEFAULT NULL
 item `request_digest` binary(32) NOT NULL
+item `truncated` varchar(255) DEFAULT NULL
 item `user_agent` varchar(512) DEFAULT NULL
 item `user_id` bigint NOT NULL DEFAULT '0'
 options ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci

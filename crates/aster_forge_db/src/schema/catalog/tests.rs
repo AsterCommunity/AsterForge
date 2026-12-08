@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::{SchemaGap, TableSpec, gaps};
+use super::{SchemaGap, TableSpec, inspect};
 use crate::statement_log::{LoggedStatement, StatementLog};
 use crate::{Database, DatabaseConfig, DbHandles, DbQueryKind, ExecuteSql as _};
 
@@ -23,6 +23,13 @@ fn spec(table: &'static str, columns: &[&'static str]) -> TableSpec {
         table,
         columns: columns.to_vec(),
     }
+}
+
+async fn gaps(
+    db: &sea_orm::DatabaseConnection,
+    tables: &[TableSpec],
+) -> crate::Result<Vec<SchemaGap>> {
+    inspect(db, tables).await.map(|found| found.gaps)
 }
 
 /// Every kind of gap in one query, in the order of the specs; a check of nothing runs none.

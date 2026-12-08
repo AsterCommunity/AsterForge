@@ -412,6 +412,14 @@ impl DatabaseOpen {
             Box::pin(connect_once(&config, &url, metrics.clone()))
         })
         .await?;
+        // Once per process; a dedicated connection may be opened again and again.
+        let backend = writer.get_database_backend();
+        aster_forge_logging::info!(
+            backend = crate::backend_name(backend),
+            role = "writer",
+            max_connections = max_connections(&config, backend == DatabaseBackend::Sqlite),
+            "database connected"
+        );
         Ok(DbHandles {
             reader: writer.clone(),
             writer,
@@ -534,6 +542,38 @@ impl DbHandles {
             config: None,
             metrics: None,
         }
+    }
+
+    /// Opens one more connection to the writer's `PostgreSQL` or `MySQL` database, as a pool of its
+    /// own, the way [`DatabaseOpen::open`] connected the writer: the same URL, TLS and session
+    /// settings, and the same metrics recorder. One attempt, no retries.
+    ///
+    /// For work that may be dropped in the middle of a statement. The pool waits for the peer
+    /// before it reuses such a connection, without a limit when the peer is gone. Dropping this
+    /// pool with the work keeps that out of the pool the product uses.
+    ///
+    /// `None` when there is nothing to keep apart or nothing to connect with: `SQLite` has one
+    /// writer connection, which runs a dropped statement to its end, and [`Self::single`] handles
+    /// have no configuration. Use [`Self::writer`] then.
+    ///
+    /// # Errors
+    ///
+    /// Returns the connection error.
+    pub async fn open_dedicated(&self) -> Result<Option<DatabaseConnection>> {
+        let Some(config) = &self.config else {
+            return Ok(None);
+        };
+        if self.writer.get_database_backend() == DatabaseBackend::Sqlite {
+            return Ok(None);
+        }
+        let config = DatabaseConfig {
+            pool_size: 1,
+            ..config.clone()
+        };
+        let url = config.url.resolve()?;
+        connect_once(&config, &url, self.metrics.clone())
+            .await
+            .map(Some)
     }
 
     /// Returns the writer connection.
@@ -666,6 +706,12 @@ fn require_tls_backend(database_url: &str) -> Result<()> {
     }))
 }
 
+/// `SQLite` relies on a single pooled connection so concurrent writers are serialized at
+/// connection acquisition; repo-layer "lock" helpers do not emulate row locks there.
+const fn max_connections(cfg: &DatabaseConfig, is_sqlite: bool) -> u32 {
+    if is_sqlite { 1 } else { cfg.pool_size }
+}
+
 async fn connect_once(
     cfg: &DatabaseConfig,
     database_url: &str,
@@ -673,9 +719,7 @@ async fn connect_once(
 ) -> Result<DatabaseConnection> {
     let url = normalize_database_url(database_url);
     let is_sqlite = url.starts_with("sqlite:");
-    // SQLite relies on a single pooled connection so concurrent writers are serialized at
-    // connection acquisition; repo-layer "lock" helpers do not emulate row locks there.
-    let max_connections = if is_sqlite { 1 } else { cfg.pool_size };
+    let max_connections = max_connections(cfg, is_sqlite);
 
     aster_forge_logging::debug!(
         backend = backend_of_url(&url),
@@ -733,13 +777,6 @@ async fn connect_once(
 
     let mut db = db;
     install_db_metrics(&mut db, metrics);
-    aster_forge_logging::info!(
-        backend = crate::backend_name(db.get_database_backend()),
-        role = "writer",
-        max_connections,
-        "database connected"
-    );
-
     Ok(db)
 }
 

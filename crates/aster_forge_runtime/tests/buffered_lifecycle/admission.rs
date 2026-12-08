@@ -5,17 +5,21 @@ use super::*;
 #[test]
 fn public_error_types_preserve_display_and_source_contracts() {
     use std::error::Error;
-    let persistence = WriteFailure::new(WriteFailureClass::Permanent, std::io::Error::other("db"));
+    let persistence =
+        WriteFailure::new(WriteFailureClass::NotCommitted, std::io::Error::other("db"));
     assert!(persistence.to_string().contains("db"));
     assert!(persistence.source().is_some());
     for cause in [
         WriteFailureCause::Panicked,
+        WriteFailureCause::TimedOut,
         WriteFailureCause::Cancelled,
         WriteFailureCause::NotAttempted,
     ] {
         let failure = WriteFailure::<std::io::Error> {
             class: WriteFailureClass::UnknownCommit,
             cause,
+            reason: None,
+            native_code: None,
         };
         assert!(failure.to_string().contains("write failed"));
         assert!(failure.source().is_none());
@@ -50,7 +54,7 @@ fn public_error_types_preserve_display_and_source_contracts() {
     );
     assert!(
         BufferFlushError::Write(WriteFailure::new(
-            WriteFailureClass::Permanent,
+            WriteFailureClass::NotCommitted,
             std::io::Error::other("db"),
         ))
         .source()
@@ -62,10 +66,16 @@ fn public_error_types_preserve_display_and_source_contracts() {
 fn construction_and_drop_work_without_a_tokio_runtime() {
     let calls = Arc::new(AtomicUsize::new(0));
     let called = calls.clone();
-    let writer = Writer::new(config(2, 1), OverflowPolicy::Reject, None, move |_| {
-        called.fetch_add(1, Ordering::SeqCst);
-        async { Ok(()) }
-    });
+    let writer = Writer::new(
+        config(2, 1),
+        OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
+        None,
+        move |_| {
+            called.fetch_add(1, Ordering::SeqCst);
+            async { Ok(()) }
+        },
+    );
     assert_eq!(writer.snapshot().state, BufferedWriterState::Created);
     drop(writer);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -176,39 +186,41 @@ async fn direct_overflow_acknowledges_only_the_direct_record() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn permanent_and_unknown_failures_retain_their_records_and_are_never_retried() {
-    for class in [
-        WriteFailureClass::Permanent,
-        WriteFailureClass::UnknownCommit,
-    ] {
-        let calls = Arc::new(AtomicUsize::new(0));
-        let called = calls.clone();
-        let writer = Writer::new(config(4, 2), OverflowPolicy::Reject, None, move |_| {
+async fn an_unknown_commit_of_a_sink_that_is_not_idempotent_is_never_written_again() {
+    let class = WriteFailureClass::UnknownCommit;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let called = calls.clone();
+    let writer = Writer::new(
+        config(4, 2),
+        OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
+        None,
+        move |_| {
             called.fetch_add(1, Ordering::SeqCst);
             async move { Err(WriteFailure::new(class, "native-error")) }
-        });
-        writer.start().await.unwrap();
-        writer.record(10).await.unwrap();
-        writer.record(11).await.unwrap();
-        let Err(BufferFlushError::Write(failure)) = writer.flush(deadline()).await else {
-            panic!("expected write failure")
-        };
-        assert_eq!(failure.class, class);
-        let WriteFailureCause::Persistence(source) = failure.cause else {
-            panic!("lost original error")
-        };
-        assert_eq!(*source, "native-error");
-        advance(Duration::from_secs(100)).await;
-        settle().await;
-        let snapshot = writer.snapshot();
-        assert!(snapshot.batch_failure.is_some());
-        assert_eq!((snapshot.batch_retry, snapshot.persisted), (None, 0));
-        let report = writer.stop(deadline()).await;
-        assert!(!report.deadline_elapsed);
-        assert_eq!(report.snapshot.queued, 2);
-        assert_eq!(writer.unconfirmed(), [10, 11]);
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "{class:?}");
-    }
+        },
+    );
+    writer.start().await.unwrap();
+    writer.record(10).await.unwrap();
+    writer.record(11).await.unwrap();
+    let Err(BufferFlushError::Write(failure)) = writer.flush(deadline()).await else {
+        panic!("expected write failure")
+    };
+    assert_eq!(failure.class, class);
+    let WriteFailureCause::Persistence(source) = failure.cause else {
+        panic!("lost original error")
+    };
+    assert_eq!(*source, "native-error");
+    advance(Duration::from_secs(100)).await;
+    settle().await;
+    let snapshot = writer.snapshot();
+    assert!(snapshot.batch_failure.is_some());
+    assert_eq!((snapshot.batch_retry, snapshot.persisted), (None, 0));
+    let report = writer.stop(deadline()).await;
+    assert!(!report.deadline_elapsed);
+    assert_eq!(report.snapshot.queued, 2);
+    assert_eq!(writer.unconfirmed(), [10, 11]);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -217,10 +229,14 @@ async fn successful_chunks_are_not_replayed_after_later_chunk_failure() {
     let writer = Writer::new(
         config(5, 2),
         OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
         Some(send),
         |items| async move {
             if items.contains(&2) {
-                Err(WriteFailure::new(WriteFailureClass::Permanent, "bad chunk"))
+                Err(WriteFailure::new(
+                    WriteFailureClass::UnknownCommit,
+                    "bad chunk",
+                ))
             } else {
                 Ok(())
             }

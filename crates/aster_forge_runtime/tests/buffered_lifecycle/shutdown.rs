@@ -14,14 +14,20 @@ impl Drop for Active {
 async fn drain_timeout_cancels_and_joins_inflight_before_dependency_close() {
     let active = Arc::new(AtomicUsize::new(0));
     let inside = active.clone();
-    let writer = Writer::new(config(1, 1), OverflowPolicy::DirectWrite, None, move |_| {
-        let active = inside.clone();
-        async move {
-            active.fetch_add(1, Ordering::SeqCst);
-            let _guard = Active(active);
-            std::future::pending::<Result<(), WriteFailure<&'static str>>>().await
-        }
-    });
+    let writer = Writer::new(
+        config(1, 1),
+        OverflowPolicy::DirectWrite,
+        SinkReplay::NotIdempotent,
+        None,
+        move |_| {
+            let active = inside.clone();
+            async move {
+                active.fetch_add(1, Ordering::SeqCst);
+                let _guard = Active(active);
+                std::future::pending::<Result<(), WriteFailure<&'static str>>>().await
+            }
+        },
+    );
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
     settle().await;
@@ -61,6 +67,7 @@ async fn cancelled_flush_and_stop_callers_leave_worker_owned_for_later_stop() {
     let writer = Arc::new(Writer::new(
         config(2, 1),
         OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
         None,
         move |_| {
             let gate = persist.clone();
@@ -105,6 +112,7 @@ async fn cancelling_direct_waiter_does_not_drop_accepted_overflow() {
     let writer = Arc::new(Writer::new(
         config(1, 9),
         OverflowPolicy::DirectWrite,
+        SinkReplay::NotIdempotent,
         None,
         move |_| {
             let gate = persist.clone();
@@ -133,10 +141,16 @@ async fn cancelling_direct_waiter_does_not_drop_accepted_overflow() {
 #[tokio::test(start_paused = true)]
 async fn sink_panics_are_isolated_at_future_construction_and_polling() {
     for synchronous in [true, false] {
-        let writer = Writer::new(config(2, 1), OverflowPolicy::Reject, None, move |_| {
-            assert!(!synchronous, "sink construction panic");
-            async { panic!("sink polling panic") }
-        });
+        let writer = Writer::new(
+            config(2, 1),
+            OverflowPolicy::Reject,
+            SinkReplay::NotIdempotent,
+            None,
+            move |_| {
+                assert!(!synchronous, "sink construction panic");
+                async { panic!("sink polling panic") }
+            },
+        );
         writer.start().await.unwrap();
         writer.record(1).await.unwrap();
         assert!(matches!(
@@ -161,6 +175,7 @@ async fn slow_or_panicking_observers_cannot_block_persistence() {
     let writer = Writer::new(
         config(4, 1),
         OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
         Some(events),
         |_| async { Ok(()) },
     );
@@ -266,15 +281,21 @@ async fn drop_cancels_owner_task_without_a_detached_timer_or_write() {
     let inside = active.clone();
     let entered = Arc::new(Notify::new());
     let notify = entered.clone();
-    let writer = Writer::new(config(1, 1), OverflowPolicy::Reject, None, move |_| {
-        let (active, notify) = (inside.clone(), notify.clone());
-        async move {
-            active.fetch_add(1, Ordering::SeqCst);
-            let _guard = Active(active);
-            notify.notify_one();
-            std::future::pending().await
-        }
-    });
+    let writer = Writer::new(
+        config(1, 1),
+        OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
+        None,
+        move |_| {
+            let (active, notify) = (inside.clone(), notify.clone());
+            async move {
+                active.fetch_add(1, Ordering::SeqCst);
+                let _guard = Active(active);
+                notify.notify_one();
+                std::future::pending().await
+            }
+        },
+    );
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
     entered.notified().await;
@@ -291,6 +312,7 @@ async fn batch_failure_still_drains_accepted_direct_record() {
     let writer = Writer::new(
         config(1, 1),
         OverflowPolicy::DirectWrite,
+        SinkReplay::NotIdempotent,
         None,
         move |items| {
             let (gate, entered) = (persist.clone(), notify.clone());
@@ -299,7 +321,7 @@ async fn batch_failure_still_drains_accepted_direct_record() {
                     entered.notify_one();
                     gate.acquire().await.unwrap().forget();
                     Err(WriteFailure::new(
-                        WriteFailureClass::Permanent,
+                        WriteFailureClass::NotCommitted,
                         "batch rejected",
                     ))
                 } else {
@@ -334,14 +356,20 @@ async fn cancelled_inflight_direct_write_is_unknown_and_never_replayed() {
     let notify = entered.clone();
     let calls = Arc::new(AtomicUsize::new(0));
     let called = calls.clone();
-    let writer = Writer::new(config(1, 9), OverflowPolicy::DirectWrite, None, move |_| {
-        let (notify, calls) = (notify.clone(), called.clone());
-        async move {
-            calls.fetch_add(1, Ordering::SeqCst);
-            notify.notify_one();
-            std::future::pending().await
-        }
-    });
+    let writer = Writer::new(
+        config(1, 9),
+        OverflowPolicy::DirectWrite,
+        SinkReplay::NotIdempotent,
+        None,
+        move |_| {
+            let (notify, calls) = (notify.clone(), called.clone());
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                notify.notify_one();
+                std::future::pending().await
+            }
+        },
+    );
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
     let direct = writer.record(2);
@@ -387,15 +415,21 @@ async fn dropping_partial_batch_owner_cancels_timer_without_invoking_sink() {
 async fn unknown_commit_that_reached_storage_is_not_duplicated_by_time_flush_or_stop() {
     let durable = Arc::new(Mutex::new(Vec::new()));
     let storage = durable.clone();
-    let writer = Writer::new(config(2, 2), OverflowPolicy::Reject, None, move |items| {
-        storage.lock().unwrap().extend(items);
-        async {
-            Err(WriteFailure::new(
-                WriteFailureClass::UnknownCommit,
-                "commit response lost",
-            ))
-        }
-    });
+    let writer = Writer::new(
+        config(2, 2),
+        OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
+        None,
+        move |items| {
+            storage.lock().unwrap().extend(items);
+            async {
+                Err(WriteFailure::new(
+                    WriteFailureClass::UnknownCommit,
+                    "commit response lost",
+                ))
+            }
+        },
+    );
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
     writer.record(2).await.unwrap();

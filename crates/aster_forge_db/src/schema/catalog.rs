@@ -1,12 +1,17 @@
-//! The catalog query of the schema check: every table of a set, with its columns, in one
-//! statement, so the whole check sees one state of the catalog.
+//! The catalog query of the schema check: every table of a set, with its columns and whether they
+//! store all of UTF-8, in one statement, so the whole check sees one state of the catalog.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
-use super::{SchemaGap, TableSpec};
+use super::{SchemaGap, TableSpec, Utf8Gap};
 use crate::DbError;
+
+/// The `MySQL` character set that stores all of UTF-8.
+const MYSQL_UTF8: &str = "utf8mb4";
+/// The `PostgreSQL` database encoding that stores all of UTF-8.
+const POSTGRES_UTF8: &str = "UTF8";
 
 /// What unqualified SQL resolves a table name to.
 enum Resolved {
@@ -14,8 +19,27 @@ enum Resolved {
     Missing,
     /// A view, index, sequence or virtual table: a store writes rows, so it needs a table.
     NotATable,
-    /// An ordinary (or partitioned) table and its columns; a table can have none.
-    Table(HashSet<String>),
+    /// An ordinary (or partitioned) table and its columns, each with its `MySQL` character set
+    /// (`None` for a column without one, and on the other backends); a table can have none.
+    Table(HashMap<String, Option<String>>),
+}
+
+/// What the catalog query found.
+pub(super) struct Inspection {
+    /// The missing schema.
+    pub(super) gaps: Vec<SchemaGap>,
+    /// What cannot store all of UTF-8.
+    pub(super) not_utf8: Vec<Utf8Gap>,
+    /// `MySQL`'s `max_allowed_packet`.
+    pub(super) max_allowed_packet: Option<u64>,
+}
+
+/// What the query reports about the server, the same on every row.
+#[derive(Default)]
+struct Server {
+    /// The `PostgreSQL` database encoding.
+    encoding: Option<String>,
+    max_allowed_packet: Option<u64>,
 }
 
 /// The gaps of `tables` (distinct names), in their order. Each table resolves exactly as
@@ -25,17 +49,44 @@ enum Resolved {
 /// # Errors
 ///
 /// Returns the catalog query's error.
-pub(super) async fn gaps<C: ConnectionTrait>(
+pub(super) async fn inspect<C: ConnectionTrait>(
     db: &C,
     tables: &[TableSpec],
-) -> crate::Result<Vec<SchemaGap>> {
+) -> crate::Result<Inspection> {
     let backend = db.get_database_backend();
-    let resolved = resolve(db, backend, tables).await?;
-    Ok(tables
+    let (resolved, server) = resolve(db, backend, tables).await?;
+    let gaps = tables
         .iter()
-        .zip(resolved)
-        .filter_map(|(spec, resolved)| gap(backend, spec, &resolved))
-        .collect())
+        .zip(&resolved)
+        .filter_map(|(spec, resolved)| gap(backend, spec, resolved))
+        .collect();
+    let mut not_utf8: Vec<Utf8Gap> = server
+        .encoding
+        .filter(|encoding| encoding != POSTGRES_UTF8)
+        .map(|encoding| Utf8Gap::Database { encoding })
+        .into_iter()
+        .collect();
+    for (spec, resolved) in tables.iter().zip(&resolved) {
+        let Resolved::Table(columns) = resolved else {
+            continue;
+        };
+        for column in &spec.columns {
+            if let Some(Some(charset)) = columns.get(&comparable(backend, column))
+                && !charset.eq_ignore_ascii_case(MYSQL_UTF8)
+            {
+                not_utf8.push(Utf8Gap::Column {
+                    table: spec.table,
+                    column,
+                    charset: charset.clone(),
+                });
+            }
+        }
+    }
+    Ok(Inspection {
+        gaps,
+        not_utf8,
+        max_allowed_packet: server.max_allowed_packet,
+    })
 }
 
 fn gap(backend: DatabaseBackend, spec: &TableSpec, resolved: &Resolved) -> Option<SchemaGap> {
@@ -55,7 +106,7 @@ fn gap(backend: DatabaseBackend, spec: &TableSpec, resolved: &Resolved) -> Optio
         .columns
         .iter()
         .copied()
-        .filter(|column| !present.contains(&comparable(backend, column)))
+        .filter(|column| !present.contains_key(&comparable(backend, column)))
         .collect();
     aster_forge_logging::trace!(
         table,
@@ -89,10 +140,11 @@ async fn resolve<C: ConnectionTrait>(
     db: &C,
     backend: DatabaseBackend,
     tables: &[TableSpec],
-) -> crate::Result<Vec<Resolved>> {
+) -> crate::Result<(Vec<Resolved>, Server)> {
     let mut resolved: Vec<Resolved> = tables.iter().map(|_| Resolved::Missing).collect();
+    let mut server = Server::default();
     if tables.is_empty() {
-        return Ok(resolved);
+        return Ok((resolved, server));
     }
     let statement = Statement::from_sql_and_values(
         backend,
@@ -103,6 +155,12 @@ async fn resolve<C: ConnectionTrait>(
         let name: String = row.try_get_by_index(0).map_err(DbError::from)?;
         let is_table: Option<i64> = row.try_get_by_index(1).map_err(DbError::from)?;
         let column: Option<String> = row.try_get_by_index(2).map_err(DbError::from)?;
+        let text: Option<String> = row.try_get_by_index(3).map_err(DbError::from)?;
+        let packet: Option<i64> = row.try_get_by_index(4).map_err(DbError::from)?;
+        if backend == DatabaseBackend::Postgres {
+            server.encoding.clone_from(&text);
+        }
+        server.max_allowed_packet = packet.and_then(|bytes| u64::try_from(bytes).ok());
         // `MySQL` reports the name as it was created, which `lower_case_table_names` may match
         // in another case.
         let slot = tables
@@ -117,18 +175,24 @@ async fn resolve<C: ConnectionTrait>(
             continue;
         }
         if !matches!(slot, Resolved::Table(_)) {
-            *slot = Resolved::Table(HashSet::new());
+            *slot = Resolved::Table(HashMap::new());
         }
         if let (Resolved::Table(columns), Some(column)) = (slot, column) {
-            columns.insert(comparable(backend, &column));
+            let charset = (backend == DatabaseBackend::MySql)
+                .then_some(text)
+                .flatten();
+            columns.insert(comparable(backend, &column), charset);
         }
     }
-    Ok(resolved)
+    Ok((resolved, server))
 }
 
 /// One row per column of each named table: the table's name, whether it is a table (1 or 0, or
-/// `NULL` for nothing), and the column. Anything but a table, and a table without columns, is one
-/// row without a column. Columns are read only for tables: reading those of a view whose own
+/// `NULL` for nothing), the column, and what decides whether it stores all of UTF-8: the column's
+/// character set on `MySQL` (`NULL` for a column without one), the database encoding on
+/// `PostgreSQL` (the same on every row), `NULL` on `SQLite`, which always stores Unicode. Last,
+/// `MySQL`'s `max_allowed_packet`, `NULL` elsewhere. Anything but a table, and a table without
+/// columns, is one row without a column. Columns are read only for tables: reading those of a view whose own
 /// tables are gone fails on `SQLite`.
 fn catalog_sql(backend: DatabaseBackend, tables: usize) -> String {
     match backend {
@@ -137,7 +201,8 @@ fn catalog_sql(backend: DatabaseBackend, tables: usize) -> String {
             let names: Vec<String> = (1..=tables).map(|n| format!("(${n}::text)")).collect();
             format!(
                 "SELECT w.name, CAST(CASE WHEN c.relkind IN ('r', 'p') THEN 1 \
-                 WHEN c.relkind IS NOT NULL THEN 0 END AS BIGINT), a.attname::text \
+                 WHEN c.relkind IS NOT NULL THEN 0 END AS BIGINT), a.attname::text, \
+                 current_setting('server_encoding'), NULL::bigint \
                  FROM (VALUES {}) AS w(name) \
                  LEFT JOIN pg_class AS c ON c.oid = to_regclass(w.name) \
                  LEFT JOIN pg_attribute AS a ON a.attrelid = c.oid \
@@ -150,7 +215,9 @@ fn catalog_sql(backend: DatabaseBackend, tables: usize) -> String {
         DatabaseBackend::MySql => format!(
             "SELECT CONVERT(t.table_name USING utf8mb4), \
              CAST(CASE WHEN t.table_type = 'BASE TABLE' THEN 1 ELSE 0 END AS SIGNED), \
-             CONVERT(c.column_name USING utf8mb4) \
+             CONVERT(c.column_name USING utf8mb4), \
+             CONVERT(c.character_set_name USING utf8mb4), \
+             CAST(@@max_allowed_packet AS SIGNED) \
              FROM information_schema.tables AS t \
              LEFT JOIN information_schema.columns AS c ON t.table_type = 'BASE TABLE' \
              AND c.table_schema = t.table_schema AND c.table_name = t.table_name \
@@ -166,7 +233,7 @@ fn catalog_sql(backend: DatabaseBackend, tables: usize) -> String {
              JOIN pragma_database_list AS d ON d.name = t.schema \
              ORDER BY CASE t.schema WHEN 'temp' THEN 0 WHEN 'main' THEN 1 ELSE 2 END, d.seq \
              LIMIT 1) FROM wanted AS w) \
-             SELECT r.name, r.is_table, c.name FROM resolved AS r \
+             SELECT r.name, r.is_table, c.name, NULL, NULL FROM resolved AS r \
              LEFT JOIN pragma_table_xinfo(CASE r.is_table WHEN 1 THEN r.name END) AS c",
             vec!["(?)"; tables].join(", ")
         ),

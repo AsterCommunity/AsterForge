@@ -1,4 +1,4 @@
-//! The writer's own retries: order, backoff, the bound on suspect failures, overflow, flush
+//! Holding a failed write: order, backoff, batch halving, the attempt limit, overflow, flush
 //! deadlines and shutdown during a backoff.
 
 use super::*;
@@ -37,7 +37,7 @@ impl Seen {
     }
 }
 
-/// A writer whose sink fails attempt `n` (from 0) with `script(n, items)`.
+/// An idempotent writer whose sink fails attempt `n` (from 0) with `script(n, items)`.
 fn scripted(
     config: BufferedBatchConfig,
     overflow: OverflowPolicy,
@@ -45,26 +45,31 @@ fn scripted(
 ) -> (Writer, Seen) {
     let seen = Seen::default();
     let sink = seen.clone();
-    let writer = Writer::new(config, overflow, None, move |items| {
-        let attempt = {
-            let mut attempts = sink.attempts.lock().unwrap();
-            attempts.push((Instant::now(), items.clone()));
-            attempts.len() - 1
-        };
-        let failure = script(attempt, &items);
-        if failure.is_none() {
-            sink.stored.lock().unwrap().extend(items);
-        }
-        async move { failure.map_or(Ok(()), |class| Err(WriteFailure::new(class, "offline"))) }
-    });
+    let writer = Writer::new(
+        config,
+        overflow,
+        SinkReplay::Idempotent,
+        None,
+        move |items| {
+            let attempt = {
+                let mut attempts = sink.attempts.lock().unwrap();
+                attempts.push((Instant::now(), items.clone()));
+                attempts.len() - 1
+            };
+            let failure = script(attempt, &items);
+            if failure.is_none() {
+                sink.stored.lock().unwrap().extend(items);
+            }
+            async move { failure.map_or(Ok(()), |class| Err(WriteFailure::new(class, "offline"))) }
+        },
+    );
     (writer, seen)
 }
 
 #[tokio::test(start_paused = true)]
 async fn an_outage_is_ridden_out_in_order_without_a_product_call() {
-    // Far more failures than a suspect write is allowed.
     let (writer, seen) = scripted(config(8, 2), OverflowPolicy::Reject, |attempt, _| {
-        (attempt < 40).then_some(WriteFailureClass::Retryable)
+        (attempt < 40).then_some(WriteFailureClass::NotCommitted)
     });
     writer.start().await.unwrap();
     for item in 0..5 {
@@ -73,40 +78,45 @@ async fn an_outage_is_ridden_out_in_order_without_a_product_call() {
     tokio::time::sleep(Duration::from_secs(400)).await;
     assert_eq!(seen.stored(), [0, 1, 2, 3, 4]);
     let attempts = seen.attempts();
+    assert_eq!(attempts[0], [0, 1]);
     assert!(
-        attempts[..=40].iter().all(|items| *items == [0, 1]),
-        "a retry writes exactly the failed records"
+        attempts[1..=40].iter().all(|items| *items == [0]),
+        "a batch of two is halved to its first record: {attempts:?}"
     );
-    assert_eq!(attempts[41..], [vec![2, 3], vec![4]]);
+    assert_eq!(attempts[41..], [[1], [2], [3], [4]]);
     let snapshot = writer.snapshot();
     assert_eq!((snapshot.persisted, snapshot.queued), (5, 0));
     assert!(snapshot.batch_failure.is_none() && snapshot.batch_retry.is_none());
     writer.stop(deadline()).await;
 }
 
-/// Records admitted during the backoff have room in the failed batch, and still wait for their own.
+/// The rest of a halved batch is due at once, and takes no record admitted after the batch: that
+/// one waits for its own delay.
 #[tokio::test(start_paused = true)]
-async fn a_retried_partial_batch_takes_no_later_records() {
-    let (writer, seen) = scripted(config(8, 4), OverflowPolicy::Reject, |attempt, _| {
-        (attempt < 2).then_some(WriteFailureClass::Retryable)
+async fn the_rest_of_a_halved_batch_follows_at_once_without_later_records() {
+    let (writer, seen) = scripted(config(16, 5), OverflowPolicy::Reject, |attempt, _| {
+        (attempt < 1).then_some(WriteFailureClass::NotCommitted)
     });
     writer.start().await.unwrap();
-    writer.record(0).await.unwrap();
-    writer.record(1).await.unwrap();
-    // Past the batch delay, and before the first retry 200 ms later at the earliest.
-    tokio::time::sleep(Duration::from_millis(10_050)).await;
-    assert_eq!(seen.attempts(), [[0, 1]]);
-    writer.record(2).await.unwrap();
-    writer.record(3).await.unwrap();
-    writer.flush(minute()).await.unwrap();
-    assert_eq!(seen.attempts(), [[0, 1], [0, 1], [0, 1], [2, 3]]);
+    for item in 0..5 {
+        writer.record(item).await.unwrap();
+    }
+    settle().await;
+    writer.record(5).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        seen.attempts(),
+        [vec![0, 1, 2, 3, 4], vec![0, 1], vec![2, 3], vec![4]]
+    );
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(seen.stored(), [0, 1, 2, 3, 4, 5]);
     writer.stop(deadline()).await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_wait_doubles_with_jitter_up_to_five_seconds() {
     let (writer, seen) = scripted(config(1, 1), OverflowPolicy::Reject, |_, _| {
-        Some(WriteFailureClass::Retryable)
+        Some(WriteFailureClass::NotCommitted)
     });
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
@@ -130,70 +140,179 @@ async fn the_wait_doubles_with_jitter_up_to_five_seconds() {
     drop(writer);
 }
 
+/// The same for an unknown commit: an idempotent sink gets the records again without end.
 #[tokio::test(start_paused = true)]
-async fn a_suspect_write_is_given_up_after_ten_failures_and_blocks_its_lane() {
-    let (writer, seen) = scripted(config(8, 2), OverflowPolicy::Reject, |_, items| {
-        items.contains(&13).then_some(WriteFailureClass::Suspect)
-    });
-    writer.start().await.unwrap();
-    for item in [1, 2, 13, 4, 5, 6] {
-        writer.record(item).await.unwrap();
-    }
-    let Err(BufferFlushError::Write(failure)) = writer.flush(minute()).await else {
-        panic!("the poisoned batch must be given up before the deadline")
-    };
-    assert_eq!(failure.class, WriteFailureClass::Suspect);
-    tokio::time::sleep(Duration::from_mins(10)).await;
-    assert_eq!(seen.count(), 1 + 10, "{:?}", seen.attempts());
-    let snapshot = writer.snapshot();
-    assert_eq!(snapshot.batch_retry, None);
-    assert_eq!(snapshot.batch_failure_records, 2);
-    let report = writer.stop(deadline()).await;
-    assert!(!report.deadline_elapsed);
-    assert_eq!(seen.count(), 11, "draining does not revive a blocked lane");
-    assert_eq!(writer.unconfirmed(), [13, 4, 5, 6]);
-    assert_eq!(seen.stored(), [1, 2]);
-}
-
-/// A poisoned write that also takes the sink down for a while is still given up: the
-/// unavailability between its failures does not clear them.
-#[tokio::test(start_paused = true)]
-async fn retryable_failures_in_between_do_not_reset_the_suspect_count() {
+async fn an_idempotent_sink_rides_out_unknown_commits() {
     let (writer, seen) = scripted(config(1, 1), OverflowPolicy::Reject, |attempt, _| {
-        Some(if attempt % 2 == 0 {
-            WriteFailureClass::Suspect
-        } else {
-            WriteFailureClass::Retryable
-        })
+        (attempt < 40).then_some(WriteFailureClass::UnknownCommit)
     });
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
-    tokio::time::sleep(Duration::from_mins(10)).await;
-    assert_eq!(seen.count(), 19);
-    assert!(writer.snapshot().batch_retry.is_none());
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    let snapshot = writer.snapshot();
+    assert_eq!(snapshot.batch_may_have_committed, 1);
+    assert!(snapshot.batch_held_for.unwrap() >= Duration::from_secs(29));
+    assert!(snapshot.oldest_pending_age.unwrap() >= Duration::from_secs(30));
+    assert_eq!(snapshot.retries, seen.count() as u64 - 1);
+    tokio::time::sleep(Duration::from_secs(400)).await;
+    assert_eq!((seen.stored(), seen.count()), (vec![1], 41));
+    let snapshot = writer.stop(deadline()).await.snapshot;
+    assert_eq!((snapshot.persisted, snapshot.retries), (1, 40));
+    assert_eq!(snapshot.batch_may_have_committed, 0);
+    assert!(snapshot.batch_held_for.is_none() && snapshot.oldest_pending_age.is_none());
+}
+
+/// Each failure halves the batch down to one record; eight stored batches in a row double it.
+#[tokio::test(start_paused = true)]
+async fn a_failing_batch_is_halved_and_grows_back() {
+    let (writer, seen) = scripted(config(1024, 16), OverflowPolicy::Reject, |attempt, _| {
+        (attempt < 5).then_some(WriteFailureClass::NotCommitted)
+    });
+    writer.start().await.unwrap();
+    for item in 0..300 {
+        writer.record(item).await.unwrap();
+    }
+    writer.flush(minute()).await.unwrap();
+    let sizes: Vec<usize> = seen.attempts().iter().map(Vec::len).collect();
+    let mut expected = vec![16, 8, 4, 2, 1];
+    for size in [1, 2, 4, 8] {
+        expected.extend([size; 8]);
+    }
+    assert_eq!(sizes[..expected.len()], expected);
+    assert_eq!(sizes[expected.len()], 16);
+    assert_eq!(seen.stored(), (0..300).collect::<Vec<_>>(), "in order");
     writer.stop(deadline()).await;
 }
 
-/// The bound counts one write's failures: a success starts the next write from zero.
+/// A record the sink always refuses holds the batch lane, the records before it stored; nothing
+/// is set aside, and the overflow slot still works.
 #[tokio::test(start_paused = true)]
-async fn each_write_has_its_own_suspect_budget() {
-    let (writer, seen) = scripted(config(8, 1), OverflowPolicy::Reject, |attempt, _| {
-        (attempt % 10 != 9).then_some(WriteFailureClass::Suspect)
-    });
+async fn a_refused_record_holds_the_batch_lane_until_the_sink_accepts_it() {
+    let accepts = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let accepted = accepts.clone();
+    let (writer, seen) = scripted(
+        config(4, 4),
+        OverflowPolicy::DirectWrite,
+        move |_, items| {
+            (items.contains(&13) && !accepted.load(Ordering::SeqCst))
+                .then_some(WriteFailureClass::NotCommitted)
+        },
+    );
     writer.start().await.unwrap();
-    for item in 0..4 {
+    for item in [1, 2, 13, 4] {
         writer.record(item).await.unwrap();
     }
-    tokio::time::sleep(Duration::from_mins(10)).await;
-    assert_eq!(seen.stored(), [0, 1, 2, 3]);
-    assert_eq!(seen.count(), 40);
+    tokio::time::sleep(Duration::from_mins(30)).await;
+    assert_eq!(seen.stored(), [1, 2]);
+    assert_eq!(writer.unconfirmed(), [13, 4]);
+    for item in [5, 6] {
+        assert_eq!(writer.record(item).await.unwrap(), RecordAdmission::Queued);
+    }
+    assert_eq!(
+        writer.record(7).await.unwrap(),
+        RecordAdmission::DirectPersisted
+    );
+    accepts.store(true, Ordering::SeqCst);
+    writer.flush(minute()).await.unwrap();
+    assert_eq!(seen.stored(), [1, 2, 7, 13, 4, 5, 6]);
     writer.stop(deadline()).await;
+}
+
+/// A sink that takes a second per record never stores 100 of them within the attempt limit;
+/// halving gets below it, so the writer goes on.
+#[tokio::test(start_paused = true)]
+async fn a_slow_sink_gets_batches_it_finishes_in_time() {
+    let stored = Arc::new(Mutex::new(Vec::new()));
+    let storing = stored.clone();
+    let writer = Writer::new(
+        config(1024, 100),
+        OverflowPolicy::Reject,
+        SinkReplay::Idempotent,
+        None,
+        move |items| {
+            let stored = storing.clone();
+            async move {
+                tokio::time::sleep(Duration::from_secs(items.len() as u64)).await;
+                stored.lock().unwrap().extend(items);
+                Ok(())
+            }
+        },
+    );
+    writer.start().await.unwrap();
+    for item in 0..1000 {
+        writer.record(item).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(60_010)).await;
+    let failure = writer.snapshot().batch_failure.expect("100 s is too long");
+    assert_eq!(failure.class, WriteFailureClass::UnknownCommit);
+    assert!(matches!(failure.cause, WriteFailureCause::TimedOut));
+    writer
+        .flush(Instant::now() + Duration::from_mins(30))
+        .await
+        .unwrap();
+    assert_eq!(*stored.lock().unwrap(), (0..1000).collect::<Vec<_>>());
+    writer.stop(deadline()).await;
+}
+
+/// The limit is exactly a minute, and only for a sink whose dropped write may be repeated.
+#[tokio::test(start_paused = true)]
+async fn only_an_idempotent_sink_has_an_attempt_limit() {
+    for (replay, seconds, timed_out) in [
+        (SinkReplay::Idempotent, 59, false),
+        (SinkReplay::Idempotent, 61, true),
+        (SinkReplay::NotIdempotent, 3_600, false),
+    ] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let called = calls.clone();
+        let writer = Writer::new(
+            config(1, 1),
+            OverflowPolicy::Reject,
+            replay,
+            None,
+            move |_| {
+                called.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    tokio::time::sleep(Duration::from_secs(seconds)).await;
+                    Ok(())
+                }
+            },
+        );
+        writer.start().await.unwrap();
+        writer.record(1).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(seconds + 10)).await;
+        assert_eq!(writer.snapshot().persisted, u64::from(!timed_out));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1 + usize::from(timed_out),
+            "{replay:?} {seconds} s"
+        );
+        writer.stop(Instant::now()).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_records_are_counted_by_reason() {
+    let (writer, _) = scripted(config(1, 9), OverflowPolicy::Reject, |_, _| None);
+    assert!(writer.record(0).await.is_err());
+    writer.start().await.unwrap();
+    writer.record(1).await.unwrap();
+    for item in 2..5 {
+        assert!(writer.record(item).await.is_err());
+    }
+    let refused = writer.stop(deadline()).await.snapshot.refused;
+    assert_eq!(
+        refused,
+        RecordRefusals {
+            full: 3,
+            not_running: 1
+        }
+    );
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_direct_write_returns_at_once_and_is_retried_in_the_background() {
     let (writer, seen) = scripted(config(1, 9), OverflowPolicy::DirectWrite, |attempt, _| {
-        (attempt < 2).then_some(WriteFailureClass::Retryable)
+        (attempt < 2).then_some(WriteFailureClass::NotCommitted)
     });
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
@@ -201,7 +320,7 @@ async fn a_failed_direct_write_returns_at_once_and_is_retried_in_the_background(
     let Err(RecordError::DirectFailed(failure)) = writer.record(2).await else {
         panic!("the first failure reaches the caller")
     };
-    assert_eq!(failure.class, WriteFailureClass::Retryable);
+    assert_eq!(failure.class, WriteFailureClass::NotCommitted);
     assert_eq!(Instant::now(), before, "a caller never waits for a backoff");
     let snapshot = writer.snapshot();
     assert_eq!(snapshot.direct_pending, 1);
@@ -227,7 +346,7 @@ async fn a_failed_direct_write_returns_at_once_and_is_retried_in_the_background(
 async fn a_full_queue_follows_the_overflow_policy_while_its_batch_is_retried() {
     for policy in [OverflowPolicy::Reject, OverflowPolicy::DirectWrite] {
         let (writer, seen) = scripted(config(2, 2), policy, |attempt, items| {
-            (attempt < 3 && items == [1, 2]).then_some(WriteFailureClass::Retryable)
+            (attempt < 3 && items[0] == 1).then_some(WriteFailureClass::NotCommitted)
         });
         writer.start().await.unwrap();
         writer.record(1).await.unwrap();
@@ -259,7 +378,7 @@ async fn a_full_queue_follows_the_overflow_policy_while_its_batch_is_retried() {
 #[tokio::test(start_paused = true)]
 async fn a_flush_waits_for_the_retry_as_long_as_its_deadline_allows() {
     let (writer, seen) = scripted(config(4, 4), OverflowPolicy::Reject, |attempt, _| {
-        (attempt < 3).then_some(WriteFailureClass::Retryable)
+        (attempt < 3).then_some(WriteFailureClass::NotCommitted)
     });
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
@@ -274,7 +393,7 @@ async fn a_flush_waits_for_the_retry_as_long_as_its_deadline_allows() {
     let snapshot = writer.snapshot();
     assert_eq!(
         snapshot.batch_failure.map(|failure| failure.class),
-        Some(WriteFailureClass::Retryable),
+        Some(WriteFailureClass::NotCommitted),
         "the failure behind a missed deadline is in the snapshot"
     );
     let retry = snapshot.batch_retry.unwrap();
@@ -292,7 +411,7 @@ async fn draining_ends_the_backoff_with_one_last_attempt_per_lane() {
         let (writer, seen) = scripted(
             config(1, 1),
             OverflowPolicy::DirectWrite,
-            move |attempt, _| (attempt < 4 || !recovers).then_some(WriteFailureClass::Retryable),
+            move |attempt, _| (attempt < 4 || !recovers).then_some(WriteFailureClass::NotCommitted),
         );
         writer.start().await.unwrap();
         writer.record(1).await.unwrap();
@@ -315,7 +434,7 @@ async fn draining_ends_the_backoff_with_one_last_attempt_per_lane() {
             assert_eq!(snapshot.persisted, 0);
             assert_eq!(writer.unconfirmed(), [1, 2]);
             for failure in [snapshot.batch_failure, snapshot.direct_failure] {
-                assert_eq!(failure.unwrap().class, WriteFailureClass::Retryable);
+                assert_eq!(failure.unwrap().class, WriteFailureClass::NotCommitted);
             }
         }
     }
@@ -324,7 +443,7 @@ async fn draining_ends_the_backoff_with_one_last_attempt_per_lane() {
 #[tokio::test(start_paused = true)]
 async fn an_expired_stop_during_a_backoff_reports_the_records_without_another_attempt() {
     let (writer, seen) = scripted(config(2, 1), OverflowPolicy::Reject, |_, _| {
-        Some(WriteFailureClass::Retryable)
+        Some(WriteFailureClass::NotCommitted)
     });
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
@@ -335,7 +454,7 @@ async fn an_expired_stop_during_a_backoff_reports_the_records_without_another_at
     assert_eq!(seen.count(), 1);
     assert_eq!(
         report.snapshot.batch_failure.unwrap().class,
-        WriteFailureClass::Retryable,
+        WriteFailureClass::NotCommitted,
         "no write was interrupted, so the outcome is known"
     );
     assert_eq!(report.snapshot.batch_retry, None);
@@ -346,15 +465,24 @@ async fn an_expired_stop_during_a_backoff_reports_the_records_without_another_at
 async fn a_retry_interrupted_by_stop_is_an_unknown_commit() {
     let calls = Arc::new(AtomicUsize::new(0));
     let called = calls.clone();
-    let writer = Writer::new(config(1, 1), OverflowPolicy::Reject, None, move |_| {
-        let attempt = called.fetch_add(1, Ordering::SeqCst);
-        async move {
-            if attempt > 0 {
-                std::future::pending::<()>().await;
+    let writer = Writer::new(
+        config(1, 1),
+        OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
+        None,
+        move |_| {
+            let attempt = called.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt > 0 {
+                    std::future::pending::<()>().await;
+                }
+                Err(WriteFailure::new(
+                    WriteFailureClass::NotCommitted,
+                    "offline",
+                ))
             }
-            Err(WriteFailure::new(WriteFailureClass::Retryable, "offline"))
-        }
-    });
+        },
+    );
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -367,49 +495,44 @@ async fn a_retry_interrupted_by_stop_is_an_unknown_commit() {
     assert_eq!(writer.unconfirmed(), [1]);
 }
 
-/// The first attempt may have committed. A later attempt that committed nothing decides whether
-/// the write is retried, but the report must not claim that for the write as a whole.
+/// The first attempt may have committed. Later attempts that committed nothing do not hide that.
 #[tokio::test(start_paused = true)]
-async fn a_write_that_may_have_committed_stays_suspect() {
-    for later in [WriteFailureClass::Retryable, WriteFailureClass::Permanent] {
-        // Both lanes: batch `[1]`, direct `[2]`.
-        let calls = [AtomicUsize::new(0), AtomicUsize::new(0)];
-        let (writer, seen) = scripted(
-            config(1, 1),
-            OverflowPolicy::DirectWrite,
-            move |_, items| {
-                let attempt = calls[items[0] - 1].fetch_add(1, Ordering::SeqCst);
-                Some(if attempt == 0 {
-                    WriteFailureClass::Suspect
-                } else {
-                    later
-                })
-            },
-        );
-        writer.start().await.unwrap();
-        writer.record(1).await.unwrap();
-        assert!(writer.record(2).await.is_err());
-        tokio::time::sleep(Duration::from_mins(2)).await;
-        let retried = later == WriteFailureClass::Retryable;
-        assert_eq!(writer.snapshot().batch_retry.is_some(), retried);
-        assert_eq!(writer.snapshot().direct_retry.is_some(), retried);
-        if retried {
-            assert!(seen.count() > 2 * 10, "the outage is still retried");
-        } else {
-            assert_eq!(seen.count(), 2 * 2, "a rejection ends the retries");
-        }
-        let snapshot = writer.stop(deadline()).await.snapshot;
-        for failure in [snapshot.batch_failure, snapshot.direct_failure] {
-            assert_eq!(failure.unwrap().class, WriteFailureClass::Suspect);
-        }
-        assert_eq!(writer.unconfirmed(), [1, 2]);
+async fn a_write_that_may_have_committed_stays_marked() {
+    // Both lanes: batch `[1, 2, 3, 4]`, direct `[5]`.
+    let calls = [AtomicUsize::new(0), AtomicUsize::new(0)];
+    let (writer, _) = scripted(
+        config(4, 4),
+        OverflowPolicy::DirectWrite,
+        move |_, items| {
+            let lane = usize::from(items == [5]);
+            let attempt = calls[lane].fetch_add(1, Ordering::SeqCst);
+            match (attempt, items) {
+                (0, _) => Some(WriteFailureClass::UnknownCommit),
+                (1, [1, 2]) => None,
+                _ => Some(WriteFailureClass::NotCommitted),
+            }
+        },
+    );
+    writer.start().await.unwrap();
+    for item in 1..=4 {
+        writer.record(item).await.unwrap();
     }
+    assert!(writer.record(5).await.is_err());
+    tokio::time::sleep(Duration::from_mins(2)).await;
+    let snapshot = writer.stop(deadline()).await.snapshot;
+    for failure in [snapshot.batch_failure, snapshot.direct_failure] {
+        assert_eq!(failure.unwrap().class, WriteFailureClass::NotCommitted);
+    }
+    assert_eq!(snapshot.batch_failure_records, 1);
+    assert_eq!(snapshot.batch_may_have_committed, 2, "[1, 2] are stored");
+    assert!(snapshot.direct_may_have_committed);
+    assert_eq!(writer.unconfirmed(), [3, 4, 5]);
 }
 
 #[tokio::test(start_paused = true)]
 async fn dropping_the_owner_during_a_backoff_stops_the_retries() {
     let (writer, seen) = scripted(config(1, 1), OverflowPolicy::Reject, |_, _| {
-        Some(WriteFailureClass::Retryable)
+        Some(WriteFailureClass::NotCommitted)
     });
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();

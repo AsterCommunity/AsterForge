@@ -5,20 +5,152 @@ use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
 
 const FAILED: &str =
-    "buffered writer batch write failed; retrying with backoff while later batches wait";
-const FAILED_AGAIN: &str = "buffered writer batch write failed again; retrying with backoff";
-const BLOCKED: &str = "buffered writer batch write failed and is not retried; its records stay queued and later batches wait";
+    "buffered writer write failed; retrying with backoff while later records of the lane wait";
+const FAILED_AGAIN: &str = "buffered writer write failed; retrying with backoff";
+const HELD: &str =
+    "buffered writer lane is held; its records wait in memory until the write succeeds";
+const BLOCKED: &str = "buffered writer lane is blocked until the writer stops; its write may have committed and is not repeated";
+const DRAINING: &str = "buffered writer write failed while draining; its records stay unconfirmed";
+const RECOVERED: &str = "buffered writer lane recovered";
 
-/// The level and message of every event about a lane's writes, in order.
+/// The level and message of every event about a lane, in order.
 fn lane_events(logs: &CapturedLogs) -> Vec<(Level, String)> {
     logs.events()
         .into_iter()
-        .filter(|event| {
-            event.message.starts_with("buffered writer batch write")
-                || event.message.starts_with("buffered writer direct write")
-        })
+        .filter(|event| event.field("lane").is_some())
         .map(|event| (event.level, event.message))
         .collect()
+}
+
+/// The same, without the DEBUG repeats.
+fn alerts(logs: &CapturedLogs) -> Vec<(Level, String)> {
+    let mut events = lane_events(logs);
+    events.retain(|(level, _)| *level != Level::Debug);
+    events
+}
+
+/// A writer over batches of `batch` records whose sink runs `write` for every attempt.
+fn sink(
+    batch: usize,
+    replay: SinkReplay,
+    write: impl Fn(Vec<usize>) -> Result<(), WriteFailure<&'static str>> + Send + Sync + 'static,
+) -> Writer {
+    Writer::new(
+        config(1024, batch),
+        OverflowPolicy::Reject,
+        replay,
+        None,
+        move |items| std::future::ready(write(items)),
+    )
+}
+
+/// A hold is one WARN, then an ERROR once it has lasted a minute and every five minutes after
+/// that, then one INFO. The ERROR carries shapes: the sink's reason and code, sizes and times.
+#[tokio::test(start_paused = true)]
+async fn a_long_hold_escalates_to_periodic_errors() {
+    let failing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let switch = failing.clone();
+    let writer = sink(4, SinkReplay::Idempotent, move |_| {
+        if !switch.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        Err(WriteFailure {
+            reason: Some("read_only"),
+            native_code: Some("sqlstate 25006".to_owned()),
+            ..WriteFailure::new(WriteFailureClass::NotCommitted, "SECRET-canary")
+        })
+    });
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        writer.start().await.unwrap();
+        for item in 0..4 {
+            writer.record(item).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert_eq!(alerts(&logs), [(Level::Warn, FAILED.to_owned())]);
+        // Within one backoff of a minute, and of every five minutes after it.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        assert_eq!(alerts(&logs).len(), 2);
+        tokio::time::sleep(Duration::from_secs(290)).await;
+        assert_eq!(alerts(&logs).len(), 2);
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        assert_eq!(alerts(&logs).len(), 3);
+        failing.store(false, Ordering::SeqCst);
+        writer.flush(minute()).await.unwrap();
+        writer.stop(deadline()).await;
+    })
+    .await;
+    assert_eq!(
+        alerts(&logs),
+        [
+            (Level::Warn, FAILED.to_owned()),
+            (Level::Error, HELD.to_owned()),
+            (Level::Error, HELD.to_owned()),
+            (Level::Info, RECOVERED.to_owned()),
+        ],
+        "{}",
+        logs.text()
+    );
+    let events = logs.events();
+    let held = events
+        .iter()
+        .find(|event| event.level == Level::Error)
+        .unwrap();
+    assert_eq!(held.field("reason"), Some("read_only"));
+    assert_eq!(held.field("native_code"), Some("sqlstate 25006"));
+    assert_eq!(held.field("records"), Some("1"));
+    assert!(held.field("held_ms").unwrap().parse::<u64>().unwrap() >= 60_000);
+    assert!(!logs.text().contains("SECRET-canary"), "{}", logs.text());
+}
+
+/// A sink panic is a bug to fix: an ERROR at once, not after a minute, and not per retry.
+#[tokio::test(start_paused = true)]
+async fn a_sink_panic_is_an_error_at_once() {
+    let writer = sink(1, SinkReplay::Idempotent, |_| panic!("sink panicked"));
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        writer.start().await.unwrap();
+        writer.record(1).await.unwrap();
+        tokio::time::sleep(Duration::from_mins(4)).await;
+    })
+    .await;
+    assert_eq!(alerts(&logs), [(Level::Error, HELD.to_owned())]);
+}
+
+/// A batch size the sink never accepts fails again each time it grows back. Only the first
+/// failure of that run warns; the probes are DEBUG.
+#[tokio::test(start_paused = true)]
+async fn a_batch_size_that_keeps_failing_warns_once() {
+    let writer = sink(8, SinkReplay::Idempotent, |items| {
+        if items.len() > 4 {
+            return Err(WriteFailure::new(WriteFailureClass::NotCommitted, "size"));
+        }
+        Ok(())
+    });
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        writer.start().await.unwrap();
+        for item in 0..200 {
+            writer.record(item).await.unwrap();
+        }
+        writer.flush(minute()).await.unwrap();
+    })
+    .await;
+    assert_eq!(writer.snapshot().persisted, 200);
+    let failures = lane_events(&logs)
+        .iter()
+        .filter(|(_, message)| message != RECOVERED)
+        .count();
+    assert!(failures > 2, "the size was probed again: {failures}");
+    assert_eq!(
+        alerts(&logs),
+        [
+            (Level::Warn, FAILED.to_owned()),
+            (Level::Info, RECOVERED.to_owned()),
+        ],
+        "{}",
+        logs.text()
+    );
 }
 
 /// A batch that fails and whose retries fail logs one WARN and DEBUG repeats; the first batch
@@ -27,19 +159,25 @@ fn lane_events(logs: &CapturedLogs) -> Vec<(Level, String)> {
 async fn batch_failures_are_edge_triggered_with_an_info_on_recovery() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let sink_attempts = attempts.clone();
-    let writer = Writer::new(config(4, 1), OverflowPolicy::Reject, None, move |_| {
-        let attempt = sink_attempts.fetch_add(1, Ordering::SeqCst);
-        async move {
-            if attempt < 3 {
-                Err(WriteFailure::new(
-                    WriteFailureClass::Retryable,
-                    "SECRET-sink-error-canary",
-                ))
-            } else {
-                Ok(())
+    let writer = Writer::new(
+        config(4, 1),
+        OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
+        None,
+        move |_| {
+            let attempt = sink_attempts.fetch_add(1, Ordering::SeqCst);
+            async move {
+                if attempt < 3 {
+                    Err(WriteFailure::new(
+                        WriteFailureClass::NotCommitted,
+                        "SECRET-sink-error-canary",
+                    ))
+                } else {
+                    Ok(())
+                }
             }
-        }
-    });
+        },
+    );
     let logs = CapturedLogs::new();
     logs.capture_future(async {
         writer.start().await.unwrap();
@@ -58,10 +196,7 @@ async fn batch_failures_are_edge_triggered_with_an_info_on_recovery() {
             (Level::Warn, FAILED.to_owned()),
             (Level::Debug, FAILED_AGAIN.to_owned()),
             (Level::Debug, FAILED_AGAIN.to_owned()),
-            (
-                Level::Info,
-                "buffered writer batch writes recovered".to_owned()
-            ),
+            (Level::Info, RECOVERED.to_owned()),
         ],
         "{}",
         logs.text()
@@ -71,9 +206,9 @@ async fn batch_failures_are_edge_triggered_with_an_info_on_recovery() {
         .iter()
         .filter(|event| event.message == FAILED || event.message == FAILED_AGAIN)
     {
-        assert_eq!(failure.field("class"), Some("retryable"));
+        assert_eq!(failure.field("class"), Some("not_committed"));
         assert_eq!(failure.field("cause"), Some("persistence"));
-        assert_eq!(failure.field("batch"), Some("1"));
+        assert_eq!(failure.field("records"), Some("1"));
     }
     assert!(
         !logs.text().contains("SECRET-sink-error-canary"),
@@ -82,64 +217,34 @@ async fn batch_failures_are_edge_triggered_with_an_info_on_recovery() {
     );
 }
 
-/// A run of retries that ends in a blocked lane warns again: nothing else would say that the
-/// writer stopped trying.
+/// A lane that is never written again is an ERROR; a failure while draining is a WARN.
 #[tokio::test(start_paused = true)]
-async fn a_lane_that_stops_being_retried_warns_once_more() {
-    for direct in [false, true] {
-        let attempts = Arc::new(AtomicUsize::new(0));
-        let writer = Writer::new(
-            config(1, 8),
-            OverflowPolicy::DirectWrite,
-            None,
-            move |items| {
-                let fails = direct == (items == [2]);
-                let attempt = if fails {
-                    attempts.fetch_add(1, Ordering::SeqCst)
-                } else {
-                    0
-                };
-                async move {
-                    match (fails, attempt) {
-                        (false, _) => Ok(()),
-                        (true, 0 | 1) => Err(WriteFailure::new(WriteFailureClass::Retryable, "a")),
-                        (true, _) => Err(WriteFailure::new(WriteFailureClass::Permanent, "b")),
-                    }
-                }
-            },
-        );
+async fn a_blocked_lane_is_an_error_and_a_failed_drain_a_warning() {
+    for (class, expected) in [
+        (
+            WriteFailureClass::UnknownCommit,
+            vec![(Level::Error, BLOCKED.to_owned())],
+        ),
+        (
+            WriteFailureClass::NotCommitted,
+            vec![
+                (Level::Warn, FAILED.to_owned()),
+                (Level::Warn, DRAINING.to_owned()),
+            ],
+        ),
+    ] {
+        let writer = sink(1, SinkReplay::NotIdempotent, move |_| {
+            Err(WriteFailure::new(class, "failed"))
+        });
         let logs = CapturedLogs::new();
         logs.capture_future(async {
             writer.start().await.unwrap();
             writer.record(1).await.unwrap();
-            assert_eq!(writer.record(2).await.is_err(), direct);
-            assert!(matches!(
-                writer.flush(minute()).await,
-                Err(BufferFlushError::Write(_))
-            ));
+            settle().await;
             writer.stop(deadline()).await;
         })
         .await;
-        let expected = if direct {
-            // The first failure went back to the caller.
-            vec![
-                (
-                    Level::Debug,
-                    "buffered writer direct write failed again; retrying with backoff".to_owned(),
-                ),
-                (
-                    Level::Warn,
-                    "buffered writer direct write failed and is not retried; its record keeps the overflow slot".to_owned(),
-                ),
-            ]
-        } else {
-            vec![
-                (Level::Warn, FAILED.to_owned()),
-                (Level::Debug, FAILED_AGAIN.to_owned()),
-                (Level::Warn, BLOCKED.to_owned()),
-            ]
-        };
-        assert_eq!(lane_events(&logs), expected, "{}", logs.text());
+        assert_eq!(lane_events(&logs), expected, "{class:?}");
     }
 }
 
@@ -149,10 +254,11 @@ async fn a_failed_direct_write_is_returned_not_logged() {
     let writer = Writer::new(
         config(1, 8),
         OverflowPolicy::DirectWrite,
+        SinkReplay::NotIdempotent,
         None,
         |batch| async move {
             if batch == [2] {
-                Err(WriteFailure::new(WriteFailureClass::Permanent, "direct"))
+                Err(WriteFailure::new(WriteFailureClass::NotCommitted, "direct"))
             } else {
                 Ok(())
             }
@@ -166,7 +272,6 @@ async fn a_failed_direct_write_is_returned_not_logged() {
             writer.record(2).await,
             Err(RecordError::DirectFailed(_))
         ));
-        writer.stop(deadline()).await;
     })
     .await;
     assert!(
@@ -185,6 +290,7 @@ async fn the_first_dropped_observer_event_is_logged_once() {
     let writer = Writer::new(
         config(8, 8),
         OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
         Some(events),
         |_| async { Ok(()) },
     );

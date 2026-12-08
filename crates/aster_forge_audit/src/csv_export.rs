@@ -64,6 +64,10 @@ pub enum AuditLogColumn {
     IpAddress,
     /// The user-agent, empty when the entry has none.
     UserAgent,
+    /// The free-text fields not stored as requested, with their original sizes
+    /// ([`AuditLogTruncation`](crate::AuditLogTruncation)): a JSON object such as
+    /// `{"user_agent":2048}`, empty when there are none.
+    Truncated,
 }
 
 impl AuditLogColumn {
@@ -82,6 +86,10 @@ impl AuditLogColumn {
             Self::EntityName => CsvCell::from(entry.entity_name.as_deref()),
             Self::IpAddress => CsvCell::from(entry.ip_address.as_deref()),
             Self::UserAgent => CsvCell::from(entry.user_agent.as_deref()),
+            Self::Truncated => entry
+                .truncated
+                .to_json()
+                .map_or(CsvCell::Empty, CsvCell::from),
         }
     }
 }

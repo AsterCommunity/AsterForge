@@ -1,69 +1,99 @@
-//! What the worker logs about its lanes (#294); never the sink's error.
+//! What the worker logs about its lanes (#294): shapes only, never the sink's error or a record.
 
-use super::{BufferedWriterRetry, Core, WriteFailure};
+use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 
-impl<T, E> Core<T, E> {
-    /// Logs one batch lane failure, edge-triggered: the first failure of a run at WARN, failed
-    /// retries at DEBUG. A failure that is not retried is a WARN of its own, also when it ends a
-    /// run of retries: from then on the lane stays blocked.
-    pub(super) fn log_batch_failure(
-        &self,
-        batch: usize,
-        failure: &WriteFailure<E>,
-        retry: Option<BufferedWriterRetry>,
-    ) {
-        let (class, cause) = (failure.class.as_str(), failure.cause.as_str());
-        let first = self.batch_failures.failed();
-        let Some(BufferedWriterRetry { failures, .. }) = retry else {
-            aster_forge_logging::warn!(
-                class,
-                cause,
-                batch,
-                "buffered writer batch write failed and is not retried; its records stay queued and later batches wait"
-            );
-            return;
-        };
-        if first {
-            aster_forge_logging::warn!(
-                class,
-                cause,
-                batch,
-                "buffered writer batch write failed; retrying with backoff while later batches wait"
-            );
-        } else {
-            aster_forge_logging::debug!(
-                class,
-                cause,
-                batch,
-                failures,
-                "buffered writer batch write failed again; retrying with backoff"
-            );
+use super::retry::{Alert, LaneFailure};
+
+/// One failure to log, taken from the lane so that it is logged outside the state lock.
+pub(super) struct FailureReport {
+    alert: Alert,
+    lane: &'static str,
+    class: &'static str,
+    cause: &'static str,
+    reason: Option<&'static str>,
+    native_code: Option<String>,
+    records: usize,
+    /// `None` when the write is not retried.
+    failures: Option<u32>,
+    held_ms: u64,
+}
+
+impl FailureReport {
+    pub(super) fn new<E>(alert: Alert, lane: &'static str, held: &LaneFailure<E>) -> Self {
+        Self {
+            alert,
+            lane,
+            class: held.failure.class.as_str(),
+            cause: held.failure.cause.as_str(),
+            reason: held.failure.reason,
+            native_code: held.failure.native_code.clone(),
+            records: held.records,
+            failures: held.retry.map(|retry| retry.failures),
+            held_ms: duration_to_u64_millis_saturating(held.since.elapsed()),
         }
     }
 
-    /// Logs one direct lane failure no caller received (#294 P1 leaves a returned one to the
-    /// caller), with the levels of [`Self::log_batch_failure`].
-    pub(super) fn log_direct_failure(
-        failure: &WriteFailure<E>,
-        retry: Option<BufferedWriterRetry>,
-    ) {
-        let (class, cause) = (failure.class.as_str(), failure.cause.as_str());
-        match retry {
-            None => aster_forge_logging::warn!(
+    pub(super) fn log(&self) {
+        let Self {
+            alert,
+            lane,
+            class,
+            cause,
+            reason,
+            records,
+            failures,
+            held_ms,
+            ..
+        } = *self;
+        let native_code = self.native_code.as_deref();
+        match (alert, failures) {
+            (Alert::Error, Some(failures)) => aster_forge_logging::error!(
+                lane,
                 class,
                 cause,
-                "buffered writer direct write failed and is not retried; its record keeps the overflow slot"
-            ),
-            Some(BufferedWriterRetry { failures: 1, .. }) => aster_forge_logging::warn!(
-                class,
-                cause,
-                "buffered writer direct write failed; retrying with backoff"
-            ),
-            Some(BufferedWriterRetry { failures, .. }) => aster_forge_logging::debug!(
-                class,
-                cause,
+                reason,
+                native_code,
+                records,
                 failures,
-                "buffered writer direct write failed again; retrying with backoff"
+                held_ms,
+                "buffered writer lane is held; its records wait in memory until the write succeeds"
+            ),
+            (Alert::Error, None) => aster_forge_logging::error!(
+                lane,
+                class,
+                cause,
+                reason,
+                native_code,
+                records,
+                "buffered writer lane is blocked until the writer stops; its write may have committed and is not repeated"
+            ),
+            (Alert::Warn, Some(_)) => aster_forge_logging::warn!(
+                lane,
+                class,
+                cause,
+                reason,
+                native_code,
+                records,
+                "buffered writer write failed; retrying with backoff while later records of the lane wait"
+            ),
+            (Alert::Warn, None) => aster_forge_logging::warn!(
+                lane,
+                class,
+                cause,
+                reason,
+                native_code,
+                records,
+                "buffered writer write failed while draining; its records stay unconfirmed"
+            ),
+            (Alert::Debug, failures) => aster_forge_logging::debug!(
+                lane,
+                class,
+                cause,
+                reason,
+                native_code,
+                records,
+                failures,
+                "buffered writer write failed; retrying with backoff"
             ),
         }
     }

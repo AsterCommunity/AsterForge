@@ -5,7 +5,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use aster_forge_runtime::{BufferedWriterState, WriteFailure, WriteFailureClass};
+use aster_forge_runtime::BufferedWriterState;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, Utc};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(doc)]
 use crate::AuditLogStore;
-use crate::{AuditLogCreate, AuditRecord, AuditWriter};
+use crate::{AuditLogCreate, AuditLogTruncation, AuditRecord, AuditWriter};
 
 /// The file format [`preserve_unconfirmed`] writes and [`recovered`] reads. Version 2 added
 /// each record's idempotency key (#232).
@@ -48,12 +48,15 @@ struct AuditRecoveryRecord {
     details: Option<String>,
     ip_address: Option<String>,
     user_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "AuditLogTruncation::is_empty")]
+    truncated: AuditLogTruncation,
     created_at: String,
 }
 
 impl From<AuditRecord> for AuditRecoveryRecord {
     fn from(record: AuditRecord) -> Self {
         let created_at = record.created_at().to_rfc3339();
+        let truncated = record.truncated();
         let record = record.request().clone();
         Self {
             idempotency_key: record.idempotency_key.into_string(),
@@ -65,21 +68,23 @@ impl From<AuditRecord> for AuditRecoveryRecord {
             details: record.details,
             ip_address: record.ip_address,
             user_agent: record.user_agent,
+            truncated,
             created_at,
         }
     }
 }
 
-fn failure_classification<E>(failure: Option<&WriteFailure<E>>) -> Option<String> {
-    failure.map(|failure| {
-        match failure.class {
-            WriteFailureClass::Retryable => "Retryable",
-            WriteFailureClass::Suspect => "Suspect",
-            WriteFailureClass::Permanent => "Permanent",
-            WriteFailureClass::UnknownCommit => "UnknownCommit",
-        }
-        .to_owned()
-    })
+/// What a lane's failed attempts may have left in the database: `UnknownCommit` once any of them
+/// may have committed, whatever the last one says.
+fn failure_class(failed: bool, may_have_committed: bool) -> Option<String> {
+    let class = if may_have_committed {
+        "UnknownCommit"
+    } else if failed {
+        "NotCommitted"
+    } else {
+        return None;
+    };
+    Some(class.to_owned())
 }
 
 /// Persists unconfirmed audit records after a drain attempt, for operator reconciliation;
@@ -95,7 +100,7 @@ fn failure_classification<E>(failure: Option<&WriteFailure<E>>) -> Option<String
 /// Returns filesystem, privacy validation, or serialization errors. No file is written when the
 /// writer has no unconfirmed records.
 pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Result<Option<PathBuf>> {
-    let snapshot = writer.snapshot();
+    let snapshot = writer.snapshot().writer;
     if snapshot.state != BufferedWriterState::Stopped {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -111,9 +116,17 @@ pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Resul
         requires_database_reconciliation: true,
         queued: snapshot.queued,
         direct_pending: snapshot.direct_pending,
-        batch_failure_records: snapshot.batch_failure_records,
-        batch_failure_class: failure_classification(snapshot.batch_failure.as_ref()),
-        direct_failure_class: failure_classification(snapshot.direct_failure.as_ref()),
+        batch_failure_records: snapshot
+            .batch_failure_records
+            .max(snapshot.batch_may_have_committed),
+        batch_failure_class: failure_class(
+            snapshot.batch_failure.is_some(),
+            snapshot.batch_may_have_committed > 0,
+        ),
+        direct_failure_class: failure_class(
+            snapshot.direct_failure.is_some(),
+            snapshot.direct_may_have_committed,
+        ),
         records: records.into_iter().map(Into::into).collect(),
     };
     let payload = serde_json::to_vec_pretty(&envelope)
@@ -215,7 +228,7 @@ pub fn recovered(path: &Path) -> Result<Vec<AuditRecord>, AuditRecoveryError> {
                 .with_timezone(&Utc);
             let created_at = storable(created_at)
                 .map_err(|problem| AuditRecoveryError::UnstorableTime { index, problem })?;
-            Ok(AuditRecord::accepted(
+            Ok(AuditRecord::recovered(
                 AuditLogCreate {
                     idempotency_key,
                     user_id: record.user_id,
@@ -228,6 +241,7 @@ pub fn recovered(path: &Path) -> Result<Vec<AuditRecord>, AuditRecoveryError> {
                     user_agent: record.user_agent,
                 },
                 created_at,
+                record.truncated,
             ))
         })
         .collect()

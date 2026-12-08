@@ -39,8 +39,8 @@ mod common;
 use aster_forge_audit::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogBufferConfig, AuditLogCreate,
     AuditLogCreateOutcome, AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem,
-    AuditLogFilter, AuditLogOrder, AuditLogQuery, AuditLogStore, AuditLogStoreError, AuditRecord,
-    AuditWriter, DOMAIN, legacy, migrations,
+    AuditLogFilter, AuditLogOrder, AuditLogQuery, AuditLogStore, AuditLogStoreError,
+    AuditLogTruncation, AuditRecord, AuditWriter, DOMAIN, legacy, migrations,
 };
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
@@ -151,8 +151,13 @@ async fn accepted(
         .await
         .expect("sqlite");
     let store = clocked(&db).await;
+    // Nothing can be stored, so every record stays unconfirmed however many fill a batch.
+    db.execute_sql(&format!("DROP TABLE {TABLE}"))
+        .await
+        .expect("drop");
     let writer = AuditWriter::with_config(
         store.store.clone(),
+        &aster_forge_db::DbHandles::single(db.clone()),
         AuditLogBufferConfig::new(
             records.len() + 1,
             records.len() + 1,
@@ -349,7 +354,7 @@ async fn contract(backend: Backend) {
     a_retried_batch_creates_nothing_new(backend).await;
     a_stored_batch_logs_entries_and_already_present(backend).await;
     a_batch_runs_the_fewest_statements(backend).await;
-    a_conflicting_batch_writes_nothing(backend).await;
+    a_conflicting_batch_is_refused_or_separated(backend).await;
     concurrent_batches_store_each_entry_once(backend).await;
     a_batch_above_the_bind_parameter_limit_is_stored(backend).await;
     a_failed_chunk_keeps_the_chunks_before_it(backend).await;
@@ -361,8 +366,8 @@ async fn contract(backend: Backend) {
     adoption_refuses_a_taken_legacy_key(backend).await;
     driver_errors_keep_their_classification(backend).await;
     the_total_and_the_page_share_one_snapshot(backend).await;
-    details_are_limited_on_every_backend(backend).await;
-    a_nul_in_any_string_is_refused_on_every_backend(backend).await;
+    free_text_is_fitted_on_every_backend(backend).await;
+    invalid_names_are_refused_on_every_backend(backend).await;
     created_at_is_limited_on_every_backend(backend).await;
     returned_entries_equal_a_fresh_read(backend).await;
     csv_export_streams_in_bounded_chunks(backend).await;
@@ -464,7 +469,7 @@ use adoption::{
 };
 use batches::{
     a_batch_above_the_bind_parameter_limit_is_stored, a_batch_runs_the_fewest_statements,
-    a_conflicting_batch_writes_nothing, a_failed_chunk_keeps_the_chunks_before_it,
+    a_conflicting_batch_is_refused_or_separated, a_failed_chunk_keeps_the_chunks_before_it,
     a_retried_batch_creates_nothing_new, a_stored_batch_logs_entries_and_already_present,
     concurrent_batches_store_each_entry_once,
 };
@@ -491,8 +496,8 @@ use idempotency::{
     the_same_request_twice_is_one_row,
 };
 use limits::{
-    a_nul_in_any_string_is_refused_on_every_backend, created_at_is_limited_on_every_backend,
-    details_are_limited_on_every_backend, driver_errors_keep_their_classification,
+    created_at_is_limited_on_every_backend, driver_errors_keep_their_classification,
+    free_text_is_fitted_on_every_backend, invalid_names_are_refused_on_every_backend,
     returned_entries_equal_a_fresh_read, the_total_and_the_page_share_one_snapshot,
 };
 use pages::{

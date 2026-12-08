@@ -39,7 +39,7 @@ pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
     ],
 );
 
-fn create(backend: DatabaseBackend) -> TableCreateStatement {
+pub(super) fn create(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()
         .table(Alias::new(names::TABLE))
         .if_not_exists()
@@ -92,6 +92,11 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(
             ColumnDef::new(Alias::new(names::USER_AGENT))
                 .string_len(512)
+                .null(),
+        )
+        .col(
+            ColumnDef::new(Alias::new(names::TRUNCATED))
+                .string_len(255)
                 .null(),
         )
         .col(timestamp(backend, names::CREATED_AT).not_null())

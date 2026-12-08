@@ -33,10 +33,16 @@ fn memory(
     let records = Arc::new(Mutex::new(Vec::new()));
     let writes = records.clone();
     (
-        Writer::new(config, policy, None, move |batch| {
-            writes.lock().unwrap().push(batch);
-            async { Ok(()) }
-        }),
+        Writer::new(
+            config,
+            policy,
+            SinkReplay::NotIdempotent,
+            None,
+            move |batch| {
+                writes.lock().unwrap().push(batch);
+                async { Ok(()) }
+            },
+        ),
         records,
     )
 }

@@ -4,7 +4,7 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Utc};
 
 use super::entity::Model;
-use super::{AuditLogStoreError, AuditRecord};
+use super::{AuditLogStoreError, AuditLogTruncation, AuditRecord};
 
 /// One stored audit log row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +29,8 @@ pub struct AuditLogEntry {
     pub ip_address: Option<String>,
     /// Optional user-agent.
     pub user_agent: Option<String>,
+    /// The free-text fields above that are not stored as they were requested.
+    pub truncated: AuditLogTruncation,
     /// Row creation timestamp.
     pub created_at: DateTime<Utc>,
 }
@@ -46,6 +48,7 @@ impl From<Model> for AuditLogEntry {
             details: model.details,
             ip_address: model.ip_address,
             user_agent: model.user_agent,
+            truncated: model.truncated.map(|column| column.0).unwrap_or_default(),
             created_at: model.created_at,
         }
     }
@@ -92,6 +95,9 @@ pub struct AuditLogBatchOutcome {
     /// The distinct entries of the batch (requests repeating a key with the same content count
     /// once), every one of them now stored: created by this call or by an earlier one.
     pub entries: u64,
+    /// The entries stored under a key of their own because theirs belongs to a different entry
+    /// ([`AuditLogStore::create_many`](super::AuditLogStore::create_many) only).
+    pub key_conflicts: u64,
 }
 
 /// Why [`AuditLogStore::create_many`](super::AuditLogStore::create_many) stopped, and the records
@@ -100,8 +106,7 @@ pub struct AuditLogBatchOutcome {
 /// The batch is stored in chunks of at most the backend's bind-parameter limit, each in its own
 /// transaction: every chunk committed before the failure stays stored. `unconfirmed` holds every
 /// record of the batch whose entry is not among them, in record order (all of them when the
-/// batch was refused before any write, for an invalid record or a key repeated with different
-/// content). It may include entries of the failed chunk that are stored after all, when the
+/// batch was refused before any write, for an invalid record). It may include entries of the failed chunk that are stored after all, when the
 /// failure left the commit outcome unknown: replaying the unconfirmed records again is safe,
 /// since each carries its idempotency key, and each keeps the time the writer accepted it.
 ///

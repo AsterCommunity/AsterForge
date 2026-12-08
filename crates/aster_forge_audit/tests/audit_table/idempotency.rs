@@ -48,7 +48,8 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
 }
 
 /// The same request with any one content field changed, under a taken key, is refused as a
-/// conflict naming no value, alone or in a batch, and nothing is written.
+/// conflict naming no value, alone or in an atomic batch, and nothing is written. A replay stores
+/// each of them under a derived key of its own.
 pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
@@ -89,17 +90,12 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
             error.to_string(),
             "the audit log idempotency key is already used by a different request"
         );
-        let error = store
-            .create_many(
-                accepted([(request("other"), at(1, 0)), (different.clone(), at(1, 0))]).await,
-            )
+        let outcome = store
+            .create_many(accepted([(different.clone(), at(1, 0))]).await)
             .await
-            .expect_err("a conflict in a replay")
-            .error;
-        assert!(
-            matches!(error, AuditLogStoreError::IdempotencyConflict),
-            "change {index} in a replay: {error:?}"
-        );
+            .expect("a replay");
+        assert_eq!((outcome.entries, outcome.key_conflicts), (1, 1));
+        let stored = count_rows(&db, TABLE).await;
         let txn = transaction::begin(&db).await.expect("begin");
         let error = store
             .create_many_in(&txn, vec![request("other"), different])
@@ -107,18 +103,22 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
             .expect_err("a conflict in an atomic batch");
         // A key repeated inside the batch is refused before any write; a conflict with the
         // stored row may leave the batch's other row in the transaction, which rolls back.
-        assert!(count_rows(&txn, TABLE).await <= 2);
+        assert!(count_rows(&txn, TABLE).await <= stored + 1);
         transaction::rollback(txn).await.expect("rollback");
         assert!(
             matches!(error, AuditLogStoreError::IdempotencyConflict),
             "change {index} in an atomic batch: {error:?}"
         );
     }
-    assert_eq!(
-        stored_entries(&store).await,
-        [created],
-        "the stored row is unchanged, and no batch wrote its other request"
-    );
+    let stored = stored_entries(&store).await;
+    assert_eq!(stored[0], created, "the stored row is unchanged");
+    assert_eq!(stored.len(), 13, "one row per change, from its replay");
+    let keys: std::collections::HashSet<_> = stored[1..]
+        .iter()
+        .map(|entry| entry.idempotency_key.as_str())
+        .collect();
+    assert_eq!(keys.len(), 12, "each content has its own derived key");
+    assert!(keys.iter().all(|key| key.starts_with("conflict:")));
     db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -74,9 +74,9 @@ pub use csv_export::{
 #[cfg(feature = "store")]
 pub use db_writer::{
     AUDIT_WRITER_START_PHASE, AuditLogBufferConfig, AuditRecordError, AuditWriter,
-    AuditWriterPhaseError, DEFAULT_AUDIT_LOG_BATCH_SIZE, DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER,
-    DEFAULT_AUDIT_LOG_QUEUE_CAPACITY, audit_component_with_writer, audit_writer_component,
-    finish_audit,
+    AuditWriterPhaseError, AuditWriterSnapshot, DEFAULT_AUDIT_LOG_BATCH_SIZE,
+    DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER, DEFAULT_AUDIT_LOG_QUEUE_CAPACITY,
+    audit_component_with_writer, audit_writer_component, finish_audit,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
@@ -87,7 +87,7 @@ pub use store::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome,
     AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogFilter,
     AuditLogOrder, AuditLogPage, AuditLogQuery, AuditLogQueryError, AuditLogSortKey,
-    AuditLogSortValue, AuditLogStore, AuditLogStoreError, AuditRecord, DOMAIN,
+    AuditLogSortValue, AuditLogStore, AuditLogStoreError, AuditLogTruncation, AuditRecord, DOMAIN,
 };
 
 /// Stable component name used for process lifecycle audit records.

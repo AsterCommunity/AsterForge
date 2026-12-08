@@ -98,16 +98,20 @@ async fn each_entry_is_stored_once(
         writer.record(request(id)).await.unwrap();
     }
     tokio::time::timeout(Duration::from_secs(10), async {
-        while writer.snapshot().batch_failure.is_none() {
+        while writer.snapshot().writer.batch_failure.is_none() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .expect("the cut fails the first batch");
-    let snapshot = writer.snapshot();
+    let snapshot = writer.snapshot().writer;
     assert_eq!(
         snapshot.batch_failure.unwrap().class,
-        WriteFailureClass::Suspect
+        if committed > 0 {
+            WriteFailureClass::UnknownCommit
+        } else {
+            WriteFailureClass::NotCommitted
+        }
     );
     assert!(snapshot.batch_retry.is_some());
     assert_eq!((snapshot.persisted, snapshot.queued), (0, 4));

@@ -26,6 +26,63 @@ fn the_entity_uses_the_migration_names() {
     );
 }
 
+/// The limits admission checks are the migration's column definitions, on every backend: every
+/// `VARCHAR` column has its limit in characters, and `details` is the `TEXT` the byte limit is
+/// for. A column added or resized without its limit fails here.
+#[test]
+fn admission_limits_are_the_column_definitions() {
+    use crate::store::{
+        AUDIT_LOG_ACTION_MAX_CHARACTERS, AUDIT_LOG_ENTITY_NAME_MAX_CHARACTERS,
+        AUDIT_LOG_ENTITY_TYPE_MAX_CHARACTERS, AUDIT_LOG_IP_ADDRESS_MAX_CHARACTERS,
+        AUDIT_LOG_TRUNCATED_MAX_CHARACTERS, AUDIT_LOG_USER_AGENT_MAX_CHARACTERS,
+    };
+    use sea_orm_migration::sea_orm::DatabaseBackend;
+
+    let limits = [
+        (names::ACTION, AUDIT_LOG_ACTION_MAX_CHARACTERS),
+        (names::ENTITY_TYPE, AUDIT_LOG_ENTITY_TYPE_MAX_CHARACTERS),
+        (names::ENTITY_NAME, AUDIT_LOG_ENTITY_NAME_MAX_CHARACTERS),
+        (names::IP_ADDRESS, AUDIT_LOG_IP_ADDRESS_MAX_CHARACTERS),
+        (names::USER_AGENT, AUDIT_LOG_USER_AGENT_MAX_CHARACTERS),
+        (names::TRUNCATED, AUDIT_LOG_TRUNCATED_MAX_CHARACTERS),
+    ];
+    for backend in [
+        DatabaseBackend::Sqlite,
+        DatabaseBackend::Postgres,
+        DatabaseBackend::MySql,
+    ] {
+        let table = m20261204_000001_audit_logs::create(backend);
+        let mut strings = Vec::new();
+        for column in table.get_columns() {
+            let name = column.get_column_name();
+            match column.get_column_type() {
+                // The key's own type limits it; on `MySQL` and `PostgreSQL` it is a custom type.
+                Some(ColumnType::String(StringLen::N(length)))
+                    if name == names::IDEMPOTENCY_KEY =>
+                {
+                    let limit = aster_forge_utils::idempotency_key::IdempotencyKey::MAX_BYTES;
+                    assert_eq!(usize::try_from(*length), Ok(limit), "{backend:?}");
+                }
+                Some(ColumnType::String(StringLen::N(length))) => {
+                    strings.push((name, usize::try_from(*length).expect("a small length")));
+                }
+                Some(ColumnType::String(_)) => {
+                    panic!("{backend:?} {name}: a string without a length")
+                }
+                Some(ColumnType::Text) => {
+                    assert_eq!(name, names::DETAILS, "{backend:?}: the only TEXT column");
+                }
+                _ => {}
+            }
+        }
+        let expected: Vec<(String, usize)> = limits
+            .iter()
+            .map(|(name, limit)| ((*name).to_owned(), *limit))
+            .collect();
+        assert_eq!(strings, expected, "{backend:?}");
+    }
+}
+
 /// The set is the audit domain's, declares exactly the store's tables, and its entry names are
 /// a persistent contract: changing one breaks every database that recorded it.
 #[test]

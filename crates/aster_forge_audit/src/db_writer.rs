@@ -2,16 +2,17 @@
 
 use std::io;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use aster_forge_db::{DatabaseErrorKind, DbError, DriverCode, DriverStage};
+use aster_forge_db::{DbError, DbHandles};
 use aster_forge_runtime::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
     BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy, PhaseError,
     RecordAdmission, RecordError, RuntimeComponentBundle, RuntimeComponentBundleRegistration,
-    RuntimeComponentKind, RuntimeComponentRegistry, StartupPhaseFailurePolicy, WriteFailure,
-    WriteFailureClass, runtime_component,
+    RuntimeComponentKind, RuntimeComponentRegistry, SinkReplay, StartupPhaseFailurePolicy,
+    WriteFailure, WriteFailureClass, runtime_component,
 };
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -23,6 +24,10 @@ use crate::{
     AuditLogCreate, AuditLogField, AuditLogFieldProblem, AuditLogStore, AuditLogStoreError,
     AuditRecord,
 };
+
+mod connection;
+
+use connection::WriterConnection;
 
 /// Why [`AuditWriter::record`] did not accept a record.
 ///
@@ -65,20 +70,6 @@ impl AuditRecordError {
     /// Maps a runtime admission failure, dropping the rejected record.
     fn from_rejection(error: RecordError<AuditRecord, AuditLogStoreError>) -> Self {
         match error {
-            RecordError::Invalid {
-                error: AuditLogStoreError::InvalidEntry { field, problem },
-                ..
-            } => Self::Invalid { field, problem },
-            // The batch writer validates nothing itself (`record` validates before admission), so
-            // a database error here can only describe a failed write.
-            RecordError::Invalid {
-                error:
-                    error @ (AuditLogStoreError::Database(_)
-                    | AuditLogStoreError::IdempotencyConflict
-                    | AuditLogStoreError::Clock(_)
-                    | AuditLogStoreError::AfterInsert(_)),
-                ..
-            } => Self::DirectFailed(classify_failure(error)),
             RecordError::NotRunning(_) => Self::NotRunning,
             RecordError::Full(_) => Self::Full,
             RecordError::DirectFailed(failure) => Self::DirectFailed(failure),
@@ -182,44 +173,120 @@ impl Default for AuditLogBufferConfig {
     }
 }
 
+/// What [`AuditWriter::snapshot`] reports. Alert on
+/// [`BufferedWriterSnapshot::oldest_pending_age`], the age of the oldest record not yet stored.
+#[derive(Debug)]
+pub struct AuditWriterSnapshot {
+    /// The lanes, their counters and failures, and the records refused because the writer was
+    /// full or not running.
+    pub writer: BufferedWriterSnapshot<AuditLogStoreError>,
+    /// Records refused with [`AuditRecordError::Invalid`].
+    pub refused_invalid: u64,
+    /// Records refused with [`AuditRecordError::Clock`].
+    pub refused_clock: u64,
+    /// Records whose free text was changed to fit ([`crate::AuditLogTruncation`]).
+    pub truncated: u64,
+    /// Records stored under a key of their own, because theirs belongs to a different entry.
+    pub key_conflicts: u64,
+}
+
+/// What the writer counts itself.
+#[derive(Default)]
+struct Counters {
+    refused_invalid: AtomicU64,
+    refused_clock: AtomicU64,
+    truncated: AtomicU64,
+    key_conflicts: AtomicU64,
+    key_conflict_logged: Mutex<Option<Instant>>,
+}
+
+impl Counters {
+    /// Counts a batch's key conflicts; an ERROR at the first one, then every five minutes at most.
+    fn count_key_conflicts(&self, conflicts: u64) {
+        const ERROR_EVERY: Duration = Duration::from_mins(5);
+        if conflicts == 0 {
+            return;
+        }
+        let total = self.key_conflicts.fetch_add(conflicts, Ordering::Relaxed) + conflicts;
+        {
+            let mut logged = self
+                .key_conflict_logged
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if logged.is_some_and(|at| at.elapsed() < ERROR_EVERY) {
+                return;
+            }
+            *logged = Some(Instant::now());
+        }
+        aster_forge_logging::error!(
+            conflicts,
+            total,
+            "audit idempotency keys were reused for different entries; the entries are stored under derived keys"
+        );
+    }
+}
+
 /// Caller-owned audit writer. Construction starts no workers, timers, or database operations.
 ///
 /// Queued admission acknowledges memory only. Mandatory audit should use
 /// [`AuditLogStore::create_in`] in the business transaction, or explicitly await `flush` and map
 /// failures at the product boundary.
 ///
-/// The writer rides out database failures itself ([`ManagedBatchWriter`] has the backoff): an
-/// unreachable or read-only database server or a lock conflict is retried until it ends, a connection or `COMMIT`
-/// answer lost during a batch up to its tenth failure. Replaying an unknown commit is safe here
-/// because every record carries its idempotency key: rows it stored are found, not written twice,
-/// while they exist. If retention ([`AuditLogStore::delete_expired`]) purged one before the retry,
-/// the retry stores it again with its original time, and the next pass removes it.
+/// # Failures
 ///
-/// What is not retried (a record the database rejects, a batch given up, a write interrupted by
-/// `stop`) blocks its lane and remains available through `unconfirmed`. A product reconciles by
-/// writing the unconfirmed records again through [`AuditLogStore::create_many`] (in chunks within
-/// the backend's bind-parameter limit, keeping the chunks written before a failure), which is safe
-/// for the same reason (see [`Self::unconfirmed`]). Stop/join this writer before closing the
-/// database.
+/// The writer rides out every database failure itself ([`ManagedBatchWriter`] has the backoff):
+/// the records wait in memory and are written again until that succeeds, so auditing resumes once
+/// the cause is fixed, without a restart. No record is set aside: admission refuses what the table
+/// cannot hold, so a refused write is the database's state. A change to the table that refuses
+/// particular records (a trigger, a constraint) therefore holds the batch lane until it is undone.
 ///
-/// Two unconfirmed records with one key and different content make the replay an
-/// [`AuditLogStoreError::IdempotencyConflict`] that refuses the whole batch before any write,
-/// the other records included. Before a replay the product separates such requests, keeps them
-/// for manual review and replays the rest; a conflict-free replay is written in chunks and keeps
-/// the chunks written before a failure. Nothing is lost meanwhile: the records stay in the writer
-/// and in the [`crate::preserve_unconfirmed`] file.
+/// Writing an unknown commit again is safe because every record carries its idempotency key: rows
+/// it stored are found, not written twice, while they exist. If retention
+/// ([`AuditLogStore::delete_expired`]) purged one before the retry, the retry stores it again with
+/// its original time, and the next pass removes it. A record whose key belongs to a different
+/// entry is stored under a key derived from its key and content, counted and logged.
+///
+/// - **Full:** records queue up to `queue_capacity`, then go one at a time through the overflow
+///   slot, then [`AuditRecordError::Full`]. The product decides whether the operation goes on
+///   without its entry. What an operator needs to repair the database (signing in, health checks,
+///   configuration) must not depend on it.
+/// - **Stop:** a held lane gets one last attempt; what is left stays in [`Self::unconfirmed`] for
+///   [`crate::preserve_unconfirmed`].
+/// - **Crash:** the queue is memory. A process that dies loses every record not yet stored:
+///   usually the last `delayed_flush_after`, during an outage everything since it began.
+///
+/// An attempt that takes longer than a minute is dropped and written again. A slow database
+/// therefore gets smaller batches, down to one record; an insert of one record that always takes
+/// longer than a minute never succeeds.
+///
+/// # Connections
+///
+/// On `PostgreSQL` and `MySQL` the writer uses **one connection of its own per process, in
+/// addition to `pool_size`** ([`DbHandles::open_dedicated`]), so a dropped attempt never
+/// occupies a connection of the product's pool. The first write opens it, so a server
+/// without a free connection holds the records instead of failing the startup. `SQLite`, and
+/// handles built by [`DbHandles::single`], use the store's connection.
+///
+/// A product reconciles unconfirmed records by writing them again through
+/// [`AuditLogStore::create_many`] (in chunks, keeping the chunks written before a failure), which
+/// is safe for the same reason (see [`Self::unconfirmed`]). Stop/join this writer before closing
+/// the database.
 pub struct AuditWriter {
     writer: ManagedBatchWriter<AuditRecord, AuditLogStoreError>,
     /// Dates each record when it is accepted, with the store's clock.
     store: AuditLogStore,
+    connection: Arc<WriterConnection>,
+    counters: Arc<Counters>,
 }
 
 impl AuditWriter {
-    /// Uses default bounds and a bounded direct-overflow lane.
+    /// Uses default bounds and a bounded direct-overflow lane. `handles` are the ones `store` was
+    /// connected over: the writer opens its own connection from them.
     #[must_use]
-    pub fn new(store: AuditLogStore) -> Self {
+    pub fn new(store: AuditLogStore, handles: &DbHandles) -> Self {
         Self::with_config(
             store,
+            handles,
             AuditLogBufferConfig::default(),
             OverflowPolicy::DirectWrite,
             None,
@@ -227,40 +294,55 @@ impl AuditWriter {
     }
 
     /// Configures overflow and optional bounded event delivery. Observer code is never invoked
-    /// by this writer; a slow, panicking, or absent event consumer cannot block persistence.
+    /// by this writer; a slow, panicking, or absent event consumer cannot block persistence. The
+    /// batch size is capped at what one statement can carry on the store's server.
     #[must_use]
     pub fn with_config(
         store: AuditLogStore,
+        handles: &DbHandles,
         config: AuditLogBufferConfig,
         overflow: OverflowPolicy,
         events: Option<mpsc::Sender<BufferedWriterEvent>>,
     ) -> Self {
-        let dating = store.clone();
+        let rows = store.rows_per_statement();
+        let connection = Arc::new(WriterConnection::new(
+            store.connection().clone(),
+            handles.clone(),
+        ));
+        let counters = Arc::new(Counters::default());
+        let (sink_connection, sink_counters) = (connection.clone(), counters.clone());
         let writer = ManagedBatchWriter::new(
             BufferedBatchConfig::new(
                 config.queue_capacity,
-                config.batch_size,
+                config.batch_size.min(rows.get()),
                 config.delayed_flush_after,
             ),
             overflow,
+            // Every record carries its idempotency key.
+            SinkReplay::Idempotent,
             events,
             move |records: Vec<AuditRecord>| {
-                let store = store.clone();
+                let (connection, counters) = (sink_connection.clone(), sink_counters.clone());
                 async move {
-                    // One transaction per chunk makes failure atomic and exposes uncertain commit
-                    // outcomes; a chunk wider than the backend's bind-parameter limit runs as
-                    // several statements inside it. No retries here: the buffered writer
-                    // retries by class, and a retry of the same records is idempotent.
-                    crate::store::create_rows(store.connection(), &records)
+                    // One transaction per batch makes failure atomic and exposes uncertain commit
+                    // outcomes. No retries here: the buffered writer retries.
+                    let lease = connection
+                        .lease()
                         .await
-                        .map(|_| ())
-                        .map_err(classify_failure)
+                        .map_err(|error| classify_failure(error.into()))?;
+                    let stored = crate::store::create_rows(lease.database(), rows, &records).await;
+                    lease.finish();
+                    let outcome = stored.map_err(classify_failure)?;
+                    counters.count_key_conflicts(outcome.key_conflicts);
+                    Ok(())
                 }
             },
         );
         Self {
             writer,
-            store: dating,
+            store,
+            connection,
+            counters,
         }
     }
 
@@ -275,6 +357,9 @@ impl AuditWriter {
     /// late it is written, a replay of [`Self::unconfirmed`] included. `Queued` acknowledges
     /// memory only; `DirectPersisted` acknowledges just this overflow record. A cancelled direct
     /// waiter does not revoke accepted admission.
+    ///
+    /// Only what the product controls is refused as invalid; the optional text is fitted into its
+    /// columns and the entry marked ([`crate::AuditLogTruncation`]).
     ///
     /// A rejected record is dropped: the error never carries (or prints) its contents. After
     /// [`AuditRecordError::DirectFailed`] the writer still owns the record and may persist it
@@ -291,13 +376,27 @@ impl AuditWriter {
         request: AuditLogCreate,
     ) -> Result<RecordAdmission, AuditRecordError> {
         if let Some((field, problem)) = request.invalid_field() {
+            self.counters
+                .refused_invalid
+                .fetch_add(1, Ordering::Relaxed);
             return Err(AuditRecordError::Invalid { field, problem });
         }
-        let created_at = self.store.accepted_at().map_err(AuditRecordError::Clock)?;
-        self.writer
-            .record(AuditRecord::accepted(request, created_at))
-            .await
-            .map_err(AuditRecordError::from_rejection)
+        let created_at = self.store.accepted_at().map_err(|problem| {
+            self.counters.refused_clock.fetch_add(1, Ordering::Relaxed);
+            AuditRecordError::Clock(problem)
+        })?;
+        let record = AuditRecord::accepted(request, created_at);
+        let truncated = !record.truncated().is_empty();
+        let result = self.writer.record(record).await;
+        if truncated
+            && !matches!(
+                result,
+                Err(RecordError::Full(_) | RecordError::NotRunning(_))
+            )
+        {
+            self.counters.truncated.fetch_add(1, Ordering::Relaxed);
+        }
+        result.map_err(AuditRecordError::from_rejection)
     }
     /// Atomically closes admission while keeping accepted records available for drain.
     /// Call after all product producers and the server-shutdown audit hook have finished.
@@ -324,13 +423,21 @@ impl AuditWriter {
     /// Inspect remaining counts/failures before deciding product exit behavior. Repeated and
     /// concurrent calls are safe; database handles must remain open until this completes.
     pub async fn stop(&self, deadline: Instant) -> BufferStopReport<AuditLogStoreError> {
-        self.writer.stop(deadline).await
+        let report = self.writer.stop(deadline).await;
+        self.connection.close().await;
+        report
     }
-    /// Returns per-instance state, acknowledgment counters, the original classified failures and
-    /// their scheduled retries: a failure without one blocks its lane (a health check reports it).
+    /// Returns per-instance state, counters, the original failures and their scheduled retries.
     #[must_use]
-    pub fn snapshot(&self) -> BufferedWriterSnapshot<AuditLogStoreError> {
-        self.writer.snapshot()
+    pub fn snapshot(&self) -> AuditWriterSnapshot {
+        let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        AuditWriterSnapshot {
+            writer: self.writer.snapshot(),
+            refused_invalid: count(&self.counters.refused_invalid),
+            refused_clock: count(&self.counters.refused_clock),
+            truncated: count(&self.counters.truncated),
+            key_conflicts: count(&self.counters.key_conflicts),
+        }
     }
     /// Copies unacknowledged records for product-controlled reconciliation, each with the time it
     /// was accepted. Stop the writer first for a stable recovery snapshot; these records must not
@@ -341,11 +448,6 @@ impl AuditWriter {
     /// against the table, not remembered elsewhere. A record whose row retention
     /// ([`AuditLogStore::delete_expired`]) already purged is created again by the replay, and
     /// retention removes it again on its next pass.
-    ///
-    /// Two records with one key and different content make the whole replay batch an
-    /// [`AuditLogStoreError::IdempotencyConflict`] before any write, the other records
-    /// included: separate those requests first, keep them for manual review (they stay in the
-    /// [`crate::preserve_unconfirmed`] file), and replay the rest.
     #[must_use]
     pub fn unconfirmed(&self) -> Vec<AuditRecord> {
         self.writer.unconfirmed()
@@ -391,18 +493,40 @@ pub async fn finish_audit<T>(
     }
 }
 
+/// Only a lost `COMMIT` answer leaves the outcome unknown: every batch is one transaction, so any
+/// other failure committed nothing.
 fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreError> {
-    // `class` and why: the writer decides retries on the class, so the reason is logged with it.
-    let (class, reason) = match &error {
-        AuditLogStoreError::Database(error) => classify_database(error),
-        AuditLogStoreError::InvalidEntry { .. } => (WriteFailureClass::Permanent, "invalid_entry"),
-        // A conflict is a product bug (one key for two entries): retrying cannot fix it.
-        AuditLogStoreError::IdempotencyConflict => {
-            (WriteFailureClass::Permanent, "idempotency_conflict")
+    let (class, reason, code) = match &error {
+        AuditLogStoreError::Database(error) => {
+            let (class, code) = match error {
+                DbError::CommitOutcomeUnknown(driver) => {
+                    (WriteFailureClass::UnknownCommit, driver.code())
+                }
+                DbError::Driver(driver) => (WriteFailureClass::NotCommitted, driver.code()),
+                _ => (WriteFailureClass::NotCommitted, None),
+            };
+            let reason = match (error, error.database_error_kind()) {
+                // The insert skipped a row whose key no stored row holds.
+                (DbError::Inferred { .. }, _) => "inferred_conflict",
+                (_, Some(kind)) => kind.as_str(),
+                (_, None) => "database_error",
+            };
+            (class, reason, code)
         }
-        // Neither reaches the writer, which writes recorded times and reads no clock.
-        AuditLogStoreError::Clock(_) => (WriteFailureClass::Permanent, "clock"),
-        AuditLogStoreError::AfterInsert(_) => (WriteFailureClass::Permanent, "after_insert"),
+        // None of these reaches the writer: admission validated the records, key conflicts are
+        // resolved, and it writes recorded times.
+        AuditLogStoreError::InvalidEntry { .. } => {
+            (WriteFailureClass::NotCommitted, "invalid_entry", None)
+        }
+        AuditLogStoreError::IdempotencyConflict => (
+            WriteFailureClass::NotCommitted,
+            "idempotency_conflict",
+            None,
+        ),
+        AuditLogStoreError::Clock(_) => (WriteFailureClass::NotCommitted, "clock", None),
+        AuditLogStoreError::AfterInsert(_) => {
+            (WriteFailureClass::NotCommitted, "after_insert", None)
+        }
     };
     aster_forge_logging::debug!(
         class = class.as_str(),
@@ -410,56 +534,10 @@ fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreErro
         error = &error as &dyn std::error::Error,
         "audit log write failure classified"
     );
-    WriteFailure::new(class, error)
-}
-
-/// Only a failure the records cannot have caused is [`WriteFailureClass::Retryable`], which the
-/// writer retries without end. The others it may retry are [`WriteFailureClass::Suspect`]: every
-/// entry carries its idempotency key, so writing a batch again is safe even when it was committed,
-/// but a record the server breaks on would break it every time.
-fn classify_database(error: &DbError) -> (WriteFailureClass, &'static str) {
-    match error {
-        DbError::CommitOutcomeUnknown(_) => (WriteFailureClass::Suspect, "commit_outcome_unknown"),
-        // The store inferred a conflict from a key that is taken and has no row. Normally another
-        // transaction rolled back in between, but a trigger that drops the row looks the same.
-        DbError::Inferred { kind, .. } if kind.is_transient_locking() => {
-            (WriteFailureClass::Suspect, "inferred_conflict")
-        }
-        // Not connected, or a lock conflict.
-        _ if error.is_retryable() => (WriteFailureClass::Retryable, "retryable_error"),
-        // No record was sent yet.
-        DbError::Driver(driver) if driver.stage() == DriverStage::Begin => {
-            (WriteFailureClass::Retryable, "begin_failed")
-        }
-        // The server said so itself and committed nothing: `COMMIT` failures are handled above.
-        DbError::Driver(driver) if driver.code().is_some_and(server_refuses_writes) => {
-            (WriteFailureClass::Retryable, "server_refuses_writes")
-        }
-        // The session ended during the batch (a restart, a failover, a network failure): the
-        // server ended it, or the socket failed, whatever its error kind.
-        DbError::Driver(driver)
-            if driver.kind() == Some(DatabaseErrorKind::ConnectionLost)
-                || matches!(driver.code(), Some(DriverCode::Io(_))) =>
-        {
-            (WriteFailureClass::Suspect, "connection_lost")
-        }
-        _ => (WriteFailureClass::Permanent, "database_error"),
-    }
-}
-
-/// Whether the server refused a statement for its own state, whatever the records: it is read-only
-/// (a failover demoted it) or going away. A server configured read-only by mistake reports the same
-/// codes; retrying it is harmless and ends when the operator fixes it.
-fn server_refuses_writes(code: DriverCode) -> bool {
-    match code {
-        // read_only_sql_transaction, admin_shutdown, crash_shutdown, cannot_connect_now.
-        DriverCode::SqlState(state) => {
-            matches!(state.as_str(), "25006" | "57P01" | "57P02" | "57P03")
-        }
-        // ER_OPTION_PREVENTS_STATEMENT names the option only in its text, but `read_only` and
-        // `super_read_only` are the ones that refuse the store's statements; ER_READ_ONLY_MODE.
-        DriverCode::MySql(number) => matches!(number, 1290 | 1836),
-        DriverCode::Sqlite(_) | DriverCode::Io(_) => false,
+    WriteFailure {
+        reason: Some(reason),
+        native_code: code.map(|code| code.to_string()),
+        ..WriteFailure::new(class, error)
     }
 }
 
@@ -529,9 +607,9 @@ pub enum AuditWriterPhaseError {
         remaining: usize,
         /// Whether the drain budget ran out.
         deadline_elapsed: bool,
-        /// Class of the failure blocking the batch lane, if any.
+        /// What the batch lane's failed attempts left behind, if any failed.
         batch_failure: Option<WriteFailureClass>,
-        /// Class of the failure blocking the overflow record, if any.
+        /// What the overflow record's failed attempts left behind, if any failed.
         direct_failure: Option<WriteFailureClass>,
     },
 }
@@ -552,8 +630,16 @@ async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), Phas
     Err(AuditWriterPhaseError::DrainIncomplete {
         remaining,
         deadline_elapsed: report.deadline_elapsed,
-        batch_failure: report.snapshot.batch_failure.map(|failure| failure.class),
-        direct_failure: report.snapshot.direct_failure.map(|failure| failure.class),
+        batch_failure: if report.snapshot.batch_may_have_committed > 0 {
+            Some(WriteFailureClass::UnknownCommit)
+        } else {
+            report.snapshot.batch_failure.map(|failure| failure.class)
+        },
+        direct_failure: if report.snapshot.direct_may_have_committed {
+            Some(WriteFailureClass::UnknownCommit)
+        } else {
+            report.snapshot.direct_failure.map(|failure| failure.class)
+        },
     }
     .into())
 }
@@ -597,318 +683,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use aster_forge_runtime::WriteFailureCause;
-    use aster_forge_utils::idempotency_key::IdempotencyKey;
-
-    fn key(value: &str) -> IdempotencyKey {
-        IdempotencyKey::parse(value).expect("a valid key")
-    }
-
-    /// The store's clock errors never come from the writer's own writes, which replay recorded
-    /// times and stamp nothing; if one ever did, a broken clock does not mend on a retry, so the
-    /// writer would keep the batch rather than retry it.
-    #[test]
-    fn clock_failures_are_permanent() {
-        use aster_forge_db::lock::StampError;
-        use aster_forge_utils::time::TimestampProblem;
-
-        for error in [
-            AuditLogStoreError::Clock(TimestampProblem::LeapSecond),
-            AuditLogStoreError::AfterInsert(StampError::RowGone),
-        ] {
-            assert_eq!(classify_failure(error).class, WriteFailureClass::Permanent);
-        }
-    }
-
-    /// A clock refusal keeps its typed problem as the `source()`, not in the message.
-    #[test]
-    fn clock_refusal_keeps_its_problem_as_the_source() {
-        use aster_forge_utils::time::TimestampProblem;
-        use std::error::Error as _;
-
-        let error = AuditRecordError::Clock(TimestampProblem::LeapSecond);
-        assert_eq!(
-            error.to_string(),
-            "audit record rejected: the store clock read an unstorable time"
-        );
-        let source = error.source().expect("a source");
-        assert_eq!(
-            source.downcast_ref::<TimestampProblem>(),
-            Some(&TimestampProblem::LeapSecond)
-        );
-        assert!(AuditRecordError::Full.source().is_none());
-    }
-
-    /// The record error stays small (Clippy's default 128-byte `result_large_err` threshold)
-    /// and carries no record.
-    #[test]
-    fn record_error_stays_small() {
-        let size = std::mem::size_of::<AuditRecordError>();
-        assert!(size <= 128, "AuditRecordError is {size} bytes");
-    }
-
-    /// A direct-write failure prints only its class: the database error text, which can echo
-    /// row values, stays inside the variant.
-    #[test]
-    fn direct_failure_formats_only_its_class() {
-        let failure = WriteFailure {
-            class: WriteFailureClass::Permanent,
-            cause: WriteFailureCause::Persistence(std::sync::Arc::new(
-                AuditLogStoreError::Database(DbError::from(sea_orm::DbErr::Custom(
-                    "duplicate key value violates unique constraint: (entity_name)=(alice-secret)"
-                        .to_owned(),
-                ))),
-            )),
-        };
-        let error = AuditRecordError::DirectFailed(failure);
-        assert_eq!(
-            format!("{error:?}"),
-            "DirectFailed { class: Permanent, .. }"
-        );
-        assert!(!format!("{error}").contains("alice-secret"), "{error}");
-        let AuditRecordError::DirectFailed(failure) = error else {
-            unreachable!("constructed above");
-        };
-        let WriteFailureCause::Persistence(cause) = failure.cause else {
-            panic!("the original failure stays reachable");
-        };
-        // The store error's own text hides the driver's, and so does its source (#305): only the
-        // never-log accessor returns the driver text.
-        assert_eq!(cause.to_string(), "the audit log database operation failed");
-        let source = std::error::Error::source(&*cause).expect("the DbError as source");
-        assert!(!source.to_string().contains("alice-secret"), "{source}");
-        assert!(
-            !format!("{source:?}").contains("alice-secret"),
-            "{source:?}"
-        );
-        let AuditLogStoreError::Database(DbError::Driver(driver)) = &*cause else {
-            panic!("expected a driver error");
-        };
-        assert!(driver.driver().to_string().contains("alice-secret"));
-    }
-
-    /// Validation errors name the field and the rule, never the value: each over-limit field in
-    /// turn is reported exactly.
-    #[test]
-    fn invalid_record_errors_name_the_field_and_never_echo_values() {
-        let mut record = crate::AuditLogCreate {
-            idempotency_key: key("invalid-record"),
-            user_id: 1,
-            action: format!("secret-{}", "x".repeat(80)),
-            entity_type: "user".to_owned(),
-            entity_id: None,
-            entity_name: Some(format!("alice-{}", "y".repeat(300))),
-            details: None,
-            ip_address: Some(format!("192.0.2.1-{}", "z".repeat(200))),
-            user_agent: Some(format!("agent-{}", "w".repeat(2000))),
-        };
-        for (field, max_bytes) in [
-            (AuditLogField::Action, 64),
-            (AuditLogField::EntityName, 255),
-            (AuditLogField::IpAddress, 128),
-            (AuditLogField::UserAgent, 512),
-        ] {
-            let (found, problem) = record.invalid_field().expect("over the field limits");
-            assert_eq!(
-                (found, problem),
-                (field, AuditLogFieldProblem::TooLong { max_bytes })
-            );
-            let error = AuditRecordError::Invalid {
-                field: found,
-                problem,
-            };
-            let shown = format!("{error} {error:?}");
-            for secret in ["secret-", "alice-", "192.0.2.1", "agent-"] {
-                assert!(!shown.contains(secret), "{shown}");
-            }
-            match field {
-                AuditLogField::Action => record.action = "ok".to_owned(),
-                AuditLogField::EntityName => record.entity_name = None,
-                AuditLogField::IpAddress => record.ip_address = None,
-                _ => record.user_agent = None,
-            }
-        }
-        assert_eq!(record.invalid_field(), None);
-    }
-
-    /// Neither `Debug` nor `Display` can show record contents: the error has none.
-    #[test]
-    fn record_error_mapping_drops_the_record() {
-        let request = crate::AuditLogCreate {
-            idempotency_key: key("dropped-record"),
-            user_id: 1,
-            action: "secret_action".to_owned(),
-            entity_type: "user".to_owned(),
-            entity_id: None,
-            entity_name: Some("alice".to_owned()),
-            details: Some(r#"{"token":"s3cr3t"}"#.to_owned()),
-            ip_address: Some("192.0.2.1".to_owned()),
-            user_agent: None,
-        };
-        let record = AuditRecord::accepted(
-            request,
-            chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
-        );
-        let invalid = aster_forge_runtime::RecordError::Invalid {
-            item: record.clone(),
-            error: AuditLogStoreError::InvalidEntry {
-                field: AuditLogField::Action,
-                problem: AuditLogFieldProblem::TooLong { max_bytes: 64 },
-            },
-        };
-        assert!(matches!(
-            AuditRecordError::from_rejection(invalid),
-            AuditRecordError::Invalid {
-                field: AuditLogField::Action,
-                problem: AuditLogFieldProblem::TooLong { max_bytes: 64 }
-            }
-        ));
-        for rejection in [
-            aster_forge_runtime::RecordError::NotRunning(record.clone()),
-            aster_forge_runtime::RecordError::Full(record.clone()),
-            aster_forge_runtime::RecordError::Invalid {
-                item: record.clone(),
-                error: AuditLogStoreError::Database(DbError::from(sea_orm::DbErr::Custom(
-                    "alice".to_owned(),
-                ))),
-            },
-        ] {
-            let error = AuditRecordError::from_rejection(rejection);
-            let shown = format!("{error} {error:?}");
-            for secret in ["secret_action", "alice", "s3cr3t", "192.0.2.1"] {
-                assert!(!shown.contains(secret), "{shown}");
-            }
-        }
-    }
-
-    fn classify(error: DbError) -> WriteFailureClass {
-        classify_failure(AuditLogStoreError::Database(error)).class
-    }
-
-    /// The driver's socket failed with `kind` while it was at `stage`.
-    fn socket_error(stage: DriverStage, kind: std::io::ErrorKind) -> aster_forge_db::DriverError {
-        aster_forge_db::DriverError::new(
-            stage,
-            sea_orm::DbErr::Query(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(
-                sea_orm::sqlx::Error::Io(kind.into()),
-            ))),
-        )
-    }
-
-    /// Retried without end: only what the records cannot have caused.
-    #[test]
-    fn failures_before_any_record_was_sent_are_retryable() {
-        assert_eq!(
-            classify(DbError::from(sea_orm::DbErr::ConnectionAcquire(
-                sea_orm::ConnAcquireErr::Timeout
-            ))),
-            WriteFailureClass::Retryable
-        );
-        for kind in [
-            std::io::ErrorKind::UnexpectedEof,
-            std::io::ErrorKind::TimedOut,
-        ] {
-            assert_eq!(
-                classify(DbError::Driver(socket_error(DriverStage::Begin, kind))),
-                WriteFailureClass::Retryable,
-                "{kind:?}"
-            );
-        }
-    }
-
-    /// A read-only or departing server is told by its native code alone; other refusals are not.
-    #[test]
-    fn a_server_that_refuses_writes_is_known_by_its_code() {
-        let state = |code| DriverCode::SqlState(aster_forge_db::SqlState::parse(code).unwrap());
-        for code in ["25006", "57P01", "57P02", "57P03"] {
-            assert!(server_refuses_writes(state(code)), "{code}");
-        }
-        // In an aborted transaction, query canceled, database dropped, no privilege, unique.
-        for code in ["25P02", "57014", "57P04", "42501", "23505"] {
-            assert!(!server_refuses_writes(state(code)), "{code}");
-        }
-        for number in [1290, 1836] {
-            assert!(server_refuses_writes(DriverCode::MySql(number)), "{number}");
-        }
-        // Table access denied, duplicate entry, server shutdown (a lost connection).
-        for number in [1142, 1062, 1053] {
-            assert!(
-                !server_refuses_writes(DriverCode::MySql(number)),
-                "{number}"
-            );
-        }
-        // SQLITE_READONLY is the file's permissions, not a failover.
-        assert!(!server_refuses_writes(DriverCode::Sqlite(8)));
-    }
-
-    /// Safe to write again because of the idempotency keys, but possibly the records' own fault:
-    /// a session lost during the batch, whatever the socket's error kind, a lost `COMMIT` and a
-    /// conflict the store inferred.
-    #[test]
-    fn failures_the_records_may_have_caused_are_suspect() {
-        use std::io::ErrorKind;
-
-        for kind in [
-            ErrorKind::UnexpectedEof,
-            ErrorKind::TimedOut,
-            ErrorKind::HostUnreachable,
-        ] {
-            let lost = DbError::Driver(socket_error(DriverStage::Operation, kind));
-            assert!(!lost.is_retryable(), "the writer opts in, not DbError");
-            assert_eq!(classify(lost), WriteFailureClass::Suspect, "{kind:?}");
-            assert_eq!(
-                classify(DbError::CommitOutcomeUnknown(socket_error(
-                    DriverStage::Commit,
-                    kind
-                ))),
-                WriteFailureClass::Suspect,
-                "{kind:?}"
-            );
-        }
-        assert_eq!(
-            classify(DbError::Inferred {
-                kind: DatabaseErrorKind::SerializationFailure,
-                what: "the key disappeared",
-            }),
-            WriteFailureClass::Suspect
-        );
-    }
-
-    /// What the database or the store rejected is never retried, and neither is an unclassified
-    /// driver error (#288).
-    #[test]
-    fn rejected_records_are_permanent_and_keep_the_original_error() {
-        for error in [
-            // Message text never classifies.
-            DbError::from(sea_orm::DbErr::Custom("connection lost".to_owned())),
-            DbError::Inferred {
-                kind: DatabaseErrorKind::UniqueConstraint,
-                what: "constraint",
-            },
-            DbError::Inferred {
-                kind: DatabaseErrorKind::ForeignKeyConstraint,
-                what: "constraint",
-            },
-        ] {
-            let shown = format!("{error:?}");
-            assert_eq!(classify(error), WriteFailureClass::Permanent, "{shown}");
-        }
-        assert_eq!(
-            classify_failure(AuditLogStoreError::InvalidEntry {
-                field: AuditLogField::UserId,
-                problem: AuditLogFieldProblem::Negative,
-            })
-            .class,
-            WriteFailureClass::Permanent
-        );
-        // One key for two entries is a product bug: retrying cannot resolve it.
-        let conflict = classify_failure(AuditLogStoreError::IdempotencyConflict);
-        assert_eq!(conflict.class, WriteFailureClass::Permanent);
-        let WriteFailureCause::Persistence(error) = conflict.cause else {
-            panic!("original error missing")
-        };
-        assert!(matches!(&*error, AuditLogStoreError::IdempotencyConflict));
-    }
-}
+mod tests;

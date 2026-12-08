@@ -53,10 +53,13 @@ async fn postgres_constraint_failure(db: &DatabaseConnection) {
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
     writer.record(request(1)).await.unwrap();
-    let Err(BufferFlushError::Write(failure)) = writer.flush(deadline()).await else {
-        panic!("expected constraint failure")
-    };
-    assert_eq!(failure.class, WriteFailureClass::Permanent);
+    assert!(matches!(
+        writer.flush(Instant::now() + Duration::from_secs(2)).await,
+        Err(BufferFlushError::Deadline)
+    ));
+    let failure = writer.snapshot().writer.batch_failure.expect("refused");
+    assert_eq!(failure.class, WriteFailureClass::NotCommitted);
+    assert_eq!(failure.native_code.as_deref(), Some("sqlstate 23505"));
     let WriteFailureCause::Persistence(error) = failure.cause else {
         panic!("lost database error")
     };
@@ -67,8 +70,17 @@ async fn postgres_constraint_failure(db: &DatabaseConnection) {
         error.database_error_kind(),
         Some(DatabaseErrorKind::UniqueConstraint)
     );
-    assert_eq!(count(db).await, 0);
-    assert_eq!(writer.stop(deadline()).await.snapshot.queued, 2);
+    // Halving stored the first record. The second waits for the index to go, and then is stored.
+    assert_eq!(count(db).await, 1);
+    db.execute_sql("DROP INDEX audit_entity_unique")
+        .await
+        .unwrap();
+    writer
+        .flush(Instant::now() + Duration::from_secs(15))
+        .await
+        .unwrap();
+    assert_eq!(count(db).await, 2);
+    assert_eq!(writer.stop(deadline()).await.snapshot.queued, 0);
 }
 
 async fn postgres_blocked_drain(db: &DatabaseConnection) {
@@ -118,10 +130,10 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
         writer.flush(Instant::now() + Duration::from_secs(1)).await,
         Err(BufferFlushError::Deadline)
     ));
-    let snapshot = writer.snapshot();
+    let snapshot = writer.snapshot().writer;
     assert!(snapshot.batch_retry.is_some());
     let failure = snapshot.batch_failure.expect("a lock timeout");
-    assert_eq!(failure.class, WriteFailureClass::Retryable);
+    assert_eq!(failure.class, WriteFailureClass::NotCommitted);
     let WriteFailureCause::Persistence(error) = failure.cause else {
         panic!("lost database error")
     };
@@ -132,7 +144,7 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
         error.database_error_kind(),
         Some(aster_forge_db::DatabaseErrorKind::LockTimeout)
     );
-    assert_eq!(writer.snapshot().persisted, 0);
+    assert_eq!(writer.snapshot().writer.persisted, 0);
     aster_forge_db::transaction::rollback(lock).await.unwrap();
     writer.flush(deadline()).await.unwrap();
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 1);
@@ -140,7 +152,7 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     writer_db.close().await.unwrap();
 }
 
-/// A server that turned read-only (a failover) refuses the batch with `25006`, a `Retryable`
+/// A server that turned read-only (a failover) refuses the batch with `25006`, a held
 /// failure: the writer stores the batch once the server accepts writes again.
 async fn postgres_read_only_server(url: &str, db: &DatabaseConnection) {
     // One connection, so the session setting reaches the writer's transactions.
@@ -158,10 +170,10 @@ async fn postgres_read_only_server(url: &str, db: &DatabaseConnection) {
         writer.flush(Instant::now() + Duration::from_secs(1)).await,
         Err(BufferFlushError::Deadline)
     ));
-    let snapshot = writer.snapshot();
+    let snapshot = writer.snapshot().writer;
     assert!(snapshot.batch_retry.is_some());
     let failure = snapshot.batch_failure.expect("a refused write");
-    assert_eq!(failure.class, WriteFailureClass::Retryable);
+    assert_eq!(failure.class, WriteFailureClass::NotCommitted);
     let WriteFailureCause::Persistence(error) = failure.cause else {
         panic!("lost database error")
     };

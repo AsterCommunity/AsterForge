@@ -12,10 +12,10 @@ async fn malformed_audit_record_is_rejected_before_queue_or_overflow_admission()
             writer.record(request(1)).await.unwrap();
         }
         let mut invalid = request(2);
-        invalid.user_agent = Some("a".repeat(513));
+        invalid.action = "a".repeat(65);
         assert!(writer.record(invalid).await.is_err());
-        assert!(writer.snapshot().batch_failure.is_none());
-        assert!(writer.snapshot().direct_failure.is_none());
+        assert!(writer.snapshot().writer.batch_failure.is_none());
+        assert!(writer.snapshot().writer.direct_failure.is_none());
     }
     writer.flush(deadline()).await.unwrap();
     writer.record(request(3)).await.unwrap();
@@ -31,52 +31,42 @@ async fn malformed_audit_record_is_rejected_before_queue_or_overflow_admission()
     );
 }
 
+/// What the product controls is refused one character over its limit; free text is cut, marked
+/// and counted.
 #[tokio::test]
-async fn exact_audit_field_boundaries_admit_valid_and_reject_overflow() {
+async fn admission_refuses_names_and_fits_free_text() {
     let db = sqlite().await;
     let writer = writer(&db, 16, 16, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
-    for (field, maximum, refused) in [
-        (0, 64, AuditLogField::Action),
-        (1, 64, AuditLogField::EntityType),
-        (2, 255, AuditLogField::EntityName),
-        (3, 128, AuditLogField::IpAddress),
-        (4, 512, AuditLogField::UserAgent),
-    ] {
-        for overflow in [false, true] {
-            let mut record = request(field);
-            let value = "x".repeat(maximum + usize::from(overflow));
-            match field {
-                0 => record.action = value,
-                1 => record.entity_type = value,
-                2 => record.entity_name = Some(value),
-                3 => record.ip_address = Some(value),
-                _ => record.user_agent = Some(value),
-            }
-            let result = writer.record(record).await;
-            assert_eq!(
-                result.is_ok(),
-                !overflow,
-                "field={field}, overflow={overflow}"
-            );
-            if overflow {
-                let Err(AuditRecordError::Invalid { field, problem }) = result else {
-                    panic!("expected an invalid record, got {result:?}");
-                };
-                assert_eq!(
-                    (field, problem),
-                    (
-                        refused,
-                        AuditLogFieldProblem::TooLong { max_bytes: maximum }
-                    )
-                );
-            }
-        }
-    }
+    let mut at_limit = request(1);
+    at_limit.action = "x".repeat(64);
+    at_limit.user_agent = Some("u".repeat(512));
+    writer.record(at_limit).await.unwrap();
+    let mut refused = request(2);
+    refused.entity_type = "x".repeat(65);
+    let Err(AuditRecordError::Invalid { field, problem }) = writer.record(refused).await else {
+        panic!("expected an invalid record");
+    };
+    assert_eq!(
+        (field, problem),
+        (
+            AuditLogField::EntityType,
+            AuditLogFieldProblem::TooLong { max_characters: 64 }
+        )
+    );
+    let mut cut = request(3);
+    cut.user_agent = Some("u".repeat(513));
+    cut.entity_name = Some("a\0b".to_owned());
+    writer.record(cut).await.unwrap();
+    let accepted = writer.unconfirmed();
+    assert_eq!(accepted[1].truncated().user_agent, Some(513));
+    assert_eq!(accepted[1].truncated().entity_name, Some(3));
     writer.flush(deadline()).await.unwrap();
-    assert_eq!(count(&db).await, 5);
-    assert_eq!(writer.unconfirmed(), []);
+    assert_eq!(count(&db).await, 2);
+    let snapshot = writer.snapshot();
+    assert_eq!((snapshot.refused_invalid, snapshot.truncated), (1, 1));
     writer.stop(deadline()).await;
+    db.close().await.unwrap();
 }
 
 #[cfg(unix)]
@@ -101,7 +91,7 @@ async fn recovery_file_preserves_unconfirmed_records_without_replay() {
     assert_eq!(envelope["version"], 2);
     assert_eq!(envelope["requires_database_reconciliation"], true);
     assert_eq!(envelope["queued"], 1);
-    assert_eq!(envelope["batch_failure_class"], "Permanent");
+    assert_eq!(envelope["batch_failure_class"], "NotCommitted");
     assert!(envelope["direct_failure_class"].is_null());
     assert!(!envelope.to_string().contains("no such table"));
     assert_eq!(envelope["records"][0]["entity_id"], 991);
@@ -183,7 +173,7 @@ async fn recovery_requires_stopped_writer_and_finish_never_hides_incomplete_drai
 #[tokio::test]
 async fn empty_recovery_preserves_service_result_without_creating_storage() {
     let db = sqlite().await;
-    let writer = AuditWriter::new(store(&db).await);
+    let writer = AuditWriter::new(store(&db).await, &DbHandles::single(db.clone()));
     let root = aster_forge_test::temp::TestTempDir::new("audit-empty");
     let directory = root.join("absent");
     assert_eq!(
@@ -251,6 +241,7 @@ async fn recovered_records_replay_with_their_accepted_times() {
     let accepting = ManualClock::new(time(10));
     let writer = AuditWriter::with_config(
         clocked(failing_db.clone(), &accepting).await,
+        &DbHandles::single(failing_db.clone()),
         AuditLogBufferConfig::new(4, 4, Duration::from_secs(30)),
         OverflowPolicy::Reject,
         None,
@@ -262,7 +253,10 @@ async fn recovered_records_replay_with_their_accepted_times() {
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
     accepting.set(time(11));
-    writer.record(request(2)).await.unwrap();
+    // Cut when it was accepted: the file keeps the mark.
+    let mut long = request(2);
+    long.user_agent = Some("u".repeat(600));
+    writer.record(long).await.unwrap();
     writer.stop(deadline()).await;
     let directory = TestTempDir::new("audit-recovered");
     // A directory the recovery file creates itself, owner-only.
@@ -296,6 +290,13 @@ async fn recovered_records_replay_with_their_accepted_times() {
         [(Some(1), time(10)), (Some(2), time(11))],
         "each row has the time its record was accepted"
     );
+    assert_eq!(
+        stored
+            .iter()
+            .map(|entry| entry.truncated.user_agent)
+            .collect::<Vec<_>>(),
+        [None, Some(600)]
+    );
     // A second reconciliation of the same file stores nothing new.
     store.create_many(recovered(&path).unwrap()).await.unwrap();
     assert_eq!(count(&db).await, 2);
@@ -319,7 +320,7 @@ fn recovered_refuses_what_it_cannot_replay() {
             "queued": 1,
             "direct_pending": 0,
             "batch_failure_records": 1,
-            "batch_failure_class": "Permanent",
+            "batch_failure_class": "NotCommitted",
             "direct_failure_class": null,
             "records": [{
                 "idempotency_key": key,

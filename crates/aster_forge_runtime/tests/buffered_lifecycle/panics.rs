@@ -21,13 +21,87 @@ impl Clone for PanicOnClone {
     }
 }
 
+/// Both lanes hold their record after a panicking `Clone`, and the worker goes on by itself. The
+/// panic is an unknown commit: no write boundary is reliable outside the sink.
 #[tokio::test(start_paused = true)]
-async fn worker_panic_outside_sink_closes_admission_and_wakes_batch_flush() {
-    let sink_calls = Arc::new(AtomicUsize::new(0));
-    let called = sink_calls.clone();
+async fn a_worker_panic_outside_the_sink_holds_the_lanes_and_heals() {
+    let stored = Arc::new(Mutex::new(Vec::new()));
+    let storing = stored.clone();
     let writer = ManagedBatchWriter::<PanicOnClone, &'static str>::new(
-        config(2, 1),
+        config(1, 1),
+        OverflowPolicy::DirectWrite,
+        SinkReplay::Idempotent,
+        None,
+        move |items| {
+            let ids = items.iter().map(|item| item.id).collect::<Vec<_>>();
+            storing.lock().unwrap().extend(ids);
+            async { Ok(()) }
+        },
+    );
+    writer.start().await.unwrap();
+    let before = Instant::now();
+    let record = |id| PanicOnClone {
+        id,
+        should_panic: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+    };
+    writer.record(record(1)).await.unwrap();
+    let Err(RecordError::DirectFailed(failure)) = writer.record(record(2)).await else {
+        panic!("the waiting caller must see the panic")
+    };
+    assert_eq!(Instant::now(), before);
+    assert!(matches!(failure.cause, WriteFailureCause::Panicked));
+    assert_eq!(failure.class, WriteFailureClass::UnknownCommit);
+    let snapshot = writer.snapshot();
+    assert_eq!(snapshot.state, BufferedWriterState::Running);
+    assert!(snapshot.batch_retry.is_some() && snapshot.direct_retry.is_some());
+    writer.flush(minute()).await.unwrap();
+    let mut stored = stored.lock().unwrap().clone();
+    stored.sort_unstable();
+    assert_eq!(stored, [1, 2]);
+    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 2);
+}
+
+/// Panics on every clone, and counts them.
+#[derive(Debug)]
+struct NeverCloned(Arc<AtomicUsize>);
+
+impl Clone for NeverCloned {
+    fn clone(&self) -> Self {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        panic!("record clone panicked")
+    }
+}
+
+/// A panic that repeats backs off like any failed write: about 16 attempts a minute, not a spin.
+#[tokio::test(start_paused = true)]
+async fn a_repeated_worker_panic_backs_off() {
+    let clones = Arc::new(AtomicUsize::new(0));
+    let writer = ManagedBatchWriter::<NeverCloned, &'static str>::new(
+        config(1, 1),
         OverflowPolicy::Reject,
+        SinkReplay::Idempotent,
+        None,
+        |_| async { Ok(()) },
+    );
+    writer.start().await.unwrap();
+    writer.record(NeverCloned(clones.clone())).await.unwrap();
+    tokio::time::sleep(Duration::from_mins(1)).await;
+    let attempts = clones.load(Ordering::SeqCst);
+    assert!((8..=20).contains(&attempts), "{attempts}");
+    assert!(writer.snapshot().batch_retry.is_some());
+    let report = writer.stop(deadline()).await;
+    assert_eq!(report.snapshot.queued, 1);
+}
+
+/// Without idempotence, nothing is written after such a panic.
+#[tokio::test(start_paused = true)]
+async fn a_worker_panic_blocks_the_lane_of_a_sink_that_is_not_idempotent() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let called = calls.clone();
+    let writer = ManagedBatchWriter::<PanicOnClone, &'static str>::new(
+        config(1, 1),
+        OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
         None,
         move |_| {
             called.fetch_add(1, Ordering::SeqCst);
@@ -35,6 +109,7 @@ async fn worker_panic_outside_sink_closes_admission_and_wakes_batch_flush() {
         },
     );
     writer.start().await.unwrap();
+    let before = Instant::now();
     writer
         .record(PanicOnClone {
             id: 1,
@@ -42,76 +117,15 @@ async fn worker_panic_outside_sink_closes_admission_and_wakes_batch_flush() {
         })
         .await
         .unwrap();
-    let before = Instant::now();
-    let Err(BufferFlushError::Write(error)) = writer.flush(deadline()).await else {
-        panic!("worker failure must reach the flush waiter immediately")
-    };
-    assert_eq!(
-        Instant::now(),
-        before,
-        "worker panic must not wait for the caller deadline"
-    );
-    assert!(matches!(error.cause, WriteFailureCause::Panicked));
-    assert_eq!(error.class, WriteFailureClass::UnknownCommit);
-    assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
-    assert_eq!(sink_calls.load(Ordering::SeqCst), 0);
-    let report = writer.stop(deadline()).await;
-    assert_eq!(
-        (
-            report.snapshot.queued,
-            report.snapshot.batch_failure_records,
-            report.snapshot.persisted
-        ),
-        (1, 1, 0)
-    );
+    assert!(matches!(
+        writer.flush(deadline()).await,
+        Err(BufferFlushError::Write(_))
+    ));
+    assert_eq!(Instant::now(), before, "the flush fails at once");
+    tokio::time::sleep(Duration::from_mins(1)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(writer.stop(deadline()).await.snapshot.queued, 1);
     assert_eq!(writer.unconfirmed()[0].id, 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn worker_panic_outside_sink_wakes_accepted_direct_waiter_and_retains_both_lanes() {
-    let writer = ManagedBatchWriter::<PanicOnClone, &'static str>::new(
-        config(1, 10),
-        OverflowPolicy::DirectWrite,
-        None,
-        |_| async { Ok(()) },
-    );
-    writer.start().await.unwrap();
-    writer
-        .record(PanicOnClone {
-            id: 1,
-            should_panic: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-        })
-        .await
-        .unwrap();
-    let before = Instant::now();
-    let direct = writer.record(PanicOnClone {
-        id: 2,
-        should_panic: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-    });
-    let Err(RecordError::DirectFailed(error)) =
-        tokio::time::timeout_at(deadline(), direct).await.unwrap()
-    else {
-        panic!("accepted direct waiter must see the worker failure")
-    };
-    assert_eq!(Instant::now(), before);
-    assert!(matches!(error.cause, WriteFailureCause::Panicked));
-    let report = writer.stop(deadline()).await;
-    assert_eq!(
-        (
-            report.snapshot.queued,
-            report.snapshot.direct_pending,
-            report.snapshot.persisted
-        ),
-        (1, 1, 0)
-    );
-    assert_eq!(
-        writer
-            .unconfirmed()
-            .iter()
-            .map(|item| item.id)
-            .collect::<Vec<_>>(),
-        [1, 2]
-    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -119,12 +133,18 @@ async fn ready_sinks_yield_to_other_runtime_tasks_before_draining_the_whole_queu
     let entered = Arc::new(Notify::new());
     let calls = Arc::new(AtomicUsize::new(0));
     let (notify, called) = (entered.clone(), calls.clone());
-    let writer = Writer::new(config(1024, 1), OverflowPolicy::Reject, None, move |_| {
-        if called.fetch_add(1, Ordering::SeqCst) == 0 {
-            notify.notify_one();
-        }
-        async { Ok(()) }
-    });
+    let writer = Writer::new(
+        config(1024, 1),
+        OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
+        None,
+        move |_| {
+            if called.fetch_add(1, Ordering::SeqCst) == 0 {
+                notify.notify_one();
+            }
+            async { Ok(()) }
+        },
+    );
     writer.start().await.unwrap();
     for item in 0..1024 {
         writer.record(item).await.unwrap();
@@ -141,15 +161,21 @@ async fn ready_sinks_yield_to_other_runtime_tasks_before_draining_the_whole_queu
 async fn flush_does_not_wait_for_records_admitted_after_its_first_poll() {
     let gate = Arc::new(Semaphore::new(0));
     let block = gate.clone();
-    let writer = Writer::new(config(2, 1), OverflowPolicy::Reject, None, move |items| {
-        let gate = block.clone();
-        async move {
-            if items == [2] {
-                gate.acquire().await.unwrap().forget();
+    let writer = Writer::new(
+        config(2, 1),
+        OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
+        None,
+        move |items| {
+            let gate = block.clone();
+            async move {
+                if items == [2] {
+                    gate.acquire().await.unwrap().forget();
+                }
+                Ok(())
             }
-            Ok(())
-        }
-    });
+        },
+    );
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
     let flush = writer.flush(deadline());
@@ -179,6 +205,7 @@ async fn later_batch_failure_does_not_poison_an_already_acknowledged_flush_scope
     let writer = Writer::new(
         config(2, 1),
         OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
         None,
         |items| async move {
             if items == [2] {

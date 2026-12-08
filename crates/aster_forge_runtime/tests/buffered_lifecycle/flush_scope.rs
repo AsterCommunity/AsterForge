@@ -34,6 +34,7 @@ async fn later_direct_admission_and_failure_do_not_extend_the_original_flush_sco
         let writer = Writer::new(
             config(1, 10),
             OverflowPolicy::DirectWrite,
+            SinkReplay::NotIdempotent,
             None,
             move |items| {
                 let (first, second, entered) = (one.clone(), two.clone(), notify.clone());
@@ -94,6 +95,7 @@ async fn direct_acknowledgment_cannot_satisfy_a_captured_batch_watermark() {
     let writer = Writer::new(
         config(1, 10),
         OverflowPolicy::DirectWrite,
+        SinkReplay::NotIdempotent,
         None,
         move |items| {
             let gate = block.clone();
@@ -152,13 +154,19 @@ async fn flush_scope_is_captured_when_polled_instead_of_when_constructed() {
 async fn concurrent_flush_timeout_does_not_cancel_another_waiters_owned_write() {
     let gate = Arc::new(Semaphore::new(0));
     let block = gate.clone();
-    let writer = Writer::new(config(2, 2), OverflowPolicy::Reject, None, move |_| {
-        let gate = block.clone();
-        async move {
-            gate.acquire().await.unwrap().forget();
-            Ok(())
-        }
-    });
+    let writer = Writer::new(
+        config(2, 2),
+        OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
+        None,
+        move |_| {
+            let gate = block.clone();
+            async move {
+                gate.acquire().await.unwrap().forget();
+                Ok(())
+            }
+        },
+    );
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
     let short = writer.flush(Instant::now() + Duration::from_millis(10));
@@ -182,6 +190,7 @@ async fn a_flush_started_before_stop_reports_stopped_after_worker_join() {
     let writer = Arc::new(Writer::new(
         config(1, 1),
         OverflowPolicy::Reject,
+        SinkReplay::NotIdempotent,
         None,
         move |_| {
             let gate = block.clone();
@@ -203,8 +212,7 @@ async fn a_flush_started_before_stop_reports_stopped_after_worker_join() {
 #[tokio::test(start_paused = true)]
 async fn simultaneous_lane_failures_retry_only_safe_records_without_replaying_unknown_commits() {
     let classes = [
-        WriteFailureClass::Retryable,
-        WriteFailureClass::Permanent,
+        WriteFailureClass::NotCommitted,
         WriteFailureClass::UnknownCommit,
     ];
     for batch_class in classes {
@@ -224,6 +232,7 @@ async fn simultaneous_lane_failure_contract(
     let writer = Writer::new(
         config(2, 2),
         OverflowPolicy::DirectWrite,
+        SinkReplay::NotIdempotent,
         None,
         move |items| {
             let direct = items == [3];
@@ -257,8 +266,8 @@ async fn simultaneous_lane_failure_contract(
     let direct = writer.record(3);
     tokio::pin!(direct);
     assert!(futures::poll!(&mut direct).is_pending());
-    let all_safe =
-        batch_class == WriteFailureClass::Retryable && direct_class == WriteFailureClass::Retryable;
+    let all_safe = batch_class == WriteFailureClass::NotCommitted
+        && direct_class == WriteFailureClass::NotCommitted;
     assert_eq!(writer.flush(deadline()).await.is_ok(), all_safe);
     let Err(RecordError::DirectFailed(failure)) = direct.await else {
         panic!("direct failure must reach its original waiter")
@@ -267,8 +276,8 @@ async fn simultaneous_lane_failure_contract(
     advance(Duration::from_secs(100)).await;
     settle().await;
     let report = writer.stop(deadline()).await;
-    let batch_safe = batch_class == WriteFailureClass::Retryable;
-    let direct_safe = direct_class == WriteFailureClass::Retryable;
+    let batch_safe = batch_class == WriteFailureClass::NotCommitted;
+    let direct_safe = direct_class == WriteFailureClass::NotCommitted;
     assert_eq!(
         report.snapshot.persisted,
         2 * u64::from(batch_safe) + u64::from(direct_safe)
@@ -276,7 +285,11 @@ async fn simultaneous_lane_failure_contract(
     assert_eq!(report.snapshot.direct_persisted, u64::from(direct_safe));
     assert_eq!(
         *attempts.lock().unwrap(),
-        [1 + usize::from(batch_safe), 1 + usize::from(direct_safe)]
+        // The failed batch of two is written again one record at a time.
+        [
+            1 + 2 * usize::from(batch_safe),
+            1 + usize::from(direct_safe)
+        ]
     );
     let mut expected_unconfirmed = Vec::new();
     if !batch_safe {
@@ -286,17 +299,7 @@ async fn simultaneous_lane_failure_contract(
         expected_unconfirmed.push(3);
     }
     assert_eq!(writer.unconfirmed(), expected_unconfirmed);
-    let mut expected_durable = Vec::new();
-    if batch_class != WriteFailureClass::Permanent {
-        expected_durable.extend([1, 2]);
-    }
-    if direct_class != WriteFailureClass::Permanent {
-        expected_durable.push(3);
-    }
     let mut actual = durable.lock().unwrap().clone();
     actual.sort_unstable();
-    assert_eq!(
-        actual, expected_durable,
-        "unknown commits must never be replayed"
-    );
+    assert_eq!(actual, [1, 2, 3], "unknown commits must never be replayed");
 }

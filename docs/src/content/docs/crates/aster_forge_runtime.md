@@ -813,12 +813,13 @@ report.record_metrics("diagnostics", &ProductHealthMetrics(metrics));
 
 ```rust
 use std::time::Duration;
-use aster_forge_runtime::{BufferedBatchConfig, ManagedBatchWriter, OverflowPolicy};
+use aster_forge_runtime::{BufferedBatchConfig, ManagedBatchWriter, OverflowPolicy, SinkReplay};
 use tokio::time::Instant;
 
 let writer = ManagedBatchWriter::new(
     BufferedBatchConfig::new(4096, 100, Duration::from_secs(1)),
     OverflowPolicy::Reject,
+    SinkReplay::Idempotent, // 同一条记录写两次等于写一次；做不到就用 NotIdempotent
     None, // 可选：调用方创建的有界 mpsc 事件通道
     |records: Vec<String>| async move {
         // 调用持久化 adapter；失败返回 WriteFailure<E> 并保留原始 E。
@@ -858,30 +859,31 @@ Sink future 必须协作式执行，不能在 poll 中执行不返回的阻塞�
 - `RecordAdmission::Queued` 仅确认内存接收；`DirectPersisted` 仅确认这一条 overflow
   记录，不能据此认为 queued batch 已持久化。取消 direct 等待方不会取消已接受的记录。
 
-`WriteFailure<E>` 保留具体错误和分类，分类决定 writer 是否自己重试（#457）：
+`WriteFailure<E>` 保留具体错误、sink 给的静态 `reason`、存储的原生错误码和分类（#457）：
 
-| 分类 | 含义 | writer 的处理 |
+| 分类 | `SinkReplay::Idempotent` | `SinkReplay::NotIdempotent` |
 | --- | --- | --- |
-| `Retryable` | 什么都没提交，也不是记录本身造成的（数据库连不上、锁冲突） | 一直重试到成功或开始 drain |
-| `Suspect` | 重写同一批是安全的（sink 幂等），但可能已提交，也可能是记录本身造成的（写到一半断线） | 同样重试，同一次写入第 10 次这样失败后放弃，lane 阻塞 |
-| `Permanent` | 记录被拒绝 | 不重试，lane 阻塞 |
-| `UnknownCommit` | 可能已提交，重写可能重复 | 不重试，lane 阻塞，必须先核对 |
+| `NotCommitted`：什么都没提交 | 保留，一直重写到成功 | 同左 |
+| `UnknownCommit`：可能已提交（应答丢失、sink panic、单次写入超时） | 保留，一直重写到成功 | 不重写，lane 阻塞到 `stop`，必须先核对 |
 
-退避从 250 ms 起翻倍，最长 5 s，带抖动。重试永远是失败的那几条记录，后面的批次在它后面按原顺序等待。
-同一次写入出现过 `Suspect` 后，后来的 `Retryable` 或 `Permanent` 只决定是否继续重试，保留的分类仍是 `Suspect`：报告不会声称没有提交过。
-开始 drain 会立即结束退避：每条失败的 lane 再尝试一次，drain 期间的失败不再重试，`stop` 不会等完退避。
+- **保留（hold）**：记录留在 lane 队首，250 ms 后重写，间隔翻倍，最长 5 s，带抖动，没有次数上限；原因消除后自动恢复，不需要重启。
+- **不隔离单条记录**：批量写入失败时存储说不出是哪条记录的问题，猜错就会在故障时把正常记录移走。所以某条记录的内容一直被存储拒绝时，batch lane 会一直停在它前面；记录要在 admission 之前校验。queue 满后，后面的记录仍能逐条走 overflow slot。
+- **批次大小**：每失败一次，下一次的条数减半，直到一条，用来排除批次大小这个原因；连续成功 8 批后翻倍，直到配置值。
+- **单次写入时限**：幂等 sink 的一次写入超过 60 s 就丢弃并重写，被丢弃的那次之后仍可能提交。慢存储靠减半脱困；只写一条记录也总要 60 s 以上的存储永远写不成功。非幂等 sink 没有时限。
+- **drain**：立即结束退避，每条失败的 lane 再尝试一次，drain 期间的失败不再重试，`stop` 不会等完退避。
+- **sink 以外的 panic**（例如记录的 `Clone`）：两条 lane 按 `UnknownCommit` 处理，worker 以同样的退避继续运行。
+
 重试期间 admission 仍按容量和 overflow 策略执行；direct 写入第一次失败就返回给调用方，记录占住唯一的
 overflow slot，在后台重试。`flush(deadline)` 在 deadline 内等待重试，超时返回 `Deadline`，原始失败在快照里。
-`snapshot()` 的 `batch_retry` / `direct_retry` 给出连续失败次数和下次尝试时间；有 failure 而没有 retry
-表示 lane 已阻塞，健康检查应报告它。日志只在边沿输出：batch 一轮失败的第一次 WARN，重试失败 DEBUG，
-放弃重试再 WARN 一次，恢复 INFO。direct 的第一次失败返回给调用方，writer 不记日志（调用方已取消等待时才 WARN），
-之后的重试、放弃和恢复与 batch 相同。
 
-未知提交、sink 构造/轮询 panic、在途 sink 取消均不盲目重放。worker 整体同样受监督，
-记录 Clone 等 sink 外部代码 panic 时会关闭 admission、保守隔离剩余记录并唤醒所有等待方，
-而不是让 direct/flush 等到超时。一个 lane 失败时，flush
-仍会尝试 drain 另一个正常 lane。`snapshot()` 提供 lifecycle、queued/direct pending、
-确认计数、原始错误和 failed front chunk 长度；`unconfirmed()` 返回原始未确认记录，
+**告警**：主信号是 `snapshot().oldest_pending_age`，最老的未确认记录等了多久；不管卡在哪里它都会增长。快照还有
+queued、`retries`、`refused`（按 `full` / `not_running` 计数）、`batch_held_for` / `direct_held_for`、下次尝试时间，
+以及某次尝试可能已提交的条数（`batch_may_have_committed` / `direct_may_have_committed`，后来的失败不会清掉它）。
+有 failure 而没有 retry 表示 lane 已阻塞。日志：一次 hold 的第一次失败 WARN，重试 DEBUG；持续一分钟且单条写入也失败后
+ERROR，之后每五分钟一次；sink panic 和阻塞的 lane 立即 ERROR；恢复 INFO。批次条数还没恢复到配置值时的新失败只记 DEBUG。
+direct 的第一次失败返回给调用方。日志只有分类、错误码、条数和时长，没有错误文本和记录内容。
+
+一个 lane 失败时，flush 仍会尝试 drain 另一个正常 lane。`unconfirmed()` 返回原始未确认记录，
 应在 stop 后读取稳定恢复快照。队列是内存机制，Queued 不提供进程崩溃后的持久化保证。
 
 Observer 只接收调用方创建的有界 `mpsc::Sender<BufferedWriterEvent>`，内部使用
@@ -897,8 +899,8 @@ Observer 只接收调用方创建的有界 `mpsc::Sender<BufferedWriterEvent>`�
 flush 边界还覆盖独立确认进度、多个等待范围、后续 admission/failure、部分批次边界、
 空范围和已过期 deadline；生命周期覆盖正常/产品错误退出、service/hook 双重 panic、
 独立 token、startup/run 取消及数据库关闭顺序。
-对抗测试还覆盖两条 lane 同时失败时 Retryable、Permanent、UnknownCommit 的全部 9 种组合：只有
-Retryable 自动恢复，Permanent 和实际已写入但返回 UnknownCommit 的记录都不重放。
+对抗测试还覆盖两条 lane 同时失败时两种分类的全部组合（非幂等 sink 的 UnknownCommit 从不重放）、减半和恢复、慢 sink、
+单次写入时限的两侧、panic 后的退避和告警升级。
 
 ## Startup
 
@@ -1159,7 +1161,3 @@ phase 失败，原因在 `source()` 里。
 ## 参考项目
 
 - AsterYggdrasil：使用 Forge 的 health registry、startup phase helper、`AsterRuntime` 和 dependency-aware component shutdown。数据库连接、cache health、mail outbox drain、audit manager flush、background task shutdown 的资源创建和业务语义仍留在产品代码里，但入口只注册 component。
-
-## Producer 校验拒绝
-
-`RecordError::Invalid { item, error }` 表达 typed producer 在进入共享缓冲状态前的拒绝。它保留原记录及可追溯的错误源；通用 `ManagedBatchWriter` 不定义产品字段校验，也不会自行产生此变体。原有 `NotRunning`、`Full`、`DirectFailed` 和失败保留语义不变。

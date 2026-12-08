@@ -10,6 +10,9 @@ impl<E: std::fmt::Display> std::fmt::Display for WriteFailure<E> {
             WriteFailureCause::Panicked => {
                 f.write_str("sink or worker panicked; commit outcome unknown")
             }
+            WriteFailureCause::TimedOut => {
+                f.write_str("attempt took too long; commit outcome unknown")
+            }
             WriteFailureCause::Cancelled => f.write_str("sink interrupted; commit outcome unknown"),
             WriteFailureCause::NotAttempted => {
                 f.write_str("cancelled before persistence was attempted")
@@ -28,7 +31,6 @@ impl<E: std::error::Error + 'static> std::error::Error for WriteFailure<E> {
 impl<T, E: std::fmt::Display> std::fmt::Display for RecordError<T, E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Invalid { .. } => f.write_str("record rejected by validation"),
             Self::NotRunning(_) => f.write_str("writer admission is closed or not started"),
             Self::Full(_) => f.write_str("writer admission capacity exhausted"),
             Self::DirectFailed(error) => {
@@ -40,7 +42,6 @@ impl<T, E: std::fmt::Display> std::fmt::Display for RecordError<T, E> {
 impl<T: std::fmt::Debug, E: std::error::Error + 'static> std::error::Error for RecordError<T, E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Invalid { error, .. } => Some(error),
             Self::DirectFailed(error) => Some(error),
             _ => None,
         }

@@ -4,6 +4,8 @@
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use sea_orm::entity::prelude::*;
 
+use super::AuditLogTruncation;
+
 /// One audit log row, with product-neutral string action values.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "aster_forge_audit_logs")]
@@ -40,6 +42,9 @@ pub(crate) struct Model {
     /// Optional user-agent.
     #[sea_orm(column_type = "String(StringLen::N(512))")]
     pub(crate) user_agent: Option<String>,
+    /// What the store changed to fit the free text above.
+    #[sea_orm(column_type = "String(StringLen::N(255))")]
+    pub(crate) truncated: Option<TruncationColumn>,
     /// Row creation timestamp.
     pub(crate) created_at: DateTimeUtc,
 }
@@ -62,6 +67,31 @@ impl KeyColumn {
 
     fn as_str(&self) -> &str {
         self.0.as_str()
+    }
+}
+
+/// An [`AuditLogTruncation`] as the column stores it, a JSON object.
+#[derive(Clone, Debug, PartialEq, Eq, DeriveValueType)]
+#[sea_orm(
+    value_type = "String",
+    from_str = "TruncationColumn::parse",
+    to_str = "TruncationColumn::to_json",
+    column_type = "String(sea_orm::sea_query::StringLen::N(255))"
+)]
+pub(crate) struct TruncationColumn(pub(crate) AuditLogTruncation);
+
+impl TruncationColumn {
+    /// `None` for an entry stored as requested.
+    pub(crate) fn of(truncated: AuditLogTruncation) -> Option<Self> {
+        (!truncated.is_empty()).then_some(Self(truncated))
+    }
+
+    fn parse(value: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(value).map(Self)
+    }
+
+    fn to_json(&self) -> String {
+        self.0.to_json().unwrap_or_default()
     }
 }
 
