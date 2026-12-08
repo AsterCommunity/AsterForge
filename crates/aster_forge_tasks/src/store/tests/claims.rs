@@ -630,8 +630,6 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
 /// is the reading plus the interval, while `last_finished_at` is when the body finished.
 #[tokio::test]
 async fn a_slow_outcome_hook_does_not_make_the_completion_stale() {
-    use std::sync::Arc;
-
     use crate::{RecordedTaskHooks, ScheduledPeriodicTask, run_scheduled_periodic_task};
     use tokio_util::sync::CancellationToken;
 
@@ -652,8 +650,9 @@ async fn a_slow_outcome_hook_does_not_make_the_completion_stale() {
         jitter_cap: None,
         shutdown_token: shutdown.clone(),
         state: (),
+        // The runner reads the store's own clock (`ScheduledTaskStore::clock`), the one `clock`
+        // moves.
         store: store.store.clone(),
-        clock: Arc::new(clock.clone()),
         hooks: RecordedTaskHooks::new(
             move |()| {
                 let clock = body_clock.clone();
