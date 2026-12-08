@@ -1,8 +1,8 @@
 //! Shared container state: lock files, per-process resource registry, and stale-process pruning.
 //!
 //! Test binaries from several processes may share one reusable container. The state file records
-//! which process created which resources (for example per-test databases), so a later run can
-//! clean up resources whose owner process already exited. During nextest runs, dead process
+//! which process created which resources (per-test databases and users, [`TestResource`]), so a
+//! later run can clean up resources whose owner process already exited. During nextest runs, dead process
 //! entries remain associated with the current run until a later run can reclaim them without
 //! interleaving destructive cleanup with active schema provisioning.
 
@@ -16,19 +16,109 @@ use std::fs::OpenOptions;
 #[cfg(not(unix))]
 use std::io::{Read, Write};
 
+/// One resource a test process created in a shared container, dropped by a later run when the
+/// process exited without dropping it.
+///
+/// The variant order is the cleanup order: a database goes before a user, so a `PostgreSQL` role
+/// no longer has a database that depends on it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TestResource {
+    /// A database (a `MySQL` schema).
+    Database(String),
+    /// A login: a `MySQL` user (`'name'@'%'`) or a `PostgreSQL` role.
+    User(String),
+}
+
+impl TestResource {
+    /// Returns the database or user name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Database(name) | Self::User(name) => name,
+        }
+    }
+}
+
 /// Serializable registry of test processes and the resources they created.
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(from = "StateFile", into = "StateFile")]
 pub struct SharedContainerState {
+    pids: Vec<u32>,
+    resources_by_pid: HashMap<u32, Vec<TestResource>>,
+    execution_id_by_pid: HashMap<u32, String>,
+    shared_resources: Vec<String>,
+    endpoint: Option<SharedContainerEndpoint>,
+}
+
+/// The state file's shape.
+///
+/// Databases keep the field and the bare-name form of the files written before users were
+/// registered: such a file reads as databases only. Checkouts of one suite share the file, and an
+/// older `aster_forge_test` still reads this one: it ignores `users_by_pid`, so the only loss is a
+/// user whose entry it rewrites away, which stays in the container as it did before.
+#[derive(Default, Deserialize, Serialize)]
+struct StateFile {
     #[serde(default)]
     pids: Vec<u32>,
     #[serde(default)]
     resources_by_pid: HashMap<u32, Vec<String>>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    users_by_pid: HashMap<u32, Vec<String>>,
     #[serde(default)]
     execution_id_by_pid: HashMap<u32, String>,
     #[serde(default)]
     shared_resources: Vec<String>,
     #[serde(default)]
     endpoint: Option<SharedContainerEndpoint>,
+}
+
+impl From<StateFile> for SharedContainerState {
+    fn from(file: StateFile) -> Self {
+        let mut resources_by_pid = HashMap::<u32, Vec<TestResource>>::new();
+        for (pid, names) in file.resources_by_pid {
+            resources_by_pid
+                .entry(pid)
+                .or_default()
+                .extend(names.into_iter().map(TestResource::Database));
+        }
+        for (pid, names) in file.users_by_pid {
+            resources_by_pid
+                .entry(pid)
+                .or_default()
+                .extend(names.into_iter().map(TestResource::User));
+        }
+        Self {
+            pids: file.pids,
+            resources_by_pid,
+            execution_id_by_pid: file.execution_id_by_pid,
+            shared_resources: file.shared_resources,
+            endpoint: file.endpoint,
+        }
+    }
+}
+
+impl From<SharedContainerState> for StateFile {
+    fn from(state: SharedContainerState) -> Self {
+        let mut resources_by_pid = HashMap::<u32, Vec<String>>::new();
+        let mut users_by_pid = HashMap::<u32, Vec<String>>::new();
+        for (pid, resources) in state.resources_by_pid {
+            for resource in resources {
+                let (by_pid, name) = match resource {
+                    TestResource::Database(name) => (&mut resources_by_pid, name),
+                    TestResource::User(name) => (&mut users_by_pid, name),
+                };
+                by_pid.entry(pid).or_default().push(name);
+            }
+        }
+        Self {
+            pids: state.pids,
+            resources_by_pid,
+            users_by_pid,
+            execution_id_by_pid: state.execution_id_by_pid,
+            shared_resources: state.shared_resources,
+            endpoint: state.endpoint,
+        }
+    }
 }
 
 /// Last verified endpoint of one reusable suite container.
@@ -93,30 +183,30 @@ impl SharedContainerState {
         self.normalize();
     }
 
-    /// Records a resource (for example a per-test database name) owned by `pid`.
-    pub fn remember_resource(&mut self, pid: u32, resource: &str) {
+    /// Records a resource (for example a per-test database) owned by `pid`.
+    pub fn remember_resource(&mut self, pid: u32, resource: &TestResource) {
         self.register_pid(pid);
         self.remember_registered_resource(pid, resource);
     }
 
     /// Records a resource owned by the current test process and nextest run.
-    pub fn remember_current_process_resource(&mut self, resource: &str) {
+    pub fn remember_current_process_resource(&mut self, resource: &TestResource) {
         self.register_current_process();
         self.remember_registered_resource(std::process::id(), resource);
     }
 
-    fn remember_registered_resource(&mut self, pid: u32, resource: &str) {
+    fn remember_registered_resource(&mut self, pid: u32, resource: &TestResource) {
         let resources = self.resources_by_pid.entry(pid).or_default();
-        if !resources.iter().any(|name| name == resource) {
-            resources.push(resource.to_string());
+        if !resources.contains(resource) {
+            resources.push(resource.clone());
         }
         resources.sort_unstable();
     }
 
     /// Removes one resource from `pid` after the owning test cleaned it up successfully.
-    pub fn forget_resource(&mut self, pid: u32, resource: &str) {
+    pub fn forget_resource(&mut self, pid: u32, resource: &TestResource) {
         let remove_owner = if let Some(resources) = self.resources_by_pid.get_mut(&pid) {
-            resources.retain(|name| name != resource);
+            resources.retain(|registered| registered != resource);
             resources.is_empty()
         } else {
             false
@@ -170,16 +260,13 @@ impl SharedContainerState {
     /// Returns resources attributed to registered processes.
     ///
     /// This can include resources from processes that exited during the current nextest run.
-    pub fn live_resources(&self) -> Vec<&str> {
-        self.resources_by_pid
-            .values()
-            .flatten()
-            .map(String::as_str)
-            .collect()
+    #[must_use]
+    pub fn live_resources(&self) -> Vec<&TestResource> {
+        self.resources_by_pid.values().flatten().collect()
     }
 
     /// Removes entries whose process no longer exists and returns the orphaned resources.
-    pub fn prune_stale(&mut self) -> Vec<String> {
+    pub fn prune_stale(&mut self) -> Vec<TestResource> {
         self.prune_stale_for_execution(std::process::id(), None, false)
     }
 
@@ -189,7 +276,7 @@ impl SharedContainerState {
     /// Deferring same-run cleanup avoids interleaving large schema drops with schema creation in
     /// process-per-test database suites. A later run has a different `NEXTEST_RUN_ID` and reclaims
     /// the retained resources deterministically.
-    pub fn prune_stale_before_current_execution(&mut self) -> Vec<String> {
+    pub fn prune_stale_before_current_execution(&mut self) -> Vec<TestResource> {
         let execution_id = current_execution_id();
         self.prune_stale_for_execution(std::process::id(), execution_id.as_deref(), true)
     }
@@ -200,7 +287,7 @@ impl SharedContainerState {
     /// next run can exhaust ephemeral CI disks. Live processes and suite-scoped resources remain
     /// registered, so concurrent tests and reusable templates are not disturbed.
     #[cfg(feature = "postgres")]
-    pub(crate) fn prune_stale_during_current_execution(&mut self) -> Vec<String> {
+    pub(crate) fn prune_stale_during_current_execution(&mut self) -> Vec<TestResource> {
         let execution_id = current_execution_id();
         self.prune_stale_for_execution(std::process::id(), execution_id.as_deref(), false)
     }
@@ -210,7 +297,7 @@ impl SharedContainerState {
         current_pid: u32,
         current_execution_id: Option<&str>,
         defer_current_execution: bool,
-    ) -> Vec<String> {
+    ) -> Vec<TestResource> {
         let stale_pids = self
             .pids
             .iter()
@@ -245,6 +332,10 @@ impl SharedContainerState {
             .retain(|pid, _| self.pids.binary_search(pid).is_ok());
         self.execution_id_by_pid
             .retain(|pid, _| self.pids.binary_search(pid).is_ok());
+        for resources in self.resources_by_pid.values_mut() {
+            resources.sort_unstable();
+            resources.dedup();
+        }
         self.shared_resources.sort_unstable();
         self.shared_resources.dedup();
     }
@@ -477,48 +568,115 @@ fn platform_process_is_running(pid: u32) -> bool {
 mod tests {
     use super::{
         ContainerLease, ContainerStateLock, SharedContainerEndpoint, SharedContainerState,
+        TestResource,
     };
     use crate::suite::TestContainerSuite;
+
+    const NONE: [TestResource; 0] = [];
+
+    fn database(name: &str) -> TestResource {
+        TestResource::Database(name.to_owned())
+    }
+
+    fn user(name: &str) -> TestResource {
+        TestResource::User(name.to_owned())
+    }
+
+    fn sorted_live(state: &SharedContainerState) -> Vec<TestResource> {
+        let mut live = state
+            .live_resources()
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        live.sort_unstable();
+        live
+    }
 
     #[test]
     fn state_registry_tracks_resources_per_process() {
         let mut state = SharedContainerState::default();
-        state.remember_resource(42, "db_a");
-        state.remember_resource(42, "db_b");
-        state.remember_resource(42, "db_a");
-        state.remember_resource(7, "db_c");
+        state.remember_resource(42, &database("db_a"));
+        state.remember_resource(42, &database("db_b"));
+        state.remember_resource(42, &database("db_a"));
+        state.remember_resource(7, &database("db_c"));
 
-        let mut live = state.live_resources();
-        live.sort_unstable();
-        assert_eq!(live, vec!["db_a", "db_b", "db_c"]);
+        assert_eq!(
+            sorted_live(&state),
+            [database("db_a"), database("db_b"), database("db_c")]
+        );
+    }
+
+    /// A database and a user of one name are two resources.
+    #[test]
+    fn state_registry_types_its_entries() {
+        let mut state = SharedContainerState::default();
+        state.remember_resource(42, &database("forge_a"));
+        state.remember_resource(42, &user("forge_a"));
+
+        assert_eq!(sorted_live(&state), [database("forge_a"), user("forge_a")]);
+        state.forget_resource(42, &user("forge_a"));
+        assert_eq!(sorted_live(&state), [database("forge_a")]);
     }
 
     #[test]
     fn state_registry_forgets_cleaned_resources() {
         let mut state = SharedContainerState::default();
-        state.remember_resource(42, "db_a");
-        state.remember_resource(42, "db_b");
+        state.remember_resource(42, &database("db_a"));
+        state.remember_resource(42, &database("db_b"));
 
-        state.forget_resource(42, "db_a");
-        assert_eq!(state.live_resources(), vec!["db_b"]);
-        state.forget_resource(42, "db_b");
-        assert_eq!(state.live_resources(), [] as [&str; 0]);
+        state.forget_resource(42, &database("db_a"));
+        assert_eq!(sorted_live(&state), [database("db_b")]);
+        state.forget_resource(42, &database("db_b"));
+        assert_eq!(sorted_live(&state), NONE);
     }
 
     #[test]
     fn state_registry_keeps_shared_resources_after_producer_exit() {
         let mut state = SharedContainerState::default();
-        state.remember_resource(u32::MAX, "db_owned_by_dead_process");
+        state.remember_resource(u32::MAX, &database("db_owned_by_dead_process"));
         state.remember_shared_resource("schema_template");
 
-        assert_eq!(
-            state.prune_stale(),
-            vec!["db_owned_by_dead_process".to_string()]
-        );
+        assert_eq!(state.prune_stale(), [database("db_owned_by_dead_process")]);
         assert_eq!(state.shared_resources(), ["schema_template"]);
 
         state.forget_shared_resource("schema_template");
         assert_eq!(state.shared_resources(), [] as [String; 0]);
+    }
+
+    /// A file written before users were registered has bare database names; it reads as
+    /// databases.
+    #[test]
+    fn state_file_without_users_reads_as_databases() {
+        let state: SharedContainerState = serde_json::from_str(
+            r#"{"pids":[42],"resources_by_pid":{"42":["db_b","db_a"]},"execution_id_by_pid":{},"shared_resources":["template"],"endpoint":null}"#,
+        )
+        .expect("a state file without users parses");
+
+        assert_eq!(sorted_live(&state), [database("db_a"), database("db_b")]);
+        assert_eq!(state.shared_resources(), ["template"]);
+    }
+
+    /// Databases stay bare names in `resources_by_pid`, the shape an older reader parses, and
+    /// users go to a field it ignores; a state without users writes no `users_by_pid` at all.
+    #[test]
+    fn state_file_keeps_databases_in_the_older_shape() {
+        let mut state = SharedContainerState::default();
+        state.remember_resource(42, &database("db_a"));
+        state.remember_resource(42, &user("forge_user"));
+
+        let json = serde_json::to_value(&state).expect("state serializes");
+        assert_eq!(json["resources_by_pid"]["42"], serde_json::json!(["db_a"]));
+        assert_eq!(
+            json["users_by_pid"]["42"],
+            serde_json::json!(["forge_user"])
+        );
+        let read: SharedContainerState =
+            serde_json::from_value(json).expect("the written state parses");
+        assert_eq!(sorted_live(&read), [database("db_a"), user("forge_user")]);
+
+        state.forget_resource(42, &user("forge_user"));
+        let json = serde_json::to_value(&state).expect("state serializes");
+        assert!(json.get("users_by_pid").is_none());
     }
 
     #[test]
@@ -537,32 +695,33 @@ mod tests {
     #[test]
     fn prune_removes_dead_processes_and_returns_orphans() {
         let mut state = SharedContainerState::default();
-        state.remember_resource(std::process::id(), "db_live");
-        state.remember_resource(u32::MAX, "db_dead");
+        state.remember_resource(std::process::id(), &database("db_live"));
+        state.remember_resource(u32::MAX, &database("db_dead"));
+        state.remember_resource(u32::MAX, &user("user_dead"));
 
         let orphaned = state.prune_stale();
 
-        assert_eq!(orphaned, vec!["db_dead".to_string()]);
-        assert_eq!(state.live_resources(), vec!["db_live"]);
+        assert_eq!(orphaned, [database("db_dead"), user("user_dead")]);
+        assert_eq!(sorted_live(&state), [database("db_live")]);
     }
 
     #[test]
     fn prune_defers_dead_resources_from_the_current_execution() {
         let mut state = SharedContainerState::default();
         state.register_pid_for_execution(u32::MAX, Some("run-a"));
-        state.remember_registered_resource(u32::MAX, "db_run_a");
+        state.remember_registered_resource(u32::MAX, &database("db_run_a"));
 
         assert_eq!(
             state.prune_stale_for_execution(std::process::id(), Some("run-a"), true),
-            [] as [std::string::String; 0]
+            NONE
         );
-        assert_eq!(state.live_resources(), vec!["db_run_a"]);
+        assert_eq!(sorted_live(&state), [database("db_run_a")]);
 
         assert_eq!(
             state.prune_stale_for_execution(std::process::id(), Some("run-b"), true),
-            vec!["db_run_a".to_string()]
+            [database("db_run_a")]
         );
-        assert_eq!(state.live_resources(), [] as [&str; 0]);
+        assert_eq!(sorted_live(&state), NONE);
     }
 
     #[test]
@@ -570,15 +729,15 @@ mod tests {
         let current_pid = std::process::id();
         let mut state = SharedContainerState::default();
         state.register_pid_for_execution(current_pid, Some("run-a"));
-        state.remember_registered_resource(current_pid, "db_live");
+        state.remember_registered_resource(current_pid, &database("db_live"));
         state.register_pid_for_execution(u32::MAX, Some("run-a"));
-        state.remember_registered_resource(u32::MAX, "db_dead");
+        state.remember_registered_resource(u32::MAX, &database("db_dead"));
 
         assert_eq!(
             state.prune_stale_for_execution(current_pid, Some("run-a"), false),
-            vec!["db_dead".to_string()]
+            [database("db_dead")]
         );
-        assert_eq!(state.live_resources(), vec!["db_live"]);
+        assert_eq!(sorted_live(&state), [database("db_live")]);
     }
 
     #[test]
@@ -586,13 +745,13 @@ mod tests {
         let current_pid = std::process::id();
         let mut state = SharedContainerState::default();
         state.register_pid_for_execution(current_pid, Some("run-a"));
-        state.remember_registered_resource(current_pid, "db_run_a");
+        state.remember_registered_resource(current_pid, &database("db_run_a"));
 
         assert_eq!(
             state.prune_stale_for_execution(current_pid, Some("run-b"), true),
-            vec!["db_run_a".to_string()]
+            [database("db_run_a")]
         );
-        assert_eq!(state.live_resources(), [] as [&str; 0]);
+        assert_eq!(sorted_live(&state), NONE);
     }
 
     #[test]
@@ -604,11 +763,15 @@ mod tests {
         // (already exited) processes before asserting on what this run sees.
         let mut state = lock.load();
         let _ = state.prune_stale();
-        state.remember_resource(std::process::id(), "db_persisted");
+        state.remember_resource(std::process::id(), &database("db_persisted"));
+        state.remember_resource(std::process::id(), &user("user_persisted"));
         lock.save(&state);
 
         let loaded = lock.load();
-        assert_eq!(loaded.live_resources(), vec!["db_persisted"]);
+        assert_eq!(
+            sorted_live(&loaded),
+            [database("db_persisted"), user("user_persisted")]
+        );
     }
 
     #[test]
@@ -617,14 +780,14 @@ mod tests {
         {
             let lock = ContainerStateLock::acquire(&suite, "leased");
             let mut state = lock.load();
-            state.remember_current_process_resource("db_live");
+            state.remember_current_process_resource(&database("db_live"));
             lock.save(&state);
         }
 
         drop(ContainerLease::new(suite.clone(), "leased"));
 
         let lock = ContainerStateLock::acquire(&suite, "leased");
-        assert_eq!(lock.load().live_resources(), vec!["db_live"]);
+        assert_eq!(sorted_live(&lock.load()), [database("db_live")]);
     }
 }
 

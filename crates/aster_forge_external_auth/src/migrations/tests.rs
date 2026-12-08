@@ -135,7 +135,13 @@ async fn schema_equals_entity(backend: Backend) {
     let (migrated, migrated_db) = backend.open().await;
     let (expected, expected_db) = backend.open().await;
     migrate(&migrated_db).await;
-    assert_schema_equals_entities(&migrated_db, &expected_db, entity_tables()).await;
+    assert_schema_equals_entities(
+        &migrated_db,
+        &expected_db,
+        ForgeMigrations::new(),
+        entity_tables(),
+    )
+    .await;
     migrated_db.close().await.expect("close");
     migrated.cleanup().await;
     expected_db.close().await.expect("close");

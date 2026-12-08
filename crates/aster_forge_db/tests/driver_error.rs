@@ -124,29 +124,29 @@ async fn postgres_driver_text_stays_inside_the_driver_error() {
         .await
         .expect("drop table");
 
-    let user = format!("forge_secret_user_{}", uuid::Uuid::new_v4().simple());
-    db.execute_sql(&format!("CREATE ROLE {user} LOGIN PASSWORD 'right'"))
-        .await
-        .expect("role");
+    // Registered, so a panic leaves the role to a later run's `start`.
+    let user = container
+        .create_user(
+            &format!("forge_secret_user_{}", uuid::Uuid::new_v4().simple()),
+            "right",
+        )
+        .await;
     assert_rejected_login(
         container.admin_url(),
-        &user,
+        user.name(),
         "wrong-secret-password-7c",
         DriverCode::SqlState(SqlState::parse("28P01").unwrap()),
     )
     .await;
-    db.execute_sql(&format!("DROP ROLE {user}"))
-        .await
-        .expect("drop role");
+    user.cleanup().await;
     db.close().await.expect("close");
 }
 
 #[tokio::test]
 async fn mysql_driver_text_stays_inside_the_driver_error() {
     let container = MysqlTestContainer::start(test_suite()).await;
-    // The database is the container's registered lifecycle; the `forge_secret_` user below is
-    // not, and a panic before its DROP USER leaks it into the reusable container until
-    // aster_forge_test registers test users (#410).
+    // The database and the user below are registered, so a panic leaves them to the next run's
+    // `start`.
     let test_database = container
         .create_database(&format!(
             "forge_driver_error_{}",
@@ -184,25 +184,25 @@ async fn mysql_driver_text_stays_inside_the_driver_error() {
     let driver = assert_hidden(&error, &["secret_fragment_9f2"]);
     assert_eq!(driver.code(), Some(DriverCode::MySql(1064)));
 
-    let user = format!(
-        "forge_secret_{}",
-        &uuid::Uuid::new_v4().simple().to_string()[..12]
-    );
-    db.execute_sql(&format!("CREATE USER '{user}'@'%' IDENTIFIED BY 'right'"))
-        .await
-        .expect("user");
+    let user = container
+        .create_user(
+            &format!(
+                "forge_secret_{}",
+                &uuid::Uuid::new_v4().simple().to_string()[..12]
+            ),
+            "right",
+        )
+        .await;
     let mut url = Url::parse(container.root_url()).expect("URL");
     url.set_path(&format!("/{schema}"));
     assert_rejected_login(
         url.as_str(),
-        &user,
+        user.name(),
         "wrong-secret-password-7c",
         DriverCode::MySql(1045),
     )
     .await;
-    db.execute_sql(&format!("DROP USER '{user}'@'%'"))
-        .await
-        .expect("drop user");
+    user.cleanup().await;
     db.close().await.expect("close");
     test_database.cleanup().await;
 }

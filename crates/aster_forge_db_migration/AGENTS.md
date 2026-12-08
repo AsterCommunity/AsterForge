@@ -68,7 +68,10 @@ as authoritative for migration coordination and schema helpers.
   hand-written catalog model; the expected side is the entity's statement with the `EntityTable`
   declarations (named and unique indexes, `binary_key`, MySQL's `datetime(6)`), and an undeclared
   `aster_forge_*` table fails. It cannot tell a new entry from an edited shipped one; the release
-  schema snapshots can.
+  schema snapshots can. Products run the same check (#403): they pass the Forge sets they give
+  `run_product_migrations`, whose tables are compared with a run of those sets on the scratch
+  database, and declare only their own entity tables. Never make a Forge entity public for it,
+  and never let a table be declared both ways; `tests/product_schema.rs` pins this.
 - Each crate that owns Forge tables commits release schema snapshots, `schema/<backend>/<table>.sql`
   on all three backends, checked by `test_support::assert_schema_snapshot` (pass every set of the
   crate). A snapshot lists the set's entries and the table's `SchemaCapture` after them. The
