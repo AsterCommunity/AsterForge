@@ -114,12 +114,8 @@ impl std::fmt::Display for AuditRecordError {
                     "audit record rejected as invalid: {field} {problem}"
                 )
             }
-            Self::Clock(problem) => {
-                write!(
-                    formatter,
-                    "audit record rejected: the store clock read {problem}"
-                )
-            }
+            Self::Clock(_) => formatter
+                .write_str("audit record rejected: the store clock read an unstorable time"),
             Self::NotRunning => formatter.write_str("audit writer is not running"),
             Self::Full => formatter.write_str("audit writer is full"),
             Self::DirectFailed(failure) => write!(
@@ -131,7 +127,14 @@ impl std::fmt::Display for AuditRecordError {
     }
 }
 
-impl std::error::Error for AuditRecordError {}
+impl std::error::Error for AuditRecordError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Clock(problem) => Some(problem),
+            Self::Invalid { .. } | Self::NotRunning | Self::Full | Self::DirectFailed(_) => None,
+        }
+    }
+}
 
 /// Default queue capacity; an additional single overflow record can be pending.
 pub const DEFAULT_AUDIT_LOG_QUEUE_CAPACITY: usize = 4096;
@@ -577,6 +580,25 @@ mod tests {
         ] {
             assert_eq!(classify_failure(error).class, WriteFailureClass::Permanent);
         }
+    }
+
+    /// A clock refusal keeps its typed problem as the `source()`, not in the message.
+    #[test]
+    fn clock_refusal_keeps_its_problem_as_the_source() {
+        use aster_forge_utils::time::TimestampProblem;
+        use std::error::Error as _;
+
+        let error = AuditRecordError::Clock(TimestampProblem::LeapSecond);
+        assert_eq!(
+            error.to_string(),
+            "audit record rejected: the store clock read an unstorable time"
+        );
+        let source = error.source().expect("a source");
+        assert_eq!(
+            source.downcast_ref::<TimestampProblem>(),
+            Some(&TimestampProblem::LeapSecond)
+        );
+        assert!(AuditRecordError::Full.source().is_none());
     }
 
     /// The record error stays small (Clippy's default 128-byte `result_large_err` threshold)

@@ -19,6 +19,12 @@ use crate::{AuditLogCreate, AuditRecord, AuditWriter};
 /// each record's idempotency key (#232).
 const RECOVERY_VERSION: u32 = 2;
 
+/// The one field every recovery file version shares.
+#[derive(Deserialize)]
+struct VersionProbe {
+    version: u32,
+}
+
 #[derive(Serialize, Deserialize)]
 struct AuditRecoveryEnvelope {
     version: u32,
@@ -182,16 +188,17 @@ pub enum AuditRecoveryError {
 /// [`AuditRecoveryError`] for the first problem found; nothing is returned then.
 pub fn recovered(path: &Path) -> Result<Vec<AuditRecord>, AuditRecoveryError> {
     let bytes = std::fs::read(path).map_err(AuditRecoveryError::Read)?;
-    let envelope: AuditRecoveryEnvelope =
-        serde_json::from_slice(&bytes).map_err(|error| AuditRecoveryError::Malformed {
-            line: error.line(),
-            column: error.column(),
-        })?;
-    if envelope.version != RECOVERY_VERSION {
-        return Err(AuditRecoveryError::UnsupportedVersion {
-            found: envelope.version,
-        });
+    let malformed = |error: serde_json::Error| AuditRecoveryError::Malformed {
+        line: error.line(),
+        column: error.column(),
+    };
+    // The version decides the record layout, so it is read alone first: a file of another
+    // version is refused as that version, not as a malformed version 2 file.
+    let VersionProbe { version } = serde_json::from_slice(&bytes).map_err(malformed)?;
+    if version != RECOVERY_VERSION {
+        return Err(AuditRecoveryError::UnsupportedVersion { found: version });
     }
+    let envelope: AuditRecoveryEnvelope = serde_json::from_slice(&bytes).map_err(malformed)?;
     if !envelope.requires_database_reconciliation {
         return Err(AuditRecoveryError::NotForReconciliation);
     }

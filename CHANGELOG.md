@@ -1398,7 +1398,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `AuditLogStore::create_many` unchanged; code that read a record's fields
     goes through `AuditRecord::request()` and `AuditRecord::created_at()`. An
     operator reconciles a recovery file with
-    `store.create_many(aster_forge_audit::recovered(&path)?)`.
+    `store.create_many(aster_forge_audit::recovered(&path)?).await`.
 - **`aster_forge_http` and URL errors: Forge-owned error types, no third-party error in the
   API (breaking, #389)** — `HttpClientBuildError` is an opaque struct (was an enum with
   `Transport(reqwest::Error)`). `BufferedHttpError::{Transport, ResponseBody}` and

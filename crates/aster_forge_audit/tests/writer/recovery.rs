@@ -304,7 +304,7 @@ async fn recovered_records_replay_with_their_accepted_times() {
 }
 
 /// `recovered` refuses a file it cannot replay faithfully, naming the problem and never a record
-/// value: another version, one that asks for no reconciliation, malformed JSON, an invalid key,
+/// value: another version (in its own layout too), one that asks for no reconciliation, malformed JSON, an invalid key,
 /// an unreadable time and a time no backend stores.
 #[test]
 fn recovered_refuses_what_it_cannot_replay() {
@@ -352,6 +352,18 @@ fn recovered_refuses_what_it_cannot_replay() {
     };
     assert!(matches!(
         refused(file("v1.json", 1, true, "k:1", good_time)),
+        AuditRecoveryError::UnsupportedVersion { found: 1 }
+    ));
+    // Version 1 records had no idempotency key: the version alone refuses the file.
+    let version_1 = directory.join("v1-layout.json");
+    let layout = serde_json::json!({
+        "version": 1,
+        "requires_database_reconciliation": true,
+        "records": [{ "user_id": 42, "action": "secret_action", "entity_type": "test_entity" }],
+    });
+    std::fs::write(&version_1, serde_json::to_vec(&layout).unwrap()).unwrap();
+    assert!(matches!(
+        refused(version_1),
         AuditRecoveryError::UnsupportedVersion { found: 1 }
     ));
     assert!(matches!(
