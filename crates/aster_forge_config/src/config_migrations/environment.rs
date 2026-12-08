@@ -11,9 +11,9 @@ pub const ENVIRONMENT_SEPARATOR: &str = "__";
 /// `Environment::with_prefix(prefix).separator("__")` source, for [`super::migrate_config`]'s
 /// `env_sets_key`: `|path| keys.sets(path)`.
 ///
-/// It matches names exactly as config-rs 0.15 does (`Environment::collect` in `src/env.rs`, with
+/// It reads names exactly as config-rs 0.15 does (`Environment::collect` in `src/env.rs`, with
 /// the defaults products keep: no separate prefix separator, no kept prefix, empty values not
-/// ignored, no case conversion):
+/// ignored, no case conversion), then places each key as `source::set_value` does:
 ///
 /// - a name that is not valid Unicode is skipped;
 /// - the whole name is lowercased (Unicode lowercase), so case does not matter anywhere;
@@ -21,11 +21,24 @@ pub const ENVIRONMENT_SEPARATOR: &str = "__";
 /// - every `__` in the rest, left to right, becomes `.`, and a `.` already in the name stays one,
 ///   so `ASTER__AUTH__MFA_SECRET_KEY`, `aster__auth.mfa_secret_key` and
 ///   `Aster__Auth__Mfa_Secret_Key` all set `auth.mfa_secret_key`;
+/// - the result is parsed as a config-rs path (`src/path/parser.rs`): identifiers of ASCII
+///   letters, digits, `_` and `-`, joined by `.`, each optionally followed by array subscripts
+///   (`[0]`, `[-1]`); `old[0]` sets an element of `old`. Anything else (a non-ASCII letter, an
+///   empty segment) is set as one literal top-level key, so `état.key` sets no `état` table;
 /// - the value does not matter: an empty value sets the key too.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvironmentKeys {
-    /// Lowercased dotted keys.
-    keys: BTreeSet<String>,
+    /// The parsed path of each key the variables set.
+    keys: BTreeSet<Vec<Segment>>,
+}
+
+/// One step of a config-rs path.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Segment {
+    /// A table key, lowercased.
+    Key(String),
+    /// An array subscript.
+    Index(isize),
 }
 
 impl EnvironmentKeys {
@@ -45,22 +58,72 @@ impl EnvironmentKeys {
             .filter_map(|name| {
                 let name = name.to_lowercase();
                 name.strip_prefix(&prefix)
-                    .map(|key| key.replace(ENVIRONMENT_SEPARATOR, "."))
+                    .map(|key| config_path(&key.replace(ENVIRONMENT_SEPARATOR, ".")))
             })
             .collect();
         Self { keys }
     }
 
-    /// Whether a variable sets the key at `path` (`&["auth", "mfa_secret_key"]`), or a key below
-    /// it (`path` is a table).
+    /// Whether a variable sets the key at `path` (`&["auth", "mfa_secret_key"]`), or something
+    /// below it (a key of the table, an element of the array).
     #[must_use]
     pub fn sets(&self, path: &[&str]) -> bool {
-        let key = path.join(".").to_lowercase();
-        let below = format!("{key}.");
-        self.keys
-            .iter()
-            .any(|set| *set == key || set.starts_with(&below))
+        self.keys.iter().any(|set| {
+            set.len() >= path.len()
+                && set.iter().zip(path).all(|(segment, wanted)| {
+                    matches!(segment, Segment::Key(key) if *key == wanted.to_lowercase())
+                })
+        })
     }
+}
+
+/// Where config-rs's `source::set_value` puts `key`: its parsed path, or the whole key as one
+/// top-level key when it does not parse.
+fn config_path(key: &str) -> Vec<Segment> {
+    parse_path(key).unwrap_or_else(|| vec![Segment::Key(key.to_owned())])
+}
+
+/// config-rs's path grammar (`src/path/parser.rs`): an identifier, then any number of `.ident`
+/// and `[integer]`, consuming the whole input.
+fn parse_path(mut rest: &str) -> Option<Vec<Segment>> {
+    let mut path = vec![Segment::Key(identifier(&mut rest)?)];
+    while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix('.') {
+            rest = after;
+            path.push(Segment::Key(identifier(&mut rest)?));
+        } else if let Some(after) = rest.strip_prefix('[') {
+            let (inside, after) = after.split_once(']')?;
+            path.push(Segment::Index(subscript(inside)?));
+            rest = after;
+        } else {
+            return None;
+        }
+    }
+    Some(path)
+}
+
+/// One or more ASCII letters, digits, `_` or `-`, taken from the front of `rest`.
+fn identifier(rest: &mut &str) -> Option<String> {
+    let length = rest
+        .bytes()
+        .take_while(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+        .count();
+    if length == 0 {
+        return None;
+    }
+    let (identifier, after) = rest.split_at(length);
+    *rest = after;
+    Some(identifier.to_owned())
+}
+
+/// An optional `-` and one or more ASCII digits, with spaces or tabs around, fitting an `isize`.
+fn subscript(inside: &str) -> Option<isize> {
+    let number = inside.trim_matches([' ', '\t']);
+    let digits = number.strip_prefix('-').unwrap_or(number);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    number.parse().ok()
 }
 
 #[cfg(test)]
@@ -120,11 +183,16 @@ mod tests {
         assert!(!set.sets(&["old", "value", "deeper"]));
     }
 
-    /// Unicode lowercasing, as `str::to_lowercase` (config-rs's) does it; a name that is not
+    /// Unicode lowercasing, as `str::to_lowercase` (config-rs's) does it. A path with a non-ASCII
+    /// letter does not parse, so config-rs sets it as one literal top-level key. A name that is not
     /// Unicode is skipped.
     #[test]
-    fn lowercasing_and_non_unicode_names() {
-        assert!(keys(&["ASTER__\u{c9}TAT__KEY"]).sets(&["\u{e9}tat", "key"]));
+    fn lowercasing_literal_keys_and_non_unicode_names() {
+        let set = keys(&["ASTER__\u{c9}TAT__KEY"]);
+        assert!(!set.sets(&["\u{e9}tat", "key"]));
+        assert!(!set.sets(&["\u{e9}tat"]));
+        assert!(set.sets(&["\u{e9}tat.key"]));
+        assert!(keys(&["ASTER__AUTH__MFA_SECRET_KEY"]).sets(&["AUTH", "MFA_SECRET_KEY"]));
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt as _;
@@ -134,6 +202,40 @@ mod tests {
                 EnvironmentKeys::default()
             );
         }
+    }
+
+    /// An array subscript sets an element of the key, as config-rs's path parser reads it.
+    #[test]
+    fn array_subscripts_set_their_array() {
+        for name in [
+            "ASTER__OLD[0]",
+            "ASTER__OLD[ -1 ]",
+            "aster__old[0].name",
+            "ASTER__OLD[0]__NAME",
+            "ASTER__OLD[0][1]",
+        ] {
+            assert!(keys(&[name]).sets(&["old"]), "{name}");
+        }
+        assert!(!keys(&["ASTER__OLD[0].NAME"]).sets(&["old", "name"]));
+        for name in [
+            // Another key.
+            "ASTER__OLDER[0]",
+            // Not a subscript: one literal key `old[x]`, `old[]` or `old[0`.
+            "ASTER__OLD[X]",
+            "ASTER__OLD[]",
+            "ASTER__OLD[0",
+            "ASTER__OLD[0]X",
+        ] {
+            assert!(!keys(&[name]).sets(&["old"]), "{name}");
+        }
+    }
+
+    /// An empty segment does not parse either: `a..b` is one literal key.
+    #[test]
+    fn an_empty_segment_is_a_literal_key() {
+        let set = keys(&["ASTER__OLD____VALUE"]);
+        assert!(!set.sets(&["old"]));
+        assert!(set.sets(&["old..value"]));
     }
 
     /// The prefix matches in any case too.
