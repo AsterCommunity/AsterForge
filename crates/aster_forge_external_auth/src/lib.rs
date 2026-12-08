@@ -53,8 +53,8 @@ pub use driver::{
     ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
 };
 pub use error::{
-    ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderFailure, ProviderProblem,
-    ProviderReply, ProviderStep, Result,
+    ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderFailure,
+    ProviderFailureClass, ProviderProblem, ProviderReply, ProviderStep, Result,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};

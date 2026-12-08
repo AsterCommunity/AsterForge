@@ -242,6 +242,16 @@ impl ForgeStore for SystemConfigStore {
     }
 }
 
+/// [`SystemConfigStore::list_all`], for [`crate::AsyncRuntimeConfig::reload`] and the config-sync
+/// subscription's periodic check. Use a store connected to the writer: a lagging replica hides a
+/// committed change.
+#[async_trait::async_trait]
+impl crate::AsyncConfigStore for SystemConfigStore {
+    async fn load_all(&self) -> crate::Result<Vec<SystemConfigEntry>> {
+        self.list_all().await.map_err(ConfigCoreError::store)
+    }
+}
+
 impl SystemConfigStore {
     /// Every row, by ascending id, read through the store's connection outside any transaction.
     ///

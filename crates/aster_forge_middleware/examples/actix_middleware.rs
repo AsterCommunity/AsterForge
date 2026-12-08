@@ -30,11 +30,11 @@ use futures::{
 use std::{
     io,
     num::{NonZeroU32, NonZeroU64},
-    sync::RwLock,
+    sync::{Arc, RwLock},
 };
 
 struct AppState {
-    cors: RwLock<RuntimeCorsPolicy>,
+    cors: RwLock<Arc<RuntimeCorsPolicy>>,
     csrf_names: CsrfTokenNames,
     public_origins: Vec<String>,
 }
@@ -60,7 +60,7 @@ fn runtime_cors() -> RuntimeCors {
                 state
                     .cors
                     .read()
-                    .map(|policy| policy.clone())
+                    .map(|policy| Arc::clone(&policy))
                     .map_err(|_| actix_web::error::ErrorInternalServerError("policy unavailable"))
             },
             |path| path == "/health",
@@ -94,12 +94,12 @@ fn protect_write(request: &ServiceRequest) -> Result<(), Error> {
 #[actix_web::main]
 async fn main() -> io::Result<()> {
     let state = web::Data::new(AppState {
-        cors: RwLock::new(RuntimeCorsPolicy {
+        cors: RwLock::new(Arc::new(RuntimeCorsPolicy {
             enabled: true,
             allowed_origins: CorsAllowedOrigins::List(vec!["http://localhost:5173".into()]),
             allow_credentials: true,
             max_age_secs: 600,
-        }),
+        })),
         csrf_names: CsrfTokenNames::new("example_csrf", "X-Example-CSRF")
             .map_err(io::Error::other)?,
         public_origins: vec!["http://localhost:5173".into()],

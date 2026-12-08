@@ -108,6 +108,20 @@ fn a_plain_map_warns_on_every_refusal() {
     assert_eq!(levels(&logs, INVALID), [Level::Warn, Level::Warn]);
 }
 
+/// The periodic check compares every minute: a change held until restart is logged when it is
+/// loaded, not at every comparison.
+#[test]
+fn comparing_with_stored_rows_logs_nothing() {
+    let runtime_config = SyncRuntimeConfig::new();
+    runtime_config.replace(vec![config("port", "80", true), config("hot", "a", false)]);
+    let logs = CapturedLogs::new();
+    let changed = logs.capture(|| {
+        runtime_config.changed_keys(vec![config("port", "81", true), config("hot", "b", false)])
+    });
+    assert_eq!(changed, ["hot"]);
+    assert_eq!(logs.events().len(), 0, "{}", logs.text());
+}
+
 /// A reload logs how many keys changed and how many wait for a restart at DEBUG, the key names
 /// at TRACE, and never a value; nothing at INFO.
 #[tokio::test]

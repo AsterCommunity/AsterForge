@@ -62,6 +62,10 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - A contender that must fail fast uses `short_lock_waits` (both `MySQL` timeouts: `innodb_lock_wait_timeout` for rows, `lock_wait_timeout` for metadata locks) and `assert_contends` (a retryable `LockTimeout`, and an attempt that succeeds fails). A transaction-level `SET LOCAL` stays inline in its test.
 - `tests/lock_wait.rs` (set `lock-wait`) pins the probe on `PostgreSQL` and `MySQL`; the `SQLite` side is the module's unit tests.
 
+## Statement Counts
+
+`statement_log` (`test-support`, #449) is the one way a test asserts which statements a store call runs: `StatementLog` as the handles' metrics recorder, `clear()` after setup, `take()` after the call. It counts statements, not round trips: `BEGIN`/`COMMIT`, unprepared SQL without a recorder and the pool's ping are missing (its module docs list them). A change that claims fewer round trips asserts the statements before and after; never write another recording `DbMetricsRecorder` for that.
+
 ## Pause Points
 
 `pause_point!` puts named test hooks into production code. They compile to nothing unless `aster_forge_db` is built with `test-support` (or under its own `cfg(test)`). Keep that cost honest:

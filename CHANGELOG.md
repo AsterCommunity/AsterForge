@@ -72,6 +72,11 @@ cutover: stop old instances before the new one migrates. (#139)
   one-second lease. `LeaseTtl::from_secs(NonZeroU32)` stays for a lease known only at run time
   (a deserialized setting). Forge's own examples, tests and docs use `secs::<N>()`.
 
+- **Statement counter for tests (#449)** — `aster_forge_db::statement_log::StatementLog` (feature
+  `test-support`) is a metrics recorder that keeps the kind and outcome of every statement its
+  handles run, so a test can assert what a store call sends. It counts statements, not round
+  trips: `BEGIN`/`COMMIT`, unprepared SQL without a recorder and the pool's ping are not in it.
+
 - **`aster_forge_crypto::constant_time_eq` (#427)** — `constant_time_eq(left: &[u8], right: &[u8])
   -> bool`, built on `subtle`, in every build (`subtle` is no longer optional behind
   `master-key`). It is the one comparison for secrets and stored secret hashes; lengths are
@@ -89,6 +94,13 @@ cutover: stop old instances before the new one migrates. (#139)
   `Enqueued` and `AlreadyActive` only). `subscribe` stays crate-private. Forge's
   `tests/ensure_wakeup.rs` asserts the contract with it for every latest state, every dedupe-key
   holder and the failure paths.
+
+- **`aster_forge_config::DerivedConfig` (#449)** — a value computed from a `SyncRuntimeConfig` and
+  kept until that configuration changes. `DerivedConfig::new(config, build)` binds both; `build`
+  is a plain function, `fn(&SyncConfigSnapshot<T>) -> D`, so the value depends only on the
+  configuration. `get() -> Arc<D>` compares revisions with the configuration, so it needs no
+  notification and is never older than the in-process values. Readers that meet a change
+  together wait for one build, so an invalid value is logged once per change.
 
 - **Declared `config.toml` migrations in `aster_forge_config` (#415, #419, #430)** — feature
   `config-migrations`, module `config_migrations`. A product declares, in order and as
@@ -1615,6 +1627,63 @@ cutover: stop old instances before the new one migrates. (#139)
     entry points; a product reads its time after its own lock (the account row in an
     `AuthTxn`).
 
+- **`aster_forge_external_auth`: OIDC token exchanges keep the HTTP status, and
+  `ProviderFailure::class()` says who has to act (breaking, #462)** — the `oauth2` crate drops the
+  status of a failed token reply, so an OIDC or Microsoft provider's outage could reach the user as
+  refused credentials. Every driver now reads replies with the same code:
+  - A token reply with a status other than 2xx is `ProviderProblem::Status { status, error_code }`
+    for OIDC, Google and Microsoft too (was `Refused` or `InvalidResponse`), and its `reply()` has
+    the `WWW-Authenticate` text. An error document sent with a 2xx status (GitHub's
+    `bad_verification_code`) is `Refused` (was `InvalidResponse`).
+  - New `ProviderFailureClass`: `Unavailable` (the request did not complete, `server_error`,
+    `temporarily_unavailable`, or HTTP 408, 429 or 5xx without a known code that says otherwise),
+    `Refused` (the provider refused the grant, whatever the status, or the returned identity
+    failed a check) and `Invalid` (the provider's reply or the configuration is wrong; every other
+    discovery failure).
+  - `OAuth2ErrorCode` holds the RFC 6749 and RFC 6750 codes and `Other` only: new
+    `InsufficientScope` (`Invalid`) and `InvalidToken` (`Refused`), and `parse` reads no
+    provider's own code. An RFC 6750 code in the `WWW-Authenticate` challenge
+    (`invalid_request`, `invalid_token`, `insufficient_scope`) decides before the body's.
+  - Each built-in driver reads its provider's own codes itself, once, where the failure is built;
+    a failure is never rewritten afterwards. A provider saying in its own code that the client's
+    configuration is wrong is the new `ProviderProblem::Misconfigured { status, code }`
+    (`Invalid`); `code` comes from the fixed set the driver matched, so `Display` shows it and the
+    DEBUG step event logs it as `provider_code`. GitHub: `incorrect_client_credentials` and
+    `redirect_uri_mismatch`. Microsoft: `invalid_resource`. Google:
+    `invalid_request` when the provider has no client secret. The generic `OAuth2` and OIDC
+    drivers read RFC codes only, so GitHub Enterprise on the generic `OAuth2` driver reports
+    `incorrect_client_credentials` as a refusal.
+  - New `ProviderProblem::RateLimited { status }` (`Unavailable`): GitHub's 403 with
+    `x-ratelimit-remaining: 0` or `retry-after`, at the token, `/user` and `/user/emails` steps
+    (was `Invalid`).
+  - Products map `ProviderFailure::class()`, never `ProviderProblem`, whose new variants are the
+    breaking part of this change.
+  - QQ: numeric error codes, which QQ sends, are read (the reply was `InvalidResponse`) and
+    classified by QQ Connect's table of return codes, every code of which the driver lists. A code
+    the table does not tie to the user's grant or to an outage, and an unlisted one, is
+    `Misconfigured` (with the code when listed). A non-zero code is an error even when the reply
+    also has a token or an openid.
+  - The `OAuth2`, GitHub and QQ drivers read at most 1 MiB of a reply, as the OIDC driver does. A
+    body that is cut short is `Request`, and `raw()` of a failed request no longer has the URL.
+  - `aster_forge_crypto` is a dependency only with `oauth2` or `store`, and
+    `aster_forge_validation` only with `oauth2` or `oidc`.
+  - **Migration (products): take the Forge bump and this migration in one change.** Read
+    `failure.class()` only, never `failure.problem()`.
+    - AsterYggdrasil (`feat/forge-beta1-foundation`, `provider_failure_error` in `src/errors.rs`)
+      matches `ProviderProblem` exhaustively and stops compiling: delete the function and match
+      on `failure.class()`. Its status codes would otherwise change (an OIDC 429 with an HTML
+      body becomes 401, a 5xx with `invalid_grant` becomes 503).
+    - AsterDrive (`feat/forge-beta1-foundation`, `src/errors.rs`) reads only
+      `failure.step().is_discovery()` and keeps compiling, so its statuses would change silently;
+      replace it with a match on `failure.class()` (and delete `refuses_request` in
+      `src/errors/forge.rs` on `feat/forge-beta1-errors`).
+    - In a sign-in, `Unavailable` and `Invalid` are both 503 and only `Refused` is 401. Give
+      `Invalid` its own error code, `external_auth.provider_invalid`, with its own text and log
+      level: retrying does not fix a wrong client secret, an administrator has to act.
+    - When an administrator tests a provider, `Invalid` is a validation error (400) and
+      `Unavailable` is 503. Both products use one `From` for sign-in and test, so one of the two
+      maps `Invalid` itself.
+
 - **Hashing and MAC only through `aster_forge_crypto` (breaking for `aster_forge_crypto` only,
   RFC 0001 amendment, #440)** — `new_sha256()`, `sha256_digest_to_hex()` and `hmac_sha256_hex()`
   are removed, with no alias: `new_sha256()` returned `sha2::Sha256`, so a caller needed a hash
@@ -1649,6 +1718,51 @@ cutover: stop old instances before the new one migrates. (#139)
     crate other than `aster_forge_crypto`. The one documented exception is
     `aster_forge_utils → md-5`, Gravatar's MD5 URL identifier.
 
+- **Breaking: config sync finds changes whose reload notification was lost, through one
+  subscription entry point (#455)** — it reconciled only after a (re)subscription, so a committed
+  change whose notification was never published (the publisher died, or every publish failed)
+  stayed unapplied on the other instances until the next change or reconnect.
+  - **One entry point:** `ConfigSyncRuntime::reload_subscription(check, reconcile, reload)` returns
+    a `ConfigReloadSubscription`; `.reload_observer(&o)` and `.connection_observer(&o)` are
+    optional, and `.run(shutdown)` runs it. The check and the reconcile are required, so no
+    subscription keeps stale configuration until a restart. Removed, with no alias:
+    `ConfigSyncRuntime::run_reload_subscription`, `.._with_observer`, `.._with_reconcile` and
+    `.._with_reconcile_and_observers`, and the free functions `run_config_reload_worker`,
+    `.._with_observer`, `run_config_reload_supervisor` and `.._with_observers`. The two worker
+    forms ran without a reconcile and without the check, and retried merged key hints instead;
+    that merging is gone with them.
+  - `check` is a `ConfigCheck { store, cache }`: the writer-connected `SystemConfigStore`, which
+    now implements `AsyncConfigStore`, and the `SyncRuntimeConfig` the callbacks load into.
+  - The two are compared after waits of at most `CONFIG_CHECK_INTERVAL` (180 s, jittered to
+    80-100%), with one query for all rows. A lost change is applied within that time plus the read
+    and the reload. Keys that differ go to the `reload` callback with the source
+    `Other("periodic_check")`. An unchanged table or a failed read calls nothing; after a failed
+    read only the check is retried, with backoff. A disabled runtime never reads.
+  - **Migration (products):** AsterDrive and AsterYggdrasil call the one removed form they use the
+    same way:
+
+    ```rust
+    // before
+    runtime
+        .run_reload_subscription_with_reconcile_and_observers(
+            shutdown, reconcile, reload, Some(&reload_observer), Some(&connection_observer),
+        )
+        .await
+    // after
+    runtime
+        .reload_subscription(ConfigCheck { store: &system_config_store, cache: &values }, reconcile, reload)
+        .reload_observer(&reload_observer)
+        .connection_observer(&connection_observer)
+        .run(shutdown)
+        .await
+    ```
+
+    Invalidate derived state by what `SyncRuntimeConfig::replace` returns, not by
+    `message.keys`. A notification for one key that reloads the whole table also applies another
+    key's lost change, and the check then finds nothing left to report. Every storage-topology
+    notification in AsterDrive does this.
+  - `ConfigReloadObservation::source` can be `periodic_check`.
+
 - **`TokenHash` moves to `aster_forge_crypto` (breaking, #437)** — the stored-secret hash from
   #427 is a general type, not an external-auth one: `aster_forge_crypto::TokenHash` (feature
   `sha256`), built with the public `TokenHash::of(secret: &str)`. Same stored form (SHA-256,
@@ -1679,6 +1793,13 @@ cutover: stop old instances before the new one migrates. (#139)
     stored` (`stored: &str`) instead of `stored == token_hash(&proof)` (the constructor and the
     type's path are #437's). AsterDrive's
     `ensure_recovery_browser` and AsterYggdrasil's `proof_matches` are such comparisons.
+
+- **The runtime CORS resolver returns `Arc<RuntimeCorsPolicy>` (breaking, #449)** — on Actix and
+  Axum. It still runs once per request that carries an `Origin` header outside the exempt paths.
+  - **Migration (products):** put the `SyncRuntimeConfig` in an `Arc`, keep the policy in a
+    `DerivedConfig<RuntimeCorsPolicy>` built by the existing parse function (a plain function of
+    the `&SyncConfigSnapshot` that captures nothing), and return `cors.get()` from the resolver. Drop the raw `value` field
+    from that function's warnings.
 
 - **`MetricsBasicAuth::new` is infallible; the realm is a const-validated `MetricsRealm`
   (breaking, #428)** — `aster_forge_middleware::actix::metrics_auth::MetricsRealm::new` is a
@@ -1807,6 +1928,53 @@ cutover: stop old instances before the new one migrates. (#139)
     product cases onto the new behavior; AsterYggdrasil drops the same logic from
     `coordination.rs`. An SQLite pool opened with more than one connection must be opened with
     one for migrations (`aster_forge_db` already opens SQLite with one).
+
+- **The startup schema check is one query (#449)** — `SchemaPreflight::run` and
+  `run_product_migrations` read every required table and its columns with one catalog query
+  instead of two per table. The gaps they report, and their order, are unchanged on all three
+  backends.
+
+- **A finished task is confirmed before its cancellation is checked (#449)** — when a handler
+  returns `Ok`, the runtime calls `ClaimedTaskExecutionStore::confirm_task_succeeded` first and
+  `cancel_task_if_requested` only when that returns `false`. AsterDrive saves a write transaction
+  per successful task. A cancellation that committed before the success still wins. A handler
+  error still checks cancellation first.
+  - **Contract:** `confirm_task_succeeded` must return `false` for a task with a persisted
+    cancellation request. AsterDrive meets it with its one status column; AsterYggdrasil has no
+    task cancellation.
+
+- **A standby's runtime lease attempt is one plain read (#449)** — `RuntimeLeaseDbStore` used to
+  start every acquisition with an `INSERT`, which failed whenever the row existed: one ERROR line
+  on PostgreSQL every 5 seconds per standby, and on MySQL a wait for the leader's fenced
+  transaction. It now reads the row first: a standby runs 1 statement (was 2), a takeover 2 (was
+  3), and the first acquisition of a lease id 2 (was 1). Generations and fences are unchanged.
+
+- **A scheduled task tick runs 2 statements instead of 5 (breaking, #449)** — every tick used to
+  start with an `INSERT` of a catalog row that was already there: on PostgreSQL one ERROR line and
+  one dead tuple each time. The runner now ensures the row when it starts and after a declined
+  claim (a deleted row is still restored and claimed in the same tick), and an ensure reads before
+  it inserts. A claim is one `UPDATE ... RETURNING`; MySQL keeps a read before the update, 3
+  statements per due tick. A claim TTL past the storable range is now refused before the due
+  check.
+  - **Migration:** `ScheduledTaskStore::ensure_scheduled_task` returns `bool`, whether the call
+    added the task. Only implementations of the trait change.
+
+- **Audit batches of new entries skip the verifying read (#449)** — on PostgreSQL and SQLite a
+  chunk whose insert wrote every entry is no longer followed by the locking read of its digests:
+  one round trip less per chunk: 3 instead of 4 on SQLite, 4 instead of 5 on PostgreSQL, where the
+  commit also sends a `SELECT 1`. A chunk with a key that was already
+  taken, and every chunk on MySQL (its row count includes skipped duplicates), still reads.
+
+- **`RedisEventBus` publishes on one kept connection (#449)** — `publish` used to open a TCP
+  connection each time; AsterDrive publishes an event per file mutation, so a bulk upload opened
+  one connection per event. All publishes of a bus and its clones now share one. When a publish on it
+  fails (closed while idle, Redis restarted, no answer), the payload is published once more on a
+  new connection, so a dead connection loses no event. A publish whose first attempt had been
+  delivered reaches subscribers twice, possibly after a newer event: a subscriber must tolerate
+  that. Forge's config reload, AsterDrive's storage events and AsterYggdrasil's config reload do.
+  The connection is replaced 30 seconds after it was opened, which bounds how long events can go
+  to a primary that a failover demoted to a replica. Redis Sentinel disconnects that primary's
+  clients, which ends it sooner.
 
 - **`generated_secrets`: the environment probe is asked about key paths (breaking, #419)** —
   `ensure_generated_secrets` takes `env_sets_key: impl Fn(&[&str]) -> bool`, asked about a

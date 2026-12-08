@@ -10,8 +10,6 @@ use super::{
     SharedConfigChangeNotifier, build_config_sync_runtime,
     build_config_sync_runtime_with_runtime_id, config_reload_reconnect_delay,
     decode_config_reload_transport_payload, handle_config_reload_notification,
-    run_config_reload_supervisor_inner, run_config_reload_worker,
-    run_config_reload_worker_with_observer,
 };
 use crate::ConfigCoreError;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -28,6 +26,26 @@ use tokio_util::sync::CancellationToken;
 pub(super) const TEST_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.test");
 /// Another product's namespace, which a worker ignores.
 pub(super) const OTHER_NAMESPACE: ReverseDns = ReverseDns::new("com.example.other");
+
+/// A runtime of `namespace` and `runtime_id` that subscribes through `notifier`.
+pub(super) fn runtime<N: ConfigChangeNotifier + 'static>(
+    notifier: Arc<N>,
+    namespace: ReverseDns,
+    runtime_id: &str,
+) -> ConfigSyncRuntime {
+    ConfigSyncRuntime::with_notifier_for_test(
+        namespace,
+        runtime_id,
+        notifier as SharedConfigChangeNotifier,
+    )
+}
+
+/// A check whose store and cache are both empty: it reads, and never finds a change.
+pub(super) fn quiet_check() -> super::ConfigCheck<'static> {
+    static QUIET: std::sync::LazyLock<super::check_tests::Table> =
+        std::sync::LazyLock::new(super::check_tests::Table::default);
+    QUIET.check()
+}
 
 async fn wait_for_subscriber(notifier: &InMemoryConfigNotifier) {
     timeout(Duration::from_secs(1), async {

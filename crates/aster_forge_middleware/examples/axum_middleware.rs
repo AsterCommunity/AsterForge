@@ -37,12 +37,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let cors_config = RuntimeCorsConfig::new(
         |_| {
-            Ok(RuntimeCorsPolicy {
+            Ok(std::sync::Arc::new(RuntimeCorsPolicy {
                 enabled: true,
                 allowed_origins: CorsAllowedOrigins::List(vec!["http://localhost:5173".into()]),
                 allow_credentials: true,
                 max_age_secs: 600,
-            })
+            }))
         },
         |_| false,
         |error| {

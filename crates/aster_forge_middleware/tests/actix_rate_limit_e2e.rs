@@ -63,14 +63,14 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
     let server = HttpServer::new(move || {
         let cors = RuntimeCorsConfig::new(
             |_| {
-                Ok(RuntimeCorsPolicy {
+                Ok(std::sync::Arc::new(RuntimeCorsPolicy {
                     enabled: true,
                     allowed_origins: CorsAllowedOrigins::List(vec![
                         "https://client.example".to_owned(),
                     ]),
                     allow_credentials: false,
                     max_age_secs: 60,
-                })
+                }))
             },
             |_| false,
             |error| actix_web::error::ErrorInternalServerError(error.to_string()),
@@ -149,14 +149,14 @@ async fn rate_limit_wraps_body_transforming_cors_middleware() {
     );
     let cors = RuntimeCorsConfig::new(
         |_| {
-            Ok(RuntimeCorsPolicy {
+            Ok(std::sync::Arc::new(RuntimeCorsPolicy {
                 enabled: true,
                 allowed_origins: CorsAllowedOrigins::List(vec![
                     "https://client.example".to_owned(),
                 ]),
                 allow_credentials: false,
                 max_age_secs: 60,
-            })
+            }))
         },
         |_| false,
         |error| actix_web::error::ErrorInternalServerError(error.to_string()),

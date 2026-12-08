@@ -2,11 +2,14 @@ use aster_forge_logging::FailureEdge;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use async_trait::async_trait;
 use futures::StreamExt;
-use redis::AsyncCommands;
 use std::future::Future;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+mod publisher;
+
+use publisher::Publisher;
 
 use crate::{
     EventConnectionObservation, EventReconnectPolicy, EventSubscriptionSource,
@@ -67,6 +70,7 @@ where
 #[derive(Clone)]
 pub struct RedisEventBus {
     client: redis::Client,
+    publisher: Publisher,
     topic: ReverseDns,
     channel: String,
     reconnect_policy: EventReconnectPolicy,
@@ -140,6 +144,7 @@ impl RedisEventBus {
             .map_err(|_| RedisEventBusError::NegativeDatabase)?;
         let channel = redis_channel(&topic, database);
         Ok(Self {
+            publisher: Publisher::new(client.clone()),
             client,
             topic,
             channel,
@@ -171,20 +176,26 @@ impl RedisEventBus {
 
     /// Publishes one opaque payload. Payload interpretation belongs to the product layer.
     ///
+    /// Publishes share one connection, replaced 30 seconds after it was opened. When a publish on
+    /// it fails (Redis closed it while idle, restarted or stopped answering), the payload is
+    /// published once more on a new connection. If Redis had already delivered the first attempt,
+    /// subscribers get the event twice, and the second delivery may come after a newer event. So a
+    /// subscriber must tolerate a duplicate and must not let an event's payload overwrite newer
+    /// state: it reads the current state instead.
+    ///
+    /// An event is still a hint: nothing stores it for a subscriber that is not connected, and for
+    /// up to those 30 seconds after a failover that leaves the old primary reachable as a replica,
+    /// `publish` may return `Ok` for an event that only the replica's subscribers get.
+    ///
     /// # Errors
     ///
-    /// Returns an error when a Redis connection cannot be opened or the publish command fails.
+    /// Returns an error when a new Redis connection cannot be opened or the publish command fails
+    /// on it.
     pub async fn publish(&self, payload: impl Into<String>) -> Result<(), RedisEventBusError> {
-        let mut connection = self
-            .client
-            .get_multiplexed_async_connection()
+        self.publisher
+            .publish(&self.channel, &payload.into())
             .await
-            .map_err(|error| RedisEventBusError::Publish(error.into()))?;
-        let _: usize = connection
-            .publish(&self.channel, payload.into())
-            .await
-            .map_err(|error| RedisEventBusError::Publish(error.into()))?;
-        Ok(())
+            .map_err(|error| RedisEventBusError::Publish(error.into()))
     }
 
     /// Opens one Redis subscription attempt.

@@ -220,6 +220,57 @@ async fn assert_gaps_then_a_complete_schema(db: &DatabaseConnection) {
     Cooldowns::connect(&ready).expect("cooldowns");
 }
 
+/// The check of every required table is one query (#449).
+async fn assert_the_check_is_one_query(url: &str) {
+    use aster_forge_db::DbQueryKind;
+    use aster_forge_db::statement_log::{LoggedStatement, StatementLog};
+
+    let log = std::sync::Arc::new(StatementLog::default());
+    let handles = aster_forge_db::Database::connect(&DatabaseConfig {
+        url: url.into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .metrics(log.clone())
+    .open()
+    .await
+    .expect("recorded connection");
+    log.clear();
+    SchemaPreflight::new(
+        handles.writer(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .require::<Tokens>()
+    .require::<Cooldowns>()
+    .run()
+    .await
+    .expect("both tables are complete");
+    assert_eq!(
+        log.take(),
+        [LoggedStatement::Succeeded(DbQueryKind::Select)]
+    );
+    handles.close().await.expect("close");
+}
+
+/// A view whose own table is gone is a gap, not a failed check.
+async fn assert_a_broken_view_is_not_the_table_mysql(db: &DatabaseConnection) {
+    execute(db, "CREATE TABLE view_backing (id BIGINT PRIMARY KEY)").await;
+    execute(db, "DROP TABLE forge_store_tokens").await;
+    execute(
+        db,
+        "CREATE VIEW forge_store_tokens AS SELECT id FROM view_backing",
+    )
+    .await;
+    execute(db, "DROP TABLE view_backing").await;
+    assert_eq!(
+        verify_gaps(db, Tokens::tables()).await,
+        [SchemaGap::NotATable(TOKENS)]
+    );
+    execute(db, "DROP VIEW forge_store_tokens").await;
+}
+
 /// A view with the table's name and columns is not the table.
 async fn assert_a_same_named_view_is_not_the_table(db: &DatabaseConnection) {
     execute(
@@ -398,6 +449,7 @@ async fn postgres_forge_store_schema_check() {
     let db = pool(database.url()).await;
 
     assert_gaps_then_a_complete_schema(&db).await;
+    assert_the_check_is_one_query(database.url()).await;
     assert_a_same_named_view_is_not_the_table(&db).await;
     assert_a_partitioned_table_is_a_table_postgres(&db).await;
     assert_the_check_follows_the_search_path(&db, database.url()).await;
@@ -413,8 +465,10 @@ async fn mysql_forge_store_schema_check() {
     let db = pool(database.url()).await;
 
     assert_gaps_then_a_complete_schema(&db).await;
+    assert_the_check_is_one_query(database.url()).await;
     assert_a_same_named_view_is_not_the_table(&db).await;
     assert_the_check_reads_the_current_database_mysql(&container, &db).await;
+    assert_a_broken_view_is_not_the_table_mysql(&db).await;
 
     db.close().await.expect("close");
     database.cleanup().await;

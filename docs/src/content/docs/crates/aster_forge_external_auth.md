@@ -137,7 +137,7 @@ with_auth_transaction(&db, async |auth| {
 
 - `ExternalAuthError`：变体按归属分类，`Display` 是固定文本，只含代码选定的字段名、provider kind、协议和 HTTP 状态码，不含提交的值、URL 或 provider 返回的文本。
 - `ExternalAuthFieldProblem`：被拒绝的设置、提交值、存储值和 store 条目共用的问题枚举。
-- `ProviderFailure`、`ProviderStep`、`ProviderProblem`、`OAuth2ErrorCode`、`ProviderReply`：与 provider 交互失败的脱敏包装。
+- `ProviderFailure`、`ProviderFailureClass`、`ProviderStep`、`ProviderProblem`、`OAuth2ErrorCode`、`ProviderReply`：与 provider 交互失败的脱敏包装。
 
 ## 最小接入流程
 
@@ -264,11 +264,32 @@ registry.register(driver)?;
 | `InvalidInput { field, problem }` | provider 设置或提交值（`return_path`、`flow_token`）被拒绝 | 提交值（`return_path`、`flow_token`）被拒绝是请求的校验错误，客户端改正后重新提交；provider 设置被拒绝时，管理端保存、测试中是校验错误，登录中说明已存的 provider 配置不可用，是配置错误 |
 | `DriverNotRegistered`、`DriverAlreadyRegistered`、`DriverDescriptorMismatch` | 产品的 registry 装配问题 | 配置错误 |
 | `ProtocolMismatch` | provider 行的协议与 driver 不符 | 校验错误 |
-| `Provider(ProviderFailure)` | provider 失败、拒绝或返回不可用的数据 | 先看 `problem()`：`Request`（连接、超时、TLS）是 provider 暂时不可达，不是凭据问题。其余问题再看 `step()`：`is_discovery()` 为真（discovery、JWKS）是配置问题，登录步骤是凭据被拒或 provider 返回了不可用的数据 |
+| `Provider(ProviderFailure)` | provider 失败、拒绝或返回不可用的数据 | 按 `class()` 映射，见下表 |
 | `InvalidStored { field, problem }` | 产品存的流程状态（`nonce`、`pkce_verifier`、`redirect_uri`）、provider `options` 或 `allowed_domains` 缺失或损坏 | 内部 / 存储错误 |
 | `HttpClient`、`Tls` | fallback HTTP client 构建失败、构建缺 TLS 后端 | 内部 / 配置错误 |
 
-`ProviderFailure` 的 `Display`、`Debug` 只给出步骤、问题、HTTP 状态码和 RFC 6749 错误码，`source()` 为空。provider 的回复文本（`error`、`error_description`、`WWW-Authenticate`）在 `reply()` 里，底层 HTTP / JSON / OpenID Connect 错误在 `raw()` 里：两者都不要写日志（reqwest 的错误文本带 URL，QQ 的 URL 里有 access token），回复文本只给配置该 provider 的管理员看。产品自己实现的 driver 用 `ProviderFailure::new(step, problem)`，可选 `with_reply`、`with_raw`，再 `.into()` 成 `ExternalAuthError`。
+`ProviderFailure::class()` 说明该由谁处理，是两个产品共用的唯一分类（#462）；HTTP 状态码和文案由产品决定：
+
+| `ProviderFailureClass` | 何时 | 建议映射 |
+| --- | --- | --- |
+| `Unavailable` | 请求没有完成；provider 返回 `server_error`、`temporarily_unavailable`；HTTP 408、429、5xx 且没有能说明原因的已知错误码；或 driver 认出的限流（`ProviderProblem::RateLimited`，例如 GitHub 带 `x-ratelimit-remaining: 0` 或 `retry-after` 的 403） | `503`，稍后重试 |
+| `Refused` | 本次登录被拒：`invalid_grant`、`access_denied`、`invalid_request`、`invalid_token`，其他状态下的未知错误码（`OAuth2ErrorCode::Other`，例如 GitHub 的 `bad_verification_code`），或返回的身份没有通过检查（ID token、claim、issuer、client_id） | `401`，重新登录 |
+| `Invalid` | provider 的回复或配置有误，要管理员处理：其余 discovery、JWKS 失败，`invalid_client`、`unauthorized_client`、`unsupported_grant_type`、`invalid_scope`、`insufficient_scope`，provider 用自己的错误码说明配置有误（`ProviderProblem::Misconfigured`），其他没有错误码的 HTTP 状态，以及不是预期文档的回复 | 登录中也是 `503`，但用单独的错误码 `external_auth.provider_invalid`、文案和日志级别：重试没有用，要管理员处理（例如 client secret 配错）；管理端测试 provider 时是校验错误（`400`） |
+
+错误码优先于 HTTP 状态：有的 provider 用 5xx 拒绝已用过的 code，GitHub 用 200 返回错误文档。没有能说明原因的已知错误码时，429 归 `Unavailable`：provider 是在对应用限流，没有对这次登录作出判断；带 `invalid_grant` 等已知错误码的 429 按错误码归类。OIDC 和 OAuth2 driver 对同一个失败的 token 回复给出同样的 `problem()` 和 `class()`；带 token 的回复 OIDC 更严格：只接受 HTTP 200、JSON 类型，并且 ID token 要通过校验。
+
+产品只按 `class()` 映射，不要匹配 `ProviderProblem`：它用于日志、指标和管理员排查，加变体是破坏性变更（根目录 `AGENTS.md` R7），只读 `class()` 的产品不受影响。
+
+`OAuth2ErrorCode` 只有 RFC 6749、RFC 6750 的错误码和 `Other`，`OAuth2ErrorCode::parse` 不认任何 provider 自己的错误码。provider 自己的错误码由各自的 driver 在构建失败的那一处读，失败构建后不再改写；通用 OAuth2、OIDC driver 只按 RFC 读。`ProviderProblem::Misconfigured { status, code }` 是 provider 用自己的错误码说明这个 client 的配置有误，`code` 来自 driver 匹配的固定集合，可以显示也可以写日志：
+
+- GitHub：`incorrect_client_credentials`、`redirect_uri_mismatch`。GitHub Enterprise 走通用 OAuth2 driver，这两个码在那里只是 `Other`，归 `Refused`。
+- Microsoft：`invalid_resource`（资源没有在租户里配置）。`consent_required` 不算：微软给的处理是把用户送回 `/authorize` 完成同意，所以仍是本次登录被拒。
+- Google：provider 没有配置 client secret 时收到的 `invalid_request`（secret 仍是可选设置）。
+- QQ：错误码按 [QQ 互联公共返回码](https://wiki.connect.qq.com/公共返回码说明)分类，driver 列出表里的每个码。只有文档明确说是用户授权、code 或 access token 失效的算 `Refused`，过载、限频和内部错误算 `Unavailable`，其余（以及表外的码，此时没有 `code`）都是 `Misconfigured`。
+
+资源服务器在 `WWW-Authenticate` 质询里给的 RFC 6750 错误码（`invalid_request`、`invalid_token`、`insufficient_scope`）优先于回复正文的 `error`；质询里的其他值不算，仍按正文。所以只在头里带 `invalid_token` 的 401 和正文里带它一样是 `Refused`。
+
+`ProviderFailure` 的 `Display`、`Debug` 只给出步骤、问题、HTTP 状态码、RFC 6749 / RFC 6750 错误码和 `Misconfigured` 的 provider 错误码，`source()` 为空。provider 的回复文本（`error`、`error_description`、`WWW-Authenticate`）在 `reply()` 里，底层 HTTP / JSON / OpenID Connect 错误在 `raw()` 里：两者都不要写日志（回复文本是 provider 的原话，可能引用请求；JSON 和 OpenID Connect 错误可能带回复正文和 claim 值），回复文本只给配置该 provider 的管理员看。请求失败时 `raw()` 里的传输错误已经去掉 URL（QQ 的 URL 里有 access token）。产品自己实现的 driver 用 `ProviderFailure::new(step, problem)`，可选 `with_reply`、`with_raw`，再 `.into()` 成 `ExternalAuthError`。
 
 存储的 provider options 用 `parse_external_auth_provider_options` 解析：空值表示没有 options，其余无法解码的值返回 `InvalidStored { field: "options", problem: NotJson { line, column } }`，不再静默回落到默认值。
 
@@ -292,7 +313,7 @@ Google 固定 `https://accounts.google.com` issuer；GitHub 和 QQ 固定各自�
 
 scope 与 allowed-domain 列表用集合去重，保留第一次出现的顺序与既有规范化语义。无效 provider-options JSON 的日志仅记录错误分类、行号和列号，不写入原始文档或可能包含输入值的解析错误文本。
 
-内置 driver 的每个 provider 步骤（OIDC discovery、token exchange、userinfo、GitHub emails、QQ openid）记一条 `DEBUG` 事件 `external auth provider step finished`：`provider_kind`、`step`（`ProviderStep::as_str`）、`outcome`，失败时再加 `error_kind`（`ProviderProblem::as_str`，非 provider 错误为错误变体名）、`status`（HTTP 状态码）和 `oauth2_error`（RFC 6749 错误码）。这些字段只来自 `ProviderFailure::step()` / `problem()`，从不读取 `raw()` 或 `reply()`。store 的决策同样只记 `DEBUG`：flow 步骤记 `operation`、`provider_id`、`outcome`（`started`、`consumed`、`offered`、`locked`、`closed`），关联、登录和解除关联记 `provider_id`（解除关联为 `identity_id`）、`account_id` 和 `outcome`，过期清理记 `deleted` 与 `limit`。
+内置 driver 的每个 provider 步骤（OIDC discovery、token exchange、userinfo、GitHub emails、QQ openid）记一条 `DEBUG` 事件 `external auth provider step finished`：`provider_kind`、`step`（`ProviderStep::as_str`）、`outcome`，失败时再加 `error_kind`（`ProviderProblem::as_str`，非 provider 错误为错误变体名）、`status`（HTTP 状态码）、`oauth2_error`（RFC 6749 / RFC 6750 错误码）和 `provider_code`（`Misconfigured` 的 provider 错误码）。这些字段只来自 `ProviderFailure::step()` / `problem()`，从不读取 `raw()` 或 `reply()`。store 的决策同样只记 `DEBUG`：flow 步骤记 `operation`、`provider_id`、`outcome`（`started`、`consumed`、`offered`、`locked`、`closed`），关联、登录和解除关联记 `provider_id`（解除关联为 `identity_id`）、`account_id` 和 `outcome`，过期清理记 `deleted` 与 `limit`。
 
 `ExternalAuthAuthorizationStart`、`ExternalAuthCallback`、`ExternalAuthProfile`、`ExternalIdentity` 与 `IdentitySubject` 的 `Debug` 隐藏 state、nonce、PKCE verifier、code、redirect URI、authorization URL、subject、email 与显示名，只显示这些值是否存在；client secret 的标记统一为 `<redacted>`。
 
@@ -309,6 +330,6 @@ observer 优先于 fallback UA。OAuth2 token/userinfo、GitHub/QQ 扩展请求�
 
 ## HTTP 编译能力与 TLS 后端
 
-alpha.1 之后，连接器显式请求 HTTP 的 `json` 和 crypto 的 `sha256`，不再引入 Argon2 或 secret-envelope 算法。默认 feature 是 `oidc`、`oauth2`。
+alpha.1 之后，连接器显式请求 HTTP 的 `json` 和 crypto 的 `sha256`（`aster_forge_crypto` 只由 `oauth2` 和 `store` 启用，只用 `oidc` 的构建不依赖它），不再引入 Argon2 或 secret-envelope 算法。默认 feature 是 `oidc`、`oauth2`。
 
 这个 crate 是中间 crate，不选 TLS（RFC 0003，#166）：没有 TLS feature，依赖 `aster_forge_http` 时 `default-features = false`。连接器（以及没有注入 `outbound_http_client` 时的 fallback client）使用产品在 `aster_forge_http` 上编译期选定的后端，例如产品直接依赖 `aster_forge_http`（默认 `rustls-aws-lc-rs`），或 `default-features = false, features = ["native-tls"]`。没有运行时选择，也没有「两个后端都编译」的配置错误。`aster_forge_http` 没有 TLS 后端时，配置了 `https` 端点（issuer、authorization、token、userinfo）的 provider 在 `validate_provider_config`（以及 `driver_for_provider`）就以 `ExternalAuthError::Tls` 失败，`source()` 是写明应开哪个 feature 的 `TlsNotCompiled`，不会等到第一次请求。`reqwest` 的 `default-features = false` 是刻意的。

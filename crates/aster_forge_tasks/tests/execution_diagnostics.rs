@@ -86,7 +86,8 @@ impl ClaimedTaskExecutionStore<Record, &'static str> for Store {
         self.result.lock().unwrap().take().unwrap_or(Ok(()))
     }
     async fn confirm_task_succeeded(&self, _: &Record, _: TaskLease) -> Result<bool> {
-        Ok(true)
+        // A requested cancellation excludes success.
+        Ok(!self.acknowledge_cancel.load(Ordering::Acquire))
     }
     fn is_lease_lost_error(&self, error: &TaskCoreError) -> bool {
         error.is_task_lease_lost()

@@ -694,6 +694,30 @@ Forge 提供两条 runtime cache 路径：
 
 产品如果保留本地 runtime，也应该保持同样语义，避免配置在不同服务中表现不一致。
 
+### 派生值 `DerivedConfig`
+
+每个请求都要用、又要从几个 key 解析出来的值（CORS policy、认证 policy）放进 `DerivedConfig<D>`（#449），不要每次请求重新解析，也不要自己在 `reload` / `apply` / `remove` 里手动重建：
+
+```rust
+struct RuntimeConfig {
+    values: Arc<SyncRuntimeConfig>,
+    cors: DerivedConfig<RuntimeCorsPolicy>,
+}
+
+let values = Arc::new(SyncRuntimeConfig::new());
+let cors = DerivedConfig::new(values.clone(), cors::policy_from); // fn(&SyncConfigSnapshot) -> RuntimeCorsPolicy
+let policy: Arc<RuntimeCorsPolicy> = cors.get();
+```
+
+- 配置和构建函数在创建时绑定，一个派生值不会被喂两份配置或两个函数。
+- `get()` 直接和 `SyncRuntimeConfig` 比较 revision，不依赖通知：改了值的 `replace` / `apply` / `remove` 返回之后，后续每次 `get()` 都来自新配置。它不会比进程内配置更旧；进程内配置本身因漏掉跨进程通知而变旧，不归它管。
+- 只有这些调用报告的变更才算：只动了 `updated_at` / `updated_by` 的 row，和等待重启的变更，都不触发重建。
+- 值总是存在它所用快照的 revision 之下。构建期间又有变更时，下一次 `get()` 会再构建。
+- 同时遇到变更的读者等同一次构建，所以构建函数对非法值的日志每次变更只有一次。等待期间不返回旧值：被收紧的设置不能在变更之后继续生效。构建时不持有配置的锁，不影响其他读写。
+- 一个例外：构建函数还在读旧的非法值时，同一个 key 又换成另一个非法值，两个值合起来只记一次 WARN。
+- 构建函数里 panic 会传到执行它的那次 `get()`，什么都不存；正在等待的和之后的每次 `get()` 都会重新构建，所以原因消除之前每次都 panic。非法值应当回退到默认值，不要 panic。
+- 构建函数是 `fn` 指针，不捕获任何状态，派生值只取决于传入的快照，由编译器保证。它不能经由 static 直接或经由另一个 `DerivedConfig` 间接 `get()` 自己：会等待自己，互相 `get()` 的两个派生值会让两个读者死锁。共用的中间值写成两边都用快照调用的函数。日志只写 key 不写值：用 `read_*` helper，或用 `ConfigValueLookup::first_refusal(key)` 控制自己的 WARN。
+
 ### Runtime 读取 helper
 
 很多产品模块会有 `operations.rs` 这类 helper，用产品 key 和默认值读取运行时配置。Forge 不应该拥有这些 key，但可以统一“怎么读”：
@@ -739,7 +763,7 @@ pub fn background_task_dispatch_interval_secs(runtime_config: &RuntimeConfig) ->
 
 值非法时，同一个 key 在一次加载内只记一条 WARN（带 `key`、`reason`，区间规则还带 `min`、`max`，从不记录值），之后每次读取记 DEBUG。runtime snapshot（`SyncConfigSnapshot`、`AsyncConfigSnapshot`）按加载记录被拒绝过的 key，同一次加载的所有克隆共享这份记录；`replace` / `reload` 开始新的一次加载，`apply` / `remove` 让对应 key 重新计数。这靠 `ConfigValueLookup::first_refusal(key)`：默认实现返回 `true`，所以 map、闭包这类没有“加载”概念的 lookup 每次拒绝都记 WARN；会重新加载的产品 lookup 可以自己实现它。
 
-`replace`、`reload` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
+`replace`、`reload` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
 
 这些 helper 接收 `ConfigValueLookup`，所以产品可以传 `RuntimeConfig`、`SyncConfigSnapshot`、`HashMap<String, String>`、`BTreeMap<String, String>`，或者一个 `Fn(&str) -> Option<String>` 闭包。闭包适合把“临时覆盖值 + runtime snapshot”叠在一起读取，例如管理 API 预览某个策略时不必写一次性 adapter struct。
 
@@ -793,16 +817,14 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 - `ConfigSyncConnectionObserver`
 - `ConfigReloadWorkerConfig`
 - `handle_config_reload_notification()`
-- `run_config_reload_supervisor()`
-- `run_config_reload_supervisor_with_observers()`
-- `run_config_reload_worker()`
-- `run_config_reload_worker_with_observer()`
+- `ConfigCheck` / `CONFIG_CHECK_INTERVAL`
+- `ConfigSyncRuntime::reload_subscription(check, reconcile, reload)` → `ConfigReloadSubscription`
 
 常规产品接入应该直接持有 `ConfigSyncRuntime`。它把 namespace、进程级 runtime ID、backend notifier、reload 发布和订阅 worker 绑定在一起，产品侧只需要：
 
 1. 启动时调用 `build_config_sync_runtime(&config.config_sync, PRODUCT_NAMESPACE)`。namespace 是产品的反向域名 `ReverseDns`（产品的那个常量，例如 `com.astercosm.drive`），不接受字符串；`ConfigSyncRuntime::namespace()`、`ConfigReloadMessage.namespace` 和 `ConfigReloadWorkerConfig.namespace` 都是这个类型，解码 payload 时会校验，namespace 不合法的消息解码失败。
 2. 本地配置写入成功后调用 `runtime.publish_reload(keys, ConfigNotificationSource::Api).await`。
-3. 后台任务中优先调用 `runtime.run_reload_subscription_with_reconcile_and_observers(...)`。`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload_callback` 继续处理真实 pub/sub 通知，并可以按 `message.keys` 做精细缓存失效。
+3. 后台任务中运行唯一的订阅入口 `runtime.reload_subscription(check, reconcile, reload)`，可选 `.reload_observer(..)` / `.connection_observer(..)`，最后 `.run(shutdown).await`。三个参数都是必填的，所以没有不带定期检查和自愈的订阅：`check` 是 `ConfigCheck { store, cache }`，供下面的定期检查使用，`store` 传连接 writer 的 `SystemConfigStore`（它实现了 `AsyncConfigStore`），`cache` 传回调写入的那个 `SyncRuntimeConfig`；`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload` 处理真实 pub/sub 通知和检查发现的变化，并可以按 `replace` 返回的变更做精细缓存失效。
 4. 如果产品启用了 metrics，分别把 `ConfigReloadObservation` 和 `ConfigSyncConnectionObservation` 映射到产品 recorder。
 
 产品侧如果需要构造静态配置或测试数据，优先使用 `CONFIG_SYNC_BACKEND_DISABLED` 和 `CONFIG_SYNC_BACKEND_REDIS`，不要在各仓库散写 backend 字符串。
@@ -828,7 +850,7 @@ Forge 不感知产品环境变量名。结构化模式最终调用
 
 `build_config_sync_runtime_with_runtime_id(...)` 只在产品已有稳定进程 ID 或测试需要固定 origin 过滤时使用。普通服务用 `build_config_sync_runtime(...)` 生成 process-level runtime ID。
 
-底层 `ConfigReloadWorkerConfig`、`handle_config_reload_notification()`、`decode_config_reload_transport_payload()` 和 `run_config_reload_worker()` 仍然保留给特殊运行器、transport adapter 或测试使用；普通产品不应该自己拼 reload message、notifier subscribe、namespace 过滤或 backend match。
+底层 `ConfigReloadWorkerConfig`、`handle_config_reload_notification()` 和 `decode_config_reload_transport_payload()` 仍然保留给 transport adapter 或测试使用；普通产品不应该自己拼 reload message、notifier subscribe、namespace 过滤或 backend match。
 
 这组 API 负责统一静态 config shape、backend factory、runtime ID 生成、namespace/topic 默认值、过滤 namespace、忽略本进程发出的消息、调用产品传入的 reload 回调。底层通过 `aster_forge_events::supervise_event_subscription()` 在订阅建立失败或运行中断线后使用有界指数退避和 50%-100% 抖动自动重连；重连等待、正在建立订阅和接收循环都响应 shutdown cancellation。
 
@@ -840,12 +862,22 @@ Forge 不感知产品环境变量名。结构化模式最终调用
 
 退避参数：250ms 起始、30s 上限、50%-100% 抖动；订阅稳定运行 30s 后失败计数重置。supervisor 只在 shutdown cancellation 时退出——单次 reload 失败、reconcile 失败、广播 lag、Redis 抖动都不会杀死 worker，避免一次故障让跨进程配置同步永久瘫痪。
 
-`run_config_reload_supervisor*` 在每次订阅成功后调用一次 `reconcile`，因此启动竞态和 Pub/Sub 断线期间丢失的通知（包括 lag 丢弃的事件）都由权威数据库全量加载补齐。Redis Pub/Sub 不重放历史消息；reconcile 是最终状态修复机制。
+订阅在每次订阅成功后调用一次 `reconcile`，因此启动竞态和 Pub/Sub 断线期间丢失的通知（包括 lag 丢弃的事件）都由权威数据库全量加载补齐。Redis Pub/Sub 不重放历史消息；reconcile 是最终状态修复机制。
+
+订阅一直正常时通知也可能丢失：发布方提交后、发布前退出，或每次发布都失败。所以订阅还会定期比较 `store` 和 `cache`（#455）：
+
+- 一次检查结束到下一次开始最多等待 `CONFIG_CHECK_INTERVAL`（180 秒，每次取 80%-100% 抖动），不管 transport 是否连接。数据库可读、worker 没有在执行其他回调时，已提交但没有通知的修改最迟在这个时间（加上读取和 reload 的耗时）内生效。
+- 每次检查是一条读取全部配置行的查询，再和进程内的 `cache` 比较：`SyncRuntimeConfig::replace` 会报告的 key 才算变化。新增、修改和删除都能发现；只有 `updated_at` / `updated_by` 变化、或要等重启才生效的修改不算。改动已生效、随后被撤销而撤销的通知丢失时也能发现。不用 `MAX(updated_at)`：删除不留时间戳，行的时间又来自写入实例的时钟，可能落后于其他实例。
+- 有变化时用变化的 key 调用一次 `reload` 回调（`source` 是 `Other("periodic_check")`，origin 是本实例的 runtime ID），不调用全量 `reconcile`。没有变化时不调用任何回调。
+- `cache` 必须原样保存所有配置行；过滤或改写过的缓存每次检查都会有差异，每次都会 reload。
+- 收到某个 key 的通知后全量加载，也会让其他 key 丢失的修改生效，之后的检查就看不到差异。所以派生缓存要按 `replace` 返回的变更失效（或用会自己比较配置的派生值），不能只看 `message.keys`。
+- 检查也看不到派生状态本身。要在 `replace` 之后从 `cache` 构建派生状态，并和 `replace` 放在同一把锁里；否则并发的本地写入可能让派生状态比 `cache` 更旧。
+- 读取失败时不调用任何回调，只退避重试检查本身（与下面的重试相同的延迟范围）：什么都没有漏掉，数据库不稳定时也不该触发产品的全量 `reconcile`。`reload` 回调失败则和其他 reload 失败一样，转为待校准状态并退避重试全量 `reconcile`；待校准期间不检查。
+- `config_sync` 关闭时不读取。产品自己的非配置表状态（例如 Drive 的存储拓扑）不在检查范围内。
+
 reload 或 reconcile 读取失败后，supervisor 保留一个待校准状态并重试全量 `reconcile`，无需新通知或重连。读取重试与 transport 重连分别计数，使用相同的 250ms 起始、30s 上限和 50%-100% 抖动；连续通知不会推迟既有重试或重置退避。只有全量 reconcile 成功才清除待校准状态，后续单个 key 的 reload 成功不能证明此前遗漏的配置和派生缓存全部恢复。恢复连接时成功的 reconcile 也会清除既有重试。
 
-没有 reconcile 回调的 `run_config_reload_worker*` / `run_reload_subscription*` 入口会合并失败通知的 key 提示并重新调用 reload：key 去重，任意空 key 列表或累计超过 1024 个 key 时改为全量 reload。合并提示保留最近一次失败通知的 origin/source 元数据，不代表通知逐条重放；回调始终重新读取权威存储。成功处理其他新通知不会丢弃既有失败提示。
-
-重试始终在原有 worker 内串行执行，不创建额外后台任务。shutdown 会中断重试等待及正在执行的 reload/reconcile future；产品回调必须允许取消、重复读取和部分工作完成后的再次执行。重试不会伪造 transport 连接状态，reconcile 仍不产生 pub/sub reload 观测；旧 worker 的 reload 重试继续产生实际回调的 reload 观测。
+重试始终在原有 worker 内串行执行，不创建额外后台任务。shutdown 会中断重试等待及正在执行的 reload/reconcile future；产品回调必须允许取消、重复读取和部分工作完成后的再次执行。重试不会伪造 transport 连接状态，reconcile 不产生 pub/sub reload 观测。
 Forge 不假设 transport 只能是 Redis；后续 RabbitMQ、NATS 或其他 broker 可以实现同一个 `ConfigChangeNotifier` 边界，并通过 `EventSubscriptionSource` 接入共享 supervisor 和 `build_config_sync_runtime()` 的 backend 分支。
 
 transport adapter 接收到原始 payload 时，应该先调用 `decode_config_reload_transport_payload(payload)`。解析失败只记录 warning 并继续监听，不应该让一个 malformed message 杀掉订阅 worker。
@@ -854,7 +886,7 @@ transport adapter 接收到原始 payload 时，应该先调用 `decode_config_r
 
 `ConfigReloadObservation` 是 reload worker 发出的低基数观测事件。它包含：
 
-- `source`：当前为 `pubsub`。
+- `source`：`pubsub`（收到通知）或 `periodic_check`（定期检查发现变化；没有变化时不产生观测）。
 - `decision`：`reloaded`、`ignored_namespace` 或 `ignored_origin`。
 - `status`：`ok` 或 `error`。
 - `changed_keys`：消息中声明的 key 数量，不包含 key 名称。
@@ -885,8 +917,11 @@ let connection_observer =
     };
 
 runtime
-    .run_reload_subscription_with_reconcile_and_observers(
-        shutdown,
+    .reload_subscription(
+        ConfigCheck {
+            store: &system_config_store, // 连接 writer
+            cache: &runtime_values,      // 回调写入的 SyncRuntimeConfig
+        },
         move || {
             let state = state.clone();
             async move {
@@ -896,9 +931,10 @@ runtime
             }
         },
         reload_callback,
-        Some(&reload_observer),
-        Some(&connection_observer),
     )
+    .reload_observer(&reload_observer)
+    .connection_observer(&connection_observer)
+    .run(shutdown)
     .await?;
 ```
 

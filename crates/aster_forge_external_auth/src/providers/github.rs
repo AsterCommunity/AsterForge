@@ -16,10 +16,10 @@ use crate::driver::{
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{ExternalAuthError, ExternalAuthFieldProblem, ProviderProblem, ProviderStep, Result};
 
+use super::endpoint::{ErrorReply, Replies, request_failed, rfc_problem};
 use super::oauth2::{
-    OAuth2ProviderDriver, exchange_code_for_token, fetch_userinfo, invalid_response,
-    oauth2_endpoint_error, oauth2_http_client, profile_from_userinfo, request_failed,
-    require_client_id, require_url, validate_url,
+    OAuth2ProviderDriver, exchange_code_for_token, fetch_userinfo, oauth2_http_client,
+    profile_from_userinfo, read_json, require_client_id, require_url, validate_url,
 };
 
 const GITHUB_AUTHORIZATION_URL: &str = "https://github.com/login/oauth/authorize";
@@ -89,25 +89,7 @@ impl ExternalAuthProviderDriver for GitHubProviderDriver {
         provider: &ExternalAuthProviderConfig,
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
-        let pkce_verifier = callback.pkce_verifier.ok_or(ExternalAuthError::stored(
-            "pkce_verifier",
-            ExternalAuthFieldProblem::Missing,
-        ))?;
-        let provider = github_oauth2_config(provider);
-        let http_client = oauth2_http_client(&provider)?;
-        let token = exchange_code_for_token(
-            &http_client,
-            &provider,
-            &callback.code,
-            &callback.redirect_uri,
-            &pkce_verifier,
-        )
-        .await?;
-        let userinfo = fetch_userinfo(&http_client, &provider, &token).await?;
-        let mut profile = profile_from_userinfo(&provider, &userinfo)?;
-        profile.email = fetch_verified_primary_email(&http_client, &provider, &token).await?;
-        profile.email_verified = profile.email.is_some();
-        Ok(profile)
+        exchange_github(&github_oauth2_config(provider), callback).await
     }
 
     async fn test_provider(
@@ -151,6 +133,64 @@ impl ExternalAuthProviderDriver for GitHubProviderDriver {
     }
 }
 
+/// GitHub's own token-endpoint codes for a wrong OAuth App setting ("Troubleshooting OAuth app
+/// access token request errors"): a wrong client ID or secret, and a callback address that is not
+/// the registered one. Its other two codes, `bad_verification_code` and `unverified_user_email`,
+/// concern this sign-in and stay refusals.
+const GITHUB_CONFIGURATION_CODES: [&str; 2] =
+    ["incorrect_client_credentials", "redirect_uri_mismatch"];
+
+/// How GitHub's replies read, at every step: its configuration codes, then its rate limits, then
+/// RFC 6749. GitHub answers an exhausted primary or secondary rate limit with 403 or 429; the
+/// primary one sets `x-ratelimit-remaining: 0` and the secondary one may send `retry-after`
+/// ("Rate limits for the REST API"; a secondary limit also covers OAuth access token requests).
+/// A 429 is already an outage by its status, so only the 403 needs the headers.
+fn github_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
+    if let Some(code) = GITHUB_CONFIGURATION_CODES
+        .into_iter()
+        .find(|code| reply.error == Some(*code))
+    {
+        return reply.misconfigured(Some(code));
+    }
+    if let Some(status @ 403) = reply.status
+        && (reply.headers.contains_key(header::RETRY_AFTER)
+            || reply
+                .headers
+                .get("x-ratelimit-remaining")
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|remaining| remaining.trim() == "0"))
+    {
+        return ProviderProblem::RateLimited { status };
+    }
+    rfc_problem(reply)
+}
+
+/// The sign-in against `provider`, already set to GitHub's endpoints.
+async fn exchange_github(
+    provider: &ExternalAuthProviderConfig,
+    callback: ExternalAuthCallback,
+) -> Result<ExternalAuthProfile> {
+    let pkce_verifier = callback.pkce_verifier.ok_or(ExternalAuthError::stored(
+        "pkce_verifier",
+        ExternalAuthFieldProblem::Missing,
+    ))?;
+    let http_client = oauth2_http_client(provider)?;
+    let token = exchange_code_for_token(
+        &http_client,
+        provider,
+        &callback.code,
+        &callback.redirect_uri,
+        &pkce_verifier,
+        github_problem,
+    )
+    .await?;
+    let userinfo = fetch_userinfo(&http_client, provider, &token, github_problem).await?;
+    let mut profile = profile_from_userinfo(provider, &userinfo)?;
+    profile.email = fetch_verified_primary_email(&http_client, provider, &token).await?;
+    profile.email_verified = profile.email.is_some();
+    Ok(profile)
+}
+
 fn github_oauth2_config(provider: &ExternalAuthProviderConfig) -> ExternalAuthProviderConfig {
     let mut provider = provider.clone();
     provider.provider_kind = ExternalAuthProviderKind::GitHub;
@@ -189,14 +229,12 @@ async fn fetch_verified_primary_email(
             .send()
             .await
             .map_err(|error| request_failed(ProviderStep::Emails, error))?;
-        if !response.status().is_success() {
-            return Err(oauth2_endpoint_error(response, ProviderStep::Emails).await);
-        }
-
-        let emails = response
-            .json::<Vec<GitHubEmail>>()
-            .await
-            .map_err(|error| invalid_response(ProviderStep::Emails, error))?;
+        let emails = read_json::<Vec<GitHubEmail>>(
+            response,
+            ProviderStep::Emails,
+            Replies::new(provider, github_problem),
+        )
+        .await?;
         select_verified_primary_email(emails)
     }
     .await;
@@ -234,6 +272,9 @@ fn select_verified_primary_email(emails: Vec<GitHubEmail>) -> Result<Option<Stri
     })?;
     Ok(Some(email))
 }
+
+#[cfg(test)]
+mod reply_tests;
 
 #[cfg(test)]
 mod tests {

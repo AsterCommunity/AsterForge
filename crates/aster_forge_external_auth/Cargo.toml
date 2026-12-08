@@ -56,6 +56,14 @@ services = ["postgres", "mysql"]
 tests = ["lib"]
 checks = ["test"]
 
+# The dedicated providers' tests (GitHub, Google, Microsoft and QQ replies and their rules): the
+# generic set builds the default features, which have none of them.
+[[package.metadata.aster-forge.test]]
+name = "providers"
+features = ["github", "google", "microsoft", "qq"]
+tests = ["lib"]
+checks = ["test"]
+
 # Each provider feature alone, as a product with one sign-in method builds it. The implicit
 # `feature-builds` set only checks these builds, and `cargo check` does not fail on warnings.
 [[package.metadata.aster-forge.test]]
@@ -105,8 +113,15 @@ features = ["github", "google", "microsoft", "qq", "openapi", "sea-orm", "store"
 default = ["oidc", "oauth2"]
 openapi = ["dep:utoipa"]
 sea-orm = ["dep:sea-orm"]
-oidc = ["dep:aster_forge_http", "dep:openidconnect", "dep:reqwest"]
-oauth2 = ["dep:aster_forge_http", "dep:base64", "dep:rand", "dep:reqwest"]
+oidc = ["dep:aster_forge_http", "dep:aster_forge_validation", "dep:openidconnect", "dep:reqwest"]
+oauth2 = [
+    "dep:aster_forge_crypto",
+    "dep:aster_forge_http",
+    "dep:aster_forge_validation",
+    "dep:base64",
+    "dep:rand",
+    "dep:reqwest",
+]
 github = ["oauth2"]
 google = ["oidc"]
 microsoft = ["oidc"]
@@ -118,6 +133,7 @@ qq = ["oauth2"]
 store = [
     "dep:aster_forge_auth",
     "aster_forge_auth/store",
+    "dep:aster_forge_crypto",
     "dep:aster_forge_db",
     "dep:chrono",
     "dep:sea-orm",
@@ -131,7 +147,7 @@ database-container-tests = ["migrations"]
 [dependencies]
 # Same layer (RFC 0001): `AccountId` and `AuthTxn`, never auth's JWT backend.
 aster_forge_auth = { workspace = true, optional = true }
-aster_forge_crypto = { workspace = true, features = ["sha256"] }
+aster_forge_crypto = { workspace = true, features = ["sha256"], optional = true }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
@@ -141,7 +157,7 @@ aster_forge_logging.workspace = true
 # `TlsNotCompiled`, for an https provider endpoint in a build without an HTTP TLS backend.
 aster_forge_tls.workspace = true
 aster_forge_utils = { workspace = true }
-aster_forge_validation = { workspace = true }
+aster_forge_validation = { workspace = true, optional = true }
 async-trait.workspace = true
 base64 = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }

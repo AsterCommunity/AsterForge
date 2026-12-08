@@ -6,6 +6,7 @@
 //! product crates.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{
     RwLock as StdRwLock, RwLockReadGuard as StdRwLockReadGuard,
     RwLockWriteGuard as StdRwLockWriteGuard,
@@ -16,9 +17,11 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::{ConfigCoreError, ConfigValueLookup, ConfigValueProblem, Result, SystemConfigEntry};
 
+mod derived;
 mod read;
 mod refusals;
 
+pub use derived::DerivedConfig;
 pub use read::{
     read_bool, read_bounded_u8, read_bounded_u64, read_finite_f32, read_non_negative_u64,
     read_positive_i32, read_positive_u32, read_positive_u64, read_positive_usize,
@@ -313,10 +316,13 @@ pub enum RuntimeConfigChange<T = SystemConfigEntry> {
 /// This type is intended for hot read paths where configuration is loaded from
 /// storage asynchronously at the boundary, but request handlers, middleware,
 /// policy builders, and task registries need cheap synchronous reads from an
-/// in-memory snapshot.
+/// in-memory snapshot. A value computed from several keys on every request belongs in a
+/// [`DerivedConfig`].
 #[derive(Debug, Default)]
 pub struct SyncRuntimeConfig<T = SystemConfigEntry> {
     snapshot: StdRwLock<SyncConfigSnapshot<T>>,
+    /// Counts the changes; moved only while `snapshot` is locked for writing.
+    revision: AtomicU64,
 }
 
 impl<T> SyncRuntimeConfig<T>
@@ -328,6 +334,7 @@ where
     pub fn new() -> Self {
         Self {
             snapshot: StdRwLock::new(SyncConfigSnapshot::default()),
+            revision: AtomicU64::new(0),
         }
     }
 
@@ -343,14 +350,31 @@ where
         let restart_required = preserve_restart_only_records(&guard.values, &mut next.values);
         let changes = diff_sync_snapshots(&guard, &next);
         *guard = next;
+        if !changes.is_empty() {
+            self.next_revision();
+        }
         drop(guard);
-        log_replaced(&changes, restart_required);
+        log_replaced(&changes, &restart_required);
         changes
     }
 
     /// Returns a cloned snapshot for lock-free derived-state processing.
     pub fn snapshot(&self) -> SyncConfigSnapshot<T> {
         self.read_snapshot().clone()
+    }
+
+    /// The keys [`Self::replace`] with `configs` would report, sorted. Changes nothing.
+    pub(crate) fn changed_keys(&self, configs: Vec<T>) -> Vec<String> {
+        let mut next = SyncConfigSnapshot::from_configs(configs);
+        let guard = self.read_snapshot();
+        preserve_restart_only_records(&guard.values, &mut next.values);
+        diff_sync_snapshots(&guard, &next)
+            .into_iter()
+            .map(|change| match change {
+                RuntimeConfigChange::Upserted(config) => config.config_key().to_string(),
+                RuntimeConfigChange::Removed(key) => key,
+            })
+            .collect()
     }
 
     /// Returns the stored model for `key`.
@@ -417,6 +441,9 @@ where
             guard.refusals.forget(&key);
         }
         guard.values.insert(key.clone(), config.clone());
+        if changed {
+            self.next_revision();
+        }
         drop(guard);
         log_applied(&key, changed, false);
         changed.then_some(RuntimeConfigChange::Upserted(config))
@@ -426,10 +453,26 @@ where
     pub fn remove(&self, key: &str) -> Option<RuntimeConfigChange<T>> {
         let mut guard = self.write_snapshot();
         guard.refusals.forget(key);
-        guard
-            .values
-            .remove(key)
-            .map(|_| RuntimeConfigChange::Removed(key.to_string()))
+        guard.values.remove(key)?;
+        self.next_revision();
+        Some(RuntimeConfigChange::Removed(key.to_string()))
+    }
+
+    /// Moves with every change the writes report; a write's change is visible once it returned.
+    fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    /// Called with the write lock held.
+    fn next_revision(&self) {
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    /// A cloned snapshot and the revision it belongs to: the lock keeps a write from coming
+    /// between the two.
+    fn versioned_snapshot(&self) -> (u64, SyncConfigSnapshot<T>) {
+        let guard = self.read_snapshot();
+        (self.revision(), guard.clone())
     }
 
     fn read_snapshot(&self) -> StdRwLockReadGuard<'_, SyncConfigSnapshot<T>> {
@@ -495,7 +538,7 @@ impl AsyncRuntimeConfig {
         let changes = diff_snapshots(&guard, &next);
         *guard = next;
         drop(guard);
-        log_replaced(&changes, restart_required);
+        log_replaced(&changes, &restart_required);
         Ok(changes)
     }
 
@@ -554,24 +597,23 @@ impl AsyncRuntimeConfig {
 /// replacement, mirroring the single-row guard in `apply`: when the incoming
 /// record is marked `requires_restart` and the key already exists, the stored
 /// record (value and flags) is kept until the process restarts. Removals are
-/// not guarded, matching `remove`. Returns how many kept records differ from
-/// the incoming ones: the changes held until a restart.
+/// not guarded, matching `remove`. Returns the keys whose kept record differs
+/// from the incoming one: the changes held until a restart.
 fn preserve_restart_only_records<T>(
     previous: &HashMap<String, T>,
     next: &mut HashMap<String, T>,
-) -> usize
+) -> Vec<String>
 where
     T: RuntimeConfigRecord,
 {
-    let mut held = 0;
+    let mut held = Vec::new();
     for (key, incoming) in next.iter_mut() {
         if !incoming.config_requires_restart() {
             continue;
         }
         if let Some(existing) = previous.get(key) {
             if config_changed(Some(existing), incoming) {
-                held += 1;
-                aster_forge_logging::trace!(key = %key, "runtime config change held until restart");
+                held.push(key.clone());
             }
             *incoming = existing.clone();
         }
@@ -583,8 +625,11 @@ where
 /// at DEBUG, each changed key's name at TRACE. Never a value.
 fn log_replaced<T: RuntimeConfigRecord>(
     changes: &[RuntimeConfigChange<T>],
-    restart_required: usize,
+    restart_required: &[String],
 ) {
+    for key in restart_required {
+        aster_forge_logging::trace!(key = %key, "runtime config change held until restart");
+    }
     for change in changes {
         let key = match change {
             RuntimeConfigChange::Upserted(config) => config.config_key(),
@@ -594,7 +639,7 @@ fn log_replaced<T: RuntimeConfigRecord>(
     }
     aster_forge_logging::debug!(
         changed = changes.len(),
-        restart_required,
+        restart_required = restart_required.len(),
         "runtime config replaced"
     );
 }

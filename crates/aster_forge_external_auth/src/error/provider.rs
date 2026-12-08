@@ -53,6 +53,21 @@ impl ProviderFailure {
         self.problem
     }
 
+    /// Who has to act on the failure; products map their HTTP status and error code from it.
+    ///
+    /// The provider's `OAuth2` error code decides before the HTTP status, because some providers
+    /// refuse a used code with a 5xx, and others report an outage with a 400.
+    #[must_use]
+    pub const fn class(&self) -> ProviderFailureClass {
+        if self.problem.is_unavailable() {
+            ProviderFailureClass::Unavailable
+        } else if !self.step.is_discovery() && self.problem.refuses_sign_in() {
+            ProviderFailureClass::Refused
+        } else {
+            ProviderFailureClass::Invalid
+        }
+    }
+
     /// The provider's error reply (`error`, `error_description`, `WWW-Authenticate`), sanitized
     /// of control characters and cut to 128 characters per part.
     ///
@@ -96,6 +111,31 @@ impl fmt::Debug for ProviderFailure {
 }
 
 impl std::error::Error for ProviderFailure {}
+
+/// Who has to act on a [`ProviderFailure`]: see [`ProviderFailure::class`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProviderFailureClass {
+    /// The provider cannot answer now; trying again later can work, and neither the user nor the
+    /// configuration is at fault. The request did not complete, the provider sent `server_error`
+    /// or `temporarily_unavailable`, it answered HTTP 408, 429 or 5xx without a known code that
+    /// says otherwise, or its driver read the reply as a rate limit
+    /// ([`ProviderProblem::RateLimited`]). A rate limit belongs here because the provider limits
+    /// the application or the user's quota, and has not judged the sign-in.
+    Unavailable,
+    /// This sign-in is refused, and the user has to start again: the provider refused the grant
+    /// (`invalid_grant`, `access_denied`, `invalid_request`, `invalid_token`, or
+    /// [`OAuth2ErrorCode::Other`] without one of the statuses above), or the identity it returned
+    /// failed a check. Never a discovery step.
+    Refused,
+    /// The provider's reply or the provider configuration is wrong, for every user until an
+    /// administrator fixes it: any other discovery failure, `invalid_client`,
+    /// `unauthorized_client`, `unsupported_grant_type`, `invalid_scope` or `insufficient_scope`,
+    /// a provider's own code for a wrong setting ([`ProviderProblem::Misconfigured`]), any other
+    /// HTTP status without an error code, or a reply that is not the expected document. Like
+    /// [`Self::Unavailable`] it is not the user's fault, but trying again does not help: report
+    /// and log it apart.
+    Invalid,
+}
 
 /// The step of a sign-in or provider test that failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -155,22 +195,40 @@ impl fmt::Display for ProviderStep {
 }
 
 /// What went wrong in a [`ProviderFailure`].
+///
+/// Products map [`ProviderFailure::class`], not this type: it is for logs, metrics and the
+/// administrator's diagnosis. A new variant is a breaking change (root `AGENTS.md`, R7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProviderProblem {
     /// The request did not complete (connection, timeout, TLS).
     Request,
-    /// The provider answered with an HTTP error status.
+    /// The provider answered with a status other than 2xx.
     Status {
         /// The HTTP status code.
         status: u16,
         /// The `OAuth2` error code of the reply body, when it has one.
         error_code: Option<OAuth2ErrorCode>,
     },
-    /// The provider answered with an error document (an `OAuth2` error response, or QQ's
-    /// `ret`/`error` fields) instead of a result.
+    /// The provider answered with a 2xx status and an error document (an `OAuth2` error response,
+    /// or QQ's `ret`/`error` fields) instead of a result.
     Refused {
         /// The `OAuth2` error code, when the reply has one.
         error_code: Option<OAuth2ErrorCode>,
+    },
+    /// The provider says, in its own code, that its configuration of this client is wrong (a
+    /// wrong client secret or callback address, a deleted or unconfigured resource).
+    Misconfigured {
+        /// The HTTP status, or `None` for an error document sent with a 2xx status.
+        status: Option<u16>,
+        /// The provider's code, from the fixed set its driver matches (`redirect_uri_mismatch`,
+        /// QQ's `100009`); `None` for a code outside that set. Safe to log.
+        code: Option<&'static str>,
+    },
+    /// The provider refused the request under a rate limit it reports in its own way (GitHub's
+    /// 403 with `x-ratelimit-remaining: 0` or `retry-after`).
+    RateLimited {
+        /// The HTTP status.
+        status: u16,
     },
     /// The response is not the expected document, or larger than the driver reads.
     InvalidResponse,
@@ -205,6 +263,8 @@ impl ProviderProblem {
             Self::Request => "request",
             Self::Status { .. } => "status",
             Self::Refused { .. } => "refused",
+            Self::Misconfigured { .. } => "misconfigured",
+            Self::RateLimited { .. } => "rate_limited",
             Self::InvalidResponse => "invalid_response",
             Self::MissingField { .. } => "missing_field",
             Self::UnsupportedTokenType => "unsupported_token_type",
@@ -216,11 +276,80 @@ impl ProviderProblem {
         }
     }
 
-    /// The HTTP status of a [`Self::Status`] problem.
+    /// Whether the provider could not answer ([`ProviderFailureClass::Unavailable`]).
+    const fn is_unavailable(self) -> bool {
+        match self {
+            Self::Request | Self::RateLimited { .. } => true,
+            Self::Status { status, error_code } => match error_code {
+                Some(OAuth2ErrorCode::ServerError | OAuth2ErrorCode::TemporarilyUnavailable) => {
+                    true
+                }
+                None | Some(OAuth2ErrorCode::Other) => matches!(status, 408 | 429 | 500..),
+                Some(_) => false,
+            },
+            Self::Refused { error_code } => matches!(
+                error_code,
+                Some(OAuth2ErrorCode::ServerError | OAuth2ErrorCode::TemporarilyUnavailable)
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether an available provider refused this one sign-in, or returned an identity that
+    /// failed a check ([`ProviderFailureClass::Refused`]).
+    const fn refuses_sign_in(self) -> bool {
+        match self {
+            Self::Status { error_code, .. } | Self::Refused { error_code } => match error_code {
+                // Providers also answer a malformed code with `invalid_request`. A wrong setting
+                // can cause it too, but nothing in the reply says which.
+                Some(
+                    OAuth2ErrorCode::InvalidGrant
+                    | OAuth2ErrorCode::AccessDenied
+                    | OAuth2ErrorCode::InvalidRequest
+                    | OAuth2ErrorCode::InvalidToken
+                    | OAuth2ErrorCode::Other,
+                ) => true,
+                Some(
+                    OAuth2ErrorCode::InvalidClient
+                    | OAuth2ErrorCode::UnauthorizedClient
+                    | OAuth2ErrorCode::UnsupportedGrantType
+                    | OAuth2ErrorCode::InvalidScope
+                    | OAuth2ErrorCode::InsufficientScope
+                    | OAuth2ErrorCode::ServerError
+                    | OAuth2ErrorCode::TemporarilyUnavailable,
+                ) => false,
+                None => matches!(self, Self::Refused { .. }),
+            },
+            Self::InvalidClaim { .. }
+            | Self::IssuerMismatch
+            | Self::UntrustedIssuer
+            | Self::ClientIdMismatch
+            | Self::IdTokenRejected => true,
+            Self::Request
+            | Self::Misconfigured { .. }
+            | Self::RateLimited { .. }
+            | Self::InvalidResponse
+            | Self::MissingField { .. }
+            | Self::UnsupportedTokenType => false,
+        }
+    }
+
+    /// The HTTP status of a [`Self::Status`], [`Self::Misconfigured`] or [`Self::RateLimited`]
+    /// problem.
     #[cfg(any(feature = "oauth2", feature = "oidc"))]
     pub(crate) const fn status(self) -> Option<u16> {
         match self {
-            Self::Status { status, .. } => Some(status),
+            Self::Status { status, .. } | Self::RateLimited { status } => Some(status),
+            Self::Misconfigured { status, .. } => status,
+            _ => None,
+        }
+    }
+
+    /// The provider's own code of a [`Self::Misconfigured`] problem.
+    #[cfg(any(feature = "oauth2", feature = "oidc"))]
+    pub(crate) const fn provider_code(self) -> Option<&'static str> {
+        match self {
+            Self::Misconfigured { code, .. } => code,
             _ => None,
         }
     }
@@ -246,6 +375,22 @@ impl fmt::Display for ProviderProblem {
             Self::Refused { error_code } => {
                 formatter.write_str("the provider refused the request")?;
                 write_error_code(formatter, *error_code)
+            }
+            Self::Misconfigured { status, code } => {
+                formatter.write_str("the provider reports a wrong client configuration")?;
+                if let Some(status) = status {
+                    write!(formatter, " with HTTP {status}")?;
+                }
+                match code {
+                    Some(code) => write!(formatter, " ({code})"),
+                    None => Ok(()),
+                }
+            }
+            Self::RateLimited { status } => {
+                write!(
+                    formatter,
+                    "the provider rate-limited the request (HTTP {status})"
+                )
             }
             Self::InvalidResponse => formatter.write_str("the response is malformed"),
             Self::MissingField { field } => write!(formatter, "the response has no {field}"),
@@ -273,8 +418,9 @@ fn write_error_code(
     }
 }
 
-/// An `OAuth2` error code (RFC 6749 sections 4.1.2.1 and 5.2). Any other code is
-/// [`Self::Other`]; the reply text itself is in [`ProviderFailure::reply`].
+/// An `OAuth2` error code (RFC 6749 sections 4.1.2.1 and 5.2, RFC 6750 section 3.1); the reply
+/// text itself is in [`ProviderFailure::reply`]. A provider's own code for a wrong setting is not
+/// an `OAuth2` code: its driver reports [`ProviderProblem::Misconfigured`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OAuth2ErrorCode {
     /// `invalid_request`.
@@ -295,12 +441,17 @@ pub enum OAuth2ErrorCode {
     ServerError,
     /// `temporarily_unavailable`.
     TemporarilyUnavailable,
-    /// A code outside RFC 6749.
+    /// `invalid_token` (RFC 6750 section 3.1): the access token is expired, revoked or malformed.
+    InvalidToken,
+    /// `insufficient_scope` (RFC 6750 section 3.1): the configured scopes do not cover the
+    /// request.
+    InsufficientScope,
+    /// Any other code: the provider refused the request in its own words.
     Other,
 }
 
 impl OAuth2ErrorCode {
-    /// Reads an `error` field; any value outside RFC 6749 is [`Self::Other`].
+    /// Reads an `error` field by RFC 6749 and RFC 6750 alone; any other code is [`Self::Other`].
     #[must_use]
     pub fn parse(code: &str) -> Self {
         match code.trim() {
@@ -313,11 +464,13 @@ impl OAuth2ErrorCode {
             "access_denied" => Self::AccessDenied,
             "server_error" => Self::ServerError,
             "temporarily_unavailable" => Self::TemporarilyUnavailable,
+            "invalid_token" => Self::InvalidToken,
+            "insufficient_scope" => Self::InsufficientScope,
             _ => Self::Other,
         }
     }
 
-    /// The RFC 6749 code, or `other`.
+    /// The RFC code, or `other`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -330,6 +483,8 @@ impl OAuth2ErrorCode {
             Self::AccessDenied => "access_denied",
             Self::ServerError => "server_error",
             Self::TemporarilyUnavailable => "temporarily_unavailable",
+            Self::InvalidToken => "invalid_token",
+            Self::InsufficientScope => "insufficient_scope",
             Self::Other => "other",
         }
     }

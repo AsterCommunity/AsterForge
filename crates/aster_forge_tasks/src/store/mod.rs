@@ -23,7 +23,8 @@ use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set, sea_query::Expr,
+    ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    sea_query::Expr,
 };
 
 use crate::{
@@ -199,7 +200,7 @@ impl ScheduledTaskStore for ScheduledTaskDbStore {
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
-    ) -> std::result::Result<(), Self::Error> {
+    ) -> std::result::Result<bool, Self::Error> {
         self.ensure_task(entry).await
     }
 
@@ -243,8 +244,8 @@ impl ScheduledTaskDbStore {
             .map_err(ScheduledTaskStoreError::Clock)
     }
 
-    /// Ensures one product scheduled task is present in the catalog.
-    async fn ensure_task(&self, entry: ScheduledTaskCatalogEntry<'_>) -> Result<()> {
+    /// Ensures one product scheduled task is present in the catalog; returns whether it added it.
+    async fn ensure_task(&self, entry: ScheduledTaskCatalogEntry<'_>) -> Result<bool> {
         validate_catalog_entry(entry)?;
         ensure_task(&self.db, entry, self.reading()?).await
     }
@@ -281,22 +282,27 @@ impl ScheduledTaskDbStore {
     }
 }
 
-/// One `INSERT` for a task the catalog does not hold yet; when the insert fails, the existing
-/// row's display-name refresh.
+/// Reads the task's row. A row that is there gets its display name refreshed when it changed, and
+/// keeps its schedule. A missing one is inserted, due at `now`, the store's reading. Returns
+/// whether this call inserted it.
 ///
-/// `ActiveModel::insert` would read the row back on backends without `RETURNING` (`MySQL`, and
-/// `SQLite` unless sea-orm's `sqlite-use-returning-for-3_35` happens to be unified in). A failure
-/// of that read after the autocommitted insert reported a catalogued task as failed (#211), and
-/// the scheduled runtime skipped that tick. Nothing reads the row back now: no caller needs the
-/// row (`ensure_scheduled_task` returns `()`), so nothing after the insert touches the database.
-///
-/// A new row is due at `now`, the store's reading.
+/// The read comes first (#449): an `INSERT` that finds the row fails, which `PostgreSQL` logs as
+/// an error and leaves a dead tuple for. Nothing after the insert touches the database (#211):
+/// `ActiveModel::insert` would read the row back on backends without `RETURNING`, and a failure of
+/// that read reported a catalogued task as failed. An insert that fails after all lost the race
+/// against another runtime's first ensure, if the row is there now.
 async fn ensure_task(
     db: &DatabaseConnection,
     entry: ScheduledTaskCatalogEntry<'_>,
     now: DateTime<Utc>,
-) -> Result<()> {
+) -> Result<bool> {
     let task_id = entry.key.id();
+    if let Some(existing) = find_task(db, &task_id).await? {
+        refresh_display_name(db, existing, entry, now).await?;
+        return Ok(false);
+    }
+    // Test hook: no row was read, and the insert has not run.
+    aster_forge_db::pause_point!("scheduled_task_ensure.before_insert");
     let inserted = Entity::insert(ActiveModel {
         task_id: Set(task_id.clone()),
         namespace: Set(entry.key.namespace().as_str().to_owned()),
@@ -318,28 +324,31 @@ async fn ensure_task(
             // Test hook: the row is written (autocommitted). Nothing after this point may touch
             // the database, or its failure would report a catalogued task as failed.
             aster_forge_db::pause_point!("scheduled_task_ensure.after_insert");
-            Ok(())
+            Ok(true)
         }
-        Err(insert_error) => refresh_existing_task(db, task_id, entry, now, insert_error).await,
+        Err(insert_error) => match find_task(db, &task_id).await? {
+            Some(existing) => {
+                refresh_display_name(db, existing, entry, now).await?;
+                Ok(false)
+            }
+            None => Err(DbError::from(insert_error).into()),
+        },
     }
 }
 
-/// The existing row of a task whose insert failed: its display name is refreshed when it changed,
-/// and its schedule is kept. Without a row, the insert's error is returned.
-async fn refresh_existing_task(
-    db: &DatabaseConnection,
-    task_id: String,
-    entry: ScheduledTaskCatalogEntry<'_>,
-    now: DateTime<Utc>,
-    insert_error: sea_orm::DbErr,
-) -> Result<()> {
-    let existing = Entity::find_by_id(task_id.clone())
+async fn find_task(db: &DatabaseConnection, task_id: &str) -> Result<Option<Model>> {
+    Ok(Entity::find_by_id(task_id.to_owned())
         .one(db)
         .await
-        .map_err(DbError::from)?;
-    let Some(existing) = existing else {
-        return Err(DbError::from(insert_error).into());
-    };
+        .map_err(DbError::from)?)
+}
+
+async fn refresh_display_name(
+    db: &DatabaseConnection,
+    existing: Model,
+    entry: ScheduledTaskCatalogEntry<'_>,
+    now: DateTime<Utc>,
+) -> Result<()> {
     if existing.display_name == entry.display_name {
         return Ok(());
     }
@@ -350,34 +359,22 @@ async fn refresh_existing_task(
             Expr::value(entry.display_name.to_string()),
         )
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(task_id))
+        .filter(Column::TaskId.eq(existing.task_id))
         .exec(db)
         .await
         .map_err(DbError::from)?;
     Ok(())
 }
 
+/// Claims the firing with one conditional `UPDATE`. The due time it claimed comes back with
+/// `RETURNING`; `MySQL` has none, so the row is read first there and the update also requires the
+/// due time that was read.
 async fn claim_due(
     db: &DatabaseConnection,
     request: ScheduledTaskClaimRequest<'_>,
     now: DateTime<Utc>,
 ) -> Result<Option<ScheduledTaskClaim>> {
     let task_id = request.key.id();
-    let Some(existing) = Entity::find_by_id(task_id.clone())
-        .one(db)
-        .await
-        .map_err(DbError::from)?
-    else {
-        return Ok(None);
-    };
-
-    if existing.next_run_at > now {
-        return Ok(None);
-    }
-    if is_claim_fresh(&existing, now) {
-        return Ok(None);
-    }
-
     let claim_expires_at = claim_expiry(now, request.claim_ttl)?;
     let claim_available = Condition::any()
         .add(Column::ClaimOwnerId.is_null())
@@ -391,22 +388,38 @@ async fn claim_due(
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::LastClaimedAt, Expr::value(Some(now)))
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(task_id.clone()))
-        .filter(Column::NextRunAt.eq(existing.next_run_at))
+        .filter(Column::TaskId.eq(task_id.as_str()))
         .filter(Column::NextRunAt.lte(now))
-        .filter(claim_available)
-        .exec(db)
-        .await
-        .map_err(DbError::from)?;
+        .filter(claim_available);
 
-    if update.rows_affected != 1 {
-        return Ok(None);
-    }
+    let scheduled_at = if db.support_returning() {
+        update
+            .exec_with_returning(db)
+            .await
+            .map_err(DbError::from)?
+            .pop()
+            .map(|claimed| claimed.next_run_at)
+    } else {
+        let due = find_task(db, &task_id)
+            .await?
+            .filter(|task| task.next_run_at <= now && !is_claim_fresh(task, now));
+        let Some(due) = due else {
+            return Ok(None);
+        };
+        // Test hook: the row was read as due, and the update has not run.
+        aster_forge_db::pause_point!("scheduled_task_claim.after_read");
+        let claimed = update
+            .filter(Column::NextRunAt.eq(due.next_run_at))
+            .exec(db)
+            .await
+            .map_err(DbError::from)?;
+        (claimed.rows_affected == 1).then_some(due.next_run_at)
+    };
 
-    Ok(Some(ScheduledTaskClaim {
+    Ok(scheduled_at.map(|scheduled_at| ScheduledTaskClaim {
         key: request.key.clone(),
         owner_id: request.owner_id.clone(),
-        scheduled_at: existing.next_run_at,
+        scheduled_at,
         claimed_at: now,
         claim_expires_at,
     }))
