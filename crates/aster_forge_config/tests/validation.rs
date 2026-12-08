@@ -87,6 +87,24 @@ fn loader_runs_sections_then_root_validation() {
     ));
 }
 
+/// Sections pass; the root's cross-section rule refuses.
+struct RootRefuses;
+
+impl ConfigSections for RootRefuses {
+    fn validate_sections(&self) -> aster_forge_config::Result<()> {
+        Ok(())
+    }
+}
+
+impl ValidatableConfig for RootRefuses {
+    fn validate(&self) -> aster_forge_config::Result<()> {
+        Err(ConfigCoreError::invalid_section(
+            "root",
+            Refused("cross-section"),
+        ))
+    }
+}
+
 /// A configuration value built in memory gets both passes through the one entry point (#102): a
 /// section's error is caught, and the root's cross-section rules run after the sections pass.
 #[test]
@@ -110,20 +128,6 @@ fn validate_loaded_runs_sections_then_root_validation() {
     );
     assert_eq!(error.source().unwrap().to_string(), "invalid section");
 
-    struct RootRefuses;
-    impl ConfigSections for RootRefuses {
-        fn validate_sections(&self) -> aster_forge_config::Result<()> {
-            Ok(())
-        }
-    }
-    impl ValidatableConfig for RootRefuses {
-        fn validate(&self) -> aster_forge_config::Result<()> {
-            Err(ConfigCoreError::invalid_section(
-                "root",
-                Refused("cross-section"),
-            ))
-        }
-    }
     assert!(matches!(
         aster_forge_config::validate_loaded(&RootRefuses),
         Err(ConfigCoreError::InvalidSection {

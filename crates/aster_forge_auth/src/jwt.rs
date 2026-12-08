@@ -1,7 +1,7 @@
 //! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
 use crate::time::unix_seconds;
-use crate::{AccountPublicId, AuthError, IdSource, RandomIdSource, RefreshJti, Result, SessionId};
+use crate::{AccountPublicId, AuthError, IdSource, RefreshJti, Result, SessionId};
 use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};
 use aster_forge_utils::time::TimeSource;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -295,7 +295,7 @@ impl fmt::Debug for JwtSigner {
 }
 impl JwtSigner {
     /// Creates an issuer with its policy, the process's time source (the one its
-    /// `aster_forge_db::clock::Clock` wraps, #443) and an ID source ([`RandomIdSource`] in
+    /// `aster_forge_db::clock::Clock` wraps, #443) and an ID source ([`RandomIdSource`](crate::RandomIdSource) in
     /// production).
     #[must_use]
     pub fn new(
