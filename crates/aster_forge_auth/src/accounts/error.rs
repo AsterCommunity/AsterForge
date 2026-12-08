@@ -26,6 +26,10 @@ pub enum AccountStoreError {
         /// The account.
         account: AccountId,
     },
+    /// Every public id generated for a new account was already taken (UUID v4 collisions, which
+    /// no healthy random source produces). Nothing was written.
+    #[error("the public ids generated for a new account were taken")]
+    PublicIdCollision,
     /// The clock, read after the account's lock, gives a time the store cannot use.
     #[error("the clock is outside the range accounts can use")]
     Clock(#[source] TimestampProblem),

@@ -4,7 +4,7 @@
 //! reads that see one.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{LockedOne, LockingSelect as _, insert_locked};
+use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_validation::login::LoginIdentifier;
@@ -125,47 +125,90 @@ pub(super) enum Insert {
 }
 
 /// Inserts `new` without reading first, so two registrations for one name or address cannot both
-/// pass a check. Only a refused insert reads, to say which key was taken.
+/// pass a check. Only a refused insert reads, to say which key was taken. A generated public id
+/// that is already taken (a UUID v4 collision) is replaced once; a second one is
+/// [`AccountStoreError::PublicIdCollision`].
 pub(super) async fn insert(
     txn: &impl InTransaction,
     clock: &Clock,
     new: NewAccount<'_>,
 ) -> Result<Insert> {
-    let public_id = AccountPublicId::generate();
-    let standing = EmailStanding::from(new.standing);
-    let status = AccountStatus::Active;
-    let session_version = SessionVersion::new(1);
-    let row = ActiveModel {
+    insert_with_ids(txn, clock, new, AccountPublicId::generate).await
+}
+
+/// How many public ids [`insert`] tries.
+const PUBLIC_ID_ATTEMPTS: usize = 2;
+
+/// [`insert`], with the public ids drawn from `next_id`.
+async fn insert_with_ids(
+    txn: &impl InTransaction,
+    clock: &Clock,
+    new: NewAccount<'_>,
+    mut next_id: impl FnMut() -> AccountPublicId,
+) -> Result<Insert> {
+    for _ in 0..PUBLIC_ID_ATTEMPTS {
+        let public_id = next_id();
+        let Some(inserted) = insert_locked(txn, new_row(new, public_id)).await? else {
+            match taken_key(txn, new).await? {
+                Some(taken) => return Ok(taken),
+                // Neither the name nor the address: the public id was taken.
+                None => continue,
+            }
+        };
+        return stamp_new(clock, new, public_id, inserted).await;
+    }
+    Err(AccountStoreError::PublicIdCollision)
+}
+
+/// The row [`insert`] writes, with placeholder times.
+fn new_row(new: NewAccount<'_>, public_id: AccountPublicId) -> ActiveModel {
+    ActiveModel {
         public_id: Set(public_id.to_string()),
         username: Set(new.username.as_str().to_owned()),
         email: Set(Some(new.email.as_str().to_owned())),
-        email_standing: Set(Some(standing.as_str().to_owned())),
+        email_standing: Set(Some(EmailStanding::from(new.standing).as_str().to_owned())),
         email_proven_at: Set(None),
         pending_email: Set(None),
         password_hash: Set(Some(new.password.as_str().to_owned())),
-        status: Set(status.as_str().to_owned()),
+        status: Set(AccountStatus::Active.as_str().to_owned()),
         must_change_password: Set(new.must_change_password),
         session_version: Set(1),
         deleted_at: Set(None),
         created_at: Set(DateTime::UNIX_EPOCH),
         updated_at: Set(DateTime::UNIX_EPOCH),
         ..Default::default()
-    };
-    let Some(inserted) = insert_locked(txn, row).await? else {
-        // A locking read: on `MySQL` a plain one could miss a row that committed after the
-        // transaction's snapshot.
-        let username_taken = Entity::find()
-            .filter(Column::Username.eq(new.username.as_str()))
-            .one_for_update(txn)
-            .await?
-            .into_option()
-            .is_some();
-        return Ok(if username_taken {
-            Insert::UsernameTaken
-        } else {
-            Insert::EmailTaken
-        });
-    };
+    }
+}
+
+/// Which of `new`'s keys a refused insert found taken: the username (any row) first, then the
+/// address. `None` when neither is. Locking reads: on `MySQL` a plain one could miss a row that
+/// committed after the transaction's snapshot.
+async fn taken_key(txn: &impl InTransaction, new: NewAccount<'_>) -> Result<Option<Insert>> {
+    let username_taken = Entity::find()
+        .filter(Column::Username.eq(new.username.as_str()))
+        .one_for_update(txn)
+        .await?
+        .into_option()
+        .is_some();
+    if username_taken {
+        return Ok(Some(Insert::UsernameTaken));
+    }
+    let email_taken = Entity::find()
+        .filter(Column::Email.eq(new.email.as_str()))
+        .one_for_update(txn)
+        .await?
+        .into_option()
+        .is_some();
+    Ok(email_taken.then_some(Insert::EmailTaken))
+}
+
+/// Sets the times of the row [`insert`] just wrote and returns it as an account.
+async fn stamp_new(
+    clock: &Clock,
+    new: NewAccount<'_>,
+    public_id: AccountPublicId,
+    inserted: Inserted<'_, Entity>,
+) -> Result<Insert> {
     let id = AccountId::new(*inserted.key());
     let [created_at, _] = inserted
         .stamp(
@@ -182,11 +225,11 @@ pub(super) async fn insert(
         public_id,
         username: new.username.as_str().to_owned(),
         email: new.email.as_str().to_owned(),
-        standing,
-        status,
+        standing: EmailStanding::from(new.standing),
+        status: AccountStatus::Active,
         has_password: true,
         must_change_password: new.must_change_password,
-        session_version,
+        session_version: SessionVersion::new(1),
         created_at,
     };
     Ok(Insert::Inserted(account, created_at))

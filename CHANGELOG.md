@@ -77,8 +77,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `Restriction::ReviewAccess`) take the session's sign-in time, not the token's `iat`.
   - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`, `AwaitingClaim`,
     `Unchecked`, `Assumed`, `Proven { at }`), `NewStanding` (only `AwaitingActivation` and
-    `Assumed`), `AccountStoreError` (`CorruptRow`, `SessionVersionExhausted`, `Clock`,
-    `AfterInsert`, `Database`; `is_retryable()`).
+    `Assumed`), `AccountStoreError` (`CorruptRow`, `SessionVersionExhausted`,
+    `PublicIdCollision`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`).
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
     sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
     administrative locks, lists and counts follow in later #230 changes.

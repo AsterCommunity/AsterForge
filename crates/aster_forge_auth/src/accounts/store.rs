@@ -130,11 +130,12 @@ impl AccountStore {
 
     /// Creates an active account and returns it locked. It inserts without reading first, and a
     /// taken name or address leaves the transaction usable. With both taken it reports the
-    /// username.
+    /// username. A generated public id that is already taken is replaced once.
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::Database`] when the insert failed, and
+    /// [`AccountStoreError::Database`] when the insert failed,
+    /// [`AccountStoreError::PublicIdCollision`] when both public ids were taken, and
     /// [`AccountStoreError::AfterInsert`] after it: return it, so the transaction rolls back.
     pub async fn create<'t>(
         &self,
