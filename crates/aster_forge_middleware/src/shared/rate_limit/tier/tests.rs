@@ -13,7 +13,7 @@ use aster_forge_cache::{
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_utils::reverse_dns::ReverseDns;
-use aster_forge_utils::time::{TimeSource, ManualClock};
+use aster_forge_utils::time::{ManualClock, TimeSource};
 use governor::clock::DefaultClock;
 
 use super::{RateLimitKey, RateLimitTier, TierLimiter, shared_bucket};

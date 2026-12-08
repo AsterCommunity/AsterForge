@@ -42,7 +42,7 @@ use aster_forge_db_migration::{
     run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
-use aster_forge_utils::time::{TimeSource, LATEST_STORABLE, ManualClock, TimestampProblem};
+use aster_forge_utils::time::{LATEST_STORABLE, ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};
 use hmac::{Hmac, KeyInit as _, Mac as _};
@@ -393,7 +393,10 @@ async fn enrol(
 /// The store over a migrated database, reading `clock` (each call migrates again, which finds
 /// nothing to run, so a test can have stores on several clocks).
 async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> MfaStore {
-    let ready = migrate_mfa(db).await.expect("migrate").with_clock(aster_forge_db::clock::Clock::new(clock));
+    let ready = migrate_mfa(db)
+        .await
+        .expect("migrate")
+        .with_clock(aster_forge_db::clock::Clock::new(clock));
     MfaStore::connect_with(&ready, keys()).expect("store")
 }
 

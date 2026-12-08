@@ -27,7 +27,7 @@ use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
-use aster_forge_utils::time::{TimeSource, ManualClock};
+use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, TimeDelta, Utc};
 use database_support::{Backend, NoProduct, lock};
 use sea_orm::DatabaseConnection;

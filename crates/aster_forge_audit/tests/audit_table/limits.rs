@@ -300,7 +300,9 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
             .run()
             .await
             .expect("preflight")
-            .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(ManualClock::new(at(100, 0))))),
+            .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                ManualClock::new(at(100, 0)),
+            ))),
     )
     .expect("second store");
     let concurrent = create(&second, &writer, request("snap"))

@@ -84,7 +84,10 @@ fn new_task_step(
 
 /// Creates initial task step state from static specs; the first step starts at `at`.
 #[must_use]
-pub fn initial_task_steps_from_specs(specs: &[TaskStepSpec], at: DateTime<Utc>) -> Vec<TaskStepInfo> {
+pub fn initial_task_steps_from_specs(
+    specs: &[TaskStepSpec],
+    at: DateTime<Utc>,
+) -> Vec<TaskStepInfo> {
     specs
         .iter()
         .enumerate()
@@ -198,7 +201,11 @@ pub fn set_task_step_skipped(
 }
 
 /// Marks the active step failed, or the last pending step when no step is active, at `at`.
-pub fn mark_active_step_failed(steps: &mut [TaskStepInfo], detail: Option<&str>, at: DateTime<Utc>) {
+pub fn mark_active_step_failed(
+    steps: &mut [TaskStepInfo],
+    detail: Option<&str>,
+    at: DateTime<Utc>,
+) {
     let now = at;
     if let Some(step) = steps
         .iter_mut()
@@ -280,7 +287,14 @@ mod tests {
     #[test]
     fn step_state_helpers_update_timestamps_progress_and_detail() {
         let mut steps = vec![step("prepare", TaskStepStatus::Pending)];
-        set_task_step_active(&mut steps, "prepare", Some("running"), Some((2, 5)), start()).unwrap();
+        set_task_step_active(
+            &mut steps,
+            "prepare",
+            Some("running"),
+            Some((2, 5)),
+            start(),
+        )
+        .unwrap();
         assert_eq!(steps[0].status, TaskStepStatus::Active);
         assert_eq!(steps[0].detail.as_deref(), Some("running"));
         assert_eq!(steps[0].progress_current, 2);
@@ -326,11 +340,7 @@ mod tests {
             step("finish", TaskStepStatus::Pending),
         ];
 
-        mark_active_step_failed(
-            &mut steps,
-            Some("pending failed"),
-            start(),
-        );
+        mark_active_step_failed(&mut steps, Some("pending failed"), start());
 
         assert_eq!(steps[1].status, TaskStepStatus::Pending);
         assert_eq!(steps[2].status, TaskStepStatus::Failed);

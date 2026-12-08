@@ -8,7 +8,7 @@ use aster_forge_db::DbError;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use aster_forge_utils::time::{TimeSource as _, LATEST_STORABLE, ManualClock, SystemClock};
+use aster_forge_utils::time::{LATEST_STORABLE, ManualClock, SystemClock, TimeSource as _};
 use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter, sea_query::Expr};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use std::sync::{
@@ -80,9 +80,11 @@ async fn sqlite_store() -> Clocked {
     .await
     .expect("the mail migrations run");
     let clock = ManualClock::new(SystemClock.now());
-    let store =
-        MailOutboxStore::connect_with(&ready.with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock.clone()))), instance())
-            .expect("the store connects");
+    let store = MailOutboxStore::connect_with(
+        &ready.with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock.clone()))),
+        instance(),
+    )
+    .expect("the store connects");
     Clocked { store, clock }
 }
 

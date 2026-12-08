@@ -461,7 +461,9 @@ async fn ensure_system_value_if_missing_dates_the_row_with_the_store_clock() {
     )
     .await
     .expect("the config migrations run")
-    .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(clock.clone())));
+    .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        clock.clone(),
+    )));
     let store = SystemConfigStore::connect_with(&ready, CONFIG).expect("the store connects");
 
     let refused = store

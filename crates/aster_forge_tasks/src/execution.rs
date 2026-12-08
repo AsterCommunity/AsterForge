@@ -257,14 +257,7 @@ impl<RetryDelayFn> std::fmt::Debug for ClaimedTaskExecutionConfig<RetryDelayFn> 
 /// # Errors
 ///
 /// Returns a store error when claimed-task processing or outcome persistence fails.
-pub async fn run_claimed_task_batch_with_store<
-    Store,
-    Task,
-    Kind,
-    SortKey,
-    SortFn,
-    RetryDelayFn,
->(
+pub async fn run_claimed_task_batch_with_store<Store, Task, Kind, SortKey, SortFn, RetryDelayFn>(
     store: Store,
     claimed_tasks: Vec<(Task, TaskLease)>,
     sort_key: SortFn,
@@ -357,14 +350,7 @@ where
                 }
                 Err(error) => Err(Store::Error::from(error)),
             };
-            complete_claimed_task(
-                &store,
-                &task,
-                lease,
-                task_result,
-                config.retry_delay_secs,
-            )
-            .await
+            complete_claimed_task(&store, &task, lease, task_result, config.retry_delay_secs).await
         }
         .await;
         drop(heartbeat_cancel_guard);

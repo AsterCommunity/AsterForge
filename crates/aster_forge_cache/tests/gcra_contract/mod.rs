@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_utils::time::{TimeSource, ManualClock};
+use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, Utc};
 
 use aster_forge_cache::{

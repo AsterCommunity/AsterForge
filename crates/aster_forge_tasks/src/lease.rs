@@ -366,9 +366,7 @@ mod tests {
     use std::sync::{Arc, Barrier};
     use tokio_util::sync::CancellationToken;
 
-    use super::{
-        LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard,
-    };
+    use super::{LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
 
     #[test]
     fn lease_guard_reports_lost_lease_after_mark_lost() {
@@ -435,7 +433,10 @@ mod tests {
         let minute = LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap());
 
         assert_eq!(minute.expires_at(now), now + chrono::Duration::seconds(60));
-        assert_eq!(minute.stale_before(now), now - chrono::Duration::seconds(60));
+        assert_eq!(
+            minute.stale_before(now),
+            now - chrono::Duration::seconds(60)
+        );
         assert_eq!(
             minute.renewal_timeout(Duration::from_secs(10)),
             Duration::from_secs(50)

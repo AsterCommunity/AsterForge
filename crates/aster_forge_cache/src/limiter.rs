@@ -15,7 +15,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_utils::time::{TimeSource, SystemClock};
+use aster_forge_utils::time::{SystemClock, TimeSource};
 
 use crate::{
     CacheBackend, CacheScope, GcraError, GcraFallback, GcraLimit, GcraLimitError, GcraOutcome,

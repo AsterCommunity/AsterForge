@@ -138,7 +138,7 @@ use aster_forge_mail::{
     migrations,
 };
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use aster_forge_utils::time::{TimeSource, ManualClock, TimestampProblem};
+use aster_forge_utils::time::{ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, at, lock, migrate_mail, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};

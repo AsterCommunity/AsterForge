@@ -13,7 +13,7 @@ use aster_forge_auth::{
     MAX_LOGIN_BACKOFF_SECONDS,
 };
 use aster_forge_cache::CacheBackend;
-use aster_forge_utils::time::{TimeSource, ManualClock};
+use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, TimeDelta, Utc};
 
 const WINDOW: i64 = 15 * 60;

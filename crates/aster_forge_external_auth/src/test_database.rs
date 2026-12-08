@@ -124,7 +124,10 @@ pub(crate) async fn stores(
     db: &DatabaseConnection,
     clock: Arc<dyn TimeSource>,
 ) -> (ExternalIdentityStore, ExternalAuthFlowStore) {
-    let ready = migrate(db).await.expect("migrate").with_clock(aster_forge_db::clock::Clock::new(clock));
+    let ready = migrate(db)
+        .await
+        .expect("migrate")
+        .with_clock(aster_forge_db::clock::Clock::new(clock));
     (
         ExternalIdentityStore::connect(&ready).expect("identity store"),
         ExternalAuthFlowStore::connect(&ready).expect("flow store"),

@@ -114,8 +114,14 @@ async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsE
 
 /// The store over a migrated database, reading `clock` (each call migrates again, which finds
 /// nothing to run, so a test can have stores on several clocks).
-async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> VerificationTokenStore {
-    let ready = migrate(db).await.expect("migrate").with_clock(aster_forge_db::clock::Clock::new(clock));
+async fn ready_store(
+    db: &DatabaseConnection,
+    clock: Arc<dyn TimeSource>,
+) -> VerificationTokenStore {
+    let ready = migrate(db)
+        .await
+        .expect("migrate")
+        .with_clock(aster_forge_db::clock::Clock::new(clock));
     VerificationTokenStore::connect_with(&ready, key()).expect("store")
 }
 

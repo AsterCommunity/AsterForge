@@ -144,15 +144,9 @@ async fn claim_due_for_lane_returns_claimed_tasks_with_leases() {
         cluster_limit: Some(2),
     };
 
-    let claimed = claim_due_for_lane(
-        &store,
-        lane_config,
-        2,
-        TEST_TTL,
-        |_| TestLane::Default,
-    )
-    .await
-    .expect("claim should succeed");
+    let claimed = claim_due_for_lane(&store, lane_config, 2, TEST_TTL, |_| TestLane::Default)
+        .await
+        .expect("claim should succeed");
 
     assert_eq!(claimed.len(), 1);
     assert_eq!(claimed[0].0.id, 42);
@@ -178,15 +172,9 @@ async fn claim_due_for_lane_skips_when_lane_is_at_capacity() {
         cluster_limit: Some(2),
     };
 
-    let claimed = claim_due_for_lane(
-        &store,
-        lane_config,
-        2,
-        TEST_TTL,
-        |_| TestLane::Default,
-    )
-    .await
-    .expect("claim should succeed");
+    let claimed = claim_due_for_lane(&store, lane_config, 2, TEST_TTL, |_| TestLane::Default)
+        .await
+        .expect("claim should succeed");
 
     assert!(claimed.is_empty());
 }
@@ -520,16 +508,10 @@ async fn no_available_local_slots_never_calls_the_store() {
             cluster_limit: None,
         };
         assert!(
-            claim_due_for_lane(
-                &store,
-                lane,
-                slots,
-                TEST_TTL,
-                |_| TestLane::Default,
-            )
-            .await
-            .unwrap()
-            .is_empty()
+            claim_due_for_lane(&store, lane, slots, TEST_TTL, |_| TestLane::Default,)
+                .await
+                .unwrap()
+                .is_empty()
         );
     }
     assert_eq!(store.calls.load(Ordering::SeqCst), 0);
@@ -619,21 +601,10 @@ async fn returned_claim_failures_log_at_debug_only() {
     let (failed, rejected) = logs
         .capture_future(async {
             (
-                claim_due_for_lane(
-                    &FailingStore,
-                    lane,
-                    2,
-                    TEST_TTL,
-                    |_| TestLane::Default,
-                )
-                .await,
-                claim_due_for_lane(
-                    &MismatchedLeaseStore,
-                    lane,
-                    2,
-                    TEST_TTL,
-                    |_| TestLane::Default,
-                )
+                claim_due_for_lane(&FailingStore, lane, 2, TEST_TTL, |_| TestLane::Default).await,
+                claim_due_for_lane(&MismatchedLeaseStore, lane, 2, TEST_TTL, |_| {
+                    TestLane::Default
+                })
                 .await,
             )
         })
