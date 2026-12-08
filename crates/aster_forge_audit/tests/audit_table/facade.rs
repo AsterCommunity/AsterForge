@@ -63,8 +63,11 @@ pub(super) async fn facade_round_trip(backend: Backend) {
 }
 
 /// Counts are over `[start, end)`; action filters with no actions count nothing; distinct users
-/// leave out the system actor `0`; deletion is strictly before the cutoff.
+/// leave out the system actor `0`; retention deletes strictly before the store's reading minus
+/// the retention.
 pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
+    use chrono::{TimeZone as _, Timelike as _};
+
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
     let start = at(10, 0);
@@ -150,8 +153,33 @@ pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
         0
     );
 
-    assert_eq!(store.delete_before(start).await.expect("delete"), 1);
-    assert_eq!(store.delete_before(start).await.expect("again"), 0);
+    // A reading no backend stores (inside a leap second) deletes nothing.
+    let leap = Utc
+        .with_ymd_and_hms(2016, 12, 31, 23, 59, 59)
+        .unwrap()
+        .with_nanosecond(1_500_000_000)
+        .expect("a leap second");
+    assert!(matches!(
+        store
+            .at(leap)
+            .delete_expired(std::time::Duration::ZERO)
+            .await,
+        Err(AuditLogStoreError::Clock(_))
+    ));
+    // A retention reaching back before the Unix epoch deletes nothing.
+    assert_eq!(
+        store
+            .at(end)
+            .delete_expired(std::time::Duration::MAX)
+            .await
+            .expect("delete nothing"),
+        0
+    );
+    // Ninety days after `start`, a ninety-day retention reaches back exactly to `start`.
+    let retention = std::time::Duration::from_hours(90 * 24);
+    let later = store.at(start + Duration::days(90));
+    assert_eq!(later.delete_expired(retention).await.expect("delete"), 1);
+    assert_eq!(later.delete_expired(retention).await.expect("again"), 0);
     assert_eq!(
         store
             .count_created_between(start - Duration::days(1), end + Duration::days(1))

@@ -133,29 +133,35 @@ async fn renew_only_the_current_claim(
 }
 
 /// Completion: only the current claim completes, and only by advancing the schedule; the
-/// firing is due again exactly at the next run.
+/// firing is due again exactly at the store's reading when it completed plus the interval.
 async fn complete_only_the_current_claim(
     store: &Tasks,
     superseded: &ScheduledTaskClaim,
     taken: ScheduledTaskClaim,
     now: DateTime<Utc>,
 ) {
+    let completed_at = now + chrono::Duration::seconds(2);
+    let interval = std::time::Duration::from_hours(1);
     assert!(
         !store
+            .at(completed_at)
             .complete_scheduled_task(ScheduledTaskCompletion {
                 claim: superseded.clone(),
-                finished_at: now + chrono::Duration::seconds(2),
-                next_run_at: now + chrono::Duration::hours(1),
+                finished_at: now + chrono::Duration::seconds(1),
+                interval,
             })
             .await
             .expect("complete"),
         "the superseded claim cannot complete"
     );
+    // A reading more than the interval behind the claimed due time would make the firing due
+    // again at once.
     let not_advancing = store
+        .at(taken.scheduled_at - chrono::Duration::hours(2))
         .complete_scheduled_task(ScheduledTaskCompletion {
             claim: taken.clone(),
-            finished_at: now + chrono::Duration::seconds(2),
-            next_run_at: taken.scheduled_at,
+            finished_at: now + chrono::Duration::seconds(1),
+            interval,
         })
         .await
         .expect_err("next run must advance");
@@ -168,17 +174,19 @@ async fn complete_only_the_current_claim(
     ));
     assert!(
         store
+            .at(completed_at)
             .complete_scheduled_task(ScheduledTaskCompletion {
                 claim: taken,
-                finished_at: now + chrono::Duration::seconds(2),
-                next_run_at: now + chrono::Duration::hours(1),
+                finished_at: now + chrono::Duration::seconds(1),
+                interval,
             })
             .await
             .expect("complete")
     );
+    let next_run_at = completed_at + chrono::Duration::hours(1);
     assert!(
         store
-            .at(now + chrono::Duration::minutes(30))
+            .at(next_run_at - chrono::Duration::microseconds(1))
             .claim_scheduled_task(request(&owner("runtime-a")))
             .await
             .expect("claim")
@@ -187,7 +195,7 @@ async fn complete_only_the_current_claim(
     );
     assert!(
         store
-            .at(now + chrono::Duration::hours(1))
+            .at(next_run_at)
             .claim_scheduled_task(request(&owner("runtime-a")))
             .await
             .expect("claim")

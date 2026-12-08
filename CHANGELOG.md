@@ -1374,6 +1374,38 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Scheduled task completion and audit retention read the store's clock
+  (breaking, #412)** — two store calls no longer take a time the caller
+  computed from its own clock.
+  - `ScheduledTaskCompletion` loses `next_run_at` and gains `interval:
+    Duration`. `ScheduledTaskDbStore` completes a firing with its own reading
+    (`now_unlocked(RowLocksOf(..))`, like its other calls): `updated_at` is the
+    reading and `next_run_at` is the reading plus the interval, rounded up to
+    whole microseconds. Before, the runner computed both from the body's end,
+    before the outcome hook ran, so they lagged by the hook's duration.
+    `finished_at` stays the runner's measured body end, stored as
+    `last_finished_at`. An interval past `LATEST_STORABLE` is the new
+    `ScheduledTaskStoreError::NextRunOverflow`; the runner used to log a
+    warning instead. A next run not after the claimed due time is still
+    `InvalidEntry { field: NextRunAt, problem: NotAfterScheduledAt }`. It now
+    happens only when the store's clock reads behind the firing's by more than
+    the interval. The public `next_scheduled_run_at` is removed.
+  - `AuditLogStore::delete_before(cutoff)` is replaced by
+    `delete_expired(retention: Duration)`. It reads the store's clock
+    (`now_unlocked(RowLocksOf(..))`; a reading made stale by a lock wait only
+    deletes less) and deletes rows created before the reading minus the
+    retention. A retention reaching back before the Unix epoch deletes nothing.
+    A zero retention deletes every row created before the reading. A reading no
+    backend stores is `AuditLogStoreError::Clock`.
+  - **Migration:** a custom `ScheduledTaskStore` reads its own clock in
+    `complete_scheduled_task` and sets the next run to that reading plus
+    `completion.interval`. Code that built a `ScheduledTaskCompletion` passes
+    the task's interval in place of `next_run_at`; a call to
+    `next_scheduled_run_at` is deleted. Replace `let cutoff = clock.now() -
+    retention; store.delete_before(cutoff)` with
+    `store.delete_expired(retention)`. Products that skip cleanup when
+    retention is disabled keep skipping before the call.
+
 - **Audit and mail stores date their rows from their own clock (breaking,
   #394)** — the stores read the clock set on `ForgeReady::with_clock` (D1,
   #286), so products no longer read a clock to stamp audit or mail rows.
