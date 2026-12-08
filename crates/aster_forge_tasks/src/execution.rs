@@ -249,16 +249,20 @@ impl<RetryDelayFn> ClaimedTaskExecutionConfig<RetryDelayFn> {
     ///
     /// # Errors
     ///
-    /// [`TaskCoreError::HeartbeatTooSlow`] when the interval is zero or not shorter than that
-    /// renewal timeout (the first heartbeat comes one interval after the task starts, so a slower
-    /// one would time out a healthy task): heartbeat at most every half lease.
+    /// [`TaskCoreError::HeartbeatTooSlow`] when the interval is zero, longer than half the lease,
+    /// or not shorter than that renewal timeout (the first heartbeat comes one interval after the
+    /// task starts, so a slower one would time out a healthy task): heartbeat at most every half
+    /// lease.
     pub fn new(
         heartbeat_interval: Duration,
         lease_ttl: LeaseTtl,
         retry_delay_secs: RetryDelayFn,
     ) -> crate::Result<Self> {
+        // Both bounds: the renewal timeout has a one-second floor, so a short lease can pass the
+        // first check with a heartbeat longer than half of it.
         if heartbeat_interval.is_zero()
             || heartbeat_interval >= lease_ttl.renewal_timeout(heartbeat_interval)
+            || heartbeat_interval.saturating_mul(2) > lease_ttl.as_duration()
         {
             return Err(TaskCoreError::HeartbeatTooSlow {
                 heartbeat_interval_ms: duration_to_u64_millis_saturating(heartbeat_interval),

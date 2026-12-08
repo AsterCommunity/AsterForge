@@ -247,9 +247,9 @@ use aster_forge_auth::stage::Flow;
 use aster_forge_auth::with_auth_transaction;
 
 let value = with_auth_transaction(&db, async |auth| {
-    lock_account_row(auth.transaction(), account).await?; // SELECT … FOR UPDATE
+    lock_account_row(&auth.transaction(), account).await?; // SELECT … FOR UPDATE
     let flow = auth.account_locked(account).advance::<Flow>();
-    lock_login_flow(flow.transaction(), &flow_token).await?;
+    lock_login_flow(&flow.transaction(), &flow_token).await?;
     // 之后的阶段交给 Forge 的 store 方法，例如 flow.advance::<Mfa>()
     Ok(value)
 })
@@ -258,7 +258,7 @@ let value = with_auth_transaction(&db, async |auth| {
 
 - **唯一入口**：只有 `with_auth_transaction(&db, async |auth| { … })` 产生见证。它建在 `aster_forge_db::transaction::with_transaction` 上，在连接上开一个新事务，把它以 `stage::Open` 的见证交给回调：`Ok` 提交，`Err` 回滚并原样返回，begin/commit 错误经 `E: From<DbError>` 返回，提交结果未知时是 `DbError::CommitOutcomeUnknown`。见证没有公开构造入口，所以产品手里的事务、savepoint 或同一事务的第二份都建不了见证。
 - **只往前**：产品先在 `auth.transaction()` 上锁账号行，再 `auth.account_locked(account)` 进入 `stage::Account`（holder 变为 `AccountHeld`）。匿名流程（例如按地址申请重置密码）从 `Open` 直接往后走，不持有账号。之后只能按值 `advance::<Next>()` 往后走（`Precedes` 每个正向阶段对一个 impl，sealed）。见证不是 `Clone`/`Copy`，留不住较早的阶段。每个 store 方法要求自己那一阶段，需要账号的还要求 `AccountHeld`。
-- **借出的事务**：`transaction()` 返回 `&aster_forge_db::transaction::TransactionRef`，只能执行语句和查询，没有 `begin`（savepoint）、`commit`、`rollback`，也不是原始的 `DatabaseTransaction`。事务何时结束只由 `with_auth_transaction` 决定。它是 `InTransaction`，所以其他领域的 `_in` 方法（例如 `AuditLogStore::create_in`、`MailOutboxStore::create_in`）可以直接接收它，审计行和待发邮件随 auth 写入一起提交或回滚。
+- **借出的事务**：`transaction()` 按值返回 `aster_forge_db::transaction::TransactionRef`（`Copy`，#404：先 `let txn = auth.transaction();` 再传 `&txn`，经它拿到的锁见证借用的是这个局部拷贝，`account_locked`/`advance` 之后仍可用），只能执行语句和查询，没有 `begin`（savepoint）、`commit`、`rollback`，也不是原始的 `DatabaseTransaction`。事务何时结束只由 `with_auth_transaction` 决定。它是 `InTransaction`，所以其他领域的 `_in` 方法（例如 `AuditLogStore::create_in`、`MailOutboxStore::create_in`）可以直接接收它，审计行和待发邮件随 auth 写入一起提交或回滚。
 - **生命周期**：见证借用回调的事务，离不开回调。
 
 Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较后阶段再锁较早阶段，Forge 在事务里的写入和回调结果一起提交或回滚。构造见证、往回走、复制较早阶段、借出的事务开 savepoint、拿到原始事务、把见证带出回调，都有 compile-fail 文档测试。见证约束的是接受它的 store API，看不到产品通过 `transaction()` 执行的自有 SQL：这些 SQL 仍须自己遵守全局锁序（在 `Open` 锁账号行，在 `Flow` 锁自己的 flow 行，之后不再锁更早的东西），产品也要保证锁的是正确的账号行；经它执行的事务控制 SQL（`SAVEPOINT`、`ROLLBACK TO`）不在契约内。
@@ -303,13 +303,13 @@ let login_budget = SecondFactorBudget::new(
 
 // 登录第二步，一个 auth 事务：产品先锁账号行，再在 flow 阶段锁自己的登录 flow
 let outcome = with_auth_transaction(&db, async |auth| {
-    lock_account_row(auth.transaction(), account).await?;
+    lock_account_row(&auth.transaction(), account).await?;
     let flow = auth.account_locked(account).advance::<Flow>();
-    lock_login_flow(flow.transaction(), &flow_token).await?;
+    lock_login_flow(&flow.transaction(), &flow_token).await?;
     let mfa = flow.advance::<Mfa>();
     let outcome = store.verify_totp_in(&mfa, &login_budget, &code).await?;
     if outcome == SecondFactorOutcome::Accepted {
-        consume_login_flow(mfa.transaction(), &flow_token).await?;
+        consume_login_flow(&mfa.transaction(), &flow_token).await?;
     }
     Ok(outcome)
 })
@@ -363,7 +363,7 @@ let tokens = VerificationTokenStore::connect_with(&ready, CodeHashKey::derive(&m
 
 // 申请：锁账号行，再签发（覆盖之前的链接）
 let issued = with_auth_transaction(&db, async |auth| {
-    lock_account_row(auth.transaction(), account).await?;
+    lock_account_row(&auth.transaction(), account).await?;
     let held = auth.account_locked(account);
     let subject = VerificationSubject::account_of(&held)?;
     let token = held.advance::<Token>();
@@ -379,12 +379,12 @@ let found = tokens.find_link(&RESET, &secret).await?.ok_or(Rejected)?;
 let account = found.subject().account().ok_or(Rejected)?;
 // 消费链接和改密码在同一个事务里：改密码失败时链接也跟着回滚，用户可以重试
 with_auth_transaction(&db, async |auth| {
-    lock_account_row(auth.transaction(), account).await?;
+    lock_account_row(&auth.transaction(), account).await?;
     let token = auth.account_locked(account).advance::<Token>();
     let Some(_record) = tokens.consume_link_in(&token, found).await? else {
         return Err(Rejected.into()); // 期间已被使用、覆盖或过期：和未知链接同一个回答
     };
-    set_password(token.transaction(), account, &new_password_hash).await?;
+    set_password(&token.transaction(), account, &new_password_hash).await?;
     Ok(())
 })
 .await?;
@@ -424,7 +424,7 @@ let reset_cooldown: CooldownPeriod = config.password_reset_cooldown;
 // `CooldownStoreError`、`VerificationStoreError` 和 `DbError` 转换，一个 `?` 才能同时用于两个 store
 // （完整的可编译示例见 `aster_forge_auth::verification` 的模块文档）。
 let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
-    lock_account_row(auth.transaction(), account).await?;
+    lock_account_row(&auth.transaction(), account).await?;
     let held = auth.account_locked(account);
     let subject = VerificationSubject::account_of(&held)?;
     let cooling = held.advance::<Cooldown>();

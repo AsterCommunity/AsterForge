@@ -78,10 +78,10 @@ let identities = ExternalIdentityStore::connect(&ready)?;
 
 // 删除账号：在锁住账号行的同一个 auth 事务里删除它的外部身份。
 with_auth_transaction(&db, async |auth| {
-    lock_user_row(auth.transaction(), user_id).await?;
+    lock_user_row(&auth.transaction(), user_id).await?;
     let identity = auth.account_locked(AccountId::new(user_id)).advance::<Identity>();
     identities.delete_account_in(&identity).await?;
-    delete_user_row(identity.transaction(), user_id).await
+    delete_user_row(&identity.transaction(), user_id).await
 })
 .await?;
 ```

@@ -51,6 +51,25 @@ fn a_heartbeat_slower_than_half_the_lease_is_refused() {
             "{heartbeat:?}"
         );
     }
+    // A one-second lease: its renewal timeout's one-second floor must not let a 750 ms heartbeat
+    // (more than half the lease) through, while a 10 ms one stays valid.
+    let second = LeaseTtl::from_secs(std::num::NonZeroU32::MIN);
+    assert!(matches!(
+        ClaimedTaskExecutionConfig::new(
+            Duration::from_millis(750),
+            second,
+            default_task_retry_delay_secs
+        ),
+        Err(TaskCoreError::HeartbeatTooSlow { .. })
+    ));
+    assert!(
+        ClaimedTaskExecutionConfig::new(
+            Duration::from_millis(10),
+            second,
+            default_task_retry_delay_secs
+        )
+        .is_ok()
+    );
 }
 
 /// A product's retry delay is not trusted: negative retries at the store's reading, a huge one
