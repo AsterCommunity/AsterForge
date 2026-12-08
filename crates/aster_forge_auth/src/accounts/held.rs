@@ -37,7 +37,7 @@ impl<'t, S> Held<'t, S> {
 
     /// The witness, for the stores of this stage and for the product's own SQL
     /// ([`AuthTxn::transaction`]).
-    #[must_use]
+    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
     pub const fn auth(&self) -> &AuthTxn<'t, S> {
         &self.auth
     }
