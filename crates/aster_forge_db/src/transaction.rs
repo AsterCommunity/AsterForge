@@ -465,8 +465,8 @@ fn commit_outcome_known_rolled_back(kind: Option<crate::DatabaseErrorKind>) -> b
 /// `DbError::CommitOutcomeUnknown`, because the server may have committed the transaction even
 /// though the client did not receive a success response.
 ///
-/// The callback returns a boxed `Send` future, so the whole boundary is `Send` whatever the
-/// callback captures. It therefore runs on a connection and receives `&C::Transaction`, not
+/// The callback returns a boxed `Send` future, so the whole boundary is `Send` when the callback
+/// itself, its result and `should_retry` are. It therefore runs on a connection and receives `&C::Transaction`, not
 /// another [`TransactionSource`]'s handle.
 ///
 /// Use [`crate::retry::RetryConfig::deadlock`] as the config profile: deadlock and
