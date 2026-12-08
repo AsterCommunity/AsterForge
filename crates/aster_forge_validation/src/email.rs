@@ -6,7 +6,7 @@
 //! already normalized value. The specification and its example table are frozen in
 //! AsterForge#157; the tests in this crate are driven from that table.
 
-use crate::{Result, ValidationError, ValidationErrorKind};
+use crate::{Result, ValidationError, ValidationErrorKind, check_input_len};
 
 const FIELD: &str = "email";
 
@@ -43,15 +43,15 @@ fn control_char() -> ValidationError {
 /// trailing or doubled dot: `example.com.` would otherwise escape an exact `example.com` policy
 /// entry and register a second spelling of one address).
 pub fn validate_email(email: &str) -> Result<()> {
-    if email.chars().any(char::is_control) {
-        return Err(control_char());
-    }
     if email.len() > 254 {
         return Err(ValidationError::new(
             ValidationErrorKind::TooLong,
             FIELD,
             "email exceeds 254 bytes",
         ));
+    }
+    if email.chars().any(char::is_control) {
+        return Err(control_char());
     }
     if email.matches('@').count() != 1 {
         return Err(malformed());
@@ -67,7 +67,8 @@ pub fn validate_email(email: &str) -> Result<()> {
 
 /// An email address in its one canonical form.
 ///
-/// [`parse`](Self::parse) applies, in order:
+/// [`parse`](Self::parse) refuses input over [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES) without
+/// reading it, then applies, in order:
 ///
 /// 1. Reject control characters and invisible format characters (Unicode category Cf, such as
 ///    zero-width spaces and bidi controls). This runs before trimming, so a trailing newline is
@@ -100,11 +101,13 @@ impl NormalizedEmail {
     ///
     /// # Errors
     ///
-    /// A `ControlChar` error for control characters; a `ForbiddenChar` error for invisible
+    /// A `TooLong` error for input over [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES); a
+    /// `ControlChar` error for control characters; a `ForbiddenChar` error for invisible
     /// format characters or compatibility characters in the local part; a `Malformed` error for
     /// a missing `@` or a domain UTS46 rejects; otherwise as [`validate_email`].
     pub fn parse(input: &str) -> Result<Self> {
         use unicode_normalization::UnicodeNormalization as _;
+        check_input_len(FIELD, input)?;
         if input.chars().any(char::is_control) {
             return Err(control_char());
         }
@@ -177,8 +180,10 @@ fn unicode_domain(domain: &str) -> Result<String> {
 ///
 /// # Errors
 ///
-/// Returns a `Malformed` error for a domain IDNA rejects.
+/// Returns a `TooLong` error for input over [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES) and a
+/// `Malformed` error for a domain IDNA rejects.
 pub fn ascii_domain(domain: &str) -> Result<String> {
+    check_input_len("domain", domain)?;
     idna::domain_to_ascii(domain.trim())
         .ok()
         .filter(|ascii| !ascii.is_empty())

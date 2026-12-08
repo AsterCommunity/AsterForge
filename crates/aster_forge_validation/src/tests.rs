@@ -1,3 +1,5 @@
+mod input_limit;
+
 use super::*;
 use crate::display::{normalize_bounded_display_text, normalize_public_asset_url};
 use crate::email::{NormalizedEmail, validate_email};
