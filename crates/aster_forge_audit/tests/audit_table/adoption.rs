@@ -172,7 +172,7 @@ pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
     assert!(!has_table(&db, "audit_logs").await);
     let store = AuditLogStore::connect(&ready).expect("store");
     assert_eq!(
-        create(&store, &db, request("first", product_time()))
+        create(&store, &db, request("first"))
             .await
             .expect("write")
             .created()
@@ -198,7 +198,7 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
     assert_eq!(rows(&db, TABLE).await, before, "every row moved unchanged");
     assert!(!has_table(&db, "audit_logs").await);
     imported_rows_keep_their_requests(&store, &db).await;
-    let next = create(&store, &db, request("after.import", product_time()))
+    let next = create(&store, &db, request("after.import"))
         .await
         .expect("new row")
         .created()
@@ -212,7 +212,7 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
 }
 
 /// Imported rows carry the key `legacy:<id>` and the digest of the row's content as imported:
-/// the same request under that key finds the row, whatever its `created_at`, and any other
+/// the same request under that key finds the row, whatever the store's clock reads, and any other
 /// request conflicts.
 async fn imported_rows_keep_their_requests(store: &AuditLogStore, db: &DatabaseConnection) {
     let imported = stored_entries(store).await;
@@ -234,7 +234,6 @@ async fn imported_rows_keep_their_requests(store: &AuditLogStore, db: &DatabaseC
         details: None,
         ip_address: Some("127.0.0.1".to_owned()),
         user_agent: None,
-        created_at: product_time(),
     };
     assert_eq!(
         create(store, db, legacy_request.clone())
@@ -278,7 +277,7 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
         &db,
         AuditLogCreate {
             idempotency_key: key("legacy:7"),
-            ..request("product", at(0, 0))
+            ..request("product")
         },
     )
     .await
@@ -334,7 +333,7 @@ pub(super) async fn ids_below_one_restart_the_sequence(backend: Backend) {
             seeded,
             "{seeded:?} imported unchanged"
         );
-        let next = create(&store, &db, request("after.import", product_time()))
+        let next = create(&store, &db, request("after.import"))
             .await
             .expect("new row")
             .created()

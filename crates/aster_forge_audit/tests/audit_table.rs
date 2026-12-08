@@ -37,9 +37,10 @@ fn backend_is_postgres(db: &DatabaseConnection) -> bool {
 mod common;
 
 use aster_forge_audit::{
-    AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome,
-    AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogFilter,
-    AuditLogOrder, AuditLogQuery, AuditLogStore, AuditLogStoreError, DOMAIN, legacy, migrations,
+    AuditLogBatchError, AuditLogBatchOutcome, AuditLogBufferConfig, AuditLogCreate,
+    AuditLogCreateOutcome, AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem,
+    AuditLogFilter, AuditLogOrder, AuditLogQuery, AuditLogStore, AuditLogStoreError, AuditRecord,
+    AuditWriter, DOMAIN, legacy, migrations,
 };
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
@@ -51,6 +52,7 @@ use aster_forge_db_migration::{
     run_product_migrations,
 };
 use aster_forge_utils::idempotency_key::IdempotencyKey;
+use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, at, lock, migrate_audit, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -93,13 +95,83 @@ async fn create(
     transaction::with_transaction(db, async |txn| store.create_in(txn, request).await).await
 }
 
-/// The time the product's clock reads when these tests build a request: fixed, so a test pins the
-/// `created_at` it writes.
+/// The time the store's clock reads unless a test sets it: fixed, so a test pins the
+/// `created_at` the store writes.
 fn product_time() -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
 }
 
-fn request(action: &str, created_at: DateTime<Utc>) -> AuditLogCreate {
+/// A store and the clock it dates rows with (#394), which a test sets per create.
+struct Clocked {
+    store: AuditLogStore,
+    clock: ManualClock,
+}
+
+impl std::ops::Deref for Clocked {
+    type Target = AuditLogStore;
+
+    fn deref(&self) -> &AuditLogStore {
+        &self.store
+    }
+}
+
+impl Clocked {
+    /// The store, its clock set to `now`: `create(store.at(t), ...)` dates the row `t`.
+    fn at(&self, now: DateTime<Utc>) -> &AuditLogStore {
+        self.clock.set(now);
+        &self.store
+    }
+}
+
+/// The audit set migrated on `db` and the store connected from it, its clock at
+/// [`product_time`].
+async fn clocked(db: &DatabaseConnection) -> Clocked {
+    let clock = ManualClock::new(product_time());
+    let ready = migrate_audit(db)
+        .await
+        .expect("migrate")
+        .with_clock(std::sync::Arc::new(clock.clone()));
+    Clocked {
+        store: AuditLogStore::connect(&ready).expect("store"),
+        clock,
+    }
+}
+
+/// Records as a product's writer hands them back for a replay (`AuditWriter::unconfirmed`):
+/// each request accepted at its time. A writer over a throwaway `SQLite` store, its clock set
+/// before each record, accepts them all and writes none of them while they are read.
+async fn accepted(
+    records: impl IntoIterator<Item = (AuditLogCreate, DateTime<Utc>)>,
+) -> Vec<AuditRecord> {
+    let records: Vec<_> = records.into_iter().collect();
+    let throwaway = aster_forge_test::temp::SqliteTestDatabase::new("audit-accepted");
+    let db = sea_orm::Database::connect(throwaway.url())
+        .await
+        .expect("sqlite");
+    let store = clocked(&db).await;
+    let writer = AuditWriter::with_config(
+        store.store.clone(),
+        AuditLogBufferConfig::new(
+            records.len() + 1,
+            records.len() + 1,
+            std::time::Duration::from_hours(1),
+        ),
+        aster_forge_runtime::OverflowPolicy::Reject,
+        None,
+    );
+    writer.start().await.expect("start");
+    for (request, at) in records {
+        store.clock.set(at);
+        writer.record(request).await.expect("accepted");
+    }
+    let records = writer.unconfirmed();
+    let _ = writer.stop(tokio::time::Instant::now()).await;
+    db.close().await.expect("close");
+    records
+}
+
+/// A request for `action` with a fresh key; the store dates it.
+fn request(action: &str) -> AuditLogCreate {
     AuditLogCreate {
         idempotency_key: fresh_key(),
         user_id: 42,
@@ -110,7 +182,6 @@ fn request(action: &str, created_at: DateTime<Utc>) -> AuditLogCreate {
         details: Some(r#"{"ok":true}"#.to_owned()),
         ip_address: Some("127.0.0.1".to_owned()),
         user_agent: Some("test".to_owned()),
-        created_at,
     }
 }
 
@@ -262,6 +333,7 @@ async fn contract(backend: Backend) {
     the_range_scan_limit_is_bounded(backend).await;
     invalid_requests_write_nothing(backend).await;
     writes_follow_the_product_transaction(backend).await;
+    a_create_is_stamped_after_its_insert(backend).await;
     the_same_request_twice_is_one_row(backend).await;
     a_different_request_under_a_taken_key_conflicts(backend).await;
     keys_differing_in_case_are_distinct(backend).await;
@@ -401,8 +473,9 @@ use csv_export::{
     csv_export_writes_product_columns,
 };
 use facade::{
-    counts_and_deletes_at_their_bounds, cursor_pages_filter_and_clamp, facade_round_trip,
-    invalid_requests_write_nothing, writes_follow_the_product_transaction,
+    a_create_is_stamped_after_its_insert, counts_and_deletes_at_their_bounds,
+    cursor_pages_filter_and_clamp, facade_round_trip, invalid_requests_write_nothing,
+    writes_follow_the_product_transaction,
 };
 #[cfg(feature = "database-container-tests")]
 use idempotency::a_retry_in_an_older_snapshot;

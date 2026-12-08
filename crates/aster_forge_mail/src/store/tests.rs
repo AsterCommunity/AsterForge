@@ -113,8 +113,9 @@ async fn enqueue(
     .await
 }
 
-/// A request with a fresh idempotency key, so every call queues its own row.
-fn create_request(now: chrono::DateTime<Utc>) -> MailOutboxCreate {
+/// A request with a fresh idempotency key, so every call queues its own row; the store stamps
+/// its times.
+fn create_request() -> MailOutboxCreate {
     MailOutboxCreate {
         idempotency_key: IdempotencyKey::parse(&uuid::Uuid::new_v4().to_string())
             .expect("a UUID is a valid key"),
@@ -122,8 +123,6 @@ fn create_request(now: chrono::DateTime<Utc>) -> MailOutboxCreate {
         to_address: "operator@example.com".to_string(),
         to_name: Some("Operator".to_string()),
         payload_json: StoredMailPayload::from("{\"code\":\"123456\"}".to_string()),
-        next_attempt_at: now,
-        now,
     }
 }
 
@@ -132,7 +131,7 @@ async fn mail_outbox_store_creates_and_counts_active_rows() {
     let store = sqlite_store().await;
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
-    let row = enqueue(&store, create_request(now))
+    let row = enqueue(store.at(now), create_request())
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -145,13 +144,12 @@ async fn mail_outbox_store_creates_and_counts_active_rows() {
 #[tokio::test]
 async fn mail_outbox_store_rejects_invalid_create_values() {
     let store = sqlite_store().await;
-    let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
 
     let error = enqueue(
         &store,
         MailOutboxCreate {
             to_address: " ".to_string(),
-            ..create_request(now)
+            ..create_request()
         },
     )
     .await
@@ -174,13 +172,12 @@ async fn mail_outbox_store_rejects_invalid_create_values() {
 #[tokio::test]
 async fn mail_outbox_store_reports_each_invalid_field_exactly() {
     let store = sqlite_store().await;
-    let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     let at_limit = |length: usize| "a".repeat(length);
     let cases = [
         (
             MailOutboxCreate {
                 to_address: String::new(),
-                ..create_request(now)
+                ..create_request()
             },
             MailOutboxField::RecipientAddress,
             MailOutboxFieldProblem::Empty,
@@ -188,7 +185,7 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
         (
             MailOutboxCreate {
                 to_address: at_limit(256),
-                ..create_request(now)
+                ..create_request()
             },
             MailOutboxField::RecipientAddress,
             MailOutboxFieldProblem::TooLong { max_bytes: 255 },
@@ -196,7 +193,7 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
         (
             MailOutboxCreate {
                 to_name: Some(at_limit(256)),
-                ..create_request(now)
+                ..create_request()
             },
             MailOutboxField::RecipientName,
             MailOutboxFieldProblem::TooLong { max_bytes: 255 },
@@ -220,15 +217,15 @@ async fn mail_outbox_store_reports_each_invalid_field_exactly() {
     for request in [
         MailOutboxCreate {
             to_address: at_limit(255),
-            ..create_request(now)
+            ..create_request()
         },
         MailOutboxCreate {
             to_name: Some(at_limit(255)),
-            ..create_request(now)
+            ..create_request()
         },
         MailOutboxCreate {
             to_name: Some(String::new()),
-            ..create_request(now)
+            ..create_request()
         },
     ] {
         enqueue(&store, request)
@@ -352,7 +349,7 @@ fn instant() -> DateTime<Utc> {
 async fn a_claim_returns_the_row_as_claimed_once() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = enqueue(&store, create_request(now))
+    let row = enqueue(store.at(now), create_request())
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -403,7 +400,7 @@ async fn a_claim_returns_the_row_as_claimed_once() {
 async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = enqueue(&store, create_request(now))
+    let row = enqueue(store.at(now), create_request())
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -443,7 +440,7 @@ async fn a_row_changed_since_listing_is_not_claimed_from_that_listing() {
 async fn a_processing_row_is_listed_again_at_its_claim_deadline() {
     let store = sqlite_store().await;
     let now = instant();
-    enqueue(&store, create_request(now))
+    enqueue(store.at(now), create_request())
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -510,7 +507,7 @@ fn a_claim_deadline_is_stored_precision_and_capped() {
 async fn a_taken_over_claim_cannot_mark_the_row() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = enqueue(&store, create_request(now))
+    let row = enqueue(store.at(now), create_request())
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -574,7 +571,7 @@ async fn a_taken_over_claim_cannot_mark_the_row() {
 async fn each_mark_writes_its_state_and_ends_the_claim() {
     let store = sqlite_store().await;
     let now = instant();
-    let row = enqueue(&store, create_request(now))
+    let row = enqueue(store.at(now), create_request())
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -632,7 +629,7 @@ async fn the_state_version_wraps_at_its_maximum() {
 
     let store = sqlite_store().await;
     let now = instant();
-    let row = enqueue(&store, create_request(now))
+    let row = enqueue(store.at(now), create_request())
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -658,7 +655,7 @@ async fn the_state_version_wraps_at_its_maximum() {
 async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
     let store = sqlite_store().await;
     let now = store.clock.now();
-    let row = enqueue(&store, create_request(now - ChronoDuration::seconds(5)))
+    let row = enqueue(store.at(now - ChronoDuration::seconds(5)), create_request())
         .await
         .expect("mail outbox row should insert")
         .created();
@@ -733,7 +730,7 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
 async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
     let store = sqlite_store().await;
     let now = store.clock.now();
-    let row = enqueue(&store, create_request(now - ChronoDuration::seconds(5)))
+    let row = enqueue(store.at(now - ChronoDuration::seconds(5)), create_request())
         .await
         .expect("mail outbox row should insert")
         .created();

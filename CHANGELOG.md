@@ -1374,6 +1374,53 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Audit and mail stores date their rows from their own clock (breaking,
+  #394)** — the stores read the clock set on `ForgeReady::with_clock` (D1,
+  #286), so products no longer read a clock to stamp audit or mail rows.
+  - `AuditLogCreate` loses `created_at`. `AuditLogStore::create_in` inserts
+    the row, then reads the store's clock under the row's lock and sets
+    `created_at` (`aster_forge_db::lock::Inserted::stamp`).
+    `AuditLogStore::create_many_in` dates each chunk with one reading taken
+    just before its insert. `AuditWriter::record` dates a record with the
+    store's clock when it accepts it, into the new `AuditRecord` (the request
+    and that time, readable, not constructible by products).
+    `AuditWriter::unconfirmed`, `AuditLogBatchError::unconfirmed` and
+    `AuditLogStore::create_many` (the replay) now take and return
+    `AuditRecord`s, so a replayed row keeps the time its event was recorded;
+    the recovery file keeps it too, and the new `aster_forge_audit::recovered`
+    reads it back for the operator's reconciliation (`version` 2,
+    `requires_database_reconciliation`, every key and time checked; typed
+    `AuditRecoveryError`). New errors: `AuditLogStoreError::Clock`,
+    `AuditLogStoreError::AfterInsert` and `AuditRecordError::Clock`;
+    `AuditLogField::CreatedAt` and `AuditLogFieldProblem::OutOfRange` are gone.
+    `AuditLogBatchError`'s `Display` counts "records unconfirmed" instead of
+    "requests unconfirmed".
+  - `create_in` (audit and mail) is an insert and then a stamp `UPDATE`: never
+    commit a transaction after a failed or cancelled `create_in`, since a create
+    stopped between the two leaves a row dated at the Unix epoch. An insert that
+    skipped the row on another unique key (a lagging identity sequence) and then
+    finds no row under its key is a retryable serialization failure (it was a
+    `UniqueConstraint` error on `PostgreSQL`); each attempt advances the
+    sequence, so retries succeed once it has passed the ids already taken.
+  - `MailOutboxCreate` loses `now` and `next_attempt_at`: `create_in` inserts
+    the row, then reads the store's clock under its lock and sets
+    `created_at`, `updated_at` and `next_attempt_at`, so a queued mail is due
+    at once. New error `MailOutboxStoreError::AfterInsert`;
+    `MailOutboxField::{NextAttemptAt, Now}` and
+    `MailOutboxFieldProblem::Timestamp` are gone.
+  - Legacy imports keep their rows' original times (they never went through
+    these create types); a retry under the same key still returns the stored
+    row with the first attempt's times.
+  - **Migration:** delete `created_at` from every `AuditLogCreate` and
+    `now` / `next_attempt_at` from every `MailOutboxCreate`, and drop the clock
+    the product threaded through to fill them. Connect the stores from a
+    `ForgeReady` carrying the product's clock (`with_clock`; `SystemClock`
+    otherwise). A replay passes `AuditWriter::unconfirmed()` to
+    `AuditLogStore::create_many` unchanged; code that read a record's fields
+    goes through `AuditRecord::request()` and `AuditRecord::created_at()`. An
+    operator reconciles a recovery file with
+    `store.create_many(aster_forge_audit::recovered(&path)?).await`.
+
 - **Redis TLS by default through cache, events and config (breaking, #386, RFC 0003 amendment
   2026-12-08)** — `aster_forge_cache`, `aster_forge_events` and `aster_forge_config` each have a
   new default feature, `redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]`. It takes effect
