@@ -188,6 +188,14 @@ pub fn validate_delete_target(
 /// its members. Both would destroy the source before it is transferred. §9.8.5 and §9.9.4 provide
 /// 403 for an operation that cannot be allowed.
 ///
+/// Equal paths are 403 too (§9.9.4). A backend that ignores case or Unicode form may also resolve a
+/// *different* destination path to the source itself. Pass `None` as the `destination_kind` then,
+/// and `false` as [`destination_existed`](crate::DavMutationRequest::destination_existed): apart
+/// from the source, nothing is mapped there. That lets a MOVE rename the resource with either
+/// `Overwrite` value, and answers 201, because the new URL becomes the resource's. 204 would say
+/// that the URL was already mapped, which §10.6 does not let `Overwrite: F` replace. A COPY is
+/// refused with 403 by [`DavMutationPort`](crate::DavMutationPort).
+///
 /// # Errors
 ///
 /// Returns [`DavMutationPlanError`] when source and destination relationships are invalid.

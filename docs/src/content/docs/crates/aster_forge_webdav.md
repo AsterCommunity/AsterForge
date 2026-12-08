@@ -577,7 +577,14 @@ queued work、failure、depth 和 completed mutation 计数。取消只在仍有
 
 backend 必须在第一次写入这棵树之前决定是否 `Declined`。缺少 lock token、destination 之下存在锁根（RFC 4918
 §7.6）、COPY 会覆盖已有 collection（RFC 3253 §1.7）、树对单个事务过大，或者 backend 不支持整树操作时，都应
-返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误，这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source 或就是 source 时同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。executor 只按文本比较路径，所以 backend 要在事务内按解析出的资源判断：不区分大小写或做 Unicode 归一化时，`/A/` 和 `/a/` 可能是同一个集合。总是返回 `Declined` 的 backend 也必须做这项检查。逐节点的每个 command 也带 `overwrite`。移动整棵树时，其中文件的
+返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误，这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source，或者 COPY 的 destination 就是 source 时，同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。executor 只按文本比较路径，所以 backend 要在事务内按解析出的资源判断：不区分大小写或做 Unicode 归一化时，`/A/` 和 `/a/` 可能是同一个集合。总是返回 `Declined` 的 backend 也必须做这项检查。
+
+唯一的例外是 MOVE 的 destination 用另一种写法（大小写或 Unicode 形式不同）指向 source 自己：这是原地改名，资源的 id、分享、版本和
+属性都保留。handler 把这样的 destination 当作未映射（`destination_kind: None`、`destination_existed: false`），所以
+`Overwrite: F` 也会成功，响应为 201。source 及其父集合的锁照常检查，不满足就返回错误，不能 `Declined`；锁根在被移动资源
+之内的锁会被删除，因为锁不随 MOVE 移动（§7.6）。路径文本相同仍是 403，COPY 到自己也是 403。
+
+逐节点的每个 command 也带 `overwrite`。移动整棵树时，其中文件的
 `Last-Modified` 也要更新，因为同一 URL 的值不能倒退（RFC 4918 §8.8）。`Depth: 0` COPY、DELETE 和不涉及
 collection 的文件操作不调用 `transfer_tree`。
 
@@ -605,7 +612,7 @@ impl DavMutationPort for ProductMutationPort {
         transfer: DavTreeTransfer<'_>,
     ) -> Result<DavTreeTransferOutcome, DavMutationStepError> {
         // This backend has no tree operation, but these two checks are still its job:
-        // 403 if the destination resolves to the source or contains it,
+        // 403 if the destination contains the source or is the source of a COPY (a MOVE renames it),
         // 412 if `overwrite` is unset and the destination exists.
         product_refuse_unsafe_transfer(transfer).await?;
         Ok(DavTreeTransferOutcome::Declined)

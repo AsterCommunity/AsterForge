@@ -42,7 +42,9 @@ pub enum DavMutationOperation {
 /// | `DeleteFile`, `DeleteCollection` | the resource; its parent |
 ///
 /// A transfer step whose destination resolves, in the transaction, to its own source or to a
-/// collection that contains it fails with 403 and writes nothing, however the two paths are spelled.
+/// collection that contains it fails with 403 and writes nothing, however the two paths are
+/// spelled. The one exception is `MoveFile` onto the file itself under another spelling. It renames
+/// the file in place, by the rules for such a MOVE in [`DavMutationPort::transfer_tree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DavMutationStepKind {
     /// Create or overwrite the destination file from the source file.
@@ -204,15 +206,28 @@ pub trait DavMutationPort: Send + Sync {
     /// The order matters. After its authorization checks (RFC 4918 §10.6), and before any reason to
     /// decline, the implementation returns an error:
     ///
-    /// - 403 if the destination contains the source or is the same resource. Replacing it would
-    ///   delete the source. The executor has compared the two paths as text, which misses a backend
+    /// - 403 if the destination contains the source, or if a COPY's destination is the source.
+    ///   Replacing it would delete the source. The executor has compared the two paths as text, which misses a backend
     ///   that resolves `/A/` and `/a/`, or two Unicode forms of a name, to one resource. So the
     ///   implementation decides this by the identities it resolved in the transaction. **This holds
     ///   for a backend that declines every transfer too**: the steps that follow see one member at
     ///   a time and cannot tell that they delete the source;
     /// - 412 if `overwrite` is unset and the destination exists.
     ///
-    /// Then it declines when:
+    /// A MOVE whose destination is the source itself under another spelling, such as `/a/` to `/A/`
+    /// where the backend ignores case, is a rename in place:
+    ///
+    /// - The resource keeps its identity, with everything attached to it. Nothing is deleted.
+    /// - The destination counts as unmapped (see [`plan_copy_move_request`](crate::plan_copy_move_request)), so `overwrite` does
+    ///   not matter and the result is `Committed { replaced: false }`, 201.
+    /// - The locks of the source and of its parent must be satisfied. The transfer is never
+    ///   declined, because the steps would see one collection on both sides. A lock that is not
+    ///   satisfied is an error.
+    /// - Locks rooted in the moved tree are deleted, as for any MOVE. They do not move with the
+    ///   resource (§7.6), and their root URL is no longer the resource's (§6.1). Locks on
+    ///   collections above it stay and still cover it.
+    ///
+    /// Otherwise it declines when:
     ///
     /// - the request does not satisfy a lock, or a member cannot be transferred for another reason.
     ///   RFC 4918 §9.8.3 and §9.9.2 then require a 207 that names the member, and recommend
