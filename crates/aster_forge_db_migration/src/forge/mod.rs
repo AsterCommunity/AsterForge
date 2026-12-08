@@ -51,7 +51,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use aster_forge_db::schema::{ForgeReady, ReverseDns, SchemaCheckError, TableSpec, verify};
+use aster_forge_db::schema::{ForgeReady, ReverseDns, TableSpec, verify};
 use aster_forge_db::{DriverError, DriverStage};
 use aster_forge_logging::Instrument as _;
 
