@@ -119,7 +119,7 @@ aster_forge_config = {
 
 默认不启用 Redis。单进程服务和测试可以使用 `InMemoryConfigNotifier`。
 
-- `generated-secrets`：首次启动时生成缺失的密钥并写回 `config.toml`（#145）。下例生成加密主密钥，所以还要启用 `aster_forge_crypto` 的 `master-key`：
+- `generated-secrets`：首次启动时用产品的模板创建 `config.toml`（#481），生成缺失的密钥并写回（#145），并让含密钥的文件只对服务用户可见（#479）。下例生成加密主密钥，所以还要启用 `aster_forge_crypto` 的 `master-key`：
 
 ```toml
 aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", features = ["generated-secrets"] }
@@ -140,6 +140,8 @@ let report = ensure_generated_secrets(
         key: "mfa_secret_key",
         generate: &generate_key,
     }],
+    // 产品默认配置的文本（含注释，不含上面的密钥），只在文件不存在时使用。
+    &default_config_template,
     |key| environment.sets(key),
 )?;
 // 从 report.content() 加载配置，再照常应用环境变量覆盖：
@@ -154,17 +156,20 @@ if !report.is_empty() {
 语义：
 
 - 环境变量覆盖时从不写回（也不生成）。是否覆盖由 `env_sets_key` 按 key 路径回答，规则与下文 `config-migrations` 相同（同一个 `environment::EnvironmentKeys`）。
-- 空字符串视为缺失，原地生成替换；已有 key、注释和格式保留：`toml_edit` 修改解析后的文档再整体序列化，常见写法保持原样，但不承诺逐字节一致（例如交错的点分 key 可能被重新归组）。文件不存在时创建只含生成值的文件。
+- 空字符串视为缺失，原地生成替换；已有 key、注释和格式保留：`toml_edit` 修改解析后的文档再整体序列化，常见写法保持原样，但不承诺逐字节一致（例如交错的点分 key 可能被重新归组）。
+- 文件不存在时用 `template` 创建：模板原文加上生成的密钥，走下面同一条写入路径，权限 `0600`（Unix）。所有密钥都由环境变量提供时也会创建，文件就是模板本身。路径上缺失的目录一并创建（默认权限，Unix 上 fsync 到父目录）。并发的首次启动只有一个创建文件（`created()` 为真），其余的用同一个文件、同一组密钥。已存在的文件（包括空文件）从不取模板里的任何内容；悬空符号链接算已存在，返回 `NotARegularFile`。
+- 模板不能给要生成的密钥赋值（可以不写或写空字符串），否则返回 `TemplateSetsSecret`；模板不是合法 TOML 返回 `InvalidTemplate`。两者都是产品的 bug，只在文件不存在时检查，出错时不创建任何文件或目录；产品应有一个首次启动的测试。
+- 已存在、且含有任一声明密钥（非空，即使被环境变量覆盖）的文件，如果组或其他用户可以访问（Unix），去掉组和其他用户的权限，属主的权限不变（`0644` → `0600`，`0440` → `0400`）。只通过读取内容的那个句柄修改，不再按路径打开。只改进程有效用户拥有的文件，root 也不改别人的文件；符号链接按它指向的文件算：自己拥有的会收紧，别人的不动。改不了（只读挂载、属主是别人、文件系统忽略 chmod）时报告里多一行 `warning:`（文件、权限、怎么处理），照常启动：Kubernetes ConfigMap/Secret 挂载常是 `0644` 或 `0440`，运维无法原地修改，应在挂载定义处（如 `defaultMode`）收紧。这是启动 fail-fast 的有意例外。结果在 `file_access()`。Windows 上不检查也不修改，文件继承目录 ACL，应限制目录。
 - 写入是原子且持久的，由同一个函数完成：同目录私有临时文件（Unix 上通过句柄显式设为 `0600`，不受 umask 影响）写入并 fsync，rename 覆盖，再 fsync 目录（**只在 Unix 上**；Windows 上 std 无法打开目录，只 fsync 文件本身）。旁路 `<file>.lock` 串行化并发启动，后来者在锁内重读并发现 key 已存在，因此并发启动恰好写一次、读到同一个 key。写入方持有锁直到目录 fsync 完成。
-- 没有缺失项的启动不取排他锁；但只要锁文件存在（有写入方运行过），它先取共享锁（被写入方占用时等待）、重读、再 fsync 目录（Unix），目录 fsync 成功时，不会用到另一个启动刚 rename 进来、尚未持久的 key，即使那个启动在 rename 与目录 fsync 之间崩溃。在排他锁内发现文件已完整时同样先 fsync 目录。读取方的这次目录 fsync 失败不会让启动失败，照常使用配置，原因写进报告（`unsynced_directory()`，`Display` 多一行），不记日志。这时没有上面的保证：如果另一个启动在 rename 后、目录 fsync 前崩溃，这次启动用的 key 可能在下一次崩溃后丢失（只读挂载上不可能有待持久的 rename，所以那里没有这个风险）。配置文件不存在且没有需要生成的项时，直接返回，不解析锁路径。
+- 没有缺失项的启动不取排他锁；但只要锁文件存在（有写入方运行过），它先取共享锁（被写入方占用时等待）、重读、再 fsync 目录（Unix），目录 fsync 成功时，不会用到另一个启动刚 rename 进来、尚未持久的 key，即使那个启动在 rename 与目录 fsync 之间崩溃。在排他锁内发现文件已完整时同样先 fsync 目录。读取方的这次目录 fsync 失败不会让启动失败，照常使用配置，原因写进报告（`unsynced_directory()`，`Display` 多一行），不记日志。这时没有上面的保证：如果另一个启动在 rename 后、目录 fsync 前崩溃，这次启动用的 key 可能在下一次崩溃后丢失（只读挂载上不可能有待持久的 rename，所以那里没有这个风险）。
 - 锁文件放在解析后的目标文件旁边（`canonicalize`），所以相对路径、绝对路径和符号链接等不同写法共用同一把锁。
 - 等锁期间如果文件已被别的启动或运维补全，直接使用补全后的文件，即使它已变成只读或符号链接；只读、链接等写入前提只在本次确实要写时检查。
-- 没有缺失项时只读文件：不创建锁文件，只读挂载（如 Kubernetes ConfigMap）、符号链接和不可写目录都能正常启动。
+- 没有缺失项时不改文件内容（权限见上）：不创建锁文件，只读挂载（如 Kubernetes ConfigMap）、符号链接和不可写目录都能正常启动。
 - Unix 上写入的文件和锁文件权限恰好为 `0600`，通过句柄显式设置，不受进程 umask 影响（原来是 `0644` 的文件写入后也变为 `0600`；过严的 umask 也不会让下次启动读不了文件）；Windows 上继承目录 ACL，应限制目录。
 - 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
 - 写入方 rename 成功后目录 fsync 失败时返回 `DirectorySync`（指明目录）：文件已替换，但新生成的 key 能否在崩溃后保留未知，因此不能使用，启动应失败（fail-fast）。重启时 key 已在文件中，按读取路径再次 fsync 目录。
-- 不记日志：`ensure_generated_secrets` 在加载配置之前、也就是日志初始化之前运行，日志事件会无处可去。`GeneratedSecretsReport` 是唯一的记录：`written()` 是生成的 key，`Display` 每个生成的 key 一行（`generated auth.mfa_secret_key and saved it in <file>`，只有 key 和文件，从不含值），目录 fsync 失败再加一行；什么都没发生时 `is_empty()` 为真、`Display` 为空。产品在初始化日志之前把它打到 stderr。
-- 错误类型是 `aster_forge_config::config_file::ConfigFileError`：上面的写入规则属于 `config_file` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
+- 不记日志：`ensure_generated_secrets` 在加载配置之前、也就是日志初始化之前运行，日志事件会无处可去。`GeneratedSecretsReport` 是唯一的记录：`created()` 表示文件由本次创建，`written()` 是生成的 key，`file_access()` 是权限处理结果；`Display` 创建文件一行，每个生成的 key 一行（`generated auth.mfa_secret_key and saved it in <file>`，只有 key 和文件，从不含值），收紧权限或收紧失败一行，目录 fsync 失败再加一行；什么都没发生时 `is_empty()` 为真、`Display` 为空。产品在初始化日志之前把它打到 stderr。
+- 错误类型是 `GeneratedSecretsError`：模板错误，以及 `File(ConfigFileError)`。上面的写入规则属于 `config_file` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
 
 - `config-migrations`：启动时把运维的 `config.toml` 迁移到改名、改形或删除后的 key，而不是拒绝启动、让每个实例手工改文件（#415）。产品按顺序声明迁移，在加载和校验配置之前、`ensure_generated_secrets` 之前调用 `migrate_config`（这样改名的密钥是被搬走，而不是重新生成）：
 
@@ -973,7 +978,7 @@ Forge 返回 `ConfigCoreError`。它遵守 #307 的错误约定：`Display` 是�
 - 跨字段校验，例如 CORS `*` 与 credentials 的组合。
 - `requires_restart` 热更新不覆盖进程内旧值。
 - Redis reload 如果启用，只触发 reload，不直接携带值。
-- `generated-secrets` 如果启用：环境变量覆盖不写回、并发启动只写一次、注释和格式保留、`0600`（含严格 umask）；存在缺失项需要写入时，只读文件、符号链接、FIFO 和（仅 Unix）硬链接被拒绝且文件不变；写入后目录 fsync 失败是错误；没有缺失项时，只读文件和符号链接照常启动。
+- `generated-secrets` 如果启用：环境变量覆盖不写回、并发启动只写一次、注释和格式保留、`0600`（含严格 umask）；存在缺失项需要写入时，只读文件、符号链接、FIFO 和（仅 Unix）硬链接被拒绝且文件不变；写入后目录 fsync 失败是错误；没有缺失项时，只读文件和符号链接照常启动；文件不存在时产品的真实模板能创建出可加载的配置，含所有密钥都来自环境变量的情况。
 - 单次通知、首次连接或重连后的临时读取失败，在没有新通知时也能恢复；受控时间覆盖退避增长/上限、状态清除、连续通知合并、namespace/origin 过滤、重连协调、取消等待和取消正在执行的回调。
 
 ## 参考项目

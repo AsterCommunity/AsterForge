@@ -3,11 +3,11 @@
 use super::*;
 
 #[test]
-fn a_missing_file_is_created_with_only_the_generated_secrets() {
+fn an_empty_template_creates_a_file_with_only_the_generated_secrets() {
     let dir = TestTempDir::new("generated-secrets-missing");
     let path = dir.join("config.toml");
     let generate = fixed("generated-value");
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env).unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
     let on_disk = std::fs::read_to_string(&path).unwrap();
     assert_eq!(on_disk, report.content());
@@ -33,6 +33,7 @@ fn existing_content_comments_and_keys_are_kept() {
             },
             mfa(&generate),
         ],
+        "",
         no_env,
     )
     .unwrap();
@@ -45,7 +46,7 @@ fn existing_content_comments_and_keys_are_kept() {
 
     // A second run finds everything present and does not touch the file.
     let before = std::fs::metadata(&path).unwrap().modified().unwrap();
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env).unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(
         std::fs::metadata(&path).unwrap().modified().unwrap(),
@@ -65,6 +66,7 @@ fn nested_tables_are_created_and_dotted_names_reported() {
             key: "master_key",
             generate: &generate,
         }],
+        "",
         no_env,
     )
     .unwrap();
@@ -90,7 +92,7 @@ fn the_report_is_the_operator_message_and_nothing_is_logged() {
     ];
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let report = logs
-        .capture(|| ensure_generated_secrets(&path, &secrets, |key| key == ENV))
+        .capture(|| ensure_generated_secrets(&path, &secrets, "", |key| key == ENV))
         .unwrap();
     // The overridden key is neither generated nor reported.
     assert_eq!(report.written(), ["auth.jwt_secret"]);
@@ -98,26 +100,26 @@ fn the_report_is_the_operator_message_and_nothing_is_logged() {
     assert_eq!(
         report.to_string(),
         format!(
-            "generated auth.jwt_secret and saved it in {}",
+            "created {0} with the default configuration\ngenerated auth.jwt_secret and saved it in {0}",
             path.display()
         )
     );
     assert!(!format!("{report}{report:?}").contains("do-not-print"));
 
     let both = logs
-        .capture(|| ensure_generated_secrets(&dir.join("both.toml"), &secrets, no_env))
+        .capture(|| ensure_generated_secrets(&dir.join("both.toml"), &secrets, "", no_env))
         .unwrap();
     let both_path = dir.join("both.toml");
     assert_eq!(
         both.to_string(),
         format!(
-            "generated auth.mfa_secret_key and saved it in {0}\ngenerated auth.jwt_secret and saved it in {0}",
+            "created {0} with the default configuration\ngenerated auth.mfa_secret_key and saved it in {0}\ngenerated auth.jwt_secret and saved it in {0}",
             both_path.display()
         )
     );
 
     let again = logs
-        .capture(|| ensure_generated_secrets(&path, &secrets, |key| key == ENV))
+        .capture(|| ensure_generated_secrets(&path, &secrets, "", |key| key == ENV))
         .unwrap();
     assert!(again.is_empty());
     assert_eq!(again.to_string(), "");
@@ -134,7 +136,7 @@ fn an_environment_override_is_never_written_back() {
         calls.fetch_add(1, Ordering::SeqCst);
         "generated".to_string()
     };
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], |key| key == ENV).unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], "", |key| key == ENV).unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -164,6 +166,7 @@ fn concurrent_starts_agree_on_one_key_and_never_corrupt_the_file() {
                 let report = ensure_with_pauses(
                     &path,
                     &[mfa(&generate)],
+                    "",
                     no_env,
                     &mut Pauses {
                         before_lock: Some(Box::new(|| arrival.arrive())),
@@ -212,9 +215,12 @@ fn invalid_toml_and_non_table_paths_are_typed_errors_without_values() {
     let path = dir.join("config.toml");
     let generate = fixed("generated");
     std::fs::write(&path, "secret = \"do-not-print\"\n[auth\n").unwrap();
-    let error = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap_err();
+    let error = ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env).unwrap_err();
     assert!(
-        matches!(&error, ConfigFileError::InvalidToml { span: Some(_), .. }),
+        matches!(
+            &error,
+            GeneratedSecretsError::File(ConfigFileError::InvalidToml { span: Some(_), .. })
+        ),
         "{error:?}"
     );
     assert!(
@@ -225,9 +231,9 @@ fn invalid_toml_and_non_table_paths_are_typed_errors_without_values() {
     assert!(!format!("{error:?}").contains("do-not-print"));
 
     std::fs::write(&path, "auth = \"not a table\"\n").unwrap();
-    let error = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap_err();
+    let error = ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env).unwrap_err();
     assert!(
-        matches!(&error, ConfigFileError::NotATable { name, .. } if name == "auth"),
+        matches!(&error, GeneratedSecretsError::File(ConfigFileError::NotATable { name, .. }) if name == "auth"),
         "{error:?}"
     );
     assert_eq!(
@@ -246,9 +252,12 @@ fn a_read_only_file_is_a_clear_error() {
     permissions.set_readonly(true);
     std::fs::set_permissions(&path, permissions).unwrap();
     let generate = fixed("generated");
-    let error = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap_err();
+    let error = ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env).unwrap_err();
     assert!(
-        matches!(error, ConfigFileError::ReadOnly { .. }),
+        matches!(
+            error,
+            GeneratedSecretsError::File(ConfigFileError::ReadOnly { .. })
+        ),
         "{error:?}"
     );
     assert!(error.to_string().contains("read-only"));
@@ -273,9 +282,12 @@ fn a_symlink_is_refused_instead_of_being_detached() {
     let symlink = dir.join("symlink.toml");
     std::os::unix::fs::symlink(&target, &symlink).unwrap();
     let generate = fixed("generated");
-    let error = ensure_generated_secrets(&symlink, &[mfa(&generate)], no_env).unwrap_err();
+    let error = ensure_generated_secrets(&symlink, &[mfa(&generate)], "", no_env).unwrap_err();
     assert!(
-        matches!(error, ConfigFileError::NotARegularFile { .. }),
+        matches!(
+            error,
+            GeneratedSecretsError::File(ConfigFileError::NotARegularFile { .. })
+        ),
         "{error:?}"
     );
     assert!(
@@ -297,9 +309,12 @@ fn a_hard_linked_file_is_refused_instead_of_being_detached() {
     std::fs::hard_link(&target, &hard_link).unwrap();
     let generate = fixed("generated");
     for path in [&hard_link, &target] {
-        let error = ensure_generated_secrets(path, &[mfa(&generate)], no_env).unwrap_err();
+        let error = ensure_generated_secrets(path, &[mfa(&generate)], "", no_env).unwrap_err();
         assert!(
-            matches!(error, ConfigFileError::NotARegularFile { .. }),
+            matches!(
+                error,
+                GeneratedSecretsError::File(ConfigFileError::NotARegularFile { .. })
+            ),
             "{error:?}"
         );
     }
@@ -321,7 +336,7 @@ fn a_hard_link_is_not_detected_on_windows() {
     let hard_link = dir.join("hardlink.toml");
     std::fs::hard_link(&target, &hard_link).unwrap();
     let generate = fixed("generated");
-    let report = ensure_generated_secrets(&hard_link, &[mfa(&generate)], no_env).unwrap();
+    let report = ensure_generated_secrets(&hard_link, &[mfa(&generate)], "", no_env).unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "[auth]\n");
 }
@@ -334,7 +349,9 @@ fn reports_and_specs_never_print_values() {
     let report = GeneratedSecretsReport {
         file: PathBuf::from("config.toml"),
         content: "mfa_secret_key = \"generated-secret-value\"".into(),
+        created: true,
         written: vec!["auth.mfa_secret_key".into()],
+        file_access: None,
         unsynced_directory: None,
     };
     assert!(!format!("{report:?}{report}").contains("generated-secret-value"));

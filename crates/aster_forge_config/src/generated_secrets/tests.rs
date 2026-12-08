@@ -140,7 +140,10 @@ fn join_reporting_the_first_failure<T>(threads: Vec<std::thread::JoinHandle<T>>)
     values
 }
 
+mod creation;
 mod failures;
+#[cfg(unix)]
+mod file_access;
 mod locking;
 mod reads;
 mod writes;

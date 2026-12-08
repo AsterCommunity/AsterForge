@@ -523,6 +523,7 @@ fn a_renamed_secret_is_moved_before_secrets_are_generated() {
             key: "master_key",
             generate: &|| "generated".to_owned(),
         }],
+        "",
         no_env,
     )
     .unwrap();
@@ -584,6 +585,15 @@ fn migrate_config_read_only_writes_nothing() {
         .unwrap();
     assert_eq!(unchanged.applied(), NONE);
     assert_eq!(unchanged.content(), current);
+}
+
+/// A missing file needs no migration: nothing is created, not even its directory.
+#[test]
+fn migrate_config_creates_nothing_for_a_missing_file() {
+    let directory = TestTempDir::new("config-migrations-missing");
+    let report = migrate(&directory.join("data").join("config.toml"), &[RENAME]).unwrap();
+    assert!(report.is_empty());
+    assert!(!directory.join("data").exists());
 }
 
 /// No file is `None`, for the product to decide; anything but a regular file and invalid TOML

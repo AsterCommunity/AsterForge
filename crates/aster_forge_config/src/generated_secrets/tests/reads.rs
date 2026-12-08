@@ -14,7 +14,7 @@ fn nothing_missing_needs_no_lock_and_no_write_access() {
     let mut permissions = std::fs::metadata(&complete).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&complete, permissions).unwrap();
-    let report = ensure_generated_secrets(&complete, &[mfa(&generate)], no_env).unwrap();
+    let report = ensure_generated_secrets(&complete, &[mfa(&generate)], "", no_env).unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(report.content(), "[auth]\nmfa_secret_key = \"present\"\n");
     assert!(!dir.join("complete.toml.lock").exists());
@@ -25,7 +25,8 @@ fn nothing_missing_needs_no_lock_and_no_write_access() {
         std::fs::write(&target, "[auth]\n").unwrap();
         let link = dir.join("linked.toml");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let report = ensure_generated_secrets(&link, &[mfa(&generate)], |key| key == ENV).unwrap();
+        let report =
+            ensure_generated_secrets(&link, &[mfa(&generate)], "", |key| key == ENV).unwrap();
         assert!(report.written().is_empty(), "the env override supplies it");
         assert!(!dir.join("linked.toml.lock").exists());
     }
@@ -54,11 +55,12 @@ fn a_non_table_on_the_path_is_reported_on_the_read_only_path_too() {
             key: "key",
             generate: &generate,
         }],
+        "",
         no_env,
     )
     .unwrap_err();
     assert!(
-        matches!(&error, ConfigFileError::NotATable { name, .. } if name == "auth.nested"),
+        matches!(&error, GeneratedSecretsError::File(ConfigFileError::NotATable { name, .. }) if name == "auth.nested"),
         "{error:?}"
     );
 }
@@ -69,11 +71,11 @@ fn inline_tables_are_read_and_extended() {
     let path = dir.join("config.toml");
     let generate = fixed("generated");
     std::fs::write(&path, "auth = { mfa_secret_key = \"present\" }\n").unwrap();
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env).unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
 
     std::fs::write(&path, "auth = { jwt_secret = \"kept\" }\n").unwrap();
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env).unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
     let document = std::fs::read_to_string(&path)
         .unwrap()
@@ -94,22 +96,6 @@ fn a_bare_file_name_syncs_the_current_directory() {
     assert_eq!(parent_dir(Path::new("/etc/config.toml")), Path::new("/etc"));
 }
 
-/// A missing file with nothing to generate (every secret overridden, or none
-/// requested) is not created and needs no lock or write access.
-#[test]
-fn a_missing_file_with_nothing_to_generate_stays_missing() {
-    let dir = TestTempDir::new("generated-secrets-missing-nothing");
-    let path = dir.join("config.toml");
-    let generate = fixed("generated");
-    for secrets in [vec![mfa(&generate)], Vec::new()] {
-        let report = ensure_generated_secrets(&path, &secrets, |key| key == ENV).unwrap();
-        assert_eq!(report.written(), [] as [&str; 0]);
-        assert_eq!(report.content(), "");
-        assert!(!path.exists());
-        assert!(!dir.join("config.toml.lock").exists());
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn a_fifo_is_refused_without_blocking() {
@@ -122,8 +108,10 @@ fn a_fifo_is_refused_without_blocking() {
     assert!(status.success());
     let generate = fixed("generated");
     assert!(matches!(
-        ensure_generated_secrets(&path, &[mfa(&generate)], no_env),
-        Err(ConfigFileError::NotARegularFile { .. })
+        ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env),
+        Err(GeneratedSecretsError::File(
+            ConfigFileError::NotARegularFile { .. }
+        ))
     ));
 }
 
@@ -139,13 +127,13 @@ fn an_empty_secret_is_generated_in_place() {
     )
     .unwrap();
     let generate = fixed("generated-value");
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env).unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         "# settings\n[auth]\n# the MFA key\nmfa_secret_key   =   \"generated-value\" # keep this note\nother = 1\n"
     );
-    let again = ensure_generated_secrets(&path, &[mfa(&fixed("other-value"))], no_env).unwrap();
+    let again = ensure_generated_secrets(&path, &[mfa(&fixed("other-value"))], "", no_env).unwrap();
     assert_eq!(again.written(), [] as [&str; 0]);
 }
 
@@ -171,6 +159,7 @@ fn an_override_skips_only_its_own_secret() {
             },
             mfa(&generate),
         ],
+        "",
         |key| key == ["auth", "jwt_secret"],
     )
     .unwrap();
@@ -194,7 +183,7 @@ fn a_world_readable_file_becomes_private_when_a_secret_is_written() {
     std::fs::write(&path, "[server]\nport = 1\n").unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     let generate = fixed("generated");
-    ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env).unwrap();
     assert_private(&path);
     assert_private(&dir.join("config.toml.lock"));
 }
@@ -215,7 +204,7 @@ fn an_unwritable_directory_is_an_error_when_a_secret_is_missing() {
     // holds for an ordinary user.
     let privileged = std::fs::write(config_dir.join("probe"), "").is_ok();
     let generate = fixed("generated");
-    let result = ensure_generated_secrets(&path, &[mfa(&generate)], no_env);
+    let result = ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env);
     std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     if privileged {
         return;
@@ -224,10 +213,10 @@ fn an_unwritable_directory_is_an_error_when_a_secret_is_missing() {
     assert!(
         matches!(
             &error,
-            ConfigFileError::Io {
+            GeneratedSecretsError::File(ConfigFileError::Io {
                 operation: "open lock",
                 ..
-            }
+            })
         ),
         "{error:?}"
     );
@@ -241,7 +230,7 @@ fn generated_values_are_escaped_toml_strings() {
     let dir = TestTempDir::new("generated-secrets-escaping");
     let path = dir.join("config.toml");
     let generate = fixed("quote\" backslash\\ hash# end");
-    ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    ensure_generated_secrets(&path, &[mfa(&generate)], "", no_env).unwrap();
     let document = std::fs::read_to_string(&path)
         .unwrap()
         .parse::<DocumentMut>()
@@ -268,7 +257,8 @@ fn an_override_in_any_spelling_config_rs_reads_skips_the_secret() {
         crate::environment::EnvironmentKeys::from_names("ASTER", ["aster__auth.mfa_secret_key"]);
 
     let report =
-        ensure_generated_secrets(&path, &[mfa(&generate)], |key| environment.sets(key)).unwrap();
+        ensure_generated_secrets(&path, &[mfa(&generate)], "", |key| environment.sets(key))
+            .unwrap();
 
     assert_eq!(report.written(), [] as [String; 0]);
     assert_eq!(calls.load(Ordering::SeqCst), 0);

@@ -2293,10 +2293,33 @@ cutover: stop old instances before the new one migrates. (#139)
     shape tests, `tests/platform/migrations.rs`; AsterYggdrasil's hand-written table checks in
     `tests/test_database_backends.rs`). On SQLite, open `expected` with a one-connection pool.
 
+- **`generated_secrets`: `config.toml` is created from a template and kept private (breaking,
+  #481, #479)** — `ensure_generated_secrets` takes the text of the product's default
+  configuration as its third argument, `template: &str`. When there is no file, it is created
+  from the template plus the generated secrets, through the existing write path (lock, private
+  temporary file, atomic rename, directory sync), also when the environment supplies every
+  secret. Missing directories on its path are created, and concurrent first starts all use one
+  file. An existing file, even an empty one, takes nothing from the template.
+  `GeneratedSecretsReport::created()` says that this call created the file. The template must
+  leave the generated secrets out, or empty.
+  - An existing file that holds one of the secrets and that its group or other users can access
+    loses those permissions on Unix (`0644` becomes `0600`, `0440` becomes `0400`). Only a file
+    the process's effective user owns is changed, also behind a symlink. When it cannot be
+    changed (a read-only mount, another owner), the report has one `warning:` line with the file,
+    its mode and what to do, and the start goes on. `GeneratedSecretsReport::file_access()`
+    returns either outcome. On Windows nothing is checked; restrict the directory.
+  - The error is `GeneratedSecretsError`: `File(ConfigFileError)`, `InvalidTemplate` and
+    `TemplateSetsSecret`.
+  - **Migration (AsterDrive, AsterYggdrasil):** pass the default file's text to
+    `ensure_generated_secrets` and delete `create_default_config`, AsterDrive's
+    `write_private_config`, the check for an existing file and the directory creation before it.
+    Take "default configuration created" from `report.created()`, and print the report
+    (AsterDrive does not yet), or the warning is lost. Deployments where another local user or a
+    group reads `config.toml` lose that access when the service user owns the file.
 - **`aster_forge_config`: one error for the `config.toml` write path (breaking, #415)** —
   `generated_secrets::GeneratedSecretsError` is replaced by `config_file::ConfigFileError`, with
   the same variants (`Io`, `InvalidToml`, `NotATable`, `NotARegularFile`, `ReadOnly`,
-  `DirectorySync`), which `ensure_generated_secrets` returns and `config_migrations` wraps. The
+  `DirectorySync`), which `generated_secrets` and `config_migrations` wrap. The
   `ReadOnly` and `DirectorySync` messages no longer mention generated secrets. The write path
   itself moved from `generated_secrets` to `config_file`, unchanged.
 - **Old-name aliases removed; pre-1.0 compatibility paths marked `TODO(1.0)` (breaking,

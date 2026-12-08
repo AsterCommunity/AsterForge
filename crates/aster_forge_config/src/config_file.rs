@@ -40,8 +40,8 @@
 //!   (`MetadataExt::number_of_links`) is unstable there and Forge does not call the Win32 API
 //!   through unsafe code. Writing through a hard-linked configuration on Windows replaces this
 //!   name only and leaves the other links holding the old content.
-//! - A reader's directory sync (before using a file another start wrote) only logs a warning when
-//!   it fails and the configuration is still used: on a read-only mount no rename can be pending,
+//! - A reader's directory sync (before using a file another start wrote) is only reported when
+//!   it fails, and the configuration is still used: on a read-only mount no rename can be pending,
 //!   and the file was made durable or refused by its writer.
 //! - When the lock file cannot be created (an unwritable directory) and the configuration itself
 //!   would also refuse the write (read-only, a link), the configuration's error is reported, not

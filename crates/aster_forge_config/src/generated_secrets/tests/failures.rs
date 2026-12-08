@@ -11,7 +11,7 @@ fn the_report_holds_the_file_value_not_the_override() {
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\nmfa_secret_key = \"file-value\"\n").unwrap();
     let generate = fixed("generated");
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], |key| key == ENV).unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], "", |key| key == ENV).unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(
         report.content(),
@@ -32,6 +32,7 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
     let error = ensure_with_pauses(
         &path,
         &[mfa(&generate)],
+        "",
         no_env,
         &mut Pauses {
             fail_directory_sync: true,
@@ -39,7 +40,8 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
         },
     )
     .unwrap_err();
-    let ConfigFileError::DirectorySync { directory, .. } = &error else {
+    let GeneratedSecretsError::File(ConfigFileError::DirectorySync { directory, .. }) = &error
+    else {
         panic!("{error:?}");
     };
     assert_eq!(directory, &dir.path().to_path_buf());
@@ -56,7 +58,7 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
             .unwrap()
             .contains("generated-value")
     );
-    let restart = ensure_generated_secrets(&path, &[mfa(&fixed("other"))], no_env).unwrap();
+    let restart = ensure_generated_secrets(&path, &[mfa(&fixed("other"))], "", no_env).unwrap();
     assert_eq!(restart.written(), [] as [&str; 0]);
     assert!(restart.content().contains("generated-value"));
 }
@@ -69,13 +71,14 @@ fn a_failed_directory_sync_before_reading_is_reported() {
     let dir = TestTempDir::new("generated-secrets-dir-sync-reader");
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\n").unwrap();
-    ensure_generated_secrets(&path, &[mfa(&fixed("written"))], no_env).unwrap();
+    ensure_generated_secrets(&path, &[mfa(&fixed("written"))], "", no_env).unwrap();
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let report = logs
         .capture(|| {
             ensure_with_pauses(
                 &path,
                 &[mfa(&fixed("must-not-generate"))],
+                "",
                 no_env,
                 &mut Pauses {
                     fail_directory_sync: true,
@@ -99,24 +102,10 @@ fn a_failed_directory_sync_before_reading_is_reported() {
 
     // The same read without a sync failure has nothing to report.
     let quiet =
-        ensure_generated_secrets(&path, &[mfa(&fixed("must-not-generate"))], no_env).unwrap();
+        ensure_generated_secrets(&path, &[mfa(&fixed("must-not-generate"))], "", no_env).unwrap();
     assert!(quiet.is_empty());
     assert_eq!(quiet.unsynced_directory(), None);
     assert_eq!(quiet.to_string(), "");
-}
-
-/// Review regression: an absent configuration with nothing to generate
-/// (every secret overridden) resolves no lock path, so a directory that does
-/// not exist is fine.
-#[test]
-fn an_absent_configuration_with_nothing_to_generate_resolves_no_lock() {
-    let dir = TestTempDir::new("generated-secrets-absent-dir");
-    let path = dir.join("missing-directory").join("config.toml");
-    let report =
-        ensure_generated_secrets(&path, &[mfa(&fixed("generated"))], |key| key == ENV).unwrap();
-    assert_eq!(report.written(), [] as [&str; 0]);
-    assert_eq!(report.content(), "");
-    assert!(!dir.join("missing-directory").exists());
 }
 
 /// Review regression: with a read-only configuration in a directory the
@@ -134,7 +123,7 @@ fn a_read_only_file_is_not_masked_by_an_unwritable_directory() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
     std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
     let privileged = std::fs::write(config_dir.join("probe"), "").is_ok();
-    let result = ensure_generated_secrets(&path, &[mfa(&fixed("generated"))], no_env);
+    let result = ensure_generated_secrets(&path, &[mfa(&fixed("generated"))], "", no_env);
     std::fs::set_permissions(&config_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     if privileged {
@@ -142,7 +131,10 @@ fn a_read_only_file_is_not_masked_by_an_unwritable_directory() {
     }
     let error = result.unwrap_err();
     assert!(
-        matches!(error, ConfigFileError::ReadOnly { .. }),
+        matches!(
+            error,
+            GeneratedSecretsError::File(ConfigFileError::ReadOnly { .. })
+        ),
         "{error:?}"
     );
 }
@@ -188,5 +180,5 @@ fn umask_child() {
     // be created 0400 (secrets) and the owner could not rewrite them.
     rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o277));
     let path = Path::new(&dir).join("config.toml");
-    ensure_generated_secrets(&path, &[mfa(&fixed("generated"))], no_env).unwrap();
+    ensure_generated_secrets(&path, &[mfa(&fixed("generated"))], "", no_env).unwrap();
 }
