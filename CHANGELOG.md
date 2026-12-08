@@ -1398,7 +1398,9 @@ cutover: stop old instances before the new one migrates. (#139)
   reads `ASTER__AUTH.MFA_SECRET_KEY` and any case of it, so those spellings slipped past the probe
   and the old key loaded silently. The new `config_migrations::EnvironmentKeys::from_process(prefix)`
   answers it as config-rs 0.15's `Environment::with_prefix(prefix).separator("__")` reads the
-  variables (pass `|key| keys.sets(key)`; a variable below a table sets the table).
+  variables and places the keys (pass `|key| keys.sets(key)`; a variable below a table or an
+  array subscript such as `ASTER__OLD[0]` sets `old`, and a key config-rs's path parser refuses
+  is one literal top-level key, as config-rs sets it).
   `ConfigMigrationError::Environment` gains `key` (the old key, dotted); `name` stays the canonical
   variable, for operators.
 - **Scheduled task completion and audit retention read the store's clock
