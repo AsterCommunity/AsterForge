@@ -470,6 +470,45 @@ fn multiple_prefer_fields_are_combined_without_preserving_unknown_tokens() {
     assert_eq!(escaped_quote.return_preference, None);
 }
 
+/// RFC 7240 §4.2: `return=minimal` and `return=representation` exclude each other, and a request
+/// with both gets neither, whichever comes first and whether they share a `Prefer` field.
+#[test]
+fn rfc7240_4_2_conflicting_return_values_give_no_return_preference() {
+    let snapshot = snapshot(
+        DavResourceState::File,
+        &[DavMethod::Options, DavMethod::Propfind, DavMethod::Put],
+        &[DavExtensionPackage::Prefer],
+    );
+    let mut two_fields = HeaderMap::new();
+    two_fields.append("Prefer", HeaderValue::from_static("return=representation"));
+    two_fields.append("Prefer", HeaderValue::from_static("return=minimal"));
+    for headers in [
+        prefer("return=minimal, return=representation"),
+        prefer("return=representation, return=minimal"),
+        two_fields,
+    ] {
+        for method in [DavMethod::Propfind, DavMethod::Put] {
+            let plan = plan_preferences(&snapshot, &headers, method, None);
+            assert_eq!(plan.return_preference, None, "{method:?} {headers:?}");
+            assert!(
+                plan.preference_applied_header(DavPreferenceSet::all())
+                    .is_none()
+            );
+        }
+    }
+    // One value, repeated, still counts.
+    assert_eq!(
+        plan_preferences(
+            &snapshot,
+            &prefer("return=minimal, return=minimal"),
+            DavMethod::Propfind,
+            None
+        )
+        .return_preference,
+        Some(DavReturnPreference::Minimal)
+    );
+}
+
 #[test]
 fn preference_applied_uses_every_fixed_canonical_combination() {
     for (return_preference, depth_no_root, applied, expected) in [

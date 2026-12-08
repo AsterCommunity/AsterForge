@@ -190,19 +190,102 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
             "no-store"
         );
     }
+}
 
-    let shallow = plan_copy_move_request(
-        DavCopyMoveMethod::Copy,
-        Depth::Zero,
-        DavResourceKind::Collection,
-        None,
-        "/docs",
-        "/archive",
-        DavOverwrite::Allowed,
-    )
-    .expect("shallow copy");
-    assert_eq!(shallow.depth, DavTreeDepth::Zero);
-    assert_eq!(shallow.destination_depth, DavTreeDepth::Zero);
+/// RFC 4918 §9.8.3 and §9.9.2: what the plan transfers, and how deep the destination's locks are
+/// checked, for every method, depth and kind of source and destination.
+#[test]
+fn rfc4918_9_8_3_copy_and_move_plan_their_depths() {
+    use DavCopyMoveMethod::{Copy, Move};
+    use DavResourceKind::{Collection, File};
+    use DavTreeDepth::{Infinity, Zero};
+    for (method, depth, source, destination, expected) in [
+        (
+            Copy,
+            Depth::Infinity,
+            Collection,
+            None,
+            (Infinity, Infinity),
+        ),
+        (
+            Copy,
+            Depth::Infinity,
+            Collection,
+            Some(Collection),
+            (Infinity, Infinity),
+        ),
+        (
+            Copy,
+            Depth::Infinity,
+            Collection,
+            Some(File),
+            (Infinity, Infinity),
+        ),
+        (Copy, Depth::Zero, Collection, None, (Zero, Zero)),
+        (Copy, Depth::Zero, Collection, Some(File), (Zero, Zero)),
+        (
+            Copy,
+            Depth::Zero,
+            Collection,
+            Some(Collection),
+            (Zero, Infinity),
+        ),
+        (Copy, Depth::Infinity, File, None, (Zero, Zero)),
+        (Copy, Depth::Zero, File, Some(File), (Zero, Zero)),
+        (
+            Copy,
+            Depth::Infinity,
+            File,
+            Some(Collection),
+            (Zero, Infinity),
+        ),
+        (
+            Move,
+            Depth::Infinity,
+            Collection,
+            None,
+            (Infinity, Infinity),
+        ),
+        (
+            Move,
+            Depth::Infinity,
+            Collection,
+            Some(File),
+            (Infinity, Infinity),
+        ),
+        (
+            Move,
+            Depth::Infinity,
+            Collection,
+            Some(Collection),
+            (Infinity, Infinity),
+        ),
+        (Move, Depth::Infinity, File, None, (Zero, Zero)),
+        (Move, Depth::Zero, File, Some(File), (Zero, Zero)),
+        (
+            Move,
+            Depth::Infinity,
+            File,
+            Some(Collection),
+            (Zero, Infinity),
+        ),
+    ] {
+        let plan = plan_copy_move_request(
+            method,
+            depth,
+            source,
+            destination,
+            "/docs",
+            "/archive",
+            DavOverwrite::Allowed,
+        )
+        .expect("valid plan");
+        assert_eq!(
+            (plan.depth, plan.destination_depth),
+            expected,
+            "{method:?} {depth:?} {source:?} onto {destination:?}"
+        );
+    }
 }
 
 #[test]

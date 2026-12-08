@@ -19,8 +19,8 @@ pub enum DavReturnPreference {
 pub struct DavPreferencePlan {
     /// The `return` value that was requested and applies to this method.
     ///
-    /// `minimal` and `representation` apply to different methods, so a request that asks for both
-    /// gets the one its method supports.
+    /// A request that asks for both values gets neither (RFC 7240 §4.2), in any order and across
+    /// `Prefer` fields.
     pub return_preference: Option<DavReturnPreference>,
     /// `depth-noroot` was requested and is applicable to this method and depth.
     pub depth_no_root: bool,
@@ -64,11 +64,15 @@ pub fn plan_preferences(
     }
 
     let requested = requested_preferences(headers);
-    let return_preference = if requested.contains(DavPreferenceSet::RETURN_MINIMAL)
-        && minimal_applies(snapshot, method)
-    {
+    let minimal = requested.contains(DavPreferenceSet::RETURN_MINIMAL);
+    let representation = requested.contains(DavPreferenceSet::RETURN_REPRESENTATION);
+    let return_preference = if minimal && representation {
+        // RFC 7240 §4.2: the two values exclude each other, and "a request containing both
+        // preferences can be treated as though neither were specified".
+        None
+    } else if minimal && minimal_applies(snapshot, method) {
         Some(DavReturnPreference::Minimal)
-    } else if requested.contains(DavPreferenceSet::RETURN_REPRESENTATION)
+    } else if representation
         && matches!(
             method,
             DavMethod::Put | DavMethod::Copy | DavMethod::Move | DavMethod::Patch | DavMethod::Post
