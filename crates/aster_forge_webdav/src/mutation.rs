@@ -7,13 +7,15 @@ use crate::{
     DavBackendErrorKind, DavDirectoryPageLimits, DavErrorCondition, DavMultiStatusError,
     DavMutationFailure, DavPath, DavResourceKind, DavResponse, DavTraversalLimits, DavXmlError,
     dav_error_element, delete_success_response, mutation_multistatus_response_with_limits,
-    mutation_success_response,
+    mutation_success_response, same_resource_path,
 };
 
 mod children;
 mod executor;
+mod tree;
 
 pub use executor::execute_recursive_mutation;
+pub use tree::{DavTreeTransfer, DavTreeTransferOutcome};
 
 /// Recursive mutation selected by the request method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +29,22 @@ pub enum DavMutationOperation {
 }
 
 /// Product mutation performed by one authoritative commit.
+///
+/// Each step checks the locks of its own targets in its transaction, with one
+/// [`blocking_lock`](crate::DavMutationCredentials::blocking_lock) call for each. None is `deep`,
+/// because members have their own steps:
+///
+/// | Step | Targets |
+/// |---|---|
+/// | `CopyFile` | an existing destination; the destination's parent |
+/// | `MoveFile` | the source; its parent; destination as for `CopyFile` |
+/// | `PrepareCollection` | destination as for `CopyFile`; for a MOVE also the source |
+/// | `DeleteFile`, `DeleteCollection` | the resource; its parent |
+///
+/// A transfer step whose destination resolves, in the transaction, to its own source or to a
+/// collection that contains it fails with 403 and writes nothing, however the two paths are
+/// spelled. The one exception is `MoveFile` onto the file itself under another spelling. It renames
+/// the file in place, by the rules for such a MOVE in [`DavMutationPort::transfer_tree`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DavMutationStepKind {
     /// Create or overwrite the destination file from the source file.
@@ -38,6 +56,12 @@ pub enum DavMutationStepKind {
     /// Remove one file resource.
     DeleteFile,
     /// Remove the collection itself after its children are gone.
+    ///
+    /// Only an empty collection is removed. A member that another request added meanwhile had no
+    /// step of its own, so nobody checked its locks or meant to delete it. The step then fails with
+    /// 409 and removes nothing, and the ancestors stay too (RFC 4918 §9.6.1). The backend decides
+    /// "empty" in the transaction, by the identity the path resolves to and under the lock that
+    /// creating a member takes. Dead properties and locks of the collection are not members.
     DeleteCollection,
 }
 
@@ -66,6 +90,9 @@ pub struct DavMutationCommand {
     pub source: DavPath,
     /// Destination path for transfer steps; `None` for deletions.
     pub destination: Option<DavPath>,
+    /// Whether a transfer step may replace an existing destination. When `false` and the
+    /// destination exists in the transaction, the step fails with 412 (RFC 4918 §9.8.4).
+    pub overwrite: bool,
 }
 
 impl DavMutationCommand {
@@ -79,12 +106,16 @@ impl DavMutationCommand {
 /// Typed failure returned by the authoritative product mutation port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DavMutationStepError {
-    /// A rooted lock covers the resource and its token was not submitted.
+    /// The request does not satisfy a lock that protects the resource.
     Locked {
         /// Path the failure status is reported against.
         affected_path: DavPath,
-        /// Lock root that must appear in the submitted-token error condition.
+        /// Root of that lock.
         lock_root: DavPath,
+        /// Whether the request submitted the lock's token, as in
+        /// [`DavBlockingLock::token_submitted`](crate::DavBlockingLock::token_submitted). The
+        /// response then does not ask for it again.
+        token_submitted: bool,
     },
     /// The commit failed with a concrete resource status.
     Status {
@@ -98,10 +129,11 @@ pub enum DavMutationStepError {
 impl DavMutationStepError {
     /// Creates a lock failure referencing the blocking lock root.
     #[must_use]
-    pub fn locked(affected_path: DavPath, lock_root: DavPath) -> Self {
+    pub fn locked(affected_path: DavPath, lock_root: DavPath, token_submitted: bool) -> Self {
         Self::Locked {
             affected_path,
             lock_root,
+            token_submitted,
         }
     }
 
@@ -144,7 +176,11 @@ impl DavMutationStepError {
             Self::Locked {
                 affected_path,
                 lock_root,
+                token_submitted: false,
             } => DavMutationFailure::locked(affected_path, lock_root),
+            Self::Locked { affected_path, .. } => {
+                DavMutationFailure::status(affected_path, StatusCode::LOCKED.as_u16())
+            }
             Self::Status {
                 affected_path,
                 status,
@@ -153,11 +189,70 @@ impl DavMutationStepError {
     }
 }
 
-/// Product port for a single atomic mutation step.
+/// Product port for atomic mutations: one whole tree, or one step of it.
 ///
 /// Forge deliberately does not expose a transaction type. The implementation owns its writer
 /// transaction and returns only after commit succeeds.
 pub trait DavMutationPort: Send + Sync {
+    /// Transfers a whole tree in one commit, or declines without having written anything.
+    ///
+    /// The executor calls this at most once, before any [`Self::execute`]. Only
+    /// [`DavTreeTransferOutcome::Declined`] continues node by node.
+    ///
+    /// **An implementation decides before its first write to the tree.** It locks and checks
+    /// everything the transfer needs, then either declines, rolling back, or performs the
+    /// transfer.
+    ///
+    /// The order matters. After its authorization checks (RFC 4918 §10.6), and before any reason to
+    /// decline, the implementation returns an error:
+    ///
+    /// - 403 if the destination contains the source, or if a COPY's destination is the source.
+    ///   Replacing it would delete the source. The executor has compared the two paths as text,
+    ///   which misses a backend that resolves `/A/` and `/a/`, or two Unicode forms of a name, to
+    ///   one resource. So the implementation decides this by the identities it resolved in the
+    ///   transaction. **This holds for a backend that declines every transfer too**: the steps that
+    ///   follow see one member at a time and cannot tell that they delete the source;
+    /// - 412 if `overwrite` is unset and the destination exists.
+    ///
+    /// A MOVE whose destination is the source itself under another spelling, such as `/a/` to `/A/`
+    /// where the backend ignores case, is a rename in place:
+    ///
+    /// - The resource keeps its identity, with everything attached to it. Nothing is deleted.
+    /// - The destination counts as unmapped, as
+    ///   [`plan_copy_move_request`](crate::plan_copy_move_request) describes. `overwrite` does not
+    ///   matter, and the result is `Committed { replaced: false }`, 201.
+    /// - The locks of the source and of its parent must be satisfied. The transfer is never
+    ///   declined, because the steps would see one collection on both sides. A lock that is not
+    ///   satisfied is an error.
+    /// - Locks rooted in the moved tree are deleted, as for any MOVE. They do not move with the
+    ///   resource (§7.6), and their root URL is no longer the resource's (§6.1). Locks on
+    ///   collections above it stay and still cover it.
+    ///
+    /// Otherwise it declines when:
+    ///
+    /// - the request does not satisfy a lock, or a member cannot be transferred for another reason.
+    ///   RFC 4918 §9.8.3 and §9.9.2 then require a 207 that names the member, and recommend
+    ///   finishing the rest, which is what per-node execution does;
+    /// - a lock is rooted below an existing destination. §7.6 keeps such a lock for the resource
+    ///   that arrives at its URL;
+    /// - a COPY would overwrite a collection, because RFC 3253 §1.7 updates existing resources
+    ///   instead of deleting them;
+    /// - the tree is too large for one transaction, or the backend has no tree operation.
+    ///
+    /// A committed MOVE follows the same rules as the steps it replaces. It deletes the replaced
+    /// destination (§9.9.3) and the locks rooted in the source tree (§7.6), keeps locks rooted at
+    /// the destination, and carries dead properties along (§9.9.1). `Last-Modified` at a
+    /// destination URL never goes back (§8.8), so the files of a moved tree need a new one.
+    ///
+    /// # Errors
+    ///
+    /// An error is final: no step runs after it. A commit whose outcome is unknown is an error,
+    /// never `Declined`, because per-node execution could then apply the transfer twice.
+    fn transfer_tree(
+        &self,
+        transfer: DavTreeTransfer<'_>,
+    ) -> impl Future<Output = Result<DavTreeTransferOutcome, DavMutationStepError>> + Send;
+
     /// Executes one authoritative mutation step as a single commit.
     ///
     /// # Errors
@@ -215,6 +310,10 @@ pub struct DavMutationRequest {
     pub destination_kind: Option<DavResourceKind>,
     /// Whether the destination resource already exists before execution.
     pub destination_existed: bool,
+    /// Whether the request may replace an existing destination (RFC 4918 §10.6). The planner has
+    /// already rejected a destination it saw. Tree transfers and steps check again when they write,
+    /// and without `overwrite` no member of the destination is deleted.
+    pub overwrite: bool,
     /// Whether collection children are recursed; `false` performs shallow transfers.
     pub recurse_collections: bool,
 }
@@ -237,7 +336,7 @@ pub struct DavMutationOutcome {
     pub operation: DavMutationOperation,
     /// Path the top-level status is reported against.
     pub request_target: DavPath,
-    /// Whether the destination existed before execution.
+    /// Whether the destination existed before execution, as a committed tree transfer saw it.
     pub destination_existed: bool,
     /// Per-resource failures recorded while eligible siblings continued.
     pub failures: Vec<DavMutationFailure>,
@@ -337,7 +436,10 @@ pub fn mutation_outcome_response(
     let request_failure = !partial_execution
         && outcome.stop.is_none()
         && outcome.failures.len() == 1
-        && outcome.failures[0].path() == &outcome.request_target;
+        && same_resource_path(
+            outcome.failures[0].path().as_str(),
+            outcome.request_target.as_str(),
+        );
     if request_failure {
         return direct_failure_response(prefix, &outcome.failures[0]);
     }

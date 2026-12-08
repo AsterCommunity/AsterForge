@@ -69,6 +69,12 @@ fn error_documents_cover_every_owned_condition_and_escape_hrefs() {
             "lock-token-submitted",
         ),
         (
+            DavErrorCondition::NoConflictingLock {
+                href: "/webdav/a?x=1&y=<2>".to_owned(),
+            },
+            "no-conflicting-lock",
+        ),
+        (
             DavErrorCondition::LockTokenMatchesRequestUri,
             "lock-token-matches-request-uri",
         ),
@@ -81,7 +87,11 @@ fn error_documents_cover_every_owned_condition_and_escape_hrefs() {
         let output = xml(&dav_error_element(&condition));
         assert!(output.contains(expected), "{output}");
         assert!(output.contains("xmlns:D=\"DAV:\""), "{output}");
-        if matches!(condition, DavErrorCondition::LockTokenSubmitted { .. }) {
+        if matches!(
+            condition,
+            DavErrorCondition::LockTokenSubmitted { .. }
+                | DavErrorCondition::NoConflictingLock { .. }
+        ) {
             assert!(output.contains("&amp;"), "{output}");
             assert!(output.contains("&lt;2&gt;"), "{output}");
         }

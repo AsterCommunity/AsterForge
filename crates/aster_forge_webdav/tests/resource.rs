@@ -66,6 +66,11 @@ fn partial_failures_compose_locked_dav_error_and_plain_status_items() {
                 DavPath::new("/missing.txt").expect("path"),
                 StatusCode::NOT_FOUND.as_u16(),
             ),
+            // Without a lock root there is no token to ask for.
+            DavMutationFailure::status(
+                DavPath::new("/unusable.txt").expect("path"),
+                StatusCode::LOCKED.as_u16(),
+            ),
         ],
     )
     .expect("multistatus response");
@@ -75,9 +80,51 @@ fn partial_failures_compose_locked_dav_error_and_plain_status_items() {
         panic!("multistatus should have an XML body");
     };
     let xml = String::from_utf8(body.to_vec()).expect("UTF-8 XML");
-    assert!(xml.contains("lock-token-submitted"), "{xml}");
+    assert_eq!(xml.matches("<D:lock-token-submitted>").count(), 1, "{xml}");
     assert!(xml.contains("/webdav/parent/"), "{xml}");
     assert!(xml.contains("HTTP/1.1 404 Not Found"), "{xml}");
+}
+
+/// RFC 4918 §9.8.4 and §9.9.3: replacing a destination that contains the source would delete the
+/// source first, so it is 403 for every kind, depth and `Overwrite`.
+#[test]
+fn rfc4918_9_9_3_planner_refuses_a_destination_containing_the_source() {
+    for method in [DavCopyMoveMethod::Copy, DavCopyMoveMethod::Move] {
+        for (source_kind, depth) in [
+            (DavResourceKind::File, Depth::Infinity),
+            (DavResourceKind::Collection, Depth::Infinity),
+            (DavResourceKind::Collection, Depth::Zero),
+        ] {
+            for overwrite in [false, true] {
+                for destination in ["/a", "/a/", "/a/b/", "/"] {
+                    assert_eq!(
+                        plan_copy_move_request(
+                            method,
+                            depth,
+                            source_kind,
+                            Some(DavResourceKind::Collection),
+                            "/a/b/x",
+                            destination,
+                            overwrite,
+                        ),
+                        Err(DavMutationPlanError::Forbidden),
+                        "{method:?} to {destination}"
+                    );
+                }
+            }
+        }
+        // A sibling whose name starts like an ancestor's contains nothing.
+        plan_copy_move_request(
+            method,
+            Depth::Infinity,
+            DavResourceKind::File,
+            Some(DavResourceKind::Collection),
+            "/ab/x",
+            "/a",
+            true,
+        )
+        .expect("an unrelated destination");
+    }
 }
 
 #[test]
