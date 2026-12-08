@@ -85,7 +85,10 @@ impl Default for XmlSafetyPolicy {
 pub struct ParseOptions {
     /// Finite resource and declaration limits applied while scanning.
     pub safety: XmlSafetyPolicy,
-    /// Drops whitespace-only text nodes and trims retained text nodes.
+    /// Drops text that is XML white space only and trims the rest, once per run of character
+    /// data: text and the entity and character references in it form one run, so the white space
+    /// around a reference, as in `Tom &amp; Jerry`, is kept. CDATA sections are trimmed on their
+    /// own. Use it only where white space is formatting; character data keeps it.
     pub trim_whitespace: bool,
 }
 

@@ -11,7 +11,8 @@ use quick_xml::events::{BytesStart, Event};
 use crate::syntax::{
     check_declaration_is_first, check_namespace_binding, check_text_outside_root,
     check_unique_expanded_names, configure_reader, content_outside_root, invalid_name,
-    map_quick_xml_error_at, qualified_name_parts, split_qualified_name, unbound_prefix,
+    map_quick_xml_error_at, qualified_name_parts, split_qualified_name, trim_xml_whitespace,
+    unbound_prefix,
 };
 use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
@@ -34,6 +35,9 @@ pub(super) struct DocumentBuilder<'a> {
     element_count: usize,
     text_bytes: usize,
     event_count: usize,
+    /// Character data read since the last markup. Text and references are separate parser
+    /// events, but one run of character data is one text node.
+    pending_text: Option<Cow<'a, str>>,
 }
 
 impl<'a> DocumentBuilder<'a> {
@@ -52,6 +56,7 @@ impl<'a> DocumentBuilder<'a> {
             element_count: 0,
             text_bytes: 0,
             event_count: 0,
+            pending_text: None,
         }
     }
 
@@ -75,6 +80,9 @@ impl<'a> DocumentBuilder<'a> {
             if !matches!(event, Event::Eof) {
                 self.count_event()?;
             }
+            if !matches!(event, Event::Text(_) | Event::GeneralRef(_)) {
+                self.flush_text()?;
+            }
             match event {
                 Event::Start(start) => {
                     self.start_element(&reader, &start, event_start, event_end)?;
@@ -90,12 +98,12 @@ impl<'a> DocumentBuilder<'a> {
                     }
                     let value = unescape(raw)
                         .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-                    self.text_node(value, false)?;
+                    self.push_text(value)?;
                 }
                 Event::CData(_) | Event::GeneralRef(_) if self.open.is_empty() => {
                     return Err(content_outside_root());
                 }
-                Event::CData(text) => self.text_node(Cow::Borrowed(text.as_ref()), true)?,
+                Event::CData(text) => self.cdata_node(Cow::Borrowed(text.as_ref()))?,
                 Event::Comment(comment) => {
                     let value = self.source_value(comment.as_ref())?;
                     self.push_content(NodeKind::Comment(value))?;
@@ -129,7 +137,7 @@ impl<'a> DocumentBuilder<'a> {
                             .to_owned(),
                         )
                     };
-                    self.text_node(value, false)?;
+                    self.push_text(value)?;
                 }
                 Event::Decl(_) => check_declaration_is_first(self.event_count == 1)?,
                 Event::DocType(_) => {
@@ -376,18 +384,46 @@ impl<'a> DocumentBuilder<'a> {
         Ok(())
     }
 
-    fn text_node(&mut self, value: Cow<'_, str>, cdata: bool) -> Result<(), XmlError> {
+    /// Adds one piece of character data to the current run.
+    fn push_text(&mut self, value: Cow<'a, str>) -> Result<(), XmlError> {
+        self.count_text(value.len())?;
+        match &mut self.pending_text {
+            Some(pending) => pending.to_mut().push_str(&value),
+            None => self.pending_text = Some(value),
+        }
+        Ok(())
+    }
+
+    /// Ends the current run of character data: it becomes one text node, trimmed once if
+    /// [`ParseOptions::trim_whitespace`] is set.
+    fn flush_text(&mut self) -> Result<(), XmlError> {
+        let Some(value) = self.pending_text.take() else {
+            return Ok(());
+        };
+        self.content_node(value, false)
+    }
+
+    fn cdata_node(&mut self, value: Cow<'_, str>) -> Result<(), XmlError> {
+        self.count_text(value.len())?;
+        self.content_node(value, true)
+    }
+
+    fn count_text(&mut self, length: usize) -> Result<(), XmlError> {
         self.text_bytes = self
             .text_bytes
-            .checked_add(value.len())
+            .checked_add(length)
             .ok_or(XmlSafetyError::TextTooLarge)?;
         if self.text_bytes > self.options.safety.max_text_bytes {
             return Err(XmlSafetyError::TextTooLarge.into());
         }
+        Ok(())
+    }
+
+    fn content_node(&mut self, value: Cow<'_, str>, cdata: bool) -> Result<(), XmlError> {
         let value = if self.options.trim_whitespace {
             match value {
-                Cow::Borrowed(value) => Cow::Borrowed(value.trim()),
-                Cow::Owned(value) => Cow::Owned(value.trim().to_owned()),
+                Cow::Borrowed(value) => Cow::Borrowed(trim_xml_whitespace(value)),
+                Cow::Owned(value) => Cow::Owned(trim_xml_whitespace(&value).to_owned()),
             }
         } else {
             value

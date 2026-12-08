@@ -29,6 +29,24 @@ pub(crate) fn split_qualified_name(name: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// Returns whether `value` consists of XML white space only, which is what XML 1.0 §2.3 calls
+/// `S`: space, tab, carriage return and line feed. An empty `value` is white space too.
+///
+/// Other Unicode white space, such as U+00A0, is character data.
+#[must_use]
+pub fn is_xml_whitespace(value: &str) -> bool {
+    value.bytes().all(is_xml_whitespace_byte)
+}
+
+/// Removes leading and trailing XML white space (`S`, XML 1.0 §2.3).
+pub(crate) fn trim_xml_whitespace(value: &str) -> &str {
+    value.trim_matches(|character: char| u8::try_from(character).is_ok_and(is_xml_whitespace_byte))
+}
+
+const fn is_xml_whitespace_byte(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
 /// Returns whether `name` is one XML Namespaces `NCName` local name.
 ///
 /// This validates the XML 1.0 name character ranges while excluding `:`, which separates a
