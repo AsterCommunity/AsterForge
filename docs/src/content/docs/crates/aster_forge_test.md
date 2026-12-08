@@ -195,13 +195,13 @@ docker ps -a --filter name=aster-test- \
 `state` 模块在 Unix 的 `std::env::temp_dir()/aster-testcontainers-{euid}-{suite}/` 下维护 per-service 的状态文件，其中 `euid` 为有效用户 ID；非 Unix 平台仍使用 `std::env::temp_dir()/aster-testcontainers-{suite}/`：
 
 - `ContainerStateLock`：fs2 独占文件锁，保护 read-modify-write 周期。
-- `SharedContainerState`：登记存活测试进程 PID 和它们创建的资源名（如 per-test 数据库）。
+- `SharedContainerState`：登记存活测试进程 PID 和它们创建的资源（`TestResource::Database` / `TestResource::User`，即 per-test 数据库与登录用户）。状态文件里数据库仍以裸名称写在 `resources_by_pid`，用户写在新字段 `users_by_pid`：旧格式文件按数据库读取；同一 suite 的其他 checkout 若还在用旧版 `aster_forge_test`，它照常读取数据库并忽略用户字段（它重写文件时会丢掉用户登记，该用户留在容器里，与之前的行为相同）。
 - `SharedContainerEndpoint`：保存 reusable container 最近一次通过探针的 image/container identity 与 host port；新测试进程先直接探测该 endpoint，失效时才重新走 Docker attach/start。
 - `ContainerLease`：Drop 时 prune 已退出进程的条目。测试进程异常退出时，下一次运行的 `start()` 也会 prune，孤儿资源最终会被回收。
 - nextest 子进程按 `NEXTEST_RUN_ID` 登记 execution ownership。PostgreSQL 在同一 run 内滚动回收已退出进程的隔离库，保留仍存活进程和 suite-scoped template；MySQL 继续延迟保留同一 run 的资源，避免建 schema 时持续 drop 前序 schema，并在下一次 run 统一回收。
 - `SuiteFixtureLock` / `SuiteFixtureState`：用于跨 nextest 进程复用产品拥有的迁移 template 或 schema snapshot。它保存 fixture/backend identity、container identity、migration/schema fingerprint、resource 和 producer version，并以临时文件 + rename 发布完整状态；产品在持锁期间验证或重建 fixture。
 - fixture lock/state 文件与容器状态一样包含 checkout instance hash；并行 worktree 不会争抢或覆盖彼此的 template metadata。
-- PostgreSQL / MySQL 孤儿库在删除前会转记到当前测试进程；即使回收过程再次中断，下一次运行仍能继续清理。产品完成整批 MySQL 清理后调用 `forget_resources()` 一次性解除登记。
+- PostgreSQL / MySQL 孤儿库和孤儿用户在删除前会转记到当前测试进程；即使回收过程再次中断，下一次运行仍能继续清理。用户用 `DROP USER IF EXISTS`（MySQL，连带撤销授权）或 `DROP ROLE IF EXISTS`（PostgreSQL，先删库再删角色）回收。产品完成整批 MySQL 清理后调用 `forget_resources()` 一次性解除登记。
 - 共享容器的 `start()` 只在真实服务探针通过后返回：PostgreSQL/MySQL 使用数据库连接，Redis 在复用已停止容器时有界等待 Docker 发布 host port，随后完成认证并执行 `PING`，Mailpit 同时检查 SMTP 与 HTTP API；不把镜像日志文案或仅建立 TCP 连接当作 readiness 契约。
 
 边界说明：
@@ -210,7 +210,8 @@ docker ps -a --filter name=aster-test- \
 - 非 Unix 平台没有 `kill -0`，保守地假设进程存活，即孤儿资源不会被清理（功能正确，只是清理变懒）。
 - `PostgresTestContainer::create_database()` / `create_database_from_template()` 返回 `PostgresTestDatabase`，统一负责安全建库、连接重试、孤儿库清理和显式销毁。产品侧只负责数据库名称、模板内容、migration 与 seed 数据。
 - `remember_shared_resource()` / `forget_shared_resource()` 用于登记或移除 suite-scoped 的产品 fixture。它们不会随 producer PID 退出而进入 stale cleanup；产品必须以 fingerprint 驱动的协议显式清理 superseded resource。
-- `MysqlTestContainer::create_database()` 返回 `MysqlTestDatabase`，与 PostgreSQL 一样负责安全建库、登记、孤儿库清理和显式销毁；连接 URL 使用 root 账号，涉及产品用户授权时仍由产品测试 harness 负责，避免 Forge 猜测产品账号模型。
+- `MysqlTestContainer::create_database()` 返回 `MysqlTestDatabase`，与 PostgreSQL 一样负责安全建库、登记、孤儿库清理和显式销毁；连接 URL 使用 root 账号。
+- `MysqlTestContainer::create_user(name, password)` 返回 `MysqlTestUser`（`'name'@'%'`，无权限；`grant_all_on(&database)` 授予一个测试库全部权限，`cleanup()` 连同授权删除）；`PostgresTestContainer::create_user(name, password)` 返回 `PostgresTestUser`（LOGIN 角色，`cleanup()` 删除）。名称在建用户前登记到当前进程，测试 panic 时由下一次 `start()` 回收；不要按前缀批量删除用户，那会删掉同一容器上其他进程正在使用的用户。产品自己的账号模型（固定产品用户与授权）仍由产品测试 harness 负责，可用 `remember_resource(&TestResource::User(..))` 登记。
 - `SmtpTestContainer` 封装 Mailpit 的 SMTP/API 端口和消息 API。`start()` 会同时等待 SMTP 和 HTTP API ready，返回后可以直接调用 `clear_messages()` / `message_count()`；产品测试只负责邮件业务配置与投递断言，不重复拼 Mailpit URL、启动重试或解析其 JSON。
 
 ## 真实子进程

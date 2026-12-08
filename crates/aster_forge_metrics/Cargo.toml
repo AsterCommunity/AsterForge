@@ -117,6 +117,10 @@ hashbrown.workspace = true
 aster_forge_alloc = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
 aster_forge_cache = { workspace = true, optional = true }
+# Only `db` (src/db.rs) uses it. A command line that names one of its features (`--features
+# aster_forge_db/database-container-tests`, as a run over several crates does) enables the
+# optional dependency without `db`, and stable cargo's `unused dependency` lint is right to warn
+# there; `db`, the RFC 0002 test sets and `--all-features` use it and do not warn.
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true, optional = true }
 # `ReverseDns` deserializes in `MetricsIdentity`.
