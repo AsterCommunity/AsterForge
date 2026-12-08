@@ -62,6 +62,10 @@ fn every_variant_has_its_documented_kind() {
         ),
         (ForgeMigrationsError::History(driver()), Failed),
         (
+            ForgeMigrationsError::UnrecordedAfterRun(ForgeMigrationsPending::default()),
+            Failed,
+        ),
+        (
             ForgeMigrationsError::Lock(MigrationLockError::UnsupportedBackend {
                 backend: DbBackend::Sqlite,
             }),

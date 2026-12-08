@@ -201,9 +201,11 @@ let ready = run_product_migrations::<Migrator>(
 
 | 分类 | 变体 | 含义 | 产品怎么处理 |
 | --- | --- | --- | --- |
-| `RefusedHistory` | `UnknownHistory`、`Pending`、`BelowUpgradeFloor`、`UnanchoredProductHistory`、`UnknownProductHistory`、`ProductHistoryGap` | 数据库的历史不是这次调用能迁移或使用的；什么都没改 | 把 `Display` 给运维（它写明下一步做什么），校验类错误 |
-| `Misconfigured` | `Assembly`、`UnknownUpgradeFloor`、`SqliteWriterPool` | 产品自己的声明或设置错了；在碰数据库之前拒绝 | 产品 bug：`operator_detail()` 进启动日志 |
-| `Failed` | `History`、`Lock`、`ForgeEntries`、`ProductMigrations`、`Schema`、`ProductHistory`、`SqliteForeignKeys`、`SqliteForeignKeyState`、`ForeignKeyViolations` | 数据库或迁移失败；已应用了什么见各变体说明 | `operator_detail()` 给运维，数据库错误 |
+| `RefusedHistory` | `UnknownHistory`、`Pending`（只来自只读的 `verify_forge_migrations_applied`）、`BelowUpgradeFloor`、`UnanchoredProductHistory`、`UnknownProductHistory`、`ProductHistoryGap` | 数据库的历史不是这次调用能迁移或使用的；什么都没改 | 把 `Display` 给运维（它写明下一步做什么），校验类错误 |
+| `Misconfigured` | `Assembly`、`UnknownUpgradeFloor`、`SqliteWriterPool` | 产品自己的声明或设置错了；在碰数据库之前拒绝 | 产品 bug：`operator_detail()` 只进运维通道 |
+| `Failed` | `History`、`UnrecordedAfterRun`、`Lock`、`ForgeEntries`、`ProductMigrations`、`Schema`、`ProductHistory`、`SqliteForeignKeys`、`SqliteForeignKeyState`、`ForeignKeyViolations` | 数据库或迁移失败；已应用了什么见各变体说明 | `operator_detail()` 只进运维通道，产品错误只带 `Display` |
+
+`run_product_migrations` 最后在锁内复核 Forge 历史：运行之后还有条目没记录，说明某个条目没有记录自己，这是 `UnrecordedAfterRun`（`Failed`，本次运行已提交，和“什么都没改”的 `Pending` 不同）。`Pending` 只由只读的 `verify_forge_migrations_applied` 返回。
 
 ```rust
 use aster_forge_db_migration::ForgeMigrationsErrorKind;
@@ -213,7 +215,10 @@ let product = inspect_product_history::<Migrator, _>(db, &lock_options())
     .map_err(|error| match error.kind() {
         ForgeMigrationsErrorKind::RefusedHistory => AsterError::validation_error(error.to_string()),
         ForgeMigrationsErrorKind::Misconfigured | ForgeMigrationsErrorKind::Failed => {
-            AsterError::database_operation(error.operator_detail().to_string())
+            // The cause with driver text goes to the operator's console only; the product error
+            // carries the redacted `Display`, never the detail.
+            eprintln!("{}", error.operator_detail());
+            AsterError::database_operation(error.to_string())
         }
     })?;
 ```

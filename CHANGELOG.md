@@ -1489,7 +1489,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `BelowUpgradeFloor`, `UnanchoredProductHistory`, `UnknownProductHistory`,
     `ProductHistoryGap`: nothing changed, `Display` says what to do), `Misconfigured`
     (`Assembly`, `UnknownUpgradeFloor`, `SqliteWriterPool`: a product bug, refused before the
-    database is touched) or `Failed` (every other variant). Forge classifies in one exhaustive
+    database is touched) or `Failed` (every other variant). The run's final history check
+    under the lock now reports a missing entry as the new `UnrecordedAfterRun` (`Failed`: the
+    run committed), so `Pending` comes only from the read-only
+    `verify_forge_migrations_applied` and always means nothing changed. Forge classifies in one exhaustive
     `match`, so a new variant does not compile until it is classified and products need no
     change. Products match on the kind instead of listing variants: AsterDrive's `other =>` arm
     and AsterYggdrasil's 18-variant `history_error` (both `TODO(AF #431)`) go.
