@@ -728,10 +728,9 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 [config_sync]
 backend = "redis"
 endpoint = { base_url = "redis://cache.example:6379/0", username = "app", password = "RAW_PASSWORD" }
-topic = "com.astercosm.product.config_reload"
 ```
 
-`topic` 是可选的反向域名（`Option<ReverseDns>`，反序列化时校验，错误只说明违反的规则）：省略时是 `<namespace>.config_reload`，`ConfigSyncConfig::topic_for(&namespace)` 返回实际使用的 topic（配置的或推导的；推导结果超过 128 字节时返回 `config_sync.topic` 的 `InvalidSection`）。没有与 namespace 无关的默认 topic。Redis 把 topic 里的 `.` 换成 `:` 作为 channel。同一个 topic 上的实例才能互相收到通知，所以修改 topic 需要停掉所有实例再切换。以前 `topic = "aster.config_reload"` 表示“按 namespace 推导”，现在没有这个特殊值：配置里写着这一行的部署会按字面使用 `aster.config_reload`（Redis channel `aster:config_reload`），启动时不报错，与旧版本实例听的 `<namespace>.config_reload` 不同；删掉这一行即可得到推导的 topic。消息里的 namespace 也随产品的反向域名改变：旧版本实例发出的 `aster_drive` 消息解码失败，每条记一次 WARN（`failed to parse Redis config reload message`），不算作 `IgnoredNamespace`；旧实例也会把新实例的消息当作别的 namespace 忽略。所以接入这一版要先停掉所有实例再升级。
+没有 `topic` 配置项。reload topic 是 `<namespace>.config_reload`（产品传给 `build_config_sync_runtime` 的 namespace），Redis channel 由它和 endpoint 的逻辑库号推导（`aster_forge_events::redis_channel`，例如 `com:astercosm:drive:config_reload:db2`）：Redis Pub/Sub 不按库号隔离而缓存按库隔离，所以共用一台 Redis 的两个部署靠各自的库号互不干扰，部署的隔离设置只有 endpoint URL。Redis Cluster 只有 0 号库，与缓存相同，需要各用各的 cluster。配置里还写着 `[config_sync].topic`（任何值，包括旧的默认值 `aster.config_reload`）时，读取配置就失败，错误说明 `remove [config_sync].topic: the reload channel is derived from the product namespace and the Redis database of config_sync.endpoint`，不会被静默忽略。namespace 太长、使 `<namespace>.config_reload` 超过 128 字节时，构建 runtime 返回 `config_sync` 的 `InvalidSection`。产品的其他 Pub/Sub topic 用同一套命名：`PRODUCT_NAMESPACE.join("<name>")` 交给 `RedisEventBus`，不要自己拼 channel。消息里的 namespace 随产品的反向域名改变：旧版本实例发出的 `aster_drive` 消息解码失败，每条记一次 WARN（`failed to parse Redis config reload message`），不算作 `IgnoredNamespace`；旧实例也会把新实例的消息当作别的 namespace 忽略，而且 channel 名也变了。所以接入这一版要先停掉所有实例再升级。
 
 产品负责 TOML、环境变量和 Secret 的字段来源及优先级，然后映射为完整 URL 或结构化模式。
 Forge 不感知产品环境变量名。结构化模式最终调用

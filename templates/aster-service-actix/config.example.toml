@@ -30,8 +30,8 @@ backend = "disabled"
 # Redis pubsub examples: "redis://127.0.0.1:6379/0" or
 # { base_url = "redis://127.0.0.1:6379/0", username = "", password = "RAW_PASSWORD" }.
 endpoint = ""
-# Reverse-DNS topic; omitted, `<PRODUCT_NAMESPACE>.config_reload` (com.example.{{crate_name}}.config_reload).
-# topic = "com.example.{{crate_name}}.config_reload"
+# There is no topic setting: the reload channel derives from PRODUCT_NAMESPACE and the endpoint's
+# Redis database, so two deployments sharing one Redis use different database numbers.
 
 [logging]
 # One of "off", "error", "warn", "info", "debug", "trace". A valid RUST_LOG ("info,sqlx=warn")

@@ -1399,18 +1399,33 @@ cutover: stop old instances before the new one migrates. (#139)
     message`), not counted as `IgnoredNamespace`, and old instances ignore the
     new instances' hints as another namespace's. Config sync is broken both
     ways while old and new instances run together.
-  - `ConfigSyncConfig.topic` is an `Option<ReverseDns>` (validated when
-    deserialized): omitted, it is `<namespace>.config_reload`, and
-    `ConfigSyncConfig::topic_for(&namespace)` returns the topic in use.
-    `ConfigSyncConfig::default_topic()` and `default_config_sync_topic(&str)`
-    are removed. `default_topic()` returned `aster.config_reload`, and a
-    configured topic equal to it meant "derive it from the namespace"; that
-    sentinel is gone. A deployment whose configuration says
-    `topic = "aster.config_reload"` now uses that topic literally (Redis
-    channel `aster:config_reload`), with no error at startup, while instances
-    built from the old release listen on `<namespace>.config_reload`. Remove
-    that line to get the derived topic. A configured topic that is not a
-    reverse-DNS name now fails configuration loading.
+  - `ConfigSyncConfig.topic` is removed, with `default_topic()`,
+    `default_config_sync_topic(&str)` and the "derive it" sentinel. The
+    reload topic is always `<namespace>.config_reload`, and the Redis
+    channel derives from it and the endpoint's logical database (below):
+    the endpoint URL is the one isolation setting. **A configuration that
+    still sets `[config_sync].topic` (any value, `aster.config_reload`
+    included) fails to load** with "remove [config_sync].topic: the reload
+    channel is derived from the product namespace and the Redis database of
+    config_sync.endpoint". Operators remove that line; two deployments that
+    shared one Redis and told apart by their topics now use different
+    database numbers in their endpoint URLs.
+  - `aster_forge_events::RedisEventBus` takes its topic as a `ReverseDns`
+    (`from_url`, `from_credentials`, `from_client`; `topic()` returns
+    `&ReverseDns`, `RedisEventBusError::EmptyTopic` is gone) and publishes on
+    `redis_channel(&topic, db)`: the topic's segments joined by `:`, then
+    `:db<N>` for the endpoint's logical database
+    (`com:astercosm:drive:config_reload:db2`; `RedisEventBus::channel()`).
+    Redis Pub/Sub is not scoped by the database index while keys are, so two
+    deployments sharing a Redis server on different databases used to hear
+    each other's events; now they don't, as for the cache. Redis Cluster
+    has only database 0 (separate clusters isolate, as for the cache).
+    `RedisConfigChangeNotifier` takes a `ReverseDns` topic the same way.
+    Products name every Pub/Sub topic with the new
+    `ReverseDns::join(&self, suffix)` (`PRODUCT_NAMESPACE.join("storage_change")`)
+    and hand it to `RedisEventBus`; they no longer build channel strings.
+    The channel names change, which is one more reason the upgrade stops
+    every instance first.
   - `aster_forge_metrics`: `MetricsIdentity.profile_namespace` is a
     `ReverseDns` (validated when deserialized; `MetricsIdentity` no longer
     implements `Default`), and `MetricsProviderBuilder::with_profile(namespace:

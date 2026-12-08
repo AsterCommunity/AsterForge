@@ -8,12 +8,25 @@ use aster_forge_events::{
 };
 use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContainer};
 use aster_forge_test::suite::TestContainerSuite;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 fn test_suite() -> &'static TestContainerSuite {
     static SUITE: OnceLock<TestContainerSuite> = OnceLock::new();
     SUITE.get_or_init(|| TestContainerSuite::new("asterforge-events"))
+}
+
+/// A topic of its own per test: `<prefix>.t<uuid>` (a segment starts with a letter).
+fn unique_topic(prefix: &str) -> ReverseDns {
+    ReverseDns::parse(&format!("{prefix}.t{}", uuid::Uuid::new_v4().simple()))
+        .expect("a reverse-DNS topic")
+}
+
+/// `url` (`redis://host:port/0`) on logical database `database`.
+fn on_database(url: &str, database: u32) -> String {
+    let (server, _) = url.rsplit_once('/').expect("a database path");
+    format!("{server}/{database}")
 }
 
 fn redis_lock() -> &'static tokio::sync::Mutex<()> {
@@ -79,7 +92,7 @@ async fn wait_for_ready(observations: &Arc<Mutex<Vec<EventConnectionObservation>
 async fn raw_reserved_password_publishes_and_subscribes() {
     let password = "events#[]{}^+=*@:/?%Special";
     let redis = AuthenticatedRedisTestContainer::start(password).await;
-    let topic = format!("asterforge.events.auth.{}", uuid::Uuid::new_v4().simple());
+    let topic = unique_topic("com.asterforge.events.auth");
     let bus = RedisEventBus::from_credentials(redis.base_url(), None, Some(password), topic)
         .expect("credentialed Redis event bus should build");
     let mut subscription = bus.subscribe().await.expect("subscribe with raw password");
@@ -100,7 +113,7 @@ async fn raw_reserved_password_publishes_and_subscribes() {
         redis.base_url(),
         None,
         Some(wrong_password),
-        "asterforge.events.wrong-password",
+        ReverseDns::new("com.asterforge.events.wrong-password"),
     )
     .expect("wrong credentials still form a syntactically valid Redis client");
     let error = wrong_bus
@@ -123,7 +136,7 @@ fn clear_observations(observations: &Arc<Mutex<Vec<EventConnectionObservation>>>
 async fn redis_event_bus_recovers_and_delivers_after_outage() {
     let _guard = redis_lock().lock().await;
     let redis = RedisTestContainer::start(test_suite()).await;
-    let topic = format!("asterforge.events.{}", uuid::Uuid::new_v4().simple());
+    let topic = unique_topic("com.asterforge.events");
     let bus = RedisEventBus::from_url(redis.url(), topic)
         .expect("create Redis event bus")
         .with_reconnect_policy(test_policy());
@@ -196,7 +209,7 @@ async fn redis_event_bus_recovers_and_delivers_after_outage() {
 async fn shutdown_interrupts_reconnect_backoff() {
     let _guard = redis_lock().lock().await;
     let redis = RedisTestContainer::start(test_suite()).await;
-    let topic = format!("asterforge.events.{}", uuid::Uuid::new_v4().simple());
+    let topic = unique_topic("com.asterforge.events");
     let bus = RedisEventBus::from_url(redis.url(), topic)
         .expect("create Redis event bus")
         .with_reconnect_policy(EventReconnectPolicy {
@@ -237,4 +250,50 @@ async fn shutdown_interrupts_reconnect_backoff() {
         .expect("shutdown should interrupt a long reconnect delay")
         .expect("subscriber task should not panic");
     redis.restart().await;
+}
+
+/// Redis Pub/Sub ignores the database index, so the channel carries it: buses of one topic on
+/// databases 1 and 2 of the same server do not hear each other, and two buses on the same
+/// database do.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn buses_on_different_databases_do_not_hear_each_other() {
+    let _guard = redis_lock().lock().await;
+    let redis = RedisTestContainer::start(test_suite()).await;
+    let topic = unique_topic("com.asterforge.events.isolation");
+    let bus = |database: u32| {
+        RedisEventBus::from_url(&on_database(redis.url(), database), topic.clone())
+            .expect("create Redis event bus")
+    };
+    let (first, second, first_again) = (bus(1), bus(2), bus(1));
+    assert_ne!(first.channel(), second.channel());
+    assert_eq!(first.channel(), first_again.channel());
+
+    let mut on_first = first.subscribe().await.expect("subscribe on database 1");
+    let mut on_second = second.subscribe().await.expect("subscribe on database 2");
+    second
+        .publish("from-database-2")
+        .await
+        .expect("publish on database 2");
+    first_again
+        .publish("from-database-1")
+        .await
+        .expect("publish on database 1");
+    async fn received(subscription: &mut aster_forge_events::RedisEventSubscription) -> String {
+        tokio::time::timeout(Duration::from_secs(5), subscription.receive())
+            .await
+            .expect("an event arrives")
+            .expect("the payload decodes")
+    }
+    // Each subscriber gets exactly its own database's event: the other one would arrive first or
+    // second, and the next receive finds nothing.
+    assert_eq!(received(&mut on_first).await, "from-database-1");
+    assert_eq!(received(&mut on_second).await, "from-database-2");
+    for subscription in [&mut on_first, &mut on_second] {
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), subscription.receive())
+                .await
+                .is_err(),
+            "no event from the other database"
+        );
+    }
 }

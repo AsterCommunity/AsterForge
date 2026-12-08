@@ -16,7 +16,7 @@ title: "aster_forge_events"
 
 默认 feature `redis-rustls` 在 Redis 开启时选 rustls（aws-lc-rs）：它是弱依赖 feature `aster_forge_redis?/rustls-aws-lc-rs`，不开 Redis 就不编译 TLS（#386，[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/) 2026-12-08 修订）。保留默认 feature 的产品不需要 `aster_forge_redis` 依赖就能用 `rediss://`；Cargo 合并 feature 后，cache、events、config 共用 `aster_forge_redis` 上的这一个选择。要 native-tls 或不要 TLS 的产品在用到的这几个 crate 上都写 `default-features = false`，再在 [`aster_forge_redis`](/crates/aster_forge_redis/) 上选；保留默认又选 native-tls 会得到 `aster_forge_redis` 两个后端同开的编译错误。
 
-`RedisEventBusError` 的 `Display` 是固定文本（#307）：`Open(RedisClientError)` 是构造失败；`Publish(RedisDriverError)`、`Subscribe(RedisDriverError)` 是连接或命令失败，source 是 `aster_forge_redis::RedisDriverError`，只打印 kind 和错误码，不带 URL、密码或 Redis 回复。要判断 Redis 是否不可达，用 `RedisDriverError::is_unavailable()`，不要解析文本；`EmptyTopic`、`StreamEnded` 没有 source。
+`RedisEventBusError` 的 `Display` 是固定文本（#307）：`Open(RedisClientError)` 是构造失败；`Publish(RedisDriverError)`、`Subscribe(RedisDriverError)` 是连接或命令失败，source 是 `aster_forge_redis::RedisDriverError`，只打印 kind 和错误码，不带 URL、密码或 Redis 回复。要判断 Redis 是否不可达，用 `RedisDriverError::is_unavailable()`，不要解析文本；`StreamEnded` 没有 source。
 
 
 ```toml
@@ -39,7 +39,8 @@ bus.publish_local(event)?;
 Forge 不编码 `ProductEvent`，也不自动把本地事件转发到远端。产品在发布时编码远端 payload，在订阅 callback 中完成解码、origin 过滤后调用 `publish_local()`。因此单进程和测试始终复用同一个本地入口，远端 transport 关闭时不需要平行的 sender 字段。
 
 ```rust
-let bus = RedisEventBus::from_url(redis_url, "my_product.events")?;
+// topic 是产品命名空间下的反向域名，用 `ReverseDns::join` 命名。
+let bus = RedisEventBus::from_url(redis_url, PRODUCT_NAMESPACE.join("events")?)?;
 bus.publish(payload).await?;
 bus.run_subscription("my_product_events", shutdown, Some(&observer), |payload| async move {
     // 产品层解码、校验 namespace/origin，并写入自己的本地 broadcast。
@@ -53,9 +54,11 @@ let bus = RedisEventBus::from_credentials(
     "redis://cache.example:6379/0",
     redis_username.as_deref(),
     redis_password.as_deref(),
-    "my_product.events",
+    PRODUCT_NAMESPACE.join("events")?,
 )?;
 ```
+
+**Channel 与隔离。** topic 是 `ReverseDns`，不接受字符串。bus 在 Redis channel `aster_forge_events::redis_channel(&topic, db)` 上发布和订阅：topic 的各段用 `:` 连接，再加 endpoint 的逻辑库号 `:db<N>`（`com.astercosm.drive.config_reload` 在 2 号库是 `com:astercosm:drive:config_reload:db2`，`bus.channel()` 返回它）。反向域名不含 `:`，所以最后一段总是库号，映射是单射。原因：Redis Pub/Sub 不按库号隔离（`PUBLISH` 发给服务器上所有订阅了这个 channel 的连接，不管它们 `SELECT` 了哪个库），而 key 是按库隔离的；把库号放进 channel 后，共用一台 Redis、用不同库号的两个部署，事件和缓存一样互不影响，部署的隔离设置只有 endpoint URL 一个。Redis Cluster 只有 0 号库，共用一个 cluster 的部署和缓存一样不隔离，需要各用各的 cluster。产品的其他 Pub/Sub topic 也这样命名（例如 `PRODUCT_NAMESPACE.join("storage_change")`），不要自己拼 channel。
 
 `from_url()` 保留完整 URL 兼容模式，`from_client()` 继续用于调用方已经创建 client 的场景。
 `from_credentials()` 要求 base URL 不含 userinfo，并复用 `aster_forge_utils::url` 的 setter
@@ -90,5 +93,5 @@ tokio::pin!(supervisor);
 
 ## 测试
 
-crate 测试覆盖退避边界、空 topic、真实 Redis 投递、原始保留字符密码、运行中断线恢复、
+crate 测试覆盖退避边界、channel 的推导与单射、同一台 Redis 上不同库号的 bus 互相听不到而同库可以、真实 Redis 投递、原始保留字符密码、运行中断线恢复、
 恢复后继续投递，以及 backoff 期间 shutdown。

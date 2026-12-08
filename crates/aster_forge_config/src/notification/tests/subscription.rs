@@ -57,22 +57,6 @@ async fn disabled_config_sync_waits_for_shutdown_without_invoking_callbacks() {
         .unwrap();
 }
 
-#[test]
-fn config_sync_topic_maps_to_redis_channel_shape() {
-    assert_eq!(
-        redis_channel_from_topic(
-            &ConfigSyncConfig::default()
-                .topic_for(&TEST_NAMESPACE)
-                .unwrap()
-        ),
-        "com:astercosm:test:config_reload"
-    );
-    assert_eq!(
-        redis_channel_from_topic(&ReverseDns::new("custom.config.reload")),
-        "custom:config:reload"
-    );
-}
-
 #[cfg(not(feature = "redis-pubsub"))]
 #[test]
 fn redis_config_sync_backend_requires_feature() {
@@ -80,7 +64,6 @@ fn redis_config_sync_backend_requires_feature() {
         &ConfigSyncConfig {
             backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
             endpoint: "redis://127.0.0.1:6379/0".into(),
-            ..ConfigSyncConfig::default()
         },
         TEST_NAMESPACE,
     );

@@ -273,3 +273,33 @@ mod serde {
         );
     }
 }
+
+#[test]
+fn join_names_under_a_namespace_and_validates_the_whole() {
+    let drive = ReverseDns::new("com.astercosm.drive");
+    assert_eq!(
+        drive.join("config_reload").unwrap().as_str(),
+        "com.astercosm.drive.config_reload"
+    );
+    assert_eq!(
+        drive.join("remote-tunnel.node-5").unwrap().as_str(),
+        "com.astercosm.drive.remote-tunnel.node-5"
+    );
+    assert!(drive.join("config_reload").unwrap().is_within(&drive));
+    assert_eq!(
+        drive.join(""),
+        Err(ReverseDnsError::EmptySegment { segment: 4 })
+    );
+    assert_eq!(
+        drive.join("Reload"),
+        Err(ReverseDnsError::InvalidSegmentStart { segment: 4 })
+    );
+    assert_eq!(
+        drive.join("a:b"),
+        Err(ReverseDnsError::InvalidCharacter { segment: 4 })
+    );
+    // 19 bytes of namespace, '.', then a suffix: 108 bytes fit exactly, 109 do not.
+    let suffix = |len: usize| format!("{}.{}", "a".repeat(54), "b".repeat(len - 55));
+    assert_eq!(drive.join(&suffix(108)).unwrap().as_str().len(), 128);
+    assert_eq!(drive.join(&suffix(109)), Err(ReverseDnsError::TooLong));
+}

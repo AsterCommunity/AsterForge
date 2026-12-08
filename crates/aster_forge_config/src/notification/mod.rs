@@ -43,8 +43,6 @@ pub use supervisor::{
 #[cfg(test)]
 use crate::Result;
 #[cfg(test)]
-use config::redis_channel_from_topic;
-#[cfg(test)]
 use supervisor::{
     ConfigReloadReconnectPolicy, config_reload_reconnect_delay, run_config_reload_supervisor_inner,
 };

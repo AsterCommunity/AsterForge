@@ -10,7 +10,7 @@ use super::{
     SharedConfigChangeNotifier, build_config_sync_runtime,
     build_config_sync_runtime_with_runtime_id, config_reload_reconnect_delay,
     decode_config_reload_transport_payload, handle_config_reload_notification,
-    redis_channel_from_topic, run_config_reload_supervisor_inner, run_config_reload_worker,
+    run_config_reload_supervisor_inner, run_config_reload_worker,
     run_config_reload_worker_with_observer,
 };
 use crate::ConfigCoreError;

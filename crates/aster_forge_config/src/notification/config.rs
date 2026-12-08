@@ -112,20 +112,20 @@ impl std::fmt::Debug for ConfigSyncEndpoint {
 /// shape. Current services can map `backend = "redis"` to Redis pub/sub, while
 /// future `RabbitMQ`, NATS, or other transports can reuse the same product config
 /// surface and add backend-specific interpretation behind the notifier factory.
+///
+/// There is no topic setting. The reload topic is `<namespace>.config_reload` for the product
+/// namespace the runtime is built with, and the Redis channel is derived from it and the logical
+/// database of [`Self::endpoint`] (`aster_forge_events::redis_channel`): two deployments that
+/// share a Redis server are kept apart by their database numbers, exactly as their caches are.
+/// A configuration that still sets `topic` is refused when it is read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "ConfigSyncConfigInput")]
 pub struct ConfigSyncConfig {
     /// Transport backend name, for example `disabled` or `redis`.
-    #[serde(default = "ConfigSyncConfig::default_backend")]
     pub backend: String,
-    /// Broker endpoint URL. Redis uses a Redis URL.
-    #[serde(default)]
+    /// Broker endpoint URL. Redis uses a Redis URL; its database number scopes the reload
+    /// channel.
     pub endpoint: ConfigSyncEndpoint,
-    /// Logical reload topic, a reverse-DNS name. Transports may map this to a channel, exchange,
-    /// subject, or routing key. Omitted, it is `<namespace>.config_reload` for the product
-    /// namespace the runtime is built with ([`Self::topic_for`]). Instances only hear each other
-    /// on the same topic.
-    #[serde(default)]
-    pub topic: Option<ReverseDns>,
 }
 
 impl Default for ConfigSyncConfig {
@@ -133,9 +133,54 @@ impl Default for ConfigSyncConfig {
         Self {
             backend: Self::default_backend(),
             endpoint: ConfigSyncEndpoint::default(),
-            topic: None,
         }
     }
+}
+
+/// [`ConfigSyncConfig`] as read, with the removed `topic` key so a configuration that still sets
+/// it is refused instead of silently ignored.
+#[derive(Deserialize)]
+struct ConfigSyncConfigInput {
+    #[serde(default = "ConfigSyncConfig::default_backend")]
+    backend: String,
+    #[serde(default)]
+    endpoint: ConfigSyncEndpoint,
+    #[serde(default)]
+    topic: Option<serde::de::IgnoredAny>,
+}
+
+/// `[config_sync].topic` is set; it was removed (#392).
+#[derive(Debug)]
+pub(super) struct RemovedTopic;
+
+impl std::fmt::Display for RemovedTopic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(
+            "remove [config_sync].topic: the reload channel is derived from the product \
+             namespace and the Redis database of config_sync.endpoint",
+        )
+    }
+}
+
+impl TryFrom<ConfigSyncConfigInput> for ConfigSyncConfig {
+    type Error = RemovedTopic;
+
+    fn try_from(input: ConfigSyncConfigInput) -> std::result::Result<Self, RemovedTopic> {
+        if input.topic.is_some() {
+            return Err(RemovedTopic);
+        }
+        Ok(Self {
+            backend: input.backend,
+            endpoint: input.endpoint,
+        })
+    }
+}
+
+/// The reload topic of `namespace`: `<namespace>.config_reload`.
+fn reload_topic(namespace: &ReverseDns) -> Result<ReverseDns> {
+    namespace
+        .join("config_reload")
+        .map_err(|error| ConfigCoreError::invalid_section("config_sync", error))
 }
 
 impl ConfigSyncConfig {
@@ -143,21 +188,6 @@ impl ConfigSyncConfig {
     #[must_use]
     pub fn default_backend() -> String {
         CONFIG_SYNC_BACKEND_DISABLED.to_string()
-    }
-
-    /// The topic reload hints travel on for the product `namespace`: the configured
-    /// [`Self::topic`], or `<namespace>.config_reload`.
-    ///
-    /// # Errors
-    ///
-    /// [`ConfigCoreError::InvalidSection`] for `config_sync.topic` when no topic is configured and
-    /// the derived one is longer than a reverse-DNS name may be (`namespace` over 113 bytes).
-    pub fn topic_for(&self, namespace: &ReverseDns) -> Result<ReverseDns> {
-        match &self.topic {
-            Some(topic) => Ok(topic.clone()),
-            None => ReverseDns::parse(&format!("{namespace}.config_reload"))
-                .map_err(|error| ConfigCoreError::invalid_section("config_sync.topic", error)),
-        }
     }
 
     /// Returns whether cross-process sync is enabled.
@@ -225,7 +255,10 @@ pub fn build_config_sync_runtime(
 ///
 /// # Errors
 ///
-/// Returns [`ConfigCoreError`] when the sync backend, endpoint, topic, credentials, or runtime id is invalid.
+/// Returns [`ConfigCoreError`] when the sync backend, endpoint, credentials, or runtime id is
+/// invalid, or ([`ConfigCoreError::InvalidSection`] for `config_sync`) when
+/// `<namespace>.config_reload` would be longer than a reverse-DNS name may be (`namespace` over
+/// 114 bytes).
 pub fn build_config_sync_runtime_with_runtime_id(
     config: &ConfigSyncConfig,
     namespace: ReverseDns,
@@ -237,8 +270,8 @@ pub fn build_config_sync_runtime_with_runtime_id(
             namespace, runtime_id,
         )),
         CONFIG_SYNC_BACKEND_REDIS => {
-            let topic = config.topic_for(&namespace)?;
-            build_redis_config_sync_runtime(config, namespace, runtime_id, &topic)
+            let topic = reload_topic(&namespace)?;
+            build_redis_config_sync_runtime(config, namespace, runtime_id, topic)
         }
         _ => Err(invalid(
             "config_sync.backend",
@@ -252,15 +285,14 @@ fn build_redis_config_sync_runtime(
     config: &ConfigSyncConfig,
     namespace: ReverseDns,
     runtime_id: String,
-    topic: &ReverseDns,
+    topic: ReverseDns,
 ) -> Result<ConfigSyncRuntime> {
-    let channel = redis_channel_from_topic(topic);
     let notifier = match &config.endpoint {
         ConfigSyncEndpoint::Url(endpoint) => {
             if endpoint.trim().is_empty() {
                 return Err(invalid("config_sync.endpoint", ENDPOINT_REQUIRED));
             }
-            RedisConfigChangeNotifier::from_url(endpoint.trim(), channel)?
+            RedisConfigChangeNotifier::from_url(endpoint.trim(), topic)?
         }
         ConfigSyncEndpoint::Credentials {
             base_url,
@@ -274,7 +306,7 @@ fn build_redis_config_sync_runtime(
                 base_url.trim(),
                 username.as_deref(),
                 password.as_deref(),
-                channel,
+                topic,
             )?
         }
     };
@@ -290,12 +322,7 @@ fn build_redis_config_sync_runtime(
     _config: &ConfigSyncConfig,
     _namespace: ReverseDns,
     _runtime_id: String,
-    _topic: &ReverseDns,
+    _topic: ReverseDns,
 ) -> Result<ConfigSyncRuntime> {
     Err(REDIS_NOT_COMPILED)
-}
-
-#[cfg(any(feature = "redis-pubsub", test))]
-pub(super) fn redis_channel_from_topic(topic: &ReverseDns) -> String {
-    topic.as_str().replace('.', ":")
 }

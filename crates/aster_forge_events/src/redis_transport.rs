@@ -1,4 +1,5 @@
 use aster_forge_logging::FailureEdge;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use async_trait::async_trait;
 use futures::StreamExt;
 use redis::AsyncCommands;
@@ -23,9 +24,6 @@ pub enum RedisEventBusError {
     /// ([`aster_forge_redis::RedisClientError::Tls`]).
     #[error("the Redis event endpoint could not be opened")]
     Open(#[source] aster_forge_redis::RedisClientError),
-    /// A configured event topic is empty.
-    #[error("event topic must not be empty")]
-    EmptyTopic,
     /// Publishing failed: no connection, or Redis refused `PUBLISH`.
     #[error("publishing the event payload failed")]
     Publish(#[source] aster_forge_redis::RedisDriverError),
@@ -53,11 +51,30 @@ where
 }
 
 /// Redis-backed transient event publisher and reconnecting subscriber.
+///
+/// A bus is named by a reverse-DNS topic under the product's namespace
+/// (`com.astercosm.drive.config_reload`, from [`ReverseDns::join`]) and publishes on the Redis
+/// channel [`redis_channel`] derives from it and the logical database of the endpoint. Redis
+/// Pub/Sub is not scoped by the database index (a `PUBLISH` reaches every subscriber of the
+/// channel on the server, whatever database it selected), while keys are; deriving the channel
+/// from the database keeps two deployments that share a Redis server on different databases
+/// apart for events as they are for the cache. The endpoint URL is the one isolation setting.
 #[derive(Clone)]
 pub struct RedisEventBus {
     client: redis::Client,
-    topic: String,
+    topic: ReverseDns,
+    channel: String,
     reconnect_policy: EventReconnectPolicy,
+}
+
+/// The Redis channel of `topic` on logical database `database`: the topic's segments joined by
+/// `:`, then `:db<database>` (`com.astercosm.drive.config_reload` on database 2 is
+/// `com:astercosm:drive:config_reload:db2`). Injective: a reverse-DNS name never contains `:`,
+/// so the last `:` field is always the database and the rest is the topic. Redis Cluster has
+/// only database 0; deployments that share a cluster are not isolated, as for the cache.
+#[must_use]
+pub fn redis_channel(topic: &ReverseDns, database: i64) -> String {
+    format!("{}:db{database}", topic.as_str().replace('.', ":"))
 }
 
 /// One active Redis Pub/Sub subscription.
@@ -68,24 +85,16 @@ pub struct RedisEventSubscription {
 }
 
 impl RedisEventBus {
-    /// Creates a bus from a Redis URL and logical topic.
+    /// Creates a bus for `topic` from a Redis URL; the URL's database scopes the channel.
     ///
     /// # Errors
     ///
-    /// Returns an error when the topic is blank or the Redis client rejects `url`.
-    pub fn from_url(url: &str, topic: impl Into<String>) -> Result<Self, RedisEventBusError> {
-        let topic = topic.into();
-        if topic.trim().is_empty() {
-            return Err(RedisEventBusError::EmptyTopic);
-        }
+    /// Returns an error when the Redis client rejects `url`.
+    pub fn from_url(url: &str, topic: ReverseDns) -> Result<Self, RedisEventBusError> {
         let client =
             aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(url.to_owned()))
                 .map_err(RedisEventBusError::Open)?;
-        Ok(Self {
-            client,
-            topic,
-            reconnect_policy: EventReconnectPolicy::default(),
-        })
+        Ok(Self::from_client(client, topic))
     }
 
     /// Creates a bus from a base Redis URL and raw credentials.
@@ -95,36 +104,32 @@ impl RedisEventBus {
     ///
     /// # Errors
     ///
-    /// Returns an error when the topic is blank, the base URL or credential combination is
-    /// invalid, or the Redis client rejects the resulting URL.
+    /// Returns an error when the base URL or credential combination is invalid, or the Redis
+    /// client rejects the resulting URL.
     pub fn from_credentials(
         base_url: &str,
         username: Option<&str>,
         password: Option<&str>,
-        topic: impl Into<String>,
+        topic: ReverseDns,
     ) -> Result<Self, RedisEventBusError> {
-        let topic = topic.into();
-        if topic.trim().is_empty() {
-            return Err(RedisEventBusError::EmptyTopic);
-        }
         let client = aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Credentials {
             base_url: base_url.to_owned(),
             username: username.map(str::to_owned),
             password: password.map(str::to_owned),
         })
         .map_err(RedisEventBusError::Open)?;
-        Ok(Self {
-            client,
-            topic,
-            reconnect_policy: EventReconnectPolicy::default(),
-        })
+        Ok(Self::from_client(client, topic))
     }
 
-    /// Creates a bus from an existing Redis client.
-    pub fn from_client(client: redis::Client, topic: impl Into<String>) -> Self {
+    /// Creates a bus for `topic` from an existing Redis client; the client's database scopes the
+    /// channel.
+    #[must_use]
+    pub fn from_client(client: redis::Client, topic: ReverseDns) -> Self {
+        let channel = redis_channel(&topic, client.get_connection_info().redis_settings().db());
         Self {
             client,
-            topic: topic.into(),
+            topic,
+            channel,
             reconnect_policy: EventReconnectPolicy::default(),
         }
     }
@@ -136,10 +141,16 @@ impl RedisEventBus {
         self
     }
 
-    /// Returns the configured logical topic.
+    /// The bus's topic.
     #[must_use]
-    pub fn topic(&self) -> &str {
+    pub const fn topic(&self) -> &ReverseDns {
         &self.topic
+    }
+
+    /// The Redis channel the bus publishes and subscribes on ([`redis_channel`]).
+    #[must_use]
+    pub fn channel(&self) -> &str {
+        &self.channel
     }
 
     /// Publishes one opaque payload. Payload interpretation belongs to the product layer.
@@ -154,7 +165,7 @@ impl RedisEventBus {
             .await
             .map_err(|error| RedisEventBusError::Publish(error.into()))?;
         let _: usize = connection
-            .publish(&self.topic, payload.into())
+            .publish(&self.channel, payload.into())
             .await
             .map_err(|error| RedisEventBusError::Publish(error.into()))?;
         Ok(())
@@ -173,7 +184,7 @@ impl RedisEventBus {
             .await
             .map_err(|error| RedisEventBusError::Subscribe(error.into()))?;
         pubsub
-            .subscribe(&self.topic)
+            .subscribe(&self.channel)
             .await
             .map_err(|error| RedisEventBusError::Subscribe(error.into()))?;
         Ok(RedisEventSubscription {

@@ -53,7 +53,6 @@ impl Default for AppConfig {
             config_sync: aster_forge_config::ConfigSyncConfig {
                 backend: "disabled".to_string(),
                 endpoint: aster_forge_config::ConfigSyncEndpoint::default(),
-                topic: None,
             },
             logging: aster_forge_logging::LoggingConfig::default(),
             // Prometheus is opt-in, as in Aster products: an omitted section and an empty

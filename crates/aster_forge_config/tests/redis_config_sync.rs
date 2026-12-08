@@ -15,13 +15,11 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-/// The namespace both runtimes of a test share.
-const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.test");
-
-/// A topic of its own per test run: `<prefix>.t<uuid>` (a segment starts with a letter).
-fn unique_topic(prefix: &str) -> ReverseDns {
+/// A namespace of its own per test run, so each test's reload channel is its own:
+/// `<prefix>.t<uuid>` (a segment starts with a letter).
+fn unique_namespace(prefix: &str) -> ReverseDns {
     ReverseDns::parse(&format!("{prefix}.t{}", uuid::Uuid::new_v4().simple()))
-        .expect("a reverse-DNS topic")
+        .expect("a reverse-DNS namespace")
 }
 
 fn test_suite() -> &'static TestContainerSuite {
@@ -42,11 +40,12 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
             None,
             Some("config-retry-test".to_string()),
         ),
-        topic: Some(unique_topic("com.asterforge.config.retry")),
     };
-    let publisher = build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "publisher")
-        .expect("publisher runtime should build");
-    let subscriber = build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "subscriber")
+    let namespace = unique_namespace("com.asterforge.config.retry");
+    let publisher =
+        build_config_sync_runtime_with_runtime_id(&config, namespace.clone(), "publisher")
+            .expect("publisher runtime should build");
+    let subscriber = build_config_sync_runtime_with_runtime_id(&config, namespace, "subscriber")
         .expect("subscriber runtime should build");
     let authoritative = Arc::new(AtomicUsize::new(1));
     let snapshot = Arc::new(AtomicUsize::new(0));
@@ -188,12 +187,13 @@ async fn raw_reserved_password_delivers_config_reload() {
             None,
             Some(password.to_string()),
         ),
-        topic: Some(unique_topic("com.asterforge.config.auth")),
     };
-    let publisher = build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "publisher-auth")
-        .expect("credentialed publisher should build");
+    let namespace = unique_namespace("com.asterforge.config.auth");
+    let publisher =
+        build_config_sync_runtime_with_runtime_id(&config, namespace.clone(), "publisher-auth")
+            .expect("credentialed publisher should build");
     let subscriber =
-        build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "subscriber-auth")
+        build_config_sync_runtime_with_runtime_id(&config, namespace, "subscriber-auth")
             .expect("credentialed subscriber should build");
     let (reload_tx, mut reload_rx) = mpsc::unbounded_channel();
     let observations = Arc::new(Mutex::new(Vec::new()));
@@ -245,16 +245,16 @@ async fn raw_reserved_password_delivers_config_reload() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
     let redis = RedisTestContainer::start(test_suite()).await;
+    let namespace = unique_namespace("com.asterforge.config.recovery");
     let config = ConfigSyncConfig {
         backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
         endpoint: redis.url().into(),
-        topic: Some(unique_topic("com.asterforge.config")),
     };
     let publisher =
-        build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "publisher-runtime")
+        build_config_sync_runtime_with_runtime_id(&config, namespace.clone(), "publisher-runtime")
             .expect("publisher runtime should build");
     let subscriber =
-        build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "subscriber-runtime")
+        build_config_sync_runtime_with_runtime_id(&config, namespace, "subscriber-runtime")
             .expect("subscriber runtime should build");
 
     let reconciles = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -341,17 +341,16 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
     let redis = RedisTestContainer::start(test_suite()).await;
-    let topic = unique_topic("com.asterforge.config.legacy");
+    let namespace = unique_namespace("com.asterforge.config.legacy");
     let config = ConfigSyncConfig {
         backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
         endpoint: redis.url().into(),
-        topic: Some(topic.clone()),
     };
     let publisher =
-        build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "publisher-legacy")
+        build_config_sync_runtime_with_runtime_id(&config, namespace.clone(), "publisher-legacy")
             .expect("publisher runtime should build");
     let subscriber =
-        build_config_sync_runtime_with_runtime_id(&config, NAMESPACE, "subscriber-legacy")
+        build_config_sync_runtime_with_runtime_id(&config, namespace.clone(), "subscriber-legacy")
             .expect("subscriber runtime should build");
     let (reload_tx, mut reload_rx) = mpsc::unbounded_channel();
     let observations = Arc::new(Mutex::new(Vec::new()));
@@ -387,10 +386,12 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
     });
     wait_for_connection_ready(&observations).await;
 
-    // An old instance publishes on the same channel (the topic with '.' as ':').
-    let old_instance =
-        aster_forge_events::RedisEventBus::from_url(redis.url(), topic.as_str().replace('.', ":"))
-            .expect("raw publisher");
+    // An old instance publishes on the same channel (the same reload topic and database).
+    let old_instance = aster_forge_events::RedisEventBus::from_url(
+        redis.url(),
+        namespace.join("config_reload").expect("the reload topic"),
+    )
+    .expect("raw publisher");
     old_instance
         .publish(
             r#"{"namespace":"aster_drive","origin_runtime_id":"runtime-old","keys":["legacy"],"source":"api"}"#,
@@ -418,6 +419,86 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
         .collect();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(!logs.text().contains("aster_drive"), "{}", logs.text());
+
+    shutdown.cancel();
+    worker
+        .await
+        .expect("subscriber task should not panic")
+        .expect("subscriber should stop cleanly");
+}
+
+/// The endpoint's database scopes the reload channel: on one Redis server, a hint published by a
+/// deployment on database 2 does not reach a subscriber on database 1, and one published on
+/// database 1 does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployments_on_different_databases_do_not_hear_each_other() {
+    let redis = RedisTestContainer::start(test_suite()).await;
+    let namespace = unique_namespace("com.asterforge.config.isolation");
+    let on_database = |database: u32| {
+        let (server, _) = redis.url().rsplit_once('/').expect("a database path");
+        ConfigSyncConfig {
+            backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
+            endpoint: format!("{server}/{database}").into(),
+        }
+    };
+    let subscriber =
+        build_config_sync_runtime_with_runtime_id(&on_database(1), namespace.clone(), "subscriber")
+            .expect("subscriber on database 1");
+    let other_deployment =
+        build_config_sync_runtime_with_runtime_id(&on_database(2), namespace.clone(), "other")
+            .expect("publisher on database 2");
+    let same_deployment =
+        build_config_sync_runtime_with_runtime_id(&on_database(1), namespace, "same")
+            .expect("publisher on database 1");
+    let (reload_tx, mut reload_rx) = mpsc::unbounded_channel();
+    let observations = Arc::new(Mutex::new(Vec::new()));
+    let worker_observations = observations.clone();
+    let connection_observer = move |observation| {
+        worker_observations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(observation);
+    };
+    let shutdown = CancellationToken::new();
+    let worker_shutdown = shutdown.clone();
+    let worker = tokio::spawn(async move {
+        subscriber
+            .run_reload_subscription_with_reconcile_and_observers(
+                worker_shutdown,
+                || async { Ok(()) },
+                move |message| {
+                    let reload_tx = reload_tx.clone();
+                    async move {
+                        reload_tx.send(message).expect("reload receiver stays open");
+                        Ok(())
+                    }
+                },
+                None,
+                Some(&connection_observer),
+            )
+            .await
+    });
+    wait_for_connection_ready(&observations).await;
+
+    other_deployment
+        .publish_reload(["elsewhere"], ConfigNotificationSource::Api)
+        .await
+        .expect("publish on database 2");
+    same_deployment
+        .publish_reload(["here"], ConfigNotificationSource::Api)
+        .await
+        .expect("publish on database 1");
+    let message = tokio::time::timeout(Duration::from_secs(5), reload_rx.recv())
+        .await
+        .expect("the database 1 hint arrives")
+        .expect("reload channel stays open");
+    assert_eq!(message.keys, vec!["here"]);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(300), reload_rx.recv())
+            .await
+            .is_err(),
+        "nothing from database 2"
+    );
 
     shutdown.cancel();
     worker

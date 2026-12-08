@@ -116,6 +116,8 @@ impl ConfigChangeNotifier for InMemoryConfigNotifier {
 
 #[cfg(feature = "redis-pubsub")]
 mod redis_transport {
+    use aster_forge_utils::reverse_dns::ReverseDns;
+
     use super::{ConfigChangeNotifier, ConfigNotification, ConfigReloadMessage};
     use crate::{ConfigNotificationError, Result};
 
@@ -126,10 +128,12 @@ mod redis_transport {
     }
 
     impl RedisConfigChangeNotifier {
-        /// Creates a Redis notifier for `channel`.
-        pub fn new(client: redis::Client, channel: impl Into<String>) -> Self {
+        /// Creates a Redis notifier for `topic`; the client's database scopes the channel
+        /// (`aster_forge_events::redis_channel`).
+        #[must_use]
+        pub fn new(client: redis::Client, topic: ReverseDns) -> Self {
             Self {
-                bus: aster_forge_events::RedisEventBus::from_client(client, channel),
+                bus: aster_forge_events::RedisEventBus::from_client(client, topic),
             }
         }
 
@@ -138,8 +142,8 @@ mod redis_transport {
         /// # Errors
         ///
         /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the Redis endpoint or credentials are invalid.
-        pub fn from_url(url: &str, channel: impl Into<String>) -> Result<Self> {
-            let bus = aster_forge_events::RedisEventBus::from_url(url, channel)
+        pub fn from_url(url: &str, topic: ReverseDns) -> Result<Self> {
+            let bus = aster_forge_events::RedisEventBus::from_url(url, topic)
                 .map_err(ConfigNotificationError::Redis)?;
             Ok(Self { bus })
         }
@@ -153,10 +157,10 @@ mod redis_transport {
             base_url: &str,
             username: Option<&str>,
             password: Option<&str>,
-            channel: impl Into<String>,
+            topic: ReverseDns,
         ) -> Result<Self> {
             let bus = aster_forge_events::RedisEventBus::from_credentials(
-                base_url, username, password, channel,
+                base_url, username, password, topic,
             )
             .map_err(ConfigNotificationError::Redis)?;
             Ok(Self { bus })

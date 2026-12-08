@@ -106,17 +106,12 @@ fn transport_payload_decode_refuses_a_legacy_namespace() {
 }
 
 #[test]
-fn config_sync_config_defaults_to_disabled_namespace_topic() {
+fn config_sync_config_defaults_to_disabled() {
     let config = ConfigSyncConfig::default();
 
     assert!(!config.enabled());
     assert_eq!(config.backend, CONFIG_SYNC_BACKEND_DISABLED);
     assert_eq!(config.endpoint, ConfigSyncEndpoint::default());
-    assert_eq!(config.topic, None);
-    assert_eq!(
-        config.topic_for(&TEST_NAMESPACE).unwrap().as_str(),
-        "com.astercosm.test.config_reload"
-    );
 }
 
 #[test]
@@ -124,7 +119,7 @@ fn config_sync_config_deserializes_structured_credentials_and_redacts_debug() {
     let raw_username = "sync-user@example.com";
     let raw_password = "sync#[]{}^+=*@:/?%secret";
     let config: ConfigSyncConfig = serde_json::from_str(&format!(
-        r#"{{"backend":"redis","endpoint":{{"base_url":"redis://cache.example/0","username":"{raw_username}","password":"{raw_password}"}},"topic":"com.astercosm.test.config-reload"}}"#,
+        r#"{{"backend":"redis","endpoint":{{"base_url":"redis://cache.example/0","username":"{raw_username}","password":"{raw_password}"}}}}"#,
     ))
     .unwrap();
 
@@ -177,50 +172,66 @@ fn config_sync_runtime_builds_disabled_defaults() {
     assert!(runtime.runtime_id().starts_with("runtime-"));
 }
 
-/// The topic is a reverse-DNS name: a configured one wins over the namespace's, an invalid one
-/// fails to deserialize with the rule (never the value), and a derived one past 128 bytes is a
-/// `config_sync.topic` error naming the rule. Exactly 128 bytes is accepted.
+/// `[config_sync].topic` was removed: a configuration that still sets it, whatever the value
+/// (the old `aster.config_reload` default included), is refused when read, with the fix in the
+/// message; without it the same configuration reads.
 #[test]
-fn config_sync_topic_is_typed_and_derived_from_the_namespace() {
-    let configured: ConfigSyncConfig =
-        serde_json::from_str(r#"{"topic":"com.example.reload"}"#).unwrap();
-    assert_eq!(
-        configured.topic_for(&TEST_NAMESPACE).unwrap().as_str(),
-        "com.example.reload"
-    );
+fn a_configured_topic_is_refused_with_the_fix() {
     for topic in [
-        "aster.config_reload!",
-        "aster_drive",
-        "Com.example.reload",
-        "..",
+        r#""aster.config_reload""#,
+        r#""com.astercosm.drive.config_reload""#,
+        r#""""#,
+        "null",
     ] {
-        let error = serde_json::from_str::<ConfigSyncConfig>(&format!(r#"{{"topic":"{topic}"}}"#))
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("reverse-DNS identifier"), "{topic}: {error}");
-        assert!(!error.contains(topic), "{topic}: {error}");
+        let error = serde_json::from_str::<ConfigSyncConfig>(&format!(
+            r#"{{"backend":"redis","endpoint":"redis://cache.example/2","topic":{topic}}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains(
+                "remove [config_sync].topic: the reload channel is derived from the product \
+                 namespace and the Redis database of config_sync.endpoint"
+            ),
+            "{topic}: {error}"
+        );
     }
-    // `.config_reload` adds 14 bytes: a 114-byte namespace derives exactly 128, 115 one more.
+    let config: ConfigSyncConfig =
+        serde_json::from_str(r#"{"backend":"redis","endpoint":"redis://cache.example/2"}"#)
+            .expect("no topic");
+    assert_eq!(
+        config.endpoint,
+        ConfigSyncEndpoint::from("redis://cache.example/2")
+    );
+}
+
+/// The reload topic is `<namespace>.config_reload`: a namespace whose topic would pass 128 bytes
+/// (115 bytes plus `.config_reload`) is a `config_sync` error naming the rule; 114 builds.
+#[test]
+fn the_reload_topic_derives_from_the_namespace() {
     let namespace = |len: usize| {
         ReverseDns::parse(&format!("{}.{}", "a".repeat(63), "b".repeat(len - 64))).unwrap()
     };
-    let derived = ConfigSyncConfig::default()
-        .topic_for(&namespace(114))
-        .unwrap();
-    assert_eq!(derived.as_str().len(), 128);
-    let error = ConfigSyncConfig::default()
-        .topic_for(&namespace(115))
-        .unwrap_err();
+    let redis = ConfigSyncConfig {
+        backend: super::super::CONFIG_SYNC_BACKEND_REDIS.to_owned(),
+        endpoint: ConfigSyncEndpoint::from("redis://127.0.0.1:6379/0"),
+    };
+    let Err(error) = build_config_sync_runtime(&redis, namespace(115)) else {
+        panic!("a 129-byte reload topic must be refused");
+    };
     assert!(
         matches!(
             &error,
             ConfigCoreError::InvalidSection {
-                section: "config_sync.topic",
+                section: "config_sync",
                 ..
             }
         ),
         "{error:?}"
     );
+    if cfg!(feature = "redis-pubsub") {
+        build_config_sync_runtime(&redis, namespace(114)).expect("a 128-byte reload topic");
+    }
 }
 
 #[test]
