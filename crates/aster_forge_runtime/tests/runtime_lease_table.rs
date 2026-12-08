@@ -7,7 +7,7 @@
 //!   twice is refused before any database access; history entries the build does not know are
 //!   refused as unknown; the schema check follows the `PostgreSQL` search path.
 //! - **Facade**: acquire, the fence check after a takeover, release, the current holder, the
-//!   stored timestamps and the single insert of a first acquisition.
+//!   stored timestamps and the statements each acquisition runs.
 //! - **Interleavings** (`interleavings`, every backend, #240): pause points stop a claimant after
 //!   its insert or its read, and the other side runs in a scripted order: takeover contenders
 //!   released in three orders, same-owner reacquisitions reading one generation and the next,
@@ -764,13 +764,13 @@ async fn assert_later_steps(
     );
 }
 
-/// The first acquisition of a lease is exactly one `INSERT` on the store's connection: no read
-/// before it and none after it (#211). Any statement after the insert could fail while the lease
-/// is already held; `interleavings` shows such a failure is reported, this shows none is
-/// issued, wherever it would sit relative to the test hook.
-async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
-    use aster_forge_db::DbQueryKind;
-    use aster_forge_db::statement_log::LoggedStatement::{Failed, Succeeded};
+/// The statements of each acquisition, none of which fails (#449). The first reads, then inserts,
+/// and nothing follows the insert (#211): any statement after it could fail while the lease is
+/// already held; `interleavings` shows such a failure is reported, this shows none is issued. A
+/// takeover reads and updates. A standby, repeated every few seconds, is one read.
+async fn acquisitions_run_the_fewest_statements(backend: Backend) {
+    use aster_forge_db::DbQueryKind::{Insert, Select, Update};
+    use aster_forge_db::statement_log::LoggedStatement::Succeeded;
     use aster_forge_db::statement_log::StatementLog;
 
     let (database, db) = backend.open().await;
@@ -778,41 +778,38 @@ async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
     let log = std::sync::Arc::new(StatementLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
     let store = store_on(handles.writer()).await;
-    log.clear();
-    assert_eq!(
-        acquire(&store, "node-a", start(), 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
-    );
-    assert_eq!(
-        log.take(),
-        [Succeeded(DbQueryKind::Insert)],
-        "the first acquisition"
-    );
-    // A takeover is not a first acquisition: it reads the row, then updates it.
     let later = start() + chrono::Duration::minutes(5);
-    assert_eq!(
-        acquire(&store, "node-b", later, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
-    );
-    assert_eq!(
-        log.take(),
-        [
-            Failed(DbQueryKind::Insert),
-            Succeeded(DbQueryKind::Select),
-            Succeeded(DbQueryKind::Update),
-        ],
-        "a takeover"
-    );
-    // A standby reads the holder's row and writes nothing.
-    assert_eq!(
-        acquire(&store, "node-a", later, 30).await,
-        standby("node-b", 2, claimed_until(later))
-    );
-    assert_eq!(
-        log.take(),
-        [Failed(DbQueryKind::Insert), Succeeded(DbQueryKind::Select)],
-        "a standby"
-    );
+    for (case, owner_id, at, expected, statements) in [
+        (
+            "the first acquisition",
+            "node-a",
+            start(),
+            RuntimeLeaseAcquire::Acquired { generation: 1 },
+            [Succeeded(Select), Succeeded(Insert)].as_slice(),
+        ),
+        (
+            "a takeover",
+            "node-b",
+            later,
+            RuntimeLeaseAcquire::Acquired { generation: 2 },
+            &[Succeeded(Select), Succeeded(Update)],
+        ),
+        (
+            "a standby",
+            "node-a",
+            later,
+            standby("node-b", 2, claimed_until(later)),
+            &[Succeeded(Select)],
+        ),
+    ] {
+        log.clear();
+        assert_eq!(
+            acquire(&store, owner_id, at, TTL_SECS).await,
+            expected,
+            "{case}"
+        );
+        assert_eq!(log.take(), statements, "{case}");
+    }
     handles.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
@@ -861,7 +858,8 @@ async fn contract(backend: Backend) {
     current_holder_follows_expiry_takeover_and_release(backend).await;
     find_reads_the_row_as_stored(backend).await;
     stored_timestamps_equal_a_fresh_read(backend).await;
-    the_first_acquisition_is_exactly_one_insert(backend).await;
+    acquisitions_run_the_fewest_statements(backend).await;
+    first_acquisitions_racing_have_one_winner(backend).await;
     a_failure_after_the_insert_cannot_fail_the_acquisition(backend).await;
     owner_ids_differing_in_case_are_different_owners(backend).await;
     takeover_contenders_reading_one_generation_have_one_winner(backend).await;
@@ -890,6 +888,7 @@ async fn postgres_runtime_lease_table() {
     assert_takeover_waits_for_open_guarded_transaction(&database, &db).await;
     assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(&database, &db).await;
     assert_current_holder_does_not_wait_for_the_fence_lock(&db).await;
+    assert_a_standby_does_not_wait_for_the_fence_lock(&db).await;
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -905,6 +904,7 @@ async fn mysql_runtime_lease_table() {
     assert_takeover_waits_for_open_guarded_transaction(&database, &db).await;
     assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(&database, &db).await;
     assert_current_holder_does_not_wait_for_the_fence_lock(&db).await;
+    assert_a_standby_does_not_wait_for_the_fence_lock(&db).await;
     db.close().await.expect("close");
     database.cleanup().await;
 }

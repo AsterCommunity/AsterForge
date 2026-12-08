@@ -1455,6 +1455,12 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **A standby's runtime lease attempt is one plain read (#449)** — `RuntimeLeaseDbStore` used to
+  start every acquisition with an `INSERT`, which failed whenever the row existed: one ERROR line
+  on PostgreSQL every 5 seconds per standby, and on MySQL a wait for the leader's fenced
+  transaction. It now reads the row first: a standby runs 1 statement (was 2), a takeover 2 (was
+  3), and the first acquisition of a lease id 2 (was 1). Generations and fences are unchanged.
+
 - **A scheduled task tick runs 2 statements instead of 5 (breaking, #449)** — every tick used to
   start with an `INSERT` of a catalog row that was already there: on PostgreSQL one ERROR line and
   one dead tuple each time. The runner now ensures the row when it starts and after a declined

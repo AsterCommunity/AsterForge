@@ -435,6 +435,35 @@ pub(super) async fn assert_current_holder_does_not_wait_for_the_fence_lock(
     );
 }
 
+/// A standby's attempt is a plain read (#449): while the leader's guarded transaction holds the
+/// lease row, it answers without waiting for that lock, where an insert or a conditional update
+/// waits on `MySQL`. The leader's transaction ends only after the attempt returned or timed out.
+pub(super) async fn assert_a_standby_does_not_wait_for_the_fence_lock(db: &DatabaseConnection) {
+    reset(db).await;
+    let store = races_store(db).await;
+    let now = start();
+    assert_eq!(
+        acquire(&store, "node-a", now, TTL_SECS).await,
+        RuntimeLeaseAcquire::Acquired { generation: 1 }
+    );
+    let attempt = with_transaction(db, async |txn| {
+        let _fenced = store.store.check_fence_in(txn, &fence("node-a", 1)).await?;
+        Ok::<_, RuntimeLeaseFenceError>(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                acquire(&store, "node-b", now, TTL_SECS),
+            )
+            .await,
+        )
+    })
+    .await
+    .expect("the guarded transaction commits");
+    assert_eq!(
+        attempt.expect("a standby does not wait for the fence's row lock"),
+        standby("node-a", 1, claimed_until(now))
+    );
+}
+
 /// The schema check resolves the table through the connection's `search_path`, the same way the
 /// unqualified lease SQL does.
 pub(super) async fn assert_schema_check_follows_search_path(db: &DatabaseConnection, url: &str) {
