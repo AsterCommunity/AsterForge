@@ -190,7 +190,7 @@ fn keyset(
     }
 }
 
-/// One keyset page of live accounts, and the total the filter and scope keep, on `conn`.
+/// One keyset page of the live accounts the filter and scope keep, on `conn`; it counts nothing.
 pub(in crate::accounts) async fn page(
     conn: &impl ConnectionTrait,
     query: AccountPageQuery<'_>,
@@ -212,7 +212,8 @@ pub(in crate::accounts) async fn page(
     rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
     // The next page starts after the last row read, readable or not, so a corrupt row never
     // stops the paging; only a row whose sort value itself is unusable falls back to the last
-    // readable one, and that row is reported again on the next page.
+    // readable one, and that row is reported again on the next page. A page holding only such
+    // rows has no position to continue from and ends the paging; the store never writes them.
     let last_row = rows.last().and_then(|row| cursor_of_row(query.order, row));
     let (items, unreadable) = readable(rows, Account::try_from);
     let next_cursor = if has_more {
