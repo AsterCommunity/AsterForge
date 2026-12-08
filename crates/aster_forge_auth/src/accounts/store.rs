@@ -12,7 +12,8 @@ use super::held::{
     HoldsAccount, SessionLock, SignInLock,
 };
 use super::list::{
-    AccountFilter, AccountLabel, AccountPage, AccountPageQuery, DeletedCursor, DeletedPage,
+    AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
+    DeletedCursor, DeletedPage,
 };
 use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::sealed::Proven as _;
@@ -360,21 +361,22 @@ impl AccountStore {
     }
 
     /// The live accounts among `ids`, in id order: a product's page of its own rows gets their
-    /// account fields here. Unknown and deleted ids are left out; any number of ids is read in as
-    /// many statements as the backend's bind limit needs.
+    /// account fields here. Unknown and deleted ids are left out, unreadable rows set aside; any
+    /// number of ids is read in as many statements as the backend's bind limit needs.
     ///
     /// # Errors
     ///
-    /// As [`Self::find_in`].
+    /// [`AccountStoreError::Database`].
     pub async fn find_many_in(
         &self,
         conn: &impl ConnectionTrait,
         ids: &[AccountId],
-    ) -> Result<Vec<Account>> {
+    ) -> Result<AccountsRead<Account>> {
         rows::find_many(conn, ids).await
     }
 
-    /// How many live accounts `filter` keeps.
+    /// How many live accounts `filter` and `scope` keep: the one way to count accounts, also the
+    /// total a page shows (count it in the page's snapshot).
     ///
     /// # Errors
     ///
@@ -383,33 +385,32 @@ impl AccountStore {
         &self,
         conn: &impl ConnectionTrait,
         filter: &AccountFilter,
+        scope: Option<AccountScope>,
     ) -> Result<u64> {
-        rows::count(conn, filter).await
+        rows::count(conn, filter, scope).await
     }
 
     /// One page of live accounts in a Forge order (keyset paging: each page continues strictly
-    /// after the previous page's cursor, never by offset), and how many accounts the filter and
-    /// scope keep. The count and the page are two statements on `conn`: pass a read snapshot
-    /// (`aster_forge_db::transaction::with_read_snapshot`) shared with the product's reads of its
-    /// own rows, so they agree.
+    /// after the previous page's cursor, never by offset). It counts nothing: a list that shows a
+    /// total calls [`Self::count_in`] with the same filter and scope. Pass a read snapshot
+    /// (`aster_forge_db::transaction::with_read_snapshot`) shared with the count and the product's
+    /// reads of its own rows, so they agree; the store cannot check that it is one.
     ///
     /// ```ignore
     /// with_read_snapshot(&db, async |snapshot| {
-    ///     let scope = role.map(|role| AccountScope::ids(
-    ///         Query::select().column(users::Column::Id).from(users::Entity)
-    ///             .and_where(users::Column::Role.eq(role)).to_owned(),
-    ///     ));
-    ///     let page = accounts.page_in(&snapshot, AccountPageQuery { filter: &filter, scope, order, limit, cursor }).await?;
+    ///     let scope = || role.map(|role| AccountScope::ids(users::Entity::find().filter(users::Column::Role.eq(role)), users::Column::Id));
+    ///     let total = accounts.count_in(&snapshot, &filter, scope()).await?;
+    ///     let page = accounts.page_in(&snapshot, AccountPageQuery { filter: &filter, scope: scope(), order, limit, cursor }).await?;
     ///     let profiles = users::find_by_ids(&snapshot, &page.ids()).await?;
-    ///     Ok((page, profiles))
+    ///     Ok((page, total, profiles))
     /// })
     /// .await
     /// ```
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::CursorOrderMismatch`] for a cursor of another order,
-    /// [`AccountStoreError::CorruptRow`] or [`AccountStoreError::Database`].
+    /// [`AccountStoreError::CursorOrderMismatch`] for a cursor of another order, or
+    /// [`AccountStoreError::Database`].
     pub async fn page_in(
         &self,
         conn: &impl ConnectionTrait,
@@ -419,11 +420,12 @@ impl AccountStore {
     }
 
     /// One page of deleted accounts, newest deletion first, and how many accounts are deleted:
-    /// for an administrator's view of accounts whose content is being removed.
+    /// for an administrator's view of accounts whose content is being removed. Unreadable rows are
+    /// set aside.
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::CorruptRow`] or [`AccountStoreError::Database`].
+    /// [`AccountStoreError::Database`].
     pub async fn page_deleted_in(
         &self,
         conn: &impl ConnectionTrait,
@@ -434,16 +436,16 @@ impl AccountStore {
     }
 
     /// The labels of the accounts among `ids`, live and deleted, in id order: the names history
-    /// (an audit entry, a share) shows. Unknown ids are left out.
+    /// (an audit entry, a share) shows. Unknown ids are left out, unreadable rows set aside.
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::CorruptRow`] or [`AccountStoreError::Database`].
+    /// [`AccountStoreError::Database`].
     pub async fn labels_in(
         &self,
         conn: &impl ConnectionTrait,
         ids: &[AccountId],
-    ) -> Result<Vec<AccountLabel>> {
+    ) -> Result<AccountsRead<AccountLabel>> {
         rows::labels(conn, ids).await
     }
 

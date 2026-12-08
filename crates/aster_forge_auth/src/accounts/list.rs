@@ -9,16 +9,19 @@
 //!   [`AccountFilter::restrict`] on its account column, then [`AccountStore::find_many_in`] for
 //!   the account fields of the page.
 //!
-//! Every list sees live accounts only. Run the count, the page and the product's own reads in one
-//! `aster_forge_db::transaction::with_read_snapshot`, so they agree.
+//! Every list sees live accounts only. A row holding a value the store never writes is set aside
+//! and reported ([`UnreadableAccount`]), so the rest of the list still shows. Run a page, its
+//! count ([`AccountStore::count_in`](super::AccountStore::count_in), the one way to count) and
+//! the product's own reads in one `aster_forge_db::transaction::with_read_snapshot`, so they
+//! agree.
 //!
 //! [`AccountStore::page_in`]: super::AccountStore::page_in
 //! [`AccountStore::find_many_in`]: super::AccountStore::find_many_in
 
 use aster_forge_db::sort::SortOrder;
 use chrono::{DateTime, Utc};
-use sea_orm::Condition;
 use sea_orm::sea_query::{IntoColumnRef, SelectStatement};
+use sea_orm::{Condition, EntityTrait, QuerySelect as _, QueryTrait as _, Select};
 
 use super::model::{Account, AccountStatus, DeletedAccount};
 use super::rows;
@@ -68,10 +71,14 @@ pub(super) enum SearchFields {
     UsernameOrEmail,
 }
 
-/// A substring search over usernames, or usernames and addresses. The stored values are
-/// lowercase, so the term is lowercased once; `%`, `_` and `\` in it match themselves.
+/// A substring search over usernames, or usernames and addresses. The term is folded as stored
+/// addresses are (`aster_forge_validation::email::fold_like_email`: NFC, ASCII letters
+/// lowercased), so it finds what it spells; `%`, `_` and `\` in it match themselves. A punycode
+/// term does not find a domain stored in its Unicode form.
 ///
 /// The search scans the live accounts (one row per user); there is no search index.
+/// [`Self::username_or_email`] lets its caller find addresses by any fragment (`@example`): offer
+/// it to administrators, and [`Self::username`] to everyone else (finding a user to share with).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountSearch {
     pub(super) term: String,
@@ -98,7 +105,7 @@ impl AccountSearch {
             return None;
         }
         Some(Self {
-            term: term.to_lowercase(),
+            term: aster_forge_validation::email::fold_like_email(term),
             fields,
         })
     }
@@ -134,20 +141,27 @@ impl AccountFilter {
     }
 }
 
-/// A set of account ids from the product's own tables (`SELECT id FROM users WHERE role = ?`,
-/// `SELECT user_id FROM team_members WHERE team_id = ?`), for a list Forge orders. The query
-/// must select exactly one column of account ids.
+/// A set of account ids from the product's own tables (the users of a role, the members of a
+/// team), for a list Forge orders or a count.
 ///
-/// It becomes `id IN (<select>)` beside the live filter and the [`AccountFilter`], and nothing
-/// else: it cannot widen the list to deleted accounts, add a column or change the order.
+/// It becomes `id IN (SELECT <id> FROM …)` beside the live filter and the [`AccountFilter`], and
+/// nothing else: it cannot widen the list to deleted accounts, add a column or change the order.
 #[derive(Clone, Debug)]
 pub struct AccountScope(SelectStatement);
 
 impl AccountScope {
-    /// The accounts whose id `select` returns.
+    /// The account ids in `id` of the rows `select` finds, the only column the subquery returns:
+    ///
+    /// ```ignore
+    /// let admins = AccountScope::ids(users::Entity::find().filter(users::Column::Role.eq(Role::Admin)), users::Column::Id);
+    /// let members = AccountScope::ids(team_members::Entity::find().filter(team_members::Column::TeamId.eq(team)), team_members::Column::UserId);
+    /// ```
+    ///
+    /// Leave `LIMIT` and `ORDER BY` out of `select`: `MySQL` refuses a `LIMIT` inside `IN (…)`,
+    /// and the order is Forge's.
     #[must_use]
-    pub const fn ids(select: SelectStatement) -> Self {
-        Self(select)
+    pub fn ids<E: EntityTrait>(select: Select<E>, id: E::Column) -> Self {
+        Self(select.select_only().column(id).into_query())
     }
 
     pub(super) fn into_select(self) -> SelectStatement {
@@ -164,7 +178,8 @@ pub enum AccountSortKey {
     Username,
     /// The address.
     Email,
-    /// The status (`active` before `disabled` ascending).
+    /// The status (`active` before `disabled` ascending). No index covers this order with its id
+    /// tiebreak: fine at the size of an account table.
     Status,
     /// The creation time.
     CreatedAt,
@@ -271,20 +286,39 @@ pub struct AccountPageQuery<'a> {
     pub scope: Option<AccountScope>,
     /// The order.
     pub order: AccountOrder,
-    /// The page size, clamped to `1..=`[`PAGE_LIMIT_MAX`].
+    /// The page size: below 1 is 1, above [`PAGE_LIMIT_MAX`] is [`PAGE_LIMIT_MAX`].
     pub limit: u64,
     /// `None` for the first page, else the previous page's [`AccountPage::next_cursor`], a
     /// position in `order`.
     pub cursor: Option<&'a AccountCursor>,
 }
 
+/// A row of the account table that holds a value the store never writes, set aside from a list:
+/// the account and the column. A warning names both, never the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnreadableAccount {
+    /// The account.
+    pub account: AccountId,
+    /// The column holding the value.
+    pub column: &'static str,
+}
+
+/// What a read of many accounts found: the readable ones in order, and the rows set aside.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountsRead<T> {
+    /// The readable accounts.
+    pub items: Vec<T>,
+    /// The rows set aside.
+    pub unreadable: Vec<UnreadableAccount>,
+}
+
 /// A page of live accounts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountPage {
-    /// The accounts, in the query's order.
+    /// The readable accounts, in the query's order.
     pub items: Vec<Account>,
-    /// Every account the filter and scope keep; the cursor does not change it.
-    pub total: u64,
+    /// The page's rows set aside; they hold their place in the order, so paging goes on past them.
+    pub unreadable: Vec<UnreadableAccount>,
     /// Where the next page starts; `None` on the last page.
     pub next_cursor: Option<AccountCursor>,
 }
@@ -310,8 +344,10 @@ pub struct DeletedCursor {
 /// A page of [`AccountStore::page_deleted_in`](super::AccountStore::page_deleted_in).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeletedPage {
-    /// The deleted accounts, newest deletion first.
+    /// The readable deleted accounts, newest deletion first.
     pub items: Vec<DeletedAccount>,
+    /// The page's rows set aside (a deleted row that still holds a live account's values).
+    pub unreadable: Vec<UnreadableAccount>,
     /// Every deleted account.
     pub total: u64,
     /// Where the next page starts; `None` on the last page.

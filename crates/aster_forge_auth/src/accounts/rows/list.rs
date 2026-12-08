@@ -18,9 +18,10 @@ use crate::AccountId;
 use crate::accounts::error::{AccountStoreError, Result};
 use crate::accounts::list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
-    AccountSortKey, AccountSortValue, DeletedCursor, DeletedPage, PAGE_LIMIT_MAX, SearchFields,
+    AccountScope, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor, DeletedPage,
+    PAGE_LIMIT_MAX, SearchFields, UnreadableAccount,
 };
-use crate::accounts::model::{Account, DeletedAccount};
+use crate::accounts::model::{Account, AccountStatus, DeletedAccount};
 
 /// The deleted accounts: the start of their page, and of nothing else.
 fn deleted() -> Select<Entity> {
@@ -76,28 +77,70 @@ fn chunk_size(conn: &impl ConnectionTrait) -> usize {
 pub(in crate::accounts) async fn find_many(
     conn: &impl ConnectionTrait,
     ids: &[AccountId],
-) -> Result<Vec<Account>> {
-    let mut accounts = Vec::with_capacity(ids.len());
+) -> Result<AccountsRead<Account>> {
+    let mut rows = Vec::with_capacity(ids.len());
     for chunk in ids.chunks(chunk_size(conn)) {
-        let rows = live()
-            .filter(Column::Id.is_in(chunk.iter().map(|id| id.get())))
-            .all(conn)
-            .await?;
-        for row in rows {
-            accounts.push(Account::try_from(row)?);
-        }
+        rows.extend(
+            live()
+                .filter(Column::Id.is_in(chunk.iter().map(|id| id.get())))
+                .all(conn)
+                .await?,
+        );
     }
-    accounts.sort_by_key(Account::id);
-    accounts.dedup_by_key(|account| account.id());
-    Ok(accounts)
+    rows.sort_by_key(|row| row.id);
+    rows.dedup_by_key(|row| row.id);
+    let (items, unreadable) = readable(rows, Account::try_from);
+    Ok(AccountsRead { items, unreadable })
 }
 
-/// How many live accounts the filter keeps.
+/// The rows as `T`, in order, and the rows that hold a value the store never writes, set aside
+/// with a warning naming the account and the column.
+fn readable<T>(
+    rows: Vec<Model>,
+    read: impl Fn(Model) -> Result<T>,
+) -> (Vec<T>, Vec<UnreadableAccount>) {
+    let mut items = Vec::with_capacity(rows.len());
+    let mut unreadable = Vec::new();
+    for row in rows {
+        let id = AccountId::new(row.id);
+        match read(row) {
+            Ok(item) => items.push(item),
+            Err(error) => {
+                let column = match error {
+                    AccountStoreError::CorruptRow { column, .. } => column,
+                    _ => "row",
+                };
+                aster_forge_logging::warn!(
+                    account = id.get(),
+                    column,
+                    "an account row holds a value the store never writes; it is left out of the list"
+                );
+                unreadable.push(UnreadableAccount {
+                    account: id,
+                    column,
+                });
+            }
+        }
+    }
+    (items, unreadable)
+}
+
+/// The live accounts the filter and the scope keep.
+fn kept(filter: &AccountFilter, scope: Option<AccountScope>) -> Select<Entity> {
+    let kept = live().filter(condition(filter));
+    match scope {
+        Some(scope) => kept.filter(Column::Id.in_subquery(scope.into_select())),
+        None => kept,
+    }
+}
+
+/// How many live accounts the filter and the scope keep.
 pub(in crate::accounts) async fn count(
     conn: &impl ConnectionTrait,
     filter: &AccountFilter,
+    scope: Option<AccountScope>,
 ) -> Result<u64> {
-    Ok(live().filter(condition(filter)).count(conn).await?)
+    Ok(kept(filter, scope).count(conn).await?)
 }
 
 /// `query` ordered by `order` and continued strictly after `cursor`.
@@ -160,30 +203,51 @@ pub(in crate::accounts) async fn page(
             query: query.order,
         });
     }
-    let mut kept = live().filter(condition(query.filter));
-    if let Some(scope) = query.scope {
-        kept = kept.filter(Column::Id.in_subquery(scope.into_select()));
-    }
     let limit = query.limit.clamp(1, PAGE_LIMIT_MAX);
-    let total = kept.clone().count(conn).await?;
-    let rows = keyset(kept, query.order, query.cursor)
+    let mut rows = keyset(kept(query.filter, query.scope), query.order, query.cursor)
         .limit(limit.saturating_add(1))
         .all(conn)
         .await?;
-    let mut items = rows
-        .into_iter()
-        .map(Account::try_from)
-        .collect::<Result<Vec<_>>>()?;
-    let has_more = u64::try_from(items.len()).unwrap_or(u64::MAX) > limit;
-    items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-    let next_cursor = items
-        .last()
-        .filter(|_| has_more)
-        .map(|last| AccountCursor::at(query.order, last));
+    let has_more = u64::try_from(rows.len()).unwrap_or(u64::MAX) > limit;
+    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    // The next page starts after the last row read, readable or not, so a corrupt row never
+    // stops the paging; only a row whose sort value itself is unusable falls back to the last
+    // readable one, and that row is reported again on the next page.
+    let last_row = rows.last().and_then(|row| cursor_of_row(query.order, row));
+    let (items, unreadable) = readable(rows, Account::try_from);
+    let next_cursor = if has_more {
+        last_row.or_else(|| {
+            items
+                .last()
+                .map(|last| AccountCursor::at(query.order, last))
+        })
+    } else {
+        None
+    };
     Ok(AccountPage {
         items,
-        total,
+        unreadable,
         next_cursor,
+    })
+}
+
+/// The position of a raw row in `order`, when its sort value is one the store writes.
+fn cursor_of_row(order: AccountOrder, row: &Model) -> Option<AccountCursor> {
+    let value = match order.key {
+        AccountSortKey::Id => AccountSortValue::Id,
+        AccountSortKey::Username => AccountSortValue::Username(row.username.clone()),
+        AccountSortKey::Email => AccountSortValue::Email(row.email.clone()?),
+        AccountSortKey::Status => AccountSortValue::Status(match row.status.as_str() {
+            "active" => AccountStatus::Active,
+            "disabled" => AccountStatus::Disabled,
+            _ => return None,
+        }),
+        AccountSortKey::CreatedAt => AccountSortValue::CreatedAt(row.created_at),
+    };
+    Some(AccountCursor {
+        direction: order.direction,
+        value,
+        id: AccountId::new(row.id),
     })
 }
 
@@ -207,24 +271,25 @@ pub(in crate::accounts) async fn page_deleted(
                 ),
         );
     }
-    let rows = query
+    let mut rows = query
         .order_by_desc(Column::DeletedAt)
         .order_by_desc(Column::Id)
         .limit(limit.saturating_add(1))
         .all(conn)
         .await?;
-    let mut items = rows
-        .into_iter()
-        .map(DeletedAccount::try_from)
-        .collect::<Result<Vec<_>>>()?;
-    let has_more = u64::try_from(items.len()).unwrap_or(u64::MAX) > limit;
-    items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-    let next_cursor = items.last().filter(|_| has_more).map(|last| DeletedCursor {
-        deleted_at: last.deleted_at(),
-        id: last.id(),
+    let has_more = u64::try_from(rows.len()).unwrap_or(u64::MAX) > limit;
+    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+    // From the last row read, readable or not (`deleted()` keeps only rows with a deletion time).
+    let next_cursor = rows.last().filter(|_| has_more).and_then(|last| {
+        Some(DeletedCursor {
+            deleted_at: last.deleted_at?,
+            id: AccountId::new(last.id),
+        })
     });
+    let (items, unreadable) = readable(rows, DeletedAccount::try_from);
     Ok(DeletedPage {
         items,
+        unreadable,
         total,
         next_cursor,
     })
@@ -234,30 +299,32 @@ pub(in crate::accounts) async fn page_deleted(
 pub(in crate::accounts) async fn labels(
     conn: &impl ConnectionTrait,
     ids: &[AccountId],
-) -> Result<Vec<AccountLabel>> {
-    let mut labels = Vec::with_capacity(ids.len());
+) -> Result<AccountsRead<AccountLabel>> {
+    let mut rows: Vec<Model> = Vec::with_capacity(ids.len());
     for chunk in ids.chunks(chunk_size(conn)) {
-        let rows: Vec<Model> = Entity::find()
-            .filter(Column::Id.is_in(chunk.iter().map(|id| id.get())))
-            .all(conn)
-            .await?;
-        for row in rows {
-            let id = AccountId::new(row.id);
-            labels.push(AccountLabel {
-                id,
-                public_id: row
-                    .public_id
-                    .parse()
-                    .map_err(|_| AccountStoreError::CorruptRow {
-                        account: id,
-                        column: "public_id",
-                    })?,
-                username: row.username,
-                deleted: row.deleted_at.is_some(),
-            });
-        }
+        rows.extend(
+            Entity::find()
+                .filter(Column::Id.is_in(chunk.iter().map(|id| id.get())))
+                .all(conn)
+                .await?,
+        );
     }
-    labels.sort_by_key(|label| label.id);
-    labels.dedup_by_key(|label| label.id);
-    Ok(labels)
+    rows.sort_by_key(|row| row.id);
+    rows.dedup_by_key(|row| row.id);
+    let (items, unreadable) = readable(rows, |row| {
+        let id = AccountId::new(row.id);
+        Ok(AccountLabel {
+            id,
+            public_id: row
+                .public_id
+                .parse()
+                .map_err(|_| AccountStoreError::CorruptRow {
+                    account: id,
+                    column: "public_id",
+                })?,
+            username: row.username,
+            deleted: row.deleted_at.is_some(),
+        })
+    });
+    Ok(AccountsRead { items, unreadable })
 }
