@@ -133,6 +133,8 @@ fn collisions(names: &[&str]) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+const NO_COLLISIONS: [(String, Vec<String>); 0] = [];
+
 fn collision(key: &str, names: &[&str]) -> (String, Vec<String>) {
     (
         key.to_owned(),
@@ -180,7 +182,7 @@ fn two_spellings_of_one_key_collide() {
 /// Different keys, names outside the prefix and one name given twice do not collide.
 #[test]
 fn distinct_keys_and_ignored_names_do_not_collide() {
-    assert!(
+    assert_eq!(
         collisions(&[
             "ASTER__AUTH__JWT_SECRET",
             "ASTER__AUTH__MASTER_KEY",
@@ -191,11 +193,14 @@ fn distinct_keys_and_ignored_names_do_not_collide() {
             "OTHER__AUTH__JWT_SECRET",
             // Three underscores: `auth._jwt_secret`, another key.
             "ASTER__AUTH___JWT_SECRET",
-        ])
-        .is_empty()
+        ]),
+        NO_COLLISIONS
     );
-    assert!(collisions(&["ASTER__AUTH__JWT_SECRET", "ASTER__AUTH__JWT_SECRET"]).is_empty());
-    assert!(collisions(&[]).is_empty());
+    assert_eq!(
+        collisions(&["ASTER__AUTH__JWT_SECRET", "ASTER__AUTH__JWT_SECRET"]),
+        NO_COLLISIONS
+    );
+    assert_eq!(collisions(&[]), NO_COLLISIONS);
 }
 
 /// A key and something below it collide at the outer key: config-rs sets both in iteration
@@ -214,13 +219,13 @@ fn a_key_and_a_key_below_it_collide_at_the_outer_key() {
             &["ASTER__OLD", "ASTER__OLD[0]", "ASTER__OLD__X"]
         )]
     );
-    assert!(
+    assert_eq!(
         collisions(&[
             "ASTER__DB__HOST",
             "ASTER__DB__PORT",
             "ASTER__DB__POOL__SIZE"
-        ])
-        .is_empty()
+        ]),
+        NO_COLLISIONS
     );
     // Nested: `db.pool` and `db.pool.size` collide; `db.host` stays out of it.
     assert_eq!(
@@ -235,7 +240,10 @@ fn a_key_and_a_key_below_it_collide_at_the_outer_key() {
         )]
     );
     // `old` and `older` share a prefix of characters, not of segments.
-    assert!(collisions(&["ASTER__OLD", "ASTER__OLDER__X"]).is_empty());
+    assert_eq!(
+        collisions(&["ASTER__OLD", "ASTER__OLDER__X"]),
+        NO_COLLISIONS
+    );
     // Elements of one array: `old[0]` and `old[0].name` collide, `old[1]` does not join them.
     assert_eq!(
         collisions(&["ASTER__OLD[0]", "aster__old[0].name", "ASTER__OLD[1]"]),
@@ -264,8 +272,11 @@ fn a_key_and_a_key_below_it_collide_at_the_outer_key() {
 /// key, never with the path they look like (Drive's old normalizer conflated these).
 #[test]
 fn literal_keys_collide_only_with_themselves() {
-    assert!(collisions(&["ASTER__OLD[X]", "ASTER__OLD"]).is_empty());
-    assert!(collisions(&["ASTER__OLD____VALUE", "ASTER__OLD__VALUE"]).is_empty());
+    assert_eq!(collisions(&["ASTER__OLD[X]", "ASTER__OLD"]), NO_COLLISIONS);
+    assert_eq!(
+        collisions(&["ASTER__OLD____VALUE", "ASTER__OLD__VALUE"]),
+        NO_COLLISIONS
+    );
     assert_eq!(
         collisions(&["ASTER__OLD[X]", "aster__old[x]"]),
         [collision("old[x]", &["ASTER__OLD[X]", "aster__old[x]"])]

@@ -332,8 +332,10 @@ fn reports_and_specs_never_print_values() {
     let spec = mfa(&generate);
     assert!(!format!("{spec:?}").contains("generated-secret-value"));
     let report = GeneratedSecretsReport {
+        file: PathBuf::from("config.toml"),
         content: "mfa_secret_key = \"generated-secret-value\"".into(),
         written: vec!["auth.mfa_secret_key".into()],
+        unsynced_directory: None,
     };
-    assert!(!format!("{report:?}").contains("generated-secret-value"));
+    assert!(!format!("{report:?}{report}").contains("generated-secret-value"));
 }
