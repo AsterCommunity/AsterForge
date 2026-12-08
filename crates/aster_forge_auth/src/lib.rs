@@ -119,6 +119,8 @@ pub use setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};
 
 #[cfg(feature = "accounts")]
 pub mod accounts;
+#[cfg(feature = "accounts")]
+pub use accounts::ACCOUNTS_DOMAIN;
 
 #[cfg(feature = "migrations")]
 pub mod migrations;

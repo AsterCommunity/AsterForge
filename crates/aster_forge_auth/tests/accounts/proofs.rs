@@ -1,0 +1,168 @@
+//! The proofs: which tokens make which session proof, and the password as a first factor.
+
+use aster_forge_auth::accounts::{AccessReviewProof, PasswordChangeProof, SessionProofError};
+use aster_forge_auth::{CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff};
+use aster_forge_validation::login::LoginIdentifier;
+
+use super::*;
+
+/// Which proof each restriction makes, as (session, password change, access review).
+const ALLOWED: [(Restriction, [bool; 3]); 3] = [
+    (Restriction::None, [true, true, true]),
+    (Restriction::MustChangePassword, [false, true, false]),
+    (Restriction::ReviewAccess, [false, false, true]),
+];
+
+/// Each proof takes an access token of the account at its current session version, with only
+/// the restrictions it allows; a refresh token, another account's token and a token of an ended
+/// session make none.
+pub(super) async fn session_proofs_take_only_what_they_allow(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let bob = create_with(
+        &db,
+        &store,
+        "bobby",
+        "bob@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .account();
+    let signed_in_at = at(T0);
+    let proofs = |token: &VerifiedToken, account: &Account| {
+        [
+            SessionProof::new(token, account, signed_in_at).map(|proof| proof.account()),
+            PasswordChangeProof::new(token, account, signed_in_at).map(|proof| proof.account()),
+            AccessReviewProof::new(token, account, signed_in_at).map(|proof| proof.account()),
+        ]
+    };
+    for (restriction, allowed) in ALLOWED {
+        let pair = tokens(&alice, restriction, T0);
+        let access = verified(&pair.access_token, AuthTokenType::Access, T0);
+        assert_eq!(
+            access.claims().restriction,
+            restriction,
+            "the claim round-trips"
+        );
+        let made = proofs(&access, &alice);
+        for (made, allowed) in made.into_iter().zip(allowed) {
+            let expected = if allowed {
+                Ok(alice.id())
+            } else {
+                Err(SessionProofError::Restricted)
+            };
+            assert_eq!(made, expected, "{restriction:?}");
+        }
+        let refresh = verified(&pair.refresh_token, AuthTokenType::Refresh, T0);
+        for made in proofs(&refresh, &alice) {
+            assert_eq!(
+                made,
+                Err(SessionProofError::NotAnAccessToken),
+                "{restriction:?}"
+            );
+        }
+        for made in proofs(&access, &bob) {
+            assert_eq!(
+                made,
+                Err(SessionProofError::OtherAccount),
+                "{restriction:?}"
+            );
+        }
+    }
+
+    let access = verified(
+        &tokens(&alice, Restriction::None, T0).access_token,
+        AuthTokenType::Access,
+        T0,
+    );
+    bump(&db, &store, alice.id()).await;
+    let current = store
+        .find_public_in(&db, access.claims().sub)
+        .await
+        .expect("find")
+        .expect("alice");
+    for made in proofs(&access, &current) {
+        assert_eq!(made, Err(SessionProofError::Ended));
+    }
+    close(database, db).await;
+}
+
+/// R2, M13: recency is the session's sign-in, not the token's issue time, which every refresh
+/// renews. A token refreshed an hour after signing in proves a session, but not a recent one.
+pub(super) async fn a_refreshed_session_is_as_recent_as_its_sign_in(backend: Backend) {
+    let (database, db, store, clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let refreshed_at = T0 + 3_600;
+    clock.set(at(refreshed_at));
+    let refreshed = tokens(&alice, Restriction::None, refreshed_at);
+    let access = verified(&refreshed.access_token, AuthTokenType::Access, refreshed_at);
+    assert_eq!(access.claims().iat, refreshed_at, "a fresh token");
+    let session = SessionProof::new(&access, &alice, at(T0)).expect("a session");
+    assert_eq!(
+        in_session(&db, &store, &session, Recency::Recent).await,
+        None
+    );
+    assert!(
+        in_session(&db, &store, &session, Recency::Any)
+            .await
+            .is_some()
+    );
+    let again = SessionProof::new(&access, &alice, at(refreshed_at - 60)).expect("a session");
+    assert!(
+        in_session(&db, &store, &again, Recency::Recent)
+            .await
+            .is_some(),
+        "signed in again a minute ago"
+    );
+    close(database, db).await;
+}
+
+/// `find_login_in` is the verifier's lookup: by username or address, live accounts only, and the
+/// accepted credential is the first factor that issues the session.
+pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let verifier = CredentialVerifier::new(hasher(), LoginBackoff::disabled(), POLICY)
+        .await
+        .expect("verifier");
+    let attempt = |identifier: &'static str, password: &'static str| {
+        let (verifier, store, db) = (verifier.clone(), store.clone(), db.clone());
+        async move {
+            verifier
+                .verify(
+                    CredentialAttempt {
+                        identifier,
+                        password,
+                        source: "192.0.2.1".parse().expect("address"),
+                    },
+                    |identifier: &LoginIdentifier| {
+                        let identifier = identifier.clone();
+                        async move { store.find_login_in(&db, &identifier).await }
+                    },
+                )
+                .await
+                .expect("verify")
+        }
+    };
+    for login in ["alice", "ALICE", "Alice@Example.com"] {
+        let CredentialOutcome::Accepted(credential) = attempt(login, "pw").await else {
+            panic!("{login} with the right password");
+        };
+        assert_eq!(credential.account().account(), &alice);
+        let factor = FirstFactor::password(&credential);
+        assert_eq!(factor, FirstFactor::passkey(&alice));
+        assert_eq!(signed_in(&db, &store, &factor).await, Some(alice.clone()));
+    }
+    assert!(matches!(
+        attempt("alice", "wrong").await,
+        CredentialOutcome::Rejected(_)
+    ));
+    mark_deleted(&db, alice.id()).await;
+    for login in ["alice", "alice@example.com"] {
+        assert!(
+            matches!(attempt(login, "pw").await, CredentialOutcome::Rejected(_)),
+            "{login}: a deleted account is unknown"
+        );
+    }
+    close(database, db).await;
+}
