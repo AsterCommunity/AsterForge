@@ -13,7 +13,7 @@
 /// What was done about a configuration file that holds secrets and that its group or other users
 /// could access. Modes are permission bits, such as `0o644`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileAccess {
+pub(super) enum FileAccess {
     /// The group's and other users' permissions were removed; the owner's are unchanged.
     Tightened {
         /// The mode before.
@@ -32,7 +32,7 @@ pub enum FileAccess {
 
 /// Why a [`FileAccess::Open`] file was not tightened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OpenReason {
+pub(super) enum OpenReason {
     /// Another user owns the file. It is left alone even when the process may change it (root).
     OtherOwner,
     /// Changing the mode failed, on a read-only mount for example.
@@ -51,24 +51,22 @@ impl std::fmt::Display for OpenReason {
     }
 }
 
-/// An operator's line about a file: information, or a warning.
-pub(super) enum Notice {
-    Info(String),
-    Warning(String),
-}
-
 impl FileAccess {
-    /// The operator's line about `file`.
-    pub(super) fn notice(self, file: &std::path::Path) -> Notice {
+    /// The operator's note about `file`: INFO when tightened, WARN otherwise.
+    pub(super) fn note(
+        self,
+        file: &std::path::Path,
+        notes: &mut aster_forge_logging::StartupNotes,
+    ) {
         let file = file.display();
         let advice = "make it accessible to the service user only (mode 0600 or 0400), for a \
                       mounted file where the mount is defined";
         match self {
-            Self::Tightened { before, after } => Notice::Info(format!(
+            Self::Tightened { before, after } => notes.info(format!(
                 "changed the mode of {file} from {before:04o} to {after:04o}, because it holds \
                  secrets"
             )),
-            Self::Open { mode, reason } => Notice::Warning(format!(
+            Self::Open { mode, reason } => notes.warn(format!(
                 "{file} holds secrets, but its mode {mode:04o} gives its group or other users \
                  access, and it could not be changed ({reason}); {advice}"
             )),

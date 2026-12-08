@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use aster_forge_logging::{Level, StartupNotes};
 use aster_forge_test::temp::TestTempDir;
 
 use super::*;
@@ -14,6 +15,16 @@ fn fixed(value: &'static str) -> impl Fn() -> String {
 
 fn no_env(_: &[&str]) -> bool {
     false
+}
+
+const NO_NOTES: [(Level, String); 0] = [];
+
+/// The notes so far, with their levels, for assertions.
+fn noted(notes: &StartupNotes) -> Vec<(Level, String)> {
+    notes
+        .entries()
+        .map(|(level, text)| (level, text.to_owned()))
+        .collect()
 }
 
 fn mfa(generate: &dyn Fn() -> String) -> GeneratedSecret<'_> {

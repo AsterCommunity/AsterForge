@@ -16,8 +16,28 @@ fn write(path: &Path, content: &str, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
-fn ensure(path: &Path) -> GeneratedSecretsReport {
-    ensure_generated_secrets(path, &[mfa(&fixed("must-not-generate"))], "", no_env).unwrap()
+/// The notes of one start that has nothing to generate.
+fn ensure(path: &Path) -> Vec<(Level, String)> {
+    let mut notes = StartupNotes::new();
+    ensure_generated_secrets(
+        path,
+        &[mfa(&fixed("must-not-generate"))],
+        "",
+        no_env,
+        &mut notes,
+    )
+    .unwrap();
+    noted(&notes)
+}
+
+fn tightened(path: &Path, before: u32, after: u32) -> (Level, String) {
+    (
+        Level::Info,
+        format!(
+            "changed the mode of {} from {before:04o} to {after:04o}, because it holds secrets",
+            path.display()
+        ),
+    )
 }
 
 /// Only the group's and other users' permissions go; the owner's stay as they were.
@@ -36,24 +56,13 @@ fn an_open_file_is_tightened_once() {
         let path = dir.join(format!("{before:o}.toml"));
         write(&path, WITH_SECRET, before);
         let logs = aster_forge_logging::test_support::CapturedLogs::new();
-        let report = logs.capture(|| ensure(&path));
-        assert_eq!(
-            report.file_access(),
-            Some(FileAccess::Tightened { before, after })
-        );
-        assert_eq!(
-            report.to_string(),
-            format!(
-                "changed the mode of {} from {before:04o} to {after:04o}, because it holds secrets",
-                path.display()
-            )
-        );
-        assert!(!format!("{report:?}").contains("do-not-print"));
-        assert_eq!(logs.text(), "", "the report is the only channel");
+        let notes = logs.capture(|| ensure(&path));
+        assert_eq!(notes, [tightened(&path, before, after)]);
+        assert_eq!(logs.text(), "", "the notes are the only channel");
         assert_eq!(mode(&path), after);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), WITH_SECRET);
 
-        assert!(ensure(&path).is_empty());
+        assert_eq!(ensure(&path), NO_NOTES);
     }
 }
 
@@ -64,9 +73,7 @@ fn a_private_file_is_untouched() {
         let path = dir.join(format!("{private:o}.toml"));
         write(&path, WITH_SECRET, private);
         let changed = std::fs::metadata(&path).unwrap();
-        let report = ensure(&path);
-        assert!(report.is_empty());
-        assert_eq!(report.file_access(), None);
+        assert_eq!(ensure(&path), NO_NOTES);
         assert_eq!(mode(&path), private);
         let now = std::fs::metadata(&path).unwrap();
         assert_eq!(
@@ -92,9 +99,10 @@ fn only_a_file_that_holds_a_secret_is_tightened() {
         ("", 0o644),
     ] {
         write(&path, content, 0o644);
-        let report =
-            ensure_generated_secrets(&path, &[mfa(&generate)], "", |key| key == ENV).unwrap();
-        assert_eq!(report.file_access().is_some(), expected == 0o600);
+        let mut notes = StartupNotes::new();
+        ensure_generated_secrets(&path, &[mfa(&generate)], "", |key| key == ENV, &mut notes)
+            .unwrap();
+        assert_eq!(notes.entries().count(), usize::from(expected == 0o600));
         assert_eq!(mode(&path), expected, "{content}");
     }
 }
@@ -107,10 +115,7 @@ fn an_owned_file_behind_a_symlink_is_tightened() {
     write(&target, WITH_SECRET, 0o644);
     let link = dir.join("config.toml");
     std::os::unix::fs::symlink(&target, &link).unwrap();
-    assert!(matches!(
-        ensure(&link).file_access(),
-        Some(FileAccess::Tightened { .. })
-    ));
+    assert_eq!(ensure(&link), [tightened(&link, 0o644, 0o600)]);
     assert_eq!(mode(&target), 0o600);
     assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
 }
@@ -135,19 +140,14 @@ fn another_users_file_is_left_alone_and_warned_about() {
                 reason: OpenReason::OtherOwner
             }
         );
-        let report = GeneratedSecretsReport {
-            file: path.clone(),
-            content: String::new(),
-            created: false,
-            written: Vec::new(),
-            file_access: Some(access),
-            unsynced_directory: None,
-        };
-        assert_one_warning(&report, "0440");
-        let notice = report.to_string();
+        let mut notes = StartupNotes::new();
+        access.note(path, &mut notes);
+        let notes = noted(&notes);
+        assert_one_warning(&notes, "0440");
+        let notice = &notes[0].1;
         assert!(
             notice.starts_with(&format!(
-                "warning: {} holds secrets, but its mode 0440 ",
+                "{} holds secrets, but its mode 0440 ",
                 path.display()
             )),
             "{notice}"
@@ -187,16 +187,15 @@ fn a_refused_change_is_one_warning_and_the_start_goes_on() {
         key: "k",
         generate: &generate,
     };
-    let report = ensure_generated_secrets(path, &[secret], "", no_env).unwrap();
+    let mut notes = StartupNotes::new();
+    let report = ensure_generated_secrets(path, &[secret], "", no_env, &mut notes).unwrap();
     assert_eq!(report.content(), "a.k='secret'\n");
-    assert_eq!(
-        report.file_access(),
-        Some(FileAccess::Open {
-            mode: 0o644,
-            reason: OpenReason::Failed(std::io::ErrorKind::PermissionDenied)
-        })
+    let notes = noted(&notes);
+    assert_one_warning(&notes, "0644");
+    assert!(
+        notes[0].1.contains("(changing its mode failed: "),
+        "{notes:?}"
     );
-    assert_one_warning(&report, "0644");
 }
 
 /// The same with macOS's immutable flag.
@@ -215,28 +214,21 @@ fn a_refused_change_is_one_warning_and_the_start_goes_on() {
         assert!(status.success());
     };
     immutable("uchg");
-    let report = std::panic::catch_unwind(|| ensure(&path));
+    let notes = std::panic::catch_unwind(|| ensure(&path));
     immutable("nouchg");
-    let report = report.unwrap();
-    assert_eq!(
-        report.file_access(),
-        Some(FileAccess::Open {
-            mode: 0o644,
-            reason: OpenReason::Failed(std::io::ErrorKind::PermissionDenied)
-        })
+    let notes = notes.unwrap();
+    assert_one_warning(&notes, "0644");
+    assert!(
+        notes[0].1.contains("(changing its mode failed: "),
+        "{notes:?}"
     );
-    assert_one_warning(&report, "0644");
 }
 
-/// Exactly one line, a warning, on its own in `warnings()` so a product can print it at its own
-/// level; never a value.
-fn assert_one_warning(report: &GeneratedSecretsReport, mode: &str) {
-    let text = report.to_string();
-    assert!(!report.is_empty());
-    assert_eq!(report.info(), [] as [String; 0]);
-    let warnings = report.warnings();
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(text, format!("warning: {}", warnings[0]));
+/// Exactly one note, at WARN; never a value.
+fn assert_one_warning(notes: &[(Level, String)], mode: &str) {
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let (level, text) = &notes[0];
+    assert_eq!(*level, Level::Warn);
     assert!(text.contains(&format!("mode {mode}")), "{text}");
     assert!(text.contains("mode 0600 or 0400"), "{text}");
     assert!(!text.contains("secret'"), "{text}");
@@ -279,9 +271,6 @@ fn a_hard_linked_file_is_tightened_under_every_name() {
     let other = dir.join("other-name.toml");
     std::fs::hard_link(&path, &other).unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().nlink(), 2);
-    assert!(matches!(
-        ensure(&path).file_access(),
-        Some(FileAccess::Tightened { .. })
-    ));
+    assert_eq!(ensure(&path), [tightened(&path, 0o644, 0o600)]);
     assert_eq!(mode(&other), 0o600);
 }

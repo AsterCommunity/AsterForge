@@ -20,10 +20,16 @@ fn a_missing_file_is_created_from_the_template_with_its_directories() {
     let dir = TestTempDir::new("generated-secrets-create");
     let path = dir.join("instance").join("data").join("config.toml");
     let generate = fixed("generated-value");
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env).unwrap();
+    let report = ensure_generated_secrets(
+        &path,
+        &[mfa(&generate)],
+        TEMPLATE,
+        no_env,
+        &mut StartupNotes::new(),
+    )
+    .unwrap();
     assert!(report.created());
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
-    assert_eq!(report.file_access(), None);
     let on_disk = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         on_disk,
@@ -36,9 +42,11 @@ fn a_missing_file_is_created_from_the_template_with_its_directories() {
         ["config.toml", "config.toml.lock"]
     );
 
-    let again = ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env).unwrap();
+    let mut notes = StartupNotes::new();
+    let again =
+        ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env, &mut notes).unwrap();
     assert!(!again.created());
-    assert!(again.is_empty());
+    assert_eq!(noted(&notes), NO_NOTES);
 }
 
 /// The file is created although there is no secret to write, and the overridden secret is neither
@@ -52,15 +60,24 @@ fn the_file_is_created_when_the_environment_supplies_every_secret() {
         calls.fetch_add(1, Ordering::SeqCst);
         "generated".to_string()
     };
-    let report =
-        ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, |key| key == ENV).unwrap();
+    let mut notes = StartupNotes::new();
+    let report = ensure_generated_secrets(
+        &path,
+        &[mfa(&generate)],
+        TEMPLATE,
+        |key| key == ENV,
+        &mut notes,
+    )
+    .unwrap();
     assert!(report.created());
-    assert!(!report.is_empty());
     assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        report.to_string(),
-        format!("created {} with the default configuration", path.display())
+        noted(&notes),
+        [(
+            Level::Info,
+            format!("created {} with the default configuration", path.display())
+        )]
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), TEMPLATE);
     assert_private(&path);
@@ -74,7 +91,14 @@ fn an_existing_file_takes_nothing_from_the_template() {
     let generate = fixed("v");
     for existing in ["", "[server]\n"] {
         std::fs::write(&path, existing).unwrap();
-        let report = ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env).unwrap();
+        let report = ensure_generated_secrets(
+            &path,
+            &[mfa(&generate)],
+            TEMPLATE,
+            no_env,
+            &mut StartupNotes::new(),
+        )
+        .unwrap();
         assert!(!report.created());
         let document = report.content().parse::<DocumentMut>().unwrap();
         assert!(document["auth"].get("issuer").is_none());
@@ -101,6 +125,7 @@ fn concurrent_first_starts_use_one_file_and_one_secret() {
                     &[mfa(&generate)],
                     TEMPLATE,
                     no_env,
+                    &mut StartupNotes::new(),
                     &mut Pauses {
                         before_lock: Some(Box::new(|| arrival.arrive())),
                         ..Pauses::default()
@@ -132,7 +157,14 @@ fn an_unusable_template_is_refused_and_nothing_is_created() {
     let path = dir.join("data").join("config.toml");
     let generate = fixed("generated");
     let create = |template: &str, overridden: bool| {
-        ensure_generated_secrets(&path, &[mfa(&generate)], template, |_| overridden).unwrap_err()
+        ensure_generated_secrets(
+            &path,
+            &[mfa(&generate)],
+            template,
+            |_| overridden,
+            &mut StartupNotes::new(),
+        )
+        .unwrap_err()
     };
 
     let invalid = create("key = \"do-not-print\"\n[auth\n", false);
@@ -176,7 +208,14 @@ fn an_empty_secret_in_the_template_is_generated_in_place() {
     let path = dir.join("config.toml");
     let generate = fixed("generated");
     let template = "[auth]\n# the MFA key\nmfa_secret_key = \"\"\nother = 1\n";
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], template, no_env).unwrap();
+    let report = ensure_generated_secrets(
+        &path,
+        &[mfa(&generate)],
+        template,
+        no_env,
+        &mut StartupNotes::new(),
+    )
+    .unwrap();
     assert_eq!(
         report.content(),
         "[auth]\n# the MFA key\nmfa_secret_key = \"generated\"\nother = 1\n"
@@ -191,7 +230,14 @@ fn a_dangling_symlink_is_refused() {
     let path = dir.join("config.toml");
     std::os::unix::fs::symlink(dir.join("absent.toml"), &path).unwrap();
     let generate = fixed("generated");
-    let error = ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env).unwrap_err();
+    let error = ensure_generated_secrets(
+        &path,
+        &[mfa(&generate)],
+        TEMPLATE,
+        no_env,
+        &mut StartupNotes::new(),
+    )
+    .unwrap_err();
     assert!(
         matches!(
             error,
@@ -214,6 +260,7 @@ fn a_failed_sync_of_a_new_directory_is_an_error() {
         &[mfa(&generate)],
         TEMPLATE,
         no_env,
+        &mut StartupNotes::new(),
         &mut Pauses {
             fail_directory_sync: true,
             ..Pauses::default()
@@ -246,8 +293,14 @@ fn an_unusable_template_is_refused_when_the_file_exists_too() {
             "[auth]\nmfa_secret_key = \"x\"\n",
             "auth = 1\n",
         ] {
-            let error =
-                ensure_generated_secrets(&path, &[mfa(&generate)], template, no_env).unwrap_err();
+            let error = ensure_generated_secrets(
+                &path,
+                &[mfa(&generate)],
+                template,
+                no_env,
+                &mut StartupNotes::new(),
+            )
+            .unwrap_err();
             assert!(
                 matches!(error, GeneratedSecretsError::Template(_)),
                 "{error:?}"
@@ -282,6 +335,7 @@ fn a_file_created_outside_the_lock_while_publishing_is_kept() {
             &[mfa(&generate)],
             TEMPLATE,
             no_env,
+            &mut StartupNotes::new(),
             &mut Pauses {
                 before_publish: Some(Box::new(|| std::fs::write(&path, operator).unwrap())),
                 ..Pauses::default()
@@ -329,6 +383,7 @@ fn without_a_link_a_new_file_is_refused_with_what_to_do() {
         &[mfa(&generate)],
         TEMPLATE,
         no_env,
+        &mut StartupNotes::new(),
         &mut Pauses {
             before_publish: Some(Box::new(|| remove_temporary_files(dir.path()))),
             ..Pauses::default()
@@ -373,7 +428,14 @@ fn an_interrupted_writers_temporary_files_are_removed_before_writing() {
         std::fs::write(dir.join(kept), "").unwrap();
     }
     let generate = fixed("generated-value");
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env).unwrap();
+    let report = ensure_generated_secrets(
+        &path,
+        &[mfa(&generate)],
+        TEMPLATE,
+        no_env,
+        &mut StartupNotes::new(),
+    )
+    .unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
     assert_eq!(
         file_names(dir.path()),

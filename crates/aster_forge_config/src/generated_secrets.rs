@@ -15,9 +15,9 @@
 //!   a fresh install.
 //! - An existing file that holds one of the secrets is kept private to the service user: on Unix
 //!   the permissions of its group and other users are removed. Where that is not possible (a
-//!   read-only mount, another owner) the report warns and the start goes on, a deliberate
+//!   read-only mount, another owner) a warning note says so and the start goes on, a deliberate
 //!   exception to failing fast, since the operator often cannot change a mounted file in place.
-//!   See [`FileAccess`]. On Windows the directory's ACL applies; nothing is checked.
+//!   On Windows the directory's ACL applies; nothing is checked.
 //! - A secret supplied through its environment override is never written
 //!   back (the operator chose where it lives).
 //! - Concurrent starts: the first one generates and writes, the others re-read
@@ -32,11 +32,14 @@
 //! - Values never reach logs or errors.
 //!
 //! [`ensure_generated_secrets`] runs before the configuration is loaded, so before logging is set
-//! up from it, and it logs nothing: which secrets it generated comes back in the
-//! [`GeneratedSecretsReport`], which the product prints to the operator (stderr) before it starts
-//! logging. The report names keys and the file, never a value.
+//! up from it, and it logs nothing: what the operator should know (the file was created, a secret
+//! was generated, the file's mode) goes into the caller's [`StartupNotes`], which
+//! `aster_forge_logging::Logging::init` takes and emits. Notes name keys and the file, never a
+//! value.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use aster_forge_logging::StartupNotes;
 
 use toml_edit::{DocumentMut, value};
 
@@ -46,8 +49,8 @@ use crate::config_file::{lock_path, parent_dir};
 
 mod file_access;
 
-use file_access::Notice;
-pub use file_access::{FileAccess, OpenReason};
+#[cfg(all(test, unix))]
+use file_access::{FileAccess, OpenReason};
 
 /// Why [`ensure_generated_secrets`] failed. Never contains values or file content.
 #[derive(Debug, thiserror::Error)]
@@ -107,37 +110,13 @@ impl std::fmt::Debug for GeneratedSecret<'_> {
     }
 }
 
-/// Outcome of [`ensure_generated_secrets`]: the only record of what it wrote, since it runs
-/// before logging exists.
-///
-/// Its lines name keys and the file, never a value. [`info`](Self::info) has one line when the
-/// file was created, one per generated secret and one when the file's mode was tightened;
-/// [`warnings`](Self::warnings) has one when the mode could not be (see
-/// [`file_access`](Self::file_access)) and one when the directory could not be synced before using
-/// a file another start wrote (see [`unsynced_directory`](Self::unsynced_directory)). A product
-/// that prints with levels prints the two lists itself; `Display` is both, each warning starting
-/// with `warning: `. Print it to stderr at startup unless [`is_empty`](Self::is_empty):
-///
-/// ```no_run
-/// # fn run(report: aster_forge_config::generated_secrets::GeneratedSecretsReport) {
-/// if !report.is_empty() {
-///     eprintln!("{report}");
-/// }
-/// # }
-/// ```
-///
-/// ```text
-/// created config.toml with the default configuration
-/// generated auth.mfa_secret_key and saved it in config.toml
-/// ```
+/// What [`ensure_generated_secrets`] produced: the content to load and what it changed. What the
+/// operator should know goes into the caller's [`StartupNotes`] instead.
 #[derive(Clone)]
 pub struct GeneratedSecretsReport {
-    file: PathBuf,
     content: String,
     created: bool,
     written: Vec<String>,
-    file_access: Option<FileAccess>,
-    unsynced_directory: Option<std::io::ErrorKind>,
 }
 
 impl GeneratedSecretsReport {
@@ -164,101 +143,15 @@ impl GeneratedSecretsReport {
     pub fn written(&self) -> &[String] {
         &self.written
     }
-
-    /// What was done about an existing file that holds secrets and that its group or other users
-    /// could access; `None` when it was private, when this call wrote it, and on Windows.
-    #[must_use]
-    pub fn file_access(&self) -> Option<FileAccess> {
-        self.file_access
-    }
-
-    /// The operator's information lines: the file was created, a secret was generated, the
-    /// file's mode was tightened.
-    #[must_use]
-    pub fn info(&self) -> Vec<String> {
-        let file = self.file.display();
-        let mut lines: Vec<String> = self
-            .created
-            .then(|| format!("created {file} with the default configuration"))
-            .into_iter()
-            .chain(
-                self.written
-                    .iter()
-                    .map(|key| format!("generated {key} and saved it in {file}")),
-            )
-            .collect();
-        if let Some(Notice::Info(line)) = self.file_notice() {
-            lines.push(line);
-        }
-        lines
-    }
-
-    /// The operator's warnings, without a `warning: ` prefix: the file's mode gives others access
-    /// and could not be changed, or the directory could not be synced before use. The start goes
-    /// on in both cases.
-    #[must_use]
-    pub fn warnings(&self) -> Vec<String> {
-        let mut lines = Vec::new();
-        if let Some(Notice::Warning(line)) = self.file_notice() {
-            lines.push(line);
-        }
-        lines.extend(
-            self.unsynced_directory
-                .map(|kind| config_file::unsynced_directory_notice(&self.file, kind)),
-        );
-        lines
-    }
-
-    fn file_notice(&self) -> Option<Notice> {
-        self.file_access.map(|access| access.notice(&self.file))
-    }
-
-    /// Whether there is nothing to tell the operator: the file existed and was private, no secret
-    /// was generated, and the directory sync before use (if any) succeeded. `Display` is empty
-    /// then.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        !self.created
-            && self.written.is_empty()
-            && self.file_access.is_none()
-            && self.unsynced_directory.is_none()
-    }
-
-    /// Why syncing the configuration's directory failed when this start used a file another
-    /// start had written, if it did (a read-only mount, for example). The file is used as it
-    /// is; a writer that crashed between its rename and its sync may have left the secrets
-    /// undurable.
-    #[must_use]
-    pub fn unsynced_directory(&self) -> Option<std::io::ErrorKind> {
-        self.unsynced_directory
-    }
 }
 
 impl std::fmt::Debug for GeneratedSecretsReport {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("GeneratedSecretsReport")
-            .field("file", &self.file)
             .field("created", &self.created)
             .field("written", &self.written)
-            .field("file_access", &self.file_access)
             .finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Display for GeneratedSecretsReport {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let warnings = self
-            .warnings()
-            .into_iter()
-            .map(|line| format!("warning: {line}"));
-        for (index, line) in self.info().into_iter().chain(warnings).enumerate() {
-            if index > 0 {
-                formatter.write_str("\n")?;
-            }
-            formatter.write_str(&line)?;
-        }
-        Ok(())
     }
 }
 
@@ -277,9 +170,14 @@ impl std::fmt::Display for GeneratedSecretsReport {
 /// `Environment::with_prefix(prefix).separator("__")` passes `|path| keys.sets(path)`
 /// with `keys` an [`EnvironmentKeys::from_process`](crate::environment::EnvironmentKeys::from_process), and `|_| false` when it
 /// reads no environment. It is a parameter so tests do not touch the process
-/// environment. It logs nothing (logging is not set up yet): print
-/// the returned report to the operator. Blocks while another process holds the lock, so
-/// call it at startup, before the async runtime serves requests.
+/// environment.
+///
+/// It logs nothing (logging is not set up yet). It adds to `notes`, for the operator: at INFO, that
+/// the file was created, each generated secret and a tightened mode; at WARN, a mode that gives
+/// others access and could not be changed, and a failed directory sync before using a file
+/// another start wrote. Pass `notes` on to `aster_forge_logging::Logging::init`. Blocks while
+/// another process holds the lock, so call it at startup, before the async runtime serves
+/// requests.
 ///
 /// # Errors
 ///
@@ -296,12 +194,14 @@ pub fn ensure_generated_secrets(
     secrets: &[GeneratedSecret<'_>],
     template: &str,
     env_sets_key: impl Fn(&[&str]) -> bool,
+    notes: &mut StartupNotes,
 ) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
     ensure_with_pauses(
         path,
         secrets,
         template,
         env_sets_key,
+        notes,
         &mut Pauses::default(),
     )
 }
@@ -311,6 +211,7 @@ fn ensure_with_pauses(
     secrets: &[GeneratedSecret<'_>],
     template: &str,
     env_sets_key: impl Fn(&[&str]) -> bool,
+    notes: &mut StartupNotes,
     pauses: &mut Pauses<'_>,
 ) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
     let missing = MissingSecrets {
@@ -325,15 +226,25 @@ fn ensure_with_pauses(
         .filter(|_| holds_a_secret(secrets, &rewritten.content, path))
         .and_then(|opened| file_access::restrict(&opened, rustix::process::geteuid().as_raw()));
     #[cfg(not(unix))]
-    let file_access = None;
+    let file_access: Option<file_access::FileAccess> = None;
     let Applied { created, written } = rewritten.applied.unwrap_or_default();
+    let file = path.display();
+    if created {
+        notes.info(format!("created {file} with the default configuration"));
+    }
+    for key in &written {
+        notes.info(format!("generated {key} and saved it in {file}"));
+    }
+    if let Some(access) = file_access {
+        access.note(path, notes);
+    }
+    if let Some(kind) = rewritten.unsynced_directory {
+        notes.warn(config_file::unsynced_directory_notice(path, kind));
+    }
     Ok(GeneratedSecretsReport {
-        file: path.to_path_buf(),
         content: rewritten.content,
         created,
         written,
-        file_access,
-        unsynced_directory: rewritten.unsynced_directory,
     })
 }
 
