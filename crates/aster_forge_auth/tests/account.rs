@@ -220,6 +220,15 @@ async fn every_retry_attempt_opens_a_new_witness() {
     assert_eq!(notes(&db).await, ["effects"]);
 }
 
+/// Effects that own what they hold, as the products' do.
+struct Counted(usize);
+
+impl TransactionEffects for Counted {
+    async fn finish(self, outcome: TransactionOutcome) {
+        assert_eq!((self.0, outcome), (1, TransactionOutcome::Committed));
+    }
+}
+
 /// Auth transactions that borrow captured state run in spawned tasks and `Send` handlers.
 #[tokio::test]
 async fn auth_transactions_are_send() {
@@ -227,18 +236,13 @@ async fn auth_transactions_are_send() {
     let spawned = db.clone();
     tokio::spawn(async move {
         let label = String::from("spawned");
-        let finished = Mutex::new(Vec::new());
         let source = AuthConnection::new(&spawned);
         with_transaction(&source, async |auth| {
             insert(&auth.transaction(), 7, &label).await
         })
         .await?;
-        let effects = Recorded {
-            notes: Vec::new(),
-            finished: &finished,
-        };
-        with_effects(&source, effects, async |auth, effects| {
-            effects.notes.push("invalidate");
+        with_effects(&source, Counted(0), async |auth, effects| {
+            effects.0 += 1;
             insert(&auth.transaction(), 8, &label).await
         })
         .await
