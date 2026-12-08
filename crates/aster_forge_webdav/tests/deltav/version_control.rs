@@ -136,7 +136,7 @@ fn version_control_executor_passes_the_plan_once_and_preserves_its_error() {
     assert_eq!(*port.seen.lock().expect("recorded plan"), vec![plan]);
 
     for error in [
-        DavBackendError::new(DavBackendErrorKind::Conflict).into(),
+        DavWriteError::from(DavBackendError::new(DavBackendErrorKind::Conflict)),
         DavLockRefusal::TokenNotSubmitted {
             lock_root: DavPath::new("/locked/").expect("lock root"),
         }
