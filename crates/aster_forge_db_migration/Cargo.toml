@@ -43,6 +43,14 @@ checks = ["test", "doctest"]
 
 # The test-support stepper on SQLite (no services): an upgrade test stops before or through a
 # named product migration.
+# The schema check on a product's database (#403): the product's entities plus the Forge sets it
+# migrates with, on SQLite (no services).
+[[package.metadata.aster-forge.test]]
+name = "product-schema"
+features = ["test-support"]
+tests = ["product_schema"]
+checks = ["test"]
+
 [[package.metadata.aster-forge.test]]
 name = "migrate-until"
 features = ["test-support"]
@@ -61,6 +69,7 @@ tests = [
     "legacy_derived_columns",
     "postgres_schemas",
     "migrate_until",
+    "product_schema",
 ]
 checks = ["test"]
 
@@ -180,6 +189,11 @@ sea-orm.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 # The schema-case manifest (tests/fixtures/schema_cases/cases.toml).
 toml_edit.workspace = true
+
+[[test]]
+name = "product_schema"
+path = "tests/product_schema.rs"
+required-features = ["test-support", "sqlite"]
 
 [[test]]
 name = "add_columns"

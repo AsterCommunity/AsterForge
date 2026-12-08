@@ -13,6 +13,7 @@
 //! turns it green.
 
 use aster_forge_db::ExecuteSql as _;
+use aster_forge_db_migration::ForgeMigrations;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -317,9 +318,11 @@ async fn rejects(
     tables: fn() -> Vec<EntityTable>,
 ) -> bool {
     let (migrated, expected) = (migrated.clone(), expected.clone());
-    tokio::spawn(async move { assert_schema_equals_entities(&migrated, &expected, tables()).await })
-        .await
-        .is_err_and(|error| error.is_panic())
+    tokio::spawn(async move {
+        assert_schema_equals_entities(&migrated, &expected, ForgeMigrations::new(), tables()).await
+    })
+    .await
+    .is_err_and(|error| error.is_panic())
 }
 
 /// Whether the check rejects a `SQLite` database migrated by `sql` against `tables`.

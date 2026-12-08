@@ -101,7 +101,8 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
     )
     .await
     .expect("verification migrations");
-    assert_schema_equals_entities(&migrated_db, &expected_db, tables()).await;
+    assert_schema_equals_entities(&migrated_db, &expected_db, ForgeMigrations::new(), tables())
+        .await;
     migrated_db.close().await.expect("close");
     expected_db.close().await.expect("close");
     migrated.cleanup().await;
