@@ -1,19 +1,15 @@
 use async_trait::async_trait;
 
+use aster_forge_utils::setting::{
+    Bounded, Bounds, CountBounds, FiniteF32, NonNegative, Positive, SettingError, SettingProblem,
+    Switch,
+};
+
 use super::{
     AsyncConfigStore, AsyncRuntimeConfig, RuntimeConfigChange, SyncRuntimeConfig,
-    SystemConfigEntry, normalize_bool_config_value, normalize_bounded_u8_config_value,
-    normalize_bounded_u64_config_value, normalize_finite_f32_config_value,
-    normalize_non_negative_u64_config_value, normalize_positive_u32_config_value,
-    normalize_positive_u64_config_value, normalize_strict_bool_config_value, parse_bool_like_value,
-    parse_bounded_u8, parse_bounded_u64, parse_finite_f32, parse_non_negative_u64,
-    parse_positive_i32, parse_positive_u32, parse_positive_u64, parse_strict_bool_value, read_bool,
-    read_bounded_u8, read_bounded_u64, read_finite_f32, read_non_negative_u64, read_positive_i32,
-    read_positive_u32, read_positive_u64, read_positive_usize,
+    SystemConfigEntry, normalize_parsed, read_parsed,
 };
-use crate::{
-    ConfigCoreError, ConfigSource, ConfigValueProblem, ConfigValueType, ConfigVisibility, Result,
-};
+use crate::{ConfigCoreError, ConfigSource, ConfigValueType, ConfigVisibility, Result};
 
 pub(super) fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
     SystemConfigEntry {
@@ -53,7 +49,13 @@ async fn reload_replaces_snapshot_and_reports_changes() {
 
     assert_eq!(changes.len(), 1);
     assert_eq!(
-        runtime_config.snapshot().await.get_bool("enabled"),
+        read_parsed(
+            &runtime_config.snapshot().await,
+            "enabled",
+            Switch::from(false)
+        )
+        .map(bool::from)
+        .ok(),
         Some(true)
     );
 
@@ -69,7 +71,7 @@ async fn reload_replaces_snapshot_and_reports_changes() {
             RuntimeConfigChange::Upserted(config("limit", "10", false)),
         ]
     );
-    assert_eq!(runtime_config.snapshot().await.get_u64("limit"), Some(10));
+    assert_eq!(runtime_config.snapshot().await.get("limit"), Some("10"));
 }
 
 #[tokio::test]
@@ -139,7 +141,7 @@ fn sync_runtime_config_supports_hot_reads_and_diffs() {
     let changes = runtime_config.replace(vec![config("enabled", "yes", false)]);
 
     assert_eq!(changes.len(), 1);
-    assert_eq!(runtime_config.get_bool("enabled"), Some(true));
+    assert_eq!(runtime_config.get("enabled").as_deref(), Some("yes"));
 
     let changes = runtime_config.replace(vec![config("limit", "10", false)]);
 
@@ -150,7 +152,6 @@ fn sync_runtime_config_supports_hot_reads_and_diffs() {
             RuntimeConfigChange::Upserted(config("limit", "10", false)),
         ]
     );
-    assert_eq!(runtime_config.get_u64("limit"), Some(10));
     assert_eq!(runtime_config.snapshot().get("limit"), Some("10"));
 }
 
@@ -204,165 +205,148 @@ fn sync_replace_preserves_restart_required_existing_values() {
     );
 }
 
-#[test]
-fn runtime_value_parsers_accept_expected_shapes() {
-    assert_eq!(parse_bool_like_value(" yes "), Some(true));
-    assert_eq!(parse_bool_like_value("off"), Some(false));
-    assert_eq!(parse_bool_like_value("maybe"), None);
-    assert_eq!(parse_strict_bool_value(" true "), Some(true));
-    assert_eq!(parse_strict_bool_value("false"), Some(false));
-    assert_eq!(parse_strict_bool_value("yes"), None);
-    assert_eq!(parse_positive_u64("42"), Some(42));
-    assert_eq!(parse_positive_u64("0"), None);
-    assert_eq!(parse_positive_u32("42"), Some(42));
-    assert_eq!(parse_positive_u32("4294967296"), None);
-    assert_eq!(parse_non_negative_u64("0"), Some(0));
-    assert_eq!(parse_non_negative_u64("-1"), None);
-    assert_eq!(parse_bounded_u64("5", 4, 8), Some(5));
-    assert_eq!(parse_bounded_u64("3", 4, 8), None);
-    assert_eq!(parse_bounded_u64("9", 4, 8), None);
-    assert_eq!(parse_bounded_u8("4", 1, 4), Some(4));
-    assert_eq!(parse_bounded_u8("5", 1, 4), None);
-    assert_eq!(parse_positive_i32("12"), Some(12));
-    assert_eq!(parse_positive_i32("2147483648"), None);
-    assert_eq!(parse_finite_f32("1.5"), Some(1.5));
-    assert_eq!(parse_finite_f32("NaN"), None);
-    assert_eq!(parse_finite_f32("inf"), None);
+/// A product's bounded setting, for the tests.
+enum Supersampling {}
+impl Bounds for Supersampling {
+    const MIN: u64 = 1;
+    const MAX: u64 = 4;
+    const NAME: &'static str = "supersampling";
 }
+impl CountBounds for Supersampling {}
 
+/// A stored value is parsed into its type; a missing key is the default; an invalid value is an
+/// error naming the key, with the type's rule as its source and never the stored text.
 #[test]
-fn runtime_value_readers_use_defaults_for_invalid_values() {
+fn read_parsed_returns_the_value_the_default_or_a_refusal_naming_the_key() {
     let lookup = std::collections::HashMap::from([
-        ("positive".to_string(), "5".to_string()),
-        ("zero".to_string(), "0".to_string()),
-        ("bool".to_string(), "on".to_string()),
-        ("bad".to_string(), "nope".to_string()),
-        ("bounded".to_string(), "7".to_string()),
-        ("bounded_u8".to_string(), "4".to_string()),
-        ("out_of_range".to_string(), "12".to_string()),
-        ("too_large_i32".to_string(), "2147483648".to_string()),
-        ("finite".to_string(), "2.5".to_string()),
-        ("nan".to_string(), "NaN".to_string()),
+        ("positive".to_owned(), " 5 ".to_owned()),
+        ("zero".to_owned(), "0".to_owned()),
+        ("switch".to_owned(), "on".to_owned()),
+        ("strict".to_owned(), "true".to_owned()),
+        ("finite".to_owned(), "2.5".to_owned()),
+        ("bounded".to_owned(), "secret-text".to_owned()),
+        ("too_large".to_owned(), "9".to_owned()),
     ]);
+    let default = Bounded::<Positive>::new::<1>();
+    assert_eq!(
+        read_parsed(&lookup, "positive", default)
+            .map(u64::from)
+            .ok(),
+        Some(5)
+    );
+    assert_eq!(
+        read_parsed(&lookup, "missing", default).map(u64::from).ok(),
+        Some(1)
+    );
+    assert_eq!(
+        read_parsed(&lookup, "zero", Bounded::<NonNegative>::new::<9>())
+            .map(u64::from)
+            .ok(),
+        Some(0)
+    );
+    assert_eq!(
+        read_parsed(&lookup, "switch", Switch::from(false))
+            .map(bool::from)
+            .ok(),
+        Some(true)
+    );
+    assert_eq!(read_parsed(&lookup, "strict", false).ok(), Some(true));
+    assert_eq!(
+        read_parsed(&lookup, "finite", FiniteF32::try_from(1.0).unwrap())
+            .map(FiniteF32::get)
+            .ok(),
+        Some(2.5)
+    );
+    assert_eq!(
+        read_parsed(&lookup, "positive", String::new())
+            .ok()
+            .as_deref(),
+        Some(" 5 ")
+    );
 
-    assert_eq!(read_positive_u64(&lookup, "positive", 1), 5);
-    assert_eq!(read_positive_u32(&lookup, "positive", 1), 5);
-    assert_eq!(read_positive_u64(&lookup, "zero", 1), 1);
-    assert_eq!(read_non_negative_u64(&lookup, "zero", 9), 0);
-    assert_eq!(read_bounded_u64(&lookup, "bounded", 1, 4, 8), 7);
-    assert_eq!(read_bounded_u8(&lookup, "bounded_u8", 1, 1, 4), 4);
-    assert_eq!(read_bounded_u64(&lookup, "out_of_range", 1, 4, 8), 1);
-    assert_eq!(read_bounded_u8(&lookup, "out_of_range", 1, 1, 4), 1);
-    assert!(read_bool(&lookup, "bool", false));
-    assert!(read_bool(&lookup, "bad", true));
-    assert_eq!(read_positive_i32(&lookup, "too_large_i32", 3), 3);
+    let refused = read_parsed(&lookup, "zero", default).unwrap_err();
+    assert_eq!(refused.key(), "zero");
+    assert_eq!(refused.to_string(), "the stored value of zero is invalid");
+    let rule = std::error::Error::source(&refused)
+        .and_then(|source| source.downcast_ref::<SettingError>())
+        .expect("the setting's refusal");
+    assert!(rule.is_for::<Positive>());
     assert_eq!(
-        read_finite_f32(&lookup, "finite", 1.0).to_bits(),
-        2.5_f32.to_bits()
+        rule.problem(),
+        SettingProblem::OutOfRange {
+            min: 1,
+            max: u64::MAX
+        }
     );
-    assert_eq!(
-        read_finite_f32(&lookup, "nan", 1.0).to_bits(),
-        1.0_f32.to_bits()
+
+    for key in ["bounded", "too_large"] {
+        let refused = read_parsed(&lookup, key, Bounded::<Supersampling>::new::<2>()).unwrap_err();
+        let chain = format!(
+            "{refused}: {}; {refused:?}",
+            std::error::Error::source(&refused).unwrap()
+        );
+        assert!(!chain.contains("secret"), "{chain}");
+        assert!(chain.contains("supersampling"), "{chain}");
+    }
+    assert!(
+        read_parsed(&lookup, "switch", false).is_err(),
+        "bool is strict"
     );
-    assert_eq!(read_positive_usize(&lookup, "positive", 1), 5);
 }
 
+/// The write path parses the value and stores it in its type's form; a refusal names the key and
+/// the rule, never the value.
 #[test]
-fn positive_u64_normalizer_trims_and_rejects_invalid_values() {
-    assert_eq!(
-        normalize_positive_u64_config_value("interval", " 60 ").unwrap(),
-        "60"
-    );
-    assert!(normalize_positive_u64_config_value("interval", "0").is_err());
-    assert!(normalize_positive_u64_config_value("interval", "abc").is_err());
-}
-
-#[test]
-fn numeric_normalizers_trim_and_reject_invalid_values() {
-    assert_eq!(
-        normalize_bool_config_value("enabled", " yes ").unwrap(),
-        "true"
-    );
-    assert_eq!(
-        normalize_bool_config_value("enabled", "OFF").unwrap(),
-        "false"
-    );
-    assert!(normalize_bool_config_value("enabled", "sometimes").is_err());
-    assert_eq!(
-        normalize_strict_bool_config_value("strict_enabled", " true ").unwrap(),
-        "true"
-    );
-    assert!(normalize_strict_bool_config_value("strict_enabled", "yes").is_err());
-    assert_eq!(
-        normalize_positive_u32_config_value("width", " 430 ").unwrap(),
-        "430"
-    );
-    assert!(normalize_positive_u32_config_value("width", "0").is_err());
-    assert_eq!(
-        normalize_non_negative_u64_config_value("max_age", " 0 ").unwrap(),
-        "0"
-    );
-    assert!(normalize_non_negative_u64_config_value("max_age", "-1").is_err());
-    assert_eq!(
-        normalize_bounded_u64_config_value("length", "5", 4, 8).unwrap(),
-        "5"
-    );
-    assert!(normalize_bounded_u64_config_value("length", "9", 4, 8).is_err());
-    assert_eq!(
-        normalize_bounded_u8_config_value("supersampling", "4", 1, 4).unwrap(),
-        "4"
-    );
-    assert!(normalize_bounded_u8_config_value("supersampling", "5", 1, 4).is_err());
-    assert_eq!(
-        normalize_finite_f32_config_value("scale", " 11.5 ").unwrap(),
-        "11.5"
-    );
-    assert!(normalize_finite_f32_config_value("scale", "NaN").is_err());
-}
-
-#[test]
-fn normalizer_errors_name_the_key_and_rule_but_never_the_value() {
-    let cases: [(Result<String>, &str, ConfigValueProblem); 6] = [
-        (
-            normalize_positive_u64_config_value("interval", "secret-0"),
-            "config interval must be a positive integer",
-            ConfigValueProblem::NotPositiveInteger,
-        ),
-        (
-            normalize_non_negative_u64_config_value("retries", "-1"),
-            "config retries must be a non-negative integer",
-            ConfigValueProblem::NotNonNegativeInteger,
-        ),
-        (
-            normalize_bounded_u64_config_value("ttl", "99", 1, 60),
-            "config ttl must be between 1 and 60",
-            ConfigValueProblem::OutOfRange { min: 1, max: 60 },
-        ),
-        (
-            normalize_bounded_u8_config_value("level", "9", 1, 5),
-            "config level must be between 1 and 5",
-            ConfigValueProblem::OutOfRange { min: 1, max: 5 },
-        ),
-        (
-            normalize_strict_bool_config_value("enabled", "secret"),
-            "config enabled must be 'true' or 'false'",
-            ConfigValueProblem::NotBoolean,
-        ),
-        (
-            normalize_finite_f32_config_value("ratio", "NaN"),
-            "config ratio must be a finite number",
-            ConfigValueProblem::NotFiniteNumber,
-        ),
-    ];
-    for (result, text, expected) in cases {
-        let error = result.unwrap_err();
-        assert_eq!(error.to_string(), text);
-        assert!(!format!("{error:?}").contains("secret"), "{error:?}");
-        assert!(
-            matches!(error, ConfigCoreError::InvalidValue { problem, .. } if problem == expected),
-            "{text}"
+fn normalize_parsed_stores_the_canonical_form_and_refuses_with_the_key() {
+    let lookup = std::collections::HashMap::<String, String>::new();
+    for (value, stored) in [(" yes ", "true"), ("OFF", "false"), ("1", "true")] {
+        assert_eq!(
+            normalize_parsed::<Switch>(&lookup, "enabled", value).unwrap(),
+            stored
         );
     }
+    assert_eq!(
+        normalize_parsed::<Bounded<Positive>>(&lookup, "interval", " 60 ").unwrap(),
+        "60"
+    );
+    assert_eq!(
+        normalize_parsed::<Bounded<Supersampling>>(&lookup, "supersampling", "4").unwrap(),
+        "4"
+    );
+    assert_eq!(
+        normalize_parsed::<FiniteF32>(&lookup, "scale", " 11.5 ").unwrap(),
+        "11.5"
+    );
+    assert_eq!(
+        normalize_parsed::<bool>(&lookup, "strict", "true").unwrap(),
+        "true"
+    );
+
+    for (error, rule) in [
+        (
+            normalize_parsed::<Bounded<Supersampling>>(&lookup, "supersampling", "secret-5"),
+            "supersampling must be a whole number",
+        ),
+        (
+            normalize_parsed::<Bounded<Supersampling>>(&lookup, "supersampling", "5"),
+            "supersampling must be between 1 and 4",
+        ),
+        (
+            normalize_parsed::<FiniteF32>(&lookup, "supersampling", "NaN"),
+            "number must be a finite number",
+        ),
+    ] {
+        let error = error.unwrap_err();
+        assert!(
+            matches!(&error, ConfigCoreError::RejectedValue { key, .. } if key == "supersampling"),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), "config supersampling was rejected");
+        assert_eq!(std::error::Error::source(&error).unwrap().to_string(), rule);
+        assert!(!format!("{error:?}").contains("secret"), "{error:?}");
+    }
+    // The normalizer has the registry's shape.
+    let _: crate::ConfigNormalizer = normalize_parsed::<Bounded<Positive>>;
 }
 
 mod logging;

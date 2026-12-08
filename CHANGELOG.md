@@ -160,11 +160,12 @@ cutover: stop old instances before the new one migrates. (#139)
   holder and the failure paths.
 
 - **`aster_forge_config::DerivedConfig` (#449)** — a value computed from a `SyncRuntimeConfig` and
-  kept until that configuration changes. `DerivedConfig::new(config, build)` binds both; `build`
-  is a plain function, `fn(&SyncConfigSnapshot<T>) -> D`, so the value depends only on the
-  configuration. `get() -> Arc<D>` compares revisions with the configuration, so it needs no
-  notification and is never older than the in-process values. Readers that meet a change
-  together wait for one build, so an invalid value is logged once per change.
+  kept until that configuration changes. `DerivedConfig::new(config, build)` binds both and builds
+  once; `build` is a plain function, `fn(&SyncConfigSnapshot<T>) -> Result<D, ConfigReadError>`
+  (#478), so the value depends only on the configuration. `check()` refuses startup on a stored
+  value that does not parse. `get() -> Arc<D>` compares revisions with the configuration, so it
+  needs no notification and is never older than the in-process values; a refused value keeps the
+  last good one (see the #478 entry). Readers that meet a change together wait for one build.
 
 - **Declared `config.toml` migrations in `aster_forge_config` (#415, #419, #430)** — feature
   `config-migrations`, module `config_migrations`. A product declares, in order and as
@@ -1795,12 +1796,51 @@ cutover: stop old instances before the new one migrates. (#139)
     `validate_sections()` then `validate()` pairs (AsterDrive `prepare_common`, AsterYggdrasil
     `prepare_common_state`, AsterDrive's CLI after its `database.url` override) with
     `config.validate()?`.
+- **Typed runtime settings: refused at startup, last good value kept while running (breaking,
+  #478)** — every runtime setting is read into a type, and a stored value that does not parse is
+  never replaced by a default.
+  - `aster_forge_utils::setting` (new) holds the types: `Bounded<B>` (a whole number in the range
+    a marker type gives with `impl Bounds { MIN, MAX, NAME }`, plus `DurationBounds` or
+    `CountBounds`; constants built with `secs::<N>()` or `new::<N>()` do not compile out of range;
+    `get::<T>()` reads it as any integer type that holds the whole range, a narrower one does not
+    compile), the ranges `Positive` and `NonNegative`, `FiniteF32`, and `Switch` (`true`/`1`/`yes`/
+    `on`, `false`/`0`/`no`/`off`, stored as `true` or `false`). A refusal is one `SettingError`:
+    `Display` names the setting and the rule, never the input; `setting()` is the name and
+    `is_for::<B>()` tells which setting refused, by type. `aster_forge_auth`'s settings are this
+    type with auth's markers: `AuthSetting`, auth's `SettingError`, `SettingProblem`,
+    `BoundedSetting`, `DurationSetting` and `CountSetting` are removed, and `as_secs()` returns
+    `u64` (was `u32`). `aster_forge_utils::bool_like::parse_bool_like` is removed: use `Switch`.
+  - `aster_forge_config::read_parsed(lookup, key, default) -> Result<T, ConfigReadError>` reads a
+    stored value as any `FromStr` type: the default when nothing is stored, a `ConfigReadError`
+    (`Display` names the key; the type's parse error is the source) when it does not parse. It
+    logs nothing. `normalize_parsed::<T>` is the write-path normalizer, in `ConfigNormalizer`'s
+    shape: it stores the type's `Display` and refuses with `ConfigCoreError::RejectedValue`.
+  - `DerivedConfig`'s build returns `Result<D, ConfigReadError>`. `DerivedConfig::new` builds at
+    once and returns the error; `check()` is the startup refusal after the first load; `get()`
+    keeps the last good value on a refused build, with one WARN per refused stored value (the key,
+    never the value; the escaped chain at DEBUG) and one INFO `runtime config accepted again` when
+    a build succeeds again.
+  - Removed, with no replacement under the old names: `read_bool`, `read_positive_u64`,
+    `read_positive_u32`, `read_positive_i32`, `read_positive_usize`, `read_non_negative_u64`,
+    `read_bounded_u64`, `read_bounded_u8`, `read_finite_f32` (they used the default for an invalid
+    value, also at startup); `parse_bool_like_value`, `parse_strict_bool_value`, the seven numeric
+    `parse_*` functions and the eight `normalize_*_config_value` functions for booleans and
+    numbers; `ConfigValueLookup::first_refusal`; the snapshots' and `SyncRuntimeConfig`'s
+    `get_bool`, `get_i64`, `get_u64`, `get_string_or`, `get_bool_or`, `get_i64_or` and
+    `get_u64_or`; `ConfigValueProblem::{NotPositiveInteger, NotNonNegativeInteger, OutOfRange}`.
+  - **Migration (products):** declare a range marker per bounded setting (or use `Positive`,
+    `NonNegative`, `Switch`, `FiniteF32`, `bool`, `String`), read settings with
+    `read_parsed(values, KEY, DEFAULT)?` inside `DerivedConfig` build functions, call `check()`
+    after the first load at startup, and give definitions `normalize_parsed::<T>` as their
+    normalizer. A per-request reader of the raw value becomes a field of a `DerivedConfig`.
 - **`aster_forge_auth`: bounded settings are checked types, and lifetimes come with each issuance
   (breaking, #475)** — every duration and count the crate takes from product configuration is a
-  `Bounded<S>` with its range in its type. A constant out of range does not compile
+  `aster_forge_utils::setting::Bounded<B>` with its range in its type (#478: the same type as a
+  product's bounded settings). A constant out of range does not compile
   (`TokenLifetime::secs::<900>()`, `PasswordHashConcurrency::new::<2>()`); a configured value is
-  refused where it is parsed (`TryFrom<u32>`, `FromStr`, deserialization) with one `SettingError`
-  that names the setting and its range, never the input.
+  refused where it is parsed (`TryFrom<u64>`, `FromStr`, deserialization) with one `SettingError`
+  that names the setting and its range, never the input. `as_secs()` is `u64`; `get::<T>()` reads
+  a value as any integer type its range fits.
   - `JwtDomain::new(issuer, audience)` replaces `JwtPolicy`: the algorithm and size budget stay on
     it, the lifetimes and the leeway do not. `JwtVerifier::new(key, domain, leeway, clock)` takes a
     `JwtLeeway`; `JwtSigner::issue`, `RefreshTokenService::refresh` and
@@ -1821,15 +1861,14 @@ cutover: stop old instances before the new one migrates. (#139)
   - Removed: `CooldownPeriod::from_secs`, `MAX_COOLDOWN_SECS`, `MAX_LIFETIME_SECS`,
     `MIN_CODE_DIGITS`, `MAX_CODE_DIGITS`, `MAX_CODE_ATTEMPTS`, `MAX_RECOVERY_CODES`,
     `MAX_LOGIN_BACKOFF_SECONDS`, `MAX_LOGIN_BACKOFF_THRESHOLD` (each range is the marker type's
-    `BoundedSetting::MIN` and `MAX`, for example `TokenTtlBounds::MAX`),
+    `Bounds::MIN` and `MAX`, for example `TokenTtlBounds::MAX`),
     `PasswordWorkError::InvalidConcurrency`, and the error fields `CooldownField::Period`,
     `VerificationField::{Lifetime, CodeDigits, CodeAttempts}` and `MfaField::RecoveryCodeCount`.
   - **Migration (products):** give static configuration fields these types. For runtime settings,
-    parse with `FromStr` both when a value is saved and when it is loaded. A stored value that does
-    not parse is refused at startup with an error that names the key; on a runtime reload keep the
-    last good value and log a WARN. Do not clamp it or fall back to the default. A config reader
-    for this is tracked in #478. Tokens, stored rows and the JWT wire format
-    are unchanged.
+    read them with `aster_forge_config::read_parsed` in a `DerivedConfig` and save them with
+    `normalize_parsed` (#478): a stored value that does not parse is refused at startup with an
+    error that names the key, and a running instance keeps the last good value. Tokens, stored
+    rows and the JWT wire format are unchanged.
 - **Auth writes and commit effects in one transaction (breaking, #477, #476)** —
   `with_transaction`, `with_effects` and their retry forms take a `TransactionSource`, which decides what the callback receives. A connection gives
   `&DatabaseTransaction`, as before; `aster_forge_auth::AuthConnection` gives the lock-order

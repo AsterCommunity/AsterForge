@@ -4,29 +4,45 @@ use std::time::Duration;
 
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
+use aster_forge_utils::setting::{Bounded, Positive, Switch};
 
 use super::super::tests::config;
 use super::DerivedConfig;
-use crate::{SyncConfigSnapshot, SyncRuntimeConfig, read_bool};
+use crate::{ConfigReadError, SyncConfigSnapshot, SyncRuntimeConfig, read_parsed};
 
 /// The stored `origins`.
-fn origins(values: &SyncConfigSnapshot) -> Option<String> {
-    values.get("origins").map(str::to_owned)
+fn origins(values: &SyncConfigSnapshot) -> Result<Option<String>, ConfigReadError> {
+    Ok(values.get("origins").map(str::to_owned))
 }
 
-/// Each kind of change is seen by the next read; a read without one builds nothing.
+/// `cors_enabled`, an on/off setting: refused when it is not one.
+fn cors_enabled(values: &SyncConfigSnapshot) -> Result<bool, ConfigReadError> {
+    Ok(read_parsed(values, "cors_enabled", Switch::from(false))?.get())
+}
+
+/// The events of `logs` at `level`.
+fn at(logs: &CapturedLogs, level: Level) -> Vec<String> {
+    logs.events()
+        .into_iter()
+        .filter(|event| event.level == level)
+        .map(|event| event.message)
+        .collect()
+}
+
+/// Built at creation; each kind of change is seen by the next read; a read without one builds
+/// nothing.
 #[test]
 fn every_change_rebuilds_once_and_nothing_else_does() {
     // Build functions are plain functions: each test counts in its own static.
     static BUILDS: AtomicUsize = AtomicUsize::new(0);
-    fn counted(values: &SyncConfigSnapshot) -> Option<String> {
+    fn counted(values: &SyncConfigSnapshot) -> Result<Option<String>, ConfigReadError> {
         BUILDS.fetch_add(1, Ordering::SeqCst);
         origins(values)
     }
 
     let values = Arc::new(SyncRuntimeConfig::new());
-    let derived = DerivedConfig::new(values.clone(), counted);
-    assert_eq!(BUILDS.load(Ordering::SeqCst), 0, "nothing before a read");
+    let derived = DerivedConfig::new(values.clone(), counted).unwrap();
+    assert_eq!(BUILDS.load(Ordering::SeqCst), 1, "built at creation");
     let expect = |value: Option<&str>, built: usize, step: &str| {
         for _ in 0..3 {
             assert_eq!(derived.get().as_deref(), value, "{step}");
@@ -60,11 +76,11 @@ fn every_change_rebuilds_once_and_nothing_else_does() {
 /// revision, so it is never served as the new one.
 #[test]
 fn a_change_during_the_build_is_built_again() {
-    /// Only the first build stops.
+    /// Only the build after it is armed stops.
     static PAUSE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
-    fn paused(values: &SyncConfigSnapshot) -> Option<String> {
-        let first = PAUSE.lock().expect("pause").take();
-        if let Some((started, resume)) = first {
+    fn paused(values: &SyncConfigSnapshot) -> Result<Option<String>, ConfigReadError> {
+        let armed = PAUSE.lock().expect("pause").take();
+        if let Some((started, resume)) = armed {
             started.send(()).expect("the test waits");
             resume.recv().expect("the test resumes");
         }
@@ -72,11 +88,11 @@ fn a_change_during_the_build_is_built_again() {
     }
 
     let values = Arc::new(SyncRuntimeConfig::new());
+    let derived = DerivedConfig::new(values.clone(), paused).unwrap();
     values.apply(config("origins", "old", false));
     let (started_tx, started) = mpsc::channel();
     let (resume, resume_rx) = mpsc::channel::<()>();
     *PAUSE.lock().expect("pause") = Some((started_tx, resume_rx));
-    let derived = DerivedConfig::new(values.clone(), paused);
     std::thread::scope(|scope| {
         let first = scope.spawn(|| derived.get());
         started.recv().expect("the first build runs");
@@ -99,8 +115,8 @@ fn a_change_during_the_build_is_built_again() {
 fn readers_that_meet_a_change_share_one_build() {
     const READERS: usize = 8;
     static BUILDS: AtomicUsize = AtomicUsize::new(0);
-    static READING: AtomicUsize = AtomicUsize::new(0);
-    fn slow(values: &SyncConfigSnapshot) -> Option<String> {
+    static READING: AtomicUsize = AtomicUsize::new(READERS);
+    fn slow(values: &SyncConfigSnapshot) -> Result<Option<String>, ConfigReadError> {
         BUILDS.fetch_add(1, Ordering::SeqCst);
         aster_forge_logging::warn!("built");
         while READING.load(Ordering::SeqCst) < READERS {
@@ -112,7 +128,8 @@ fn readers_that_meet_a_change_share_one_build() {
     }
 
     let values = Arc::new(SyncRuntimeConfig::new());
-    let derived = DerivedConfig::new(values.clone(), slow);
+    // `READING` starts full, so the build at creation does not wait for readers.
+    let derived = DerivedConfig::new(values.clone(), slow).unwrap();
     let logs = CapturedLogs::new();
     for (change, value) in ["a", "b", "c"].into_iter().enumerate() {
         values.apply(config("origins", value, false));
@@ -127,33 +144,55 @@ fn readers_that_meet_a_change_share_one_build() {
                 });
             }
         });
-        assert_eq!(BUILDS.load(Ordering::SeqCst), change + 1, "{value}");
-        let warned = logs
-            .events()
-            .iter()
-            .filter(|event| event.level == Level::Warn)
-            .count();
-        assert_eq!(warned, change + 1, "{value}: {}", logs.text());
+        assert_eq!(BUILDS.load(Ordering::SeqCst), change + 2, "{value}");
+        assert_eq!(at(&logs, Level::Warn).len(), change + 1, "{}", logs.text());
     }
 }
 
-/// An invalid value under load warns once per change of it, also when an unrelated change builds
-/// the value again, and the warning never holds the value.
+/// A stored value that does not parse refuses creation and the startup check, naming the key and
+/// never the value; the check leaves the kept value as it was.
 #[test]
-fn an_invalid_value_warns_once_per_change_under_load() {
-    const READERS: usize = 8;
-    fn cors_enabled(values: &SyncConfigSnapshot) -> bool {
-        read_bool(values, "cors_enabled", false)
-    }
+fn an_invalid_stored_value_refuses_startup() {
+    let values = Arc::new(SyncRuntimeConfig::new());
+    values.apply(config("cors_enabled", "secret-text", false));
+    let Err(refused) = DerivedConfig::new(values.clone(), cors_enabled) else {
+        panic!("creation is refused");
+    };
+    assert_eq!(refused.key(), "cors_enabled");
+    assert!(
+        !format!("{refused}{refused:?}").contains("secret"),
+        "{refused:?}"
+    );
 
     let values = Arc::new(SyncRuntimeConfig::new());
-    let derived = DerivedConfig::new(values.clone(), cors_enabled);
+    let derived = DerivedConfig::new(values.clone(), cors_enabled).unwrap();
+    values.replace(vec![config("cors_enabled", "on", false)]);
+    assert!(*derived.check().unwrap());
+    values.replace(vec![config("cors_enabled", "secret-text", false)]);
+    let logs = CapturedLogs::new();
+    let refused = logs.capture(|| derived.check()).unwrap_err();
+    assert_eq!(refused.key(), "cors_enabled");
+    assert_eq!(logs.text(), "", "a returned refusal is not logged");
+    assert!(*derived.get(), "the last good value");
+}
+
+/// While running, a refused value keeps the last good value: one WARN per refused stored value,
+/// also when an unrelated change builds again or many readers meet it, the chain at DEBUG, one
+/// INFO when it builds again, and never the value.
+#[test]
+fn a_refused_value_keeps_the_last_good_one_and_warns_once_per_value() {
+    const READERS: usize = 8;
+    let values = Arc::new(SyncRuntimeConfig::new());
+    values.apply(config("cors_enabled", "yes", false));
+    let derived = DerivedConfig::new(values.clone(), cors_enabled).unwrap();
     let logs = CapturedLogs::new();
     let mut warnings = 0;
-    for (key, value, warns) in [
-        ("cors_enabled", "secret-one", true),
-        ("unrelated", "x", false),
-        ("cors_enabled", "secret-two", true),
+    for (key, value, enabled, warns) in [
+        ("cors_enabled", "secret-one", true, true),
+        ("unrelated", "x", true, false),
+        ("cors_enabled", "secret-two", true, true),
+        ("cors_enabled", "off", false, false),
+        ("cors_enabled", "secret-three", false, true),
     ] {
         values.apply(config(key, value, false));
         let barrier = Barrier::new(READERS);
@@ -163,20 +202,39 @@ fn an_invalid_value_warns_once_per_change_under_load() {
                     logs.capture(|| {
                         barrier.wait();
                         for _ in 0..100 {
-                            assert!(!*derived.get());
+                            assert_eq!(*derived.get(), enabled, "after {key}");
                         }
                     });
                 });
             }
         });
         warnings += usize::from(warns);
-        let warned = logs
-            .events()
-            .iter()
-            .filter(|event| event.level == Level::Warn)
-            .count();
-        assert_eq!(warned, warnings, "after {key}: {}", logs.text());
+        assert_eq!(
+            at(&logs, Level::Warn).len(),
+            warnings,
+            "after {key}: {}",
+            logs.text()
+        );
     }
+    let warning = logs
+        .events()
+        .into_iter()
+        .find(|event| event.level == Level::Warn)
+        .expect("a warning");
+    assert_eq!(warning.field("key"), Some("cors_enabled"));
+    assert_eq!(
+        at(&logs, Level::Info),
+        ["runtime config accepted again"],
+        "{}",
+        logs.text()
+    );
+    assert!(
+        at(&logs, Level::Debug)
+            .iter()
+            .any(|message| message == "runtime config refused"),
+        "{}",
+        logs.text()
+    );
     assert!(!logs.text().contains("secret"), "{}", logs.text());
 }
 
@@ -184,13 +242,19 @@ fn an_invalid_value_warns_once_per_change_under_load() {
 #[test]
 fn a_panicking_build_is_tried_again() {
     static BUILDS: AtomicUsize = AtomicUsize::new(0);
-    fn panics_first(_: &SyncConfigSnapshot) -> i32 {
-        assert!(BUILDS.fetch_add(1, Ordering::SeqCst) > 0, "the first build");
-        7
+    fn panics_once(_: &SyncConfigSnapshot) -> Result<Bounded<Positive>, ConfigReadError> {
+        assert_ne!(
+            BUILDS.fetch_add(1, Ordering::SeqCst),
+            1,
+            "the first rebuild"
+        );
+        Ok(Bounded::new::<7>())
     }
 
-    let derived = DerivedConfig::new(Arc::new(SyncRuntimeConfig::new()), panics_first);
+    let values = Arc::new(SyncRuntimeConfig::new());
+    let derived = DerivedConfig::new(values.clone(), panics_once).unwrap();
+    values.apply(config("any", "x", false));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| derived.get()))
         .expect_err("the build panicked");
-    assert_eq!(*derived.get(), 7);
+    assert_eq!(derived.get().get::<u64>(), 7);
 }

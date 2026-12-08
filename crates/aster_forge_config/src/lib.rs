@@ -213,16 +213,9 @@ pub use registry::{
     ConfigSeedRecord, ConfigValueLookup,
 };
 pub use runtime::{
-    AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, DerivedConfig, RuntimeConfigChange,
-    RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig, normalize_bool_config_value,
-    normalize_bounded_u8_config_value, normalize_bounded_u64_config_value,
-    normalize_finite_f32_config_value, normalize_non_negative_u64_config_value,
-    normalize_positive_u32_config_value, normalize_positive_u64_config_value,
-    normalize_strict_bool_config_value, parse_bool_like_value, parse_bounded_u8, parse_bounded_u64,
-    parse_finite_f32, parse_non_negative_u64, parse_positive_i32, parse_positive_u32,
-    parse_positive_u64, parse_strict_bool_value, read_bool, read_bounded_u8, read_bounded_u64,
-    read_finite_f32, read_non_negative_u64, read_positive_i32, read_positive_u32,
-    read_positive_u64, read_positive_usize,
+    AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigReadError, DerivedConfig,
+    RuntimeConfigChange, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig,
+    normalize_parsed, read_parsed,
 };
 #[cfg(feature = "store")]
 pub use store::{

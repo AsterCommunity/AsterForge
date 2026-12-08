@@ -268,7 +268,7 @@ if let Some(collision) = environment.collisions().next() {
 - `SystemConfigStore`（feature `store`）：`aster_forge_system_config` 表的唯一入口，见[系统配置表](#系统配置表)。
 - `AsyncRuntimeConfig` / `AsyncConfigSnapshot`：基于 `tokio::sync::RwLock` 的 async 配置快照和 reload diff。
 - `SyncRuntimeConfig` / `SyncConfigSnapshot`：基于标准库 `RwLock` 的同步热读配置快照。
-- `read_positive_u64` / `read_positive_u32` / `read_bounded_u64` / `read_bounded_u8` / `read_positive_i32` / `read_positive_usize` / `read_non_negative_u64` / `read_finite_f32` / `read_bool`：产品无关的 runtime 配置读取 helper。
+- `read_parsed` / `ConfigReadError` / `normalize_parsed`：按类型读取和保存运行时配置（#478），见[类型化的运行时设置](#类型化的运行时设置)。
 - `ConfigChangeNotifier`：reload 通知抽象。
 - `ConfigReloadMessage`：跨进程 reload 信号载荷。
 
@@ -698,84 +698,74 @@ Forge 提供两条 runtime cache 路径：
 
 产品如果保留本地 runtime，也应该保持同样语义，避免配置在不同服务中表现不一致。
 
+### 类型化的运行时设置
+
+每个运行时设置都按一个类型读（#478）：`aster_forge_utils::setting` 的 `Bounded<B>`（范围内的整数，范围由标记类型给出；Forge 自带 `Positive`、`NonNegative`）、`Switch`（`true/1/yes/on`、`false/0/no/off`）、`FiniteF32`，Forge 自己的设置类型（`aster_forge_auth::TokenLifetime` 等，同一个 `Bounded`），只接受 `true`/`false` 的 `bool`，`String`，或产品自己实现 `FromStr` 的类型（错误的 `Display` 不能包含输入）。原来按数字类型分的 `read_*`、`parse_*`、`normalize_*_config_value` 和 `ConfigValueLookup::first_refusal` 已删除：它们对非法值静默退回默认值，启动时也一样。
+
+- **读取**：`read_parsed(lookup, key, default) -> Result<T, ConfigReadError>`。没有存储值时返回默认值；存储值解析不了时返回 `ConfigReadError`，`Display` 只写 key（`the stored value of <key> is invalid`），类型的解析错误是 `source()`（例如 `SettingError`：哪个设置、允许的范围），从不包含存储的文本。它不记日志。打印给运维时要打印整条错误链，只有 key 看不出该怎么改。
+- **保存**：`normalize_parsed::<T>(lookup, key, value)` 解析后按类型的 `Display` 存储（`yes` → `true`，` 30 ` → `30`），形状就是 `ConfigNormalizer`，定义里直接写 `normalize_fn: Some(normalize_parsed::<Bounded<Positive>>)`。解析不了时返回 `ConfigCoreError::RejectedValue`，带 key，解析错误是 source。
+- **规则**：存储的值解析不了时，**启动时拒绝启动**，错误写明 key；**运行中重新加载时**保留上一个有效值，每个被拒的值记一次 WARN，恢复后记一次 INFO。这由下面的 `DerivedConfig` 实现，产品不再自己写。
+
+```rust
+use aster_forge_config::{ConfigReadError, DerivedConfig, SyncConfigSnapshot, read_parsed};
+
+fn token_lifetimes(values: &SyncConfigSnapshot) -> Result<TokenLifetimes, ConfigReadError> {
+    Ok(TokenLifetimes {
+        access: read_parsed(values, AUTH_ACCESS_TOKEN_TTL_SECS_KEY, DEFAULT_ACCESS)?,
+        refresh: read_parsed(values, AUTH_REFRESH_TOKEN_TTL_SECS_KEY, DEFAULT_REFRESH)?,
+    })
+}
+```
+
 ### 派生值 `DerivedConfig`
 
-每个请求都要用、又要从几个 key 解析出来的值（CORS policy、认证 policy）放进 `DerivedConfig<D>`（#449），不要每次请求重新解析，也不要自己在 `reload` / `apply` / `remove` 里手动重建：
+每个请求都要用、又要从几个 key 解析出来的值（认证 policy、CORS policy）放进 `DerivedConfig<D>`（#449），不要每次请求重新解析，也不要自己在 `reload` / `apply` / `remove` 里手动重建。构建函数是 `fn(&SyncConfigSnapshot) -> Result<D, ConfigReadError>`，用 `read_parsed` 读设置；不会失败的构建直接返回 `Ok`。
 
 ```rust
 struct RuntimeConfig {
     values: Arc<SyncRuntimeConfig>,
-    cors: DerivedConfig<RuntimeCorsPolicy>,
+    token_lifetimes: DerivedConfig<TokenLifetimes>,
 }
 
-let values = Arc::new(SyncRuntimeConfig::new());
-let cors = DerivedConfig::new(values.clone(), cors::policy_from); // fn(&SyncConfigSnapshot) -> RuntimeCorsPolicy
-let policy: Arc<RuntimeCorsPolicy> = cors.get();
+impl RuntimeConfig {
+    fn new() -> Result<Self, ConfigReadError> {
+        let values = Arc::new(SyncRuntimeConfig::new());
+        // 现在就从当前配置构建一次（通常还是空的，只有默认值）。
+        let token_lifetimes = DerivedConfig::new(values.clone(), token_lifetimes)?;
+        Ok(Self { values, token_lifetimes })
+    }
+
+    // 启动时第一次加载：存储的值解析不了就拒绝启动，错误写明 key。
+    async fn load_at_startup(&self, store: &SystemConfigStore) -> Result<(), AppError> {
+        self.values.replace(store.list_all().await?);
+        self.token_lifetimes.check()?;
+        Ok(())
+    }
+}
+
+let lifetimes: Arc<TokenLifetimes> = runtime.token_lifetimes.get(); // 运行中被拒的值保留上一个有效值
 ```
 
+- `new` 立即用当前配置构建一次，所以值总是存在，`get()` 不会失败；当前配置里有解析不了的值时 `new` 返回 `ConfigReadError`。
+- `check()` 是启动检查：用当前配置构建，解析不了就返回 `ConfigReadError`（不记日志，保留的值不变）；成功时替换保留的值。
 - 配置和构建函数在创建时绑定，一个派生值不会被喂两份配置或两个函数。
-- `get()` 直接和 `SyncRuntimeConfig` 比较 revision，不依赖通知：改了值的 `replace` / `apply` / `remove` 返回之后，后续每次 `get()` 都来自新配置。它不会比进程内配置更旧；进程内配置本身因漏掉跨进程通知而变旧，不归它管。
+- `get()` 直接和 `SyncRuntimeConfig` 比较 revision，不依赖通知：改了值的 `replace` / `apply` / `remove` 返回之后，后续每次 `get()` 都来自新配置，或者在新值被拒时是上一个有效值。它不会比进程内配置更旧；进程内配置本身因漏掉跨进程通知而变旧，不归它管。
 - 只有这些调用报告的变更才算：只动了 `updated_at` / `updated_by` 的 row，和等待重启的变更，都不触发重建。
 - 值总是存在它所用快照的 revision 之下。构建期间又有变更时，下一次 `get()` 会再构建。
-- 同时遇到变更的读者等同一次构建，所以构建函数对非法值的日志每次变更只有一次。等待期间不返回旧值：被收紧的设置不能在变更之后继续生效。构建时不持有配置的锁，不影响其他读写。
-- 一个例外：构建函数还在读旧的非法值时，同一个 key 又换成另一个非法值，两个值合起来只记一次 WARN。
-- 构建函数里 panic 会传到执行它的那次 `get()`，什么都不存；正在等待的和之后的每次 `get()` 都会重新构建，所以原因消除之前每次都 panic。非法值应当回退到默认值，不要 panic。
-- 构建函数是 `fn` 指针，不捕获任何状态，派生值只取决于传入的快照，由编译器保证。它不能经由 static 直接或经由另一个 `DerivedConfig` 间接 `get()` 自己：会等待自己，互相 `get()` 的两个派生值会让两个读者死锁。共用的中间值写成两边都用快照调用的函数。日志只写 key 不写值：用 `read_*` helper，或用 `ConfigValueLookup::first_refusal(key)` 控制自己的 WARN。
-
-### Runtime 读取 helper
-
-很多产品模块会有 `operations.rs` 这类 helper，用产品 key 和默认值读取运行时配置。Forge 不应该拥有这些 key，但可以统一“怎么读”：
-
-```rust
-pub fn background_task_dispatch_interval_secs(runtime_config: &RuntimeConfig) -> u64 {
-    aster_forge_config::read_positive_u64(
-        runtime_config,
-        BACKGROUND_TASK_DISPATCH_INTERVAL_SECS_KEY,
-        DEFAULT_BACKGROUND_TASK_DISPATCH_INTERVAL_SECS,
-    )
-}
-```
-
-当前提供：
-
-- `parse_bool_like_value(value)`：解析 `true/false`、`1/0`、`yes/no`、`on/off`。
-- `parse_strict_bool_value(value)`：只解析 `true/false`，适合不允许历史 bool-like 输入的配置项。
-- `parse_positive_u64(value)`：解析正整数。
-- `parse_positive_u32(value)`：解析正 `u32`。
-- `parse_non_negative_u64(value)`：解析非负整数。
-- `parse_bounded_u64(value, min, max)`：解析闭区间内的 `u64`。
-- `parse_bounded_u8(value, min, max)`：解析闭区间内的 `u8`。
-- `parse_positive_i32(value)`：解析正 `i32`。
-- `parse_finite_f32(value)`：解析有限 `f32`，拒绝 `NaN` 和无穷大。
-- `normalize_bool_config_value(key, value)`：把 bool-like 输入规范化为 `true` / `false` 存储值。
-- `normalize_strict_bool_config_value(key, value)`：把严格 `true/false` 输入规范化为存储值，拒绝 `yes/on/1` 等兼容写法。
-- `normalize_positive_u64_config_value(key, value)`：用于配置更新时规范化正整数存储值。
-- `normalize_non_negative_u64_config_value(key, value)`：用于配置更新时规范化非负整数存储值。
-- `normalize_bounded_u64_config_value(key, value, min, max)`：用于配置更新时规范化闭区间内的 `u64` 存储值。
-- `normalize_positive_u32_config_value(key, value)`：用于配置更新时规范化正 `u32` 存储值。
-- `normalize_bounded_u8_config_value(key, value, min, max)`：用于配置更新时规范化闭区间内的 `u8` 存储值。
-- `normalize_finite_f32_config_value(key, value)`：用于配置更新时规范化有限 `f32` 存储值。
-- `read_positive_u64(lookup, key, default)`：非法或缺失时返回默认值并记录 warning。
-- `read_positive_u32(lookup, key, default)`：非法或缺失时返回默认值并记录 warning。
-- `read_non_negative_u64(lookup, key, default)`：非法或缺失时返回默认值并记录 warning。
-- `read_bounded_u64(lookup, key, default, min, max)`：非法、缺失或超出闭区间时返回默认值并记录 warning。
-- `read_bounded_u8(lookup, key, default, min, max)`：非法、缺失或超出闭区间时返回默认值并记录 warning。
-- `read_positive_i32(lookup, key, default)`：非法或缺失时返回默认值并记录 warning。
-- `read_positive_usize(lookup, key, default)`：非法、缺失或超过 `usize` 时返回默认值。
-- `read_finite_f32(lookup, key, default)`：非法、缺失、`NaN` 或无穷大时返回默认值并记录 warning。
-- `read_bool(lookup, key, default)`：非法或缺失时返回默认值并记录 warning。
-
-值非法时，同一个 key 在一次加载内只记一条 WARN（带 `key`、`reason`，区间规则还带 `min`、`max`，从不记录值），之后每次读取记 DEBUG。runtime snapshot（`SyncConfigSnapshot`、`AsyncConfigSnapshot`）按加载记录被拒绝过的 key，同一次加载的所有克隆共享这份记录；`replace` / `reload` 开始新的一次加载，`apply` / `remove` 让对应 key 重新计数。这靠 `ConfigValueLookup::first_refusal(key)`：默认实现返回 `true`，所以 map、闭包这类没有“加载”概念的 lookup 每次拒绝都记 WARN；会重新加载的产品 lookup 可以自己实现它。
+- 同时遇到变更的读者等同一次构建，所以拒绝每次变更只记一次。等待期间不返回旧值：被收紧的设置不能在变更之后继续生效。构建时不持有配置的锁，不影响其他读写。
+- 运行中构建被拒时，保留上一个有效值，并记在新 revision 之下，下次变更前不再构建。每个被拒的存储值（key 加存储的文本）记一次 WARN，只带 `key`，从不带值；同一个被拒的值遇到别的变更不再 WARN，换成另一个非法值会再 WARN。错误链（类型的解析错误可能是产品的）用 `EscapedChain` 记在 DEBUG。之后第一次构建成功记一次 INFO `runtime config accepted again`。构建在第一个被拒的值处停止，所以第二个非法值要在第一个修好之后才报告。
+- 构建函数里 panic 会传到执行它的那次调用，什么都不存；下一次 `get()` 重新构建。非法值要返回 `ConfigReadError`，不要 panic。
+- 构建函数是 `fn` 指针，不捕获任何状态，派生值只取决于传入的快照，由编译器保证。它不能经由 static 直接或经由另一个 `DerivedConfig` 间接 `get()` 自己：会等待自己，互相 `get()` 的两个派生值会让两个读者死锁。共用的中间值写成两边都用快照调用的函数。
 
 `replace`、`reload` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
 
-这些 helper 接收 `ConfigValueLookup`，所以产品可以传 `RuntimeConfig`、`SyncConfigSnapshot`、`HashMap<String, String>`、`BTreeMap<String, String>`，或者一个 `Fn(&str) -> Option<String>` 闭包。闭包适合把“临时覆盖值 + runtime snapshot”叠在一起读取，例如管理 API 预览某个策略时不必写一次性 adapter struct。
+`read_parsed` 接收 `ConfigValueLookup`，所以产品可以传 `SyncConfigSnapshot`、`HashMap<String, String>`、`BTreeMap<String, String>`，或者一个 `Fn(&str) -> Option<String>` 闭包。闭包适合把“临时覆盖值 + runtime snapshot”叠在一起读取，例如管理 API 预览某个策略时不必写一次性 adapter struct。快照只提供 `get(key)`（存储的字符串）和 `get_model(key)`；原来的 `get_bool` / `get_u64` / `get_i64` / `get_*_or` 已删除，按类型读用 `read_parsed`。
 
 产品侧仍然保留：
 
 - key 常量；
 - 默认值常量；
-- 上限/下限 clamp；
+- 设置的范围标记类型（`impl Bounds`）；
 - 复杂枚举或结构化配置解析；
 - 配置项对应的业务含义。
 

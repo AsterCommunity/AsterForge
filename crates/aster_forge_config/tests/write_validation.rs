@@ -4,8 +4,18 @@ use std::cell::RefCell;
 
 use aster_forge_config::{
     ConfigCoreError, ConfigDefinition, ConfigRegistry, ConfigValue, ConfigValueLookup,
-    ConfigValueType, Result, normalize_bounded_u64_config_value,
+    ConfigValueType, Result, normalize_parsed,
 };
+use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds};
+
+/// The test setting's range: 1 to 60 seconds.
+enum TtlBounds {}
+impl Bounds for TtlBounds {
+    const MIN: u64 = 1;
+    const MAX: u64 = 60;
+    const NAME: &'static str = "ttl (seconds)";
+}
+impl DurationBounds for TtlBounds {}
 
 fn normalize_ttl(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -> Result<String> {
     lookup.get_config_value("normalizer_called");
@@ -13,7 +23,7 @@ fn normalize_ttl(lookup: &dyn ConfigValueLookup, key: &str, value: &str) -> Resu
         // Simulate a faulty product normalizer to exercise output structure validation.
         return Ok("not-a-number".to_string());
     }
-    normalize_bounded_u64_config_value(key, value, 1, 60)
+    normalize_parsed::<Bounded<TtlBounds>>(lookup, key, value)
 }
 
 /// The dependency validator's own refusal.
