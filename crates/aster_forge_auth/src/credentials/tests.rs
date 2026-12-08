@@ -54,7 +54,7 @@ impl CredentialAccount for Account {
 }
 
 struct Fixture {
-    verifier: CredentialVerifier,
+    verifier: CredentialVerifier<UsernamePolicy>,
     accounts: Vec<(&'static str, Account)>,
     lookups: Arc<AtomicUsize>,
 }
@@ -114,7 +114,11 @@ fn parsed(identifier: &str) -> LoginIdentifier {
 }
 
 impl Fixture {
-    async fn verify(&self, identifier: &str, password: &str) -> CredentialOutcome<Account> {
+    async fn verify(
+        &self,
+        identifier: &str,
+        password: &str,
+    ) -> CredentialOutcome<Account, LoginIdentifier> {
         self.verify_from(identifier, password, SOURCE).await
     }
 
@@ -123,7 +127,7 @@ impl Fixture {
         identifier: &str,
         password: &str,
         source: &str,
-    ) -> CredentialOutcome<Account> {
+    ) -> CredentialOutcome<Account, LoginIdentifier> {
         let lookups = Arc::clone(&self.lookups);
         let accounts = self.accounts.clone();
         self.verifier
@@ -151,7 +155,9 @@ impl Fixture {
     }
 }
 
-fn rejected(outcome: &CredentialOutcome<Account>) -> Option<CredentialRejectionReason> {
+fn rejected(
+    outcome: &CredentialOutcome<Account, LoginIdentifier>,
+) -> Option<CredentialRejectionReason> {
     match outcome {
         CredentialOutcome::Rejected(rejection) => Some(rejection.reason()),
         _ => None,
@@ -222,5 +228,6 @@ impl CacheBackend for SignallingCache {
 }
 
 mod backoff;
+mod exact;
 mod outcomes;
 mod stored_hashes;

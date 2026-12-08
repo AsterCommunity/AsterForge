@@ -1,12 +1,15 @@
-//! Real-driver coverage for read snapshots, row locking and commit outcomes.
+//! Real-driver coverage for read snapshots, row locking, commit outcomes and a
+//! scenario task that is not `Send` pausing inside a transaction.
 //!
 //! `SQLite` semantics are covered by the crate's unit tests; these tests prove
 //! the `PostgreSQL`/`MySQL` paths against real servers.
 
 use aster_forge_db::ExecuteSql as _;
+use aster_forge_db::interleave::Scenario;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use aster_forge_db::lock::{LockedOne, LockingSelect};
+use aster_forge_db::lock::{Locked, LockedOne, LockingSelect};
 use aster_forge_db::transaction::test_support::fail_commit;
 use aster_forge_db::transaction::{
     TransactionEffects, TransactionOutcome, with_effects, with_read_snapshot, with_transaction,
@@ -17,6 +20,7 @@ use aster_forge_test::{
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait, Statement};
 use tokio::sync::{Barrier, Notify};
+use tokio::task::LocalSet;
 
 /// Opens the writer only, as these tests need a bare connection.
 async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
@@ -201,14 +205,14 @@ async fn assert_locked_reads_serialize(
     );
 
     let after = with_transaction(db, async |txn| {
-        match lock_row::Entity::find_by_id(1)
-            .one_for_update(txn)
-            .await
-            .map_err(DbError::from)?
-        {
-            LockedOne::Found(row) => Ok::<_, DbError>(Some(row.into_row())),
-            LockedOne::Absent => Ok(None),
-        }
+        Ok::<_, DbError>(
+            lock_row::Entity::find_by_id(1)
+                .one_for_update(txn)
+                .await
+                .map_err(DbError::from)?
+                .into_option()
+                .map(Locked::into_row),
+        )
     })
     .await
     .expect("locked read should succeed once the holder committed")
@@ -228,6 +232,7 @@ async fn postgres_read_snapshot_and_row_locks() {
     assert_locked_reads_serialize(&db, &db, Some("SET LOCAL lock_timeout = '200ms'")).await;
     assert_injected_commit_failure_is_unknown(&db).await;
     assert_aborted_transaction_is_not_reported_committed(&db).await;
+    assert_local_task_pauses_inside_a_transaction(&db).await;
 
     db.close().await.expect("pool should close");
     database.cleanup().await;
@@ -256,9 +261,71 @@ async fn mysql_read_snapshot_and_row_locks() {
     assert_locked_reads_serialize(&db, &contender, None).await;
     contender.close().await.expect("contender should close");
     assert_commit_failure_injection_is_unsupported(&db).await;
+    assert_local_task_pauses_inside_a_transaction(&db).await;
 
     db.close().await.expect("pool should close");
     container.drop_shared_database(&name).await;
+}
+
+async fn value_of<C: ConnectionTrait>(db: &C, id: i64) -> Result<i64, DbError> {
+    lock_row::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .map_err(DbError::from)?
+        .map(|row| row.value)
+        .ok_or_else(|| DbError::from(sea_orm::DbErr::Custom(format!("row {id} missing"))))
+}
+
+/// A scenario task whose future is not `Send` (it holds an `Rc` across its
+/// pause point, as an actix-web handler holds its `HttpRequest`) stops between
+/// a read and the write that depends on it, inside a real transaction, while
+/// another connection commits a write to the same row. Released, it writes its
+/// older read over that write: the lost update the interleaving forces.
+async fn assert_local_task_pauses_inside_a_transaction(db: &DatabaseConnection) {
+    db.execute_sql("INSERT INTO lock_rows (id, value) VALUES (300, 0)")
+        .await
+        .expect("row 300 should be seeded");
+    LocalSet::new()
+        .run_until(async {
+            let scenario = Scenario::new();
+            let after_read = scenario.arm("lock_rows.after_read").expect("arm");
+            let task_db = db.clone();
+            let a = scenario.spawn_local("a", async move {
+                let request = Rc::new("request");
+                let written = with_transaction(&task_db, async |txn| {
+                    let read = value_of(txn, 300).await?;
+                    aster_forge_db::pause_point!("lock_rows.after_read");
+                    txn.execute_sql(&format!(
+                        "UPDATE lock_rows SET value = {} WHERE id = 300",
+                        read + 1
+                    ))
+                    .await
+                    .map_err(DbError::from)?;
+                    Ok::<_, DbError>(read + 1)
+                })
+                .await;
+                drop(request);
+                written
+            });
+
+            let paused = after_read.reached().await.expect("a has read row 300");
+            assert_eq!(paused.task(), "a");
+            db.execute_sql("UPDATE lock_rows SET value = 10 WHERE id = 300")
+                .await
+                .expect("the concurrent write should commit while a waits");
+            assert_eq!(value_of(db, 300).await.expect("value"), 10);
+            paused.release();
+            assert_eq!(a.join().await.expect("a finishes").expect("a commits"), 1);
+        })
+        .await;
+    assert_eq!(
+        value_of(db, 300).await.expect("value"),
+        1,
+        "a wrote its older read over the concurrent write"
+    );
+    db.execute_sql("DELETE FROM lock_rows WHERE id = 300")
+        .await
+        .expect("cleanup");
 }
 
 /// `PostgreSQL` rejects the COMMIT through the deferred foreign key; the write

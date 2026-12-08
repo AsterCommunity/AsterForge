@@ -86,10 +86,10 @@ async fn an_account_stored_under_another_spelling_is_unknown() {
 /// Verifies `password` for `alice` stored with `hash` and returns the outcome
 /// and how many hash permits it took.
 async fn verify_stored(
-    verifier: &CredentialVerifier,
+    verifier: &CredentialVerifier<UsernamePolicy>,
     hash: &str,
     password: &str,
-) -> (CredentialOutcome<Account>, usize) {
+) -> (CredentialOutcome<Account, LoginIdentifier>, usize) {
     let account = Account {
         id: 9,
         login: "alice".into(),

@@ -189,6 +189,7 @@ assert!(!logs.text().contains("secret-value"));
 ```
 
 - 捕获只作用于 `capture` 的闭包或 `capture_future` 的 future，不装全局 subscriber，测试可以并行。
+- 捕获不受 callsite 由哪个线程先注册影响（#375）：`tracing-core` 缓存每个 callsite 的 interest，只登记了一个 dispatcher 时，callsite 首次注册只问注册线程自己的 default，且不持锁，不捕获的线程答出的 "never" 可能在捕获的 dispatcher 重建缓存之后才写入，把 callsite 对捕获藏起来。开了 `test-support` 时，本 crate 的宏在 callsite 之前（第一次捕获之前也一样）登记两个常驻、什么都不捕获的 dispatcher，此后每次注册都在读锁下询问所有 dispatcher，新捕获在写锁下重建缓存，过期答案无法覆盖。直接用 `tracing` 宏的 callsite 若恰好与这两个 dispatcher 的登记并发注册，仍可能漏掉。
 - 捕获所有级别，所以能证明某个值在 TRACE 也不出现。
 - `events()` 给结构化的级别、target、消息、字段和外层 span；`text()` 每个事件一行。
 - 测试不需要依赖 `tracing` 或 `tracing-subscriber`。原来的 `aster_forge_test::logs::CapturedLogs`（feature `logs`）已删除（#295 L2），换成这里的 `CapturedLogs::new()`。

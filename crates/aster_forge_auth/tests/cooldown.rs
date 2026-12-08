@@ -42,7 +42,7 @@ use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_produc
 use aster_forge_utils::time::Clock;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
-use database_support::{Backend, NoProduct, TestDatabase, lock};
+use database_support::{Backend, NoProduct, independent_connections, lock};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement};
 use sea_orm_migration::prelude::SchemaManager;
 use sha2::{Digest as _, Sha256};
@@ -133,11 +133,8 @@ async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsE
 
 /// The store over a migrated database, reading `clock` (each call migrates again, which finds
 /// nothing to run, so a test can have stores on several clocks).
-async fn ready_store(database: &TestDatabase, clock: Arc<dyn Clock>) -> CooldownStore {
-    let ready = migrate(&database.db)
-        .await
-        .expect("migrate")
-        .with_clock(clock);
+async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn Clock>) -> CooldownStore {
+    let ready = migrate(db).await.expect("migrate").with_clock(clock);
     CooldownStore::connect_with(&ready, key()).expect("store")
 }
 
@@ -217,27 +214,25 @@ async fn stored_text(db: &DatabaseConnection) -> Vec<String> {
 }
 
 /// The rows whose cooldown ended by `seconds`.
-async fn ended_by(database: &TestDatabase, seconds: i64) -> i64 {
-    let backend = database.backend();
+async fn ended_by(db: &DatabaseConnection, seconds: i64) -> i64 {
+    let backend = db.get_database_backend();
     let placeholder = if backend == DatabaseBackend::Postgres {
         "$1"
     } else {
         "?"
     };
-    database
-        .db
-        .query_one_raw(Statement::from_sql_and_values(
-            backend,
-            format!("SELECT COUNT(*) FROM {TABLE} WHERE available_at <= {placeholder}"),
-            [chrono::DateTime::from_timestamp(seconds, 0)
-                .expect("time")
-                .into()],
-        ))
-        .await
-        .expect("count")
-        .expect("row")
-        .try_get_by_index::<i64>(0)
-        .expect("count")
+    db.query_one_raw(Statement::from_sql_and_values(
+        backend,
+        format!("SELECT COUNT(*) FROM {TABLE} WHERE available_at <= {placeholder}"),
+        [chrono::DateTime::from_timestamp(seconds, 0)
+            .expect("time")
+            .into()],
+    ))
+    .await
+    .expect("count")
+    .expect("row")
+    .try_get_by_index::<i64>(0)
+    .expect("count")
 }
 
 async fn has_table(db: &DatabaseConnection, table: &str) -> bool {

@@ -7,7 +7,10 @@
 //! permissions, audit events, and error presentation. Refresh sessions are accessed through
 //! `RefreshSessionStore`, so the JWT, password, backoff and credentials code does not depend on
 //! `SeaORM` or a product schema. Feature `store` adds [`AccountId`] stores: the lock-order witness
-//! of auth writes (`AuthTxn`, `with_auth_transaction`) over a `SeaORM` transaction.
+//! of auth writes (`AuthTxn`, `with_auth_transaction`) over a `SeaORM` transaction. Feature
+//! `migrations` adds the Forge migration sets of the enabled capabilities and
+//! `migrations::CanonicalColumns`, the one-time rewrite of stored usernames and email
+//! addresses to their canonical form that products run from their own migration.
 //!
 //! The default `jwt` feature signs and verifies compact JWTs with Forge HMAC. The runtime
 //! `JwtPolicy` selects HS256, HS384, or HS512. Password, login backoff, and credentials can be
@@ -81,6 +84,9 @@ pub use refresh::{
     RefreshTokenService, classify_refresh,
 };
 
+#[cfg(feature = "migrations")]
+pub mod migrations;
+
 #[cfg(feature = "mfa")]
 pub mod mfa;
 #[cfg(feature = "mfa")]
@@ -91,6 +97,10 @@ pub mod verification;
 #[cfg(feature = "verification")]
 pub use verification::DOMAIN;
 
+#[cfg(feature = "login-backoff")]
+mod identifier;
+#[cfg(feature = "login-backoff")]
+pub use identifier::{CredentialIdentifier, ExactIdentifier, MAX_EXACT_IDENTIFIER_BYTES};
 #[cfg(feature = "login-backoff")]
 mod login_backoff;
 #[cfg(feature = "login-backoff")]
@@ -111,5 +121,5 @@ mod credentials;
 pub use credentials::{
     CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome,
     CredentialRejection, CredentialRejectionReason, CredentialVerifier,
-    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, VerifiedCredential,
+    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
 };

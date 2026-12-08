@@ -4,7 +4,7 @@
 
 可选 `login-backoff` feature 提供按「标识符 + 来源 IP」计数的登录失败退避（`LoginBackoff`）。`aster_forge_cache` 只在两个 feature 下依赖：`login-backoff` 用于登录失败退避，`mfa` 用于二次验证预算（`SecondFactorBudget`）。来源以 `IpAddr` 传入，客户端 IP 提取与可信代理仍归 `aster_forge_middleware::client_ip`；本 crate 只做来源归组（IPv6 /64、IPv4-mapped → IPv4）。什么算失败、调用顺序、429 渲染和开关由产品决定。
 
-可选 `credentials` feature 提供 `CredentialVerifier`：所有本地密码路径的唯一入口，按「解析标识符 → 退避检查 → 产品 lookup → 一个哈希许可内的密码验证（无账号或 hash 不可用时验 dummy）→ 交还账号」的固定顺序执行，拒绝是不透明的 `CredentialRejection`。不要为某个产品路径绕开它、增加读取账号状态的回调、让任何路径排队两次，或用 `#[error(transparent)]` 把驱动消息转进 `Display`。
+可选 `credentials` feature 提供 `CredentialVerifier`：所有本地密码路径的唯一入口，按「用 verifier 的 `IdentifierParser` 解析标识符（`UsernamePolicy` → `LoginIdentifier`，产品解析器 → 原样匹配的 `ExactIdentifier`，#379） → 退避检查 → 产品 lookup → 一个哈希许可内的密码验证（无账号或 hash 不可用时验 dummy）→ 交还账号」的固定顺序执行，拒绝是不透明的 `CredentialRejection`。不要为某个产品路径绕开它、增加读取账号状态的回调、让任何路径排队两次，或用 `#[error(transparent)]` 把驱动消息转进 `Display`。
 
 `AccountId` 是产品的账号 id，只在服务端使用；`AccountPublicId`（UUID v4，存在产品的列里）是账号的公开身份，也是唯一的 JWT subject。不要给 JWT subject 加字符串或整数构造入口、`AccountId` 与 `AccountPublicId` 之间的转换，或接受非规范形式的解析。`AuthTxn<'t, Stage>`（`store`）见证全局锁序 account → flow → mfa → cooldown → token → identity。见证只由 `with_auth_transaction`（建在 `aster_forge_db::transaction::with_transaction` 上）产生，借用回调的事务，构造函数 crate 私有；`transaction()` 只借出 `&aster_forge_db::transaction::TransactionRef`（`ConnectionTrait` + `InTransaction`，可传给其他领域的 `_in` 方法）。不要加公开构造入口、接收产品事务（包括 savepoint）的入口、`Clone`/`Copy`、回退的阶段转换、交出原始 `DatabaseTransaction` 或事务控制（begin/commit/rollback）的方法，也不要为见证另写一个事务边界。见证只约束 Forge 的 store，产品经 `transaction()` 的自有 SQL 自己守锁序。新的 store 方法要求自己那一阶段的 `AuthTxn`（需要账号的还要 `AccountHeld`），只往后 `advance`。
 
@@ -14,7 +14,9 @@
 
 同一 feature 还拥有 `aster_forge_auth_verification_cooldowns`（同一 domain 的第二个条目）。`CooldownStore::try_start_in` 是唯一的开始入口，多主体全有或全无：先按 digest 排序逐行 ensure-and-lock（每行在自己的锁下读出，`aster_forge_db::lock::ensure_locked`），最后才读时钟；拒绝不写任何冷却（不延长、不部分开始）。表里只存编码后主体在 `CooldownKey`（标签 `aster-forge/verification-cooldown/v1`）下的 HMAC，不存地址或无 key 哈希；编码（`address:`、token 主体原样）和标签是持久化契约，改了会让正在进行的冷却全部失效。不要为冷却加 GCRA/缓存路径、单主体的第二个入口或区分"为什么在冷却"的返回值。digest 排序只覆盖一次调用：文档和注释不要声称跨调用也不会死锁，也不要把 `try_start_in` 改成消耗见证、一个事务只能调一次（wave-3 的邮箱变更 E1 要在同一事务里先对账号、再对新地址做两次不同回答的决定）；跨调用的规则是每个事务按同一顺序调用，`tests/cooldown.rs` 钉住了同序排队和反序死锁两种情况。`delete_expired` 也走共用的 `delete_fenced`，fence 是选中时读到的 `available_at`，不要另写清理循环，也不要退回只用 `available_at <= now` 过滤（时钟偏差超过周期时会删掉刚重新开始的冷却）。暂停点 `verification_cooldowns.locked`（每锁一行触发一次）和 `verification_cleanup.expired_selected` 被 `tests/cooldown.rs` 的交错测试使用，改名要一起改。
 
-产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `store` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn` 和 Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）；JWT、密码、退避和 credentials 的代码不得依赖它。
+`migrations` feature 还提供 `migrations::CanonicalColumns`：产品在自己的 migration 里调用一次，把产品表里已存的用户名（`CanonicalForm::Username(policy)`，即 `UsernamePolicy::parse`）和邮箱（`CanonicalForm::Email`，即 `NormalizedEmail::parse`）改成规范形式。规范化只用这两个解析器，不要加 SQL `LOWER()`、自定义闭包或第二个近似入口（Drive 和 Ygg 的 username、email 都走这一个）。保存同一批值的表（Drive 的 `users` 与 `user_email_claims`）放在同一次调用的多个 `CanonicalTable` 里，不要拆成多次调用：否则 MySQL 上可能一张表已改、另一张被拒。顺序固定：catalog 先确认表、列存在，key 是单列主键或单列唯一索引（否则 `KeyNotUnique`），读出各列的字符容量；再全部读出并检查，有解析不了、规范形式放不下或 `unique` 列里共享规范值的行就全部列出、任何表都不改；MySQL 上检查通过后才把每张表的列在一条 `ALTER TABLE` 里改成 `utf8mb4_0900_bin`（DDL 无法回滚；同一 `FULLTEXT` 索引的列必须一起改；保留长度、可空性、注释和索引，有默认值/额外属性/不是 varchar 就拒绝），并且在改写之前；最后在挡住写入的事务里重新读、重新检查全部表、按 key 改写。事务里的检查在 MySQL 上拒绝时排序规则已改、行未改，`Refused` 的 `Display` 只说"没有行被改写"，不要改回"什么都没改"。`check` 是不改动任何东西的预检，和 `run` 共用同一段检查代码（`prepare` + `check_rows`），不要给它另写一份；唯一性只取自 `unique`/`column` 声明，不读 catalog 的索引。不要自动改名，不要把列出的值放进 `Display` 或 `Debug`（报告只经 `From<CanonicalColumnsError> for DbErr` 进 `DbErr::Migration`，最多 100 行，由 `operator_detail()` 给运维看）。暂停点 `canonical_columns.locked`（加锁读取全部表之后、改写之前）被 `tests/canonicalize/product.rs` 的 `writers_wait_for_the_rewrite` 使用，改名要一起改。
+
+产品负责账号状态、权限、Cookie/Authorization transport、产品自己的数据库实体与事务边界、会话与 token 缓存、审计、密钥加载/轮换和 API 错误映射。不要在这里引入 Actix、`aster_forge_middleware`、产品实体或业务权限。SeaORM 只在 `store` / `migrations` 后面使用，范围限于锁序见证 `AuthTxn`、Forge 自有的 auth 表（实体 crate-private，经 `ForgeStore` 暴露）和 `migrations::CanonicalColumns` 对产品表的一次性改写（只经产品 migration 的 `SchemaManager`，按产品给的名称）；JWT、密码、退避和 credentials 的代码不得依赖它。
 
 ## 验证
 
@@ -33,7 +35,8 @@ cargo test -p aster_forge_auth --no-default-features --features store --lib --te
 cargo test -p aster_forge_auth --no-default-features --features store --doc
 cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
 cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification --test cooldown
-cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa --test verification --test cooldown
+cargo test -p aster_forge_auth --no-default-features --features migrations --lib --test canonicalize
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa --test verification --test cooldown --test canonicalize
 bash scripts/test-auth-features.sh
 ```
 

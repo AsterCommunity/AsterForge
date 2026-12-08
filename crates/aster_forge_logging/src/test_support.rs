@@ -77,19 +77,38 @@ pub struct CapturedLogs {
 
 impl Default for CapturedLogs {
     fn default() -> Self {
-        // While exactly one dispatcher is registered, `tracing-core` computes a new callsite's
-        // interest from the registering thread's own default only. A callsite first hit by a
-        // parallel test that captures nothing would be cached as "never", and this capture would
-        // miss it. A second, permanent dispatcher keeps `tracing-core` asking every registered
-        // dispatcher, this one included.
-        static PEER: OnceLock<tracing::Dispatch> = OnceLock::new();
-        PEER.get_or_init(|| tracing::Dispatch::new(Registry::default()));
+        register_peer_dispatchers();
         let events = Arc::default();
         let dispatch = tracing::Dispatch::new(Registry::default().with(CaptureLayer {
             events: Arc::clone(&events),
         }));
         Self { events, dispatch }
     }
+}
+
+/// Registers two permanent dispatchers that capture nothing, once per process, before the first
+/// callsite of these macros registers and before the first capture is built.
+///
+/// `tracing-core` caches each callsite's interest. While at most one dispatcher is registered, a
+/// callsite's first registration asks only the registering thread's default and holds no lock
+/// while it does: a thread that captures nothing answers "never", and that answer is stored
+/// even when a capture's dispatcher registered meanwhile and rebuilt the cache, hiding the
+/// callsite from the capture (#375). With two dispatchers registered, every registration asks
+/// every registered dispatcher under the dispatcher list's read lock, and a new capture's
+/// registration rebuilds the cache under its write lock, so no answer computed without the
+/// capture lands after it. The peers answer "never" and raise no level, so a callsite no capture
+/// is alive for stays disabled.
+///
+/// The macros run this before their callsite (`__private::prepare_callsite`), so it covers every
+/// event and span of this crate's macros. A direct `tracing` callsite registering on another
+/// thread while the peers themselves register can still be hidden.
+pub(crate) fn register_peer_dispatchers() {
+    static PEERS: OnceLock<[tracing::Dispatch; 2]> = OnceLock::new();
+    PEERS.get_or_init(|| [peer_dispatcher(), peer_dispatcher()]);
+}
+
+fn peer_dispatcher() -> tracing::Dispatch {
+    tracing::Dispatch::new(Registry::default().with(tracing::level_filters::LevelFilter::OFF))
 }
 
 impl CapturedLogs {

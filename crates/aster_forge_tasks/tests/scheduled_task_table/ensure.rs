@@ -60,10 +60,10 @@ impl aster_forge_db::DbMetricsRecorder for QueryLog {
 pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
     use aster_forge_db::DbQueryKind;
 
-    let database = TestDatabase::new(backend).await;
-    migrate_tasks(&database.db).await.expect("migrate");
+    let (database, db) = backend.open().await;
+    migrate_tasks(&db).await.expect("migrate");
     let log = std::sync::Arc::new(QueryLog::default());
-    let handles = database.recorded_connection(log.clone()).await;
+    let handles = recorded_connection(&database, log.clone()).await;
     let store = preflight_store(handles.writer()).await;
     log.take();
     store
@@ -106,6 +106,7 @@ pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
         Some("Cleanup v2")
     );
     handles.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -141,15 +142,15 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: B
     use aster_forge_db::interleave::Scenario;
     use aster_forge_db::{DatabaseErrorKind, DbError};
 
-    let database = TestDatabase::new(backend).await;
-    migrate_tasks(&database.db).await.expect("migrate");
+    let (database, db) = backend.open().await;
+    migrate_tasks(&db).await.expect("migrate");
     // The store gets one connection whose lock waits end quickly, the locker another.
-    let store_db = database.second_connection().await;
+    let store_db = second_connection(&database).await;
     aster_forge_db::lock_wait::short_lock_waits(&store_db)
         .await
         .expect("short lock waits");
     let store = preflight_store(&store_db).await;
-    let locker = database.second_connection().await;
+    let locker = second_connection(&database).await;
 
     let scenario = Scenario::new();
     let after_insert = scenario
@@ -205,8 +206,8 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: B
     ensured.unwrap_or_else(|error| {
         panic!("the catalogued task was reported as failed: {error:?}");
     });
-    assert_eq!(count_rows(&database.db, TABLE).await, 1, "exactly one row");
-    let row = read_task_row(&database.db)
+    assert_eq!(count_rows(&db, TABLE).await, 1, "exactly one row");
+    let row = read_task_row(&db)
         .await
         .expect("the read works again")
         .expect("the inserted row is there");
@@ -223,5 +224,6 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: B
     );
     locker.close().await.expect("close");
     store_db.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }

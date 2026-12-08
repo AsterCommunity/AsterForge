@@ -49,6 +49,44 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_config`: reads inside the product's transaction (#377)** —
+  `SystemConfigStore::find_in(txn, key)` and `list_all_in(txn)` take any
+  `InTransaction`, like the other `_in` methods, and share one query each with
+  `find` and `list_all`. They see the transaction's own uncommitted writes and
+  take no lock (decide and write with `lock_key_in`). Use them inside a
+  transaction: a pool read (`find`, `list_all`) there does not see its writes, and
+  on SQLite, whose writer pool is one connection, it waits for the connection the
+  transaction holds until the pool's acquire timeout fails it. Products that read before their
+  transaction to avoid that (AsterDrive's CLI `config set` and `config import`)
+  should read inside it.
+- **Test support for products' mail, config, scheduled-task and lease tests (#377)** — a
+  test-only `test-support` feature on `aster_forge_mail`, `aster_forge_config`,
+  `aster_forge_tasks` and `aster_forge_runtime` (enable it in `[dev-dependencies]` only; `database-container-tests`
+  implies it; it enables `aster_forge_db/test-support`, so a release-profile build with it
+  fails):
+  - `MailOutboxStore::find(id)` returns a row in whatever state dispatch left it
+    (status, attempts, `last_error`, payload cleared or kept), and
+    `find_latest(&[MailTemplateCode])` the most recently queued row among those
+    codes, whatever its status (`None` for none, or an empty slice); both return
+    `MailOutboxEntry`, so products stop reading the table with SQL.
+  - `SmtpFailure::refused(reply_code)` builds the refusal a product's test
+    `MailSender` returns, classified by the same rule as a server's (5yz
+    `Permanent` except 530/534/535/538 `Authentication`, 4yz `Transient`), so
+    `is_permanent()`, `Display` and the outbox's retry or failure match a real
+    refusal with that code (they compare equal); `None` for a code that is not a
+    refusal. A product test builds a permanent failure with it (it cannot build
+    an `InvalidAddress`, whose source only Forge constructs).
+  - `ScheduledTaskDbStore::find(&ScheduledTaskKey)` (`aster_forge_tasks`) returns a
+    `ScheduledTaskSnapshot`: display name, next run, the claim the row holds (equal to the
+    `ScheduledTaskClaim` the claim returned, its expiry moved on by renewals), and the last
+    claim and finish times, so a test sees whether a runtime ran the task.
+  - `RuntimeLeaseDbStore::find(lease_id)` (`aster_forge_runtime`) returns a
+    `RuntimeLeaseSnapshot`: the stored owner, generation and expiry (expired or released
+    included, unlike `current_holder`; `is_released()` reads the release marker),
+    `last_renewed_at`, `created_at` (kept by a takeover) and `updated_at`.
+  - `SystemConfigStore::delete_any(key)` deletes any row, a system row included,
+    to simulate a row lost outside the product (`delete_custom_in` keeps
+    refusing system rows); `KeyNotFound` when no row has the key.
 - **Streaming, formula-safe audit CSV export (breaking, #143)** —
   `aster_forge_audit::AuditLogStore::export_csv(filter, order, layout, product)`
   (feature `store`) exports the audit log as CSV in chunks of at most
@@ -878,15 +916,59 @@ cutover: stop old instances before the new one migrates. (#139)
   input contains `@`, otherwise a username, and `canonical()` is the one key
   account lookup and login backoff share. (#157)
 
+- **Stored usernames and email addresses made canonical (#378)** —
+  `aster_forge_auth::migrations::CanonicalColumns` (feature `migrations`) is
+  the one-time rewrite a product calls from its own migration before it
+  adopts `CredentialVerifier` and the other byte-exact lookups: without it a
+  stored `Alice` never matches the canonical `alice` (`verify("Alice", ...)`
+  is `Rejected(UnknownAccount)`). `CanonicalColumns::new().table(..)` takes
+  every product table that holds the same values (AsterDrive's `users` and
+  `user_email_claims` together), each a `CanonicalTable::new(table, key)`
+  with `.unique(column, form)` for unique columns and `.column(column, form)`
+  for values that may repeat, with `CanonicalForm::Username(policy)`
+  (`UsernamePolicy::parse`) or `CanonicalForm::Email`
+  (`NormalizedEmail::parse`), never SQL `LOWER()`. `run(manager)` checks the
+  catalog (every key a single-column primary key or unique index, else
+  `KeyNotUnique`; each column's character capacity), reads every row of
+  every table and refuses with `CanonicalColumnsError::Refused`, listing
+  every value that does not parse or would not fit its column once canonical
+  and every canonical value two rows of a unique column share (table, key,
+  column, stored value, `ValidationErrorKind`), changing no table; on `MySQL`
+  it then makes every column that is not yet `utf8mb4_0900_bin` byte-exact,
+  one `ALTER TABLE` per table (keeping length, nullability, comment and
+  indexes; the columns of one `FULLTEXT` index are listed together), and
+  finally rewrites the rows that differ in one transaction that holds writers
+  off every table and checks again. A refusal of that second check on
+  `MySQL` rewrites no row but keeps the collation change; a rerun after
+  fixing the rows completes it. A rerun changes nothing. `Display` and
+  `Debug` hold no stored value; converted to `DbErr` with `?` the report (at
+  most 100 rows, then a count) reaches the operator through
+  `operator_detail()`. The adoption release must stop every old instance
+  first. `check(manager)` runs the same checks as `run` before its first
+  change (names, catalog, every stored value) and returns the same
+  `Refused` report, with no DDL and no writes; uniqueness comes from the
+  `unique`/`column` declarations, not the catalog. A product whose upgrade
+  runs other DDL first (AsterYggdrasil drops the `pending_email` unique
+  index) calls it from a preflight migration before that DDL (#393). The
+  migration calling `run` comes after every migration that changes the
+  uniqueness of a listed column. On `MySQL` the byte-exact collation also
+  makes `LIKE` and `FULLTEXT` searches on these columns case-sensitive, so
+  product searches canonicalize their query the same way. The tests run it on AsterDrive's schema (`users` with unique
+  `username`, `email` and `pending_email`, `user_email_claims`, and on `MySQL`
+  the `FULLTEXT` index over `username` and `email`); AsterYggdrasil's
+  adoption replaces its local `m20261209_000001_canonical_usernames` with
+  it.
+
 - **One credential-verification entry point** — `aster_forge_auth`'s new
   `credentials` feature (no JWT needed) adds
   `CredentialVerifier::verify(attempt, lookup)`, the single path for every
   local password check (web login, Yggdrasil `authenticate`, WebDAV Basic
   auth, password linking). The order is fixed by the API: the identifier is
-  parsed into a `LoginIdentifier` under the product's `UsernamePolicy` (empty,
+  parsed by the verifier's `IdentifierParser`, a `LoginIdentifier` under the
+  product's `UsernamePolicy` or an `ExactIdentifier` (#379); empty,
   oversized or unparsable identifiers are rejected at once, touching no
-  bucket, lookup or hash, since no account can match them); the login backoff
-  of the canonical identifier and source is checked (refused attempts do no
+  bucket, lookup or hash, since no account can match them; the login backoff
+  of the parsed identifier and source is checked (refused attempts do no
   lookup, no hash and are not recorded); the product's lookup runs; one queued
   hash permit verifies the password against the account's hash, or against a
   dummy hash made with the same policy when there is no account, no local
@@ -902,6 +984,20 @@ cutover: stop old instances before the new one migrates. (#139)
   fixed text and keep the lookup's error as their source. Accepted residual
   risk: a hash with older Argon2 parameters costs its own parameters, not the
   dummy's, until it is rehashed on login. (#152)
+- **Exact credential identifiers for product namespaces (#379)** —
+  `aster_forge_auth` (feature `login-backoff`) adds `ExactIdentifier`: an
+  account name in a reverse-DNS namespace (`ReverseDns`, e.g.
+  `com.astercosm.drive.webdav`) kept exactly as given, never trimmed,
+  case-folded or Unicode-normalized, so `WebDAV` accounts such as `My.Dav` or
+  `dav@host` are no longer parsed as usernames or email addresses.
+  `ExactIdentifier::new(namespace, value)` refuses an empty value, one over
+  `MAX_EXACT_IDENTIFIER_BYTES` (255) bytes, control characters and invisible
+  format characters (Cf) with a `ValidationError` for the `identifier` field;
+  products check stricter rules first. `Debug` shows the namespace, never the
+  value. Its bucket hashes a kind tag, the namespace and the value, so the
+  same value in two namespaces, or equal to a username, never shares a
+  bucket. The verifier and backoff changes that accept it are under
+  "Changed".
 
 - **Validated master keys and purpose-bound secret sealing (breaking for
   deployments with weak keys)** — `aster_forge_crypto`'s new `master-key`
@@ -1106,8 +1202,15 @@ cutover: stop old instances before the new one migrates. (#139)
   With the feature, `interleave::Scenario` arms points, spawns labelled tasks, waits until a task
   is paused at a point (`PausePoint::reached`), lets other hits through
   (`pass`) and releases the paused one, so a test can force "A reads, B writes,
-  A writes" instead of relying on sleeps. Points are scoped to the scenario
-  through a Tokio task-local, so parallel tests never see each other's points.
+  A writes" instead of relying on sleeps. `Scenario::spawn` takes a `Send`
+  future; `Scenario::spawn_local` takes one that is not `Send` (an actix-web
+  handler holding its `HttpRequest`) and runs it on the current `LocalSet`,
+  which an actix test body already runs in. Both share the registration,
+  pauses, cancellation and timeouts, and return the same `ScenarioTask`;
+  `TaskTimeout` names how the task was spawned (`TaskSpawn`), so a local task
+  joined outside its `LocalSet` says so (#380). Points are scoped to the
+  scenario through a Tokio task-local, so parallel tests never see each
+  other's points.
   The test's waits (`reached`, `join`) are bounded and fail with an error
   naming the point or task and listing the paused tasks; a paused task itself
   waits for the test. `reached` fails at once when no task is running, and
@@ -1237,8 +1340,16 @@ cutover: stop old instances before the new one migrates. (#139)
   unique name on a suite's shared PostgreSQL or MySQL container
   (`TestDatabase::postgres(&suite, prefix)`, `TestDatabase::mysql(&suite, prefix)`),
   with `url`, `connect` (a SQLite pool has one connection) and `cleanup`.
-  `aster_forge_db_migration`'s and `aster_forge_runtime`'s migration tests use
-  it in place of their own copies.
+  `aster_forge_db_migration`'s migration tests and the database tests of
+  `aster_forge_audit`, `aster_forge_auth`, `aster_forge_config`,
+  `aster_forge_external_auth`, `aster_forge_mail`, `aster_forge_runtime` and
+  `aster_forge_tasks` (#366) use it in place of their own copies.
+- **`LockedOne::into_option` (#373)** — `aster_forge_db::lock::LockedOne::into_option(self)
+  -> Option<Locked<'t, M>>` replaces the `match` every caller wrote for "the locked row, if
+  any". It keeps the `Locked` witness; `Absent` becomes `None`, which locked nothing and is no
+  witness for a clock reading. There is no `LockedOne` accessor that drops the witness: a caller
+  that wants only the model writes `.into_option().map(Locked::into_row)`. Product adoption:
+  replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
 
@@ -1300,6 +1411,52 @@ cutover: stop old instances before the new one migrates. (#139)
     `tests/common/mod.rs`, `tests/test_auth_ip_rate_limit.rs`, `tests/test_cache.rs`,
     `tests/test_login_backoff.rs`, `tests/test_rate_limit_outage.rs`).
   - The cache's unit tests moved from `lib.rs` to `src/tests.rs`.
+
+- **`aster_forge_http` and URL errors: Forge-owned error types, no third-party error in the
+  API (breaking, #389)** — `HttpClientBuildError` is an opaque struct (was an enum with
+  `Transport(reqwest::Error)`). `BufferedHttpError::{Transport, ResponseBody}` and
+  `ResponseBodyError::Read` carry the new `HttpTransportError` (was `reqwest::Error`), whose
+  `kind()` is `HttpTransportKind::{Timeout, Connect, Request, Exchange}`, the crate's one
+  classifier, from reqwest's flags. `HttpTransportError: From<reqwest::Error>` applies it to the
+  `reqwest::Error` that `HttpClient::execute` / `HttpRequestBuilder::send` return (they keep
+  reqwest's request, response and error types on purpose: the crate is a thin reqwest
+  wrapper). `HttpOutcome` is `Response | Failed(HttpTransportKind) | Cancelled` (was
+  `Response | Timeout | Connect | Transport | Cancelled`). `Display` is fixed per kind and
+  `Debug` shows only the kind. reqwest's error, with its URL removed, is the `source()` of both
+  error types (`&dyn Error`), so logged chains keep it. `BufferedHttpError::ResponseBuild` is
+  removed: the buffered response is assembled from typed parts and cannot fail.
+  `aster_forge_utils::url::UrlProblem::NotAbsolute` and `aster_forge_external_auth`'s
+  `ExternalAuthFieldProblem::NotUrl` carry the new `aster_forge_utils::url::UrlParseProblem`
+  (`RelativeWithoutBase`, `EmptyHost`, `InvalidDomain`, `InvalidIpAddress`, `InvalidPort`,
+  `Other`) instead of `url::ParseError`. Migration: map `HttpClientBuildError` as a whole (it is
+  a configuration error, not a transient one) instead of matching `Transport(reqwest_error)`.
+  Branch on `HttpTransportError::kind()` (`HttpTransportError::from(error).kind()` on a
+  `send()` error) instead of `reqwest::Error::is_timeout()` / `is_connect()`. Match
+  `HttpOutcome::Failed(kind)`, and drop `ResponseBuild` arms. A caller that walked the source
+  chain for an `io::Error` still can.
+- **Credential verification and login backoff take an identifier type
+  (breaking, #379)** — both identifier kinds implement the sealed
+  `CredentialIdentifier`, whose `login_key()` is the one value lookups use and
+  `CredentialAccount::login_key` is compared with byte for byte (a
+  `LoginIdentifier`'s canonical key, an `ExactIdentifier`'s value as given).
+  - `LoginBackoffKey::new` takes `&impl CredentialIdentifier`. A
+    `LoginIdentifier`'s bucket digest is unchanged, so live backoff state
+    survives the upgrade.
+  - `CredentialVerifier<P>` is generic over its `IdentifierParser` `P`
+    (`parse_identifier(&str) -> Option<Identifier>`), one verifier per
+    identifier kind. `UsernamePolicy` implements it for `LoginIdentifier`; a
+    product implements it for its exact namespace, and an identifier its rules
+    refuse is a `MalformedIdentifier` rejection that touches no bucket, lookup
+    or hash. `verify`'s lookup receives `&P::Identifier`;
+    `CredentialOutcome<A, I>` and `VerifiedCredential<A, I>` carry the
+    identifier type; `username_policy()` is renamed `identifier_parser()`.
+
+  **Migration:** `CredentialVerifier::new(hasher, backoff, POLICY)` is
+  unchanged; name the type `CredentialVerifier<UsernamePolicy>` and the outcome
+  `CredentialOutcome<A, LoginIdentifier>`, and look accounts up by the parsed
+  `LoginIdentifier` as before. A `WebDAV` surface builds a second verifier with
+  its own parser (it may share the `LoginBackoff`) and looks accounts up by
+  `identifier.login_key()`.
 
 - **Forge drops rustls's ring provider: aws-lc-rs is the only one (breaking, RFC 0003 amendment
   2026-12-08)** — rustls 0.23.48 deprecated its ring provider for lacking post-quantum key
@@ -1419,9 +1576,14 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_external_auth` depends on `aster_forge_logging` (`default-features = false`),
     and `aster_forge_auth` depends on it unconditionally (it was optional behind `login-backoff`
     and `mfa`).
-  - `aster_forge_logging::test_support::CapturedLogs` keeps a second, permanent dispatcher
-    registered: while it was the only one, `tracing-core` cached a callsite first hit on a test
-    thread that captured nothing as "never", and a parallel test's capture lost the event.
+  - `aster_forge_logging::test_support::CapturedLogs` captures every event of its scope
+    whichever thread registered the callsite first (#375). While at most one dispatcher is
+    registered, `tracing-core` computes a callsite's first interest from the registering
+    thread's default without a lock, so a test thread that captured nothing could store
+    "never" after a parallel test's first capture had rebuilt the cache, and that capture lost
+    the callsite's events. With `test-support` compiled in, the macros register two permanent
+    dispatchers that capture nothing before their first callsite registers (`CapturedLogs::new`
+    does too), so every later registration asks every dispatcher under `tracing-core`'s lock.
   - Product adoption: record the authenticated account on the request span with
     `record!(span, account_id = ..)` instead of `user_id`; update assertions on the `Debug`
     output of the types above; a log query on the old WARN lines now finds one WARN per outage
@@ -1673,7 +1835,7 @@ cutover: stop old instances before the new one migrates. (#139)
 - **`aster_forge_http`: an oversized response body is its own error (breaking, #307)** —
   `BufferedHttpError::ResponseBody(String)` covered both a body over the limit and an interrupted
   stream, as text. Now `ResponseTooLarge { limit }` is the oversized body and
-  `ResponseBody(reqwest::Error)` is only a read failure (the reqwest error, without its URL, is the
+  `ResponseBody` is only a read failure (reqwest's error, without its URL, is the
   source). `read_reqwest_body_limited(response, max_bytes)` drops its `context` and `map_error`
   parameters and returns the typed `ResponseBodyError` (`TooLarge { limit }`, `Read`), which
   converts into `BufferedHttpError`. `aster_forge_external_auth` classifies both paths the same
@@ -1793,15 +1955,20 @@ cutover: stop old instances before the new one migrates. (#139)
   (breaking, #307)** — `MailDeliveryError` no longer carries message strings, and no longer
   derives `PartialEq`/`Eq` (it stays `Clone`). Its variants are `NotConfigured(MailSettingsProblem)`
   (`Missing`, `PartialCredentials`), `InvalidAddress { role: MailAddressRole, source:
-  AddressError }`, `Message(Arc<lettre::error::Error>)`, `Smtp(SmtpFailure)`, `TimedOut {
+  MailAddressParseError }`, `Message(MailMessageBuildError)`, `Smtp(SmtpFailure)`, `TimedOut {
   timeout: MailSendTimeout }`, `Tls(TlsNotCompiled)`, `ClaimEnded` and `NotSent`; `Config`,
   `Delivery`, `Internal` and `InvalidMessage` are removed (a poisoned `MemoryMailSender` now
   recovers instead of failing). `Display` is fixed text with at most an SMTP reply code or the
   timeout in milliseconds: never server text, an address or a subject. `SmtpFailure` keeps
-  lettre's error inside: `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
+  only `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
   Timeout, Tls, Protocol, Connection}`, from lettre's reply code and flags, never its text;
-  530/534/535/538 are `Authentication`), `reply_code()`, and `raw()`, documented never to be
-  logged; it has no `source()`. `MailDeliveryError::is_permanent()` is the one classifier: an
+  530/534/535/538 are `Authentication`) and `reply_code()`: the
+  classification reads lettre's error once and drops it, so the server's reply text, which can
+  echo addresses, is neither kept nor reachable (no `raw()`, no `source()`). `SmtpFailure` is
+  `Copy` and `Eq`. No variant names a lettre type: `MailAddressParseError` and
+  `MailMessageBuildError` have fixed `Display` and keep lettre's reason (fixed text, never the
+  address) only as their `source()`, so logged chains keep it and a lettre upgrade is not a
+  Forge break. `MailDeliveryError::is_permanent()` is the one classifier: an
   SMTP 5yz refusal other than authentication, or an unparsable recipient.
   `MailOutboxRetryPolicy::delivery_failure_decision(attempt_count, &MailDeliveryError)`
   replaces the `impl AsRef<str>` form and fails a permanent failure at once; others keep the
@@ -1815,8 +1982,11 @@ cutover: stop old instances before the new one migrates. (#139)
   failures are logged as `error = &e as &dyn std::error::Error`. `StoredMailPayload`'s `Debug`
   shows only its length. The retry policy moves to `outbox/retry.rs` (same public paths).
   Migration: match the new variants (or use `to_string()`, now safe to show) in
-  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`; a custom
-  `MailSender` returns `MailDeliveryError::TimedOut` or `Smtp` instead of `Delivery(text)`.
+  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`. Only Forge's SMTP
+  sender produces `Smtp`, `InvalidAddress` and `Message`; a test fake returns
+  `Smtp(SmtpFailure::refused(code).expect("a 4yz or 5yz code"))` (feature `test-support`), and another production
+  `MailSender` returns `NotConfigured` or `TimedOut` (both retried) instead of `Delivery(text)`.
+  A permanent refusal from a non-SMTP sender needs a Forge variant once such a sender exists.
 - **`DbErr::Conn` and `DbErr::ConnectionAcquire` are retryable connection failures (breaking,
   #288)** — `DbError::from` mapped `sea_orm::DbErr::Conn` (connecting, or a connection the pool
   could not hand out) and `DbErr::ConnectionAcquire` (the pool timed out or was closed) to a
@@ -2389,7 +2559,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `rustls-aws-lc-rs`; `default-features = false, features = ["native-tls"]` for native TLS);
   remove `rustls-*` / `native-tls*` from `aster_forge_external_auth` and `aster_forge_metrics`
   dependencies (enable them on `aster_forge_http` instead); match
-  `HttpClientBuildError::Transport` only; add arms for `MetricError::Tls` and `ExternalAuthError::Tls`; drop any application
+  `HttpClientBuildError` as a whole (opaque since #389); add arms for `MetricError::Tls` and `ExternalAuthError::Tls`; drop any application
   provider installation (keeping it is harmless: an installed provider wins over the derived
   one). A crate of the product that depends on
   `aster_forge_http` with default features while another selects `native-tls` now fails to
@@ -2806,8 +2976,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_http` keeps both as a legal build, because reqwest chooses per client. With both
     compiled in, `HttpClientBuilder::build()` / `build_blocking()` without `.tls_backend(..)` now
     fail with `HttpClientBuildError::TlsBackendNotChosen` instead of silently using native-tls.
-    Both return `Result<_, HttpClientBuildError>` (was `reqwest::Error`); the reqwest failure is
-    `HttpClientBuildError::Transport`, with the reqwest error as its source. `TlsBackend` and
+    Both return `Result<_, HttpClientBuildError>` (was `reqwest::Error`), an opaque error with
+    the reqwest error as its source (#389). `TlsBackend` and
     `tls_backend()` always exist (no variants without a TLS feature). New: `HttpClientBuilder`
     is `Clone`; `resolved_tls_backend()`; `settings()` → `HttpClientSettings` /
     `HttpProxySetting`. Migration: map the new error type; products that compile both backends

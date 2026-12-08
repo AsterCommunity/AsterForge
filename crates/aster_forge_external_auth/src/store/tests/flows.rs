@@ -24,7 +24,9 @@ use super::super::flows::{
     NewLoginFlow, PendingFlow, PendingIdentity, StateHash,
 };
 use super::super::{login_flow, pending_flow};
-use crate::test_database::{Backend, SecondsClock, TestDatabase, stores};
+use crate::test_database::{
+    Backend, SecondsClock, independent_connections, racing_connections, stores,
+};
 use crate::{
     ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, IdentityNamespace,
     IdentitySubject, ProviderId,

@@ -32,7 +32,7 @@ no-default-features = true
 features = ["jwt", "credentials"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
-checks = ["test", "clippy", "doc"]
+checks = ["test", "doctest", "clippy", "doc"]
 
 # Password, login backoff and credentials with JWT disabled.
 [[package.metadata.aster-forge.test]]
@@ -103,13 +103,24 @@ features = ["verification"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
-# The MFA, verification token and cooldown tables and the schema snapshots on PostgreSQL and
-# MySQL.
+# Stored usernames and email addresses made canonical (`migrations::CanonicalColumns`) on
+# SQLite, with `migrations` alone.
+[[package.metadata.aster-forge.test]]
+name = "canonical-columns"
+no-default-features = true
+features = ["migrations"]
+tests = ["lib", "canonicalize"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
+# The MFA, verification token and cooldown tables, the schema snapshots and the canonical
+# columns on PostgreSQL and MySQL.
 [[package.metadata.aster-forge.test]]
 name = "containers"
 no-default-features = true
 features = ["database-container-tests"]
-tests = ["lib", "mfa", "verification", "cooldown"]
+tests = ["lib", "mfa", "verification", "cooldown", "canonicalize"]
 services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
@@ -149,6 +160,7 @@ login-backoff = [
     "dep:aster_forge_crypto",
     "aster_forge_crypto/sha256",
     "dep:aster_forge_validation",
+    "dep:unicode-properties",
 ]
 # The one local-password entry point: identifier parsing, backoff check,
 # lookup, one hash (dummy for unknown accounts), then the account. No JWT.
@@ -159,8 +171,14 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 # `with_auth_transaction` begins. Never selects a database TLS backend.
 store = ["dep:aster_forge_db", "dep:sea-orm"]
 # The Forge migration sets of the enabled capabilities, for the component that
-# runs the migrations.
-migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
+# runs the migrations, and `migrations::CanonicalColumns`, the one-time rewrite of
+# stored usernames and email addresses that products call from their own migration.
+migrations = [
+    "store",
+    "dep:aster_forge_db_migration",
+    "dep:aster_forge_validation",
+    "dep:sea-orm-migration",
+]
 # Second factors: TOTP and recovery codes in Forge-owned tables (domain
 # `com.astercosm.forge.auth.mfa`, `mfa::migrations()` with `migrations`), and
 # the second-factor attempt budget on the cache's `GcraLimiter`.
@@ -194,8 +212,8 @@ verification = [
     "dep:sha2",
     "dep:zeroize",
 ]
-# Test-only: the MFA, verification token and cooldown tables on PostgreSQL and MySQL
-# containers (needs Docker).
+# Test-only: the MFA, verification token and cooldown tables and the canonical columns on
+# PostgreSQL and MySQL containers (needs Docker).
 database-container-tests = ["mfa", "verification", "migrations"]
 
 [dependencies]
@@ -224,6 +242,8 @@ serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }
 tokio-util = { workspace = true, optional = true }
+# `ExactIdentifier` refuses Unicode format characters (category Cf), as the email parser does.
+unicode-properties = { workspace = true, optional = true }
 uuid.workspace = true
 zeroize = { workspace = true, optional = true }
 
@@ -293,6 +313,11 @@ required-features = ["verification", "migrations"]
 name = "decision_events"
 path = "tests/decision_events.rs"
 required-features = ["mfa", "verification", "migrations"]
+
+[[test]]
+name = "canonicalize"
+path = "tests/canonicalize.rs"
+required-features = ["migrations"]
 
 [[test]]
 name = "login_backoff_redis"

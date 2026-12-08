@@ -41,9 +41,10 @@ use aster_forge_db_migration::{
     CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsError, ForgeTableName,
     run_product_migrations,
 };
+use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::time::{Clock, LATEST_STORABLE, ManualClock, TimestampProblem};
 use chrono::{DateTime, Utc};
-use database_support::{Backend, NoProduct, TestDatabase, lock};
+use database_support::{Backend, NoProduct, independent_connections, lock};
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
@@ -326,10 +327,16 @@ async fn race(
 /// is `Rejected` or fails as busy (a loser waiting for the writer lock past its timeout, or on a
 /// stale snapshot); the writer lock serializes the checks, which is not the replay guarantee
 /// either.
-async fn exactly_one_winner(database: &TestDatabase, store: &MfaStore, code: &str, recovery: bool) {
+async fn exactly_one_winner(
+    database: &TestDatabase,
+    db: &DatabaseConnection,
+    store: &MfaStore,
+    code: &str,
+    recovery: bool,
+) {
     let budget = Arc::new(ample().await);
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
-    let connections = database.independent_connections(8).await;
+    let connections = independent_connections(database, 8).await;
     let tasks: Vec<_> = connections
         .into_iter()
         .map(|db| {
@@ -356,7 +363,7 @@ async fn exactly_one_winner(database: &TestDatabase, store: &MfaStore, code: &st
             // Only SQLite's writer lock may fail a contender, and only as busy
             // (`SQLITE_BUSY`, `SQLITE_BUSY_SNAPSHOT`), read from the structured kind.
             Err(error) => assert!(
-                database.backend() == DatabaseBackend::Sqlite
+                db.get_database_backend() == DatabaseBackend::Sqlite
                     && error.database_error_kind()
                         == Some(aster_forge_db::DatabaseErrorKind::LockTimeout),
                 "only a busy SQLite contender may fail: {error:?}"
@@ -385,11 +392,8 @@ async fn enrol(
 
 /// The store over a migrated database, reading `clock` (each call migrates again, which finds
 /// nothing to run, so a test can have stores on several clocks).
-async fn ready_store(database: &TestDatabase, clock: Arc<dyn Clock>) -> MfaStore {
-    let ready = migrate_mfa(&database.db)
-        .await
-        .expect("migrate")
-        .with_clock(clock);
+async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn Clock>) -> MfaStore {
+    let ready = migrate_mfa(db).await.expect("migrate").with_clock(clock);
     MfaStore::connect_with(&ready, keys()).expect("store")
 }
 

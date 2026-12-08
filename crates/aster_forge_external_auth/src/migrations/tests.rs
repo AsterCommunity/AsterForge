@@ -19,7 +19,7 @@ use super::{
 };
 use crate::ExternalIdentityStore;
 use crate::store::{identity, login_flow, pending_flow};
-use crate::test_database::{Backend, NoProduct, TestDatabase, lock};
+use crate::test_database::{Backend, NoProduct, lock};
 
 /// The entities carry their names as literals; the frozen entries use [`super::names`].
 #[test]
@@ -132,11 +132,13 @@ async fn migrate(db: &DatabaseConnection) {
 }
 
 async fn schema_equals_entity(backend: Backend) {
-    let migrated = TestDatabase::new(backend).await;
-    let expected = TestDatabase::new(backend).await;
-    migrate(&migrated.db).await;
-    assert_schema_equals_entities(&migrated.db, &expected.db, entity_tables()).await;
+    let (migrated, migrated_db) = backend.open().await;
+    let (expected, expected_db) = backend.open().await;
+    migrate(&migrated_db).await;
+    assert_schema_equals_entities(&migrated_db, &expected_db, entity_tables()).await;
+    migrated_db.close().await.expect("close");
     migrated.cleanup().await;
+    expected_db.close().await.expect("close");
     expected.cleanup().await;
 }
 
@@ -144,16 +146,18 @@ async fn schema_equals_entity(backend: Backend) {
 /// creates, and released entries never change. Regenerate with
 /// `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = TestDatabase::new(backend).await;
-    let released = TestDatabase::new(backend).await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
-        &current.db,
-        &released.db,
+        &current_db,
+        &released_db,
         [migrations()],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
     .await;
+    current_db.close().await.expect("close");
     current.cleanup().await;
+    released_db.close().await.expect("close");
     released.cleanup().await;
 }
 
@@ -517,28 +521,30 @@ async fn imported(db: &DatabaseConnection) -> Vec<(i64, i64, i64, String, String
 /// snapshots and times come along; the flows are dropped; on `PostgreSQL` the sequence moved, so
 /// the next row gets a new id; a rerun finds no legacy table.
 async fn adoption_moves_identities(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
     )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
-    seed_legacy(db).await;
-    let ready =
-        run_product_migrations::<Adopted>(db, ForgeMigrations::new().extend(migrations()), &lock())
-            .await
-            .expect("adopt");
+    PreAdoption::up(&db, None).await.expect("legacy schema");
+    seed_legacy(&db).await;
+    let ready = run_product_migrations::<Adopted>(
+        &db,
+        ForgeMigrations::new().extend(migrations()),
+        &lock(),
+    )
+    .await
+    .expect("adopt");
     for table in [
         legacy::IDENTITIES_TABLE,
         legacy::LOGIN_FLOWS_TABLE,
         legacy::PENDING_FLOWS_TABLE,
     ] {
-        assert!(!has_table(db, table).await, "{table} dropped");
+        assert!(!has_table(&db, table).await, "{table} dropped");
     }
     let issuer = ISSUER.to_owned();
     assert_eq!(
-        imported(db).await,
+        imported(&db).await,
         vec![
             (3, 1, 1, issuer.clone(), "AbC".to_owned()),
             (40, 3, 2, OTHER_ISSUER.to_owned(), "abc".to_owned()),
@@ -568,7 +574,7 @@ async fn adoption_moves_identities(backend: Backend) {
         identities::UPDATED_AT,
     ];
     insert(
-        db,
+        &db,
         identities::TABLE,
         &fresh,
         vec![
@@ -582,16 +588,17 @@ async fn adoption_moves_identities(backend: Backend) {
     )
     .await;
     assert!(
-        imported(db).await.last().expect("new row").0 > 41,
+        imported(&db).await.last().expect("new row").0 > 41,
         "the id sequence moved past the imported ids"
     );
     assert_eq!(
         legacy::identities()
-            .run(&SchemaManager::new(db))
+            .run(&SchemaManager::new(&db))
             .await
             .expect("rerun"),
         LegacyImportOutcome::NoLegacyTable
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -599,20 +606,23 @@ async fn adoption_moves_identities(backend: Backend) {
 /// changes; an interrupted import (rows copied, legacy table not dropped) resumes by dropping;
 /// an already copied row with another account is a conflict; the flow imports only discard.
 async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
     )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
-    seed_legacy(db).await;
-    run_product_migrations::<PreAdoption>(db, ForgeMigrations::new().extend(migrations()), &lock())
-        .await
-        .expect("forge tables");
-    let manager = SchemaManager::new(db);
+    PreAdoption::up(&db, None).await.expect("legacy schema");
+    seed_legacy(&db).await;
+    run_product_migrations::<PreAdoption>(
+        &db,
+        ForgeMigrations::new().extend(migrations()),
+        &lock(),
+    )
+    .await
+    .expect("forge tables");
+    let manager = SchemaManager::new(&db);
     // The identity of legacy row 3, linked again under id 900.
-    insert_forge(db, 900, 1, 2, "AbC").await;
+    insert_forge(&db, 900, 1, 2, "AbC").await;
     let error = legacy::identities()
         .run(&manager)
         .await
@@ -626,19 +636,19 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
         "{error}"
     );
     assert!(
-        has_table(db, legacy::IDENTITIES_TABLE).await,
+        has_table(&db, legacy::IDENTITIES_TABLE).await,
         "nothing changed"
     );
-    assert_eq!(imported(db).await.len(), 1);
+    assert_eq!(imported(&db).await.len(), 1);
     execute(
-        db,
+        &db,
         &format!("DELETE FROM {} WHERE id = 900", identities::TABLE),
     )
     .await;
 
     // Interrupted after copying row 41 (the legacy table still exists), with another account.
     execute(
-        db,
+        &db,
         &format!(
             "INSERT INTO {} (id, account_id, provider_id, identity_namespace, subject, \
              email_snapshot, display_name_snapshot, created_at, updated_at, last_login_at) \
@@ -658,7 +668,7 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
         "{error}"
     );
     execute(
-        db,
+        &db,
         &format!(
             "UPDATE {} SET account_id = 2 WHERE id = 41",
             identities::TABLE
@@ -676,7 +686,7 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
         legacy::login_flows().run(&manager).await,
         Err(LegacyImportError::ShapeMismatch { .. })
     ));
-    assert!(has_table(db, legacy::LOGIN_FLOWS_TABLE).await);
+    assert!(has_table(&db, legacy::LOGIN_FLOWS_TABLE).await);
     for flows in [legacy::login_flows(), legacy::pending_flows()] {
         assert_eq!(
             flows.discard(&manager).await.expect("discard"),
@@ -687,6 +697,7 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
             LegacyImportOutcome::NoLegacyTable
         );
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -694,16 +705,15 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
 /// a derived column: (`account_id`, `provider_id`) is checked on its legacy source `user_id`.
 /// (A product's own unique index rules this out; the check guards a table that lost it.)
 async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
     )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
-    seed_legacy(db).await;
+    PreAdoption::up(&db, None).await.expect("legacy schema");
+    seed_legacy(&db).await;
     // `MySQL` keeps an index for the `user_id` foreign key; give it a plain one first.
-    SchemaManager::new(db)
+    SchemaManager::new(&db)
         .create_index(
             Index::create()
                 .name("idx_test_external_auth_identities_user")
@@ -713,7 +723,7 @@ async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
         )
         .await
         .expect("plain user index");
-    SchemaManager::new(db)
+    SchemaManager::new(&db)
         .drop_index(
             Index::drop()
                 .name("idx_external_auth_identities_user_provider")
@@ -724,7 +734,7 @@ async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
         .expect("drop the legacy unique index");
     // Legacy row 3 holds (user 1, provider 1); this one repeats it under another identity.
     insert(
-        db,
+        &db,
         legacy::IDENTITIES_TABLE,
         &IDENTITY_COLUMNS,
         vec![
@@ -741,11 +751,15 @@ async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
         ],
     )
     .await;
-    run_product_migrations::<PreAdoption>(db, ForgeMigrations::new().extend(migrations()), &lock())
-        .await
-        .expect("forge tables");
+    run_product_migrations::<PreAdoption>(
+        &db,
+        ForgeMigrations::new().extend(migrations()),
+        &lock(),
+    )
+    .await
+    .expect("forge tables");
     let error = legacy::identities()
-        .run(&SchemaManager::new(db))
+        .run(&SchemaManager::new(&db))
         .await
         .expect_err("duplicate account and provider");
     assert!(
@@ -757,8 +771,9 @@ async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
         ),
         "{error}"
     );
-    assert!(imported(db).await.is_empty(), "nothing copied");
-    assert!(has_table(db, legacy::IDENTITIES_TABLE).await);
+    assert!(imported(&db).await.is_empty(), "nothing copied");
+    assert!(has_table(&db, legacy::IDENTITIES_TABLE).await);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 

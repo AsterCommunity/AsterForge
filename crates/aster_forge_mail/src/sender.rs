@@ -24,7 +24,8 @@ use crate::{MailMessage, MailRecipient, MailRuntimeSettings, RenderedMail};
 mod error;
 
 pub use error::{
-    MailAddressRole, MailDeliveryError, MailSettingsProblem, SmtpFailure, SmtpFailureKind,
+    MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,
+    MailSettingsProblem, SmtpFailure, SmtpFailureKind,
 };
 
 /// The longest one delivery through a [`MailSender`] may run ([`MailSender::send_timeout`]).
@@ -84,6 +85,16 @@ pub enum MailSendTimeoutError {
 pub type MailSendResult<T> = std::result::Result<T, MailDeliveryError>;
 
 /// Product-neutral mail sender trait.
+///
+/// Forge's senders are [`SmtpMailSender`] and [`MemoryMailSender`]. Only Forge's SMTP sender
+/// produces [`MailDeliveryError::Smtp`], [`MailDeliveryError::InvalidAddress`] and
+/// [`MailDeliveryError::Message`] (their payloads have no public constructor). A test fake
+/// standing in for a server returns
+/// `Smtp(SmtpFailure::refused(code).expect("a 4yz or 5yz code"))` (feature `test-support`).
+/// Another production sender can return
+/// [`MailDeliveryError::NotConfigured`] and [`MailDeliveryError::TimedOut`], both retried by the
+/// outbox; it has no way to report a permanent refusal yet, which needs a Forge variant once
+/// such a sender exists.
 #[async_trait]
 pub trait MailSender: Send + Sync {
     /// Sends a fully rendered message.
@@ -217,7 +228,7 @@ where
                 Ok(())
             }
             Ok(Err(error)) => {
-                let failure = SmtpFailure::new(error);
+                let failure = SmtpFailure::new(&error);
                 aster_forge_logging::debug!(
                     endpoint_host = %settings.smtp_host,
                     smtp_port = settings.smtp_port,
@@ -352,7 +363,7 @@ fn with_tls(
     settings: &MailRuntimeSettings,
 ) -> MailSendResult<AsyncSmtpTransportBuilder> {
     let parameters = tls_parameters(&settings.smtp_host)
-        .map_err(|error| MailDeliveryError::Smtp(SmtpFailure::new(error)))?;
+        .map_err(|error| MailDeliveryError::Smtp(SmtpFailure::new(&error)))?;
     Ok(transport.tls(if settings.smtp_port == 465 {
         Tls::Wrapper(parameters)
     } else {
@@ -419,14 +430,16 @@ fn build_lettre_message(message: MailMessage) -> MailSendResult<Message> {
                         .body(message.html_body),
                 ),
         )
-        .map_err(|error| MailDeliveryError::Message(Arc::new(error)))
+        .map_err(|error| MailDeliveryError::Message(MailMessageBuildError::new(error)))
 }
 
 fn mailbox(recipient: MailRecipient, role: MailAddressRole) -> MailSendResult<Mailbox> {
-    let address = recipient
-        .address
-        .parse::<Address>()
-        .map_err(|source| MailDeliveryError::InvalidAddress { role, source })?;
+    let address = recipient.address.parse::<Address>().map_err(|error| {
+        MailDeliveryError::InvalidAddress {
+            role,
+            source: MailAddressParseError::new(error),
+        }
+    })?;
     Ok(Mailbox::new(recipient.display_name, address))
 }
 

@@ -18,8 +18,9 @@ use aster_forge_utils::time::{Clock, ManualClock};
 use chrono::{DateTime, Utc};
 use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
-use super::common::{Backend, TestDatabase, migrate_config};
+use super::common::{Backend, migrate_config, second_connection};
 use super::{COORDINATION_TIMEOUT, SEED_CONFIG, upsert};
+use aster_forge_test::database::TestDatabase;
 
 /// 2027-01-15T08:00:00Z.
 const T0: i64 = 1_800_000_000;
@@ -49,7 +50,7 @@ async fn hold_an_insert(
     database: &TestDatabase,
     key: &str,
 ) -> (DatabaseConnection, DatabaseTransaction) {
-    let holder = database.second_connection().await;
+    let holder = second_connection(database).await;
     let store = store_on(&holder, SEED_CONFIG, Arc::new(ManualClock::new(at(T0)))).await;
     let txn = transaction::begin(&holder).await.expect("begin");
     store
@@ -62,8 +63,8 @@ async fn hold_an_insert(
 /// An upsert of a key another transaction is inserting waits for that insert, then inserts the
 /// key itself and dates it after the wait.
 async fn an_upsert_dates_its_insert_after_the_wait(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let waiter = database.second_connection().await;
+    let (database, db) = backend.open().await;
+    let waiter = second_connection(&database).await;
     let session = Session::of(&waiter)
         .await
         .expect("session")
@@ -80,7 +81,7 @@ async fn an_upsert_dates_its_insert_after_the_wait(backend: Backend) {
         .await
     });
     wait_for_lock_waiter(
-        &database.db,
+        &db,
         &[session],
         &mut upserting,
         "the upsert did not wait for the held insert",
@@ -101,14 +102,15 @@ async fn an_upsert_dates_its_insert_after_the_wait(backend: Backend) {
     assert_eq!(entry.value, "waited");
     assert_eq!(entry.updated_at, at(T0 + 50), "dated after the wait");
     holder.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// `ensure_system_value_if_missing` of a key another transaction is inserting waits for that
 /// insert, then inserts the key itself and dates it after the wait.
 async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let waiter = database.second_connection().await;
+    let (database, db) = backend.open().await;
+    let waiter = second_connection(&database).await;
     let session = Session::of(&waiter)
         .await
         .expect("session")
@@ -123,7 +125,7 @@ async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
             .await
     });
     wait_for_lock_waiter(
-        &database.db,
+        &db,
         &[session],
         &mut ensuring,
         "the insert did not wait for the held insert",
@@ -146,6 +148,7 @@ async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
     assert_eq!(entry.value, "waited");
     assert_eq!(entry.updated_at, at(T0 + 50), "dated after the wait");
     holder.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -153,8 +156,8 @@ async fn a_missing_system_value_is_dated_after_the_wait(backend: Backend) {
 /// once and is dated `T0`; the second waits for another transaction's insert of its key and is
 /// dated after the wait.
 async fn seeding_dates_each_insert_after_its_own_wait(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let waiter = database.second_connection().await;
+    let (database, db) = backend.open().await;
+    let waiter = second_connection(&database).await;
     let session = Session::of(&waiter)
         .await
         .expect("session")
@@ -165,7 +168,7 @@ async fn seeding_dates_each_insert_after_its_own_wait(backend: Backend) {
     let seeding_store = store.clone();
     let mut seeding = tokio::spawn(async move { seeding_store.ensure_defaults().await });
     wait_for_lock_waiter(
-        &database.db,
+        &db,
         &[session],
         &mut seeding,
         "the seeding did not wait for the held insert",
@@ -202,5 +205,6 @@ async fn seeding_dates_each_insert_after_its_own_wait(backend: Backend) {
         "dated after its own wait"
     );
     holder.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }

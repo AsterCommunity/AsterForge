@@ -129,7 +129,8 @@ let backoff = LoginBackoff::new(cache, "auth:login-failure", LoginBackoffPolicy:
 // 请求里：来源必须与 IP 限流器同一套可信代理解析。
 let source = aster_forge_middleware::actix::client_ip::real_ip_from_headers(
     req.headers(), peer_ip, &trusted_proxies);
-// 标识符先解析成 LoginIdentifier（用户名或 NormalizedEmail），查账号用的也是同一个值。
+// 标识符先解析成 CredentialIdentifier：登录用 LoginIdentifier（用户名或 NormalizedEmail），
+// WebDAV 账号这类独立命名空间用 ExactIdentifier；查账号用的也是同一个值。
 let identifier = aster_forge_validation::login::LoginIdentifier::parse(input, &USERNAMES)?;
 let key = LoginBackoffKey::new(&identifier, source);
 if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&key).await {
@@ -141,7 +142,9 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 **语义（AsterYggdrasil #96、#117 决定）**
 
-- 桶 = 产品解析出的 `LoginIdentifier` 的规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）+ 来源。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶，解析失败的输入拿不到 key。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
+- 桶 = 产品解析出的标识符（密封 trait `CredentialIdentifier`，只有下面两种）+ 来源，原始字符串拿不到 key，解析失败的输入也拿不到：
+  - `LoginIdentifier` 用规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶。
+  - `ExactIdentifier`（#379）用命名空间（`ReverseDns`，例如 `com.astercosm.drive.webdav`）+ 原样的值：不去空白、不转大小写、不做 Unicode 规范化，`My.Dav` 与 `my.dav` 是两个桶。摘要输入是 `exact`、命名空间、值、来源四行；`LoginIdentifier` 的输入只有规范形式和来源两行（用户名和邮箱都不含控制字符），所以同一个值在两个命名空间里、或者和某个用户名相同，都不会共用桶。`LoginIdentifier` 的摘要输入与之前的版本相同，升级不会清空正在进行的退避。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
 - 默认策略：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。`LoginBackoffPolicy::new(threshold, window, initial, max)` 可调，非法组合返回 `AuthError::InvalidPolicy`；窗口和最大延迟不超过 `MAX_LOGIN_BACKOFF_SECONDS`（30 天），保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
 - **计数窗口**：失败按注入的 `Arc<dyn aster_forge_utils::time::Clock>`（`LoginBackoff::with_clock`，整秒）的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
 - `check` 报告退避时产品不得再记录这次尝试：被拦截的尝试不计数，也不延长退避。恰好到截止时间的尝试放行；`retry_after_seconds` 至少为 1，且不超过策略最大延迟（即使截止时间由时钟偏快的实例写入）。
@@ -158,14 +161,16 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 ## 本地密码验证入口（`credentials`）
 
-`CredentialVerifier::verify` 是所有本地密码路径（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth、external-auth 按密码绑定）的唯一入口（#152），顺序由 API 决定，产品写不出错误的顺序。`credentials` 只依赖 `password` 和 `login-backoff`，不需要 JWT：
+`CredentialVerifier::verify` 是所有本地密码路径（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth、external-auth 按密码绑定）的唯一入口（#152），顺序由 API 决定，产品写不出错误的顺序。一个 verifier 服务一种标识符：`CredentialVerifier<P>` 的 `P: IdentifierParser` 决定提交的标识符怎么解析，用户名或邮箱登录用 `UsernamePolicy`（解析为 `LoginIdentifier`），WebDAV 账号这类独立命名空间用产品自己的解析器（解析为 `ExactIdentifier`，见下）。`credentials` 只依赖 `password` 和 `login-backoff`，不需要 JWT：
 
 ```toml
 aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["credentials"] }
 ```
 
 ```rust
-use aster_forge_auth::{CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff};
+use aster_forge_auth::{
+    CredentialAttempt, CredentialIdentifier, CredentialOutcome, CredentialVerifier, LoginBackoff,
+};
 use aster_forge_validation::username::UsernamePolicy;
 
 // 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
@@ -173,7 +178,7 @@ let verifier = CredentialVerifier::new(password_hash_runtime, backoff, UsernameP
 
 // 请求里：source 是经可信代理规则解析出的真实客户端 IP（aster_forge_middleware::client_ip）。
 let attempt = CredentialAttempt { identifier, password, source: real_client_ip };
-match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.canonical())).await? {
+match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_key())).await? {
     CredentialOutcome::Accepted(verified) => {
         // 密码已匹配，这里才看账号状态（禁用、待激活）、MFA，再签发会话；
         // 状态检查通过后若 verified.needs_rehash() 再重新哈希。
@@ -185,15 +190,38 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.canoni
 }
 ```
 
-- **顺序**：(1) 提交的标识符由 verifier 按产品唯一的 `UsernamePolicy` 解析为 `LoginIdentifier`（含 `@` 按邮箱，否则按用户名）；(2) 用规范标识符 + 来源检查 `LoginBackoff`，被退避的尝试不 lookup、不哈希、不记录；(3) 调用产品 lookup；(4) 排队取得**一个**哈希许可，完成一次密码验证（没有账号、账号没有本地密码或存储的 hash 不可用时对 dummy hash 验证，dummy 在构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成）；(5) 验证完成后再次检查退避：并发突发中的尝试如果在等待哈希预算期间桶已进入退避，返回 `Backoff` 而不是这次校验的结果，也不记录；(6) 账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
+- **顺序**：(1) 提交的标识符由 verifier 的 `IdentifierParser` 解析：`UsernamePolicy`（产品唯一的那一个）解析为 `LoginIdentifier`（含 `@` 按邮箱，否则按用户名），产品的精确解析器解析为 `ExactIdentifier`；(2) 用解析出的标识符 + 来源检查 `LoginBackoff`，被退避的尝试不 lookup、不哈希、不记录；(3) 调用产品 lookup；(4) 排队取得**一个**哈希许可，完成一次密码验证（没有账号、账号没有本地密码或存储的 hash 不可用时对 dummy hash 验证，dummy 在构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成）；(5) 验证完成后再次检查退避：并发突发中的尝试如果在等待哈希预算期间桶已进入退避，返回 `Backoff` 而不是这次校验的结果，也不记录；(6) 账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
 - **第二次检查是事后约束**：在第一次失败被记录前全部完成第二次检查的并发请求仍各自得到结果。需要严格上限时，按桶串行处理（例如在账号行锁内）。
 - **工作量**：空的、超长的或无法解析的标识符（默认上限 512 字节，`CredentialLimits` 可调，含边界）不检查退避、不 lookup、不哈希、不记录：没有任何账号能匹配它，能否解析只取决于公开规则而不取决于已存账号，所以快速拒绝不泄露信息，也不需要为它单独开一个退避桶。退避时什么都不做。空的或超长的密码（默认 1024 字节）不 lookup、不哈希，记录一次失败。其他所有情况（未知账号、无本地密码、不可用的 hash、密码错或对）恰好排队取得一个哈希许可，使用排队语义，不用 `try_verify_password`。
 - **记录**：已解析标识符的每个拒绝恰好记录一次失败，包括未知账号；接受记录成功（在产品的状态检查之前）。密码正确后的状态拒绝不记录失败。
 - **类型**：`CredentialRejection` 不透明，只有审计用的 `reason()`（`CredentialRejectionReason`，`#[non_exhaustive]`）。只有 `Backoff` 可区分（429），未知账号同样会退避，因此不泄露账号是否存在。
-- **账号匹配**：`CredentialAccount::login_key()` 返回查找匹配到的存储值（用户名或邮箱列），verifier 与规范键逐字节比较，不一致按未知账号处理（仍做 dummy 哈希）。产品列的排序规则比字节宽（大小写或重音不敏感）时，变体也进不了别的账号的退避桶。
+- **账号匹配**：`CredentialAccount::login_key()` 返回查找匹配到的存储值（用户名、邮箱或账号名列），verifier 与标识符的 `login_key()`（`LoginIdentifier` 的规范键、`ExactIdentifier` 的原样值）逐字节比较，不一致按未知账号处理（仍做 dummy 哈希）。产品列的排序规则比字节宽（大小写或重音不敏感）时，变体也进不了别的账号的退避桶。
 - **不可用的存储 hash**：存储的 hash 为空、损坏、是 bcrypt 等旧格式、过长或超出验证上限时，在**同一个许可、同一个 blocking 任务**里改验 dummy，记录警告并拒绝为 `UnusableStoredHash`，计入退避。它与未知账号一样只排队一次，紧张的哈希预算也无法区分二者。
 - **错误**：`CredentialError::Lookup(E)` 把产品错误作为 `source` 原样携带，`CredentialError::PasswordWork` 表示哈希无法执行（worker 关闭或失败）；两者的 `Display` 都是固定文本，不转发驱动或库的消息。两者都不记录退避。在密码哈希完成前取消 future 不记录任何东西，阻塞哈希仍在自己的许可上跑完；在记录阶段取消与退避自身的 `record_failure` / `record_success` 相同。
 - **已接受的剩余风险**：dummy hash 使用当前策略；仍保存旧参数的账号用它自己的参数验证（不额外再算一次 dummy），已存在账号与未知账号的耗时会有可测差异，差异大小取决于参数差距。`needs_rehash` 会在下次成功登录时把账号升级到当前策略，差异随之收敛。这一行为由测试固定，修改时同步修改本说明。
+- **精确标识符（`ExactIdentifier`，#379）**：WebDAV 账号等不是用户名也不是邮箱的账号名。`ExactIdentifier::new(namespace, value)` 只拒绝任何命名空间都不能安全保存的值：空值、超过 `MAX_EXACT_IDENTIFIER_BYTES`（255 字节）、含控制字符（`char::is_control`）或不可见的格式字符（Unicode Cf 类，如零宽空格、双向控制符，与用户名和邮箱解析一致），错误是 `identifier` 字段的 `ValidationError`，不带输入。值原样保存（可以含 `@`、`.`、空格和大小写），只通过 `CredentialIdentifier::login_key()` 读取（lookup 用的就是这个值），`Debug` 只显示命名空间。产品更严格的规则放在自己的 `IdentifierParser` 里、在构造之前检查（Drive 的 WebDAV 账号是 1–64 字节、不含空格和 `:` 的可见 ASCII `0x21–0x7e`，RFC 7617）。通过原始输入检查（非空、不超过 `CredentialLimits` 的标识符上限，否则是 `InvalidInput`）之后被解析器拒绝的输入，与其他无法解析的标识符一样是 `MalformedIdentifier`；两者都不碰退避桶、不 lookup、不哈希：
+
+  ```rust
+  use aster_forge_auth::{CredentialIdentifier, CredentialVerifier, ExactIdentifier, IdentifierParser};
+
+  #[derive(Debug, Clone, Copy)]
+  struct WebdavAccounts;
+
+  impl IdentifierParser for WebdavAccounts {
+      type Identifier = ExactIdentifier;
+      fn parse_identifier(&self, submitted: &str) -> Option<ExactIdentifier> {
+          if !webdav_username_is_valid(submitted) {
+              return None;
+          }
+          ExactIdentifier::new(WEBDAV_ACCOUNTS, submitted).ok()
+      }
+  }
+
+  let webdav = CredentialVerifier::new(password_hash_runtime.clone(), backoff.clone(), WebdavAccounts).await?;
+  webdav.verify(attempt, |account| repo.find_webdav_account(account.login_key())).await?;
+  ```
+
+  同时有两种标识符的产品建两个 verifier，可以共用一个 `LoginBackoff`（不同类型、不同命名空间不会共用桶）。退避、哈希许可、rehash 与 `LoginIdentifier` 完全相同。
 - **接入前提**：不符合当前 `UsernamePolicy` 的历史用户名无法再用用户名登录（解析失败即拒绝），产品接入前要先迁移这类用户名或让用户改用邮箱登录。
 - **产品保留**：用户名策略的取值、账号实体、状态规则、MFA、会话、错误码和审计事件。共享静态凭据（例如 metrics Basic Auth）不走这里。
 
@@ -424,6 +452,61 @@ let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
 - **错误**：`CooldownStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带主体、digest 或驱动文本，`Database` 的 `source()` 是 `DbError`。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或冷却结束时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999），返回 `Clock`。
 - **旧数据**：产品以前从最新 token 的 `created_at` 推算冷却，不导入；token 在接入时丢弃，冷却也从空开始。
 
+## 已存值规范化（`migrations`）
+
+`CredentialVerifier` 和 auth 的其他 API 按字节比较 Forge 解析器的输出：`UsernamePolicy::parse` 的 `Username`、`NormalizedEmail::parse` 的地址。产品接入前存下的值（`Alice`、` bob `、`Carol@Example.COM`）不是这个形式，接入后用规范值查不到，例如存的是 `Alice` 时 `verify("Alice", 正确密码)` 会得到 `Rejected(UnknownAccount)`。`aster_forge_auth::migrations::CanonicalColumns`（feature `migrations`）把产品表里的这些列一次改成规范形式，由产品自己的 migration 调用一次。保存同一批值的表必须放在同一次调用里：它在改动任何一张表之前检查全部表，不会出现一张表已规范、另一张还是旧写法的半成品。
+
+```rust
+use aster_forge_auth::migrations::{CanonicalColumns, CanonicalForm, CanonicalTable};
+use aster_forge_validation::username::UsernamePolicy;
+
+const USERNAMES: CanonicalForm = CanonicalForm::Username(UsernamePolicy::ASCII_4_TO_16);
+
+// AsterDrive：users 的三列都有唯一索引；user_email_claims.email（#791）同时登记当前地址和
+// 待验证地址，也是唯一的，必须一起改，否则旧写法的登记不再和规范地址冲突，#791 的竞争重新出现。
+// MySQL 上 username 和 email 在同一个 FULLTEXT 索引里，同一张表的列在一条 ALTER 里改。
+async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+    CanonicalColumns::new()
+        .table(
+            CanonicalTable::new("users", "id")
+                .unique("username", USERNAMES)
+                .unique("email", CanonicalForm::Email)
+                .unique("pending_email", CanonicalForm::Email),
+        )
+        .table(CanonicalTable::new("user_email_claims", "id").unique("email", CanonicalForm::Email))
+        .run(manager)
+        .await?;
+    Ok(())
+}
+
+// AsterYggdrasil 的升级先删掉 pending_email 的唯一索引再规范化，所以在那条 DDL 之前的
+// 预检 migration 里用同一个 builder 调用 check，最后的 migration 再调用 run。
+// AsterYggdrasil：username 和 email 都有唯一索引，登录按字节比较两者。
+// 接入分支上 pending_email 不再唯一（待验证地址不占位），用 column。
+CanonicalColumns::new()
+    .table(
+        CanonicalTable::new("users", "id")
+            .unique("username", USERNAMES)
+            .unique("email", CanonicalForm::Email)
+            .column("pending_email", CanonicalForm::Email),
+    )
+    .run(manager)
+    .await?;
+```
+
+- **先检查，全部列出**：读出每张表的每一行，用列的 `CanonicalForm` 解析每个非 `NULL` 值。只要有值解析不了、规范形式超出列能存的字符数（PostgreSQL 和 MySQL 按声明的 `varchar` 长度；NFC 可能让地址变长，非严格模式的 MySQL 会静默截断），或 `unique` 列里两行的规范值相同，就返回 `CanonicalColumnsError::Refused`，按表和列的配置顺序、再按 key 列出每一个（表、key、列、存的值、`ValidationErrorKind`，超长是 `TooLong`；冲突按规范值分组），任何表都不改。不自动改名：运维改好列出的行后重新启动。`column` 声明的列只要求能解析、放得下，允许重复。
+- **key**：每张表的 key 必须是单列主键或单列唯一索引（不能是部分索引或表达式索引），由 catalog 确认，否则是 `KeyNotUnique`：按不唯一的 key 改写会一次改到多行，且无法恢复。key 是整数列（两个产品的 `id`）。
+- **MySQL 的排序规则**：检查通过后，把还不是 `utf8mb4_0900_bin` 的列按表各用一条 `ALTER TABLE` 改成 `ddl::binary_key` 的类型（二进制、`NO PAD`），保留长度、可空性、注释和索引（唯一索引、组合唯一索引、`FULLTEXT` 索引都在）；改之前先查 catalog，已经是这个排序规则的列不动。`FULLTEXT` 索引要求所有列排序规则相同，所以同一个索引里的列要一起声明。DDL 无法回滚，所以只在全部表检查通过后执行，并且在改写之前：改写后的值不会在旧的大小写/重音折叠唯一索引下比较。列有默认值、额外属性（生成列、`ON UPDATE`、invisible）或不是 `varchar` 时返回 `UnsupportedMysqlColumn`，什么都不改。PostgreSQL（确定性的默认排序规则）和 SQLite（`BINARY`）本来就按字节比较，不改列。
+- **改写**：在一个挡住写入的事务里（PostgreSQL 对每张表 `LOCK TABLE … IN SHARE ROW EXCLUSIVE MODE`；MySQL 对每行 `SELECT … FOR UPDATE`，它的间隙锁只在默认的 `REPEATABLE READ` 下挡住插入；SQLite `BEGIN IMMEDIATE`）重新读取并检查全部表，按 key 改写与规范值不同的行。在 `run_product_migrations` 里它是 migration 自身事务的 savepoint（SQLite，以及默认的 PostgreSQL）。
+- **MySQL 上的第二次拒绝**：如果在第一次检查之后、改写之前，有停机产品之外的写入者改了数据，事务里的检查会拒绝：没有任何行被改写，但第一步已改的排序规则保留（DDL 无法回滚）。改好数据后重跑即可完成改写（列已是二进制排序规则，不再执行 `ALTER`）。所以 `Refused` 的 `Display` 说的是"没有行被改写"。
+- **幂等、不可逆**：再跑一次时所有值已规范、MySQL 列已是二进制排序规则，什么都不改（`CanonicalizeOutcome { rewritten_rows: 0, columns_made_byte_exact: 0 }`）。原来的大小写不保留。
+- **名称**：表、key 和列名必须是普通标识符（ASCII 字母、数字、下划线，不以数字开头，1 到 63 字节），在任何语句之前检查（`InvalidName`）；同一张表声明两次是 `DuplicateTable`，同一列声明两次或与 key 同名是 `DuplicateColumn`，没有表或表没有列是 `NoColumns`；表或列不存在是 `TableMissing` / `ColumnMissing`。
+- **错误边界**：`Display` 不含任何存的值，`UnparsableValue`、`CanonicalCollision`、`StoredValue` 的 `Debug` 也不含。产品 migration 用 `?` 把它转成 `DbErr` 时，报告（前 100 行的表、key 和转义后的值，之后只写剩余数量；错误本身保留全部）写进 `DbErr::Migration`，只通过启动错误的 `operator_detail()` 给运维看；语句失败（包括提交结果未知）时原样传出驱动的 `DbErr`。
+- **预检 `check`**：`CanonicalColumns::check(manager)` 只做 `run` 在第一次改动之前做的事（名称、catalog、每个已存值的解析/容量/冲突检查），同样的 `Refused` 报告，不执行 DDL、不写任何行。`run` 自己用的是同一段检查代码。唯一性只看 `unique`/`column` 声明，不看 catalog：预检跑在升级前的 schema 上，那时某列可能还带着升级要删掉的唯一索引。升级里还有其他 DDL（MySQL 上无法回滚）时，产品在升级的第一个 migration 里用和后面 `run` 相同的 builder 调用 `check`，在任何 DDL 之前失败。
+- **迁移顺序**：调用 `run` 的 migration 必须排在所有改变所列列唯一性的 migration 之后（例如删掉一个不同旧写法会撞上的唯一索引，或新增一个），调用 `check` 的预检排在它们所有之前。
+- **MySQL 上的搜索**：改成 `utf8mb4_0900_bin` 后，这些列上的 `LIKE` 和 `FULLTEXT` `MATCH` 也变成区分大小写。产品对这些列的搜索要用同样的方式规范化查询（用户名搜索把查询转小写），否则大小写混合的输入搜不到。
+- **部署**：接入这一版要停掉所有旧实例再迁移：旧实例会拿规范输入去查旧值，迁移期间也可能写入不规范的值。
+
 ## 决策日志
 
 每个决策记一条 `DEBUG` 事件，字段都来自类型的 `as_str()`，从不记录标识符、密码、来源 IP、JTI、session id、验证码、链接 secret 或主体：
@@ -456,6 +539,7 @@ let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
 - 第二因子（`tests/mfa.rs`，SQLite、PostgreSQL、MySQL 跑同一套，注入时钟、无 sleep）：MFA set 让 store 就绪；不 extend 时 connect 精确列出两张表和 domain，且不建表；auth 与 MFA 两个 domain 一起 extend 时各自以自己的前缀记录、重复运行无变化，去掉任何一个都以 `UnknownHistory` 精确列出该 domain 的条目；TOTP 前后一步接受、两步拒绝，同一步和更早的步重放拒绝，两步同码时记较晚一步、窗口后移后同一串数字被拒，导入时带入产品已用的最大步、导入前已接受的码导入后被拒，确认码不能在登录时重放；注册在 299 秒可确认、300 秒与 301 秒过期；重新注册在确认前保留旧 secret；信封绑定账号与槽位；密钥轮换时重新封装；同一个码 8 个各自独立连接上的并发事务恰好一个通过（PostgreSQL 和 MySQL 上其余都是 `Rejected`，这里能抓住无锁的先读后写；SQLite 上连接真实竞争，但单写锁本身已串行化写入，失败者只会是 `Rejected` 或 busy）；采用 AsterDrive v1 fixture 解密出的 secret；标签与数量边界不写入任何东西；恢复码只能用一次、只属于自己的账号、整组替换、数量 1 到 32、8 个独立连接并发恰好一个成功；回滚的事务不消耗码（预算尝试仍计数）；删除只影响该账号；预算耗尽时返回 `Limited`，回填后同一个码仍然可用，scope 彼此隔离，删掉两张表后被限的尝试仍然照常回答（证明不查询）；bucket 表满返回 `Budget(CapacityExhausted)`。单元测试覆盖 RFC 6238 向量、窗口在步边界的逐秒变化、epoch 前后、输入形态表、错误 secret、secret 长度、URI 与 AsterDrive 一致、最长标签下 URI 不重新分配、恢复码生成与规范化、哈希固定值和脱敏；迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 一次性验证 token（`tests/verification.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪、重复运行无变化，不 extend 时 connect 精确列出表和 domain 且不建表；任何列里都没有链接 secret，验证码存的不是它的普通 SHA-256；链接和验证码只能用一次；再次签发立即让旧链接和旧码失效，签发前找到的链接不会消费新签发，链接与验证码互相覆盖；消费后可以再签发；用途和主体绑定（别的主体或用途的尝试不扣本主体的次数）；账号主体在别的账号或匿名事务里被拒，`flow:` 主体可以匿名签发和消费；`expires_at - 1` 有效、`expires_at` 失效，找到时有效、消费时已过期也拒绝；封顶生效、封顶已过时拒绝且回滚；`max - 1` 次错后正确码通过，`max` 次错后拒绝，格式不对也扣次数，回滚还原次数；8 个独立连接并发消费同一链接、同一验证码恰好一个成功且没有失败者，8 个并发签发全部完成、只剩一个有效链接；等锁的签发读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑，用锁等待视图确认确实在等；SQLite 的写事务以 IMMEDIATE 开始，结构上没有行锁等待）；暂停点强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）：持锁的消费者让重新签发等待并消费自己找到的那次、持锁的重新签发让等待的消费者什么都不消费；撤销、删账号与 `delete_expired` 的上限（跨批），以及暂停点 `verification_cleanup.expired_selected` 强制的交错：select 之后由时钟落后的实例重新签发，新签发不被删除；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、`LinkSecret` 解析（42/43/44 字符、填充、空白、标准 base64 字符、非规范尾位）、验证码输入、目标与绑定的 319/320/321 字节和 NUL、策略边界、HMAC 等价与绑定、派生 key 的固定向量、过期计算和错误文本。`tests/verification.rs` 在同时启用 `mfa` 时一次检查本 crate 所有集合的 release schema 快照。
 - 发送冷却（`tests/cooldown.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪且声明两张表、重复运行保留数据，不 extend 时 connect 精确列出表和 domain 且不建表；`t0 + 1`、`t0 + period - 1`（剩 1 秒）拒绝，`t0 + period` 重新开始，拒绝不延长；周期调短后 `retry_after` 封顶为新周期；回滚不留冷却；用途、地址、账号和 flow 互相独立；匿名事务里按地址冷却，不同写法的同一地址共用一个冷却，表里没有地址字节、也不是无 key 的 SHA-256；账号主体在别的账号或匿名事务里返回 `AccountNotHeld` 且不写入；多主体全有或全无（返回最长等待，拒绝只留下已结束的占位行）、重复主体、空列表；时钟早于 epoch、冷却结束恰好在最后可存的一秒与超出一秒；8 个独立连接并发开始同一冷却恰好一个 `Started`、其余 `CoolingDown` 且没有失败者；暂停点强制的交错：顺序相反的两组主体排队而不是死锁（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）；同一事务里分两次调用时，按同一顺序的两个事务排队，按相反顺序的两个事务在 PostgreSQL 和 MySQL 上恰好一个以可重试的死锁中止、另一个完成；等锁的冷却读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑）；`delete_expired` 的上限（跨批）；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、派生 key 下 digest 的固定向量（Rust 之外交叉核对）、周期边界与 serde、错误文本。去掉排序、先读时钟、拒绝时延长、非全有或全无、去掉持有账号检查、`>=` 边界和去掉封顶这几处变异都会让这套测试失败。
+- 已存值规范化（`tests/canonicalize.rs`，SQLite、PostgreSQL、MySQL 跑同一套，表照 AsterDrive 的真实 schema：`users` 三列各有唯一索引，`user_email_claims` 的 `email` 唯一、`(user_id, kind)` 组合唯一，MySQL 上 `FULLTEXT` 索引覆盖 `username` 和 `email`；两张表在一次调用里）：两张表里大小写混合、带空白、邮箱大小写的行改成规范值，只改不同的行，`NULL` 不动，再跑一次什么都不改；两张表的解析不了的值和共享规范值的行全部列出（只有一条过期登记冲突也会让 `users` 一起不改），行和 MySQL 的排序规则都不变，改好后能通过；待验证地址的大小写孪生（MySQL 上用前导空格）得到 `Refused`，而不是改写到一半撞上唯一索引；表、列、key 不存在、key 不是单列主键或唯一索引（`user_id`、`kind`）和非法名称是类型化错误；PostgreSQL 和 MySQL 上规范形式比 `varchar(6)` 长（`\u{958}@x.co`，NFC 后 7 个字符）是 `TooLong`、什么都不改，`varchar(7)` 能通过；MySQL 上四列变成 `utf8mb4_0900_bin`，catalog 核对每列的类型、长度、可空性、注释和全部索引不变，之后 `ALICE-01` 和 `alice-01` 按字节不相等；有默认值或不是 `varchar` 的 MySQL 列在任何改动之前被拒绝；在 `run_product_migrations` 的产品 migration 里拒绝时 `operator_detail()` 带出每一行、migration 不记录，改好后下次启动通过；暂停点 `canonical_columns.locked` 强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认）：改写持有两张表时登记新地址要等到提交之后。单元测试覆盖标识符规则、名称检查（含重复表）、改写计划（只改不同的值、`NULL`、`column` 允许重复）、跨表的拒绝列表、容量边界（7 字符放进 7、放不进 6）、`Display`/`Debug` 不含值、报告转义与 100 行上限、`DbErr` 转换（含提交结果未知）。去掉冲突检测、拒绝本身、MySQL 改列前的检查、PostgreSQL 的 `LOCK TABLE` 或 MySQL 的 `FOR UPDATE` 的变异都会让这套测试失败。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash
@@ -472,13 +556,14 @@ cargo test -p aster_forge_auth --no-default-features --features store --lib --te
 cargo test -p aster_forge_auth --no-default-features --features store --doc
 cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
 cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification --test cooldown
-cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa --test verification --test cooldown   # 需要 Docker
+cargo test -p aster_forge_auth --no-default-features --features migrations --lib --test canonicalize
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa --test verification --test cooldown --test canonicalize   # 需要 Docker
 bash scripts/test-auth-features.sh
 cargo check --workspace
 cargo test --workspace
 ```
 
-CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）、`store`、`mfa` 和 `mfa` + `verification` + `migrations`（tests、doctests、Clippy、rustdoc）；`mfa`、`verification` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc，`containers` 在 PostgreSQL 和 MySQL 上跑 MFA 与 verification 的表和 schema 快照；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store` + `mfa` + `verification` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
+CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）、`store`、`mfa` 和 `mfa` + `verification` + `migrations`（tests、doctests、Clippy、rustdoc）；`mfa`、`verification` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc，`canonical-columns`（只有 `migrations`）在三个平台的 SQLite 上跑已存值规范化（tests、doctests、Clippy、rustdoc）；`containers` 在 PostgreSQL 和 MySQL 上跑 MFA 与 verification 的表、schema 快照和已存值规范化；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store` + `mfa` + `verification` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
 
 ## 参考项目
 
@@ -487,7 +572,7 @@ CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Wi
 | Drive JWT encode/decode | `JwtSigner` / `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
 | Drive 全局 JTI 锁与重复 refresh 流程 | `RefreshCoordinator` / `RefreshTokenService` / `classify_refresh` | 实例初始化、关闭、明确 stale 策略、HTTP 错误与指标 | 真正等待、多实例 CAS、取消、超限、回收、历史 replay |
 | Drive session 轮换 SQL 与 reuse 副作用 | `RefreshSessionStore` 提交契约 | writer 事务、账号状态、条件 SQL、版本递增、purge、安全审计、缓存失效 | CAS/revoke/audit/commit 故障回滚、跨账号/会话 fence、旧缓存回填 |
-| Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy` | 入口与顺序（验证码、令牌桶之后）、什么算失败、来源解析（`client_ip` + 可信代理）、429 渲染、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
+| Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、来源解析（`client_ip` + 可信代理）、429 渲染、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
 | Drive Cookie 与 session 管理 | JWT 的 sid/version/restriction 契约 | Cookie/CSRF、会话列表与撤销、access 撤销策略 | router、HttpOnly/Path/CSRF、单会话窗口、账号级撤销 |
 
 AsterDrive 的 `services/auth/local/tokens` 保存产品 policy/claims projection，`refresh` 实现事务 port，`db/repository` 保存 SQL 和实体；原始全局 JTI 锁、测试 hook 和重复 refresh 流程已经移除。Drive 旧 JWT 不兼容，升级后用户重新登录；Cookie、DTO 和 HTTP transport 不变，签发与刷新都读取同一份当前产品 TTL。

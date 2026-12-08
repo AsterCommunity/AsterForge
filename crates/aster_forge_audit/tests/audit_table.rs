@@ -52,7 +52,7 @@ use aster_forge_db_migration::{
 };
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Duration, Utc};
-use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_audit};
+use common::{Backend, NoProduct, at, lock, migrate_audit, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 
@@ -332,16 +332,18 @@ fn the_store_and_the_set_share_the_domain() {
 /// #169): it matches what the set creates, and released entries never change. Regenerate with
 /// `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = TestDatabase::new(backend).await;
-    let released = TestDatabase::new(backend).await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
-        &current.db,
-        &released.db,
+        &current_db,
+        &released_db,
         [migrations()],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
     .await;
+    current_db.close().await.expect("close");
     current.cleanup().await;
+    released_db.close().await.expect("close");
     released.cleanup().await;
 }
 

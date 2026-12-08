@@ -88,24 +88,26 @@ async fn seed_legacy_lease(db: &DatabaseConnection, now: DateTime<Utc>) {
 /// Discarding drops the legacy table without copying: the next acquisition starts at generation
 /// 1 even though the old owner's lease had not expired.
 pub(super) async fn adoption_discards_the_legacy_leases(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
     )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
+    PreAdoption::up(&db, None).await.expect("legacy schema");
     let now = utc("2026-06-01T12:00:00Z");
-    seed_legacy_lease(db, now).await;
-    let ready =
-        run_product_migrations::<Adopted>(db, ForgeMigrations::new().extend(migrations()), &lock())
-            .await
-            .expect("adopt");
-    assert!(!has_table(db, "runtime_leases").await);
-    assert_eq!(count_rows(db, TABLE).await, 0);
+    seed_legacy_lease(&db, now).await;
+    let ready = run_product_migrations::<Adopted>(
+        &db,
+        ForgeMigrations::new().extend(migrations()),
+        &lock(),
+    )
+    .await
+    .expect("adopt");
+    assert!(!has_table(&db, "runtime_leases").await);
+    assert_eq!(count_rows(&db, TABLE).await, 0);
     assert_eq!(
         legacy::import()
-            .discard(&SchemaManager::new(db))
+            .discard(&SchemaManager::new(&db))
             .await
             .expect("discard again"),
         LegacyImportOutcome::NoLegacyTable,
@@ -116,30 +118,30 @@ pub(super) async fn adoption_discards_the_legacy_leases(backend: Backend) {
         acquire(&store, "node-a", now, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Importing instead copies the lease without a `generation` column (the target's default 0), so
 /// the old owner stays the holder and the next takeover gets generation 1.
 pub(super) async fn adoption_can_import_a_lease_without_generation(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
     )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
+    PreAdoption::up(&db, None).await.expect("legacy schema");
     let now = utc("2026-06-01T12:00:00Z");
-    seed_legacy_lease(db, now).await;
+    seed_legacy_lease(&db, now).await;
     // The Forge table, with the product's history still holding only the legacy migration.
     let ready = run_product_migrations::<PreAdoption>(
-        db,
+        &db,
         ForgeMigrations::new().extend(migrations()),
         &lock(),
     )
     .await
     .expect("forge table");
-    let manager = SchemaManager::new(db);
+    let manager = SchemaManager::new(&db);
     assert_eq!(
         legacy::import().run(&manager).await.expect("import"),
         LegacyImportOutcome::Imported {
@@ -156,5 +158,6 @@ pub(super) async fn adoption_can_import_a_lease_without_generation(backend: Back
         acquire(&store, "node-a", now + chrono::Duration::seconds(61), 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
