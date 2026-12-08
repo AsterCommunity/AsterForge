@@ -443,8 +443,10 @@ pub struct DavRequestHead {
     pub origin: DavRequestOrigin,
     /// Parsed `Depth` header, when the method contract accepts one.
     pub depth: Option<Depth>,
-    /// Parsed `Overwrite` header, when the method contract accepts one.
-    pub overwrite: Option<DavOverwrite>,
+    /// The `Overwrite` header of a COPY or MOVE, with its default `T` applied when it is absent
+    /// (RFC 4918 §10.6), so no caller picks a default. Other methods ignore the header and carry
+    /// [`DavOverwrite::Allowed`].
+    pub overwrite: DavOverwrite,
     /// Parsed `Destination` header, when the method contract accepts one.
     pub destination: Option<Destination>,
     /// Parsed `If` header with tags and state tokens, when present.
@@ -494,7 +496,7 @@ impl DavRequestHead {
         };
         let (overwrite, destination) = match method {
             DavMethod::Copy | DavMethod::Move => (
-                Some(parse_overwrite(headers)?),
+                parse_overwrite(headers)?,
                 Some(destination_relative_path(
                     headers,
                     request_target.mount_path,
@@ -502,7 +504,7 @@ impl DavRequestHead {
                     &request_target.origin.host,
                 )?),
             ),
-            _ => (None, None),
+            _ => (DavOverwrite::Allowed, None),
         };
 
         Ok(Self {

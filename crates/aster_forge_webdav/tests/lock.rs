@@ -4,12 +4,13 @@ use std::time::Duration;
 
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavLock, DavLockPlan, DavLockPlanError, DavLockRefusal,
-    DavLockScope, DavMethod, DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind,
-    DavRequestHead, DavRequestOrigin, DavResponseBody, DavTreeDepth, Depth, IfHeader,
-    lock_acquire_conflict_response, lock_acquire_success_response, lock_discovery_element,
-    lock_forbidden_response, lock_limit_response, lock_refresh_success_response,
-    lock_xml_error_response, parse_if_header, plan_lock_request, refresh_token_mismatch_response,
-    unlock_success_response, unlock_token_mismatch_response, write_error_response,
+    DavLockScope, DavMethod, DavOverwrite, DavPath, DavPrincipal, DavPrincipalId,
+    DavProtocolErrorKind, DavRequestHead, DavRequestOrigin, DavResponseBody, DavTreeDepth, Depth,
+    IfHeader, lock_acquire_conflict_response, lock_acquire_success_response,
+    lock_discovery_element, lock_forbidden_response, lock_limit_response,
+    lock_refresh_success_response, lock_xml_error_response, parse_if_header, plan_lock_request,
+    refresh_token_mismatch_response, unlock_success_response, unlock_token_mismatch_response,
+    write_error_response,
 };
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderValue};
@@ -77,7 +78,7 @@ fn request_head(depth: Depth, if_header: Option<IfHeader>) -> DavRequestHead {
             host: "dav.example".to_owned(),
         },
         depth: Some(depth),
-        overwrite: None,
+        overwrite: DavOverwrite::Allowed,
         destination: None,
         if_header,
     }

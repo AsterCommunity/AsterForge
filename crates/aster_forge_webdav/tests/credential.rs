@@ -8,10 +8,10 @@ use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavFileSystem, DavIfEvaluationError, DavLock,
     DavLockAcquireRequest, DavLockAcquireResult, DavLockError, DavLockRefusal, DavLockRemoval,
     DavLockRenewal, DavLockScope, DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials,
-    DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead, DavRequestOrigin,
-    DavTreeDepth, DavWriteError, FsError, FsFuture, LsFuture, enforce_parent_unlocked,
-    enforce_unlocked, member_locks, parse_if_header, refresh_lock, resolve_mutation_credentials,
-    unlock,
+    DavOverwrite, DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead,
+    DavRequestOrigin, DavTreeDepth, DavWriteError, FsError, FsFuture, LsFuture,
+    enforce_parent_unlocked, enforce_unlocked, member_locks, parse_if_header, refresh_lock,
+    resolve_mutation_credentials, unlock,
 };
 use futures::executor::block_on;
 use http::{HeaderMap, HeaderValue};
@@ -226,7 +226,7 @@ fn request(method: DavMethod, target: &str, if_header: Option<&str>) -> DavReque
             host: "dav.example".to_owned(),
         },
         depth: None,
-        overwrite: None,
+        overwrite: DavOverwrite::Allowed,
         destination: None,
         if_header,
     }

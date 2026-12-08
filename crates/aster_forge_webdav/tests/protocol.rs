@@ -723,7 +723,7 @@ fn request_head_parses_method_specific_contract() {
     assert_eq!(request.origin.scheme, "https");
     assert_eq!(request.origin.host, "dav.example");
     assert_eq!(request.depth, Some(Depth::Zero));
-    assert_eq!(request.overwrite, Some(DavOverwrite::Forbidden));
+    assert_eq!(request.overwrite, DavOverwrite::Forbidden);
     assert_eq!(
         request.destination.expect("destination").path.as_str(),
         "/destination.txt"
