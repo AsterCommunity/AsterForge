@@ -139,7 +139,7 @@ impl NameKeyColumnsError {
 
 /// The most listed groups [`NameKeyColumnsError`]'s `DbErr` report writes; the error itself
 /// holds them all.
-const REPORT_LINES: usize = 100;
+pub(super) const REPORT_LINES: usize = 100;
 
 /// Rows of one table that share a name key within one scope. `Debug` leaves the names out.
 #[derive(Clone, Debug, PartialEq, Eq)]
