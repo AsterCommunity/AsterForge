@@ -1,21 +1,33 @@
 //! `WebDAV` XML grammar and representation boundary.
 //!
 //! The concrete XML implementation is intentionally private to this module. Products consume
-//! WebDAV-specific request models and [`DavXmlElement`] instead of depending on an XML crate.
+//! WebDAV-specific request models, [`DavXmlFragment`] for client XML they store, and
+//! [`DavXmlElement`] for XML the server composes, instead of depending on an XML crate.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
 
 use aster_forge_xml::{
-    BorrowedDocument, ElementRef, NodeRef, OwnedDocument, ParseOptions, XmlDataProblem, XmlError,
-    XmlSafetyError, XmlSafetyPolicy, XmlStreamWriter, XmlWriteAttribute, is_valid_xml_local_name,
+    BorrowedDocument, ElementRef, NodeRef, ParseOptions, XML_NAMESPACE_URI, XmlError,
+    XmlSafetyError, XmlSafetyPolicy, XmlStreamWriter, is_valid_xml_local_name,
     is_valid_xml_namespace_name,
 };
 
 use crate::DavLockScope;
 use crate::deltav::{DavExpandPropertySelection, DavParsedReport};
 
+mod fragment;
+mod write;
+
+pub use fragment::{DavPropertyElement, DavXmlFragment};
+pub(crate) use write::{NamespaceScope, response_write_options, write_element, write_property};
+
 const DAV_NAMESPACE: &str = "DAV:";
+
+/// The deepest nesting accepted in a request body.
+pub(crate) const REQUEST_XML_MAX_DEPTH: usize = 32;
+
+/// The most elements accepted in a request body.
+pub(crate) const REQUEST_XML_MAX_ELEMENTS: usize = 10_000;
 
 /// XML failure returned by the `WebDAV` grammar boundary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -26,7 +38,7 @@ pub enum DavXmlError {
     /// The document exceeds the configured nesting depth.
     #[error("XML nesting depth exceeds the configured limit")]
     TooDeep,
-    /// The request XML exceeds an input or decoded-text size limit.
+    /// The request XML exceeds an input, element count or decoded-text size limit.
     #[error("XML input exceeds the configured size limit")]
     TooLarge,
     /// The document is malformed or is not a single-root document.
@@ -42,10 +54,11 @@ impl From<XmlSafetyError> for DavXmlError {
         match error {
             XmlSafetyError::ExternalEntity => Self::ExternalEntity,
             XmlSafetyError::TooDeep => Self::TooDeep,
-            XmlSafetyError::InputTooLarge | XmlSafetyError::TextTooLarge => Self::TooLarge,
+            XmlSafetyError::InputTooLarge
+            | XmlSafetyError::TooManyElements
+            | XmlSafetyError::TextTooLarge => Self::TooLarge,
             XmlSafetyError::InvalidPolicy
             | XmlSafetyError::OutputTooLarge
-            | XmlSafetyError::TooManyElements
             | XmlSafetyError::TooManyNamespaces
             | XmlSafetyError::TooManyAttributes
             | XmlSafetyError::TooManyEvents
@@ -55,25 +68,21 @@ impl From<XmlSafetyError> for DavXmlError {
     }
 }
 
-/// XML content owned by the `WebDAV` boundary.
+/// Content of an element that the server composes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DavXmlNode {
     /// Child element.
     Element(DavXmlElement),
     /// Escaped character data.
     Text(String),
-    /// CDATA content.
-    CData(String),
-    /// Comment content.
-    Comment(String),
-    /// Processing instruction.
-    ProcessingInstruction(String, Option<String>),
+    /// Client XML, written as it is.
+    Fragment(DavXmlFragment),
 }
 
-/// Owned DAV element used for persisted subtrees and response composition.
+/// An element that the server composes for a response.
 ///
-/// Known request grammars traverse the source-backed `aster_forge_xml` arena directly and only
-/// materialize the owner or property subtrees that must cross the backend boundary.
+/// It is never built from client XML: LOCK owners and dead property values are
+/// [`DavXmlFragment`]s.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavXmlElement {
     /// Local element name.
@@ -117,66 +126,67 @@ impl DavXmlElement {
         element
     }
 
-    /// Parses one bounded XML element.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DavXmlError`] when the bounded XML element is unsafe, malformed, or invalid.
-    pub fn parse(bytes: &[u8]) -> Result<Self, DavXmlError> {
-        parse_element(bytes)
-    }
-
-    /// Parses one bounded XML element from a reader.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DavXmlError`] when reader input is unsafe, malformed, or invalid XML.
-    pub fn parse_reader(reader: impl Read) -> Result<Self, DavXmlError> {
-        let options = webdav_parse_options();
-        let document = OwnedDocument::from_reader_with_options(reader, &options)
-            .map_err(|error| map_forge_xml_error(&error))?;
-        materialize_element(
-            document.root(),
-            &mut XmlSafetyPolicy::untrusted().max_input_bytes,
-        )
-    }
-
     /// Serializes the element as UTF-8 XML bytes.
     ///
     /// # Errors
     ///
     /// Returns [`DavXmlError`] when the element cannot be serialized as valid XML.
     pub fn to_bytes(&self) -> Result<Vec<u8>, DavXmlError> {
-        let mut writer =
-            XmlStreamWriter::new(Vec::new()).map_err(|error| map_forge_xml_error(&error))?;
-        write_element(&mut writer, self, &BTreeMap::new())
+        let mut writer = XmlStreamWriter::with_options(Vec::new(), response_write_options())
+            .map_err(|error| map_forge_xml_error(&error))?;
+        write_element(&mut writer, self, &mut NamespaceScope::default())
             .map_err(|error| map_forge_xml_error(&error))?;
         writer.finish().map_err(|error| map_forge_xml_error(&error))
     }
 
-    /// Iterates over direct child elements while ignoring text, comments, and CDATA.
+    /// Iterates over the direct child elements that the server composed.
     pub fn child_elements(&self) -> impl Iterator<Item = &Self> {
         self.children.iter().filter_map(|child| match child {
             DavXmlNode::Element(element) => Some(element),
-            DavXmlNode::Text(_)
-            | DavXmlNode::CData(_)
-            | DavXmlNode::Comment(_)
-            | DavXmlNode::ProcessingInstruction(_, _) => None,
+            DavXmlNode::Text(_) | DavXmlNode::Fragment(_) => None,
         })
     }
 
-    /// Returns concatenated direct text and CDATA content.
+    /// Returns the concatenated direct text.
     #[must_use]
     pub fn text(&self) -> Option<String> {
         let text = self
             .children
             .iter()
             .filter_map(|child| match child {
-                DavXmlNode::Text(text) | DavXmlNode::CData(text) => Some(text.as_str()),
-                _ => None,
+                DavXmlNode::Text(text) => Some(text.as_str()),
+                DavXmlNode::Element(_) | DavXmlNode::Fragment(_) => None,
             })
             .collect::<String>();
         (!text.is_empty()).then_some(text)
+    }
+
+    /// Returns the length of the names, values and text in the whole element. A namespace name
+    /// counts where it is declared.
+    pub(crate) fn content_bytes(&self) -> usize {
+        let mut bytes = 0usize;
+        let mut pending = vec![self];
+        while let Some(element) = pending.pop() {
+            let names = std::iter::once(&element.name).chain(&element.prefix);
+            let strings = names.chain(
+                element
+                    .namespaces
+                    .iter()
+                    .chain(&element.attributes)
+                    .flat_map(|(key, value)| [key, value]),
+            );
+            bytes = strings.fold(bytes, |bytes, value| bytes.saturating_add(value.len()));
+            for child in &element.children {
+                match child {
+                    DavXmlNode::Element(child) => pending.push(child),
+                    DavXmlNode::Text(text) => bytes = bytes.saturating_add(text.len()),
+                    DavXmlNode::Fragment(fragment) => {
+                        bytes = bytes.saturating_add(fragment.as_str().len());
+                    }
+                }
+            }
+        }
+        bytes
     }
 }
 
@@ -219,21 +229,8 @@ pub enum DavPropertyPatchAction {
 pub struct DavPropertyPatchRequest {
     /// Set or remove.
     pub action: DavPropertyPatchAction,
-    /// Property value/name.
-    pub property: DavPropertyPatchValue,
-}
-
-/// Validated property element carried by PROPPATCH.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DavPropertyPatchValue {
-    /// Local property name.
-    pub name: String,
-    /// Resolved namespace URI.
-    pub namespace: Option<String>,
-    /// Lexical prefix.
-    pub prefix: Option<String>,
-    /// Standalone validated element, including inherited `xml:lang` when needed.
-    pub element: DavXmlElement,
+    /// The property element: its name, and for [`DavPropertyPatchAction::Set`] its value.
+    pub property: DavXmlFragment,
 }
 
 /// Parsed LOCK creation body.
@@ -241,8 +238,8 @@ pub struct DavPropertyPatchValue {
 pub struct DavLockRequestBody {
     /// Requested lock scope.
     pub scope: DavLockScope,
-    /// Optional owner element, preserved for discovery and persistence.
-    pub owner: Option<DavXmlElement>,
+    /// The `DAV:owner` element, to store with the lock and return in `lockdiscovery`.
+    pub owner: Option<DavXmlFragment>,
 }
 
 /// Parses a PROPFIND body. An absent body selects `allprop`.
@@ -322,7 +319,6 @@ pub fn parse_proppatch_request(body: &[u8]) -> Result<Vec<DavPropertyPatchReques
         return Err(DavXmlError::InvalidGrammar);
     }
     require_element_content(root)?;
-    let root_lang = xml_lang_value(root);
     let mut patches = Vec::new();
     let mut remaining_bytes = XmlSafetyPolicy::untrusted().max_input_bytes;
     for update in root.child_elements() {
@@ -335,46 +331,16 @@ pub fn parse_proppatch_request(body: &[u8]) -> Result<Vec<DavPropertyPatchReques
             continue;
         };
         require_element_content(update)?;
-        let update_lang = xml_lang_value(update).or(root_lang);
         let prop_container =
             unique_dav_child(update, "prop")?.ok_or(DavXmlError::InvalidGrammar)?;
         require_element_content(prop_container)?;
-        let container_lang = xml_lang_value(prop_container).or(update_lang);
         for property in prop_container.child_elements() {
             if action == DavPropertyPatchAction::Remove {
                 require_property_name(property)?;
             }
-            let inherited_lang = xml_lang_value(property)
-                .or(container_lang)
-                .filter(|lang| !lang.is_empty());
-            let copy_inherited_lang = property.attribute("xml:lang").is_none();
-            let mut extra_bytes = property
-                .name()
-                .len()
-                .saturating_add(property.prefix().map_or(0, str::len))
-                .saturating_add(property.namespace().map_or(0, str::len));
-            if copy_inherited_lang {
-                extra_bytes = extra_bytes.saturating_add(
-                    inherited_lang.map_or(0, |lang| lang.len().saturating_add("xml:lang".len())),
-                );
-            }
-            remaining_bytes = remaining_bytes
-                .checked_sub(extra_bytes)
-                .ok_or(DavXmlError::TooLarge)?;
-            let mut element = materialize_element(property, &mut remaining_bytes)?;
-            if copy_inherited_lang && let Some(lang) = inherited_lang {
-                element
-                    .attributes
-                    .insert("xml:lang".to_owned(), lang.to_owned());
-            }
             patches.push(DavPropertyPatchRequest {
                 action,
-                property: DavPropertyPatchValue {
-                    name: element.name.clone(),
-                    namespace: element.namespace.clone(),
-                    prefix: element.prefix.clone(),
-                    element,
-                },
+                property: DavXmlFragment::from_request(property, &mut remaining_bytes)?,
             });
         }
     }
@@ -426,7 +392,7 @@ pub fn parse_lock_request(body: &[u8]) -> Result<DavLockRequestBody, DavXmlError
             if owner.is_some() {
                 return Err(DavXmlError::InvalidGrammar);
             }
-            owner = Some(materialize_element(
+            owner = Some(DavXmlFragment::from_request(
                 child,
                 &mut XmlSafetyPolicy::untrusted().max_input_bytes,
             )?);
@@ -478,14 +444,6 @@ pub(crate) fn parse_version_control_request(body: &[u8]) -> Result<(), DavXmlErr
     // RFC 3253 section 3.5 declares DAV:version-control as ANY. The complete document has
     // already passed the shared WebDAV safety policy, so extensions and mixed content are kept.
     Ok(())
-}
-
-fn parse_element(bytes: &[u8]) -> Result<DavXmlElement, DavXmlError> {
-    let document = parse_document(bytes)?;
-    materialize_element(
-        document.root(),
-        &mut XmlSafetyPolicy::untrusted().max_input_bytes,
-    )
 }
 
 fn parse_document(bytes: &[u8]) -> Result<BorrowedDocument<'_>, DavXmlError> {
@@ -595,7 +553,7 @@ fn parse_expand_property_selection<S: AsRef<[u8]>>(
         property: DavRequestedProperty {
             name: name.to_owned(),
             namespace: Some(namespace.to_owned()),
-            prefix: None,
+            prefix: (namespace == XML_NAMESPACE_URI).then(|| "xml".to_owned()),
         },
         nested,
     })
@@ -650,16 +608,16 @@ fn collect_requested_properties<S: AsRef<[u8]>>(
     let mut seen = std::collections::HashSet::new();
     let mut result = Vec::new();
     for element in container.child_elements() {
-        if !seen.insert((element.namespace(), element.name())) {
-            continue;
-        }
+        // A repeated name is hashed too, and a namespace name can be long, so every name counts.
         let size = element
             .name()
             .len()
             .saturating_add(element.namespace().map_or(0, str::len))
             .saturating_add(element.prefix().map_or(0, str::len));
         remaining = remaining.checked_sub(size).ok_or(DavXmlError::TooLarge)?;
-        result.push(requested_property(element));
+        if seen.insert((element.namespace(), element.name())) {
+            result.push(requested_property(element));
+        }
     }
     Ok(result)
 }
@@ -672,15 +630,12 @@ fn requested_property<S: AsRef<[u8]>>(element: ElementRef<'_, S>) -> DavRequeste
     }
 }
 
-fn xml_lang_value<S: AsRef<[u8]>>(element: ElementRef<'_, S>) -> Option<&str> {
-    element.attribute("xml:lang")
-}
-
 fn webdav_parse_options() -> ParseOptions {
-    // Preserve the established WebDAV XML boundary: formatting whitespace is ignored and retained
-    // text is trimmed before WebDAV grammar evaluation or dead-property persistence.
+    // White space between protocol elements is formatting. Owners and property values keep
+    // theirs: a fragment reads its element from the source.
     ParseOptions::new()
-        .safety_policy(XmlSafetyPolicy::untrusted())
+        .max_elements(REQUEST_XML_MAX_ELEMENTS)
+        .max_depth(REQUEST_XML_MAX_DEPTH)
         .trim_whitespace(true)
 }
 
@@ -690,193 +645,5 @@ fn map_forge_xml_error(error: &XmlError) -> DavXmlError {
         XmlError::InvalidXml(_) | XmlError::InvalidData(_) | XmlError::Io(_) => {
             DavXmlError::Malformed
         }
-    }
-}
-
-fn materialize_element<S: AsRef<[u8]>>(
-    root: ElementRef<'_, S>,
-    remaining_bytes: &mut usize,
-) -> Result<DavXmlElement, DavXmlError> {
-    // Inspect source-backed views before making the first owned subtree allocation. Namespace
-    // declarations can otherwise multiply into every descendant's standalone namespace map.
-    for element in root.descendants() {
-        let mut bytes = element
-            .name()
-            .len()
-            .saturating_add(element.prefix().map_or(0, str::len));
-        bytes = bytes.saturating_add(element.namespace().map_or(0, str::len).saturating_mul(2));
-        for attribute in element.attributes() {
-            bytes = bytes
-                .saturating_add(attribute.qualified_name().len())
-                .saturating_add(attribute.value().len());
-            bytes = bytes
-                .saturating_add(attribute.prefix().map_or(0, str::len))
-                .saturating_add(attribute.namespace().map_or(0, str::len));
-        }
-        for child in element.children() {
-            bytes = bytes.saturating_add(match child {
-                NodeRef::Element(_) => 0,
-                NodeRef::Text(value) | NodeRef::CData(value) | NodeRef::Comment(value) => {
-                    value.len()
-                }
-                NodeRef::ProcessingInstruction(pi) => pi
-                    .target
-                    .len()
-                    .saturating_add(pi.content.map_or(0, str::len)),
-            });
-        }
-        *remaining_bytes = remaining_bytes
-            .checked_sub(bytes)
-            .ok_or(DavXmlError::TooLarge)?;
-    }
-    Ok(element_from_forge(root))
-}
-
-fn element_from_forge<S: AsRef<[u8]>>(element: ElementRef<'_, S>) -> DavXmlElement {
-    let mut namespaces = BTreeMap::new();
-    match (element.prefix(), element.namespace()) {
-        (Some(prefix), Some(namespace)) if prefix != "xml" => {
-            namespaces.insert(prefix.to_owned(), namespace.to_owned());
-        }
-        (None, Some(namespace)) => {
-            namespaces.insert(String::new(), namespace.to_owned());
-        }
-        // This owned subtree may later be embedded under a default namespace. Declaring the
-        // empty namespace keeps an originally unqualified element unqualified.
-        (None, None) => {
-            namespaces.insert(String::new(), String::new());
-        }
-        _ => {}
-    }
-
-    let mut attributes = BTreeMap::new();
-    for attribute in element.attributes() {
-        if let (Some(prefix), Some(namespace)) = (attribute.prefix(), attribute.namespace())
-            && prefix != "xml"
-        {
-            namespaces
-                .entry(prefix.to_owned())
-                .or_insert_with(|| namespace.to_owned());
-        }
-        attributes.insert(
-            attribute.qualified_name().to_owned(),
-            attribute.value().to_owned(),
-        );
-    }
-
-    DavXmlElement {
-        name: element.name().to_owned(),
-        prefix: element.prefix().map(str::to_owned),
-        namespace: element.namespace().map(str::to_owned),
-        namespaces,
-        attributes,
-        children: element
-            .children()
-            .map(|child| match child {
-                NodeRef::Element(element) => DavXmlNode::Element(element_from_forge(element)),
-                NodeRef::Text(text) => DavXmlNode::Text(text.to_owned()),
-                NodeRef::CData(text) => DavXmlNode::CData(text.to_owned()),
-                NodeRef::Comment(text) => DavXmlNode::Comment(text.to_owned()),
-                NodeRef::ProcessingInstruction(instruction) => DavXmlNode::ProcessingInstruction(
-                    instruction.target.to_owned(),
-                    instruction.content.map(str::to_owned),
-                ),
-            })
-            .collect(),
-    }
-}
-
-pub(crate) fn write_element<W: Write>(
-    writer: &mut XmlStreamWriter<W>,
-    element: &DavXmlElement,
-    inherited_namespaces: &BTreeMap<String, String>,
-) -> Result<(), XmlError> {
-    let qualified_name = element.prefix.as_ref().map_or_else(
-        || element.name.clone(),
-        |prefix| format!("{prefix}:{}", element.name),
-    );
-    let mut namespaces = inherited_namespaces.clone();
-    let mut attributes = BTreeMap::new();
-    for (prefix, namespace) in &element.namespaces {
-        if namespaces.get(prefix) != Some(namespace) {
-            let name = if prefix.is_empty() {
-                "xmlns".to_owned()
-            } else {
-                format!("xmlns:{prefix}")
-            };
-            attributes.insert(name, namespace.clone());
-        }
-        namespaces.insert(prefix.clone(), namespace.clone());
-    }
-    attributes.extend(element.attributes.clone());
-    for (name, namespace) in &attributes {
-        if let Some(prefix) = namespace_declaration_prefix(name) {
-            namespaces.insert(prefix.to_owned(), namespace.clone());
-        }
-    }
-
-    if let Some(namespace) = &element.namespace {
-        let prefix = element.prefix.as_deref().unwrap_or("");
-        if namespaces.get(prefix).map(String::as_str) != Some(namespace) {
-            let binding_name = if prefix.is_empty() {
-                "xmlns".to_owned()
-            } else {
-                format!("xmlns:{prefix}")
-            };
-            match attributes.get(&binding_name) {
-                Some(binding) if binding != namespace => {
-                    return Err(XmlDataProblem::ConflictingNamespaceBinding.into());
-                }
-                Some(_) => {}
-                None => {
-                    attributes.insert(binding_name, namespace.clone());
-                }
-            }
-            namespaces.insert(prefix.to_owned(), namespace.clone());
-        }
-    } else if element.prefix.is_none()
-        && namespaces
-            .get("")
-            .is_some_and(|namespace| !namespace.is_empty())
-    {
-        match attributes.get("xmlns") {
-            Some(namespace) if !namespace.is_empty() => {
-                return Err(XmlDataProblem::ConflictingDefaultNamespace.into());
-            }
-            Some(_) => {}
-            None => {
-                attributes.insert("xmlns".to_owned(), String::new());
-            }
-        }
-        namespaces.insert(String::new(), String::new());
-    }
-
-    let write_attributes = attributes
-        .iter()
-        .map(|(name, value)| XmlWriteAttribute::new(name, value));
-    if element.children.is_empty() {
-        writer.empty_element(&qualified_name, write_attributes)?;
-        return Ok(());
-    }
-    writer.start_element(&qualified_name, write_attributes)?;
-    for child in &element.children {
-        match child {
-            DavXmlNode::Element(element) => write_element(writer, element, &namespaces)?,
-            DavXmlNode::Text(text) => writer.text(text)?,
-            DavXmlNode::CData(text) => writer.cdata(text)?,
-            DavXmlNode::Comment(text) => writer.comment(text)?,
-            DavXmlNode::ProcessingInstruction(target, content) => {
-                writer.processing_instruction(target, content.as_deref())?;
-            }
-        }
-    }
-    writer.end_element()
-}
-
-fn namespace_declaration_prefix(name: &str) -> Option<&str> {
-    if name == "xmlns" {
-        Some("")
-    } else {
-        name.strip_prefix("xmlns:")
     }
 }

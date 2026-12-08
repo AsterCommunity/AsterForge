@@ -3,10 +3,11 @@
 
 use crate::{
     DavCapabilitySnapshot, DavExtensionPackage, DavLiveProperty, DavMultiStatusItem, DavPath,
-    DavProp, DavPropStat, DavPropfindRequest, DavRequestedProperty, DavResourceState,
-    DavXmlElement, DavXmlNode, dav_dead_property_element, dav_element, dav_lock_discovery_element,
+    DavProp, DavPropStat, DavPropertyElement, DavPropfindRequest, DavRequestedProperty,
+    DavResourceState, DavXmlElement, dav_element, dav_lock_discovery_element,
     dav_property_name_element, dav_property_text_element, dav_supported_lock_element,
 };
+use aster_forge_logging::{FailureEdge, debug, warn};
 use aster_forge_utils::http_validators;
 
 use super::elements::{
@@ -193,12 +194,8 @@ fn property_names<V: DavLivePropertyValueSnapshot>(
             )?;
         }
     }
-    for dead in values.dead_properties() {
-        push_property(
-            budget,
-            &mut names,
-            dav_property_name_element(&dead_property_name(dead)),
-        )?;
+    for (_, name) in writable_dead_properties(values.dead_properties()) {
+        push_property(budget, &mut names, dav_property_name_element(&name))?;
     }
     Ok(if names.is_empty() {
         Vec::new()
@@ -448,7 +445,7 @@ fn resolve_requested_property<V: DavLivePropertyValueSnapshot>(
     metadata: DavLivePropertyMetadata<'_>,
     requested: &DavRequestedProperty,
     remaining_bytes: usize,
-) -> Result<Option<DavXmlElement>, DavLivePropertyError> {
+) -> Result<Option<DavPropertyElement>, DavLivePropertyError> {
     let selector_bytes = requested
         .name
         .len()
@@ -473,7 +470,8 @@ fn resolve_requested_property<V: DavLivePropertyValueSnapshot>(
             property,
             requested,
             remaining_bytes,
-        );
+        )
+        .map(|element| element.map(Into::into));
     }
     if let Some(dead) = find_dead_property(values.dead_properties(), requested)
         && dead.xml.as_ref().map_or(0, Vec::len) > remaining_bytes
@@ -481,13 +479,8 @@ fn resolve_requested_property<V: DavLivePropertyValueSnapshot>(
         return Err(DavLivePropertyError::LimitExceeded);
     }
     Ok(
-        find_dead_property(values.dead_properties(), requested).map(|dead| {
-            dav_dead_property_element(
-                &dead_property_name(dead),
-                Some(requested),
-                dead.xml.as_deref(),
-            )
-        }),
+        find_dead_property(values.dead_properties(), requested)
+            .map(DavPropertyElement::from_stored),
     )
 }
 
@@ -510,11 +503,10 @@ fn check_property_source_size<V: DavLivePropertyValueSnapshot>(
         return Err(DavLivePropertyError::LimitExceeded);
     }
     if let Some(element) = values.extension_value(property) {
-        let mut probe = PropertyBudget {
-            bytes: remaining_bytes,
-            properties: usize::MAX,
-        };
-        charge_property_element(&mut probe, element)?;
+        // Checked before the value is copied.
+        if element.content_bytes() > remaining_bytes {
+            return Err(DavLivePropertyError::LimitExceeded);
+        }
     }
     Ok(())
 }
@@ -622,72 +614,57 @@ struct PropertyBudget {
 
 fn push_property(
     budget: &mut PropertyBudget,
-    output: &mut Vec<DavXmlElement>,
-    element: DavXmlElement,
+    output: &mut Vec<DavPropertyElement>,
+    property: impl Into<DavPropertyElement>,
 ) -> Result<(), DavLivePropertyError> {
+    let property = property.into();
     budget.properties = budget
         .properties
         .checked_sub(1)
         .ok_or(DavLivePropertyError::LimitExceeded)?;
-    charge_property_element(budget, &element)?;
-    output.push(element);
+    budget.bytes = budget
+        .bytes
+        .checked_sub(property.content_bytes())
+        .ok_or(DavLivePropertyError::LimitExceeded)?;
+    output.push(property);
     Ok(())
 }
 
-fn charge_property_element(
-    budget: &mut PropertyBudget,
-    root: &DavXmlElement,
-) -> Result<(), DavLivePropertyError> {
-    let mut pending = vec![root];
-    while let Some(element) = pending.pop() {
-        let mut bytes = std::mem::size_of::<DavXmlElement>()
-            .saturating_add(element.name.len())
-            .saturating_add(element.prefix.as_ref().map_or(0, String::len))
-            .saturating_add(element.namespace.as_ref().map_or(0, String::len));
-        for (key, value) in element.namespaces.iter().chain(&element.attributes) {
-            bytes = bytes
-                .saturating_add(key.len())
-                .saturating_add(value.len())
-                .saturating_add(std::mem::size_of::<(String, String)>());
+/// The stored properties whose names XML can express, each with its name.
+///
+/// A product can store a name through an API of its own that is no XML name, such as `my prop`.
+/// No response can contain it and no request can ask for it, so it is left out; writing it would
+/// make the whole response fail.
+fn writable_dead_properties(
+    dead: &[DavProp],
+) -> impl Iterator<Item = (&DavProp, DavRequestedProperty)> {
+    // One warning for each process: the rows stay until the product removes them.
+    static UNWRITABLE: FailureEdge = FailureEdge::new();
+    dead.iter().filter_map(|property| {
+        let name = DavRequestedProperty::from(property);
+        if dav_property_name_element(&name).to_bytes().is_ok() {
+            return Some((property, name));
         }
-        for child in &element.children {
-            bytes = bytes.saturating_add(std::mem::size_of::<DavXmlNode>());
-            match child {
-                DavXmlNode::Element(child) => pending.push(child),
-                DavXmlNode::Text(value) | DavXmlNode::CData(value) | DavXmlNode::Comment(value) => {
-                    bytes = bytes.saturating_add(value.len());
-                }
-                DavXmlNode::ProcessingInstruction(target, value) => {
-                    bytes = bytes
-                        .saturating_add(target.len())
-                        .saturating_add(value.as_ref().map_or(0, String::len));
-                }
-            }
+        if UNWRITABLE.failed() {
+            warn!("a stored dead property is left out: its name or namespace is not valid XML");
+        } else {
+            debug!("a stored dead property is left out: its name or namespace is not valid XML");
         }
-        budget.bytes = budget
-            .bytes
-            .checked_sub(bytes)
-            .ok_or(DavLivePropertyError::LimitExceeded)?;
-    }
-    Ok(())
+        None
+    })
 }
 
 fn append_all_dead_properties(
     dead: &[DavProp],
-    output: &mut Vec<DavXmlElement>,
+    output: &mut Vec<DavPropertyElement>,
     budget: &mut PropertyBudget,
 ) -> Result<(), DavLivePropertyError> {
-    for property in dead {
-        let name = dead_property_name(property);
+    for (property, name) in writable_dead_properties(dead) {
         if !contains_expanded_name(output, &name) {
             if property.xml.as_ref().map_or(0, Vec::len) > budget.bytes {
                 return Err(DavLivePropertyError::LimitExceeded);
             }
-            push_property(
-                budget,
-                output,
-                dav_dead_property_element(&name, None, property.xml.as_deref()),
-            )?;
+            push_property(budget, output, DavPropertyElement::from_stored(property))?;
         }
     }
     Ok(())
@@ -698,16 +675,13 @@ fn find_dead_property<'a>(
     requested: &DavRequestedProperty,
 ) -> Option<&'a DavProp> {
     dead.iter().find(|property| {
-        property.name == requested.name && property.namespace == requested.namespace
+        property.name == requested.name
+            && property
+                .namespace
+                .as_deref()
+                .filter(|namespace| !namespace.is_empty())
+                == requested.namespace.as_deref()
     })
-}
-
-fn dead_property_name(property: &DavProp) -> DavRequestedProperty {
-    DavRequestedProperty {
-        name: property.name.clone(),
-        namespace: property.namespace.clone(),
-        prefix: property.prefix.clone(),
-    }
 }
 
 fn canonical_property(property: DavLiveProperty) -> DavRequestedProperty {
@@ -736,8 +710,11 @@ fn is_base_property(property: DavLiveProperty) -> bool {
     BASE_LIVE_PROPERTIES.contains(&property)
 }
 
-fn contains_expanded_name(elements: &[DavXmlElement], requested: &DavRequestedProperty) -> bool {
-    elements
-        .iter()
-        .any(|element| element.name == requested.name && element.namespace == requested.namespace)
+fn contains_expanded_name(
+    properties: &[DavPropertyElement],
+    requested: &DavRequestedProperty,
+) -> bool {
+    properties.iter().any(|property| {
+        property.name() == requested.name && property.namespace() == requested.namespace.as_deref()
+    })
 }

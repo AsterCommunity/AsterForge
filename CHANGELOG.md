@@ -1500,6 +1500,48 @@ cutover: stop old instances before the new one migrates. (#139)
   - `ElementRef::raw_xml` is exact in a document that starts with a byte order mark. It was three
     bytes off.
 
+- **`aster_forge_webdav`: LOCK owners and dead property values are `DavXmlFragment`s, not trees
+  (breaking)**
+  - **A property value keeps every character (RFC 4918 §4.3).** PROPPATCH trimmed the text of
+    values and owners. White space between the protocol elements around them is still formatting.
+    Comments and processing instructions are dropped. Values stored before are already trimmed.
+  - `DavXmlFragment` is validated, self-contained text: store `as_str()`, read it with
+    `from_stored(bytes)`. `DavPropertyElement::{Element, Fragment}` is a property in a response.
+    `DavXmlElement` is only for XML the server composes: `parse` and `parse_reader` are removed, and
+    `DavXmlNode` is `Element`, `Text` or `Fragment`.
+  - `DavPropertyElement::from_stored(&prop)` says how a stored value appears in a response: XML with
+    the property's own name is written as stored, with its own prefixes; any other value is text,
+    written escaped below the property's name. A character XML cannot express becomes U+FFFD. It
+    replaces `dav_dead_property_element`, which also renamed a `lang` attribute of the root to
+    `xml:lang`. That repaired values stored with `xmltree`, which lost the prefix, but changed a
+    client's own `lang`; such old values now lose their language tag.
+  - A dead property whose name or namespace is not valid XML, such as `my prop` stored through a
+    product's own API, is left out of `allprop` and `propname` with a warning. It used to make the
+    whole response fail. An invalid stored prefix is replaced, and an empty stored namespace means
+    none.
+  - Request bodies have at most 10,000 elements (more is `DavXmlError::TooLarge`) and 32 levels
+    (`DavReportLimits::maximum_xml_depth` defaults to 32). Stored values keep the earlier limits,
+    and a response has room for any of them.
+  - `expand-property` replaces the hrefs of a value in document order, reading it as a stream. The
+    properties that one report reads, hrefs included, are at most
+    `DavMultiStatusLimits::maximum_output_bytes` long together; a larger report stops
+    with 507. Values that nest too deeply in each other are a 507 too, no longer a 500.
+  - A property in the namespace of the `xml` prefix, such as `<xml:note/>`, can be set, listed and
+    reported as missing. Its name used to make the response fail.
+  - Serializing composed XML keeps one table of namespace bindings instead of a copy for each level.
+    `DavPropertyMaterializationLimits::maximum_bytes` counts names, attribute values, text and stored
+    XML, no longer an estimate of memory.
+  - `DavRequestedProperty::from(&prop)` is the name of a stored property.
+    `aster_forge_xml::{is_xml_char, XML_NAMESPACE_URI}` and `XmlStreamReader::position` are new.
+
+  | Product code | Change |
+  |---|---|
+  | `DavLock::owner: Option<Box<DavXmlElement>>`; `owner` of `DavLockAcquireRequest`, `DavLockPlan::Acquire`, `DavLockRequestBody` and `DavLockXml` | `DavXmlFragment`; store `owner.as_str()`, and leave out (and log) an owner that `from_stored` refuses |
+  | `patch.property.{name, namespace, prefix}`, `patch.property.element.to_bytes()?` | `patch.property.name()`, `namespace()`, `prefix()`, `as_str()` |
+  | `dav_dead_property_element(..)` | `DavPropertyElement::from_stored(&prop)`; `dav_property_name_element` in a PROPPATCH response |
+  | `DavPropStat { properties: vec![element] }`, `DavExpandPropertyValue::Element(element)` | `element.into()` |
+  | `DavXmlElement::parse` on a response in a test | `aster_forge_xml::BorrowedDocument` |
+
 - **`aster_forge_webdav`: one backend contract change for GET, PROPFIND and collection COPY/MOVE
   (breaking for backend implementers, #447, #448, #450)**
   - **GET and HEAD send validators and bytes of one version (#447).** The path used to be resolved

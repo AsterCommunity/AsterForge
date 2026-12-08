@@ -35,6 +35,7 @@ axum = ["dep:axum", "dep:http-body-util"]
 [dependencies]
 actix-web = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
+aster_forge_logging.workspace = true
 aster_forge_utils = { workspace = true }
 aster_forge_xml = { workspace = true }
 async-trait.workspace = true
@@ -48,6 +49,7 @@ percent-encoding.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+aster_forge_logging = { workspace = true, features = ["test-support"] }
 # `#[actix_web::test]` and the route macros; the library uses no actix-web macro.
 actix-web = { workspace = true, features = ["macros"] }
 tokio = { workspace = true, features = ["macros", "rt"] }

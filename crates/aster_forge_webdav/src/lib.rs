@@ -187,13 +187,13 @@ pub use traversal::{
     DavValidatedDirectoryPage, read_next_directory_page, validate_directory_page,
 };
 pub use xml::{
-    DavLockRequestBody, DavPropertyPatchAction, DavPropertyPatchRequest, DavPropertyPatchValue,
-    DavPropfindRequest, DavRequestedProperty, DavXmlElement, DavXmlError, DavXmlNode,
-    parse_lock_request, parse_propfind_request, parse_proppatch_request,
+    DavLockRequestBody, DavPropertyElement, DavPropertyPatchAction, DavPropertyPatchRequest,
+    DavPropfindRequest, DavRequestedProperty, DavXmlElement, DavXmlError, DavXmlFragment,
+    DavXmlNode, parse_lock_request, parse_propfind_request, parse_proppatch_request,
 };
 pub use xml_response::{
-    DavErrorCondition, DavLockXml, DavMultiStatusItem, DavPropStat, dav_dead_property_element,
-    dav_element, dav_error_element, dav_lock_discovery_element, dav_lock_response_element,
-    dav_property_child_element, dav_property_name_element, dav_property_text_element,
-    dav_supported_lock_element, dav_text_element,
+    DavErrorCondition, DavLockXml, DavMultiStatusItem, DavPropStat, dav_element, dav_error_element,
+    dav_lock_discovery_element, dav_lock_response_element, dav_property_child_element,
+    dav_property_name_element, dav_property_text_element, dav_supported_lock_element,
+    dav_text_element,
 };

@@ -161,6 +161,9 @@ source。executor 维护 active href 集检测循环，区分 missing property�
 failure、depth/resource/property/output limit 和 cancellation，不把持久化错误文本写进 DAV body。
 带 nested `DAV:property` 时，值中的每个 `DAV:href`（包括结构化值内部的）都替换为 `DAV:response`，
 其余元素、属性和文本原样保留；不含 href 的值原样返回（RFC 3253 §3.8）。
+一份报告读到的全部 property（名字、值和其中的 href）合计不超过 `maximum_output_bytes`，超出返回 507。
+已读的字节不退还：嵌套资源读到一半才返回 `NotFound` 时也计入，所以接近上限的报告可能在响应本来放得下时
+得到 507；遇到时调高上限。
 
 version-tree backend 返回 `DavVersionReportItem` 和 ordered `DavVersionProperty`。Forge 只输出请求
 中的 properties；未提供的 requested property 进入 `404 propstat`，backend classification 进入对应
@@ -424,8 +427,8 @@ Forge 负责：
 - PROPPATCH 的状态分组、PROPFIND/PROPPATCH XML error mapping、finite-depth 与 207 response composition。
 - typed REPORT AST、Depth 默认/显式值、snapshot gate、requested-property-driven `version-tree`
   propstat、bounded `expand-property` traversal 与 VERSION-CONTROL plan/port/response。
-- 已知 request grammar 直接遍历 `aster_forge_xml` 的 source-backed arena，不先重复 validation，也不复制整棵通用 DOM；只有需要持久化或回显的 owner/property 子树才物化为 `DavXmlElement`。
-- `DavXmlElement` 只承担 DAV 持久化子树与 response composition；通用解析、安全限制、namespace 和 reader/writer 由 `aster_forge_xml` 承担。
+- 已知 request grammar 直接遍历 `aster_forge_xml` 的 source-backed arena，不先重复 validation，也不复制整棵通用 DOM；需要持久化或回显的 owner/property 子树取成 `DavXmlFragment`（已校验的文本），不建树；`DavXmlElement` 只用于服务端自己组装的 XML。
+- 通用解析、安全限制、namespace 和 reader/writer 由 `aster_forge_xml` 承担。
 - DAV error、multistatus/propstat、dead property、supportedlock/lockdiscovery 和 DeltaV nested
   response grammar。
 - 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源 metadata、MKCOL 和 quota，`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavRepresentation` 负责同一版本的 metadata 与 full/range stream，`DavWriteSystem` 负责顺序提交，`DavRandomWriteSystem` 只负责显式随机写，`DavLockSystem` 负责锁持久化与冲突查询。
@@ -461,6 +464,28 @@ Forge 负责：
 | VERSION-CONTROL | 可缺省；存在时必须是 XML | `DAV:version-control` | RFC 3253 定义为 `ANY` | 安全、完整且根 QName 正确后保留扩展内容 |
 
 结构化协议容器不接受额外字符数据。property-name 上下文只把元素 QName 作为属性名；直接字符数据会被视为非法 property value，而未知子元素仍按 RFC 4918 的完整子树忽略规则处理。`PROPPATCH set` 的 property value 和 LOCK `owner` 属于需要保留的内容，不应用这条 property-name 限制。
+
+请求体最多 10,000 个元素、32 层。协议容器之间的空白只是排版；property value 和 `owner` 的每个字符都保留（RFC 4918 §4.3），comment 和 processing instruction 丢弃，继承来的 `xml:lang` 和用到的 namespace 声明写在根元素上。
+
+### 存储客户端 XML
+
+```rust
+// PROPPATCH：直接存文本
+let prop = DavProp {
+    name: patch.property.name().to_owned(),
+    prefix: patch.property.prefix().map(str::to_owned),
+    namespace: patch.property.namespace().map(str::to_owned),
+    xml: Some(patch.property.as_str().as_bytes().to_vec()),
+};
+// 放进响应（PROPFIND 由 Forge 完成；版本报告等由产品组装的地方用同一个函数）
+let element = DavPropertyElement::from_stored(&prop);
+// 存储属性的名字；空 namespace 表示没有
+let name = DavRequestedProperty::from(&prop);
+// LOCK owner：读不出来就省略，并记一条 WARN
+let owner = DavXmlFragment::from_stored(stored_owner.as_bytes());
+```
+
+一个 dead property 的值要么是 XML，要么是文本，两种都合法。以该属性的名字为根的 XML 按存储的样子写出，前缀也是它自己的；其他值（例如产品通过自己的 API 存入的 `hello`）是文本，转义后写在属性名下面，XML 无法表示的字符换成 U+FFFD。名字或 namespace 不是合法 XML 的属性（例如产品 API 存入的 `my prop`）不会出现在 `allprop` 和 `propname` 里，每个进程记一次 WARN，日志不含名字和值。`from_stored` 的上限比请求体宽（100,000 个元素、128 层、10 MiB），按以前的上限存入的值仍然能读，响应也放得下。
 
 DeltaV 语义以 [RFC 3253 Section 3.5](https://www.rfc-editor.org/rfc/rfc3253.html#section-3.5)、[Section 3.7](https://www.rfc-editor.org/rfc/rfc3253.html#section-3.7)、[Section 3.8](https://www.rfc-editor.org/rfc/rfc3253.html#section-3.8) 以及 mutation 方法对应的 [Sections 3.9–3.16](https://www.rfc-editor.org/rfc/rfc3253.html#section-3.9) 为准。`VERSION-CONTROL` 与两个 core REPORT 都使用 bounded XML body policy，因此 transport adapter 不会绕过产品提供的 XML 请求体上限。
 
@@ -673,9 +698,9 @@ sink 可以返回 `DavObservationError`，但调用边界必须使用 `publish_n
 
 ### 属性内存预算与 PATCH 版本操作
 
-VERSION-TREE 的 selector 复制预算使用调用方的 `DavReportLimits::maximum_input_bytes`；PROPFIND 使用共享 XML 默认输入上限。复制预算按去重后保留的 namespace、local name 和 prefix 的 UTF-8 字节累计，超限返回 `DavXmlError::TooLarge`。
+VERSION-TREE 的 selector 复制预算使用调用方的 `DavReportLimits::maximum_input_bytes`；PROPFIND 使用共享 XML 默认输入上限。复制预算按每个 selector 的 namespace、local name 和 prefix 的 UTF-8 字节累计，重复的名字也计入，超限返回 `DavXmlError::TooLarge`。
 
-`build_live_propfind_item` 和 `build_live_propfind_item_with_provider` 显式接收 `DavPropertyMaterializationLimits`；不保留套默认值的旧入口。默认值为每资源 64 MiB 的字符串/节点保留预算和 4096 个属性，调用方可按产品负载调整。预算在下一项属性组装前检查源值，并累计已保留的内容；超限返回 `DavLivePropertyError::LimitExceeded`。它独立于最终 `DavMultiStatusLimits` 的序列化配额。PROPFIND 和 version-tree selector 按 namespace/local name 去重，保留第一次出现的 lexical prefix；解析期复制的 selector 字节总量也受输入配额约束。转换 owned dead-property、LOCK owner 或 PROPPATCH 子树前同样检查复制后的字符串总量，防止继承 namespace 放大；PROPPATCH 的全部操作及继承 `xml:lang` 的复制共享该预算；属性显式覆盖或清空语言值时保持原有继承语义。
+`build_live_propfind_item` 和 `build_live_propfind_item_with_provider` 显式接收 `DavPropertyMaterializationLimits`；不保留套默认值的旧入口。默认值为每资源 64 MiB 的内容（名字、属性值、文本和存储的 XML）和 4096 个属性，调用方可按产品负载调整。预算在下一项属性组装前检查源值，并累计已保留的内容；超限返回 `DavLivePropertyError::LimitExceeded`。它独立于最终 `DavMultiStatusLimits` 的序列化配额。PROPFIND 和 version-tree selector 按 namespace/local name 去重，保留第一次出现的 lexical prefix；解析期复制的 selector 字节总量也受输入配额约束。LOCK owner 和一次 PROPPATCH 的全部 property value 取成文本后总共最多 10 MiB，包括从外层复制的 namespace 声明和 `xml:lang`，超出返回 413；属性显式覆盖或清空语言值时保持原有继承语义。
 
 `plan_patch_request` 执行与 PUT 相同的内容版本保护，禁止 immutable version 和未允许 checkout 的 checked-in 修改。调用方必须把返回的 `DavPatchPlan::versioning` checkout/checkin 操作与 PATCH 原子应用放在产品事务内。Forge 不替产品执行版本落库、权限或审计。
 
@@ -684,8 +709,8 @@ VERSION-TREE 的 selector 复制预算使用调用方的 `DavReportLimits::maxim
 - 协议 crate 测试路径逃逸、encoded request 与 decoded canonical 变换边界、literal `%` / `%2F` /
   `%5C` / `%2E%2E` 名称、header grammar、同源 `Destination`、条件请求和 request-head 解析。
 - fake backend 矩阵覆盖 ETag + lock token 联合解析、tagged lock root、父级锁、父集合、lock-null 文件创建，以及 metadata/open/finish 错误传播。
-- XML 边界矩阵覆盖空体、QName 冲突、未知子树、重复/互斥控制、DTD/ENTITY、reader I/O、输入大小与深度精确临界、非法 UTF-8、转义和大属性值。
-- XML response 矩阵覆盖状态行、元素顺序、QName、namespace shadowing/undeclaration、锁字段、死属性重建、异常旧值转义，以及非法 writer model 与深度临界。
+- XML 边界矩阵覆盖空体、QName 冲突、未知子树、重复/互斥控制、DTD/ENTITY、输入大小、元素数与深度精确临界、非法 UTF-8 和转义；存储值的往返、`xml:lang` 继承、复制声明的总量上限和文本值（`tests/xml/stored.rs`）。
+- XML response 矩阵覆盖状态行、元素顺序、QName、namespace shadowing/undeclaration、锁字段、死属性的 XML 值和文本值，以及非法 writer model 与深度临界。
 - transport body 测试（`tests/actix.rs`、`tests/axum.rs`，需启用对应 feature）必须覆盖恰好上限、上限 +1、上限 0、空 body、跨上限的分块流、`Empty` policy 的首个非空 chunk、真实读取失败、仅文本声称 length limit 的错误，以及 axum 上游 `Limited` 截断与最终 400/413/415 状态。
 - 产品仓库保留真实认证、数据库、存储、quota、audit、能力 provider 和客户端集成测试。
 - capability 测试必须覆盖全部 resource state、GET/HEAD 规范化、Class 1/2/3 独立关系、locking、

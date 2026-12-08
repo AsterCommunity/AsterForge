@@ -353,3 +353,59 @@ fn input_limit_consumes_only_one_probe_byte_past_the_boundary() {
     ));
     assert_eq!(reader.into_inner().position(), 33);
 }
+
+/// The positions around each event cut the input into the events, with a buffer of any size.
+#[test]
+fn positions_are_where_events_end_and_start() {
+    for mark in ["", "\u{feff}"] {
+        let declaration = format!("{mark}<?xml version=\"1.0\"?>");
+        let events = [
+            declaration.as_str(),
+            "<r k='é'>",
+            "é x",
+            "&amp;",
+            "<e/>",
+            "<![CDATA[ü]]>",
+            "<!--c-->",
+            "<?p i?>",
+            "</r>",
+        ];
+        let input = events.concat();
+        for capacity in [4, 7, 8 * 1024] {
+            let input_reader = BufReader::with_capacity(capacity, input.as_bytes());
+            let mut reader =
+                XmlStreamReader::new(input_reader, XmlSafetyPolicy::untrusted()).expect("policy");
+            for expected in events {
+                let start = usize::try_from(reader.position()).expect("position");
+                reader.read_event().expect("event");
+                let end = usize::try_from(reader.position()).expect("position");
+                assert_eq!(input.get(start..end), Some(expected), "capacity {capacity}");
+            }
+            assert!(matches!(
+                reader.read_event().expect("end"),
+                XmlStreamEvent::Eof
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_byte_order_mark_counts_toward_the_input_limit() {
+    let input = "\u{feff}<r/>";
+    for (max_input_bytes, accepted) in [(input.len(), true), (input.len() - 1, false)] {
+        let policy = XmlSafetyPolicy {
+            max_input_bytes,
+            ..XmlSafetyPolicy::untrusted()
+        };
+        let mut reader = XmlStreamReader::new(input.as_bytes(), policy).expect("policy");
+        let result = reader.read_event();
+        if accepted {
+            assert!(matches!(result, Ok(XmlStreamEvent::Empty(_))));
+        } else {
+            assert!(matches!(
+                result,
+                Err(XmlError::Safety(XmlSafetyError::InputTooLarge))
+            ));
+        }
+    }
+}

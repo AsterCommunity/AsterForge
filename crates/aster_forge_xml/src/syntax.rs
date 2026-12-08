@@ -10,7 +10,9 @@ use crate::{
     XmlSyntaxProblem,
 };
 
-pub(crate) const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
+/// The namespace of the `xml` prefix, which needs no declaration and which no other prefix can have
+/// (Namespaces in XML 1.0 §3).
+pub const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
 pub(crate) const XMLNS_NAMESPACE_URI: &str = "http://www.w3.org/2000/xmlns/";
 
 /// Splits a Namespaces in XML 1.0 §4 `QName` into its optional prefix and its local part, or
@@ -61,14 +63,22 @@ pub(crate) fn namespace_declaration_prefix(name: &str) -> Option<&str> {
     }
 }
 
-/// Checks that `value` has only characters of XML 1.0 §2.2 `Char`.
+/// Returns whether XML 1.0 §2.2 `Char` allows `character`: tab, line feed, carriage return, and
+/// everything from U+0020 except U+FFFE and U+FFFF. No reference can express another character.
+#[must_use]
+pub const fn is_xml_char(character: char) -> bool {
+    matches!(
+        character,
+        '\u{9}' | '\u{A}' | '\u{D}'
+            | '\u{20}'..='\u{D7FF}'
+            | '\u{E000}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{10FFFF}'
+    )
+}
+
+/// Checks that `value` has only characters that [`is_xml_char`] allows.
 pub(crate) fn validate_xml_text(value: &str) -> Result<(), XmlError> {
-    if value.chars().all(|character| {
-        matches!(character, '\u{9}' | '\u{A}' | '\u{D}')
-            || ('\u{20}'..='\u{D7FF}').contains(&character)
-            || ('\u{E000}'..='\u{FFFD}').contains(&character)
-            || ('\u{10000}'..='\u{10FFFF}').contains(&character)
-    }) {
+    if value.chars().all(is_xml_char) {
         Ok(())
     } else {
         Err(XmlDataProblem::ForbiddenCharacter.into())

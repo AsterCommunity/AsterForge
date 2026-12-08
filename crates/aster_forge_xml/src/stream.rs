@@ -349,6 +349,8 @@ enum CurrentElement {
 struct StreamState {
     policy: XmlSafetyPolicy,
     max_input_bytes_u64: u64,
+    /// How many bytes the reader can take from the input: one more than is allowed.
+    read_limit: u64,
     depth: usize,
     elements: usize,
     text_bytes: usize,
@@ -395,6 +397,7 @@ impl<R: BufRead> XmlStreamReader<R> {
             state: StreamState {
                 policy,
                 max_input_bytes_u64,
+                read_limit,
                 depth: 0,
                 elements: 0,
                 text_bytes: 0,
@@ -405,6 +408,13 @@ impl<R: BufRead> XmlStreamReader<R> {
                 finished: false,
             },
         })
+    }
+
+    /// Returns how many bytes of the input the events read so far take: where the last event ends
+    /// and the next one starts. A byte order mark counts with the first event.
+    #[must_use]
+    pub fn position(&self) -> u64 {
+        consumed_bytes(&self.reader, &self.state)
     }
 
     /// Reads and validates the next XML event.
@@ -645,11 +655,16 @@ fn outer<'n>(namespaces: &'n NamespaceTable) -> impl Fn(&str) -> Option<&'n str>
     move |name: &str| namespaces.element_namespace(name).ok().flatten()
 }
 
+/// quick-xml's own position leaves out a byte order mark.
+fn consumed_bytes<R: BufRead>(reader: &Reader<Take<R>>, state: &StreamState) -> u64 {
+    state.read_limit.saturating_sub(reader.get_ref().limit())
+}
+
 fn check_stream_position<R: BufRead>(
     reader: &Reader<Take<R>>,
     state: &StreamState,
 ) -> Result<(), XmlError> {
-    if reader.buffer_position() > state.max_input_bytes_u64 {
+    if consumed_bytes(reader, state) > state.max_input_bytes_u64 {
         Err(XmlSafetyError::InputTooLarge.into())
     } else {
         Ok(())

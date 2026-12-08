@@ -13,7 +13,7 @@ use crate::{
     DavBackendError, DavBackendErrorKind, DavErrorCondition, DavLock, DavLockError, DavLockFacts,
     DavLockRefusal, DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem, DavLockXml,
     DavMutationCredentials, DavPath, DavPrincipal, DavProtocolError, DavRequestHead, DavResponse,
-    DavTreeDepth, DavWriteError, DavXmlElement, DavXmlError, dav_error_element,
+    DavTreeDepth, DavWriteError, DavXmlElement, DavXmlError, DavXmlFragment, dav_error_element,
     dav_lock_discovery_element, dav_lock_response_element, href_for_dav_path, parse_lock_request,
     parse_lock_timeout,
 };
@@ -23,8 +23,8 @@ use crate::{
 pub enum DavLockPlan {
     /// Create a new lock from a LOCK request without a submitted lock token.
     Acquire {
-        /// Client-supplied `DAV:owner` XML, preserved verbatim.
-        owner: Option<DavXmlElement>,
+        /// Client-supplied `DAV:owner` XML.
+        owner: Option<DavXmlFragment>,
         /// Negotiated lock lifetime after clamping the `Timeout` header.
         timeout: Duration,
         /// Requested scope.
@@ -270,7 +270,7 @@ fn lock_success_response(
 ) -> Result<DavResponse, DavXmlError> {
     let body = dav_lock_response_element(&[DavLockXml {
         token: lock.token.clone(),
-        owner: lock.owner.as_deref().cloned(),
+        owner: lock.owner.clone(),
         timeout: lock.timeout,
         scope: lock.scope,
         depth: lock.depth,
@@ -331,7 +331,7 @@ pub fn lock_discovery_element(locks: &[DavLock], prefix: &str) -> DavXmlElement 
         .iter()
         .map(|lock| DavLockXml {
             token: lock.token.clone(),
-            owner: lock.owner.as_deref().cloned(),
+            owner: lock.owner.clone(),
             timeout: lock.timeout,
             scope: lock.scope,
             depth: lock.depth,

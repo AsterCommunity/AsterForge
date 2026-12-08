@@ -2,8 +2,11 @@
 
 use std::time::Duration;
 
+use aster_forge_xml::{XML_NAMESPACE_URI, is_valid_xml_local_name};
+
 use crate::{
-    DavLockScope, DavRequestedProperty, DavTreeDepth, DavXmlElement, DavXmlNode, encode_href,
+    DavLockScope, DavPropertyElement, DavRequestedProperty, DavTreeDepth, DavXmlElement,
+    DavXmlFragment, DavXmlNode, encode_href,
 };
 
 /// One `<D:propstat>` group in a multistatus response.
@@ -12,7 +15,7 @@ pub struct DavPropStat {
     /// HTTP status applying to every property in this group.
     pub status: u16,
     /// Ordered property elements.
-    pub properties: Vec<DavXmlElement>,
+    pub properties: Vec<DavPropertyElement>,
 }
 
 /// `WebDAV` precondition or postcondition carried inside `<D:error>`.
@@ -95,8 +98,8 @@ impl DavMultiStatusItem {
 pub struct DavLockXml {
     /// Raw lock token; the XML writer percent-encodes it for the href.
     pub token: String,
-    /// Optional validated owner element.
-    pub owner: Option<DavXmlElement>,
+    /// The stored `DAV:owner` element.
+    pub owner: Option<DavXmlFragment>,
     /// Negotiated timeout, or `None` for `Infinite`.
     pub timeout: Option<Duration>,
     /// Exclusive or shared.
@@ -143,41 +146,6 @@ pub fn dav_property_child_element(
     child: DavXmlElement,
 ) -> DavXmlElement {
     property_element(name, Some(DavXmlNode::Element(child)))
-}
-
-/// Reconstructs a persisted dead property under the requested lexical `QName`.
-///
-/// Matching validated XML contributes its attributes and children. Legacy malformed or
-/// mismatched values are emitted as escaped text instead of response markup.
-#[must_use]
-pub fn dav_dead_property_element(
-    stored_name: &DavRequestedProperty,
-    requested_name: Option<&DavRequestedProperty>,
-    stored_xml: Option<&[u8]>,
-) -> DavXmlElement {
-    let output_name = requested_name.unwrap_or(stored_name);
-    let mut output = property_element(output_name, None);
-    let Some(stored_xml) = stored_xml.filter(|xml| !xml.is_empty()) else {
-        return output;
-    };
-    if let Ok(stored) = DavXmlElement::parse(stored_xml)
-        && stored.name == stored_name.name
-        && stored.namespace == stored_name.namespace
-    {
-        for (key, value) in stored.attributes {
-            if key.starts_with("xmlns") {
-                continue;
-            }
-            let key = if key == "lang" { "xml:lang" } else { &key };
-            output.attributes.entry(key.to_owned()).or_insert(value);
-        }
-        output.children = stored.children;
-    } else {
-        output.children.push(DavXmlNode::Text(
-            String::from_utf8_lossy(stored_xml).into_owned(),
-        ));
-    }
-    output
 }
 
 /// Creates a complete `<D:error>` document.
@@ -260,7 +228,7 @@ fn active_lock_element(lock: &DavLockXml) -> DavXmlElement {
         },
     )));
     if let Some(owner) = &lock.owner {
-        active.children.push(DavXmlNode::Element(owner.clone()));
+        active.children.push(DavXmlNode::Fragment(owner.clone()));
     }
     active.children.push(DavXmlNode::Element(dav_text_element(
         "timeout",
@@ -327,11 +295,15 @@ fn declare_dav_namespace(element: &mut DavXmlElement) {
 }
 
 fn property_element(name: &DavRequestedProperty, child: Option<DavXmlNode>) -> DavXmlElement {
-    let prefix = name
-        .prefix
-        .as_deref()
-        .filter(|prefix| !matches!(*prefix, "xml" | "xmlns"))
-        .unwrap_or_else(|| default_property_prefix(name.namespace.as_deref()));
+    let in_xml_namespace = name.namespace.as_deref() == Some(XML_NAMESPACE_URI);
+    let prefix = if in_xml_namespace {
+        "xml"
+    } else {
+        name.prefix
+            .as_deref()
+            .filter(|prefix| !matches!(*prefix, "xml" | "xmlns") && is_valid_xml_local_name(prefix))
+            .unwrap_or_else(|| default_property_prefix(name.namespace.as_deref()))
+    };
     let tag = if name.namespace.is_some() {
         format!("{prefix}:{}", name.name)
     } else {
@@ -340,6 +312,7 @@ fn property_element(name: &DavRequestedProperty, child: Option<DavXmlNode>) -> D
     let mut element = DavXmlElement::new(&tag);
     element.namespace.clone_from(&name.namespace);
     if let Some(namespace) = &name.namespace
+        && !in_xml_namespace
         && (namespace != "DAV:" || prefix != "D")
     {
         element

@@ -1,24 +1,22 @@
 //! Contract tests for `WebDAV` XML parsing: `PROPFIND` bodies and bounded XML document handling.
 
-use std::io::{self, Cursor, Read};
-
 use aster_forge_webdav::{
     DavCapabilityDeclaration, DavCapabilitySnapshot, DavExtensionPackage, DavExtensionSet,
     DavLockScope, DavMethod, DavMethodSet, DavPropertyPatchAction, DavPropfindRequest,
     DavReportPlanError, DavReportType, DavResourceState, DavVersionControlPlanError,
-    DavVersioningCapabilities, DavVersioningState, DavXmlElement, DavXmlError, DavXmlNode,
-    parse_lock_request, parse_propfind_request, parse_proppatch_request, plan_capabilities,
-    plan_report_request, plan_version_control_request,
+    DavVersioningCapabilities, DavVersioningState, DavXmlElement, DavXmlError, DavXmlFragment,
+    DavXmlNode, parse_lock_request, parse_propfind_request, parse_proppatch_request,
+    plan_capabilities, plan_report_request, plan_version_control_request,
 };
-use aster_forge_xml::{DEFAULT_XML_MAX_DEPTH, XmlSafetyPolicy};
+use aster_forge_xml::XmlSafetyPolicy;
 
-struct FailingReader;
+#[path = "xml/stored.rs"]
+mod stored;
 
-impl Read for FailingReader {
-    fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
-        Err(io::Error::other("fixture read failure"))
-    }
-}
+/// The deepest request body, and the deepest response: a stored value may be 128 elements deep,
+/// and 128 more fit around it.
+const REQUEST_MAX_DEPTH: usize = 32;
+const RESPONSE_MAX_DEPTH: usize = 256;
 
 type RequestParser = fn(&[u8]) -> Result<(), DavXmlError>;
 
@@ -167,12 +165,11 @@ fn xml_method_absent_empty_and_whitespace_body_semantics_are_explicit() {
 #[test]
 fn every_xml_method_applies_safety_before_ignored_subtree_semantics() {
     for (method, parser) in XML_METHOD_PARSERS {
-        let exact = request_with_ignored_subtree(method, &ignored_subtree(DEFAULT_XML_MAX_DEPTH));
+        let exact = request_with_ignored_subtree(method, &ignored_subtree(REQUEST_MAX_DEPTH));
         parser(exact.as_bytes())
             .unwrap_or_else(|error| panic!("{method} should accept exact max depth: {error}"));
 
-        let over =
-            request_with_ignored_subtree(method, &ignored_subtree(DEFAULT_XML_MAX_DEPTH + 1));
+        let over = request_with_ignored_subtree(method, &ignored_subtree(REQUEST_MAX_DEPTH + 1));
         assert_eq!(
             parser(over.as_bytes()),
             Err(DavXmlError::TooDeep),
@@ -254,7 +251,7 @@ fn propfind_absent_body_and_namespace_forms() {
 
 /// Namespaces in XML 1.0 §2.3: a namespace name is the declaration's normalized value, so `DAV:`
 /// spelled with a character reference is the `DAV:` namespace, both for the request grammar and
-/// for the owned element a product persists.
+/// for the fragment a product stores.
 #[test]
 fn dav_namespace_written_with_a_character_reference_is_dav() {
     for xml in [
@@ -276,23 +273,15 @@ fn dav_namespace_written_with_a_character_reference_is_dav() {
     assert_eq!(properties[0].name, "getetag");
     assert_eq!(properties[0].namespace.as_deref(), Some("DAV:"));
 
-    let xml = br#"<D:owner xmlns:D="DA&#x56;:"><D:href>/u</D:href></D:owner>"#;
-    for element in [
-        DavXmlElement::parse(xml).unwrap(),
-        DavXmlElement::parse_reader(Cursor::new(xml)).unwrap(),
-    ] {
-        assert_eq!(
-            element,
-            DavXmlElement::parse(element.to_bytes().unwrap().as_slice()).unwrap()
-        );
-        assert_eq!(element.namespace.as_deref(), Some("DAV:"));
-        assert_eq!(
-            element.namespaces.get("D").map(String::as_str),
-            Some("DAV:")
-        );
-        let href = element.child_elements().next().unwrap();
-        assert_eq!(href.namespace.as_deref(), Some("DAV:"));
-    }
+    let owner = DavXmlFragment::from_stored(
+        br#"<D:owner xmlns:D="DA&#x56;:"><D:href>/u</D:href></D:owner>"#,
+    )
+    .unwrap();
+    assert_eq!(owner.namespace(), Some("DAV:"));
+    assert_eq!(
+        owner.as_str(),
+        r#"<D:owner xmlns:D="DAV:"><D:href>/u</D:href></D:owner>"#
+    );
 }
 
 #[test]
@@ -428,58 +417,10 @@ fn safety_depth_accepts_exact_limit_and_rejects_one_over_even_when_ignored() {
         xml.into_bytes()
     }
 
-    assert!(parse_propfind_request(&nested(DEFAULT_XML_MAX_DEPTH)).is_ok());
+    assert!(parse_propfind_request(&nested(REQUEST_MAX_DEPTH)).is_ok());
     assert_eq!(
-        parse_propfind_request(&nested(DEFAULT_XML_MAX_DEPTH + 1)),
+        parse_propfind_request(&nested(REQUEST_MAX_DEPTH + 1)),
         Err(DavXmlError::TooDeep)
-    );
-}
-
-#[test]
-fn proppatch_preserves_order_qnames_values_and_inherited_language() {
-    let patches = parse_proppatch_request(
-        r#"<D:propertyupdate xmlns:D="DAV:" xmlns:A="urn:a" xml:lang="zh-CN">
-              <D:set><D:prop><A:color shade="深">蓝色<![CDATA[+青]]></A:color></D:prop></D:set>
-              <D:remove xml:lang="en"><D:prop><A:obsolete/></D:prop></D:remove>
-            </D:propertyupdate>"#
-            .as_bytes(),
-    )
-    .unwrap();
-    assert_eq!(patches.len(), 2);
-    assert_eq!(patches[0].action, DavPropertyPatchAction::Set);
-    assert_eq!(patches[0].property.name, "color");
-    assert_eq!(patches[0].property.namespace.as_deref(), Some("urn:a"));
-    assert_eq!(
-        patches[0].property.element.attributes.get("xml:lang"),
-        Some(&"zh-CN".to_owned())
-    );
-    assert_eq!(
-        patches[0].property.element.text().as_deref(),
-        Some("蓝色+青")
-    );
-    assert_eq!(patches[1].action, DavPropertyPatchAction::Remove);
-    assert_eq!(
-        patches[1].property.element.attributes.get("xml:lang"),
-        Some(&"en".to_owned())
-    );
-}
-
-#[test]
-fn proppatch_does_not_inherit_an_unqualified_lang_attribute() {
-    let patches = parse_proppatch_request(
-        br#"<D:propertyupdate xmlns:D="DAV:" xmlns:A="urn:a" lang="not-xml">
-              <D:set><D:prop><A:color/></D:prop></D:set>
-            </D:propertyupdate>"#,
-    )
-    .expect("unqualified lang is an ordinary application attribute");
-
-    assert_eq!(patches.len(), 1);
-    assert!(
-        !patches[0]
-            .property
-            .element
-            .attributes
-            .contains_key("xml:lang")
     );
 }
 
@@ -497,7 +438,7 @@ fn proppatch_ignores_unknown_action_subtrees_but_rejects_known_grammar_errors() 
     )
     .unwrap();
     assert_eq!(patches.len(), 1);
-    assert_eq!(patches[0].property.name, "active");
+    assert_eq!(patches[0].property.name(), "active");
 
     for xml in [
         br#"<D:propertyupdate xmlns:D="DAV:"><D:set/></D:propertyupdate>"#.as_slice(),
@@ -535,7 +476,7 @@ fn proppatch_preserves_known_action_order_across_extensions() {
     .expect("valid ordered PROPPATCH");
     let operations = patches
         .iter()
-        .map(|patch| (patch.action, patch.property.name.as_str()))
+        .map(|patch| (patch.action, patch.property.name()))
         .collect::<Vec<_>>();
     assert_eq!(
         operations,
@@ -564,13 +505,9 @@ fn lock_parses_exclusive_shared_owner_and_extensions() {
         let request = parse_lock_request(xml.as_bytes()).unwrap();
         assert_eq!(request.scope, expected);
         let owner = request.owner.unwrap();
-        assert_eq!(owner.name, "owner");
-        assert!(
-            owner
-                .to_bytes()
-                .unwrap()
-                .windows(4)
-                .any(|part| part == b"&amp")
+        assert_eq!(
+            owner.as_str(),
+            r#"<D:owner xmlns:D="DAV:"><D:href>用户 &amp; owner</D:href></D:owner>"#
         );
     }
 }
@@ -641,87 +578,6 @@ fn report_planner_is_qname_aware() {
 }
 
 #[test]
-fn xml_boundary_round_trips_namespaces_comments_cdata_utf8_and_escaping() {
-    let original = r#"<A:color xmlns:A="urn:a" quote="&quot; &amp; &lt;">蓝<![CDATA[+青]]><!--note--></A:color>"#;
-    let element = DavXmlElement::parse(original.as_bytes()).unwrap();
-    let bytes = element.to_bytes().unwrap();
-    let reparsed = DavXmlElement::parse(&bytes).unwrap();
-    assert_eq!(reparsed.name, "color");
-    assert_eq!(reparsed.namespace.as_deref(), Some("urn:a"));
-    assert_eq!(reparsed.text().as_deref(), Some("蓝+青"));
-    assert_eq!(
-        reparsed.attributes.get("quote").map(String::as_str),
-        Some("\" & <")
-    );
-    assert!(
-        reparsed
-            .children
-            .iter()
-            .any(|node| matches!(node, DavXmlNode::Comment(_)))
-    );
-}
-
-#[test]
-fn xml_boundary_preserves_default_namespace_undeclaration() {
-    let original = br#"<D:root xmlns:D="DAV:" xmlns="urn:default"><plain xmlns=""/></D:root>"#;
-    let element = DavXmlElement::parse(original).unwrap();
-    let bytes = element.to_bytes().unwrap();
-    let reparsed = DavXmlElement::parse(&bytes).unwrap();
-    let plain = reparsed.child_elements().next().unwrap();
-
-    assert_eq!(plain.name, "plain");
-    assert_eq!(plain.namespace, None);
-}
-
-#[test]
-fn xml_boundary_round_trips_namespace_shadowing_and_namespaced_attributes() {
-    let original = br#"<root xmlns="urn:root" xmlns:a="urn:a"><a:item a:id="7"><plain xmlns=""><a:leaf xmlns:a="urn:b"/></plain></a:item></root>"#;
-    let element = DavXmlElement::parse(original).unwrap();
-    let bytes = element.to_bytes().unwrap();
-    let reparsed = DavXmlElement::parse(&bytes).unwrap();
-    let item = reparsed.child_elements().next().unwrap();
-    let plain = item.child_elements().next().unwrap();
-    let leaf = plain.child_elements().next().unwrap();
-
-    assert_eq!(reparsed.namespace.as_deref(), Some("urn:root"));
-    assert_eq!(item.namespace.as_deref(), Some("urn:a"));
-    assert_eq!(item.attributes.get("a:id").map(String::as_str), Some("7"));
-    assert_eq!(plain.namespace, None);
-    assert_eq!(leaf.namespace.as_deref(), Some("urn:b"));
-}
-
-#[test]
-fn xml_reader_maps_io_invalid_encoding_and_size_boundaries() {
-    assert_eq!(
-        DavXmlElement::parse_reader(FailingReader),
-        Err(DavXmlError::Malformed)
-    );
-    assert_eq!(
-        DavXmlElement::parse_reader(Cursor::new(b"<root>\xff</root>")),
-        Err(DavXmlError::Malformed)
-    );
-    assert_eq!(
-        DavXmlElement::parse_reader(Cursor::new(b"<a/><b/>")),
-        Err(DavXmlError::Malformed)
-    );
-
-    let max_input_bytes = XmlSafetyPolicy::untrusted().max_input_bytes;
-    let mut exact = Vec::with_capacity(max_input_bytes);
-    exact.extend_from_slice(b"<root>");
-    exact.resize(max_input_bytes - b"</root>".len(), b'x');
-    exact.extend_from_slice(b"</root>");
-    assert_eq!(exact.len(), max_input_bytes);
-    assert!(DavXmlElement::parse_reader(Cursor::new(&exact)).is_ok());
-
-    exact.insert(b"<root>".len(), b'x');
-    assert_eq!(exact.len(), max_input_bytes + 1);
-    assert_eq!(
-        DavXmlElement::parse_reader(Cursor::new(&exact)),
-        Err(DavXmlError::TooLarge)
-    );
-}
-
-#[test]
 fn xml_writer_rejects_invalid_models_and_conflicting_namespaces() {
     let unbound_prefix = DavXmlElement::new("p:root");
     assert_eq!(unbound_prefix.to_bytes(), Err(DavXmlError::Malformed));
@@ -735,17 +591,11 @@ fn xml_writer_rejects_invalid_models_and_conflicting_namespaces() {
         Err(DavXmlError::Malformed)
     );
 
-    for node in [
-        DavXmlNode::Text("bad\u{0}text".to_owned()),
-        DavXmlNode::CData("bad]]>cdata".to_owned()),
-        DavXmlNode::Comment("bad--comment".to_owned()),
-        DavXmlNode::ProcessingInstruction("xml".to_owned(), None),
-        DavXmlNode::ProcessingInstruction("work".to_owned(), Some("bad?>pi".to_owned())),
-    ] {
-        let mut element = DavXmlElement::dav("root");
-        element.children.push(node);
-        assert_eq!(element.to_bytes(), Err(DavXmlError::Malformed));
-    }
+    let mut invalid_text = DavXmlElement::dav("root");
+    invalid_text
+        .children
+        .push(DavXmlNode::Text("bad\u{0}text".to_owned()));
+    assert_eq!(invalid_text.to_bytes(), Err(DavXmlError::Malformed));
 }
 
 #[test]
@@ -760,9 +610,9 @@ fn xml_writer_accepts_exact_depth_and_rejects_one_over() {
         element
     }
 
-    assert!(nested(DEFAULT_XML_MAX_DEPTH).to_bytes().is_ok());
+    assert!(nested(RESPONSE_MAX_DEPTH).to_bytes().is_ok());
     assert_eq!(
-        nested(DEFAULT_XML_MAX_DEPTH + 1).to_bytes(),
+        nested(RESPONSE_MAX_DEPTH + 1).to_bytes(),
         Err(DavXmlError::TooDeep)
     );
 }
@@ -781,20 +631,6 @@ fn xml_writer_escapes_text_and_attributes() {
     let xml = String::from_utf8(bytes).unwrap();
     assert!(xml.contains("data=\"&quot;&lt;&amp;\""), "{xml}");
     assert!(xml.contains("/猫猫?a=1&amp;b=&lt;x&gt;"), "{xml}");
-}
-
-#[test]
-fn large_bounded_property_payload_round_trips() {
-    let payload = "猫&<tag>".repeat(32_768);
-    let escaped = payload
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let xml = format!(r#"<A:value xmlns:A="urn:large">{escaped}</A:value>"#);
-    let element = DavXmlElement::parse(xml.as_bytes()).unwrap();
-    assert_eq!(element.text().as_deref(), Some(payload.as_str()));
-    let reparsed = DavXmlElement::parse(&element.to_bytes().unwrap()).unwrap();
-    assert_eq!(reparsed.text().as_deref(), Some(payload.as_str()));
 }
 
 #[test]
@@ -821,16 +657,6 @@ fn propfind_bounds_total_copied_selector_bytes() {
         "<D:propfind xmlns:D='DAV:' xmlns:p='{namespace}'><D:prop>{selectors}</D:prop></D:propfind>"
     );
     assert!(aster_forge_webdav::parse_propfind_request(xml.as_bytes()).is_err());
-}
-
-#[test]
-fn owned_property_subtrees_bound_namespace_copy_amplification() {
-    let namespace = format!("urn:{}", "a".repeat(64 * 1024));
-    let body = format!(
-        "<p:root xmlns:p='{namespace}'>{}</p:root>",
-        "<p:x/>".repeat(256)
-    );
-    assert!(aster_forge_webdav::DavXmlElement::parse(body.as_bytes()).is_err());
 }
 
 #[test]
