@@ -341,7 +341,8 @@ pub fn lock_discovery_element(locks: &[DavLock], prefix: &str) -> DavXmlElement 
     dav_lock_discovery_element(&locks)
 }
 
-/// Builds the response to a change of one resource that a lock or the backend refused.
+/// Builds the response to a change of one resource that a lock, a precondition or the backend
+/// refused.
 ///
 /// A lock is 423 with `DAV:lock-token-submitted`, which names the lock root (RFC 4918 §16). If the
 /// request did submit the token but may not use the lock, the 423 has no body: the element would
@@ -360,6 +361,9 @@ pub fn write_error_response(prefix: &str, error: &DavWriteError) -> DavResponse 
         }
         DavWriteError::Locked(DavLockRefusal::NotUsable { .. }) => {
             no_store_empty_response(StatusCode::LOCKED)
+        }
+        DavWriteError::PreconditionFailed => {
+            no_store_empty_response(StatusCode::PRECONDITION_FAILED)
         }
         DavWriteError::Backend(error) => backend_error_response(error),
     }

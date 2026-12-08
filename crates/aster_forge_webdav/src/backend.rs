@@ -120,7 +120,12 @@ pub enum DavWriteError {
     /// The request does not satisfy a lock that protects what it changes.
     #[error(transparent)]
     Locked(#[from] DavLockRefusal),
-    /// The backend failed or refused for a reason other than a lock.
+    /// The request's `If-Match` or `If-None-Match` no longer holds: [`DavWriteMode`] does not allow
+    /// the write now, or the stored entity tag is another one. The response is 412 (RFC 9110
+    /// §13.1.1, §13.1.2).
+    #[error("a precondition of the write no longer holds")]
+    PreconditionFailed,
+    /// The backend failed or refused for another reason.
     #[error(transparent)]
     Backend(#[from] DavBackendError),
 }
@@ -238,17 +243,16 @@ pub trait DavIfStateResolver: Send + Sync {
 /// Whether a complete write may create its target, replace it, or both (RFC 9110 §9.3.4,
 /// §13.1.1, §13.1.2).
 ///
-/// The backend decides it atomically when it opens the write, because the target can appear or
-/// disappear after the conditional headers were evaluated.
+/// The target can appear or disappear after the conditional headers were evaluated, so the backend
+/// decides it atomically with the write, in `open_write` or in `finish`. A write that the mode does
+/// not allow fails with [`DavWriteError::PreconditionFailed`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DavWriteMode {
     /// A PUT without `If-Match` or `If-None-Match: *`: create the target, or replace it.
     CreateOrReplace,
-    /// `If-None-Match: *`: create the target, and fail with
-    /// [`DavBackendErrorKind::AlreadyExists`] if it exists.
+    /// `If-None-Match: *`: create the target, and fail if it exists.
     CreateOnly,
-    /// `If-Match`, with `*` or entity tags: replace the existing target, and fail with
-    /// [`DavBackendErrorKind::NotFound`] if it is gone.
+    /// `If-Match`, with `*` or entity tags: replace the existing target, and fail if it is gone.
     ReplaceOnly,
 }
 
