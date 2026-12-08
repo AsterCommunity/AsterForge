@@ -653,11 +653,15 @@ where
         "forge migrations assembled"
     );
     let floor = options.upgrade_floor().map(floor::known::<M>).transpose()?;
-    let run = run_locked::<M>(db, plan, options, product, floor);
-    let tables = if db.get_database_backend() == DatabaseBackend::Sqlite {
-        sqlite_step::with_foreign_keys_off(db, run).await?
+    let foreign_keys_off = if db.get_database_backend() == DatabaseBackend::Sqlite {
+        Some(sqlite_step::ForeignKeysOff::begin(db).await?)
     } else {
-        run.await?
+        None
+    };
+    let result = run_locked::<M>(db, plan, options, product, floor).await;
+    let tables = match foreign_keys_off {
+        Some(off) => off.restore(db, result).await?,
+        None => result?,
     };
     // After the commit, on the pool the stores use: the proof is for the pool that was checked.
     // `verify` logs the result in its `schema_verify` span.

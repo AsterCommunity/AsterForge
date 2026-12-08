@@ -8,8 +8,6 @@
 //! connection's own setting on every path. The pragma is per connection: the writer pool must
 //! hold exactly one, or the migration could run on a connection that still enforces them.
 
-use std::future::Future;
-
 use aster_forge_db::{DriverError, DriverStage, ExecuteSql as _};
 use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement,
@@ -37,37 +35,47 @@ pub struct ForeignKeyViolations {
     pub violations: Vec<ForeignKeyViolation>,
 }
 
-/// Runs `run` with foreign keys off on `db`'s one connection, restoring them afterwards.
-///
-/// Refuses, before touching the connection, a pool that may hold more than one connection.
-pub(super) async fn with_foreign_keys_off<T>(
-    db: &DatabaseConnection,
-    run: impl Future<Output = Result<T, ForgeMigrationsError>>,
-) -> Result<T, ForgeMigrationsError> {
-    let max_connections = max_connections(db);
-    if max_connections != Some(1) {
-        return Err(ForgeMigrationsError::SqliteWriterPool { max_connections });
-    }
-    let enabled = foreign_keys_enabled(db).await?;
-    if let Err(error) = set_foreign_keys(db, false).await {
-        // The run fails with the configuration error; restoring is best effort.
-        restore_after_failure(db, enabled).await;
-        return Err(error);
-    }
-    let result = run.await;
-    match (result, set_foreign_keys(db, enabled).await) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
-        (Err(error), Err(restore)) => {
-            log_restore_failure(&restore);
-            Err(error)
-        }
-    }
+/// Foreign keys turned off on `db`'s one connection for the run, with the setting to restore.
+/// [`Self::restore`] ends it; the run sits between the two, so no future wraps another.
+#[must_use = "restore the foreign-key setting after the run"]
+pub(super) struct ForeignKeysOff {
+    enabled: bool,
 }
 
-async fn restore_after_failure(db: &DatabaseConnection, enabled: bool) {
-    if let Err(restore) = set_foreign_keys(db, enabled).await {
-        log_restore_failure(&restore);
+impl ForeignKeysOff {
+    /// Turns foreign keys off on `db`, after refusing, before touching the connection, a pool
+    /// that may hold more than one connection.
+    pub(super) async fn begin(db: &DatabaseConnection) -> Result<Self, ForgeMigrationsError> {
+        let max_connections = max_connections(db);
+        if max_connections != Some(1) {
+            return Err(ForgeMigrationsError::SqliteWriterPool { max_connections });
+        }
+        let enabled = foreign_keys_enabled(db).await?;
+        if let Err(error) = set_foreign_keys(db, false).await {
+            // The run fails with the configuration error; restoring is best effort.
+            if let Err(restore) = set_foreign_keys(db, enabled).await {
+                log_restore_failure(&restore);
+            }
+            return Err(error);
+        }
+        Ok(Self { enabled })
+    }
+
+    /// Restores the setting whatever `result` is; the run's own error wins over a failed
+    /// restore, which is logged.
+    pub(super) async fn restore<T>(
+        self,
+        db: &DatabaseConnection,
+        result: Result<T, ForgeMigrationsError>,
+    ) -> Result<T, ForgeMigrationsError> {
+        match (result, set_foreign_keys(db, self.enabled).await) {
+            (Ok(value), Ok(())) => Ok(value),
+            (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
+            (Err(error), Err(restore)) => {
+                log_restore_failure(&restore);
+                Err(error)
+            }
+        }
     }
 }
 
