@@ -12,8 +12,10 @@ use super::name::ColumnName;
 mod error;
 #[cfg(test)]
 mod tests;
+mod text_columns;
 
 pub use error::LegacyImportError;
+use text_columns::TextColumns;
 
 /// How the rows of one legacy table map into its `aster_forge_*` table.
 ///
@@ -229,19 +231,30 @@ impl LegacyImport {
         let db = manager.get_connection();
         let backend = manager.get_database_backend();
         let columns = self.mapped_columns(db, backend).await?;
+        let text = TextColumns::of(db, backend, self.target).await?;
         self.check_duplicate_keys(db, backend).await?;
-        self.check_conflicts(db, backend, &columns).await?;
+        self.check_conflicts(db, backend, &text, &columns).await?;
 
         let transaction = db.begin().await?;
         let total = self
-            .count(&transaction, backend, &self.source_rows(backend, false))
+            .count(
+                &transaction,
+                backend,
+                &self.source_rows(backend, &text, false),
+            )
             .await?;
         let already_present = self
-            .count(&transaction, backend, &self.source_rows(backend, true))
+            .count(
+                &transaction,
+                backend,
+                &self.source_rows(backend, &text, true),
+            )
             .await?;
         let expected = total - already_present;
-        let computed = self.compute_values(&transaction, backend).await?;
-        let inserted = self.copy_missing(&transaction, backend, &columns).await?;
+        let computed = self.compute_values(&transaction, backend, &text).await?;
+        let inserted = self
+            .copy_missing(&transaction, backend, &text, &columns)
+            .await?;
         if inserted != expected {
             transaction.rollback().await?;
             return Err(LegacyImportError::CountMismatch {
@@ -261,7 +274,11 @@ impl LegacyImport {
         }
         let missing = total
             - self
-                .count(&transaction, backend, &self.source_rows(backend, true))
+                .count(
+                    &transaction,
+                    backend,
+                    &self.source_rows(backend, &text, true),
+                )
                 .await?;
         if missing != 0 {
             transaction.rollback().await?;
@@ -495,15 +512,16 @@ impl LegacyImport {
         &self,
         db: &C,
         backend: DatabaseBackend,
+        text: &TextColumns,
         columns: &[&'static str],
     ) -> Result<(), LegacyImportError> {
         let same_content = columns
             .iter()
-            .map(|column| equal(backend, column, true))
+            .map(|column| equal(backend, text, column, true))
             .chain(
                 self.derived
                     .iter()
-                    .filter_map(|derived| self.derived_match(backend, derived.column, true)),
+                    .filter_map(|derived| self.derived_match(backend, text, derived.column, true)),
             )
             .collect::<Vec<_>>()
             .join(" AND ");
@@ -514,20 +532,20 @@ impl LegacyImport {
                 let same_unique = unique
                     .iter()
                     .map(|column| {
-                        self.derived_match(backend, column, false)
-                            .unwrap_or_else(|| equal(backend, column, false))
+                        self.derived_match(backend, text, column, false)
+                            .unwrap_or_else(|| equal(backend, text, column, false))
                     })
                     .collect::<Vec<_>>()
                     .join(" AND ");
                 (
                     unique.iter().map(|column| (*column).to_owned()).collect(),
-                    format!("{same_unique} AND NOT ({})", self.key_match(backend)),
+                    format!("{same_unique} AND NOT ({})", self.key_match(backend, text)),
                 )
             })
             .collect();
         checks.push((
             self.key.iter().map(|column| (*column).to_owned()).collect(),
-            format!("{} AND NOT ({same_content})", self.key_match(backend)),
+            format!("{} AND NOT ({same_content})", self.key_match(backend, text)),
         ));
         for (key, collides) in checks {
             let rows = self
@@ -559,6 +577,7 @@ impl LegacyImport {
         &self,
         db: &C,
         backend: DatabaseBackend,
+        text: &TextColumns,
         columns: &[&'static str],
     ) -> Result<u64, DbErr> {
         let mut target_columns: Vec<String> = columns
@@ -588,7 +607,7 @@ impl LegacyImport {
                 column_list = target_columns.join(", "),
                 source_values = source_values.join(", "),
                 source = quote(backend, &self.legacy_table),
-                key_match = self.key_match(backend),
+                key_match = self.key_match(backend, text),
             ),
         )
         .await?
@@ -635,12 +654,14 @@ impl LegacyImport {
     fn derived_match(
         &self,
         backend: DatabaseBackend,
+        text: &TextColumns,
         column: &str,
         null_safe: bool,
     ) -> Option<String> {
         let value = self.derived_in_sql(backend, column)?;
         Some(equal_to(
             backend,
+            text.contains(column),
             &format!("t.{}", quote(backend, column)),
             &derived_value(backend, value),
             null_safe,
@@ -653,6 +674,7 @@ impl LegacyImport {
         &self,
         db: &C,
         backend: DatabaseBackend,
+        text: &TextColumns,
     ) -> Result<Vec<ComputedRow>, DbErr> {
         let computed: Vec<(&'static str, &'static [&'static str], ComputeBytes)> = self
             .derived
@@ -699,7 +721,7 @@ impl LegacyImport {
              ORDER BY {key_value} LIMIT {COMPUTE_BATCH_ROWS}",
             source = quote(backend, &self.legacy_table),
             target = quote(backend, self.target),
-            key_match = self.key_match(backend),
+            key_match = self.key_match(backend, text),
         );
         // In key order, a batch at a time: only the computed values stay in memory, never the
         // legacy rows (mail payloads can be large).
@@ -756,25 +778,30 @@ impl LegacyImport {
     /// `t.<key>` equals its source value for every primary key column: `s.<key>`, or the value
     /// derived from `s` for a derived key column (a [`DerivedValue::Column`] key compares with
     /// the legacy column it is copied from).
-    fn key_match(&self, backend: DatabaseBackend) -> String {
+    fn key_match(&self, backend: DatabaseBackend, text: &TextColumns) -> String {
         self.key
             .iter()
             .map(|column| {
-                self.derived_match(backend, column, false)
-                    .unwrap_or_else(|| equal(backend, column, false))
+                self.derived_match(backend, text, column, false)
+                    .unwrap_or_else(|| equal(backend, text, column, false))
             })
             .collect::<Vec<_>>()
             .join(" AND ")
     }
 
     /// `FROM <source> s`, optionally only the rows already in the target.
-    fn source_rows(&self, backend: DatabaseBackend, present_in_target: bool) -> String {
+    fn source_rows(
+        &self,
+        backend: DatabaseBackend,
+        text: &TextColumns,
+        present_in_target: bool,
+    ) -> String {
         let rows = format!("FROM {} s", quote(backend, &self.legacy_table));
         if present_in_target {
             format!(
                 "{rows} WHERE EXISTS (SELECT 1 FROM {} t WHERE {})",
                 quote(backend, self.target),
-                self.key_match(backend)
+                self.key_match(backend, text)
             )
         } else {
             rows
@@ -897,20 +924,38 @@ async fn table_columns<C: ConnectionTrait>(
 }
 
 /// `t.<column>` equals `s.<column>`, optionally treating two `NULL`s as equal.
-fn equal(backend: DatabaseBackend, column: &str, null_safe: bool) -> String {
+fn equal(backend: DatabaseBackend, text: &TextColumns, column: &str, null_safe: bool) -> String {
+    let text = text.contains(column);
     let column = quote(backend, column);
     equal_to(
         backend,
+        text,
         &format!("t.{column}"),
         &format!("s.{column}"),
         null_safe,
     )
 }
 
-/// `left` equals `right`, optionally treating two `NULL`s as equal. On `MySQL` both sides are
-/// compared as bytes: the Forge key columns are binary-collated while legacy tables use the server
-/// default, and comparing two columns of different collations is an error there.
-fn equal_to(backend: DatabaseBackend, left: &str, right: &str, null_safe: bool) -> String {
+/// `left` (a target column) equals `right`, optionally treating two `NULL`s as equal. The Forge
+/// key columns are byte-collated while legacy tables use the server default, and comparing two
+/// columns of different collations is an error on `MySQL` and `PostgreSQL`: on `MySQL` both sides
+/// are compared as bytes; on `PostgreSQL` a `text` target column (`TextColumns`) compares under
+/// an explicit `COLLATE "C"` on the right side (#503), which keeps the target's index usable and,
+/// for its deterministic collations, the same equality.
+fn equal_to(
+    backend: DatabaseBackend,
+    text: bool,
+    left: &str,
+    right: &str,
+    null_safe: bool,
+) -> String {
+    let collated;
+    let right = if backend == DatabaseBackend::Postgres && text {
+        collated = format!("({right}) COLLATE \"C\"");
+        collated.as_str()
+    } else {
+        right
+    };
     match (backend, null_safe) {
         (DatabaseBackend::MySql, true) => {
             format!("CAST({left} AS BINARY) <=> CAST({right} AS BINARY)")
