@@ -46,10 +46,7 @@ const PINNED: &[(&str, &str)] = &[
 ];
 
 fn hex(key: NameKey) -> String {
-    key.as_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    aster_forge_crypto::bytes_to_hex(key.as_bytes())
 }
 
 #[test]
