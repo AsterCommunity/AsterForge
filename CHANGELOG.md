@@ -1450,43 +1450,67 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
-- **`aster_forge_external_auth`: OIDC token exchanges keep the HTTP status, and
-  `ProviderFailure::class()` says who has to act (breaking, #462)** — the `oauth2` crate drops the
-  status of a failed token reply, so an OIDC or Microsoft provider's outage could reach the user as
-  refused credentials. Every driver now reads replies with the same code:
-  - A token reply with a status other than 2xx is `ProviderProblem::Status { status, error_code }`
-    for OIDC, Google and Microsoft too (was `Refused` or `InvalidResponse`), and its `reply()` has
-    the `WWW-Authenticate` text. An error document sent with a 2xx status (GitHub's
-    `bad_verification_code`) is `Refused` (was `InvalidResponse`).
-  - New `ProviderFailureClass`: `Unavailable` (the request did not complete, `server_error`,
-    `temporarily_unavailable`, or HTTP 408, 429 or 5xx without a known code that says otherwise),
-    `Refused` (the provider refused the grant, whatever the status, or the returned identity
-    failed a check) and `Invalid` (the provider's reply or the configuration is wrong; every other
-    discovery failure).
-  - New `OAuth2ErrorCode::InsufficientScope` (from the body or `WWW-Authenticate`) and
-    `OAuth2ErrorCode::Configuration`, a provider's own code for a wrong setting:
-    `redirect_uri_mismatch`, GitHub's `incorrect_client_credentials`, and Google's
-    `invalid_request` when the provider has no client secret. All are `Invalid`.
-  - QQ: numeric error codes, which QQ sends, are read (the reply was `InvalidResponse`) and
-    classified by QQ Connect's table of return codes. A code the table does not tie to the user's
-    grant or to an outage is `Configuration`.
-  - The `OAuth2`, GitHub and QQ drivers read at most 1 MiB of a reply, as the OIDC driver does. A
-    body that is cut short is `Request`, and `raw()` of a failed request no longer has the URL.
-  - `aster_forge_crypto` is a dependency only with `oauth2` or `store`, and
-    `aster_forge_validation` only with `oauth2` or `oidc`.
-  - **Migration (products): take the Forge bump and this migration in one change.**
-    AsterYggdrasil compiles without it, and its status codes change silently (an OIDC 429 with an
-    HTML body becomes 401, a 5xx with `invalid_grant` becomes 503). AsterDrive's exhaustive match
-    on `OAuth2ErrorCode` in `refuses_request` stops compiling; delete it instead of adding arms.
-    - Replace the match on `failure.problem()` with one on `failure.class()`, and delete
-      AsterDrive's `refuses_request` (`src/errors/forge.rs`) and AsterYggdrasil's
-      `provider_failure_error` (`src/errors.rs`).
-    - In a sign-in, `Unavailable` and `Invalid` are both 503 and only `Refused` is 401. Give
-      `Invalid` its own error code, text and log level: retrying does not fix a wrong client
-      secret, an administrator has to act.
-    - When an administrator tests a provider, `Invalid` is a validation error (400) and
-      `Unavailable` is 503. Both products use one `From` for sign-in and test, so one of the two
-      maps `Invalid` itself.
+- **`aster_forge_webdav`: one backend contract change for GET, PROPFIND and collection COPY/MOVE
+  (breaking for backend implementers, #447, #448, #450)**
+  - **GET and HEAD send validators and bytes of one version (#447).** The path used to be resolved
+    once for the headers and again for each opened stream. A write in between could produce a 200
+    or 206 with the old `ETag` and the new bytes, or a multi-range response whose parts came from
+    different versions. `DavRepresentation` (`DavMetaData` plus `open(range)`) replaces
+    `DavDownloadSource`. A download plan owns the representation it was made from, takes the
+    `Content-Type` from it and opens its bytes. `DavDownloadOpenError::RepresentationGone` is new.
+  - **A PROPFIND can read its locks with one query (#450).** `member_locks(locks, collection)`
+    replaces `discover_many`, and `DavLock::covers(path)` selects each member's locks.
+    `DavFileSystem::get_props_many` is removed: it was keyed by path, so a backend had to resolve
+    every child of a listing again.
+  - **Collection COPY and MOVE can be one commit (#448).** `DavMutationPort::transfer_tree` is
+    called before any per-node step. `Declined` (nothing written) continues node by node with the
+    same responses as before; an error is final. `DavMutationRequest` and
+    `DavMutationCommand` have a new field, `overwrite`: with `Overwrite: F`, a destination that
+    appears during the request is a 412 and its members are not deleted (RFC 4918 §9.8.4).
+  - **COPY and MOVE refuse a destination that contains the source (RFC 4918 §9.8.4, §9.9.3).**
+    `MOVE /a/x` to `/a/` with `Overwrite: T` deleted `/a/` first, and the source with it. It is now
+    403 in `plan_copy_move_request` and in `execute_recursive_mutation`, before anything is written.
+  - **A collection that is no longer empty is not removed.** `DavMutationStepKind::DeleteCollection`
+    fails with 409 if another request added a member meanwhile, and the ancestors stay (§9.6.1).
+  - **Locks check the lock creator (RFC 4918 §6.4).** A lock used to be satisfied by its token
+    alone. Now the authenticated principal must also have created it. `DavLock::creator` replaces
+    `principal`; a lock without one was not created by a `WebDAV` principal, and no `WebDAV`
+    request can use, refresh or remove it. `unlock` and `refresh_lock` are new. UNLOCK by anyone
+    but the creator is 403, unless `DavLockSystem::may_remove_lock` allows it. Anonymous requests
+    get no locks.
+  - **Shared locks of other principals (RFC 4918 §6.2).** They no longer block a request whose own
+    shared lock protects the same resources, also from another lock root. A depth-0 shared lock no
+    longer gets a request past a depth-infinity one. `DavMutationCredentials::blocking_lock`
+    decides, before execution and in the writing transaction. Forge drops expired locks from
+    every list it reads.
+  - A refused LOCK can name the conflicting lock: `lock_acquire_conflict_response` (423 with
+    `DAV:no-conflicting-lock`, §7.4). A 423 no longer asks for a token the request submitted.
+  - **A lock token counts as submitted wherever it appears in `If` (RFC 4918 §7.5.2, §10.4.1).** A
+    token tagged with a member of the locked collection used to be refused. The header must still
+    evaluate to true. `resolve_mutation_credentials` checks that and returns the
+    `DavMutationCredentials` every lock check now takes. A refresh with two different tokens in
+    `If` is 400 (§9.10.2).
+  - `DavFileSystem` loses `remove_dir`, `remove_file`, `rename`, `copy`, `have_props`, `get_props`
+    and `patch_props`, and `DavLockSystem` loses `delete`. The protocol layer never called them.
+
+  | Product code | Change |
+  |---|---|
+  | `impl DavDownloadSource` | Resolve the path once into a type that implements `DavRepresentation`; `open(None)` was `open_full`, `open(Some(range))` was `open_range` |
+  | `plan_download_response*(.., length, content_type, etag, modified)`, then `open_download(source, &path, body)` | `plan_download_response*(.., representation)`, whose `content_type()` is sent, then `plan.download.open()`; `plan.download.body()` shows the selected read |
+  | Matching on `DavDownloadOpenError` | On `RepresentationGone`, resolve and plan again once, then answer 500. Return `NotFound` from `open` only when that version's bytes no longer exist |
+  | `get_props_many(&paths, ..)`, `get_props`, `have_props` | Query by the resource ids the directory page already holds |
+  | `discover_many(&paths)` per page | `member_locks(locks, &collection)` once per request, then `lock.covers(&child)` |
+  | `impl DavMutationPort` | Add `transfer_tree`; `Ok(DavTreeTransferOutcome::Declined)` keeps today's per-node behavior. Before that, rename in place if a MOVE's destination resolves to the source itself, return 403 if the destination contains the source or is the source of a COPY, and 412 if `overwrite` is unset and the destination exists. Check `command.overwrite` in transfer steps. `DeleteCollection` removes only an empty collection, decided under the lock that creating a member takes |
+  | `DavMutationStepError::locked(path, lock_root)` | Pass `blocking.token_submitted` as the third argument |
+  | `DavMutationRequest { .. }` | Set `overwrite` from the request head |
+  | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, deep, &credentials)`; the same for `enforce_parent_unlocked` |
+  | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, deep, &facts, now)` in the writing transaction, once for each target and parent with that target's locks; its documentation lists them |
+  | `DavMutationCredentials::{default, merge}`, `DavWriteOptions::default` | One value for the whole request; `without_tokens(principal)` when there is no request |
+  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
+  | `impl DavLockSystem` | Add `now`; fill `creator`; store `request.creator()` with a new lock; check expiry in the `lock` and `refresh` transactions; refuse a new lock that overlaps one without a creator; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
+  | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
+  | `DavFileSystem::{remove_dir, remove_file, rename, copy, patch_props}`, `DavLockSystem::delete` | Remove the implementations; use `DavMutationPort` and the product's PROPPATCH transaction |
+
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
   (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,
   `SchemaPreflight::new(db, clock)`, `run_product_migrations::<M>(db, forge, options, clock)` and
@@ -1570,6 +1594,43 @@ cutover: stop old instances before the new one migrates. (#139)
     entry points; a product reads its time after its own lock (the account row in an
     `AuthTxn`).
 
+- **`aster_forge_external_auth`: OIDC token exchanges keep the HTTP status, and
+  `ProviderFailure::class()` says who has to act (breaking, #462)** — the `oauth2` crate drops the
+  status of a failed token reply, so an OIDC or Microsoft provider's outage could reach the user as
+  refused credentials. Every driver now reads replies with the same code:
+  - A token reply with a status other than 2xx is `ProviderProblem::Status { status, error_code }`
+    for OIDC, Google and Microsoft too (was `Refused` or `InvalidResponse`), and its `reply()` has
+    the `WWW-Authenticate` text. An error document sent with a 2xx status (GitHub's
+    `bad_verification_code`) is `Refused` (was `InvalidResponse`).
+  - New `ProviderFailureClass`: `Unavailable` (the request did not complete, `server_error`,
+    `temporarily_unavailable`, or HTTP 408, 429 or 5xx without a known code that says otherwise),
+    `Refused` (the provider refused the grant, whatever the status, or the returned identity
+    failed a check) and `Invalid` (the provider's reply or the configuration is wrong; every other
+    discovery failure).
+  - New `OAuth2ErrorCode::InsufficientScope` (from the body or `WWW-Authenticate`) and
+    `OAuth2ErrorCode::Configuration`, a provider's own code for a wrong setting:
+    `redirect_uri_mismatch`, GitHub's `incorrect_client_credentials`, and Google's
+    `invalid_request` when the provider has no client secret. All are `Invalid`.
+  - QQ: numeric error codes, which QQ sends, are read (the reply was `InvalidResponse`) and
+    classified by QQ Connect's table of return codes. A code the table does not tie to the user's
+    grant or to an outage is `Configuration`.
+  - The `OAuth2`, GitHub and QQ drivers read at most 1 MiB of a reply, as the OIDC driver does. A
+    body that is cut short is `Request`, and `raw()` of a failed request no longer has the URL.
+  - `aster_forge_crypto` is a dependency only with `oauth2` or `store`, and
+    `aster_forge_validation` only with `oauth2` or `oidc`.
+  - **Migration (products): take the Forge bump and this migration in one change.**
+    AsterYggdrasil compiles without it, and its status codes change silently (an OIDC 429 with an
+    HTML body becomes 401, a 5xx with `invalid_grant` becomes 503). AsterDrive's exhaustive match
+    on `OAuth2ErrorCode` in `refuses_request` stops compiling; delete it instead of adding arms.
+    - Replace the match on `failure.problem()` with one on `failure.class()`, and delete
+      AsterDrive's `refuses_request` (`src/errors/forge.rs`) and AsterYggdrasil's
+      `provider_failure_error` (`src/errors.rs`).
+    - In a sign-in, `Unavailable` and `Invalid` are both 503 and only `Refused` is 401. Give
+      `Invalid` its own error code, text and log level: retrying does not fix a wrong client
+      secret, an administrator has to act.
+    - When an administrator tests a provider, `Invalid` is a validation error (400) and
+      `Unavailable` is 503. Both products use one `From` for sign-in and test, so one of the two
+      maps `Invalid` itself.
 - **Hashing and MAC only through `aster_forge_crypto` (breaking for `aster_forge_crypto` only,
   RFC 0001 amendment, #440)** — `new_sha256()`, `sha256_digest_to_hex()` and `hmac_sha256_hex()`
   are removed, with no alias: `new_sha256()` returned `sha2::Sha256`, so a caller needed a hash

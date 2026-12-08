@@ -168,6 +168,15 @@ impl DavPath {
         &self.canonical
     }
 
+    /// Returns the names from the mount root to this resource; none for the mount root itself.
+    ///
+    /// A collection's trailing slash adds no segment, so `/a` and `/a/` give the same result.
+    pub fn segments(&self) -> impl Iterator<Item = &str> {
+        self.canonical
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+    }
+
     /// Returns whether the path denotes a collection alias.
     #[must_use]
     pub fn is_collection(&self) -> bool {
