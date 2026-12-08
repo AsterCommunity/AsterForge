@@ -1450,6 +1450,35 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav`: one backend contract change for GET, PROPFIND and collection COPY/MOVE
+  (breaking for backend implementers, #447, #448, #450)**
+  - **GET and HEAD send validators and bytes of one version (#447).** The path used to be resolved
+    once for the headers and again for each opened stream. A write in between could produce a 200
+    or 206 with the old `ETag` and the new bytes, or a multi-range response whose parts came from
+    different versions. `DavRepresentation` (`DavMetaData` plus `open(range)`) replaces
+    `DavDownloadSource`, and `open_download(&representation, body)` takes no path.
+    `DavDownloadOpenError::RepresentationGone` is new.
+  - **PROPFIND reads locks once per request (#450).** `DavLockSystem::discover_members(collection)`
+    replaces `discover_many`, and `DavLock::covers(path)` selects each member's locks.
+    `DavFileSystem::get_props_many` is removed: it was keyed by path, so a backend had to resolve
+    every child of a listing again.
+  - **Collection COPY and MOVE can be one commit (#448).** `DavMutationPort::transfer_tree` is
+    called before any per-node step. `Declined` (nothing written) continues node by node with the
+    same 207 as before; an error is final. `DavMutationRequest` has a new field, `overwrite`.
+  - `DavFileSystem` loses `remove_dir`, `remove_file`, `rename`, `copy`, `have_props` and
+    `get_props`, which the protocol layer never called.
+
+  | Product code | Change |
+  |---|---|
+  | `impl DavDownloadSource` | Resolve the path once into a type that implements `DavRepresentation`; `open(None)` was `open_full`, `open(Some(range))` was `open_range` |
+  | `open_download(source, &path, body)` | `open_download(&representation, body)`, with the representation the plan was made from |
+  | Matching on `DavDownloadOpenError` | On `RepresentationGone`, resolve and plan again once, then answer 500. Return `NotFound` from `open` only when that version's bytes no longer exist |
+  | `get_props_many(&paths, ..)`, `get_props`, `have_props` | Query by the resource ids the directory page already holds |
+  | `discover_many(&paths)` per page | `discover_members(&collection)` once per request, then `lock.covers(&child)` |
+  | `impl DavMutationPort` | Add `transfer_tree`. Returning `Ok(DavTreeTransferOutcome::Declined)` keeps today's behavior |
+  | `DavMutationRequest { .. }` | Set `overwrite` from the request head |
+  | `DavFileSystem::{remove_dir, remove_file, rename, copy}` | Remove the implementations; use `DavMutationPort` |
+
 - **One way to validate a configuration: `ValidateConfig` derives `validate()` (breaking,
   #102)** — `#[derive(aster_forge_config::ValidateConfig)]` now implements
   `ValidatableConfig::validate` itself: every field's `validate()` in declaration order, then

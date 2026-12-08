@@ -280,31 +280,31 @@ let prepared = aster_forge_webdav::axum::prepare_request_body(
 
 读取、顺序写和随机写是三组独立能力：
 
-- `DavDownloadSource` 提供下载 metadata、`open_full` 和 `open_range`。每次打开返回 `DavOpenedDownload`，同时携带 stream 与精确 `expected_length`。
+- `DavRepresentation` 是一个已选定的版本：实现 `DavMetaData`，并用 `open(range)` 打开这个版本的全部内容或一段 range。`open` 不接收路径，所以响应的 ETag、`Content-Range` 和实际字节总是来自同一版本（RFC 9110 §8.8.1、§15.3.7），multipart 的每一段也是如此。每次打开返回 `DavOpenedDownload`，同时携带 stream 与精确 `expected_length`。
 - `DavWriteSystem` 打开 `DavWriteHandle`。普通 writer 只接收顺序 `Bytes` chunk，并通过 `finish` 提交或通过 `abort` 清理；它不包含 read、seek 或虚假的随机写能力。
 - `DavRandomWriteSystem` 是 partial-write adapter 才实现的独立 port。`DavRandomWriteHandle::write_at` 显式接收 offset，不把远端对象存储伪装成本地 seekable file。
 
 这三组新 port 使用 associated metadata/handle 和 `impl Future` 静态分发。Forge 不要求为 open、每个写入 chunk、finish 或 abort 分配 boxed future/handle；产品只有在自身需要运行时异构 backend 时才在自己的 adapter 边界做 type erasure。下载 body 最终保留一次现有 stream type erasure，用于把异构 storage stream 放入 transport-neutral response。
 
-GET/HEAD handler 先用 metadata 调用 `plan_download_response`，再把选出的 `DavDownloadBody` 交给 `open_download`。Forge 会选择 full/range open，并核对 backend 声明的长度与协议 plan；HEAD、304、412 和 416 的 empty body 不会打开 storage stream。
+GET/HEAD handler 先把请求路径解析一次，得到 representation，用它的 metadata 调用 `plan_download_response`，再把选出的 `DavDownloadBody` 和同一个 representation 交给 `open_download`。Forge 会选择 full/range open，并核对 backend 声明的长度与协议 plan；HEAD、304、412 和 416 的 empty body 不会打开 storage stream。
 
 ```rust
 let plan = aster_forge_webdav::plan_download_response(
     &headers,
     false,
-    metadata.len(),
+    representation.len(),
     content_type,
-    metadata.etag().as_deref(),
-    metadata.modified()?,
+    representation.etag().as_deref(),
+    representation.modified()?,
 )?;
 
-let opened = aster_forge_webdav::open_download(
-    &downloads,
-    &path,
-    plan.body,
-)
-.await?;
+let opened = aster_forge_webdav::open_download(&representation, plan.body).await?;
 ```
+
+选定的版本可能在打开之前被清理。`open` 此时返回 `NotFound`，`open_download` 返回
+`DavDownloadOpenError::RepresentationGone`。资源通常还有新版本，所以不能回 404；请求没有带条件时也不能回
+412（RFC 4918 §12.1）。handler 应重新解析并重新规划一次，让 `If-Match`、`If-Range` 和 `Range` 按当前版本求值；
+第二次仍然失败说明存储有问题，返回 500。其他存储错误不要映射成 `NotFound`。
 
 普通 `plan_download_response` 保持 single-range 高效路径；需要 multipart 时，产品必须显式传入
 `DavMultiRangePolicy`：
@@ -320,10 +320,10 @@ let limits = aster_forge_webdav::DavMultiRangeLimits::new(
 let plan = aster_forge_webdav::plan_download_response_with_multi_range(
     &headers,
     false,
-    metadata.len(),
+    representation.len(),
     content_type,
-    metadata.etag().as_deref(),
-    metadata.modified()?,
+    representation.etag().as_deref(),
+    representation.modified()?,
     aster_forge_webdav::DavMultiRangePolicy::new(
         limits,
         80, // coalesce gaps no larger than the multipart overhead budget
@@ -340,7 +340,7 @@ range 永远走普通 `206`，多个 raw range 才允许生成 `multipart/bytera
 丢弃，全部不可满足时返回 `416`；重叠、相邻和不超过显式阈值的间隔按请求顺序合并。
 
 所有 hard limits 在 backend 打开前生效。multipart `open_download` 会先为每个最终 segment
-调用一次 `DavDownloadSource::open_range`，核对每个 stream 的精确长度，再返回一个增量 framing
+调用一次 `DavRepresentation::open`，核对每个 stream 的精确长度，再返回一个增量 framing
 stream；它不会把 representation 拼成完整 `Vec<u8>`。short read、过读或中途 backend error
 会直接结束响应流，不补零，也不会伪造 closing boundary。空 chunk 不会在同一次 poll 内反复
 轮询 backend：stream 唤醒自身并返回 `Pending`，避免持续空 chunk 时空转。客户端取消时，尚未消费的 backend
@@ -385,9 +385,10 @@ Forge 负责：
 - `DavXmlElement` 只承担 DAV 持久化子树与 response composition；通用解析、安全限制、namespace 和 reader/writer 由 `aster_forge_xml` 承担。
 - DAV error、multistatus/propstat、dead property、supportedlock/lockdiscovery 和 DeltaV nested
   response grammar。
-- 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源机械层，`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavDownloadSource` 负责 full/range stream，`DavWriteSystem` 负责顺序提交，`DavRandomWriteSystem` 只负责显式随机写，`DavLockSystem` 负责锁持久化与冲突查询。
-- `DavLockSystem` 的 discovery、batch discovery 和 conflict lookup 都返回 typed backend failure；产品 adapter 不得把查询失败降级成空锁集合，Forge 会让 `If`、mutation guard 和 `lockdiscovery` fail closed。
-- 批量 dead-property 读取只向 backend 传递 `DavPath`；产品 adapter 自行解析数据库身份并执行批量查询。
+- 产品中立 backend contracts：`DavFileSystem` / `DavMetaData` 负责单资源 metadata、MKCOL、quota 和 PROPPATCH，`DavDirectoryEnumerator` 负责 bounded page/cursor 枚举，`DavRepresentation` 负责同一版本的 metadata 与 full/range stream，`DavWriteSystem` 负责顺序提交，`DavRandomWriteSystem` 只负责显式随机写，`DavLockSystem` 负责锁持久化与冲突查询。
+- `DavLockSystem` 的 `discover`、`discover_members` 和 conflict lookup 都返回 typed backend failure；产品 adapter 不得把查询失败降级成空锁集合，Forge 会让 `If`、mutation guard 和 `lockdiscovery` fail closed。
+- `Depth: 1` PROPFIND 的锁每个请求只读一次：`discover_members(collection)` 返回覆盖该集合或其直接成员的全部可见锁，`DavLock::covers` 再为每个成员选出适用的锁（RFC 4918 §6.1、§7.4）。
+- Forge 没有读取 dead property 的 port。产品在目录分页时已经拿到资源 id，应按 id 每页批量查询一次，不要再逐个解析路径。
 - Actix transport 与 transport-neutral `http` 类型的显式转换。Actix 仍使用 `http 0.2` 而 Forge 公共模型使用 `http 1.x`，URI/header 跨版本转换保持显式边界。
 - Actix adapter 在 handler 边界完成 header conversion、协议/后端错误响应和 HTTP ETag/`If` guard
   映射；`capability_snapshot`、method gate、lock guard、conditional planner 和 parent-collection
@@ -533,6 +534,19 @@ queued work、failure、depth 和 completed mutation 计数。取消只在仍有
 （`/to/` 对应 `/to`，RFC 4918 §9.8.4）。目录 entry、工作队列和 failure `Vec`
 都有显式上限；精确上限可执行，上限加一会产生 typed stop，不会继续无界增长。
 
+涉及 collection 的 COPY/MOVE 会先调用一次 `DavMutationPort::transfer_tree`，让 backend 用一个 commit
+完成整棵树；它不受遍历上限约束。返回值决定后续行为：
+
+- `Committed { replaced }`：全部完成，`replaced` 决定 204 或 201。
+- `Declined`：什么都没有写，executor 改为逐节点执行，并照常生成 207。
+- `Err`：最终失败，之后不会执行任何步骤。commit 结果未知时必须返回 `Err`，不能返回 `Declined`，否则操作可能被执行两次。
+
+backend 必须在第一次写入这棵树之前决定是否 `Declined`。缺少 lock token、destination 之下存在锁根（RFC 4918
+§7.6）、COPY 会覆盖已有 collection（RFC 3253 §1.7）、树对单个事务过大，或者 backend 不支持整树操作时，都应
+返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误。移动整棵树时，其中文件的
+`Last-Modified` 也要更新，因为同一 URL 的值不能倒退（RFC 4918 §8.8）。`Depth: 0` COPY、DELETE 和不涉及
+collection 的文件操作不调用 `transfer_tree`。
+
 产品实现 `DavMutationPort`，但不向 Forge 暴露 ORM transaction 类型。每个 `execute` 调用就是
 一个权威 commit boundary：产品在同一个 writer transaction 内重新锁定并读取受影响实体，重新
 验证当前锁/token 条件，完成资源 mutation，销毁 DELETE/MOVE source 上 rooted locks，保留或重绑
@@ -542,12 +556,21 @@ cache notification 在 commit 后发布，不参与协议成功判定。
 
 ```rust
 use aster_forge_webdav::{
-    DavMutationCommand, DavMutationPort, DavMutationStepError,
+    DavMutationCommand, DavMutationPort, DavMutationStepError, DavTreeTransfer,
+    DavTreeTransferOutcome,
 };
 
 struct ProductMutationPort;
 
 impl DavMutationPort for ProductMutationPort {
+    async fn transfer_tree(
+        &self,
+        _transfer: DavTreeTransfer<'_>,
+    ) -> Result<DavTreeTransferOutcome, DavMutationStepError> {
+        // This backend has no tree operation.
+        Ok(DavTreeTransferOutcome::Declined)
+    }
+
     async fn execute(
         &self,
         command: DavMutationCommand,
