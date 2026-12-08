@@ -108,6 +108,10 @@ impl MetricsBasicAuth {
     /// A disabled `config` makes the middleware a passthrough that still marks responses
     /// `no-store`, so products can mount it unconditionally. The configuration itself is
     /// validated by the product's `ObservabilityConfig` validation, not here.
+    ///
+    /// # Panics
+    ///
+    /// Never: a [`MetricsRealm`] is printable ASCII without quotes, which a header value accepts.
     #[must_use]
     #[expect(
         clippy::expect_used,

@@ -36,21 +36,10 @@ impl MetricsRealm {
         reason = "an invalid literal must fail const evaluation; realms are always literals"
     )]
     pub const fn new(realm: &'static str) -> Self {
-        let bytes = realm.as_bytes();
-        if bytes.is_empty() {
-            panic!("a metrics realm must not be empty");
+        match validate(realm.as_bytes()) {
+            Ok(()) => Self(realm),
+            Err(rule) => panic!("{rule}"),
         }
-        let mut index = 0;
-        while index < bytes.len() {
-            let byte = bytes[index];
-            if !matches!(byte, b' '..=b'~') || byte == b'"' || byte == b'\\' {
-                panic!(
-                    "a metrics realm must be printable ASCII without double quotes or backslashes"
-                );
-            }
-            index += 1;
-        }
-        Self(realm)
     }
 
     /// The realm.
@@ -58,4 +47,22 @@ impl MetricsRealm {
     pub const fn as_str(self) -> &'static str {
         self.0
     }
+}
+
+/// The rule `realm` breaks, if any.
+const fn validate(realm: &[u8]) -> Result<(), &'static str> {
+    if realm.is_empty() {
+        return Err("a metrics realm must not be empty");
+    }
+    let mut index = 0;
+    while index < realm.len() {
+        let byte = realm[index];
+        if !matches!(byte, b' '..=b'~') || byte == b'"' || byte == b'\\' {
+            return Err(
+                "a metrics realm must be printable ASCII without double quotes or backslashes",
+            );
+        }
+        index += 1;
+    }
+    Ok(())
 }
