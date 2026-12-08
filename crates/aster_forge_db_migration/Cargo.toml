@@ -51,6 +51,13 @@ features = ["test-support"]
 tests = ["product_schema"]
 checks = ["test"]
 
+# Sets that require another domain, and the foreign keys between their tables, on SQLite.
+[[package.metadata.aster-forge.test]]
+name = "requirements"
+features = ["test-support"]
+tests = ["requirements"]
+checks = ["test"]
+
 [[package.metadata.aster-forge.test]]
 name = "migrate-until"
 features = ["test-support"]
@@ -78,6 +85,7 @@ tests = [
     "migrate_until",
     "product_schema",
     "product_history",
+    "requirements",
 ]
 checks = ["test"]
 
@@ -199,6 +207,11 @@ tokio = { workspace = true, features = ["sync"] }
 toml_edit.workspace = true
 # Unique database names for the container tests.
 uuid.workspace = true
+
+[[test]]
+name = "requirements"
+path = "tests/requirements.rs"
+required-features = ["test-support", "sqlite"]
 
 [[test]]
 name = "product_schema"

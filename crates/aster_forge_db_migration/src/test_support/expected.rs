@@ -8,8 +8,11 @@ use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::sea_query::ColumnSpec;
 use sea_orm_migration::sea_orm::{DatabaseBackend, EntityTrait, Schema};
 
+use crate::ForgeForeignKey;
+
 /// One table as its entity describes it, plus what the entity cannot express and its migration
-/// entries create: named indexes, and byte-wise key columns.
+/// entries create: named indexes, byte-wise key columns, and foreign keys to tables whose entity
+/// another crate keeps private.
 ///
 /// ```ignore
 /// EntityTable::of::<entity::Entity>()
@@ -27,6 +30,7 @@ pub struct EntityTable {
     create: fn(DatabaseBackend) -> TableCreateStatement,
     pub(super) indexes: Vec<DeclaredIndex>,
     binary_keys: BTreeSet<&'static str>,
+    foreign_keys: Vec<ForgeForeignKey>,
 }
 
 /// A named index a migration creates.
@@ -44,6 +48,7 @@ impl EntityTable {
             create: create_from_entity::<E>,
             indexes: Vec::new(),
             binary_keys: BTreeSet::new(),
+            foreign_keys: Vec::new(),
         }
     }
 
@@ -62,6 +67,13 @@ impl EntityTable {
     /// The entity's column must be a `varchar` (`String(StringLen::N(_))`).
     pub fn binary_key(mut self, column: &'static str) -> Self {
         self.binary_keys.insert(column);
+        self
+    }
+
+    /// Declares that the migration creates the foreign key `key`. The parent table must exist when
+    /// the expected table is created: declare it first, or pass its domain's set as `forge`.
+    pub fn foreign_key(mut self, key: ForgeForeignKey) -> Self {
+        self.foreign_keys.push(key);
         self
     }
 
@@ -119,7 +131,17 @@ impl EntityTable {
                 );
             }
         }
-        rebuild(&entity, |column| self.declared(column, backend))
+        let mut statement = rebuild(&entity, |column| self.declared(column, backend));
+        for key in &self.foreign_keys {
+            assert!(
+                columns.iter().any(|column| column == key.column()),
+                "{table}: foreign key {} names {}, which is no entity column",
+                key.name(),
+                key.column()
+            );
+            statement.foreign_key(&mut key.statement(table));
+        }
+        statement
     }
 
     /// `column` with the declarations applied: its unique constraint replaced by the declared

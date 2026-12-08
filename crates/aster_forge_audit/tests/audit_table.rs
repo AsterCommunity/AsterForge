@@ -418,6 +418,7 @@ async fn schema_snapshot(backend: Backend) {
     aster_forge_db_migration::test_support::assert_schema_snapshot(
         &current_db,
         &released_db,
+        aster_forge_db_migration::ForgeMigrations::new(),
         [migrations()],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
