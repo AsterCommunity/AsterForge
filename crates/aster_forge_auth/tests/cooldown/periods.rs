@@ -36,7 +36,8 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(aster_forge_db::schema::TableSpec::table)
             .collect::<Vec<_>>(),
-        [TOKEN_TABLE, TABLE]
+        [TOKEN_TABLE, TABLE, aster_forge_auth::ACCOUNTS_TABLE],
+        "the account table, which cooldown tests lock accounts in, comes along"
     );
     assert_eq!(<CooldownStore as ForgeStore>::DOMAIN, DOMAIN);
     let store = CooldownStore::connect_with(&ready, key()).expect("store");

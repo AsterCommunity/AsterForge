@@ -16,7 +16,8 @@
 //!   the [`Cooldown`](crate::stage::Cooldown) or [`Token`](crate::stage::Token) stage of the
 //!   lock order, in a transaction of an [`AuthConnection`](crate::AuthConnection), so the
 //!   product's own writes and the token's commit or roll back together. An account subject is built only from a
-//!   transaction that holds the account ([`VerificationSubject::account_of`]).
+//!   transaction that holds the account ([`VerificationSubject::account_of`]), which only the account
+//!   store's locks give (feature `accounts`, which `verification` implies).
 //! - Deleting an account deletes both its tokens and its cooldowns in the deleting transaction
 //!   ([`CooldownStore::delete_account_in`], then [`VerificationTokenStore::delete_account_in`]):
 //!   a later account with the same id would inherit what is left.
@@ -34,6 +35,7 @@
 //! #     CooldownStoreError, CooldownSubject, IssueId, Lifetime, LinkSecret, TokenTtl,
 //! #     VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTokenStore,
 //! # };
+//! # use aster_forge_auth::accounts::{AccountLock, AccountStore, AccountStoreError};
 //! # use aster_forge_auth::{AccountId, AuthConnection};
 //! # use aster_forge_db::transaction::with_transaction;
 //! # use aster_forge_crypto::MasterKey;
@@ -48,7 +50,11 @@
 //!     Database(DbError),
 //!     Tokens(VerificationStoreError),
 //!     Cooldowns(CooldownStoreError),
+//!     Accounts(AccountStoreError),
 //!     Rejected,
+//! }
+//! impl From<AccountStoreError> for AppError {
+//!     fn from(error: AccountStoreError) -> Self { Self::Accounts(error) }
 //! }
 //! impl From<DbError> for AppError {
 //!     fn from(error: DbError) -> Self { Self::Database(error) }
@@ -65,11 +71,10 @@
 //!     }
 //! }
 //! impl std::error::Error for AppError {}
-//! # async fn lock_account_row(_: &impl ConnectionTrait, _: AccountId) -> Result<(), AppError> { Ok(()) }
 //! # async fn set_password(_: &impl ConnectionTrait, _: AccountId, _: &str) -> Result<(), AppError> { Ok(()) }
 //! # async fn send_reset_mail(_: &str, _: &IssueId) {}
 //! # async fn example(
-//! #     db: DatabaseConnection, ready: ForgeReady, master_key: MasterKey,
+//! #     db: DatabaseConnection, ready: ForgeReady, accounts: AccountStore, master_key: MasterKey,
 //! #     reset_cooldown: CooldownPeriod, account: AccountId, email: NormalizedEmail,
 //! #     link: &str, new_password_hash: &str,
 //! # ) -> Result<(), Box<dyn std::error::Error>> {
@@ -85,20 +90,21 @@
 //! // Request: lock the account, start the address's cooldown, then issue (superseding an
 //! // earlier link). While the address cools down nothing is issued or sent.
 //! let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<_, AppError> {
-//!     lock_account_row(&auth.transaction(), account).await?;
-//!     let account = auth.account_locked(account);
-//!     let subject = VerificationSubject::account_of(&account)?;
-//!     let cooling = account.advance::<Cooldown>();
+//!     let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
+//!         return Ok(None);
+//!     };
+//!     let subject = VerificationSubject::account_of(held.auth())?;
+//!     let cooling = held.advance::<Cooldown>();
 //!     let address = [CooldownSubject::Address(&email)];
 //!     let decision = cooldowns
-//!         .try_start_in(&cooling, &RESET, &address, reset_cooldown)
+//!         .try_start_in(cooling.auth(), &RESET, &address, reset_cooldown)
 //!         .await?;
 //!     if let CooldownDecision::CoolingDown { .. } = decision {
 //!         return Ok(None);
 //!     }
 //!     let token = cooling.advance::<Token>();
 //!     let lifetime = Lifetime::new(TokenTtl::secs::<3600>());
-//!     Ok(Some(tokens.issue_link_in(&token, &RESET, &subject, None, lifetime).await?))
+//!     Ok(Some(tokens.issue_link_in(token.auth(), &RESET, &subject, None, lifetime).await?))
 //! })
 //! .await?;
 //! if let Some(issued) = issued {
@@ -112,12 +118,14 @@
 //! // Consume the link and change the password in one transaction: a failed change rolls the
 //! // consumption back, so the user can retry.
 //! with_transaction(&AuthConnection::new(&db), async |auth| -> Result<(), AppError> {
-//!     lock_account_row(&auth.transaction(), account).await?;
-//!     let token = auth.account_locked(account).advance::<Token>();
-//!     let Some(_record) = tokens.consume_link_in(&token, found).await? else {
+//!     let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
+//!         return Err(AppError::Rejected); // deleted meanwhile
+//!     };
+//!     let token = held.advance::<Token>();
+//!     let Some(_record) = tokens.consume_link_in(token.auth(), found).await? else {
 //!         return Err(AppError::Rejected); // used, superseded or expired meanwhile: one answer
 //!     };
-//!     set_password(&token.transaction(), account, new_password_hash).await?;
+//!     set_password(&token.auth().transaction(), account, new_password_hash).await?;
 //!     Ok(())
 //! })
 //! .await?;

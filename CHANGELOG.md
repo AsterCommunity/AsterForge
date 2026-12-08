@@ -25,7 +25,10 @@ own migrations. Its entries (see the crate docs for the table shapes):
   `com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes`
   (`aster_forge_auth::mfa::migrations()`, features `mfa` and `migrations` of
   `aster_forge_auth`) — `aster_forge_auth_totp_factors`,
-  `aster_forge_auth_recovery_codes`. Only products that use MFA extend them.
+  `aster_forge_auth_recovery_codes`. Only products that use MFA extend them. Their
+  `account_id` references the account table (`ON DELETE RESTRICT`), so the set requires
+  `com.astercosm.forge.auth.accounts`: extend `accounts::migrations()` too, and import accounts
+  before factors (#230).
 - `com.astercosm.forge.auth.accounts/m20261208_000001_accounts`
   (`aster_forge_auth::accounts::migrations()`, features `accounts` and `migrations` of
   `aster_forge_auth`) — `aster_forge_auth_accounts`, with unique byte-wise `public_id`,
@@ -46,7 +49,10 @@ own migrations. Its entries (see the crate docs for the table shapes):
   `…/m20261203_000002_external_auth_login_flows` and
   `…/m20261203_000003_external_auth_pending_flows`
   (`aster_forge_external_auth::migrations()`, feature `migrations`) — the external identity,
-  login flow and pending flow tables (#148).
+  login flow and pending flow tables (#148). The identities' `account_id` references the
+  account table (`ON DELETE RESTRICT`), so the set requires `com.astercosm.forge.auth.accounts`:
+  extend `aster_forge_auth::accounts::migrations()` too, and import accounts before identities
+  (#230).
 
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
@@ -68,7 +74,7 @@ cutover: stop old instances before the new one migrates. (#139)
     was taken, and is one per transaction: a refusal consumes the witness). Each takes an `AuthTxn<'_, Open, NoAccount>`, makes
     its lock the first statement, and returns `Held`: the lock-order witness together with the
     row it locked and the clock read after the lock.
-  - Writes: `bump_session_version(&mut Held)` at any later stage ("sign out everywhere"; an
+  - Writes: `bump_session_version(&mut held)` (a `Held` or an `AdminHeld`) at any later stage ("sign out everywhere"; an
     exhausted version is `SessionVersionExhausted`), and `rehash(&LoginAccount, &PasswordHash)`,
     one statement that replaces the hash only while it is the one the login read.
   - Reads: `find_in`, `find_public_in` (a token's `sub`), `find_login_in` (the
@@ -85,7 +91,19 @@ cutover: stop old instances before the new one migrates. (#139)
     `GeneratedKeyTaken`).
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
     sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
-    administrative locks, lists and counts follow in later #230 changes.
+    lists and counts follow in later #230 changes.
+  - Administration: `lock_for_admin(auth, &Actor, target, Recency)` locks the acting account and
+    the target in ascending id order (once when they are the same) and judges the actor's session
+    under its lock first, recency on the clock read after both locks (`Actor::Offline` has no
+    sign-in): `AdminLock::{Held(AdminHeld), SignInAgain, NotFound}`, `Actor::{Session(&SessionProof),
+    Offline}`. `AdminHeld<'t, S>` moves through the stages like `Held` and gives the target, the
+    actor's id and the witness, which names the target. `bump_session_version` takes either
+    (`HoldsAccount`, sealed), so an administrator ends another account's sessions through it.
+  - Purge: `lock_deleted(auth, id)` locks a deleted account only (`DeletedLock::{Held(DeletedHeld),
+    NotDeleted}`); `DeletedHeld` (only the store makes one) gives the `DeletedAccount`: id, public
+    id, the kept username, creation and deletion times.
+  - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
+    root with feature `store`, for domains whose tables reference accounts.
 - **Migration sets can require another domain (#230, RFC 0001 amendment)** —
   `ForgeMigrationSet::requires(domain)` runs that domain's entries first and allows foreign keys
   to its tables. A required domain that is not extended
@@ -1502,6 +1520,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
+  their writes for an account take a witness only the account store's locks give.
+- **Only `AccountStore` locks an account into an auth transaction (breaking, #230)** —
+  `AuthTxn::account_locked` is no longer public: the witness's `stage::Account` is entered only
+  through `accounts::AccountStore`'s locks, so the account it names is always the row Forge locked.
+  - **Migration (products):** replace the product's own account lock and `account_locked(id)` with
+    `accounts.lock(auth, id)` (or `lock_session`, `lock_first_factor`, `lock_for_admin`), and use
+    the returned `Held`: `held.advance::<Stage>()` and `held.auth()` where a store takes the
+    witness. This needs the account table (feature `accounts`), which products adopt with their
+    account migration.
 - **`UsernamePolicy::new` refuses `~` and more than 64 characters (breaking, #230)** — every
   `Username` fits the 64-character `username` column of `aster_forge_auth_accounts`
   (`MAX_USERNAME_LEN`), and `~` is kept for the names of deleted accounts. Both are compile errors

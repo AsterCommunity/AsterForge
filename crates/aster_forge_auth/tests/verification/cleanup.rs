@@ -14,7 +14,7 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
     let bob = issue_link(&db, &store, BOB, &RESET, None).await;
 
     let revoked = as_account!(&db, ALICE, |subject, token| store
-        .revoke_in(&token, &RESET, &subject))
+        .revoke_in(token, &RESET, &subject))
     .expect("revoke");
     assert!(revoked, "a live token was revoked");
     assert!(
@@ -25,7 +25,7 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
             .is_none()
     );
     let again = as_account!(&db, ALICE, |subject, token| store
-        .revoke_in(&token, &RESET, &subject))
+        .revoke_in(token, &RESET, &subject))
     .expect("revoke");
     assert!(!again, "nothing left to revoke");
     assert!(
@@ -34,13 +34,12 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
             .is_some()
     );
     let spent = as_account!(&db, BOB, |subject, token| store
-        .revoke_in(&token, &RESET, &subject))
+        .revoke_in(token, &RESET, &subject))
     .expect("revoke");
     assert!(!spent, "a consumed token is not live");
 
-    let removed = as_account!(&db, ALICE, |_subject, token| store
-        .delete_account_in(&token))
-    .expect("delete account");
+    let removed = as_account!(&db, ALICE, |_subject, token| store.delete_account_in(token))
+        .expect("delete account");
     assert_eq!(removed, 2, "the email change link and the code");
     assert_eq!(
         row_count(&db).await,
@@ -50,9 +49,8 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
     issue_link(&db, &store, BOB, &RESET, None).await;
     // Account 70's encoded subject starts with Alice's ("account:7").
     issue_link(&db, &store, AccountId::new(70), &RESET, None).await;
-    let removed = as_account!(&db, ALICE, |_subject, token| store
-        .delete_account_in(&token))
-    .expect("delete account");
+    let removed = as_account!(&db, ALICE, |_subject, token| store.delete_account_in(token))
+        .expect("delete account");
     assert_eq!(removed, 0);
     assert_eq!(row_count(&db).await, 2, "the other accounts' tokens stay");
     db.close().await.expect("close");

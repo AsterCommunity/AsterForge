@@ -534,7 +534,7 @@ pub async fn create_in(&self, txn: &impl InTransaction, request: Request) -> Res
   `AuthTxn::transaction()` 按值借出的就是它，所以 `AuthConnection` 的事务里也能调用其他领域的 `_in` 方法，
   让审计行或待发邮件和 auth 写入一起提交。它是 `Copy`（#404）：拷贝借出的是同一个事务、同样的生命周期 `'t`，
   所以先 `let txn = auth.transaction();`，经 `&txn` 拿到的锁见证借用的是这个局部拷贝，而不是 `AuthTxn`，
-  `account_locked` / `advance` 按值推进阶段后见证仍然可用。
+  `AccountStore` 的锁 / `advance` 按值推进阶段后见证仍然可用。
 - `ConnectionTrait` 的实现是能力本身，不是转发 API：SeaORM 的查询都接受 `&impl ConnectionTrait`。每个方法
   原样返回内部事务的 future，不再装箱一层。
 - 读快照（`with_read_snapshot`）也是 `DatabaseTransaction`，类型上同样满足 `InTransaction`；在里面写入会失败

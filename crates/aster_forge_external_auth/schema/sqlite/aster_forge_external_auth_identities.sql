@@ -19,4 +19,5 @@ table def "last_login_at" "timestamp_with_timezone_text"
 table def "provider_id" "integer" NOT NULL
 table def "subject" "varchar" ( 255 ) NOT NULL
 table def "updated_at" "timestamp_with_timezone_text" NOT NULL
+table def FOREIGN KEY ( "account_id" ) REFERENCES "aster_forge_auth_accounts" ( "id" ) ON DELETE RESTRICT
 table options 

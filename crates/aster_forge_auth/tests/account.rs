@@ -1,38 +1,67 @@
 //! `AuthConnection` on `SQLite`: the witness's transaction commits on `Ok` and rolls back on
-//! `Err` (the error returned unchanged), stages carry the locked account, and the lent
-//! transaction runs the product's statements. The compile-time proofs are the `AuthTxn`
+//! `Err` (the error returned unchanged), stages carry the account `AccountStore` locked, and the
+//! lent transaction runs the product's statements. The compile-time proofs are the `AuthTxn`
 //! doctests.
+
+mod account_support;
 
 use std::sync::Mutex;
 
+use account_support::{hold, seed_accounts};
+use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::stage::{Flow, Mfa, Token};
 use aster_forge_auth::{AccountId, AuthConnection, AuthTxn};
 use aster_forge_db::DbError;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::retry::RetryConfig;
+use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::transaction::{
     Attempt, InTransaction, TransactionEffects, TransactionOutcome, with_effects,
     with_effects_retry, with_transaction, with_transaction_retry,
 };
+use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use sea_orm::{ConnectOptions, ConnectionTrait as _, Database, DatabaseConnection, Statement};
+use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 const ALICE: AccountId = AccountId::new(7);
 
-async fn database() -> DatabaseConnection {
+/// A product without migrations of its own.
+struct NoProduct;
+
+impl MigratorTrait for NoProduct {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        Vec::new()
+    }
+}
+
+/// An in-memory database with the account table, the account [`ALICE`] and a product table of
+/// notes, and the account store.
+async fn database() -> (DatabaseConnection, AccountStore) {
     // One connection, so every statement sees one in-memory database.
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.max_connections(1);
     let db = Database::connect(options).await.expect("sqlite");
-    db.execute_sql("CREATE TABLE accounts (id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations()),
+        &MigrationLockOptions::new("aster-forge-auth-witness-test"),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("accounts");
+    seed_accounts(&db, &[ALICE]).await;
+    db.execute_sql("CREATE TABLE notes (id INTEGER PRIMARY KEY, note TEXT NOT NULL)")
         .await
         .expect("table");
-    db
+    (db, AccountStore::connect(&ready).expect("account store"))
 }
 
 async fn notes(db: &DatabaseConnection) -> Vec<String> {
     db.query_all_raw(Statement::from_string(
         db.get_database_backend(),
-        "SELECT note FROM accounts ORDER BY id",
+        "SELECT note FROM notes ORDER BY id",
     ))
     .await
     .expect("select")
@@ -52,22 +81,23 @@ enum ProductError {
 
 #[tokio::test]
 async fn ok_commits_what_the_callback_wrote() {
-    let db = database().await;
+    let (db, accounts) = database().await;
     let value = with_transaction(&AuthConnection::new(&db), async |auth| {
         auth.transaction()
-            .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'open')")
+            .execute_sql("INSERT INTO notes (id, note) VALUES (7, 'open')")
             .await
             .map_err(DbError::from)?;
-        let account = auth.account_locked(ALICE);
-        assert_eq!(account.account(), ALICE);
+        let account = hold(&accounts, auth, ALICE).await;
+        assert_eq!(account.auth().account(), ALICE);
         let flow = account.advance::<Flow>();
-        flow.transaction()
-            .execute_sql("UPDATE accounts SET note = 'flow' WHERE id = 7")
+        flow.auth()
+            .transaction()
+            .execute_sql("UPDATE notes SET note = 'flow' WHERE id = 7")
             .await
             .map_err(DbError::from)?;
         let token = flow.advance::<Mfa>().advance::<Token>();
         assert_eq!(
-            token.account(),
+            token.auth().account(),
             ALICE,
             "every stage carries the locked account"
         );
@@ -81,13 +111,13 @@ async fn ok_commits_what_the_callback_wrote() {
 
 #[tokio::test]
 async fn err_rolls_back_and_is_returned_unchanged() {
-    let db = database().await;
+    let (db, accounts) = database().await;
     let error = with_transaction(&AuthConnection::new(&db), async |auth| {
         auth.transaction()
-            .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'rolled back')")
+            .execute_sql("INSERT INTO notes (id, note) VALUES (7, 'rolled back')")
             .await
             .map_err(DbError::from)?;
-        let _mfa = auth.account_locked(ALICE).advance::<Mfa>();
+        let _mfa = hold(&accounts, auth, ALICE).await.advance::<Mfa>();
         Err::<(), _>(ProductError::Refused)
     })
     .await
@@ -101,7 +131,7 @@ async fn err_rolls_back_and_is_returned_unchanged() {
     // The connection is free again: a later call commits normally.
     with_transaction(&AuthConnection::new(&db), async |auth| {
         auth.transaction()
-            .execute_sql("INSERT INTO accounts (id, note) VALUES (8, 'next')")
+            .execute_sql("INSERT INTO notes (id, note) VALUES (8, 'next')")
             .await
             .map_err(DbError::from)?;
         Ok::<_, ProductError>(())
@@ -115,13 +145,13 @@ async fn err_rolls_back_and_is_returned_unchanged() {
 /// and the statement before it is not kept.
 #[tokio::test]
 async fn a_failed_statement_rolls_back_the_whole_callback() {
-    let db = database().await;
+    let (db, _accounts) = database().await;
     let error = with_transaction(&AuthConnection::new(&db), async |auth| {
         let db = auth.transaction();
-        db.execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'first')")
+        db.execute_sql("INSERT INTO notes (id, note) VALUES (7, 'first')")
             .await
             .map_err(DbError::from)?;
-        db.execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'duplicate')")
+        db.execute_sql("INSERT INTO notes (id, note) VALUES (7, 'duplicate')")
             .await
             .map_err(DbError::from)?;
         Ok::<_, ProductError>(())
@@ -151,7 +181,7 @@ impl TransactionEffects for Recorded<'_> {
 /// transaction, so the effects see the outcome of the auth writes.
 #[tokio::test]
 async fn auth_writes_and_commit_effects_share_one_transaction() {
-    let db = database().await;
+    let (db, accounts) = database().await;
     let finished = Mutex::new(Vec::new());
     for refuse in [true, false] {
         let effects = Recorded {
@@ -160,12 +190,12 @@ async fn auth_writes_and_commit_effects_share_one_transaction() {
         };
         let result = with_effects(&AuthConnection::new(&db), effects, async |auth, effects| {
             auth.transaction()
-                .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'token')")
+                .execute_sql("INSERT INTO notes (id, note) VALUES (7, 'token')")
                 .await
                 .map_err(DbError::from)?;
             effects.notes.push("invalidate");
-            let token = auth.account_locked(ALICE).advance::<Token>();
-            assert_eq!(token.account(), ALICE);
+            let token = hold(&accounts, auth, ALICE).await.advance::<Token>();
+            assert_eq!(token.auth().account(), ALICE);
             if refuse {
                 return Err(ProductError::Refused);
             }
@@ -197,7 +227,7 @@ struct ProductHooks;
 impl Hooks for ProductHooks {
     async fn after_lock<S: Send + Sync>(&self, auth: &AuthTxn<'_, S>) -> Result<(), ProductError> {
         auth.transaction()
-            .execute_sql("UPDATE accounts SET note = 'hook' WHERE id = 7")
+            .execute_sql("UPDATE notes SET note = 'hook' WHERE id = 7")
             .await
             .map_err(DbError::from)?;
         Ok(())
@@ -208,11 +238,12 @@ impl Hooks for ProductHooks {
 /// stage takes it.
 #[tokio::test]
 async fn every_retry_attempt_opens_a_new_witness() {
-    let db = database().await;
+    let (db, accounts) = database().await;
     let finished = Mutex::new(Vec::new());
     let config = RetryConfig::deadlock();
     let retryable = |error: &ProductError| matches!(error, ProductError::Refused);
     let hooks = &ProductHooks;
+    let accounts = &accounts;
     let mut attempts = 0;
     with_effects_retry(
         &AuthConnection::new(&db),
@@ -226,11 +257,11 @@ async fn every_retry_attempt_opens_a_new_witness() {
             let first = attempts == 1;
             Box::pin(async move {
                 auth.transaction()
-                    .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'effects')")
+                    .execute_sql("INSERT INTO notes (id, note) VALUES (7, 'effects')")
                     .await
                     .map_err(DbError::from)?;
-                let token = auth.account_locked(ALICE).advance::<Token>();
-                hooks.after_lock(&token).await?;
+                let token = hold(accounts, auth, ALICE).await.advance::<Token>();
+                hooks.after_lock(token.auth()).await?;
                 if first {
                     return Err(ProductError::Refused);
                 }
@@ -258,7 +289,7 @@ impl TransactionEffects for Counted {
 /// Auth transactions that borrow captured state run in spawned tasks and `Send` handlers.
 #[tokio::test]
 async fn auth_transactions_are_send() {
-    let db = database().await;
+    let (db, _accounts) = database().await;
     let spawned = db.clone();
     tokio::spawn(async move {
         let label = String::from("spawned");
@@ -282,7 +313,11 @@ async fn auth_transactions_are_send() {
 /// A kernel step in a background worker: both retry runners, with the hooks borrowed and generic.
 #[tokio::test]
 async fn retried_auth_transactions_borrow_their_hooks_and_are_send() {
-    async fn step<H: Hooks + Sync>(db: &DatabaseConnection, hooks: &H) -> Result<(), ProductError> {
+    async fn step<H: Hooks + Sync>(
+        db: &DatabaseConnection,
+        accounts: &AccountStore,
+        hooks: &H,
+    ) -> Result<(), ProductError> {
         let source = AuthConnection::new(db);
         let config = RetryConfig::deadlock();
         let label = &String::from("step");
@@ -304,16 +339,17 @@ async fn retried_auth_transactions_borrow_their_hooks_and_are_send() {
              }| {
                 Box::pin(async move {
                     effects.0 += 1;
-                    hooks.after_lock(&auth.account_locked(ALICE)).await
+                    let held = hold(accounts, auth, ALICE).await;
+                    hooks.after_lock(held.auth()).await
                 })
             },
             |_| false,
         )
         .await
     }
-    let db = database().await;
+    let (db, accounts) = database().await;
     let spawned = db.clone();
-    tokio::spawn(async move { step(&spawned, &ProductHooks).await })
+    tokio::spawn(async move { step(&spawned, &accounts, &ProductHooks).await })
         .await
         .expect("join")
         .expect("committed");
@@ -322,7 +358,7 @@ async fn retried_auth_transactions_borrow_their_hooks_and_are_send() {
 
 async fn insert(txn: &impl InTransaction, id: i64, note: &str) -> Result<(), ProductError> {
     txn.execute_sql(&format!(
-        "INSERT INTO accounts (id, note) VALUES ({id}, '{note}')"
+        "INSERT INTO notes (id, note) VALUES ({id}, '{note}')"
     ))
     .await
     .map_err(DbError::from)?;

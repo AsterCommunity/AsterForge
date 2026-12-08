@@ -11,16 +11,21 @@
 //! - [`SecondFactorBudget`] is the attempt budget, one GCRA tier per account on the cache's
 //!   `GcraLimiter`: every check spends one attempt before any other work.
 //! - `migrations()` (with feature `migrations`) is the MFA domain's migration set. A product
-//!   that uses MFA extends it; one that does not extends nothing and gets no MFA table, and
-//!   connecting the store without it fails at startup naming the missing tables.
+//!   that uses MFA extends it, together with the accounts set its tables reference (it is refused
+//!   otherwise); one that does not extends nothing and gets no MFA table, and connecting the
+//!   store without it fails at startup naming the missing tables. Every MFA write takes the
+//!   account an `accounts::AccountStore` lock holds (feature `accounts`, which `mfa` implies).
 //!
 //! The product keeps the HTTP flows (enrolment, login challenge), their flow tokens, the UI,
 //! its audit events, and which accounts must use MFA.
 //!
 //! ```ignore
 //! // Startup.
-//! let forge = ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations());
+//! let forge = ForgeMigrations::new()
+//!     .extend(aster_forge_auth::accounts::migrations())
+//!     .extend(aster_forge_auth::mfa::migrations());
 //! let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
+//! let accounts = AccountStore::connect(&ready)?;
 //! let store = MfaStore::connect_with(&ready, MfaSecretKeys::new(master_key))?;
 //! // `source`: the process's one `Arc<dyn TimeSource>`, the one `Clock::new` wraps (#443).
 //! let limiter = GcraLimiter::new(cache, config.rate_limit.redis_eviction, source.clone()).await?;
@@ -33,16 +38,18 @@
 //!     GcraFallback::Local,
 //! );
 //!
-//! // Login, second step, in one auth transaction: the product locks the account row and its
-//! // login flow, then the MFA check runs.
+//! // Login, second step, in one auth transaction: the account is locked first, then the
+//! // product's login flow, then the MFA check runs.
 //! let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
-//!     lock_account_row(&auth.transaction(), account).await?; // the product's `SELECT … FOR UPDATE`
-//!     let flow = auth.account_locked(account).advance::<Flow>();
-//!     lock_login_flow(&flow.transaction(), &flow_token).await?; // the product's flow row
+//!     let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
+//!         return Ok(SecondFactorOutcome::Rejected);
+//!     };
+//!     let flow = held.advance::<Flow>();
+//!     lock_login_flow(&flow.auth().transaction(), &flow_token).await?; // the product's flow row
 //!     let mfa = flow.advance::<Mfa>();
-//!     let outcome = store.verify_totp_in(&mfa, &login_budget, &code).await?;
+//!     let outcome = store.verify_totp_in(mfa.auth(), &login_budget, &code).await?;
 //!     if outcome == SecondFactorOutcome::Accepted {
-//!         consume_login_flow(&mfa.transaction(), &flow_token).await?;
+//!         consume_login_flow(&mfa.auth().transaction(), &flow_token).await?;
 //!     }
 //!     Ok(outcome)
 //! })

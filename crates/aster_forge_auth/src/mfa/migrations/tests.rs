@@ -7,7 +7,9 @@ use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec};
 use aster_forge_db_migration::test_support::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
-use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_db_migration::{
+    ForgeForeignKey, ForgeMigrations, ForgeTableName, MigrationLockOptions, run_product_migrations,
+};
 use aster_forge_test::database::TestDatabase;
 use sea_orm_migration::prelude::*;
 
@@ -62,12 +64,24 @@ fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261203_000002_recovery_codes::ENTRY);
 }
 
+/// A key from `column` to the account table.
+const fn account_key(name: &'static str) -> ForgeForeignKey {
+    ForgeForeignKey::new(
+        name,
+        names::ACCOUNT_ID,
+        ForgeTableName::new(crate::ACCOUNTS_TABLE),
+        "id",
+    )
+}
+
 fn mfa_tables() -> [EntityTable; 2] {
     [
         EntityTable::of::<totp_factor::Entity>()
             .binary_key(names::SECRET_ENVELOPE)
-            .binary_key(names::PENDING_ENVELOPE),
+            .binary_key(names::PENDING_ENVELOPE)
+            .foreign_key(account_key(names::TOTP_ACCOUNT_KEY)),
         EntityTable::of::<recovery_code::Entity>()
+            .foreign_key(account_key(names::RECOVERY_ACCOUNT_KEY))
             .unique_index(
                 names::RECOVERY_ACCOUNT_HASH_INDEX,
                 &[names::ACCOUNT_ID, names::CODE_HASH],
@@ -89,7 +103,9 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
     let (migrated_db, expected_db) = (migrated.connect().await, expected.connect().await);
     run_product_migrations::<NoProduct>(
         &migrated_db,
-        ForgeMigrations::new().extend(migrations()),
+        ForgeMigrations::new()
+            .extend(crate::accounts::migrations())
+            .extend(migrations()),
         &MigrationLockOptions::new("aster-forge-auth-mfa-schema-test"),
         aster_forge_db::clock::Clock::new(std::sync::Arc::new(
             aster_forge_utils::time::SystemClock,
@@ -100,7 +116,7 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
     assert_schema_equals_entities(
         &migrated_db,
         &expected_db,
-        ForgeMigrations::new(),
+        ForgeMigrations::new().extend(crate::accounts::migrations()),
         mfa_tables(),
     )
     .await;

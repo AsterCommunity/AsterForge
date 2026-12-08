@@ -1,7 +1,7 @@
 //! Accounts in a Forge-owned table (feature `accounts`): who may sign in, with which address and
 //! password, and the first lock of every auth write.
 //!
-//! [`AccountStore`] owns `aster_forge_auth_accounts` (domain [`ACCOUNTS_DOMAIN`]). Products keep
+//! [`AccountStore`] owns `aster_forge_auth_accounts` (domain [`ACCOUNTS_DOMAIN`](crate::ACCOUNTS_DOMAIN)). Products keep
 //! everything else about a user (role, quota, display name) in a profile table of their own whose
 //! key references the account's `id`.
 //!
@@ -36,12 +36,6 @@
 //! insert_passkey(&held.auth().transaction(), held.account().id(), ..).await?;
 //! ```
 
-use aster_forge_db::schema::ReverseDns;
-
-/// The accounts domain: the name of its migration set and [`AccountStore`]'s
-/// `ForgeStore::DOMAIN`.
-pub const ACCOUNTS_DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.auth.accounts");
-
 mod error;
 mod held;
 #[cfg(feature = "migrations")]
@@ -52,10 +46,15 @@ mod rows;
 mod store;
 
 pub use error::AccountStoreError;
-pub use held::{AccountLock, Created, Held, SessionLock, SignInLock};
+pub use held::{
+    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
+    HoldsAccount, SessionLock, SignInLock,
+};
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
-pub use model::{Account, AccountStatus, EmailStanding, LoginAccount, NewAccount, NewStanding};
+pub use model::{
+    Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
+};
 pub use proof::{
     AccessReviewProof, FirstFactor, PasswordChangeProof, RECENT_SIGN_IN, Recency, SessionKind,
     SessionProof, SessionProofError,

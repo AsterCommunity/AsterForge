@@ -2,7 +2,7 @@
 //! new entry.
 
 use aster_forge_db_migration::ddl::{binary_key, timestamp};
-use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
+use aster_forge_db_migration::{CreateForgeTable, ForgeForeignKey, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
@@ -20,6 +20,16 @@ pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
         &[names::ACCOUNT_ID, names::CODE_HASH],
     )
     .unique()],
+)
+.foreign_keys(&[ACCOUNT_KEY]);
+
+/// The code belongs to an account (the unique index above leads with the column); an account row
+/// is never deleted, so the key never blocks.
+const ACCOUNT_KEY: ForgeForeignKey = ForgeForeignKey::new(
+    names::RECOVERY_ACCOUNT_KEY,
+    names::ACCOUNT_ID,
+    ForgeTableName::new(crate::ACCOUNTS_TABLE),
+    "id",
 );
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {

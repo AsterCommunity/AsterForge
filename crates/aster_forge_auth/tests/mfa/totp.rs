@@ -110,6 +110,15 @@ pub(super) async fn enrolment_expires_exactly_at_300_seconds(backend: Backend) {
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
+    seed_accounts(
+        &db,
+        &[
+            AccountId::new(399),
+            AccountId::new(400),
+            AccountId::new(401),
+        ],
+    )
+    .await;
     assert_eq!(TOTP_ENROLLMENT_TTL, Duration::from_mins(5));
     for (after, expected) in [
         (299, SecondFactorOutcome::Accepted),
@@ -248,8 +257,8 @@ pub(super) async fn secrets_are_bound_to_their_account_and_slot(backend: Backend
     .await
     .expect("copy alice's envelope to bob");
     clock.set(T0 + 2 * STEP);
-    let error = in_txn!(&db, BOB, |auth| store.verify_totp_in(
-        &auth,
+    let error = in_txn!(store, &db, BOB, |auth| store.verify_totp_in(
+        auth,
         &budget,
         &code_at(&secret, clock.now())
     ))
@@ -270,8 +279,8 @@ pub(super) async fn secrets_are_bound_to_their_account_and_slot(backend: Backend
     ))
     .await
     .expect("move the pending envelope");
-    let error = in_txn!(&db, ALICE, |auth| store.verify_totp_in(
-        &auth,
+    let error = in_txn!(store, &db, ALICE, |auth| store.verify_totp_in(
+        auth,
         &budget,
         &code_at(pending.secret_base32(), clock.now())
     ))
@@ -290,17 +299,21 @@ pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let ready = migrate_mfa(&db, clock.clone()).await.expect("migrate");
+    seed_accounts(&db, &ACCOUNTS).await;
+    let with_keys = |keys| Stores {
+        mfa: MfaStore::connect_with(&ready, keys).expect("store"),
+        accounts: AccountStore::connect(&ready).expect("account store"),
+    };
     let (old_key, new_key) = (MasterKey::generate(), MasterKey::generate());
-    let old = MfaStore::connect_with(&ready, MfaSecretKeys::new(old_key.clone())).expect("store");
+    let old = with_keys(MfaSecretKeys::new(old_key.clone()));
     let budget = ample().await;
     let secret = enrol(&db, &old, ALICE, &clock).await;
     let sealed_with_old = envelope_of(&db, ALICE).await;
 
-    let new_only =
-        MfaStore::connect_with(&ready, MfaSecretKeys::new(new_key.clone())).expect("store");
+    let new_only = with_keys(MfaSecretKeys::new(new_key.clone()));
     clock.set(T0 + 2 * STEP);
-    let error = in_txn!(&db, ALICE, |auth| new_only.verify_totp_in(
-        &auth,
+    let error = in_txn!(new_only, &db, ALICE, |auth| new_only.verify_totp_in(
+        auth,
         &budget,
         &code_at(&secret, clock.now())
     ))
@@ -310,9 +323,7 @@ pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
         "{error:?}"
     );
 
-    let rotating =
-        MfaStore::connect_with(&ready, MfaSecretKeys::new(new_key).with_previous(old_key))
-            .expect("store");
+    let rotating = with_keys(MfaSecretKeys::new(new_key).with_previous(old_key));
     assert_eq!(
         verify(
             &db,

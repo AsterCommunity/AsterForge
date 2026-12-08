@@ -3,7 +3,7 @@
 
 /// TOTP factor table.
 pub(crate) const TOTP_TABLE: &str = "aster_forge_auth_totp_factors";
-/// The product's account id (primary key).
+/// The account id (primary key; a key to the account table).
 pub(crate) const ACCOUNT_ID: &str = "account_id";
 /// The active secret, sealed.
 pub(crate) const SECRET_ENVELOPE: &str = "secret_envelope";
@@ -45,3 +45,7 @@ pub(crate) const RECOVERY_COLUMNS: &[&str] = &[ID, ACCOUNT_ID, CODE_HASH, USED_A
 /// One code hash per account, and the lookup of consumption.
 pub(crate) const RECOVERY_ACCOUNT_HASH_INDEX: &str =
     "idx_aster_forge_auth_recovery_codes_account_hash";
+/// The TOTP factor's key to the account table.
+pub(crate) const TOTP_ACCOUNT_KEY: &str = "fk_aster_forge_auth_totp_factors_account_id";
+/// The recovery codes' key to the account table.
+pub(crate) const RECOVERY_ACCOUNT_KEY: &str = "fk_aster_forge_auth_recovery_codes_account_id";

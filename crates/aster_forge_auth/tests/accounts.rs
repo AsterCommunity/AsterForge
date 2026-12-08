@@ -379,6 +379,10 @@ async fn contract(backend: Backend) {
     an_exhausted_session_version_is_refused(backend).await;
     the_rehash_compares_the_old_hash(backend).await;
     a_deleted_account_is_invisible_to_every_read(backend).await;
+    an_administrator_is_judged_and_the_target_held(backend).await;
+    a_purge_locks_deleted_accounts_only(backend).await;
+    an_administrator_ends_another_accounts_sessions(backend).await;
+    an_administrator_may_need_a_recent_sign_in(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -393,6 +397,10 @@ async fn postgres_accounts() {
     recency_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::Postgres).await;
     the_rehash_waits_for_a_password_change(Backend::Postgres).await;
+    administrators_lock_in_ascending_id_order(Backend::Postgres).await;
+    a_deletion_that_commits_while_the_purge_waits_is_held(Backend::Postgres).await;
+    an_administrator_whose_sessions_end_while_waiting_signs_in_again(Backend::Postgres).await;
+    the_administrator_reads_the_clock_after_both_locks(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -402,8 +410,14 @@ async fn mysql_accounts() {
     recency_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::MySql).await;
     the_rehash_waits_for_a_password_change(Backend::MySql).await;
+    administrators_lock_in_ascending_id_order(Backend::MySql).await;
+    a_deletion_that_commits_while_the_purge_waits_is_held(Backend::MySql).await;
+    an_administrator_whose_sessions_end_while_waiting_signs_in_again(Backend::MySql).await;
+    the_administrator_reads_the_clock_after_both_locks(Backend::MySql).await;
 }
 
+#[path = "accounts/admin.rs"]
+mod admin;
 #[path = "accounts/create.rs"]
 mod create;
 #[path = "accounts/locks.rs"]
@@ -415,6 +429,17 @@ mod schema;
 #[path = "accounts/writes.rs"]
 mod writes;
 
+#[cfg(feature = "database-container-tests")]
+use admin::{
+    a_deletion_that_commits_while_the_purge_waits_is_held,
+    administrators_lock_in_ascending_id_order,
+    an_administrator_whose_sessions_end_while_waiting_signs_in_again,
+    the_administrator_reads_the_clock_after_both_locks,
+};
+use admin::{
+    a_purge_locks_deleted_accounts_only, an_administrator_ends_another_accounts_sessions,
+    an_administrator_is_judged_and_the_target_held, an_administrator_may_need_a_recent_sign_in,
+};
 use create::{
     a_lagging_id_sequence_is_retried, a_new_account_is_returned_locked,
     a_refused_create_leaves_the_transaction_usable,

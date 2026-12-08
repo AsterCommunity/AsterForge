@@ -2,7 +2,7 @@
 //! as literals; a test pins them to these.
 
 /// Account table.
-pub(crate) const TABLE: &str = "aster_forge_auth_accounts";
+pub(crate) const TABLE: &str = crate::ACCOUNTS_TABLE;
 /// The internal id (primary key), the key product tables may reference (RFC 0001).
 pub(crate) const ID: &str = "id";
 /// The public id.

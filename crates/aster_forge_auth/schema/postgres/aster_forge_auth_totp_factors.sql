@@ -12,4 +12,5 @@ column pending_expires_at timestamp with time zone
 column secret_envelope character varying(512)
 column updated_at timestamp with time zone NOT NULL
 constraint aster_forge_auth_totp_factors_pkey PRIMARY KEY (account_id)
+constraint fk_aster_forge_auth_totp_factors_account_id FOREIGN KEY (account_id) REFERENCES aster_forge_auth_accounts(id) ON DELETE RESTRICT
 table r p 

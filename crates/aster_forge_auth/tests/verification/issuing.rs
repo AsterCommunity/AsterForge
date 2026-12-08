@@ -30,16 +30,17 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     let ready = migrate(&db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
         .expect("migrate");
-    assert_eq!(
-        ready
-            .tables()
-            .iter()
-            .map(aster_forge_db::schema::TableSpec::table)
-            .collect::<Vec<_>>(),
-        [TABLE, "aster_forge_auth_verification_cooldowns"]
-    );
+    let tables: Vec<_> = ready
+        .tables()
+        .iter()
+        .map(aster_forge_db::schema::TableSpec::table)
+        .collect();
+    for table in [TABLE, "aster_forge_auth_verification_cooldowns"] {
+        assert!(tables.contains(&table), "{table} in {tables:?}");
+    }
     assert_eq!(<VerificationTokenStore as ForgeStore>::DOMAIN, DOMAIN);
     let store = VerificationTokenStore::connect_with(&ready, key()).expect("store");
+    seed_accounts(&db, &[ALICE]).await;
     issue_link(&db, &store, ALICE, &RESET, None).await;
     let rerun = migrate(&db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
@@ -181,7 +182,7 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
     );
     // Found before the re-issue: the fence refuses it, and the new link is untouched.
     let fenced = as_account!(&db, ALICE, |_subject, token| store
-        .consume_link_in(&token, found_first))
+        .consume_link_in(token, found_first))
     .expect("consume");
     assert!(fenced.is_none(), "a found link does not consume a re-issue");
     assert!(
@@ -209,7 +210,7 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
 
     // A link and a code of one purpose and subject replace each other.
     let link = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
-        &token,
+        token,
         &EMAIL_CODE,
         &subject,
         None,
@@ -226,7 +227,7 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
         "a code replaced the link"
     );
     as_account!(&db, ALICE, |subject, token| store.issue_link_in(
-        &token,
+        token,
         &EMAIL_CODE,
         &subject,
         None,
@@ -285,7 +286,7 @@ pub(super) async fn purpose_and_subject_bind_tokens(backend: Backend) {
         "another subject"
     );
     let other_purpose = as_account!(&db, ALICE, |subject, token| store.consume_code_in(
-        &token,
+        token,
         &RESET,
         &subject,
         code.code()

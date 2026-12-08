@@ -194,7 +194,9 @@ pub struct SessionProof(ProvenSession);
 impl SessionProof {
     /// The session of `token` on `account`, as the request read it.
     ///
-    /// `signed_in_at` is when the user signed in: the creation time of the product's session row.
+    /// `signed_in_at` is when the user last proved who they are in this session: the sign-in time
+    /// the product keeps in its session row, set when the session is issued and moved when the
+    /// user confirms it is them again in place (the session keeps its version and its tokens).
     /// Not the token's `iat`, which every refresh renews.
     ///
     /// # Errors

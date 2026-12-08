@@ -16,8 +16,8 @@ pub(super) async fn a_product_secret_is_adopted(backend: Backend) {
     )
     .expect("AsterDrive's fixture");
     let enabled = chrono::DateTime::from_timestamp(T0 - 86_400, 0).expect("time");
-    in_txn!(&db, ALICE, |auth| store.adopt_totp_secret_in(
-        &auth,
+    in_txn!(store, &db, ALICE, |auth| store.adopt_totp_secret_in(
+        auth,
         &drive_secret,
         enabled,
         None
@@ -39,8 +39,8 @@ pub(super) async fn a_product_secret_is_adopted(backend: Backend) {
         Some(enabled)
     );
     for length in [15, 65] {
-        let error = committed!(&db, BOB, |auth| store.adopt_totp_secret_in(
-            &auth,
+        let error = committed!(store, &db, BOB, |auth| store.adopt_totp_secret_in(
+            auth,
             &vec![1_u8; length],
             enabled,
             None
@@ -86,8 +86,8 @@ pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Ba
     // The product accepted the code of the current step, then the import runs.
     let accepted = raw_code_at(FIXED, clock.now());
     let next = raw_code_at(FIXED, clock.now() + STEP);
-    in_txn!(&db, ALICE, |auth| store.adopt_totp_secret_in(
-        &auth,
+    in_txn!(store, &db, ALICE, |auth| store.adopt_totp_secret_in(
+        auth,
         FIXED,
         enabled,
         Some(current)
@@ -103,8 +103,8 @@ pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Ba
         SecondFactorOutcome::Accepted
     );
     // Without a mark the replay marker starts empty.
-    in_txn!(&db, BOB, |auth| store
-        .adopt_totp_secret_in(&auth, FIXED, enabled, None))
+    in_txn!(store, &db, BOB, |auth| store
+        .adopt_totp_secret_in(auth, FIXED, enabled, None))
     .expect("adopt without a mark");
     assert_eq!(
         verify(&db, &store, BOB, &budget, &accepted).await,
@@ -113,8 +113,8 @@ pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Ba
     // The last step of the window is a valid mark; one after it is not.
     let carol = AccountId::new(9);
     let last = TotpStep::new(current.get() + 1).expect("step");
-    in_txn!(&db, carol, |auth| store.adopt_totp_secret_in(
-        &auth,
+    in_txn!(store, &db, carol, |auth| store.adopt_totp_secret_in(
+        auth,
         FIXED,
         enabled,
         Some(last)
@@ -126,8 +126,8 @@ pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Ba
     );
     let dave = AccountId::new(10);
     let after = TotpStep::new(current.get() + 2).expect("step");
-    let error = in_txn!(&db, dave, |auth| store.adopt_totp_secret_in(
-        &auth,
+    let error = in_txn!(store, &db, dave, |auth| store.adopt_totp_secret_in(
+        auth,
         FIXED,
         enabled,
         Some(after)
@@ -138,8 +138,8 @@ pub(super) async fn an_adopted_secret_keeps_the_product_replay_state(backend: Ba
         "{error:?}"
     );
     assert_eq!(count_rows(&db, TOTP_TABLE, dave).await, 0, "rolled back");
-    let error = committed!(&db, dave, |auth| store.adopt_totp_secret_in(
-        &auth,
+    let error = committed!(store, &db, dave, |auth| store.adopt_totp_secret_in(
+        auth,
         FIXED,
         enabled,
         Some(after)
@@ -181,8 +181,8 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     let first = chrono::DateTime::from_timestamp_micros(-30_610_224_000_000_000).expect("time");
     let last = chrono::DateTime::from_timestamp_micros(253_402_300_799_499_999).expect("time");
     for (account, at) in [(ALICE, first), (BOB, last)] {
-        in_txn!(&db, account, |auth| store
-            .adopt_totp_secret_in(&auth, &secret, at, None))
+        in_txn!(store, &db, account, |auth| store
+            .adopt_totp_secret_in(auth, &secret, at, None))
         .expect("a bound is stored");
         assert_eq!(
             store.status(account).await.expect("status").totp_enabled_at,
@@ -193,8 +193,8 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
         first - chrono::Duration::microseconds(1),
         last + chrono::Duration::microseconds(1),
     ] {
-        let error = committed!(&db, AccountId::new(9), |auth| store
-            .adopt_totp_secret_in(&auth, &secret, at, None))
+        let error = committed!(store, &db, AccountId::new(9), |auth| store
+            .adopt_totp_secret_in(auth, &secret, at, None))
         .expect_err("outside the stored range");
         assert!(
             matches!(
@@ -213,8 +213,8 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
         .and_then(|date| date.and_hms_nano_opt(23, 59, 59, 1_000_000_000))
         .expect("leap second")
         .and_utc();
-    let error = committed!(&db, AccountId::new(9), |auth| store
-        .adopt_totp_secret_in(&auth, &secret, leap, None))
+    let error = committed!(store, &db, AccountId::new(9), |auth| store
+        .adopt_totp_secret_in(auth, &secret, leap, None))
     .expect_err("inside a leap second");
     assert!(
         matches!(
@@ -233,8 +233,8 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     let enrollment = stage(&db, &store, AccountId::new(12)).await;
     assert_eq!(enrollment.expires_at(), LATEST_STORABLE);
     clock.0.advance(chrono::TimeDelta::microseconds(1));
-    let error = committed!(&db, AccountId::new(13), |auth| store
-        .stage_totp_in(&auth, "Aster", "alice"))
+    let error = committed!(store, &db, AccountId::new(13), |auth| store
+        .stage_totp_in(auth, "Aster", "alice"))
     .expect_err("one microsecond too late");
     assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
     // A whole-second clock: the latest second to stage expires at 9999-12-31T23:59:59Z.
@@ -253,8 +253,8 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     );
     for too_late_or_early in [latest + 1, last_second + 1, -1] {
         clock.set(too_late_or_early);
-        let error = committed!(&db, AccountId::new(11), |auth| store
-            .stage_totp_in(&auth, "Aster", "alice"))
+        let error = committed!(store, &db, AccountId::new(11), |auth| store
+            .stage_totp_in(auth, "Aster", "alice"))
         .expect_err("clock out of range");
         assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
     }
@@ -297,8 +297,9 @@ pub(super) async fn invalid_labels_write_nothing(backend: Backend) {
             MfaFieldProblem::TooLong { max_bytes: 255 },
         ),
     ] {
-        let error = committed!(&db, ALICE, |auth| store.stage_totp_in(&auth, issuer, label))
-            .expect_err("invalid label");
+        let error = committed!(store, &db, ALICE, |auth| store
+            .stage_totp_in(auth, issuer, label))
+        .expect_err("invalid label");
         assert!(
             matches!(&error, MfaStoreError::InvalidEntry { field: f, problem: p } if *f == field && *p == problem),
             "{error:?}"
@@ -316,8 +317,8 @@ pub(super) async fn invalid_labels_write_nothing(backend: Backend) {
         0,
         "no factor row a later enrolment could reuse"
     );
-    in_txn!(&db, ALICE, |auth| store.stage_totp_in(
-        &auth,
+    in_txn!(store, &db, ALICE, |auth| store.stage_totp_in(
+        auth,
         &"x".repeat(255),
         "alice"
     ))

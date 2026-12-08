@@ -2,6 +2,7 @@
 //! `SQLite`: each decision is one event with its classification fields, and no event carries a
 //! secret, a code, a subject or an address.
 
+mod account_support;
 #[expect(
     dead_code,
     reason = "the shared support module serves the other store targets too"
@@ -11,6 +12,8 @@ mod database_support;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
+use account_support::{hold, seed_accounts};
+use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome};
 use aster_forge_auth::stage::{Cooldown, Mfa, Token};
 use aster_forge_auth::verification::{
@@ -52,16 +55,19 @@ fn master() -> MasterKey {
 }
 
 async fn ready(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> ForgeReady {
-    run_product_migrations::<NoProduct>(
+    let ready = run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
             .extend(aster_forge_auth::verification::migrations())
             .extend(aster_forge_auth::mfa::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )
     .await
-    .expect("migrate")
+    .expect("migrate");
+    seed_accounts(db, &[ALICE]).await;
+    ready
 }
 
 /// The events with `message`, in order.
@@ -75,6 +81,7 @@ fn named<'a>(events: &'a [CapturedEvent], message: &str) -> Vec<&'a CapturedEven
 /// Issues a code for [`EMAIL_CODE`] and a link for [`RESET`] to [`ALICE`], in one transaction.
 async fn issue_code_and_link(
     db: &sea_orm::DatabaseConnection,
+    accounts: &AccountStore,
     store: &VerificationTokenStore,
     policy: CodePolicy,
 ) -> (
@@ -82,15 +89,16 @@ async fn issue_code_and_link(
     aster_forge_auth::verification::IssuedLink,
 ) {
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let held = auth.account_locked(ALICE);
-        let subject = VerificationSubject::account_of(&held)?;
-        let token = held.advance::<Token>();
+        let held = hold(accounts, auth, ALICE).await;
+        let subject = VerificationSubject::account_of(held.auth())?;
+        let held = held.advance::<Token>();
+        let token = held.auth();
         let code = store
-            .issue_code_in(&token, &EMAIL_CODE, &subject, None, policy)
+            .issue_code_in(token, &EMAIL_CODE, &subject, None, policy)
             .await?;
         let link = store
             .issue_link_in(
-                &token,
+                token,
                 &RESET,
                 &subject,
                 None,
@@ -108,6 +116,7 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
     let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
+    let accounts = AccountStore::connect(&ready).expect("account store");
     let store =
         VerificationTokenStore::connect_with(&ready, CodeHashKey::new(&[0x42; 32]).expect("key"))
             .expect("store");
@@ -120,13 +129,18 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
 
     let (code, link) = logs
         .capture_future(async {
-            let issued = issue_code_and_link(&db, &store, policy).await;
+            let issued = issue_code_and_link(&db, &accounts, &store, policy).await;
             for (input, accepted) in [("000000x", false), (issued.0.code(), true)] {
                 let verdict = with_transaction(&AuthConnection::new(&db), async |auth| {
-                    let held = auth.account_locked(ALICE);
-                    let subject = VerificationSubject::account_of(&held)?;
+                    let held = hold(&accounts, auth, ALICE).await;
+                    let subject = VerificationSubject::account_of(held.auth())?;
                     store
-                        .consume_code_in(&held.advance::<Token>(), &EMAIL_CODE, &subject, input)
+                        .consume_code_in(
+                            held.advance::<Token>().auth(),
+                            &EMAIL_CODE,
+                            &subject,
+                            input,
+                        )
                         .await
                 })
                 .await
@@ -140,7 +154,10 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
                 .expect("live link");
             with_transaction(&AuthConnection::new(&db), async |auth| {
                 store
-                    .consume_link_in(&auth.account_locked(ALICE).advance::<Token>(), found)
+                    .consume_link_in(
+                        hold(&accounts, auth, ALICE).await.advance::<Token>().auth(),
+                        found,
+                    )
                     .await
             })
             .await
@@ -254,6 +271,7 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready(&db, clock.clone()).await;
+    let accounts = AccountStore::connect(&ready).expect("account store");
     let store =
         MfaStore::connect_with(&ready, MfaSecretKeys::new(MasterKey::generate())).expect("store");
     let limiter = GcraLimiter::new(
@@ -280,7 +298,7 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
         with_transaction(&AuthConnection::new(&db), async |auth| {
             store
                 .adopt_totp_secret_in(
-                    &auth.account_locked(ALICE).advance::<Mfa>(),
+                    hold(&accounts, auth, ALICE).await.advance::<Mfa>().auth(),
                     FIXED,
                     at(T0),
                     None,
@@ -293,7 +311,7 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
             let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
                 store
                     .verify_totp_in(
-                        &auth.account_locked(ALICE).advance::<Mfa>(),
+                        hold(&accounts, auth, ALICE).await.advance::<Mfa>().auth(),
                         &budget,
                         "canary",
                     )

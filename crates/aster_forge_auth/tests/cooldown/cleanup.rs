@@ -167,10 +167,11 @@ pub(super) async fn deleting_an_account_removes_its_cooldowns(backend: Backend) 
     assert_eq!(started, CooldownDecision::Started);
     assert_eq!(row_count(&db).await, 6);
 
+    let accounts = accounts_of(&db).await;
     let delete = async |fail: bool| {
         with_transaction(&AuthConnection::new(&db), async |auth| {
-            let cooling = auth.account_locked(deleted).advance::<Cooldown>();
-            let removed = store.delete_account_in(&cooling).await?;
+            let cooling = hold(&accounts, auth, deleted).await.advance::<Cooldown>();
+            let removed = store.delete_account_in(cooling.auth()).await?;
             if fail {
                 return Err(CooldownStoreError::Clock);
             }

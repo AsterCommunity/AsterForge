@@ -11,4 +11,5 @@ table def "pending_envelope" "varchar" ( 512 )
 table def "pending_expires_at" "timestamp_with_timezone_text"
 table def "secret_envelope" "varchar" ( 512 )
 table def "updated_at" "timestamp_with_timezone_text" NOT NULL
+table def FOREIGN KEY ( "account_id" ) REFERENCES "aster_forge_auth_accounts" ( "id" ) ON DELETE RESTRICT
 table options 

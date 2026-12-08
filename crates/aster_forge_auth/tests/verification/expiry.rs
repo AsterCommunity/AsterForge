@@ -10,7 +10,7 @@ pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
     let store = ready_store(&db, clock.clone()).await;
     let alice = account_subject(&db, ALICE).await;
     let error = as_account!(&db, BOB, |_bob, token| store.issue_link_in(
-        &token,
+        token,
         &RESET,
         &alice,
         None,
@@ -103,7 +103,7 @@ pub(super) async fn tokens_expire_exactly_at_expires_at(backend: Backend) {
         "dead at expires_at"
     );
     let late = as_account!(&db, ALICE, |_subject, token| store
-        .consume_link_in(&token, found))
+        .consume_link_in(token, found))
     .expect("consume");
     assert!(late.is_none(), "found in time, consumed too late");
     clock.set(T0);
@@ -183,7 +183,7 @@ pub(super) async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let capped = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
-        &token,
+        token,
         &RESET,
         &subject,
         None,
@@ -198,7 +198,7 @@ pub(super) async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
             .is_none()
     );
     let code = as_account!(&db, ALICE, |subject, token| store.issue_code_in(
-        &token,
+        token,
         &EMAIL_CODE,
         &subject,
         None,
@@ -209,7 +209,7 @@ pub(super) async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
 
     let rows = row_count(&db).await;
     let error = as_account!(&db, BOB, |subject, token| store.issue_link_in(
-        &token,
+        token,
         &RESET,
         &subject,
         None,
@@ -281,12 +281,14 @@ pub(super) async fn codes_count_attempts(backend: Backend) {
     );
 
     let code = issue_code(&db, &store, ALICE, 1).await;
+    let accounts = accounts_of(&db).await;
     let rolled_back = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = auth.account_locked(ALICE);
-        let subject = VerificationSubject::account_of(&held)?;
-        let token = held.advance::<Token>();
+        let held = hold(&accounts, auth, ALICE).await;
+        let subject = VerificationSubject::account_of(held.auth())?;
+        let held = held.advance::<Token>();
+        let token = held.auth();
         let verdict = store
-            .consume_code_in(&token, &EMAIL_CODE, &subject, &wrong(code.code()))
+            .consume_code_in(token, &EMAIL_CODE, &subject, &wrong(code.code()))
             .await?;
         assert_eq!(verdict, CodeVerdict::Rejected);
         Err::<(), _>(VerificationStoreError::Clock)

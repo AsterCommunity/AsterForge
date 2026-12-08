@@ -29,11 +29,11 @@ pub mod stage {
     #[derive(Debug)]
     pub struct Identity;
 
-    /// No account is locked: the transaction started at [`Open`] and never passed
-    /// [`super::AuthTxn::account_locked`].
+    /// No account is locked: the transaction started at [`Open`] and no account lock of
+    /// `accounts::AccountStore` (feature `accounts`) took it.
     #[derive(Debug)]
     pub struct NoAccount;
-    /// The product locked this account's row ([`super::AuthTxn::account_locked`]).
+    /// `accounts::AccountStore` locked this account's row (feature `accounts`).
     #[derive(Debug)]
     pub struct AccountHeld(pub(super) super::AccountId);
 
@@ -49,7 +49,7 @@ use stage::{Account, AccountHeld, Cooldown, Flow, Identity, Mfa, NoAccount, Open
 
 /// `Self` comes before `Next` in the lock order, so a transaction at `Self` may advance to
 /// `Next`. Implemented exactly for the forward pairs; sealed. ([`Account`] is entered only
-/// through [`AuthTxn::account_locked`].)
+/// through the locks of `accounts::AccountStore`, feature `accounts`.)
 pub trait Precedes<Next>: sealed::Stage {}
 
 mod sealed {
@@ -110,8 +110,8 @@ impl Precedes<Identity> for Token {}
 /// - It is opened only from the [`Fresh`] transaction an `aster_forge_db` boundary began on a
 ///   connection, at [`stage::Open`], once ([`AuthConnection`]). So no witness can be built from a
 ///   transaction the product holds, a savepoint, or a second copy of the same transaction.
-/// - It only moves forward, by value ([`Self::account_locked`] from `Open`, then
-///   [`Self::advance`], one `Precedes` impl per forward pair). It is neither `Clone` nor
+/// - It only moves forward, by value (an `accounts::AccountStore` lock from `Open` to
+///   [`stage::Account`], then [`Self::advance`], one `Precedes` impl per forward pair). It is neither `Clone` nor
 ///   `Copy`, so an earlier stage is never kept.
 /// - Each store method takes its own stage (and `AccountHeld` where it needs an account).
 /// - The product's own SQL, and other domains' `_in` methods, go through
@@ -125,10 +125,10 @@ impl Precedes<Identity> for Token {}
 /// So Forge's stores, which take a stage, never lock an earlier stage after a later one in
 /// the transaction, and Forge's writes in it commit or roll back with the callback's result.
 /// The witness does not see the product's own SQL through [`Self::transaction`]: that SQL
-/// must keep the global order itself (lock the account at `Open`, the product's flow rows at
-/// `Flow`, nothing earlier later), and the product must lock the **right** account row
-/// before [`Self::account_locked`]. Raw transaction-control SQL through it (`SAVEPOINT`,
-/// `ROLLBACK TO`) is outside the contract.
+/// must keep the global order itself (the product's flow rows at `Flow`, nothing earlier later).
+/// The account a witness holds is always the row `AccountStore` locked: only its locks enter
+/// [`stage::Account`]. Raw transaction-control SQL through it (`SAVEPOINT`, `ROLLBACK TO`) is
+/// outside the contract.
 ///
 /// Two boundary calls are two transactions on two connections: the lock
 /// order holds within each, not across them, and a request that nests one inside the other
@@ -165,9 +165,11 @@ impl Precedes<Identity> for Token {}
 /// # }
 /// ```
 ///
-/// ```compile_fail,E0599
-/// # use aster_forge_auth::{AccountId, AuthTxn, stage::{NoAccount, Token}};
-/// # fn order(txn: AuthTxn<'_, Token, NoAccount>) {
+/// Only `AccountStore`'s locks record a held account; the product cannot name one:
+///
+/// ```compile_fail,E0624
+/// # use aster_forge_auth::{AccountId, AuthTxn, stage::{NoAccount, Open}};
+/// # fn claim(txn: AuthTxn<'_, Open, NoAccount>) {
 /// let _account = txn.account_locked(AccountId::new(7));
 /// # }
 /// ```
@@ -224,18 +226,18 @@ impl Precedes<Identity> for Token {}
 ///
 /// The lent transaction is `Copy`: bound once, a lock witness taken through it borrows the local
 /// copy, not the `AuthTxn`, so it stays usable after the stage moves on, and the product reads
-/// its clock after the account lock with it (#404):
+/// its clock after its own row lock with it (#404):
 ///
 /// ```
-/// # use aster_forge_auth::{AccountId, AuthTxn, stage::{NoAccount, Open, Token}};
+/// # use aster_forge_auth::{AuthTxn, stage::{NoAccount, Open, Token}};
 /// # use aster_forge_db::{clock::Clock, lock::{LockedOne, LockingSelect as _}};
 /// # async fn lock<E: sea_orm::EntityTrait>(auth: AuthTxn<'_, Open, NoAccount>, clock: &Clock) {
 /// let txn = auth.transaction();
-/// let LockedOne::Found(account_row) = E::find().one_for_update(&txn).await.unwrap() else {
+/// let LockedOne::Found(flow_row) = E::find().one_for_update(&txn).await.unwrap() else {
 ///     return;
 /// };
-/// let token = auth.account_locked(AccountId::new(7)).advance::<Token>();
-/// let now = clock.now(&account_row);
+/// let token = auth.advance::<Token>();
+/// let now = clock.now(&flow_row);
 /// # drop((token, now));
 /// # }
 /// ```
@@ -273,11 +275,16 @@ impl<'t> AuthTxn<'t, Open, NoAccount> {
         }
     }
 
-    /// Records that the product holds the lock on `account`'s row, the first lock of the
-    /// order. Take it first, through [`Self::transaction`] (`SELECT … FOR UPDATE` on the
-    /// product's account table). With feature `accounts`, `AccountStore`'s locks take it on
-    /// Forge's account table and record it themselves.
-    pub fn account_locked(self, account: AccountId) -> AuthTxn<'t, Account, AccountHeld> {
+    /// Records that this transaction holds the lock on `account`'s row, the first lock of the
+    /// order. Only `AccountStore`'s locks call it, right after they locked that row.
+    #[cfg_attr(
+        not(any(feature = "accounts", all(test, feature = "verification"))),
+        expect(
+            dead_code,
+            reason = "only the account store (and the verification unit tests) record a held account"
+        )
+    )]
+    pub(crate) fn account_locked(self, account: AccountId) -> AuthTxn<'t, Account, AccountHeld> {
         AuthTxn {
             txn: self.txn,
             holder: AccountHeld(account),
@@ -300,16 +307,14 @@ impl<'t, S, H> AuthTxn<'t, S, H> {
         }
     }
 
-    /// The transaction, for the product's own SQL at this stage (the account lock at
-    /// `Open`, its flow rows at `Flow`) and for other domains' `_in` methods (an audit row or a
+    /// The transaction, for the product's own SQL at this stage (its flow rows at `Flow`) and for other domains' `_in` methods (an audit row or a
     /// queued mail that must commit with the auth writes): statements and queries only. It has
     /// no `begin` (savepoint), `commit` or `rollback`: the boundary that began the transaction
     /// ends it.
     ///
     /// It is returned by value (a `TransactionRef` is `Copy`): bind it once
     /// (`let txn = auth.transaction();`), so a lock witness taken through it borrows `txn`, not
-    /// this `AuthTxn`, and stays usable after [`Self::account_locked`] or [`Self::advance`] moves
-    /// the stage on.
+    /// this `AuthTxn`, and stays usable after the stage moves on.
     #[must_use]
     pub const fn transaction(&self) -> TransactionRef<'t> {
         self.txn
@@ -329,7 +334,7 @@ impl<S, H: stage::Holder> AuthTxn<'_, S, H> {
 }
 
 impl<S> AuthTxn<'_, S, AccountHeld> {
-    /// The account whose row the product locked.
+    /// The account whose row `AccountStore` locked.
     #[must_use]
     pub const fn account(&self) -> AccountId {
         self.holder.0
@@ -341,9 +346,11 @@ impl<S> AuthTxn<'_, S, AccountHeld> {
 ///
 /// ```ignore
 /// let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
-///     lock_account_row(&auth.transaction(), account).await?;
-///     let mfa = auth.account_locked(account).advance::<Mfa>();
-///     store.verify_totp_in(&mfa, &budget, &code).await
+///     let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
+///         return Ok(SecondFactorOutcome::Rejected);
+///     };
+///     let mfa = held.advance::<Mfa>();
+///     store.verify_totp_in(mfa.auth(), &budget, &code).await
 /// })
 /// .await?;
 /// ```
