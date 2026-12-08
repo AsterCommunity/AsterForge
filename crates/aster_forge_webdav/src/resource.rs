@@ -25,9 +25,6 @@ pub struct DavCopyMovePlan {
     /// `Infinity` when the source is a collection whose members the operation transfers too;
     /// pass it on as [`DavMutationRequest::depth`](crate::DavMutationRequest::depth).
     pub depth: DavTreeDepth,
-    /// Depth of the lock check on the destination: `Infinity` when an existing collection there
-    /// is replaced, or a collection with members arrives.
-    pub destination_depth: DavTreeDepth,
 }
 
 /// Protocol failure selected after source/destination metadata is known.
@@ -233,19 +230,12 @@ pub fn plan_copy_move_request(
     if overwrite == DavOverwrite::Forbidden && destination_kind.is_some() {
         return Err(DavMutationPlanError::PreconditionFailed);
     }
-    let destination_depth =
-        if recursive_collection || destination_kind == Some(DavResourceKind::Collection) {
-            DavTreeDepth::Infinity
-        } else {
-            DavTreeDepth::Zero
-        };
     Ok(DavCopyMovePlan {
         depth: if recursive_collection {
             DavTreeDepth::Infinity
         } else {
             DavTreeDepth::Zero
         },
-        destination_depth,
     })
 }
 

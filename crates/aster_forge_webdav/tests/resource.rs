@@ -192,31 +192,28 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
     }
 }
 
-/// RFC 4918 §9.8.3 and §9.9.2: what the plan transfers, and how deep the destination's locks are
-/// checked, for every method, depth and kind of source and destination.
+/// RFC 4918 §9.8.3 and §9.9.2: whether the members go along, for every method, depth and kind of
+/// source. What the destination is does not matter.
 #[test]
-fn rfc4918_9_8_3_copy_and_move_plan_their_depths() {
+fn rfc4918_9_8_3_copy_and_move_plan_their_depth() {
     use DavCopyMoveMethod::{Copy, Move};
     use DavResourceKind::{Collection, File};
     use DavTreeDepth::{Infinity, Zero};
-    // The destination's depth for a destination that is missing, a file, and a collection.
-    let alone = Some((Zero, [Zero, Zero, Infinity]));
-    let tree = Some((Infinity, [Infinity; 3]));
     for (method, depth, source, expected) in [
-        (Copy, Depth::Zero, File, alone),
-        (Copy, Depth::One, File, alone),
-        (Copy, Depth::Infinity, File, alone),
-        (Copy, Depth::Zero, Collection, alone),
+        (Copy, Depth::Zero, File, Some(Zero)),
+        (Copy, Depth::One, File, Some(Zero)),
+        (Copy, Depth::Infinity, File, Some(Zero)),
+        (Copy, Depth::Zero, Collection, Some(Zero)),
         (Copy, Depth::One, Collection, None),
-        (Copy, Depth::Infinity, Collection, tree),
-        (Move, Depth::Zero, File, alone),
-        (Move, Depth::One, File, alone),
-        (Move, Depth::Infinity, File, alone),
+        (Copy, Depth::Infinity, Collection, Some(Infinity)),
+        (Move, Depth::Zero, File, Some(Zero)),
+        (Move, Depth::One, File, Some(Zero)),
+        (Move, Depth::Infinity, File, Some(Zero)),
         (Move, Depth::Zero, Collection, None),
         (Move, Depth::One, Collection, None),
-        (Move, Depth::Infinity, Collection, tree),
+        (Move, Depth::Infinity, Collection, Some(Infinity)),
     ] {
-        for (index, destination) in [None, Some(File), Some(Collection)].into_iter().enumerate() {
+        for destination in [None, Some(File), Some(Collection)] {
             let plan = plan_copy_move_request(
                 method,
                 depth,
@@ -226,12 +223,9 @@ fn rfc4918_9_8_3_copy_and_move_plan_their_depths() {
                 "/archive",
                 DavOverwrite::Allowed,
             );
-            let expected = expected
-                .map(|(depth, destination_depths)| (depth, destination_depths[index]))
-                .ok_or(DavMutationPlanError::BadRequest);
             assert_eq!(
-                plan.map(|plan| (plan.depth, plan.destination_depth)),
-                expected,
+                plan.map(|plan| plan.depth),
+                expected.ok_or(DavMutationPlanError::BadRequest),
                 "{method:?} {depth:?} {source:?} onto {destination:?}"
             );
         }

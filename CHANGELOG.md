@@ -1568,8 +1568,9 @@ cutover: stop old instances before the new one migrates. (#139)
       `plan_download_response_with_multi_range`.
     - `DavTreeDepth::{Zero, Infinity}` replaces `DavMutationRequest::recurse_collections`
       (now `depth`) and `DavCopyMovePlan::recursive_collection` (now `depth`).
-      `DavCopyMovePlan::destination_deep` is `destination_depth: DavTreeDepth`, ready for the
-      destination's lock check.
+      `DavCopyMovePlan::destination_deep` is removed. Before execution, a COPY or MOVE checks the
+      locks of both roots and their parents at `DavTreeDepth::Zero`; a locked member is found in
+      the transactions and named in the 207 (RFC 4918 §9.8.3, §9.9.2).
     - `DavPropertyPatchAction::{Set, Remove}` replaces `DavPropertyPatchRequest::set` (now
       `action`).
     - `DavReturnPreference::{Minimal, Representation}` replaces `DavPreferencePlan::return_minimal`
@@ -1594,7 +1595,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `shared: bool`, `deep: bool` on locks; `deep` arguments | `scope: DavLockScope::{Exclusive, Shared}`, `depth: DavTreeDepth::{Zero, Infinity}`; `conflicting_locks(path, depth)`, `enforce_unlocked(locks, path, depth, ..)`, `blocking_lock(target, depth, ..)` |
   | `DavWriteOptions { truncate, create, create_new, .. }`; `plan.create`, `plan.create_new` | `open_write(path, mode, options)` with the `mode` of `DavPutWritePlan::Replace { mode }`. In `open_write`: `CreateOnly` and the target exists, or `ReplaceOnly` and it is missing, is `DavWriteError::PreconditionFailed`, and so is an entity tag that changed since the plan |
   | `plan_download_response*(headers, head_only, ..)` | `plan_download_response*(headers, DavDownloadMethod::Get` or `Head`, ..)` |
-  | `recurse_collections: plan.recursive_collection`, `plan.destination_deep` | `depth: plan.depth`; `enforce_unlocked(locks, destination, plan.destination_depth, ..)` |
+  | `recurse_collections: plan.recursive_collection`, `plan.destination_deep` | `depth: plan.depth`; `enforce_unlocked(locks, &destination, DavTreeDepth::Zero, ..)`, and the same for the source of a MOVE |
   | `patch.set` from `parse_proppatch_request` | `patch.action == DavPropertyPatchAction::Set` |
   | `plan.return_minimal`, `plan.return_representation` | `plan.return_preference == Some(DavReturnPreference::Minimal)` or `Representation` |
   | `overwrite: true` / `false`, `if overwrite`, `!overwrite` | `DavOverwrite::Allowed` / `Forbidden`, `== DavOverwrite::Allowed`, `== DavOverwrite::Forbidden`; `request_head.overwrite` is a plain `DavOverwrite` |

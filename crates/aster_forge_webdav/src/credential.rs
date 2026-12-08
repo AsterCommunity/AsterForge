@@ -83,8 +83,9 @@ impl DavMutationCredentials {
 
     /// Decides whether the locks on one target allow this request.
     ///
-    /// The check before execution and the check in the writing transaction both use this function,
-    /// because the answer depends on the whole set of locks:
+    /// The check in the writing transaction and the one before execution, through
+    /// [`enforce_unlocked`](crate::enforce_unlocked), both use this function, because the answer
+    /// depends on the whole set of locks:
     ///
     /// 1. An expired lock counts for nothing (RFC 4918 §6.6). In a transaction, read `now` after
     ///    the row locks, or a lock can expire while the transaction waits and still count.
@@ -101,9 +102,11 @@ impl DavMutationCredentials {
     ///
     /// `locks` holds every lock that protects `target` or, at [`DavTreeDepth::Infinity`], anything
     /// below it. `depth` is `Infinity` only for an existing collection whose members the operation
-    /// changes too. **Each target
-    /// gets its own call with its own locks.** In one merged set, a lock on a member would clear
-    /// another principal's lock on the collection, although removing the member changes both.
+    /// changes too. **Each target gets its own call with its own locks.** In one merged set, a lock
+    /// on a member would clear another principal's lock on the collection, although removing the
+    /// member changes both.
+    ///
+    /// These are the targets in the writing transaction:
     ///
     /// | Operation | Targets |
     /// |---|---|
@@ -115,6 +118,11 @@ impl DavMutationCredentials {
     ///
     /// A parent is always `Zero`. An unmapped URL is no target: creating it changes only its parent.
     /// [`DavMutationStepKind`](crate::DavMutationStepKind) lists the targets of each step.
+    ///
+    /// The check before execution has the same targets, but a COPY or MOVE checks them all at
+    /// `Zero` there. A locked member must not stop it before it starts: the 207 names that member,
+    /// and the rest is still transferred (RFC 4918 §9.8.3, §9.9.2). A DELETE may check the
+    /// collection at `Infinity` and answer 423 for the whole request.
     ///
     /// # Conservative refusals
     ///
