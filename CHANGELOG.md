@@ -102,6 +102,15 @@ cutover: stop old instances before the new one migrates. (#139)
   - Purge: `lock_deleted(auth, id)` locks a deleted account only (`DeletedLock::{Held(DeletedHeld),
     NotDeleted}`); `DeletedHeld` (only the store makes one) gives the `DeletedAccount`: id, public
     id, the kept username, creation and deletion times.
+  - Lists (keyset paging only): `page_in(conn, AccountPageQuery { filter, scope, order, limit,
+    cursor })` returns `AccountPage { items, total, next_cursor }` in an `AccountOrder` of
+    `AccountSortKey::{Id, Username, Email, Status, CreatedAt}` with the id breaking ties; a cursor
+    of another order is `CursorOrderMismatch`. `AccountScope::ids(SelectStatement)` narrows a page
+    to the product's own set of ids (`id IN (subquery)`, nothing else); `AccountFilter::restrict(column)`
+    gives the product's own query `column IN (live accounts the filter keeps)`. `AccountFilter {
+    status, standing: StandingKind, search: AccountSearch }`, `count_in`, `find_many_in` (id
+    order, split by the bind limit). Deleted accounts: `page_deleted_in` (newest deletion first)
+    and `labels_in` (names for history, live or deleted).
   - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
     root with feature `store`, for domains whose tables reference accounts.
 - **Migration sets can require another domain (#230, RFC 0001 amendment)** —
