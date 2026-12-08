@@ -205,11 +205,20 @@ pub enum DavPropfindRequest {
     Prop(Vec<DavRequestedProperty>),
 }
 
+/// The instruction of one PROPPATCH operation (RFC 4918 §14.23, §14.26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavPropertyPatchAction {
+    /// `DAV:set`: store the value.
+    Set,
+    /// `DAV:remove`: remove the property. Its element carries the name only.
+    Remove,
+}
+
 /// One ordered PROPPATCH operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavPropertyPatchRequest {
-    /// Whether the operation sets rather than removes the property.
-    pub set: bool,
+    /// Set or remove.
+    pub action: DavPropertyPatchAction,
     /// Property value/name.
     pub property: DavPropertyPatchValue,
 }
@@ -317,10 +326,10 @@ pub fn parse_proppatch_request(body: &[u8]) -> Result<Vec<DavPropertyPatchReques
     let mut patches = Vec::new();
     let mut remaining_bytes = XmlSafetyPolicy::untrusted().max_input_bytes;
     for action in root.child_elements() {
-        let set = if is_dav_element(action, "set") {
-            true
+        let instruction = if is_dav_element(action, "set") {
+            DavPropertyPatchAction::Set
         } else if is_dav_element(action, "remove") {
-            false
+            DavPropertyPatchAction::Remove
         } else {
             // RFC 4918 section 17: unknown extension elements are ignored with their subtree.
             continue;
@@ -332,7 +341,7 @@ pub fn parse_proppatch_request(body: &[u8]) -> Result<Vec<DavPropertyPatchReques
         require_element_content(prop_container)?;
         let container_lang = xml_lang_value(prop_container).or(action_lang);
         for property in prop_container.child_elements() {
-            if !set {
+            if instruction == DavPropertyPatchAction::Remove {
                 require_property_name(property)?;
             }
             let inherited_lang = xml_lang_value(property)
@@ -359,7 +368,7 @@ pub fn parse_proppatch_request(body: &[u8]) -> Result<Vec<DavPropertyPatchReques
                     .insert("xml:lang".to_owned(), lang.to_owned());
             }
             patches.push(DavPropertyPatchRequest {
-                set,
+                action: instruction,
                 property: DavPropertyPatchValue {
                     name: element.name.clone(),
                     namespace: element.namespace.clone(),

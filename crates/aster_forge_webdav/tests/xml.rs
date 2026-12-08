@@ -4,10 +4,11 @@ use std::io::{self, Cursor, Read};
 
 use aster_forge_webdav::{
     DavCapabilityDeclaration, DavCapabilitySnapshot, DavExtensionPackage, DavExtensionSet,
-    DavLockScope, DavMethod, DavMethodSet, DavPropfindRequest, DavReportPlanError, DavReportType,
-    DavResourceState, DavVersionControlPlanError, DavVersioningCapabilities, DavVersioningState,
-    DavXmlElement, DavXmlError, DavXmlNode, parse_lock_request, parse_propfind_request,
-    parse_proppatch_request, plan_capabilities, plan_report_request, plan_version_control_request,
+    DavLockScope, DavMethod, DavMethodSet, DavPropertyPatchAction, DavPropfindRequest,
+    DavReportPlanError, DavReportType, DavResourceState, DavVersionControlPlanError,
+    DavVersioningCapabilities, DavVersioningState, DavXmlElement, DavXmlError, DavXmlNode,
+    parse_lock_request, parse_propfind_request, parse_proppatch_request, plan_capabilities,
+    plan_report_request, plan_version_control_request,
 };
 use aster_forge_xml::{DEFAULT_XML_MAX_DEPTH, XmlSafetyPolicy};
 
@@ -445,7 +446,7 @@ fn proppatch_preserves_order_qnames_values_and_inherited_language() {
     )
     .unwrap();
     assert_eq!(patches.len(), 2);
-    assert!(patches[0].set);
+    assert_eq!(patches[0].action, DavPropertyPatchAction::Set);
     assert_eq!(patches[0].property.name, "color");
     assert_eq!(patches[0].property.namespace.as_deref(), Some("urn:a"));
     assert_eq!(
@@ -456,7 +457,7 @@ fn proppatch_preserves_order_qnames_values_and_inherited_language() {
         patches[0].property.element.text().as_deref(),
         Some("蓝色+青")
     );
-    assert!(!patches[1].set);
+    assert_eq!(patches[1].action, DavPropertyPatchAction::Remove);
     assert_eq!(
         patches[1].property.element.attributes.get("xml:lang"),
         Some(&"en".to_owned())
@@ -534,11 +535,15 @@ fn proppatch_preserves_known_action_order_across_extensions() {
     .expect("valid ordered PROPPATCH");
     let operations = patches
         .iter()
-        .map(|patch| (patch.set, patch.property.name.as_str()))
+        .map(|patch| (patch.action, patch.property.name.as_str()))
         .collect::<Vec<_>>();
     assert_eq!(
         operations,
-        vec![(false, "first"), (true, "second"), (false, "third")]
+        vec![
+            (DavPropertyPatchAction::Remove, "first"),
+            (DavPropertyPatchAction::Set, "second"),
+            (DavPropertyPatchAction::Remove, "third"),
+        ]
     );
 }
 

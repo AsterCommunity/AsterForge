@@ -187,9 +187,9 @@ pub use traversal::{
     DavValidatedDirectoryPage, read_next_directory_page, validate_directory_page,
 };
 pub use xml::{
-    DavLockRequestBody, DavPropertyPatchRequest, DavPropertyPatchValue, DavPropfindRequest,
-    DavRequestedProperty, DavXmlElement, DavXmlError, DavXmlNode, parse_lock_request,
-    parse_propfind_request, parse_proppatch_request,
+    DavLockRequestBody, DavPropertyPatchAction, DavPropertyPatchRequest, DavPropertyPatchValue,
+    DavPropfindRequest, DavRequestedProperty, DavXmlElement, DavXmlError, DavXmlNode,
+    parse_lock_request, parse_propfind_request, parse_proppatch_request,
 };
 pub use xml_response::{
     DavErrorCondition, DavLockXml, DavMultiStatusItem, DavPropStat, dav_dead_property_element,
