@@ -72,10 +72,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
             .predicates
             .push(parse_quote!(#ty: #config_crate::ValidatableConfig));
     }
-    let cross_section = match cross_section {
-        Some(rules) => quote!(#rules(self)),
-        None => quote!(Ok(())),
-    };
+    let cross_section = cross_section.map_or_else(|| quote!(Ok(())), |rules| quote!(#rules(self)));
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     Ok(quote! {
         impl #impl_generics #config_crate::ValidatableConfig for #name #ty_generics #where_clause {
