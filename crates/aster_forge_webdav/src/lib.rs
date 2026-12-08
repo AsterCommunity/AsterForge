@@ -172,12 +172,12 @@ pub use resource::{
     validate_collection_create_target, validate_delete_target,
 };
 pub use response::{
-    DavBodyError, DavDownloadBody, DavDownloadPlan, DavDownloadPlanError, DavMultiRangeLimits,
-    DavMultiRangePolicy, DavMultipartDownloadPlan, DavMultipartSegmentPlan, DavPlannedDownload,
-    DavRangeLimitBehavior, DavResponse, DavResponseBody, backend_error_response,
-    body_error_response, capability_evaluation_error_response, conditional_plan_error_response,
-    gate_method, method_not_allowed_response, options_response, plan_download_response,
-    plan_download_response_with_multi_range, protocol_error_response,
+    DavBodyError, DavDownloadBody, DavDownloadMethod, DavDownloadPlan, DavDownloadPlanError,
+    DavMultiRangeLimits, DavMultiRangePolicy, DavMultipartDownloadPlan, DavMultipartSegmentPlan,
+    DavPlannedDownload, DavRangeLimitBehavior, DavResponse, DavResponseBody,
+    backend_error_response, body_error_response, capability_evaluation_error_response,
+    conditional_plan_error_response, gate_method, method_not_allowed_response, options_response,
+    plan_download_response, plan_download_response_with_multi_range, protocol_error_response,
     range_not_satisfiable_response,
 };
 pub use traversal::{

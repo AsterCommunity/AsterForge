@@ -1559,6 +1559,8 @@ cutover: stop old instances before the new one migrates. (#139)
       allowed combinations that mean nothing, such as `create_new` without `create`. A sequential
       write always replaces the representation, and a partial PUT is `ReplaceOnly`; it used to
       say `create` (RFC 9110 §9.3.4, §13.1.1, §13.1.2).
+    - `DavDownloadMethod::{Get, Head}` replaces `head_only` in `plan_download_response` and
+      `plan_download_response_with_multi_range`.
   - **A destination inside the source is 403 by identity too.** `plan_copy_move_request` compares
     text, so `MOVE /a/` to `/A/x/` passes it on a backend that ignores case. The contract of
     `DavMutationPort` now requires the backend to refuse it.
@@ -1574,6 +1576,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `DavLockSystem::lock` that creates a resource | Return `ParentLocked(blocking.refusal(lock_root))` for a lock on the parent; the LOCK handler answers `write_error_response(prefix, &refusal.into())` |
   | `shared: bool`, `deep: bool` on locks; `deep` arguments | `scope: DavLockScope::{Exclusive, Shared}`, `depth: DavLockDepth::{Zero, Infinity}`; `conflicting_locks(path, depth)`, `enforce_unlocked(locks, path, depth, ..)`, `blocking_lock(target, depth, ..)` |
   | `DavWriteOptions { truncate, create, create_new, .. }`; `plan.create`, `plan.create_new` | `DavWriteOptions { mode: plan.mode, .. }`. In `open_write`: `mode == CreateOnly` and the target exists is `AlreadyExists`; `mode == ReplaceOnly` and it is missing is `NotFound` |
+  | `plan_download_response*(headers, head_only, ..)` | `plan_download_response*(headers, DavDownloadMethod::Get` or `Head`, ..)` |
   | `overwrite: true` / `false`, `if overwrite`, `!overwrite` | `DavOverwrite::Allowed` / `Forbidden`, `== DavOverwrite::Allowed`, `== DavOverwrite::Forbidden`; `request_head.overwrite` is `Option<DavOverwrite>` |
   | `DavMutationPort::transfer_tree` | Return 403 if the destination's parent resolves to the source collection or anything below it, before any `Declined`. `PrepareCollection` of a MOVE checks the same, but not that of a COPY, which may have `Depth: 0` |
 

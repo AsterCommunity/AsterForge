@@ -15,7 +15,9 @@ use crate::{
 mod download;
 mod multipart;
 
-pub use download::{plan_download_response, plan_download_response_with_multi_range};
+pub use download::{
+    DavDownloadMethod, plan_download_response, plan_download_response_with_multi_range,
+};
 
 /// Failure while enforcing a request body policy in the transport adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

@@ -291,7 +291,7 @@ GET/HEAD handler 先把请求路径解析一次，把得到的 representation �
 
 ```rust
 let aster_forge_webdav::DavDownloadPlan { response, download } =
-    aster_forge_webdav::plan_download_response(&headers, false, representation)?;
+    aster_forge_webdav::plan_download_response(&headers, DavDownloadMethod::Get, representation)?;
 let opened = download.open().await?;
 ```
 
@@ -313,7 +313,7 @@ let limits = aster_forge_webdav::DavMultiRangeLimits::new(
 );
 let plan = aster_forge_webdav::plan_download_response_with_multi_range(
     &headers,
-    false,
+    DavDownloadMethod::Get,
     representation,
     aster_forge_webdav::DavMultiRangePolicy::new(
         limits,

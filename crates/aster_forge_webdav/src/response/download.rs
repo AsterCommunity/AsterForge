@@ -26,6 +26,15 @@ use super::{
     DavResponse, no_store_empty_response, range_not_satisfiable_response,
 };
 
+/// The method of a download: HEAD plans the same response as GET, without a body (RFC 9110 §9.3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavDownloadMethod {
+    /// `GET`.
+    Get,
+    /// `HEAD`.
+    Head,
+}
+
 /// Plans the GET/HEAD response for `representation`, with at most one range.
 ///
 /// The plan keeps the representation, so the bytes it opens are those its headers describe. The
@@ -36,12 +45,12 @@ use super::{
 /// Returns [`DavDownloadPlanError`] when metadata, range input, or response headers are invalid.
 pub fn plan_download_response<R: DavRepresentation>(
     headers: &HeaderMap,
-    head_only: bool,
+    method: DavDownloadMethod,
     representation: R,
 ) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
     plan_representation(
         headers,
-        head_only,
+        method,
         representation,
         DavRangePlanningMode::SingleOnly,
     )
@@ -57,13 +66,13 @@ pub fn plan_download_response<R: DavRepresentation>(
 /// Returns an error when metadata, ranges, limits, or response headers are invalid.
 pub fn plan_download_response_with_multi_range<R: DavRepresentation>(
     headers: &HeaderMap,
-    head_only: bool,
+    method: DavDownloadMethod,
     representation: R,
     policy: DavMultiRangePolicy,
 ) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
     plan_representation(
         headers,
-        head_only,
+        method,
         representation,
         DavRangePlanningMode::Multi(policy),
     )
@@ -71,7 +80,7 @@ pub fn plan_download_response_with_multi_range<R: DavRepresentation>(
 
 fn plan_representation<R: DavRepresentation>(
     headers: &HeaderMap,
-    head_only: bool,
+    method: DavDownloadMethod,
     representation: R,
     range_mode: DavRangePlanningMode,
 ) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
@@ -80,7 +89,7 @@ fn plan_representation<R: DavRepresentation>(
         .map_err(|error| DavDownloadPlanError::Backend(error.into()))?;
     let ResponseShell { response, body } = plan_response_shell(
         headers,
-        head_only,
+        method,
         representation.len(),
         representation
             .content_type()
@@ -128,7 +137,7 @@ enum DavRangeSelection {
 )]
 fn plan_response_shell(
     headers: &HeaderMap,
-    head_only: bool,
+    method: DavDownloadMethod,
     content_length: u64,
     content_type: &str,
     etag: Option<&str>,
@@ -136,10 +145,9 @@ fn plan_response_shell(
     range_mode: DavRangePlanningMode,
 ) -> Result<ResponseShell, DavDownloadPlanError> {
     let conditional = plan_http_conditionals(
-        if head_only {
-            DavMethod::Head
-        } else {
-            DavMethod::Get
+        match method {
+            DavDownloadMethod::Get => DavMethod::Get,
+            DavDownloadMethod::Head => DavMethod::Head,
         },
         headers,
         DavConditionalResource {
@@ -203,7 +211,7 @@ fn plan_response_shell(
                 DavDownloadBody::Multipart(plan),
             )
         }
-        DavRangeSelection::Full if head_only => (
+        DavRangeSelection::Full if method == DavDownloadMethod::Head => (
             StatusCode::OK,
             content_length,
             header_value(content_type)?,
