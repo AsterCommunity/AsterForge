@@ -41,6 +41,11 @@ pub struct CursorPage<T: Serialize + ApiSchema, C: Serialize + ApiSchema> {
     /// Effective page size.
     pub limit: u64,
     /// Cursor that can be sent back to fetch the next page.
+    // Inline, whatever `C` is: an envelope renders the page without its generic arguments, and a
+    // reference to `C` by name would resolve only for a type registered as a component (never
+    // for `String`). Utoipa inlines `C` anyway when it composes the page, and drops `null` there
+    // unless the field is inline.
+    #[cfg_attr(all(debug_assertions, feature = "openapi"), schema(inline))]
     pub next_cursor: Option<C>,
 }
 
@@ -284,6 +289,10 @@ impl<T> CursorSlice<T> {
         }
     }
 }
+
+#[cfg(all(test, debug_assertions, feature = "openapi"))]
+#[path = "cursor/openapi_tests.rs"]
+mod openapi_tests;
 
 #[cfg(test)]
 mod tests {
