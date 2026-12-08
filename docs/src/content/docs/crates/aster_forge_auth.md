@@ -272,7 +272,7 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 
 ## 账号与锁序（`store`）
 
-`AccountId(i64)` 是账号的 id（不带 feature）。Forge 拥有的 auth 表都存这个 id，目前不跨 domain 建外键；`accounts` feature 提供 Forge 的账号表（见下一节）。
+`AccountId(i64)` 是账号的 id（不带 feature），即 Forge 账号表（`ACCOUNTS_TABLE`，`accounts` feature，见下一节）的 `id`。Forge 拥有的 auth 表都存这个 id；MFA 和外部身份表对它有 `ON DELETE RESTRICT` 外键，它们的迁移集合因此 `requires(ACCOUNTS_DOMAIN)`。`ACCOUNTS_DOMAIN` 和 `ACCOUNTS_TABLE` 在 `store` 下就有，引用账号的其他领域不需要 `accounts` feature。
 
 `AccountPublicId` 是账号的公开身份，也是唯一的 JWT subject（不带 feature）：随机 UUID v4，存在产品 `users` 表自己的列里（服务端用 `AccountPublicId::generate()` 生成、唯一、不再修改），产品把它解析回自己的 `AccountId`。两者之间没有任何转换，公开 id 也不从内部 id 推导。它是身份而不是凭据，知道它不授予任何权限。从字符串只接受规范形式（`FromStr`），从产品的 UUID 列读出时用 `TryFrom<Uuid>`，两者都只接受 v4，错误是 `AccountPublicIdError::{NotCanonical, NotVersion4}`。账号表之后移入 Forge 时（#230 第 2 阶段），这一列原样导入。
 
@@ -293,18 +293,20 @@ use aster_forge_auth::AuthConnection;
 use aster_forge_db::transaction::with_transaction;
 
 let value = with_transaction(&AuthConnection::new(&db), async |auth| {
-    lock_account_row(&auth.transaction(), account).await?; // SELECT … FOR UPDATE
-    let flow = auth.account_locked(account).advance::<Flow>();
-    lock_login_flow(&flow.transaction(), &flow_token).await?;
+    let AccountLock::Held(held) = accounts.lock(auth, account).await? else { // SELECT … FOR UPDATE
+        return Ok(None);
+    };
+    let flow = held.advance::<Flow>();
+    lock_login_flow(&flow.auth().transaction(), &flow_token).await?;
     // 之后的阶段交给 Forge 的 store 方法，例如 flow.advance::<Mfa>()
-    Ok(value)
+    Ok(Some(value))
 })
 .await?;
 ```
 
 - **唯一入口**：把 `AuthConnection::new(&db)` 传给 `aster_forge_db` 的事务边界（`with_transaction`、`with_effects` 和它们的 retry 形式，#477），回调拿到的就是 `stage::Open` 的见证，提交、回滚、重试和错误语义都是那个边界自己的。需要提交副作用的 auth 写入（例如删账号时让缓存失效）直接用 `with_effects`；重试时每次尝试都是新的见证。见证只能从边界在连接上刚开的事务（`Fresh<'_, DatabaseConnection>`）打开一次，所以产品手里的事务、savepoint 或同一事务的第二份都建不了见证。
-- **只往前**：产品先在 `auth.transaction()` 上锁账号行，再 `auth.account_locked(account)` 进入 `stage::Account`（holder 变为 `AccountHeld`）。匿名流程（例如按地址申请重置密码）从 `Open` 直接往后走，不持有账号。之后只能按值 `advance::<Next>()` 往后走（`Precedes` 每个正向阶段对一个 impl，sealed）。见证不是 `Clone`/`Copy`，留不住较早的阶段。每个 store 方法要求自己那一阶段，需要账号的还要求 `AccountHeld`。
-- **借出的事务**：`transaction()` 按值返回 `aster_forge_db::transaction::TransactionRef`（`Copy`，#404：先 `let txn = auth.transaction();` 再传 `&txn`，经它拿到的锁见证借用的是这个局部拷贝，`account_locked`/`advance` 之后仍可用），只能执行语句和查询，没有 `begin`（savepoint）、`commit`、`rollback`，也不是原始的 `DatabaseTransaction`。事务何时结束只由开启它的边界决定。它是 `InTransaction`，所以其他领域的 `_in` 方法（例如 `AuditLogStore::create_in`、`MailOutboxStore::create_in`）可以直接接收它，审计行和待发邮件随 auth 写入一起提交或回滚。
+- **只往前**：只有 `accounts::AccountStore` 的锁（feature `accounts`，见下一节）能进入 `stage::Account`（holder 变为 `AccountHeld`）：它锁住账号表里那一行，见证记下的就是它锁的账号。产品不能自己声明持有某个账号。匿名流程（例如按地址申请重置密码）从 `Open` 直接往后走，不持有账号。之后只能按值 `advance::<Next>()` 往后走（`Precedes` 每个正向阶段对一个 impl，sealed）。见证不是 `Clone`/`Copy`，留不住较早的阶段。每个 store 方法要求自己那一阶段，需要账号的还要求 `AccountHeld`。
+- **借出的事务**：`transaction()` 按值返回 `aster_forge_db::transaction::TransactionRef`（`Copy`，#404：先 `let txn = auth.transaction();` 再传 `&txn`，经它拿到的锁见证借用的是这个局部拷贝，阶段推进之后仍可用），只能执行语句和查询，没有 `begin`（savepoint）、`commit`、`rollback`，也不是原始的 `DatabaseTransaction`。事务何时结束只由开启它的边界决定。它是 `InTransaction`，所以其他领域的 `_in` 方法（例如 `AuditLogStore::create_in`、`MailOutboxStore::create_in`）可以直接接收它，审计行和待发邮件随 auth 写入一起提交或回滚。
 - **生命周期**：见证借用回调的事务，离不开回调。
 
 Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较后阶段再锁较早阶段，Forge 在事务里的写入和回调结果一起提交或回滚。构造见证、往回走、复制较早阶段、借出的事务开 savepoint、拿到原始事务、把见证带出回调，都有 compile-fail 文档测试。见证约束的是接受它的 store API，看不到产品通过 `transaction()` 执行的自有 SQL：这些 SQL 仍须自己遵守全局锁序（在 `Open` 锁账号行，在 `Flow` 锁自己的 flow 行，之后不再锁更早的东西），产品也要保证锁的是正确的账号行；经它执行的事务控制 SQL（`SAVEPOINT`、`ROLLBACK TO`）不在契约内。
@@ -351,14 +353,16 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
 - **证明**：`FirstFactor` 只用于签发会话（`password(&VerifiedCredential)`、`passkey(&Account)`，后者传验证断言之前读到的账号，期间结束的会话会被发现；删除 passkey 不结束会话，所以要在账号锁下再查一次 passkey 行、`from_mfa_flow(id, version)`）。已登录用户做的事要 `SessionProof`：只有访问 token、属于这个账号、版本是当前版本且没有 restriction 才能造出来。`PasswordChangeProof` 另外接受 `Restriction::MustChangePassword`，`AccessReviewProof` 另外接受新的 `Restriction::ReviewAccess`。三者都用产品 session 行的创建时间作为登录时间，不用每次刷新都会更新的 `iat`；账号已不能登录时三者都造不出来（`Ended`）。受限会话只能造出它的 restriction 允许的那种证明，所以改密码会话只能用 `PasswordChangeProof` 加锁。给登录的人加访问途径（passkey、应用密码、WebDAV 账号）用 `Recent`，分享等用 `Any`，都在账号锁下插入。
 - **创建**：`create(auth, NewAccount)` 不先读，直接插入（`insert_locked`），返回锁住的新账号，或者 `UsernameTaken`（任何账号，包括已删除的）、`EmailTaken`（存活账号）；两者都被占时报告用户名。被拒时什么都没写。插入被拒、名字和地址却都没被占时，被占的是 store 生成的键（PostgreSQL 上落后于显式写入 id 的序列，或公开 id），换新的键再试一次，仍被拒是可重试的 `GeneratedKeyTaken`，不会报成名字或地址被占。一个事务只调用一次 `create`：被拒会消耗见证，事务还持有占着名字或地址的那个账号的行，之后只能执行产品自己的 SQL，要尽快结束；换个候选名要开新事务。新账号是 `active`、会话版本 1，`NewStanding` 只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
 - **写入**：`bump_session_version(&mut Held)`（"退出所有设备"）在任意后续阶段推进版本，同时更新 `Held::account`；版本用尽时 `SessionVersionExhausted`，不回绕。`rehash(&LoginAccount, &PasswordHash)` 在事务外用一条语句换成更强的 hash，只在存储的 hash 仍是登录时读到的那个时才写，返回是否写入；会话保留。
-- **删除只做标记**：账号行永不删除，`deleted_at` 标记已删除，id、公开 id 和用户名不再复用，地址立即释放。每个查找、锁和写入都只看存活账号；`any_ever_in` 是唯一把已删除账号算进去的读，首次安装向导问它，不问存活账号数。删除本身、管理员加锁、列表和计数在后续 PR 中加入（#230）。
+- **删除只做标记**：账号行永不删除，`deleted_at` 标记已删除，id、公开 id 和用户名不再复用，地址立即释放。每个查找、锁和写入都只看存活账号；`any_ever_in` 是唯一把已删除账号算进去的读，首次安装向导问它，不问存活账号数。删除本身、列表和计数在后续 PR 中加入（#230）。
+- **管理员加锁**：`lock_for_admin(auth, &Actor, target)` 按 id 升序锁住操作者和目标（同一个账号只锁一次），作为事务的第一批语句（产品自己更早的锁除外）。`Actor::Session(&SessionProof)` 的会话在它自己的锁下判断，先于目标：会话结束或已不能登录时是 `SignInAgain`，此时不透露目标是否存在；`Actor::Offline` 是服务器上的命令行。目标不是存活账号时是 `NotFound`，被禁用的账号照样锁住。返回的 `AdminHeld` 给出目标（`target()`，见证记下的就是它）、操作者的 id（`actor()`，仍被锁着，产品按它在同一事务里读角色）和 `auth()`。能不能做这个修改由产品在锁住的行上决定；所有管理写入都经过它。
+- **清理已删除账号**：`lock_deleted(auth, id)` 只锁已删除的账号，存活或不存在的 id 是 `NotDeleted`，所以清理永远不会作用在存活账号上。`DeletedHeld` 给出 `DeletedAccount`（id、公开 id、保留的用户名、创建和删除时间，没有地址、hash 或会话）和见证，只有 store 造得出来（compile-fail 文档测试）。已删除的行里还留着存活账号的值（地址、地址状态、hash、`active`）时是 `CorruptRow`。
 - **用户名**：`UsernamePolicy::new` 在编译期拒绝 `~` 和超过 `MAX_USERNAME_LEN`（64）个字符，所以任何 `Username` 都放得进 64 字符的列，`~` 开头的名字留给以后释放的已删除账号。
 - **表**：`aster_forge_auth_accounts`：`id`（自增）、`public_id`、`username`、`email`（已删除时为 NULL）、`email_standing`、`email_proven_at`、`pending_email`、`password_hash`、`status`、`must_change_password`、`session_version`、`deleted_at`、`created_at`、`updated_at`。`public_id`、`username`、`email` 各有唯一索引，另有 `(deleted_at, created_at, id)` 和 `(deleted_at, status, created_at, id)` 两个列表索引；比较和唯一的列在 MySQL 上按字节比较（`ddl::binary_key`）。`accounts::migrations()` 的条目是 `com.astercosm.forge.auth.accounts/m20261208_000001_accounts`。没有 extend 这个 domain 时 `AccountStore::connect` 在启动时失败，列出缺失的表和要 extend 的 domain。
 - **失败模型**：找不到账号、名字被占、会话结束都是结果，不是错误。错误是 `AccountStoreError::{CorruptRow { account, column }, SessionVersionExhausted, GeneratedKeyTaken, Clock, AfterInsert, Database}`：一行里出现 store 从不写入的值时只拒绝那个账号，不猜测；`AfterInsert` 表示已经插入了一行，要把错误从事务回调返回让事务回滚。`is_retryable()` 是 `aster_forge_db` 重试边界的判断函数。`Display` 不带用户名、地址、hash 或驱动文本，`Account` 和 `LoginAccount` 的 `Debug` 也不显示它们。
 
 ## 第二因子（`mfa`）
 
-`mfa` feature（隐含 `store`）提供 TOTP 和恢复码，表归 Forge，所在 domain 是 `MFA_DOMAIN`（`com.astercosm.forge.auth.mfa`），独立于 token 与 cooldown 的 `com.astercosm.forge.auth`。只用到 MFA 的产品才 extend 它：
+`mfa` feature（隐含 `store`）提供 TOTP 和恢复码，表归 Forge，所在 domain 是 `MFA_DOMAIN`（`com.astercosm.forge.auth.mfa`），独立于 token 与 cooldown 的 `com.astercosm.forge.auth`。两张表的 `account_id` 对账号表有 `ON DELETE RESTRICT` 外键，集合 `requires(ACCOUNTS_DOMAIN)`：用 MFA 的产品同时 extend `accounts::migrations()`（只 extend MFA 会在访问数据库之前被拒绝），加锁也要 `accounts` feature 的 `AccountStore`；导入旧数据时先导入账号，再导入因子。只用到 MFA 的产品才 extend 它：
 
 只使用 MFA 的运行时组件：
 
@@ -382,8 +386,11 @@ use aster_forge_auth::AuthConnection;
 use aster_forge_db::transaction::with_transaction;
 
 // 启动时
-let forge = ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations());
+let forge = ForgeMigrations::new()
+    .extend(aster_forge_auth::accounts::migrations())
+    .extend(aster_forge_auth::mfa::migrations());
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
+let accounts = AccountStore::connect(&ready)?;
 let store = MfaStore::connect_with(&ready, MfaSecretKeys::new(master_key))?;
 let limiter = GcraLimiter::new(cache, config.rate_limit.redis_eviction, time_source.clone()).await?;
 let login_budget = SecondFactorBudget::new(
@@ -393,15 +400,17 @@ let login_budget = SecondFactorBudget::new(
     GcraFallback::Local, // 推荐：Redis 不可用时降级为每个实例各自的 bucket；`Refuse` 会让所有二次验证失败
 );
 
-// 登录第二步，一个 auth 事务：产品先锁账号行，再在 flow 阶段锁自己的登录 flow
+// 登录第二步，一个 auth 事务：先锁账号，再在 flow 阶段锁产品自己的登录 flow
 let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
-    lock_account_row(&auth.transaction(), account).await?;
-    let flow = auth.account_locked(account).advance::<Flow>();
-    lock_login_flow(&flow.transaction(), &flow_token).await?;
+    let AccountLock::Held(held) = accounts.lock(auth, account).await? else {
+        return Ok(SecondFactorOutcome::Rejected);
+    };
+    let flow = held.advance::<Flow>();
+    lock_login_flow(&flow.auth().transaction(), &flow_token).await?;
     let mfa = flow.advance::<Mfa>();
-    let outcome = store.verify_totp_in(&mfa, &login_budget, &code).await?;
+    let outcome = store.verify_totp_in(mfa.auth(), &login_budget, &code).await?;
     if outcome == SecondFactorOutcome::Accepted {
-        consume_login_flow(&mfa.transaction(), &flow_token).await?;
+        consume_login_flow(&mfa.auth().transaction(), &flow_token).await?;
     }
     Ok(outcome)
 })
@@ -455,13 +464,12 @@ let forge = ForgeMigrations::new().extend(aster_forge_auth::verification::migrat
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 let tokens = VerificationTokenStore::connect_with(&ready, CodeHashKey::derive(&master_key))?;
 
-// 申请：锁账号行，再签发（覆盖之前的链接）
+// 申请：锁账号，再签发（覆盖之前的链接）
 let issued = with_transaction(&AuthConnection::new(&db), async |auth| {
-    lock_account_row(&auth.transaction(), account).await?;
-    let held = auth.account_locked(account);
-    let subject = VerificationSubject::account_of(&held)?;
+    let AccountLock::Held(held) = accounts.lock(auth, account).await? else { return Err(Rejected.into()) };
+    let subject = VerificationSubject::account_of(held.auth())?;
     let token = held.advance::<Token>();
-    tokens.issue_link_in(&token, &RESET, &subject, None, Lifetime::new(TokenTtl::secs::<3600>())).await
+    tokens.issue_link_in(token.auth(), &RESET, &subject, None, Lifetime::new(TokenTtl::secs::<3600>())).await
 })
 .await?;
 // 提交后再发邮件，幂等键用 issued.issue_id()
@@ -473,12 +481,12 @@ let found = tokens.find_link(&RESET, &secret).await?.ok_or(Rejected)?;
 let account = found.subject().account().ok_or(Rejected)?;
 // 消费链接和改密码在同一个事务里：改密码失败时链接也跟着回滚，用户可以重试
 with_transaction(&AuthConnection::new(&db), async |auth| {
-    lock_account_row(&auth.transaction(), account).await?;
-    let token = auth.account_locked(account).advance::<Token>();
-    let Some(_record) = tokens.consume_link_in(&token, found).await? else {
+    let AccountLock::Held(held) = accounts.lock(auth, account).await? else { return Err(Rejected.into()) };
+    let token = held.advance::<Token>();
+    let Some(_record) = tokens.consume_link_in(token.auth(), found).await? else {
         return Err(Rejected.into()); // 期间已被使用、覆盖或过期：和未知链接同一个回答
     };
-    set_password(&token.transaction(), account, &new_password_hash).await?;
+    set_password(&token.auth().transaction(), account, &new_password_hash).await?;
     Ok(())
 })
 .await?;
@@ -518,12 +526,11 @@ let reset_cooldown: CooldownPeriod = config.password_reset_cooldown;
 // `CooldownStoreError`、`VerificationStoreError` 和 `DbError` 转换，一个 `?` 才能同时用于两个 store
 // （完整的可编译示例见 `aster_forge_auth::verification` 的模块文档）。
 let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<_, AppError> {
-    lock_account_row(&auth.transaction(), account).await?;
-    let held = auth.account_locked(account);
-    let subject = VerificationSubject::account_of(&held)?;
+    let AccountLock::Held(held) = accounts.lock(auth, account).await? else { return Ok(None) };
+    let subject = VerificationSubject::account_of(held.auth())?;
     let cooling = held.advance::<Cooldown>();
     let decision = cooldowns
-        .try_start_in(&cooling, &RESET, &[CooldownSubject::Address(&email)], reset_cooldown)
+        .try_start_in(cooling.auth(), &RESET, &[CooldownSubject::Address(&email)], reset_cooldown)
         .await?;
     if let CooldownDecision::CoolingDown { .. } = decision {
         return Ok(None); // 什么都不签发、不发送；匿名请求照常回答"已发送"
@@ -632,7 +639,7 @@ CanonicalColumns::new()
 - 资源超限、锁回收、排队到期、显式取消、future drop、shutdown 与实例隔离，使用 gate/barrier/注入时钟而非随意 sleep。
 - 本地密码验证入口：每种拒绝的公开形态相同、输入上限含边界、已知/未知账号各排队恰好一个哈希许可（含不可用的存储 hash：空、bcrypt、过长、超出上限）、被退避的尝试不做事也不记录、并发失败精确计数（阈值 −1 与阈值）、突发中排队的尝试在退避后拿不到结果、dummy 跟随运行时策略、无法解析的标识符不碰任何桶、恰好在退避截止时刻的成功清空桶、旧参数 hash 的耗时差异（已接受风险）、过时 hash 接受后要求重新哈希、错误 `Display` 不含来源消息。
 - 登录失败退避（memory 与真实 Redis 跑同一套场景，注入时钟、无 sleep）：无失败放行且 `check` 只读一次、单次调用的读写次数、阈值边界与每级精确延迟、上限前后（cap−1/cap/cap+1）、截止时间前一秒/恰好/后一秒、`retry_after` 不为 0 且被限制在最大延迟内、被拦截尝试不计数、计数窗口 1 到 2 个 epoch 的四个边界与两个窗口后重置、窗口在退避中途结束、成功只重置本来源且清除全部 key、来源/标识符隔离、IPv6 /64 与 IPv4-mapped、标识符规范化、2 到 24 个并发失败全部精确计数、成功与失败并发后状态一致、较晚的截止时间写入不丢计数、取消的失败仍计数、多实例共享、跨 epoch 时钟偏差、持续失败跨三个窗口保持上限、自定义策略、最长合法时长、时钟回拨与早于 epoch（不读写缓存）、disabled/no-op 缓存、外来值。单元测试覆盖延迟公式的全范围属性循环与策略校验的全部边界。可信代理解析的伪造头测试归 `aster_forge_middleware::client_ip`。
-- 锁序见证（`tests/account.rs`，SQLite）：`AuthConnection` 上的事务在 `Ok` 时提交回调写入的内容，在 `Err` 时回滚并原样返回错误，语句失败时整个回调回滚，各阶段都带着锁住的账号；compile-fail 文档测试覆盖构造见证、往回走、在后面的阶段 `account_locked`、复制、借出事务开 savepoint、拿原始事务、读私有字段和把见证带出回调。
+- 锁序见证（`tests/account.rs`，SQLite，账号由 `AccountStore` 锁住）：`AuthConnection` 上的事务在 `Ok` 时提交回调写入的内容，在 `Err` 时回滚并原样返回错误，语句失败时整个回调回滚，各阶段都带着锁住的账号；compile-fail 文档测试覆盖构造见证、往回走、产品自己声明持有账号、复制、借出事务开 savepoint、拿原始事务、读私有字段和把见证带出回调。
 - 账号表（`tests/accounts.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪，不 extend 时 connect 精确列出表和 domain 且不建表；用户名和地址只差大小写或尾部空格是不同的行，查找只找到完全相同的值；store 从不写入的值（状态、地址状态、没有证明时间的 `proven`、有证明时间的其他状态、公开 id、负的会话版本）对读和锁都是 `CorruptRow` 并指出列，其他账号不受影响；新账号带锁返回、字段与提交的一致、时间是插入后读的时钟；被占的用户名（大小写不同也算）和地址是结果、不写入，两者都占时报告用户名；被拒的创建之后事务仍可执行语句并提交；8 个独立连接并发注册同一用户名、或不同用户名同一地址，都恰好一个成功；比序列靠前的显式 id 不会让注册报成名字或地址被占（PostgreSQL 上先是可重试的 `GeneratedKeyTaken`，再试成功）；锁只找存活账号，返回锁下的行和锁后的时钟；第一因子在版本推进、等待激活或认领、禁用之后被拒，`unchecked` 和 `proven` 可以登录；会话的 `Recent` 在 600 秒（两个方向）内成立、601 秒不成立，`Any` 不看时间，禁用和退出所有设备之后要求重新登录；三种证明按 restriction 的矩阵接受或拒绝，refresh token、别的账号的 token、已结束会话的 token 和已禁用账号都被拒；受限会话只能用自己的证明加锁；刷新一小时后的 token 仍按登录时间判断 `Recent`；密码经过 `CredentialVerifier` 按用户名或地址通过并签发会话，已删除账号视为不存在；推进会话版本在后续阶段也可以，回滚时不变，版本用尽时拒绝且不写入；rehash 只替换登录时读到的那个 hash，过时的登录、没有密码和已删除的账号都不写；已删除账号对每个查找、锁和 rehash 都不存在，只有 `any_ever_in` 算它，用户名仍被占、地址可以给新账号。只在 PostgreSQL 和 MySQL 上跑（锁等待视图确认在等）：`lock_session` 在等锁之后读时钟判断 `Recent`；等锁期间提交的禁用或版本推进决定结果；rehash 等改密码的事务提交后什么都不写。迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 第二因子（`tests/mfa.rs`，SQLite、PostgreSQL、MySQL 跑同一套，注入时钟、无 sleep）：MFA set 让 store 就绪；不 extend 时 connect 精确列出两张表和 domain，且不建表；auth 与 MFA 两个 domain 一起 extend 时各自以自己的前缀记录、重复运行无变化，去掉任何一个都以 `UnknownHistory` 精确列出该 domain 的条目；TOTP 前后一步接受、两步拒绝，同一步和更早的步重放拒绝，两步同码时记较晚一步、窗口后移后同一串数字被拒，导入时带入产品已用的最大步、导入前已接受的码导入后被拒，确认码不能在登录时重放；注册在 299 秒可确认、300 秒与 301 秒过期；重新注册在确认前保留旧 secret；信封绑定账号与槽位；密钥轮换时重新封装；同一个码 8 个各自独立连接上的并发事务恰好一个通过（PostgreSQL 和 MySQL 上其余都是 `Rejected`，这里能抓住无锁的先读后写；SQLite 上连接真实竞争，但单写锁本身已串行化写入，失败者只会是 `Rejected` 或 busy）；采用 AsterDrive v1 fixture 解密出的 secret；标签与数量边界不写入任何东西；恢复码只能用一次、只属于自己的账号、整组替换、数量 1 到 32、8 个独立连接并发恰好一个成功；回滚的事务不消耗码（预算尝试仍计数）；删除只影响该账号；预算耗尽时返回 `Limited`，回填后同一个码仍然可用，scope 彼此隔离，删掉两张表后被限的尝试仍然照常回答（证明不查询）；bucket 表满返回 `Budget(CapacityExhausted)`。单元测试覆盖 RFC 6238 向量、窗口在步边界的逐秒变化、epoch 前后、输入形态表、错误 secret、secret 长度、URI 与 AsterDrive 一致、最长标签下 URI 不重新分配、恢复码生成与规范化、哈希固定值和脱敏；迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 一次性验证 token（`tests/verification.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪、重复运行无变化，不 extend 时 connect 精确列出表和 domain 且不建表；任何列里都没有链接 secret，验证码存的不是它的普通 SHA-256；链接和验证码只能用一次；再次签发立即让旧链接和旧码失效，签发前找到的链接不会消费新签发，链接与验证码互相覆盖；消费后可以再签发；用途和主体绑定（别的主体或用途的尝试不扣本主体的次数）；账号主体在别的账号或匿名事务里被拒，`flow:` 主体可以匿名签发和消费；`expires_at - 1` 有效、`expires_at` 失效，找到时有效、消费时已过期也拒绝；封顶生效、封顶已过时拒绝且回滚；`max - 1` 次错后正确码通过，`max` 次错后拒绝，格式不对也扣次数，回滚还原次数；8 个独立连接并发消费同一链接、同一验证码恰好一个成功且没有失败者，8 个并发签发全部完成、只剩一个有效链接；等锁的签发读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑，用锁等待视图确认确实在等；SQLite 的写事务以 IMMEDIATE 开始，结构上没有行锁等待）；暂停点强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）：持锁的消费者让重新签发等待并消费自己找到的那次、持锁的重新签发让等待的消费者什么都不消费；撤销、删账号与 `delete_expired` 的上限（跨批），以及暂停点 `verification_cleanup.expired_selected` 强制的交错：select 之后由时钟落后的实例重新签发，新签发不被删除；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、`LinkSecret` 解析（42/43/44 字符、填充、空白、标准 base64 字符、非规范尾位）、验证码输入、目标与绑定的 319/320/321 字节和 NUL、策略边界、HMAC 等价与绑定、派生 key 的固定向量、过期计算和错误文本。`tests/verification.rs` 在同时启用 `accounts` 和 `mfa` 时一次检查本 crate 所有集合的 release schema 快照。

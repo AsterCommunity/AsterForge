@@ -72,22 +72,26 @@ aster_forge_external_auth = {
 接入：
 
 ```rust
-let forge = ForgeMigrations::new().extend(aster_forge_external_auth::migrations());
+// 身份表的 `account_id` 对账号表有 `ON DELETE RESTRICT` 外键，集合 `requires` 账号的 domain。
+let forge = ForgeMigrations::new()
+    .extend(aster_forge_auth::accounts::migrations())
+    .extend(aster_forge_external_auth::migrations());
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 let identities = ExternalIdentityStore::connect(&ready)?;
 
 // 删除账号：在锁住账号行的同一个 auth 事务里删除它的外部身份。
 with_transaction(&AuthConnection::new(&db), async |auth| {
-    lock_user_row(&auth.transaction(), user_id).await?;
-    let identity = auth.account_locked(AccountId::new(user_id)).advance::<Identity>();
-    identities.delete_account_in(&identity).await?;
-    delete_user_row(&identity.transaction(), user_id).await
+    let AccountLock::Held(held) = accounts.lock(auth, account).await? else { return Ok(()) };
+    let identity = held.advance::<Identity>();
+    identities.delete_account_in(identity.auth()).await?;
+    delete_profile_row(&identity.auth().transaction(), account).await
 })
 .await?;
 ```
 
 旧表迁移（产品追加一个普通迁移，排在 Forge 迁移之后）：
 
+- 身份引用账号，所以产品的迁移先导入账号，再导入身份。
 - `legacy::identities().run(manager)` 把 `external_auth_identities` 的行带 id 复制过来（`user_id` 变成 `account_id`，PostgreSQL 的序列跟着前移），然后删除旧表。目标表里已有不同的行占用了同一个唯一键时，在任何修改之前拒绝。
 - `legacy::login_flows().discard(manager)` 和 `legacy::pending_flows().discard(manager)` 直接删除短期流程表，升级时进行中的登录需要重新开始。
 
