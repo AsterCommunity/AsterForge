@@ -49,15 +49,6 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
-- **`aster_forge_config::validate_loaded` (#102)** — `validate_loaded(&config)` runs the full
-  validation pipeline on a configuration value: every section (`ConfigSections::validate_sections`),
-  then the root's cross-section rules (`ValidatableConfig::validate`). `load_config` runs it after
-  its loader, unchanged in behavior. A runtime entry point holding a value it did not load (built
-  in memory, injected by a test, kept in an `Arc<T>`) calls it instead of the root `validate`
-  alone, which skipped every section's rules without a compile error.
-  - **Migration (products):** AsterDrive's `prepare_common` and AsterYggdrasil's
-    `prepare_common_state` replace their hand-written `validate_sections()` then `validate()`
-    (or a root-only `validate()`) with `aster_forge_config::validate_loaded(&config)?`.
 - **`aster_forge_crypto::Sha256Hasher` and `HmacSha256Key`; HMAC-SHA-1 (#440)** — the hashing
   and MAC primitives the other Forge crates used to write themselves:
   - `Sha256Hasher` (feature `sha256`): incremental SHA-256 with `update(bytes)`,
@@ -1459,6 +1450,27 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One way to validate a configuration: `ValidateConfig` derives `validate()` (breaking,
+  #102)** — `#[derive(aster_forge_config::ValidateConfig)]` now implements
+  `ValidatableConfig::validate` itself: every field's `validate()` in declaration order, then
+  the struct's cross-section rules, the function named by
+  `#[validate_config(cross_section = path::to::rules)]` (`fn(&Self) -> Result<()>`); without the
+  attribute there are none. Nested derived structs recurse. The `ConfigSections` trait and its
+  `validate_sections()` are removed: calling the root's `validate()` alone used to skip every
+  section's rules without a compile error (AsterDrive's CLI overrides `database.url` after
+  loading, then validated the root only). `load_config` calls `config.validate()`; any value
+  that was not loaded (changed after loading, built in memory, injected by a test) is validated
+  the same way. A hand-written `impl ValidatableConfig` next to the derive no longer compiles
+  (E0119). Leaf sections keep their hand-written implementations. Same work as before: the same
+  calls in the same order, no new allocation or clone, at startup and config reload only.
+  - **Migration (products):** move the body of the root's `impl ValidatableConfig` into a
+    function (`fn cross_section(&self) -> aster_forge_config::Result<()>`), name it in
+    `#[validate_config(cross_section = Config::cross_section)]`, and delete the impl (an empty
+    body: delete it and add no attribute). Drop any call of a section's `validate()` from that
+    body, since the derive already ran it. Replace `validate_sections()` and the
+    `validate_sections()` then `validate()` pairs (AsterDrive `prepare_common`, AsterYggdrasil
+    `prepare_common_state`, AsterDrive's CLI after its `database.url` override) with
+    `config.validate()?`.
 - **One time source per process: no constructor builds its own `SystemClock` (breaking,
   #443)** — the types that read an `aster_forge_utils::time::TimeSource` directly (#426's
   exemptions) take the process's one source in their one constructor, the same
