@@ -5,8 +5,8 @@ use http::StatusCode;
 
 use crate::xml::parse_version_control_request;
 use crate::{
-    DavAutoVersion, DavBackendError, DavCapabilitySnapshot, DavErrorCondition, DavMethod,
-    DavResponse, DavVersioningState, DavXmlElement, DavXmlError, DavXmlNode, dav_element,
+    DavAutoVersion, DavCapabilitySnapshot, DavErrorCondition, DavMethod, DavResponse,
+    DavVersioningState, DavWriteError, DavXmlElement, DavXmlError, DavXmlNode, dav_element,
     dav_error_element,
 };
 
@@ -72,22 +72,22 @@ pub trait DavVersionControlPort: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns the product-neutral backend classification on transaction failure.
+    /// Returns the lock that refuses the change, or the product-neutral backend classification.
     async fn version_control(
         &self,
         plan: DavVersionControlPlan,
-    ) -> Result<DavVersionControlResult, DavBackendError>;
+    ) -> Result<DavVersionControlResult, DavWriteError>;
 }
 
 /// Executes an already validated VERSION-CONTROL plan through the product transaction port.
 ///
 /// # Errors
 ///
-/// Returns the product-neutral backend classification without mapping product error text.
+/// Returns the port's error unchanged.
 pub async fn execute_version_control<P: DavVersionControlPort>(
     port: &P,
     plan: DavVersionControlPlan,
-) -> Result<DavVersionControlResult, DavBackendError> {
+) -> Result<DavVersionControlResult, DavWriteError> {
     port.version_control(plan).await
 }
 

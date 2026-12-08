@@ -16,12 +16,6 @@ pub enum VerificationField {
     Target,
     /// A target's binding.
     Binding,
-    /// A token lifetime.
-    Lifetime,
-    /// The number of digits of a code.
-    CodeDigits,
-    /// The number of attempts a code allows.
-    CodeAttempts,
     /// The latest expiry the caller allows.
     NotAfter,
     /// A code hash key.
@@ -36,9 +30,6 @@ impl std::fmt::Display for VerificationField {
             Self::Subject => "verification subject",
             Self::Target => "verification target",
             Self::Binding => "verification target binding",
-            Self::Lifetime => "verification lifetime",
-            Self::CodeDigits => "verification code digits",
-            Self::CodeAttempts => "verification code attempts",
             Self::NotAfter => "verification not-after time",
             Self::CodeHashKey => "verification code hash key",
         })

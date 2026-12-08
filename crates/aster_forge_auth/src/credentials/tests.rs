@@ -12,7 +12,7 @@ use aster_forge_crypto::{
 use super::*;
 use aster_forge_utils::time::ManualClock;
 
-use crate::LoginBackoffPolicy;
+use crate::{LoginBackoffPolicy, PasswordHashConcurrency};
 
 const NOW: i64 = 1_800_000_000;
 const SOURCE: &str = "198.51.100.7";
@@ -59,7 +59,7 @@ struct Fixture {
     lookups: Arc<AtomicUsize>,
 }
 
-async fn fixture(threshold: u32, concurrency: usize) -> Fixture {
+async fn fixture(threshold: u32, concurrency: u32) -> Fixture {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(
         3_600,
         aster_forge_cache::CacheMetrics::disabled(),
@@ -67,10 +67,19 @@ async fn fixture(threshold: u32, concurrency: usize) -> Fixture {
     let backoff = LoginBackoff::new(
         cache,
         "test:login",
-        LoginBackoffPolicy::new(threshold, 900, 2, 60).unwrap(),
+        LoginBackoffPolicy::new(
+            crate::BackoffThreshold::try_from(threshold).unwrap(),
+            crate::BackoffSeconds::secs::<900>(),
+            crate::BackoffSeconds::secs::<2>(),
+            crate::BackoffSeconds::secs::<60>(),
+        )
+        .unwrap(),
         Arc::new(fixed(NOW)),
     );
-    let hasher = PasswordHashRuntime::with_policy(concurrency, policy(8)).unwrap();
+    let hasher = PasswordHashRuntime::with_policy(
+        PasswordHashConcurrency::try_from(concurrency).unwrap(),
+        policy(8),
+    );
     let hash = hash_password_with_policy("right horse", &policy(8)).unwrap();
     Fixture {
         verifier: CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)

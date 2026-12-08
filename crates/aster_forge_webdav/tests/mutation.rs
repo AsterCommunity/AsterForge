@@ -8,11 +8,11 @@ use std::time::SystemTime;
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavCancellationToken, DavDirectoryEntry,
     DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageLimits, DavDirectoryPageRequest,
-    DavMetaData, DavMultiStatusLimits, DavMutationCommand, DavMutationExecutorLimits,
-    DavMutationOperation, DavMutationPort, DavMutationRequest, DavMutationStepError,
-    DavMutationStepKind, DavMutationStop, DavNeverCancelled, DavPath, DavResourceKind,
-    DavResponseBody, DavTraversalLimits, DavTreeTransfer, DavTreeTransferOutcome, FsError,
-    execute_recursive_mutation, mutation_outcome_response,
+    DavLockRefusal, DavMetaData, DavMultiStatusLimits, DavMutationCommand,
+    DavMutationExecutorLimits, DavMutationOperation, DavMutationPort, DavMutationRequest,
+    DavMutationStepError, DavMutationStepKind, DavMutationStop, DavNeverCancelled, DavOverwrite,
+    DavPath, DavResourceKind, DavResponseBody, DavTraversalLimits, DavTreeDepth, DavTreeTransfer,
+    DavTreeTransferOutcome, FsError, execute_recursive_mutation, mutation_outcome_response,
 };
 use http::StatusCode;
 
@@ -455,8 +455,8 @@ fn request(operation: DavMutationOperation) -> DavMutationRequest {
             .then(|| DavPath::new("/destination/").unwrap()),
         destination_kind: None,
         destination_existed: false,
-        overwrite: true,
-        recurse_collections: true,
+        overwrite: DavOverwrite::Allowed,
+        depth: DavTreeDepth::Infinity,
     }
 }
 
@@ -474,8 +474,9 @@ fn delete_prunes_failed_collection_and_continues_sibling() {
             locked_path.as_str(),
             DavMutationStepError::locked(
                 locked_path.clone(),
-                DavPath::new("/source/failed/").unwrap(),
-                false,
+                DavLockRefusal::TokenNotSubmitted {
+                    lock_root: DavPath::new("/source/failed/").unwrap(),
+                },
             ),
         );
 
@@ -657,8 +658,8 @@ fn file_request_uses_one_authoritative_step_and_composes_success() {
                 destination: Some(DavPath::new("/to.txt").unwrap()),
                 destination_kind: Some(DavResourceKind::File),
                 destination_existed: true,
-                overwrite: true,
-                recurse_collections: false,
+                overwrite: DavOverwrite::Allowed,
+                depth: DavTreeDepth::Zero,
             },
             &Enumerator::default(),
             &port,
@@ -692,8 +693,8 @@ fn file_replacement_deletes_destination_collection_postorder_before_transfer() {
                 destination: Some(DavPath::new("/to/").unwrap()),
                 destination_kind: Some(DavResourceKind::Collection),
                 destination_existed: true,
-                overwrite: true,
-                recurse_collections: false,
+                overwrite: DavOverwrite::Allowed,
+                depth: DavTreeDepth::Zero,
             },
             &enumerator,
             &port,
@@ -732,7 +733,10 @@ fn failed_collection_replacement_does_not_transfer_file() {
         let locked = DavPath::new(locked_path).unwrap();
         let port = Port::default().failing(
             locked_path,
-            DavMutationStepError::locked(locked.clone(), locked, false),
+            DavMutationStepError::locked(
+                locked.clone(),
+                DavLockRefusal::TokenNotSubmitted { lock_root: locked },
+            ),
         );
         let outcome = execute_recursive_mutation(
             DavMutationRequest {
@@ -742,8 +746,8 @@ fn failed_collection_replacement_does_not_transfer_file() {
                 destination: Some(DavPath::new("/to/").unwrap()),
                 destination_kind: Some(DavResourceKind::Collection),
                 destination_existed: true,
-                overwrite: true,
-                recurse_collections: false,
+                overwrite: DavOverwrite::Allowed,
+                depth: DavTreeDepth::Zero,
             },
             &enumerator,
             &port,
@@ -817,7 +821,7 @@ fn depth_zero_collection_only_prepares_destination() {
         let enumerator = Enumerator::default().with("/source/", vec![Entry::file("ignored")]);
         let port = Port::default();
         let mut request = request(DavMutationOperation::Copy);
-        request.recurse_collections = false;
+        request.depth = DavTreeDepth::Zero;
         let outcome = execute_recursive_mutation(
             request,
             &enumerator,
@@ -844,8 +848,9 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
             destination.as_str(),
             DavMutationStepError::locked(
                 destination.clone(),
-                DavPath::new("/locked-root/").unwrap(),
-                false,
+                DavLockRefusal::TokenNotSubmitted {
+                    lock_root: DavPath::new("/locked-root/").unwrap(),
+                },
             ),
         );
         let outcome = execute_recursive_mutation(
@@ -856,8 +861,8 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
                 destination: Some(destination),
                 destination_kind: Some(DavResourceKind::File),
                 destination_existed: true,
-                overwrite: true,
-                recurse_collections: false,
+                overwrite: DavOverwrite::Allowed,
+                depth: DavTreeDepth::Zero,
             },
             &Enumerator::default(),
             &port,

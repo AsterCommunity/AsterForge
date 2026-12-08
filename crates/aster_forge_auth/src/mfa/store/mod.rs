@@ -18,9 +18,10 @@ use sea_orm::{
 use zeroize::Zeroizing;
 
 use super::budget::{Admission, SecondFactorBudget, SecondFactorBudgetError};
-use super::recovery::{MAX_RECOVERY_CODES, RecoveryCodeHash, RecoveryCodes};
+use super::recovery::{RecoveryCodeHash, RecoveryCodes};
 use super::totp::{TotpSecret, TotpStep, matching_step, parse_code, provisioning_uri};
 use crate::account::stage::Mfa;
+use crate::setting::RecoveryCodeCount;
 use crate::{AccountId, AuthTxn};
 
 pub(crate) mod entity;
@@ -84,8 +85,6 @@ pub enum MfaField {
     Issuer,
     /// The provisioning URI's account label.
     AccountLabel,
-    /// The number of recovery codes to generate.
-    RecoveryCodeCount,
     /// A TOTP secret adopted from a product's own table.
     AdoptedSecret,
     /// When an adopted TOTP secret was enabled.
@@ -97,7 +96,6 @@ impl std::fmt::Display for MfaField {
         formatter.write_str(match self {
             Self::Issuer => "TOTP issuer label",
             Self::AccountLabel => "TOTP account label",
-            Self::RecoveryCodeCount => "recovery code count",
             Self::AdoptedSecret => "adopted TOTP secret",
             Self::AdoptedEnabledAt => "adopted TOTP enabled-at time",
         })
@@ -659,8 +657,8 @@ impl MfaStore {
         logged_outcome("verify_totp", account_id, checked)
     }
 
-    /// Replaces the account's recovery codes with `count` new ones (`1..=`[`MAX_RECOVERY_CODES`];
-    /// [`super::DEFAULT_RECOVERY_CODES`] is the usual count) and returns them, to show once.
+    /// Replaces the account's recovery codes with `count` new ones
+    /// ([`super::DEFAULT_RECOVERY_CODES`] is the usual count) and returns them, to show once.
     ///
     /// The old codes are deleted before the new ones are inserted, in the auth transaction. On
     /// an error, return it from the `with_auth_transaction` callback so the transaction rolls
@@ -672,22 +670,12 @@ impl MfaStore {
     ///
     /// # Errors
     ///
-    /// [`MfaStoreError::InvalidEntry`] for a count out of range (nothing changed),
     /// [`MfaStoreError::Clock`] and [`MfaStoreError::Database`].
     pub async fn replace_recovery_codes_in(
         &self,
         txn: &AuthTxn<'_, Mfa>,
-        count: usize,
+        count: RecoveryCodeCount,
     ) -> Result<RecoveryCodes> {
-        if !(1..=MAX_RECOVERY_CODES).contains(&count) {
-            return Err(MfaStoreError::InvalidEntry {
-                field: MfaField::RecoveryCodeCount,
-                problem: MfaFieldProblem::OutOfRange {
-                    min: 1,
-                    max: MAX_RECOVERY_CODES,
-                },
-            });
-        }
         let account = txn.account();
         let db = &txn.transaction();
         let factor = ensure_factor(db, account).await?;

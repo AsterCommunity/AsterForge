@@ -6,13 +6,16 @@ use http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::credential::{is_expired, submitted_lock_tokens};
-use crate::response::{no_store_empty_response, xml_request_error_response};
+use crate::response::{
+    backend_error_response, no_store_empty_response, xml_request_error_response,
+};
 use crate::{
     DavBackendError, DavBackendErrorKind, DavErrorCondition, DavLock, DavLockError, DavLockFacts,
-    DavLockRemoval, DavLockRenewal, DavLockSystem, DavLockXml, DavMutationCredentials, DavPath,
-    DavPrincipal, DavProtocolError, DavRequestHead, DavResponse, DavXmlElement, DavXmlError,
-    dav_error_element, dav_lock_discovery_element, dav_lock_response_element, href_for_dav_path,
-    parse_lock_request, parse_lock_timeout,
+    DavLockRefusal, DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem, DavLockXml,
+    DavMutationCredentials, DavPath, DavPrincipal, DavProtocolError, DavRequestHead, DavResponse,
+    DavTreeDepth, DavWriteError, DavXmlElement, DavXmlError, dav_error_element,
+    dav_lock_discovery_element, dav_lock_response_element, href_for_dav_path, parse_lock_request,
+    parse_lock_timeout,
 };
 
 /// Backend operation selected from a LOCK request.
@@ -24,10 +27,10 @@ pub enum DavLockPlan {
         owner: Option<DavXmlElement>,
         /// Negotiated lock lifetime after clamping the `Timeout` header.
         timeout: Duration,
-        /// Whether a shared lock was requested instead of an exclusive one.
-        shared: bool,
-        /// Whether the lock covers the complete collection subtree.
-        deep: bool,
+        /// Requested scope.
+        scope: DavLockScope,
+        /// Requested depth: `Depth: 0` or `infinity`, which is also the default (§9.10.3).
+        depth: DavTreeDepth,
     },
     /// Refresh an existing lock submitted through an `If` header token.
     Refresh {
@@ -56,23 +59,6 @@ pub enum DavLockPlanError {
     Xml(#[from] DavXmlError),
 }
 
-/// Failure while enforcing lock-token submission for a mutation.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DavLockEnforcementError {
-    /// The lock backend could not be queried.
-    #[error(transparent)]
-    Backend(#[from] DavBackendError),
-    /// The request does not satisfy a conflicting lock.
-    #[error("the request does not satisfy the lock on `{path:?}`")]
-    Conflict {
-        /// Lock root of the conflicting lock.
-        path: DavPath,
-        /// Whether the request submitted the lock's token, so that another principal's lock or a
-        /// lock without a creator is the reason.
-        token_submitted: bool,
-    },
-}
-
 /// Rejects a mutation unless `credentials` satisfy every lock that conflicts with it.
 ///
 /// # Errors
@@ -81,11 +67,11 @@ pub enum DavLockEnforcementError {
 pub async fn enforce_unlocked(
     lock_system: &dyn DavLockSystem,
     path: &DavPath,
-    deep: bool,
+    depth: DavTreeDepth,
     credentials: &DavMutationCredentials,
-) -> Result<(), DavLockEnforcementError> {
+) -> Result<(), DavWriteError> {
     let now = lock_system.now()?;
-    let conflicts = lock_system.conflicting_locks(path, deep).await?;
+    let conflicts = lock_system.conflicting_locks(path, depth).await?;
     let roots = conflicts
         .iter()
         .map(|lock| lock.path.segments().collect::<Vec<_>>())
@@ -96,11 +82,8 @@ pub async fn enforce_unlocked(
         .map(|(lock, root)| DavLockFacts::new(lock, root))
         .collect::<Vec<_>>();
     let target = path.segments().collect::<Vec<_>>();
-    match credentials.blocking_lock(&target, deep, &facts, now) {
-        Some(blocking) => Err(DavLockEnforcementError::Conflict {
-            path: (*conflicts[blocking.index].path).clone(),
-            token_submitted: blocking.token_submitted,
-        }),
+    match credentials.blocking_lock(&target, depth, &facts, now) {
+        Some(blocking) => Err(blocking.refusal(&conflicts[blocking.index()].path).into()),
         None => Ok(()),
     }
 }
@@ -114,9 +97,11 @@ pub async fn enforce_parent_unlocked(
     lock_system: &dyn DavLockSystem,
     path: &DavPath,
     credentials: &DavMutationCredentials,
-) -> Result<(), DavLockEnforcementError> {
+) -> Result<(), DavWriteError> {
     match path.parent() {
-        Some(parent) => enforce_unlocked(lock_system, &parent, false, credentials).await,
+        Some(parent) => {
+            enforce_unlocked(lock_system, &parent, DavTreeDepth::Zero, credentials).await
+        }
         None => Ok(()),
     }
 }
@@ -264,14 +249,16 @@ pub fn plan_lock_request(
     }
 
     let request = parse_lock_request(body)?;
-    let depth = request_head
+    // RFC 4918 §9.10.3: a LOCK has depth 0 or infinity.
+    let depth: DavTreeDepth = request_head
         .depth
-        .ok_or_else(|| DavProtocolError::bad_request("LOCK Depth was not parsed"))?;
+        .ok_or_else(|| DavProtocolError::bad_request("LOCK Depth was not parsed"))?
+        .try_into()?;
     Ok(DavLockPlan::Acquire {
         owner: request.owner,
         timeout,
-        shared: request.shared,
-        deep: depth.is_infinity(),
+        scope: request.scope,
+        depth,
     })
 }
 
@@ -285,8 +272,8 @@ fn lock_success_response(
         token: lock.token.clone(),
         owner: lock.owner.as_deref().cloned(),
         timeout: lock.timeout,
-        shared: lock.shared,
-        deep: lock.deep,
+        scope: lock.scope,
+        depth: lock.depth,
         root_href: href_for_dav_path(prefix, &lock.path),
     }])
     .to_bytes()?;
@@ -346,28 +333,40 @@ pub fn lock_discovery_element(locks: &[DavLock], prefix: &str) -> DavXmlElement 
             token: lock.token.clone(),
             owner: lock.owner.as_deref().cloned(),
             timeout: lock.timeout,
-            shared: lock.shared,
-            deep: lock.deep,
+            scope: lock.scope,
+            depth: lock.depth,
             root_href: href_for_dav_path(prefix, &lock.path),
         })
         .collect::<Vec<_>>();
     dav_lock_discovery_element(&locks)
 }
 
-/// Builds a 423 response identifying the lock whose token must be submitted to change a resource.
+/// Builds the response to a change of one resource that a lock, a precondition or the backend
+/// refused.
 ///
-/// A refused LOCK gets [`lock_acquire_conflict_response`] instead.
-///
-/// # Errors
-///
-/// Returns [`DavXmlError`] when the lock-conflict response cannot be encoded.
-pub fn lock_conflict_response(prefix: &str, path: &DavPath) -> Result<DavResponse, DavXmlError> {
-    lock_condition_response(
-        StatusCode::LOCKED,
-        &DavErrorCondition::LockTokenSubmitted {
-            href: href_for_dav_path(prefix, path),
-        },
-    )
+/// A lock is 423 with `DAV:lock-token-submitted`, which names the lock root (RFC 4918 §16). If the
+/// request did submit the token but may not use the lock, the 423 has no body: the element would
+/// ask for that token again. A refused LOCK gets [`lock_acquire_conflict_response`] instead.
+#[must_use]
+pub fn write_error_response(prefix: &str, error: &DavWriteError) -> DavResponse {
+    match error {
+        DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted { lock_root }) => {
+            lock_condition_response(
+                StatusCode::LOCKED,
+                &DavErrorCondition::LockTokenSubmitted {
+                    href: href_for_dav_path(prefix, lock_root),
+                },
+            )
+            .unwrap_or_else(|_| no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        DavWriteError::Locked(DavLockRefusal::NotUsable { .. }) => {
+            no_store_empty_response(StatusCode::LOCKED)
+        }
+        DavWriteError::PreconditionFailed => {
+            no_store_empty_response(StatusCode::PRECONDITION_FAILED)
+        }
+        DavWriteError::Backend(error) => backend_error_response(error),
+    }
 }
 
 /// Builds the 423 response for a LOCK request that conflicts with the lock rooted at `lock_root`.
@@ -392,14 +391,6 @@ pub fn lock_acquire_conflict_response(
             href: href_for_dav_path(prefix, lock_root),
         },
     )
-}
-
-/// Builds the 423 response for a lock whose token the request did submit, but may not use.
-///
-/// It carries no `DAV:lock-token-submitted`, which would ask for that token again.
-#[must_use]
-pub fn lock_unusable_response() -> DavResponse {
-    no_store_empty_response(StatusCode::LOCKED)
 }
 
 /// Builds the 412 response for a refresh whose lock does not exist or does not cover the request

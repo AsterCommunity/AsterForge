@@ -15,7 +15,9 @@ use crate::{
 mod download;
 mod multipart;
 
-pub use download::{plan_download_response, plan_download_response_with_multi_range};
+pub use download::{
+    DavDownloadMethod, plan_download_response, plan_download_response_with_multi_range,
+};
 
 /// Failure while enforcing a request body policy in the transport adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -358,7 +360,6 @@ pub fn backend_error_response(error: &DavBackendError) -> DavResponse {
         DavBackendErrorKind::Conflict | DavBackendErrorKind::AlreadyExists => StatusCode::CONFLICT,
         DavBackendErrorKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
         DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-        DavBackendErrorKind::Locked => StatusCode::LOCKED,
         DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
         DavBackendErrorKind::Unsupported => StatusCode::METHOD_NOT_ALLOWED,
         DavBackendErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,

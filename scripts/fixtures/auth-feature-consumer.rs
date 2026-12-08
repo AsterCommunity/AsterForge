@@ -5,7 +5,10 @@ fn main() {
     #[cfg(feature = "jwt")]
     jwt::run();
     #[cfg(feature = "password")]
-    assert!(aster_forge_auth::PasswordHashRuntime::new(1).is_ok());
+    {
+        let concurrency: aster_forge_auth::PasswordHashConcurrency = "2".parse().unwrap();
+        let _runtime = aster_forge_auth::PasswordHashRuntime::new(concurrency);
+    }
     #[cfg(feature = "login-backoff")]
     assert!(!aster_forge_auth::LoginBackoff::disabled().is_enabled());
     #[cfg(feature = "credentials")]
@@ -18,8 +21,9 @@ fn main() {
 #[cfg(feature = "jwt")]
 mod jwt {
     use aster_forge_auth::{
-        AccountPublicId, AuthTokenType, JwtAlgorithm, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-        RandomIdSource, Restriction, SessionId, SessionVersion,
+        AccountPublicId, AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtLeeway, JwtSigner,
+        JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion, TokenLifetime,
+        TokenLifetimes,
     };
     use aster_forge_utils::time::SystemClock;
     use std::sync::Arc;
@@ -31,23 +35,27 @@ mod jwt {
             JwtAlgorithm::Hs512,
         ] {
             let key = JwtKey::hmac([42; 64]).unwrap();
-            let policy = JwtPolicy::new("product", "local-web", 60, 600)
+            let domain = JwtDomain::new("product", "local-web")
                 .unwrap()
                 .with_algorithm(algorithm);
             let clock = Arc::new(SystemClock);
             let signer = JwtSigner::new(
                 key.clone(),
-                policy.clone(),
+                domain.clone(),
                 clock.clone(),
                 Arc::new(RandomIdSource),
             );
-            let verifier = JwtVerifier::new(key, policy, clock);
+            let verifier = JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), clock);
             let pair = signer
                 .issue(
                     AccountPublicId::generate(),
                     SessionId::new("s").unwrap(),
                     SessionVersion::new(7),
                     Restriction::None,
+                    TokenLifetimes {
+                        access: TokenLifetime::secs::<60>(),
+                        refresh: TokenLifetime::secs::<600>(),
+                    },
                 )
                 .unwrap();
             assert!(

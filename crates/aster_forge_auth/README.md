@@ -9,27 +9,32 @@ accessed through `RefreshSessionStore`, so this crate does not depend on `SeaORM
 schema.
 
 The default `jwt` feature uses Forge HMAC for compact JWT signing and verification.
-`JwtPolicy` selects HS256, HS384, or HS512 at runtime. Consumers that only need password,
+`JwtDomain` selects HS256, HS384, or HS512 at runtime. Consumers that only need password,
 login backoff, or credential verification can disable default features. If you previously
 selected `aws-lc-rs` or `rust-crypto` explicitly, switch the dependency to `jwt`.
 
 ```
 use std::sync::Arc;
-use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-AccountPublicId, RandomIdSource, Restriction, SessionId, SessionVersion};
+use aster_forge_auth::{AccountPublicId, AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner,
+JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion, TokenLifetime, TokenLifetimes};
 use aster_forge_utils::time::{SystemClock, TimeSource};
 
 // The process's one time source, built once at startup: the same `Arc` goes to
 // `aster_forge_db::clock::Clock::new` and to every type that reads time.
 let source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
-let policy = JwtPolicy::new("product", "local-web", 900, 604_800)?;
-let signer = JwtSigner::new(key.clone(), policy.clone(), source.clone(), Arc::new(RandomIdSource));
-let verifier = JwtVerifier::new(key, policy, source);
+let domain = JwtDomain::new("product", "local-web")?;
+let signer = JwtSigner::new(key.clone(), domain.clone(), source.clone(), Arc::new(RandomIdSource));
+let verifier = JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), source);
 // The account's public id, read from the product's column; never its internal id.
 let account = AccountPublicId::generate();
+// Chosen for each issuance; a product reads them from its live configuration.
+let lifetimes = TokenLifetimes {
+access: TokenLifetime::secs::<900>(),
+refresh: TokenLifetime::secs::<604_800>(),
+};
 let pair = signer.issue(account, SessionId::new("session-1")?,
-SessionVersion::new(1), Restriction::None)?;
+SessionVersion::new(1), Restriction::None, lifetimes)?;
 let verified = verifier.verify(&pair.access_token, AuthTokenType::Access)?;
 assert_eq!(verified.claims().sub, account);
 // Product persists the session before publishing pair, and checks current authorization.

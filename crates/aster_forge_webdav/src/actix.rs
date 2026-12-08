@@ -10,9 +10,9 @@ use crate::protocol::DavProtocolError;
 use crate::{
     DavBodyError, DavBodyPolicy, DavCapabilityContext, DavCapabilityProvider,
     DavCapabilitySnapshot, DavCapabilityTarget, DavConditionalPlan, DavConditionalResource,
-    DavFileSystem, DavIfEvaluationError, DavLockEnforcementError, DavLockSystem, DavMethod,
-    DavParentCollectionError, DavPath, DavRequestHead, DavRequestOrigin, DavRequestTarget,
-    DavResponse, DavResponseBody, IfHeader,
+    DavFileSystem, DavIfEvaluationError, DavLockSystem, DavMethod, DavParentCollectionError,
+    DavPath, DavRequestHead, DavRequestOrigin, DavRequestTarget, DavResponse, DavResponseBody,
+    IfHeader,
 };
 
 /// Request body prepared according to the selected `WebDAV` method contract.
@@ -217,27 +217,6 @@ pub fn method_gate_error_response(snapshot: &DavCapabilitySnapshot) -> HttpRespo
 #[must_use]
 pub fn conditional_plan_error_response(error: &crate::DavConditionalPlanError) -> HttpResponse {
     into_response(crate::conditional_plan_error_response(error))
-}
-
-/// Maps lock-enforcement failures to Actix at the handler boundary.
-#[must_use]
-pub fn lock_enforcement_error_response(
-    error: DavLockEnforcementError,
-    prefix: &str,
-) -> HttpResponse {
-    match error {
-        DavLockEnforcementError::Backend(error) => {
-            into_response(crate::backend_error_response(&error))
-        }
-        DavLockEnforcementError::Conflict {
-            token_submitted: true,
-            ..
-        } => into_response(crate::lock_unusable_response()),
-        DavLockEnforcementError::Conflict { path, .. } => into_response(
-            crate::lock_conflict_response(prefix, &path)
-                .unwrap_or_else(|_| DavResponse::empty(http::StatusCode::INTERNAL_SERVER_ERROR)),
-        ),
-    }
 }
 
 /// Maps parent-collection enforcement failures to Actix at the handler boundary.

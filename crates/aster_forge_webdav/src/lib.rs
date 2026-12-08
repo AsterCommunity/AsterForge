@@ -48,10 +48,11 @@ pub use backend::{
     DavBackendError, DavBackendErrorKind, DavContentStream, DavDirectoryEntry,
     DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageRequest, DavDownloadOpenError,
     DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLock, DavLockAcquireRequest,
-    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
-    DavLockSystem, DavMetaData, DavOpenedDownload, DavProp, DavRandomWriteHandle,
-    DavRandomWriteSystem, DavRepresentation, DavResourceKind, DavWriteHandle, DavWriteOptions,
-    DavWriteSystem, FsError, FsFuture, FsResult, LsFuture,
+    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRefusal, DavLockRemoval,
+    DavLockRenewal, DavLockScope, DavLockSystem, DavMetaData, DavOpenedDownload, DavProp,
+    DavRandomWriteHandle, DavRandomWriteSystem, DavRepresentation, DavResourceKind, DavWriteError,
+    DavWriteHandle, DavWriteMode, DavWriteOptions, DavWriteSystem, FsError, FsFuture, FsResult,
+    LsFuture,
 };
 pub use capability::{
     DavAccessControlExtension, DavAccessControlSupport, DavActivityExtension, DavActivitySupport,
@@ -112,12 +113,12 @@ pub use extension::{
     DavResourceStateSet, extension_body_kind, extension_methods,
 };
 pub use lock::{
-    DavLockEnforcementError, DavLockPlan, DavLockPlanError, enforce_parent_unlocked,
-    enforce_unlocked, lock_acquire_conflict_response, lock_acquire_success_response,
-    lock_conflict_response, lock_discovery_element, lock_forbidden_response, lock_limit_response,
-    lock_refresh_success_response, lock_unusable_response, lock_xml_error_response, member_locks,
-    plan_lock_request, refresh_lock, refresh_token_mismatch_response, unlock,
-    unlock_success_response, unlock_token_mismatch_response,
+    DavLockPlan, DavLockPlanError, enforce_parent_unlocked, enforce_unlocked,
+    lock_acquire_conflict_response, lock_acquire_success_response, lock_discovery_element,
+    lock_forbidden_response, lock_limit_response, lock_refresh_success_response,
+    lock_xml_error_response, member_locks, plan_lock_request, refresh_lock,
+    refresh_token_mismatch_response, unlock, unlock_success_response,
+    unlock_token_mismatch_response, write_error_response,
 };
 pub use multistatus::{
     DavMultiStatusError, DavMultiStatusErrorKind, DavMultiStatusLimits, DavMultiStatusProgress,
@@ -135,7 +136,7 @@ pub use path::{
     DavPath, DavPathError, child_relative_path, decode_relative_path, display_name, encode_href,
     href_for_dav_path, href_for_relative, parent_relative_path,
 };
-pub use preference::{DavPreferencePlan, plan_preferences};
+pub use preference::{DavPreferencePlan, DavReturnPreference, plan_preferences};
 pub use property::{
     DavCurrentPrincipal, DavLivePropertyError, DavLivePropertyEvaluationError,
     DavLivePropertyMetadata, DavLivePropertyProvider, DavLivePropertyRequirements,
@@ -147,11 +148,11 @@ pub use property::{
     propfind_request_label, propfind_xml_error_response, proppatch_xml_error_response,
 };
 pub use protocol::{
-    DavIfEvaluationError, DavProtocolError, DavProtocolErrorKind, Depth, Destination, IfHeader,
-    IfResourceGroup, IfStateCondition, IfStateList, destination_relative_path, enforce_if_header,
-    enforce_if_header_with_backends, parse_copy_depth, parse_delete_depth, parse_if_header,
-    parse_lock_depth, parse_lock_timeout, parse_lock_token_header, parse_move_depth,
-    parse_overwrite, parse_propfind_depth,
+    DavIfEvaluationError, DavOverwrite, DavProtocolError, DavProtocolErrorKind, DavTreeDepth,
+    Depth, Destination, IfHeader, IfResourceGroup, IfStateCondition, IfStateList,
+    destination_relative_path, enforce_if_header, enforce_if_header_with_backends,
+    parse_copy_depth, parse_delete_depth, parse_if_header, parse_lock_depth, parse_lock_timeout,
+    parse_lock_token_header, parse_move_depth, parse_overwrite, parse_propfind_depth,
 };
 pub use put::{
     DavPartialPutPlan, DavPutPlan, DavPutPlanError, DavPutResourceState, DavPutResponseError,
@@ -171,12 +172,12 @@ pub use resource::{
     validate_collection_create_target, validate_delete_target,
 };
 pub use response::{
-    DavBodyError, DavDownloadBody, DavDownloadPlan, DavDownloadPlanError, DavMultiRangeLimits,
-    DavMultiRangePolicy, DavMultipartDownloadPlan, DavMultipartSegmentPlan, DavPlannedDownload,
-    DavRangeLimitBehavior, DavResponse, DavResponseBody, backend_error_response,
-    body_error_response, capability_evaluation_error_response, conditional_plan_error_response,
-    gate_method, method_not_allowed_response, options_response, plan_download_response,
-    plan_download_response_with_multi_range, protocol_error_response,
+    DavBodyError, DavDownloadBody, DavDownloadMethod, DavDownloadPlan, DavDownloadPlanError,
+    DavMultiRangeLimits, DavMultiRangePolicy, DavMultipartDownloadPlan, DavMultipartSegmentPlan,
+    DavPlannedDownload, DavRangeLimitBehavior, DavResponse, DavResponseBody,
+    backend_error_response, body_error_response, capability_evaluation_error_response,
+    conditional_plan_error_response, gate_method, method_not_allowed_response, options_response,
+    plan_download_response, plan_download_response_with_multi_range, protocol_error_response,
     range_not_satisfiable_response,
 };
 pub use traversal::{
@@ -186,9 +187,9 @@ pub use traversal::{
     DavValidatedDirectoryPage, read_next_directory_page, validate_directory_page,
 };
 pub use xml::{
-    DavLockRequestBody, DavPropertyPatchRequest, DavPropertyPatchValue, DavPropfindRequest,
-    DavRequestedProperty, DavXmlElement, DavXmlError, DavXmlNode, parse_lock_request,
-    parse_propfind_request, parse_proppatch_request,
+    DavLockRequestBody, DavPropertyPatchAction, DavPropertyPatchRequest, DavPropertyPatchValue,
+    DavPropfindRequest, DavRequestedProperty, DavXmlElement, DavXmlError, DavXmlNode,
+    parse_lock_request, parse_propfind_request, parse_proppatch_request,
 };
 pub use xml_response::{
     DavErrorCondition, DavLockXml, DavMultiStatusItem, DavPropStat, dav_dead_property_element,

@@ -1,6 +1,6 @@
 //! The whole-tree attempt that precedes per-node execution of a COPY or MOVE.
 
-use crate::{DavCopyMoveMethod, DavPath};
+use crate::{DavCopyMoveMethod, DavOverwrite, DavPath, DavTreeDepth};
 
 use super::{DavMutationOperation, Work};
 
@@ -13,9 +13,9 @@ pub struct DavTreeTransfer<'a> {
     pub source: &'a DavPath,
     /// Destination of the source itself. Failures of the request as a whole report this path.
     pub destination: &'a DavPath,
-    /// RFC 4918 §9.8.4 and §10.6: when `false` and the destination exists inside the transaction,
-    /// the transfer fails with 412.
-    pub overwrite: bool,
+    /// RFC 4918 §9.8.4 and §10.6: with [`DavOverwrite::Forbidden`] and a destination that exists
+    /// inside the transaction, the transfer fails with 412.
+    pub overwrite: DavOverwrite,
 }
 
 /// Result of a whole-tree attempt that did not fail.
@@ -35,8 +35,8 @@ pub enum DavTreeTransferOutcome {
 pub(super) fn tree_transfer(
     operation: DavMutationOperation,
     root: &Work,
-    recurse_collections: bool,
-    overwrite: bool,
+    depth: DavTreeDepth,
+    overwrite: DavOverwrite,
 ) -> Option<DavTreeTransfer<'_>> {
     let method = match operation {
         DavMutationOperation::Copy => DavCopyMoveMethod::Copy,
@@ -49,7 +49,7 @@ pub(super) fn tree_transfer(
             source,
             destination,
             ..
-        } if recurse_collections => (source, destination),
+        } if depth == DavTreeDepth::Infinity => (source, destination),
         Work::ReplaceWithFile { source, file, .. } => (source, file),
         _ => return None,
     };
