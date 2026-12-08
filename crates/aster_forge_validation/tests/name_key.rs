@@ -37,6 +37,9 @@ const PINNED: &[(&str, &str)] = &[
     // Greek iota subscript (U+0345 through the precomposed ᾳ).
     ("\u{1fb3}", "99229139bf9d34957f4ef77cf192b47a"),
     ("ΑΙ", "99229139bf9d34957f4ef77cf192b47a"),
+    // NFD before folding: U+0345 written before another mark is the same text as ᾴ.
+    ("\u{1fb4}", "5316b2741e943e8a875f9f9c686a57a5"),
+    ("\u{3b1}\u{345}\u{301}", "5316b2741e943e8a875f9f9c686a57a5"),
     // Fullwidth letters are not ASCII letters.
     ("\u{ff21}", "75dfa8220605bb41abbbf18e9d1d89c1"),
     ("", "bd680fa56c158a53fed6c5c548a53e2d"),
