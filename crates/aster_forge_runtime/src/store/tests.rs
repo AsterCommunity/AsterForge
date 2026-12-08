@@ -165,7 +165,7 @@ async fn guarded_write(
     id: i64,
 ) -> Result<(), RuntimeLeaseFenceError> {
     with_transaction(&store.store.db, async |txn| {
-        store.store.check_fence_in(txn, fence).await?;
+        let _fenced = store.store.check_fence_in(txn, fence).await?;
         txn.execute_sql(&format!("INSERT INTO guarded_writes (id) VALUES ({id})"))
             .await
             .map_err(aster_forge_db::DbError::from)?;

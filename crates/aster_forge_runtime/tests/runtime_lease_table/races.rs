@@ -147,7 +147,7 @@ pub(super) async fn assert_contenders_queued_behind_a_row_lock_have_one_winner(
     let guarded = with_transaction(db, async |txn| {
         // Fails here, with the lock error, rather than leaving the contenders waiting for
         // `locked` until the coordination timeout.
-        store
+        let _fenced = store
             .store
             .check_fence_in(txn, &fence(holder, 1))
             .await
@@ -252,7 +252,7 @@ pub(super) async fn assert_takeover_waits_for_open_guarded_transaction(
     let release_holder = Notify::new();
 
     let holder = with_transaction(db, async |txn| {
-        store.store.check_fence_in(txn, &leader_a).await?;
+        let _fenced = store.store.check_fence_in(txn, &leader_a).await?;
         locked.notify_one();
         release_holder.notified().await;
         txn.execute_sql("INSERT INTO guarded_writes (id) VALUES (1)")
@@ -334,7 +334,7 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
     let locked = Notify::new();
     let release_holder = Notify::new();
     let guarded = with_transaction(db, async |txn| {
-        store.store.check_fence_in(txn, &leader_a).await?;
+        let _fenced = store.store.check_fence_in(txn, &leader_a).await?;
         locked.notify_one();
         release_holder.notified().await;
         txn.execute_sql("INSERT INTO guarded_writes (id) VALUES (1)")
@@ -406,7 +406,7 @@ pub(super) async fn assert_current_holder_does_not_wait_for_the_fence_lock(
     let locked = Notify::new();
     let release_holder = Notify::new();
     let guarded = with_transaction(db, async |txn| {
-        store.store.check_fence_in(txn, &fence("node-a", 1)).await?;
+        let _fenced = store.store.check_fence_in(txn, &fence("node-a", 1)).await?;
         locked.notify_one();
         release_holder.notified().await;
         Ok::<_, RuntimeLeaseFenceError>(())

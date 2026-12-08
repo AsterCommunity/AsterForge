@@ -156,13 +156,17 @@ lease 的完整保证见上文“保证与边界”。破坏性的 leased 任务
 use aster_forge_runtime::RuntimeLeaseFenceError;
 
 with_transaction(&writer_db, async |txn| {
-    lease_store.check_fence_in(txn, &fence).await?;
+    let fenced = lease_store.check_fence_in(txn, &fence).await?;
+    // 写入的时间在等到 lease row 之后读（D1）：fence 的见证就是这把锁的证明。
+    let now = clock.now(&fenced)?;
     // 在同一事务里删除/标记 blob row，提交后再做幂等的物理清理。
-    delete_orphan_blob_rows(txn, batch).await?;
+    delete_orphan_blob_rows(txn, batch, now).await?;
     Ok::<_, ProductError>(())
 })
 .await?;
 ```
+
+- 检查通过时返回 fence 的锁见证 `aster_forge_db::lock::Locked<'t, RuntimeLeaseFence>`（#441）：借用这个事务，解引用就是检查过的 fence，也是证明 fence 成立的唯一方式。受保护写入用它读时钟（`clock.now(&fenced)`），读数在等待 lease row 之后；PostgreSQL/MySQL 上它代表这次检查拿到的行锁，SQLite 上代表事务从 BEGIN 起持有的写锁。只做检查、不读时间的写入也要绑定它（`let _fenced = ..`），`Locked` 是 `#[must_use]`。
 
 - PostgreSQL/MySQL 上，检查用 `SELECT ... FOR UPDATE` 锁住 lease row：接管时更新同一行的 `UPDATE` 会等待这个事务结束，所以受保护的写入要么在接管前提交，要么在接管后被拒绝。SQLite 上 Forge 的写事务从 BEGIN 起持有数据库写锁（`BEGIN IMMEDIATE`，见 `aster_forge_db` 文档「事务」），来自本进程或其他进程的接管同样等待这个事务结束。
 - `txn` 是任何 `aster_forge_db::transaction::InTransaction`（事务本身，或 `with_auth_transaction` 里 `let txn = auth.transaction();` 之后的 `&txn`），传连接池编译不过：在池上 `FOR UPDATE` 什么也锁不住。
