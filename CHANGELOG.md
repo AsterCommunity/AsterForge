@@ -1446,30 +1446,67 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
-- **Breaking: the buffered writer and the audit writer retry by themselves (#457)** — one failed
-  batch used to block `ManagedBatchWriter` (and `AuditWriter` over it) until the product called
-  `retry_failed()`, which neither product did, so a short database failure ended audit
-  persistence until the next restart.
-  - `retry_failed()` is removed from both. Delete the call.
-  - `WriteFailureClass::Retryable` failures are retried until they succeed: after 250 ms, doubling
-    to at most 5 s, with jitter, always the same records, so order is kept. Draining ends the wait
-    at once, with one last attempt per failed lane.
-  - New `WriteFailureClass::Suspect`, for idempotent sinks: safe to write again, but the records
-    may be the cause or may have committed. Retried the same way and given up at the tenth such
-    failure of one write. `Permanent` and `UnknownCommit` are never retried. An exhaustive `match`
-    adds the arm; the audit recovery file can name the class `Suspect`.
-  - `AuditWriter`: an unreachable database, a failed `BEGIN`, a lock conflict and a server that is
-    read-only or going away (`PostgreSQL` `25006`, `57P01` to `57P03`; `MySQL` `1290`, `1836`) are
-    `Retryable`; a connection lost during a batch (any socket error, #288) and a `COMMIT` whose answer was lost
-    are `Suspect`, since each entry's idempotency key lets the retry find what was stored. An entry
-    retention purged before the retry is stored again with its original time, until the next
-    purge. Rejected records and unclassified database errors stay `Permanent`.
-  - `flush(deadline)` waits for a retry while its deadline allows and then returns `Deadline`; it
-    returns `Write` only for a failure that is not retried.
-  - `BufferedWriterSnapshot` adds `batch_retry` and `direct_retry` (`BufferedWriterRetry`:
-    `failures`, `next_attempt_at`). A failure without a retry is a blocked lane.
-  - `RecordError::DirectFailed` reports the first attempt; the record is then retried in the
-    background.
+- **`aster_forge_webdav`: one backend contract change for GET, PROPFIND and collection COPY/MOVE
+  (breaking for backend implementers, #447, #448, #450)**
+  - **GET and HEAD send validators and bytes of one version (#447).** The path used to be resolved
+    once for the headers and again for each opened stream. A write in between could produce a 200
+    or 206 with the old `ETag` and the new bytes, or a multi-range response whose parts came from
+    different versions. `DavRepresentation` (`DavMetaData` plus `open(range)`) replaces
+    `DavDownloadSource`. A download plan owns the representation it was made from, takes the
+    `Content-Type` from it and opens its bytes. `DavDownloadOpenError::RepresentationGone` is new.
+  - **A PROPFIND can read its locks with one query (#450).** `member_locks(locks, collection)`
+    replaces `discover_many`, and `DavLock::covers(path)` selects each member's locks.
+    `DavFileSystem::get_props_many` is removed: it was keyed by path, so a backend had to resolve
+    every child of a listing again.
+  - **Collection COPY and MOVE can be one commit (#448).** `DavMutationPort::transfer_tree` is
+    called before any per-node step. `Declined` (nothing written) continues node by node with the
+    same responses as before; an error is final. `DavMutationRequest` and
+    `DavMutationCommand` have a new field, `overwrite`: with `Overwrite: F`, a destination that
+    appears during the request is a 412 and its members are not deleted (RFC 4918 §9.8.4).
+  - **COPY and MOVE refuse a destination that contains the source (RFC 4918 §9.8.4, §9.9.3).**
+    `MOVE /a/x` to `/a/` with `Overwrite: T` deleted `/a/` first, and the source with it. It is now
+    403 in `plan_copy_move_request` and in `execute_recursive_mutation`, before anything is written.
+  - **A collection that is no longer empty is not removed.** `DavMutationStepKind::DeleteCollection`
+    fails with 409 if another request added a member meanwhile, and the ancestors stay (§9.6.1).
+  - **Locks check the lock creator (RFC 4918 §6.4).** A lock used to be satisfied by its token
+    alone. Now the authenticated principal must also have created it. `DavLock::creator` replaces
+    `principal`; a lock without one was not created by a `WebDAV` principal, and no `WebDAV`
+    request can use, refresh or remove it. `unlock` and `refresh_lock` are new. UNLOCK by anyone
+    but the creator is 403, unless `DavLockSystem::may_remove_lock` allows it. Anonymous requests
+    get no locks.
+  - **Shared locks of other principals (RFC 4918 §6.2).** They no longer block a request whose own
+    shared lock protects the same resources, also from another lock root. A depth-0 shared lock no
+    longer gets a request past a depth-infinity one. `DavMutationCredentials::blocking_lock`
+    decides, before execution and in the writing transaction. Forge drops expired locks from
+    every list it reads.
+  - A refused LOCK can name the conflicting lock: `lock_acquire_conflict_response` (423 with
+    `DAV:no-conflicting-lock`, §7.4). A 423 no longer asks for a token the request submitted.
+  - **A lock token counts as submitted wherever it appears in `If` (RFC 4918 §7.5.2, §10.4.1).** A
+    token tagged with a member of the locked collection used to be refused. The header must still
+    evaluate to true. `resolve_mutation_credentials` checks that and returns the
+    `DavMutationCredentials` every lock check now takes. A refresh with two different tokens in
+    `If` is 400 (§9.10.2).
+  - `DavFileSystem` loses `remove_dir`, `remove_file`, `rename`, `copy`, `have_props`, `get_props`
+    and `patch_props`, and `DavLockSystem` loses `delete`. The protocol layer never called them.
+
+  | Product code | Change |
+  |---|---|
+  | `impl DavDownloadSource` | Resolve the path once into a type that implements `DavRepresentation`; `open(None)` was `open_full`, `open(Some(range))` was `open_range` |
+  | `plan_download_response*(.., length, content_type, etag, modified)`, then `open_download(source, &path, body)` | `plan_download_response*(.., representation)`, whose `content_type()` is sent, then `plan.download.open()`; `plan.download.body()` shows the selected read |
+  | Matching on `DavDownloadOpenError` | On `RepresentationGone`, resolve and plan again once, then answer 500. Return `NotFound` from `open` only when that version's bytes no longer exist |
+  | `get_props_many(&paths, ..)`, `get_props`, `have_props` | Query by the resource ids the directory page already holds |
+  | `discover_many(&paths)` per page | `member_locks(locks, &collection)` once per request, then `lock.covers(&child)` |
+  | `impl DavMutationPort` | Add `transfer_tree`; `Ok(DavTreeTransferOutcome::Declined)` keeps today's per-node behavior. Before that, rename in place if a MOVE's destination resolves to the source itself, return 403 if the destination contains the source or is the source of a COPY, and 412 if `overwrite` is unset and the destination exists. Check `command.overwrite` in transfer steps. `DeleteCollection` removes only an empty collection, decided under the lock that creating a member takes |
+  | `DavMutationStepError::locked(path, lock_root)` | Pass `blocking.token_submitted` as the third argument |
+  | `DavMutationRequest { .. }` | Set `overwrite` from the request head |
+  | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, deep, &credentials)`; the same for `enforce_parent_unlocked` |
+  | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, deep, &facts, now)` in the writing transaction, once for each target and parent with that target's locks; its documentation lists them |
+  | `DavMutationCredentials::{default, merge}`, `DavWriteOptions::default` | One value for the whole request; `without_tokens(principal)` when there is no request |
+  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
+  | `impl DavLockSystem` | Add `now`; fill `creator`; store `request.creator()` with a new lock; check expiry in the `lock` and `refresh` transactions; refuse a new lock that overlaps one without a creator; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
+  | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
+  | `DavFileSystem::{remove_dir, remove_file, rename, copy, patch_props}`, `DavLockSystem::delete` | Remove the implementations; use `DavMutationPort` and the product's PROPPATCH transaction |
+
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
   (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,
   `SchemaPreflight::new(db, clock)`, `run_product_migrations::<M>(db, forge, options, clock)` and
@@ -1531,6 +1568,31 @@ cutover: stop old instances before the new one migrates. (#139)
   - `ForgeReady` takes the `Clock` the same way (#445, the entry above). The OTLP exporter's
     last-success timestamp keeps reading `SystemClock` directly (exemption 4 of #404, an operator
     diagnostic).
+
+- **Breaking: the buffered writer and the audit writer retry by themselves (#457)** — one failed
+  batch used to block `ManagedBatchWriter` (and `AuditWriter` over it) until the product called
+  `retry_failed()`, which neither product did, so a short database failure ended audit
+  persistence until the next restart.
+  - `retry_failed()` is removed from both. Delete the call.
+  - `WriteFailureClass::Retryable` failures are retried until they succeed: after 250 ms, doubling
+    to at most 5 s, with jitter, always the same records, so order is kept. Draining ends the wait
+    at once, with one last attempt per failed lane.
+  - New `WriteFailureClass::Suspect`, for idempotent sinks: safe to write again, but the records
+    may be the cause or may have committed. Retried the same way and given up at the tenth such
+    failure of one write. `Permanent` and `UnknownCommit` are never retried. An exhaustive `match`
+    adds the arm; the audit recovery file can name the class `Suspect`.
+  - `AuditWriter`: an unreachable database, a failed `BEGIN`, a lock conflict and a server that is
+    read-only or going away (`PostgreSQL` `25006`, `57P01` to `57P03`; `MySQL` `1290`, `1836`) are
+    `Retryable`; a connection lost during a batch (any socket error, #288) and a `COMMIT` whose answer was lost
+    are `Suspect`, since each entry's idempotency key lets the retry find what was stored. An entry
+    retention purged before the retry is stored again with its original time, until the next
+    purge. Rejected records and unclassified database errors stay `Permanent`.
+  - `flush(deadline)` waits for a retry while its deadline allows and then returns `Deadline`; it
+    returns `Write` only for a failure that is not retried.
+  - `BufferedWriterSnapshot` adds `batch_retry` and `direct_retry` (`BufferedWriterRetry`:
+    `failures`, `next_attempt_at`). A failure without a retry is a blocked lane.
+  - `RecordError::DirectFailed` reports the first attempt; the record is then retried in the
+    background.
 
 - **`check_fence_in` returns its lock witness (breaking, #441)** —
   `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in(txn, &fence)` returns

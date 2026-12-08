@@ -4,8 +4,9 @@
 use std::sync::{Arc, Mutex};
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavMutationCredentials, DavRandomWriteHandle,
-    DavRandomWriteSystem, DavWriteHandle, DavWriteOptions, DavWriteSystem, FsError,
+    DavBackendError, DavBackendErrorKind, DavMutationCredentials, DavPrincipal,
+    DavRandomWriteHandle, DavRandomWriteSystem, DavWriteHandle, DavWriteOptions, DavWriteSystem,
+    FsError,
 };
 use bytes::Bytes;
 
@@ -28,32 +29,15 @@ fn filesystem_errors_map_exhaustively_to_protocol_backend_categories() {
     }
 }
 
-#[test]
-fn write_options_are_transport_neutral_values() {
-    assert_eq!(
-        DavWriteOptions::default(),
-        DavWriteOptions {
-            ..DavWriteOptions::default()
-        }
-    );
-}
-
-#[test]
-fn mutation_credentials_merge_to_a_canonical_unique_token_set() {
-    let mut credentials = DavMutationCredentials {
-        submitted_lock_tokens: vec!["urn:uuid:b".to_string(), "urn:uuid:a".to_string()],
-    };
-    credentials.merge(DavMutationCredentials {
-        submitted_lock_tokens: vec!["urn:uuid:a".to_string(), "urn:uuid:c".to_string()],
-    });
-    assert_eq!(
-        credentials.submitted_lock_tokens,
-        [
-            "urn:uuid:a".to_string(),
-            "urn:uuid:b".to_string(),
-            "urn:uuid:c".to_string(),
-        ]
-    );
+fn write_options() -> DavWriteOptions {
+    DavWriteOptions {
+        truncate: false,
+        create: false,
+        create_new: false,
+        expected_length: None,
+        checksum: None,
+        credentials: DavMutationCredentials::without_tokens(DavPrincipal::Anonymous),
+    }
 }
 
 #[derive(Clone, Default)]
@@ -193,7 +177,7 @@ fn sequential_and_random_write_ports_have_distinct_operations() {
                 DavWriteOptions {
                     create: true,
                     expected_length: Some(3),
-                    ..DavWriteOptions::default()
+                    ..write_options()
                 },
             )
             .await
@@ -205,7 +189,7 @@ fn sequential_and_random_write_ports_have_distinct_operations() {
         writer.finish().await.expect("finish should commit");
         assert_eq!(sequential.writes.lock().expect("writes").len(), 1);
         sequential
-            .open_write(&path, DavWriteOptions::default())
+            .open_write(&path, write_options())
             .await
             .expect("second writer should open")
             .abort()
@@ -214,7 +198,7 @@ fn sequential_and_random_write_ports_have_distinct_operations() {
 
         let random = RecordingRandomSystem::default();
         let mut writer = random
-            .open_random_write(&path, DavWriteOptions::default())
+            .open_random_write(&path, write_options())
             .await
             .expect("random writer should open");
         writer
@@ -223,7 +207,7 @@ fn sequential_and_random_write_ports_have_distinct_operations() {
             .expect("random write");
         writer.abort().await.expect("abort should clean up");
         random
-            .open_random_write(&path, DavWriteOptions::default())
+            .open_random_write(&path, write_options())
             .await
             .expect("second random writer should open")
             .finish()
@@ -249,9 +233,7 @@ fn random_write_port_propagates_open_write_finish_and_abort_failures() {
             ..RecordingRandomSystem::default()
         };
         assert!(matches!(
-            open_failure
-                .open_random_write(&path, DavWriteOptions::default())
-                .await,
+            open_failure.open_random_write(&path, write_options()).await,
             Err(DavBackendError {
                 kind: DavBackendErrorKind::Forbidden
             })
@@ -265,7 +247,7 @@ fn random_write_port_propagates_open_write_finish_and_abort_failures() {
             ..RecordingRandomSystem::default()
         };
         let mut writer = write_failure
-            .open_random_write(&path, DavWriteOptions::default())
+            .open_random_write(&path, write_options())
             .await
             .expect("writer should open before write failure");
         assert!(matches!(
@@ -284,7 +266,7 @@ fn random_write_port_propagates_open_write_finish_and_abort_failures() {
             ..RecordingRandomSystem::default()
         };
         let writer = finish_failure
-            .open_random_write(&path, DavWriteOptions::default())
+            .open_random_write(&path, write_options())
             .await
             .expect("writer should open before finish failure");
         assert!(matches!(
@@ -302,7 +284,7 @@ fn random_write_port_propagates_open_write_finish_and_abort_failures() {
             ..RecordingRandomSystem::default()
         };
         let writer = abort_failure
-            .open_random_write(&path, DavWriteOptions::default())
+            .open_random_write(&path, write_options())
             .await
             .expect("writer should open before abort failure");
         assert!(matches!(

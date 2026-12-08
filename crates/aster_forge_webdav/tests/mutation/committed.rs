@@ -34,6 +34,13 @@ impl PausingPort {
 }
 
 impl DavMutationPort for PausingPort {
+    fn transfer_tree(
+        &self,
+        _transfer: DavTreeTransfer<'_>,
+    ) -> impl Future<Output = Result<DavTreeTransferOutcome, DavMutationStepError>> {
+        std::future::ready(Ok(DavTreeTransferOutcome::Declined))
+    }
+
     fn execute(
         &self,
         command: DavMutationCommand,
@@ -108,6 +115,7 @@ fn rfc4918_9_6_committed_last_delete_is_reported_as_deleted() {
         destination: None,
         destination_kind: None,
         destination_existed: false,
+        overwrite: true,
         recurse_collections: true,
     };
     let (outcome, commands) = run_cancelled_after_commit(request, &Enumerator::default(), 1);
@@ -141,6 +149,7 @@ fn rfc4918_9_8_committed_last_copy_is_reported_as_created() {
         destination: Some(DavPath::new("/to.txt").unwrap()),
         destination_kind: None,
         destination_existed: false,
+        overwrite: true,
         recurse_collections: true,
     };
     let (outcome, _) = run_cancelled_after_commit(request, &Enumerator::default(), 1);

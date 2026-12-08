@@ -15,67 +15,94 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::{
     DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError, DavConditionalResource,
-    DavDownloadOpenError, DavDownloadSource, DavMethod, DavOpenedDownload, DavPath,
-    DavRangeEvaluation, plan_http_conditionals,
+    DavDownloadOpenError, DavMethod, DavOpenedDownload, DavRangeEvaluation, DavRepresentation,
+    plan_http_conditionals,
 };
 
 use super::multipart::open_multipart_download;
 use super::{
     DavDownloadBody, DavDownloadPlan, DavDownloadPlanError, DavMultiRangePolicy,
-    DavMultipartDownloadPlan, DavMultipartSegmentPlan, DavRangeLimitBehavior, DavResponse,
-    no_store_empty_response, range_not_satisfiable_response,
+    DavMultipartDownloadPlan, DavMultipartSegmentPlan, DavPlannedDownload, DavRangeLimitBehavior,
+    DavResponse, no_store_empty_response, range_not_satisfiable_response,
 };
 
-/// Builds the GET/HEAD response and storage-read plan after product metadata has been resolved.
+/// Plans the GET/HEAD response for `representation`, with at most one range.
+///
+/// The plan keeps the representation, so the bytes it opens are those its headers describe. The
+/// content type is the representation's too, or `application/octet-stream` if it has none.
 ///
 /// # Errors
 ///
-/// Returns [`DavDownloadPlanError`] when validators, range input, or response headers are invalid.
-pub fn plan_download_response(
+/// Returns [`DavDownloadPlanError`] when metadata, range input, or response headers are invalid.
+pub fn plan_download_response<R: DavRepresentation>(
     headers: &HeaderMap,
     head_only: bool,
-    content_length: u64,
-    content_type: &str,
-    etag: Option<&str>,
-    last_modified: SystemTime,
-) -> Result<DavDownloadPlan, DavDownloadPlanError> {
-    plan_download_response_with_mode(
+    representation: R,
+) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
+    plan_representation(
         headers,
         head_only,
-        content_length,
-        content_type,
-        etag,
-        last_modified,
+        representation,
         DavRangePlanningMode::SingleOnly,
     )
 }
 
-/// Builds a GET/HEAD plan with an explicitly bounded multi-range policy.
+/// Plans the GET/HEAD response for `representation` with a bounded multi-range policy.
 ///
-/// Every limit and the final coalescing pass are applied before [`open_download`] opens a
-/// backend stream. A request containing one raw range retains the ordinary single-part path.
+/// Every limit and the final coalescing pass are applied before [`DavPlannedDownload::open`] opens
+/// a backend stream. A request containing one raw range retains the ordinary single-part path.
 ///
 /// # Errors
 ///
-/// Returns an error when validators, ranges, limits, or response headers are invalid.
-pub fn plan_download_response_with_multi_range(
+/// Returns an error when metadata, ranges, limits, or response headers are invalid.
+pub fn plan_download_response_with_multi_range<R: DavRepresentation>(
     headers: &HeaderMap,
     head_only: bool,
-    content_length: u64,
-    content_type: &str,
-    etag: Option<&str>,
-    last_modified: SystemTime,
+    representation: R,
     policy: DavMultiRangePolicy,
-) -> Result<DavDownloadPlan, DavDownloadPlanError> {
-    plan_download_response_with_mode(
+) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
+    plan_representation(
         headers,
         head_only,
-        content_length,
-        content_type,
-        etag,
-        last_modified,
+        representation,
         DavRangePlanningMode::Multi(policy),
     )
+}
+
+fn plan_representation<R: DavRepresentation>(
+    headers: &HeaderMap,
+    head_only: bool,
+    representation: R,
+    range_mode: DavRangePlanningMode,
+) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
+    let last_modified = representation
+        .modified()
+        .map_err(|error| DavDownloadPlanError::Backend(error.into()))?;
+    let ResponseShell { response, body } = plan_response_shell(
+        headers,
+        head_only,
+        representation.len(),
+        representation
+            .content_type()
+            .filter(|content_type| !content_type.is_empty())
+            .unwrap_or("application/octet-stream"),
+        representation.etag().as_deref(),
+        last_modified,
+        range_mode,
+    )?;
+    Ok(DavDownloadPlan {
+        response,
+        download: DavPlannedDownload {
+            representation,
+            body,
+        },
+    })
+}
+
+/// Response headers and the read that belongs to them.
+struct ResponseShell {
+    response: DavResponse,
+    body: DavDownloadBody,
 }
 
 #[derive(Clone, Copy)]
@@ -99,7 +126,7 @@ enum DavRangeSelection {
     clippy::too_many_lines,
     reason = "Conditional precedence, range selection, and response headers form one RFC planning transaction."
 )]
-fn plan_download_response_with_mode(
+fn plan_response_shell(
     headers: &HeaderMap,
     head_only: bool,
     content_length: u64,
@@ -107,7 +134,7 @@ fn plan_download_response_with_mode(
     etag: Option<&str>,
     last_modified: SystemTime,
     range_mode: DavRangePlanningMode,
-) -> Result<DavDownloadPlan, DavDownloadPlanError> {
+) -> Result<ResponseShell, DavDownloadPlanError> {
     let conditional = plan_http_conditionals(
         if head_only {
             DavMethod::Head
@@ -132,7 +159,7 @@ fn plan_download_response_with_mode(
         DavConditionalOutcome::NotModified => {
             let mut response = DavResponse::empty(StatusCode::NOT_MODIFIED);
             conditional.apply_response_headers(response.status, &mut response.headers);
-            return Ok(DavDownloadPlan {
+            return Ok(ResponseShell {
                 response,
                 body: DavDownloadBody::Empty,
             });
@@ -140,7 +167,7 @@ fn plan_download_response_with_mode(
         DavConditionalOutcome::PreconditionFailed => {
             let mut response = no_store_empty_response(StatusCode::PRECONDITION_FAILED);
             conditional.apply_response_headers(response.status, &mut response.headers);
-            return Ok(DavDownloadPlan {
+            return Ok(ResponseShell {
                 response,
                 body: DavDownloadBody::Empty,
             });
@@ -214,40 +241,60 @@ fn plan_download_response_with_mode(
     }
     conditional.apply_response_headers(response.status, &mut response.headers);
 
-    Ok(DavDownloadPlan { response, body })
+    Ok(ResponseShell { response, body })
 }
 
-/// Opens the storage stream selected by a download plan and verifies its declared length.
-///
-/// Full, single-range, and every final multipart segment carry their exact selected length.
-/// Multipart segments are all opened and checked before the returned stream can emit bytes;
-/// empty plans never call the backend.
-///
-/// # Errors
-///
-/// Returns [`DavDownloadOpenError`] when a backend open fails or its length is inconsistent.
-pub async fn open_download<Source: DavDownloadSource>(
-    source: &Source,
-    path: &DavPath,
-    body: DavDownloadBody,
-) -> Result<Option<DavOpenedDownload>, DavDownloadOpenError> {
-    let (opened, planned_length) = match body {
-        DavDownloadBody::Empty => return Ok(None),
-        DavDownloadBody::Full { expected_length } => {
-            (source.open_full(path).await?, expected_length)
+impl<R: DavRepresentation> DavPlannedDownload<R> {
+    /// Opens the planned bytes and verifies their declared length.
+    ///
+    /// Full, single-range, and every final multipart segment carry their exact selected length.
+    /// Multipart segments are all opened and checked before the returned stream can emit bytes; an
+    /// empty body opens nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DavDownloadOpenError::RepresentationGone`] when the selected version's bytes no
+    /// longer exist, and another [`DavDownloadOpenError`] when an open fails or its length is
+    /// inconsistent.
+    pub async fn open(self) -> Result<Option<DavOpenedDownload>, DavDownloadOpenError> {
+        let Self {
+            representation,
+            body,
+        } = self;
+        match body {
+            DavDownloadBody::Empty => Ok(None),
+            DavDownloadBody::Full { expected_length } => {
+                open_exact(&representation, None, expected_length)
+                    .await
+                    .map(Some)
+            }
+            DavDownloadBody::Range(range) => {
+                open_exact(&representation, Some(range), range.length())
+                    .await
+                    .map(Some)
+            }
+            DavDownloadBody::Multipart(plan) => open_multipart_download(&representation, plan)
+                .await
+                .map(Some),
         }
-        DavDownloadBody::Range(range) => (source.open_range(path, range).await?, range.length()),
-        DavDownloadBody::Multipart(plan) => {
-            return open_multipart_download(source, path, plan).await;
-        }
-    };
-    if opened.expected_length != planned_length {
-        return Err(DavDownloadOpenError::LengthMismatch {
-            planned: planned_length,
-            opened: opened.expected_length,
-        });
     }
-    Ok(Some(opened))
+}
+
+/// Opens one body or part and checks that it declares exactly the planned length.
+pub(super) async fn open_exact<R: DavRepresentation>(
+    representation: &R,
+    range: Option<HttpByteRange>,
+    planned: u64,
+) -> Result<DavOpenedDownload, DavDownloadOpenError> {
+    let opened = representation.open(range).await?;
+    if opened.expected_length == planned {
+        Ok(opened)
+    } else {
+        Err(DavDownloadOpenError::LengthMismatch {
+            planned,
+            opened: opened.expected_length,
+        })
+    }
 }
 
 fn plan_requested_range(
@@ -540,10 +587,10 @@ fn strong_if_range_etag_matches(candidate: &str, current: Option<&str>) -> bool 
 fn range_not_satisfiable_plan(
     content_length: u64,
     conditional: &DavConditionalPlan,
-) -> DavDownloadPlan {
+) -> ResponseShell {
     let mut response = range_not_satisfiable_response(content_length);
     conditional.apply_response_headers(response.status, &mut response.headers);
-    DavDownloadPlan {
+    ResponseShell {
         response,
         body: DavDownloadBody::Empty,
     }
