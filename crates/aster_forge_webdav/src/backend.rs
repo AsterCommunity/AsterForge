@@ -87,8 +87,6 @@ pub enum DavBackendErrorKind {
     InsufficientStorage,
     /// Payload exceeds an adapter or storage size limit.
     PayloadTooLarge,
-    /// The request does not satisfy a lock on the target.
-    Locked,
     /// Request content is invalid for the adapter.
     InvalidInput,
     /// Operation or option is not supported by the adapter.
@@ -111,6 +109,26 @@ impl DavBackendError {
     pub const fn new(kind: DavBackendErrorKind) -> Self {
         Self { kind }
     }
+}
+
+/// Failure of a change to one resource, from the lock check before it or from the commit itself.
+///
+/// Both answer with [`write_error_response`](crate::write_error_response), so a lock that first
+/// shows up in the writing transaction gives the same response as one the earlier check saw.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DavWriteError {
+    /// The request does not satisfy a lock that protects what it changes.
+    #[error("the request does not satisfy the lock on `{lock_root:?}`")]
+    Locked {
+        /// Root of that lock.
+        lock_root: DavPath,
+        /// Whether the request submitted the lock's token, as in
+        /// [`DavBlockingLock::token_submitted`](crate::DavBlockingLock::token_submitted).
+        token_submitted: bool,
+    },
+    /// The backend failed or refused for a reason other than a lock.
+    #[error(transparent)]
+    Backend(#[from] DavBackendError),
 }
 
 /// Low-level file-system failure exposed by the product adapter.
@@ -332,7 +350,7 @@ pub trait DavWriteHandle: Send {
         buf: Bytes,
     ) -> impl Future<Output = Result<(), DavBackendError>> + Send + '_;
     /// Commits the write; the only success path that may make content visible.
-    fn finish(self) -> impl Future<Output = Result<(), DavBackendError>> + Send;
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> + Send;
     /// Abandons the write and releases staging resources.
     fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send;
 }
@@ -347,7 +365,7 @@ pub trait DavWriteSystem: Send + Sync {
         &'a self,
         path: &'a DavPath,
         options: DavWriteOptions,
-    ) -> impl Future<Output = Result<Self::Handle, DavBackendError>> + Send + 'a;
+    ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
 }
 
 /// Explicit random-write handle used only by negotiated partial-write capabilities.
@@ -363,7 +381,7 @@ pub trait DavRandomWriteHandle: Send {
         buf: Bytes,
     ) -> impl Future<Output = Result<(), DavBackendError>> + Send + '_;
     /// Commits the partial write; the only success path that may make content visible.
-    fn finish(self) -> impl Future<Output = Result<(), DavBackendError>> + Send;
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> + Send;
     /// Abandons the partial write and releases staging resources.
     fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send;
 }
@@ -378,7 +396,7 @@ pub trait DavRandomWriteSystem: Send + Sync {
         &'a self,
         path: &'a DavPath,
         options: DavWriteOptions,
-    ) -> impl Future<Output = Result<Self::Handle, DavBackendError>> + Send + 'a;
+    ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
 }
 
 /// Stored dead property exchanged with the product adapter.
@@ -402,12 +420,20 @@ pub struct DavProp {
 pub trait DavFileSystem: Send + Sync {
     /// Reads protocol-visible metadata for one path.
     fn metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>>;
-    /// Creates the collection at `path`, enforcing the submitted lock credentials.
+    /// Creates the collection at `path` and checks the parent's locks again in the same
+    /// transaction.
+    ///
+    /// # Errors
+    ///
+    /// RFC 4918 §9.3.1 gives two failures a status of their own for MKCOL, which the handler sends
+    /// instead of [`write_error_response`](crate::write_error_response): 405 for
+    /// [`DavBackendErrorKind::AlreadyExists`], and 409 for [`DavBackendErrorKind::NotFound`], a
+    /// missing parent.
     fn create_dir<'a>(
         &'a self,
         path: &'a DavPath,
         credentials: DavMutationCredentials,
-    ) -> FsFuture<'a, ()>;
+    ) -> Pin<Box<dyn Future<Output = Result<(), DavWriteError>> + Send + 'a>>;
 
     /// Returns used bytes and the quota limit, when the adapter enforces one.
     fn get_quota(&self) -> FsFuture<'_, (u64, Option<u64>)> {
@@ -468,8 +494,18 @@ pub enum DavLockPreflightError {
 /// Failure while acquiring, refreshing, validating, or removing locks.
 #[derive(Debug, Clone)]
 pub enum DavLockError {
-    /// An existing lock conflicts with the request; carries the blocking lock state.
+    /// An existing lock conflicts with the requested one: 423 from
+    /// [`lock_acquire_conflict_response`](crate::lock_acquire_conflict_response).
     Conflict(Box<DavLock>),
+    /// The lock would create a resource, and the request does not satisfy a lock on its parent
+    /// (RFC 4918 §7.4). The client lacks a token here, not a compatible lock, so the response is
+    /// the one for [`DavWriteError::Locked`] with the same fields.
+    ParentLocked {
+        /// Root of the lock on the parent.
+        lock_root: DavPath,
+        /// As in [`DavWriteError::Locked`].
+        token_submitted: bool,
+    },
     /// Parent collection required by the lock request does not exist.
     ParentMissing,
     /// Submitted token does not match the lock being modified.
@@ -627,7 +663,9 @@ pub trait DavLockSystem: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns a typed lock failure such as a conflicting lock or a missing parent.
+    /// Returns a typed lock failure such as a conflicting lock or a missing parent. A lock that
+    /// creates a resource checks the parent's locks with [`DavLockAcquireRequest::credentials`] in
+    /// the same transaction, and returns [`DavLockError::ParentLocked`] if one blocks.
     fn lock<'a>(
         &'a self,
         request: DavLockAcquireRequest<'a>,

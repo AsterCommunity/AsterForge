@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavMutationCredentials, DavPrincipal,
-    DavRandomWriteHandle, DavRandomWriteSystem, DavWriteHandle, DavWriteOptions, DavWriteSystem,
-    FsError,
+    DavRandomWriteHandle, DavRandomWriteSystem, DavWriteError, DavWriteHandle, DavWriteOptions,
+    DavWriteSystem, FsError,
 };
 use bytes::Bytes;
 
@@ -65,7 +65,7 @@ impl DavWriteHandle for RecordingWriteHandle {
         std::future::ready(Ok(()))
     }
 
-    fn finish(self) -> impl Future<Output = Result<(), DavBackendError>> {
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> {
         std::future::ready(Ok(()))
     }
 
@@ -81,7 +81,7 @@ impl DavWriteSystem for RecordingWriteSystem {
         &'a self,
         _path: &'a aster_forge_webdav::DavPath,
         options: DavWriteOptions,
-    ) -> impl Future<Output = Result<Self::Handle, DavBackendError>> {
+    ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> {
         self.opened
             .lock()
             .expect("open log should not be poisoned")
@@ -130,11 +130,11 @@ impl DavRandomWriteHandle for RecordingRandomHandle {
         std::future::ready(Ok(()))
     }
 
-    fn finish(self) -> impl Future<Output = Result<(), DavBackendError>> {
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> {
         std::future::ready(
             self.failures
                 .finish
-                .map_or(Ok(()), |kind| Err(DavBackendError::new(kind))),
+                .map_or(Ok(()), |kind| Err(DavBackendError::new(kind).into())),
         )
     }
 
@@ -154,9 +154,9 @@ impl DavRandomWriteSystem for RecordingRandomSystem {
         &'a self,
         _path: &'a aster_forge_webdav::DavPath,
         _options: DavWriteOptions,
-    ) -> impl Future<Output = Result<Self::Handle, DavBackendError>> {
+    ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> {
         if let Some(kind) = self.failures.open {
-            return std::future::ready(Err(DavBackendError::new(kind)));
+            return std::future::ready(Err(DavBackendError::new(kind).into()));
         }
         let writes = Arc::clone(&self.writes);
         std::future::ready(Ok(RecordingRandomHandle {
@@ -234,9 +234,9 @@ fn random_write_port_propagates_open_write_finish_and_abort_failures() {
         };
         assert!(matches!(
             open_failure.open_random_write(&path, write_options()).await,
-            Err(DavBackendError {
+            Err(DavWriteError::Backend(DavBackendError {
                 kind: DavBackendErrorKind::Forbidden
-            })
+            }))
         ));
 
         let write_failure = RecordingRandomSystem {
@@ -271,9 +271,9 @@ fn random_write_port_propagates_open_write_finish_and_abort_failures() {
             .expect("writer should open before finish failure");
         assert!(matches!(
             writer.finish().await,
-            Err(DavBackendError {
+            Err(DavWriteError::Backend(DavBackendError {
                 kind: DavBackendErrorKind::Conflict
-            })
+            }))
         ));
 
         let abort_failure = RecordingRandomSystem {

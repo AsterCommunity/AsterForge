@@ -358,7 +358,6 @@ pub fn backend_error_response(error: &DavBackendError) -> DavResponse {
         DavBackendErrorKind::Conflict | DavBackendErrorKind::AlreadyExists => StatusCode::CONFLICT,
         DavBackendErrorKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
         DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-        DavBackendErrorKind::Locked => StatusCode::LOCKED,
         DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
         DavBackendErrorKind::Unsupported => StatusCode::METHOD_NOT_ALLOWED,
         DavBackendErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,

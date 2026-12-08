@@ -50,8 +50,8 @@ pub use backend::{
     DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLock, DavLockAcquireRequest,
     DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
     DavLockSystem, DavMetaData, DavOpenedDownload, DavProp, DavRandomWriteHandle,
-    DavRandomWriteSystem, DavRepresentation, DavResourceKind, DavWriteHandle, DavWriteOptions,
-    DavWriteSystem, FsError, FsFuture, FsResult, LsFuture,
+    DavRandomWriteSystem, DavRepresentation, DavResourceKind, DavWriteError, DavWriteHandle,
+    DavWriteOptions, DavWriteSystem, FsError, FsFuture, FsResult, LsFuture,
 };
 pub use capability::{
     DavAccessControlExtension, DavAccessControlSupport, DavActivityExtension, DavActivitySupport,
@@ -112,12 +112,12 @@ pub use extension::{
     DavResourceStateSet, extension_body_kind, extension_methods,
 };
 pub use lock::{
-    DavLockEnforcementError, DavLockPlan, DavLockPlanError, enforce_parent_unlocked,
-    enforce_unlocked, lock_acquire_conflict_response, lock_acquire_success_response,
-    lock_conflict_response, lock_discovery_element, lock_forbidden_response, lock_limit_response,
-    lock_refresh_success_response, lock_unusable_response, lock_xml_error_response, member_locks,
-    plan_lock_request, refresh_lock, refresh_token_mismatch_response, unlock,
-    unlock_success_response, unlock_token_mismatch_response,
+    DavLockPlan, DavLockPlanError, enforce_parent_unlocked, enforce_unlocked,
+    lock_acquire_conflict_response, lock_acquire_success_response, lock_discovery_element,
+    lock_forbidden_response, lock_limit_response, lock_refresh_success_response,
+    lock_xml_error_response, member_locks, plan_lock_request, refresh_lock,
+    refresh_token_mismatch_response, unlock, unlock_success_response,
+    unlock_token_mismatch_response, write_error_response,
 };
 pub use multistatus::{
     DavMultiStatusError, DavMultiStatusErrorKind, DavMultiStatusLimits, DavMultiStatusProgress,

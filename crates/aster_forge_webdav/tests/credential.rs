@@ -6,11 +6,11 @@ use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavFileSystem, DavIfEvaluationError, DavLock,
-    DavLockAcquireRequest, DavLockAcquireResult, DavLockEnforcementError, DavLockError,
-    DavLockRemoval, DavLockRenewal, DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials,
-    DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead, DavRequestOrigin,
-    FsError, FsFuture, LsFuture, enforce_parent_unlocked, enforce_unlocked, member_locks,
-    parse_if_header, refresh_lock, resolve_mutation_credentials, unlock,
+    DavLockAcquireRequest, DavLockAcquireResult, DavLockError, DavLockRemoval, DavLockRenewal,
+    DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials, DavPath, DavPrincipal,
+    DavPrincipalId, DavProtocolErrorKind, DavRequestHead, DavRequestOrigin, DavWriteError, FsError,
+    FsFuture, LsFuture, enforce_parent_unlocked, enforce_unlocked, member_locks, parse_if_header,
+    refresh_lock, resolve_mutation_credentials, unlock,
 };
 use futures::executor::block_on;
 use http::{HeaderMap, HeaderValue};
@@ -45,8 +45,8 @@ impl DavFileSystem for NoFiles {
         &'a self,
         _path: &'a DavPath,
         _credentials: DavMutationCredentials,
-    ) -> FsFuture<'a, ()> {
-        Box::pin(async { Err(FsError::GeneralFailure) })
+    ) -> LsFuture<'a, Result<(), DavWriteError>> {
+        Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Internal).into()) })
     }
 }
 
@@ -252,7 +252,7 @@ fn passes(locks: &Locks, method: DavMethod, if_header: Option<&str>, who: DavPri
     for result in [&target, &parent] {
         if let Err(error) = result {
             assert!(
-                matches!(error, DavLockEnforcementError::Conflict { path, .. } if path.as_str() == "/locked/")
+                matches!(error, DavWriteError::Locked { lock_root, .. } if lock_root.as_str() == "/locked/")
             );
         }
     }
@@ -426,8 +426,8 @@ fn deep_operations_need_the_locks_of_members() {
     assert_eq!(check(false), Ok(()));
     assert_eq!(
         check(true),
-        Err(DavLockEnforcementError::Conflict {
-            path: path("/tree/member"),
+        Err(DavWriteError::Locked {
+            lock_root: path("/tree/member"),
             token_submitted: false,
         })
     );
@@ -448,8 +448,8 @@ fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
                 false,
                 &credentials
             )),
-            Err(DavLockEnforcementError::Conflict {
-                path: path("/locked/"),
+            Err(DavWriteError::Locked {
+                lock_root: path("/locked/"),
                 token_submitted,
             })
         );
@@ -593,7 +593,7 @@ fn guards_skip_the_mount_root_parent_and_fail_closed() {
         block_on(enforce_unlocked(&locks, &path("/a"), false, &credentials)),
         block_on(enforce_parent_unlocked(&locks, &path("/a"), &credentials)),
     ] {
-        assert!(matches!(result, Err(DavLockEnforcementError::Backend(_))));
+        assert!(matches!(result, Err(DavWriteError::Backend(_))));
     }
     // A backend's refusal stays a 403; everything else is a failure.
     for (kind, forbidden) in [
@@ -744,6 +744,8 @@ fn rfc4918_9_11_1_a_lock_that_does_not_cover_the_request_is_a_mismatch() {
     assert_eq!(locks.refreshed(), NONE);
 }
 
+#[path = "credential/commit.rs"]
+mod commit;
 #[path = "credential/decision.rs"]
 mod decision;
 #[path = "credential/oracle.rs"]

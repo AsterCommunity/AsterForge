@@ -476,24 +476,3 @@ fn actix_response_drop_propagates_multistatus_cancellation() {
 
     assert!(cancellation.is_cancelled());
 }
-
-/// A 423 asks for the lock token only if the request did not submit it.
-#[actix_web::test]
-async fn lock_enforcement_errors_ask_only_for_missing_tokens() {
-    for token_submitted in [false, true] {
-        let response = aster_forge_webdav::actix::lock_enforcement_error_response(
-            aster_forge_webdav::DavLockEnforcementError::Conflict {
-                path: DavPath::new("/locked/").expect("lock root"),
-                token_submitted,
-            },
-            "/webdav",
-        );
-        assert_eq!(response.status(), StatusCode::LOCKED);
-        let body = actix_web::body::to_bytes(response.into_body())
-            .await
-            .expect("response body");
-        let body = String::from_utf8(body.to_vec()).expect("UTF-8 body");
-        assert_eq!(body.contains("lock-token-submitted"), !token_submitted);
-        assert_eq!(body.contains("/webdav/locked/"), !token_submitted);
-    }
-}

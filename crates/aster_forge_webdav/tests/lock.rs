@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    DavLock, DavLockPlan, DavLockPlanError, DavMethod, DavPath, DavPrincipal, DavPrincipalId,
-    DavProtocolErrorKind, DavRequestHead, DavRequestOrigin, DavResponseBody, Depth, IfHeader,
-    lock_acquire_conflict_response, lock_acquire_success_response, lock_conflict_response,
-    lock_discovery_element, lock_forbidden_response, lock_limit_response,
-    lock_refresh_success_response, lock_unusable_response, lock_xml_error_response,
-    parse_if_header, plan_lock_request, refresh_token_mismatch_response, unlock_success_response,
-    unlock_token_mismatch_response,
+    DavBackendError, DavBackendErrorKind, DavLock, DavLockPlan, DavLockPlanError, DavMethod,
+    DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead, DavRequestOrigin,
+    DavResponseBody, DavWriteError, Depth, IfHeader, lock_acquire_conflict_response,
+    lock_acquire_success_response, lock_discovery_element, lock_forbidden_response,
+    lock_limit_response, lock_refresh_success_response, lock_xml_error_response, parse_if_header,
+    plan_lock_request, refresh_token_mismatch_response, unlock_success_response,
+    unlock_token_mismatch_response, write_error_response,
 };
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderValue};
@@ -62,10 +62,6 @@ fn refused_lock_operations_have_their_own_responses() {
     let body = String::from_utf8(body.to_vec()).expect("UTF-8 body");
     assert!(body.contains("no-conflicting-lock"), "{body}");
     assert!(body.contains("/webdav/locked/"), "{body}");
-
-    let unusable = lock_unusable_response();
-    assert_eq!(unusable.status, StatusCode::LOCKED);
-    assert!(matches!(unusable.body, DavResponseBody::Empty));
 
     let response = lock_forbidden_response();
     assert_eq!(response.status, StatusCode::FORBIDDEN);
@@ -215,7 +211,13 @@ fn lock_success_responses_own_status_xml_and_lock_token_header_contract() {
 #[test]
 fn lock_and_unlock_failures_own_status_dav_error_and_cache_contract() {
     let path = DavPath::new("/folder/a b.txt").expect("path");
-    let conflict = lock_conflict_response("/webdav", &path).expect("conflict response");
+    let conflict = write_error_response(
+        "/webdav",
+        &DavWriteError::Locked {
+            lock_root: path.clone(),
+            token_submitted: false,
+        },
+    );
     assert_eq!(conflict.status, StatusCode::LOCKED);
     assert_eq!(conflict.headers.get("Cache-Control").unwrap(), "no-store");
     let DavResponseBody::Bytes(body) = conflict.body else {
@@ -223,7 +225,23 @@ fn lock_and_unlock_failures_own_status_dav_error_and_cache_contract() {
     };
     let xml = String::from_utf8(body.to_vec()).expect("UTF-8 XML");
     assert!(xml.contains("lock-token-submitted"), "{xml}");
-    assert!(xml.contains("a%20b.txt"), "{xml}");
+    assert!(xml.contains("/webdav/folder/a%20b.txt"), "{xml}");
+
+    // The client sent the token already, so the response does not ask for it.
+    let unusable = write_error_response(
+        "/webdav",
+        &DavWriteError::Locked {
+            lock_root: path,
+            token_submitted: true,
+        },
+    );
+    assert_eq!(unusable.status, StatusCode::LOCKED);
+    assert_eq!(unusable.headers.get("Cache-Control").unwrap(), "no-store");
+    assert!(matches!(unusable.body, DavResponseBody::Empty));
+
+    let failed = DavBackendError::new(DavBackendErrorKind::InsufficientStorage).into();
+    let failed = write_error_response("/webdav", &failed);
+    assert_eq!(failed.status, StatusCode::INSUFFICIENT_STORAGE);
 
     let mismatch = unlock_token_mismatch_response().expect("mismatch response");
     assert_eq!(mismatch.status, StatusCode::CONFLICT);

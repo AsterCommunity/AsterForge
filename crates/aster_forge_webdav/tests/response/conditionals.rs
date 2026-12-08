@@ -408,7 +408,6 @@ fn protocol_and_backend_failures_are_mapped_by_forge() {
             DavBackendErrorKind::PayloadTooLarge,
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
-        (DavBackendErrorKind::Locked, StatusCode::LOCKED),
         (DavBackendErrorKind::InvalidInput, StatusCode::BAD_REQUEST),
         (
             DavBackendErrorKind::Unsupported,

@@ -379,7 +379,12 @@ aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, false, &crede
 - `creator` 为 `None` 的锁无论是否共享，都会阻止请求，也与任何新的 WebDAV 锁冲突。
 - 列表中过期的锁由 Forge 按 `DavLockSystem::now` 排除。`lock` 和 `refresh` 在自己的事务里、拿到行锁之后检查过期：新锁忽略过期锁，过期的锁不能被刷新复活。
 - 加锁冲突用 `lock_acquire_conflict_response` 回 423 和 `no-conflicting-lock`（§7.4）。
-- token 已提交但锁不能用时，423 不带 `lock-token-submitted`（`lock_unusable_response`），以免让客户端重复提交。
+- 修改单个资源时，预检和写事务用同一个错误类型 `DavWriteError`，并都由 `write_error_response` 生成响应。`create_dir`、
+  `open_write`、`open_random_write`、`finish` 和 `version_control` 在事务里才发现的锁，因此与预检得到同样的 423。
+  token 已提交但锁不能用时，423 不带 `lock-token-submitted`，以免让客户端重复提交。
+- LOCK 会新建资源、而父集合的锁不满足时，`DavLockSystem::lock` 返回 `DavLockError::ParentLocked`。handler 用相同字段的
+  `DavWriteError::Locked` 回应，因为客户端缺的是 token，不是锁冲突（§7.4）。
+- MKCOL 有两个自己的状态码：`AlreadyExists` 回 405，`NotFound`（缺少父集合）回 409（§9.3.1）。
 - `unlock` 只允许创建者，或者 `DavLockSystem::may_remove_lock` 认可的特权用户，否则 403（§9.11.1）。该特权默认没有人拥有，
   只对 UNLOCK 有效，也不适用于 `creator` 为 `None` 的锁。
 - `refresh_lock` 只允许创建者。
@@ -577,9 +582,11 @@ queued work、failure、depth 和 completed mutation 计数。取消只在仍有
 
 backend 必须在第一次写入这棵树之前决定是否 `Declined`。缺少 lock token、destination 之下存在锁根（RFC 4918
 §7.6）、COPY 会覆盖已有 collection（RFC 3253 §1.7）、树对单个事务过大，或者 backend 不支持整树操作时，都应
-返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误，这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source，或者 COPY 的 destination 就是 source 时，同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。executor 只按文本比较路径，所以 backend 要在事务内按解析出的资源判断：不区分大小写或做 Unicode 归一化时，`/A/` 和 `/a/` 可能是同一个集合。总是返回 `Declined` 的 backend 也必须做这项检查。
+返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误，这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source，或者 COPY 的 destination 就是 source 时，同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。destination 在 source 之内，也就是它的父集合是 source 或 source 的后代时，也先返回 403：MOVE 会形成脱离根的环，COPY 会不断复制自己的结果（§9.8.3）。planner 只按文本比较路径，所以 backend 要在事务内按解析出的资源判断：不区分大小写或做 Unicode 归一化时，`/A/` 和 `/a/` 可能是同一个集合。判断所依据的祖先关系要锁住到 commit，否则两个并发的 MOVE 也能形成环。总是返回 `Declined` 的 backend 也必须做这些检查。
 
-唯一的例外是 MOVE 的 destination 用另一种写法（大小写或 Unicode 形式不同）指向 source 自己：这是原地改名，资源的 id、分享、版本和
+逐节点执行时，MOVE 的 `PrepareCollection` 同样拒绝位于 source 之内的 destination。COPY 的不能拒绝：`Depth: 0` COPY 把 `/a/` 复制到 `/a/x/` 是合法的，而这个步骤不知道 depth。
+
+这些 403 唯一的例外是 MOVE 的 destination 用另一种写法（大小写或 Unicode 形式不同）指向 source 自己：这是原地改名，资源的 id、分享、版本和
 属性都保留。handler 把这样的 destination 当作未映射（`destination_kind: None`、`destination_existed: false`），所以
 `Overwrite: F` 也会成功，响应为 201。source 及其父集合的锁照常检查，不满足就返回错误，不能 `Declined`；锁根在被移动资源
 之内的锁会被删除，因为锁不随 MOVE 移动（§7.6）。路径文本相同仍是 403，COPY 到自己也是 403。
@@ -611,8 +618,9 @@ impl DavMutationPort for ProductMutationPort {
         &self,
         transfer: DavTreeTransfer<'_>,
     ) -> Result<DavTreeTransferOutcome, DavMutationStepError> {
-        // This backend has no tree operation, but these two checks are still its job:
-        // 403 if the destination contains the source or is the source of a COPY (a MOVE renames it),
+        // This backend has no tree operation, but these checks are still its job:
+        // 403 if the destination contains the source, is inside it, or is the source of a COPY
+        // (a MOVE renames it),
         // 412 if `overwrite` is unset and the destination exists.
         product_refuse_unsafe_transfer(transfer).await?;
         Ok(DavTreeTransferOutcome::Declined)

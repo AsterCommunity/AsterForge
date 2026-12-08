@@ -1,6 +1,8 @@
 //! The whole-tree attempt: it runs once and first, and only `Declined` continues node by node.
 
-use aster_forge_webdav::{DavCopyMoveMethod, DavMutationOutcome};
+use aster_forge_webdav::{
+    DavCopyMoveMethod, DavMutationOutcome, DavMutationPlanError, Depth, plan_copy_move_request,
+};
 
 use super::*;
 
@@ -176,6 +178,80 @@ fn no_step_runs_after_a_failed_tree_attempt() {
             }
         }
     }
+}
+
+/// RFC 4918 §9.8.3: `/source/` into itself is refused by the backend when only the backend knows
+/// that `/SOURCE/` is the same collection. The planner, which compares text, lets it pass.
+#[test]
+fn rfc4918_9_8_3_a_destination_inside_the_source_by_identity_is_403_and_runs_no_step() {
+    for (operation, method) in TRANSFERS {
+        let destination = DavPath::new("/SOURCE/nested/x/").unwrap();
+        let plan = |destination: &DavPath| {
+            plan_copy_move_request(
+                method,
+                Depth::Infinity,
+                DavResourceKind::Collection,
+                None,
+                "/source/",
+                destination.as_str(),
+                true,
+            )
+        };
+        assert!(plan(&destination).is_ok());
+        assert_eq!(
+            plan(&DavPath::new("/source/nested/x/").unwrap()),
+            Err(DavMutationPlanError::Forbidden)
+        );
+
+        let refusal = DavMutationStepError::status(destination.clone(), 403);
+        let port = TreePort::answering(Err(refusal));
+        let outcome = run(
+            DavMutationRequest {
+                destination: Some(destination),
+                ..request(operation)
+            },
+            &port,
+        );
+
+        assert_eq!(port.attempts().len(), 1);
+        assert_eq!(port.steps.commands(), []);
+        assert_eq!(outcome.progress.completed_mutations, 0);
+        assert_eq!(status(&outcome), StatusCode::FORBIDDEN);
+    }
+}
+
+/// RFC 4918 §9.8.3: a `Depth: 0` COPY copies no members, so a collection may go into itself. The
+/// backend sees one `PrepareCollection` step and no tree transfer.
+#[test]
+fn rfc4918_9_8_3_depth_zero_copy_into_the_source_is_one_step() {
+    let destination = DavPath::new("/source/x/").unwrap();
+    assert!(
+        plan_copy_move_request(
+            DavCopyMoveMethod::Copy,
+            Depth::Zero,
+            DavResourceKind::Collection,
+            None,
+            "/source/",
+            destination.as_str(),
+            true,
+        )
+        .is_ok()
+    );
+    let port = TreePort::answering(Ok(DavTreeTransferOutcome::Declined));
+    let outcome = run(
+        DavMutationRequest {
+            destination: Some(destination),
+            recurse_collections: false,
+            ..request(DavMutationOperation::Copy)
+        },
+        &port,
+    );
+
+    assert_eq!(port.attempts(), []);
+    let steps = port.steps.commands();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert_eq!(steps[0].step, DavMutationStepKind::PrepareCollection);
+    assert_eq!(status(&outcome), StatusCode::CREATED);
 }
 
 /// A declined tree runs exactly the steps, and reports exactly the result, of the per-node

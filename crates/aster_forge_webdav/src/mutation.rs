@@ -45,6 +45,11 @@ pub enum DavMutationOperation {
 /// collection that contains it fails with 403 and writes nothing, however the two paths are
 /// spelled. The one exception is `MoveFile` onto the file itself under another spelling. It renames
 /// the file in place, by the rules for such a MOVE in [`DavMutationPort::transfer_tree`].
+///
+/// `PrepareCollection` of a MOVE fails the same way if its destination is inside its source. For a
+/// COPY it must not: a `Depth: 0` COPY of `/a/` to `/a/x/` is valid, because it copies no members
+/// (RFC 4918 §9.8.3), and the step does not know the depth. A COPY with members has already been
+/// through `transfer_tree`, which refuses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DavMutationStepKind {
     /// Create or overwrite the destination file from the source file.
@@ -163,7 +168,6 @@ impl DavMutationStepError {
             }
             DavBackendErrorKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
             DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            DavBackendErrorKind::Locked => StatusCode::LOCKED,
             DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
             DavBackendErrorKind::Unsupported => StatusCode::METHOD_NOT_ALLOWED,
             DavBackendErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -207,12 +211,18 @@ pub trait DavMutationPort: Send + Sync {
     /// decline, the implementation returns an error:
     ///
     /// - 403 if the destination contains the source, or if a COPY's destination is the source.
-    ///   Replacing it would delete the source. The executor has compared the two paths as text,
-    ///   which misses a backend that resolves `/A/` and `/a/`, or two Unicode forms of a name, to
-    ///   one resource. So the implementation decides this by the identities it resolved in the
-    ///   transaction. **This holds for a backend that declines every transfer too**: the steps that
-    ///   follow see one member at a time and cannot tell that they delete the source;
+    ///   Replacing it would delete the source;
+    /// - 403 if the destination is inside the source: its parent is the source collection or
+    ///   anything below it. A MOVE would cut the tree off from the root, as a cycle of collections,
+    ///   and a COPY would copy its own result (§9.8.3 warns of infinite recursion);
     /// - 412 if `overwrite` is unset and the destination exists.
+    ///
+    /// The planner has compared the two paths as text, which misses a backend that resolves `/A/`
+    /// and `/a/`, or two Unicode forms of a name, to one resource. So the implementation decides
+    /// the 403s by the identities it resolved in the transaction, under locks that keep the
+    /// ancestors of the destination in place until it commits. **This holds for a backend that
+    /// declines every transfer too**: the steps that follow see one member at a time and cannot
+    /// tell that they delete the source or copy into it.
     ///
     /// A MOVE whose destination is the source itself under another spelling, such as `/a/` to `/A/`
     /// where the backend ignores case, is a rename in place:

@@ -8,8 +8,9 @@ use aster_forge_webdav::{
     DavConditionalResource, DavFileSystem, DavIfEvaluationError, DavLock, DavLockAcquireRequest,
     DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
     DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials, DavParentCollectionError,
-    DavPath, DavPrincipalId, FsError, FsFuture, LsFuture, enforce_if_header_with_backends,
-    enforce_parent_collection, parse_if_header, plan_conditionals_with_backends,
+    DavPath, DavPrincipalId, DavWriteError, FsError, FsFuture, LsFuture,
+    enforce_if_header_with_backends, enforce_parent_collection, parse_if_header,
+    plan_conditionals_with_backends,
 };
 use http::header::{HeaderMap, HeaderValue};
 
@@ -68,8 +69,8 @@ impl DavFileSystem for TestFileSystem {
         &'a self,
         _path: &'a DavPath,
         _credentials: DavMutationCredentials,
-    ) -> FsFuture<'a, ()> {
-        Box::pin(async { Err(FsError::GeneralFailure) })
+    ) -> LsFuture<'a, Result<(), DavWriteError>> {
+        Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Internal).into()) })
     }
 }
 

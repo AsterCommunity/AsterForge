@@ -1511,6 +1511,33 @@ cutover: stop old instances before the new one migrates. (#139)
   | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
   | `DavFileSystem::{remove_dir, remove_file, rename, copy, patch_props}`, `DavLockSystem::delete` | Remove the implementations; use `DavMutationPort` and the product's PROPPATCH transaction |
 
+- **`aster_forge_webdav`: a lock first seen in the writing transaction answers 423 like the check
+  before it (breaking for backend implementers, #471)**
+  - `DavWriteError::{Locked, Backend}` replaces `DavLockEnforcementError`. `enforce_unlocked` and
+    `enforce_parent_unlocked` return it, and so do the backend methods that open or commit a change
+    of one resource: `DavFileSystem::create_dir`, `open_write`, `open_random_write`, both `finish`
+    methods and `DavVersionControlPort::version_control`. `create_dir` could not report a lock at
+    all, and the others could not say which one, so their 423 had no `DAV:lock-token-submitted`.
+  - `write_error_response(prefix, &error)` answers all of them. It replaces
+    `actix::lock_enforcement_error_response`, `lock_conflict_response` and
+    `lock_unusable_response`.
+  - `DavBackendErrorKind::Locked` is removed: it named no lock.
+  - `DavLockError::ParentLocked` is new, for a LOCK that would create a resource in a collection
+    whose lock the request does not satisfy (RFC 4918 §7.4). `Conflict` would answer it with
+    `DAV:no-conflicting-lock`.
+  - **A destination inside the source is 403 by identity too.** `plan_copy_move_request` compares
+    text, so `MOVE /a/` to `/A/x/` passes it on a backend that ignores case. The contract of
+    `DavMutationPort` now requires the backend to refuse it.
+
+  | Product code | Change |
+  |---|---|
+  | `impl DavFileSystem`: `create_dir` | Return `DavWriteError`. Fill `Locked` from `blocking_lock`; other failures are `DavBackendError::from(fs_error).into()`. The MKCOL handler answers `AlreadyExists` with 405, `NotFound` with 409 and the rest with `write_error_response` |
+  | `open_write`, `finish`, `version_control` and their handlers | The same error; `write_error_response(prefix, &error)` instead of `backend_error_response(&error)`. `write_bytes` and `abort` keep `DavBackendError` |
+  | `DavLockEnforcementError::Conflict { path, .. }` | `DavWriteError::Locked { lock_root, .. }` |
+  | `actix::lock_enforcement_error_response(error, prefix)` | `actix::into_response(write_error_response(prefix, &error))` |
+  | `DavLockSystem::lock` that creates a resource | Return `ParentLocked` for a lock on the parent; the LOCK handler answers it as `DavWriteError::Locked` with the same fields |
+  | `DavMutationPort::transfer_tree` | Return 403 if the destination's parent resolves to the source collection or anything below it, before any `Declined`. `PrepareCollection` of a MOVE checks the same, but not that of a COPY, which may have `Depth: 0` |
+
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
   (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,
   `SchemaPreflight::new(db, clock)`, `run_product_migrations::<M>(db, forge, options, clock)` and
