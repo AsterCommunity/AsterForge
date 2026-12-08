@@ -44,7 +44,10 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
     };
     assert_eq!(directory, &dir.path().to_path_buf());
     let text = error.to_string();
-    assert!(text.ends_with("so they may not survive a crash"), "{text}");
+    assert!(
+        text.ends_with("so the change may not survive a crash"),
+        "{text}"
+    );
     assert!(std::error::Error::source(&error).is_some());
     assert!(!text.contains("generated-value"), "{text}");
     // The rename happened; a restart finds the key and syncs again.

@@ -5,7 +5,7 @@ use toml_edit::{ArrayOfTables, Item, Table, TableLike, value};
 use super::{ConfigMigration, SectionTransform, TransformRefusal};
 
 /// Replaces the `[logging]` keys `format`, `file`, `enable_rotation` and `max_backups`, which
-/// AsterDrive and AsterYggdrasil wrote before they adopted `aster_forge_logging`, with one
+/// `AsterDrive` and `AsterYggdrasil` wrote before they adopted `aster_forge_logging`, with one
 /// `[[logging.outputs]]` entry. `level` stays as it is.
 ///
 /// | Old | New |

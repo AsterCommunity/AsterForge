@@ -142,10 +142,21 @@ pub(crate) trait Rewrite {
 /// What [`rewrite`] did.
 pub(crate) struct Rewritten<A> {
     /// The configuration's content after the call (empty when there is no file).
+    #[cfg_attr(
+        not(feature = "generated-secrets"),
+        expect(
+            dead_code,
+            reason = "only generated secrets load the content they wrote"
+        )
+    )]
     pub(crate) content: String,
     /// What the change reported, when the file was written.
     pub(crate) applied: Option<A>,
     /// The backup of the previous content, when one was asked for and written.
+    #[cfg_attr(
+        not(feature = "config-migrations"),
+        expect(dead_code, reason = "only migrations ask for a backup")
+    )]
     pub(crate) backup: Option<PathBuf>,
 }
 
@@ -411,6 +422,7 @@ pub(crate) fn table<'d>(
 }
 
 /// [`table`], mutable: the table at `path_in_file`, if every table on the way exists.
+#[cfg(feature = "config-migrations")]
 pub(crate) fn existing_table_mut<'d>(
     document: &'d mut DocumentMut,
     path_in_file: &[&str],

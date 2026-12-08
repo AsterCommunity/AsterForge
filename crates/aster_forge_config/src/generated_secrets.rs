@@ -4,7 +4,7 @@
 //! master keys) that nobody configured. [`ensure_generated_secrets`] fills in
 //! each missing one with a freshly generated value and persists it to the
 //! configuration file, so the next start reads the same value. The file is
-//! rewritten through [`config_file`](crate::config_file)'s write path (comments
+//! rewritten through [`config_file`]'s write path (comments
 //! kept, sidecar lock, atomic and durable replace, links and read-only files
 //! refused); in addition:
 //!
@@ -27,7 +27,7 @@ use toml_edit::{DocumentMut, value};
 
 use crate::config_file::{self, ConfigFileError, Pauses, Rewrite};
 #[cfg(test)]
-use crate::config_file::{lock_path, parent_dir, parse};
+use crate::config_file::{lock_path, parent_dir};
 
 /// One secret the product generates when it is missing.
 pub struct GeneratedSecret<'a> {

@@ -17,7 +17,7 @@
 //! where they match: a file that already has the new shape is read and left alone, so the step
 //! runs on every start. When something applies, the previous content is first saved to
 //! `<file>.bak-<UTC timestamp>` (private, next to the file), then the file is rewritten through
-//! [`config_file`](crate::config_file)'s write path (comments kept, sidecar lock, atomic and
+//! [`config_file`]'s write path (comments kept, sidecar lock, atomic and
 //! durable replace, links and read-only files refused). Each applied migration is logged with its
 //! key paths, never a value.
 //!
@@ -160,8 +160,8 @@ pub struct ConfigMigrationReport {
 }
 
 impl ConfigMigrationReport {
-    /// The applied migrations, described by key path ("renamed auth.mfa_secret_key to
-    /// auth.master_key"); empty when the file needed none.
+    /// The applied migrations, described by key path (`renamed auth.mfa_secret_key to
+    /// auth.master_key`); empty when the file needed none.
     #[must_use]
     pub fn applied(&self) -> &[String] {
         &self.applied
