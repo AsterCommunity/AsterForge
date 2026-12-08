@@ -1,6 +1,5 @@
 //! Product adapter ports consumed by the `WebDAV` protocol layer.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::hash::Hash;
 use std::pin::Pin;
@@ -455,24 +454,6 @@ pub trait DavFileSystem: Send + Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    /// Serial fallback that calls [`DavFileSystem::get_props`] once per path.
-    ///
-    /// Production adapters should override this method when the persistence layer supports a
-    /// genuine batch query.
-    fn get_props_many<'a>(
-        &'a self,
-        paths: &'a [DavPath],
-        do_content: bool,
-    ) -> FsFuture<'a, HashMap<DavPath, Vec<DavProp>>> {
-        Box::pin(async move {
-            let mut result = HashMap::with_capacity(paths.len());
-            for path in paths {
-                result.insert(path.clone(), self.get_props(path, do_content).await?);
-            }
-            Ok(result)
-        })
-    }
-
     /// Applies one dead-property patch batch and reports a status per property.
     fn patch_props<'a>(
         &'a self,
@@ -502,6 +483,25 @@ pub struct DavLock {
     pub shared: bool,
     /// Whether the lock covers the whole subtree below `path`.
     pub deep: bool,
+}
+
+impl DavLock {
+    /// Reports whether this lock covers the resource at `path`.
+    ///
+    /// RFC 4918 §6.1 and §7.4: a lock covers its own root, and a depth-infinity lock also covers
+    /// every descendant of that root. Collection trailing slashes do not change the answer.
+    #[must_use]
+    pub fn covers(&self, path: &DavPath) -> bool {
+        let root = identity(&self.path);
+        let path = identity(path);
+        path.strip_prefix(root)
+            .is_some_and(|rest| rest.is_empty() || (self.deep && rest.starts_with('/')))
+    }
+}
+
+/// The path without collection trailing slashes; the mount root is the empty string.
+fn identity(path: &DavPath) -> &str {
+    path.as_str().trim_end_matches('/')
 }
 
 /// Pinned future type used by the [`DavLockSystem`] port.
@@ -602,22 +602,20 @@ pub trait DavLockSystem: Send + Sync {
     ) -> LsFuture<'_, Result<(), DavLockError>>;
     /// Returns all locks directly or deeply covering `path`.
     fn discover(&self, path: &DavPath) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>>;
-    /// Serial fallback that calls [`DavLockSystem::discover`] once per path.
+    /// Returns every visible lock that covers `collection` or any of its direct members, each
+    /// lock once.
     ///
-    /// Production adapters should override this method when the persistence layer supports a
-    /// genuine batch query.
-    fn discover_many<'a>(
+    /// One call serves a whole `Depth: 1` PROPFIND, however many pages its listing has.
+    /// [`DavLock::covers`] selects the locks of each member from the result. An implementation
+    /// reads the locks in a fixed number of queries, never one per member.
+    ///
+    /// # Errors
+    ///
+    /// Returns a backend error when the lock state cannot be read; never an empty set instead.
+    fn discover_members<'a>(
         &'a self,
-        paths: &'a [DavPath],
-    ) -> LsFuture<'a, Result<HashMap<DavPath, Vec<DavLock>>, DavBackendError>> {
-        Box::pin(async move {
-            let mut result = HashMap::with_capacity(paths.len());
-            for path in paths {
-                result.insert(path.clone(), self.discover(path).await?);
-            }
-            Ok(result)
-        })
-    }
+        collection: &'a DavPath,
+    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
     /// Returns locks that would conflict with a mutation of the requested depth.
     fn conflicting_locks(
         &self,

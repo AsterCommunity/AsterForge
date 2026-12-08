@@ -191,3 +191,41 @@ fn lock_xml_errors_are_mapped_by_the_protocol_layer() {
             .contains("no-external-entities")
     );
 }
+
+/// RFC 4918 §6.1 and §7.4: a lock covers its root, and a depth-infinity lock every descendant.
+#[test]
+fn rfc4918_7_4_lock_coverage_follows_depth_on_segment_boundaries() {
+    for (root, deep, path, covered) in [
+        ("/a/", false, "/a/", true),
+        ("/a/", false, "/a", true),
+        ("/a.txt", false, "/a.txt", true),
+        ("/a/", false, "/a/b", false),
+        ("/a/", true, "/a/b", true),
+        ("/a/", true, "/a/b/c/", true),
+        // A collection lock stored without its slash covers the same members.
+        ("/a", true, "/a/b", true),
+        // A name prefix is not an ancestor, and a lock never covers its parent.
+        ("/a", true, "/ab", false),
+        ("/a/", true, "/ab/c", false),
+        ("/a/b", true, "/a/", false),
+        ("/", false, "/", true),
+        ("/", false, "/a", false),
+        ("/", true, "/a/b", true),
+    ] {
+        let lock = DavLock {
+            token: "urn:uuid:covers".to_owned(),
+            path: Box::new(DavPath::new(root).expect("lock root")),
+            principal: None,
+            owner: None,
+            timeout_at: None,
+            timeout: None,
+            shared: false,
+            deep,
+        };
+        assert_eq!(
+            lock.covers(&DavPath::new(path).expect("path")),
+            covered,
+            "lock on {root}, deep {deep}, against {path}"
+        );
+    }
+}

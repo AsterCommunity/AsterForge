@@ -149,6 +149,13 @@ impl DavLockSystem for TestLockSystem {
         })
     }
 
+    fn discover_members<'a>(
+        &'a self,
+        _collection: &'a DavPath,
+    ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
+        Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
+    }
+
     fn conflicting_locks(
         &self,
         path: &DavPath,
