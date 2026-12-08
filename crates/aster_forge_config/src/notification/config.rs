@@ -115,9 +115,10 @@ impl std::fmt::Debug for ConfigSyncEndpoint {
 ///
 /// There is no topic setting. The reload topic is `<namespace>.config_reload` for the product
 /// namespace the runtime is built with, and the Redis channel is derived from it and the logical
-/// database of [`Self::endpoint`] (`aster_forge_events::redis_channel`): two deployments that
-/// share a Redis server are kept apart by their database numbers, exactly as their caches are.
-/// A configuration that still sets `topic` is refused when it is read.
+/// database of [`Self::endpoint`] (`aster_forge_events::RedisEventBus::channel`): two
+/// deployments that share a Redis server are kept apart by their database numbers, exactly as
+/// their caches are. A configuration that still sets `topic`, from the file or from the
+/// environment (such as `ASTER__CONFIG_SYNC__TOPIC`), is refused when it is read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "ConfigSyncConfigInput")]
 pub struct ConfigSyncConfig {
@@ -145,27 +146,32 @@ struct ConfigSyncConfigInput {
     backend: String,
     #[serde(default)]
     endpoint: ConfigSyncEndpoint,
-    /// Set whenever the key is present, whatever its value (`null` included).
-    #[serde(default, deserialize_with = "present")]
-    topic: Option<()>,
+    /// Whether the key is present, whatever its value (`null` included).
+    #[serde(default, deserialize_with = "key_present")]
+    topic: bool,
 }
 
-/// `Some(())` for a present key, whatever its value: `Option`'s own deserializer would read
-/// `null` as absent.
-fn present<'de, D: serde::Deserializer<'de>>(
+/// `true` for a present key, whatever its value: an `Option` would read `null` as absent.
+fn key_present<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<()>, D::Error> {
-    serde::de::IgnoredAny::deserialize(deserializer).map(|_| Some(()))
+) -> std::result::Result<bool, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| true)
 }
 
-/// `[config_sync].topic` is set; it was removed (#392).
+/// `[config_sync].topic` is set, from any source: the file, or a product's environment mapping
+/// such as `ASTER__CONFIG_SYNC__TOPIC`. It was removed (#392).
+///
+/// TODO(1.0): refuses the removed key instead of ignoring it, for configurations written before
+/// #392; remove when every product's deployed configurations dropped the key (#415 rewrites the
+/// TOML file; an environment variable still refuses until then) (#399).
 #[derive(Debug)]
 pub(super) struct RemovedTopic;
 
 impl std::fmt::Display for RemovedTopic {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(
-            "remove [config_sync].topic: the reload channel is derived from the product \
+            "remove [config_sync].topic from the configuration file and the environment (such \
+             as ASTER__CONFIG_SYNC__TOPIC): the reload channel is derived from the product \
              namespace and the Redis database of config_sync.endpoint",
         )
     }
@@ -175,7 +181,7 @@ impl TryFrom<ConfigSyncConfigInput> for ConfigSyncConfig {
     type Error = RemovedTopic;
 
     fn try_from(input: ConfigSyncConfigInput) -> std::result::Result<Self, RemovedTopic> {
-        if input.topic.is_some() {
+        if input.topic {
             return Err(RemovedTopic);
         }
         Ok(Self {
@@ -189,7 +195,7 @@ impl TryFrom<ConfigSyncConfigInput> for ConfigSyncConfig {
 fn reload_topic(namespace: &ReverseDns) -> Result<ReverseDns> {
     namespace
         .join("config_reload")
-        .map_err(|error| ConfigCoreError::invalid_section("config_sync", error))
+        .map_err(ConfigCoreError::ReloadTopic)
 }
 
 impl ConfigSyncConfig {
@@ -239,13 +245,13 @@ impl crate::ValidatableConfig for ConfigSyncConfig {
 
 /// Builds a namespaced config-sync runtime from static config.
 ///
-/// This common backend factory owns backend dispatch, runtime ID generation, and
-/// transport-specific topic mapping. Product crates only pass their reverse-DNS namespace
-/// and provide their reload callback to [`ConfigSyncRuntime::run_reload_subscription`].
+/// This common backend factory owns backend dispatch, runtime ID generation, and the reload topic
+/// (`<namespace>.config_reload`). Product crates only pass their reverse-DNS namespace and provide
+/// their reload callback to [`ConfigSyncRuntime::run_reload_subscription`].
 ///
 /// # Errors
 ///
-/// Returns [`ConfigCoreError`] when the sync backend, endpoint, topic, credentials, or runtime id is invalid.
+/// As for [`build_config_sync_runtime_with_runtime_id`].
 pub fn build_config_sync_runtime(
     config: &ConfigSyncConfig,
     namespace: ReverseDns,
@@ -265,9 +271,9 @@ pub fn build_config_sync_runtime(
 /// # Errors
 ///
 /// Returns [`ConfigCoreError`] when the sync backend, endpoint, credentials, or runtime id is
-/// invalid, or ([`ConfigCoreError::InvalidSection`] for `config_sync`) when
-/// `<namespace>.config_reload` would be longer than a reverse-DNS name may be (`namespace` over
-/// 114 bytes).
+/// invalid, or [`ConfigCoreError::ReloadTopic`] when `<namespace>.config_reload` would be longer
+/// than a reverse-DNS name may be (`namespace` over 114 bytes; a product asserts
+/// `PRODUCT_NAMESPACE.join("config_reload")` in a test).
 pub fn build_config_sync_runtime_with_runtime_id(
     config: &ConfigSyncConfig,
     namespace: ReverseDns,

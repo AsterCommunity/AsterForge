@@ -17,7 +17,7 @@
 )]
 
 /// The service's reverse-DNS namespace, the root of every identifier it gives a Forge mechanism
-/// (config sync and its default topic `<namespace>.config_reload`). Replace `com.example` with a
+/// (config sync, whose reload topic is `<namespace>.config_reload`). Replace `com.example` with a
 /// domain the service's owner controls; an invalid literal fails to compile.
 pub const PRODUCT_NAMESPACE: aster_forge_utils::reverse_dns::ReverseDns =
     aster_forge_utils::reverse_dns::ReverseDns::new("com.example.{{crate_name}}");

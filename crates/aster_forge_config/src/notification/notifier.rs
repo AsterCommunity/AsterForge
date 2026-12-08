@@ -129,19 +129,23 @@ mod redis_transport {
 
     impl RedisConfigChangeNotifier {
         /// Creates a Redis notifier for `topic`; the client's database scopes the channel
-        /// (`aster_forge_events::redis_channel`).
-        #[must_use]
-        pub fn new(client: redis::Client, topic: ReverseDns) -> Self {
-            Self {
-                bus: aster_forge_events::RedisEventBus::from_client(client, topic),
-            }
+        /// (`aster_forge_events::RedisEventBus::channel`).
+        ///
+        /// # Errors
+        ///
+        /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when
+        /// the client selects a negative database.
+        pub fn new(client: redis::Client, topic: ReverseDns) -> Result<Self> {
+            let bus = aster_forge_events::RedisEventBus::from_client(client, topic)
+                .map_err(ConfigNotificationError::Redis)?;
+            Ok(Self { bus })
         }
 
         /// Creates a Redis notifier from a Redis connection URL.
         ///
         /// # Errors
         ///
-        /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the Redis endpoint or credentials are invalid.
+        /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the Redis endpoint or credentials are invalid, or it selects a negative database.
         pub fn from_url(url: &str, topic: ReverseDns) -> Result<Self> {
             let bus = aster_forge_events::RedisEventBus::from_url(url, topic)
                 .map_err(ConfigNotificationError::Redis)?;
@@ -152,7 +156,7 @@ mod redis_transport {
         ///
         /// # Errors
         ///
-        /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the Redis endpoint or credentials are invalid.
+        /// Returns [`ConfigCoreError::Notification`](crate::ConfigCoreError::Notification) when the Redis endpoint or credentials are invalid, or it selects a negative database.
         pub fn from_credentials(
             base_url: &str,
             username: Option<&str>,

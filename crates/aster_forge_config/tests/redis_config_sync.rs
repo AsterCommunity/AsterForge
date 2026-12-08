@@ -27,6 +27,13 @@ fn test_suite() -> &'static TestContainerSuite {
     SUITE.get_or_init(|| TestContainerSuite::new("asterforge-config"))
 }
 
+/// Serializes the tests on the suite's shared Redis container: the recovery test stops and
+/// restarts it, which would break the others' subscriptions mid-test.
+fn redis_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -244,6 +251,7 @@ async fn raw_reserved_password_delivers_config_reload() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
+    let _guard = redis_lock().lock().await;
     let redis = RedisTestContainer::start(test_suite()).await;
     let namespace = unique_namespace("com.asterforge.config.recovery");
     let config = ConfigSyncConfig {
@@ -335,11 +343,12 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
 }
 
 /// A reload hint in the format of a release before typed namespaces (`"namespace":"aster_drive"`)
-/// on the shared topic is skipped with a WARN, never delivered; the subscription stays up and the
+/// on the reload channel is skipped with a WARN, never delivered; the subscription stays up and the
 /// next valid hint arrives. Old and new instances therefore do not hear each other: the upgrade
 /// stops every instance first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
+    let _guard = redis_lock().lock().await;
     let redis = RedisTestContainer::start(test_suite()).await;
     let namespace = unique_namespace("com.asterforge.config.legacy");
     let config = ConfigSyncConfig {
@@ -386,7 +395,9 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
     });
     wait_for_connection_ready(&observations).await;
 
-    // An old instance publishes on the same channel (the same reload topic and database).
+    // A hint in the old format on the new channel. A real old instance publishes on its own old
+    // channel, which new instances do not subscribe to; this pins that the old format is skipped
+    // should it arrive.
     let old_instance = aster_forge_events::RedisEventBus::from_url(
         redis.url(),
         namespace.join("config_reload").expect("the reload topic"),
@@ -432,6 +443,7 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
 /// database 1 does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deployments_on_different_databases_do_not_hear_each_other() {
+    let _guard = redis_lock().lock().await;
     let redis = RedisTestContainer::start(test_suite()).await;
     let namespace = unique_namespace("com.asterforge.config.isolation");
     let on_database = |database: u32| {

@@ -30,6 +30,10 @@ pub enum RedisEventBusError {
     /// Opening a subscription failed: no Pub/Sub connection, or Redis refused `SUBSCRIBE`.
     #[error("subscribing to the event topic failed")]
     Subscribe(#[source] aster_forge_redis::RedisDriverError),
+    /// The endpoint selects a negative database number (`redis://host/-1`, `?db=-1`): Redis
+    /// refuses it on every connection, so the bus refuses it at construction.
+    #[error("the Redis event endpoint selects a negative database")]
+    NegativeDatabase,
     /// An active subscription ended unexpectedly.
     #[error("event subscription stream ended")]
     StreamEnded,
@@ -53,12 +57,13 @@ where
 /// Redis-backed transient event publisher and reconnecting subscriber.
 ///
 /// A bus is named by a reverse-DNS topic under the product's namespace
-/// (`com.astercosm.drive.config_reload`, from [`ReverseDns::join`]) and publishes on the Redis
-/// channel [`redis_channel`] derives from it and the logical database of the endpoint. Redis
+/// (`com.astercosm.drive.config_reload`, from [`ReverseDns::join`]) and publishes on a Redis
+/// channel derived from it and the logical database of the endpoint ([`Self::channel`]). Redis
 /// Pub/Sub is not scoped by the database index (a `PUBLISH` reaches every subscriber of the
 /// channel on the server, whatever database it selected), while keys are; deriving the channel
 /// from the database keeps two deployments that share a Redis server on different databases
 /// apart for events as they are for the cache. The endpoint URL is the one isolation setting.
+/// Redis Cluster is not supported: Forge does not enable redis-rs's cluster client.
 #[derive(Clone)]
 pub struct RedisEventBus {
     client: redis::Client,
@@ -70,10 +75,8 @@ pub struct RedisEventBus {
 /// The Redis channel of `topic` on logical database `database`: the topic's segments joined by
 /// `:`, then `:db<database>` (`com.astercosm.drive.config_reload` on database 2 is
 /// `com:astercosm:drive:config_reload:db2`). Injective: a reverse-DNS name never contains `:`,
-/// so the last `:` field is always the database and the rest is the topic. Redis Cluster has
-/// only database 0; deployments that share a cluster are not isolated, as for the cache.
-#[must_use]
-pub fn redis_channel(topic: &ReverseDns, database: i64) -> String {
+/// so the last `:` field is always the database and the rest is the topic.
+fn redis_channel(topic: &ReverseDns, database: u64) -> String {
     format!("{}:db{database}", topic.as_str().replace('.', ":"))
 }
 
@@ -89,12 +92,13 @@ impl RedisEventBus {
     ///
     /// # Errors
     ///
-    /// Returns an error when the Redis client rejects `url`.
+    /// [`RedisEventBusError::Open`] when the Redis client rejects `url`, and
+    /// [`RedisEventBusError::NegativeDatabase`] when it selects a negative database.
     pub fn from_url(url: &str, topic: ReverseDns) -> Result<Self, RedisEventBusError> {
         let client =
             aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(url.to_owned()))
                 .map_err(RedisEventBusError::Open)?;
-        Ok(Self::from_client(client, topic))
+        Self::from_client(client, topic)
     }
 
     /// Creates a bus from a base Redis URL and raw credentials.
@@ -104,8 +108,9 @@ impl RedisEventBus {
     ///
     /// # Errors
     ///
-    /// Returns an error when the base URL or credential combination is invalid, or the Redis
-    /// client rejects the resulting URL.
+    /// [`RedisEventBusError::Open`] when the base URL or credential combination is invalid, or the
+    /// Redis client rejects the resulting URL, and [`RedisEventBusError::NegativeDatabase`] when
+    /// it selects a negative database.
     pub fn from_credentials(
         base_url: &str,
         username: Option<&str>,
@@ -118,20 +123,28 @@ impl RedisEventBus {
             password: password.map(str::to_owned),
         })
         .map_err(RedisEventBusError::Open)?;
-        Ok(Self::from_client(client, topic))
+        Self::from_client(client, topic)
     }
 
     /// Creates a bus for `topic` from an existing Redis client; the client's database scopes the
     /// channel.
-    #[must_use]
-    pub fn from_client(client: redis::Client, topic: ReverseDns) -> Self {
-        let channel = redis_channel(&topic, client.get_connection_info().redis_settings().db());
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// [`RedisEventBusError::NegativeDatabase`] when the client selects a negative database.
+    pub fn from_client(
+        client: redis::Client,
+        topic: ReverseDns,
+    ) -> Result<Self, RedisEventBusError> {
+        let database = u64::try_from(client.get_connection_info().redis_settings().db())
+            .map_err(|_| RedisEventBusError::NegativeDatabase)?;
+        let channel = redis_channel(&topic, database);
+        Ok(Self {
             client,
             topic,
             channel,
             reconnect_policy: EventReconnectPolicy::default(),
-        }
+        })
     }
 
     /// Overrides the reconnect policy.
@@ -147,7 +160,10 @@ impl RedisEventBus {
         &self.topic
     }
 
-    /// The Redis channel the bus publishes and subscribes on ([`redis_channel`]).
+    /// The Redis channel the bus publishes and subscribes on: the topic's segments joined by `:`,
+    /// then `:db<N>` for the endpoint's database (`com.astercosm.drive.config_reload` on database
+    /// 2 is `com:astercosm:drive:config_reload:db2`). Distinct topics or databases give distinct
+    /// channels: a reverse-DNS name never contains `:`, so the last field is always the database.
     #[must_use]
     pub fn channel(&self) -> &str {
         &self.channel

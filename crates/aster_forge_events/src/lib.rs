@@ -19,5 +19,4 @@ pub use transient_bus::TransientEventBus;
 #[cfg(feature = "redis")]
 pub use redis_transport::{
     EventConnectionObserver, RedisEventBus, RedisEventBusError, RedisEventSubscription,
-    redis_channel,
 };

@@ -56,6 +56,54 @@ fn the_channel_is_scoped_by_the_endpoint_database() {
     }
 }
 
+/// The other URL forms carry the database too: `valkey://` in the path, a Unix socket in `?db=`.
+#[test]
+fn the_channel_reads_the_database_of_every_url_form() {
+    let mut forms = vec![
+        ("valkey://127.0.0.1/4", "com:astercosm:test:events:db4"),
+        ("valkey://127.0.0.1", "com:astercosm:test:events:db0"),
+    ];
+    if cfg!(unix) {
+        forms.extend([
+            (
+                "unix:///run/redis.sock?db=3",
+                "com:astercosm:test:events:db3",
+            ),
+            (
+                "redis+unix:///run/redis.sock?db=5",
+                "com:astercosm:test:events:db5",
+            ),
+            ("unix:///run/redis.sock", "com:astercosm:test:events:db0"),
+        ]);
+    }
+    for (url, channel) in forms {
+        let bus = RedisEventBus::from_url(url, EVENTS).expect("bus");
+        assert_eq!(bus.channel(), channel, "{url}");
+    }
+}
+
+/// A negative database, which Redis refuses on every connection, is refused at construction.
+#[test]
+fn a_negative_database_is_refused_at_construction() {
+    let mut urls = vec!["redis://127.0.0.1/-1"];
+    if cfg!(unix) {
+        urls.push("unix:///run/redis.sock?db=-2");
+    }
+    for url in urls {
+        let Err(error) = RedisEventBus::from_url(url, EVENTS) else {
+            panic!("{url} must be refused");
+        };
+        assert!(
+            matches!(error, RedisEventBusError::NegativeDatabase),
+            "{url}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the Redis event endpoint selects a negative database"
+        );
+    }
+}
+
 /// Distinct (topic, database) pairs give distinct channels, including topics that differ only
 /// where one ends and the database begins.
 #[test]

@@ -173,8 +173,9 @@ fn config_sync_runtime_builds_disabled_defaults() {
 }
 
 /// `[config_sync].topic` was removed: a configuration that still sets it, whatever the value
-/// (the old `aster.config_reload` default included), is refused when read, with the fix in the
-/// message; without it the same configuration reads.
+/// (the old `aster.config_reload` default and `null` included), is refused when read, with the fix
+/// (and the environment variable that may set it) in the message; without it the same
+/// configuration reads.
 #[test]
 fn a_configured_topic_is_refused_with_the_fix() {
     for topic in [
@@ -190,8 +191,9 @@ fn a_configured_topic_is_refused_with_the_fix() {
         .to_string();
         assert!(
             error.contains(
-                "remove [config_sync].topic: the reload channel is derived from the product \
-                 namespace and the Redis database of config_sync.endpoint"
+                "remove [config_sync].topic from the configuration file and the environment \
+                 (such as ASTER__CONFIG_SYNC__TOPIC): the reload channel is derived from the \
+                 product namespace and the Redis database of config_sync.endpoint"
             ),
             "{topic}: {error}"
         );
@@ -206,7 +208,8 @@ fn a_configured_topic_is_refused_with_the_fix() {
 }
 
 /// The reload topic is `<namespace>.config_reload`: a namespace whose topic would pass 128 bytes
-/// (115 bytes plus `.config_reload`) is a `config_sync` error naming the rule; 114 builds.
+/// (115 bytes plus `.config_reload`) is the product-constant error `ReloadTopic`, not a setting
+/// error; 114 builds.
 #[test]
 fn the_reload_topic_derives_from_the_namespace() {
     let namespace = |len: usize| {
@@ -220,14 +223,12 @@ fn the_reload_topic_derives_from_the_namespace() {
         panic!("a 129-byte reload topic must be refused");
     };
     assert!(
-        matches!(
-            &error,
-            ConfigCoreError::InvalidSection {
-                section: "config_sync",
-                ..
-            }
-        ),
+        matches!(&error, ConfigCoreError::ReloadTopic(_)),
         "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the product namespace is too long for its config reload topic"
     );
     if cfg!(feature = "redis-pubsub") {
         build_config_sync_runtime(&redis, namespace(114)).expect("a 128-byte reload topic");

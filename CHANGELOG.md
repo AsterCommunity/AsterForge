@@ -1404,25 +1404,34 @@ cutover: stop old instances before the new one migrates. (#139)
     reload topic is always `<namespace>.config_reload`, and the Redis
     channel derives from it and the endpoint's logical database (below):
     the endpoint URL is the one isolation setting. **A configuration that
-    still sets `[config_sync].topic` (any value, `aster.config_reload`
-    included) fails to load** with "remove [config_sync].topic: the reload
-    channel is derived from the product namespace and the Redis database of
-    config_sync.endpoint". Operators remove that line; two deployments that
-    shared one Redis and told apart by their topics now use different
-    database numbers in their endpoint URLs.
+    still sets `[config_sync].topic`, from any source (the file, or a
+    product's environment mapping such as `ASTER__CONFIG_SYNC__TOPIC`; any
+    value, `aster.config_reload` and `null` included), fails to load** with
+    "remove [config_sync].topic from the configuration file and the
+    environment (such as ASTER__CONFIG_SYNC__TOPIC): the reload channel is
+    derived from the product namespace and the Redis database of
+    config_sync.endpoint". Operators remove that line or variable; two
+    deployments that shared one Redis and told apart by their topics now use
+    different database numbers in their endpoint URLs. A product namespace
+    too long for `<namespace>.config_reload` is the new
+    `ConfigCoreError::ReloadTopic`, a product-constant error: products assert
+    `PRODUCT_NAMESPACE.join("config_reload")` in a test.
   - `aster_forge_events::RedisEventBus` takes its topic as a `ReverseDns`
     (`from_url`, `from_credentials`, `from_client`; `topic()` returns
     `&ReverseDns`, `RedisEventBusError::EmptyTopic` is gone) and publishes on
-    `redis_channel(&topic, db)`: the topic's segments joined by `:`, then
-    `:db<N>` for the endpoint's logical database
-    (`com:astercosm:drive:config_reload:db2`; `RedisEventBus::channel()`).
-    Redis Pub/Sub is not scoped by the database index while keys are, so two
-    deployments sharing a Redis server on different databases used to hear
-    each other's events; now they don't, as for the cache. Redis Cluster
-    has only database 0 (separate clusters isolate, as for the cache).
-    `RedisConfigChangeNotifier` takes a `ReverseDns` topic the same way.
+    the channel `RedisEventBus::channel()` returns: the topic's segments
+    joined by `:`, then `:db<N>` for the endpoint's logical database
+    (`com:astercosm:drive:config_reload:db2`). Redis Pub/Sub is not scoped by
+    the database index while keys are, so two deployments sharing a Redis
+    server on different databases used to hear each other's events; now they
+    don't, as for the cache. An endpoint that selects a negative database is
+    refused at construction (`RedisEventBusError::NegativeDatabase`;
+    `from_client` and `RedisConfigChangeNotifier::new` now return `Result`).
+    Redis Cluster is not supported (Forge does not enable redis-rs's cluster
+    client). `RedisConfigChangeNotifier` takes a `ReverseDns` topic the same
+    way.
     Products name every Pub/Sub topic with the new
-    `ReverseDns::join(&self, suffix)` (`PRODUCT_NAMESPACE.join("storage_change")`)
+    `ReverseDns::join(&self, suffix)` (`PRODUCT_NAMESPACE.join("storage_events")`)
     and hand it to `RedisEventBus`; they no longer build channel strings.
     The channel names change, which is one more reason the upgrade stops
     every instance first.
@@ -1441,7 +1450,8 @@ cutover: stop old instances before the new one migrates. (#139)
     This includes product leases built at run time, such as AsterDrive's
     per-follower remote-tunnel owner leases.
   - The service template declares `PRODUCT_NAMESPACE`
-    (`com.example.<crate>`) and leaves the config-sync topic to its default.
+    (`com.example.<crate>`), the namespace its config-sync reload topic
+    derives from.
   `MigrationLockOptions::new(namespace)` stays a string: products keep their
   existing lock namespaces, which are not reverse DNS.
 
