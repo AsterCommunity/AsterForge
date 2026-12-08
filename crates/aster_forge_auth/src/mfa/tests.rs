@@ -297,6 +297,11 @@ fn recovery_code_input_is_normalized_and_the_hash_is_pinned() {
             b"com.astercosm.forge.auth.mfa/recovery-code/v1\nABCDEFGH23456723"
         )
     );
+    // The same value, computed outside Rust.
+    assert_eq!(
+        hash.as_str(),
+        "7850bfc1259c6be9de1a817c690d912daedcc9a155e2dd82a9e8885920d3be7e"
+    );
     assert_eq!(hash.as_str().len(), 64);
     for same in [
         "ABCDEFGH23456723",

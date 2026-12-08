@@ -5,9 +5,7 @@
 use aster_forge_db::DbError;
 use aster_forge_db::schema::ReverseDns;
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, KeyInit as _, Mac as _};
 use sea_orm::{ConnectOptions, Database};
-use sha2::{Digest as _, Sha256};
 
 use super::error::VerificationStoreError;
 use super::policy::{CodePolicy, Lifetime, MAX_LIFETIME_SECS};
@@ -140,13 +138,14 @@ fn link_secrets_parse_exactly_43_canonical_base64url_characters() {
     assert_eq!(format!("{generated:?}"), "LinkSecret(..)");
 }
 
-/// A link's stored hash is the SHA-256 of its 32 bytes, so the secret's text is not stored.
+/// A link's stored hash is the SHA-256 of its 32 bytes, so the secret's text is not stored. The
+/// stored form is pinned: `sha256(32 zero bytes)`, computed outside Rust.
 #[test]
 fn link_hashes_are_sha256_of_the_secret_bytes() {
     let secret = LinkSecret::parse(&"A".repeat(43)).expect("secret");
     assert_eq!(
         secret.hash(),
-        aster_forge_crypto::bytes_to_hex(&Sha256::digest([0_u8; 32]))
+        "66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925"
     );
     assert!(!secret.hash().contains(secret.expose()));
 }
@@ -282,27 +281,36 @@ fn lifetimes_and_code_policies_have_fixed_bounds() {
 }
 
 /// HMAC under the zero-padded key equals HMAC under the key itself, for every allowed length,
-/// and the message binds purpose and subject.
+/// and the message binds purpose and subject. The values are HMAC-SHA-256 under the unpadded key
+/// over `code\ncom.astercosm.drive.email-code\n<subject>\n123456`, computed outside Rust.
 #[test]
 fn code_hashes_are_hmac_over_purpose_subject_and_code() {
     let purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.email-code"));
     let subject = VerificationSubject::flow(&[7; 32]);
-    for length in [32, 48, 64] {
-        let secret = vec![0x5a; length];
-        let key = CodeHashKey::new(&secret).expect("key");
-        let mut expected = Hmac::<Sha256>::new_from_slice(&secret).expect("hmac");
-        expected.update(
-            format!(
-                "code\ncom.astercosm.drive.email-code\n{}\n123456",
-                subject.as_str()
-            )
-            .as_bytes(),
+    for (length, expected) in [
+        (
+            32,
+            "a45416407b9b1f2be7a87797fa29bde337eddff0fd8c74e24482a43c2d2beb8b",
+        ),
+        (
+            48,
+            "3d42aa07a9d5c3cd1c7b85a4981a140a4f42a8919d8187d9033ebd3500019eca",
+        ),
+        (
+            64,
+            "2d37cf47317fea559d049553f5df70edeae5f9f3d3ec9e72ca040420c81ff664",
+        ),
+    ] {
+        let key = CodeHashKey::new(&vec![0x5a; length]).expect("key");
+        assert_eq!(
+            key.hash(&purpose, &subject, b"123456"),
+            expected,
+            "{length}"
         );
-        let expected = aster_forge_crypto::bytes_to_hex(&expected.finalize().into_bytes());
-        assert_eq!(key.hash(&purpose, &subject, b"123456"), expected);
         assert_ne!(
             key.hash(&purpose, &subject, b"123456"),
-            aster_forge_crypto::bytes_to_hex(&Sha256::digest(b"123456"))
+            // The unkeyed SHA-256 of the code.
+            "8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92"
         );
     }
     let key = CodeHashKey::new(&[1; 32]).expect("key");
