@@ -65,20 +65,27 @@ impl ErrorReply<'_> {
     }
 }
 
-/// The reply read by RFC 6749 (section 5.2) and RFC 6750 (section 3.1) alone: its `error`, or
-/// `insufficient_scope` when a `WWW-Authenticate` challenge names it.
+/// The reply read by RFC 6749 (section 5.2) and RFC 6750 (section 3.1) alone. A resource
+/// server's `WWW-Authenticate` challenge carries the RFC 6750 code (`invalid_request`,
+/// `invalid_token`, `insufficient_scope`) and decides before the body's `error`; any other value
+/// in the challenge leaves the body's code.
 pub(super) fn rfc_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
-    let insufficient_scope = reply
+    let challenged = reply
         .headers
         .get_all(header::WWW_AUTHENTICATE)
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .any(challenges_insufficient_scope);
-    reply.with_code(if insufficient_scope {
-        Some(OAuth2ErrorCode::InsufficientScope)
-    } else {
-        reply.error.map(OAuth2ErrorCode::parse)
-    })
+        .flat_map(challenge_errors)
+        .map(OAuth2ErrorCode::parse)
+        .find(|code| {
+            matches!(
+                code,
+                OAuth2ErrorCode::InvalidRequest
+                    | OAuth2ErrorCode::InvalidToken
+                    | OAuth2ErrorCode::InsufficientScope
+            )
+        });
+    reply.with_code(challenged.or_else(|| reply.error.map(OAuth2ErrorCode::parse)))
 }
 
 /// A driver's provider configuration with its reply rules.
@@ -198,12 +205,12 @@ pub(super) fn request_failed(step: ProviderStep, error: reqwest::Error) -> Provi
     ProviderFailure::new(step, ProviderProblem::Request).with_raw(HttpTransportError::from(error))
 }
 
-/// Whether a `WWW-Authenticate` value has the parameter `error="insufficient_scope"` (RFC 6750
-/// section 3). Commas and text inside quoted values do not count.
-fn challenges_insufficient_scope(value: &str) -> bool {
+/// The values of the `error` parameters of a `WWW-Authenticate` value (RFC 6750 section 3), in
+/// order. Commas and text inside quoted values do not split or count.
+fn challenge_errors(value: &str) -> impl Iterator<Item = &str> {
     let (mut quoted, mut escaped) = (false, false);
     value
-        .split(|ch| {
+        .split(move |ch| {
             let separator = ch == ',' && !quoted;
             if ch == '"' && !escaped {
                 quoted = !quoted;
@@ -212,13 +219,13 @@ fn challenges_insufficient_scope(value: &str) -> bool {
             separator
         })
         .filter_map(|parameter| parameter.split_once('='))
-        .any(|(name, value)| {
+        .filter(|(name, _)| {
             // The first parameter of a challenge follows its scheme: `Bearer error=...`.
             name.split_whitespace()
                 .next_back()
                 .is_some_and(|name| name.eq_ignore_ascii_case("error"))
-                && value.trim().trim_matches('"') == "insufficient_scope"
         })
+        .map(|(_, value)| value.trim().trim_matches('"'))
 }
 
 /// The body of a success response.

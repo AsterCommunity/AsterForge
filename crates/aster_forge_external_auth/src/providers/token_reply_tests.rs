@@ -501,6 +501,61 @@ async fn insufficient_scope_is_read_from_the_body_and_the_challenge() {
     }
 }
 
+/// A resource server's challenge carries the RFC 6750 code: `invalid_token` in the header alone
+/// is a refusal, as in the body. Only RFC 6750's codes in the challenge decide before the body.
+#[tokio::test]
+async fn the_challenge_error_decides_before_the_body() {
+    use OAuth2ErrorCode::{InvalidGrant, InvalidRequest, InvalidToken};
+    for (challenge, body, error_code, class) in [
+        (
+            r#"Bearer error="invalid_token""#,
+            "",
+            Some(InvalidToken),
+            Refused,
+        ),
+        (
+            r#"Bearer realm="api", error=invalid_token, error_description="expired""#,
+            "",
+            Some(InvalidToken),
+            Refused,
+        ),
+        (
+            r#"Bearer error="invalid_token""#,
+            r#"{"error":"invalid_client"}"#,
+            Some(InvalidToken),
+            Refused,
+        ),
+        (
+            r#"Bearer error="invalid_request""#,
+            "",
+            Some(InvalidRequest),
+            Refused,
+        ),
+        // Not an RFC 6750 challenge code: the body decides.
+        (r#"Bearer error="invalid_grant""#, "", None, Invalid),
+        (
+            r#"Bearer error="canary""#,
+            r#"{"error":"invalid_grant"}"#,
+            Some(InvalidGrant),
+            Refused,
+        ),
+    ] {
+        let problem = token_reply_problem(response(401, Some(challenge), body))
+            .await
+            .unwrap();
+        assert_eq!(
+            problem,
+            ProviderProblem::Status {
+                status: 401,
+                error_code
+            },
+            "{challenge} {body}"
+        );
+        let failure = ProviderFailure::new(ProviderStep::Userinfo, problem);
+        assert_eq!(failure.class(), class, "{challenge} {body}");
+    }
+}
+
 /// A body over the limit keeps an error status; a body that is cut short is a request that did
 /// not complete, whatever the status.
 #[tokio::test]

@@ -1613,8 +1613,9 @@ cutover: stop old instances before the new one migrates. (#139)
     failed a check) and `Invalid` (the provider's reply or the configuration is wrong; every other
     discovery failure).
   - `OAuth2ErrorCode` holds the RFC 6749 and RFC 6750 codes and `Other` only: new
-    `InsufficientScope` (from the body or `WWW-Authenticate`, `Invalid`) and `InvalidToken`
-    (`Refused`), and `parse` reads no provider's own code.
+    `InsufficientScope` (`Invalid`) and `InvalidToken` (`Refused`), and `parse` reads no
+    provider's own code. An RFC 6750 code in the `WWW-Authenticate` challenge
+    (`invalid_request`, `invalid_token`, `insufficient_scope`) decides before the body's.
   - Each built-in driver reads its provider's own codes itself, once, where the failure is built;
     a failure is never rewritten afterwards. A provider saying in its own code that the client's
     configuration is wrong is the new `ProviderProblem::Misconfigured { status, code }`

@@ -287,7 +287,7 @@ registry.register(driver)?;
 - Google：provider 没有配置 client secret 时收到的 `invalid_request`（secret 仍是可选设置）。
 - QQ：错误码按 [QQ 互联公共返回码](https://wiki.connect.qq.com/公共返回码说明)分类，driver 列出表里的每个码。只有文档明确说是用户授权、code 或 access token 失效的算 `Refused`，过载、限频和内部错误算 `Unavailable`，其余（以及表外的码，此时没有 `code`）都是 `Misconfigured`。
 
-`insufficient_scope` 从回复正文和 `WWW-Authenticate` 都会识别。
+资源服务器在 `WWW-Authenticate` 质询里给的 RFC 6750 错误码（`invalid_request`、`invalid_token`、`insufficient_scope`）优先于回复正文的 `error`；质询里的其他值不算，仍按正文。所以只在头里带 `invalid_token` 的 401 和正文里带它一样是 `Refused`。
 
 `ProviderFailure` 的 `Display`、`Debug` 只给出步骤、问题、HTTP 状态码、RFC 6749 / RFC 6750 错误码和 `Misconfigured` 的 provider 错误码，`source()` 为空。provider 的回复文本（`error`、`error_description`、`WWW-Authenticate`）在 `reply()` 里，底层 HTTP / JSON / OpenID Connect 错误在 `raw()` 里：两者都不要写日志（回复文本是 provider 的原话，可能引用请求；JSON 和 OpenID Connect 错误可能带回复正文和 claim 值），回复文本只给配置该 provider 的管理员看。请求失败时 `raw()` 里的传输错误已经去掉 URL（QQ 的 URL 里有 access token）。产品自己实现的 driver 用 `ProviderFailure::new(step, problem)`，可选 `with_reply`、`with_raw`，再 `.into()` 成 `ExternalAuthError`。
 
