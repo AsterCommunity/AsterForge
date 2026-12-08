@@ -326,10 +326,6 @@ cutover: stop old instances before the new one migrates. (#139)
   `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
   failure is known, with this kind. Products whose `match` on
   `DatabaseErrorKind` is exhaustive add the arm.
-- **The audit writer retries a lost connection (#288)** — `AuditWriter` classifies a
-  `ConnectionLost` batch failure as `WriteFailureClass::Retryable`: every entry carries its
-  idempotency key, so the replay stores what the lost statement did not and finds what it did. A
-  lost `COMMIT` stays `UnknownCommit`.
 - **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
   `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
   `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
@@ -1450,6 +1446,29 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Breaking: the buffered writer and the audit writer retry by themselves (#457)** — one failed
+  batch used to block `ManagedBatchWriter` (and `AuditWriter` over it) until the product called
+  `retry_failed()`, which neither product did, so a short database failure ended audit
+  persistence until the next restart.
+  - `retry_failed()` is removed from both. Delete the call.
+  - `WriteFailureClass::Retryable` failures are retried until they succeed: after 250 ms, doubling
+    to at most 5 s, with jitter, always the same records, so order is kept. Draining ends the wait
+    at once, with one last attempt per failed lane.
+  - New `WriteFailureClass::Suspect`, for idempotent sinks: safe to write again, but the records
+    may be the cause or may have committed. Retried the same way and given up at the tenth such
+    failure of one write. `Permanent` and `UnknownCommit` are never retried. An exhaustive `match`
+    adds the arm; the audit recovery file can name the class `Suspect`.
+  - `AuditWriter`: an unreachable database, a failed `BEGIN` and a lock conflict are `Retryable`;
+    a connection lost during a batch (any socket error, #288) and a `COMMIT` whose answer was lost
+    are `Suspect`, since each entry's idempotency key lets the retry find what was stored. An entry
+    retention purged before the retry is stored again with its original time, until the next
+    purge. Rejected records and unclassified database errors stay `Permanent`.
+  - `flush(deadline)` waits for a retry while its deadline allows and then returns `Deadline`; it
+    returns `Write` only for a failure that is not retried.
+  - `BufferedWriterSnapshot` adds `batch_retry` and `direct_retry` (`BufferedWriterRetry`:
+    `failures`, `next_attempt_at`). A failure without a retry is a blocked lane.
+  - `RecordError::DirectFailed` reports the first attempt; the record is then retried in the
+    background.
 - **One way to validate a configuration: `ValidateConfig` derives `validate()` (breaking,
   #102)** — `#[derive(aster_forge_config::ValidateConfig)]` now implements
   `ValidatableConfig::validate` itself: every field's `validate()` in declaration order, then

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_db::DatabaseErrorKind;
+use aster_forge_db::{DatabaseErrorKind, DbError, DriverCode, DriverStage};
 use aster_forge_runtime::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
     BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy, PhaseError,
@@ -53,8 +53,8 @@ pub enum AuditRecordError {
     NotRunning,
     /// The queue and the direct-write lane are full.
     Full,
-    /// The record was accepted for a direct write, which failed. The writer keeps it
-    /// unconfirmed and may persist it later; writing the same request (same key) another way is
+    /// The record was accepted for a direct write, whose first attempt failed. The writer keeps
+    /// it unconfirmed and, unless the class is final, retries it in the background; writing the same request (same key) another way is
     /// safe while its stored row exists. The failure keeps the original [`AuditLogStoreError`]
     /// (`WriteFailureCause::Persistence`), which is a `DbError` only for
     /// [`AuditLogStoreError::Database`].
@@ -187,12 +187,19 @@ impl Default for AuditLogBufferConfig {
 /// Queued admission acknowledges memory only. Mandatory audit should use
 /// [`AuditLogStore::create_in`] in the business transaction, or explicitly await `flush` and map
 /// failures at the product boundary.
-/// A failed or interrupted write remains available through `unconfirmed`. The writer never replays
-/// an unknown commit itself; a product reconciles by writing the unconfirmed records again
-/// through [`AuditLogStore::create_many`] (in chunks within the backend's bind-parameter limit,
-/// keeping the chunks written before a failure), which is safe because each carries its
-/// idempotency key: entries the unknown commit stored are found, not written twice, as long as
-/// their rows still exist (see [`Self::unconfirmed`]). Stop/join this writer before closing the
+///
+/// The writer rides out database failures itself ([`ManagedBatchWriter`] has the backoff): an
+/// unreachable database or a lock conflict is retried until it ends, a connection or `COMMIT`
+/// answer lost during a batch up to its tenth failure. Replaying an unknown commit is safe here
+/// because every record carries its idempotency key: rows it stored are found, not written twice,
+/// while they exist. If retention ([`AuditLogStore::delete_expired`]) purged one before the retry,
+/// the retry stores it again with its original time, and the next pass removes it.
+///
+/// What is not retried (a record the database rejects, a batch given up, a write interrupted by
+/// `stop`) blocks its lane and remains available through `unconfirmed`. A product reconciles by
+/// writing the unconfirmed records again through [`AuditLogStore::create_many`] (in chunks within
+/// the backend's bind-parameter limit, keeping the chunks written before a failure), which is safe
+/// for the same reason (see [`Self::unconfirmed`]). Stop/join this writer before closing the
 /// database.
 ///
 /// Two unconfirmed records with one key and different content make the replay an
@@ -242,8 +249,8 @@ impl AuditWriter {
                 async move {
                     // One transaction per chunk makes failure atomic and exposes uncertain commit
                     // outcomes; a chunk wider than the backend's bind-parameter limit runs as
-                    // several statements inside it. No internal retries: the owner decides
-                    // whether to retry, and a retry of the same records is idempotent.
+                    // several statements inside it. No retries here: the buffered writer
+                    // retries by class, and a retry of the same records is idempotent.
                     crate::store::create_rows(store.connection(), &records)
                         .await
                         .map(|_| ())
@@ -301,10 +308,12 @@ impl AuditWriter {
     /// admission. Batch and direct writes are acknowledged separately; later records and their
     /// failures do not extend this scope. An expired deadline schedules no new forced write,
     /// while an already acknowledged scope succeeds immediately, even with an expired deadline.
-    /// Failed records stay in memory; cancelling this future leaves persistence owned by the worker.
+    /// A failure being retried is waited for until the deadline. Failed records stay in memory;
+    /// cancelling this future leaves persistence owned by the worker.
     ///
     /// # Errors
-    /// Returns lifecycle, original classified persistence, or deadline errors.
+    /// Returns lifecycle errors, the original classified failure once it is not retried, or
+    /// deadline errors (the snapshot then holds the failure being retried, if any).
     pub async fn flush(
         &self,
         deadline: Instant,
@@ -317,12 +326,8 @@ impl AuditWriter {
     pub async fn stop(&self, deadline: Instant) -> BufferStopReport<AuditLogStoreError> {
         self.writer.stop(deadline).await
     }
-    /// Explicitly resumes only retry-safe failures; unknown commits and permanent failures stay
-    /// blocked. Does not restart a stopped writer or silently replay retained records.
-    pub fn retry_failed(&self) {
-        self.writer.retry_failed();
-    }
-    /// Returns per-instance state, acknowledgment counters, and original classified failures.
+    /// Returns per-instance state, acknowledgment counters, the original classified failures and
+    /// their scheduled retries: a failure without one blocks its lane (a health check reports it).
     #[must_use]
     pub fn snapshot(&self) -> BufferedWriterSnapshot<AuditLogStoreError> {
         self.writer.snapshot()
@@ -387,23 +392,9 @@ pub async fn finish_audit<T>(
 }
 
 fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreError> {
-    // `class` and why: the writer decides replays on the class, so the reason is logged with it.
+    // `class` and why: the writer decides retries on the class, so the reason is logged with it.
     let (class, reason) = match &error {
-        AuditLogStoreError::Database(error) if error.commit_outcome_is_unknown() => {
-            (WriteFailureClass::UnknownCommit, "commit_outcome_unknown")
-        }
-        AuditLogStoreError::Database(error) if error.is_retryable() => {
-            (WriteFailureClass::Retryable, "retryable_error")
-        }
-        // A connection lost mid-batch (a database restart or failover) may have stored some of
-        // the batch. Every entry carries its idempotency key, so the replay stores the rest and
-        // finds the stored ones; `is_retryable` leaves this to callers whose writes are idempotent.
-        AuditLogStoreError::Database(error)
-            if error.database_error_kind() == Some(DatabaseErrorKind::ConnectionLost) =>
-        {
-            (WriteFailureClass::Retryable, "connection_lost")
-        }
-        AuditLogStoreError::Database(_) => (WriteFailureClass::Permanent, "database_error"),
+        AuditLogStoreError::Database(error) => classify_database(error),
         AuditLogStoreError::InvalidEntry { .. } => (WriteFailureClass::Permanent, "invalid_entry"),
         // A conflict is a product bug (one key for two entries): retrying cannot fix it.
         AuditLogStoreError::IdempotencyConflict => {
@@ -420,6 +411,36 @@ fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreErro
         "audit log write failure classified"
     );
     WriteFailure::new(class, error)
+}
+
+/// Only a failure the records cannot have caused is [`WriteFailureClass::Retryable`], which the
+/// writer retries without end. The others it may retry are [`WriteFailureClass::Suspect`]: every
+/// entry carries its idempotency key, so writing a batch again is safe even when it was committed,
+/// but a record the server breaks on would break it every time.
+fn classify_database(error: &DbError) -> (WriteFailureClass, &'static str) {
+    match error {
+        DbError::CommitOutcomeUnknown(_) => (WriteFailureClass::Suspect, "commit_outcome_unknown"),
+        // The store inferred a conflict from a key that is taken and has no row. Normally another
+        // transaction rolled back in between, but a trigger that drops the row looks the same.
+        DbError::Inferred { kind, .. } if kind.is_transient_locking() => {
+            (WriteFailureClass::Suspect, "inferred_conflict")
+        }
+        // Not connected, or a lock conflict.
+        _ if error.is_retryable() => (WriteFailureClass::Retryable, "retryable_error"),
+        // No record was sent yet.
+        DbError::Driver(driver) if driver.stage() == DriverStage::Begin => {
+            (WriteFailureClass::Retryable, "begin_failed")
+        }
+        // The session ended during the batch (a restart, a failover, a network failure): the
+        // server ended it, or the socket failed, whatever its error kind.
+        DbError::Driver(driver)
+            if driver.kind() == Some(DatabaseErrorKind::ConnectionLost)
+                || matches!(driver.code(), Some(DriverCode::Io(_))) =>
+        {
+            (WriteFailureClass::Suspect, "connection_lost")
+        }
+        _ => (WriteFailureClass::Permanent, "database_error"),
+    }
 }
 
 /// Registers explicit writer startup and drain/stop on the existing audit graph.
@@ -558,7 +579,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aster_forge_db::DbError;
     use aster_forge_runtime::WriteFailureCause;
     use aster_forge_utils::idempotency_key::IdempotencyKey;
 
@@ -743,44 +763,93 @@ mod tests {
         }
     }
 
-    /// A `COMMIT` whose connection broke: the outcome is unknown, classified as a lost
-    /// connection.
-    fn lost_commit() -> DbError {
-        DbError::CommitOutcomeUnknown(aster_forge_db::DriverError::new(
-            aster_forge_db::DriverStage::Commit,
-            sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(
-                sea_orm::sqlx::Error::Io(std::io::ErrorKind::BrokenPipe.into()),
-            ))),
-        ))
+    fn classify(error: DbError) -> WriteFailureClass {
+        classify_failure(AuditLogStoreError::Database(error)).class
     }
 
+    /// The driver's socket failed with `kind` while it was at `stage`.
+    fn socket_error(stage: DriverStage, kind: std::io::ErrorKind) -> aster_forge_db::DriverError {
+        aster_forge_db::DriverError::new(
+            stage,
+            sea_orm::DbErr::Query(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(
+                sea_orm::sqlx::Error::Io(kind.into()),
+            ))),
+        )
+    }
+
+    /// Retried without end: only what the records cannot have caused.
     #[test]
-    fn retains_native_classification_and_unknown_commit_has_priority() {
-        let retry = classify_failure(AuditLogStoreError::Database(DbError::Inferred {
-            kind: DatabaseErrorKind::Deadlock,
-            what: "deadlock",
-        }));
-        assert_eq!(retry.class, WriteFailureClass::Retryable);
-        let unknown = classify_failure(AuditLogStoreError::Database(lost_commit()));
-        assert_eq!(unknown.class, WriteFailureClass::UnknownCommit);
-        let WriteFailureCause::Persistence(error) = unknown.cause else {
-            panic!("original error missing")
-        };
-        let AuditLogStoreError::Database(error) = &*error else {
-            panic!("database error expected")
-        };
-        assert!(error.commit_outcome_is_unknown());
+    fn failures_before_any_record_was_sent_are_retryable() {
         assert_eq!(
-            error.database_error_kind(),
-            Some(DatabaseErrorKind::ConnectionLost)
+            classify(DbError::from(sea_orm::DbErr::ConnectionAcquire(
+                sea_orm::ConnAcquireErr::Timeout
+            ))),
+            WriteFailureClass::Retryable
         );
+        for kind in [
+            std::io::ErrorKind::UnexpectedEof,
+            std::io::ErrorKind::TimedOut,
+        ] {
+            assert_eq!(
+                classify(DbError::Driver(socket_error(DriverStage::Begin, kind))),
+                WriteFailureClass::Retryable,
+                "{kind:?}"
+            );
+        }
+    }
+
+    /// Safe to write again because of the idempotency keys, but possibly the records' own fault:
+    /// a session lost during the batch, whatever the socket's error kind, a lost `COMMIT` and a
+    /// conflict the store inferred.
+    #[test]
+    fn failures_the_records_may_have_caused_are_suspect() {
+        use std::io::ErrorKind;
+
+        for kind in [
+            ErrorKind::UnexpectedEof,
+            ErrorKind::TimedOut,
+            ErrorKind::HostUnreachable,
+        ] {
+            let lost = DbError::Driver(socket_error(DriverStage::Operation, kind));
+            assert!(!lost.is_retryable(), "the writer opts in, not DbError");
+            assert_eq!(classify(lost), WriteFailureClass::Suspect, "{kind:?}");
+            assert_eq!(
+                classify(DbError::CommitOutcomeUnknown(socket_error(
+                    DriverStage::Commit,
+                    kind
+                ))),
+                WriteFailureClass::Suspect,
+                "{kind:?}"
+            );
+        }
         assert_eq!(
-            classify_failure(AuditLogStoreError::Database(DbError::from(
-                sea_orm::DbErr::Custom("invalid record".to_owned())
-            )))
-            .class,
-            WriteFailureClass::Permanent
+            classify(DbError::Inferred {
+                kind: DatabaseErrorKind::SerializationFailure,
+                what: "the key disappeared",
+            }),
+            WriteFailureClass::Suspect
         );
+    }
+
+    /// What the database or the store rejected is never retried, and neither is an unclassified
+    /// driver error (#288).
+    #[test]
+    fn rejected_records_are_permanent_and_keep_the_original_error() {
+        for error in [
+            // Message text never classifies.
+            DbError::from(sea_orm::DbErr::Custom("connection lost".to_owned())),
+            DbError::Inferred {
+                kind: DatabaseErrorKind::UniqueConstraint,
+                what: "constraint",
+            },
+            DbError::Inferred {
+                kind: DatabaseErrorKind::ForeignKeyConstraint,
+                what: "constraint",
+            },
+        ] {
+            let shown = format!("{error:?}");
+            assert_eq!(classify(error), WriteFailureClass::Permanent, "{shown}");
+        }
         assert_eq!(
             classify_failure(AuditLogStoreError::InvalidEntry {
                 field: AuditLogField::UserId,
@@ -790,55 +859,11 @@ mod tests {
             WriteFailureClass::Permanent
         );
         // One key for two entries is a product bug: retrying cannot resolve it.
-        assert_eq!(
-            classify_failure(AuditLogStoreError::IdempotencyConflict).class,
-            WriteFailureClass::Permanent
-        );
-    }
-
-    /// A lost connection is retried (each entry's idempotency key makes the replay safe), unless
-    /// it lost a COMMIT, which stays an unknown commit; an unclassified driver error stays
-    /// permanent (#288).
-    #[test]
-    fn a_lost_connection_is_retryable_but_a_lost_commit_stays_unknown() {
-        let lost = classify_failure(AuditLogStoreError::Database(DbError::from(
-            sea_orm::DbErr::Query(sea_orm::RuntimeErr::SqlxError(std::sync::Arc::new(
-                sea_orm::sqlx::Error::Io(std::io::ErrorKind::UnexpectedEof.into()),
-            ))),
-        )));
-        assert_eq!(lost.class, WriteFailureClass::Retryable);
-        let WriteFailureCause::Persistence(error) = lost.cause else {
+        let conflict = classify_failure(AuditLogStoreError::IdempotencyConflict);
+        assert_eq!(conflict.class, WriteFailureClass::Permanent);
+        let WriteFailureCause::Persistence(error) = conflict.cause else {
             panic!("original error missing")
         };
-        let AuditLogStoreError::Database(error) = &*error else {
-            panic!("database error expected")
-        };
-        assert!(!error.is_retryable(), "the writer opts in, not DbError");
-        assert_eq!(
-            classify_failure(AuditLogStoreError::Database(lost_commit())).class,
-            WriteFailureClass::UnknownCommit
-        );
-        assert_eq!(
-            classify_failure(AuditLogStoreError::Database(DbError::from(
-                sea_orm::DbErr::Custom("connection lost".to_owned())
-            )))
-            .class,
-            WriteFailureClass::Permanent,
-            "message text never classifies"
-        );
-        for kind in [
-            DatabaseErrorKind::UniqueConstraint,
-            DatabaseErrorKind::ForeignKeyConstraint,
-        ] {
-            assert_eq!(
-                classify_failure(AuditLogStoreError::Database(DbError::Inferred {
-                    kind,
-                    what: "constraint"
-                }))
-                .class,
-                WriteFailureClass::Permanent,
-                "{kind:?}"
-            );
-        }
+        assert!(matches!(&*error, AuditLogStoreError::IdempotencyConflict));
     }
 }

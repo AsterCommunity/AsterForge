@@ -74,6 +74,7 @@ fn failure_classification<E>(failure: Option<&WriteFailure<E>>) -> Option<String
     failure.map(|failure| {
         match failure.class {
             WriteFailureClass::Retryable => "Retryable",
+            WriteFailureClass::Suspect => "Suspect",
             WriteFailureClass::Permanent => "Permanent",
             WriteFailureClass::UnknownCommit => "UnknownCommit",
         }

@@ -47,7 +47,6 @@ async fn drain_timeout_cancels_and_joins_inflight_before_dependency_close() {
     );
     assert!(matches!(direct.await, Err(RecordError::DirectFailed(_))));
     assert_eq!(writer.unconfirmed(), [1, 2]);
-    writer.retry_failed();
     assert!(matches!(
         writer.flush(deadline()).await,
         Err(BufferFlushError::Write(_))
@@ -356,7 +355,8 @@ async fn cancelled_inflight_direct_write_is_unknown_and_never_replayed() {
         WriteFailureClass::UnknownCommit
     );
     assert!(matches!(direct.await, Err(RecordError::DirectFailed(_))));
-    writer.retry_failed();
+    advance(Duration::from_secs(100)).await;
+    settle().await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(writer.unconfirmed(), [1, 2]);
 }
@@ -384,7 +384,7 @@ async fn dropping_partial_batch_owner_cancels_timer_without_invoking_sink() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn unknown_commit_that_reached_storage_is_not_duplicated_by_flush_retry_or_stop() {
+async fn unknown_commit_that_reached_storage_is_not_duplicated_by_time_flush_or_stop() {
     let durable = Arc::new(Mutex::new(Vec::new()));
     let storage = durable.clone();
     let writer = Writer::new(config(2, 2), OverflowPolicy::Reject, None, move |items| {
@@ -403,7 +403,8 @@ async fn unknown_commit_that_reached_storage_is_not_duplicated_by_flush_retry_or
         writer.flush(deadline()).await,
         Err(BufferFlushError::Write(_))
     ));
-    writer.retry_failed();
+    advance(Duration::from_secs(100)).await;
+    settle().await;
     assert!(matches!(
         writer.flush(deadline()).await,
         Err(BufferFlushError::Write(_))

@@ -1,8 +1,9 @@
 //! Caller-owned, failure-aware buffering. Construction never starts work.
 //!
-//! Records remain in memory until persistence acknowledges them. Sink errors pause the affected
-//! lane; only explicitly retryable failures can be resumed. Dropping the owner cancels/aborts its
-//! worker, while `stop` additionally joins it before dependencies may close.
+//! Records remain in memory until persistence acknowledges them. A sink error pauses the affected
+//! lane: the worker retries what the sink classified as safe to write again, with backoff, and
+//! leaves every other failure blocked and visible. Dropping the owner cancels/aborts its worker,
+//! while `stop` additionally joins it before dependencies may close.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -16,6 +17,13 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
+
+mod error;
+mod log;
+mod retry;
+
+pub use retry::BufferedWriterRetry;
+use retry::{LaneFailure, Turn};
 
 /// Bounded in-memory buffering policy. Zero capacities normalize to one.
 #[derive(Debug, Clone, Copy)]
@@ -44,14 +52,22 @@ impl BufferedBatchConfig {
     }
 }
 
-/// Whether an unacknowledged write can safely be replayed.
+/// Whether the writer may write the failed records again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteFailureClass {
-    /// Persistence guarantees no records committed; an explicit retry is safe.
+    /// Nothing was committed and the records are not the cause (the database is unreachable, a
+    /// lock was not free). The writer retries until the write succeeds or the writer drains.
     Retryable,
-    /// Persistence rejected the records; retrying unchanged records is inappropriate.
+    /// Writing the same records again is safe, but they may themselves be the cause: the sink was
+    /// reachable and then failed on them. Some or all may have committed, so only a sink whose
+    /// writes are idempotent returns this. The writer retries like [`Self::Retryable`], but gives
+    /// up at the tenth such failure of one write, which then blocks its lane. A write that failed
+    /// this way once keeps this class when a later attempt fails as `Retryable`.
+    Suspect,
+    /// Persistence rejected the records. Never retried.
     Permanent,
-    /// Some or all records may have committed. Reconcile before any replay.
+    /// Some or all records may have committed, and writing them again may duplicate them. Never
+    /// retried; reconcile before any replay.
     UnknownCommit,
 }
 
@@ -61,6 +77,7 @@ impl WriteFailureClass {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Retryable => "retryable",
+            Self::Suspect => "suspect",
             Self::Permanent => "permanent",
             Self::UnknownCommit => "unknown_commit",
         }
@@ -175,7 +192,8 @@ pub enum RecordError<T, E> {
     NotRunning(T),
     /// The configured queue/direct-lane bound was reached.
     Full(T),
-    /// An accepted direct write failed and remains unconfirmed in the writer.
+    /// The first attempt of an accepted direct write failed. The record remains unconfirmed in
+    /// the writer, which retries it in the background when its class allows.
     DirectFailed(WriteFailure<E>),
 }
 
@@ -186,7 +204,7 @@ pub enum BufferFlushError<E> {
     NotStarted,
     /// The worker has stopped with records still awaiting reconciliation.
     Stopped,
-    /// A retained batch or direct record failed.
+    /// A retained batch or direct write failed and is not retried.
     Write(WriteFailure<E>),
     /// The caller's deadline elapsed. No durability is implied.
     Deadline,
@@ -224,12 +242,17 @@ pub struct BufferedWriterSnapshot<E> {
     pub direct_persisted: u64,
     /// Events dropped because the bounded observer channel was full or closed.
     pub observer_events_dropped: u64,
-    /// Failure blocking the front chunk; originals remain in queue order.
+    /// Last failure of the front chunk; originals remain in queue order.
     pub batch_failure: Option<WriteFailure<E>>,
+    /// The front chunk's scheduled retry. `None` beside a `batch_failure` means the lane is
+    /// blocked: its records need reconciliation after `stop`.
+    pub batch_retry: Option<BufferedWriterRetry>,
     /// Front records affected by `batch_failure`; later queued records were not attempted.
     pub batch_failure_records: usize,
-    /// Failure blocking the retained overflow record.
+    /// Last failure of the retained overflow record.
     pub direct_failure: Option<WriteFailure<E>>,
+    /// The overflow record's scheduled retry, as `batch_retry`.
+    pub direct_retry: Option<BufferedWriterRetry>,
 }
 
 /// Drain result. Once returned, the worker is joined and database dependencies may close.
@@ -244,7 +267,7 @@ pub struct BufferStopReport<E> {
 struct Direct<T, E> {
     item: T,
     reply: Option<oneshot::Sender<Result<RecordAdmission, WriteFailure<E>>>>,
-    failure: Option<WriteFailure<E>>,
+    failure: Option<LaneFailure<E>>,
 }
 
 struct State<T, E> {
@@ -252,9 +275,8 @@ struct State<T, E> {
     queue: VecDeque<T>,
     oldest: Option<Instant>,
     direct: Option<Direct<T, E>>,
-    failure: Option<WriteFailure<E>>,
-    failure_records: usize,
-    // Highest batch acknowledgment requested by flush/retry. Only the sole worker advances
+    failure: Option<LaneFailure<E>>,
+    // Highest batch acknowledgment requested by flush. Only the sole worker advances
     // persisted counters; originals (including in-flight items) remain queued until then.
     flush_through: u64,
     persisted: u64,
@@ -273,7 +295,54 @@ impl<T, E> State<T, E> {
         self.batch_persisted() + self.queue.len() as u64
     }
 
+    /// Whether a lane with this failure makes progress without outside help.
+    fn proceeds(failure: Option<&LaneFailure<E>>) -> bool {
+        failure.is_none_or(|failure| failure.retry.is_some())
+    }
+
+    fn draining(&self) -> bool {
+        self.lifecycle == BufferedWriterState::Draining
+    }
+
+    fn batch_turn(&self, config: &BufferedBatchConfig, now: Instant) -> Turn {
+        if self.queue.is_empty() {
+            return Turn::Idle;
+        }
+        if let Some(failure) = &self.failure {
+            return failure.turn(self.draining(), now);
+        }
+        if self.batch_persisted() < self.flush_through
+            || self.draining()
+            || self.queue.len() >= config.batch_size
+        {
+            return Turn::Ready;
+        }
+        match self
+            .oldest
+            .and_then(|at| at.checked_add(config.delayed_flush_after))
+        {
+            Some(due) if due <= now => Turn::Ready,
+            Some(due) => Turn::At(due),
+            None => Turn::Idle,
+        }
+    }
+
+    fn direct_turn(&self, now: Instant) -> Turn {
+        match &self.direct {
+            None => Turn::Idle,
+            Some(direct) => direct
+                .failure
+                .as_ref()
+                .map_or(Turn::Ready, |failure| failure.turn(self.draining(), now)),
+        }
+    }
+
     fn next_batch_size(&self, maximum: usize) -> usize {
+        // A retry writes exactly the failed records: its failures are counted per write, and an
+        // unconfirmed outcome never spreads to records outside it.
+        if let Some(failure) = &self.failure {
+            return failure.records;
+        }
         // Forced partial batches stop at the captured watermark. Later admissions retain their
         // own threshold/delay instead of being pulled into an earlier flush transaction.
         let remaining = self.flush_through.saturating_sub(self.batch_persisted());
@@ -298,8 +367,8 @@ struct Core<T, E> {
     cancel: CancellationToken,
     sink: Box<Sink<T, E>>,
     events: Option<mpsc::Sender<BufferedWriterEvent>>,
-    // The batch lane's failure run (#294 P3): a failure blocks the lane until `retry_failed`, so
-    // a run is a failure retried and failing again; it ends with the next persisted batch.
+    // The batch lane's failure run (#294 P3): a failure and its failed retries, until the next
+    // persisted batch.
     batch_failures: FailureEdge,
 }
 
@@ -322,36 +391,6 @@ impl<T, E> Core<T, E> {
             }
         }
     }
-
-    /// Logs one batch lane result, edge-triggered: the first failure of a run at WARN, repeats at
-    /// DEBUG, the first persisted batch after a run at INFO.
-    fn log_batch_result(&self, batch: usize, result: &Result<(), WriteFailure<E>>) {
-        match result {
-            Ok(()) => {
-                if self.batch_failures.recovered() {
-                    aster_forge_logging::info!(batch, "buffered writer batch writes recovered");
-                }
-            }
-            Err(failure) => {
-                let (class, cause) = (failure.class.as_str(), failure.cause.as_str());
-                if self.batch_failures.failed() {
-                    aster_forge_logging::warn!(
-                        class,
-                        cause,
-                        batch,
-                        "buffered writer batch write failed; its records stay queued and later batches wait"
-                    );
-                } else {
-                    aster_forge_logging::debug!(
-                        class,
-                        cause,
-                        batch,
-                        "buffered writer batch write failed; its records stay queued and later batches wait"
-                    );
-                }
-            }
-        }
-    }
 }
 
 /// Explicitly started and stopped buffering with one owned worker and bounded overflow.
@@ -359,7 +398,19 @@ impl<T, E> Core<T, E> {
 /// The sink must be cancellation-safe: interruption means an unknown commit, not a safe retry.
 /// `T: Clone` permits retaining originals while an owned copy is passed to persistence.
 /// Observers receive a bounded channel created by the caller; callbacks run outside persistence.
-/// No automatic retry occurs, including for `Retryable` failures.
+///
+/// # Retries
+///
+/// The worker retries a [`WriteFailureClass::Retryable`] or [`WriteFailureClass::Suspect`] failure
+/// itself: after 250 ms, doubling to at most 5 s, with jitter, always the same records, so later
+/// batches keep their order behind them. A `Retryable` failure is retried until it succeeds; a
+/// write is given up at its tenth `Suspect` failure. Draining ends the wait at once: each failed lane gets one more
+/// attempt, and a failure while draining is final, so `stop` never sits out a backoff. The
+/// snapshot shows the failure and the scheduled retry.
+///
+/// Admission keeps its bounds meanwhile: records queue up to the capacity, then follow the
+/// [`OverflowPolicy`]. A direct write reports its first failure to its caller and keeps the only
+/// overflow slot until a retry succeeds.
 pub struct ManagedBatchWriter<T, E> {
     core: Arc<Core<T, E>>,
     worker: AsyncMutex<Option<JoinHandle<()>>>,
@@ -403,7 +454,6 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
                     oldest: None,
                     direct: None,
                     failure: None,
-                    failure_records: 0,
                     flush_through: 0,
                     persisted: 0,
                     direct_persisted: 0,
@@ -507,12 +557,14 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
     /// Flushes records admitted before this future's first poll, using a caller deadline.
     /// Later admissions cannot extend the captured scope or satisfy it through another lane.
     /// Dropping this future leaves accepted writes owned by the worker. A failed lane does not
-    /// prevent draining other records in this scope. An expired deadline starts no new flush work.
+    /// prevent draining other records in this scope, and a write that is being retried is waited
+    /// for until the deadline. An expired deadline starts no new flush work.
     /// An already acknowledged scope succeeds even after the deadline. Normal threshold/timer
     /// writes and other flush callers proceed independently of this future's scope and deadline.
     ///
     /// # Errors
-    /// Returns a lifecycle error, the original in-scope write failure, or deadline exhaustion.
+    /// Returns a lifecycle error, the original in-scope write failure once no retry is left, or
+    /// deadline exhaustion (the snapshot then holds the failure being retried, if any).
     pub async fn flush(&self, deadline: Instant) -> Result<(), BufferFlushError<E>> {
         let (batch_target, direct_target) = {
             let state = self.core.state();
@@ -535,9 +587,13 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
                 if !batch_pending && !direct_pending {
                     return Ok(());
                 }
-                let work_pending = (batch_pending && state.failure.is_none())
+                let work_pending = (batch_pending
+                    && State::<T, E>::proceeds(state.failure.as_ref()))
                     || (direct_pending
-                        && state.direct.as_ref().is_some_and(|d| d.failure.is_none()));
+                        && state
+                            .direct
+                            .as_ref()
+                            .is_some_and(|d| State::<T, E>::proceeds(d.failure.as_ref())));
                 if !work_pending
                     && let Some(failure) =
                         state
@@ -552,7 +608,7 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
                                     .and_then(|d| d.failure.as_ref())
                             })
                 {
-                    return Err(BufferFlushError::Write(failure.clone()));
+                    return Err(BufferFlushError::Write(failure.failure.clone()));
                 }
                 if state.lifecycle == BufferedWriterState::Stopped {
                     return Err(BufferFlushError::Stopped);
@@ -571,32 +627,6 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
                 return Err(BufferFlushError::Deadline);
             }
         }
-    }
-
-    /// Clears only failures classified as safe to retry. Unknown/permanent records stay blocked.
-    pub fn retry_failed(&self) {
-        let mut state = self.core.state();
-        if state.lifecycle == BufferedWriterState::Stopped {
-            return;
-        }
-        if state
-            .failure
-            .as_ref()
-            .is_some_and(|f| f.class == WriteFailureClass::Retryable)
-        {
-            state.failure = None;
-            state.failure_records = 0;
-            state.flush_through = state.flush_through.max(state.batch_watermark());
-        }
-        if let Some(direct) = &mut state.direct
-            && direct
-                .failure
-                .as_ref()
-                .is_some_and(|f| f.class == WriteFailureClass::Retryable)
-        {
-            direct.failure = None;
-        }
-        self.core.wake.notify_one();
     }
 
     /// Stops admission, drains until deadline/failure, then cancels and joins the owned worker.
@@ -631,6 +661,8 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
     #[must_use]
     pub fn snapshot(&self) -> BufferedWriterSnapshot<E> {
         let state = self.core.state();
+        let batch = state.failure.as_ref();
+        let direct = state.direct.as_ref().and_then(|d| d.failure.as_ref());
         BufferedWriterSnapshot {
             state: state.lifecycle,
             queued: state.queue.len(),
@@ -638,9 +670,11 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
             persisted: state.persisted,
             direct_persisted: state.direct_persisted,
             observer_events_dropped: state.observer_dropped,
-            batch_failure: state.failure.clone(),
-            batch_failure_records: state.failure_records,
-            direct_failure: state.direct.as_ref().and_then(|d| d.failure.clone()),
+            batch_failure: batch.map(|lane| lane.failure.clone()),
+            batch_retry: batch.and_then(|lane| lane.retry),
+            batch_failure_records: batch.map_or(0, |lane| lane.records),
+            direct_failure: direct.map(|lane| lane.failure.clone()),
+            direct_retry: direct.and_then(|lane| lane.retry),
         }
     }
 
@@ -668,37 +702,31 @@ async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: Arc<Core
         if core.cancel.is_cancelled() {
             break;
         }
-        let (work, due) = {
+        let (work, wake_at) = {
             let state = core.state();
-            let due = state
-                .oldest
-                .and_then(|at| at.checked_add(core.config.delayed_flush_after));
-            let batch_ready = !state.queue.is_empty()
-                && state.failure.is_none()
-                && (state.batch_persisted() < state.flush_through
-                    || state.lifecycle == BufferedWriterState::Draining
-                    || state.queue.len() >= core.config.batch_size
-                    || due.is_some_and(|at| at <= Instant::now()));
+            let now = Instant::now();
+            let batch_turn = state.batch_turn(&core.config, now);
+            let direct_turn = state.direct_turn(now);
+            let batch_ready = batch_turn == Turn::Ready;
+            let wake_at = [batch_turn, direct_turn]
+                .into_iter()
+                .filter_map(Turn::at)
+                .min();
             if let Some(direct) = &state.direct
-                && direct.failure.is_none()
+                && direct_turn == Turn::Ready
                 && !(prefer_batch && batch_ready)
             {
-                (Some((vec![direct.item.clone()], true)), due)
+                (Some((vec![direct.item.clone()], true)), wake_at)
             } else if batch_ready {
-                (
-                    Some((
-                        state
-                            .queue
-                            .iter()
-                            .take(state.next_batch_size(core.config.batch_size))
-                            .cloned()
-                            .collect::<Vec<_>>(),
-                        false,
-                    )),
-                    due,
-                )
+                let items = state
+                    .queue
+                    .iter()
+                    .take(state.next_batch_size(core.config.batch_size))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (Some((items, false)), wake_at)
             } else {
-                (None, if state.failure.is_none() { due } else { None })
+                (None, wake_at)
             }
         };
         let Some((items, direct)) = work else {
@@ -706,7 +734,7 @@ async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: Arc<Core
                 biased;
                 () = core.cancel.cancelled() => break,
                 () = &mut wake => {},
-                () = async { match due { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {},
+                () = async { match wake_at { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {},
             }
             continue;
         };
@@ -719,7 +747,11 @@ async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: Arc<Core
                 result.unwrap_or_else(|_| Err(WriteFailure { class: WriteFailureClass::UnknownCommit, cause: WriteFailureCause::Panicked }))
             }
         };
-        core.complete(direct, count, &result);
+        if direct {
+            core.complete_direct(&result);
+        } else {
+            core.complete_batch(count, &result);
+        }
         core.changed.notify_waiters();
         // An immediately-ready sink does not necessarily consume Tokio's cooperative budget.
         // Yield periodically so the owner's deadline and cancellation tasks can run as well.
@@ -729,8 +761,9 @@ async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: Arc<Core
 }
 
 impl<T, E> Core<T, E> {
-    // An unexpected worker exit has no reliable write boundary. Preserve existing native
-    // failures, conservatively quarantine other records, and wake every accepted direct waiter.
+    // An unexpected worker exit has no reliable write boundary. Preserve the native failure of a
+    // blocked lane, conservatively quarantine other records (a lane being retried included), and
+    // wake every accepted direct waiter.
     fn fail_worker(&self, cause: WriteFailureCause<E>) {
         let failure = WriteFailure {
             class: WriteFailureClass::UnknownCommit,
@@ -738,14 +771,16 @@ impl<T, E> Core<T, E> {
         };
         let quarantined = {
             let mut state = self.state();
-            let quarantined = (!state.queue.is_empty() && state.failure.is_none()).then(|| {
-                state.failure = Some(failure.clone());
-                state.failure_records = state.queue.len();
-                state.failure_records
+            let quarantined = (!state.queue.is_empty()
+                && State::<T, E>::proceeds(state.failure.as_ref()))
+            .then(|| {
+                let records = state.queue.len();
+                state.failure = Some(LaneFailure::blocked(failure.clone(), records));
+                records
             });
             if let Some(direct) = &mut state.direct {
-                if direct.failure.is_none() {
-                    direct.failure = Some(failure.clone());
+                if State::<T, E>::proceeds(direct.failure.as_ref()) {
+                    direct.failure = Some(LaneFailure::blocked(failure.clone(), 1));
                 }
                 if let Some(reply) = direct.reply.take() {
                     let _ = reply.send(Err(failure.clone()));
@@ -755,58 +790,85 @@ impl<T, E> Core<T, E> {
             quarantined
         };
         if let Some(batch) = quarantined {
-            self.log_batch_result(batch, &Err(failure));
+            self.log_batch_failure(batch, &failure, None);
         }
         self.finish();
     }
 
     // The worker is the sole consumer. Originals are removed only after acknowledgment, while
     // producers may append under the same short-held state lock during sink I/O.
-    fn complete(&self, direct: bool, count: usize, result: &Result<(), WriteFailure<E>>) {
-        // A direct write's result goes back to its caller (#294 P1); only the batch lane, which
-        // no caller waits on, is logged.
-        if !direct {
-            self.log_batch_result(count, result);
-        }
+    fn complete_batch(&self, count: usize, result: &Result<(), WriteFailure<E>>) {
         let mut state = self.state();
-        if direct {
-            if let Some(mut pending) = state.direct.take() {
-                if let Some(reply) = pending.reply.take() {
-                    let _ = reply.send(
-                        result
-                            .as_ref()
-                            .map(|()| RecordAdmission::DirectPersisted)
-                            .map_err(Clone::clone),
+        match result {
+            Ok(()) => {
+                state.failure = None;
+                state.queue.drain(..count);
+                state.persisted += count as u64;
+                if state.queue.is_empty() {
+                    state.oldest = None;
+                }
+                self.event(&mut state, BufferedWriterEvent::BatchPersisted);
+                drop(state);
+                if self.batch_failures.recovered() {
+                    aster_forge_logging::info!(
+                        batch = count,
+                        "buffered writer batch writes recovered"
                     );
                 }
-                if let Err(failure) = result {
-                    pending.failure = Some(failure.clone());
-                    state.direct = Some(pending);
-                } else {
-                    state.persisted += 1;
-                    state.direct_persisted += 1;
-                }
             }
-        } else if let Err(failure) = result {
-            state.failure = Some(failure.clone());
-            state.failure_records = count;
-        } else {
-            state.queue.drain(..count);
-            state.persisted += count as u64;
-            if state.queue.is_empty() {
-                state.oldest = None;
+            Err(failure) => {
+                let draining = state.draining();
+                let lane =
+                    LaneFailure::after(state.failure.as_ref(), failure.clone(), count, draining);
+                let (failure, retry) = (lane.failure.clone(), lane.retry);
+                state.failure = Some(lane);
+                self.event(&mut state, BufferedWriterEvent::Failed);
+                drop(state);
+                self.log_batch_failure(count, &failure, retry);
             }
         }
-        self.event(
-            &mut state,
-            if result.is_err() {
-                BufferedWriterEvent::Failed
-            } else if direct {
-                BufferedWriterEvent::DirectPersisted
-            } else {
-                BufferedWriterEvent::BatchPersisted
-            },
-        );
+    }
+
+    // Only the first attempt has a caller waiting for it; a retry runs in the background.
+    fn complete_direct(&self, result: &Result<(), WriteFailure<E>>) {
+        let mut state = self.state();
+        let Some(mut pending) = state.direct.take() else {
+            return;
+        };
+        let returned = pending.reply.take().is_some_and(|reply| {
+            reply
+                .send(
+                    result
+                        .as_ref()
+                        .map(|()| RecordAdmission::DirectPersisted)
+                        .map_err(Clone::clone),
+                )
+                .is_ok()
+        });
+        match result {
+            Ok(()) => {
+                state.persisted += 1;
+                state.direct_persisted += 1;
+                self.event(&mut state, BufferedWriterEvent::DirectPersisted);
+                drop(state);
+                if pending.failure.is_some() {
+                    aster_forge_logging::info!("buffered writer direct write recovered");
+                }
+            }
+            Err(failure) => {
+                let draining = state.draining();
+                let lane =
+                    LaneFailure::after(pending.failure.as_ref(), failure.clone(), 1, draining);
+                let (failure, retry) = (lane.failure.clone(), lane.retry);
+                pending.failure = Some(lane);
+                state.direct = Some(pending);
+                self.event(&mut state, BufferedWriterEvent::Failed);
+                drop(state);
+                if !returned {
+                    Self::log_direct_failure(&failure, retry);
+                }
+            }
+        }
     }
 
     // Wake every direct/flush waiter on exit. An overflow slot not yet attempted is safe to
@@ -825,74 +887,18 @@ impl<T, E> Core<T, E> {
                 if let Some(reply) = pending.reply.take() {
                     let _ = reply.send(Err(failure.clone()));
                 }
-                pending.failure = Some(failure);
+                pending.failure = Some(LaneFailure::blocked(failure, 1));
+            }
+            // No worker is left to run a scheduled retry.
+            if let Some(lane) = &mut state.failure {
+                lane.retry = None;
+            }
+            if let Some(lane) = state.direct.as_mut().and_then(|d| d.failure.as_mut()) {
+                lane.retry = None;
             }
             state.lifecycle = BufferedWriterState::Stopped;
             self.event(&mut state, BufferedWriterEvent::Stopped);
         }
         self.changed.notify_waiters();
-    }
-}
-
-impl<E: std::fmt::Display> std::fmt::Display for WriteFailure<E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "write failed ({:?}): ", self.class)?;
-        match &self.cause {
-            WriteFailureCause::Persistence(error) => error.fmt(f),
-            WriteFailureCause::Panicked => {
-                f.write_str("sink or worker panicked; commit outcome unknown")
-            }
-            WriteFailureCause::Cancelled => f.write_str("sink interrupted; commit outcome unknown"),
-            WriteFailureCause::NotAttempted => {
-                f.write_str("cancelled before persistence was attempted")
-            }
-        }
-    }
-}
-impl<E: std::error::Error + 'static> std::error::Error for WriteFailure<E> {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match &self.cause {
-            WriteFailureCause::Persistence(error) => Some(error.as_ref()),
-            _ => None,
-        }
-    }
-}
-impl<T, E: std::fmt::Display> std::fmt::Display for RecordError<T, E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Invalid { .. } => f.write_str("record rejected by validation"),
-            Self::NotRunning(_) => f.write_str("writer admission is closed or not started"),
-            Self::Full(_) => f.write_str("writer admission capacity exhausted"),
-            Self::DirectFailed(error) => {
-                write!(f, "accepted overflow record remains unconfirmed: {error}")
-            }
-        }
-    }
-}
-impl<T: std::fmt::Debug, E: std::error::Error + 'static> std::error::Error for RecordError<T, E> {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Invalid { error, .. } => Some(error),
-            Self::DirectFailed(error) => Some(error),
-            _ => None,
-        }
-    }
-}
-impl<E: std::fmt::Display> std::fmt::Display for BufferFlushError<E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotStarted => f.write_str("writer has not started"),
-            Self::Stopped => f.write_str("writer stopped with unconfirmed records"),
-            Self::Write(error) => error.fmt(f),
-            Self::Deadline => f.write_str("flush deadline elapsed; records remain unconfirmed"),
-        }
-    }
-}
-impl<E: std::error::Error + 'static> std::error::Error for BufferFlushError<E> {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Write(error) => Some(error),
-            _ => None,
-        }
     }
 }

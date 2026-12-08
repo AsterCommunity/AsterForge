@@ -1,4 +1,4 @@
-//! Error contracts, construction, admission, thresholds, overflow and retry of failed chunks.
+//! Error contracts, construction, admission, thresholds, overflow and retained failures.
 
 use super::*;
 
@@ -176,23 +176,16 @@ async fn direct_overflow_acknowledges_only_the_direct_record() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn failures_retain_original_records_and_only_safe_retry_resumes() {
+async fn permanent_and_unknown_failures_retain_their_records_and_are_never_retried() {
     for class in [
-        WriteFailureClass::Retryable,
         WriteFailureClass::Permanent,
         WriteFailureClass::UnknownCommit,
     ] {
         let calls = Arc::new(AtomicUsize::new(0));
         let called = calls.clone();
         let writer = Writer::new(config(4, 2), OverflowPolicy::Reject, None, move |_| {
-            let attempt = called.fetch_add(1, Ordering::SeqCst);
-            async move {
-                if attempt == 0 {
-                    Err(WriteFailure::new(class, "native-error"))
-                } else {
-                    Ok(())
-                }
-            }
+            called.fetch_add(1, Ordering::SeqCst);
+            async move { Err(WriteFailure::new(class, "native-error")) }
         });
         writer.start().await.unwrap();
         writer.record(10).await.unwrap();
@@ -205,36 +198,16 @@ async fn failures_retain_original_records_and_only_safe_retry_resumes() {
             panic!("lost original error")
         };
         assert_eq!(*source, "native-error");
-        assert_eq!(writer.unconfirmed(), [10, 11]);
-        assert_eq!(writer.snapshot().persisted, 0);
         advance(Duration::from_secs(100)).await;
         settle().await;
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "no failure is retried implicitly"
-        );
-        writer.retry_failed();
-        if class == WriteFailureClass::Retryable {
-            writer.flush(deadline()).await.unwrap();
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
-            assert_eq!(writer.snapshot().persisted, 2);
-        } else {
-            assert!(matches!(
-                writer.flush(deadline()).await,
-                Err(BufferFlushError::Write(_))
-            ));
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
-        }
+        let snapshot = writer.snapshot();
+        assert!(snapshot.batch_failure.is_some());
+        assert_eq!((snapshot.batch_retry, snapshot.persisted), (None, 0));
         let report = writer.stop(deadline()).await;
-        assert_eq!(
-            report.snapshot.queued,
-            if class == WriteFailureClass::Retryable {
-                0
-            } else {
-                2
-            }
-        );
+        assert!(!report.deadline_elapsed);
+        assert_eq!(report.snapshot.queued, 2);
+        assert_eq!(writer.unconfirmed(), [10, 11]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "{class:?}");
     }
 }
 
@@ -268,36 +241,4 @@ async fn successful_chunks_are_not_replayed_after_later_chunk_failure() {
             .any(|e| e == BufferedWriterEvent::BatchPersisted)
     );
     writer.stop(deadline()).await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn direct_failure_retains_bounded_slot_and_can_be_explicitly_retried() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let called = calls.clone();
-    let writer = Writer::new(config(1, 9), OverflowPolicy::DirectWrite, None, move |_| {
-        let attempt = called.fetch_add(1, Ordering::SeqCst);
-        async move {
-            if attempt == 0 {
-                Err(WriteFailure::new(WriteFailureClass::Retryable, "offline"))
-            } else {
-                Ok(())
-            }
-        }
-    });
-    writer.start().await.unwrap();
-    writer.record(1).await.unwrap();
-    assert!(matches!(
-        writer.record(2).await,
-        Err(RecordError::DirectFailed(_))
-    ));
-    assert_eq!(writer.unconfirmed(), [1, 2]);
-    assert!(matches!(writer.record(3).await, Err(RecordError::Full(3))));
-    assert!(matches!(
-        writer.flush(deadline()).await,
-        Err(BufferFlushError::Write(_))
-    ));
-    writer.retry_failed();
-    writer.flush(deadline()).await.unwrap();
-    assert_eq!(writer.snapshot().direct_persisted, 1);
-    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 2);
 }

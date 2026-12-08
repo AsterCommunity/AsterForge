@@ -119,7 +119,8 @@ aster_forge_utils = { workspace = true, features = ["test-support"] }
 chrono = { workspace = true, features = ["clock"] }
 # An independent RFC 4180 reader for the CSV export tests.
 csv.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# `net` and `io-util`: the proxy that cuts the writer's database connection.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 
 [[test]]
 name = "writer"

@@ -857,9 +857,24 @@ Sink future 必须协作式执行，不能在 poll 中执行不返回的阻塞�
 - `RecordAdmission::Queued` 仅确认内存接收；`DirectPersisted` 仅确认这一条 overflow
   记录，不能据此认为 queued batch 已持久化。取消 direct 等待方不会取消已接受的记录。
 
-`WriteFailure<E>` 保留具体错误和分类：`Retryable` 表示未提交且显式重试安全；
-`Permanent` 表示原样重试不适用；`UnknownCommit` 表示可能提交，必须先核对。
-所有失败都暂停对应 lane，均不自动重试。`retry_failed()` 只恢复 Retryable；
+`WriteFailure<E>` 保留具体错误和分类，分类决定 writer 是否自己重试（#457）：
+
+| 分类 | 含义 | writer 的处理 |
+| --- | --- | --- |
+| `Retryable` | 什么都没提交，也不是记录本身造成的（数据库连不上、锁冲突） | 一直重试到成功或开始 drain |
+| `Suspect` | 重写同一批是安全的（sink 幂等），但可能已提交，也可能是记录本身造成的（写到一半断线） | 同样重试，同一次写入第 10 次这样失败后放弃，lane 阻塞 |
+| `Permanent` | 记录被拒绝 | 不重试，lane 阻塞 |
+| `UnknownCommit` | 可能已提交，重写可能重复 | 不重试，lane 阻塞，必须先核对 |
+
+退避从 250 ms 起翻倍，最长 5 s，带抖动。重试永远是失败的那几条记录，后面的批次在它后面按原顺序等待。
+同一次写入出现过 `Suspect` 后，即使后来的失败是 `Retryable`，保留的分类仍是 `Suspect`：报告不会声称没有提交过。
+开始 drain 会立即结束退避：每条失败的 lane 再尝试一次，drain 期间的失败不再重试，`stop` 不会等完退避。
+重试期间 admission 仍按容量和 overflow 策略执行；direct 写入第一次失败就返回给调用方，记录占住唯一的
+overflow slot，在后台重试。`flush(deadline)` 在 deadline 内等待重试，超时返回 `Deadline`，原始失败在快照里。
+`snapshot()` 的 `batch_retry` / `direct_retry` 给出连续失败次数和下次尝试时间；有 failure 而没有 retry
+表示 lane 已阻塞，健康检查应报告它。日志只在边沿输出：一轮失败的第一次 WARN，重试失败 DEBUG，
+放弃重试再 WARN 一次，恢复 INFO。
+
 未知提交、sink 构造/轮询 panic、在途 sink 取消均不盲目重放。worker 整体同样受监督，
 记录 Clone 等 sink 外部代码 panic 时会关闭 admission、保守隔离剩余记录并唤醒所有等待方，
 而不是让 direct/flush 等到超时。一个 lane 失败时，flush
@@ -880,8 +895,8 @@ Observer 只接收调用方创建的有界 `mpsc::Sender<BufferedWriterEvent>`�
 flush 边界还覆盖独立确认进度、多个等待范围、后续 admission/failure、部分批次边界、
 空范围和已过期 deadline；生命周期覆盖正常/产品错误退出、service/hook 双重 panic、
 独立 token、startup/run 取消及数据库关闭顺序。
-对抗测试还覆盖两条 lane 同时失败的全部 9 种分类组合：只有 Retryable 可以显式
-恢复，Permanent 和实际已写入但返回 UnknownCommit 的记录都不重放。
+对抗测试还覆盖两条 lane 同时失败时 Retryable、Permanent、UnknownCommit 的全部 9 种组合：只有
+Retryable 自动恢复，Permanent 和实际已写入但返回 UnknownCommit 的记录都不重放。
 
 ## Startup
 

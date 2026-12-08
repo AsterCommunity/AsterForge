@@ -332,18 +332,24 @@ drain timeout 超出时钟范围是 `DrainTimeoutOutOfRange`，用 `downcast_ref
 - `DirectPersisted`：仅本次 overflow 记录已提交，不代表 queued batch 提交。
 - 错误为 `AuditRecordError`（`Invalid { field, problem }` / `NotRunning` / `Full` / `DirectFailed(WriteFailure<AuditLogStoreError>)`）。它**不携带记录内容**：被拒绝的记录直接丢弃，`Debug` / `Display` 打日志不会泄露 action、实体名或 details。
 - `NotRunning` / `Full`：未接受记录。不要重试或改走另一条写入路径；确实需要重试的产品在调用前自行 clone。
-- `DirectFailed(failure)`：已接受的 direct record 仍保留在 writer，之后可能被持久化；用同一个请求（同一个 key）从别的路径再写一次是安全的（前提是已存的行还在），store 会找到已存的行而不是写第二行。`WriteFailureCause::Persistence` 保留原始的 `AuditLogStoreError`（任意变体，包括 `IdempotencyConflict`），只有它的 `Database` 变体里才有 `DbError`。
+- `DirectFailed(failure)`：已接受的 direct record 第一次写入失败，仍保留在 writer，分类允许时在后台重试；用同一个请求（同一个 key）从别的路径再写一次是安全的（前提是已存的行还在），store 会找到已存的行而不是写第二行。`WriteFailureCause::Persistence` 保留原始的 `AuditLogStoreError`（任意变体，包括 `IdempotencyConflict`），只有它的 `Database` 变体里才有 `DbError`。
 
 需要自定义容量、延迟、拒绝 overflow 或有界观测事件时，使用
 `AuditWriter::with_config(store, config, OverflowPolicy, events)`。
 每个 writer 有独立的队列、worker、取消 token、状态和计数。batch capacity 包含在途记录，
 direct slot 仅允许一个未确认记录，两条 lane 由同一 worker 公平调度。
 
-每个 chunk 使用 Forge transaction/store 写入。事务内不自动重试：锁冲突等已知安全失败
-标为 Retryable，参数/约束失败标为 Permanent，提交结果不确定标为 UnknownCommit。
+每个 chunk 使用 Forge transaction/store 写入。事务内不重试，由 buffered writer 按分类自动重试（#457，退避和
+drain 行为见 `aster_forge_runtime` 的 Buffered Batch Writer），产品不需要调用任何方法：
+
+- 连不上数据库、`BEGIN` 失败、锁冲突标为 Retryable，一直重试到恢复。
+- 写入途中断线、`COMMIT` 的应答丢失标为 Suspect：每条记录带幂等 key，重写时已提交的行会被找到，不会写第二遍。
+  也可能是某条记录让服务器出错，所以同一批第 10 次这样失败后放弃。
+- 参数/约束失败、未分类的数据库错误标为 Permanent，不重试。
+
 `WriteFailureCause::Persistence` 保留原始错误及其 driver classification；sink panic 或
-在途取消均保守标记为 UnknownCommit。失败 chunk 不从内存删除，也不计入 persisted。
-`retry_failed()` 只显式恢复 Retryable，writer 自己不重放未知提交；由于每条记录带幂等 key，产品把 `unconfirmed()` 的记录再交给 `AuditLogStore::create_many` 就是核对：已提交的条目被找到，不会写第二遍；`create_many` 按绑定参数上限分块，中途失败时之前的块已确认，错误里的 `unconfirmed` 是剩下要再写的。去重只在原来的行还存在时成立：保留期清理（`delete_expired`）已经删掉的记录，重放时会被重新写入，下次清理再删掉。key 被另一个条目占用（`IdempotencyConflict`）标为 Permanent。
+在途取消均保守标记为 UnknownCommit，不重试。失败 chunk 不从内存删除，也不计入 persisted。
+不再重试的记录由产品核对：每条记录带幂等 key，产品把 `unconfirmed()` 的记录再交给 `AuditLogStore::create_many` 就是核对：已提交的条目被找到，不会写第二遍；`create_many` 按绑定参数上限分块，中途失败时之前的块已确认，错误里的 `unconfirmed` 是剩下要再写的。去重只在原来的行还存在时成立：保留期清理（`delete_expired`）已经删掉的记录，重放时（writer 自己的重试也一样）会按原来的时间重新写入，下次清理再删掉。key 被另一个条目占用（`IdempotencyConflict`）标为 Permanent。
 `snapshot().batch_failure_records` 标识队首受失败影响的记录数，后续记录尚未尝试。
 `unconfirmed()` 返回 `AuditRecord`：原始请求加上 writer 接受它时 store 时钟的读数（`request()`、`created_at()`；没有公开构造函数，只有 writer 和 `recovered` 生成，调用方不再传时间。行的时间来自 store 配置的时钟，而时钟由产品经 `ForgeReady::with_clock` 提供，所以这只是让请求不带时间，不是防篡改保证），stop 后快照稳定；恢复文件同样记下这个时间。
 

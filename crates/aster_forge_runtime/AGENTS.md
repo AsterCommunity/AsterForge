@@ -26,6 +26,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - The store reads its own clock (#286, #273); callers pass no time. `current_holder` reads `Clock::now_unlocked(WaitBound::NoLock)`; each lease write (`try_acquire`, `renew`, `release`) reads `now_unlocked(WaitBound::RowLocksOf(..))` once, before its one statement, and dates an expiry only with `runtime_lease_expires_at(now, ttl)`. The supervisor reads no wall clock: its deadlines are `tokio::time::Instant`. Never add a time back to `RuntimeLeaseClaim`, `renew` or `release`.
 - Store writes never read the row back after the write (#211): the first acquisition is one `INSERT` (only a duplicate key takes the takeover path), and nothing after it touches the database. Timestamps are truncated to microseconds before they are written or compared, so all three backends agree.
 - Buffered writers must not lose records, double-schedule flushes, or await while holding locks across batch, delay, overflow, and shutdown paths.
+- The buffered writer retries by `WriteFailureClass` itself (#457); there is no manual resume, and none may come back. `Retryable` (nothing committed, not the records' fault) is the only class retried without end; a class the records may cause is bounded (`Suspect`). A retry writes exactly the failed records, the kept class never claims less than an earlier attempt may have done, and draining ends every backoff with one last attempt per lane.
 - Signal handlers, task cancellation, and resource shutdown must tolerate idempotent calls.
 
 ## Validation

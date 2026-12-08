@@ -1,5 +1,5 @@
 //! The writer against `PostgreSQL` (feature `database-container-tests`): constraint failures,
-//! blocked drains and safe retries.
+//! blocked drains and the writer's own retries.
 
 use super::*;
 
@@ -93,10 +93,10 @@ async fn postgres_blocked_drain(db: &DatabaseConnection) {
         0,
         "cancelled worker must not write after dependency close becomes eligible"
     );
-    writer.retry_failed();
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 0);
 }
 
+/// A lock the writer cannot get is ridden out: a flush with time left waits for the retry.
 async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     // A dedicated one-connection writer pool makes the session lock timeout deterministic.
     let mut options = sea_orm::ConnectOptions::new(url);
@@ -112,9 +112,13 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     let writer = writer(&writer_db, 2, 1, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     writer.record(request(1)).await.unwrap();
-    let Err(BufferFlushError::Write(failure)) = writer.flush(deadline()).await else {
-        panic!("expected lock timeout")
-    };
+    assert!(matches!(
+        writer.flush(Instant::now() + Duration::from_secs(1)).await,
+        Err(BufferFlushError::Deadline)
+    ));
+    let snapshot = writer.snapshot();
+    assert!(snapshot.batch_retry.is_some());
+    let failure = snapshot.batch_failure.expect("a lock timeout");
     assert_eq!(failure.class, WriteFailureClass::Retryable);
     let WriteFailureCause::Persistence(error) = failure.cause else {
         panic!("lost database error")
@@ -128,8 +132,6 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     );
     assert_eq!(writer.snapshot().persisted, 0);
     aster_forge_db::transaction::rollback(lock).await.unwrap();
-    assert_eq!(count(db).await, 0);
-    writer.retry_failed();
     writer.flush(deadline()).await.unwrap();
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 1);
     assert_eq!(count(db).await, 1);
