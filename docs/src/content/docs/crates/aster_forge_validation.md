@@ -69,6 +69,7 @@ aster_forge_validation = { git = "https://github.com/AsterCommunity/AsterForge" 
 - `NormalizedEmail::parse(input)`：地址唯一的规范形式。
 - `validate_email(email)`：只检查已规范化的值的结构。
 - `ascii_domain(domain)` / `NormalizedEmail::ascii_domain()`：域名的 IDNA ASCII（punycode）形式，用于和域名列表比较。
+- `fold_like_email(text)`：`NormalizedEmail::parse` 对地址做的折叠（NFC 组合、ASCII 字母转小写、其他字母保持原样），给要和已存地址比较、但本身不是地址的文本用，例如搜索词。
 
 `NormalizedEmail::parse` 在边界把地址解析一次，之后流程与端口只传这个类型；账号存储、查找、冷却、登录退避和归属判定都用它。规范在 [AsterForge#157](https://github.com/AsterCommunity/AsterForge/issues/157#issuecomment-7355275055) 冻结，测试按其中的示例表驱动。超过 `MAX_INPUT_BYTES`（2048 字节，#482）的输入不读内容，直接返回 `too_long`；这个上限限制的是写法，不是规范化后的值，依据见常量的文档。`UsernamePolicy::parse` / `derive`、`LoginIdentifier::parse`（`identifier` 字段）和 `ascii_domain` 用同一个上限。处理顺序：
 

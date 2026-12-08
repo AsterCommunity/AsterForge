@@ -388,6 +388,11 @@ async fn contract(backend: Backend) {
     pages_walk_every_order(backend).await;
     a_product_scope_and_restriction_meet_the_filter(backend).await;
     deleted_accounts_page_and_label(backend).await;
+    an_unreadable_row_is_set_aside(backend).await;
+    search_terms_match_what_they_spell(backend).await;
+    more_ids_than_one_statement_takes(backend).await;
+    pages_follow_the_databases_order(backend).await;
+    a_cursor_survives_its_accounts_deletion(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -427,8 +432,12 @@ mod admin;
 mod create;
 #[path = "accounts/lists.rs"]
 mod lists;
+#[path = "accounts/lists_edges.rs"]
+mod lists_edges;
 #[path = "accounts/locks.rs"]
 mod locks;
+#[path = "accounts/product_role.rs"]
+mod product_role;
 #[path = "accounts/proofs.rs"]
 mod proofs;
 #[path = "accounts/schema.rs"]
@@ -456,6 +465,11 @@ use create::{
 use lists::{
     a_product_scope_and_restriction_meet_the_filter, deleted_accounts_page_and_label,
     filters_count_live_accounts, many_accounts_are_read_by_id, pages_walk_every_order,
+};
+use lists_edges::{
+    a_cursor_survives_its_accounts_deletion, an_unreadable_row_is_set_aside,
+    more_ids_than_one_statement_takes, pages_follow_the_databases_order,
+    search_terms_match_what_they_spell,
 };
 use locks::{
     a_first_factor_counts_only_at_its_version, a_lock_finds_live_accounts_only,

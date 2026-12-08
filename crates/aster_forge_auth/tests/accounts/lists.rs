@@ -7,7 +7,9 @@ use aster_forge_auth::accounts::{
     AccountSortKey, DeletedCursor, StandingKind,
 };
 use aster_forge_db::sort::SortOrder;
-use sea_orm::sea_query::{Alias, Expr, Query};
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QuerySelect as _};
+
+use super::product_role;
 
 use super::*;
 
@@ -49,11 +51,12 @@ async fn seven(db: &DatabaseConnection, store: &AccountStore, clock: &ManualCloc
         .account();
     mark_deleted(db, ghost.id()).await;
     let ids: Vec<AccountId> = accounts.iter().map(Account::id).collect();
-    store.find_many_in(db, &ids).await.expect("find many")
+    store.find_many_in(db, &ids).await.expect("find many").items
 }
 
-/// Every account of `order`, walked in pages of `limit` through the cursors.
-async fn walk(
+/// Every account of `order`, walked in pages of `limit` through the cursors, and the count of
+/// the same filter and scope.
+pub(super) async fn walk(
     db: &DatabaseConnection,
     store: &AccountStore,
     filter: &AccountFilter,
@@ -84,7 +87,13 @@ async fn walk(
         ids.extend(page.ids());
         match page.next_cursor {
             Some(next) => cursor = Some(next),
-            None => return (ids, page.total),
+            None => {
+                let total = store
+                    .count_in(db, filter, scope.cloned())
+                    .await
+                    .expect("count");
+                return (ids, total);
+            }
         }
     }
 }
@@ -123,11 +132,15 @@ pub(super) async fn many_accounts_are_read_by_id(backend: Backend) {
     .await
     .expect("the deleted account");
     asked.push(AccountId::new(deleted));
-    let found = store.find_many_in(&db, &asked).await.expect("find many");
+    let found = store
+        .find_many_in(&db, &asked)
+        .await
+        .expect("find many")
+        .items;
     let mut expected = ids.clone();
     expected.sort();
     assert_eq!(found.iter().map(Account::id).collect::<Vec<_>>(), expected);
-    assert_eq!(store.find_many_in(&db, &[]).await.expect("none"), []);
+    assert_eq!(store.find_many_in(&db, &[]).await.expect("none").items, []);
     close(database, db).await;
 }
 
@@ -154,7 +167,8 @@ pub(super) async fn filters_count_live_accounts(backend: Backend) {
         ),
     )
     .await;
-    let count = async |filter: AccountFilter| store.count_in(&db, &filter).await.expect("count");
+    let count =
+        async |filter: AccountFilter| store.count_in(&db, &filter, None).await.expect("count");
     assert_eq!(
         count(AccountFilter::default()).await,
         8,
@@ -290,25 +304,27 @@ pub(super) async fn pages_walk_every_order(backend: Backend) {
 async fn product_roles(db: &DatabaseConnection, roles: &[(AccountId, &str)]) {
     execute(
         db,
-        "CREATE TABLE product_roles (account_id BIGINT NOT NULL, role VARCHAR(16) NOT NULL)",
+        "CREATE TABLE product_roles (id BIGINT NOT NULL PRIMARY KEY, account_id BIGINT NOT NULL, \
+         role VARCHAR(16) NOT NULL)",
     )
     .await;
-    for (account, role) in roles {
+    for (index, (account, role)) in roles.iter().enumerate() {
         execute(
             db,
-            &format!("INSERT INTO product_roles (account_id, role) VALUES ({account}, '{role}')"),
+            &format!(
+                "INSERT INTO product_roles (id, account_id, role) VALUES ({}, {account}, '{role}')",
+                index + 1
+            ),
         )
         .await;
     }
 }
 
+/// The accounts whose role is `admin`, from the product's table.
 fn admins() -> AccountScope {
     AccountScope::ids(
-        Query::select()
-            .column(Alias::new("account_id"))
-            .from(Alias::new("product_roles"))
-            .and_where(Expr::col(Alias::new("role")).eq("admin"))
-            .to_owned(),
+        product_role::Entity::find().filter(product_role::Column::Role.eq("admin")),
+        product_role::Column::AccountId,
     )
 }
 
@@ -367,20 +383,42 @@ pub(super) async fn a_product_scope_and_restriction_meet_the_filter(backend: Bac
     let (ids, total) = walk(&db, &store, &active, Some(&scope), order, 1).await;
     assert_eq!(ids, [by_name("alpha"), by_name("echo")], "golf is disabled");
     assert_eq!(total, 2);
+    // A scope must not carry its own LIMIT: MySQL refuses one inside `IN (…)`.
+    let limited = AccountScope::ids(
+        product_role::Entity::find()
+            .filter(product_role::Column::Role.eq("admin"))
+            .limit(1),
+        product_role::Column::AccountId,
+    );
+    let page = store
+        .page_in(
+            &db,
+            AccountPageQuery {
+                filter: &AccountFilter::default(),
+                scope: Some(limited),
+                order,
+                limit: 10,
+                cursor: None,
+            },
+        )
+        .await;
+    if db.get_database_backend() == DatabaseBackend::MySql {
+        assert!(
+            matches!(page, Err(AccountStoreError::Database(_))),
+            "MySQL refuses a LIMIT inside IN: {page:?}"
+        );
+    } else {
+        assert_eq!(page.expect("page").items.len(), 1);
+    }
 
     let restricted = async |filter: &AccountFilter| {
-        let query = Query::select()
-            .column(Alias::new("account_id"))
-            .from(Alias::new("product_roles"))
-            .cond_where(filter.restrict(Alias::new("account_id")))
-            .to_owned();
-        let rows = db
-            .query_all_raw(db.get_database_backend().build(&query))
+        let mut kept: Vec<AccountId> = product_role::Entity::find()
+            .filter(filter.restrict(product_role::Column::AccountId))
+            .all(&db)
             .await
-            .expect("the product's query");
-        let mut kept: Vec<AccountId> = rows
-            .iter()
-            .map(|row| AccountId::new(row.try_get_by_index::<i64>(0).expect("id")))
+            .expect("the product's query")
+            .into_iter()
+            .map(|row| AccountId::new(row.account_id))
             .collect();
         kept.sort();
         kept
@@ -464,7 +502,8 @@ pub(super) async fn deleted_accounts_page_and_label(backend: Backend) {
     let labels = store
         .labels_in(&db, &[live, doomed[0], AccountId::new(9_999)])
         .await
-        .expect("labels");
+        .expect("labels")
+        .items;
     let mut expected = vec![
         AccountLabel {
             id: doomed[0],

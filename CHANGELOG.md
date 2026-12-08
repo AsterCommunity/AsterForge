@@ -103,16 +103,27 @@ cutover: stop old instances before the new one migrates. (#139)
     NotDeleted}`); `DeletedHeld` (only the store makes one) gives the `DeletedAccount`: id, public
     id, the kept username, creation and deletion times.
   - Lists (keyset paging only): `page_in(conn, AccountPageQuery { filter, scope, order, limit,
-    cursor })` returns `AccountPage { items, total, next_cursor }` in an `AccountOrder` of
+    cursor })` returns `AccountPage { items, unreadable, next_cursor }` in an `AccountOrder` of
     `AccountSortKey::{Id, Username, Email, Status, CreatedAt}` with the id breaking ties; a cursor
-    of another order is `CursorOrderMismatch`. `AccountScope::ids(SelectStatement)` narrows a page
-    to the product's own set of ids (`id IN (subquery)`, nothing else); `AccountFilter::restrict(column)`
-    gives the product's own query `column IN (live accounts the filter keeps)`. `AccountFilter {
-    status, standing: StandingKind, search: AccountSearch }`, `count_in`, `find_many_in` (id
-    order, split by the bind limit). Deleted accounts: `page_deleted_in` (newest deletion first)
-    and `labels_in` (names for history, live or deleted).
+    of another order is `CursorOrderMismatch`. A page counts nothing: `count_in(conn, &filter,
+    scope)` is the one count, read in the same `with_read_snapshot` as the page when both are
+    shown. `AccountScope::ids(select, column)` narrows a page or a count to the product's own set
+    of ids from its own entity (`id IN (subquery)`, nothing else; no `LIMIT`, which MySQL refuses
+    there); `AccountFilter::restrict(column)` gives the product's own query `column IN (live
+    accounts the filter keeps)`. `AccountFilter { status, standing: StandingKind, search:
+    AccountSearch }`; a search term is folded like a stored address. `find_many_in` (id order,
+    split by the bind limit) returns `AccountsRead { items, unreadable }`. Deleted accounts:
+    `page_deleted_in` (newest deletion first, `DeletedPage { items, unreadable, total,
+    next_cursor }`) and `labels_in` (names for history, live or deleted, `AccountsRead`).
+  - A row the store never writes (an unknown status or standing, a broken public id) is set aside
+    from every list as `UnreadableAccount { account, column }` and logged with its id and column,
+    never its value; the rest of the list shows and paging goes on past it. Single reads and locks
+    still refuse it (`CorruptRow`).
   - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
     root with feature `store`, for domains whose tables reference accounts.
+- **`aster_forge_validation::email::fold_like_email` (#230)** — the folding `NormalizedEmail::parse`
+  applies to an address (composed, ASCII letters lowercased, other letters as they are), for text
+  that is compared with stored addresses but is not an address, such as a search term.
 - **Migration sets can require another domain (#230, RFC 0001 amendment)** —
   `ForgeMigrationSet::requires(domain)` runs that domain's entries first and allows foreign keys
   to its tables. A required domain that is not extended
