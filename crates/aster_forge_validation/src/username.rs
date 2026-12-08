@@ -11,7 +11,7 @@
 //! ASCII lowercasing, identical on every database backend when the value is
 //! stored in a binary-collated column.
 
-use crate::{MAX_INPUT_BYTES, Result, ValidationError, ValidationErrorKind, check_input_len};
+use crate::{Result, ValidationError, ValidationErrorKind, check_input_len};
 
 const FIELD: &str = "username";
 
@@ -108,7 +108,7 @@ impl UsernamePolicy {
         byte.is_ascii_alphanumeric() || self.extra.as_bytes().contains(&byte)
     }
 
-    /// Parses submitted text: refuses input over [`MAX_INPUT_BYTES`] without
+    /// Parses submitted text: refuses input over [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES) without
     /// reading it, rejects control characters, trims surrounding whitespace,
     /// then applies the length and character rules.
     ///
@@ -161,7 +161,7 @@ impl UsernamePolicy {
     /// `.` and spaces into the policy's first extra character (dropped when
     /// it has none), trims extras from both ends and cuts to the maximum
     /// length. `None` when fewer than the minimum characters remain, or the
-    /// hint is over [`MAX_INPUT_BYTES`].
+    /// hint is over [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES).
     #[must_use]
     pub fn derive(&self, hint: &str) -> Option<Username> {
         check_input_len(FIELD, hint).ok()?;
