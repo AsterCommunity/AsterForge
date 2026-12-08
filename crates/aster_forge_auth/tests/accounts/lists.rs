@@ -23,7 +23,7 @@ async fn seven(db: &DatabaseConnection, store: &AccountStore, clock: &ManualCloc
         (30, "charlie"),
         (40, "echo"),
         (50, "bravo"),
-        (60, "fox"),
+        (60, "foxtrot"),
     ] {
         clock.set(at(T0 + offset));
         let account = create_with(
@@ -124,7 +124,7 @@ pub(super) async fn many_accounts_are_read_by_id(backend: Backend) {
     let mut expected = ids.clone();
     expected.sort();
     assert_eq!(found.iter().map(Account::id).collect::<Vec<_>>(), expected);
-    assert!(store.find_many_in(&db, &[]).await.expect("none").is_empty());
+    assert_eq!(store.find_many_in(&db, &[]).await.expect("none"), []);
     close(database, db).await;
 }
 
@@ -336,7 +336,7 @@ pub(super) async fn a_product_scope_and_restriction_meet_the_filter(backend: Bac
             (by_name("echo"), "admin"),
             (by_name("alpha"), "admin"),
             (by_name("golf"), "admin"),
-            (by_name("fox"), "user"),
+            (by_name("foxtrot"), "user"),
             (deleted, "admin"),
         ],
     )
@@ -380,7 +380,7 @@ pub(super) async fn a_product_scope_and_restriction_meet_the_filter(backend: Bac
         .map(|row| AccountId::new(row.try_get_by_index::<i64>(0).expect("id")))
         .collect();
     kept.sort();
-    let mut expected = vec![by_name("echo"), by_name("alpha"), by_name("fox")];
+    let mut expected = vec![by_name("echo"), by_name("alpha"), by_name("foxtrot")];
     expected.sort();
     assert_eq!(
         kept, expected,
@@ -415,13 +415,17 @@ pub(super) async fn deleted_accounts_page_and_label(backend: Backend) {
             .await
             .expect("deleted page");
         assert_eq!(page.total, 4, "three here and the one `seven` deleted");
-        seen.extend(page.items.iter().map(|deleted| deleted.id()));
+        seen.extend(
+            page.items
+                .iter()
+                .map(aster_forge_auth::accounts::DeletedAccount::id),
+        );
         match page.next_cursor {
             Some(next) => cursor = Some(next),
             None => break,
         }
     }
-    let mut march = vec![doomed[1], doomed[2]];
+    let mut march = [doomed[1], doomed[2]];
     march.sort();
     march.reverse();
     assert_eq!(seen[..2], march[..], "March, the larger id first");
