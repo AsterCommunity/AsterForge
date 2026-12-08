@@ -47,13 +47,23 @@ pub enum ForgeMigrationsError {
         .0.unknown
     )]
     UnknownHistory(UnknownForgeMigrations),
-    /// Verifying the history found Forge entries that have not run.
+    /// [`verify_forge_migrations_applied`](super::verify_forge_migrations_applied) found Forge
+    /// entries that have not run. Nothing was changed.
     #[error(
         "verifying the Forge migration history found migrations not applied: {:?}; run the \
          migrations through run_product_migrations",
         .0.not_applied
     )]
     Pending(ForgeMigrationsPending),
+    /// [`run_product_migrations`](super::run_product_migrations) ran, but its final check under
+    /// the lock found Forge entries the history does not record: an entry did not record itself.
+    /// What the run applied is committed (unlike [`Self::Pending`], something changed).
+    #[error(
+        "the migrations ran, but the Forge migration history does not record {:?}; check \
+         {FORGE_MIGRATION_TABLE} before starting again",
+        .0.not_applied
+    )]
+    UnrecordedAfterRun(ForgeMigrationsPending),
     /// Reading the Forge migration history failed.
     #[error("reading the Forge migration history failed")]
     History(#[source] DriverError),
@@ -153,7 +163,90 @@ pub enum ForgeMigrationsError {
     ForeignKeyViolations(ForeignKeyViolations),
 }
 
+/// What a [`ForgeMigrationsError`] means for the operator, from
+/// [`ForgeMigrationsError::kind`]: the classification a product CLI (preflight, `doctor`,
+/// `migrate`) and startup branch on, instead of listing the variants. Forge classifies every
+/// variant in one exhaustive `match`, so a new variant does not compile until it is classified,
+/// and products need no change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ForgeMigrationsErrorKind {
+    /// The database's migration history is not one this call may migrate or use: a newer or
+    /// another build migrated it, it is below the upgrade floor, it has a gap, its history was
+    /// lost over existing tables, or (for a runtime-only verification) migrations have not run.
+    /// Nothing was changed, and `Display` says what the operator does next.
+    RefusedHistory,
+    /// The product's own declarations or setup are wrong (the migration sets do not assemble,
+    /// the upgrade floor names no product migration, an `SQLite` pool of more than one
+    /// connection): a product bug, refused before the database is touched.
+    Misconfigured,
+    /// The database or a migration failed: reading the history, the lock, running a migration,
+    /// verifying the schema or the history it wrote, or the `SQLite` foreign-key checks. What was
+    /// applied depends on the variant (see its docs); the cause is in
+    /// [`operator_detail`](ForgeMigrationsError::operator_detail), for the operator's console or
+    /// startup log only.
+    Failed,
+}
+
+impl ForgeMigrationsErrorKind {
+    /// The stable lowercase name, for logs and metrics: `refused_history`, `misconfigured`,
+    /// `failed`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RefusedHistory => "refused_history",
+            Self::Misconfigured => "misconfigured",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 impl ForgeMigrationsError {
+    /// What this error means for the operator; see [`ForgeMigrationsErrorKind`].
+    ///
+    /// ```
+    /// use aster_forge_db_migration::{ForgeMigrationsError, ForgeMigrationsErrorKind};
+    ///
+    /// /// At startup or in a CLI: `true` when the operator only has to act on the message.
+    /// fn report(error: &ForgeMigrationsError) -> bool {
+    ///     match error.kind() {
+    ///         // Nothing changed; `Display` says what to do next.
+    ///         ForgeMigrationsErrorKind::RefusedHistory => {
+    ///             eprintln!("{error}");
+    ///             true
+    ///         }
+    ///         // The cause, with driver text: the operator's console only, never a response.
+    ///         ForgeMigrationsErrorKind::Misconfigured | ForgeMigrationsErrorKind::Failed => {
+    ///             eprintln!("{}", error.operator_detail());
+    ///             false
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    #[must_use]
+    pub const fn kind(&self) -> ForgeMigrationsErrorKind {
+        match self {
+            Self::UnknownHistory(_)
+            | Self::Pending(_)
+            | Self::BelowUpgradeFloor(_)
+            | Self::UnanchoredProductHistory(_)
+            | Self::UnknownProductHistory(_)
+            | Self::ProductHistoryGap(_) => ForgeMigrationsErrorKind::RefusedHistory,
+            Self::Assembly(_) | Self::UnknownUpgradeFloor(_) | Self::SqliteWriterPool { .. } => {
+                ForgeMigrationsErrorKind::Misconfigured
+            }
+            Self::History(_)
+            | Self::UnrecordedAfterRun(_)
+            | Self::Lock(_)
+            | Self::ForgeEntries(_)
+            | Self::ProductMigrations(_)
+            | Self::Schema(_)
+            | Self::ProductHistory(_)
+            | Self::SqliteForeignKeys(_)
+            | Self::SqliteForeignKeyState { .. }
+            | Self::ForeignKeyViolations(_) => ForgeMigrationsErrorKind::Failed,
+        }
+    }
+
     /// The full diagnostic, with the migration's own message: the failed statement's error, a
     /// product migration's `DbErr`, a refused legacy import. `Display` and `Debug` leave it out.
     ///
@@ -165,3 +258,6 @@ impl ForgeMigrationsError {
         crate::operator_detail::operator_detail(self)
     }
 }
+
+#[cfg(test)]
+mod tests;

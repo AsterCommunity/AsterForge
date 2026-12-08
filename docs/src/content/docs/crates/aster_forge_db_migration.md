@@ -167,7 +167,7 @@ let ready = run_product_migrations::<Migrator>(
 
 6. **升级下限**（#401）：产品压缩或删掉旧 migration（以及随之而去的数据升级代码和测试）后，只支持从应用过某个 migration 的版本升级。用 `MigrationLockOptions::with_upgrade_floor(UpgradeFloor::new(migration, release))` 声明一次：`migration` 是那个版本最后应用的产品 migration，`release` 是错误里让运维先升级到的版本（如 `v0.7.3`）。`run_product_migrations` 在锁内、任何改动之前读产品历史表（`M::migration_table_name()`，表不存在算空）：历史不为空且没有这个 migration 时返回 `ForgeMigrationsError::BelowUpgradeFloor`，提示先升级到 `release` 并启动一次，再升级到当前版本；Forge 条目也不运行。新库（没有产品历史）不受影响。下限指向的 migration 不在 `M::migrations()` 里时，在访问数据库之前返回 `UnknownUpgradeFloor`。只用 `with_migration_lock` 的调用方不读这个设置。
 7. **SQLite 上的产品步骤可以安全重建表**（#402）：SQLite 改列要重建表（建新表、复制、删旧表、改名），删掉被引用的父表时外键开着会失败或断开子行，而 `PRAGMA foreign_keys` 在事务里无效。所以在 SQLite 上 `run_product_migrations`：先要求 `db` 是恰好一个连接的池（否则在碰连接之前返回 `SqliteWriterPool { max_connections }`；pragma 只作用于执行它的那个连接），在锁的 `BEGIN IMMEDIATE` 之前关掉外键（事务开始后先在自己的连接上确认外键是关的：单连接池在旧连接过期或出错时会换新连接，新连接的外键是开的，这时在任何改动之前返回 `SqliteForeignKeyState`），产品 migration 应用了至少一个时在提交前跑 `PRAGMA foreign_key_check`，有违规就回滚整次运行（Forge 条目一起回滚）并返回 `ForeignKeyViolations`（逐行列出子表、rowid、父表和外键序号，`Display` 只写个数），最后在每条路径上恢复连接原来的外键设置（读写 pragma 失败是 `SqliteForeignKeys`，设置没生效是 `SqliteForeignKeyState`）。数据里原本就有的违规同样会挡住这次升级，修好数据后重跑即可；没有产品 migration 要跑的启动不做这项检查。产品不再需要自己的外键开关、`foreign_key_check` 和单连接检查。
-8. **产品历史的判定**（#423）：`run_product_migrations` 在锁内、运行 Forge 条目之前先判定产品历史（MySQL 上 Forge 条目的 DDL 一旦执行就已提交，所以拒绝必须在它们之前）；同一个判定也以只读形式公开：`inspect_product_history::<Migrator, _>(&db, &options)` 返回 `ProductHistory::Empty { pending }`（新库）或 `Current { pending }`，`pending()` 是一次运行会应用的产品 migration（按运行顺序）。它不建任何表，不需要 DDL 权限，适合迁移命令的预检和 `doctor`，与真正的运行给出同一个答案。按顺序拒绝：
+8. **产品历史的判定**（#423）：`run_product_migrations` 在锁内、运行 Forge 条目之前先判定产品历史（MySQL 上 Forge 条目的 DDL 一旦执行就已提交，所以拒绝必须在它们之前）；同一个判定也以只读形式公开：`inspect_product_history::<Migrator, _>(&db, &options)` 返回 `ProductHistory::Empty { pending }`（新库）或 `Current { applied, pending }`，`pending()` 是一次运行会应用的产品 migration，`applied()` 是历史已记录的产品 migration（都按运行顺序；新库的 `applied()` 为空）。工具和测试从 `applied()` 读已记录的版本，不要自己查历史表（#431）。它不建任何表，不需要 DDL 权限，适合迁移命令的预检和 `doctor`，与真正的运行给出同一个答案。按顺序拒绝：
    - 历史为空，但存在产品声明的“已有安装”标记表（`MigrationLockOptions::with_existing_install_markers(&["users", ...])`，产品的核心表；Forge 表和历史表本身不算，运行会创建它们）：`UnanchoredProductHistory { markers }`，列出存在的标记表。不声明就不检查，空历史一律当新库。除了历史丢失或从未写入的已有安装，**MySQL 上第一次运行失败**也会留下这种状态：产品的第一个 migration 建了标记表后失败，DDL 已逐条提交，历史表却还是空的。修好原因后重启仍会被拒绝（这是有意的：再跑一次第一个 migration 会撞上已存在的表）。恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）和列出的标记表的实际状态，删掉这次失败留下的残表，或从备份恢复；错误文本里的“使用空数据库”指的就是这一步之后的库。
    - 历史不为空且缺少升级下限 migration：`BelowUpgradeFloor`（规则 6）。
    - 历史里有产品 migrator 不认识的版本（更新的或另一个构建迁移过）：`UnknownProductHistory { unknown }`。“不认识”就是不在 `M::migrations()` 里，下限之前的也一样：sea-orm 的产品步骤本来就拒绝列表里没有的已应用版本（“migration file is missing”），这里只是把同一个拒绝提前到 Forge 条目之前，并给出类型化的错误。所以产品从列表里删掉旧 migration（压缩成新的 baseline）时，带着这些旧版本记录的库会被拒绝；规则 6 的下限要选在产品仍然保留的 migration 上。
@@ -196,6 +196,34 @@ let ready = run_product_migrations::<Migrator>(
 - `UnknownUpgradeFloor(UpgradeFloor)` / `BelowUpgradeFloor(UpgradeFloor)`：见产品规则 6。
 - `ProductHistory(DriverError)` / `UnanchoredProductHistory(UnanchoredProductHistory)` / `UnknownProductHistory(UnknownProductMigrations)` / `ProductHistoryGap(ProductHistoryGap)`：见产品规则 8。
 - `SqliteWriterPool { max_connections }` / `SqliteForeignKeys(DriverError)` / `SqliteForeignKeyState { requested, actual }` / `ForeignKeyViolations(ForeignKeyViolations)`：见产品规则 7。
+
+**按分类处理，不要罗列变体**（#431）：`ForgeMigrationsError::kind()` 返回 `ForgeMigrationsErrorKind`，Forge 在一个穷举 `match` 里给每个变体分类，新增变体不分类就编译不过，产品不用跟着改：
+
+| 分类 | 变体 | 含义 | 产品怎么处理 |
+| --- | --- | --- | --- |
+| `RefusedHistory` | `UnknownHistory`、`Pending`（只来自只读的 `verify_forge_migrations_applied`）、`BelowUpgradeFloor`、`UnanchoredProductHistory`、`UnknownProductHistory`、`ProductHistoryGap` | 数据库的历史不是这次调用能迁移或使用的；什么都没改 | 把 `Display` 给运维（它写明下一步做什么），校验类错误 |
+| `Misconfigured` | `Assembly`、`UnknownUpgradeFloor`、`SqliteWriterPool` | 产品自己的声明或设置错了；在碰数据库之前拒绝 | 产品 bug：`operator_detail()` 只进运维通道 |
+| `Failed` | `History`、`UnrecordedAfterRun`、`Lock`、`ForgeEntries`、`ProductMigrations`、`Schema`、`ProductHistory`、`SqliteForeignKeys`、`SqliteForeignKeyState`、`ForeignKeyViolations` | 数据库或迁移失败；已应用了什么见各变体说明 | `operator_detail()` 只进运维通道，产品错误只带 `Display` |
+
+`run_product_migrations` 最后在锁内复核 Forge 历史：运行之后还有条目没记录，说明某个条目没有记录自己，这是 `UnrecordedAfterRun`（`Failed`，本次运行已提交，和“什么都没改”的 `Pending` 不同）。`Pending` 只由只读的 `verify_forge_migrations_applied` 返回。
+
+```rust
+use aster_forge_db_migration::ForgeMigrationsErrorKind;
+
+let product = inspect_product_history::<Migrator, _>(db, &lock_options())
+    .await
+    .map_err(|error| match error.kind() {
+        ForgeMigrationsErrorKind::RefusedHistory => AsterError::validation_error(error.to_string()),
+        ForgeMigrationsErrorKind::Misconfigured | ForgeMigrationsErrorKind::Failed => {
+            // The cause with driver text goes to the operator's console only; the product error
+            // carries the redacted `Display`, never the detail.
+            eprintln!("{}", error.operator_detail());
+            AsterError::database_operation(error.to_string())
+        }
+    })?;
+```
+
+`as_str()` 给出稳定的小写名（`refused_history`、`misconfigured`、`failed`），用于日志字段。
 
 只想校验（只读副本、诊断命令）时调用 `verify_forge_migrations_applied(&db, &forge)`。
 

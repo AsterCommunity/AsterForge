@@ -8,9 +8,9 @@
 use aster_forge_db::schema::{ReverseDns, TableSpec};
 use aster_forge_db_migration::{
     CreateForgeTable, FORGE_MIGRATION_TABLE, ForgeMigrationSet, ForgeMigrations,
-    ForgeMigrationsError, ForgeTableName, MigrationLockOptions, ProductHistory, ProductHistoryGap,
-    UnanchoredProductHistory, UnknownProductMigrations, UpgradeFloor, inspect_product_history,
-    run_product_migrations,
+    ForgeMigrationsError, ForgeMigrationsErrorKind, ForgeTableName, MigrationLockOptions,
+    ProductHistory, ProductHistoryGap, UnanchoredProductHistory, UnknownProductMigrations,
+    UpgradeFloor, inspect_product_history, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
@@ -209,6 +209,10 @@ async fn a_new_database_is_not_held_by_the_floor(db: &DatabaseConnection) {
             pending: vec![BASELINE.to_owned(), LATER.to_owned()]
         }
     );
+    let empty = inspect_product_history::<Current, _>(db, &with_floor(FLOOR))
+        .await
+        .expect("inspect a new database");
+    assert_eq!(empty.applied(), &[] as &[String]);
     assert!(
         !has_table(db, "seaql_migrations").await,
         "inspection creates nothing"
@@ -220,8 +224,16 @@ async fn a_new_database_is_not_held_by_the_floor(db: &DatabaseConnection) {
     let current = inspect_product_history::<Current, _>(db, &with_floor(FLOOR))
         .await
         .expect("inspect the migrated database");
-    assert_eq!(current, ProductHistory::Current { pending: vec![] });
+    assert_eq!(
+        current,
+        ProductHistory::Current {
+            applied: vec![BASELINE.to_owned(), LATER.to_owned()],
+            pending: vec![]
+        }
+    );
     assert_eq!(current.pending(), &[] as &[String]);
+    // The recorded versions, in run order, as the history table holds them.
+    assert_eq!(current.applied(), history(db).await);
 }
 
 /// A database from the floor release is inspected with the later migration pending, and
@@ -235,6 +247,7 @@ async fn the_floor_release_upgrades(db: &DatabaseConnection) {
             .await
             .expect("inspect the floor release"),
         ProductHistory::Current {
+            applied: vec![BASELINE.to_owned()],
             pending: vec![LATER.to_owned()]
         }
     );
@@ -265,6 +278,8 @@ async fn a_database_below_the_floor_is_refused(db: &DatabaseConnection) {
         matches!(error, ForgeMigrationsError::BelowUpgradeFloor(floor) if floor == FLOOR),
         "{error:?}"
     );
+    assert_eq!(inspected.kind(), ForgeMigrationsErrorKind::RefusedHistory);
+    assert_eq!(error.kind(), ForgeMigrationsErrorKind::RefusedHistory);
     assert_eq!(
         error.to_string(),
         "the database was migrated by a release older than v1.2.0, the oldest this release \
@@ -290,6 +305,7 @@ async fn an_unknown_floor_is_refused_before_any_access(db: &DatabaseConnection) 
         matches!(error, ForgeMigrationsError::UnknownUpgradeFloor(floor) if floor == unknown),
         "{error:?}"
     );
+    assert_eq!(error.kind(), ForgeMigrationsErrorKind::Misconfigured);
     assert_eq!(
         error.to_string(),
         "the upgrade floor names \"m20260101_000009_missing\", which is not one of the product's \
@@ -333,6 +349,8 @@ async fn unknown_versions_are_refused_before_the_forge_entries(db: &DatabaseConn
         matches!(&error, ForgeMigrationsError::UnknownProductHistory(found) if *found == expected),
         "{error:?}"
     );
+    assert_eq!(inspected.kind(), ForgeMigrationsErrorKind::RefusedHistory);
+    assert_eq!(error.kind(), ForgeMigrationsErrorKind::RefusedHistory);
     assert_eq!(
         error.to_string(),
         "the product migration history records migrations this build does not know: \
@@ -364,6 +382,8 @@ async fn a_gap_is_refused_before_the_forge_entries(db: &DatabaseConnection) {
         matches!(&error, ForgeMigrationsError::ProductHistoryGap(found) if *found == expected),
         "{error:?}"
     );
+    assert_eq!(inspected.kind(), ForgeMigrationsErrorKind::RefusedHistory);
+    assert_eq!(error.kind(), ForgeMigrationsErrorKind::RefusedHistory);
     assert_eq!(
         error.to_string(),
         "the product migration history lacks migrations before ones it records: \
@@ -403,6 +423,8 @@ async fn an_existing_installation_without_history_is_refused(db: &DatabaseConnec
         matches!(&error, ForgeMigrationsError::UnanchoredProductHistory(found) if *found == expected),
         "{error:?}"
     );
+    assert_eq!(inspected.kind(), ForgeMigrationsErrorKind::RefusedHistory);
+    assert_eq!(error.kind(), ForgeMigrationsErrorKind::RefusedHistory);
     assert_eq!(
         error.to_string(),
         "the database has no product migration history but holds tables of an existing \

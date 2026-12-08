@@ -72,6 +72,58 @@ fn nested_tables_are_created_and_dotted_names_reported() {
     assert!(report.content().contains("[storage.credentials]"));
 }
 
+/// The report is the only channel (it runs before logging exists): its
+/// `Display` names each generated key and the file, never a value, and
+/// nothing is logged.
+#[test]
+fn the_report_is_the_operator_message_and_nothing_is_logged() {
+    let dir = TestTempDir::new("generated-secrets-report");
+    let path = dir.join("config.toml");
+    let generate = fixed("do-not-print");
+    let secrets = [
+        mfa(&generate),
+        GeneratedSecret {
+            table: &["auth"],
+            key: "jwt_secret",
+            generate: &generate,
+        },
+    ];
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    let report = logs
+        .capture(|| ensure_generated_secrets(&path, &secrets, |key| key == ENV))
+        .unwrap();
+    // The overridden key is neither generated nor reported.
+    assert_eq!(report.written(), ["auth.jwt_secret"]);
+    assert!(!report.is_empty());
+    assert_eq!(
+        report.to_string(),
+        format!(
+            "generated auth.jwt_secret and saved it in {}",
+            path.display()
+        )
+    );
+    assert!(!format!("{report}{report:?}").contains("do-not-print"));
+
+    let both = logs
+        .capture(|| ensure_generated_secrets(&dir.join("both.toml"), &secrets, no_env))
+        .unwrap();
+    let both_path = dir.join("both.toml");
+    assert_eq!(
+        both.to_string(),
+        format!(
+            "generated auth.mfa_secret_key and saved it in {0}\ngenerated auth.jwt_secret and saved it in {0}",
+            both_path.display()
+        )
+    );
+
+    let again = logs
+        .capture(|| ensure_generated_secrets(&path, &secrets, |key| key == ENV))
+        .unwrap();
+    assert!(again.is_empty());
+    assert_eq!(again.to_string(), "");
+    assert_eq!(logs.text(), "");
+}
+
 #[test]
 fn an_environment_override_is_never_written_back() {
     let dir = TestTempDir::new("generated-secrets-env");
@@ -280,8 +332,10 @@ fn reports_and_specs_never_print_values() {
     let spec = mfa(&generate);
     assert!(!format!("{spec:?}").contains("generated-secret-value"));
     let report = GeneratedSecretsReport {
+        file: PathBuf::from("config.toml"),
         content: "mfa_secret_key = \"generated-secret-value\"".into(),
         written: vec!["auth.mfa_secret_key".into()],
+        unsynced_directory: None,
     };
-    assert!(!format!("{report:?}").contains("generated-secret-value"));
+    assert!(!format!("{report:?}{report}").contains("generated-secret-value"));
 }

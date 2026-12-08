@@ -1,9 +1,11 @@
 //! Which configuration keys the environment sets, read as config-rs reads it: the one answer to
 //! the `env_sets_key` question `generated_secrets::ensure_generated_secrets` and
-//! `config_migrations::migrate_config` ask.
+//! `config_migrations::migrate_config` ask, and to which variables collide on one key
+//! ([`EnvironmentKeys::collisions`]).
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt;
 
 /// The separator between the prefix and the key's segments in an environment variable's name, as
 /// products pass it to config-rs (`Environment::with_prefix(prefix).separator("__")`).
@@ -32,8 +34,9 @@ pub const ENVIRONMENT_SEPARATOR: &str = "__";
 /// - the value does not matter: an empty value sets the key too.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvironmentKeys {
-    /// The parsed path of each key the variables set.
-    keys: BTreeSet<Vec<Segment>>,
+    /// The parsed path of each key the variables set, with the names (as given) of the variables
+    /// that set it, sorted.
+    keys: BTreeMap<Vec<Segment>, Vec<String>>,
 }
 
 /// One step of a config-rs path.
@@ -56,15 +59,21 @@ impl EnvironmentKeys {
     #[must_use]
     pub fn from_names(prefix: &str, names: impl IntoIterator<Item = impl Into<OsString>>) -> Self {
         let prefix = format!("{prefix}{ENVIRONMENT_SEPARATOR}").to_lowercase();
-        let keys = names
+        let mut keys = BTreeMap::<Vec<Segment>, Vec<String>>::new();
+        for name in names
             .into_iter()
             .filter_map(|name| name.into().into_string().ok())
-            .filter_map(|name| {
-                let name = name.to_lowercase();
-                name.strip_prefix(&prefix)
-                    .map(|key| config_path(&key.replace(ENVIRONMENT_SEPARATOR, ".")))
-            })
-            .collect();
+        {
+            let lowercase = name.to_lowercase();
+            if let Some(key) = lowercase.strip_prefix(&prefix) {
+                let path = config_path(&key.replace(ENVIRONMENT_SEPARATOR, "."));
+                keys.entry(path).or_default().push(name);
+            }
+        }
+        for names in keys.values_mut() {
+            names.sort_unstable();
+            names.dedup();
+        }
         Self { keys }
     }
 
@@ -73,13 +82,151 @@ impl EnvironmentKeys {
     /// a segment with an upper-case letter is never set by a variable.
     #[must_use]
     pub fn sets(&self, path: &[&str]) -> bool {
-        self.keys.iter().any(|set| {
+        self.keys.keys().any(|set| {
             set.len() >= path.len()
                 && set
                     .iter()
                     .zip(path)
                     .all(|(segment, wanted)| matches!(segment, Segment::Key(key) if key == wanted))
         })
+    }
+}
+
+impl EnvironmentKeys {
+    /// Every key that more than one variable sets, with those variables: the product refuses to
+    /// start while there is one, naming the variables.
+    ///
+    /// config-rs reads every variable and sets their keys in the order it iterates them (a
+    /// `HashMap`), so when two variables set one key, which value wins is effectively random; for
+    /// a secret that means a random effective secret. Two variables collide when they set the
+    /// same key (`ASTER__AUTH__JWT_SECRET` and `aster__auth.jwt_secret`), or when one sets a key
+    /// and another sets something below it (`ASTER__OLD` and `ASTER__OLD__X` or `ASTER__OLD[0]`):
+    /// the outcome then depends on the order too. A negative subscript counts from the end of the
+    /// array, whose length the names do not tell, so it may land on any element: `old[-1]`
+    /// collides with `old[0]` and `old[1]` (but `old[0]` and `old[1]` do not collide, and neither
+    /// do `old[-1]` and `old[-2]`). Variables linked this way, directly or through others, form
+    /// one collision, reported at its first key in key order (the outermost one for a key and the
+    /// keys below it), with every variable in it. Keys are compared as config-rs places them
+    /// (see the type documentation), so names that do not parse as a path collide only with the
+    /// same literal key. Variable names are not secret, values are never read.
+    ///
+    /// ```
+    /// use aster_forge_config::environment::EnvironmentKeys;
+    ///
+    /// let keys = EnvironmentKeys::from_names(
+    ///     "ASTER",
+    ///     ["ASTER__AUTH__JWT_SECRET", "aster__auth.jwt_secret", "ASTER__SERVER__PORT"],
+    /// );
+    /// let collisions: Vec<_> = keys.collisions().collect();
+    /// assert_eq!(collisions.len(), 1);
+    /// assert_eq!(collisions[0].key().to_string(), "auth.jwt_secret");
+    /// assert_eq!(collisions[0].names(), ["ASTER__AUTH__JWT_SECRET", "aster__auth.jwt_secret"]);
+    /// assert_eq!(
+    ///     collisions[0].to_string(),
+    ///     "the environment variables ASTER__AUTH__JWT_SECRET and aster__auth.jwt_secret collide \
+    ///      on auth.jwt_secret; keep one"
+    /// );
+    /// ```
+    pub fn collisions(&self) -> impl Iterator<Item = EnvironmentCollision<'_>> {
+        let keys: Vec<(&Vec<Segment>, &Vec<String>)> = self.keys.iter().collect();
+        // Union-find over the keys, in key order: a component's root is its first key.
+        let mut root: Vec<usize> = (0..keys.len()).collect();
+        let find = |root: &mut Vec<usize>, mut key: usize| {
+            while root[key] != key {
+                root[key] = root[root[key]];
+                key = root[key];
+            }
+            key
+        };
+        for later in 0..keys.len() {
+            for earlier in 0..later {
+                if may_overlap(keys[earlier].0, keys[later].0) {
+                    let (first, second) = (find(&mut root, earlier), find(&mut root, later));
+                    root[first.max(second)] = first.min(second);
+                }
+            }
+        }
+        let mut groups: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
+        for (index, (_, names)) in keys.iter().enumerate() {
+            let group = find(&mut root, index);
+            groups
+                .entry(group)
+                .or_default()
+                .extend(names.iter().map(String::as_str));
+        }
+        groups.into_iter().filter_map(move |(first, mut names)| {
+            (names.len() > 1).then(|| {
+                names.sort_unstable();
+                EnvironmentCollision {
+                    key: EnvironmentKeyPath(keys[first].0),
+                    names,
+                }
+            })
+        })
+    }
+}
+
+/// Whether config-rs may write `left` and `right` to overlapping places: one is a prefix of the
+/// other, segment by segment, where a negative subscript may be any element of its array.
+fn may_overlap(left: &[Segment], right: &[Segment]) -> bool {
+    left.iter().zip(right).all(|pair| match pair {
+        (Segment::Key(left), Segment::Key(right)) => left == right,
+        (Segment::Index(left), Segment::Index(right)) => {
+            left == right || (*left < 0) != (*right < 0)
+        }
+        _ => false,
+    })
+}
+
+/// Variables that set one key, or a key and something below it: see
+/// [`EnvironmentKeys::collisions`]. `Display` names the variables and the key, never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvironmentCollision<'a> {
+    key: EnvironmentKeyPath<'a>,
+    names: Vec<&'a str>,
+}
+
+impl<'a> EnvironmentCollision<'a> {
+    /// The outermost key the variables set.
+    #[must_use]
+    pub const fn key(&self) -> EnvironmentKeyPath<'a> {
+        self.key
+    }
+
+    /// The variables' names as the environment spells them, sorted; at least two.
+    #[must_use]
+    pub fn names(&self) -> &[&'a str] {
+        &self.names
+    }
+}
+
+impl fmt::Display for EnvironmentCollision<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (last, first) = self.names.split_last().unwrap_or((&"", &[]));
+        write!(
+            formatter,
+            "the environment variables {} and {last} collide on {}; keep one",
+            first.join(", "),
+            self.key
+        )
+    }
+}
+
+/// A key as config-rs places it, displayed as its path: `auth.jwt_secret`, `old[0].name`, or a
+/// literal top-level key as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnvironmentKeyPath<'a>(&'a [Segment]);
+
+impl fmt::Display for EnvironmentKeyPath<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, segment) in self.0.iter().enumerate() {
+            match segment {
+                Segment::Key(key) if index == 0 => formatter.write_str(key)?,
+                Segment::Key(key) => write!(formatter, ".{key}")?,
+                Segment::Index(index) => write!(formatter, "[{index}]")?,
+            }
+        }
+        Ok(())
     }
 }
 
@@ -131,123 +278,4 @@ fn subscript(inside: &str) -> Option<isize> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::EnvironmentKeys;
-
-    const KEY: &[&str] = &["auth", "mfa_secret_key"];
-
-    fn keys(names: &[&str]) -> EnvironmentKeys {
-        EnvironmentKeys::from_names("ASTER", names.iter().copied())
-    }
-
-    /// Every spelling config-rs reads as `auth.mfa_secret_key`.
-    #[test]
-    fn every_spelling_config_rs_reads_sets_the_key() {
-        for name in [
-            "ASTER__AUTH__MFA_SECRET_KEY",
-            "aster__auth__mfa_secret_key",
-            "Aster__Auth__Mfa_Secret_Key",
-            "ASTER__auth__MFA_secret_KEY",
-            "ASTER__AUTH.MFA_SECRET_KEY",
-            "aster__auth.mfa_secret_key",
-        ] {
-            assert!(keys(&[name]).sets(KEY), "{name}");
-        }
-    }
-
-    /// Names config-rs does not read as the key.
-    #[test]
-    fn other_names_do_not_set_the_key() {
-        for name in [
-            // The prefix needs the separator: config-rs skips these.
-            "ASTER_AUTH__MFA_SECRET_KEY",
-            "ASTER.AUTH.MFA_SECRET_KEY",
-            "ASTERAUTH__MFA_SECRET_KEY",
-            "OTHER__AUTH__MFA_SECRET_KEY",
-            // Another key.
-            "ASTER__AUTH__MFA_SECRET_KEY_OLD",
-            "ASTER__AUTH__MASTER_KEY",
-            "ASTER__AUTH_MFA_SECRET_KEY",
-            // Three underscores: `__` then `_`, so `auth._mfa_secret_key`.
-            "ASTER__AUTH___MFA_SECRET_KEY",
-            // Only the table.
-            "ASTER__AUTH",
-        ] {
-            assert!(!keys(&[name]).sets(KEY), "{name}");
-        }
-    }
-
-    /// A variable below a key sets it, as a table: renaming `[old]` must refuse `ASTER__OLD__X`.
-    #[test]
-    fn a_variable_below_a_table_sets_the_table() {
-        let set = keys(&["ASTER__OLD__VALUE"]);
-        assert!(set.sets(&["old"]));
-        assert!(set.sets(&["old", "value"]));
-        assert!(!set.sets(&["ol"]));
-        assert!(!set.sets(&["old", "value", "deeper"]));
-    }
-
-    /// Unicode lowercasing, as `str::to_lowercase` (config-rs's) does it. A path with a non-ASCII
-    /// letter does not parse, so config-rs sets it as one literal top-level key. A name that is not
-    /// Unicode is skipped.
-    #[test]
-    fn lowercasing_literal_keys_and_non_unicode_names() {
-        let set = keys(&["ASTER__\u{c9}TAT__KEY"]);
-        assert!(!set.sets(&["\u{e9}tat", "key"]));
-        assert!(!set.sets(&["\u{e9}tat"]));
-        assert!(set.sets(&["\u{e9}tat.key"]));
-        // Keys are case-sensitive and variables only set lowercase ones.
-        assert!(!keys(&["ASTER__AUTH__MFA_SECRET_KEY"]).sets(&["AUTH", "MFA_SECRET_KEY"]));
-        assert!(!keys(&["ASTER__AUTH__KEY"]).sets(&["Auth", "Key"]));
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStringExt as _;
-            let invalid = std::ffi::OsString::from_vec(b"ASTER__AUTH__MFA_SECRET_KEY\xff".to_vec());
-            assert_eq!(
-                EnvironmentKeys::from_names("ASTER", [invalid]),
-                EnvironmentKeys::default()
-            );
-        }
-    }
-
-    /// An array subscript sets an element of the key, as config-rs's path parser reads it.
-    #[test]
-    fn array_subscripts_set_their_array() {
-        for name in [
-            "ASTER__OLD[0]",
-            "ASTER__OLD[ -1 ]",
-            "aster__old[0].name",
-            "ASTER__OLD[0]__NAME",
-            "ASTER__OLD[0][1]",
-        ] {
-            assert!(keys(&[name]).sets(&["old"]), "{name}");
-        }
-        assert!(!keys(&["ASTER__OLD[0].NAME"]).sets(&["old", "name"]));
-        for name in [
-            // Another key.
-            "ASTER__OLDER[0]",
-            // Not a subscript: one literal key `old[x]`, `old[]` or `old[0`.
-            "ASTER__OLD[X]",
-            "ASTER__OLD[]",
-            "ASTER__OLD[0",
-            "ASTER__OLD[0]X",
-        ] {
-            assert!(!keys(&[name]).sets(&["old"]), "{name}");
-        }
-    }
-
-    /// An empty segment does not parse either: `a..b` is one literal key.
-    #[test]
-    fn an_empty_segment_is_a_literal_key() {
-        let set = keys(&["ASTER__OLD____VALUE"]);
-        assert!(!set.sets(&["old"]));
-        assert!(set.sets(&["old..value"]));
-    }
-
-    /// The prefix matches in any case too.
-    #[test]
-    fn the_prefix_is_case_insensitive() {
-        let set = EnvironmentKeys::from_names("aster", ["ASTER__AUTH__MFA_SECRET_KEY"]);
-        assert!(set.sets(KEY));
-    }
-}
+mod tests;

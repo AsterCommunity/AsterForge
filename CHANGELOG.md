@@ -75,22 +75,27 @@ cutover: stop old instances before the new one migrates. (#139)
   `tests/ensure_wakeup.rs` asserts the contract with it for every latest state, every dedupe-key
   holder and the failure paths.
 
-- **Declared `config.toml` migrations in `aster_forge_config` (#415, #419)** — feature
+- **Declared `config.toml` migrations in `aster_forge_config` (#415, #419, #430)** — feature
   `config-migrations`, module `config_migrations`. A product declares, in order and as
   `'static` data (a `const` list), the keys it renamed (`ConfigMigration::Rename`, refused when
-  both names are set), removed (`ConfigMigration::Remove`, with a logged reason) or reshaped
+  both names are set), removed (`ConfigMigration::Remove`, with a reason) or reshaped
   (`ConfigMigration::Transform`, a `SectionTransform` running a product function over one table,
   which may refuse a value with a `TransformRefusal`), and
   `migrate_config(path, &ConfigMigrations { env_prefix, migrations }, env_sets_key, clock)`
   applies the ones that match at startup, before the configuration is loaded and before
   `ensure_generated_secrets`. It saves the previous file as `<file>.bak-<timestamp>`, rewrites it
   through the same write path as generated secrets (comments kept, lock, atomic and durable
-  replace, links and read-only files refused), logs each change by key path and never a value,
-  and refuses an environment variable that sets an old key. `env_sets_key` is asked about key
+  replace, links and read-only files refused), and refuses an environment variable that sets an
+  old key. It logs nothing, since it runs before logging is set up from the configuration: the
+  returned `ConfigMigrationReport` is the only record (`applied()` by key path, never a value;
+  `backup()`; `unsynced_directory()`), and its `Display` is the operator's message, which the
+  product prints to stderr unless `is_empty()`. `env_sets_key` is asked about key
   paths (`["auth", "mfa_secret_key"]`) and answers as the product reads its environment: pass
   `|key| keys.sets(key)` with `keys` an `environment::EnvironmentKeys` (see Changed).
-  `migrate_config_content` applies the same migrations to content in memory, without writing,
-  for a load that must not change the file (a read-only CLI check). The refusals
+  `migrate_config_read_only(path, plan, env_sets_key) -> Result<Option<MigratedContent>, _>`
+  reads the file and applies the same migrations to its content in memory, without writing,
+  locking or backing up, for a load that must not change the file (a read-only CLI check); a
+  missing file is `None`, for the product to decide. The refusals
   (`ConfigMigrationError`) are typed: `Conflict { from, to }`, `Refused { key, replacement,
   reason }` and `Environment { key, name, fix }` name keys as `ConfigKeyPath` (`table()`,
   `key()`, dotted `Display`), `fix` is an `EnvironmentFix` (`Renamed { to, name }`,
@@ -1121,6 +1126,11 @@ cutover: stop old instances before the new one migrates. (#139)
   apply their overrides after loading it), only reads the file when nothing
   is missing (read-only mounts work), and, when it must write, refuses
   symlinks, hard-linked files, FIFOs and read-only files with typed errors.
+  It logs nothing, since it runs before logging is set up (#430): the
+  returned `GeneratedSecretsReport` is the only record (`written()` keys,
+  `unsynced_directory()` when the reader's directory sync failed), and its
+  `Display` is the operator's message (keys and file, never a value), which
+  the product prints to stderr unless `is_empty()`.
   Known limitation: hard links are not detected on Windows, where std's link
   count is unstable. (#145)
 
@@ -1509,7 +1519,9 @@ cutover: stop old instances before the new one migrates. (#139)
 - **Product history inspected read-only and refused before any change (breaking, #423)** —
   `aster_forge_db_migration::inspect_product_history::<M, _>(&db, &options)` is the product
   counterpart of `inspect_forge_history`: it returns `ProductHistory::Empty { pending }` or
-  `Current { pending }` and creates nothing, for a CLI preflight or `doctor`.
+  `Current { applied, pending }` and creates nothing, for a CLI preflight or `doctor`;
+  `applied()` lists the recorded product migrations in run order (none for `Empty`), so tools
+  and tests no longer read the history table themselves (#431).
   `run_product_migrations` runs the same classification under the lock **before** the Forge
   entries (on MySQL their DDL would otherwise already be committed) and refuses, in this order:
   an empty history over a table the product declared with
@@ -1523,6 +1535,18 @@ cutover: stop old instances before the new one migrates. (#139)
     `MigrationTrack` with `inspect_product_history` in its copy preflight and `doctor`, and
     declares its sentinel tables (`users`, `storage_policies`, `folders`, `files`) as install
     markers; AsterYggdrasil replaces its CLI `pending_migrations` history checks the same way.
+  - **Classification in Forge (#431):** `ForgeMigrationsError::kind()` returns a
+    `ForgeMigrationsErrorKind`: `RefusedHistory` (`UnknownHistory`, `Pending`,
+    `BelowUpgradeFloor`, `UnanchoredProductHistory`, `UnknownProductHistory`,
+    `ProductHistoryGap`: nothing changed, `Display` says what to do), `Misconfigured`
+    (`Assembly`, `UnknownUpgradeFloor`, `SqliteWriterPool`: a product bug, refused before the
+    database is touched) or `Failed` (every other variant). The run's final history check
+    under the lock now reports a missing entry as the new `UnrecordedAfterRun` (`Failed`: the
+    run committed), so `Pending` comes only from the read-only
+    `verify_forge_migrations_applied` and always means nothing changed. Forge classifies in one exhaustive
+    `match`, so a new variant does not compile until it is classified and products need no
+    change. Products match on the kind instead of listing variants: AsterDrive's `other =>` arm
+    and AsterYggdrasil's 18-variant `history_error` (both `TODO(AF #431)`) go.
 
 - **`run_product_migrations` declares an upgrade floor and runs the product step SQLite-safely
   (breaking on SQLite, #401, #402)** — two product-side guards move into the one startup call.
@@ -1565,7 +1589,14 @@ cutover: stop old instances before the new one migrates. (#139)
   `|key| keys.sets(key)`. A variable below a table, or an array subscript such as
   `ASTER__OLD[0]`, sets `old`; a key the path parser refuses is one literal top-level key; and
   since keys are case-sensitive and variables only set lowercase ones, a path is compared as
-  written.
+  written. `EnvironmentKeys::collisions()` (#432) lists every key that more than one variable
+  sets, or that one variable sets while another sets something below it (`ASTER__OLD` and
+  `ASTER__OLD__X`; a negative subscript may be any element, so `ASTER__OLD[-1]` collides with
+  `ASTER__OLD[0]`), as an `EnvironmentCollision` (`key()`, an `EnvironmentKeyPath`; `names()`,
+  sorted; a `Display` naming both, never a value): config-rs applies them in `HashMap` order, so
+  the effective value would be random. Products refuse to start while it is non-empty, and
+  AsterDrive drops its own normalizer (`validate_environment_key_collisions`), which could not
+  follow the path grammar.
 
 - **Scheduled task completion and audit retention read the store's clock
   (breaking, #412)** — two store calls no longer take a time the caller

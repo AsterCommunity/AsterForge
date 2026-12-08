@@ -74,7 +74,9 @@ pub(crate) mod product_steps;
 mod sqlite_step;
 
 pub use add_columns::{AddForgeColumns, AddedColumn};
-pub use error::{ForgeMigrationsError, ForgeMigrationsPending, UnknownForgeMigrations};
+pub use error::{
+    ForgeMigrationsError, ForgeMigrationsErrorKind, ForgeMigrationsPending, UnknownForgeMigrations,
+};
 pub use floor::UpgradeFloor;
 pub use identifier::{ForgeIndex, ForgeTableName};
 pub use product_history::{
@@ -471,7 +473,7 @@ const STEP_FINISH: u8 = 4;
 /// 4. run the product Migrator `M`;
 /// 5. on `SQLite`, when product migrations ran, run `PRAGMA foreign_key_check`: any violation
 ///    rolls the whole run back ([`ForgeMigrationsError::ForeignKeyViolations`]);
-/// 6. verify the Forge history ([`ForgeMigrationsError::Pending`]).
+/// 6. verify the Forge history ([`ForgeMigrationsError::UnrecordedAfterRun`]).
 ///
 /// On `SQLite` the run is `SQLite`-safe for table rebuilds: `db` must be a pool of exactly one
 /// connection ([`ForgeMigrationsError::SqliteWriterPool`], refused before the connection is
@@ -646,7 +648,14 @@ where
             reached.store(STEP_FINISH, Ordering::Relaxed);
             // Still under the lock: the history check sees exactly the state these runs produced.
             if let Err(error) = verify_applied(&executor, &plan).await {
-                return Ok(Err(error));
+                return Ok(Err(match error {
+                    // After this run, an entry missing from the history is a failed run, not
+                    // migrations still to run.
+                    ForgeMigrationsError::Pending(pending) => {
+                        ForgeMigrationsError::UnrecordedAfterRun(pending)
+                    }
+                    other => other,
+                }));
             }
             aster_forge_logging::debug!("forge migration history verified");
             Ok(Ok(plan.tables))

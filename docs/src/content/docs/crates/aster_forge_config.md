@@ -136,6 +136,10 @@ let report = ensure_generated_secrets(
 // 从 report.content() 加载配置，再照常应用环境变量覆盖：
 // content 只含文件里的值，不含环境变量的值。
 // 这样本次生成的 secret 一定就是已持久化的那个值；被环境变量覆盖的 secret 以环境变量为准，它不写回文件。
+// 这一步在日志初始化之前，函数本身不记日志：报告是唯一的记录，由产品打印给运维。
+if !report.is_empty() {
+    eprintln!("{report}");
+}
 ```
 
 语义：
@@ -143,13 +147,14 @@ let report = ensure_generated_secrets(
 - 环境变量覆盖时从不写回（也不生成）。是否覆盖由 `env_sets_key` 按 key 路径回答，规则与下文 `config-migrations` 相同（同一个 `environment::EnvironmentKeys`）。
 - 空字符串视为缺失，原地生成替换；已有 key、注释和格式保留：`toml_edit` 修改解析后的文档再整体序列化，常见写法保持原样，但不承诺逐字节一致（例如交错的点分 key 可能被重新归组）。文件不存在时创建只含生成值的文件。
 - 写入是原子且持久的，由同一个函数完成：同目录私有临时文件（Unix 上通过句柄显式设为 `0600`，不受 umask 影响）写入并 fsync，rename 覆盖，再 fsync 目录（**只在 Unix 上**；Windows 上 std 无法打开目录，只 fsync 文件本身）。旁路 `<file>.lock` 串行化并发启动，后来者在锁内重读并发现 key 已存在，因此并发启动恰好写一次、读到同一个 key。写入方持有锁直到目录 fsync 完成。
-- 没有缺失项的启动不取排他锁；但只要锁文件存在（有写入方运行过），它先取共享锁（被写入方占用时等待）、重读、再 fsync 目录（Unix），所以不会用到另一个启动刚 rename 进来、尚未持久的 key，即使那个启动在 rename 与目录 fsync 之间崩溃。在排他锁内发现文件已完整时同样先 fsync 目录。读取方的这次目录 fsync 失败只记录警告并继续使用配置（只读挂载上不可能有待持久的 rename）。配置文件不存在且没有需要生成的项时，直接返回，不解析锁路径。
+- 没有缺失项的启动不取排他锁；但只要锁文件存在（有写入方运行过），它先取共享锁（被写入方占用时等待）、重读、再 fsync 目录（Unix），目录 fsync 成功时，不会用到另一个启动刚 rename 进来、尚未持久的 key，即使那个启动在 rename 与目录 fsync 之间崩溃。在排他锁内发现文件已完整时同样先 fsync 目录。读取方的这次目录 fsync 失败不会让启动失败，照常使用配置，原因写进报告（`unsynced_directory()`，`Display` 多一行），不记日志。这时没有上面的保证：如果另一个启动在 rename 后、目录 fsync 前崩溃，这次启动用的 key 可能在下一次崩溃后丢失（只读挂载上不可能有待持久的 rename，所以那里没有这个风险）。配置文件不存在且没有需要生成的项时，直接返回，不解析锁路径。
 - 锁文件放在解析后的目标文件旁边（`canonicalize`），所以相对路径、绝对路径和符号链接等不同写法共用同一把锁。
 - 等锁期间如果文件已被别的启动或运维补全，直接使用补全后的文件，即使它已变成只读或符号链接；只读、链接等写入前提只在本次确实要写时检查。
 - 没有缺失项时只读文件：不创建锁文件，只读挂载（如 Kubernetes ConfigMap）、符号链接和不可写目录都能正常启动。
 - Unix 上写入的文件和锁文件权限恰好为 `0600`，通过句柄显式设置，不受进程 umask 影响（原来是 `0644` 的文件写入后也变为 `0600`；过严的 umask 也不会让下次启动读不了文件）；Windows 上继承目录 ACL，应限制目录。
 - 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
 - 写入方 rename 成功后目录 fsync 失败时返回 `DirectorySync`（指明目录）：文件已替换，但新生成的 key 能否在崩溃后保留未知，因此不能使用，启动应失败（fail-fast）。重启时 key 已在文件中，按读取路径再次 fsync 目录。
+- 不记日志：`ensure_generated_secrets` 在加载配置之前、也就是日志初始化之前运行，日志事件会无处可去。`GeneratedSecretsReport` 是唯一的记录：`written()` 是生成的 key，`Display` 每个生成的 key 一行（`generated auth.mfa_secret_key and saved it in <file>`，只有 key 和文件，从不含值），目录 fsync 失败再加一行；什么都没发生时 `is_empty()` 为真、`Display` 为空。产品在初始化日志之前把它打到 stderr。
 - 错误类型是 `aster_forge_config::config_file::ConfigFileError`：上面的写入规则属于 `config_file` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
 
 - `config-migrations`：启动时把运维的 `config.toml` 迁移到改名、改形或删除后的 key，而不是拒绝启动、让每个实例手工改文件（#415）。产品按顺序声明迁移，在加载和校验配置之前、`ensure_generated_secrets` 之前调用 `migrate_config`（这样改名的密钥是被搬走，而不是重新生成）：
@@ -183,20 +188,45 @@ let report = migrate_config(
     |key| environment.sets(key),
     &aster_forge_utils::time::SystemClock,
 )?;
+// 日志还没初始化（配置还没加载），migrate_config 不记日志：报告是唯一的记录。
+if !report.is_empty() {
+    eprintln!("{report}");
+}
 ```
 
 语义：
 
 - 声明都是 `'static` 的（产品的 `const` 列表）：`ConfigMigration`、`SectionTransform`、`TransformRefusal` 只持有 `&'static` 数据，所以拒绝错误用类型化字段（`ConfigKeyPath`、`EnvironmentFix`、`&'static str`）指明 key，不复制文本。
-- 三种原语：`Rename`（连同上方注释把值搬到新 key，必要时创建新表；新旧 key 同时存在时拒绝启动，`Conflict`）、`Remove`（删除并在日志里记录原因）、`Transform`（`SectionTransform`：表里出现任一旧 key 时，把这张表交给产品函数改写；函数必须移除它声明的所有旧 key，不能承接的值用 `TransformRefusal` 指明 key 拒绝，`Refused`）。
+- 三种原语：`Rename`（连同上方注释把值搬到新 key，必要时创建新表；新旧 key 同时存在时拒绝启动，`Conflict`）、`Remove`（删除，报告里给出原因）、`Transform`（`SectionTransform`：表里出现任一旧 key 时，把这张表交给产品函数改写；函数必须移除它声明的所有旧 key，不能承接的值用 `TransformRefusal` 指明 key 拒绝，`Refused`）。
 - 按声明顺序执行，每条作用于前面各条的结果；只在匹配时生效，已是新形状的文件只读不写，所以每次启动都可以调用。没有可迁移的内容时不取锁、不建锁文件、不备份，只读挂载照常启动。
-- 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `config_file` 的写入路径原子替换配置文件，并逐条记录 `info` 日志（只含 key 路径和原因，从不含值）。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
-- 不能写文件的加载（例如只读的 CLI 检查）用 `migrate_config_content(path, content, plan, env_sets_key)`：在内存里按同样规则迁移内容并返回，不备份、不写文件、不取锁。
+- 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `config_file` 的写入路径原子替换配置文件。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
+- 不记日志：`migrate_config` 在加载配置之前、也就是日志初始化之前运行。`ConfigMigrationReport` 是唯一的记录：`applied()` 逐条描述生效的迁移（key 路径和原因，从不含值），`backup()` 是备份路径；`Display` 是给运维的文本，每条迁移一行（`migrated <file>: renamed auth.mfa_secret_key to auth.master_key`）、备份一行（`saved the previous <file> as <backup>`），读取路径上目录 fsync 失败再加一行（`unsynced_directory()`）；什么都没发生时 `is_empty()` 为真、`Display` 为空。两个产品打印同一份文本。
+- 不能写文件的加载（例如只读的 CLI 检查）用 `migrate_config_read_only(path, plan, env_sets_key) -> Result<Option<MigratedContent>, _>`：读文件，按同样规则在内存里迁移并返回内容和生效的迁移，不备份、不写文件、不取锁；文件不存在返回 `None`，是否算错误由产品决定；目录等非普通文件是 `ConfigFileError::NotARegularFile`，读失败是 `Io`。产品不再自己读文件、自己处理 `NotFound`。
+
+```rust
+let content = migrate_config_read_only(&config_path, &plan, |key| environment.sets(key))?
+    .map(|migrated| migrated.content().to_owned());
+match content {
+    Some(content) => builder = builder.add_source(File::from_str(&content, FileFormat::Toml)),
+    None if allow_missing => {}
+    None => return Err(missing_configuration(&config_path)),
+}
+```
 - 环境变量从不改写：环境变量设置了旧 key 时拒绝启动（`Environment`），错误里给出旧 key、它的规范变量名（`<env_prefix>__<表>__<KEY>`，大写）、新变量名、替代配置或删除原因。是否设置由产品回答：`env_sets_key` 收到 key 路径（`&["auth", "mfa_secret_key"]`），而不是 Forge 拼出的变量名。用 config-rs `Environment::with_prefix(prefix).separator("__")` 读环境变量的产品传 `environment::EnvironmentKeys::from_process(prefix)` 的 `sets`（`generated-secrets` 用同一个）：它按 config-rs 0.15 的规则匹配（整个变量名不区分大小写，`<prefix>__` 前缀，其余部分的 `__` 与 `.` 等价，空值也算设置，非 Unicode 变量名跳过），所以 `ASTER__AUTH.MFA_SECRET_KEY`、`aster__auth__mfa_secret_key` 都算设置了 `auth.mfa_secret_key`；设置表下的 key（`ASTER__OLD__X`）或数组元素（`ASTER__OLD[0]`）也算设置了 `old`；config-rs 的路径解析器解析不了的 key（含非 ASCII 字母、空段）按它的做法当作一个顶层字面 key。不读环境变量的加载传 `|_| false`。
+- 同一个 key 被多个环境变量设置时，config-rs 按 `HashMap` 的迭代顺序依次写入，生效的值实际上是随机的；对密钥来说就是随机的有效密钥。`EnvironmentKeys::collisions()` 列出这样的冲突（#432）：两个变量设置同一个 key（`ASTER__AUTH__JWT_SECRET` 与 `aster__auth.jwt_secret`），或一个设置 key、另一个设置它下面的 key 或数组元素（`ASTER__OLD` 与 `ASTER__OLD__X`、`ASTER__OLD[0]`），按最外层 key 归为一组报告。负下标从数组末尾数，名字里看不出数组长度，所以它可能是任何元素：`ASTER__OLD[-1]` 与 `ASTER__OLD[0]`、`ASTER__OLD[1]` 都冲突（`[0]` 与 `[1]`、`[-1]` 与 `[-2]` 不冲突），经它连起来的变量算一组。key 按与 `sets` 相同的路径规则比较，解析不了的字面 key 只与同一个字面 key 冲突。产品在加载配置前检查，非空就拒绝启动（fail-fast），用 `Display` 指明变量名和 key（从不读值）：
+
+```rust
+let environment = EnvironmentKeys::from_process("ASTER");
+if let Some(collision) = environment.collisions().next() {
+    // "the environment variables ASTER__AUTH__JWT_SECRET and aster__auth.jwt_secret collide on
+    // auth.jwt_secret; keep one"
+    return Err(AppError::config(collision.to_string()));
+}
+```
 - `LEGACY_LOGGING_OUTPUTS` 是 Forge 声明的迁移：把 AsterDrive / AsterYggdrasil 接入 `aster_forge_logging` 之前的 `[logging]` 键 `format`、`file`、`enable_rotation`、`max_backups` 换成一个 `[[logging.outputs]]`（空 `file` 为 console 输出，非空为 file 输出；`enable_rotation` 对应 `rotation = "daily"` / `"never"`，`max_backups` 对应轮转时的 `retention`）。同时出现 `outputs`、类型不对、`format` 不是 `text`/`json`、`max_backups = 0` 时拒绝，要求手工修改。
 - 迁移机制本身是常规功能；每条具体声明（产品的，以及 Forge 自己的 `LEGACY_LOGGING_OUTPUTS`）都是兼容旧配置的路径，标注 `TODO(1.0): ...; remove when ... (#399)`。
 - 内联表（`auth = { ... }`）与标准表一样读取和追加；缺失的表按标准表创建。
-- 日志只记录 key 名，不记录值；错误不含值和文件内容。
+- 报告只含 key 名、原因和路径，不含值；错误不含值和文件内容。
 - 阻塞等待锁，只在启动阶段调用。
 
 已知限制：
