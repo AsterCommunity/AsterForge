@@ -4,6 +4,7 @@ use aster_forge_db::DbError;
 use aster_forge_db::lock::StampError;
 use aster_forge_utils::time::TimestampProblem;
 
+use super::list::AccountOrder;
 use crate::AccountId;
 
 /// Errors of [`AccountStore`](super::AccountStore). `Display` never shows a username, an address,
@@ -32,6 +33,14 @@ pub enum AccountStoreError {
     /// public id. Nothing was written. Retryable: each attempt draws new keys.
     #[error("the generated keys of a new account were taken")]
     GeneratedKeyTaken,
+    /// A page's cursor is a position in another order than the page asks for. Nothing was read.
+    #[error("the cursor belongs to another order")]
+    CursorOrderMismatch {
+        /// The cursor's order.
+        cursor: AccountOrder,
+        /// The page's order.
+        query: AccountOrder,
+    },
     /// The clock, read after the account's lock, gives a time the store cannot use.
     #[error("the clock is outside the range accounts can use")]
     Clock(#[source] TimestampProblem),

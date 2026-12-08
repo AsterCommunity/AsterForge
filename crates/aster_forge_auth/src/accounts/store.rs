@@ -11,6 +11,9 @@ use super::held::{
     AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
     HoldsAccount, SessionLock, SignInLock,
 };
+use super::list::{
+    AccountFilter, AccountLabel, AccountPage, AccountPageQuery, DeletedCursor, DeletedPage,
+};
 use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::sealed::Proven as _;
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind};
@@ -354,6 +357,94 @@ impl AccountStore {
         identifier: &LoginIdentifier,
     ) -> Result<Option<LoginAccount>> {
         rows::find_login(conn, identifier).await
+    }
+
+    /// The live accounts among `ids`, in id order: a product's page of its own rows gets their
+    /// account fields here. Unknown and deleted ids are left out; any number of ids is read in as
+    /// many statements as the backend's bind limit needs.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::find_in`].
+    pub async fn find_many_in(
+        &self,
+        conn: &impl ConnectionTrait,
+        ids: &[AccountId],
+    ) -> Result<Vec<Account>> {
+        rows::find_many(conn, ids).await
+    }
+
+    /// How many live accounts `filter` keeps.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`].
+    pub async fn count_in(
+        &self,
+        conn: &impl ConnectionTrait,
+        filter: &AccountFilter,
+    ) -> Result<u64> {
+        rows::count(conn, filter).await
+    }
+
+    /// One page of live accounts in a Forge order (keyset paging: each page continues strictly
+    /// after the previous page's cursor, never by offset), and how many accounts the filter and
+    /// scope keep. The count and the page are two statements on `conn`: pass a read snapshot
+    /// (`aster_forge_db::transaction::with_read_snapshot`) shared with the product's reads of its
+    /// own rows, so they agree.
+    ///
+    /// ```ignore
+    /// with_read_snapshot(&db, async |snapshot| {
+    ///     let scope = role.map(|role| AccountScope::ids(
+    ///         Query::select().column(users::Column::Id).from(users::Entity)
+    ///             .and_where(users::Column::Role.eq(role)).to_owned(),
+    ///     ));
+    ///     let page = accounts.page_in(&snapshot, AccountPageQuery { filter: &filter, scope, order, limit, cursor }).await?;
+    ///     let profiles = users::find_by_ids(&snapshot, &page.ids()).await?;
+    ///     Ok((page, profiles))
+    /// })
+    /// .await
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::CursorOrderMismatch`] for a cursor of another order,
+    /// [`AccountStoreError::CorruptRow`] or [`AccountStoreError::Database`].
+    pub async fn page_in(
+        &self,
+        conn: &impl ConnectionTrait,
+        query: AccountPageQuery<'_>,
+    ) -> Result<AccountPage> {
+        rows::page(conn, query).await
+    }
+
+    /// One page of deleted accounts, newest deletion first, and how many accounts are deleted:
+    /// for an administrator's view of accounts whose content is being removed.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::CorruptRow`] or [`AccountStoreError::Database`].
+    pub async fn page_deleted_in(
+        &self,
+        conn: &impl ConnectionTrait,
+        limit: u64,
+        cursor: Option<DeletedCursor>,
+    ) -> Result<DeletedPage> {
+        rows::page_deleted(conn, limit, cursor).await
+    }
+
+    /// The labels of the accounts among `ids`, live and deleted, in id order: the names history
+    /// (an audit entry, a share) shows. Unknown ids are left out.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::CorruptRow`] or [`AccountStoreError::Database`].
+    pub async fn labels_in(
+        &self,
+        conn: &impl ConnectionTrait,
+        ids: &[AccountId],
+    ) -> Result<Vec<AccountLabel>> {
+        rows::labels(conn, ids).await
     }
 
     /// Whether any account ever existed, deleted ones included. First-run setup asks this, under
