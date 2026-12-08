@@ -95,6 +95,16 @@ fn pkce_verifier_uses_valid_rfc7636_shape() {
     );
 }
 
+/// The S256 challenge the provider checks the verifier against is pinned to RFC 7636 appendix B:
+/// unpadded base64url of the SHA-256 of the verifier's ASCII bytes.
+#[test]
+fn pkce_challenge_matches_rfc7636_appendix_b() {
+    assert_eq!(
+        build_pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+}
+
 #[actix_web::test]
 async fn oauth2_http_client_uses_default_crate_user_agent_when_app_value_is_missing() {
     let user_agent = observed_user_agent(None).await;

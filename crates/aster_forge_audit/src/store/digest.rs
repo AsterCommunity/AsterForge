@@ -11,7 +11,7 @@
 //! by later builds: changing it needs a new version tag and a migration of the stored values. A
 //! test pins it.
 
-use sha2::{Digest, Sha256};
+use aster_forge_crypto::Sha256Hasher;
 
 /// The digest length in bytes: the width of the `request_digest` column.
 pub(crate) const REQUEST_DIGEST_BYTES: usize = 32;
@@ -38,18 +38,16 @@ pub(crate) struct RequestFields<'a> {
 /// the value. Length prefixes and presence bytes make the encoding injective: no two different
 /// contents share an input.
 pub(crate) fn request_digest(fields: &RequestFields<'_>) -> [u8; REQUEST_DIGEST_BYTES] {
-    let mut hasher = Sha256::new();
-    hasher.update(TAG);
-    hasher.update(fields.user_id.to_be_bytes());
-    write_str(&mut hasher, fields.action);
-    write_str(&mut hasher, fields.entity_type);
+    let mut hasher = Sha256Hasher::new();
+    hasher
+        .update(TAG)
+        .update(&fields.user_id.to_be_bytes())
+        .update_framed(fields.action.as_bytes())
+        .update_framed(fields.entity_type.as_bytes());
     match fields.entity_id {
-        None => hasher.update([0]),
-        Some(id) => {
-            hasher.update([1]);
-            hasher.update(id.to_be_bytes());
-        }
-    }
+        None => hasher.update(&[0]),
+        Some(id) => hasher.update(&[1]).update(&id.to_be_bytes()),
+    };
     for value in [
         fields.entity_name,
         fields.details,
@@ -57,20 +55,11 @@ pub(crate) fn request_digest(fields: &RequestFields<'_>) -> [u8; REQUEST_DIGEST_
         fields.user_agent,
     ] {
         match value {
-            None => hasher.update([0]),
-            Some(value) => {
-                hasher.update([1]);
-                write_str(&mut hasher, value);
-            }
-        }
+            None => hasher.update(&[0]),
+            Some(value) => hasher.update(&[1]).update_framed(value.as_bytes()),
+        };
     }
-    hasher.finalize().into()
-}
-
-fn write_str(hasher: &mut Sha256, value: &str) {
-    // A `usize` always fits a `u64` on the platforms Forge supports.
-    hasher.update((value.len() as u64).to_be_bytes());
-    hasher.update(value.as_bytes());
+    hasher.finalize()
 }
 
 #[cfg(test)]

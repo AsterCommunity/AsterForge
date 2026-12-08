@@ -49,6 +49,21 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_crypto::Sha256Hasher` and `HmacSha256Key`; HMAC-SHA-1 (#440)** — the hashing
+  and MAC primitives the other Forge crates used to write themselves:
+  - `Sha256Hasher` (feature `sha256`): incremental SHA-256 with `update(bytes)`,
+    `update_framed(bytes)` (a field as its `u64` big-endian length, then its bytes, so fields of a
+    canonical encoding cannot run into each other), `finalize() -> [u8; 32]` and
+    `finalize_hex()`. `Debug` shows no state.
+  - `HmacSha256Key` (feature `hmac`): a key for keyed stored hashes, from
+    `HmacSha256Key::derive(&master_key, label)` (HKDF-SHA256 subkey, also feature `master-key`)
+    or `HmacSha256Key::new(secret)` (`MIN_BYTES` 32 to `MAX_BYTES` 64 bytes, else `None`).
+    `mac_hex(&[part, ...])` is HMAC-SHA-256 over the concatenated parts as lowercase hex and
+    cannot fail. Held zero-padded to the block in one shared allocation, zeroed on drop, `Debug`
+    hidden.
+  - `HmacAlgorithm::Sha1` (feature `hmac`, which now also brings `sha1`): 20-byte tags through
+    `hmac_sign` and `hmac_verify`, for TOTP and HOTP only.
+
 - **Compile-time checked lease constant in `aster_forge_tasks` (#435)** — `LeaseTtl::secs::<N>()`
   is a `const fn` for a constant lease: `const LEASE: LeaseTtl = LeaseTtl::secs::<300>();`, and
   `LeaseTtl::secs::<0>()` does not compile (a `const` assertion). A product no longer writes
@@ -1455,6 +1470,40 @@ cutover: stop old instances before the new one migrates. (#139)
     and external_auth `_in` writes) read their own clock after their locks and are not lock
     entry points; a product reads its time after its own lock (the account row in an
     `AuthTxn`).
+
+- **Hashing and MAC only through `aster_forge_crypto` (breaking for `aster_forge_crypto` only,
+  RFC 0001 amendment, #440)** — `new_sha256()`, `sha256_digest_to_hex()` and `hmac_sha256_hex()`
+  are removed, with no alias: `new_sha256()` returned `sha2::Sha256`, so a caller needed a hash
+  crate's traits of its own, and the other two duplicated `Sha256Hasher::finalize_hex` and
+  `HmacSha256Key::mac_hex`. `HmacAlgorithm` gains the `Sha1` variant, so an exhaustive `match`
+  on it needs an arm.
+  - **Migration (products):** AsterDrive's adoption branch calls all three (offline download,
+    storage migration, file content, chunked upload, workspace ingest, the WebDAV backend and its
+    auth cache); AsterYggdrasil calls none. `new_sha256()` becomes `Sha256Hasher::new()` (a
+    stored `sha2::Sha256`, such as Drive's `HashDigestHandle`, becomes a `Sha256Hasher`);
+    `sha256_digest_to_hex(&h.finalize())` becomes `bytes_to_hex(&h.finalize())`, or
+    `h.finalize_hex()`; `hmac_sha256_hex(key, data)?` becomes
+    `HmacSha256Key::new(key).ok_or(..)?.mac_hex(&[data])` for a 32- to 64-byte key (`None`
+    otherwise; Drive's WebDAV cache key is a 64-byte SHA-512 digest), or
+    `bytes_to_hex(hmac_sign(HmacAlgorithm::Sha256, key, data)?.as_bytes())` for another length.
+    The outputs are byte-identical, so cached and stored values stay valid.
+  - **Internal (no public API change outside crypto):** `aster_forge_audit` and
+    `aster_forge_mail` compute their request digests and mail's `Message-ID` with
+    `Sha256Hasher` (mail's hand-written hex table is gone); `aster_forge_auth`'s `CodeHashKey`
+    and `CooldownKey` wrap an `HmacSha256Key` (same labels, same `Debug`, same
+    `MIN_CODE_HASH_KEY_BYTES`/`MAX_CODE_HASH_KEY_BYTES`), link and recovery-code hashes use
+    `sha256_hex` and `Sha256Hasher`, and TOTP uses `hmac_sign(HmacAlgorithm::Sha1, ..)`;
+    `aster_forge_external_auth`'s PKCE challenge uses `Sha256Hasher`. audit, mail, auth and
+    external_auth no longer depend on `sha2`, `sha1` or `hmac`; audit (feature `store`) and mail
+    now depend on `aster_forge_crypto` with `sha256`.
+  - **Stored forms unchanged:** request digests, code, cooldown, link and recovery-code hashes,
+    TOTP codes, `Message-ID` and PKCE challenges are byte for byte the same, each pinned by a
+    test against a value computed outside Rust. No data migration.
+  - **Enforced:** `scripts/ci/check-crate-layers.py` refuses a dependency (of any kind,
+    dev-dependencies included) on a hash, MAC, key-derivation, password-hashing or
+    constant-time crate (`sha2`, `sha1`, `hmac`, `hkdf`, `subtle`, `digest`, `md-5`, ...) in any
+    crate other than `aster_forge_crypto`. The one documented exception is
+    `aster_forge_utils → md-5`, Gravatar's MD5 URL identifier.
 
 - **`TokenHash` moves to `aster_forge_crypto` (breaking, #437)** — the stored-secret hash from
   #427 is a general type, not an external-auth one: `aster_forge_crypto::TokenHash` (feature

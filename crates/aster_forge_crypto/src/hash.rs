@@ -10,17 +10,16 @@ pub use password::{
     verify_password, verify_password_with_policy,
 };
 
-#[cfg(feature = "sha256")]
-use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
-/// Computes the SHA-256 digest of `data` and returns lowercase hex.
+/// Computes the SHA-256 digest of `data` and returns lowercase hex. For input in several parts,
+/// streamed or length-framed, use [`crate::Sha256Hasher`].
 #[must_use]
 #[cfg(feature = "sha256")]
 pub fn sha256_hex(data: &[u8]) -> String {
-    let mut hasher = Sha256::new();
+    let mut hasher = crate::Sha256Hasher::new();
     hasher.update(data);
-    bytes_to_hex(&hasher.finalize())
+    hasher.finalize_hex()
 }
 
 /// Encodes arbitrary bytes as lowercase hex.
@@ -31,20 +30,6 @@ pub fn bytes_to_hex(bytes: &[u8]) -> String {
         let _ = write!(&mut hex, "{byte:02x}");
     }
     hex
-}
-
-/// Encodes a SHA-256 digest as lowercase hex.
-#[must_use]
-#[cfg(feature = "sha256")]
-pub fn sha256_digest_to_hex(digest: &[u8]) -> String {
-    bytes_to_hex(digest)
-}
-
-/// Creates a new incremental SHA-256 hasher.
-#[must_use]
-#[cfg(feature = "sha256")]
-pub fn new_sha256() -> Sha256 {
-    Sha256::new()
 }
 
 #[cfg(test)]
@@ -71,14 +56,5 @@ mod tests {
     fn bytes_to_hex_encodes_lowercase_and_preserves_leading_zeroes() {
         assert_eq!(bytes_to_hex(&[]), "");
         assert_eq!(bytes_to_hex(&[0x00, 0x0f, 0x10, 0xab, 0xff]), "000f10abff");
-    }
-
-    #[cfg(feature = "sha256")]
-    #[test]
-    fn sha256_digest_to_hex_matches_incremental_hasher_output() {
-        let mut hasher = new_sha256();
-        hasher.update(b"a");
-        hasher.update(b"bc");
-        assert_eq!(sha256_digest_to_hex(&hasher.finalize()), sha256_hex(b"abc"));
     }
 }

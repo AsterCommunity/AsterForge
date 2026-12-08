@@ -6,8 +6,8 @@
 
 use std::fmt;
 
+use aster_forge_crypto::Sha256Hasher;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use sha2::{Digest, Sha256};
 
 use crate::redacted::Redacted;
 
@@ -65,24 +65,12 @@ impl MailMessage {
     pub fn message_id(&self) -> Option<String> {
         let key = self.idempotency_key.as_ref()?;
         let (_, domain) = self.from.address.rsplit_once('@')?;
-        let mut hasher = Sha256::new();
-        hasher.update(MESSAGE_ID_TAG);
-        for part in [self.from.address.as_str(), key.as_str()] {
-            // A `usize` always fits a `u64` on the platforms Forge supports.
-            hasher.update((part.len() as u64).to_be_bytes());
-            hasher.update(part.as_bytes());
-        }
-        let hash = hasher.finalize();
-        let mut id = String::with_capacity(2 + hash.len() * 2 + 1 + domain.len());
-        id.push('<');
-        for byte in hash {
-            id.push(char::from(HEX[usize::from(byte >> 4)]));
-            id.push(char::from(HEX[usize::from(byte & 0x0f)]));
-        }
-        id.push('@');
-        id.push_str(domain);
-        id.push('>');
-        Some(id)
+        let mut hasher = Sha256Hasher::new();
+        hasher
+            .update(MESSAGE_ID_TAG)
+            .update_framed(self.from.address.as_bytes())
+            .update_framed(key.as_str().as_bytes());
+        Some(format!("<{}@{domain}>", hasher.finalize_hex()))
     }
 }
 
@@ -108,8 +96,6 @@ impl fmt::Debug for MailMessage {
             .finish()
     }
 }
-
-const HEX: &[u8; 16] = b"0123456789abcdef";
 
 #[cfg(test)]
 mod tests;

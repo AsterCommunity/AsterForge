@@ -11,7 +11,6 @@ use rand::RngExt;
 use reqwest::header;
 use serde::Deserialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::driver::{
@@ -277,8 +276,9 @@ fn build_pkce_verifier() -> String {
 }
 
 fn build_pkce_challenge(verifier: &str) -> String {
-    let digest = Sha256::digest(verifier.as_bytes());
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest)
+    let mut hasher = aster_forge_crypto::Sha256Hasher::new();
+    hasher.update(verifier.as_bytes());
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(hasher.finalize())
 }
 
 pub(super) async fn exchange_code_for_token(

@@ -13,8 +13,9 @@ authenticated secret envelope。
 - 密码校验。
 - 密码哈希工作因子、验证资源上限和渐进重哈希判断。
 - SHA-256 digest 和 hex 编码。
-- HMAC-SHA-256/384/512 签名和验签。
-- 创建可流式更新的 SHA-256 hasher。
+- HMAC-SHA-1（只用于 TOTP/HOTP）/256/384/512 签名和验签。
+- 带密钥的存储摘要（`HmacSha256Key`，可由 `MasterKey` 按标签派生）。
+- 可流式更新、可按长度分帧写入字段的 SHA-256 hasher（`Sha256Hasher`）。
 - 常量时间比较 secret 与已存的 secret 摘要（`constant_time_eq`）。
 - 使用 AES-256-GCM 与 HKDF-SHA256 持久化产品 secret。
 
@@ -38,12 +39,14 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 | Feature | API 与依赖 |
 | --- | --- |
 | `password` | Argon2id、PHC 校验和密码策略；只引入 Argon2 |
-| `sha256` | SHA-256 digest、hex 和增量 hasher |
-| `hmac` | HMAC-SHA-256/384/512 的统一类型化 API（`HmacAlgorithm`、`hmac_sign`、`hmac_verify`）和 `hmac_sha256_hex`，同时启用 `sha256` |
+| `sha256` | SHA-256 digest（`sha256_hex`）和增量 hasher `Sha256Hasher` |
+| `hmac` | HMAC-SHA-1/256/384/512 的统一类型化 API（`HmacAlgorithm`、`hmac_sign`、`hmac_verify`）和带密钥存储摘要 `HmacSha256Key`（同时开 `master-key` 时可用 `HmacSha256Key::derive`），同时启用 `sha256` |
 | `master-key` | 校验型 `MasterKey`、生成与 HKDF-SHA256 子密钥（`derive_subkey`）；同时启用 `sha256`，不引入 AEAD |
 | `secret-envelope` | 现有 v1 AES-256-GCM/HKDF-SHA256 envelope 与绑定用途的 `SecretSealer`；同时启用 `master-key` |
 
-未启用的算法模块和 API 不参与编译，算法及持久化格式不改变。`aster_forge_auth/password` 只领取 `password`；external-auth 的 state/token 摘要只领取 `sha256`。
+未启用的算法模块和 API 不参与编译，算法及持久化格式不改变。
+
+Forge 中只有本 crate 依赖哈希、MAC 和常量时间比较的实现（`sha2`、`sha1`、`hmac`、`hkdf`、`subtle` 等），其他 Forge crate 一律通过这里的 API 计算（RFC 0001 2026-12-08 修订）；`scripts/ci/check-crate-layers.py` 拒绝其他 crate 直接依赖这些库，唯一的例外是 `aster_forge_utils` 为 Gravatar 使用的 `md-5`。`aster_forge_auth/password` 只领取 `password`；external-auth 的 state/token 摘要只领取 `sha256`。
 这是 alpha.1 之后的 feature 收紧；旧消费者须显式补齐 feature，不能依赖 workspace 里其他成员的 feature 合并。HTTP 的 rustls/AWS-LC 是 TLS provider 选择，与这里的算法能力选择分别配置。
 
 ## 密码哈希
@@ -116,22 +119,37 @@ Argon2 是同步 CPU/内存工作。Actix/Tokio 产品应该在产品运行时�
 
 - `sha256_hex(data)`
 - `bytes_to_hex(bytes)`
-- `sha256_digest_to_hex(digest)`
-- `new_sha256()`
+- `Sha256Hasher`：`new()`、`update(bytes)`、`update_framed(bytes)`、`finalize()`（32 字节）、`finalize_hex()`
 
-`new_sha256()` 适合文件上传、流式读取或对象存储校验场景。产品侧仍然负责读取 chunk、处理 IO 错误和决定 hash 字段如何持久化。
+`Sha256Hasher` 适合文件上传、流式读取或对象存储校验场景，产品侧仍然负责读取 chunk、处理 IO 错误和决定 hash 字段如何持久化。它也是持久化摘要的规范编码入口：先 `update` 一个固定、带版本的标签，再用 `update_framed` 写入各字段（字段写成 `u64` 大端长度加字节），字段之间不会串位，`("ab", "c")` 和 `("a", "bc")` 的摘要不同。Forge 的审计、邮件 outbox 请求摘要和邮件 `Message-ID` 都按这个方式计算。
+
+```rust
+use aster_forge_crypto::Sha256Hasher;
+
+let mut hasher = Sha256Hasher::new();
+hasher
+    .update(b"com.example.product/request/v1")
+    .update_framed(address.as_bytes())
+    .update_framed(template.as_bytes());
+let digest: [u8; 32] = hasher.finalize();
+```
 
 裸 SHA-256 适合内容摘要和高熵随机 token 的查找摘要，不适合密码、短验证码、PIN、低熵 recovery code 或需要防篡改的消息。
 
-需要带密钥的稳定摘要时使用 HMAC-SHA-256：
+需要带密钥的稳定摘要（短验证码、邮箱地址这类只存摘要、但能被枚举的值）时使用 `HmacSha256Key`：
 
 ```rust
-use aster_forge_crypto::hmac_sha256_hex;
+use aster_forge_crypto::HmacSha256Key;
 
-let cache_component = hmac_sha256_hex(cache_key_secret, credential.as_bytes())?;
+// 由 master key 按固定、带版本的标签派生（同时需要 `master-key`），或用 `HmacSha256Key::new`
+// 传入 32 到 64 字节的独立 secret（长度不对返回 `None`）。
+let key = HmacSha256Key::derive(&master_key, "com.example.product/code-hash/v1");
+let stored = key.mac_hex(&[b"code\n", purpose.as_bytes(), b"\n", code.as_bytes()]);
 ```
 
-原始 tag 用一个类型化 API：`hmac_sign(HmacAlgorithm::Sha256 | Sha384 | Sha512, key, data)` 返回 `HmacTag`（`as_bytes()` 取字节），`hmac_verify(algorithm, key, data, tag)` 以常数时间校验完整 tag，不匹配（包括被截断或长度不对的 tag）返回 `CryptoError::MacMismatch`，所以 `?` 直接拒绝，没有 `Ok(false)` 这种可以被忽略的结果。
+`mac_hex` 对各部分的拼接计算 HMAC-SHA-256，返回 64 位小写 hex，不会失败；各部分不分帧，调用方用固定分隔符把它们隔开。key 以零填充到 SHA-256 分组的形式保存（等价于 HMAC 使用原 key），clone 共享同一份内存，最后一份释放时清零，`Debug` 不显示 key。`aster_forge_auth` 的验证码哈希（`CodeHashKey`）和冷却摘要（`CooldownKey`）就是它。
+
+原始 tag 用一个类型化 API：`hmac_sign(HmacAlgorithm::Sha1 | Sha256 | Sha384 | Sha512, key, data)` 返回 `HmacTag`（`as_bytes()` 取字节），`hmac_verify(algorithm, key, data, tag)` 以常数时间校验完整 tag，不匹配（包括被截断或长度不对的 tag）返回 `CryptoError::MacMismatch`，所以 `?` 直接拒绝，没有 `Ok(false)` 这种可以被忽略的结果。`HmacAlgorithm::Sha1` 只用于协议规定 SHA-1 的场景（TOTP/HOTP，RFC 6238、RFC 4226，认证器 App 按 SHA-1 实现）；HMAC-SHA-1 作为 MAC 仍然安全，新设计用 SHA-256。
 
 产品负责提供高熵、用途隔离的 key，并负责 key 的加载、轮换和持久化策略。HMAC-SHA-256 不替代人类密码的 Argon2id。
 

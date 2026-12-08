@@ -68,7 +68,7 @@ default = ["oidc", "oauth2"]
 openapi = ["dep:utoipa"]
 sea-orm = ["dep:sea-orm"]
 oidc = ["dep:aster_forge_http", "dep:openidconnect", "dep:reqwest"]
-oauth2 = ["dep:aster_forge_http", "dep:base64", "dep:rand", "dep:reqwest", "dep:sha2"]
+oauth2 = ["dep:aster_forge_http", "dep:base64", "dep:rand", "dep:reqwest"]
 github = ["oauth2"]
 google = ["oidc"]
 microsoft = ["oidc"]
@@ -115,7 +115,6 @@ sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-sha2 = { workspace = true, optional = true }
 thiserror.workspace = true
 utoipa = { workspace = true, optional = true }
 url.workspace = true

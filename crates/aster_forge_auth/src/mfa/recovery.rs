@@ -31,12 +31,11 @@ impl RecoveryCodeHash {
 
     /// The hash of a normalized code, fed in pieces so no plaintext copy is made.
     fn of_normalized(normalized: &[u8; RECOVERY_CODE_CHARS]) -> Self {
-        // `sha1` re-exports the `digest` 0.11 traits the `Sha256` hasher implements.
-        use sha1::Digest as _;
-        let mut hasher = aster_forge_crypto::new_sha256();
-        hasher.update(HASH_PREFIX.as_bytes());
-        hasher.update(normalized);
-        Self(aster_forge_crypto::sha256_digest_to_hex(&hasher.finalize()))
+        let mut hasher = aster_forge_crypto::Sha256Hasher::new();
+        hasher
+            .update(HASH_PREFIX.as_bytes())
+            .update(&normalized[..]);
+        Self(hasher.finalize_hex())
     }
 
     pub(crate) fn as_str(&self) -> &str {

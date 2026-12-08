@@ -36,10 +36,8 @@ use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_produc
 use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};
-use hmac::{Hmac, KeyInit as _, Mac as _};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::SchemaManager;
-use sha2::Sha256;
 
 const TABLE: &str = "aster_forge_auth_verification_tokens";
 /// 2027-01-15T08:00:00Z.

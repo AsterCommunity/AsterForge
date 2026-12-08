@@ -45,7 +45,6 @@ use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::time::{LATEST_STORABLE, ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};
-use hmac::{Hmac, KeyInit as _, Mac as _};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 
@@ -148,10 +147,14 @@ fn code_at(secret: &str, unix: i64) -> String {
 }
 
 fn raw_code_at(key: &[u8], unix: i64) -> String {
-    let mut mac = Hmac::<sha1::Sha1>::new_from_slice(key).expect("key");
     let step: u64 = (unix / STEP).try_into().expect("after 1970");
-    mac.update(&step.to_be_bytes());
-    let digest = mac.finalize().into_bytes();
+    let tag = aster_forge_crypto::hmac_sign(
+        aster_forge_crypto::HmacAlgorithm::Sha1,
+        key,
+        &step.to_be_bytes(),
+    )
+    .expect("key");
+    let digest = tag.as_bytes();
     let offset = usize::from(digest[19] & 0x0f);
     let binary = u32::from_be_bytes([
         digest[offset] & 0x7f,

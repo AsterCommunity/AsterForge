@@ -3,9 +3,9 @@
 #![cfg(all(feature = "password", feature = "hmac"))]
 
 use aster_forge_crypto::{
-    CryptoError, PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-    hash_password, hash_password_with_policy, hmac_sha256_hex, verify_password,
-    verify_password_with_policy,
+    CryptoError, HmacAlgorithm, PasswordHashPolicy, PasswordHashVerificationLimits,
+    PasswordHashWorkFactor, bytes_to_hex, hash_password, hash_password_with_policy, hmac_sign,
+    verify_password, verify_password_with_policy,
 };
 
 fn lightweight_policy() -> PasswordHashPolicy {
@@ -99,7 +99,11 @@ fn public_error_and_hmac_contracts_remain_stable() {
         Err(CryptoError::MalformedPasswordHash(_))
     ));
     assert_eq!(
-        hmac_sha256_hex(&[0x0b; 20], b"Hi There").unwrap(),
+        bytes_to_hex(
+            hmac_sign(HmacAlgorithm::Sha256, &[0x0b; 20], b"Hi There")
+                .unwrap()
+                .as_bytes()
+        ),
         "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
     );
 }
