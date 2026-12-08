@@ -152,8 +152,9 @@ fn an_unusable_template_is_refused_and_nothing_is_created() {
         "{not_a_table:?}"
     );
     assert!(!format!("{not_a_table}{not_a_table:?}").contains("do-not-print"));
+    // What is wrong is the error's own text: products print only `{error}`.
     assert_eq!(
-        std::error::Error::source(&not_a_table).unwrap().to_string(),
+        not_a_table.to_string(),
         "`auth` in the template must be a table"
     );
 
