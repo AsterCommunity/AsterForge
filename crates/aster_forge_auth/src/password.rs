@@ -8,12 +8,11 @@ use tokio::sync::Semaphore;
 
 use aster_forge_crypto::CryptoError;
 
+use crate::PasswordHashConcurrency;
+
 /// Redacted async password-work errors. Products map these at their own boundary.
 #[derive(Debug, thiserror::Error)]
 pub enum PasswordWorkError {
-    /// A zero-sized executor budget was requested.
-    #[error("password work concurrency must be positive")]
-    InvalidConcurrency,
     /// No immediate execution permit is available. Only returned by
     /// [`crate::PasswordHashRuntime::try_verify_password`]; queued
     /// verification waits for a permit instead.
@@ -32,7 +31,8 @@ pub enum PasswordWorkError {
 type Result<T> = std::result::Result<T, PasswordWorkError>;
 
 /// Default number of concurrent memory-hard password jobs.
-pub const DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY: usize = 2;
+pub const DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY: PasswordHashConcurrency =
+    PasswordHashConcurrency::new::<2>();
 
 /// Instance-owned blocking executor with a memory/CPU concurrency budget.
 #[derive(Clone, Debug)]
@@ -58,29 +58,23 @@ pub(crate) enum StoredHashCheck {
 }
 
 impl PasswordHashRuntime {
-    /// Creates an executor using the Forge default password policy.
-    ///
-    /// # Errors
-    /// Returns `InvalidConcurrency` if the requested concurrency is zero.
-    pub fn new(max_concurrency: usize) -> Result<Self> {
+    /// Creates an executor running at most `max_concurrency` jobs at once, with the Forge
+    /// default password policy.
+    #[must_use]
+    pub fn new(max_concurrency: PasswordHashConcurrency) -> Self {
         Self::with_policy(max_concurrency, PasswordHashPolicy::default())
     }
 
-    /// Creates an executor with an explicit policy and positive concurrency limit.
-    ///
-    /// # Errors
-    /// Returns `InvalidConcurrency` if the requested concurrency is zero.
-    pub fn with_policy(max_concurrency: usize, policy: PasswordHashPolicy) -> Result<Self> {
-        if max_concurrency == 0 {
-            return Err(PasswordWorkError::InvalidConcurrency);
-        }
-
-        Ok(Self {
+    /// Creates an executor running at most `max_concurrency` jobs at once, with `policy`.
+    #[must_use]
+    pub fn with_policy(max_concurrency: PasswordHashConcurrency, policy: PasswordHashPolicy) -> Self {
+        Self {
             policy,
-            semaphore: Arc::new(Semaphore::new(max_concurrency)),
+            // At most 64: far below Tokio's semaphore capacity.
+            semaphore: Arc::new(Semaphore::new(max_concurrency.get() as usize)),
             #[cfg(test)]
             permits_taken: Arc::default(),
-        })
+        }
     }
 
     /// Waits for an execution permit.
@@ -268,8 +262,8 @@ mod tests {
 
     #[tokio::test]
     async fn immediate_verification_rejects_saturation_and_instances_are_independent() {
-        let runtime = PasswordHashRuntime::with_policy(1, policy(8)).unwrap();
-        let independent = PasswordHashRuntime::with_policy(1, policy(8)).unwrap();
+        let runtime = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
+        let independent = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
         let hash = hash_password_with_policy("secret", &policy(8)).unwrap();
         let permit = runtime.semaphore.clone().acquire_owned().await.unwrap();
         assert!(matches!(
@@ -308,7 +302,7 @@ mod tests {
                 gate.recv().unwrap();
             });
             wait_entered.await.unwrap();
-            let runtime = PasswordHashRuntime::with_policy(1, policy(8)).unwrap();
+            let runtime = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
             let hash = hash_password_with_policy("secret", &policy(8)).unwrap();
             let task_runtime = runtime.clone();
             let task_hash = hash.clone();
@@ -349,14 +343,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_zero_concurrency() {
-        let error = PasswordHashRuntime::new(0).unwrap_err();
-        assert!(matches!(error, PasswordWorkError::InvalidConcurrency));
-    }
-
-    #[test]
     fn production_policy_uses_forge_default_profile() {
-        let runtime = PasswordHashRuntime::new(1).unwrap();
+        let runtime = PasswordHashRuntime::new(PasswordHashConcurrency::new::<1>());
         let work_factor = runtime.policy.work_factor();
 
         assert_eq!(work_factor.memory_kib(), 64 * 1024);
@@ -367,7 +355,7 @@ mod tests {
 
     #[tokio::test]
     async fn hash_work_waits_for_the_concurrency_permit() {
-        let runtime = PasswordHashRuntime::with_policy(1, policy(8)).unwrap();
+        let runtime = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
         let permit = runtime.semaphore.clone().acquire_owned().await.unwrap();
         let runtime_for_task = runtime.clone();
         let mut task =
@@ -392,7 +380,7 @@ mod tests {
     async fn verification_reports_legacy_rehash_and_wrong_password() {
         let current_policy = policy(16);
         let legacy_policy = policy(8);
-        let runtime = PasswordHashRuntime::with_policy(1, current_policy).unwrap();
+        let runtime = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), current_policy);
         let legacy_hash = hash_password_with_policy("legacy-password", &legacy_policy).unwrap();
 
         let verified = runtime
@@ -412,7 +400,7 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_hash_error_releases_the_concurrency_permit() {
-        let runtime = PasswordHashRuntime::with_policy(1, policy(8)).unwrap();
+        let runtime = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
         let error = runtime
             .verify_password("password", "not-a-phc-string")
             .await
@@ -431,7 +419,7 @@ mod tests {
 
     #[test]
     fn over_budget_hash_is_classified_before_verification() {
-        let runtime = PasswordHashRuntime::with_policy(1, policy(8)).unwrap();
+        let runtime = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
         let hash = hash_password_with_policy("password", &policy(8)).unwrap();
         let over_budget = hash.replacen("m=8", "m=9", 1);
         let error =

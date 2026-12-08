@@ -497,7 +497,7 @@ impl VerificationTokenStore {
             subject,
             kind: CODE,
             target,
-            attempts: i16::from(policy.max_attempts()),
+            attempts: attempts(policy),
             lifetime: policy.ttl(),
         };
         // Short codes can repeat: a new code equal to the superseded one would let the old
@@ -840,8 +840,17 @@ struct Issue<'a> {
 /// `min(now + secs, not_after)` as stored: the shared [`storable`] check truncates to
 /// microseconds. `now` is a stored reading, so `now + secs` (at most 30 days later) never
 /// overflows chrono.
+/// The attempts column of `policy`'s code.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "CodeAttempts is at most 20: it fits i16"
+)]
+const fn attempts(policy: CodePolicy) -> i16 {
+    policy.max_attempts().get() as i16
+}
+
 pub(super) fn expiry(now: DateTime<Utc>, lifetime: Lifetime) -> Result<DateTime<Utc>> {
-    let by_ttl = now + TimeDelta::seconds(i64::from(lifetime.as_secs()));
+    let by_ttl = now + TimeDelta::seconds(i64::from(lifetime.ttl().as_secs()));
     let expires_at = lifetime.cap().map_or(by_ttl, |cap| by_ttl.min(cap));
     // A cap inside a leap second is the caller's time, which the store cannot place: refused
     // like any unstorable time it is handed. A cap before the year 1000 is in the past.

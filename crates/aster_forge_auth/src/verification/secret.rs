@@ -7,7 +7,22 @@ use rand::RngExt as _;
 use zeroize::Zeroizing;
 
 use super::error::{Result, VerificationField, VerificationFieldProblem, invalid};
-use super::policy::{CodePolicy, MAX_CODE_DIGITS, MIN_CODE_DIGITS};
+use super::policy::CodePolicy;
+use crate::BoundedSetting as _;
+use crate::setting::CodeDigitsBounds;
+
+/// The fewest digits of a code, for reading entered codes.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the bound is 6: it fits u8"
+)]
+const MIN_CODE_DIGITS: u8 = CodeDigitsBounds::MIN as u8;
+/// The most digits of a code, for reading entered codes.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the bound is 10: it fits u8"
+)]
+const MAX_CODE_DIGITS: u8 = CodeDigitsBounds::MAX as u8;
 use super::subject::{VerificationPurpose, VerificationSubject};
 
 /// Bytes of randomness in a link secret.
@@ -140,7 +155,7 @@ impl std::fmt::Debug for CodeHashKey {
 pub(super) fn generate_code(policy: CodePolicy) -> Zeroizing<String> {
     let mut rng = rand::rng();
     let mut code = Zeroizing::new(String::with_capacity(usize::from(MAX_CODE_DIGITS)));
-    for _ in 0..policy.digits() {
+    for _ in 0..policy.digits().get() {
         code.push(char::from(b'0' + rng.random_range(0..10_u8)));
     }
     code

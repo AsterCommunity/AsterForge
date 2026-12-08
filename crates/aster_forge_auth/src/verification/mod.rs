@@ -134,14 +134,15 @@ mod subject;
 
 pub use cooldown::{
     COOLDOWN_KEY_LABEL, CooldownDecision, CooldownField, CooldownKey, CooldownPeriod,
-    CooldownStore, CooldownStoreError, CooldownSubject, MAX_COOLDOWN_SECS,
+    CooldownPeriodBounds, CooldownStore, CooldownStoreError, CooldownSubject,
 };
 pub use error::{VerificationField, VerificationFieldProblem, VerificationStoreError};
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
-pub use policy::{
-    CodePolicy, Lifetime, MAX_CODE_ATTEMPTS, MAX_CODE_DIGITS, MAX_LIFETIME_SECS, MIN_CODE_DIGITS,
+pub use crate::setting::{
+    CodeAttempts, CodeAttemptsBounds, CodeDigits, CodeDigitsBounds, TokenTtl, TokenTtlBounds,
 };
+pub use policy::{CodePolicy, Lifetime};
 pub use secret::{
     CODE_HASH_KEY_LABEL, CodeHashKey, IssueId, LINK_SECRET_CHARS, LinkSecret,
     MAX_CODE_HASH_KEY_BYTES, MIN_CODE_HASH_KEY_BYTES,

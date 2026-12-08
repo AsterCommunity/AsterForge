@@ -47,15 +47,15 @@ use aster_forge_validation::username::UsernamePolicy;
 use crate::ExactIdentifier;
 use crate::password::StoredHashCheck;
 use crate::{
-    CredentialIdentifier, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, PasswordHashRuntime,
-    PasswordWorkError,
+    CredentialIdentifier, InputBytes, LoginBackoff, LoginBackoffDecision, LoginBackoffKey,
+    PasswordHashRuntime, PasswordWorkError,
 };
 
-/// Default longest identifier accepted, in bytes.
-pub const DEFAULT_MAX_IDENTIFIER_BYTES: usize = 512;
-/// Default longest password accepted, in bytes. Longer passwords are
-/// rejected without hashing, so request bodies cannot buy unbounded hash work.
-pub const DEFAULT_MAX_PASSWORD_BYTES: usize = 1024;
+/// Default longest identifier accepted: 512 bytes.
+pub const DEFAULT_MAX_IDENTIFIER_BYTES: InputBytes = InputBytes::new::<512>();
+/// Default longest password accepted: 1024 bytes. Longer passwords are rejected without hashing,
+/// so request bodies cannot buy unbounded hash work.
+pub const DEFAULT_MAX_PASSWORD_BYTES: InputBytes = InputBytes::new::<1024>();
 
 /// How a [`CredentialVerifier`] parses submitted identifiers: the one
 /// identifier kind of its login surface, under the product's rules.
@@ -154,48 +154,41 @@ impl std::fmt::Debug for CredentialAttempt<'_> {
 /// Input size limits of a [`CredentialVerifier`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CredentialLimits {
-    max_identifier_bytes: usize,
-    max_password_bytes: usize,
+    max_identifier_bytes: InputBytes,
+    max_password_bytes: InputBytes,
 }
 
 impl CredentialLimits {
-    /// Limits for identifiers and passwords, in bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`crate::AuthError::InvalidPolicy`] when a limit is zero.
-    pub const fn new(
-        max_identifier_bytes: usize,
-        max_password_bytes: usize,
-    ) -> crate::Result<Self> {
-        if max_identifier_bytes == 0 || max_password_bytes == 0 {
-            return Err(crate::AuthError::InvalidPolicy);
-        }
-        Ok(Self {
+    /// Limits for identifiers and passwords.
+    #[must_use]
+    pub const fn new(max_identifier_bytes: InputBytes, max_password_bytes: InputBytes) -> Self {
+        Self {
             max_identifier_bytes,
             max_password_bytes,
-        })
+        }
     }
 
-    /// Longest identifier accepted, in bytes.
+    /// Longest identifier accepted.
     #[must_use]
-    pub const fn max_identifier_bytes(&self) -> usize {
+    pub const fn max_identifier_bytes(&self) -> InputBytes {
         self.max_identifier_bytes
     }
 
-    /// Longest password accepted, in bytes.
+    /// Longest password accepted.
     #[must_use]
-    pub const fn max_password_bytes(&self) -> usize {
+    pub const fn max_password_bytes(&self) -> InputBytes {
         self.max_password_bytes
+    }
+
+    /// Whether `text` is within `limit`. A limit is at most 64 KiB, so it fits `usize`.
+    const fn within(text: &str, limit: InputBytes) -> bool {
+        text.len() <= limit.get() as usize
     }
 }
 
 impl Default for CredentialLimits {
     fn default() -> Self {
-        Self {
-            max_identifier_bytes: DEFAULT_MAX_IDENTIFIER_BYTES,
-            max_password_bytes: DEFAULT_MAX_PASSWORD_BYTES,
-        }
+        Self::new(DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES)
     }
 }
 
@@ -518,7 +511,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         F: Future<Output = Result<Option<A>, E>>,
     {
         let identifier_ok = !attempt.identifier.is_empty()
-            && attempt.identifier.len() <= self.limits.max_identifier_bytes;
+            && CredentialLimits::within(attempt.identifier, self.limits.max_identifier_bytes);
         if !identifier_ok {
             return Ok(rejection(CredentialRejectionReason::InvalidInput));
         }
@@ -529,7 +522,9 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         let Some(identifier) = self
             .identifiers
             .parse_identifier(attempt.identifier)
-            .filter(|identifier| identifier.login_key().len() <= self.limits.max_identifier_bytes)
+            .filter(|identifier| {
+                CredentialLimits::within(identifier.login_key(), self.limits.max_identifier_bytes)
+            })
         else {
             return Ok(rejection(CredentialRejectionReason::MalformedIdentifier));
         };
@@ -544,7 +539,9 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
             });
         }
 
-        if attempt.password.is_empty() || attempt.password.len() > self.limits.max_password_bytes {
+        if attempt.password.is_empty()
+            || !CredentialLimits::within(attempt.password, self.limits.max_password_bytes)
+        {
             return Ok(self
                 .reject(&key, CredentialRejectionReason::InvalidInput)
                 .await);

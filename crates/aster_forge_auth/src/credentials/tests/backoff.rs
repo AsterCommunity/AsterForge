@@ -155,7 +155,7 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
         aster_forge_cache::CacheMetrics::disabled(),
     ));
     let verifier = CredentialVerifier::new(
-        PasswordHashRuntime::with_policy(1, policy(16)).unwrap(),
+        PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(16)),
         LoginBackoff::new(
             cache,
             "ns",
@@ -195,7 +195,7 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
 #[tokio::test]
 async fn a_disabled_backoff_still_verifies_and_debug_hides_the_attempt() {
     let verifier = CredentialVerifier::new(
-        PasswordHashRuntime::with_policy(1, policy(8)).unwrap(),
+        PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8)),
         LoginBackoff::disabled(),
         UsernamePolicy::ASCII_4_TO_16,
     )
@@ -239,10 +239,16 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
         let backoff = LoginBackoff::new(
             cache,
             "test:login",
-            LoginBackoffPolicy::new(3, 900, 2, 60).unwrap(),
+            LoginBackoffPolicy::new(
+crate::BackoffThreshold::new::<3>(),
+crate::BackoffSeconds::secs::<900>(),
+crate::BackoffSeconds::secs::<2>(),
+crate::BackoffSeconds::secs::<60>(),
+)
+.unwrap(),
             Arc::new(fixed(NOW)),
         );
-        let hasher = PasswordHashRuntime::with_policy(1, policy(8)).unwrap();
+        let hasher = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8));
         let mut fixture = fixture(3, 1).await;
         fixture.verifier = CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)
             .await
@@ -289,7 +295,7 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
 async fn the_dummy_hash_follows_the_runtime_policy() {
     for memory_kib in [8, 16] {
         let verifier = CredentialVerifier::new(
-            PasswordHashRuntime::with_policy(1, policy(memory_kib)).unwrap(),
+            PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(memory_kib)),
             LoginBackoff::disabled(),
             UsernamePolicy::ASCII_4_TO_16,
         )

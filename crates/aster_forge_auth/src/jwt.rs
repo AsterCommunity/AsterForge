@@ -1,7 +1,10 @@
 //! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
 use crate::time::unix_seconds;
-use crate::{AccountPublicId, AuthError, IdSource, RefreshJti, Result, SessionId};
+use crate::{
+    AccountPublicId, AuthError, IdSource, JwtLeeway, RefreshJti, Result, SessionId, TokenBytes,
+    TokenLifetime,
+};
 use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};
 use aster_forge_utils::time::TimeSource;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -155,46 +158,37 @@ impl fmt::Debug for JwtKey {
     }
 }
 
-/// Issuance lifetimes and strict namespace. Namespace/session checks cannot be disabled. Old JWT
-/// formats require reauthentication rather than an implicit fallback parser.
+/// The namespace, algorithm and size budget every token of a product shares, for both its
+/// [`JwtSigner`] and its [`JwtVerifier`]. Namespace and session checks cannot be disabled; old JWT
+/// formats require reauthentication rather than an implicit fallback parser. Lifetimes are not
+/// part of it: the signer takes them per issuance ([`TokenLifetimes`]), and verification reads
+/// only the token's own `exp`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JwtPolicy {
+pub struct JwtDomain {
     issuer: String,
     audience: String,
-    access_ttl_secs: u64,
-    refresh_ttl_secs: u64,
     algorithm: JwtAlgorithm,
-    leeway_secs: u64,
-    max_token_bytes: usize,
+    max_token_bytes: TokenBytes,
 }
-impl JwtPolicy {
-    /// Creates a strict HS256 policy with no skew and a 16 KiB token budget.
+impl JwtDomain {
+    /// The default size budget: 16 KiB.
+    pub const DEFAULT_MAX_TOKEN_BYTES: TokenBytes = TokenBytes::new::<{ 16 * 1024 }>();
+
+    /// A domain of `issuer` and `audience`, signed with HS256, with the default size budget.
     ///
     /// # Errors
-    /// Returns `InvalidPolicy` for invalid namespaces or zero/unrepresentable lifetimes.
-    pub fn new(
-        issuer: impl Into<String>,
-        audience: impl Into<String>,
-        access_ttl_secs: u64,
-        refresh_ttl_secs: u64,
-    ) -> Result<Self> {
+    /// Returns `InvalidPolicy` for an empty, over-long (256 bytes) or control-character
+    /// issuer or audience.
+    pub fn new(issuer: impl Into<String>, audience: impl Into<String>) -> Result<Self> {
         let issuer = issuer.into();
         let audience = audience.into();
         crate::ids::validate_identifier(&issuer)?;
         crate::ids::validate_identifier(&audience)?;
-        for ttl in [access_ttl_secs, refresh_ttl_secs] {
-            if ttl == 0 || i64::try_from(ttl).is_err() {
-                return Err(AuthError::InvalidPolicy);
-            }
-        }
         Ok(Self {
             issuer,
             audience,
-            access_ttl_secs,
-            refresh_ttl_secs,
             algorithm: JwtAlgorithm::Hs256,
-            leeway_secs: 0,
-            max_token_bytes: 16 * 1024,
+            max_token_bytes: Self::DEFAULT_MAX_TOKEN_BYTES,
         })
     }
     /// Selects the sole accepted algorithm with its corresponding minimum key size.
@@ -203,25 +197,12 @@ impl JwtPolicy {
         self.algorithm = algorithm;
         self
     }
-    /// Sets maximum accepted clock skew.
-    ///
-    /// # Errors
-    /// Returns `InvalidPolicy` for unrepresentable skew.
-    pub fn with_leeway(mut self, seconds: u64) -> Result<Self> {
-        i64::try_from(seconds).map_err(|_| AuthError::InvalidPolicy)?;
-        self.leeway_secs = seconds;
-        Ok(self)
-    }
-    /// Sets a parser/issuance budget checked before header parsing.
-    ///
-    /// # Errors
-    /// Returns `InvalidPolicy` for a zero budget.
-    pub fn with_max_token_bytes(mut self, bytes: usize) -> Result<Self> {
-        if bytes == 0 {
-            return Err(AuthError::InvalidPolicy);
-        }
+    /// Sets the size budget: a signer refuses to issue a longer token, and a verifier refuses
+    /// one before parsing its header.
+    #[must_use]
+    pub const fn with_max_token_bytes(mut self, bytes: TokenBytes) -> Self {
         self.max_token_bytes = bytes;
-        Ok(self)
+        self
     }
     /// Returns the issuer.
     #[must_use]
@@ -233,26 +214,29 @@ impl JwtPolicy {
     pub fn audience(&self) -> &str {
         &self.audience
     }
-    /// Returns access lifetime in seconds.
+    /// Returns the algorithm.
     #[must_use]
-    pub const fn access_ttl_secs(&self) -> u64 {
-        self.access_ttl_secs
+    pub const fn algorithm(&self) -> JwtAlgorithm {
+        self.algorithm
     }
-    /// Returns refresh lifetime in seconds.
+    /// Returns the size budget.
     #[must_use]
-    pub const fn refresh_ttl_secs(&self) -> u64 {
-        self.refresh_ttl_secs
-    }
-    /// Returns skew in seconds.
-    #[must_use]
-    pub const fn leeway_secs(&self) -> u64 {
-        self.leeway_secs
-    }
-    /// Returns parser budget in bytes.
-    #[must_use]
-    pub const fn max_token_bytes(&self) -> usize {
+    pub const fn max_token_bytes(&self) -> TokenBytes {
         self.max_token_bytes
     }
+    const fn exceeds_budget(&self, token: &str) -> bool {
+        token.len() > self.max_token_bytes.get() as usize
+    }
+}
+
+/// The lifetimes of one issued pair, chosen per issuance (a product reads them from its live
+/// configuration). Named fields keep the two same-typed values from being swapped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TokenLifetimes {
+    /// The access token's lifetime.
+    pub access: TokenLifetime,
+    /// The refresh token's lifetime, which is also the session expiry the store records.
+    pub refresh: TokenLifetime,
 }
 
 /// Candidate credentials; commit their refresh identity before releasing token strings.
@@ -282,55 +266,58 @@ impl fmt::Debug for AuthTokenPair {
 #[derive(Clone)]
 pub struct JwtSigner {
     key: JwtKey,
-    policy: JwtPolicy,
+    domain: JwtDomain,
     clock: Arc<dyn TimeSource>,
     ids: Arc<dyn IdSource>,
 }
 impl fmt::Debug for JwtSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JwtSigner")
-            .field("policy", &self.policy)
+            .field("domain", &self.domain)
             .finish_non_exhaustive()
     }
 }
 impl JwtSigner {
-    /// Creates an issuer with its policy, the process's time source (the one its
-    /// `aster_forge_db::clock::Clock` wraps, #443) and an ID source ([`RandomIdSource`](crate::RandomIdSource) in
-    /// production).
+    /// Creates an issuer with its domain, the process's time source (the one its
+    /// `aster_forge_db::clock::Clock` wraps, #443) and an ID source
+    /// ([`RandomIdSource`](crate::RandomIdSource) in production).
     #[must_use]
     pub fn new(
         key: JwtKey,
-        policy: JwtPolicy,
+        domain: JwtDomain,
         clock: Arc<dyn TimeSource>,
         ids: Arc<dyn IdSource>,
     ) -> Self {
         Self {
             key,
-            policy,
+            domain,
             clock,
             ids,
         }
     }
-    /// Issues a pair bound to one subject, session, generation, and restriction.
+    /// Issues a pair bound to one subject, session, generation, and restriction, living
+    /// `lifetimes`.
     ///
     /// # Errors
-    /// Returns a mechanism error for invalid key size, clock, expiry overflow, ID generation,
-    /// encoding, or token size. Issuing alone does not create a persisted session.
+    /// Returns a mechanism error for invalid key size, a clock before the Unix epoch, ID
+    /// generation, encoding, or token size. The lifetimes cannot fail it: a [`TokenLifetime`]
+    /// is at most a year, and the clock reads seconds far below `i64::MAX` minus that. Issuing
+    /// alone does not create a persisted session.
     pub fn issue(
         &self,
         subject: AccountPublicId,
         session: SessionId,
         version: SessionVersion,
         restriction: Restriction,
+        lifetimes: TokenLifetimes,
     ) -> Result<AuthTokenPair> {
-        self.key.check(self.policy.algorithm)?;
+        self.key.check(self.domain.algorithm)?;
         let now = unix_seconds(&*self.clock)?;
-        let expiry = |ttl| {
-            now.checked_add(i64::try_from(ttl).map_err(|_| AuthError::InvalidPolicy)?)
-                .ok_or(AuthError::InvalidPolicy)
-        };
-        let access_expires_at = expiry(self.policy.access_ttl_secs)?;
-        let refresh_expires_at = expiry(self.policy.refresh_ttl_secs)?;
+        // `now` is a `chrono` time, at most about 8.2e12 seconds, so adding a `u32` never
+        // saturates; saturating keeps the arithmetic total without an unreachable error.
+        let expiry = |lifetime: TokenLifetime| now.saturating_add(i64::from(lifetime.as_secs()));
+        let access_expires_at = expiry(lifetimes.access);
+        let refresh_expires_at = expiry(lifetimes.refresh);
         let refresh_jti = self.ids.next_id()?;
         let mut claims = TokenClaims {
             sub: subject,
@@ -342,16 +329,15 @@ impl JwtSigner {
             iat: now,
             exp: access_expires_at,
             nbf: None,
-            iss: self.policy.issuer.clone(),
-            aud: self.policy.audience.clone(),
+            iss: self.domain.issuer.clone(),
+            aud: self.domain.audience.clone(),
         };
-        let access_token = encode_token(&claims, &self.key, self.policy.algorithm)?;
+        let access_token = encode_token(&claims, &self.key, self.domain.algorithm)?;
         claims.token_type = AuthTokenType::Refresh;
         claims.jti = Some(refresh_jti.clone());
         claims.exp = refresh_expires_at;
-        let refresh_token = encode_token(&claims, &self.key, self.policy.algorithm)?;
-        if access_token.len() > self.policy.max_token_bytes
-            || refresh_token.len() > self.policy.max_token_bytes
+        let refresh_token = encode_token(&claims, &self.key, self.domain.algorithm)?;
+        if self.domain.exceeds_budget(&access_token) || self.domain.exceeds_budget(&refresh_token)
         {
             return Err(AuthError::TokenTooLarge);
         }
@@ -369,25 +355,37 @@ impl JwtSigner {
 #[derive(Clone)]
 pub struct JwtVerifier {
     key: JwtKey,
-    policy: JwtPolicy,
+    domain: JwtDomain,
+    leeway: JwtLeeway,
     clock: Arc<dyn TimeSource>,
 }
 impl fmt::Debug for JwtVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JwtVerifier")
-            .field("policy", &self.policy)
+            .field("domain", &self.domain)
+            .field("leeway", &self.leeway)
             .finish_non_exhaustive()
     }
 }
 impl JwtVerifier {
-    pub(crate) const fn leeway_secs(&self) -> u64 {
-        self.policy.leeway_secs
+    pub(crate) const fn leeway(&self) -> JwtLeeway {
+        self.leeway
     }
-    /// Creates a verifier reading the process's time source (the one its
-    /// `aster_forge_db::clock::Clock` wraps, #443).
+    /// Creates a verifier of `domain`'s tokens that accepts `leeway` of clock skew, reading the
+    /// process's time source (the one its `aster_forge_db::clock::Clock` wraps, #443).
     #[must_use]
-    pub fn new(key: JwtKey, policy: JwtPolicy, clock: Arc<dyn TimeSource>) -> Self {
-        Self { key, policy, clock }
+    pub fn new(
+        key: JwtKey,
+        domain: JwtDomain,
+        leeway: JwtLeeway,
+        clock: Arc<dyn TimeSource>,
+    ) -> Self {
+        Self {
+            key,
+            domain,
+            leeway,
+            clock,
+        }
     }
     /// Verifies signature, namespace, purpose, identifiers, and time boundaries.
     ///
@@ -395,16 +393,16 @@ impl JwtVerifier {
     /// Returns a classified error without token/key material. Products additionally check live
     /// account/version state and live `sid` state when promising immediate session revocation.
     pub fn verify(&self, token: &str, expected: AuthTokenType) -> Result<VerifiedToken> {
-        self.key.check(self.policy.algorithm)?;
-        if token.len() > self.policy.max_token_bytes {
+        self.key.check(self.domain.algorithm)?;
+        if self.domain.exceeds_budget(token) {
             return Err(AuthError::TokenTooLarge);
         }
-        let payload = verify_compact(token, &self.key, self.policy.algorithm)?;
+        let payload = verify_compact(token, &self.key, self.domain.algorithm)?;
         let claims: TokenClaims = from_json_object(&payload)?;
-        if claims.iss != self.policy.issuer {
+        if claims.iss != self.domain.issuer {
             return Err(AuthError::IssuerMismatch);
         }
-        if claims.aud != self.policy.audience {
+        if claims.aud != self.domain.audience {
             return Err(AuthError::AudienceMismatch);
         }
         if claims.token_type != expected {
@@ -422,8 +420,7 @@ impl JwtVerifier {
             return Err(AuthError::InvalidToken);
         }
         let now = unix_seconds(&*self.clock)?;
-        let leeway =
-            i64::try_from(self.policy.leeway_secs).map_err(|_| AuthError::InvalidPolicy)?;
+        let leeway = self.leeway.as_secs();
         // Widen arithmetic: expiry near i64::MAX cannot wrap when combined with clock skew.
         let latest = i128::from(now) + i128::from(leeway);
         if i128::from(claims.iat) > latest || claims.nbf.is_some_and(|nbf| i128::from(nbf) > latest)

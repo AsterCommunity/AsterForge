@@ -173,7 +173,7 @@ async fn an_unusable_stored_hash_takes_exactly_one_permit() {
 #[tokio::test]
 async fn legacy_parameter_hashes_cost_their_own_parameters_an_accepted_residual_risk() {
     let verifier = CredentialVerifier::new(
-        PasswordHashRuntime::with_policy(1, policy(16)).unwrap(),
+        PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(16)),
         LoginBackoff::disabled(),
         UsernamePolicy::ASCII_4_TO_16,
     )
@@ -209,11 +209,17 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
         aster_forge_cache::CacheMetrics::disabled(),
     ));
     let verifier = CredentialVerifier::new(
-        PasswordHashRuntime::with_policy(2, policy(8)).unwrap(),
+        PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<2>(), policy(8)),
         LoginBackoff::new(
             cache,
             "test:login",
-            LoginBackoffPolicy::new(3, 900, 2, 60).unwrap(),
+            LoginBackoffPolicy::new(
+crate::BackoffThreshold::new::<3>(),
+crate::BackoffSeconds::secs::<900>(),
+crate::BackoffSeconds::secs::<2>(),
+crate::BackoffSeconds::secs::<60>(),
+)
+.unwrap(),
             Arc::new(clock.clone()),
         ),
         UsernamePolicy::ASCII_4_TO_16,
@@ -294,18 +300,24 @@ async fn an_unparsable_identifier_touches_no_bucket() {
     });
     let mut fixture = fixture(1, 1).await;
     fixture.verifier = CredentialVerifier::new(
-        PasswordHashRuntime::with_policy(1, policy(8)).unwrap(),
+        PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8)),
         LoginBackoff::new(
             cache,
             "test:login",
-            LoginBackoffPolicy::new(1, 900, 2, 60).unwrap(),
+            LoginBackoffPolicy::new(
+crate::BackoffThreshold::new::<1>(),
+crate::BackoffSeconds::secs::<900>(),
+crate::BackoffSeconds::secs::<2>(),
+crate::BackoffSeconds::secs::<60>(),
+)
+.unwrap(),
             Arc::new(fixed(NOW)),
         ),
         UsernamePolicy::ASCII_4_TO_16,
     )
     .await
     .unwrap();
-    let long = "a".repeat(DEFAULT_MAX_IDENTIFIER_BYTES + 1);
+    let long = "a".repeat(DEFAULT_MAX_IDENTIFIER_BYTES.get() as usize + 1);
     let taken = fixture.verifier.hasher.permits_taken_for_tests();
     for (identifier, reason) in [
         ("bad!name", CredentialRejectionReason::MalformedIdentifier),

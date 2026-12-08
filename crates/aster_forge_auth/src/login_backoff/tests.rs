@@ -1,16 +1,51 @@
 use aster_forge_validation::login::LoginIdentifier;
 
 use super::*;
+use crate::{AuthSetting, BackoffSecondsBounds, BackoffThresholdBounds, BoundedSetting, SettingError};
 
 fn ip(value: &str) -> IpAddr {
     value.parse().unwrap()
+}
+
+/// The largest window or delay.
+const MAX: u32 = <BackoffSecondsBounds as BoundedSetting>::MAX;
+/// The largest threshold.
+const MAX_THRESHOLD: u32 = <BackoffThresholdBounds as BoundedSetting>::MAX;
+
+/// Why a policy of these raw values is refused: a value outside its type's range, or the
+/// policy's own cross-field check.
+#[derive(Debug, PartialEq, Eq)]
+enum Refusal {
+    Setting(AuthSetting),
+    Policy,
+}
+
+/// A policy of raw values, as a product's configuration loader builds one.
+fn policy(
+    threshold: u32,
+    window: u32,
+    initial: u32,
+    cap: u32,
+) -> std::result::Result<LoginBackoffPolicy, Refusal> {
+    let setting = |error: SettingError| Refusal::Setting(error.setting());
+    let seconds = |value: u32| BackoffSeconds::try_from(value).map_err(setting);
+    LoginBackoffPolicy::new(
+        BackoffThreshold::try_from(threshold).map_err(setting)?,
+        seconds(window)?,
+        seconds(initial)?,
+        seconds(cap)?,
+    )
+    .map_err(|error| {
+        assert_eq!(error, AuthError::InvalidPolicy);
+        Refusal::Policy
+    })
 }
 
 #[test]
 fn default_schedule_is_two_to_sixty_seconds_from_the_third_failure() {
     let policy = LoginBackoffPolicy::default();
     assert_eq!(
-        (policy.threshold(), policy.window_seconds()),
+        (policy.threshold().get(), policy.window().as_secs()),
         (3, 15 * 60),
         "3 failures within 15 minutes"
     );
@@ -47,15 +82,19 @@ fn default_schedule_is_two_to_sixty_seconds_from_the_third_failure() {
 /// count.
 #[test]
 fn delay_schedule_properties_hold_for_every_policy_shape() {
-    for threshold in 1..=MAX_LOGIN_BACKOFF_THRESHOLD {
-        for initial in [1_u64, 2, 3, 7, 60, 3_600] {
+    for threshold in 1..=MAX_THRESHOLD {
+        for initial in [1_u32, 2, 3, 7, 60, 3_600] {
             for doublings in 0..=MAX_LOGIN_BACKOFF_DOUBLINGS {
-                let on_power = initial << doublings;
-                for max in [on_power, on_power.saturating_sub(1).max(initial)] {
-                    if max > MAX_LOGIN_BACKOFF_SECONDS {
+                let on_power = u64::from(initial) << doublings;
+                for max in [on_power, on_power.saturating_sub(1).max(u64::from(initial))] {
+                    let Ok(max) = u32::try_from(max) else {
+                        continue;
+                    };
+                    if max > MAX {
                         continue;
                     }
-                    let policy = LoginBackoffPolicy::new(threshold, 900, initial, max).unwrap();
+                    let policy = policy(threshold, 900, initial, max).unwrap();
+                    let (initial, max) = (u64::from(initial), u64::from(max));
                     let context = format!("{threshold} {initial} {max}");
                     assert_eq!(policy.delay_for(threshold - 1), None, "{context}");
                     assert_eq!(policy.delay_for(threshold), Some(initial), "{context}");
@@ -82,70 +121,65 @@ fn delay_schedule_properties_hold_for_every_policy_shape() {
 
 #[test]
 fn delay_never_wraps_for_large_initial_delays() {
-    let policy = LoginBackoffPolicy::new(
-        1,
-        MAX_LOGIN_BACKOFF_SECONDS,
-        MAX_LOGIN_BACKOFF_SECONDS / 2 + 1,
-        MAX_LOGIN_BACKOFF_SECONDS,
-    )
-    .unwrap();
-    assert_eq!(policy.delay_for(1), Some(MAX_LOGIN_BACKOFF_SECONDS / 2 + 1));
-    assert_eq!(policy.delay_for(2), Some(MAX_LOGIN_BACKOFF_SECONDS));
-    assert_eq!(policy.delay_for(200), Some(MAX_LOGIN_BACKOFF_SECONDS));
-    assert_eq!(policy.delay_for(u32::MAX), Some(MAX_LOGIN_BACKOFF_SECONDS));
-    assert_eq!(policy.saturating_count(), 2);
-    let flat = LoginBackoffPolicy::new(1, 60, 5, 5).unwrap();
+    let large = policy(1, MAX, MAX / 2 + 1, MAX).unwrap();
+    let max = u64::from(MAX);
+    assert_eq!(large.delay_for(1), Some(max / 2 + 1));
+    assert_eq!(large.delay_for(2), Some(max));
+    assert_eq!(large.delay_for(200), Some(max));
+    assert_eq!(large.delay_for(u32::MAX), Some(max));
+    assert_eq!(large.saturating_count(), 2);
+    let flat = policy(1, 60, 5, 5).unwrap();
     assert_eq!(flat.saturating_count(), 1);
 }
 
 #[test]
 fn policy_validation_rejects_and_accepts_every_edge() {
-    let max = MAX_LOGIN_BACKOFF_SECONDS;
-    for (threshold, window, initial, cap) in [
-        (0, 900, 2, 60),
-        (MAX_LOGIN_BACKOFF_THRESHOLD + 1, 900, 2, 60),
-        (u32::MAX, 900, 2, 60),
-        (3, 0, 2, 60),
-        (3, max + 1, 2, 60),
-        (3, u64::MAX, 2, 60),
-        (3, 900, 0, 60),
-        (3, 900, 0, 0),
-        (3, 900, 10, 9),
-        (3, 900, 2, max + 1),
-        (3, 900, 2, u64::MAX),
-        (1, 900, u64::MAX, u64::MAX),
-        (3, 900, 1, (1 << MAX_LOGIN_BACKOFF_DOUBLINGS) + 1),
-        (1, max, 1, max),
+    use AuthSetting::{BackoffSeconds as Seconds, BackoffThreshold as Threshold};
+    let max = MAX;
+    for (threshold, window, initial, cap, refusal) in [
+        (0, 900, 2, 60, Refusal::Setting(Threshold)),
+        (MAX_THRESHOLD + 1, 900, 2, 60, Refusal::Setting(Threshold)),
+        (u32::MAX, 900, 2, 60, Refusal::Setting(Threshold)),
+        (3, 0, 2, 60, Refusal::Setting(Seconds)),
+        (3, max + 1, 2, 60, Refusal::Setting(Seconds)),
+        (3, u32::MAX, 2, 60, Refusal::Setting(Seconds)),
+        (3, 900, 0, 60, Refusal::Setting(Seconds)),
+        (3, 900, 0, 0, Refusal::Setting(Seconds)),
+        (3, 900, 2, max + 1, Refusal::Setting(Seconds)),
+        (3, 900, 2, u32::MAX, Refusal::Setting(Seconds)),
+        (3, 900, 10, 9, Refusal::Policy),
+        (3, 900, 1, (1 << MAX_LOGIN_BACKOFF_DOUBLINGS) + 1, Refusal::Policy),
+        (1, max, 1, max, Refusal::Policy),
     ] {
         assert_eq!(
-            LoginBackoffPolicy::new(threshold, window, initial, cap),
-            Err(AuthError::InvalidPolicy),
+            policy(threshold, window, initial, cap),
+            Err(refusal),
             "{threshold} {window} {initial} {cap}"
         );
     }
     for (threshold, window, initial, cap) in [
         (1, 1, 1, 1),
-        (MAX_LOGIN_BACKOFF_THRESHOLD, 900, 2, 60),
+        (MAX_THRESHOLD, 900, 2, 60),
         (3, max, 2, 60),
         (3, 900, max, max),
         (3, 1, max, max),
         (3, 900, 1, 1 << MAX_LOGIN_BACKOFF_DOUBLINGS),
         (3, 900, 60, 60),
     ] {
-        let policy = LoginBackoffPolicy::new(threshold, window, initial, cap)
+        let policy = policy(threshold, window, initial, cap)
             .unwrap_or_else(|_| panic!("{threshold} {window} {initial} {cap}"));
         assert_eq!(
             (
-                policy.threshold(),
-                policy.window_seconds(),
-                policy.initial_delay_seconds(),
-                policy.max_delay_seconds()
+                policy.threshold().get(),
+                policy.window().as_secs(),
+                policy.initial_delay().as_secs(),
+                policy.max_delay().as_secs()
             ),
             (threshold, window, initial, cap)
         );
     }
     let defaults = LoginBackoffPolicy::default();
-    assert_eq!(LoginBackoffPolicy::new(3, 900, 2, 60), Ok(defaults));
+    assert_eq!(policy(3, 900, 2, 60), Ok(defaults));
 }
 
 #[test]

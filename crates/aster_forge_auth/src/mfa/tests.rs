@@ -5,7 +5,7 @@
 use super::recovery::{RecoveryCodeHash, RecoveryCodes, normalize};
 use super::totp::{TotpSecret, matching_step, parse_code, parse_code_chars, provisioning_uri};
 use super::{
-    MAX_RECOVERY_CODES, MAX_TOTP_LABEL_BYTES, MAX_TOTP_SECRET_BYTES, RECOVERY_CODE_CHARS,
+    MAX_TOTP_LABEL_BYTES, MAX_TOTP_SECRET_BYTES, RECOVERY_CODE_CHARS,
     TOTP_STEP_SECONDS,
 };
 
@@ -264,8 +264,13 @@ fn provisioning_uris_never_reallocate() {
 /// in the same order.
 #[test]
 fn recovery_code_generation_gives_distinct_codes_and_their_hashes() {
-    for count in [1, super::DEFAULT_RECOVERY_CODES, MAX_RECOVERY_CODES] {
+    for count in [
+        super::RecoveryCodeCount::new::<1>(),
+        super::DEFAULT_RECOVERY_CODES,
+        super::RecoveryCodeCount::new::<32>(),
+    ] {
         let (codes, hashes) = RecoveryCodes::generate(count);
+        let count = count.get() as usize;
         let shown = codes.codes();
         assert_eq!(shown.len(), count);
         assert_eq!(hashes.len(), count);

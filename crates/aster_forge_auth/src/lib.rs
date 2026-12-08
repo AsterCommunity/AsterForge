@@ -62,6 +62,7 @@ mod coordinator;
 mod error;
 #[cfg(feature = "jwt")]
 mod ids;
+mod setting;
 #[cfg(feature = "jwt")]
 mod jwt;
 #[cfg(feature = "jwt")]
@@ -75,6 +76,21 @@ pub use account::{AuthTxn, Precedes, stage, with_auth_transaction};
 #[cfg(feature = "jwt")]
 pub use coordinator::RefreshCoordinator;
 pub use error::{AuthError, Result};
+pub use setting::{
+    AuthSetting, Bounded, BoundedSetting, CountSetting, DurationSetting, SettingError,
+    SettingProblem,
+};
+#[cfg(feature = "login-backoff")]
+pub use setting::{BackoffSeconds, BackoffSecondsBounds, BackoffThreshold, BackoffThresholdBounds};
+#[cfg(feature = "credentials")]
+pub use setting::{InputBytes, InputBytesBounds};
+#[cfg(feature = "password")]
+pub use setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};
+#[cfg(feature = "jwt")]
+pub use setting::{
+    JwtLeeway, JwtLeewayBounds, RefreshConcurrency, RefreshConcurrencyBounds, ReuseWindow,
+    ReuseWindowBounds, TokenBytes, TokenBytesBounds, TokenLifetime, TokenLifetimeBounds,
+};
 #[cfg(feature = "jwt")]
 pub use ids::{IdSource, RandomIdSource, RefreshJti, SessionId};
 #[cfg(feature = "jwt")]
@@ -111,8 +127,7 @@ mod login_backoff;
 #[cfg(feature = "login-backoff")]
 pub use login_backoff::{
     LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
-    MAX_LOGIN_BACKOFF_DOUBLINGS, MAX_LOGIN_BACKOFF_SECONDS, MAX_LOGIN_BACKOFF_THRESHOLD,
-    login_backoff_source,
+    MAX_LOGIN_BACKOFF_DOUBLINGS, login_backoff_source,
 };
 
 #[cfg(feature = "password")]

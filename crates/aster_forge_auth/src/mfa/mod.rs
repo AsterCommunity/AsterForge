@@ -67,9 +67,8 @@ mod totp;
 pub use budget::{SecondFactorBudget, SecondFactorBudgetError};
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
-pub use recovery::{
-    DEFAULT_RECOVERY_CODES, MAX_RECOVERY_CODES, RECOVERY_CODE_CHARS, RecoveryCodes,
-};
+pub use crate::setting::{RecoveryCodeCount, RecoveryCodeCountBounds};
+pub use recovery::{DEFAULT_RECOVERY_CODES, RECOVERY_CODE_CHARS, RecoveryCodes};
 pub use store::{
     MAX_TOTP_LABEL_BYTES, MFA_DOMAIN, MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys,
     MfaStatus, MfaStore, MfaStoreError, SecondFactorOutcome, TOTP_ENROLLMENT_TTL, TotpEnrollment,
