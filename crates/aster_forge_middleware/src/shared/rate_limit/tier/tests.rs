@@ -31,6 +31,7 @@ pub(crate) fn memory_limiter() -> GcraLimiter {
     futures::executor::block_on(GcraLimiter::new(
         cache,
         RedisEvictionPolicy::RequireNoEviction,
+        std::sync::Arc::new(aster_forge_utils::time::SystemClock),
     ))
     .unwrap()
 }
@@ -164,10 +165,13 @@ fn manual_clock() -> ManualClock {
 
 async fn shared_limiter(store: &Arc<SharedStore>, clock: &ManualClock) -> GcraLimiter {
     let cache: Arc<dyn CacheBackend> = store.clone();
-    GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
-        .await
-        .unwrap()
-        .with_clock(Arc::new(clock.clone()))
+    GcraLimiter::new(
+        cache,
+        RedisEvictionPolicy::RequireNoEviction,
+        Arc::new(clock.clone()),
+    )
+    .await
+    .unwrap()
 }
 
 #[derive(Default)]
@@ -268,9 +272,13 @@ async fn a_startup_fallback_to_memory_selects_the_in_process_limiter() {
     )
     .await
     .unwrap();
-    let gcra = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
-        .await
-        .unwrap();
+    let gcra = GcraLimiter::new(
+        cache,
+        RedisEvictionPolicy::RequireNoEviction,
+        std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await
+    .unwrap();
     let logs = CapturedLogs::new();
     let limiter: TierLimiter<IpAddr, DefaultClock> =
         logs.capture(|| TierLimiter::new(&gcra, tier(limit(60, 1)), DefaultClock::default()));

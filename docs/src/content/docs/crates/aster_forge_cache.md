@@ -178,7 +178,8 @@ struct RateLimitConfig {
 }
 
 // 启动时构造一次：在 Redis 上检查版本与淘汰设置，失败就拒绝启动。
-let limiter = GcraLimiter::new(cache.clone(), config.rate_limit.redis_eviction).await?;
+// time_source：进程唯一的 Arc<dyn TimeSource>（#443），memory backend 和 Redis 回落的本地 bucket 读它。
+let limiter = GcraLimiter::new(cache.clone(), config.rate_limit.redis_eviction, time_source.clone()).await?;
 
 match limiter.acquire(&key, config.rate_limit.second_factor, GcraFallback::Local).await {
     Ok(outcome) => match outcome.decision() {
@@ -200,7 +201,7 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 ```
 
 - **配置类型**：`GcraLimitConfig { seconds_per_request, burst_size }` 与中间件的进程内限流（`rate_limit_quota`、`NormalizedStringRateLimiter`、IP 限流）共用，同一个档位在两处含义相同（中间件有一个并排测试，governor 与 GCRA 对同一组时间点给出相同结果）。它构造即有效：`GcraLimitConfig::new` 与反序列化都拒绝 `burst_size × seconds_per_request` 超过 `MAX_GCRA_SPAN`（100 年）的值，未知字段也拒绝。需要亚秒周期时在代码里用 `GcraLimit::new`，`GcraLimit::from(config)` 两者互通。
-- **启动检查（fail-fast）**：`GcraLimiter::new(cache, redis_eviction)` 调一次 backend 的 `check_gcra_support`。memory backend 没有可检查的；不能原子判定的 backend（如 noop）返回 `GcraStartupError::Unsupported`。Redis 上：
+- **启动检查（fail-fast）**：`GcraLimiter::new(cache, redis_eviction, time_source.clone())` 调一次 backend 的 `check_gcra_support`。memory backend 没有可检查的；不能原子判定的 backend（如 noop）返回 `GcraStartupError::Unsupported`。Redis 上：
   - `INFO server`：低于 Redis 5.0 返回 `RedisVersionUnsupported`（错误信息写明版本要求），读不到版本返回 `RedisVersionUnknown`。脚本先读 `TIME` 再写入，需要 effects replication，所以要求 5.0。
   - `INFO memory`（不用 `CONFIG GET`，托管 Redis 常禁用 `CONFIG`）：按 `redis_eviction` 处理，见下文。
   - Redis 拒绝某条 `INFO`（比如 ACL 返回 `NOPERM`）时返回 `RedisCheckRefused { command, error }`；不可达或瞬时状态时返回 `RedisUnavailable { command, error }`；在操作超时内没有回答时返回 `RedisTimedOut { command, timeout_ms }`。`error` 是 `RedisDriverError` source，按 `RedisDriverError::is_unavailable()` 区分，不看错误文本，`Display` 也不带 Redis 的回复。三者都拒绝启动。
@@ -210,7 +211,7 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
   - 保护凭据的限流应保持默认，必要时给它一个独立的、不淘汰的 Redis。缓存本身不受这个设置影响：会淘汰的 Redis 照样可以做通用缓存。
 - **构造即保证**：`CacheBackend::gcra_acquire` 要一个 `&GcraReady` 证明，它只能由 `GcraLimiter::new` 在检查通过后构造，且不是 `Clone`/`Copy`，包装器只能转发、不能留存。所以产品没法绕过启动检查直接调 backend。`check_gcra_support` 和 `gcra_acquire` 都没有默认实现，包装器必须转发两者，否则装饰器会悄悄跳过内层 backend 的检查。
 - **范围**：`GcraLimiter::scope()` 和 `GcraLimiter::backend_name()` 转发它所在 cache 的 `scope()` 和 `backend_name()`；中间件的限流档位据此在进程内（governor）和全部署（本 GCRA）之间选择，产品只需建一个 `GcraLimiter`。
-- **时钟**：`GcraLimiter` 默认读系统时钟（`aster_forge_utils::time::SystemClock`），`with_clock(Arc<dyn aster_forge_utils::time::TimeSource>)` 注入测试时钟（如 utils `test-support` 的 `ManualClock`）；它只用于 memory backend 和 Redis 的本地 fallback，Redis 本身总用服务端 `TIME`。
+- **时钟**：`GcraLimiter::new` 的第三个参数是进程唯一的 `Arc<dyn aster_forge_utils::time::TimeSource>`，与 `aster_forge_db::clock::Clock::new` 用的是同一个（生产 `SystemClock`，测试 utils `test-support` 的 `ManualClock`；#443 起没有默认系统时钟，也没有 `with_clock`）；它只用于 memory backend 和 Redis 的本地 fallback，Redis 本身总用服务端 `TIME`。
 
 - **保证**：桶允许一次突发 `B`（`limit.burst()`），之后每个周期 `T`（`limit.period()`）再放行一次。**任意**长度为 `t` 的区间内至多放行 `B + t/T` 次，不存在窗口边界上的例外（固定窗口计数器在边界附近会放行两倍）。
 - **独立的命名空间（结构保证）**：GCRA 桶不是字节 API 的 key。任何 `get_bytes`、`set_bytes`、`delete`、`take_bytes`、`invalidate_prefix` 调用都读不到、写不了、也重置不了桶，两种 backend 都一样。

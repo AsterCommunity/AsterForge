@@ -64,7 +64,7 @@ async fn fixture(threshold: u32, concurrency: usize) -> Fixture {
         3_600,
         aster_forge_cache::CacheMetrics::disabled(),
     ));
-    let backoff = LoginBackoff::with_clock(
+    let backoff = LoginBackoff::new(
         cache,
         "test:login",
         LoginBackoffPolicy::new(threshold, 900, 2, 60).unwrap(),

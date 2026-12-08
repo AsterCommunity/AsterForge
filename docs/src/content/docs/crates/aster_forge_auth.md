@@ -21,6 +21,8 @@ title: "aster_forge_auth"
 ```toml
 [dependencies]
 aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge" }
+# 最小接入示例里的时间来源（`TimeSource`、`SystemClock`）来自 utils。
+aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
 `jwt` 是默认 feature，提供 JWT、会话和 refresh 轮换，使用 `aster_forge_crypto` 的 HMAC（`hmac` feature）。原来显式启用 `aws-lc-rs` 或 `rust-crypto` 的消费者改用 `jwt`。
@@ -58,14 +60,17 @@ JWT 使用三段式 compact JWS。验签在解码前检查长度上限，要求�
 ## 最小接入
 
 ```rust
+use std::sync::Arc;
 use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-    AccountPublicId, Restriction, SessionId, SessionVersion};
+    AccountPublicId, RandomIdSource, Restriction, SessionId, SessionVersion};
+use aster_forge_utils::time::TimeSource;
 
-fn example(signing_key_bytes: &[u8]) -> aster_forge_auth::Result<()> {
+// time_source：进程唯一的时间来源，启动时建一次（#443）。
+fn example(signing_key_bytes: &[u8], time_source: Arc<dyn TimeSource>) -> aster_forge_auth::Result<()> {
     let key = JwtKey::hmac(signing_key_bytes)?;
     let policy = JwtPolicy::new("aster-drive", "aster-drive-web", 900, 604_800)?;
-    let signer = JwtSigner::with_system_clock(key.clone(), policy.clone());
-    let verifier = JwtVerifier::with_system_clock(key, policy);
+    let signer = JwtSigner::new(key.clone(), policy.clone(), time_source.clone(), Arc::new(RandomIdSource));
+    let verifier = JwtVerifier::new(key, policy, time_source);
     // 账号的公开 id，从产品自己的列读出；绝不是内部 id。
     let account = AccountPublicId::generate();
     let pair = signer.issue(account, SessionId::new("session-1")?,
@@ -83,7 +88,7 @@ fn example(signing_key_bytes: &[u8]) -> aster_forge_auth::Result<()> {
 cargo run -p aster_forge_auth --example session_flow
 ```
 
-JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；refresh 还必需非空 JTI，access 不允许携带 JTI。`nbf` 可选。验证要求明确的预期 token 用途，算法、issuer 和 audience 不可由客户端 header 选择；不提供禁用 namespace/session 校验的兼容开关。默认最大 token 16 KiB，在解析 header 前检查。时间和 ID 来源可注入，时间转换/溢出和标识符约束均显式检查。时间来源是 Forge 唯一的墙钟 `Arc<dyn aster_forge_utils::time::TimeSource>`（`with_system_clock` 传 `SystemClock`，测试传 utils `test-support` 的 `ManualClock`），在 auth 边界向下取整为整秒；时钟早于 Unix epoch 时签发和验证返回 `InvalidPolicy`。
+JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；refresh 还必需非空 JTI，access 不允许携带 JTI。`nbf` 可选。验证要求明确的预期 token 用途，算法、issuer 和 audience 不可由客户端 header 选择；不提供禁用 namespace/session 校验的兼容开关。默认最大 token 16 KiB，在解析 header 前检查。时间和 ID 来源可注入，时间转换/溢出和标识符约束均显式检查。时间来源是进程唯一的 `Arc<dyn aster_forge_utils::time::TimeSource>`，`JwtSigner::new` / `JwtVerifier::new` 必须传入，与 `aster_forge_db::clock::Clock::new` 用的是同一个（生产 `SystemClock`，测试 utils `test-support` 的 `ManualClock`；#443 起没有自带 `SystemClock` 的 `with_system_clock`），在 auth 边界向下取整为整秒；时钟早于 Unix epoch 时签发和验证返回 `InvalidPolicy`。
 
 `sub` 只能是 `AccountPublicId`（#227）：签发只接受它，验证后的 `TokenClaims::sub` 也是它。它的文本形式只有一种，即小写、带连字符的规范 UUID v4（RFC 9562 变体）；`sub` 是整数 id、大写/无连字符/带花括号/URN 形式的 UUID、或别的版本的 UUID 时，token 一律返回 `InvalidToken`。升级前签发的 token（`sub` 是整数 id）因此全部失效，用户重新登录，没有兼容路径。
 
@@ -124,7 +129,8 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 use aster_forge_auth::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy};
 
 // 启动时构建一次，clone 后共享；rate limiting 关闭时用 LoginBackoff::disabled()。
-let backoff = LoginBackoff::new(cache, "auth:login-failure", LoginBackoffPolicy::default());
+// time_source：进程唯一的 Arc<dyn TimeSource>，与 aster_forge_db::clock::Clock::new 用的是同一个（#443）。
+let backoff = LoginBackoff::new(cache, "auth:login-failure", LoginBackoffPolicy::default(), time_source.clone());
 
 // 请求里：来源必须与 IP 限流器同一套可信代理解析。
 let source = aster_forge_middleware::actix::client_ip::real_ip_from_headers(
@@ -146,7 +152,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
   - `LoginIdentifier` 用规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶。
   - `ExactIdentifier`（#379）用命名空间（`ReverseDns`，例如 `com.astercosm.drive.webdav`）+ 原样的值：不去空白、不转大小写、不做 Unicode 规范化，`My.Dav` 与 `my.dav` 是两个桶。摘要输入是 `exact`、命名空间、值、来源四行；`LoginIdentifier` 的输入只有规范形式和来源两行（用户名和邮箱都不含控制字符），所以同一个值在两个命名空间里、或者和某个用户名相同，都不会共用桶。`LoginIdentifier` 的摘要输入与之前的版本相同，升级不会清空正在进行的退避。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
 - 默认策略：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。`LoginBackoffPolicy::new(threshold, window, initial, max)` 可调，非法组合返回 `AuthError::InvalidPolicy`；窗口和最大延迟不超过 `MAX_LOGIN_BACKOFF_SECONDS`（30 天），保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
-- **计数窗口**：失败按注入的 `Arc<dyn aster_forge_utils::time::TimeSource>`（`LoginBackoff::with_clock`，整秒）的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
+- **计数窗口**：失败按注入的 `Arc<dyn aster_forge_utils::time::TimeSource>`（`LoginBackoff::new` 的最后一个参数，整秒；#443 起没有自带系统时钟的构造函数）的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
 - `check` 报告退避时产品不得再记录这次尝试：被拦截的尝试不计数，也不延长退避。恰好到截止时间的尝试放行；`retry_after_seconds` 至少为 1，且不超过策略最大延迟（即使截止时间由时钟偏快的实例写入）。
 - 什么算失败由产品决定：未知标识符必须与密码错误同样记录，否则退避会暴露账号是否存在；密码正确就 `record_success`，即使随后账号策略拒绝登录，账号主人也不会被推入退避。用户名与邮箱是不同的桶，原语不合并标识符（合并会泄露邮箱与用户名的对应关系）。
 - `record_success` 只清除这个标识符 + 来源的桶，同一标识符的其他来源保持不变：它们不会延迟账号主人所在的来源，而清除它们等于在主人每次登录时给攻击者重置预算。
@@ -293,7 +299,7 @@ use aster_forge_auth::with_auth_transaction;
 let forge = ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations());
 let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
 let store = MfaStore::connect_with(&ready, MfaSecretKeys::new(master_key))?;
-let limiter = GcraLimiter::new(cache, config.rate_limit.redis_eviction).await?;
+let limiter = GcraLimiter::new(cache, config.rate_limit.redis_eviction, time_source.clone()).await?;
 let login_budget = SecondFactorBudget::new(
     limiter,
     config.rate_limit.second_factor, // GcraLimitConfig，例如 { seconds_per_request = 180, burst_size = 5 }

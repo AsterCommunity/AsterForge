@@ -14,13 +14,18 @@ login backoff, or credential verification can disable default features. If you p
 selected `aws-lc-rs` or `rust-crypto` explicitly, switch the dependency to `jwt`.
 
 ```
+use std::sync::Arc;
 use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-AccountPublicId, Restriction, SessionId, SessionVersion};
+AccountPublicId, RandomIdSource, Restriction, SessionId, SessionVersion};
+use aster_forge_utils::time::{SystemClock, TimeSource};
 
+// The process's one time source, built once at startup: the same `Arc` goes to
+// `aster_forge_db::clock::Clock::new` and to every type that reads time.
+let source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
 let policy = JwtPolicy::new("product", "local-web", 900, 604_800)?;
-let signer = JwtSigner::with_system_clock(key.clone(), policy.clone());
-let verifier = JwtVerifier::with_system_clock(key, policy);
+let signer = JwtSigner::new(key.clone(), policy.clone(), source.clone(), Arc::new(RandomIdSource));
+let verifier = JwtVerifier::new(key, policy, source);
 // The account's public id, read from the product's column; never its internal id.
 let account = AccountPublicId::generate();
 let pair = signer.issue(account, SessionId::new("session-1")?,
@@ -39,6 +44,8 @@ This checkout targets `0.1.0-beta.1`. Check crates.io for published availability
 ```toml
 [dependencies]
 aster_forge_auth = "=0.1.0-beta.1"
+# The time source in the example above comes from utils.
+aster_forge_utils = "=0.1.0-beta.1"
 ```
 
 ## Features

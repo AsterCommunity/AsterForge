@@ -1450,6 +1450,49 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One way to validate a configuration: `ValidateConfig` derives `validate()` (breaking,
+  #102)** — `#[derive(aster_forge_config::ValidateConfig)]` now implements
+  `ValidatableConfig::validate` itself: every field's `validate()` in declaration order, then
+  the struct's cross-section rules, the function named by
+  `#[validate_config(cross_section = path::to::rules)]` (`fn(&Self) -> Result<()>`); without the
+  attribute there are none. Nested derived structs recurse. The `ConfigSections` trait and its
+  `validate_sections()` are removed: calling the root's `validate()` alone used to skip every
+  section's rules without a compile error (AsterDrive's CLI overrides `database.url` after
+  loading, then validated the root only). `load_config` calls `config.validate()`; any value
+  that was not loaded (changed after loading, built in memory, injected by a test) is validated
+  the same way. A hand-written `impl ValidatableConfig` next to the derive no longer compiles
+  (E0119). Leaf sections keep their hand-written implementations. Same work as before: the same
+  calls in the same order, no new allocation or clone, at startup and config reload only.
+  - **Migration (products):** move the body of the root's `impl ValidatableConfig` into a
+    function (`fn cross_section(&self) -> aster_forge_config::Result<()>`), name it in
+    `#[validate_config(cross_section = Config::cross_section)]`, and delete the impl (an empty
+    body: delete it and add no attribute). Drop any call of a section's `validate()` from that
+    body, since the derive already ran it. Replace `validate_sections()` and the
+    `validate_sections()` then `validate()` pairs (AsterDrive `prepare_common`, AsterYggdrasil
+    `prepare_common_state`, AsterDrive's CLI after its `database.url` override) with
+    `config.validate()?`.
+- **One time source per process: no constructor builds its own `SystemClock` (breaking,
+  #443)** — the types that read an `aster_forge_utils::time::TimeSource` directly (#426's
+  exemptions) take the process's one source in their one constructor, the same
+  `Arc<dyn TimeSource>` its `aster_forge_db::clock::Clock::new` wraps, so a test's `ManualClock`
+  drives them with everything else. `Clock` still has no accessor for its source: the product
+  builds the source once at startup and hands it to both.
+  - `aster_forge_auth::LoginBackoff::new(cache, namespace, policy, clock)` replaces the
+    system-clock `new(cache, namespace, policy)` and `with_clock(..)`; `disabled()` holds no
+    clock.
+  - `JwtSigner::with_system_clock` and `JwtVerifier::with_system_clock` are removed; use
+    `JwtSigner::new(key, policy, clock, Arc::new(RandomIdSource))` and
+    `JwtVerifier::new(key, policy, clock)`.
+  - `aster_forge_cache::GcraLimiter::new(cache, eviction, clock)` replaces
+    `new(cache, eviction)` plus `with_clock(clock)`.
+  - **Migration (products):** at startup, `let time_source: Arc<dyn TimeSource> =
+    Arc::new(SystemClock);`, then `Clock::new(time_source.clone())`, and pass `time_source.clone()`
+    to `LoginBackoff::new`, `GcraLimiter::new`, `JwtSigner::new` and `JwtVerifier::new`. Tests
+    build the source from their `ManualClock` (`Arc::new(manual.clone())`) the same way.
+  - `ForgeReady`'s default store clock (`SystemClock` until `with_clock(clock)`) is tracked in
+    #445. The OTLP exporter's last-success timestamp keeps reading `SystemClock` directly
+    (exemption 4 of #404, an operator diagnostic).
+
 - **`check_fence_in` returns its lock witness (breaking, #441)** —
   `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in(txn, &fence)` returns
   `Result<aster_forge_db::lock::Locked<'t, RuntimeLeaseFence>, RuntimeLeaseFenceError>` instead of

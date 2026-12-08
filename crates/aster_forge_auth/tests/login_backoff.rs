@@ -36,7 +36,15 @@ async fn disabled_backoff_always_allows() {
     }
     assert_eq!(guard.check(&alice).await, LoginBackoffDecision::Allowed);
     guard.record_success(&alice).await;
-    assert!(LoginBackoff::new(memory_cache(), "ns", LoginBackoffPolicy::default()).is_enabled());
+    assert!(
+        LoginBackoff::new(
+            memory_cache(),
+            "ns",
+            LoginBackoffPolicy::default(),
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock)
+        )
+        .is_enabled()
+    );
 }
 
 /// A cache that stores nothing, like a product's no-op backend: it cannot count (`increment`
@@ -107,7 +115,7 @@ impl CacheBackend for NoopCache {
 #[tokio::test]
 async fn noop_cache_always_allows() {
     for claims in [true, false] {
-        let guard = LoginBackoff::with_clock(
+        let guard = LoginBackoff::new(
             Arc::new(NoopCache { claims }),
             "ns",
             LoginBackoffPolicy::default(),

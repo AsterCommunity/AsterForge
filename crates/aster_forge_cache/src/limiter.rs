@@ -15,7 +15,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_utils::time::{SystemClock, TimeSource};
+use aster_forge_utils::time::TimeSource;
 
 use crate::{
     CacheBackend, CacheScope, GcraError, GcraFallback, GcraLimit, GcraLimitError, GcraOutcome,
@@ -258,11 +258,15 @@ impl GcraReady {
 /// # #[cfg(feature = "memory")]
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// use std::num::{NonZeroU32, NonZeroU64};
+/// use std::sync::Arc;
 /// use aster_forge_cache::{
 ///     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimitConfig,
 ///     GcraLimiter, RedisEvictionPolicy, create_cache,
 /// };
+/// use aster_forge_utils::time::{SystemClock, TimeSource};
 ///
+/// // The process's one time source, built once at startup (#443).
+/// let source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 /// let cache = create_cache(
 ///     &CacheConfig::default(),
 ///     CacheBackendFailurePolicy::ReturnError,
@@ -270,7 +274,7 @@ impl GcraReady {
 /// )
 /// .await?;
 /// // From the product's `[rate_limit]` configuration.
-/// let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction).await?;
+/// let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction, source).await?;
 /// let limit = GcraLimitConfig::new(NonZeroU64::new(60).unwrap(), NonZeroU32::new(5).unwrap())?;
 /// let outcome = limiter.acquire("second-factor:7f3a9c", limit, GcraFallback::Local).await?;
 /// assert!(outcome.is_allowed());
@@ -285,7 +289,10 @@ pub struct GcraLimiter {
 }
 
 impl GcraLimiter {
-    /// Runs the backend's GCRA startup checks once and returns the limiter.
+    /// Runs the backend's GCRA startup checks once and returns the limiter, reading `clock`
+    /// for the memory backend and the Redis fallback's local buckets (the Redis backend always
+    /// uses the server's clock). `clock` is the process's one time source, the same
+    /// `Arc<dyn TimeSource>` its `aster_forge_db::clock::Clock` wraps (#443).
     ///
     /// On Redis: the server is Redis 5.0 or later (`INFO server`), and `eviction` is applied to
     /// its eviction setting (`INFO memory`). The memory backend has nothing to check.
@@ -296,21 +303,14 @@ impl GcraLimiter {
     pub async fn new(
         cache: Arc<dyn CacheBackend>,
         eviction: RedisEvictionPolicy,
+        clock: Arc<dyn TimeSource>,
     ) -> Result<Self, GcraStartupError> {
         cache.check_gcra_support(eviction).await?;
         Ok(Self {
             cache,
-            clock: Arc::new(SystemClock),
+            clock,
             ready: Arc::new(GcraReady { _private: () }),
         })
-    }
-
-    /// Reads time from `clock` instead of the system clock, for the memory backend and the
-    /// Redis fallback's local buckets (the Redis backend always uses the server's clock).
-    #[must_use]
-    pub fn with_clock(mut self, clock: Arc<dyn TimeSource>) -> Self {
-        self.clock = clock;
-        self
     }
 
     /// Which processes share this limiter's buckets: the [`CacheBackend::scope`] of the cache it

@@ -15,12 +15,6 @@
 //!     logging: aster_forge_logging::LoggingConfig,
 //! }
 //!
-//! impl aster_forge_config::ValidatableConfig for Root {
-//!     fn validate(&self) -> aster_forge_config::Result<()> {
-//!         Ok(())
-//!     }
-//! }
-//!
 //! let root: Root = aster_forge_config::load_config(|| {
 //!     serde_json::from_str(r#"{"logging": {"level": "debug", "targets": {"sqlx": "warn"}}}"#)
 //! })?;
