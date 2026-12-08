@@ -155,7 +155,7 @@ fn rfc9110_13_1_put_selects_the_write_mode_from_the_star_conditions() {
         ),
     ] {
         let mut headers = HeaderMap::new();
-        if let Some(header) = header {
+        if let Some(header) = &header {
             headers.insert(header, HeaderValue::from_static("*"));
         }
         let plan = plan_put_request(&snapshot, &headers, state).expect("PUT plan");

@@ -236,10 +236,10 @@ fn extended_mkcol_uses_return_minimal_but_plain_mkcol_does_not() {
             DavExtensionPackage::Prefer,
         ],
     );
-    assert!(
+    assert_eq!(
         plan_preferences(&extended, &prefer("return=minimal"), DavMethod::Mkcol, None,)
-            .return_preference
-            == Some(DavReturnPreference::Minimal)
+            .return_preference,
+        Some(DavReturnPreference::Minimal)
     );
 }
 
@@ -447,10 +447,10 @@ fn multiple_prefer_fields_are_combined_without_preserving_unknown_tokens() {
         &name,
         HeaderValue::from_bytes(&[0xff]).expect("opaque header value"),
     );
-    assert!(
+    assert_eq!(
         plan_preferences(&snapshot, &headers, DavMethod::Propfind, Some(Depth::One))
-            .return_preference
-            == Some(DavReturnPreference::Minimal),
+            .return_preference,
+        Some(DavReturnPreference::Minimal),
         "a non-text field must be ignored without discarding other Prefer fields"
     );
 

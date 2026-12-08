@@ -471,7 +471,7 @@ fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
             block_on(enforce_unlocked(
                 &locks,
                 &request.target,
-                false,
+                DavLockDepth::Zero,
                 &credentials
             )),
             Err(DavWriteError::Locked(refusal))
