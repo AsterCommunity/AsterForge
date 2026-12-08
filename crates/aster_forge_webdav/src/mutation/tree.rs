@@ -11,7 +11,9 @@ pub struct DavTreeTransfer<'a> {
     pub method: DavCopyMoveMethod,
     /// Root of the source tree, or the file that replaces a collection.
     pub source: &'a DavPath,
-    /// Destination of the source itself. Failures of the request as a whole report this path.
+    /// Destination of the source itself. An error of
+    /// [`DavMutationPort::transfer_tree`](crate::DavMutationPort::transfer_tree) is reported under
+    /// this path or `source`, by the side it names.
     pub destination: &'a DavPath,
     /// RFC 4918 §9.8.4 and §10.6: with [`DavOverwrite::Forbidden`] and a destination that exists
     /// inside the transaction, the transfer fails with 412.

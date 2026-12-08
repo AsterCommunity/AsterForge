@@ -1574,6 +1574,31 @@ cutover: stop old instances before the new one migrates. (#139)
   - `ElementRef::raw_xml` is exact in a document that starts with a byte order mark. It was three
     bytes off.
 
+- **`aster_forge_webdav`: a failed COPY or MOVE step names its side, not a URL (breaking for
+  backend implementers, #458)**
+  - **A locked source member of a MOVE appears under its source URL (RFC 4918 §9.9.4).** The 207
+    used to name its destination, because a step reported every failure under
+    `DavMutationCommand::affected_path`, which preferred the destination. `DavMutationStepError`
+    now carries a `DavMutationTargetRole`, and the executor reports the failure under the URL of
+    that side. A parent counts as the side of its member; a deletion has one resource, which either
+    side names; for `transfer_tree` the sides are its two roots. `affected_path` is removed.
+  - A single failure of the source of a COPY or MOVE, its Request-URI, with nothing committed, is
+    the status of the request, as a failure of the destination already was. It used to be a 207.
+    `DavMutationOutcome::source` is new.
+  - `PrepareCollection` on an existing collection leaves it with the source's dead properties only
+    (RFC 4918 §9.8.4, §9.9.3, RFC 3253 §1.7): a backend removes the destination's own first. This
+    is a contract statement; Forge stores no dead properties.
+  - GET keeps `Content-Encoding: identity`, and the code says why: RFC 9110 §8.4 advises against
+    it, but with their default settings it is the only thing that stops actix-web's `Compress`
+    and tower-http's `CompressionLayer` from compressing a response with a strong `ETag` and
+    `Accept-Ranges`.
+
+  | Product code | Change |
+  |---|---|
+  | `DavMutationStepError::locked(path, refusal)`, `status(path, status)`, `backend(path)`, `from_backend(path, &error)` | the same with a `DavMutationTargetRole`: `Source` for the source or its parent, `Destination` for the destination or its parent, either for a deletion |
+  | `command.affected_path()` | the side of the check that failed |
+  | `DavMutationStepError::{Locked, Status} { affected_path, .. }` | `{ role, .. }` |
+
 - **`aster_forge_webdav`: LOCK owners and dead property values are `DavXmlFragment`s, not trees
   (breaking)**
   - **A property value keeps every character (RFC 4918 §4.3).** PROPPATCH trimmed the text of

@@ -292,6 +292,8 @@ let prepared = aster_forge_webdav::axum::prepare_request_body(
 
 GET/HEAD handler 先把请求路径解析一次，把得到的 representation 交给 `plan_download_response`。返回的 plan 持有这个 representation，只能通过 `plan.download.open()` 打开，所以响应头（包括 `Content-Type`）和字节不可能来自两次解析。Forge 会选择 full/range open，并核对 backend 声明的长度与协议 plan；HEAD、304、412 和 416 的 empty body 不会打开 storage stream。
 
+下载响应带 `Content-Encoding: identity`。RFC 9110 §8.4 说这个名字留给 `Accept-Encoding`，不应写在这里；保留它是因为 actix-web 的 `Compress` 和 tower-http 的 `CompressionLayer` 在默认设置下只认已有的 `Content-Encoding`，都不看 `Cache-Control: no-transform`。被压缩的响应会带着原字节的强 ETag，之后的 `Range` 请求也会指向客户端没收到过的字节。
+
 ```rust
 let aster_forge_webdav::DavDownloadPlan { response, download } =
     aster_forge_webdav::plan_download_response(&headers, DavDownloadMethod::Get, representation)?;
@@ -626,6 +628,16 @@ collection 的文件操作不调用 `transfer_tree`。
 
 `DeleteCollection` 步骤只删除空集合。执行期间别人新增了成员时返回 409，什么都不删，祖先集合也会保留（RFC 4918 §9.6.1）。
 “空”必须在事务内判断，并与新建成员使用同一把锁；集合自己的 dead property 和锁不算成员。
+
+`PrepareCollection` 遇到已有的 destination 集合时，保留它和根在它上面的锁，但它最后只有 source 的
+dead property：先删掉 destination 自己的，再复制 source 的。RFC 4918 §9.8.4、§9.9.3 先删除
+destination，RFC 3253 §1.7 改为更新它，两种做法都不留旧的 dead property。
+
+`DavMutationStepError` 不带 URL，只说失败属于步骤的哪一侧（`DavMutationTargetRole`），执行器按这一侧的
+URL 报告（RFC 4918 §9.8.5、§9.9.4）：MOVE 中被锁的 source 成员出现在它的 source URL 下，被锁的
+destination 出现在 destination URL 下。父集合算作它成员那一侧，删除步骤只有一个资源，两侧都指它；
+`transfer_tree` 的两侧是它的两个根。只有一个失败且什么都没提交时，失败在 source（Request-URI）或
+destination 上，就直接是整个请求的状态；其他情况是 207。
 
 产品实现 `DavMutationPort`，但不向 Forge 暴露 ORM transaction 类型。每个 `execute` 调用就是
 一个权威 commit boundary：产品在同一个 writer transaction 内重新锁定并读取受影响实体，重新

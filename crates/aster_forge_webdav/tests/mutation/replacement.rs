@@ -47,7 +47,6 @@ fn rfc4918_9_8_4_file_replacing_the_request_collection_targets_the_file_path() {
         let transfer = transfer(&commands);
         assert_eq!(transfer.source.as_str(), "/from.txt");
         assert_eq!(transfer.destination.as_ref().unwrap().as_str(), "/to");
-        assert_eq!(transfer.affected_path().as_str(), "/to");
     }
 }
 

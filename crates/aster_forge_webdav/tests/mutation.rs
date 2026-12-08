@@ -10,9 +10,10 @@ use aster_forge_webdav::{
     DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageLimits, DavDirectoryPageRequest,
     DavLockRefusal, DavMetaData, DavMultiStatusLimits, DavMutationCommand,
     DavMutationExecutorLimits, DavMutationOperation, DavMutationPort, DavMutationRequest,
-    DavMutationStepError, DavMutationStepKind, DavMutationStop, DavNeverCancelled, DavOverwrite,
-    DavPath, DavResourceKind, DavResponseBody, DavTraversalLimits, DavTreeDepth, DavTreeTransfer,
-    DavTreeTransferOutcome, FsError, execute_recursive_mutation, mutation_outcome_response,
+    DavMutationStepError, DavMutationStepKind, DavMutationStop, DavMutationTargetRole,
+    DavNeverCancelled, DavOverwrite, DavPath, DavResourceKind, DavResponseBody, DavTraversalLimits,
+    DavTreeDepth, DavTreeTransfer, DavTreeTransferOutcome, FsError, execute_recursive_mutation,
+    mutation_outcome_response,
 };
 use http::StatusCode;
 
@@ -247,7 +248,13 @@ impl DavMutationPort for Port {
         &self,
         command: DavMutationCommand,
     ) -> impl Future<Output = Result<(), DavMutationStepError>> {
-        let affected = command.affected_path().as_str().to_owned();
+        // A failure is keyed by the step's destination, or by the resource of a deletion.
+        let affected = command
+            .destination
+            .as_ref()
+            .unwrap_or(&command.source)
+            .as_str()
+            .to_owned();
         let mut commands = self.commands.lock().unwrap();
         commands.push(command);
         if self.cancel_after == Some(commands.len())
@@ -473,7 +480,7 @@ fn delete_prunes_failed_collection_and_continues_sibling() {
         let port = Port::default().failing(
             locked_path.as_str(),
             DavMutationStepError::locked(
-                locked_path.clone(),
+                DavMutationTargetRole::Source,
                 DavLockRefusal::TokenNotSubmitted {
                     lock_root: DavPath::new("/source/failed/").unwrap(),
                 },
@@ -611,11 +618,11 @@ fn failure_and_cancellation_boundaries_keep_typed_partial_progress() {
         let port = Port::default()
             .failing(
                 "/source/a",
-                DavMutationStepError::backend(DavPath::new("/source/a").unwrap()),
+                DavMutationStepError::backend(DavMutationTargetRole::Source),
             )
             .failing(
                 "/source/b",
-                DavMutationStepError::backend(DavPath::new("/source/b").unwrap()),
+                DavMutationStepError::backend(DavMutationTargetRole::Source),
             );
         let failure_outcome = execute_recursive_mutation(
             request(DavMutationOperation::Delete),
@@ -734,7 +741,7 @@ fn failed_collection_replacement_does_not_transfer_file() {
         let port = Port::default().failing(
             locked_path,
             DavMutationStepError::locked(
-                locked.clone(),
+                DavMutationTargetRole::Destination,
                 DavLockRefusal::TokenNotSubmitted { lock_root: locked },
             ),
         );
@@ -847,7 +854,7 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
         let port = Port::default().failing(
             destination.as_str(),
             DavMutationStepError::locked(
-                destination.clone(),
+                DavMutationTargetRole::Destination,
                 DavLockRefusal::TokenNotSubmitted {
                     lock_root: DavPath::new("/locked-root/").unwrap(),
                 },
@@ -977,5 +984,7 @@ fn directory_page_limit_accepts_exact_and_stops_at_plus_one() {
 mod committed;
 #[path = "mutation/replacement.rs"]
 mod replacement;
+#[path = "mutation/side.rs"]
+mod side;
 #[path = "mutation/tree.rs"]
 mod tree;
