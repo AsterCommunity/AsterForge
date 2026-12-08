@@ -6,7 +6,6 @@
 -- entry com.astercosm.forge.external_auth/m20261203_000003_external_auth_pending_flows
 -- current schema
 item KEY `idx_aster_forge_external_auth_pending_flows_expires_at` (`expires_at`)
-item KEY `idx_aster_forge_external_auth_pending_flows_offer_account_id` (`offer_account_id`)
 item PRIMARY KEY (`flow_hash`)
 item `browser_binding_hash` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `consumed_at` datetime(6) DEFAULT NULL

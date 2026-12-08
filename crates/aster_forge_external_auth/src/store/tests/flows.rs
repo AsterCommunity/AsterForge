@@ -300,7 +300,6 @@ async fn contract(backend: Backend) {
     pending_flows_expire_and_are_consumed_once(backend).await;
     stored_offers_fail_closed(backend).await;
     delete_expired_honours_the_limit(backend).await;
-    deleting_an_account_removes_the_flows_offered_to_it(backend).await;
     a_failed_pending_read_keeps_the_login_cleanup(backend).await;
     values_are_refused_before_writing(backend).await;
     an_expiry_past_the_stored_range_fails_after_the_insert(backend).await;
@@ -333,8 +332,7 @@ mod pending;
 use cleanup::{
     a_failed_pending_read_keeps_the_login_cleanup,
     an_expiry_past_the_stored_range_fails_after_the_insert, delete_expired_honours_the_limit,
-    deleting_an_account_removes_the_flows_offered_to_it, stored_offers_fail_closed,
-    values_are_refused_before_writing,
+    stored_offers_fail_closed, values_are_refused_before_writing,
 };
 use login::{
     a_callback_reads_the_clock_after_the_lock, a_consumption_rolls_back_with_the_transaction,

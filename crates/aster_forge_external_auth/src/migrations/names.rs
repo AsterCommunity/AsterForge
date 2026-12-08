@@ -152,7 +152,4 @@ pub(crate) mod pending_flows {
     /// Index for expiry cleanup.
     pub(crate) const EXPIRES_AT_INDEX: &str =
         "idx_aster_forge_external_auth_pending_flows_expires_at";
-    /// Index for deleting the flows offered to an account.
-    pub(crate) const OFFER_ACCOUNT_ID_INDEX: &str =
-        "idx_aster_forge_external_auth_pending_flows_offer_account_id";
 }

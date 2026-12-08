@@ -1688,9 +1688,7 @@ cutover: stop old instances before the new one migrates. (#139)
     left.
   - The primary key of `aster_forge_auth_verification_cooldowns` is now
     `(subject_digest, purpose)`. The entry was in no published version and is edited in place:
-    recreate a development database that already ran it. The same holds for
-    `aster_forge_external_auth_pending_flows`, which gets an index on `offer_account_id` for
-    deleting the flows offered to an account.
+    recreate a development database that already ran it.
   - **Migration (products):** `async |txn|` call sites stay as they are. A function generic over
     the connection that calls `with_transaction` inside asks for `TransactionSource` instead of
     `TransactionTrait` (AsterDrive `upload_session_repo::try_create`). Move the revocation of a

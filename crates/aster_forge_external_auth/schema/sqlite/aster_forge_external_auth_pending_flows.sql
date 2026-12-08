@@ -6,7 +6,6 @@
 -- entry com.astercosm.forge.external_auth/m20261203_000003_external_auth_pending_flows
 -- current schema
 index CREATE INDEX "idx_aster_forge_external_auth_pending_flows_expires_at" ON "aster_forge_external_auth_pending_flows" ( "expires_at" )
-index CREATE INDEX "idx_aster_forge_external_auth_pending_flows_offer_account_id" ON "aster_forge_external_auth_pending_flows" ( "offer_account_id" )
 table def "browser_binding_hash" "varchar" ( 64 ) NOT NULL
 table def "consumed_at" "timestamp_with_timezone_text"
 table def "created_at" "timestamp_with_timezone_text" NOT NULL

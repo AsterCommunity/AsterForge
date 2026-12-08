@@ -120,10 +120,6 @@ fn entity_tables() -> [EntityTable; 3] {
                 pending_flows::EXPIRES_AT_INDEX,
                 &[pending_flows::EXPIRES_AT],
             )
-            .index(
-                pending_flows::OFFER_ACCOUNT_ID_INDEX,
-                &[pending_flows::OFFER_ACCOUNT_ID],
-            )
             .binary_key(pending_flows::FLOW_HASH)
             .binary_key(pending_flows::BROWSER_BINDING_HASH),
     ]
