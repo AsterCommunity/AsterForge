@@ -63,18 +63,24 @@ use sea_orm_migration::sea_orm::{
 };
 
 use crate::coordination::{MigrationLockError, MigrationLockOptions, with_migration_lock};
-use aster_forge_utils::error::OperatorDetail;
 
 mod add_columns;
 pub mod ddl;
+mod error;
 mod floor;
 pub(crate) mod identifier;
+mod product_history;
 pub(crate) mod product_steps;
 mod sqlite_step;
 
 pub use add_columns::{AddForgeColumns, AddedColumn};
+pub use error::{ForgeMigrationsError, ForgeMigrationsPending, UnknownForgeMigrations};
 pub use floor::UpgradeFloor;
 pub use identifier::{ForgeIndex, ForgeTableName};
+pub use product_history::{
+    ProductHistory, ProductHistoryGap, UnanchoredProductHistory, UnknownProductMigrations,
+    inspect_product_history,
+};
 pub use sqlite_step::{ForeignKeyViolation, ForeignKeyViolations};
 
 /// History table of the Forge migrations, next to the product's `seaql_migrations`.
@@ -336,131 +342,6 @@ pub enum ForgeHistory {
     },
 }
 
-/// Forge entries not applied yet, from [`verify_forge_migrations_applied`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct ForgeMigrationsPending {
-    /// Entries the history does not record yet, in run order.
-    pub not_applied: Vec<String>,
-}
-
-/// Forge entries the history records but this build does not know.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct UnknownForgeMigrations {
-    /// The unknown recorded entries, sorted.
-    pub unknown: Vec<String>,
-}
-
-/// Failure of [`run_product_migrations`], [`inspect_forge_history`] or
-/// [`verify_forge_migrations_applied`]; each variant names the step that failed, and the cause is
-/// its typed source. A migration's own error (a failed statement, a product migration's
-/// `DbErr`, a refused legacy import) is a [`DriverError`], which prints only its stage, codes and
-/// kind: its `driver()` returns the raw error for an operator console, never for a log or a
-/// client.
-#[derive(Debug, thiserror::Error)]
-pub enum ForgeMigrationsError {
-    /// Assembling the migration sets failed; nothing touched the database.
-    #[error("assembling the Forge migration sets failed")]
-    Assembly(#[from] ForgeMigrationsAssemblyError),
-    /// Inspecting the history found entries this build does not know. Nothing was migrated.
-    #[error(
-        "inspecting the Forge migration history ({FORGE_MIGRATION_TABLE}) found migrations this \
-         build does not know: {:?}. The database was migrated by a newer Forge, another release \
-         line, or with a domain this build does not extend; upgrade from a supported release \
-         line, extend the missing domain, or restore a backup taken before",
-        .0.unknown
-    )]
-    UnknownHistory(UnknownForgeMigrations),
-    /// Verifying the history found Forge entries that have not run.
-    #[error(
-        "verifying the Forge migration history found migrations not applied: {:?}; run the \
-         migrations through run_product_migrations",
-        .0.not_applied
-    )]
-    Pending(ForgeMigrationsPending),
-    /// Reading the Forge migration history failed.
-    #[error("reading the Forge migration history failed")]
-    History(#[source] DriverError),
-    /// Taking or releasing the migration lock, or committing the migrations, failed;
-    /// [`MigrationLockError::Timeout`] when another instance held the lock for the whole wait.
-    #[error("the migration lock or its transaction failed")]
-    Lock(#[source] MigrationLockError),
-    /// Running the extended Forge entries failed. The whole run is rolled back only when it runs
-    /// in one outer transaction (`SQLite`, and `PostgreSQL` unless
-    /// `MigrationLockOptions::with_postgres_transaction(false)`); otherwise, and on `MySQL`,
-    /// entries completed before the failure stay applied and recorded.
-    #[error("running the Forge migrations failed")]
-    ForgeEntries(#[source] DriverError),
-    /// Running the product's own migrations failed. Rolled back as for
-    /// [`Self::ForgeEntries`]: only inside one outer transaction.
-    #[error("running the product migrations failed")]
-    ProductMigrations(#[source] DriverError),
-    /// Verifying the extended domains' tables found gaps, or could not read the catalog.
-    #[error("verifying the Forge schema failed")]
-    Schema(#[source] SchemaCheckError),
-    /// The upgrade floor names none of the product's migrations: a product constant out of step
-    /// with its migration list. Refused before any database access.
-    #[error(
-        "the upgrade floor names {:?}, which is not one of the product's migrations",
-        .0.migration()
-    )]
-    UnknownUpgradeFloor(UpgradeFloor),
-    /// The product history is not empty and lacks the floor migration: the database was last
-    /// migrated by a release older than the floor. Nothing was migrated.
-    #[error(
-        "the database was migrated by a release older than {release}, the oldest this release \
-         upgrades from: upgrade to {release} and start it once, then upgrade to this release",
-        release = .0.release()
-    )]
-    BelowUpgradeFloor(UpgradeFloor),
-    /// Reading the product's migration history for the upgrade floor failed.
-    #[error("reading the product migration history failed")]
-    ProductHistory(#[source] DriverError),
-    /// `SQLite` migrations need a writer pool of exactly one connection: the foreign-key pragma
-    /// set before the run covers only the connection it ran on. `max_connections` is the pool's
-    /// limit, `None` when the connection is not a native `SQLite` pool. Refused before the
-    /// connection is touched.
-    #[error("SQLite migrations need a writer pool of exactly one connection")]
-    SqliteWriterPool {
-        /// The pool's connection limit.
-        max_connections: Option<u32>,
-    },
-    /// Reading or setting `SQLite`'s foreign-key pragma around the run, or running
-    /// `PRAGMA foreign_key_check`, failed.
-    #[error("reading, setting or checking SQLite foreign keys around the migrations failed")]
-    SqliteForeignKeys(#[source] DriverError),
-    /// `SQLite`'s foreign-key setting did not take the requested value.
-    #[error("the SQLite foreign-key setting stayed {actual} after requesting {requested}")]
-    SqliteForeignKeyState {
-        /// The requested setting.
-        requested: bool,
-        /// The setting the connection reports.
-        actual: bool,
-    },
-    /// `PRAGMA foreign_key_check` found child rows without a parent after the product
-    /// migrations: a table rebuild broke a reference, or the data already held one. The whole
-    /// run (Forge entries and product migrations) was rolled back; the foreign-key setting was
-    /// restored.
-    #[error(
-        "the SQLite foreign-key check after the product migrations found {} violation(s); the \
-         run was rolled back",
-        .0.violations.len()
-    )]
-    ForeignKeyViolations(ForeignKeyViolations),
-}
-
-impl ForgeMigrationsError {
-    /// The full diagnostic, with the migration's own message: the failed statement's error, a
-    /// product migration's `DbErr`, a refused legacy import. `Display` and `Debug` leave it out.
-    ///
-    /// **For the operator at startup only (the console or the startup log). Never return it to a
-    /// client, an HTTP response, an API error body or any user-facing surface: it may contain SQL
-    /// fragments, values and connection details.**
-    #[must_use]
-    pub fn operator_detail(&self) -> OperatorDetail<'_> {
-        crate::operator_detail::operator_detail(self)
-    }
-}
-
 /// Classifies the Forge migration history against the entries of `forge`, without changing
 /// anything (it never creates the history table, so it also works without DDL rights).
 ///
@@ -513,10 +394,9 @@ where
     })
 }
 
-/// The versions recorded in the migration history `table`; empty when the table does not exist
-/// in the schema migrations create tables in (`current_schema()` on `PostgreSQL`, the current
-/// database on `MySQL`, `main` on `SQLite`).
-async fn recorded_versions<C>(db: &C, table: &str) -> Result<Vec<String>, DbErr>
+/// Whether `table` exists in the schema migrations create tables in (`current_schema()` on
+/// `PostgreSQL`, the current database on `MySQL`, `main` on `SQLite`). Read-only.
+async fn table_exists<C>(db: &C, table: &str) -> Result<bool, DbErr>
 where
     C: ConnectionTrait,
 {
@@ -544,9 +424,19 @@ where
         .map(|row| row.try_get_by_index::<i64>(0))
         .transpose()?
         .unwrap_or(0);
-    if exists == 0 {
+    Ok(exists != 0)
+}
+
+/// The versions recorded in the migration history `table`; empty when the table does not exist
+/// ([`table_exists`]).
+async fn recorded_versions<C>(db: &C, table: &str) -> Result<Vec<String>, DbErr>
+where
+    C: ConnectionTrait,
+{
+    if !table_exists(db, table).await? {
         return Ok(Vec::new());
     }
+    let backend = db.get_database_backend();
     let select = Query::select()
         .column(Alias::new("version"))
         .from(Alias::new(table))
@@ -570,10 +460,11 @@ const STEP_FINISH: u8 = 4;
 ///
 /// Under one cross-process migration lock ([`with_migration_lock`]):
 ///
-/// 1. check the product's upgrade floor, when `options` declares one
-///    ([`MigrationLockOptions::with_upgrade_floor`]): a product history that is not empty and
-///    lacks the floor migration stops here, before any change
-///    ([`ForgeMigrationsError::BelowUpgradeFloor`]);
+/// 1. classify the product history as [`inspect_product_history`] does: an empty history over an
+///    existing installation ([`MigrationLockOptions::with_existing_install_markers`]), one
+///    below the upgrade floor ([`MigrationLockOptions::with_upgrade_floor`]), one with versions
+///    the product does not know, or one with a gap stops here, before any change (on `MySQL`
+///    the Forge entries' DDL would otherwise already be committed);
 /// 2. inspect the Forge history ([`ForgeMigrationsError::UnknownHistory`] stops here, before any
 ///    change);
 /// 3. run the pending entries of `forge`, in domain order;
@@ -654,13 +545,13 @@ where
         tables = plan.tables.len(),
         "forge migrations assembled"
     );
-    let floor = options.upgrade_floor().map(floor::known::<M>).transpose()?;
+    let policy = product_history::ProductPolicy::of::<M>(options)?;
     let foreign_keys_off = if db.get_database_backend() == DatabaseBackend::Sqlite {
         Some(sqlite_step::ForeignKeysOff::begin(db).await?)
     } else {
         None
     };
-    let result = run_locked::<M>(db, plan, options, product, floor).await;
+    let result = run_locked::<M>(db, plan, options, product, policy).await;
     let tables = match foreign_keys_off {
         Some(off) => off.restore(db, result).await?,
         None => result?,
@@ -678,7 +569,7 @@ async fn run_locked<M>(
     plan: ForgePlan,
     options: &MigrationLockOptions,
     product: product_steps::ProductSteps,
-    floor: Option<UpgradeFloor>,
+    policy: product_history::ProductPolicy,
 ) -> Result<Vec<TableSpec>, ForgeMigrationsError>
 where
     M: MigratorTrait + 'static,
@@ -694,10 +585,10 @@ where
             if sqlite && let Err(error) = sqlite_step::ensure_off(&executor).await {
                 return Ok(Err(error));
             }
-            // A database older than the floor stops here, before any change.
-            if let Some(floor) = floor
-                && let Err(error) = floor::check::<M, _>(&executor, floor).await
-            {
+            // A product history this build does not continue (an existing installation without
+            // history, older than the floor, unknown versions, a gap) stops here, before any
+            // change: on `MySQL` the Forge entries' DDL would already be committed.
+            if let Err(error) = product_history::classify::<M, _>(&executor, policy).await {
                 return Ok(Err(error));
             }
             // A history from another release line stops here, before any change.

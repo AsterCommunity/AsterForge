@@ -8,9 +8,7 @@
 //! floor migration before any migration runs. A database without product history (a new one) is
 //! unaffected.
 
-use aster_forge_db::{DriverError, DriverStage};
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::ConnectionTrait;
 
 use super::ForgeMigrationsError;
 
@@ -63,28 +61,5 @@ pub(super) fn known<M: MigratorTrait>(
         Ok(floor)
     } else {
         Err(ForgeMigrationsError::UnknownUpgradeFloor(floor))
-    }
-}
-
-/// Refuses a database whose product history is not empty and lacks the floor migration.
-pub(super) async fn check<M, C>(db: &C, floor: UpgradeFloor) -> Result<(), ForgeMigrationsError>
-where
-    M: MigratorTrait,
-    C: ConnectionTrait,
-{
-    let recorded = super::recorded_versions(db, &M::migration_table_name().to_string())
-        .await
-        .map_err(|error| {
-            ForgeMigrationsError::ProductHistory(DriverError::new(DriverStage::Operation, error))
-        })?;
-    if recorded.is_empty() || recorded.iter().any(|version| version == floor.migration) {
-        aster_forge_logging::debug!(
-            floor = floor.release,
-            history = recorded.len(),
-            "product upgrade floor checked"
-        );
-        Ok(())
-    } else {
-        Err(ForgeMigrationsError::BelowUpgradeFloor(floor))
     }
 }

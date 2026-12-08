@@ -61,7 +61,7 @@ checks = ["test"]
 # for table rebuilds (#402).
 [[package.metadata.aster-forge.test]]
 name = "product-step"
-tests = ["upgrade_floor", "sqlite_product_step"]
+tests = ["product_history", "sqlite_product_step"]
 checks = ["test"]
 
 [[package.metadata.aster-forge.test]]
@@ -77,7 +77,7 @@ tests = [
     "postgres_schemas",
     "migrate_until",
     "product_schema",
-    "upgrade_floor",
+    "product_history",
 ]
 checks = ["test"]
 
@@ -245,8 +245,8 @@ path = "tests/migrate_until.rs"
 required-features = ["test-support", "sqlite"]
 
 [[test]]
-name = "upgrade_floor"
-path = "tests/upgrade_floor.rs"
+name = "product_history"
+path = "tests/product_history.rs"
 required-features = ["sqlite"]
 
 [[test]]
