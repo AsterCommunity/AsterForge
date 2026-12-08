@@ -43,10 +43,12 @@ impl std::fmt::Display for AccountId {
 }
 
 pub use public_id::{AccountPublicId, AccountPublicIdError};
+pub use session_version::SessionVersion;
 #[cfg(feature = "store")]
 pub use witness::{AuthTxn, Precedes, stage, with_auth_transaction};
 
 mod public_id;
+mod session_version;
 
 #[cfg(feature = "store")]
 mod witness;

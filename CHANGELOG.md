@@ -1676,6 +1676,12 @@ cutover: stop old instances before the new one migrates. (#139)
     last good value and log a WARN. Do not clamp it or fall back to the default. A config reader
     for this is tracked in #478. Tokens, stored rows and the JWT wire format
     are unchanged.
+- **`PasswordHashRuntime::hash_password` returns a `PasswordHash` (breaking, #230)** — only the
+  hasher makes one, so an API that takes it can't be given a password or arbitrary text. `Debug`
+  hides it. `SessionVersion` is available without the `jwt` feature, at the same path and with the
+  same behavior and JWT format.
+  - **Migration (products):** add `.into_string()` where the hash is stored and `.as_str()` where
+    it is compared or verified.
 - **One time source per process: no constructor builds its own `SystemClock` (breaking,
   #443)** — the types that read an `aster_forge_utils::time::TimeSource` directly (#426's
   exemptions) take the process's one source in their one constructor, the same
