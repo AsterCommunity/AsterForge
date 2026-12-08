@@ -140,7 +140,8 @@ impl Width for u64 {
 ///   value out of range does not compile.
 /// - A configured value is parsed ([`FromStr`]: a decimal number, surrounding whitespace ignored),
 ///   converted ([`TryFrom<u64>`]) or deserialized, and refused with a [`SettingError`].
-/// - It is read as any integer type its range fits ([`Bounded::get`]), which the compiler checks:
+/// - It is read as any integer type its range fits ([`Bounded::get`]), which the compiler checks
+///   when it builds the code (not under `cargo check`):
 ///
 /// ```compile_fail,E0080
 /// use aster_forge_utils::setting::{Bounded, Positive};
@@ -175,7 +176,8 @@ impl<B: Bounds> Bounded<B> {
     }
 
     /// The value as `T`, an integer type that holds every value of the range; a narrower type
-    /// does not compile.
+    /// does not compile. The check is a constant evaluated when the call is compiled to code: a
+    /// build, a test or a doctest reports it, `cargo check` does not.
     #[must_use]
     pub fn get<T: Width>(self) -> T {
         const {
