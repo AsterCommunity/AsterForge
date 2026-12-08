@@ -161,6 +161,9 @@ let ready = run_product_migrations::<Migrator>(
 .await?;
 ```
 
+6. **升级下限**（#401）：产品压缩或删掉旧 migration（以及随之而去的数据升级代码和测试）后，只支持从应用过某个 migration 的版本升级。用 `MigrationLockOptions::with_upgrade_floor(UpgradeFloor::new(migration, release))` 声明一次：`migration` 是那个版本最后应用的产品 migration，`release` 是错误里让运维先升级到的版本（如 `v0.7.3`）。`run_product_migrations` 在锁内、任何改动之前读产品历史表（`M::migration_table_name()`，表不存在算空）：历史不为空且没有这个 migration 时返回 `ForgeMigrationsError::BelowUpgradeFloor`，提示先升级到 `release` 并启动一次，再升级到当前版本；Forge 条目也不运行。新库（没有产品历史）不受影响。下限指向的 migration 不在 `M::migrations()` 里时，在访问数据库之前返回 `UnknownUpgradeFloor`。只用 `with_migration_lock` 的调用方不读这个设置。
+7. **SQLite 上的产品步骤可以安全重建表**（#402）：SQLite 改列要重建表（建新表、复制、删旧表、改名），删掉被引用的父表时外键开着会失败或断开子行，而 `PRAGMA foreign_keys` 在事务里无效。所以在 SQLite 上 `run_product_migrations`：先要求 `db` 是恰好一个连接的池（否则在碰连接之前返回 `SqliteWriterPool { max_connections }`；pragma 只作用于执行它的那个连接），在锁的 `BEGIN IMMEDIATE` 之前关掉外键，产品 migration 应用了至少一个时在提交前跑 `PRAGMA foreign_key_check`，有违规就回滚整次运行（Forge 条目一起回滚）并返回 `ForeignKeyViolations`（逐行列出子表、rowid、父表和外键序号，`Display` 只写个数），最后在每条路径上恢复连接原来的外键设置（读写 pragma 失败是 `SqliteForeignKeys`，设置没生效是 `SqliteForeignKeyState`）。数据里原本就有的违规同样会挡住这次升级，修好数据后重跑即可；没有产品 migration 要跑的启动不做这项检查。产品不再需要自己的外键开关、`foreign_key_check` 和单连接检查。
+
 ### Forge 历史的判定
 
 运行任何东西之前，先按扩展进来的集合判定 `aster_forge_migrations`（`inspect_forge_history(&db, &forge)`，只读，不建表）：
@@ -180,6 +183,8 @@ let ready = run_product_migrations::<Migrator>(
 - `ForgeEntries(DriverError)` / `ProductMigrations(DriverError)`：Forge 条目或产品 migration 失败。只有整次运行在一个外层事务里时才整体回滚：SQLite，以及默认设置下的 PostgreSQL。PostgreSQL 用 `MigrationLockOptions::with_postgres_transaction(false)` 关掉外层事务时，以及 MySQL（DDL 逐条自动提交）上，失败之前已完成的条目会保留并记录在历史里，下次启动只跑剩下的；恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）确认实际状态。
 - `Pending(ForgeMigrationsPending { not_applied })`：校验历史时发现未应用的条目。
 - `Schema(SchemaCheckError)`：表结构校验发现缺口（例如迁移后被手工删掉的列），或读不了 catalog。
+- `UnknownUpgradeFloor(UpgradeFloor)` / `BelowUpgradeFloor(UpgradeFloor)` / `ProductHistory(DriverError)`：见产品规则 6。
+- `SqliteWriterPool { max_connections }` / `SqliteForeignKeys(DriverError)` / `SqliteForeignKeyState { requested, actual }` / `ForeignKeyViolations(ForeignKeyViolations)`：见产品规则 7。
 
 只想校验（只读副本、诊断命令）时调用 `verify_forge_migrations_applied(&db, &forge)`。
 
