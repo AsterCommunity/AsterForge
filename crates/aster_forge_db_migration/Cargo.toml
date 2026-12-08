@@ -51,6 +51,14 @@ features = ["test-support"]
 tests = ["product_schema"]
 checks = ["test"]
 
+# A product's startup future around the migration run stays within the compiler's depth limit at
+# the workspace MSRV, which counts more levels per await than stable (#486).
+[[package.metadata.aster-forge.test]]
+name = "startup-depth"
+tests = ["startup_depth"]
+toolchain = "msrv"
+checks = ["test", "clippy"]
+
 # Sets that require another domain, and the foreign keys between their tables, on SQLite.
 [[package.metadata.aster-forge.test]]
 name = "requirements"
@@ -207,6 +215,11 @@ tokio = { workspace = true, features = ["sync"] }
 toml_edit.workspace = true
 # Unique database names for the container tests.
 uuid.workspace = true
+
+[[test]]
+name = "startup_depth"
+path = "tests/startup_depth.rs"
+required-features = ["sqlite", "postgres"]
 
 [[test]]
 name = "requirements"

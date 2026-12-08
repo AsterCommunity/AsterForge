@@ -4345,6 +4345,10 @@ cutover: stop old instances before the new one migrates. (#139)
   only in `current_schema()`, like sea-orm-migration's probes; `test_support::capture_schema`
   captures the table there too. MySQL (`DATABASE()`) and SQLite (`main`) already looked in the
   one schema they create in. Single-schema deployments see no change.
+- **The migration run is boxed once (#486)** — `run_product_migrations` nested its whole run,
+  down to sqlx, into the caller's future, and a product's startup could exceed the compiler's
+  depth limit on Rust 1.95.0 ("queries overflow the depth limit!"). A product's startup future no
+  longer depends on how deep Forge and sqlx nest. No API change.
 - **`aster_forge_validation` refuses oversized input before normalizing it (#482)** —
   `NormalizedEmail::parse`, `LoginIdentifier::parse`, `UsernamePolicy::parse` and `ascii_domain`
   answer `TooLong` for input over the new `MAX_INPUT_BYTES` (2048) without reading it, and

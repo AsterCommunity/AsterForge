@@ -48,6 +48,7 @@
 //!   with older histories refused as unknown.
 
 use std::collections::{BTreeSet, HashSet};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -556,9 +557,12 @@ where
         backend = aster_forge_db::backend_name(db.get_database_backend()),
         namespace = options.namespace()
     );
-    migrate_in_span::<M>(db, forge, options, product, clock)
-        .instrument(span)
-        .await
+    // Boxed once, behind a trait object: the run nests deep into sqlx, and the compiler counts
+    // every level of a caller's future against its depth limit (128). A product's startup future
+    // ends here instead (#486). The run happens once per process, so the allocation is nothing.
+    let run: Pin<Box<dyn Future<Output = Result<ForgeReady, ForgeMigrationsError>> + Send + '_>> =
+        Box::pin(migrate_in_span::<M>(db, forge, options, product, clock));
+    run.instrument(span).await
 }
 
 /// [`migrate`], inside its span.
