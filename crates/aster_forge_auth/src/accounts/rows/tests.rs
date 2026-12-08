@@ -171,10 +171,15 @@ fn new_account<'a>(
     }
 }
 
-/// A public id that is already taken is replaced once, through `insert`'s id source: a taken id
-/// then a fresh one creates the account under the fresh id; two taken ids are
-/// `PublicIdCollision`, never a taken name or address, and write nothing.
-async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
+/// A connection to `database` after the accounts migrations, the clock they ran with, and a cheap
+/// password hash.
+async fn migrated_with_hash(
+    database: &TestDatabase,
+) -> (
+    sea_orm::DatabaseConnection,
+    aster_forge_db::clock::Clock,
+    crate::PasswordHash,
+) {
     let db = database.connect().await;
     let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
         aster_forge_utils::time::SystemClock,
@@ -198,6 +203,14 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
     .hash_password("pw")
     .await
     .expect("hash");
+    (db, clock, password)
+}
+
+/// A public id that is already taken is replaced once, through `insert`'s id source: a taken id
+/// then a fresh one creates the account under the fresh id; two taken ids are
+/// `PublicIdCollision`, never a taken name or address, and write nothing.
+async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
+    let (db, clock, password) = migrated_with_hash(&database).await;
     let policy = aster_forge_validation::username::UsernamePolicy::ASCII_4_TO_16;
     let (alice, bobby) = (
         policy.parse("alice").expect("name"),
