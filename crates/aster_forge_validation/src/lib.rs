@@ -30,6 +30,9 @@ pub mod email_policy;
 pub mod filename;
 /// Login identifiers: a username or an email address.
 pub mod login;
+/// Case- and form-insensitive name keys for unique names (feature `name-key`).
+#[cfg(feature = "name-key")]
+pub mod name_key;
 /// Case-insensitive usernames under a product policy.
 pub mod username;
 
