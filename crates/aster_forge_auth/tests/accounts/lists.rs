@@ -372,7 +372,7 @@ pub(super) async fn a_product_scope_and_restriction_meet_the_filter(backend: Bac
         .order_by(Alias::new("account_id"), sea_orm::Order::Asc)
         .to_owned();
     let rows = db
-        .query_all(&db.get_database_backend().build(&restricted))
+        .query_all_raw(db.get_database_backend().build(&restricted))
         .await
         .expect("the product's query");
     let mut kept: Vec<AccountId> = rows
