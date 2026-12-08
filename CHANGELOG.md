@@ -60,6 +60,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Existing MySQL string columns made byte-exact (#468)** — `aster_forge_db_migration::
+  ByteExactColumns`: `prepare` checks the names, the tables and columns on every backend, and on
+  `MySQL` the catalog (skipping columns already `utf8mb4_0900_bin`; refusing with
+  `ByteExactColumnsError::Unsupported` and a `ByteExactProblem` a column that is not a `utf8mb4`
+  string, is in a foreign key, or shares a `FULLTEXT` index with an unlisted column); `apply`
+  runs one `ALTER TABLE` per table that keeps every other attribute (from `SHOW CREATE TABLE`).
+  `test_support::assert_byte_exact_keys` fails a product schema test on `MySQL` while a unique or
+  primary key string column is not byte-exact and not explicitly allowed.
+
 - **Accounts in a Forge-owned table: `aster_forge_auth::accounts` (#230)** — feature `accounts`
   (implies `store`, `credentials` and `jwt`), its own domain `ACCOUNTS_DOMAIN`
   (`com.astercosm.forge.auth.accounts`), apart from `com.astercosm.forge.auth`: a product that
@@ -1519,6 +1528,13 @@ cutover: stop old instances before the new one migrates. (#139)
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **`aster_forge_auth::migrations::CanonicalColumns` makes its `MySQL` columns byte-exact through
+  `ByteExactColumns` (#468), breaking:** `CanonicalColumnsError::UnsupportedMysqlColumn` and
+  `MysqlColumnProblem` are removed; a column it cannot alter is
+  `CanonicalColumnsError::ByteExact(ByteExactColumnsError::Unsupported { .. })`. Columns with a
+  default, a `text` type, a generated expression or `INVISIBLE`, refused before, are now altered
+  with those attributes kept.
 
 - **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
   their writes for an account take a witness only the account store's locks give.
