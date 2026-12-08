@@ -164,17 +164,9 @@ impl std::fmt::Debug for NormalizedEmail {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How often this test thread mapped a domain.
-    pub(crate) static DOMAIN_MAPPINGS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
 /// The UTS46-mapped Unicode form of an email domain. Decoding punycode can produce format
 /// characters the raw input could not contain; they are rejected with the same error.
 fn unicode_domain(domain: &str) -> Result<String> {
-    #[cfg(test)]
-    DOMAIN_MAPPINGS.with(|count| count.set(count.get() + 1));
     let (unicode, result) = idna::domain_to_unicode(domain);
     match result {
         Ok(()) if unicode.chars().any(is_format_char) => Err(format_char()),
