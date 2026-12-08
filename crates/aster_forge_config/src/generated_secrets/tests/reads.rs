@@ -251,3 +251,27 @@ fn generated_values_are_escaped_toml_strings() {
         Some("quote\" backslash\\ hash# end")
     );
 }
+
+/// An override in any spelling config-rs reads (here lowercase, with `.` for `__`) skips its
+/// secret: through `EnvironmentKeys`, nothing is generated or written.
+#[test]
+fn an_override_in_any_spelling_config_rs_reads_skips_the_secret() {
+    let dir = TestTempDir::new("generated-secrets-env-spelling");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[auth]\n").unwrap();
+    let calls = AtomicUsize::new(0);
+    let generate = || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        "generated".to_string()
+    };
+    let environment =
+        crate::environment::EnvironmentKeys::from_names("ASTER", ["aster__auth.mfa_secret_key"]);
+
+    let report =
+        ensure_generated_secrets(&path, &[mfa(&generate)], |key| environment.sets(key)).unwrap();
+
+    assert_eq!(report.written(), [] as [String; 0]);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[auth]\n");
+    assert!(!dir.join("config.toml.lock").exists());
+}

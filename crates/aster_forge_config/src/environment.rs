@@ -18,7 +18,9 @@ pub const ENVIRONMENT_SEPARATOR: &str = "__";
 /// ignored, no case conversion), then places each key as `source::set_value` does:
 ///
 /// - a name that is not valid Unicode is skipped;
-/// - the whole name is lowercased (Unicode lowercase), so case does not matter anywhere;
+/// - the whole name is lowercased (Unicode lowercase), so the variable's case does not matter,
+///   and a variable only ever sets a lowercase key: configuration keys are case-sensitive, so
+///   `Auth.Key` in a file is not the `auth.key` any variable sets;
 /// - it must start with the lowercased `<prefix>__`, which is removed;
 /// - every `__` in the rest, left to right, becomes `.`, and a `.` already in the name stays one,
 ///   so `ASTER__AUTH__MFA_SECRET_KEY`, `aster__auth.mfa_secret_key` and
@@ -67,14 +69,16 @@ impl EnvironmentKeys {
     }
 
     /// Whether a variable sets the key at `path` (`&["auth", "mfa_secret_key"]`), or something
-    /// below it (a key of the table, an element of the array).
+    /// below it (a key of the table, an element of the array). `path` is compared as written:
+    /// a segment with an upper-case letter is never set by a variable.
     #[must_use]
     pub fn sets(&self, path: &[&str]) -> bool {
         self.keys.iter().any(|set| {
             set.len() >= path.len()
-                && set.iter().zip(path).all(|(segment, wanted)| {
-                    matches!(segment, Segment::Key(key) if *key == wanted.to_lowercase())
-                })
+                && set
+                    .iter()
+                    .zip(path)
+                    .all(|(segment, wanted)| matches!(segment, Segment::Key(key) if key == wanted))
         })
     }
 }
@@ -192,7 +196,9 @@ mod tests {
         assert!(!set.sets(&["\u{e9}tat", "key"]));
         assert!(!set.sets(&["\u{e9}tat"]));
         assert!(set.sets(&["\u{e9}tat.key"]));
-        assert!(keys(&["ASTER__AUTH__MFA_SECRET_KEY"]).sets(&["AUTH", "MFA_SECRET_KEY"]));
+        // Keys are case-sensitive and variables only set lowercase ones.
+        assert!(!keys(&["ASTER__AUTH__MFA_SECRET_KEY"]).sets(&["AUTH", "MFA_SECRET_KEY"]));
+        assert!(!keys(&["ASTER__AUTH__KEY"]).sets(&["Auth", "Key"]));
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt as _;

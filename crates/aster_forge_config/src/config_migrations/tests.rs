@@ -438,27 +438,51 @@ fn wrong_declarations_are_refused() {
     )
     .unwrap_err();
     assert!(
-        matches!(error, ConfigMigrationError::Declaration { index: 1, .. }),
+        matches!(
+            error,
+            ConfigMigrationError::Declaration {
+                index: 1,
+                problem: DeclarationProblem::TransformLeftKey
+            }
+        ),
         "{error:?}"
     );
 
-    for migration in [
-        ConfigMigration::Rename {
-            from: &[],
-            to: &["a"],
-        },
-        ConfigMigration::Rename {
-            from: &["a"],
-            to: &["a"],
-        },
-        ConfigMigration::Remove {
-            key: &[],
-            reason: "",
-        },
+    for (migration, expected) in [
+        (
+            ConfigMigration::Rename {
+                from: &[],
+                to: &["a"],
+            },
+            DeclarationProblem::EmptyKeyPath,
+        ),
+        (
+            ConfigMigration::Rename {
+                from: &["a"],
+                to: &["a"],
+            },
+            DeclarationProblem::SameKey,
+        ),
+        (
+            ConfigMigration::Remove {
+                key: &[],
+                reason: "",
+            },
+            DeclarationProblem::EmptyKeyPath,
+        ),
+        (
+            ConfigMigration::Transform(SectionTransform {
+                table: &["section"],
+                keys: &[],
+                replacement: "new",
+                transform: &leaves_its_key,
+            }),
+            DeclarationProblem::NoKeys,
+        ),
     ] {
         let error = migrate(&path, &[migration]).unwrap_err();
         assert!(
-            matches!(error, ConfigMigrationError::Declaration { index: 0, .. }),
+            matches!(error, ConfigMigrationError::Declaration { index: 0, problem } if problem == expected),
             "{error:?}"
         );
     }

@@ -353,11 +353,28 @@ pub enum ConfigMigrationError {
         /// Its position in [`ConfigMigrations::migrations`], from 0.
         index: usize,
         /// What is wrong.
-        problem: &'static str,
+        problem: DeclarationProblem,
     },
     /// [`ConfigMigrations::env_prefix`] is empty (a product bug).
     #[error("the configuration migrations have an empty environment prefix")]
     EmptyEnvironmentPrefix,
+}
+
+/// What is wrong with a declared migration ([`ConfigMigrationError::Declaration`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DeclarationProblem {
+    /// A rename's or a removal's key path is empty.
+    #[error("a key path is empty")]
+    EmptyKeyPath,
+    /// A rename's old and new key are the same.
+    #[error("the old and the new key are the same")]
+    SameKey,
+    /// A transform names no keys.
+    #[error("the transform names no keys")]
+    NoKeys,
+    /// A transform left one of its keys in the table.
+    #[error("the transform left one of its keys in place")]
+    TransformLeftKey,
 }
 
 /// Applies the migrations of `plan` that match the configuration at `path`.
@@ -557,7 +574,7 @@ fn apply_transform(
     if transform.keys.iter().any(|key| table.contains_key(key)) {
         return Err(ConfigMigrationError::Declaration {
             index,
-            problem: "the transform left one of its keys in place",
+            problem: DeclarationProblem::TransformLeftKey,
         });
     }
     Ok(Some(format!(
@@ -575,14 +592,12 @@ fn check_declarations(plan: &ConfigMigrations<'_>) -> Result<(), ConfigMigration
     for (index, migration) in plan.migrations.iter().enumerate() {
         let problem = match migration {
             ConfigMigration::Rename { from, to } if from.is_empty() || to.is_empty() => {
-                "a key path is empty"
+                DeclarationProblem::EmptyKeyPath
             }
-            ConfigMigration::Rename { from, to } if from == to => {
-                "the old and the new key are the same"
-            }
-            ConfigMigration::Remove { key: [], .. } => "the key path is empty",
+            ConfigMigration::Rename { from, to } if from == to => DeclarationProblem::SameKey,
+            ConfigMigration::Remove { key: [], .. } => DeclarationProblem::EmptyKeyPath,
             ConfigMigration::Transform(transform) if transform.keys.is_empty() => {
-                "it names no keys"
+                DeclarationProblem::NoKeys
             }
             ConfigMigration::Rename { .. }
             | ConfigMigration::Remove { .. }

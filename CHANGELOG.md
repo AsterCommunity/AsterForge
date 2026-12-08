@@ -49,22 +49,31 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
-- **Declared `config.toml` migrations in `aster_forge_config` (#415)** — feature
-  `config-migrations`, module `config_migrations`. A product declares, in order, the keys it
-  renamed (`ConfigMigration::Rename`, refused when both names are set), removed
-  (`ConfigMigration::Remove`, with a logged reason) or reshaped (`ConfigMigration::Transform`, a
-  `SectionTransform` running a product function over one table, which may refuse a value with a
-  `TransformRefusal`), and `migrate_config(path, &ConfigMigrations { env_prefix, migrations },
-  env_is_set, clock)` applies the ones that match at startup, before the configuration is loaded
-  and before `ensure_generated_secrets`. It saves the previous file as `<file>.bak-<timestamp>`,
-  rewrites it through the same write path as generated secrets (comments kept, lock, atomic and
-  durable replace, links and read-only files refused), logs each change by key path and never a
-  value, and refuses an environment variable of an old key with what replaces it.
+- **Declared `config.toml` migrations in `aster_forge_config` (#415, #419)** — feature
+  `config-migrations`, module `config_migrations`. A product declares, in order and as
+  `'static` data (a `const` list), the keys it renamed (`ConfigMigration::Rename`, refused when
+  both names are set), removed (`ConfigMigration::Remove`, with a logged reason) or reshaped
+  (`ConfigMigration::Transform`, a `SectionTransform` running a product function over one table,
+  which may refuse a value with a `TransformRefusal`), and
+  `migrate_config(path, &ConfigMigrations { env_prefix, migrations }, env_sets_key, clock)`
+  applies the ones that match at startup, before the configuration is loaded and before
+  `ensure_generated_secrets`. It saves the previous file as `<file>.bak-<timestamp>`, rewrites it
+  through the same write path as generated secrets (comments kept, lock, atomic and durable
+  replace, links and read-only files refused), logs each change by key path and never a value,
+  and refuses an environment variable that sets an old key. `env_sets_key` is asked about key
+  paths (`["auth", "mfa_secret_key"]`) and answers as the product reads its environment: pass
+  `|key| keys.sets(key)` with `keys` an `environment::EnvironmentKeys` (see Changed).
   `migrate_config_content` applies the same migrations to content in memory, without writing,
-  for a load that must not change the file (a read-only CLI check).
-  `config_migrations::LEGACY_LOGGING_OUTPUTS` declares the `[logging]` keys `format`, `file`,
-  `enable_rotation` and `max_backups` of AsterDrive and AsterYggdrasil before
-  `aster_forge_logging`, replaced by one `[[logging.outputs]]` entry.
+  for a load that must not change the file (a read-only CLI check). The refusals
+  (`ConfigMigrationError`) are typed: `Conflict { from, to }`, `Refused { key, replacement,
+  reason }` and `Environment { key, name, fix }` name keys as `ConfigKeyPath` (`table()`,
+  `key()`, dotted `Display`), `fix` is an `EnvironmentFix` (`Renamed { to, name }`,
+  `Removed { reason }`, `Replaced { replacement }`) with `name` the canonical variable
+  (`ASTER__AUTH__MASTER_KEY`), `Declaration { index, problem }` carries a `DeclarationProblem`,
+  and an empty prefix is `EmptyEnvironmentPrefix`. `config_migrations::LEGACY_LOGGING_OUTPUTS`
+  declares the `[logging]` keys `format`, `file`, `enable_rotation` and `max_backups` of
+  AsterDrive and AsterYggdrasil before `aster_forge_logging`, replaced by one
+  `[[logging.outputs]]` entry.
 - **Verification token and cooldown reads for product tests (#400)** — `aster_forge_auth`'s new
   `test-support` feature (implies `verification`; it enables `aster_forge_db/test-support`, so a
   release-profile build with it fails). `VerificationTokenStore::list(purpose)` returns every
@@ -1417,28 +1426,22 @@ cutover: stop old instances before the new one migrates. (#139)
     product cases onto the new behavior; AsterYggdrasil drops the same logic from
     `coordination.rs`. An SQLite pool opened with more than one connection must be opened with
     one for migrations (`aster_forge_db` already opens SQLite with one).
-- **`config_migrations` and `generated_secrets`: one environment probe, asked about key paths
-  (breaking, #419)** — `migrate_config`, `migrate_config_content` and `ensure_generated_secrets` take `env_sets_key: impl
-  Fn(&[&str]) -> bool`, asked about a key path (`["auth", "mfa_secret_key"]`), instead of
-  `env_is_set: impl Fn(&str) -> bool` asked about one exact name Forge built
-  (`ASTER__AUTH__MFA_SECRET_KEY`). Products read the environment through config-rs, which also
-  reads `ASTER__AUTH.MFA_SECRET_KEY` and any case of it, so those spellings slipped past the probe
-  and the old key loaded silently (and a secret overridden that way was still generated and
-  written). `GeneratedSecret` loses `env_var`: its `table` and `key` are the path asked about.
-  The new `environment::EnvironmentKeys::from_process(prefix)`
-  answers it as config-rs 0.15's `Environment::with_prefix(prefix).separator("__")` reads the
-  variables and places the keys (pass `|key| keys.sets(key)`; a variable below a table or an
-  array subscript such as `ASTER__OLD[0]` sets `old`, and a key config-rs's path parser refuses
-  is one literal top-level key, as config-rs sets it).
-  `ConfigMigrationError::Environment` gains `key`; `name` stays the canonical variable, for
-  operators. The errors carry no message `String` any more (R3, #307): declarations are
-  `'static` (`ConfigMigration`, `SectionTransform` and `TransformRefusal` lose their lifetime
-  parameter, and `TransformRefusal::new` takes `&'static str`), so `Conflict`, `Refused` and
-  `Environment` name keys as the new `ConfigKeyPath` (`table()`, `key()`, `Display` dotted),
-  `Refused` carries `&'static str` replacement and reason, `Environment::fix` is the new
-  `EnvironmentFix` (`Renamed { to, name }`, `Removed { reason }`, `Replaced { replacement }`),
-  `Declaration` is `{ index, problem }` (the migration's position in the list), and an empty
-  prefix is the new `EmptyEnvironmentPrefix`.
+
+- **`generated_secrets`: the environment probe is asked about key paths (breaking, #419)** —
+  `ensure_generated_secrets` takes `env_sets_key: impl Fn(&[&str]) -> bool`, asked about a
+  secret's key path (`["auth", "mfa_secret_key"]`), instead of `env_is_set: impl Fn(&str) ->
+  bool` asked about the exact name in `GeneratedSecret::env_var`, which is removed: a secret's
+  `table` and `key` are the path asked about. Products read the environment through config-rs,
+  which also reads `ASTER__AUTH.MFA_SECRET_KEY` and any case of the name, so a secret overridden
+  that way was still generated and written. The new module `environment` answers the probe for
+  them, and for `config_migrations`: `EnvironmentKeys::from_process(prefix)` (or `from_names`)
+  reads the variable names as config-rs 0.15's `Environment::with_prefix(prefix).separator("__")`
+  does (`ENVIRONMENT_SEPARATOR` is `"__"`) and places the keys as its path parser does; pass
+  `|key| keys.sets(key)`. A variable below a table, or an array subscript such as
+  `ASTER__OLD[0]`, sets `old`; a key the path parser refuses is one literal top-level key; and
+  since keys are case-sensitive and variables only set lowercase ones, a path is compared as
+  written.
+
 - **Scheduled task completion and audit retention read the store's clock
   (breaking, #412)** — two store calls no longer take a time the caller
   computed from its own clock.
@@ -1568,6 +1571,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `forge_migrations()` and its `EntityTable`s (AsterDrive's replacement for its deleted table
     shape tests, `tests/platform/migrations.rs`; AsterYggdrasil's hand-written table checks in
     `tests/test_database_backends.rs`). On SQLite, open `expected` with a one-connection pool.
+
 - **`aster_forge_config`: one error for the `config.toml` write path (breaking, #415)** —
   `generated_secrets::GeneratedSecretsError` is replaced by `config_file::ConfigFileError`, with
   the same variants (`Io`, `InvalidToml`, `NotATable`, `NotARegularFile`, `ReadOnly`,
