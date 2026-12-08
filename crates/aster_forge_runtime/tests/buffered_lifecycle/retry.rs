@@ -3,10 +3,13 @@
 
 use super::*;
 
-/// What a scripted sink saw: every attempt with its time, and what it stored.
+/// One sink call: when, and with which records.
+type Attempt = (Instant, Vec<usize>);
+
+/// What a scripted sink saw: every attempt, and what it stored.
 #[derive(Clone, Default)]
 struct Seen {
-    attempts: Arc<Mutex<Vec<(Instant, Vec<usize>)>>>,
+    attempts: Arc<Mutex<Vec<Attempt>>>,
     stored: Arc<Mutex<Vec<usize>>>,
 }
 
@@ -88,7 +91,7 @@ async fn the_wait_doubles_with_jitter_up_to_five_seconds() {
     });
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    tokio::time::sleep(Duration::from_mins(2)).await;
     let waits = seen.waits();
     assert!(waits.len() > 12, "{waits:?}");
     // Timers fire on the next millisecond.
@@ -121,7 +124,7 @@ async fn a_suspect_write_is_given_up_after_ten_failures_and_blocks_its_lane() {
         panic!("the poisoned batch must be given up before the deadline")
     };
     assert_eq!(failure.class, WriteFailureClass::Suspect);
-    tokio::time::sleep(Duration::from_secs(600)).await;
+    tokio::time::sleep(Duration::from_mins(10)).await;
     assert_eq!(seen.count(), 1 + 10, "{:?}", seen.attempts());
     let snapshot = writer.snapshot();
     assert_eq!(snapshot.batch_retry, None);
@@ -146,7 +149,7 @@ async fn retryable_failures_in_between_do_not_reset_the_suspect_count() {
     });
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(600)).await;
+    tokio::time::sleep(Duration::from_mins(10)).await;
     assert_eq!(seen.count(), 19);
     assert!(writer.snapshot().batch_retry.is_none());
     writer.stop(deadline()).await;
@@ -162,7 +165,7 @@ async fn each_write_has_its_own_suspect_budget() {
     for item in 0..4 {
         writer.record(item).await.unwrap();
     }
-    tokio::time::sleep(Duration::from_secs(600)).await;
+    tokio::time::sleep(Duration::from_mins(10)).await;
     assert_eq!(seen.stored(), [0, 1, 2, 3]);
     assert_eq!(seen.count(), 40);
     writer.stop(deadline()).await;
@@ -362,7 +365,7 @@ async fn a_write_that_may_have_committed_stays_suspect_through_a_later_outage() 
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
     assert!(writer.record(2).await.is_err());
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    tokio::time::sleep(Duration::from_mins(2)).await;
     assert!(seen.count() > 2 * 10, "the outage is still retried");
     assert!(writer.snapshot().batch_retry.is_some());
     let snapshot = writer.stop(deadline()).await.snapshot;
@@ -381,6 +384,6 @@ async fn dropping_the_owner_during_a_backoff_stops_the_retries() {
     writer.record(1).await.unwrap();
     settle().await;
     drop(writer);
-    tokio::time::sleep(Duration::from_secs(60)).await;
+    tokio::time::sleep(Duration::from_mins(1)).await;
     assert_eq!(seen.count(), 1);
 }

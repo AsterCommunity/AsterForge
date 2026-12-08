@@ -19,7 +19,7 @@ fn deadline() -> Instant {
 }
 /// Long enough for every retry the writer makes of a failing write.
 fn minute() -> Instant {
-    Instant::now() + Duration::from_secs(60)
+    Instant::now() + Duration::from_mins(1)
 }
 async fn settle() {
     for _ in 0..8 {
