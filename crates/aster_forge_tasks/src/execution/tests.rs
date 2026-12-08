@@ -30,7 +30,7 @@ fn retry_update(delay_secs: i64) -> TaskRetryUpdate<'static> {
 /// before any task runs: a 60 s lease with 40 s heartbeats would time out a healthy task at 20 s.
 #[test]
 fn a_heartbeat_slower_than_half_the_lease_is_refused() {
-    let minute = LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap());
+    let minute = LeaseTtl::secs::<60>();
     for heartbeat in [
         Duration::ZERO,
         Duration::from_secs(30),
@@ -53,7 +53,7 @@ fn a_heartbeat_slower_than_half_the_lease_is_refused() {
     }
     // A one-second lease: its renewal timeout's one-second floor must not let a 750 ms heartbeat
     // (more than half the lease) through, while a 10 ms one stays valid.
-    let second = LeaseTtl::from_secs(std::num::NonZeroU32::MIN);
+    let second = LeaseTtl::secs::<1>();
     assert!(matches!(
         ClaimedTaskExecutionConfig::new(
             Duration::from_millis(750),
@@ -368,7 +368,7 @@ fn config() -> TestExecutionConfig {
     // A two-minute lease with 30-second heartbeats: a 90-second renewal timeout.
     ClaimedTaskExecutionConfig::new(
         Duration::from_secs(30),
-        LeaseTtl::from_secs(std::num::NonZeroU32::new(120).unwrap()),
+        LeaseTtl::secs::<120>(),
         default_task_retry_delay_secs as fn(i32) -> i64,
     )
     .expect("a heartbeat well inside the lease")
@@ -648,7 +648,7 @@ async fn heartbeats_renew_a_handler_waiting_longer_than_its_original_lease() {
     // three-second wait outlasts.
     let configuration = ClaimedTaskExecutionConfig::new(
         Duration::from_millis(10),
-        LeaseTtl::from_secs(std::num::NonZeroU32::MIN),
+        LeaseTtl::secs::<1>(),
         default_task_retry_delay_secs as fn(i32) -> i64,
     )
     .expect("a heartbeat well inside the lease");
@@ -699,7 +699,7 @@ async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success(
     // three-second wait outlasts.
     let configuration = ClaimedTaskExecutionConfig::new(
         Duration::from_millis(10),
-        LeaseTtl::from_secs(std::num::NonZeroU32::MIN),
+        LeaseTtl::secs::<1>(),
         default_task_retry_delay_secs as fn(i32) -> i64,
     )
     .expect("a heartbeat well inside the lease");
