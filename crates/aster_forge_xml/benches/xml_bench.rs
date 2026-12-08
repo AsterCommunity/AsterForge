@@ -157,7 +157,7 @@ fn bench_write(c: &mut Criterion) {
 }
 
 /// Half of the document is one namespace name, and half is attributes in that namespace. The
-/// throughput stays the same as the document grows, because names are compared by number.
+/// throughput stays about the same as the document grows, because names are compared by number.
 fn bench_long_namespace_name(c: &mut Criterion) {
     let mut group = c.benchmark_group("xml/long_namespace_name");
     group

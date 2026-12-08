@@ -123,7 +123,7 @@ fn only_used_bindings_are_hoisted() {
     }
 }
 
-/// XML Schema and XPath use prefixes in values. The first case is the example of RFC 4316 §4.
+/// XML Schema and `XPath` use prefixes in values. The first case is the example of RFC 4316 §4.
 #[test]
 fn a_binding_whose_prefix_begins_a_word_of_content_is_hoisted() {
     for (source, expected) in [
