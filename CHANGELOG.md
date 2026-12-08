@@ -1353,6 +1353,20 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Old-name aliases removed; pre-1.0 compatibility paths marked `TODO(1.0)` (breaking,
+  #399)** — under "only the best API", two items that existed only to keep an old name are
+  removed, with no replacement alias: `aster_forge_utils::http_validators::format_http_date`
+  (deprecated; use `try_format_http_date`, which refuses a time outside the HTTP-date range) and
+  `aster_forge_events::RedisEventReconnectPolicy` (an alias of `EventReconnectPolicy`, which
+  `RedisEventBus::with_reconnect_policy` now names). No AsterDrive, AsterYggdrasil or AsterACME
+  branch uses either. The data, configuration and storage compatibility paths that 1.0 removes
+  or keeps in one sweep (the legacy table imports and their `legacy:` keys, the mail outbox's
+  imported claims, the `redis_url` and `oauth2` config values, the single-item array form of a
+  single-select config value, unlabelled test containers) carry `TODO(1.0): <what>; remove when
+  <condition> (#399)`; the legacy modules' `TODO(v1.0.0)` is respelled.
+  `scripts/ci/check-todo-markers.py` (Rust CI) lists them and fails a marker without a "remove
+  when" clause or an issue reference, or another spelling of the tag.
+
 - **Credential verification and login backoff take an identifier type
   (breaking, #379)** — both identifier kinds implement the sealed
   `CredentialIdentifier`, whose `login_key()` is the one value lookups use and
