@@ -625,6 +625,13 @@ fn create_directory(directory: &Path, pauses: &Pauses<'_>) -> Result<(), ConfigF
 }
 
 /// Syncs a directory, making a rename in it durable. A no-op on Windows.
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(
+        clippy::unnecessary_wraps,
+        reason = "one signature for every platform; only the Unix sync can fail"
+    )
+)]
 fn sync_directory(directory: &Path, pauses: &Pauses<'_>) -> std::io::Result<()> {
     #[cfg(test)]
     if pauses.fail_directory_sync {
