@@ -16,15 +16,15 @@ use super::*;
 /// more that is deleted. Returns the live ones in creation order.
 async fn seven(db: &DatabaseConnection, store: &AccountStore, clock: &ManualClock) -> Vec<Account> {
     let mut accounts = Vec::new();
-    for (index, username) in ["delta", "alpha", "golf", "charlie", "echo", "bravo", "fox"]
-        .into_iter()
-        .enumerate()
-    {
-        let offset = match index {
-            0 => 0,
-            1 | 2 => 10,
-            other => i64::try_from(other).expect("small") * 10,
-        };
+    for (offset, username) in [
+        (0_i64, "delta"),
+        (10, "alpha"),
+        (10, "golf"),
+        (30, "charlie"),
+        (40, "echo"),
+        (50, "bravo"),
+        (60, "fox"),
+    ] {
         clock.set(at(T0 + offset));
         let account = create_with(
             db,
@@ -77,7 +77,7 @@ async fn walk(
             )
             .await
             .expect("page");
-        assert!(u64::try_from(page.items.len()).expect("small") <= limit);
+        assert!(<u64 as TryFrom<usize>>::try_from(page.items.len()).expect("small") <= limit);
         ids.extend(page.ids());
         match page.next_cursor {
             Some(next) => cursor = Some(next),
@@ -372,7 +372,7 @@ pub(super) async fn a_product_scope_and_restriction_meet_the_filter(backend: Bac
         .order_by(Alias::new("account_id"), sea_orm::Order::Asc)
         .to_owned();
     let rows = db
-        .query_all(db.get_database_backend().build(&restricted))
+        .query_all(&db.get_database_backend().build(&restricted))
         .await
         .expect("the product's query");
     let mut kept: Vec<AccountId> = rows
