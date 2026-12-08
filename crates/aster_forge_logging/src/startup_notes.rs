@@ -18,7 +18,6 @@ use crate::Level;
 /// Dropping is the fallback, so a path that skips destructors loses the notes it still holds:
 /// `std::process::exit` and a `panic = "abort"` profile. Hand the collector to `init`, or take
 /// it, before such a path.
-
 ///
 /// ```no_run
 /// let mut notes = aster_forge_logging::StartupNotes::new();
