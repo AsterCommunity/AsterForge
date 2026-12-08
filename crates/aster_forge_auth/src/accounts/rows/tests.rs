@@ -38,7 +38,7 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
     );
     assert_eq!(<AccountStore as ForgeStore>::DOMAIN, ACCOUNTS_DOMAIN);
     assert_eq!(
-        set.tables()
+        <AccountStore as ForgeStore>::tables()
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
