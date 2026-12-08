@@ -19,6 +19,9 @@ pub(super) struct TickEnded;
 /// The catalog row is ensured once per runner (`catalogued`), not on every tick (#449). A later
 /// declined claim may mean that the row is gone, so it is ensured again then, and claimed at once
 /// if it was.
+///
+/// The runtime may be cancelled (lease deadline or shutdown) during a store call: it then takes no
+/// claim it cannot run, and a claim that was already declined still ends the tick as declined.
 pub(super) async fn claim_firing<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>(
     task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
     catalogued: &mut bool,
@@ -31,9 +34,17 @@ where
     if first {
         ensure_catalogued(task, tick_failures).await?;
         *catalogued = true;
+        if task.shutdown_token.is_cancelled() {
+            return Err(TickEnded);
+        }
     }
     let mut claim = try_claim(task, tick_failures).await?;
-    if claim.is_none() && !first && ensure_catalogued(task, tick_failures).await? {
+    if claim.is_none()
+        && !first
+        && !task.shutdown_token.is_cancelled()
+        && ensure_catalogued(task, tick_failures).await?
+        && !task.shutdown_token.is_cancelled()
+    {
         claim = try_claim(task, tick_failures).await?;
     }
     log_tick_recovery(tick_failures);
@@ -60,8 +71,7 @@ async fn ensure_catalogued<Name, State, Store, IntervalFn, TaskFn, PanicFn, Reco
 where
     Store: ScheduledTaskStore,
 {
-    let added = task
-        .store
+    task.store
         .ensure_scheduled_task(ScheduledTaskCatalogEntry {
             key: &task.key,
             display_name: task.display_name,
@@ -70,13 +80,7 @@ where
         .map_err(|error| {
             log_tick_failure(tick_failures, "ensure_catalog", &error);
             TickEnded
-        })?;
-    // The runtime may have been cancelled (lease deadline or shutdown) while
-    // the catalog row was being ensured; do not take a claim it cannot run.
-    if task.shutdown_token.is_cancelled() {
-        return Err(TickEnded);
-    }
-    Ok(added)
+        })
 }
 
 async fn try_claim<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>(
