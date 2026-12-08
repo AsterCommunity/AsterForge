@@ -217,7 +217,7 @@ async fn on_container(postgres: bool, scenario: impl AsyncFnOnce(&[DatabaseConne
 /// Fresh: both entries together equal the new entity, and a rerun records nothing.
 async fn fresh([migrated, expected, _]: &[DatabaseConnection; 3]) {
     migrate(migrated, after()).await;
-    assert_schema_equals_entities(migrated, expected, v2_table()).await;
+    assert_schema_equals_entities(migrated, expected, ForgeMigrations::new(), v2_table()).await;
     let recorded = history_rows(migrated).await;
     migrate(migrated, after()).await;
     assert_eq!(
@@ -235,7 +235,7 @@ async fn upgrade_with_an_old_writer([migrated, expected, _]: &[DatabaseConnectio
     migrate(db, before()).await;
     let old = insert_old(db, "before the add entry").await;
     migrate(db, after()).await;
-    assert_schema_equals_entities(db, expected, v2_table()).await;
+    assert_schema_equals_entities(db, expected, ForgeMigrations::new(), v2_table()).await;
     let row = v2::Entity::find_by_id(old)
         .one(db)
         .await
@@ -281,9 +281,9 @@ async fn interrupted_after_a_column_then_down(
         .await
         .expect("the first column, as an interrupted run left it");
     migrate(migrated, after()).await;
-    assert_schema_equals_entities(migrated, expected, v2_table()).await;
+    assert_schema_equals_entities(migrated, expected, ForgeMigrations::new(), v2_table()).await;
     ADD.down(&SchemaManager::new(migrated)).await.expect("down");
-    assert_schema_equals_entities(migrated, expected_v1, v1_table()).await;
+    assert_schema_equals_entities(migrated, expected_v1, ForgeMigrations::new(), v1_table()).await;
 }
 
 /// Interrupted after every column and the index: the rerun finds them all and only records the
@@ -303,7 +303,7 @@ async fn interrupted_after_everything([migrated, expected, _]: &[DatabaseConnect
             .expect("the index, as an interrupted run left it");
     }
     migrate(migrated, after()).await;
-    assert_schema_equals_entities(migrated, expected, v2_table()).await;
+    assert_schema_equals_entities(migrated, expected, ForgeMigrations::new(), v2_table()).await;
 }
 
 #[test]

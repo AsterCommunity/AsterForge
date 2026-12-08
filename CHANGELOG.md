@@ -1374,6 +1374,23 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`assert_schema_equals_entities` checks products' databases too (breaking for domain tests,
+  #403)** — `aster_forge_db_migration::test_support::assert_schema_equals_entities(migrated,
+  expected, forge, tables)` takes the Forge domain sets the database was migrated with. Before, a
+  product could not declare the Forge tables its database holds (Forge entities are private), and
+  the check panicked with "[aster_forge_audit_logs, …] were migrated but not declared". The check
+  runs `forge` on `expected` through `run_product_migrations` and compares each of their tables
+  with the migrated one, so a product migration that changes a Forge table fails too. `tables`
+  holds the product's own entity tables, checked as before. A Forge table nobody declared is still
+  refused, and so is a table declared both by an `EntityTable` and by a set. No Forge entity
+  becomes public.
+  - **Migration (Forge domains):** pass `ForgeMigrations::new()` as the new third argument; each
+    domain keeps checking its tables against its entities.
+  - **Migration (products):** one check per backend, with the product's
+    `forge_migrations()` and its `EntityTable`s (AsterDrive's replacement for its deleted table
+    shape tests, `tests/platform/migrations.rs`; AsterYggdrasil's hand-written table checks in
+    `tests/test_database_backends.rs`). On SQLite, open `expected` with a one-connection pool.
+
 - **Old-name aliases removed; pre-1.0 compatibility paths marked `TODO(1.0)` (breaking,
   #399)** — under "only the best API", two items that existed only to keep an old name are
   removed, with no replacement alias: `aster_forge_utils::http_validators::format_http_date`
