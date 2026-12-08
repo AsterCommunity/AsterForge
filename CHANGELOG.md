@@ -1620,7 +1620,7 @@ cutover: stop old instances before the new one migrates. (#139)
     configuration is wrong is the new `ProviderProblem::Misconfigured { status, code }`
     (`Invalid`); `code` comes from the fixed set the driver matched, so `Display` shows it and the
     DEBUG step event logs it as `provider_code`. GitHub: `incorrect_client_credentials` and
-    `redirect_uri_mismatch`. Microsoft: `invalid_resource` and `consent_required`. Google:
+    `redirect_uri_mismatch`. Microsoft: `invalid_resource`. Google:
     `invalid_request` when the provider has no client secret. The generic `OAuth2` and OIDC
     drivers read RFC codes only, so GitHub Enterprise on the generic `OAuth2` driver reports
     `incorrect_client_credentials` as a refusal.
@@ -1632,7 +1632,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - QQ: numeric error codes, which QQ sends, are read (the reply was `InvalidResponse`) and
     classified by QQ Connect's table of return codes, every code of which the driver lists. A code
     the table does not tie to the user's grant or to an outage, and an unlisted one, is
-    `Misconfigured` (with the code when listed).
+    `Misconfigured` (with the code when listed). A non-zero code is an error even when the reply
+    also has a token or an openid.
   - The `OAuth2`, GitHub and QQ drivers read at most 1 MiB of a reply, as the OIDC driver does. A
     body that is cut short is `Request`, and `raw()` of a failed request no longer has the URL.
   - `aster_forge_crypto` is a dependency only with `oauth2` or `store`, and

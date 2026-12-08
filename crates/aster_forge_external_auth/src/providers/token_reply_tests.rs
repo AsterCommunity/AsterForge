@@ -230,7 +230,7 @@ fn provider_failure<T: std::fmt::Debug>(result: Result<T>) -> ProviderFailure {
     }
 }
 
-/// What a driver reports for a failed reply: RFC 6749 alone, except Microsoft's own codes for a
+/// What a driver reports for a failed reply: RFC 6749 alone, except Microsoft's own code for a
 /// wrong registration.
 fn expected(
     kind: ExternalAuthProviderKind,
@@ -238,9 +238,7 @@ fn expected(
     body: &'static str,
 ) -> (ProviderProblem, ProviderFailureClass) {
     let reply_status = (status != 200).then_some(status);
-    if kind == ExternalAuthProviderKind::Microsoft
-        && matches!(body, "invalid_resource" | "consent_required")
-    {
+    if kind == ExternalAuthProviderKind::Microsoft && body == "invalid_resource" {
         let problem = ProviderProblem::Misconfigured {
             status: reply_status,
             code: Some(body),
@@ -299,8 +297,8 @@ async fn assert_failed_exchange(
 
 /// Every failed reply, for every driver, at the same time through one shared client: no sign-in
 /// reports another one's status. GitHub's four codes (which it sends with 200) are only `Other` to
-/// these drivers: GitHub's own rules belong to the GitHub driver. Microsoft's two configuration
-/// codes are `Misconfigured` for the Microsoft driver only.
+/// these drivers: GitHub's own rules belong to the GitHub driver. Microsoft's `invalid_resource` is
+/// `Misconfigured` for the Microsoft driver only; its `consent_required` is a refusal.
 #[actix_web::test]
 async fn concurrent_exchanges_classify_each_reply_the_same_way_in_every_driver() {
     let (origin, handle) = start_provider();

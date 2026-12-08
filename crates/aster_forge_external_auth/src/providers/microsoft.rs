@@ -263,14 +263,13 @@ async fn exchange_microsoft_callback(
     super::logged_step(provider.provider_kind, ProviderStep::TokenExchange, result)
 }
 
-/// Microsoft's own token-endpoint codes for a wrong registration ("Error codes for token endpoint
+/// Microsoft's own token-endpoint code for a wrong registration ("Error codes for token endpoint
 /// errors" in the authorization code flow reference): `invalid_resource`, a resource that "hasn't
-/// been configured in the tenant", and `consent_required`, "returned when a `scope` parameter was
-/// used on the code redemption flow that the client app doesn't have permission to request". The
-/// redemption scope comes from the configuration, not from the user, so trying again cannot help.
-const MICROSOFT_CONFIGURATION_CODES: [&str; 2] = ["invalid_resource", "consent_required"];
+/// been configured in the tenant". `consent_required` is not one: Microsoft's action for it is to
+/// send the user back to `/authorize` to consent, so it stays a refusal of this sign-in.
+const MICROSOFT_CONFIGURATION_CODES: [&str; 1] = ["invalid_resource"];
 
-/// How Microsoft's token replies read: its configuration codes, then RFC 6749.
+/// How Microsoft's token replies read: its configuration code, then RFC 6749.
 fn microsoft_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
     match MICROSOFT_CONFIGURATION_CODES
         .into_iter()

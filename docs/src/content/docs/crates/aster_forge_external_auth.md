@@ -276,14 +276,14 @@ registry.register(driver)?;
 | `Refused` | 本次登录被拒：`invalid_grant`、`access_denied`、`invalid_request`、`invalid_token`，其他状态下的未知错误码（`OAuth2ErrorCode::Other`，例如 GitHub 的 `bad_verification_code`），或返回的身份没有通过检查（ID token、claim、issuer、client_id） | `401`，重新登录 |
 | `Invalid` | provider 的回复或配置有误，要管理员处理：其余 discovery、JWKS 失败，`invalid_client`、`unauthorized_client`、`unsupported_grant_type`、`invalid_scope`、`insufficient_scope`，provider 用自己的错误码说明配置有误（`ProviderProblem::Misconfigured`），其他没有错误码的 HTTP 状态，以及不是预期文档的回复 | 登录中也是 `503`，但用单独的错误码 `external_auth.provider_invalid`、文案和日志级别：重试没有用，要管理员处理（例如 client secret 配错）；管理端测试 provider 时是校验错误（`400`） |
 
-错误码优先于 HTTP 状态：有的 provider 用 5xx 拒绝已用过的 code，GitHub 用 200 返回错误文档。429 是 provider 对应用限流，没有对这次登录作出判断，所以归 `Unavailable`。OIDC 和 OAuth2 driver 对同一个失败的 token 回复给出同样的 `problem()` 和 `class()`；带 token 的回复 OIDC 更严格：只接受 HTTP 200、JSON 类型，并且 ID token 要通过校验。
+错误码优先于 HTTP 状态：有的 provider 用 5xx 拒绝已用过的 code，GitHub 用 200 返回错误文档。没有能说明原因的已知错误码时，429 归 `Unavailable`：provider 是在对应用限流，没有对这次登录作出判断；带 `invalid_grant` 等已知错误码的 429 按错误码归类。OIDC 和 OAuth2 driver 对同一个失败的 token 回复给出同样的 `problem()` 和 `class()`；带 token 的回复 OIDC 更严格：只接受 HTTP 200、JSON 类型，并且 ID token 要通过校验。
 
 产品只按 `class()` 映射，不要匹配 `ProviderProblem`：它用于日志、指标和管理员排查，加变体是破坏性变更（根目录 `AGENTS.md` R7），只读 `class()` 的产品不受影响。
 
 `OAuth2ErrorCode` 只有 RFC 6749、RFC 6750 的错误码和 `Other`，`OAuth2ErrorCode::parse` 不认任何 provider 自己的错误码。provider 自己的错误码由各自的 driver 在构建失败的那一处读，失败构建后不再改写；通用 OAuth2、OIDC driver 只按 RFC 读。`ProviderProblem::Misconfigured { status, code }` 是 provider 用自己的错误码说明这个 client 的配置有误，`code` 来自 driver 匹配的固定集合，可以显示也可以写日志：
 
 - GitHub：`incorrect_client_credentials`、`redirect_uri_mismatch`。GitHub Enterprise 走通用 OAuth2 driver，这两个码在那里只是 `Other`，归 `Refused`。
-- Microsoft：`invalid_resource`（资源没有在租户里配置）、`consent_required`（兑换 code 时带了应用无权申请的 scope）。
+- Microsoft：`invalid_resource`（资源没有在租户里配置）。`consent_required` 不算：微软给的处理是把用户送回 `/authorize` 完成同意，所以仍是本次登录被拒。
 - Google：provider 没有配置 client secret 时收到的 `invalid_request`（secret 仍是可选设置）。
 - QQ：错误码按 [QQ 互联公共返回码](https://wiki.connect.qq.com/公共返回码说明)分类，driver 列出表里的每个码。只有文档明确说是用户授权、code 或 access token 失效的算 `Refused`，过载、限频和内部错误算 `Unavailable`，其余（以及表外的码，此时没有 `code`）都是 `Misconfigured`。
 

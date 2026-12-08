@@ -190,6 +190,20 @@ async fn replies_without_a_code_are_never_the_users_fault() {
         let failure = failure(run(ProviderStep::TokenExchange, body).await);
         assert_eq!((failure.problem(), failure.class()), (problem, Invalid));
     }
+    // A non-zero code is an error even next to a token or an openid.
+    for (step, body) in [
+        (
+            ProviderStep::TokenExchange,
+            r#"{"access_token":"canary-token","error":100067}"#,
+        ),
+        (
+            ProviderStep::OpenId,
+            r#"{"client_id":"client-id","openid":"canary-openid","error":100014}"#,
+        ),
+    ] {
+        let failure = failure(run(step, body).await);
+        assert_eq!((failure.step(), failure.class()), (step, Refused), "{body}");
+    }
     // An RFC 6749 code in text is read as one.
     let failure = failure(run(ProviderStep::TokenExchange, r#"{"error":"invalid_grant"}"#).await);
     assert_eq!(failure.class(), Refused);

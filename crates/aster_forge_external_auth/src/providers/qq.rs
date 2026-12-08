@@ -405,12 +405,14 @@ async fn exchange_qq_code_for_token(
             qq_replies(provider),
         )
         .await?;
-        if token_response.access_token.trim().is_empty() {
+        // A non-zero code is an error even next to a token.
+        let error = token_response.error.and_then(QqCode::into_text);
+        if error.is_some() || token_response.access_token.trim().is_empty() {
             return Err(qq_missing(
                 provider,
                 ProviderStep::TokenExchange,
                 "access_token",
-                token_response.error.and_then(QqCode::into_text).as_deref(),
+                error.as_deref(),
                 token_response
                     .error_description
                     .as_deref()
@@ -451,12 +453,14 @@ async fn fetch_qq_openid(
                 ProviderProblem::ClientIdMismatch,
             ));
         }
-        if openid_response.openid.trim().is_empty() {
+        // A non-zero code is an error even next to an openid.
+        let error = openid_response.error.and_then(QqCode::into_text);
+        if error.is_some() || openid_response.openid.trim().is_empty() {
             return Err(qq_missing(
                 provider,
                 ProviderStep::OpenId,
                 "openid",
-                openid_response.error.and_then(QqCode::into_text).as_deref(),
+                error.as_deref(),
                 openid_response.error_description.as_deref(),
             ));
         }
@@ -592,7 +596,8 @@ const fn qq_replies(provider: &ExternalAuthProviderConfig) -> Replies<'_> {
     Replies::new(provider, qq_problem)
 }
 
-/// A QQ reply without `field`: an error reply when it carries an error, otherwise incomplete.
+/// A QQ reply with an error or without `field`: an error reply when it carries an error,
+/// otherwise incomplete.
 fn qq_missing(
     provider: &ExternalAuthProviderConfig,
     step: ProviderStep,
