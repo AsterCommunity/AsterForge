@@ -1,8 +1,9 @@
 //! Background task step state helpers.
 //!
-//! The helpers date step transitions with the product's [`Clock`], passed per call.
+//! The helpers are pure: they date step transitions with the `at` the caller passes, which the
+//! caller reads from its `aster_forge_db::clock::Clock` once, after its locks, and uses for every
+//! time the same write records (#404).
 
-use aster_forge_utils::time::Clock;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 #[cfg(all(debug_assertions, feature = "openapi"))]
@@ -66,9 +67,9 @@ fn new_task_step(
     spec: TaskStepSpec,
     status: TaskStepStatus,
     detail: Option<&str>,
-    clock: &dyn Clock,
+    at: DateTime<Utc>,
 ) -> TaskStepInfo {
-    let now = (status == TaskStepStatus::Active).then(|| clock.now());
+    let now = (status == TaskStepStatus::Active).then_some(at);
     TaskStepInfo {
         key: spec.key.to_string(),
         title: spec.title.to_string(),
@@ -81,11 +82,11 @@ fn new_task_step(
     }
 }
 
-/// Creates initial task step state from static specs; the first step starts at `clock`'s reading.
+/// Creates initial task step state from static specs; the first step starts at `at`.
 #[must_use]
 pub fn initial_task_steps_from_specs(
     specs: &[TaskStepSpec],
-    clock: &dyn Clock,
+    at: DateTime<Utc>,
 ) -> Vec<TaskStepInfo> {
     specs
         .iter()
@@ -103,7 +104,7 @@ pub fn initial_task_steps_from_specs(
                 } else {
                     None
                 },
-                clock,
+                at,
             )
         })
         .collect()
@@ -121,7 +122,7 @@ fn find_task_step_mut<'a>(
         })
 }
 
-/// Marks a task step active at `clock`'s reading.
+/// Marks a task step active at `at`.
 ///
 /// # Errors
 ///
@@ -131,9 +132,9 @@ pub fn set_task_step_active(
     key: &str,
     detail: Option<&str>,
     progress: Option<(i64, i64)>,
-    clock: &dyn Clock,
+    at: DateTime<Utc>,
 ) -> Result<()> {
-    let now = clock.now();
+    let now = at;
     let step = find_task_step_mut(steps, key)?;
     step.status = TaskStepStatus::Active;
     if step.started_at.is_none() {
@@ -148,7 +149,7 @@ pub fn set_task_step_active(
     Ok(())
 }
 
-/// Marks a task step succeeded at `clock`'s reading.
+/// Marks a task step succeeded at `at`.
 ///
 /// # Errors
 ///
@@ -158,9 +159,9 @@ pub fn set_task_step_succeeded(
     key: &str,
     detail: Option<&str>,
     progress: Option<(i64, i64)>,
-    clock: &dyn Clock,
+    at: DateTime<Utc>,
 ) -> Result<()> {
-    let now = clock.now();
+    let now = at;
     let step = find_task_step_mut(steps, key)?;
     step.status = TaskStepStatus::Succeeded;
     if step.started_at.is_none() {
@@ -177,7 +178,7 @@ pub fn set_task_step_succeeded(
     Ok(())
 }
 
-/// Marks a task step skipped at `clock`'s reading.
+/// Marks a task step skipped at `at`.
 ///
 /// # Errors
 ///
@@ -186,9 +187,9 @@ pub fn set_task_step_skipped(
     steps: &mut [TaskStepInfo],
     key: &str,
     detail: Option<&str>,
-    clock: &dyn Clock,
+    at: DateTime<Utc>,
 ) -> Result<()> {
-    let now = clock.now();
+    let now = at;
     let step = find_task_step_mut(steps, key)?;
     step.status = TaskStepStatus::Skipped;
     if step.started_at.is_none() {
@@ -199,14 +200,13 @@ pub fn set_task_step_skipped(
     Ok(())
 }
 
-/// Marks the active step failed, or the last pending step when no step is active, at `clock`'s
-/// reading.
+/// Marks the active step failed, or the last pending step when no step is active, at `at`.
 pub fn mark_active_step_failed(
     steps: &mut [TaskStepInfo],
     detail: Option<&str>,
-    clock: &dyn Clock,
+    at: DateTime<Utc>,
 ) {
-    let now = clock.now();
+    let now = at;
     if let Some(step) = steps
         .iter_mut()
         .find(|step| step.status == TaskStepStatus::Active)
@@ -238,7 +238,6 @@ mod tests {
         mark_active_step_failed, set_task_step_active, set_task_step_skipped,
         set_task_step_succeeded,
     };
-    use aster_forge_utils::time::ManualClock;
     use chrono::{DateTime, TimeDelta, Utc};
 
     fn start() -> DateTime<Utc> {
@@ -271,7 +270,7 @@ mod tests {
                     title: "Finish",
                 },
             ],
-            &ManualClock::new(start()),
+            start(),
         );
 
         assert_eq!(steps.len(), 2);
@@ -288,9 +287,14 @@ mod tests {
     #[test]
     fn step_state_helpers_update_timestamps_progress_and_detail() {
         let mut steps = vec![step("prepare", TaskStepStatus::Pending)];
-        let clock = ManualClock::new(start());
-
-        set_task_step_active(&mut steps, "prepare", Some("running"), Some((2, 5)), &clock).unwrap();
+        set_task_step_active(
+            &mut steps,
+            "prepare",
+            Some("running"),
+            Some((2, 5)),
+            start(),
+        )
+        .unwrap();
         assert_eq!(steps[0].status, TaskStepStatus::Active);
         assert_eq!(steps[0].detail.as_deref(), Some("running"));
         assert_eq!(steps[0].progress_current, 2);
@@ -298,15 +302,15 @@ mod tests {
         assert_eq!(steps[0].started_at, Some(start()));
         assert!(steps[0].finished_at.is_none());
 
-        clock.advance(TimeDelta::seconds(3));
-        set_task_step_succeeded(&mut steps, "prepare", Some("done"), None, &clock).unwrap();
+        let later = start() + TimeDelta::seconds(3);
+        set_task_step_succeeded(&mut steps, "prepare", Some("done"), None, later).unwrap();
         assert_eq!(steps[0].status, TaskStepStatus::Succeeded);
         assert_eq!(steps[0].detail.as_deref(), Some("done"));
         assert_eq!(steps[0].progress_current, 5);
         assert_eq!(steps[0].started_at, Some(start()), "the start is kept");
         assert_eq!(steps[0].finished_at, Some(start() + TimeDelta::seconds(3)));
 
-        set_task_step_skipped(&mut steps, "prepare", Some("skip"), &clock).unwrap();
+        set_task_step_skipped(&mut steps, "prepare", Some("skip"), later).unwrap();
         assert_eq!(steps[0].status, TaskStepStatus::Skipped);
         assert_eq!(steps[0].detail.as_deref(), Some("skip"));
     }
@@ -319,7 +323,7 @@ mod tests {
             step("finish", TaskStepStatus::Pending),
         ];
 
-        mark_active_step_failed(&mut steps, Some("failed"), &ManualClock::new(start()));
+        mark_active_step_failed(&mut steps, Some("failed"), start());
 
         assert_eq!(steps[1].status, TaskStepStatus::Failed);
         assert_eq!(steps[1].detail.as_deref(), Some("failed"));
@@ -336,11 +340,7 @@ mod tests {
             step("finish", TaskStepStatus::Pending),
         ];
 
-        mark_active_step_failed(
-            &mut steps,
-            Some("pending failed"),
-            &ManualClock::new(start()),
-        );
+        mark_active_step_failed(&mut steps, Some("pending failed"), start());
 
         assert_eq!(steps[1].status, TaskStepStatus::Pending);
         assert_eq!(steps[2].status, TaskStepStatus::Failed);

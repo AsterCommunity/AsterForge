@@ -138,7 +138,7 @@ use aster_forge_mail::{
     migrations,
 };
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use aster_forge_utils::time::{Clock, ManualClock, TimestampProblem};
+use aster_forge_utils::time::{ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
 use common::{Backend, NoProduct, at, lock, migrate_mail, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
@@ -345,7 +345,7 @@ async fn ready_at(db: &DatabaseConnection, clock: &ManualClock) -> ForgeReady {
     migrate_mail(db)
         .await
         .expect("migrate")
-        .with_clock(Arc::new(clock.clone()))
+        .with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock.clone())))
 }
 
 /// Another dispatcher on the same database, with its own clock reading `at`.

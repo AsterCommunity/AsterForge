@@ -1,9 +1,11 @@
-//! The one wall clock of Forge, and the one check of a timestamp a store writes (#219).
+//! The one wall-clock source of Forge, and the one check of a timestamp a store writes (#219).
 //!
-//! Every Forge mechanism that persists or compares a wall-clock time takes a [`Clock`]
-//! (`&dyn Clock` per call, or `Arc<dyn Clock>` held) instead of calling `Utc::now()`, so tests and
-//! products can inject time. Production passes [`SystemClock`]; tests use `ManualClock` (feature
-//! `test-support`), which can also step backwards.
+//! A [`TimeSource`] is what a product **implements** or picks ([`SystemClock`] in production,
+//! `ManualClock` in tests, feature `test-support`); it is never read directly outside Forge's
+//! documented exemptions. Everything reads time through `aster_forge_db::clock::Clock`, the handle
+//! that wraps a [`TimeSource`]: `now(&held)` after a lock, `now_unlocked(WaitBound)` where no lock
+//! precedes the reading (#404). The shared clippy contract refuses `TimeSource::now`, as it refuses
+//! `chrono::Utc::now` and `std::time::SystemTime::now`.
 //!
 //! The wall clock is for timestamps that are recorded and compared with recorded ones. It may
 //! step backwards (an NTP step, a VM migration, a manual correction, an unsmeared leap second),
@@ -12,10 +14,8 @@
 //! timestamp and a reading may be negative: saturate or clamp it, never feed it to something that
 //! panics or wraps on a negative value.
 //!
-//! [`storable`] checks a timestamp that did not come from a [`Clock`] (one a product supplied, or
+//! [`storable`] checks a timestamp that did not come from a reading (one a product supplied, or
 //! one derived from a reading) before a store writes it: one validator for every store.
-//! [`stored_now`] reads a [`Clock`] the way every store uses a reading: [`storable`], and not
-//! before the Unix epoch.
 
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
 
@@ -34,7 +34,8 @@ const NANOS_PER_MICRO: u32 = 1_000;
 /// The last microsecond of a second, in nanoseconds: where a reading inside a leap second is held.
 const LAST_MICROSECOND_NANOS: u32 = NANOS_PER_SECOND - NANOS_PER_MICRO;
 
-/// A wall-clock time source.
+/// A wall-clock time source: implemented, never read outside Forge's exemptions (see the
+/// [module documentation](self)).
 ///
 /// # Guarantees
 ///
@@ -51,9 +52,9 @@ const LAST_MICROSECOND_NANOS: u32 = NANOS_PER_SECOND - NANOS_PER_MICRO;
 /// A reading is **not** monotonic: the wall clock can step backwards. Use it for timestamps that
 /// are recorded, never to measure elapsed time.
 ///
-/// Stores read the clock after taking their locks, so the reading follows any wait. `now` must
+/// Readers read the source after taking their locks, so the reading follows any wait. `now` must
 /// return promptly and must not wait on the operation it serves.
-pub trait Clock: Send + Sync {
+pub trait TimeSource: Send + Sync {
     /// The current time, truncated to microseconds and outside any leap second.
     fn now(&self) -> DateTime<Utc>;
 }
@@ -66,7 +67,7 @@ pub trait Clock: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemClock;
 
-impl Clock for SystemClock {
+impl TimeSource for SystemClock {
     #[expect(
         clippy::disallowed_methods,
         reason = "the one production read of the system clock, which every other read goes through"
@@ -90,7 +91,7 @@ fn from_system_time(time: std::time::SystemTime) -> DateTime<Utc> {
     }
 }
 
-/// `at` as a [`Clock`] returns it: truncated to microseconds, and a time inside a leap second held
+/// `at` as a [`TimeSource`] returns it: truncated to microseconds, and a time inside a leap second held
 /// at the last microsecond before it (`23:59:59.999999`). Held back, not rolled forward, so a
 /// reading never runs ahead of the time it stands for.
 pub(crate) fn canonical(at: DateTime<Utc>) -> DateTime<Utc> {
@@ -119,7 +120,8 @@ pub enum TimestampProblem {
     /// `MySQL`'s documented `DATETIME` range.
     #[error("must not be after 9999-12-31T23:59:59.499999Z")]
     AfterYear9999,
-    /// A clock reading is before the Unix epoch ([`stored_now`] only).
+    /// A clock reading is before the Unix epoch (readings through `aster_forge_db::clock::Clock`
+    /// only).
     #[error("must not be before the Unix epoch")]
     BeforeUnixEpoch,
 }
@@ -148,7 +150,7 @@ pub const LATEST_STORABLE: DateTime<Utc> = STORABLE_MAX.and_utc();
 
 /// `at` exactly as every backend stores it, or why no backend can.
 ///
-/// The one check of a timestamp a store writes that did not come straight from a [`Clock`]: a
+/// The one check of a timestamp a store writes that did not come straight from a [`TimeSource`]: a
 /// product-supplied time (a scheduled send, an enablement time) and a time derived from a reading
 /// (`now + ttl`). Stores wrap the problem in their own error (`InvalidEntry { field, problem }`
 /// for a request field) and write the returned value.
@@ -174,29 +176,6 @@ pub fn storable(at: DateTime<Utc>) -> Result<DateTime<Utc>, TimestampProblem> {
         return Err(TimestampProblem::AfterYear9999);
     }
     Ok(at)
-}
-
-/// A reading of `clock` as every store writes and compares it: [`storable`], and not before the
-/// Unix epoch.
-///
-/// The one check of a reading, for every store that reads a [`Clock`]. A [`Clock`] already reads
-/// whole microseconds outside any leap second, so this refuses only a reading outside the stored
-/// range (a host clock beyond the year 9999), one inside a leap second (a [`Clock`] that breaks
-/// its contract; sub-microsecond digits are only truncated) and one before 1970: Forge stores
-/// mark rows that were never used or are already expired with the epoch, and convert readings to
-/// Unix seconds (TOTP steps), so a host clock before it is misconfigured. Stores wrap the problem
-/// in their own clock error.
-///
-/// # Errors
-///
-/// The [`TimestampProblem`] of the reading: [`storable`]'s, then
-/// [`TimestampProblem::BeforeUnixEpoch`].
-pub fn stored_now(clock: &dyn Clock) -> Result<DateTime<Utc>, TimestampProblem> {
-    let now = storable(clock.now())?;
-    if now < DateTime::UNIX_EPOCH {
-        return Err(TimestampProblem::BeforeUnixEpoch);
-    }
-    Ok(now)
 }
 
 #[cfg(test)]

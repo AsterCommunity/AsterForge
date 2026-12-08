@@ -204,7 +204,7 @@ impl Pauses<'_> {
 pub(crate) fn rewrite<R: Rewrite>(
     path: &Path,
     change: &R,
-    backup: Option<&dyn aster_forge_utils::time::Clock>,
+    backup: Option<&dyn aster_forge_utils::time::TimeSource>,
     pauses: &mut Pauses<'_>,
 ) -> Result<Rewritten<R::Applied>, R::Error> {
     // Fast path without the exclusive lock: when nothing is to be written, a read-only mount, a
@@ -471,12 +471,14 @@ fn not_a_table(file: &Path, path_in_file: &[&str]) -> ConfigFileError {
 fn write_backup(
     path: &Path,
     previous: &str,
-    clock: &dyn aster_forge_utils::time::Clock,
+    clock: &dyn aster_forge_utils::time::TimeSource,
 ) -> Result<PathBuf, ConfigFileError> {
-    let backup = sidecar(
-        path,
-        &format!(".bak-{}", clock.now().format("%Y%m%dT%H%M%SZ")),
-    );
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "exemption 5 of #404: a backup file name, never stored or compared, read before any database exists; config-migrations does not depend on aster_forge_db"
+    )]
+    let reading = clock.now();
+    let backup = sidecar(path, &format!(".bak-{}", reading.format("%Y%m%dT%H%M%SZ")));
     let mut file =
         open_private(&backup, true).map_err(|source| io_error("create backup", &backup, source))?;
     file.write_all(previous.as_bytes())

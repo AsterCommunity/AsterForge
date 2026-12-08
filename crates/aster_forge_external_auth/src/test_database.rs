@@ -10,7 +10,7 @@ use aster_forge_db_migration::{
     ForgeMigrations, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
-use aster_forge_utils::time::Clock;
+use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
@@ -122,9 +122,12 @@ pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, Forge
 /// nothing to run, so a test can have stores on several clocks).
 pub(crate) async fn stores(
     db: &DatabaseConnection,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn TimeSource>,
 ) -> (ExternalIdentityStore, ExternalAuthFlowStore) {
-    let ready = migrate(db).await.expect("migrate").with_clock(clock);
+    let ready = migrate(db)
+        .await
+        .expect("migrate")
+        .with_clock(aster_forge_db::clock::Clock::new(clock));
     (
         ExternalIdentityStore::connect(&ready).expect("identity store"),
         ExternalAuthFlowStore::connect(&ready).expect("flow store"),
@@ -157,7 +160,11 @@ impl SecondsClock {
     }
 }
 
-impl Clock for SecondsClock {
+impl TimeSource for SecondsClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test time source that delegates to ManualClock"
+    )]
     fn now(&self) -> DateTime<Utc> {
         self.0.now()
     }

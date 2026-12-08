@@ -61,7 +61,7 @@ mod ids;
 mod jwt;
 #[cfg(feature = "jwt")]
 mod refresh;
-#[cfg(feature = "jwt")]
+#[cfg(any(feature = "jwt", feature = "login-backoff"))]
 mod time;
 
 pub use account::{AccountId, AccountPublicId, AccountPublicIdError};

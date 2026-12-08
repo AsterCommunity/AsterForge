@@ -401,7 +401,7 @@ pub fn migrate_config(
     path: &Path,
     plan: &ConfigMigrations<'_>,
     env_sets_key: impl Fn(&[&str]) -> bool,
-    clock: &dyn aster_forge_utils::time::Clock,
+    clock: &dyn aster_forge_utils::time::TimeSource,
 ) -> Result<ConfigMigrationReport, ConfigMigrationError> {
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;

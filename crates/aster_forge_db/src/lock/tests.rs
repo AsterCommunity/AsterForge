@@ -8,7 +8,7 @@ use sea_orm::{
 };
 
 use super::{LockedOne, LockingSelect, supports_row_locks, touch_one_for_update};
-use crate::clock::StoreClock;
+use crate::clock::Clock;
 
 pub(crate) mod item {
     use sea_orm::entity::prelude::*;
@@ -77,7 +77,7 @@ fn sqlite_query_is_left_unchanged() {
 /// becomes `None`.
 #[test]
 fn into_option_keeps_the_witness_and_maps_absent_to_none() {
-    let clock = StoreClock::new(Arc::new(ManualClock::new(
+    let clock = Clock::new(Arc::new(ManualClock::new(
         DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
     )));
     let found = LockedOne::of(Some(item::Model { id: 2, value: 20 }))
@@ -95,7 +95,7 @@ fn into_option_keeps_the_witness_and_maps_absent_to_none() {
 #[tokio::test]
 async fn sqlite_locked_reads_return_witnesses_inside_a_write_transaction() {
     let db = sqlite(ITEMS).await;
-    let clock = StoreClock::new(Arc::new(ManualClock::new(
+    let clock = Clock::new(Arc::new(ManualClock::new(
         DateTime::from_timestamp(1_800_000_000, 0).expect("time"),
     )));
     let (value, now, absent, all) = crate::transaction::with_transaction(&db, async |txn| {
@@ -108,7 +108,7 @@ async fn sqlite_locked_reads_return_witnesses_inside_a_write_transaction() {
             LockedOne::Absent
         );
         let all = item::Entity::find().all_for_update(txn).await?;
-        let all: Vec<i64> = all.iter().map(|locked| locked.row().value).collect();
+        let all: Vec<i64> = all.iter().map(|locked| locked.value).collect();
         Ok::<_, crate::DbError>((one.into_row().value, now, absent, all))
     })
     .await

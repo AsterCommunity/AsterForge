@@ -27,7 +27,7 @@ use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
-use aster_forge_utils::time::{Clock, ManualClock};
+use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, TimeDelta, Utc};
 use database_support::{Backend, NoProduct, lock};
 use sea_orm::DatabaseConnection;
@@ -50,7 +50,7 @@ fn master() -> MasterKey {
     MasterKey::new("k".repeat(16) + &"0123456789abcdef".repeat(2)).expect("master key")
 }
 
-async fn ready(db: &DatabaseConnection, clock: Arc<dyn Clock>) -> ForgeReady {
+async fn ready(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> ForgeReady {
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new()
@@ -60,7 +60,7 @@ async fn ready(db: &DatabaseConnection, clock: Arc<dyn Clock>) -> ForgeReady {
     )
     .await
     .expect("migrate")
-    .with_clock(clock)
+    .with_clock(aster_forge_db::clock::Clock::new(clock))
 }
 
 /// The events with `message`, in order.

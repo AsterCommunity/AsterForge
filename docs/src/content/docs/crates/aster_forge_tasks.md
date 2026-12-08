@@ -227,19 +227,28 @@ payload/result schema。数据库里已有的旧 wire value 也可以继续反�
 - 记录 metrics。
 - 唤醒 dispatcher。
 
-### 时钟（#273）
+### 时钟（#273、#404）
 
-Forge 不直接读系统时钟（`Utc::now`、`SystemTime::now` 被共享 clippy 契约禁止）。需要墙钟时间的地方都在边界上接收产品的 `aster_forge_utils::time::Clock`，生产传 `SystemClock`，测试传 `ManualClock`；产品传给这些入口的时钟应与 `ForgeReady::with_clock` 设置的是同一个：
+Forge 不直接读系统时钟，也不直接读 `TimeSource`（共享 clippy 契约禁止）。原则是**store 自己管自己的时间**：产品实现的
+trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的锁之后用自己的 `aster_forge_db::clock::Clock` 读（产品启动时建的
+那一个句柄，也是交给 `ForgeReady::with_clock` 的那一个）。Forge 读时间的地方只剩 runtime runner 对任务体开始/结束时间的测量。
 
-| 入口 | 时钟 | 读来做什么 |
+| 入口 | Forge 给什么 | 谁读时钟、读来做什么 |
 | --- | --- | --- |
-| `ClaimedTaskExecutionConfig.clock: Arc<dyn Clock>` | 执行生命周期 | heartbeat 的 `now`、自动重试的 `retry_at`、永久失败的 `finished_at` |
-| `claim_due_for_lane(.., clock: &dyn Clock)` | 认领请求 | `TaskClaimRequest` 的 `now`/`stale_before`/`lease_expires_at`；等过额度锁的 store 再用 `request.at(clock.now())` 刷新 |
-| `run_task_heartbeat_loop` / `spawn_task_heartbeat_with_interval`（`clock: Arc<dyn Clock>`） | heartbeat | 每次发送时读 |
-| `PeriodicTask.clock`、`ScheduledPeriodicTask.clock`、`run_recorded_task_iteration(.., clock: &dyn Clock)`、`LeasedScheduledRuntimeConfig::new(.., clock, ..)` | 周期任务 | 任务体的开始/结束时间（交给 record hook），scheduled task completion 的 `finished_at`（存为 `last_finished_at`）；`next_run_at` 由 store 自己的读数算出 |
-| `initial_task_steps_from_specs`、`set_task_step_*`、`mark_active_step_failed`（最后一个参数 `clock: &dyn Clock`） | 步骤 | 步骤的 `started_at`/`finished_at` |
+| `claim_due_for_lane(store, lane, slots, lease_ttl, task_lane)` → `TaskClaimRequest { lane, max_claim, lease_ttl }` | `LeaseTtl` | claim store 在锁住额度行之后 `clock.now(&quota)`，由这一个读数推出到期行（`<= now`）、可回收行（`lease_ttl.stale_before(now)`）和新 lease 的到期时间（`lease_ttl.expires_at(now)`） |
+| `TaskHeartbeatStore::touch_task_heartbeat(lease, lease_ttl)`；`run_task_heartbeat_loop` / `spawn_task_heartbeat_with_interval(.., lease_ttl)` | `LeaseTtl` | heartbeat store：一条带围栏的 `UPDATE`，`now_unlocked(WaitBound::RowLocksOf(..))`，写 heartbeat 时间和 `lease_ttl.expires_at(now)`；读数因等待变旧只会让 lease 变短 |
+| `TaskRetryUpdate { retry_delay, .. }` | 重试延迟 | `mark_task_retry`：一次读数决定 `retry.retry_at(now)`、`updated_at` 和失败步骤的时间 |
+| `TaskPermanentFailure`（不带时间） | 无 | `mark_task_failed`：一次读数决定 `finished_at`、`updated_at`、保留期 `expires_at` 和失败步骤的时间 |
+| `ClaimedTaskExecutionConfig::new(heartbeat_interval, lease_ttl, retry_delay_secs)` | 无时钟 | 内存续约超时由 `lease_ttl.renewal_timeout(heartbeat_interval)` 推出；心跳间隔为零、超过半个 lease，或不短于这个超时（第一次心跳在一个间隔之后，会让健康的任务超时）时返回 `TaskCoreError::HeartbeatTooSlow`：心跳至多每半个 lease 一次 |
+| `PeriodicTask.clock: Clock`、`run_recorded_task_iteration(name, task_name, state, &hooks, &Clock, &FailureEdge)` | Forge 自己读 | 任务体的开始/结束时间（`now_unlocked(WaitBound::NoLock)`，交给 record hook）；读数不可存时跳过记录，按边沿记日志（第一次 WARN，持续 DEBUG，恢复 INFO）。scheduled task 缺开始时间只跳过记录，仍用结束时间完成这次 firing |
+| `ScheduledTaskStore::clock()`（`ScheduledTaskDbStore` 返回 `ForgeReady` 带来的那个） | Forge 自己读 | scheduled task 任务体的开始/结束时间，与 store 自己的时间同源；completion 的 `finished_at`（存为 `last_finished_at`），`next_run_at` 由 store 自己的读数加 `interval` 算出（#418）；`LeasedScheduledRuntimeConfig::new` 不再接收时钟 |
+| `initial_task_steps_from_specs`、`set_task_step_*`、`mark_active_step_failed`（最后一个参数 `at: DateTime<Utc>`） | 纯函数 | 调用方用自己锁之后的那次读数 |
 
-`ScheduledTaskStore` 的实现自己读时钟：`ScheduledTaskDbStore` 用 `ForgeReady` 带来的 `StoreClock`（见下文“Scheduled task 表”），请求里不再带 `now`。
+`TaskClaimRequest::at`、`task_lease_expires_at`、`task_lease_renewal_timeout` 和 `ClaimedTaskExecutionStore::failed_steps_json`
+已删除，没有替代的别名：store 不再需要在等锁之后“刷新”Forge 给的时间，因为 Forge 根本不给。`LeaseTtl::from_secs(NonZeroU32)`
+是 `const fn`，产品写成常量（`const LEASE: LeaseTtl = LeaseTtl::from_secs(NonZeroU32::new(300).unwrap());`）。
+
+`ScheduledTaskStore` 的实现自己读时钟：`ScheduledTaskDbStore` 用 `ForgeReady` 带来的 `Clock`（见下文“Scheduled task 表”），请求里不带 `now`。
 
 AsterDrive 常驻消费使用 `TaskConsumer`/`run_task_consumer`，手动 drain 使用 batch primitives。
 两者共享 `claim_due_for_lane`、`process_claimed_task`、Forge `TaskLease`/`TaskExecutionContext`。Drive 只保留 SeaORM store、
@@ -329,9 +338,9 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 旧 `TaskClaimStore` 的分步查询接口已移除。产品实现唯一的
 `claim(TaskClaimRequest) -> Vec<(preclaim_snapshot, new_lease)>`：
 
-1. 在同一事务内锁共享额度行，重新读权威额度，按有效 processing lease 计数。
-2. 等锁后用 `request.at(clock.now())`（产品的时钟）刷新时间，限制为本地空槽与剩余额度的较小值。
-3. 选择候选并加行锁（支持时 `SKIP LOCKED`），CAS 更新 token、状态和 lease。
+1. 在同一事务内锁共享额度行（`SystemConfigStore::lock_key_in` 返回它的见证），之后用自己的时钟读一次：`now = clock.now(&quota)`。
+2. 用这个读数重新读权威额度，按有效 processing lease 计数，限制为本地空槽与剩余额度的较小值。
+3. 选择候选并加行锁（支持时 `SKIP LOCKED`）：到期的可执行行（pending/retry 且 `next_run_at <= now`），或 lease 已失效的 processing 行（heartbeat 早于 `request.lease_ttl.stale_before(now)`）；lease 仍有效的 processing 行不走到期分支。CAS 更新 token、状态和 lease（到期 `request.lease_ttl.expires_at(now)`）。
 4. 返回认领前快照及 token+1 的 lease；事务外不得先选候选或先数额度。
 
 `TaskLaneConfig.limit` 是本进程容量，`cluster_limit` 是产品提供的可选共享额度。
@@ -541,9 +550,8 @@ let config = aster_forge_tasks::LeasedScheduledRuntimeConfig::new(
     BACKGROUND_TASKS_LEASE,
     instance.clone(),
     lease_store.clone(),
+    // Its `ScheduledTaskStore::clock()` dates each body's start and finish.
     schedule_store.clone(),
-    // The product's clock, the one set on the `ForgeReady` the stores came from.
-    clock.clone(),
     state,
     |panic_message| RuntimeTaskRunOutcome::failed(Some("Task panicked".to_string()), panic_message),
     record_scheduled_task_outcome,
@@ -613,7 +621,7 @@ claim 生命周期有四个条件更新，分两类谓词：
 
 这些 trait 方法就是这张表对产品的全部 facade。
 
-**时间**（#273）：请求不带时间。store 每次调用在语句之前读一次 `ForgeReady` 带来的 `StoreClock`（`now_unlocked(WaitBound::RowLocksOf(..))`：每个写都是一条自动提交语句，之前不持锁，可能等的只有同一行其他单语句写入的行锁），用它判断是否到期、claim 是否过期，并写 `last_claimed_at`、`claim_expires_at = now + claim_ttl`（TTL 向上取整到微秒，正的 TTL 不会让 claim 在读数当刻就过期）、`updated_at`；新任务以这个读数作为第一次到期时间。读数不可存返回 `ScheduledTaskStoreError::Clock`（什么都没写）；`now + claim_ttl` 超过 `LATEST_STORABLE` 返回 `ClaimExpiryOverflow`。completion 同样由这个读数定时间（#412）：`updated_at` 是读数，`next_run_at` 是读数加上 completion 的 `interval`（同样向上取整到微秒），所以 record hook 跑多久都不会让这两个时间滞后；超过 `LATEST_STORABLE` 返回 `NextRunOverflow`；不晚于所认领的到期时间（store 的时钟比给 firing 定时的时钟慢出 interval 以上，或 interval 为零且读数没动）返回 `InvalidEntry { field: NextRunAt, problem: NotAfterScheduledAt }`，两种都什么都不写，claim 留到过期。completion 只带一个时间：runner 用产品时钟量出的任务体结束时间 `finished_at`，存为 `last_finished_at`，和交给 record hook 的 `finished_at` 相同。
+**时间**（#273）：请求不带时间。store 每次调用在语句之前读一次 `ForgeReady` 带来的 `Clock`（`now_unlocked(WaitBound::RowLocksOf(..))`：每个写都是一条自动提交语句，之前不持锁，可能等的只有同一行其他单语句写入的行锁），用它判断是否到期、claim 是否过期，并写 `last_claimed_at`、`claim_expires_at = now + claim_ttl`（TTL 向上取整到微秒，正的 TTL 不会让 claim 在读数当刻就过期）、`updated_at`；新任务以这个读数作为第一次到期时间。读数不可存返回 `ScheduledTaskStoreError::Clock`（什么都没写）；`now + claim_ttl` 超过 `LATEST_STORABLE` 返回 `ClaimExpiryOverflow`。completion 同样由这个读数定时间（#412）：`updated_at` 是读数，`next_run_at` 是读数加上 completion 的 `interval`（同样向上取整到微秒），所以 record hook 跑多久都不会让这两个时间滞后；超过 `LATEST_STORABLE` 返回 `NextRunOverflow`；不晚于所认领的到期时间（store 的时钟比给 firing 定时的时钟慢出 interval 以上，或 interval 为零且读数没动）返回 `InvalidEntry { field: NextRunAt, problem: NotAfterScheduledAt }`，两种都什么都不写，claim 留到过期。completion 只带一个时间：runner 用 store 自己的 `clock()` 量出的任务体结束时间 `finished_at`，存为 `last_finished_at`，和交给 record hook 的 `finished_at` 相同。
 
 每个任务由 `ScheduledTaskKey { namespace: ReverseDns, name: ScheduledTaskName }` 标识。`ScheduledTaskName` 是一段反向域名的规则（小写字母开头，只含 `[a-z0-9_-]`，不以 `-` 结尾），最长 `SCHEDULED_TASK_NAME_MAX_LEN`（62）字节；两部分都不可能含 `:`，所以持久化的 id `<namespace>:<name>`（`ScheduledTaskKey::id()`）没有歧义：`("a:b", "c")` 和 `("a", "b:c")` 这样会撞在同一行的两个 key 根本构造不出来。长度按列宽定：namespace 最长 128（`REVERSE_DNS_MAX_LEN`）+ 1 + 62 = 191（`SCHEDULED_TASK_ID_MAX_LEN`，id 列宽）。常量 key 写错在编译期失败：
 

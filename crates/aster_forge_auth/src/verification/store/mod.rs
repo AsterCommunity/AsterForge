@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 
 use aster_forge_db::DbError;
-use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{self, Locked, LockedOne, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
@@ -297,7 +297,7 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 /// [`with_auth_transaction`](crate::with_auth_transaction) call; anonymous flows (a `flow:`
 /// subject) use it without an account. Each write locks its row first and reads the clock after
 /// the lock, so a write that waited records the time it ran at: the store holds the product's
-/// clock as an [`aster_forge_db::clock::StoreClock`], which reads only with a lock witness
+/// clock as an [`aster_forge_db::clock::Clock`], which reads only with a lock witness
 /// (#286). Times have microsecond precision (the shared [`aster_forge_utils::time`] check), as in
 /// the other Forge tables.
 ///
@@ -318,7 +318,7 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 #[derive(Clone)]
 pub struct VerificationTokenStore {
     db: DatabaseConnection,
-    clock: StoreClock,
+    clock: Clock,
     code_key: CodeHashKey,
 }
 
@@ -527,10 +527,10 @@ impl VerificationTokenStore {
         secret: impl FnOnce(Option<&str>) -> (String, T),
     ) -> Result<(T, IssueId, DateTime<Utc>)> {
         check_holder(txn, issue.subject)?;
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let ensured = ensure_locked(db, issue.purpose, issue.subject).await?;
         // Read under the ensure's lock: the superseded token, or the placeholder just inserted.
-        let previous = (issue.kind == CODE).then(|| ensured.row().token_hash.clone());
+        let previous = (issue.kind == CODE).then(|| ensured.token_hash.clone());
         let (token_hash, secret) = secret(previous.as_deref());
         let now = self.clock.now(&ensured).map_err(clock_error)?;
         let expires_at = expiry(now, issue.lifetime)?;
@@ -610,7 +610,7 @@ impl VerificationTokenStore {
         found: FoundLink,
     ) -> Result<Option<VerificationRecord>> {
         check_holder(txn, &found.subject)?;
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let LockedOne::Found(row) = lock_existing(db, &found.purpose, &found.subject).await? else {
             log_consumed(&found.purpose, LINK, "rejected");
             return Ok(None);
@@ -656,7 +656,7 @@ impl VerificationTokenStore {
         let hash = self
             .code_key
             .hash(purpose, subject, code.unwrap_or(MALFORMED_CODE));
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let LockedOne::Found(row) = lock_existing(db, purpose, subject).await? else {
             log_consumed(purpose, CODE, CodeVerdict::Rejected.as_str());
             return Ok(CodeVerdict::Rejected);
@@ -739,7 +739,7 @@ impl VerificationTokenStore {
         subject: &VerificationSubject,
     ) -> Result<bool> {
         check_holder(txn, subject)?;
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let LockedOne::Found(row) = lock_existing(db, purpose, subject).await? else {
             return Ok(false);
         };
@@ -769,7 +769,7 @@ impl VerificationTokenStore {
         check_holder(txn, subject)?;
         let removed = token::Entity::delete_many()
             .filter(token::Column::Subject.eq(subject.as_str()))
-            .exec(txn.transaction())
+            .exec(&txn.transaction())
             .await
             .map_err(database)?;
         Ok(removed.rows_affected)

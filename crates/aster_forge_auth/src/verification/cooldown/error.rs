@@ -41,7 +41,7 @@ pub enum CooldownStoreError {
     /// (another account, or none): the product must lock the account first.
     #[error("the cooldown subject's account is not the one the transaction locked")]
     AccountNotHeld,
-    /// The clock reads a time the store cannot use ([`aster_forge_utils::time::stored_now`]:
+    /// The clock reads a time the store cannot use (a `Clock` reading:
     /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap
     /// second); or the end of a cooldown started now would pass that.
     #[error("the clock is outside the range cooldowns can use")]

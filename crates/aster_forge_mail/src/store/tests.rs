@@ -8,7 +8,7 @@ use aster_forge_db::DbError;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use aster_forge_utils::time::{Clock as _, LATEST_STORABLE, ManualClock, SystemClock};
+use aster_forge_utils::time::{LATEST_STORABLE, ManualClock, SystemClock, TimeSource as _};
 use sea_orm::{ColumnTrait, ConnectOptions, Database, EntityTrait, QueryFilter, sea_query::Expr};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use std::sync::{
@@ -57,6 +57,15 @@ impl std::ops::Deref for Clocked {
 }
 
 impl Clocked {
+    /// The time the test set on the store's clock.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads the time it set on its own ManualClock"
+    )]
+    fn now(&self) -> DateTime<Utc> {
+        self.clock.now()
+    }
+
     /// The store, its clock set to `now`.
     fn at(&self, now: DateTime<Utc>) -> &MailOutboxStore {
         self.clock.set(now);
@@ -79,10 +88,16 @@ async fn sqlite_store() -> Clocked {
     )
     .await
     .expect("the mail migrations run");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test clock starts at the wall-clock time, then the test moves it by hand"
+    )]
     let clock = ManualClock::new(SystemClock.now());
-    let store =
-        MailOutboxStore::connect_with(&ready.with_clock(Arc::new(clock.clone())), instance())
-            .expect("the store connects");
+    let store = MailOutboxStore::connect_with(
+        &ready.with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock.clone()))),
+        instance(),
+    )
+    .expect("the store connects");
     Clocked { store, clock }
 }
 
@@ -654,7 +669,7 @@ async fn the_state_version_wraps_at_its_maximum() {
 #[tokio::test]
 async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
     let store = sqlite_store().await;
-    let now = store.clock.now();
+    let now = store.now();
     let row = enqueue(store.at(now - ChronoDuration::seconds(5)), create_request())
         .await
         .expect("mail outbox row should insert")
@@ -729,7 +744,7 @@ async fn mail_outbox_store_dispatch_due_marks_sent_and_reports_context() {
 #[tokio::test]
 async fn mail_outbox_store_dispatch_due_retries_delivery_errors() {
     let store = sqlite_store().await;
-    let now = store.clock.now();
+    let now = store.now();
     let row = enqueue(store.at(now - ChronoDuration::seconds(5)), create_request())
         .await
         .expect("mail outbox row should insert")

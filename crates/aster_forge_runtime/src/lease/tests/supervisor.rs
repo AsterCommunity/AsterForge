@@ -16,7 +16,7 @@ use crate::lease::{
     RuntimeLeaseOwner, RuntimeLeaseStore, run_runtime_lease_supervisor, runtime_lease_expires_at,
 };
 use aster_forge_utils::id::RuntimeId;
-use aster_forge_utils::time::{Clock as _, ManualClock};
+use aster_forge_utils::time::ManualClock;
 
 use super::{TEST_LEASE, node, start};
 
@@ -54,6 +54,8 @@ enum RenewStep {
 struct TestLeaseStore {
     /// The store's own clock, as a `RuntimeLeaseDbStore` has the `ForgeReady`'s.
     clock: ManualClock,
+    /// The handle over `clock` the store reads, as a `RuntimeLeaseDbStore` reads its own.
+    handle: aster_forge_db::clock::Clock,
     rows: Mutex<HashMap<String, TestLeaseRow>>,
     renew_steps: Mutex<VecDeque<RenewStep>>,
     /// Paused-clock delay before each scripted acquisition is applied.
@@ -66,8 +68,10 @@ struct TestLeaseStore {
 
 impl Default for TestLeaseStore {
     fn default() -> Self {
+        let clock = ManualClock::new(start());
         Self {
-            clock: ManualClock::new(start()),
+            clock: clock.clone(),
+            handle: aster_forge_db::clock::Clock::new(Arc::new(clock)),
             rows: Mutex::default(),
             renew_steps: Mutex::default(),
             acquire_delays: Mutex::default(),
@@ -79,6 +83,13 @@ impl Default for TestLeaseStore {
 }
 
 impl TestLeaseStore {
+    /// The store's reading, as a `RuntimeLeaseDbStore` takes it before its one statement.
+    fn now(&self) -> DateTime<Utc> {
+        self.handle
+            .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
+            .expect("a storable test time")
+    }
+
     async fn hold(&self, lease_id: &str, owner_id: &RuntimeId, expires_at: DateTime<Utc>) {
         self.rows.lock().await.insert(
             lease_id.to_string(),
@@ -108,7 +119,7 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
         if let Some(delay) = delay {
             tokio::time::sleep(delay).await;
         }
-        let now = self.clock.now();
+        let now = self.now();
         let mut rows = self.rows.lock().await;
         let previous = rows.get(claim.lease_id.as_str()).cloned();
         match previous {
@@ -158,7 +169,7 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
                     && row.generation == fence.generation
                     && !row.released =>
             {
-                row.expires_at = runtime_lease_expires_at(self.clock.now(), ttl);
+                row.expires_at = runtime_lease_expires_at(self.now(), ttl);
                 if blocked {
                     self.blocked_successes.fetch_add(1, Ordering::SeqCst);
                 }

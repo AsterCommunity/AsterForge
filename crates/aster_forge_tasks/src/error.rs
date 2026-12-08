@@ -61,6 +61,19 @@ pub enum TaskCoreError {
         /// The step key.
         key: String,
     },
+    /// A claimed-task execution configuration whose first heartbeat would come after the
+    /// in-memory renewal timeout (`lease_ttl - heartbeat_interval`), or whose heartbeat interval
+    /// is zero: every task would stop as timed out while the store is healthy. The heartbeat must
+    /// come at most every half lease.
+    #[error(
+        "a {heartbeat_interval_ms} ms heartbeat cannot renew a {lease_ttl_secs} s task lease in time"
+    )]
+    HeartbeatTooSlow {
+        /// The configured heartbeat interval, in milliseconds.
+        heartbeat_interval_ms: u64,
+        /// The configured lease, in seconds.
+        lease_ttl_secs: u64,
+    },
     /// The consumer's drain and cancellation timeouts add up to more than `max_hours`.
     #[error("the task consumer's shutdown budget exceeds {max_hours} hours")]
     ShutdownBudgetTooLong {

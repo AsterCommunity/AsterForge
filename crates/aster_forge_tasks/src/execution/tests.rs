@@ -7,28 +7,85 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord,
-    TaskPermanentFailure, TaskRetryUpdate, process_claimed_task, retry_at,
+    TaskPermanentFailure, TaskRetryUpdate, process_claimed_task, retry_delay,
     run_claimed_task_batch_with_store,
 };
 use crate::{
-    DispatchStats, TaskCoreError, TaskExecutionContext, TaskHeartbeatStore, TaskLease, TaskRecord,
-    TaskRetryClass, default_task_retry_delay_secs, task_lease_expires_at,
+    DispatchStats, LeaseTtl, TaskCoreError, TaskExecutionContext, TaskHeartbeatStore, TaskLease,
+    TaskRecord, TaskRetryClass, default_task_retry_delay_secs,
 };
+use aster_forge_utils::time::LATEST_STORABLE;
 
-/// A product's retry delay is not trusted: negative retries now, out of range saturates,
-/// and nothing panics inside chrono's operators (#219).
+/// A retry update for `delay_secs`, as the runtime builds it.
+fn retry_update(delay_secs: i64) -> TaskRetryUpdate<'static> {
+    TaskRetryUpdate {
+        attempt_count: 1,
+        retry_delay: retry_delay(delay_secs),
+        storage_error: "",
+        display_error: "",
+    }
+}
+
+/// A heartbeat that cannot renew the lease before the renewal timeout derived from it is refused
+/// before any task runs: a 60 s lease with 40 s heartbeats would time out a healthy task at 20 s.
 #[test]
-fn retry_at_never_panics_and_never_schedules_before_now() {
-    let now = DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap();
-    assert_eq!(retry_at(now, 5), now + chrono::TimeDelta::seconds(5));
-    assert_eq!(retry_at(now, 0), now);
-    assert_eq!(retry_at(now, -30), now);
-    assert_eq!(retry_at(now, i64::MIN), now);
-    assert_eq!(retry_at(now, i64::MAX), DateTime::<Utc>::MAX_UTC);
-    assert_eq!(
-        retry_at(DateTime::<Utc>::MAX_UTC, 1),
-        DateTime::<Utc>::MAX_UTC
+fn a_heartbeat_slower_than_half_the_lease_is_refused() {
+    let minute = LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap());
+    for heartbeat in [
+        Duration::ZERO,
+        Duration::from_secs(30),
+        Duration::from_secs(40),
+    ] {
+        assert!(
+            matches!(
+                ClaimedTaskExecutionConfig::new(heartbeat, minute, default_task_retry_delay_secs),
+                Err(TaskCoreError::HeartbeatTooSlow { .. })
+            ),
+            "{heartbeat:?}"
+        );
+    }
+    for heartbeat in [Duration::from_secs(10), Duration::from_secs(29)] {
+        assert!(
+            ClaimedTaskExecutionConfig::new(heartbeat, minute, default_task_retry_delay_secs)
+                .is_ok(),
+            "{heartbeat:?}"
+        );
+    }
+    // A one-second lease: its renewal timeout's one-second floor must not let a 750 ms heartbeat
+    // (more than half the lease) through, while a 10 ms one stays valid.
+    let second = LeaseTtl::from_secs(std::num::NonZeroU32::MIN);
+    assert!(matches!(
+        ClaimedTaskExecutionConfig::new(
+            Duration::from_millis(750),
+            second,
+            default_task_retry_delay_secs
+        ),
+        Err(TaskCoreError::HeartbeatTooSlow { .. })
+    ));
+    assert!(
+        ClaimedTaskExecutionConfig::new(
+            Duration::from_millis(10),
+            second,
+            default_task_retry_delay_secs
+        )
+        .is_ok()
     );
+}
+
+/// A product's retry delay is not trusted: negative retries at the store's reading, a huge one
+/// is capped at the latest storable time, and nothing panics inside chrono's operators (#219).
+#[test]
+fn retry_at_never_panics_and_never_schedules_before_the_reading() {
+    let now = DateTime::<Utc>::from_timestamp(1_800_000_000, 0).unwrap();
+    assert_eq!(
+        retry_update(5).retry_at(now),
+        now + chrono::TimeDelta::seconds(5)
+    );
+    assert_eq!(retry_update(0).retry_at(now), now);
+    assert_eq!(retry_update(-30).retry_at(now), now);
+    assert_eq!(retry_update(i64::MIN).retry_at(now), now);
+    assert_eq!(retry_update(i64::MAX).retry_at(now), LATEST_STORABLE);
+    assert_eq!(retry_update(1).retry_at(LATEST_STORABLE), LATEST_STORABLE);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,8 +204,7 @@ impl TaskHeartbeatStore for TestStore {
     async fn touch_task_heartbeat(
         &self,
         _lease: TaskLease,
-        _now: DateTime<Utc>,
-        _lease_expires_at: DateTime<Utc>,
+        _lease_ttl: LeaseTtl,
     ) -> std::result::Result<crate::TaskHeartbeatOutcome, Self::Error> {
         self.state().heartbeat_touches += 1;
         Ok(crate::TaskHeartbeatOutcome::Renewed)
@@ -242,10 +298,6 @@ impl ClaimedTaskExecutionStore<TestTask, TestKind> for TestStore {
         storage_error.to_string()
     }
 
-    async fn failed_steps_json(&self, _task: &TestTask, display_error: &str) -> Option<String> {
-        Some(format!("failed:{display_error}"))
-    }
-
     async fn mark_task_failed(
         &self,
         _task: &TestTask,
@@ -261,10 +313,9 @@ impl ClaimedTaskExecutionStore<TestTask, TestKind> for TestStore {
             }
             OutcomeWrite::Commit => {}
         }
-        // Dated by the injected clock.
-        assert_eq!(failure.finished_at, test_start());
+        // The store dates the failure and builds the failed steps itself (#404).
         state.failed += 1;
-        state.last_failed_steps = failure.failed_steps_json.map(str::to_string);
+        state.last_failed_steps = Some(format!("failed:{}", failure.display_error));
         Ok(true)
     }
 
@@ -274,13 +325,10 @@ impl ClaimedTaskExecutionStore<TestTask, TestKind> for TestStore {
         _lease: TaskLease,
         retry: TaskRetryUpdate<'_>,
     ) -> std::result::Result<bool, Self::Error> {
-        // Dated by the injected clock, plus the product's delay for the new attempt count.
+        // The product's delay for the new attempt count; the store dates it (#404).
         assert_eq!(
-            retry.retry_at,
-            retry_at(
-                test_start(),
-                default_task_retry_delay_secs(retry.attempt_count)
-            )
+            retry.retry_delay,
+            retry_delay(default_task_retry_delay_secs(retry.attempt_count))
         );
         let mut state = self.state();
         match state.retry_write {
@@ -314,22 +362,16 @@ impl ClaimedTaskExecutionStore<TestTask, TestKind> for TestStore {
     }
 }
 
-type TestExecutionConfig =
-    ClaimedTaskExecutionConfig<fn(DateTime<Utc>) -> DateTime<Utc>, fn(i32) -> i64>;
-
-/// The time the test clock reads.
-fn test_start() -> DateTime<Utc> {
-    DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
-}
+type TestExecutionConfig = ClaimedTaskExecutionConfig<fn(i32) -> i64>;
 
 fn config() -> TestExecutionConfig {
-    ClaimedTaskExecutionConfig {
-        renewal_timeout: Duration::from_mins(1),
-        heartbeat_interval: Duration::from_mins(1),
-        lease_expires_at: |now| task_lease_expires_at(now, 60),
-        retry_delay_secs: default_task_retry_delay_secs,
-        clock: std::sync::Arc::new(aster_forge_utils::time::ManualClock::new(test_start())),
-    }
+    // A two-minute lease with 30-second heartbeats: a 90-second renewal timeout.
+    ClaimedTaskExecutionConfig::new(
+        Duration::from_secs(30),
+        LeaseTtl::from_secs(std::num::NonZeroU32::new(120).unwrap()),
+        default_task_retry_delay_secs as fn(i32) -> i64,
+    )
+    .expect("a heartbeat well inside the lease")
 }
 
 fn task(id: i64, attempt_count: i32, max_attempts: i32) -> TestTask {
@@ -602,9 +644,14 @@ async fn heartbeats_renew_a_handler_waiting_longer_than_its_original_lease() {
     let store = TestStore::with_results(vec![Ok(())]);
     let gate = Arc::new(tokio::sync::Notify::new());
     store.state().process_gate = Some(gate.clone());
-    let mut configuration = config();
-    configuration.heartbeat_interval = Duration::from_millis(10);
-    configuration.renewal_timeout = Duration::from_millis(30);
+    // A one-second lease with 10 ms heartbeats: a one-second renewal timeout, which the
+    // three-second wait outlasts.
+    let configuration = ClaimedTaskExecutionConfig::new(
+        Duration::from_millis(10),
+        LeaseTtl::from_secs(std::num::NonZeroU32::MIN),
+        default_task_retry_delay_secs as fn(i32) -> i64,
+    )
+    .expect("a heartbeat well inside the lease");
     let worker = tokio::spawn(process_claimed_task(
         store.clone(),
         task(7, 0, 3),
@@ -612,7 +659,7 @@ async fn heartbeats_renew_a_handler_waiting_longer_than_its_original_lease() {
         CancellationToken::new(),
         configuration,
     ));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(store.state().heartbeat_touches >= 8);
     assert!(!worker.is_finished());
     gate.notify_one();
@@ -648,9 +695,14 @@ async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success(
     let store = TestStore::with_results(vec![Ok(())]);
     let gate = Arc::new(tokio::sync::Notify::new());
     store.state().cancellation_gate = Some(gate.clone());
-    let mut configuration = config();
-    configuration.heartbeat_interval = Duration::from_millis(10);
-    configuration.renewal_timeout = Duration::from_millis(30);
+    // A one-second lease with 10 ms heartbeats: a one-second renewal timeout, which the
+    // three-second wait outlasts.
+    let configuration = ClaimedTaskExecutionConfig::new(
+        Duration::from_millis(10),
+        LeaseTtl::from_secs(std::num::NonZeroU32::MIN),
+        default_task_retry_delay_secs as fn(i32) -> i64,
+    )
+    .expect("a heartbeat well inside the lease");
     let worker = tokio::spawn(process_claimed_task(
         store.clone(),
         task(7, 0, 3),
@@ -658,7 +710,7 @@ async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success(
         CancellationToken::new(),
         configuration,
     ));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     assert_eq!(store.state().cancellation_checks, 1);
     assert!(
         store.state().heartbeat_touches >= 8,

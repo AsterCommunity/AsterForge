@@ -1,19 +1,16 @@
 //! Heartbeat loop for claimed background task leases.
 //!
-//! Product crates own the persistence update that extends a task lease. Forge owns the surrounding
-//! loop: interval scheduling, cooperative stop handling, stale-worker detection, and transient
-//! storage-error handling.
-
-use std::sync::Arc;
+//! Product crates own the persistence update that extends a task lease, and date it from their
+//! own `aster_forge_db::clock::Clock` (#404): Forge hands them the lease and its [`LeaseTtl`],
+//! never a time. Forge owns the surrounding loop: interval scheduling, cooperative stop handling,
+//! stale-worker detection, and transient storage-error handling.
 
 use aster_forge_logging::Instrument;
-use aster_forge_utils::time::Clock;
-use chrono::{DateTime, Utc};
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 
-use crate::{TaskCoreError, TaskLease, TaskLeaseGuard};
+use crate::{LeaseTtl, TaskCoreError, TaskLease, TaskLeaseGuard};
 
 /// Result of an authoritative lease renewal/control check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +37,9 @@ pub trait TaskHeartbeatStore: Send + Sync {
     /// with its source chain.
     type Error: From<TaskCoreError> + std::error::Error + Send + 'static;
 
-    /// Attempts to persist one heartbeat renewal for the given lease.
+    /// Attempts to persist one heartbeat renewal for the given lease: the store reads its clock
+    /// and writes the heartbeat time and `lease_ttl.expires_at(now)` in one fenced update (a
+    /// reading made stale by a wait for that row only shortens the lease).
     ///
     /// Returning `Ok(TaskHeartbeatOutcome::Lost)` means the conditional update did not match the current task status or
     /// processing token, so the worker must treat the lease as lost. Returning `Err(_)` is treated
@@ -48,23 +47,20 @@ pub trait TaskHeartbeatStore: Send + Sync {
     async fn touch_task_heartbeat(
         &self,
         lease: TaskLease,
-        now: DateTime<Utc>,
-        lease_expires_at: DateTime<Utc>,
+        lease_ttl: LeaseTtl,
     ) -> std::result::Result<TaskHeartbeatOutcome, Self::Error>;
 }
 
 /// Runs heartbeat updates until stopped, the persisted lease is lost, or renewal times out. Each
-/// heartbeat is dated by `clock` (the product's), read when it is sent.
-pub async fn run_task_heartbeat_loop<Store, LeaseExpiresFn>(
+/// heartbeat renews the lease for `lease_ttl`, dated by the store's own clock.
+pub async fn run_task_heartbeat_loop<Store>(
     store: Store,
     lease_guard: TaskLeaseGuard,
     stop_token: CancellationToken,
     interval: std::time::Duration,
-    lease_expires_at: LeaseExpiresFn,
-    clock: Arc<dyn Clock>,
+    lease_ttl: LeaseTtl,
 ) where
     Store: TaskHeartbeatStore,
-    LeaseExpiresFn: Fn(DateTime<Utc>) -> DateTime<Utc> + Send + Sync,
 {
     let mut heartbeat = tokio::time::interval(interval);
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -74,14 +70,9 @@ pub async fn run_task_heartbeat_loop<Store, LeaseExpiresFn>(
         tokio::select! {
             () = stop_token.cancelled() => return,
             _ = heartbeat.tick() => {
-                let now = clock.now();
                 let result = tokio::select! {
                     () = stop_token.cancelled() => return,
-                    result = store.touch_task_heartbeat(
-                        lease_guard.lease(),
-                        now,
-                        lease_expires_at(now),
-                    ) => result,
+                    result = store.touch_task_heartbeat(lease_guard.lease(), lease_ttl) => result,
                 };
 
                 if evaluate_heartbeat_result(&lease_guard, result).is_err() {
@@ -92,30 +83,20 @@ pub async fn run_task_heartbeat_loop<Store, LeaseExpiresFn>(
     }
 }
 
-/// Spawns a heartbeat worker with the provided interval, dated by `clock`.
-pub fn spawn_task_heartbeat_with_interval<Store, LeaseExpiresFn>(
+/// Spawns a heartbeat worker with the provided interval, renewing the lease for `lease_ttl`.
+pub fn spawn_task_heartbeat_with_interval<Store>(
     store: Store,
     lease_guard: TaskLeaseGuard,
     stop_token: CancellationToken,
     interval: std::time::Duration,
-    lease_expires_at: LeaseExpiresFn,
-    clock: Arc<dyn Clock>,
+    lease_ttl: LeaseTtl,
 ) -> JoinHandle<()>
 where
     Store: TaskHeartbeatStore + 'static,
-    LeaseExpiresFn: Fn(DateTime<Utc>) -> DateTime<Utc> + Send + Sync + 'static,
 {
     tokio::spawn(
         async move {
-            run_task_heartbeat_loop(
-                store,
-                lease_guard,
-                stop_token,
-                interval,
-                lease_expires_at,
-                clock,
-            )
-            .await;
+            run_task_heartbeat_loop(store, lease_guard, stop_token, interval, lease_ttl).await;
         }
         .in_current_span()
         .with_current_dispatch(),
@@ -201,24 +182,16 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use chrono::{DateTime, Utc};
     use tokio_util::sync::CancellationToken;
 
     use super::{
         TaskHeartbeatOutcome, TaskHeartbeatStore, evaluate_heartbeat_result,
         run_task_heartbeat_loop, spawn_task_heartbeat_with_interval, stop_task_heartbeat,
     };
-    use crate::{TaskCoreError, TaskLease, TaskLeaseGuard, task_lease_expires_at};
-    use aster_forge_utils::time::{Clock, ManualClock};
+    use crate::{LeaseTtl, TaskCoreError, TaskLease, TaskLeaseGuard};
 
-    /// The time every test heartbeat is sent at.
-    fn test_start() -> DateTime<Utc> {
-        DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
-    }
-
-    fn test_clock() -> Arc<dyn Clock> {
-        Arc::new(ManualClock::new(test_start()))
-    }
+    /// The lease every test heartbeat renews.
+    const TEST_TTL: LeaseTtl = LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap());
 
     struct TestHeartbeatStore {
         touches: Arc<AtomicUsize>,
@@ -232,12 +205,10 @@ mod tests {
         async fn touch_task_heartbeat(
             &self,
             _lease: TaskLease,
-            now: DateTime<Utc>,
-            lease_expires_at: DateTime<Utc>,
+            lease_ttl: LeaseTtl,
         ) -> std::result::Result<TaskHeartbeatOutcome, Self::Error> {
-            // Dated by the injected clock.
-            assert_eq!(now, test_start());
-            assert_eq!(lease_expires_at, task_lease_expires_at(test_start(), 60));
+            // The store dates the renewal itself; Forge hands it only the lease length.
+            assert_eq!(lease_ttl, TEST_TTL);
             self.touches.fetch_add(1, Ordering::SeqCst);
             Ok(self.should_match.load(Ordering::SeqCst).into())
         }
@@ -377,8 +348,7 @@ mod tests {
             guard,
             stop_token.clone(),
             Duration::from_millis(1),
-            |now| task_lease_expires_at(now, 60),
-            test_clock(),
+            TEST_TTL,
         ));
 
         while touches.load(Ordering::SeqCst) == 0 {
@@ -404,8 +374,7 @@ mod tests {
             guard,
             stop_token.clone(),
             Duration::from_millis(1),
-            |now| task_lease_expires_at(now, 60),
-            test_clock(),
+            TEST_TTL,
         );
 
         while touches.load(Ordering::SeqCst) == 0 {
@@ -430,8 +399,7 @@ mod tests {
             guard,
             CancellationToken::new(),
             Duration::from_millis(1),
-            |now| task_lease_expires_at(now, 60),
-            test_clock(),
+            TEST_TTL,
         )
         .await;
 

@@ -494,7 +494,7 @@ pub trait CacheBackend: Send + Sync {
         ready: &GcraReady,
         key: &str,
         limit: GcraLimit,
-        clock: &dyn aster_forge_utils::time::Clock,
+        clock: &dyn aster_forge_utils::time::TimeSource,
         fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError>;
     /// Removes a key from the cache.

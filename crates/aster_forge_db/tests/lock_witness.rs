@@ -263,7 +263,7 @@ mod containers {
         else {
             panic!("row x exists");
         };
-        assert_eq!(found.row().alias, "x", "ensure kept the existing row");
+        assert_eq!(found.alias, "x", "ensure kept the existing row");
         contend("ensure").await;
         contend("lock").await;
         drop(found);

@@ -5,11 +5,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
-use aster_forge_utils::time::Clock;
-use chrono::{DateTime, Utc};
 use futures::stream::{self, StreamExt};
 
-use crate::{TaskCoreError, TaskLease, TaskRecord, task_lease_expires_at};
+use crate::{LeaseTtl, TaskCoreError, TaskLease, TaskRecord};
 
 /// A product's dispatch lane enum, named in logs by a static name.
 ///
@@ -69,39 +67,25 @@ pub trait ClaimableTaskRecord<Kind>: TaskRecord<Kind> {
 
 /// One atomic acquisition request. Stores select due rows and perform fenced updates in the
 /// same transaction; database adapters may use `FOR UPDATE SKIP LOCKED`.
+///
+/// It carries no time (#404): the store reads its own `aster_forge_db::clock::Clock` after the
+/// locks it takes (the shared quota row first), `now = clock.now(&quota)`, and derives everything
+/// from that one reading: due rows (`next_run_at <= now`), reclaimable rows
+/// (`lease_ttl.stale_before(now)`) and the new leases' expiry (`lease_ttl.expires_at(now)`).
 #[derive(Debug, Clone, Copy)]
 pub struct TaskClaimRequest<Kind: 'static, Lane> {
     /// Lane configuration whose quota decides how many rows this lane may claim.
     pub lane: TaskLaneConfig<Kind, Lane>,
     /// Upper bound on tasks claimed in this single atomic acquisition.
     pub max_claim: usize,
-    /// Instant used for all token and expiry arithmetic.
-    pub now: DateTime<Utc>,
-    /// Tasks whose persisted heartbeat predates this instant are eligible for reclaim.
-    pub stale_before: DateTime<Utc>,
-    /// Expiry assigned to newly claimed leases; consumers must renew before it elapses.
-    pub lease_expires_at: DateTime<Utc>,
-    processing_stale_secs: i64,
+    /// The processing lease: claimed leases expire `lease_ttl` after the store's reading, and a
+    /// processing task whose heartbeat is older than that may be reclaimed.
+    pub lease_ttl: LeaseTtl,
 }
 
-impl<Kind: Copy, Lane: Copy> TaskClaimRequest<Kind, Lane> {
-    /// Refreshes timing after waiting for an authoritative quota lock.
-    #[must_use]
-    pub fn at(mut self, now: DateTime<Utc>) -> Self {
-        self.now = now;
-        self.stale_before = now
-            .checked_sub_signed(
-                chrono::Duration::try_seconds(self.processing_stale_secs.max(1))
-                    .unwrap_or(chrono::Duration::MAX),
-            )
-            .unwrap_or(DateTime::<Utc>::MIN_UTC);
-        self.lease_expires_at = task_lease_expires_at(now, self.processing_stale_secs);
-        self
-    }
-}
-
-/// Product storage adapter for an atomic, capacity-bounded claim. Products own ORM rows, SQL and
-/// shared quota authority; Forge owns request timing, token arithmetic and result validation.
+/// Product storage adapter for an atomic, capacity-bounded claim. Products own ORM rows, SQL,
+/// shared quota authority and the claim's time (read after their locks); Forge owns token
+/// arithmetic and result validation.
 #[async_trait::async_trait]
 pub trait TaskClaimStore<Task, Kind: 'static, Lane>: Sync {
     /// Product error type returned by claim operations.
@@ -138,18 +122,16 @@ where
         .collect()
 }
 
-/// Claims due tasks while keeping selection and fenced updates inside the product store. The
-/// request's timing comes from `clock` (the product's); a store that waits for a quota lock
-/// re-times it with [`TaskClaimRequest::at`].
+/// Claims due tasks while keeping selection and fenced updates inside the product store, which
+/// dates the claim from its own clock after its locks (see [`TaskClaimRequest`]).
 /// # Errors
 /// Returns storage errors or rejects an invalid/duplicate/over-capacity store result.
 pub async fn claim_due_for_lane<Store, Task, Kind, Lane, LaneFn>(
     store: &Store,
     lane_config: TaskLaneConfig<Kind, Lane>,
     available_slots: usize,
-    processing_stale_secs: i64,
+    lease_ttl: LeaseTtl,
     task_lane: LaneFn,
-    clock: &dyn Clock,
 ) -> std::result::Result<Vec<(Task, TaskLease)>, Store::Error>
 where
     Store: TaskClaimStore<Task, Kind, Lane>,
@@ -171,16 +153,11 @@ where
             aster_forge_logging::trace!(reason = "local_capacity", "lane claim skipped");
             return Ok(Vec::new());
         }
-        let now = clock.now();
         let request = TaskClaimRequest {
             lane: lane_config,
             max_claim,
-            now,
-            stale_before: now,
-            lease_expires_at: now,
-            processing_stale_secs,
-        }
-        .at(now);
+            lease_ttl,
+        };
         let started = std::time::Instant::now();
         let result = store.claim(request).await;
         let elapsed_ms = duration_to_u64_millis_saturating(started.elapsed());

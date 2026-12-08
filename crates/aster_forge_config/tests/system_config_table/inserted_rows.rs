@@ -14,7 +14,7 @@ use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::transaction;
-use aster_forge_utils::time::{Clock, ManualClock};
+use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, Utc};
 use sea_orm::{DatabaseConnection, DatabaseTransaction};
 
@@ -39,9 +39,12 @@ fn at(seconds: i64) -> DateTime<Utc> {
 async fn store_on(
     db: &DatabaseConnection,
     config: SystemConfigStoreConfig,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn TimeSource>,
 ) -> SystemConfigStore {
-    let ready = migrate_config(db).await.expect("migrate").with_clock(clock);
+    let ready = migrate_config(db)
+        .await
+        .expect("migrate")
+        .with_clock(aster_forge_db::clock::Clock::new(clock));
     SystemConfigStore::connect_with(&ready, config).expect("store")
 }
 

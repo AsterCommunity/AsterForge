@@ -90,7 +90,12 @@ struct Leases {
 impl Leases {
     fn connect(ready: &ForgeReady) -> Self {
         let clock = ManualClock::new(start());
-        let ready = ready.clone().with_clock(std::sync::Arc::new(clock.clone()));
+        let ready =
+            ready
+                .clone()
+                .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                    clock.clone(),
+                )));
         Self {
             store: RuntimeLeaseDbStore::connect(&ready).expect("store"),
             clock,
@@ -215,7 +220,9 @@ async fn store_reading(db: &DatabaseConnection, now: DateTime<Utc>) -> RuntimeLe
         .run()
         .await
         .expect("preflight")
-        .with_clock(std::sync::Arc::new(ManualClock::new(now)));
+        .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            ManualClock::new(now),
+        )));
     RuntimeLeaseDbStore::connect(&ready).expect("store")
 }
 

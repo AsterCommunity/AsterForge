@@ -732,7 +732,9 @@ pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend
             .run()
             .await
             .expect("preflight")
-            .with_clock(std::sync::Arc::new(ManualClock::new(at(100, 0)))),
+            .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                ManualClock::new(at(100, 0)),
+            ))),
     )
     .expect("second store");
     let concurrent = create(&second, &writer, request("snapshot"))
