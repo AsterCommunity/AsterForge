@@ -176,11 +176,16 @@ impl RedisEventBus {
 
     /// Publishes one opaque payload. Payload interpretation belongs to the product layer.
     ///
-    /// Publishes share one connection, opened by the first. When a publish on it fails (Redis
-    /// closed it while idle, restarted or stopped answering), the payload is published once more
-    /// on a new connection. If Redis had already delivered the first attempt, subscribers get the
-    /// event twice, so a subscriber must tolerate a duplicate. An event is still a hint: nothing
-    /// stores it for a subscriber that is not connected.
+    /// Publishes share one connection, replaced 30 seconds after it was opened. When a publish on
+    /// it fails (Redis closed it while idle, restarted or stopped answering), the payload is
+    /// published once more on a new connection. If Redis had already delivered the first attempt,
+    /// subscribers get the event twice, and the second delivery may come after a newer event. So a
+    /// subscriber must tolerate a duplicate and must not let an event's payload overwrite newer
+    /// state: it reads the current state instead.
+    ///
+    /// An event is still a hint: nothing stores it for a subscriber that is not connected, and for
+    /// up to those 30 seconds after a failover that leaves the old primary reachable as a replica,
+    /// `publish` may return `Ok` for an event that only the replica's subscribers get.
     ///
     /// # Errors
     ///

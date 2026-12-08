@@ -1494,8 +1494,10 @@ cutover: stop old instances before the new one migrates. (#139)
   connection each time. All publishes of a bus and its clones now share one. When a publish on it
   fails (closed while idle, Redis restarted, no answer), the payload is published once more on a
   new connection, so a dead connection loses no event. A publish whose first attempt had been
-  delivered reaches subscribers twice: a subscriber must tolerate a duplicate event. Forge's
-  config reload, AsterDrive's storage events and AsterYggdrasil's config reload do.
+  delivered reaches subscribers twice, possibly after a newer event: a subscriber must tolerate
+  that. Forge's config reload, AsterDrive's storage events and AsterYggdrasil's config reload do.
+  The connection is replaced 30 seconds after it was opened, which bounds how long events can go
+  to a primary that a failover demoted to a replica.
 
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
   (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,

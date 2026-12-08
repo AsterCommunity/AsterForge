@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::Publisher;
+use super::{MAX_AGE, Publisher};
 
 const ANSWER: u8 = 0;
 /// Read the command and never reply: a peer that went away without closing the connection.
@@ -157,4 +157,41 @@ async fn a_failure_on_a_new_connection_is_returned() {
     assert_eq!(redis.counts(), (1, 0));
     redis.publish().await.expect_err("refused");
     assert_eq!(redis.counts(), (2, 0), "a new connection, tried once");
+}
+
+/// A connection is replaced at its maximum age though it still answers: it may lead to a primary
+/// that a failover demoted.
+#[tokio::test]
+async fn a_kept_connection_is_replaced_at_its_maximum_age() {
+    // Time stands still only while it is moved: the sockets need the real clock.
+    async fn advance(duration: std::time::Duration) {
+        tokio::time::pause();
+        tokio::time::advance(duration).await;
+        tokio::time::resume();
+    }
+    let redis = FakeRedis::start().await;
+    redis.publish().await.expect("publish");
+    advance(MAX_AGE / 2).await;
+    redis.publish().await.expect("publish");
+    assert_eq!(redis.counts(), (1, 2), "half its age");
+    // Use does not make it younger.
+    advance(MAX_AGE / 2).await;
+    redis.publish().await.expect("publish");
+    assert_eq!(redis.counts(), (2, 3), "its full age");
+    redis.publish().await.expect("publish");
+    assert_eq!(redis.counts(), (2, 4), "the new one is kept");
+}
+
+/// A caller that stops waiting for a publish on the kept connection drops that connection: the
+/// next publish opens a new one.
+#[tokio::test]
+async fn a_cancelled_publish_drops_the_kept_connection() {
+    let redis = FakeRedis::start().await;
+    redis.publish().await.expect("publish");
+    // Polled once, then dropped: it took the kept connection and waited for the answer.
+    let cancelled = futures::FutureExt::now_or_never(redis.publish());
+    assert!(cancelled.is_none(), "{cancelled:?}");
+    redis.publish().await.expect("publish");
+    let (connections, _) = redis.counts();
+    assert_eq!(connections, 2);
 }
