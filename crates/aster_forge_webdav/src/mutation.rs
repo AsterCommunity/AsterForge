@@ -40,6 +40,9 @@ pub enum DavMutationOperation {
 /// | `MoveFile` | the source; its parent; destination as for `CopyFile` |
 /// | `PrepareCollection` | destination as for `CopyFile`; for a MOVE also the source |
 /// | `DeleteFile`, `DeleteCollection` | the resource; its parent |
+///
+/// A transfer step whose destination resolves, in the transaction, to its own source or to a
+/// collection that contains it fails with 403 and writes nothing, however the two paths are spelled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DavMutationStepKind {
     /// Create or overwrite the destination file from the source file.
@@ -55,8 +58,8 @@ pub enum DavMutationStepKind {
     /// Only an empty collection is removed. A member that another request added meanwhile had no
     /// step of its own, so nobody checked its locks or meant to delete it. The step then fails with
     /// 409 and removes nothing, and the ancestors stay too (RFC 4918 §9.6.1). The backend decides
-    /// "empty" in the transaction, under the lock that creating a member takes. Dead properties and
-    /// locks of the collection are not members.
+    /// "empty" in the transaction, by the identity the path resolves to and under the lock that
+    /// creating a member takes. Dead properties and locks of the collection are not members.
     DeleteCollection,
 }
 
@@ -201,15 +204,19 @@ pub trait DavMutationPort: Send + Sync {
     /// The order matters. After its authorization checks (RFC 4918 §10.6), and before any reason to
     /// decline, the implementation returns an error:
     ///
-    /// - 403 if the destination contains the source or is the same resource, by the identities it
-    ///   resolved in the transaction. Replacing it would delete the source;
+    /// - 403 if the destination contains the source or is the same resource. Replacing it would
+    ///   delete the source. The executor has compared the two paths as text, which misses a backend
+    ///   that resolves `/A/` and `/a/`, or two Unicode forms of a name, to one resource. So the
+    ///   implementation decides this by the identities it resolved in the transaction. **This holds
+    ///   for a backend that declines every transfer too**: the steps that follow see one member at
+    ///   a time and cannot tell that they delete the source;
     /// - 412 if `overwrite` is unset and the destination exists.
     ///
     /// Then it declines when:
     ///
-    /// - the request does not satisfy a lock, or a member cannot be transferred for another reason. RFC 4918
-    ///   §9.8.3 and §9.9.2 then require a 207 that names the member, and recommend finishing the
-    ///   rest, which is what per-node execution does;
+    /// - the request does not satisfy a lock, or a member cannot be transferred for another reason.
+    ///   RFC 4918 §9.8.3 and §9.9.2 then require a 207 that names the member, and recommend
+    ///   finishing the rest, which is what per-node execution does;
     /// - a lock is rooted below an existing destination. §7.6 keeps such a lock for the resource
     ///   that arrives at its URL;
     /// - a COPY would overwrite a collection, because RFC 3253 §1.7 updates existing resources

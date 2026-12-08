@@ -577,7 +577,7 @@ queued work、failure、depth 和 completed mutation 计数。取消只在仍有
 
 backend 必须在第一次写入这棵树之前决定是否 `Declined`。缺少 lock token、destination 之下存在锁根（RFC 4918
 §7.6）、COPY 会覆盖已有 collection（RFC 3253 §1.7）、树对单个事务过大，或者 backend 不支持整树操作时，都应
-返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误，这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source 时同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。逐节点的每个 command 也带 `overwrite`。移动整棵树时，其中文件的
+返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误，这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source 或就是 source 时同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。executor 只按文本比较路径，所以 backend 要在事务内按解析出的资源判断：不区分大小写或做 Unicode 归一化时，`/A/` 和 `/a/` 可能是同一个集合。总是返回 `Declined` 的 backend 也必须做这项检查。逐节点的每个 command 也带 `overwrite`。移动整棵树时，其中文件的
 `Last-Modified` 也要更新，因为同一 URL 的值不能倒退（RFC 4918 §8.8）。`Depth: 0` COPY、DELETE 和不涉及
 collection 的文件操作不调用 `transfer_tree`。
 
@@ -602,11 +602,12 @@ struct ProductMutationPort;
 impl DavMutationPort for ProductMutationPort {
     async fn transfer_tree(
         &self,
-        _transfer: DavTreeTransfer<'_>,
+        transfer: DavTreeTransfer<'_>,
     ) -> Result<DavTreeTransferOutcome, DavMutationStepError> {
-        // This backend has no tree operation. With `overwrite` unset or a destination that contains
-        // the source, the executor has already refused what it knew about, and every step checks
-        // `command.overwrite` again.
+        // This backend has no tree operation, but these two checks are still its job:
+        // 403 if the destination resolves to the source or contains it,
+        // 412 if `overwrite` is unset and the destination exists.
+        product_refuse_unsafe_transfer(transfer).await?;
         Ok(DavTreeTransferOutcome::Declined)
     }
 
@@ -622,6 +623,7 @@ impl DavMutationPort for ProductMutationPort {
         product_atomic_commit(command).await
     }
 }
+# async fn product_refuse_unsafe_transfer(_: DavTreeTransfer<'_>) -> Result<(), DavMutationStepError> { Ok(()) }
 # async fn product_atomic_commit(_: DavMutationCommand) -> Result<(), DavMutationStepError> { Ok(()) }
 ```
 
