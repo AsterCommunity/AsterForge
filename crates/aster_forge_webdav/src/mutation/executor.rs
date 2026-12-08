@@ -9,13 +9,18 @@ use super::children::{
     merge_transfer_children_or_stop, read_children, record_directory_read_failure,
     stop_from_traversal,
 };
+use super::tree::tree_transfer;
 use super::{
     DavMutationCommand, DavMutationExecutorLimits, DavMutationOperation, DavMutationOutcome,
     DavMutationPort, DavMutationRequest, DavMutationStepKind, DavMutationStop,
-    DavMutationTargetRole, Frame, Work,
+    DavMutationTargetRole, DavTreeTransferOutcome, Frame, Work,
 };
 
 /// Executes a bounded recursive COPY, MOVE, or DELETE.
+///
+/// A COPY or MOVE that involves a collection is first offered to
+/// [`DavMutationPort::transfer_tree`], which commits it as a whole without using the traversal
+/// limits. Node-by-node execution starts only if the port declines.
 ///
 /// A collection failure prunes that subtree. Failures in one child are recorded while eligible
 /// siblings continue. Collection removal is post-order and is skipped after any descendant
@@ -43,6 +48,7 @@ where
     let operation = request.operation;
     let destination_existed = request.destination_existed;
     let recurse_collections = request.recurse_collections;
+    let overwrite = request.overwrite;
     let request_target = request
         .destination
         .as_ref()
@@ -161,6 +167,38 @@ where
             };
         }
     };
+
+    if let Some(transfer) = tree_transfer(operation, &root, recurse_collections, overwrite) {
+        let mut outcome = DavMutationOutcome {
+            operation,
+            request_target: request_target.clone(),
+            destination_existed,
+            failures: Vec::new(),
+            stop: None,
+            progress: budget.progress(),
+        };
+        if let Err(error) = budget.checkpoint(cancellation) {
+            outcome.stop = Some(stop_from_traversal(error));
+            return outcome;
+        }
+        // Every result but `Declined` returns here, so no step can follow a transfer that
+        // committed, failed, or may have committed.
+        match port.transfer_tree(transfer).await {
+            Ok(DavTreeTransferOutcome::Declined) => {}
+            Ok(DavTreeTransferOutcome::Committed { replaced }) => {
+                budget.record_completed_mutation();
+                outcome.destination_existed = replaced;
+                outcome.progress = budget.progress();
+                return outcome;
+            }
+            Err(error) => {
+                outcome.stop = budget.record_failure().err().map(stop_from_traversal);
+                outcome.failures.push(error.into_failure());
+                outcome.progress = budget.progress();
+                return outcome;
+            }
+        }
+    }
 
     let mut work = vec![root];
     if let Err(error) = budget.reserve_work(1) {

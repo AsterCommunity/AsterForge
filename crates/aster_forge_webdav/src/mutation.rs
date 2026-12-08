@@ -7,13 +7,15 @@ use crate::{
     DavBackendErrorKind, DavDirectoryPageLimits, DavErrorCondition, DavMultiStatusError,
     DavMutationFailure, DavPath, DavResourceKind, DavResponse, DavTraversalLimits, DavXmlError,
     dav_error_element, delete_success_response, mutation_multistatus_response_with_limits,
-    mutation_success_response,
+    mutation_success_response, same_resource_path,
 };
 
 mod children;
 mod executor;
+mod tree;
 
 pub use executor::execute_recursive_mutation;
+pub use tree::{DavTreeTransfer, DavTreeTransferOutcome};
 
 /// Recursive mutation selected by the request method.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,11 +155,44 @@ impl DavMutationStepError {
     }
 }
 
-/// Product port for a single atomic mutation step.
+/// Product port for atomic mutations: one whole tree, or one step of it.
 ///
 /// Forge deliberately does not expose a transaction type. The implementation owns its writer
 /// transaction and returns only after commit succeeds.
 pub trait DavMutationPort: Send + Sync {
+    /// Transfers a whole tree in one commit, or declines without having written anything.
+    ///
+    /// The executor calls this at most once, before any [`Self::execute`]. Only
+    /// [`DavTreeTransferOutcome::Declined`] continues node by node.
+    ///
+    /// **An implementation decides before its first write to the tree.** It locks and checks
+    /// everything the transfer needs, then either declines, rolling back, or performs the
+    /// transfer. It declines when:
+    ///
+    /// - a lock token is missing, or a member cannot be transferred for another reason. RFC 4918
+    ///   §9.8.3 and §9.9.2 then require a 207 that names the member, and recommend finishing the
+    ///   rest, which is what per-node execution does;
+    /// - a lock is rooted below an existing destination. §7.6 keeps such a lock for the resource
+    ///   that arrives at its URL;
+    /// - a COPY would overwrite a collection, because RFC 3253 §1.7 updates existing resources
+    ///   instead of deleting them;
+    /// - the tree is too large for one transaction, or the backend has no tree operation.
+    ///
+    /// A committed MOVE follows the same rules as the steps it replaces. It deletes the replaced
+    /// destination (§9.9.3) and the locks rooted in the source tree (§7.6), keeps locks rooted at
+    /// the destination, and carries dead properties along (§9.9.1). `Last-Modified` at a
+    /// destination URL never goes back (§8.8), so the files of a moved tree need a new one.
+    ///
+    /// # Errors
+    ///
+    /// An error is final: no step runs after it. A commit whose outcome is unknown is an error,
+    /// never `Declined`, because per-node execution could then apply the transfer twice. So is an
+    /// existing destination with `overwrite` unset, which per-node execution would replace.
+    fn transfer_tree(
+        &self,
+        transfer: DavTreeTransfer<'_>,
+    ) -> impl Future<Output = Result<DavTreeTransferOutcome, DavMutationStepError>> + Send;
+
     /// Executes one authoritative mutation step as a single commit.
     ///
     /// # Errors
@@ -215,6 +250,9 @@ pub struct DavMutationRequest {
     pub destination_kind: Option<DavResourceKind>,
     /// Whether the destination resource already exists before execution.
     pub destination_existed: bool,
+    /// Whether the request may replace an existing destination (RFC 4918 §10.6). The planner has
+    /// already rejected a destination it saw; a tree transfer checks again in its transaction.
+    pub overwrite: bool,
     /// Whether collection children are recursed; `false` performs shallow transfers.
     pub recurse_collections: bool,
 }
@@ -237,7 +275,7 @@ pub struct DavMutationOutcome {
     pub operation: DavMutationOperation,
     /// Path the top-level status is reported against.
     pub request_target: DavPath,
-    /// Whether the destination existed before execution.
+    /// Whether the destination existed before execution, as a committed tree transfer saw it.
     pub destination_existed: bool,
     /// Per-resource failures recorded while eligible siblings continued.
     pub failures: Vec<DavMutationFailure>,
@@ -337,7 +375,10 @@ pub fn mutation_outcome_response(
     let request_failure = !partial_execution
         && outcome.stop.is_none()
         && outcome.failures.len() == 1
-        && outcome.failures[0].path() == &outcome.request_target;
+        && same_resource_path(
+            outcome.failures[0].path().as_str(),
+            outcome.request_target.as_str(),
+        );
     if request_failure {
         return direct_failure_response(prefix, &outcome.failures[0]);
     }

@@ -1,0 +1,303 @@
+//! The whole-tree attempt: it runs once and first, and only `Declined` continues node by node.
+
+use aster_forge_webdav::{DavCopyMoveMethod, DavMutationOutcome};
+
+use super::*;
+
+/// What one whole-tree attempt was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Attempt {
+    method: DavCopyMoveMethod,
+    source: String,
+    destination: String,
+    overwrite: bool,
+}
+
+/// Answers every tree attempt with `result` and runs per-node steps on `steps`.
+struct TreePort {
+    result: Result<DavTreeTransferOutcome, DavMutationStepError>,
+    attempts: Mutex<Vec<Attempt>>,
+    steps: Port,
+}
+
+impl TreePort {
+    fn answering(result: Result<DavTreeTransferOutcome, DavMutationStepError>) -> Self {
+        Self {
+            result,
+            attempts: Mutex::new(Vec::new()),
+            steps: Port::default(),
+        }
+    }
+
+    fn attempts(&self) -> Vec<Attempt> {
+        self.attempts.lock().unwrap().clone()
+    }
+}
+
+impl DavMutationPort for TreePort {
+    fn transfer_tree(
+        &self,
+        transfer: DavTreeTransfer<'_>,
+    ) -> impl Future<Output = Result<DavTreeTransferOutcome, DavMutationStepError>> {
+        assert!(
+            self.steps.commands().is_empty(),
+            "the tree attempt must come before every step"
+        );
+        self.attempts.lock().unwrap().push(Attempt {
+            method: transfer.method,
+            source: transfer.source.as_str().to_owned(),
+            destination: transfer.destination.as_str().to_owned(),
+            overwrite: transfer.overwrite,
+        });
+        std::future::ready(self.result.clone())
+    }
+
+    fn execute(
+        &self,
+        command: DavMutationCommand,
+    ) -> impl Future<Output = Result<(), DavMutationStepError>> {
+        self.steps.execute(command)
+    }
+}
+
+const TRANSFERS: [(DavMutationOperation, DavCopyMoveMethod); 2] = [
+    (DavMutationOperation::Copy, DavCopyMoveMethod::Copy),
+    (DavMutationOperation::Move, DavCopyMoveMethod::Move),
+];
+
+/// A source tree with members, so that a fallback always has steps to run.
+fn tree() -> Enumerator {
+    Enumerator::default()
+        .with(
+            "/source/",
+            vec![Entry::collection("nested"), Entry::file("a.txt")],
+        )
+        .with("/source/nested/", vec![Entry::file("b.txt")])
+        .with("/to/", vec![Entry::file("old.txt")])
+}
+
+/// A file that replaces the collection `/to/`.
+fn replacement(operation: DavMutationOperation) -> DavMutationRequest {
+    DavMutationRequest {
+        operation,
+        source: DavPath::new("/from.txt").unwrap(),
+        source_kind: DavResourceKind::File,
+        destination: Some(DavPath::new("/to/").unwrap()),
+        destination_kind: Some(DavResourceKind::Collection),
+        destination_existed: true,
+        overwrite: true,
+        recurse_collections: true,
+    }
+}
+
+fn run(request: DavMutationRequest, port: &impl DavMutationPort) -> DavMutationOutcome {
+    futures::executor::block_on(execute_recursive_mutation(
+        request,
+        &tree(),
+        port,
+        &DavNeverCancelled,
+        limits(16, 16, 4, 4, 8),
+    ))
+}
+
+fn status(outcome: &DavMutationOutcome) -> StatusCode {
+    mutation_outcome_response("/webdav", outcome, DavMultiStatusLimits::default())
+        .unwrap()
+        .status
+}
+
+/// RFC 4918 §9.8.5 and §9.9.4: the transaction, not the earlier lookup, decides 201 or 204.
+#[test]
+fn rfc4918_9_9_4_committed_tree_runs_no_step_and_selects_the_status() {
+    for (operation, _) in TRANSFERS {
+        for (replaced, expected) in [(false, StatusCode::CREATED), (true, StatusCode::NO_CONTENT)] {
+            for existed_before in [false, true] {
+                let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed { replaced }));
+                let outcome = run(
+                    DavMutationRequest {
+                        destination_existed: existed_before,
+                        ..request(operation)
+                    },
+                    &port,
+                );
+
+                assert!(outcome.is_complete_success(), "{outcome:?}");
+                assert_eq!(outcome.progress.completed_mutations, 1);
+                assert_eq!(status(&outcome), expected);
+                assert_eq!(port.attempts().len(), 1);
+                assert_eq!(port.steps.commands(), []);
+            }
+        }
+    }
+}
+
+/// An error may stand for a commit whose outcome is unknown, so a step after it could apply the
+/// transfer twice. Every error shape, operation and kind of request stops here.
+#[test]
+fn no_step_runs_after_a_failed_tree_attempt() {
+    for (operation, _) in TRANSFERS {
+        for request in [request(operation), replacement(operation)] {
+            let target = request.destination.clone().unwrap();
+            let file_target = target.member_path().unwrap();
+            let lock_root = DavPath::new("/destination/").unwrap();
+            for (error, expected) in [
+                (
+                    DavMutationStepError::backend(target.clone()),
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                ),
+                (
+                    DavMutationStepError::status(target.clone(), 412),
+                    StatusCode::PRECONDITION_FAILED,
+                ),
+                (
+                    DavMutationStepError::locked(target.clone(), lock_root),
+                    StatusCode::LOCKED,
+                ),
+                // The member's non-collection path names the same request target.
+                (
+                    DavMutationStepError::status(file_target, 412),
+                    StatusCode::PRECONDITION_FAILED,
+                ),
+                // RFC 4918 §9.8.3 and §9.9.2: a failure of another resource is a 207.
+                (
+                    DavMutationStepError::backend(DavPath::new("/source/a.txt").unwrap()),
+                    StatusCode::MULTI_STATUS,
+                ),
+            ] {
+                let port = TreePort::answering(Err(error));
+                let outcome = run(request.clone(), &port);
+
+                assert_eq!(port.attempts().len(), 1);
+                assert_eq!(port.steps.commands(), []);
+                assert_eq!(outcome.failures.len(), 1);
+                assert_eq!(outcome.progress.completed_mutations, 0);
+                assert_eq!(outcome.progress.failures, 1);
+                assert_eq!(status(&outcome), expected);
+            }
+        }
+    }
+}
+
+/// A declined tree runs exactly the steps, and reports exactly the result, of the per-node
+/// execution, including its partial failures.
+#[test]
+fn declined_tree_continues_node_by_node() {
+    let lock_root = DavPath::new("/source/a.txt").unwrap();
+    for (operation, _) in TRANSFERS {
+        for request in [request(operation), replacement(operation)] {
+            let locked = DavPath::new("/destination/a.txt").unwrap();
+            let error = DavMutationStepError::locked(locked, lock_root.clone());
+            let port = TreePort {
+                steps: Port::default().failing("/destination/a.txt", error.clone()),
+                ..TreePort::answering(Ok(DavTreeTransferOutcome::Declined))
+            };
+            let outcome = run(request.clone(), &port);
+
+            assert_eq!(port.attempts().len(), 1);
+            let steps = port.steps.commands();
+            assert!(steps.len() > 1, "{steps:?}");
+            let plain = Port::default().failing("/destination/a.txt", error);
+            assert_eq!(outcome, run(request, &plain));
+            assert_eq!(steps, plain.commands());
+        }
+    }
+}
+
+#[test]
+fn tree_attempt_carries_the_request() {
+    for (operation, method) in TRANSFERS {
+        for overwrite in [false, true] {
+            let port = TreePort::answering(Ok(DavTreeTransferOutcome::Declined));
+            run(
+                DavMutationRequest {
+                    overwrite,
+                    ..request(operation)
+                },
+                &port,
+            );
+            assert_eq!(
+                port.attempts(),
+                [Attempt {
+                    method,
+                    source: "/source/".to_owned(),
+                    destination: "/destination/".to_owned(),
+                    overwrite,
+                }]
+            );
+        }
+
+        // RFC 4918 §9.8.4: the file goes to the member's non-collection path.
+        let port = TreePort::answering(Ok(DavTreeTransferOutcome::Declined));
+        run(replacement(operation), &port);
+        assert_eq!(
+            port.attempts(),
+            [Attempt {
+                method,
+                source: "/from.txt".to_owned(),
+                destination: "/to".to_owned(),
+                overwrite: true,
+            }]
+        );
+    }
+}
+
+/// DELETE, a `Depth: 0` COPY and a file onto a file or an unmapped URL involve no tree transfer.
+#[test]
+fn requests_without_a_tree_transfer_go_straight_to_their_steps() {
+    let depth_zero = DavMutationRequest {
+        recurse_collections: false,
+        ..request(DavMutationOperation::Copy)
+    };
+    let file = |destination_kind| DavMutationRequest {
+        destination: Some(DavPath::new("/to.txt").unwrap()),
+        destination_kind,
+        ..replacement(DavMutationOperation::Move)
+    };
+    for request in [
+        request(DavMutationOperation::Delete),
+        depth_zero,
+        file(None),
+        file(Some(DavResourceKind::File)),
+    ] {
+        let port = TreePort::answering(Ok(DavTreeTransferOutcome::Declined));
+        let outcome = run(request, &port);
+
+        assert!(outcome.is_complete_success(), "{outcome:?}");
+        assert_eq!(port.attempts(), []);
+        assert!(!port.steps.commands().is_empty());
+    }
+}
+
+#[test]
+fn cancellation_before_the_tree_attempt_changes_nothing() {
+    let cancellation = DavCancellationToken::new();
+    cancellation.cancel();
+    let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed { replaced: false }));
+    let outcome = futures::executor::block_on(execute_recursive_mutation(
+        request(DavMutationOperation::Move),
+        &tree(),
+        &port,
+        &cancellation,
+        limits(16, 16, 4, 4, 8),
+    ));
+
+    assert_eq!(outcome.stop, Some(DavMutationStop::Cancelled));
+    assert_eq!(status(&outcome), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(port.attempts(), []);
+    assert_eq!(port.steps.commands(), []);
+}
+
+/// The limits bound what the executor enumerates, and a tree transfer enumerates nothing.
+#[test]
+fn committed_tree_is_not_bound_by_the_traversal_limits() {
+    let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed { replaced: false }));
+    let outcome = futures::executor::block_on(execute_recursive_mutation(
+        request(DavMutationOperation::Move),
+        &tree(),
+        &port,
+        &DavNeverCancelled,
+        limits(1, 1, 1, 0, 1),
+    ));
+
+    assert!(outcome.is_complete_success(), "{outcome:?}");
+}

@@ -11,8 +11,8 @@ use aster_forge_webdav::{
     DavMetaData, DavMultiStatusLimits, DavMutationCommand, DavMutationExecutorLimits,
     DavMutationOperation, DavMutationPort, DavMutationRequest, DavMutationStepError,
     DavMutationStepKind, DavMutationStop, DavNeverCancelled, DavPath, DavResourceKind,
-    DavResponseBody, DavTraversalLimits, FsError, execute_recursive_mutation,
-    mutation_outcome_response,
+    DavResponseBody, DavTraversalLimits, DavTreeTransfer, DavTreeTransferOutcome, FsError,
+    execute_recursive_mutation, mutation_outcome_response,
 };
 use http::StatusCode;
 
@@ -236,6 +236,13 @@ impl Port {
 }
 
 impl DavMutationPort for Port {
+    fn transfer_tree(
+        &self,
+        _transfer: DavTreeTransfer<'_>,
+    ) -> impl Future<Output = Result<DavTreeTransferOutcome, DavMutationStepError>> {
+        std::future::ready(Ok(DavTreeTransferOutcome::Declined))
+    }
+
     fn execute(
         &self,
         command: DavMutationCommand,
@@ -448,6 +455,7 @@ fn request(operation: DavMutationOperation) -> DavMutationRequest {
             .then(|| DavPath::new("/destination/").unwrap()),
         destination_kind: None,
         destination_existed: false,
+        overwrite: true,
         recurse_collections: true,
     }
 }
@@ -648,6 +656,7 @@ fn file_request_uses_one_authoritative_step_and_composes_success() {
                 destination: Some(DavPath::new("/to.txt").unwrap()),
                 destination_kind: Some(DavResourceKind::File),
                 destination_existed: true,
+                overwrite: true,
                 recurse_collections: false,
             },
             &Enumerator::default(),
@@ -682,6 +691,7 @@ fn file_replacement_deletes_destination_collection_postorder_before_transfer() {
                 destination: Some(DavPath::new("/to/").unwrap()),
                 destination_kind: Some(DavResourceKind::Collection),
                 destination_existed: true,
+                overwrite: true,
                 recurse_collections: false,
             },
             &enumerator,
@@ -731,6 +741,7 @@ fn failed_collection_replacement_does_not_transfer_file() {
                 destination: Some(DavPath::new("/to/").unwrap()),
                 destination_kind: Some(DavResourceKind::Collection),
                 destination_existed: true,
+                overwrite: true,
                 recurse_collections: false,
             },
             &enumerator,
@@ -843,6 +854,7 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
                 destination: Some(destination),
                 destination_kind: Some(DavResourceKind::File),
                 destination_existed: true,
+                overwrite: true,
                 recurse_collections: false,
             },
             &Enumerator::default(),
@@ -958,3 +970,5 @@ fn directory_page_limit_accepts_exact_and_stops_at_plus_one() {
 mod committed;
 #[path = "mutation/replacement.rs"]
 mod replacement;
+#[path = "mutation/tree.rs"]
+mod tree;
