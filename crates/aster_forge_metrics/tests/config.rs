@@ -177,11 +177,6 @@ impl ObservabilityConfigSource for TestSource {
 struct IdentityRoot {
     identity: MetricsIdentity,
 }
-impl ValidatableConfig for IdentityRoot {
-    fn validate(&self) -> aster_forge_config::Result<()> {
-        Ok(())
-    }
-}
 
 #[test]
 fn provider_preserves_section_diagnostics() {

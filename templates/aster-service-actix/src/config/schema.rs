@@ -31,12 +31,6 @@ pub struct AppConfig {
     pub observability: aster_forge_metrics::ObservabilityConfig,
 }
 
-impl aster_forge_config::ValidatableConfig for AppConfig {
-    fn validate(&self) -> aster_forge_config::Result<()> {
-        Ok(())
-    }
-}
-
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
