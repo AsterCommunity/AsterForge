@@ -107,13 +107,16 @@ async fn contract(db: &DatabaseConnection, url: &str) {
     .open()
     .await
     .unwrap();
-    let writer = AuditWriter::with_config(
-        store(handles.writer()).await,
-        &handles,
-        AuditLogBufferConfig::new(8, 4, Duration::from_secs(30)),
-        OverflowPolicy::DirectWrite,
-        None,
-    );
+    let new_writer = async || {
+        AuditWriter::with_config(
+            store(handles.writer()).await,
+            &handles,
+            AuditLogBufferConfig::new(8, 4, Duration::from_secs(30)),
+            OverflowPolicy::DirectWrite,
+            None,
+        )
+    };
+    let writer = new_writer().await;
 
     // No free connection: the start succeeds and the first records wait.
     rules.refusing.store(true, Ordering::SeqCst);
@@ -141,9 +144,20 @@ async fn contract(db: &DatabaseConnection, url: &str) {
         "the product's metrics see the writer's insert"
     );
 
-    // A batch whose COMMIT is under way when the attempt runs out of time.
+    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 1);
+
+    // A batch whose COMMIT is under way when the attempt runs out of time. The failures above
+    // reduced the first writer's batches to one record; a new writer's have four.
+    let writer = new_writer().await;
+    writer.start().await.unwrap();
+    writer.record(request(2)).await.unwrap();
+    writer
+        .flush(Instant::now() + Duration::from_secs(20))
+        .await
+        .unwrap();
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 3);
     rules.stall_commit.store(true, Ordering::SeqCst);
-    for id in 2..=5 {
+    for id in 3..=6 {
         writer.record(request(id)).await.unwrap();
     }
     tokio::time::timeout(Duration::from_secs(20), rules.stalled.notified())
@@ -163,21 +177,21 @@ async fn contract(db: &DatabaseConnection, url: &str) {
         WriteFailureCause::TimedOut
     ));
     assert_eq!(snapshot.batch_may_have_committed, 4);
-    // The retry sends its insert of the same keys on a new connection while the old transaction,
-    // which holds them, is open; the proxy releases the old COMMIT only after that.
+    // The retry, half the batch, sends its insert of the same keys on a new connection while the
+    // old transaction, which holds them, is open; the proxy releases the old COMMIT only after that.
     until("the retry inserts", || {
         rules.inserts.load(Ordering::SeqCst) > inserts
     })
     .await;
-    assert_eq!(rules.accepted.load(Ordering::SeqCst), 3);
-    assert_eq!(count(db).await, 1, "the old attempt has not committed yet");
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 4);
+    assert_eq!(count(db).await, 2, "the old attempt has not committed yet");
     assert_eq!(writer.snapshot().writer.persisted, 1, "the retry waits");
     rules.release.notify_one();
     writer
         .flush(Instant::now() + Duration::from_secs(30))
         .await
         .unwrap();
-    assert_eq!(count(db).await, 5);
+    assert_eq!(count(db).await, 6);
     assert_eq!(writer.snapshot().key_conflicts, 0);
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 5);
     assert_eq!(
