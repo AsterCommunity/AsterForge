@@ -186,7 +186,7 @@ impl AccountStore {
                     if actor.may_sign_in()
                         && actor.session_version() == session.session_version =>
                 {
-                    (Some(actor.clone()), Some(*read))
+                    (Some(actor.id()), Some(*read))
                 }
                 _ => return Ok(AdminLock::SignInAgain),
             },

@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 
 use super::model::{Account, DeletedAccount};
 use super::proof::SessionProof;
+use crate::AccountId;
 use crate::account::{AuthTxn, Precedes, stage};
 
 /// A live account this transaction locked, with the row as read under the lock, at stage `S` of
@@ -136,18 +137,18 @@ pub enum AdminLock<'t> {
     NotFound,
 }
 
-/// An administrative lock: the target account held (the witness names it), and the acting account
-/// as read under its own lock. The accounts were locked in ascending id order, once if they are
-/// the same. Only [`AccountStore`](super::AccountStore) makes one.
+/// An administrative lock: the target account held (the witness names it), and the acting account,
+/// whose session was judged under its own lock. The accounts were locked in ascending id order,
+/// once if they are the same. Only [`AccountStore`](super::AccountStore) makes one.
 #[derive(Debug)]
 #[must_use = "the accounts stay locked until the transaction ends"]
 pub struct AdminHeld<'t> {
     target: Held<'t>,
-    actor: Option<Account>,
+    actor: Option<AccountId>,
 }
 
 impl<'t> AdminHeld<'t> {
-    pub(super) const fn new(target: Held<'t>, actor: Option<Account>) -> Self {
+    pub(super) const fn new(target: Held<'t>, actor: Option<AccountId>) -> Self {
         Self { target, actor }
     }
 
@@ -157,10 +158,11 @@ impl<'t> AdminHeld<'t> {
         self.target.account()
     }
 
-    /// The acting account, as read under its lock; `None` for [`Actor::Offline`].
+    /// The acting account, still locked; `None` for [`Actor::Offline`]. Read its profile (its
+    /// role) by this id in the same transaction.
     #[must_use]
-    pub const fn actor(&self) -> Option<&Account> {
-        self.actor.as_ref()
+    pub const fn actor(&self) -> Option<AccountId> {
+        self.actor
     }
 
     /// The witness, holding the target, for the stores of this stage and the product's own SQL
