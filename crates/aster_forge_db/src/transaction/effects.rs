@@ -101,6 +101,9 @@ where
 /// it is known to have rolled back and `should_retry` accepts its error; an
 /// unknown commit outcome is never replayed.
 ///
+/// The returned future is not `Send` when `operation` borrows captured state (#483), so such a
+/// call does not compile in `tokio::spawn` or an axum handler.
+///
 /// # Errors
 ///
 /// Returns the last attempt's error when it is not retried.
