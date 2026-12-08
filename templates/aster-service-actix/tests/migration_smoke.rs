@@ -72,7 +72,10 @@ async fn migrations_apply_and_verify_on_sqlite() {
         .await
         .expect("connect sqlite migration test database");
 
-    {{crate_name}}_migration::run(&db)
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        aster_forge_utils::time::SystemClock,
+    ));
+    {{crate_name}}_migration::run(&db, clock.clone())
         .await
         .expect("apply and verify migrations");
     let manager = SchemaManager::new(&db);
@@ -92,7 +95,7 @@ async fn migrations_apply_and_verify_on_sqlite() {
             .expect("query the Forge history"),
         "Forge records its migrations in its own history"
     );
-    {{crate_name}}_migration::run(&db)
+    {{crate_name}}_migration::run(&db, clock)
         .await
         .expect("a second start is a no-op");
     db.close()

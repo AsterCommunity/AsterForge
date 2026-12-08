@@ -23,7 +23,10 @@ pub async fn setup_with_config(
     config.cache = CacheConfig::default();
     config.logging = aster_forge_logging::LoggingConfig::default();
 
-    let state = {{crate_name}}::runtime::assembly::prepare_state(config)
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        aster_forge_utils::time::SystemClock,
+    ));
+    let state = {{crate_name}}::runtime::assembly::prepare_state(config, clock)
         .await
         .expect("runtime state should prepare");
     (state, database)

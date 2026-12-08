@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::ForgeReady;
 use sea_orm_migration::MigratorTrait;
 use sea_orm_migration::sea_orm::DatabaseConnection;
@@ -54,6 +55,7 @@ pub async fn run_product_migrations_until<M>(
     forge: ForgeMigrations,
     options: &MigrationLockOptions,
     stop: ProductMigrationStop,
+    clock: Clock,
 ) -> Result<ForgeReady, MigrateUntilError>
 where
     M: MigratorTrait + 'static,
@@ -74,6 +76,7 @@ where
             stop,
             not_pending: Arc::clone(&not_pending),
         },
+        clock,
     )
     .await?;
     if not_pending.load(Ordering::Relaxed) {

@@ -192,12 +192,16 @@ fn keys() -> MfaSecretKeys {
 const ALICE: AccountId = AccountId::new(7);
 const BOB: AccountId = AccountId::new(8);
 
-/// The product startup with the MFA domain extended.
-async fn migrate_mfa(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsError> {
+/// The product startup with the MFA domain extended, its stores reading `clock`.
+async fn migrate_mfa(
+    db: &DatabaseConnection,
+    clock: Arc<dyn TimeSource>,
+) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations()),
         &lock(),
+        aster_forge_db::clock::Clock::new(clock),
     )
     .await
 }
@@ -403,10 +407,7 @@ async fn enrol(
 /// The store over a migrated database, reading `clock` (each call migrates again, which finds
 /// nothing to run, so a test can have stores on several clocks).
 async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> MfaStore {
-    let ready = migrate_mfa(db)
-        .await
-        .expect("migrate")
-        .with_clock(aster_forge_db::clock::Clock::new(clock));
+    let ready = migrate_mfa(db, clock).await.expect("migrate");
     MfaStore::connect_with(&ready, keys()).expect("store")
 }
 

@@ -183,12 +183,13 @@ let ready = run_product_migrations::<Migrator>(
     &db,
     ForgeMigrations::new().extend(aster_forge_mail::migrations()),
     &options,
+    clock.clone(),
 )
 .await?;
 let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 ```
 
-不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<MailOutboxStore>().run().await?` 拿到同样的 `ForgeReady`。store 在启动时建一次，clone 后复用（clone 共享连接池）；没有别的构造函数，entity 不公开。
+不跑 migration 的运行时用 `SchemaPreflight::new(&db, clock.clone()).require::<MailOutboxStore>().run().await?` 拿到同样的 `ForgeReady`。store 在启动时建一次，clone 后复用（clone 共享连接池）；没有别的构造函数，entity 不公开。
 
 产品可用的操作：
 
@@ -201,7 +202,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
   - 因此事务提交的响应丢失（连接断开，`DbError::CommitOutcomeUnknown`）后用同一个键重试是安全的：要么拿到丢失那次存下的行，要么那次什么都没写、这次入队。重试可以晚很多才发生：键和内容相同就得到 `AlreadyPresent`，存下的行保留第一次的时间。重试属于产品的事务重试，因为失败的语句可能已经结束了事务。
 - 入队的时间由 store 定（#394）：`MailOutboxCreate` 不带时间，`create_in` 插入之后才读 store 的时钟（D1），在行锁之下用一条 `UPDATE` 把 `created_at`、`updated_at` 和 `next_attempt_at` 都写成这个读数（`Inserted::stamp`），所以入队的邮件立即到期；失败是 `AfterInsert(StampError)`（行已写入，回滚产品事务，绝不提交；`UPDATE` 本身的锁超时、死锁可重试；仍提交的行时间是 Unix epoch，立即到期）。`create_in` 失败或被取消后都要回滚事务，不能提交：停在 insert 和 stamp 之间的创建会留下 epoch 时间的行。插入跳过这一行、按 key 又读不到行时是可重试的 serialization failure：行在中间被删掉，或另一个唯一键冲突（现实中是落后的自增序列：每次尝试让序列前进一位，越过所有已占用的 id 后重试才成功，可能要多次）。
 - 时间精度：store 写入的每个时间（入队时间，以及 `dispatch_due` 每次读时钟写入的 claim/sent/retry/failed 时间）都是`Clock` 读数的存储形式：整微秒、不落在闰秒内，这是三个后端都能保存、存法相同的值（闰秒 `23:59:60` 三个后端存法各不相同：SQLite 原样保留，PostgreSQL 存成下一秒，MySQL 直接拒绝）。`create_in` 的返回值、`deliver` 拿到的 claim 后的行和之后的读取结果都相同。
-- 时钟：`create_in` 和 `dispatch_due` 读 store 的时钟（`Clock`，#286：构造时从 `ForgeReady` 得到，默认 `SystemClock`，测试用 `ready.with_clock(..)` 注入；claim 在行锁之后凭 `Locked` 见证读，列出、标记和剩余窗口不加锁读并写明可能等待的锁），读数是`Clock` 读数的存储形式：`TimeSource` 的契约保证读数已是整微秒且不落在闰秒内（`SystemClock` 和 `ManualClock` 把闰秒停在 `23:59:59.999999`），store 不再自己钳制；落在闰秒内的读数（违反契约的自定义时钟）、早于 Unix epoch 或超出上述范围的读数：在 `dispatch_due` 里让这一步以 `MailOutboxStoreError::Clock` 失败，这次读数要写的东西不写入，但这一步之前已提交的写入保留（例如 claim 已提交后剩余窗口的读数失败，这封邮件保持 processing，直到被接管）；在 `create_in` 里时钟是插入之后才读的，所以是 `AfterInsert(StampError::Clock(..))`，行已经写入，产品必须回滚事务；亚微秒部分只会被截断，不会失败。claim 截止时间和 retry 时间超过 `LATEST_STORABLE` 时封顶在那里。
+- 时钟：`create_in` 和 `dispatch_due` 读 store 的时钟（`Clock`，#286：构造时从 `ForgeReady` 得到，生成 `ForgeReady` 时传入，没有默认值（#445），测试传包着 `ManualClock` 的句柄；claim 在行锁之后凭 `Locked` 见证读，列出、标记和剩余窗口不加锁读并写明可能等待的锁），读数是`Clock` 读数的存储形式：`TimeSource` 的契约保证读数已是整微秒且不落在闰秒内（`SystemClock` 和 `ManualClock` 把闰秒停在 `23:59:59.999999`），store 不再自己钳制；落在闰秒内的读数（违反契约的自定义时钟）、早于 Unix epoch 或超出上述范围的读数：在 `dispatch_due` 里让这一步以 `MailOutboxStoreError::Clock` 失败，这次读数要写的东西不写入，但这一步之前已提交的写入保留（例如 claim 已提交后剩余窗口的读数失败，这封邮件保持 processing，直到被接管）；在 `create_in` 里时钟是插入之后才读的，所以是 `AfterInsert(StampError::Clock(..))`，行已经写入，产品必须回滚事务；亚微秒部分只会被截断，不会失败。claim 截止时间和 retry 时间超过 `LATEST_STORABLE` 时封顶在那里。
 - `count_active()`：统计 pending/retry row。
 - 测试读取（feature `test-support`）：生产代码只经过意图 API 读 outbox，产品测试需要检查流程入队了什么、dispatch 之后行变成什么样，不必再用 SQL 读表。两者都经 store 的连接、在事务外读，返回和其他路径相同的 `MailOutboxEntry`：
   - `find(id)`：这一行的当前状态（`status`、`attempt_count`、`last_error`，sent/failed 之后 `payload_json` 是 `StoredMailPayload::CLEARED_JSON`），没有这一行是 `None`。
@@ -209,7 +210,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
   - 产品自己的 `deliver` 无法渲染的行（产品不发送的合法 code、无法解码的 payload）照常用 `create_in` 入队：`create_in` 接受任何合法的 `MailTemplateCode` 和任意 payload 文本，不需要另一个插入入口。
 - `dispatch_due(config, sender, deliver, on_sent, on_failed)`：运行一轮标准 outbox dispatch。claim、sent、retry、failed 的状态迁移都在内部完成，不对产品公开。
   - `sender: &Arc<dyn MailSender>` 是这轮所有投递使用的 sender，它的 `send_timeout()` 限定每次投递并决定接管窗口。
-  - 时间来源是 store 的时钟：构造 store 的 `ForgeReady` 带的时钟（默认 `SystemClock`，测试用 `ready.with_clock(..)` 注入 `ManualClock`），`dispatch_due` 不接收时钟参数（#286）。
+  - 时间来源是 store 的时钟：构造 store 的 `ForgeReady` 带的时钟（生成 `ForgeReady` 时传入，测试传包着 `ManualClock` 的句柄），`dispatch_due` 不接收时钟参数（#286）。
   - 列出、每次 claim、每次 sent/retry/failed 标记都在执行时读取它，也就是等上一步完成之后才读。claim 在一个事务里先锁住这一行（PostgreSQL / MySQL 用 `FOR UPDATE`，SQLite 由 `BEGIN IMMEDIATE` 持有写锁），拿到锁之后才读时钟：被锁等待（或等连接池）拖住的 claim，claim 时间和截止时间都从它真正生效时算，不会从等待之前算，否则窗口会提前结束，别的 dispatcher 可能在本 dispatcher 还在发送时接管这一行。
   - claim 提交后再读一次时钟，得到窗口剩余（`MailOutboxClaim::window_left` = 截止时间 − 这次读数，已过则为 0）。剩余不够一个完整的发送超时，dispatcher 就不开始 `deliver`，而是释放这次 claim、不发送：写一个立即到期的 retry 标记，`attempt_count` 不变，错误说明原因，计入 `DispatchStats::retried`。
   - 到期条件是 `next_attempt_at <= now`；claim 写入截止时间 `claim_stale_at = now + config.processing_stale(sender.send_timeout())`（认领这一行的 dispatcher 自己的窗口），processing 行在 `claim_stale_at <= now` 时可被接管；retry 时间从同一时钟算起。

@@ -12,7 +12,11 @@
 //! service's migrations only; `fresh` drops every table, including Forge's, so follow it with
 //! `up`.
 
+use std::sync::Arc;
+
+use aster_forge_db::clock::Clock;
 use aster_forge_db_migration::{FORGE_MIGRATION_TABLE, ForgeHistory, inspect_forge_history};
+use aster_forge_utils::time::SystemClock;
 use sea_orm_migration::MigratorTrait;
 use sea_orm_migration::cli;
 use sea_orm_migration::sea_orm::{ConnectOptions, Database, DatabaseConnection};
@@ -101,7 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match parse(&args)? {
         Command::LockedUp { url, schema } => {
             let db = connect(url, schema).await?;
-            {{crate_name}}_migration::run(&db).await?;
+            {{crate_name}}_migration::run(&db, Clock::new(Arc::new(SystemClock))).await?;
             db.close().await?;
         }
         Command::Status { url, schema } => {

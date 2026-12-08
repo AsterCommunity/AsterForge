@@ -842,8 +842,9 @@ store 要交出自己的类型（解码后的条目、投影）时用 `Locked::m
 时钟必须在锁之后读（D1）：锁之前的读数漏掉了等锁的时间，插入会记下过时的时间而少活一段，消费会拿过时的 `now`
 比较并接受等待期间已过期的行。这条规则写在类型里，对 store 和产品一样：
 
-- 产品在启动时用 `Clock::new(Arc::new(SystemClock))`（测试用 `ManualClock`）建一个句柄，克隆一份交给
-  `ForgeReady::with_clock(clock)`，另一份留在自己的状态里；store 经 `Verified::into_parts()` 拿到同一个句柄。
+- 产品在启动时用 `Clock::new(time_source.clone())`（`time_source` 是进程唯一的 `Arc<dyn TimeSource>`：生产 `SystemClock`，
+  测试 `ManualClock`）建一个句柄，克隆一份传给生成 `ForgeReady` 的那个调用（`run_product_migrations`、`SchemaPreflight::new`
+  或 `verify`，#445），另一份留在自己的状态里；store 经 `Verified::into_parts()` 拿到同一个句柄。
   `Clock` 没有 `Deref`，也没有取出内部 `TimeSource` 的方法；只能读：
   - `now(&held)`：需要一个 `Held` 见证（`Locked`，来自加锁读、`ensure_locked`，或 store 用 `Locked::map` 交出的
     自己的类型），即已持有的锁；
@@ -924,7 +925,7 @@ trait 提供的 `S::connect_with(&ready, config)` 构造；没有配置的 store
 store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在构造时一并传入，store 不会以“配置了一半”的状态存在。
 `ready` 是 `ForgeReady`：
 
-- `ForgeReady` 只有一个构造函数 `schema::verify(&db, tables)`：它在 `db` 上查询 catalog，检查每张表的每一列，
+- `ForgeReady` 只有一个构造函数 `schema::verify(&db, tables, clock)`：它在 `db` 上查询 catalog，检查每张表的每一列，
   一次报出全部缺口，没有缺口才返回 `ForgeReady`（持有被校验的那个连接池和已校验的表），所以证明永远属于被检查的
   那个池。同一张表的多个规格先合并，每张表只读一次 catalog，证明来自同一次观察。跑迁移的产品从
   `aster_forge_db_migration::run_product_migrations` 拿到它（迁移提交并释放锁之后在 `db` 上只读校验，不受迁移锁保护）；不跑迁移的纯运行时
@@ -932,14 +933,15 @@ store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在
 - `S::connect(&ready)` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
   不在就返回 `StoreNotReady`，点名 store、它的领域和缺少的表或列（启动时就失败）。所以持有 store 就证明它的表检查过，
   store 的方法不再检查 schema，也没有“已验证”标志位。
-- `ForgeReady` 还带着所有 store 共用的时钟（#286）：默认 `SystemClock`，`ready.with_clock(clock)` 换成产品启动时建的
-  `Clock` 句柄（测试包一个 `ManualClock`；在连接任何 store 之前设一次；`ForgeReady` 可以 clone，clone 保留当时的时钟）。
+- `ForgeReady` 还带着所有 store 共用的时钟（#286）：产品启动时建的 `Clock` 句柄，生成 `ForgeReady` 的调用必须传入
+  （`verify(db, tables, clock)`、`SchemaPreflight::new(db, clock)`、`run_product_migrations(.., clock)`；#445 起没有
+  `SystemClock` 默认值，也没有事后替换的 `with_clock`）。测试传包着 `ManualClock` 的句柄；`ForgeReady` 的 clone 带同一个时钟。
   `assemble` 收到的 `Verified<Self>` 经 `into_parts()` 交出 `(DatabaseConnection, Clock)`；不读时间的 store
   丢掉时钟（`let (db, _clock) = proof.into_parts();`），读时间的 store 只经这个 `Clock` 读，方法不再接收时钟参数。
 
 ```rust
 // 纯运行时消费方：
-let ready = aster_forge_db::SchemaPreflight::new(&db)
+let ready = aster_forge_db::SchemaPreflight::new(&db, clock.clone())
     .require::<ThingDbStore>()
     .require::<OtherDbStore>()
     .run()

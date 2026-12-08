@@ -6,7 +6,14 @@ use super::*;
 /// store works; a runtime that runs no migrations gets the same proof from the preflight.
 pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = migrate_config(&db).await.expect("migrate");
+    let ready = migrate_config(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -23,11 +30,16 @@ pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
             deprecated_deleted: 0,
         }
     );
-    let preflight = SchemaPreflight::new(&db)
-        .require::<SystemConfigStore>()
-        .run()
-        .await
-        .expect("preflight");
+    let preflight = SchemaPreflight::new(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .require::<SystemConfigStore>()
+    .run()
+    .await
+    .expect("preflight");
     let reader =
         SystemConfigStore::connect_with(&preflight, SEED_CONFIG).expect("store from the preflight");
     assert_eq!(
@@ -42,9 +54,16 @@ pub(super) async fn the_config_set_makes_the_store_ready(backend: Backend) {
 /// the domain to extend; the preflight reports the same table missing on the database.
 pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
-        .await
-        .expect("no domain");
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("no domain");
     let error = SystemConfigStore::connect_with(&ready, SEED_CONFIG).expect_err("not extended");
     assert_eq!(error.domain(), &DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
@@ -59,11 +78,16 @@ pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend
             .contains("extend `com.astercosm.forge.config`'s migrations"),
         "{error}"
     );
-    let error = SchemaPreflight::new(&db)
-        .require::<SystemConfigStore>()
-        .run()
-        .await
-        .expect_err("no table");
+    let error = SchemaPreflight::new(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .require::<SystemConfigStore>()
+    .run()
+    .await
+    .expect_err("no table");
     let SchemaPreflightError::Check(SchemaCheckError::SchemaOutdated(outdated)) = error else {
         panic!("expected a schema gap, got {error:?}");
     };
@@ -75,11 +99,25 @@ pub(super) async fn without_the_config_set_the_table_is_missing(backend: Backend
 /// A column dropped after the migrations ran fails the next startup with exactly that column.
 pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
     let (database, db) = backend.open().await;
-    migrate_config(&db).await.expect("migrate");
+    migrate_config(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate");
     db.execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN namespace"))
         .await
         .expect("drop column");
-    let error = migrate_config(&db).await.expect_err("column gone");
+    let error = migrate_config(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("column gone");
     let ForgeMigrationsError::Schema(SchemaCheckError::SchemaOutdated(outdated)) = &error else {
         panic!("expected a schema gap, got {error:?}");
     };
@@ -103,6 +141,9 @@ pub(super) async fn extending_config_twice_is_refused(backend: Backend) {
             .extend(migrations())
             .extend(migrations()),
         &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
     )
     .await
     .expect_err("config twice");
@@ -127,10 +168,24 @@ pub(super) async fn extending_config_twice_is_refused(backend: Backend) {
 /// when the domain is no longer extended, and a config entry from a newer build.
 pub(super) async fn unknown_config_history_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
-    migrate_config(&db).await.expect("migrate");
-    let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
-        .await
-        .expect_err("config dropped from the build");
+    migrate_config(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate");
+    let error = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("config dropped from the build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
         panic!("expected unknown history, got {error:?}");
     };
@@ -149,9 +204,14 @@ pub(super) async fn unknown_config_history_is_refused(backend: Backend) {
     ))
     .await
     .expect("record a future entry");
-    let error = migrate_config(&db)
-        .await
-        .expect_err("entry from a newer build");
+    let error = migrate_config(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("entry from a newer build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
         panic!("expected unknown history, got {error:?}");
     };
