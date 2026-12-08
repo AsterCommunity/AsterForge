@@ -368,26 +368,40 @@ pub(super) async fn a_product_scope_and_restriction_meet_the_filter(backend: Bac
     assert_eq!(ids, [by_name("alpha"), by_name("echo")], "golf is disabled");
     assert_eq!(total, 2);
 
-    let restricted = Query::select()
-        .column(Alias::new("account_id"))
-        .from(Alias::new("product_roles"))
-        .cond_where(active.restrict(Alias::new("account_id")))
-        .order_by(Alias::new("account_id"), sea_orm::Order::Asc)
-        .to_owned();
-    let rows = db
-        .query_all_raw(db.get_database_backend().build(&restricted))
-        .await
-        .expect("the product's query");
-    let mut kept: Vec<AccountId> = rows
-        .iter()
-        .map(|row| AccountId::new(row.try_get_by_index::<i64>(0).expect("id")))
-        .collect();
-    kept.sort();
-    let mut expected = vec![by_name("echo"), by_name("alpha"), by_name("foxtrot")];
-    expected.sort();
+    let restricted = async |filter: &AccountFilter| {
+        let query = Query::select()
+            .column(Alias::new("account_id"))
+            .from(Alias::new("product_roles"))
+            .cond_where(filter.restrict(Alias::new("account_id")))
+            .to_owned();
+        let rows = db
+            .query_all_raw(db.get_database_backend().build(&query))
+            .await
+            .expect("the product's query");
+        let mut kept: Vec<AccountId> = rows
+            .iter()
+            .map(|row| AccountId::new(row.try_get_by_index::<i64>(0).expect("id")))
+            .collect();
+        kept.sort();
+        kept
+    };
+    let mut live = vec![
+        by_name("echo"),
+        by_name("alpha"),
+        by_name("golf"),
+        by_name("foxtrot"),
+    ];
+    live.sort();
     assert_eq!(
-        kept, expected,
-        "live and active: not golf, not the deleted one"
+        restricted(&AccountFilter::default()).await,
+        live,
+        "live: not the deleted one, whatever the filter"
+    );
+    live.retain(|id| *id != by_name("golf"));
+    assert_eq!(
+        restricted(&active).await,
+        live,
+        "live and active: not golf either"
     );
     close(database, db).await;
 }
