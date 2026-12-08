@@ -632,7 +632,7 @@ fn diff_snapshots(
     changes
 }
 
-fn diff_sync_snapshots<T>(
+pub(crate) fn diff_sync_snapshots<T>(
     previous: &SyncConfigSnapshot<T>,
     next: &SyncConfigSnapshot<T>,
 ) -> Vec<RuntimeConfigChange<T>>

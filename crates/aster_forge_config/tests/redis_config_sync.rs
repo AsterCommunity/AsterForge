@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use aster_forge_config::{
-    CONFIG_SYNC_BACKEND_REDIS, ConfigCoreError, ConfigNotificationSource, ConfigSyncConfig,
-    ConfigSyncConnectionObservation, ConfigSyncEndpoint, build_config_sync_runtime_with_runtime_id,
+    AsyncConfigStore, CONFIG_SYNC_BACKEND_REDIS, ConfigCoreError, ConfigNotificationSource,
+    ConfigSyncConfig, ConfigSyncConnectionObservation, ConfigSyncEndpoint, SystemConfigEntry,
+    build_config_sync_runtime_with_runtime_id,
 };
 use aster_forge_events::EventConnectionState;
 use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContainer};
@@ -20,6 +21,16 @@ use tokio_util::sync::CancellationToken;
 fn unique_namespace(prefix: &str) -> ReverseDns {
     ReverseDns::parse(&format!("{prefix}.t{}", uuid::Uuid::new_v4().simple()))
         .expect("a reverse-DNS namespace")
+}
+
+/// An empty table for the periodic check: these tests are about the transport.
+struct NoRows;
+
+#[async_trait::async_trait]
+impl AsyncConfigStore for NoRows {
+    async fn load_all(&self) -> aster_forge_config::Result<Vec<SystemConfigEntry>> {
+        Ok(Vec::new())
+    }
 }
 
 fn test_suite() -> &'static TestContainerSuite {
@@ -72,6 +83,7 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
         subscriber
             .run_reload_subscription_with_reconcile_and_observers(
                 worker_shutdown,
+                &NoRows,
                 move || {
                     let authoritative = reconcile_authoritative.clone();
                     let snapshot = reconcile_snapshot.clone();
@@ -217,6 +229,7 @@ async fn raw_reserved_password_delivers_config_reload() {
         subscriber
             .run_reload_subscription_with_reconcile_and_observers(
                 worker_shutdown,
+                &NoRows,
                 || async { Ok(()) },
                 move |message| {
                     let reload_tx = reload_tx.clone();
@@ -282,6 +295,7 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
         subscriber
             .run_reload_subscription_with_reconcile_and_observers(
                 worker_shutdown,
+                &NoRows,
                 move || {
                     let worker_reconciles = worker_reconciles.clone();
                     async move {
@@ -379,6 +393,7 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
             .capture_future(
                 subscriber.run_reload_subscription_with_reconcile_and_observers(
                     worker_shutdown,
+                    &NoRows,
                     || async { Ok(()) },
                     move |message| {
                         let reload_tx = reload_tx.clone();
@@ -477,6 +492,7 @@ async fn deployments_on_different_databases_do_not_hear_each_other() {
         subscriber
             .run_reload_subscription_with_reconcile_and_observers(
                 worker_shutdown,
+                &NoRows,
                 || async { Ok(()) },
                 move |message| {
                     let reload_tx = reload_tx.clone();

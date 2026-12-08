@@ -11,11 +11,17 @@
 //! subscription, and one authoritative reconcile, so a Redis hiccup or a slow
 //! reload handler cannot permanently kill cross-process synchronization. The
 //! loop only exits when its shutdown token is cancelled.
+//!
+//! A notification can also be lost while the subscriber stays connected: the publisher died
+//! after its commit, or every publish failed. A subscription with a reconcile callback therefore
+//! reads the stored rows at least every [`CONFIG_CHECK_INTERVAL`] and reloads the keys that
+//! changed.
 
 mod config;
 mod message;
 mod notifier;
 mod runtime;
+mod stored;
 mod supervisor;
 
 pub use config::{
@@ -33,6 +39,7 @@ pub use notifier::{
     ConfigChangeNotifier, ConfigNotification, InMemoryConfigNotifier, SharedConfigChangeNotifier,
 };
 pub use runtime::ConfigSyncRuntime;
+pub use stored::CONFIG_CHECK_INTERVAL;
 pub use supervisor::{
     ConfigReloadObservation, ConfigReloadObserver, ConfigSyncConnectionObservation,
     ConfigSyncConnectionObserver, run_config_reload_supervisor,
@@ -51,5 +58,7 @@ use supervisor::{
 mod error_tests;
 #[cfg(test)]
 mod retry_tests;
+#[cfg(test)]
+mod stored_tests;
 #[cfg(test)]
 mod tests;

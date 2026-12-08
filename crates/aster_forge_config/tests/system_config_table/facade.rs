@@ -57,6 +57,12 @@ pub(super) async fn facade_round_trip(backend: Backend) {
         std::slice::from_ref(&written)
     );
     assert_eq!(
+        aster_forge_config::AsyncConfigStore::load_all(&reader)
+            .await
+            .expect("load"),
+        std::slice::from_ref(&written)
+    );
+    assert_eq!(
         reader
             .list_visible_custom(ConfigAudience::Authenticated)
             .await
