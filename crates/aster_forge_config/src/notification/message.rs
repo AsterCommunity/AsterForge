@@ -1,3 +1,4 @@
+use aster_forge_utils::reverse_dns::ReverseDns;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 
@@ -22,8 +23,9 @@ pub enum ConfigNotificationSource {
 /// Notification payload published after configuration changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigReloadMessage {
-    /// Product or service namespace, for example `aster_yggdrasil`.
-    pub namespace: String,
+    /// The product's reverse-DNS namespace, for example `com.astercosm.yggdrasil`. Decoding a
+    /// payload validates it.
+    pub namespace: ReverseDns,
     /// Runtime instance ID that emitted the message. Receivers can use this to ignore
     /// their own message after already applying the local change.
     pub origin_runtime_id: String,
@@ -35,8 +37,9 @@ pub struct ConfigReloadMessage {
 
 impl ConfigReloadMessage {
     /// Creates a reload message and sorts/deduplicates keys.
+    #[must_use]
     pub fn new(
-        namespace: impl Into<String>,
+        namespace: ReverseDns,
         origin_runtime_id: impl Into<String>,
         keys: impl IntoIterator<Item = impl Into<String>>,
         source: ConfigNotificationSource,
@@ -45,7 +48,7 @@ impl ConfigReloadMessage {
         keys.sort();
         keys.dedup();
         Self {
-            namespace: namespace.into(),
+            namespace,
             origin_runtime_id: origin_runtime_id.into(),
             keys,
             source,
@@ -118,17 +121,18 @@ impl ConfigReloadDecision {
 /// Runtime reload worker configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigReloadWorkerConfig {
-    /// Product or service namespace accepted by this worker.
-    pub namespace: String,
+    /// The product's reverse-DNS namespace accepted by this worker.
+    pub namespace: ReverseDns,
     /// Runtime instance ID for the current process.
     pub runtime_id: String,
 }
 
 impl ConfigReloadWorkerConfig {
     /// Creates a worker config.
-    pub fn new(namespace: impl Into<String>, runtime_id: impl Into<String>) -> Self {
+    #[must_use]
+    pub fn new(namespace: ReverseDns, runtime_id: impl Into<String>) -> Self {
         Self {
-            namespace: namespace.into(),
+            namespace,
             runtime_id: runtime_id.into(),
         }
     }

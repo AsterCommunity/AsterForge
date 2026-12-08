@@ -7,12 +7,12 @@ use super::*;
 /// and after a release (where `current_holder` returns `None`), keeps the row's `created_at`
 /// across a takeover, and returns `None` for a lease never acquired.
 pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db).await;
     let released_marker = async || {
         store
             .store
-            .find(LEASE)
+            .find(&LEASE_ID)
             .await
             .expect("find")
             .map(|row| row.is_released())
@@ -20,7 +20,7 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
     let find = async || {
         store
             .store
-            .find(LEASE)
+            .find(&LEASE_ID)
             .await
             .expect("find")
             .map(|row| StoredLease {
@@ -39,7 +39,7 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
         acquire(&store, "node-a", given, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
-    let acquired = stored_lease(&database.db).await;
+    let acquired = stored_lease(&db).await;
     assert_eq!(find().await.as_ref(), Some(&acquired));
     assert_eq!(acquired.created_at, given);
     assert_eq!(released_marker().await, Some(false));
@@ -56,12 +56,12 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
             .expect("renew")
     );
     let renewed = find().await.expect("row");
-    assert_eq!(renewed, stored_lease(&database.db).await);
+    assert_eq!(renewed, stored_lease(&db).await);
     assert_eq!(renewed.last_renewed_at, renewed_at);
 
     // Expired: current_holder hides it, find does not.
     let expired_at = renewed.expires_at;
-    assert_eq!(holder_at(&database.db, LEASE, expired_at).await, None);
+    assert_eq!(holder_at(&db, &LEASE_ID, expired_at).await, None);
     assert_eq!(find().await.as_ref(), Some(&renewed));
     assert_eq!(
         released_marker().await,
@@ -75,7 +75,7 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
         RuntimeLeaseAcquire::Acquired { generation: 2 }
     );
     let taken_over = find().await.expect("row");
-    assert_eq!(taken_over, stored_lease(&database.db).await);
+    assert_eq!(taken_over, stored_lease(&db).await);
     assert_eq!(taken_over.created_at, acquired.created_at);
     assert_eq!(taken_over.owner_id, owner("node-b").to_string());
     assert_eq!(taken_over.generation, 2);
@@ -86,15 +86,16 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
         .await
         .expect("release");
     let released = find().await.expect("the released row");
-    assert_eq!(released, stored_lease(&database.db).await);
+    assert_eq!(released, stored_lease(&db).await);
     assert_eq!(released.expires_at, DateTime::UNIX_EPOCH);
     assert_eq!(released_marker().await, Some(true), "the release marker");
-    assert_eq!(holder_at(&database.db, LEASE, expired_at).await, None);
+    assert_eq!(holder_at(&db, &LEASE_ID, expired_at).await, None);
 
     assert_eq!(
-        store.store.find("forge.lease.other").await.expect("find"),
+        store.store.find(&OTHER_LEASE_ID).await.expect("find"),
         None,
         "another lease id has no row"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -10,8 +10,8 @@ use super::*;
 /// `last_finished_at` and next run, and no claim after a release. Another task of the namespace
 /// is its own row. A claim owner written outside the store fails the read.
 pub(super) async fn find_reads_each_step_of_a_task(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = store_on(&database).await;
+    let (database, db) = backend.open().await;
+    let store = store_on(&db).await;
     let start = at(0, 123_456);
     assert_eq!(store.find(&KEY).await.expect("find"), None);
 
@@ -96,14 +96,15 @@ pub(super) async fn find_reads_each_step_of_a_task(backend: Backend) {
         store.find(&KEY).await.expect("find").as_ref(),
         Some(&completed)
     );
-    after_the_first_run(&database, &store, completed).await;
+    after_the_first_run(&db, &store, completed).await;
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// The steps after the first completed run (`completed`): a release, another key, a later claim
 /// read back whole, and a claim owner written outside the store.
 async fn after_the_first_run(
-    database: &TestDatabase,
+    db: &DatabaseConnection,
     store: &Tasks,
     completed: ScheduledTaskSnapshot,
 ) {
@@ -149,13 +150,11 @@ async fn after_the_first_run(
             .and_then(|row| row.claim),
         Some(claim)
     );
-    database
-        .db
-        .execute_sql(&format!(
-            "UPDATE {TABLE} SET claim_owner_id = 'not a runtime id'"
-        ))
-        .await
-        .expect("corrupt the owner");
+    db.execute_sql(&format!(
+        "UPDATE {TABLE} SET claim_owner_id = 'not a runtime id'"
+    ))
+    .await
+    .expect("corrupt the owner");
     let error = store.find(&KEY).await.expect_err("an invalid owner");
     assert!(
         matches!(error, ScheduledTaskStoreError::Database(_)),

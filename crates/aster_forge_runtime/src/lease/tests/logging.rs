@@ -64,10 +64,13 @@ async fn acquisition_failures_warn_once_and_lease_events_run_in_the_lease_span()
         failures: 3,
         attempts: AtomicUsize::new(0),
     });
-    let config = RuntimeLeaseConfig::new("com.astercosm.test.scheduler", node('a'))
-        .ttl(Duration::from_secs(30))
-        .renew_interval(Duration::from_secs(10))
-        .standby_retry_interval(Duration::from_secs(1));
+    let config = RuntimeLeaseConfig::new(
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.test.scheduler"),
+        node('a'),
+    )
+    .ttl(Duration::from_secs(30))
+    .renew_interval(Duration::from_secs(10))
+    .standby_retry_interval(Duration::from_secs(1));
     let shutdown = CancellationToken::new();
     let started = Arc::new(Notify::new());
     let logs = CapturedLogs::new();

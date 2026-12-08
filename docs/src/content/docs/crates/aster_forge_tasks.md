@@ -393,7 +393,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 aster_forge_tasks::run_leased_background_tasks(
     lease_store.clone(),
     // `instance`：进程启动时 `RuntimeId::generate()` 生成一次的 runtime id。
-    aster_forge_runtime::RuntimeLeaseConfig::new("aster_product.background_tasks", instance),
+    aster_forge_runtime::RuntimeLeaseConfig::new(BACKGROUND_TASKS_LEASE, instance), // `ReverseDns`
     shutdown_token,
     move |leased_shutdown_token, fence| {
         spawn_singleton_runtime_background_tasks(state.clone(), leased_shutdown_token, fence)
@@ -421,14 +421,16 @@ key 的类型是 `aster_forge_utils::idempotency_key::IdempotencyKey`（最多 1
 - 外部幂等请求：使用产品自己的稳定 key。
 
 ```rust
+const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.yggdrasil");
+
 let key = aster_forge_tasks::scheduled_task_dedupe_key(
-    "aster_yggdrasil",
+    &NAMESPACE,
     "audit-cleanup",
     scheduled_at,
 )?;
 ```
 
-`scheduled_task_dedupe_key` 的格式是 `schedule:<namespace>:<task_name>:<RFC 3339 秒级时间>`；namespace 或任务名含空格、控制字符或非 ASCII 时返回 `IdempotencyKeyError::InvalidCharacter`，总长超过 191 字节时返回 `TooLong`。
+`scheduled_task_dedupe_key` 的格式是 `schedule:<namespace>:<task_name>:<RFC 3339 秒级时间>`。namespace 是产品的反向域名 `ReverseDns`（和 `ScheduledTaskKey`、`LeasedScheduledRuntimeConfig` 用的同一个），不接受字符串；任务名含空格、控制字符或非 ASCII 时返回 `IdempotencyKeyError::InvalidCharacter`，总长超过 191 字节时返回 `TooLong`。产品从旧 namespace（`aster_drive`）换成反向域名时，key 的格式不变但值变了：横跨升级的同一次触发会得到不同的 key，可能多插入一行，所以要停掉所有实例再升级。
 
 产品 repository 应该在 unique conflict 后按 `dedupe_key` 查询并返回已有 row。这样就算两个进程同时认为自己可以 enqueue，同一个逻辑触发点也只会落一条任务记录。
 

@@ -4,12 +4,13 @@ use aster_forge_config::ValidatableConfig;
 use aster_forge_metrics::{
     MetricsIdentity, MetricsProvider, ObservabilityConfig, ObservabilityConfigSource,
 };
+use aster_forge_utils::reverse_dns::ReverseDns;
 
 fn identity() -> MetricsIdentity {
     MetricsIdentity {
         service_name: "example".into(),
         service_version: "0.1.0".into(),
-        profile_namespace: "com.astercosm.example".into(),
+        profile_namespace: ReverseDns::new("com.astercosm.example"),
         role: "api".into(),
         node_mode: None,
         instance_id: "boot-1".into(),
@@ -47,7 +48,7 @@ fn source_constructor_rejects_invalid_identity_before_building_provider() {
     config.prometheus.enabled = cfg!(feature = "backend-prometheus");
     if config.prometheus.enabled {
         let mut invalid = identity();
-        invalid.profile_namespace = "aster".into();
+        invalid.role.clear();
         let source = TestSource {
             config,
             identity: invalid,
@@ -56,8 +57,8 @@ fn source_constructor_rejects_invalid_identity_before_building_provider() {
     }
 }
 
-/// The profile namespace is a reverse-DNS identifier: `a.` and `..` (accepted by the earlier
-/// "contains a dot" check) are rejected with the rule, never the value.
+/// The profile namespace is a `ReverseDns`: an identity read from configuration with `a.`, `..`
+/// or another invalid namespace fails to deserialize with the rule, never the value.
 #[test]
 fn profile_namespace_must_be_a_reverse_dns_identifier() {
     for namespace in [
@@ -70,53 +71,31 @@ fn profile_namespace_must_be_a_reverse_dns_identifier() {
         "com.astercosm.drive-",
         "com.astercosm.dr ive",
     ] {
-        let mut invalid = identity();
-        invalid.profile_namespace = namespace.into();
-        let error = ValidatableConfig::validate(&invalid).unwrap_err();
-        let aster_forge_config::ConfigCoreError::InvalidSection {
-            section: "observability.identity.profile_namespace",
-            source,
-        } = &error
-        else {
-            panic!("{namespace:?}: {error:?}");
-        };
-        let rule = source
-            .downcast_ref::<aster_forge_utils::reverse_dns::ReverseDnsError>()
-            .unwrap_or_else(|| panic!("{namespace:?}: the rule is the source"));
-        for text in [error.to_string(), rule.to_string(), format!("{error:?}")] {
-            assert!(!text.contains(namespace), "{namespace:?}: {text}");
-        }
-    }
-    // The provider path keeps the rule from the source chain, still without the value.
-    #[cfg(feature = "backend-prometheus")]
-    {
-        let mut config = ObservabilityConfig::default();
-        config.prometheus.enabled = true;
-        let mut invalid = identity();
-        invalid.profile_namespace = "Com.secret".into();
-        let Err(error) = config.create_provider(invalid) else {
-            panic!("an invalid namespace must be refused");
-        };
-        // The typed chain: metrics error → config section error → the reverse-DNS rule.
-        let mut chain = vec![error.to_string()];
-        let mut cause = std::error::Error::source(&error);
-        while let Some(link) = cause {
-            chain.push(link.to_string());
-            cause = link.source();
-        }
+        let error = serde_json::from_value::<MetricsIdentity>(serde_json::json!({
+            "service_name": "example",
+            "service_version": "0.1.0",
+            "profile_namespace": namespace,
+            "role": "api",
+            "instance_id": "boot-1",
+        }))
+        .expect_err(namespace);
+        let text = error.to_string();
         assert!(
-            chain
-                .iter()
-                .any(|text| text.contains("reverse-DNS identifier")),
-            "{chain:?}"
+            text.contains("reverse-DNS identifier"),
+            "{namespace:?}: {text}"
         );
-        for text in chain.iter().chain([&format!("{error:?}")]) {
-            assert!(!text.contains("secret"), "{text}");
-        }
+        assert!(!text.contains(namespace), "{namespace:?}: {text}");
     }
-    let mut valid = identity();
-    valid.profile_namespace = "com.astercosm.drive".into();
-    ValidatableConfig::validate(&valid).expect("a reverse-DNS namespace");
+    let valid: MetricsIdentity = serde_json::from_value(serde_json::json!({
+        "service_name": "example",
+        "service_version": "0.1.0",
+        "profile_namespace": "com.astercosm.drive",
+        "role": "api",
+        "instance_id": "boot-1",
+    }))
+    .expect("a reverse-DNS namespace");
+    assert_eq!(valid.profile_namespace.as_str(), "com.astercosm.drive");
+    ValidatableConfig::validate(&valid).expect("valid");
 }
 
 #[test]
@@ -124,7 +103,6 @@ fn identity_validation_reports_the_invalid_field() {
     for (field, mutate) in [
         ("service_name", 0),
         ("service_version", 1),
-        ("profile_namespace", 2),
         ("role", 3),
         ("instance_id", 4),
         ("node_mode", 5),
@@ -133,7 +111,6 @@ fn identity_validation_reports_the_invalid_field() {
         match mutate {
             0 => invalid.service_name.clear(),
             1 => invalid.service_version.clear(),
-            2 => invalid.profile_namespace.clear(),
             3 => invalid.role.clear(),
             4 => invalid.instance_id.clear(),
             _ => invalid.node_mode = Some("\n".into()),

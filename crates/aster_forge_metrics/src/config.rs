@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use aster_forge_config::{
     ConfigCoreError, ConfigSettingProblem, Result as ConfigResult, ValidatableConfig,
 };
+use aster_forge_utils::reverse_dns::ReverseDns;
 use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "otlp")]
@@ -15,15 +16,16 @@ use crate::{
 };
 
 /// Product identity attached to the metrics resource and profile.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricsIdentity {
     /// Stable service name.
     pub service_name: String,
     /// Service build version.
     pub service_version: String,
-    /// Reverse-DNS profile namespace.
-    pub profile_namespace: String,
+    /// The product's reverse-DNS namespace (`com.astercosm.drive`), the profile's
+    /// `service.namespace`. Deserializing validates it.
+    pub profile_namespace: ReverseDns,
     /// Process role.
     pub role: String,
     /// Optional product node mode.
@@ -407,10 +409,6 @@ fn validate_identity(identity: &MetricsIdentity) -> ConfigResult<()> {
             "observability.identity.service_version",
             &identity.service_version,
         ),
-        (
-            "observability.identity.profile_namespace",
-            &identity.profile_namespace,
-        ),
         ("observability.identity.role", &identity.role),
         ("observability.identity.instance_id", &identity.instance_id),
     ]
@@ -434,9 +432,6 @@ fn validate_identity(identity: &MetricsIdentity) -> ConfigResult<()> {
             ));
         }
     }
-    aster_forge_utils::reverse_dns::ReverseDns::parse(&identity.profile_namespace).map_err(
-        |error| ConfigCoreError::invalid_section("observability.identity.profile_namespace", error),
-    )?;
     Ok(())
 }
 

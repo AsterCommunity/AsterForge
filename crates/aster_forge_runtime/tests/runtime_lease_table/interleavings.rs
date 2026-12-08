@@ -460,7 +460,7 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backe
     // An acquisition fails with the same error. It is not a duplicate key, so it is returned as
     // it is.
     let blocked = store
-        .try_acquire_lease("forge.lease.other", &owner("node-b"), now, 30)
+        .try_acquire_lease(&OTHER_LEASE_ID, &owner("node-b"), now, 30)
         .await
         .expect_err("readers are locked out");
     let RuntimeLeaseStoreError::Database(blocked) = blocked else {

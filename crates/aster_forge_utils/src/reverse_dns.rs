@@ -77,6 +77,18 @@ impl ReverseDns {
         &self.0
     }
 
+    /// `self` followed by `suffix`, one or more segments (`com.astercosm.drive` joined with
+    /// `config_reload` is `com.astercosm.drive.config_reload`): the one way to name something under
+    /// a namespace. The result is validated as a whole.
+    ///
+    /// # Errors
+    ///
+    /// [`ReverseDnsError`] when `suffix` breaks a segment rule or the result is longer than
+    /// [`REVERSE_DNS_MAX_LEN`] bytes; it never contains `suffix`.
+    pub fn join(&self, suffix: &str) -> Result<Self, ReverseDnsError> {
+        Self::parse(&format!("{}.{suffix}", self.as_str()))
+    }
+
     /// The segments, from the most general (`com`) to the most specific.
     pub fn segments(&self) -> impl Iterator<Item = &str> {
         self.0.split('.')
