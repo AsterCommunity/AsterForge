@@ -258,3 +258,87 @@ async fn successful_chunks_are_not_replayed_after_later_chunk_failure() {
     );
     writer.stop(deadline()).await;
 }
+
+/// A sink whose first attempt of the batch `[slow]` waits for `gate`, then fails when `fail` is
+/// set.
+fn gated(
+    capacity: usize,
+    batch: usize,
+    gate: Arc<Semaphore>,
+    slow: usize,
+    fail: bool,
+) -> (Writer, Arc<Mutex<Vec<Vec<usize>>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let attempts = seen.clone();
+    let writer = Writer::new(
+        config(capacity, batch),
+        OverflowPolicy::DirectWrite,
+        SinkReplay::Idempotent,
+        None,
+        move |records| {
+            let gate = gate.clone();
+            let first = !attempts.lock().unwrap().contains(&records);
+            attempts.lock().unwrap().push(records.clone());
+            async move {
+                if records == [slow] && first {
+                    gate.acquire().await.unwrap().forget();
+                }
+                if fail && records == [slow] && first {
+                    return Err(WriteFailure::new(WriteFailureClass::NotCommitted, "slow"));
+                }
+                Ok(())
+            }
+        },
+    );
+    (writer, seen)
+}
+
+/// A direct write waiting behind a batch that does not end: the caller gets `DirectPending`
+/// after five seconds, the next record `Full` at once, and the record is written once later.
+#[tokio::test(start_paused = true)]
+async fn a_direct_write_behind_a_slow_batch_returns_after_the_wait() {
+    let gate = Arc::new(Semaphore::new(0));
+    let (writer, seen) = gated(1, 1, gate.clone(), 1, false);
+    writer.start().await.unwrap();
+    writer.record(1).await.unwrap();
+    settle().await;
+    let before = Instant::now();
+    assert!(matches!(
+        writer.record(2).await,
+        Err(RecordError::DirectPending)
+    ));
+    assert_eq!(Instant::now() - before, Duration::from_secs(5));
+    assert_eq!(writer.snapshot().direct_pending, 1);
+    let at = Instant::now();
+    assert!(matches!(writer.record(3).await, Err(RecordError::Full(3))));
+    assert_eq!(Instant::now(), at, "the slot is taken: Full at once");
+    gate.add_permits(1);
+    let snapshot = writer.stop(minute()).await.snapshot;
+    assert_eq!((snapshot.persisted, snapshot.direct_persisted), (2, 1));
+    assert_eq!(*seen.lock().unwrap(), vec![vec![1], vec![2]]);
+}
+
+/// A direct attempt that takes long itself: the caller leaves after five seconds; the attempt
+/// then fails, and the writer retries the record without a caller and stores it once.
+#[tokio::test(start_paused = true)]
+async fn a_slow_direct_attempt_returns_after_the_wait_and_is_retried() {
+    let gate = Arc::new(Semaphore::new(0));
+    let (writer, seen) = gated(1, 9, gate.clone(), 2, true);
+    writer.start().await.unwrap();
+    writer.record(1).await.unwrap();
+    let before = Instant::now();
+    assert!(matches!(
+        writer.record(2).await,
+        Err(RecordError::DirectPending)
+    ));
+    assert_eq!(Instant::now() - before, Duration::from_secs(5));
+    assert_eq!(*seen.lock().unwrap(), vec![vec![2]], "attempted at once");
+    gate.add_permits(1);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let snapshot = writer.snapshot();
+    assert_eq!((snapshot.direct_pending, snapshot.direct_persisted), (0, 1));
+    assert_eq!(snapshot.retries, 1);
+    let report = writer.stop(minute()).await.snapshot;
+    assert_eq!(report.persisted, 2);
+    assert_eq!(*seen.lock().unwrap(), vec![vec![2], vec![2], vec![1]]);
+}

@@ -176,8 +176,8 @@ pub enum OverflowPolicy {
     /// Reject and return ownership of the record.
     Reject,
     /// Use a separate single-record persistence lane, bounded to one outstanding record. Its
-    /// caller waits for the write in flight and then for the record's first attempt, each up to a
-    /// minute with an idempotent sink and without a limit otherwise.
+    /// caller waits for the record's first attempt at most [`DIRECT_WAIT`], however slow the
+    /// storage; then [`RecordError::DirectPending`].
     DirectWrite,
 }
 
@@ -214,7 +214,16 @@ pub enum RecordError<T, E> {
     /// the writer, which retries it in the background, except an unknown commit of a
     /// [`SinkReplay::NotIdempotent`] sink and a write the writer's stop ended.
     DirectFailed(WriteFailure<E>),
+    /// The first attempt of an accepted direct write had not ended after [`DIRECT_WAIT`]: it may
+    /// wait behind a slow batch, or take long itself. Nothing failed yet, so there is no
+    /// [`WriteFailure`]. The writer owns the record and writes it as if its caller still waited:
+    /// a failure it meets is retried and logged, as one no caller received.
+    DirectPending,
 }
+
+/// How long [`ManagedBatchWriter::record`] waits for a direct write. A request that takes the
+/// overflow slot is held at most this long, not for the write in flight plus its own attempt.
+pub const DIRECT_WAIT: Duration = Duration::from_secs(5);
 
 /// Flush failure; inspect the snapshot and unconfirmed records before recovery.
 #[derive(Debug)]
@@ -370,7 +379,8 @@ impl<T, E> Core<T, E> {
 /// lane.
 ///
 /// Admission keeps its bounds meanwhile: records queue up to the capacity, then follow the
-/// [`OverflowPolicy`]. A direct write reports its first failure to its caller and keeps the only
+/// [`OverflowPolicy`]. A direct write reports its first failure to its caller (who waits at most
+/// [`DIRECT_WAIT`]) and keeps the only
 /// overflow slot until a retry succeeds; meanwhile every further record is [`RecordError::Full`].
 pub struct ManagedBatchWriter<T, E> {
     core: Arc<Core<T, E>>,
@@ -440,11 +450,13 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
         Ok(())
     }
 
-    /// Admits a record or returns it when rejected. Cancellation of a direct waiter does not
-    /// cancel its accepted record: the owned worker still persists or retains it.
+    /// Admits a record or returns it when rejected. A direct write is waited for at most
+    /// [`DIRECT_WAIT`]. Neither that limit nor cancelling the caller cancels its accepted record:
+    /// the owned worker still persists or retains it.
     ///
     /// # Errors
-    /// Rejection returns the record. A direct persistence failure retains it in the owner.
+    /// Rejection returns the record. A direct write that failed, or that had not ended after
+    /// [`DIRECT_WAIT`], stays in the owner.
     pub async fn record(&self, item: T) -> Result<RecordAdmission, RecordError<T, E>> {
         let reply = {
             let mut state = self.core.state();
@@ -474,8 +486,11 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
             receive
         };
         self.core.wake.notify_one();
-        reply
-            .await
+        // Giving up drops the receiver, as a cancelled caller does: the worker keeps the record.
+        let Ok(answer) = tokio::time::timeout(DIRECT_WAIT, reply).await else {
+            return Err(RecordError::DirectPending);
+        };
+        answer
             .unwrap_or_else(|_| {
                 Err(WriteFailure::without_error(
                     WriteFailureClass::UnknownCommit,

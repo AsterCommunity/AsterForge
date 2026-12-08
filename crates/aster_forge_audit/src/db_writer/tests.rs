@@ -43,6 +43,22 @@ fn record_error_stays_small() {
     assert!(size <= 128, "AuditRecordError is {size} bytes");
 }
 
+/// A direct write that is not confirmed yet names no failure, and has no source.
+#[test]
+fn a_pending_direct_write_formats_without_a_failure() {
+    let error = AuditRecordError::DirectPending;
+    assert_eq!(format!("{error:?}"), "DirectPending");
+    assert_eq!(
+        error.to_string(),
+        "audit record direct write not confirmed yet"
+    );
+    assert!(std::error::Error::source(&error).is_none());
+    assert!(matches!(
+        AuditRecordError::from_rejection(RecordError::DirectPending),
+        AuditRecordError::DirectPending
+    ));
+}
+
 /// A direct-write failure prints only its class: the database error text, which can echo
 /// row values, stays inside the variant.
 #[test]

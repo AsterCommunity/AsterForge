@@ -330,10 +330,11 @@ drain timeout 超出时钟范围是 `DrainTimeoutOutOfRange`，用 `downcast_ref
 
 - `Queued`：仅接收到内存，不代表持久化。mandatory 策略不能仅检查此结果。
 - `DirectPersisted`：仅本次 overflow 记录已提交，不代表 queued batch 提交。
-- 错误为 `AuditRecordError`（`Invalid { field, problem }` / `NotRunning` / `Full` / `DirectFailed(WriteFailure<AuditLogStoreError>)`）。它**不携带记录内容**：被拒绝的记录直接丢弃，`Debug` / `Display` 打日志不会泄露 action、实体名或 details。
-- 队列已满、slot 空闲时，`record` 先等正在进行的写入，再等这条记录的第一次写入，各最多 60 s；slot 被占用时立即返回 `Full`。
+- 错误为 `AuditRecordError`（`Invalid { field, problem }` / `NotRunning` / `Full` / `DirectFailed(WriteFailure<AuditLogStoreError>)` / `DirectPending`）。它**不携带记录内容**：被拒绝的记录直接丢弃，`Debug` / `Display` 打日志不会泄露 action、实体名或 details。
+- 队列已满、slot 空闲时，`record` 最多等这条记录的第一次写入 5 s（`aster_forge_runtime::DIRECT_WAIT`，不论它排在一次慢写入后面还是自己慢），然后返回 `DirectPending`；slot 被占用时立即返回 `Full`。没有哪条路径会让请求等得更久。
 - `NotRunning` / `Full`：未接受记录。`Full` 时操作要不要在没有审计的情况下继续，由产品决定；修复数据库要用到的操作（管理员登录、健康检查、改配置）不能依赖审计队列，否则系统会把自己锁在门外。不要重试或改走另一条写入路径；确实需要重试的产品在调用前自行 clone。
 - `DirectFailed(failure)`：已接受的 direct record 第一次写入失败，仍保留在 writer，在后台重试；用同一个请求（同一个 key）从别的路径再写一次是安全的（前提是已存的行还在），store 会找到已存的行而不是写第二行。`WriteFailureCause::Persistence` 保留原始的 `AuditLogStoreError`（任意变体，包括 `IdempotencyConflict`），只有它的 `Database` 变体里才有 `DbError`。
+- `DirectPending`：已接受的 direct record 5 s 内第一次写入还没结束（数据库慢），还没有失败，所以不带 `WriteFailure`。和 `DirectFailed` 一样仍保留在 writer，在后台写完；之后的失败由 writer 自己记日志并重试。调用方被取消也一样，记录不会丢，也不会写两次。
 
 需要自定义容量、延迟、拒绝 overflow 或有界观测事件时，使用
 `AuditWriter::with_config(store, &db_handles, config, OverflowPolicy, events)`。
