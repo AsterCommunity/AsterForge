@@ -170,7 +170,9 @@ pub(super) fn fresh_code(
     loop {
         let code = generate();
         let hashed = hash(code.as_bytes());
-        if previous.is_none_or(|previous| !hashes_match(previous, &hashed)) {
+        if previous.is_none_or(|previous| {
+            !aster_forge_crypto::constant_time_eq(previous.as_bytes(), hashed.as_bytes())
+        }) {
             return (hashed, code);
         }
     }
@@ -188,16 +190,6 @@ pub(super) fn code_input(input: &str) -> Option<&[u8]> {
 
 /// The bytes hashed for a malformed code: never a code (not digits).
 pub(super) const MALFORMED_CODE: &[u8; MAX_CODE_DIGITS as usize] = b"xxxxxxxxxx";
-
-/// Compares two stored hashes in time independent of where they differ.
-pub(super) fn hashes_match(left: &str, right: &str) -> bool {
-    left.len() == right.len()
-        && left
-            .bytes()
-            .zip(right.bytes())
-            .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
-            == 0
-}
 
 /// The fence of one issue of a token: 128 random bits as 32 lowercase hex characters. Issuing
 /// again (superseding) gives a new one, so a token found before a re-issue is never consumed

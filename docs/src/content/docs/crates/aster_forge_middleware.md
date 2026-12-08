@@ -370,7 +370,7 @@ label 低基数。
 
 - `MetricsBasicAuth`：进程级检查器，以 `web::Data<MetricsBasicAuth>` 注册到 app data。
 - `MetricsBasicAuthMiddleware`：挂到抓取 resource 上的 Actix `Transform`，与 `MetricsMiddleware` 读 recorder、`prometheus_resource` 读 provider 一样从 app data 取检查器。
-- `MetricsBasicAuthError::InvalidRealm`：realm 为空或无法不经转义放进 HTTP quoted-string。
+- `MetricsRealm`：challenge 里的 realm。`MetricsRealm::new` 是 `const fn`，只接受非空、可打印 ASCII 且不含 `"` 和 `\` 的字面量（能不经转义放进 HTTP quoted-string）；写在 `const` 里时非法 realm 编译失败。没有运行时解析入口：realm 总是产品字面量。
 - `MAX_AUTHORIZATION_HEADER_LEN`（8192）、`MAX_USERNAME_LEN`（256）、`MAX_PASSWORD_LEN`（4096），均按字节计，等于上限时接受。
 
 `metrics-auth` 只启用 `aster_forge_auth` 的 `password` feature。产品按自身会话需求启用 `jwt`。
@@ -383,15 +383,18 @@ aster_forge_metrics = { git = "https://github.com/AsterCommunity/AsterForge", fe
 接入方式：
 
 ```rust
-use aster_forge_middleware::actix::metrics_auth::MetricsBasicAuth;
+use aster_forge_middleware::actix::metrics_auth::{
+    MetricsBasicAuth, MetricsBasicAuthMiddleware, MetricsRealm,
+};
 
-use aster_forge_middleware::actix::metrics_auth::MetricsBasicAuthMiddleware;
+// 编译期校验。
+const METRICS_REALM: MetricsRealm = MetricsRealm::new("AsterDrive metrics");
 
-// 每进程一次，放在 HttpServer::new 工厂之外；产品决定配置来源与 realm。
+// 每进程一次，放在 HttpServer::new 工厂之外；产品决定配置来源与 realm。构造不会失败。
 let scrape_auth = web::Data::new(MetricsBasicAuth::new(
     observability.prometheus.basic_auth.clone().unwrap_or_default(),
-    "AsterDrive metrics",
-)?);
+    METRICS_REALM,
+));
 HttpServer::new(move || {
     App::new().app_data(scrape_auth.clone()).service(
         web::scope("/health").service(

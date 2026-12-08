@@ -39,7 +39,7 @@ sha256 = ["dep:sha2"]
 # HMAC-SHA-256/384/512 (HmacAlgorithm, hmac_sign, hmac_verify, hmac_sha256_hex), including `sha256`.
 hmac = ["sha256", "dep:hmac"]
 # MasterKey: validation, generation and HKDF-SHA256 subkeys; no AEAD.
-master-key = ["dep:hkdf", "dep:rand", "dep:subtle", "dep:zeroize", "sha256"]
+master-key = ["dep:hkdf", "dep:rand", "dep:zeroize", "sha256"]
 # AES-GCM envelopes and SecretSealer on top of MasterKey.
 secret-envelope = ["master-key", "dep:aes-gcm", "dep:base64"]
 
@@ -51,7 +51,8 @@ hkdf = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
-subtle = { workspace = true, optional = true }
+# `constant_time_eq`, in every build: the one constant-time comparison for products and Forge.
+subtle.workspace = true
 thiserror.workspace = true
 zeroize = { workspace = true, optional = true }
 

@@ -272,11 +272,11 @@ fn flow_keys_are_hashes() {
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     );
-    assert_eq!(state.as_str(), crate::normalize::state_hash("state"));
+    assert_eq!(crate::normalize::state_hash("state"), state.as_str());
     assert_ne!(BrowserBinding::of("a"), BrowserBinding::of("b"));
     assert_eq!(
-        FlowHash::of("t").as_str(),
-        crate::normalize::token_hash("t")
+        crate::normalize::token_hash("t"),
+        FlowHash::of("t").as_str()
     );
 }
 

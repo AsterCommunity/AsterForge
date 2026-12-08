@@ -49,6 +49,24 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_crypto::constant_time_eq` (#427)** — `constant_time_eq(left: &[u8], right: &[u8])
+  -> bool`, built on `subtle`, in every build (`subtle` is no longer optional behind
+  `master-key`). It is the one comparison for secrets and stored secret hashes; lengths are
+  public and compare unequal at once. Forge's private copies are gone: the TOTP code match and
+  the verification token and code hashes in `aster_forge_auth`, `MasterKey`'s `PartialEq`, the
+  CSRF token and the metrics Basic username in `aster_forge_middleware` (which drops its own
+  `subtle` dependency).
+  - **Migration (products):** AsterYggdrasil's external-auth `proof_matches` drops its direct
+    `subtle` dependency (`TODO(AF #427)`) for `TokenHash`'s comparison (see Changed).
+
+- **A wake observer for `TaskWakeup` in tests (#429)** — `aster_forge_tasks` feature
+  `test-support`: `TaskWakeup::observe()` returns a `WakeObserver` whose `take()` reports whether
+  the wakeup was notified since the observer was made or last reported, coalesced as a runner
+  sees it, so a product test can assert the `ensure_active_task` wake contract (woken for
+  `Enqueued` and `AlreadyActive` only). `subscribe` stays crate-private. Forge's
+  `tests/ensure_wakeup.rs` asserts the contract with it for every latest state, every dedupe-key
+  holder and the failure paths.
+
 - **Declared `config.toml` migrations in `aster_forge_config` (#415, #419)** — feature
   `config-migrations`, module `config_migrations`. A product declares, in order and as
   `'static` data (a `const` list), the keys it renamed (`ConfigMigration::Rename`, refused when
@@ -1399,6 +1417,30 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **External-auth secret hashes are a `TokenHash` (breaking, #427)** —
+  `aster_forge_external_auth::normalize::{state_hash, token_hash}` return
+  `normalize::TokenHash` instead of `String`: the SHA-256 lowercase hex, compared in constant time
+  (`aster_forge_crypto::constant_time_eq`) with another `TokenHash` or with a stored column
+  (`PartialEq<str>`, `PartialEq<&str>`, the hash on the left). `as_str()` and
+  `From<TokenHash> for String` give the persisted form. Only the two hash functions make one;
+  there is no constructor from a string, so a stored value is compared as `&str` and never
+  becomes a `TokenHash`.
+  - **Migration (products):** write `Set(token_hash(&token).into())`, query with
+    `token_hash(&token).as_str()`, and compare a stored hash as `token_hash(&proof) == stored`
+    (`stored: &str`) instead of `stored == token_hash(&proof)`. AsterDrive's
+    `ensure_recovery_browser` and AsterYggdrasil's `proof_matches` are such comparisons.
+
+- **`MetricsBasicAuth::new` is infallible; the realm is a const-validated `MetricsRealm`
+  (breaking, #428)** — `aster_forge_middleware::actix::metrics_auth::MetricsRealm::new` is a
+  `const fn` that accepts non-empty printable ASCII without `"` or `\`, so an invalid realm in a
+  `const` item fails to compile. `MetricsBasicAuth::new(config, realm: MetricsRealm) -> Self`
+  replaces the fallible `new(config, &str)`, and `MetricsBasicAuthError` (whose only variant was
+  `InvalidRealm`) is removed.
+  - **Migration (products):** declare `const METRICS_REALM: MetricsRealm =
+    MetricsRealm::new("AsterYggdrasil metrics");` and drop the impossible-error mapping
+    (AsterYggdrasil `api/routes/health.rs`, AsterDrive's metrics route setup, the service
+    template's `create_metrics_auth`, which now returns the `web::Data` directly).
+
 - **One lock-aware clock API for Forge and products (breaking, #404)** — rule D1 ("read the
   clock after the locks") is enforced by types and the shared clippy contract everywhere, not
   only inside Forge stores, and a store handles its own time.
@@ -1455,6 +1497,7 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_auth`: `RefreshRotationRequest` loses `now`; `classify_refresh(request,
     session, now)` takes the store's reading, which the store takes after its account lock;
     `RefreshTokenService::new` loses its clock.
+
 - **Product history inspected read-only and refused before any change (breaking, #423)** —
   `aster_forge_db_migration::inspect_product_history::<M, _>(&db, &options)` is the product
   counterpart of `inspect_forge_history`: it returns `ProductHistory::Empty { pending }` or

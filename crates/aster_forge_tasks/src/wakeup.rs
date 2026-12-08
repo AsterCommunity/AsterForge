@@ -34,6 +34,33 @@ impl TaskWakeup {
         );
     }
 
+    /// Test support (feature `test-support`, `[dev-dependencies]` only): an observer that
+    /// reports what a runner subscribed now would see, so a product test can assert that its
+    /// code woke consumers (for example the
+    /// [`ensure_active_task`](crate::ensure_active_task) wake contract).
+    ///
+    /// Like a runner's subscription, it sees only notifications made after this call.
+    ///
+    /// ```
+    /// use aster_forge_tasks::TaskWakeup;
+    ///
+    /// let wakeup = TaskWakeup::default();
+    /// let mut observer = wakeup.observe();
+    /// assert!(!observer.take());
+    /// wakeup.notify();
+    /// wakeup.notify();
+    /// // Coalesced, as a runner sees them: one wake, then nothing new.
+    /// assert!(observer.take());
+    /// assert!(!observer.take());
+    /// ```
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn observe(&self) -> WakeObserver {
+        WakeObserver {
+            receiver: self.subscribe(),
+        }
+    }
+
     pub(crate) fn id(&self) -> uuid::Uuid {
         self.id
     }
@@ -43,42 +70,24 @@ impl TaskWakeup {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Test support (feature `test-support`, `[dev-dependencies]` only): whether a [`TaskWakeup`]
+/// was notified, as a subscribed runner would see it. Made by [`TaskWakeup::observe`].
+#[cfg(feature = "test-support")]
+#[derive(Debug)]
+pub struct WakeObserver {
+    receiver: watch::Receiver<()>,
+}
 
-    #[tokio::test]
-    async fn all_subscribers_retain_notifications_without_registered_waiters() {
-        let wakeup = TaskWakeup::default();
-        let mut first = wakeup.subscribe();
-        let mut second = wakeup.subscribe();
-        wakeup.notify();
-        wakeup.notify();
-        first.changed().await.unwrap();
-        second.changed().await.unwrap();
-        assert!(!first.has_changed().unwrap());
-        assert!(!second.has_changed().unwrap());
-        assert!(!TaskWakeup::default().subscribe().has_changed().unwrap());
-    }
-    #[tokio::test]
-    async fn canceled_wait_and_separate_instances_do_not_lose_or_share_changes() {
-        let first = TaskWakeup::default();
-        let second = TaskWakeup::default();
-        let mut receiver = first.subscribe();
-        let isolated = second.subscribe();
-        {
-            let waiting = receiver.changed();
-            tokio::pin!(waiting);
-            assert!(
-                std::future::poll_fn(|cx| std::task::Poll::Ready(
-                    waiting.as_mut().poll(cx).is_pending()
-                ))
-                .await
-            );
-        }
-        first.notify();
-        receiver.changed().await.unwrap();
-        assert!(!isolated.has_changed().unwrap());
-        assert_ne!(first.id(), second.id());
+#[cfg(feature = "test-support")]
+impl WakeObserver {
+    /// Whether the wakeup was notified since the observer was made or since the last `take`
+    /// that returned `true`, and marks that seen. Coalesces like a runner: any number of
+    /// notifications in between read as one `true`. A notification made before every
+    /// [`TaskWakeup`] handle was dropped is still reported.
+    pub fn take(&mut self) -> bool {
+        self.receiver.borrow_and_update().has_changed()
     }
 }
+
+#[cfg(test)]
+mod tests;

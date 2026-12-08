@@ -154,18 +154,11 @@ pub(crate) fn matching_step(secret: &TotpSecret, code: &[u8], now_unix: i64) -> 
             u64::try_from(*step)
                 .ok()
                 .and_then(|step| secret.code_at(step))
-                .is_some_and(|candidate| constant_time_eq(candidate.as_bytes(), code))
+                .is_some_and(|candidate| {
+                    aster_forge_crypto::constant_time_eq(candidate.as_bytes(), code)
+                })
         })
         .max()
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right)
-            .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
-            == 0
 }
 
 /// Everything but the RFC 3986 unreserved characters (`A-Z a-z 0-9 - . _ ~`) is

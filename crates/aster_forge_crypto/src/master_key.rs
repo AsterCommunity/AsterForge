@@ -136,11 +136,10 @@ impl MasterKey {
 }
 
 impl PartialEq for MasterKey {
-    /// Constant-time in the key bytes (`subtle`); keys of different lengths
-    /// compare unequal.
+    /// Constant-time in the key bytes ([`crate::constant_time_eq`]); keys of
+    /// different lengths compare unequal.
     fn eq(&self, other: &Self) -> bool {
-        use subtle::ConstantTimeEq as _;
-        bool::from(self.0.as_bytes().ct_eq(other.0.as_bytes()))
+        crate::constant_time_eq(self.0.as_bytes(), other.0.as_bytes())
     }
 }
 

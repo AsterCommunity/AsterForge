@@ -23,7 +23,7 @@
 //!   to the blocking job, so a dropped HTTP future cannot release capacity early.
 //!
 //! A missing header, malformed credentials, a wrong username and a wrong password all produce
-//! the same empty `401` with `WWW-Authenticate: Basic realm="<realm>"` and
+//! the same empty `401` with `WWW-Authenticate: Basic realm="<realm>"` (a [`MetricsRealm`]) and
 //! `Cache-Control: no-store`. The password is verified before the username is compared, so a
 //! wrong username costs the same password work as a wrong password. Forwarded responses are
 //! also marked `no-store`. When no checker is registered the middleware fails closed with the
@@ -34,13 +34,16 @@
 //! ```no_run
 //! use actix_web::{App, HttpServer, web};
 //! use aster_forge_metrics::MetricsBasicAuthConfig;
-//! use aster_forge_middleware::actix::metrics_auth::{MetricsBasicAuth, MetricsBasicAuthMiddleware};
+//! use aster_forge_middleware::actix::metrics_auth::{
+//!     MetricsBasicAuth, MetricsBasicAuthMiddleware, MetricsRealm,
+//! };
+//!
+//! // Checked at compile time.
+//! const REALM: MetricsRealm = MetricsRealm::new("Example metrics");
 //!
 //! # async fn run(config: MetricsBasicAuthConfig) -> std::io::Result<()> {
 //! // Once per process, outside the worker factory.
-//! let scrape_auth = web::Data::new(
-//!     MetricsBasicAuth::new(config, "Example metrics").map_err(std::io::Error::other)?,
-//! );
+//! let scrape_auth = web::Data::new(MetricsBasicAuth::new(config, REALM));
 //! HttpServer::new(move || {
 //!     App::new().app_data(scrape_auth.clone()).service(
 //!         web::resource("/metrics")
@@ -66,7 +69,6 @@ use aster_forge_auth::{PasswordHashRuntime, PasswordWorkError};
 use aster_forge_metrics::MetricsBasicAuthConfig;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use futures::future::{LocalBoxFuture, Ready, ok};
-use subtle::ConstantTimeEq;
 
 /// Largest accepted `Authorization` header value, in bytes.
 pub const MAX_AUTHORIZATION_HEADER_LEN: usize = 8192;
@@ -78,17 +80,6 @@ pub const MAX_PASSWORD_LEN: usize = 4096;
 const NO_STORE: &str = "no-store";
 /// Challenge used only when no [`MetricsBasicAuth`] is registered, so there is no product realm.
 const UNCONFIGURED_CHALLENGE: &str = "Basic realm=\"metrics\"";
-
-/// Error returned when a [`MetricsBasicAuth`] cannot be constructed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum MetricsBasicAuthError {
-    /// The realm is empty or contains a character that cannot appear unescaped in an HTTP
-    /// quoted-string (a double quote, a backslash, a control character or non-ASCII text).
-    #[error(
-        "metrics basic-auth realm must be non-empty printable ASCII without quotes or backslashes"
-    )]
-    InvalidRealm,
-}
 
 /// Process-wide Basic authentication checker for the scrape route.
 ///
@@ -118,25 +109,22 @@ impl MetricsBasicAuth {
     /// `no-store`, so products can mount it unconditionally. The configuration itself is
     /// validated by the product's `ObservabilityConfig` validation, not here.
     ///
-    /// # Errors
+    /// # Panics
     ///
-    /// Returns [`MetricsBasicAuthError::InvalidRealm`] when `realm` is empty or cannot be placed
-    /// in an HTTP quoted-string unescaped.
-    pub fn new(config: MetricsBasicAuthConfig, realm: &str) -> Result<Self, MetricsBasicAuthError> {
-        if realm.is_empty()
-            || !realm
-                .bytes()
-                .all(|byte| matches!(byte, b' '..=b'~') && byte != b'"' && byte != b'\\')
-        {
-            return Err(MetricsBasicAuthError::InvalidRealm);
-        }
-        let challenge = HeaderValue::from_str(&format!("Basic realm=\"{realm}\""))
-            .map_err(|_| MetricsBasicAuthError::InvalidRealm)?;
-        Ok(Self {
+    /// Never: a [`MetricsRealm`] is printable ASCII without quotes, which a header value accepts.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "a MetricsRealm is printable ASCII without quotes, which a header value accepts"
+    )]
+    pub fn new(config: MetricsBasicAuthConfig, realm: MetricsRealm) -> Self {
+        let challenge = HeaderValue::from_str(&format!("Basic realm=\"{}\"", realm.as_str()))
+            .expect("a MetricsRealm is a valid header value");
+        Self {
             config,
             runtime: PasswordHashRuntime::default(),
             challenge,
-        })
+        }
     }
 
     /// Returns whether requests must carry valid credentials.
@@ -165,11 +153,10 @@ impl MetricsBasicAuth {
             .await
         {
             Ok(verification) => {
-                let username_matches: bool = credentials
-                    .username()
-                    .as_bytes()
-                    .ct_eq(self.config.username.as_bytes())
-                    .into();
+                let username_matches = aster_forge_crypto::constant_time_eq(
+                    credentials.username().as_bytes(),
+                    self.config.username.as_bytes(),
+                );
                 verification.is_valid && username_matches
             }
             Err(PasswordWorkError::Busy) => {
@@ -337,6 +324,10 @@ where
         })
     }
 }
+
+mod realm;
+
+pub use realm::MetricsRealm;
 
 #[cfg(test)]
 mod tests;

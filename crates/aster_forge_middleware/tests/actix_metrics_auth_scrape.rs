@@ -9,9 +9,13 @@ use aster_forge_crypto::{
 use aster_forge_metrics::{
     MetricDescriptor, MetricsBasicAuthConfig, MetricsProvider, ObservabilityConfig, ProductCounter,
 };
-use aster_forge_middleware::actix::metrics_auth::{MetricsBasicAuth, MetricsBasicAuthMiddleware};
+use aster_forge_middleware::actix::metrics_auth::{
+    MetricsBasicAuth, MetricsBasicAuthMiddleware, MetricsRealm,
+};
 use aster_forge_observability::actix::prometheus_resource;
 use base64::{Engine, prelude::BASE64_STANDARD};
+
+const REALM: MetricsRealm = MetricsRealm::new("Forge metrics");
 
 fn scrape_config() -> MetricsBasicAuthConfig {
     let policy = PasswordHashPolicy::new(
@@ -56,17 +60,14 @@ async fn product_config_validates_and_gates_the_real_scrape_resource() {
     observability.prometheus.basic_auth = Some(scrape_config());
     aster_forge_config::ValidatableConfig::validate(&observability).unwrap();
 
-    let scrape_auth = web::Data::new(
-        MetricsBasicAuth::new(
-            observability
-                .prometheus
-                .basic_auth
-                .clone()
-                .unwrap_or_default(),
-            "Forge metrics",
-        )
-        .unwrap(),
-    );
+    let scrape_auth = web::Data::new(MetricsBasicAuth::new(
+        observability
+            .prometheus
+            .basic_auth
+            .clone()
+            .unwrap_or_default(),
+        REALM,
+    ));
     let provider = provider();
     let app = test::init_service(
         App::new()
@@ -148,9 +149,10 @@ async fn unconfigured_auth_leaves_the_real_scrape_resource_open() {
     let app = test::init_service(
         App::new()
             .app_data(web::Data::new(provider.clone()))
-            .app_data(web::Data::new(
-                MetricsBasicAuth::new(MetricsBasicAuthConfig::default(), "Forge metrics").unwrap(),
-            ))
+            .app_data(web::Data::new(MetricsBasicAuth::new(
+                MetricsBasicAuthConfig::default(),
+                REALM,
+            )))
             .service(prometheus_resource("/metrics").wrap(MetricsBasicAuthMiddleware)),
     )
     .await;

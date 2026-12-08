@@ -4,7 +4,7 @@ title: "aster_forge_crypto"
 
 > API 参考：[docs.rs/aster_forge_crypto](https://docs.rs/aster_forge_crypto)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-`aster_forge_crypto` 收纳跨项目共享的密码哈希、带密钥消息认证、摘要工具和版本化
+`aster_forge_crypto` 收纳跨项目共享的密码哈希、带密钥消息认证、摘要工具、常量时间比较和版本化
 authenticated secret envelope。
 
 ## 适用场景
@@ -15,6 +15,7 @@ authenticated secret envelope。
 - SHA-256 digest 和 hex 编码。
 - HMAC-SHA-256/384/512 签名和验签。
 - 创建可流式更新的 SHA-256 hasher。
+- 常量时间比较 secret 与已存的 secret 摘要（`constant_time_eq`）。
 - 使用 AES-256-GCM 与 HKDF-SHA256 持久化产品 secret。
 
 不适合放在这里的内容：
@@ -32,7 +33,7 @@ authenticated secret envelope。
 aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", features = ["password", "sha256", "hmac", "secret-envelope"] }
 ```
 
-默认 features 为空，`bytes_to_hex` 和错误分类始终可用。按需选择：
+默认 features 为空，`bytes_to_hex`、`constant_time_eq` 和错误分类始终可用（`constant_time_eq` 基于 `subtle`，它在每个构建里都是依赖）。按需选择：
 
 | Feature | API 与依赖 |
 | --- | --- |
@@ -134,6 +135,18 @@ let cache_component = hmac_sha256_hex(cache_key_secret, credential.as_bytes())?;
 
 产品负责提供高熵、用途隔离的 key，并负责 key 的加载、轮换和持久化策略。HMAC-SHA-256 不替代人类密码的 Argon2id。
 
+## 常量时间比较
+
+`constant_time_eq(left: &[u8], right: &[u8]) -> bool` 是 Forge 与产品比较 secret 的唯一入口：token、验证码、凭据，以及从数据库读出的 secret 摘要。不要用 `==` 比较这些值，它在第一个不同的字节处返回；也不要在产品里另写一份或直接依赖 `subtle`。
+
+```rust
+use aster_forge_crypto::constant_time_eq;
+
+let matches = constant_time_eq(presented_hash.as_bytes(), stored_hash.as_bytes());
+```
+
+长度不是 secret：长度不同立即返回 `false`，所以比较的应是长度公开的值（定长摘要、固定格式的 token）。Forge 内部的 TOTP 码、验证 token/码的摘要、`MasterKey` 的 `PartialEq`、CSRF token 和 metrics Basic 用户名都走它；external-auth 的 `TokenHash`（`aster_forge_external_auth::normalize`）的比较也建在它上面。
+
 ## Versioned secret envelope
 
 ```rust
@@ -232,6 +245,7 @@ Forge 只保证同一套哈希实现被多个项目复用。
 - 超过验证上限的 `m`、`t`、`p` 和输出长度在计算前被拒绝。
 - 不支持的算法、版本和损坏 PHC 返回错误，而不是伪装成密码不匹配。
 - SHA-256 输出与固定向量一致。
+- `constant_time_eq` 覆盖相等、任一位置任一位不同、长度不同（含前缀与空输入）和二进制输入。
 - 三种 HMAC 算法的输出与 RFC 4231 固定向量一致。
 - 产品侧密码策略测试不要搬到 Forge。
 - secret envelope 覆盖空、binary、较大 plaintext、wrong key/context/AAD、篡改、截断、

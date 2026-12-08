@@ -42,7 +42,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `store`：`aster_forge_scheduled_tasks` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore`（`ForgeStore`，`ScheduledTaskStore` 的数据库实现）、`ScheduledTaskStoreError` 和 `DOMAIN`，自动启用 `runtime`。只读写表、不跑 migration 的运行时只开这个。
 - `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import(renames)`），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - `store` 和 `migrations` 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
-- `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`ScheduledTaskDbStore::find(&key)` 返回 `ScheduledTaskSnapshot`（`display_name`、`next_run_at`、行上持有的 `claim`（与 claim 返回的 `ScheduledTaskClaim` 相同，续期后 `claim_expires_at` 前移；完成或释放后为 `None`）、`last_claimed_at`、`last_finished_at`），产品测试据此观察运行时是否执行了任务，不必用 SQL 读表。它同时启用 `aster_forge_db/test-support`，release profile 构建会被其 build script 拒绝。
+- `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`ScheduledTaskDbStore::find(&key)` 返回 `ScheduledTaskSnapshot`（`display_name`、`next_run_at`、行上持有的 `claim`（与 claim 返回的 `ScheduledTaskClaim` 相同，续期后 `claim_expires_at` 前移；完成或释放后为 `None`）、`last_claimed_at`、`last_finished_at`），产品测试据此观察运行时是否执行了任务，不必用 SQL 读表；`TaskWakeup::observe()` 返回 `WakeObserver`，产品测试据此断言自己的代码唤醒了消费者（见下文 ensure_active_task）。它同时启用 `aster_forge_db/test-support`，release profile 构建会被其 build script 拒绝。
 
 ## 模块地图
 
@@ -505,6 +505,22 @@ let outcome = aster_forge_tasks::ensure_active_task(
 - 唯一索引没有状态谓词：终态 row 会一直占着 key。产品不在任务到达终态（或管理员 retry 前的 `Failed`）时释放 key，后续入队就会撞上这条终态 row。持有者是 `Succeeded` / `Canceled` 时 ensure 返回 `DedupeKeyHeld(row)` 且不唤醒，让产品看见 key 生命周期问题，绝不为了绕过它重新入队；持有者是 `Failed` 时返回 `PreviouslyFailed`。
 
 产品保留 display name 与 dedupe key 命名、payload、lane、retry 策略，以及 `EnsuredTask` 到 HTTP 响应（202 / 404 等）的映射。
+
+**测试唤醒契约。** `TaskWakeup::subscribe` 是 crate 私有的；产品测试用 `test-support` 的 `TaskWakeup::observe()` 得到 `WakeObserver`，在调用产品的 ensure 路径之前创建，之后用 `take()` 断言是否唤醒。`take()` 和 runner 一样合并通知：两次调用之间的任意次数通知读作一次 `true`，之后在新通知到来前是 `false`；创建前的通知看不到，和晚订阅的 runner 一样。Forge 自己的 `tests/ensure_wakeup.rs` 用它覆盖上表每个状态、dedupe 冲突的每种持有者和失败路径。
+
+```rust
+// [dev-dependencies] aster_forge_tasks = { ..., features = ["test-support"] }
+let mut runner = state.task_wakeup().observe();
+let outcome = ensure_texture_preview(&state, hash).await?;
+assert!(matches!(outcome, EnsuredTask::AlreadyActive(_)));
+assert!(runner.take());
+
+// 最新任务是 Failed：PreviouslyFailed，不唤醒。
+let mut runner = state.task_wakeup().observe();
+let outcome = ensure_texture_preview(&state, failed_hash).await?;
+assert!(matches!(outcome, EnsuredTask::PreviouslyFailed(_)));
+assert!(!runner.take());
+```
 
 ## Scheduled Task Catalog
 
