@@ -1524,7 +1524,13 @@ cutover: stop old instances before the new one migrates. (#139)
   `|key| keys.sets(key)`. A variable below a table, or an array subscript such as
   `ASTER__OLD[0]`, sets `old`; a key the path parser refuses is one literal top-level key; and
   since keys are case-sensitive and variables only set lowercase ones, a path is compared as
-  written.
+  written. `EnvironmentKeys::collisions()` (#432) lists every key that more than one variable
+  sets, or that one variable sets while another sets something below it (`ASTER__OLD` and
+  `ASTER__OLD__X`), as an `EnvironmentCollision` (`key()`, an `EnvironmentKeyPath`; `names()`,
+  sorted; a `Display` naming both, never a value): config-rs applies them in `HashMap` order, so
+  the effective value would be random. Products refuse to start while it is non-empty, and
+  AsterDrive drops its own normalizer (`validate_environment_key_collisions`), which could not
+  follow the path grammar.
 
 - **Scheduled task completion and audit retention read the store's clock
   (breaking, #412)** — two store calls no longer take a time the caller

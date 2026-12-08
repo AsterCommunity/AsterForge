@@ -213,6 +213,16 @@ match content {
 }
 ```
 - 环境变量从不改写：环境变量设置了旧 key 时拒绝启动（`Environment`），错误里给出旧 key、它的规范变量名（`<env_prefix>__<表>__<KEY>`，大写）、新变量名、替代配置或删除原因。是否设置由产品回答：`env_sets_key` 收到 key 路径（`&["auth", "mfa_secret_key"]`），而不是 Forge 拼出的变量名。用 config-rs `Environment::with_prefix(prefix).separator("__")` 读环境变量的产品传 `environment::EnvironmentKeys::from_process(prefix)` 的 `sets`（`generated-secrets` 用同一个）：它按 config-rs 0.15 的规则匹配（整个变量名不区分大小写，`<prefix>__` 前缀，其余部分的 `__` 与 `.` 等价，空值也算设置，非 Unicode 变量名跳过），所以 `ASTER__AUTH.MFA_SECRET_KEY`、`aster__auth__mfa_secret_key` 都算设置了 `auth.mfa_secret_key`；设置表下的 key（`ASTER__OLD__X`）或数组元素（`ASTER__OLD[0]`）也算设置了 `old`；config-rs 的路径解析器解析不了的 key（含非 ASCII 字母、空段）按它的做法当作一个顶层字面 key。不读环境变量的加载传 `|_| false`。
+- 同一个 key 被多个环境变量设置时，config-rs 按 `HashMap` 的迭代顺序依次写入，生效的值实际上是随机的；对密钥来说就是随机的有效密钥。`EnvironmentKeys::collisions()` 列出这样的冲突（#432）：两个变量设置同一个 key（`ASTER__AUTH__JWT_SECRET` 与 `aster__auth.jwt_secret`），或一个设置 key、另一个设置它下面的 key 或数组元素（`ASTER__OLD` 与 `ASTER__OLD__X`、`ASTER__OLD[0]`），按最外层 key 归为一组报告。key 按与 `sets` 相同的路径规则比较，解析不了的字面 key 只与同一个字面 key 冲突。产品在加载配置前检查，非空就拒绝启动（fail-fast），用 `Display` 指明变量名和 key（从不读值）：
+
+```rust
+let environment = EnvironmentKeys::from_process("ASTER");
+if let Some(collision) = environment.collisions().next() {
+    // "the environment variables ASTER__AUTH__JWT_SECRET and aster__auth.jwt_secret collide on
+    // auth.jwt_secret; keep one"
+    return Err(AppError::config(collision.to_string()));
+}
+```
 - `LEGACY_LOGGING_OUTPUTS` 是 Forge 声明的迁移：把 AsterDrive / AsterYggdrasil 接入 `aster_forge_logging` 之前的 `[logging]` 键 `format`、`file`、`enable_rotation`、`max_backups` 换成一个 `[[logging.outputs]]`（空 `file` 为 console 输出，非空为 file 输出；`enable_rotation` 对应 `rotation = "daily"` / `"never"`，`max_backups` 对应轮转时的 `retention`）。同时出现 `outputs`、类型不对、`format` 不是 `text`/`json`、`max_backups = 0` 时拒绝，要求手工修改。
 - 迁移机制本身是常规功能；每条具体声明（产品的，以及 Forge 自己的 `LEGACY_LOGGING_OUTPUTS`）都是兼容旧配置的路径，标注 `TODO(1.0): ...; remove when ... (#399)`。
 - 内联表（`auth = { ... }`）与标准表一样读取和追加；缺失的表按标准表创建。
