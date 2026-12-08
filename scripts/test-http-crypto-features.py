@@ -65,10 +65,19 @@ futures-util = { version = "0.3", default-features = false, features = ["std"], 
 
 
 def resolved(path, features):
-    """Return resolved package features without parent-workspace unification."""
-    metadata = json.loads(cargo(path, ["metadata", "--format-version", "1"], features))
-    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    return {p["name"]: set(nodes[p["id"]]["features"]) for p in metadata["packages"] if p["id"] in nodes}
+    """The packages the consumer builds on any target (normal and build edges), with their features.
+
+    From `cargo tree`, not `cargo metadata`: the metadata resolve activates the optional dependency
+    behind a weak feature (`aster_forge_redis?/rustls-aws-lc-rs`, `sqlx?/tls-native-tls`) even when
+    nothing enables it, so it lists packages that no build compiles.
+    """
+    tree = cargo(path, ["tree", "-e", "normal,build", "--target", "all", "--prefix", "none", "-f", "{p}|{f}"], features)
+    packages = {}
+    for line in filter(None, tree.splitlines()):
+        package, enabled = line.removesuffix(" (*)").rsplit("|", 1)
+        # A package built for both the host and the target has one line per feature set.
+        packages.setdefault(package.split(" ")[0], set()).update(filter(None, enabled.split(",")))
+    return packages
 
 
 def negative(path, source, expression, diagnostic):
@@ -172,7 +181,7 @@ def http_consumers(base):
 
 
 def default_has_no_ring(base, kind):
-    """A driver crate's default build (rustls with aws-lc-rs) has no ring in its normal tree."""
+    """A driver crate's default build (rustls with aws-lc-rs) has no ring (RFC 0003)."""
     consumer = base / f"{kind}-default"
     consumer.mkdir()
     (consumer / "src").mkdir()
@@ -186,29 +195,8 @@ edition = "2024"
 [dependencies]
 {crate} = {{ path = {json.dumps(str(ROOT / "crates" / crate))} }}
 ''')
-    # RFC 0003: `cargo tree -e normal -i ring` is empty for every target (the metadata resolve
-    # also lists build and dev edges, so it would over-report).
-    # Cargo prints nothing (exit 0) when ring is locked but unused, and fails with "did not match
-    # any packages" when the lockfile has no ring at all; both mean no ring.
-    cmd = [
-        "cargo",
-        "tree",
-        "-e",
-        "normal",
-        "--target",
-        "all",
-        "-i",
-        "ring",
-        "--manifest-path",
-        str(consumer / "Cargo.toml"),
-    ]
-    if os.environ.get("FORGE_FEATURE_TEST_OFFLINE"):
-        cmd += ["--offline"]
-    tree = subprocess.run(cmd, env=ENV, text=True, capture_output=True)
-    assert (tree.returncode == 0 and not tree.stdout.strip()) or (
-        tree.returncode != 0 and "did not match any packages" in tree.stderr
-    ), tree.stdout + tree.stderr
     deps = resolved(consumer, [])
+    assert "ring" not in deps, deps.keys()
     assert "aws-lc-rs" in deps and deps["aster_forge_tls"] == {"aws-lc-rs"}, deps.get("aster_forge_tls")
     print(f"PASS {kind}: the default build is rustls with aws-lc-rs and has no ring", flush=True)
 
@@ -386,8 +374,9 @@ def metrics_consumer(base):
 
 
 def database_consumer(base):
-    """A domain store (config's `store`) keeps the consumer's native-tls or rustls DB backend, and
-    the default build (sqlx's rustls with aws-lc-rs, RFC 0003) has no ring."""
+    """A domain store (config's `store`, with config's default `redis-rustls` and no Redis) keeps the
+    consumer's native-tls or rustls DB backend and adds no other TLS stack; the default build (sqlx's
+    rustls with aws-lc-rs, RFC 0003) has no ring."""
     database = base / "database-system-config"
     database.mkdir()
     (database / "src").mkdir()
@@ -400,7 +389,8 @@ edition = "2024"
 native = ["aster_forge_db/native-tls"]
 rustls = ["aster_forge_db/rustls-aws-lc-rs"]
 [dependencies]
-aster_forge_db = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_db"))}, default-features = false }}
+# The DB TLS features reach sqlx only with a network backend (#293).
+aster_forge_db = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_db"))}, default-features = false, features = ["postgres", "mysql"] }}
 aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config"))}, features = ["store"] }}
 """)
     (database / "src/main.rs").write_text("""fn main() {
@@ -408,12 +398,12 @@ aster_forge_config = {{ path = {json.dumps(str(ROOT / "crates/aster_forge_config
 }
 """)
     for features, expected, forbidden in [
-        (["native"], "native-tls", "rustls"),
-        (["rustls"], "rustls", "native-tls"),
+        (["native"], "native-tls", {"rustls", "aws-lc-rs", "ring"}),
+        (["rustls"], "rustls", {"native-tls", "ring"}),
     ]:
         cargo(database, ["check"], features)
         deps = resolved(database, features)
-        assert expected in deps and forbidden not in deps, (features, deps.keys())
+        assert expected in deps and not forbidden & deps.keys(), (features, deps.keys())
     print("PASS the system config store preserves independent native/rustls DB backends", flush=True)
     default_has_no_ring(base, "db")
 

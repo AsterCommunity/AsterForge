@@ -156,13 +156,11 @@ impl DavMutationFailure {
     #[must_use]
     pub fn to_multistatus_item(&self, prefix: &str) -> DavMultiStatusItem {
         let item = DavMultiStatusItem::status(href_for_dav_path(prefix, &self.path), self.status);
-        if self.status == StatusCode::LOCKED.as_u16() {
-            let lock_path = self.lock_path.as_ref().unwrap_or(&self.path);
-            item.with_error(DavErrorCondition::LockTokenSubmitted {
+        match &self.lock_path {
+            Some(lock_path) => item.with_error(DavErrorCondition::LockTokenSubmitted {
                 href: href_for_dav_path(prefix, lock_path),
-            })
-        } else {
-            item
+            }),
+            None => item,
         }
     }
 }
@@ -185,6 +183,19 @@ pub fn validate_delete_target(
 
 /// Plans COPY/MOVE resource-shape behavior after product metadata resolution.
 ///
+/// A destination that contains the source is refused, whatever `Overwrite` says. RFC 4918 §9.9.3
+/// makes a MOVE delete the destination with everything in it first, and §9.8.4 makes a COPY replace
+/// its members. Both would destroy the source before it is transferred. §9.8.5 and §9.9.4 provide
+/// 403 for an operation that cannot be allowed.
+///
+/// Equal paths are 403 too (§9.9.4). A backend that ignores case or Unicode form may also resolve a
+/// *different* destination path to the source itself. Pass `None` as the `destination_kind` then,
+/// and `false` as [`destination_existed`](crate::DavMutationRequest::destination_existed): apart
+/// from the source, nothing is mapped there. That lets a MOVE rename the resource with either
+/// `Overwrite` value, and answers 201, because the new URL becomes the resource's. 204 would say
+/// that the URL was already mapped, which §10.6 does not let `Overwrite: F` replace. A COPY is
+/// refused with 403 by [`DavMutationPort`](crate::DavMutationPort).
+///
 /// # Errors
 ///
 /// Returns [`DavMutationPlanError`] when source and destination relationships are invalid.
@@ -197,7 +208,8 @@ pub fn plan_copy_move_request(
     destination_path: &str,
     overwrite: bool,
 ) -> Result<DavCopyMovePlan, DavMutationPlanError> {
-    if same_resource_path(source_path, destination_path) {
+    if same_resource_path(source_path, destination_path) || is_inside(destination_path, source_path)
+    {
         return Err(DavMutationPlanError::Forbidden);
     }
     if source_kind == DavResourceKind::Collection {
@@ -278,6 +290,12 @@ pub fn is_descendant_path(parent: &str, child: &str) -> bool {
         return false;
     }
     child.starts_with(&format!("{parent}/"))
+}
+
+/// Returns whether `member` is strictly below `collection`, which may be the mount root.
+pub(crate) fn is_inside(collection: &str, member: &str) -> bool {
+    !same_resource_path(collection, member)
+        && (resource_identity_path(collection) == "/" || is_descendant_path(collection, member))
 }
 
 /// Re-roots a canonical descendant path from one mutation tree to another.

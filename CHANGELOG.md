@@ -49,11 +49,6 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
-- **Statement counter for tests (#449)** — `aster_forge_db::statement_log::StatementLog` (feature
-  `test-support`) is a metrics recorder that keeps the kind and outcome of every statement its
-  handles run, so a test can assert what a store call sends. It counts statements, not round
-  trips: `BEGIN`/`COMMIT`, unprepared SQL without a recorder and the pool's ping are not in it.
-
 - **`aster_forge_crypto::Sha256Hasher` and `HmacSha256Key`; HMAC-SHA-1 (#440)** — the hashing
   and MAC primitives the other Forge crates used to write themselves:
   - `Sha256Hasher` (feature `sha256`): incremental SHA-256 with `update(bytes)`,
@@ -76,6 +71,11 @@ cutover: stop old instances before the new one migrates. (#139)
   `clippy::expect_used` cannot, nor a `match` with a fallback that would turn a mistyped 0 into a
   one-second lease. `LeaseTtl::from_secs(NonZeroU32)` stays for a lease known only at run time
   (a deserialized setting). Forge's own examples, tests and docs use `secs::<N>()`.
+
+- **Statement counter for tests (#449)** — `aster_forge_db::statement_log::StatementLog` (feature
+  `test-support`) is a metrics recorder that keeps the kind and outcome of every statement its
+  handles run, so a test can assert what a store call sends. It counts statements, not round
+  trips: `BEGIN`/`COMMIT`, unprepared SQL without a recorder and the pool's ping are not in it.
 
 - **`aster_forge_crypto::constant_time_eq` (#427)** — `constant_time_eq(left: &[u8], right: &[u8])
   -> bool`, built on `subtle`, in every build (`subtle` is no longer optional behind
@@ -1455,52 +1455,66 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
-- **The startup schema check is one query (#449)** — `SchemaPreflight::run` and
-  `run_product_migrations` read every required table and its columns with one catalog query
-  instead of two per table. The gaps they report, and their order, are unchanged on all three
-  backends.
+- **`aster_forge_webdav`: one backend contract change for GET, PROPFIND and collection COPY/MOVE
+  (breaking for backend implementers, #447, #448, #450)**
+  - **GET and HEAD send validators and bytes of one version (#447).** The path used to be resolved
+    once for the headers and again for each opened stream. A write in between could produce a 200
+    or 206 with the old `ETag` and the new bytes, or a multi-range response whose parts came from
+    different versions. `DavRepresentation` (`DavMetaData` plus `open(range)`) replaces
+    `DavDownloadSource`. A download plan owns the representation it was made from, takes the
+    `Content-Type` from it and opens its bytes. `DavDownloadOpenError::RepresentationGone` is new.
+  - **A PROPFIND can read its locks with one query (#450).** `member_locks(locks, collection)`
+    replaces `discover_many`, and `DavLock::covers(path)` selects each member's locks.
+    `DavFileSystem::get_props_many` is removed: it was keyed by path, so a backend had to resolve
+    every child of a listing again.
+  - **Collection COPY and MOVE can be one commit (#448).** `DavMutationPort::transfer_tree` is
+    called before any per-node step. `Declined` (nothing written) continues node by node with the
+    same responses as before; an error is final. `DavMutationRequest` and
+    `DavMutationCommand` have a new field, `overwrite`: with `Overwrite: F`, a destination that
+    appears during the request is a 412 and its members are not deleted (RFC 4918 §9.8.4).
+  - **COPY and MOVE refuse a destination that contains the source (RFC 4918 §9.8.4, §9.9.3).**
+    `MOVE /a/x` to `/a/` with `Overwrite: T` deleted `/a/` first, and the source with it. It is now
+    403 in `plan_copy_move_request` and in `execute_recursive_mutation`, before anything is written.
+  - **A collection that is no longer empty is not removed.** `DavMutationStepKind::DeleteCollection`
+    fails with 409 if another request added a member meanwhile, and the ancestors stay (§9.6.1).
+  - **Locks check the lock creator (RFC 4918 §6.4).** A lock used to be satisfied by its token
+    alone. Now the authenticated principal must also have created it. `DavLock::creator` replaces
+    `principal`; a lock without one was not created by a `WebDAV` principal, and no `WebDAV`
+    request can use, refresh or remove it. `unlock` and `refresh_lock` are new. UNLOCK by anyone
+    but the creator is 403, unless `DavLockSystem::may_remove_lock` allows it. Anonymous requests
+    get no locks.
+  - **Shared locks of other principals (RFC 4918 §6.2).** They no longer block a request whose own
+    shared lock protects the same resources, also from another lock root. A depth-0 shared lock no
+    longer gets a request past a depth-infinity one. `DavMutationCredentials::blocking_lock`
+    decides, before execution and in the writing transaction. Forge drops expired locks from
+    every list it reads.
+  - A refused LOCK can name the conflicting lock: `lock_acquire_conflict_response` (423 with
+    `DAV:no-conflicting-lock`, §7.4). A 423 no longer asks for a token the request submitted.
+  - **A lock token counts as submitted wherever it appears in `If` (RFC 4918 §7.5.2, §10.4.1).** A
+    token tagged with a member of the locked collection used to be refused. The header must still
+    evaluate to true. `resolve_mutation_credentials` checks that and returns the
+    `DavMutationCredentials` every lock check now takes. A refresh with two different tokens in
+    `If` is 400 (§9.10.2).
+  - `DavFileSystem` loses `remove_dir`, `remove_file`, `rename`, `copy`, `have_props`, `get_props`
+    and `patch_props`, and `DavLockSystem` loses `delete`. The protocol layer never called them.
 
-- **A finished task is confirmed before its cancellation is checked (#449)** — when a handler
-  returns `Ok`, the runtime calls `ClaimedTaskExecutionStore::confirm_task_succeeded` first and
-  `cancel_task_if_requested` only when that returns `false`. AsterDrive saves a write transaction
-  per successful task. A cancellation that committed before the success still wins. A handler
-  error still checks cancellation first.
-  - **Contract:** `confirm_task_succeeded` must return `false` for a task with a persisted
-    cancellation request. AsterDrive meets it with its one status column; AsterYggdrasil has no
-    task cancellation.
-
-- **A standby's runtime lease attempt is one plain read (#449)** — `RuntimeLeaseDbStore` used to
-  start every acquisition with an `INSERT`, which failed whenever the row existed: one ERROR line
-  on PostgreSQL every 5 seconds per standby, and on MySQL a wait for the leader's fenced
-  transaction. It now reads the row first: a standby runs 1 statement (was 2), a takeover 2 (was
-  3), and the first acquisition of a lease id 2 (was 1). Generations and fences are unchanged.
-
-- **A scheduled task tick runs 2 statements instead of 5 (breaking, #449)** — every tick used to
-  start with an `INSERT` of a catalog row that was already there: on PostgreSQL one ERROR line and
-  one dead tuple each time. The runner now ensures the row when it starts and after a declined
-  claim (a deleted row is still restored and claimed in the same tick), and an ensure reads before
-  it inserts. A claim is one `UPDATE ... RETURNING`; MySQL keeps a read before the update, 3
-  statements per due tick. A claim TTL past the storable range is now refused before the due
-  check.
-  - **Migration:** `ScheduledTaskStore::ensure_scheduled_task` returns `bool`, whether the call
-    added the task. Only implementations of the trait change.
-
-- **Audit batches of new entries skip the verifying read (#449)** — on PostgreSQL and SQLite a
-  chunk whose insert wrote every entry is no longer followed by the locking read of its digests:
-  one round trip less per chunk: 3 instead of 4 on SQLite, 4 instead of 5 on PostgreSQL, where the
-  commit also sends a `SELECT 1`. A chunk with a key that was already
-  taken, and every chunk on MySQL (its row count includes skipped duplicates), still reads.
-
-- **`RedisEventBus` publishes on one kept connection (#449)** — `publish` used to open a TCP
-  connection each time; AsterDrive publishes an event per file mutation, so a bulk upload opened
-  one connection per event. All publishes of a bus and its clones now share one. When a publish on it
-  fails (closed while idle, Redis restarted, no answer), the payload is published once more on a
-  new connection, so a dead connection loses no event. A publish whose first attempt had been
-  delivered reaches subscribers twice, possibly after a newer event: a subscriber must tolerate
-  that. Forge's config reload, AsterDrive's storage events and AsterYggdrasil's config reload do.
-  The connection is replaced 30 seconds after it was opened, which bounds how long events can go
-  to a primary that a failover demoted to a replica. Redis Sentinel disconnects that primary's
-  clients, which ends it sooner.
+  | Product code | Change |
+  |---|---|
+  | `impl DavDownloadSource` | Resolve the path once into a type that implements `DavRepresentation`; `open(None)` was `open_full`, `open(Some(range))` was `open_range` |
+  | `plan_download_response*(.., length, content_type, etag, modified)`, then `open_download(source, &path, body)` | `plan_download_response*(.., representation)`, whose `content_type()` is sent, then `plan.download.open()`; `plan.download.body()` shows the selected read |
+  | Matching on `DavDownloadOpenError` | On `RepresentationGone`, resolve and plan again once, then answer 500. Return `NotFound` from `open` only when that version's bytes no longer exist |
+  | `get_props_many(&paths, ..)`, `get_props`, `have_props` | Query by the resource ids the directory page already holds |
+  | `discover_many(&paths)` per page | `member_locks(locks, &collection)` once per request, then `lock.covers(&child)` |
+  | `impl DavMutationPort` | Add `transfer_tree`; `Ok(DavTreeTransferOutcome::Declined)` keeps today's per-node behavior. Before that, rename in place if a MOVE's destination resolves to the source itself, return 403 if the destination contains the source or is the source of a COPY, and 412 if `overwrite` is unset and the destination exists. Check `command.overwrite` in transfer steps. `DeleteCollection` removes only an empty collection, decided under the lock that creating a member takes |
+  | `DavMutationStepError::locked(path, lock_root)` | Pass `blocking.token_submitted` as the third argument |
+  | `DavMutationRequest { .. }` | Set `overwrite` from the request head |
+  | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, deep, &credentials)`; the same for `enforce_parent_unlocked` |
+  | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, deep, &facts, now)` in the writing transaction, once for each target and parent with that target's locks; its documentation lists them |
+  | `DavMutationCredentials::{default, merge}`, `DavWriteOptions::default` | One value for the whole request; `without_tokens(principal)` when there is no request |
+  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
+  | `impl DavLockSystem` | Add `now`; fill `creator`; store `request.creator()` with a new lock; check expiry in the `lock` and `refresh` transactions; refuse a new lock that overlaps one without a creator; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
+  | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
+  | `DavFileSystem::{remove_dir, remove_file, rename, copy, patch_props}`, `DavLockSystem::delete` | Remove the implementations; use `DavMutationPort` and the product's PROPPATCH transaction |
 
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
   (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,
@@ -1521,7 +1535,6 @@ cutover: stop old instances before the new one migrates. (#139)
     `with_clock` after migrating pass it to the migration instead.
   - The Actix service template's `{crate}_migration::run(db, clock)` and `prepare_state(config,
     clock)` take the clock; its entrypoint builds the one `Clock`.
-
 - **One way to validate a configuration: `ValidateConfig` derives `validate()` (breaking,
   #102)** — `#[derive(aster_forge_config::ValidateConfig)]` now implements
   `ValidatableConfig::validate` itself: every field's `validate()` in declaration order, then
@@ -1778,6 +1791,53 @@ cutover: stop old instances before the new one migrates. (#139)
     product cases onto the new behavior; AsterYggdrasil drops the same logic from
     `coordination.rs`. An SQLite pool opened with more than one connection must be opened with
     one for migrations (`aster_forge_db` already opens SQLite with one).
+
+- **The startup schema check is one query (#449)** — `SchemaPreflight::run` and
+  `run_product_migrations` read every required table and its columns with one catalog query
+  instead of two per table. The gaps they report, and their order, are unchanged on all three
+  backends.
+
+- **A finished task is confirmed before its cancellation is checked (#449)** — when a handler
+  returns `Ok`, the runtime calls `ClaimedTaskExecutionStore::confirm_task_succeeded` first and
+  `cancel_task_if_requested` only when that returns `false`. AsterDrive saves a write transaction
+  per successful task. A cancellation that committed before the success still wins. A handler
+  error still checks cancellation first.
+  - **Contract:** `confirm_task_succeeded` must return `false` for a task with a persisted
+    cancellation request. AsterDrive meets it with its one status column; AsterYggdrasil has no
+    task cancellation.
+
+- **A standby's runtime lease attempt is one plain read (#449)** — `RuntimeLeaseDbStore` used to
+  start every acquisition with an `INSERT`, which failed whenever the row existed: one ERROR line
+  on PostgreSQL every 5 seconds per standby, and on MySQL a wait for the leader's fenced
+  transaction. It now reads the row first: a standby runs 1 statement (was 2), a takeover 2 (was
+  3), and the first acquisition of a lease id 2 (was 1). Generations and fences are unchanged.
+
+- **A scheduled task tick runs 2 statements instead of 5 (breaking, #449)** — every tick used to
+  start with an `INSERT` of a catalog row that was already there: on PostgreSQL one ERROR line and
+  one dead tuple each time. The runner now ensures the row when it starts and after a declined
+  claim (a deleted row is still restored and claimed in the same tick), and an ensure reads before
+  it inserts. A claim is one `UPDATE ... RETURNING`; MySQL keeps a read before the update, 3
+  statements per due tick. A claim TTL past the storable range is now refused before the due
+  check.
+  - **Migration:** `ScheduledTaskStore::ensure_scheduled_task` returns `bool`, whether the call
+    added the task. Only implementations of the trait change.
+
+- **Audit batches of new entries skip the verifying read (#449)** — on PostgreSQL and SQLite a
+  chunk whose insert wrote every entry is no longer followed by the locking read of its digests:
+  one round trip less per chunk: 3 instead of 4 on SQLite, 4 instead of 5 on PostgreSQL, where the
+  commit also sends a `SELECT 1`. A chunk with a key that was already
+  taken, and every chunk on MySQL (its row count includes skipped duplicates), still reads.
+
+- **`RedisEventBus` publishes on one kept connection (#449)** — `publish` used to open a TCP
+  connection each time; AsterDrive publishes an event per file mutation, so a bulk upload opened
+  one connection per event. All publishes of a bus and its clones now share one. When a publish on it
+  fails (closed while idle, Redis restarted, no answer), the payload is published once more on a
+  new connection, so a dead connection loses no event. A publish whose first attempt had been
+  delivered reaches subscribers twice, possibly after a newer event: a subscriber must tolerate
+  that. Forge's config reload, AsterDrive's storage events and AsterYggdrasil's config reload do.
+  The connection is replaced 30 seconds after it was opened, which bounds how long events can go
+  to a primary that a failover demoted to a replica. Redis Sentinel disconnects that primary's
+  clients, which ends it sooner.
 
 - **`generated_secrets`: the environment probe is asked about key paths (breaking, #419)** —
   `ensure_generated_secrets` takes `env_sets_key: impl Fn(&[&str]) -> bool`, asked about a
