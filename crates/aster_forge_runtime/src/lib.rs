@@ -52,8 +52,9 @@ mod store;
 
 pub use buffered::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
-    BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter, OverflowPolicy,
-    RecordAdmission, RecordError, WriteFailure, WriteFailureCause, WriteFailureClass,
+    BufferedWriterRetry, BufferedWriterSnapshot, BufferedWriterState, ManagedBatchWriter,
+    OverflowPolicy, RecordAdmission, RecordError, RecordRefusals, SinkReplay, WriteFailure,
+    WriteFailureCause, WriteFailureClass,
 };
 pub use component::{
     RuntimeComponentBuilder, RuntimeComponentBundle, RuntimeComponentDescriptor,

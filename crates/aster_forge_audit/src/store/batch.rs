@@ -1,92 +1,208 @@
 //! Batches: the replay of accepted records and the atomic batch, folded by key and split into
-//! chunks within the backend's bind-parameter limit.
+//! chunks one statement can carry.
+//!
+//! A key that belongs to a different entry fails an atomic batch, which its product rolls back. A
+//! replay has no one to refuse, and would fail the same way forever, so it stores the entry under
+//! [`derived_key`] instead (#457).
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 
+use aster_forge_crypto::Sha256Hasher;
+use aster_forge_db::DbError;
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Iterable,
     QueryFilter, QuerySelect, TryInsertResult,
 };
 
 use super::create::{StoredAuditLog, UNSTAMPED, key_disappeared};
+use super::digest::REQUEST_DIGEST_BYTES;
 use super::entity::{Column, Entity};
 use super::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogStoreError, AuditRecord,
     Result, database,
 };
 
-/// A validated batch: one entry per distinct key, in the order of each key's first request.
+/// An idempotency key and the digest of the content it came with.
+type Claim = (String, [u8; REQUEST_DIGEST_BYTES]);
+
+/// A validated batch: one entry per distinct key and content, in the order of their first request.
 pub(super) struct StoredBatch {
     pub(super) entries: Vec<StoredAuditLog>,
+    /// The entry of each request.
+    entry_of: Vec<usize>,
+    key_conflicts: u64,
 }
 
 impl StoredBatch {
-    /// Folds validated entries repeating a key: the same content is one entry (the first one's
-    /// time is kept), a different content is a conflict. Nothing touches the database.
-    pub(super) fn new(stored: impl IntoIterator<Item = Result<StoredAuditLog>>) -> Result<Self> {
+    /// Folds validated entries repeating a key with the same content (the first one's time is
+    /// kept). An entry whose key belongs to another content, in the batch or in `taken`, gets the
+    /// [`derived_key`]. Nothing touches the database.
+    fn new(
+        stored: impl IntoIterator<Item = Result<StoredAuditLog>>,
+        taken: &HashSet<Claim>,
+    ) -> Result<Self> {
         let stored = stored.into_iter();
-        let mut entries: Vec<StoredAuditLog> = Vec::with_capacity(stored.size_hint().0);
-        let mut digests = HashMap::with_capacity(stored.size_hint().0);
+        let mut batch = Self {
+            entries: Vec::with_capacity(stored.size_hint().0),
+            entry_of: Vec::with_capacity(stored.size_hint().0),
+            key_conflicts: 0,
+        };
+        let mut folded: HashMap<Claim, usize> = HashMap::with_capacity(stored.size_hint().0);
+        let mut owners: HashMap<String, [u8; REQUEST_DIGEST_BYTES]> =
+            HashMap::with_capacity(stored.size_hint().0);
         for entry in stored {
-            let entry = entry?;
-            match digests.get(entry.request.idempotency_key.as_str()) {
-                Some(digest) if digest == &entry.digest => {}
-                Some(_) => return Err(AuditLogStoreError::IdempotencyConflict),
-                None => {
-                    digests.insert(
-                        entry.request.idempotency_key.as_str().to_owned(),
-                        entry.digest,
-                    );
-                    entries.push(entry);
-                }
+            let mut entry = entry?;
+            let mut claim = (
+                entry.request.idempotency_key.as_str().to_owned(),
+                entry.digest,
+            );
+            if let Some(index) = folded.get(&claim) {
+                batch.entry_of.push(*index);
+                continue;
             }
+            folded.insert(claim.clone(), batch.entries.len());
+            let mut conflicts = false;
+            while taken.contains(&claim) || owners.get(&claim.0).is_some_and(|d| *d != claim.1) {
+                conflicts = true;
+                entry.request.idempotency_key = derived_key(&claim)?;
+                entry
+                    .request
+                    .idempotency_key
+                    .as_str()
+                    .clone_into(&mut claim.0);
+            }
+            batch.key_conflicts += u64::from(conflicts);
+            owners.insert(claim.0, claim.1);
+            batch.entry_of.push(batch.entries.len());
+            batch.entries.push(entry);
         }
-        Ok(Self { entries })
+        Ok(batch)
     }
 
     /// A replay: each record dated with the time the writer accepted it.
-    pub(super) fn of_records(records: &[AuditRecord]) -> Result<Self> {
-        Self::new(records.iter().cloned().map(AuditRecord::into_stored))
+    pub(super) fn of_records(records: &[AuditRecord], taken: &HashSet<Claim>) -> Result<Self> {
+        Self::new(records.iter().cloned().map(AuditRecord::into_stored), taken)
     }
 
     /// An atomic batch: every request validated, dated later chunk by chunk.
     pub(super) fn of_requests(requests: Vec<AuditLogCreate>) -> Result<Self> {
-        Self::new(
+        let batch = Self::new(
             requests
                 .into_iter()
                 .map(|request| request.into_stored(UNSTAMPED)),
-        )
+            &HashSet::new(),
+        )?;
+        if batch.key_conflicts > 0 {
+            return Err(AuditLogStoreError::IdempotencyConflict);
+        }
+        Ok(batch)
     }
 
     pub(super) fn outcome(&self) -> AuditLogBatchOutcome {
         AuditLogBatchOutcome {
             // A `usize` always fits a `u64` on the platforms Forge supports; saturate regardless.
             entries: u64::try_from(self.entries.len()).unwrap_or(u64::MAX),
+            key_conflicts: self.key_conflicts,
         }
     }
 
-    /// The entries split into statements `backend` accepts: each chunk's multi-row insert binds
-    /// one value per column and row, and its read-back one value per key, both within
-    /// [`aster_forge_db::bind_limit`].
-    pub(super) fn into_chunks(self, backend: DatabaseBackend) -> Vec<Vec<StoredAuditLog>> {
-        // Every column but `id` is bound per row; counting them all stays on the safe side.
-        let columns = NonZeroUsize::new(Column::iter().count()).unwrap_or(NonZeroUsize::MIN);
-        let rows = aster_forge_db::bind_limit::items_per_statement(backend, columns).get();
-        let mut chunks = Vec::with_capacity(self.entries.len().div_ceil(rows));
-        let mut chunk = Vec::with_capacity(rows.min(self.entries.len()));
-        for entry in self.entries {
-            if chunk.len() == rows {
-                chunks.push(std::mem::take(&mut chunk));
-            }
-            chunk.push(entry);
+    /// The entries split into chunks of at most `rows`.
+    pub(super) fn into_chunks(self, rows: NonZeroUsize) -> Vec<Vec<StoredAuditLog>> {
+        let mut entries = self.entries.into_iter();
+        std::iter::from_fn(|| {
+            let chunk: Vec<_> = entries.by_ref().take(rows.get()).collect();
+            (!chunk.is_empty()).then_some(chunk)
+        })
+        .collect()
+    }
+}
+
+/// The most bytes one row adds to a `MySQL` statement: every text at its limit in four-byte
+/// characters, the fixed-size values, and each of the 13 values' type and length.
+const LARGEST_ROW_BYTES: u64 = {
+    let characters = super::AUDIT_LOG_ACTION_MAX_CHARACTERS
+        + super::AUDIT_LOG_ENTITY_TYPE_MAX_CHARACTERS
+        + super::AUDIT_LOG_ENTITY_NAME_MAX_CHARACTERS
+        + super::AUDIT_LOG_IP_ADDRESS_MAX_CHARACTERS
+        + super::AUDIT_LOG_USER_AGENT_MAX_CHARACTERS
+        + super::AUDIT_LOG_TRUNCATED_MAX_CHARACTERS;
+    let fixed = IdempotencyKey::MAX_BYTES + REQUEST_DIGEST_BYTES + 4 * 16 + 13 * 11;
+    (4 * characters + super::AUDIT_LOG_DETAILS_MAX_BYTES + fixed) as u64
+};
+/// What a `MySQL` statement carries besides its rows.
+const STATEMENT_BYTES: u64 = 1024;
+/// The smallest `max_allowed_packet` that fits any one row.
+pub(super) const MIN_ALLOWED_PACKET: u64 = LARGEST_ROW_BYTES + STATEMENT_BYTES;
+
+/// The rows one multi-row insert may have, whatever they hold: it binds one value per column and
+/// row ([`aster_forge_db::bind_limit`]), and on `MySQL` must fit `max_allowed_packet`.
+pub(super) fn rows_per_statement(
+    backend: DatabaseBackend,
+    max_allowed_packet: Option<u64>,
+) -> NonZeroUsize {
+    // Every column but `id` is bound per row; counting them all stays on the safe side.
+    let columns = NonZeroUsize::new(Column::iter().count()).unwrap_or(NonZeroUsize::MIN);
+    let bound = aster_forge_db::bind_limit::items_per_statement(backend, columns);
+    let Some(packet) = max_allowed_packet else {
+        return bound;
+    };
+    let rows = packet.saturating_sub(STATEMENT_BYTES) / LARGEST_ROW_BYTES;
+    let rows = usize::try_from(rows).unwrap_or(usize::MAX);
+    NonZeroUsize::new(rows).map_or(NonZeroUsize::MIN, |rows| rows.min(bound))
+}
+
+/// The key of an entry whose own key belongs to another content: the same for every attempt, so
+/// a retry finds the row an unconfirmed attempt stored.
+fn derived_key((key, digest): &Claim) -> Result<IdempotencyKey> {
+    let mut hasher = Sha256Hasher::new();
+    hasher
+        .update(b"com.astercosm.forge.audit/conflict-key/v1")
+        .update_framed(key.as_bytes())
+        .update(digest);
+    // `conflict:` and 64 hex digits are a valid key.
+    IdempotencyKey::parse(&format!("conflict:{}", hasher.finalize_hex()))
+        .map_err(|_| AuditLogStoreError::IdempotencyConflict)
+}
+
+/// Why a chunk was not stored; never leaves this module.
+enum ChunkError {
+    /// Stored rows hold these keys with other contents.
+    Taken(Vec<Claim>),
+    Store(AuditLogStoreError),
+}
+
+impl std::fmt::Display for ChunkError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Taken(_) => formatter.write_str("audit log idempotency keys are taken"),
+            Self::Store(error) => error.fmt(formatter),
         }
-        if !chunk.is_empty() {
-            chunks.push(chunk);
+    }
+}
+
+impl From<AuditLogStoreError> for ChunkError {
+    fn from(error: AuditLogStoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+impl From<DbError> for ChunkError {
+    fn from(error: DbError) -> Self {
+        Self::Store(error.into())
+    }
+}
+
+impl From<ChunkError> for AuditLogStoreError {
+    fn from(error: ChunkError) -> Self {
+        match error {
+            ChunkError::Taken(_) => Self::IdempotencyConflict,
+            ChunkError::Store(error) => error,
         }
-        chunks
     }
 }
 
@@ -98,54 +214,77 @@ pub(super) enum Dating<'c> {
     Clock(&'c Clock),
 }
 
-/// Validates `records`, then inserts and checks them in one transaction on the store's
-/// connection, in as many statements as the backend's bind-parameter limit needs: all of them or
-/// none. The writer stores each of its chunks this way.
+/// Validates `records`, then inserts and checks them in one transaction on `db`, in statements of
+/// at most `rows` rows: all of them or none. `limits` runs first in the transaction. The writer
+/// stores each of its batches this way.
 pub(crate) async fn create_rows(
     db: &DatabaseConnection,
+    limits: Option<&'static str>,
+    rows: NonZeroUsize,
     records: &[AuditRecord],
 ) -> Result<AuditLogBatchOutcome> {
-    let batch = StoredBatch::of_records(records)?;
-    let outcome = batch.outcome();
-    if batch.entries.is_empty() {
-        return Ok(outcome);
+    let mut taken = HashSet::new();
+    loop {
+        let batch = StoredBatch::of_records(records, &taken)?;
+        let outcome = batch.outcome();
+        if batch.entries.is_empty() {
+            return Ok(outcome);
+        }
+        let stored = aster_forge_db::transaction::with_transaction(db, async move |txn| {
+            if let Some(limits) = limits {
+                txn.execute_sql(limits).await.map_err(DbError::from)?;
+            }
+            store_chunks(txn, batch.into_chunks(rows), Dating::Recorded).await
+        })
+        .await;
+        match stored {
+            Ok(inserted) => {
+                log_stored(outcome, inserted);
+                return Ok(outcome);
+            }
+            Err(ChunkError::Taken(claims)) => taken.extend(claims),
+            Err(ChunkError::Store(error)) => return Err(error),
+        }
     }
-    let inserted = aster_forge_db::transaction::with_transaction(db, async move |txn| {
-        store_chunks(txn, batch, Dating::Recorded).await
-    })
-    .await?;
-    log_stored(outcome, inserted);
-    Ok(outcome)
 }
 
 /// An atomic batch in the product's transaction: the chunks run directly in it, since a lent
 /// transaction can't begin a savepoint.
 pub(super) async fn create_rows_in(
     txn: &impl InTransaction,
+    rows: NonZeroUsize,
     requests: Vec<AuditLogCreate>,
     clock: &Clock,
 ) -> Result<AuditLogBatchOutcome> {
     let batch = StoredBatch::of_requests(requests)?;
     let outcome = batch.outcome();
-    let inserted = store_chunks(txn, batch, Dating::Clock(clock)).await?;
+    let inserted = store_chunks(txn, batch.into_chunks(rows), Dating::Clock(clock)).await?;
     log_stored(outcome, inserted);
     Ok(outcome)
 }
 
-/// Every chunk of `batch` within the backend's bind-parameter limit, on `txn`. Returns how many
-/// rows the inserts wrote, where the backend tells ([`store_chunk`]).
-async fn store_chunks<C>(txn: &C, batch: StoredBatch, dating: Dating<'_>) -> Result<Option<u64>>
+/// Stores every chunk on `txn`. Returns how many rows the inserts wrote, where the backend tells
+/// ([`store_chunk`]).
+async fn store_chunks<C>(
+    txn: &C,
+    chunks: Vec<Vec<StoredAuditLog>>,
+    dating: Dating<'_>,
+) -> std::result::Result<Option<u64>, ChunkError>
 where
     C: ConnectionTrait,
 {
     let mut inserted = Some(0_u64);
-    for chunk in batch.into_chunks(txn.get_database_backend()) {
+    for chunk in chunks {
         let written = store_chunk(txn, chunk, dating).await?;
-        inserted = inserted
-            .zip(written)
-            .map(|(sum, rows)| sum.saturating_add(rows));
+        inserted = sum(inserted, written);
     }
     Ok(inserted)
+}
+
+/// Both counts, where the backend tells both.
+fn sum(left: Option<u64>, right: Option<u64>) -> Option<u64> {
+    left.zip(right)
+        .map(|(left, right)| left.saturating_add(right))
 }
 
 /// A stored batch, at DEBUG: its distinct entries and how many of them an earlier attempt had
@@ -155,6 +294,7 @@ fn log_stored(outcome: AuditLogBatchOutcome, inserted: Option<u64>) {
     aster_forge_logging::debug!(
         entries = outcome.entries,
         already_present,
+        key_conflicts = outcome.key_conflicts,
         "audit log batch stored"
     );
 }
@@ -163,47 +303,60 @@ fn log_stored(outcome: AuditLogBatchOutcome, inserted: Option<u64>) {
 /// `db`, so a failure keeps every chunk committed before it.
 pub(super) async fn create_rows_in_chunks(
     db: &DatabaseConnection,
+    rows: NonZeroUsize,
     records: Vec<AuditRecord>,
 ) -> std::result::Result<AuditLogBatchOutcome, AuditLogBatchError> {
-    let batch = match StoredBatch::of_records(&records) {
-        Ok(batch) => batch,
-        Err(error) => {
-            return Err(AuditLogBatchError {
-                error,
-                unconfirmed: records,
-            });
-        }
-    };
-    let outcome = batch.outcome();
-    let mut confirmed = HashSet::new();
+    let mut taken = HashSet::new();
     let mut inserted = Some(0_u64);
-    for chunk in batch.into_chunks(db.get_database_backend()) {
-        let keys: Vec<String> = chunk
-            .iter()
-            .map(|entry| entry.request.idempotency_key.as_str().to_owned())
-            .collect();
-        let stored = aster_forge_db::transaction::with_transaction(db, async move |txn| {
-            store_chunk(txn, chunk, Dating::Recorded).await
-        })
-        .await;
-        match stored {
-            Ok(written) => {
-                inserted = inserted
-                    .zip(written)
-                    .map(|(sum, rows)| sum.saturating_add(rows));
-            }
+    // Entries stored so far. `taken` changes their keys, never their order.
+    let mut confirmed = 0_usize;
+    loop {
+        let batch = match StoredBatch::of_records(&records, &taken) {
+            Ok(batch) => batch,
             Err(error) => {
+                return Err(AuditLogBatchError {
+                    error,
+                    unconfirmed: records,
+                });
+            }
+        };
+        let outcome = batch.outcome();
+        let entry_of = batch.entry_of.clone();
+        let chunks = batch.into_chunks(rows).into_iter();
+        let mut result = Ok(());
+        // Every chunk before the last is full.
+        for chunk in chunks.skip(confirmed / rows) {
+            let entries = chunk.len();
+            let stored = aster_forge_db::transaction::with_transaction(db, async move |txn| {
+                store_chunk(txn, chunk, Dating::Recorded).await
+            })
+            .await;
+            match stored {
+                Ok(written) => inserted = sum(inserted, written),
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+            confirmed += entries;
+        }
+        match result {
+            Ok(()) => {
+                log_stored(outcome, inserted);
+                return Ok(outcome);
+            }
+            Err(ChunkError::Taken(claims)) => taken.extend(claims),
+            Err(ChunkError::Store(error)) => {
                 let unconfirmed = records
                     .into_iter()
-                    .filter(|record| !confirmed.contains(record.request().idempotency_key.as_str()))
+                    .zip(entry_of)
+                    .filter(|(_, entry)| *entry >= confirmed)
+                    .map(|(record, _)| record)
                     .collect();
                 return Err(AuditLogBatchError { error, unconfirmed });
             }
         }
-        confirmed.extend(keys);
     }
-    log_stored(outcome, inserted);
-    Ok(outcome)
 }
 
 /// One multi-row `INSERT ... ON CONFLICT DO NOTHING`, then, unless the insert wrote every entry,
@@ -214,7 +367,7 @@ async fn store_chunk<C>(
     txn: &C,
     chunk: Vec<StoredAuditLog>,
     dating: Dating<'_>,
-) -> Result<Option<u64>>
+) -> std::result::Result<Option<u64>, ChunkError>
 where
     C: ConnectionTrait,
 {
@@ -262,8 +415,8 @@ where
         TryInsertResult::Conflicted | TryInsertResult::Empty => 0,
     };
     let inserted = (txn.get_database_backend() != DatabaseBackend::MySql).then_some(written);
-    // A batch holds each key once (`StoredBatch::new`), so as many rows as entries means no key
-    // was taken: every key holds the row this transaction just wrote.
+    // As many rows as keys means no key was taken: every key holds the row this transaction just
+    // wrote.
     if inserted.is_some_and(|rows| u64::try_from(digests.len()) == Ok(rows)) {
         return Ok(inserted);
     }
@@ -279,18 +432,22 @@ where
         .await
         .map_err(database)?;
     let mut found = 0_usize;
+    let mut taken = Vec::new();
     for (key, digest) in stored {
         // The key column is unique, so each key comes back at most once.
         let Some(expected) = digests.get(&key) else {
             continue;
         };
         if digest.as_slice() != expected.as_slice() {
-            return Err(AuditLogStoreError::IdempotencyConflict);
+            taken.push((key, *expected));
         }
         found += 1;
     }
+    if !taken.is_empty() {
+        return Err(ChunkError::Taken(taken));
+    }
     if found != digests.len() {
-        return Err(key_disappeared());
+        return Err(key_disappeared().into());
     }
     Ok(inserted)
 }

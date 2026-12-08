@@ -109,6 +109,7 @@ pub struct ForgeReady {
     db: sea_orm::DatabaseConnection,
     tables: Vec<TableSpec>,
     clock: Clock,
+    max_allowed_packet: Option<u64>,
 }
 
 impl ForgeReady {
@@ -166,16 +167,25 @@ impl ForgeReady {
 pub struct Verified<S> {
     db: sea_orm::DatabaseConnection,
     clock: Clock,
+    max_allowed_packet: Option<u64>,
     store: std::marker::PhantomData<fn() -> S>,
 }
 
 impl<S> Verified<S> {
-    const fn new(db: sea_orm::DatabaseConnection, clock: Clock) -> Self {
+    fn new(ready: &ForgeReady) -> Self {
         Self {
-            db,
-            clock,
+            db: ready.db.clone(),
+            clock: ready.clock.clone(),
+            max_allowed_packet: ready.max_allowed_packet,
             store: std::marker::PhantomData,
         }
+    }
+
+    /// `MySQL`'s `max_allowed_packet` in bytes, as the schema check read it: the most one
+    /// statement may carry with its values. `None` on the other backends.
+    #[must_use]
+    pub const fn max_allowed_packet(&self) -> Option<u64> {
+        self.max_allowed_packet
     }
 
     /// The verified connection and the store's clock, for the store to keep. A store that reads
@@ -272,6 +282,11 @@ pub trait ForgeStore: Sized {
     /// Inputs the store cannot work without, passed at construction; `()` when there are none.
     type Config;
 
+    /// The smallest `MySQL` `max_allowed_packet`, in bytes, that fits the store's largest
+    /// statement that cannot be split. [`Self::connect_with`] refuses a smaller one, so the
+    /// statement does not fail at run time. No minimum by default.
+    const MIN_ALLOWED_PACKET: u64 = 0;
+
     /// The tables the store reads and writes, in check order.
     fn tables() -> Vec<TableSpec>;
 
@@ -286,19 +301,24 @@ pub trait ForgeStore: Sized {
     /// # Errors
     ///
     /// [`StoreNotReady`] naming the store, its domain and every table or column the verified
-    /// set lacks.
+    /// set lacks, or a `max_allowed_packet` below [`Self::MIN_ALLOWED_PACKET`].
     fn connect_with(ready: &ForgeReady, config: Self::Config) -> Result<Self, StoreNotReady> {
         let unverified = ready.unverified(&Self::tables());
-        if unverified.is_empty() {
-            Ok(Self::assemble(
-                Verified::new(ready.db.clone(), ready.clock.clone()),
-                config,
-            ))
+        let packet_too_small = ready
+            .max_allowed_packet
+            .filter(|bytes| *bytes < Self::MIN_ALLOWED_PACKET)
+            .map(|max_allowed_packet| PacketTooSmall {
+                max_allowed_packet,
+                minimum: Self::MIN_ALLOWED_PACKET,
+            });
+        if unverified.is_empty() && packet_too_small.is_none() {
+            Ok(Self::assemble(Verified::new(ready), config))
         } else {
             Err(StoreNotReady {
                 store: std::any::type_name::<Self>(),
                 domain: Self::DOMAIN.clone(),
                 unverified,
+                packet_too_small,
             })
         }
     }
@@ -316,13 +336,25 @@ pub trait ForgeStore: Sized {
     }
 }
 
-/// A store's tables were not part of the verified set it was connected from: the domain that
-/// owns them was not verified (for products, its migrations were not extended).
+/// A `MySQL` server whose `max_allowed_packet` is below a store's
+/// [`ForgeStore::MIN_ALLOWED_PACKET`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PacketTooSmall {
+    /// The server's setting, in bytes.
+    pub max_allowed_packet: u64,
+    /// The store's minimum, in bytes.
+    pub minimum: u64,
+}
+
+/// A store cannot work on the verified set it was connected from: its tables were not part of it
+/// (the domain that owns them was not verified; for products, its migrations were not extended),
+/// or the `MySQL` server accepts only smaller statements than the store needs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreNotReady {
     store: &'static str,
     domain: ReverseDns,
     unverified: Vec<SchemaGap>,
+    packet_too_small: Option<PacketTooSmall>,
 }
 
 impl StoreNotReady {
@@ -343,6 +375,12 @@ impl StoreNotReady {
     pub fn unverified(&self) -> &[SchemaGap] {
         &self.unverified
     }
+
+    /// The `MySQL` packet limit that is too small for the store.
+    #[must_use]
+    pub const fn packet_too_small(&self) -> Option<PacketTooSmall> {
+        self.packet_too_small
+    }
 }
 
 impl std::fmt::Display for StoreNotReady {
@@ -352,6 +390,17 @@ impl std::fmt::Display for StoreNotReady {
             "store {} (domain `{}`) requires ",
             self.store, self.domain
         )?;
+        if let Some(packet) = self.packet_too_small {
+            write!(
+                formatter,
+                "a MySQL max_allowed_packet of at least {} bytes, and the server has {}",
+                packet.minimum, packet.max_allowed_packet
+            )?;
+            if self.unverified.is_empty() {
+                return Ok(());
+            }
+            formatter.write_str("; it also requires ")?;
+        }
         write_gaps(formatter, &self.unverified)?;
         let verb = if self.unverified.len() == 1 {
             "was"
@@ -421,12 +470,99 @@ fn write_gaps(formatter: &mut std::fmt::Formatter<'_>, gaps: &[SchemaGap]) -> st
     Ok(())
 }
 
+/// What of the verified set cannot store all of UTF-8.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Utf8Gap {
+    /// A `MySQL` column whose character set is not `utf8mb4` (often inherited from a database
+    /// created with another default).
+    Column {
+        /// The table.
+        table: &'static str,
+        /// The column.
+        column: &'static str,
+        /// Its character set, as the catalog names it.
+        charset: String,
+        /// The statement that converts this column alone. `CONVERT TO CHARACTER SET` would also
+        /// change the collation of the table's byte-exact keys.
+        fix: String,
+    },
+    /// The `MySQL` session's character set is not `utf8mb4` (a `charset` parameter in the URL):
+    /// the server refuses or alters other text on its way in.
+    Session {
+        /// `character_set_client`.
+        charset: String,
+    },
+    /// The `PostgreSQL` database's encoding is not `UTF8`.
+    Database {
+        /// The encoding, as `server_encoding` names it.
+        encoding: String,
+    },
+}
+
+impl std::fmt::Display for Utf8Gap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Column {
+                table,
+                column,
+                charset,
+                fix,
+            } => write!(
+                formatter,
+                "column {table}.{column} uses character set {charset} (convert this column, not the whole table: {fix})"
+            ),
+            Self::Session { charset } => write!(
+                formatter,
+                "the connection uses character set {charset} (remove `charset` from the database URL, or set it to utf8mb4)"
+            ),
+            Self::Database { encoding } => write!(
+                formatter,
+                "the database encoding is {encoding} (Forge needs a database created with ENCODING 'UTF8')"
+            ),
+        }
+    }
+}
+
+/// The verified set cannot store all of UTF-8, so a value a product writes could be refused or
+/// changed by the database: every column or the database setting at fault, in check order.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NotUtf8 {
+    gaps: Vec<Utf8Gap>,
+}
+
+impl NotUtf8 {
+    /// The gaps, in check order; never empty.
+    #[must_use]
+    pub fn gaps(&self) -> &[Utf8Gap] {
+        &self.gaps
+    }
+}
+
+impl std::fmt::Display for NotUtf8 {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("the database cannot store all of UTF-8: ")?;
+        for (index, gap) in self.gaps.iter().enumerate() {
+            if index > 0 {
+                formatter.write_str("; ")?;
+            }
+            write!(formatter, "{gap}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for NotUtf8 {}
+
 /// Why [`verify`] produced no [`ForgeReady`].
 #[derive(Debug, thiserror::Error)]
 pub enum SchemaCheckError {
     /// Tables or columns are missing; the Forge migrations have not run.
     #[error(transparent)]
     SchemaOutdated(#[from] SchemaOutdated),
+    /// The schema is complete, but a column or the database cannot store all of UTF-8 (#457).
+    /// The operator converts it; Forge does not.
+    #[error(transparent)]
+    NotUtf8(#[from] NotUtf8),
     /// The catalog query failed. The message stays generic; the driver error is the source.
     #[error("the Forge schema check could not read the database catalog")]
     Catalog(#[source] crate::DbError),
@@ -446,7 +582,10 @@ pub enum SchemaCheckError {
 /// # Errors
 ///
 /// [`SchemaCheckError::SchemaOutdated`] listing every missing table and column, in the order the
-/// tables first appear in `tables`, or [`SchemaCheckError::Catalog`] when a catalog query fails.
+/// tables first appear in `tables`; [`SchemaCheckError::NotUtf8`] when the schema is complete but
+/// a text column (`MySQL`: its character set is not `utf8mb4`) or the database (`PostgreSQL`: its
+/// encoding is not `UTF8`) cannot store all of UTF-8; or [`SchemaCheckError::Catalog`] when a
+/// catalog query fails.
 pub async fn verify(
     db: &sea_orm::DatabaseConnection,
     tables: Vec<TableSpec>,
@@ -474,19 +613,31 @@ async fn check(
             merged.push(spec);
         }
     }
-    let gaps = catalog::gaps(db, &merged)
+    let catalog::Inspection {
+        gaps,
+        not_utf8,
+        max_allowed_packet,
+    } = catalog::inspect(db, &merged)
         .await
         .map_err(SchemaCheckError::Catalog)?;
-    aster_forge_logging::debug!(tables = merged.len(), gaps = gaps.len(), "schema verified");
-    if gaps.is_empty() {
-        Ok(ForgeReady {
-            db: db.clone(),
-            tables: merged,
-            clock,
-        })
-    } else {
-        Err(SchemaOutdated { gaps }.into())
+    aster_forge_logging::debug!(
+        tables = merged.len(),
+        gaps = gaps.len(),
+        not_utf8 = not_utf8.len(),
+        "schema verified"
+    );
+    if !gaps.is_empty() {
+        return Err(SchemaOutdated { gaps }.into());
     }
+    if !not_utf8.is_empty() {
+        return Err(NotUtf8 { gaps: not_utf8 }.into());
+    }
+    Ok(ForgeReady {
+        db: db.clone(),
+        tables: merged,
+        clock,
+        max_allowed_packet,
+    })
 }
 
 /// The schema check for a runtime that runs no migrations: it verifies every table of the

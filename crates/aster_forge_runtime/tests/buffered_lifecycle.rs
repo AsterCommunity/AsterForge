@@ -17,6 +17,10 @@ fn config(capacity: usize, batch: usize) -> BufferedBatchConfig {
 fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(1)
 }
+/// Long enough for every retry the writer makes of a failing write.
+fn minute() -> Instant {
+    Instant::now() + Duration::from_mins(1)
+}
 async fn settle() {
     for _ in 0..8 {
         tokio::task::yield_now().await;
@@ -29,10 +33,16 @@ fn memory(
     let records = Arc::new(Mutex::new(Vec::new()));
     let writes = records.clone();
     (
-        Writer::new(config, policy, None, move |batch| {
-            writes.lock().unwrap().push(batch);
-            async { Ok(()) }
-        }),
+        Writer::new(
+            config,
+            policy,
+            SinkReplay::NotIdempotent,
+            None,
+            move |batch| {
+                writes.lock().unwrap().push(batch);
+                async { Ok(()) }
+            },
+        ),
         records,
     )
 }
@@ -45,5 +55,7 @@ mod flush_scope;
 mod logging;
 #[path = "buffered_lifecycle/panics.rs"]
 mod panics;
+#[path = "buffered_lifecycle/retry.rs"]
+mod retry;
 #[path = "buffered_lifecycle/shutdown.rs"]
 mod shutdown;

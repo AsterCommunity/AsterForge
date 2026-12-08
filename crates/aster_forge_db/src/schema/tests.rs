@@ -4,8 +4,8 @@ use sea_orm::{Database, DatabaseConnection};
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 use super::{
-    ForgeReady, ForgeStore, SchemaCheckError, SchemaGap, SchemaOutdated, SchemaPreflight,
-    SchemaPreflightError, StoreNotReady, TableSpec, Verified, verify,
+    ForgeReady, ForgeStore, PacketTooSmall, SchemaCheckError, SchemaGap, SchemaOutdated,
+    SchemaPreflight, SchemaPreflightError, StoreNotReady, TableSpec, Verified, verify,
 };
 
 mod tokens {
@@ -121,6 +121,7 @@ async fn execute(db: &DatabaseConnection, sql: &str) {
 fn check_gaps(error: SchemaCheckError) -> SchemaOutdated {
     match error {
         SchemaCheckError::SchemaOutdated(outdated) => outdated,
+        SchemaCheckError::NotUtf8(not_utf8) => panic!("not UTF-8: {not_utf8}"),
         SchemaCheckError::Catalog(error) => panic!("catalog error: {error}"),
     }
 }
@@ -142,7 +143,11 @@ async fn gap_of(
         table,
         columns: columns.to_vec(),
     };
-    super::catalog::gaps(db, &[spec]).await.unwrap().pop()
+    super::catalog::inspect(db, &[spec])
+        .await
+        .unwrap()
+        .gaps
+        .pop()
 }
 
 fn columns(table: &'static str, columns: &[&'static str]) -> SchemaGap {
@@ -160,6 +165,53 @@ async fn ready_for(db: &DatabaseConnection, tables: Vec<TableSpec>) -> ForgeRead
     )
     .await
     .expect("the tables match")
+}
+
+struct Wide;
+
+impl ForgeStore for Wide {
+    const DOMAIN: ReverseDns = ReverseDns::new("com.example.wide");
+    const MIN_ALLOWED_PACKET: u64 = 2048;
+    type Config = ();
+
+    fn tables() -> Vec<TableSpec> {
+        Vec::new()
+    }
+
+    fn assemble(proof: Verified<Self>, (): ()) -> Self {
+        drop(proof.into_parts());
+        Self
+    }
+}
+
+/// A store's minimum is its own: the smallest allowed limit connects, one byte less is refused
+/// with the variable and both values, and a backend without the limit has nothing to check.
+#[tokio::test]
+async fn a_packet_limit_below_the_stores_minimum_is_refused() {
+    let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+    let mut ready = ready_for(&db, Vec::new()).await;
+    for accepted in [None, Some(2048)] {
+        ready.max_allowed_packet = accepted;
+        assert!(Wide::connect(&ready).is_ok(), "{accepted:?}");
+    }
+    ready.max_allowed_packet = Some(2047);
+    let Err(refused) = Wide::connect(&ready) else {
+        panic!("2047 bytes are too few")
+    };
+    assert_eq!(
+        refused.packet_too_small(),
+        Some(PacketTooSmall {
+            max_allowed_packet: 2047,
+            minimum: 2048,
+        })
+    );
+    let shown = refused.to_string();
+    assert!(
+        shown.ends_with(
+            "a MySQL max_allowed_packet of at least 2048 bytes, and the server has 2047"
+        ),
+        "{shown}"
+    );
 }
 
 #[test]
@@ -357,6 +409,7 @@ async fn columns_outside_the_verified_set_are_not_ready() {
             store: std::any::type_name::<Tokens>(),
             domain: ReverseDns::new("com.example.tokens"),
             unverified: vec![columns("t_tokens", &["holder"])],
+            packet_too_small: None,
         }
     );
 }

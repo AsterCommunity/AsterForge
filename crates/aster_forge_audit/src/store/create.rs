@@ -10,12 +10,11 @@ use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter, QuerySelect, Set};
 
 use super::digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
-use super::entity::{ActiveModel, Column, Entity, KeyColumn};
+use super::entity::{ActiveModel, Column, Entity, KeyColumn, TruncationColumn};
 use super::{
-    AUDIT_LOG_ACTION_MAX_BYTES, AUDIT_LOG_DETAILS_MAX_BYTES, AUDIT_LOG_ENTITY_NAME_MAX_BYTES,
-    AUDIT_LOG_ENTITY_TYPE_MAX_BYTES, AUDIT_LOG_IP_ADDRESS_MAX_BYTES,
-    AUDIT_LOG_USER_AGENT_MAX_BYTES, AuditLogCreateOutcome, AuditLogEntry, AuditLogField,
-    AuditLogFieldProblem, AuditLogStoreError, Result, database,
+    AUDIT_LOG_ACTION_MAX_CHARACTERS, AUDIT_LOG_ENTITY_TYPE_MAX_CHARACTERS, AuditLogCreateOutcome,
+    AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogStoreError, AuditLogTruncation,
+    Result, database,
 };
 
 /// Product-neutral request to insert one audit log row. It carries no time: the store dates the
@@ -40,7 +39,10 @@ pub struct AuditLogCreate {
     /// value per attempt. `<action>:<request id>` is a valid key only when the request records
     /// at most one entry per action, and it covers only retries inside that request (a client's
     /// retry is a new request with a new id). Keys starting with `legacy:` are taken by imported
-    /// legacy rows.
+    /// legacy rows, and `conflict:` by the writer's entries whose own key was taken.
+    ///
+    /// Never build a key from a value a client chooses, a request id header included: two
+    /// requests with one id would be one key for two entries.
     ///
     /// TODO(1.0): the reserved `legacy:<id>` key keeps imported legacy rows apart from new
     /// requests; remove when every product has squashed its migration history and no imported
@@ -65,7 +67,9 @@ pub struct AuditLogCreate {
 }
 
 impl AuditLogCreate {
-    /// Validates deterministic field constraints without allocating models or performing I/O.
+    /// Validates the fields the product controls (the user id, the action and the entity type)
+    /// without allocating models or performing I/O. The optional text is never refused: the store
+    /// fits it into its columns ([`AuditLogTruncation`]).
     ///
     /// # Errors
     /// [`AuditLogStoreError::InvalidEntry`] naming the first field, in declaration order, that
@@ -80,10 +84,9 @@ impl AuditLogCreate {
         validate_create(self).err()
     }
 
-    /// The request as every backend stores it, validated, dated `created_at`.
+    /// The request as every backend stores it, validated and fitted, dated `created_at`.
     pub(super) fn into_stored(self, created_at: DateTime<Utc>) -> Result<StoredAuditLog> {
-        self.validate()?;
-        Ok(StoredAuditLog::new(self, created_at))
+        AuditRecord::accepted(self, created_at).into_stored()
     }
 }
 
@@ -103,22 +106,41 @@ impl AuditLogCreate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditRecord {
     request: AuditLogCreate,
+    truncated: AuditLogTruncation,
     created_at: DateTime<Utc>,
 }
 
 impl AuditRecord {
-    /// A record accepted at `created_at`, a reading of the store's clock (stored form).
-    pub(crate) const fn accepted(request: AuditLogCreate, created_at: DateTime<Utc>) -> Self {
+    /// A record accepted at `created_at`, a reading of the store's clock (stored form), its free
+    /// text fitted into the columns.
+    pub(crate) fn accepted(request: AuditLogCreate, created_at: DateTime<Utc>) -> Self {
+        Self::recovered(request, created_at, AuditLogTruncation::default())
+    }
+
+    /// A record read back from a recovery file, `truncated` when it was accepted.
+    pub(crate) fn recovered(
+        mut request: AuditLogCreate,
+        created_at: DateTime<Utc>,
+        truncated: AuditLogTruncation,
+    ) -> Self {
+        let truncated = truncated.and(AuditLogTruncation::fit(&mut request));
         Self {
             request,
+            truncated,
             created_at,
         }
     }
 
-    /// The request the writer accepted.
+    /// The request the writer accepted, its free text as the row stores it.
     #[must_use]
     pub const fn request(&self) -> &AuditLogCreate {
         &self.request
+    }
+
+    /// The free-text fields that are not as the caller requested them.
+    #[must_use]
+    pub const fn truncated(&self) -> AuditLogTruncation {
+        self.truncated
     }
 
     /// When the writer accepted it, from the store's clock: the row's `created_at`.
@@ -128,7 +150,8 @@ impl AuditRecord {
     }
 
     pub(super) fn into_stored(self) -> Result<StoredAuditLog> {
-        self.request.into_stored(self.created_at)
+        self.request.validate()?;
+        Ok(StoredAuditLog::new(self))
     }
 }
 
@@ -137,12 +160,18 @@ impl AuditRecord {
 #[derive(Clone)]
 pub(super) struct StoredAuditLog {
     pub(super) request: AuditLogCreate,
+    pub(super) truncated: AuditLogTruncation,
     pub(super) created_at: DateTime<Utc>,
     pub(super) digest: [u8; REQUEST_DIGEST_BYTES],
 }
 
 impl StoredAuditLog {
-    fn new(request: AuditLogCreate, created_at: DateTime<Utc>) -> Self {
+    fn new(record: AuditRecord) -> Self {
+        let AuditRecord {
+            request,
+            truncated,
+            created_at,
+        } = record;
         let digest = request_digest(&RequestFields {
             user_id: request.user_id,
             action: &request.action,
@@ -155,6 +184,7 @@ impl StoredAuditLog {
         });
         Self {
             request,
+            truncated,
             created_at,
             digest,
         }
@@ -163,6 +193,7 @@ impl StoredAuditLog {
     pub(super) fn into_active_model(self) -> ActiveModel {
         let Self {
             request,
+            truncated,
             created_at,
             digest,
         } = self;
@@ -178,6 +209,7 @@ impl StoredAuditLog {
             details: Set(request.details),
             ip_address: Set(request.ip_address),
             user_agent: Set(request.user_agent),
+            truncated: Set(TruncationColumn::of(truncated)),
             created_at: Set(created_at),
         }
     }
@@ -186,6 +218,7 @@ impl StoredAuditLog {
     pub(super) fn into_entry(self, id: i64) -> AuditLogEntry {
         let Self {
             request,
+            truncated,
             created_at,
             ..
         } = self;
@@ -200,6 +233,7 @@ impl StoredAuditLog {
             details: request.details,
             ip_address: request.ip_address,
             user_agent: request.user_agent,
+            truncated,
             created_at,
         }
     }
@@ -286,64 +320,33 @@ fn validate_create(request: &AuditLogCreate) -> std::result::Result<(), Invalid>
     if request.user_id < 0 {
         return Err((AuditLogField::UserId, AuditLogFieldProblem::Negative));
     }
-    validate_non_empty(AuditLogField::Action, &request.action)?;
-    validate_text(
+    validate_name(
         AuditLogField::Action,
         &request.action,
-        AUDIT_LOG_ACTION_MAX_BYTES,
+        AUDIT_LOG_ACTION_MAX_CHARACTERS,
     )?;
-    validate_non_empty(AuditLogField::EntityType, &request.entity_type)?;
-    validate_text(
+    validate_name(
         AuditLogField::EntityType,
         &request.entity_type,
-        AUDIT_LOG_ENTITY_TYPE_MAX_BYTES,
-    )?;
-    if let Some(value) = &request.entity_name {
-        validate_text(
-            AuditLogField::EntityName,
-            value,
-            AUDIT_LOG_ENTITY_NAME_MAX_BYTES,
-        )?;
-    }
-    if let Some(value) = &request.details {
-        validate_text(AuditLogField::Details, value, AUDIT_LOG_DETAILS_MAX_BYTES)?;
-    }
-    if let Some(value) = &request.ip_address {
-        validate_text(
-            AuditLogField::IpAddress,
-            value,
-            AUDIT_LOG_IP_ADDRESS_MAX_BYTES,
-        )?;
-    }
-    if let Some(value) = &request.user_agent {
-        validate_text(
-            AuditLogField::UserAgent,
-            value,
-            AUDIT_LOG_USER_AGENT_MAX_BYTES,
-        )?;
-    }
-    Ok(())
+        AUDIT_LOG_ENTITY_TYPE_MAX_CHARACTERS,
+    )
 }
 
-fn validate_non_empty(field: AuditLogField, value: &str) -> std::result::Result<(), Invalid> {
-    if value.trim().is_empty() {
-        return Err((field, AuditLogFieldProblem::Empty));
-    }
-    Ok(())
-}
-
-/// Every stored string: no NUL (the same rule on every backend, since `PostgreSQL` refuses it in
-/// text), and at most `max_bytes`.
-fn validate_text(
+/// A name the product chose: not blank, no NUL (the same rule on every backend, since
+/// `PostgreSQL` refuses it in text), and within its column's limit.
+fn validate_name(
     field: AuditLogField,
     value: &str,
-    max_bytes: usize,
+    max_characters: usize,
 ) -> std::result::Result<(), Invalid> {
-    if value.contains('\0') {
-        return Err((field, AuditLogFieldProblem::ContainsNul));
-    }
-    if value.len() > max_bytes {
-        return Err((field, AuditLogFieldProblem::TooLong { max_bytes }));
-    }
-    Ok(())
+    let problem = if value.trim().is_empty() {
+        AuditLogFieldProblem::Empty
+    } else if value.contains('\0') {
+        AuditLogFieldProblem::ContainsNul
+    } else if value.chars().nth(max_characters).is_some() {
+        AuditLogFieldProblem::TooLong { max_characters }
+    } else {
+        return Ok(());
+    };
+    Err((field, problem))
 }

@@ -61,8 +61,8 @@ pub use metrics::{
     SharedDbMetricsRecorder,
 };
 pub use schema::{
-    ForgeReady, ForgeStore, SchemaCheckError, SchemaGap, SchemaOutdated, SchemaPreflight,
-    SchemaPreflightError, StoreNotReady, TableSpec, Verified,
+    ForgeReady, ForgeStore, NotUtf8, PacketTooSmall, SchemaCheckError, SchemaGap, SchemaOutdated,
+    SchemaPreflight, SchemaPreflightError, StoreNotReady, TableSpec, Utf8Gap, Verified,
 };
 pub use sql::ExecuteSql;
 
@@ -94,6 +94,12 @@ pub enum DatabaseErrorKind {
     /// apply it twice. A caller whose writes are idempotent (an idempotency key, an upsert by key)
     /// opts in to retrying it; a lost `COMMIT` is [`DbError::CommitOutcomeUnknown`] with this kind.
     ConnectionLost,
+    /// The server refuses writes: it is read-only, for example a primary that a failover demoted
+    /// (`PostgreSQL` `25006` `read_only_sql_transaction`; `MySQL` `1290` with `read_only` or
+    /// `super_read_only`, `1836` `ER_READ_ONLY_MODE`; the `SQLite` `SQLITE_READONLY` family).
+    /// Nothing was written; whether a retry helps depends on the deployment, so
+    /// [`DbError::is_retryable`] does not retry it.
+    ReadOnly,
 }
 
 impl DatabaseErrorKind {
@@ -107,6 +113,7 @@ impl DatabaseErrorKind {
             Self::UniqueConstraint => "unique_constraint",
             Self::ForeignKeyConstraint => "foreign_key_constraint",
             Self::ConnectionLost => "connection_lost",
+            Self::ReadOnly => "read_only",
         }
     }
 
@@ -266,6 +273,9 @@ fn database_error_kind_from_signals(
             // ER_SERVER_SHUTDOWN and ER_CLIENT_INTERACTION_TIMEOUT: the server ends the session
             // (`tests/connection_lost.rs` triggers both).
             1053 | 4031 => return Some(DatabaseErrorKind::ConnectionLost),
+            // ER_OPTION_PREVENTS_STATEMENT names the option only in its text, but `read_only` and
+            // `super_read_only` are the ones that refuse writes; ER_READ_ONLY_MODE.
+            1290 | 1836 => return Some(DatabaseErrorKind::ReadOnly),
             _ => {}
         }
     }
@@ -277,6 +287,7 @@ fn database_error_kind_from_signals(
             // admin_shutdown (`pg_terminate_backend`, a shutdown), crash_shutdown,
             // cannot_connect_now: class 57, the server ended the session.
             "57P01" | "57P02" | "57P03" => return Some(DatabaseErrorKind::ConnectionLost),
+            "25006" => return Some(DatabaseErrorKind::ReadOnly),
             _ => {}
         }
     }
@@ -285,6 +296,8 @@ fn database_error_kind_from_signals(
     // family), so match on the masked value to cover the extended variants.
     match sqlite_code.map(|code| code & 0xFF) {
         Some(5 | 6) => Some(DatabaseErrorKind::LockTimeout),
+        // SQLITE_READONLY: the database or its file is read-only.
+        Some(8) => Some(DatabaseErrorKind::ReadOnly),
         _ => None,
     }
 }
@@ -453,6 +466,7 @@ impl std::fmt::Display for DatabaseErrorKind {
             Self::UniqueConstraint => "unique constraint",
             Self::ForeignKeyConstraint => "foreign key constraint",
             Self::ConnectionLost => "connection lost",
+            Self::ReadOnly => "read only",
         })
     }
 }

@@ -347,10 +347,6 @@ cutover: stop old instances before the new one migrates. (#139)
   `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
   failure is known, with this kind. Products whose `match` on
   `DatabaseErrorKind` is exhaustive add the arm.
-- **The audit writer retries a lost connection (#288)** — `AuditWriter` classifies a
-  `ConnectionLost` batch failure as `WriteFailureClass::Retryable`: every entry carries its
-  idempotency key, so the replay stores what the lost statement did not and finds what it did. A
-  lost `COMMIT` stays `UnknownCommit`.
 - **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
   `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
   `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
@@ -1812,6 +1808,53 @@ cutover: stop old instances before the new one migrates. (#139)
   - `ForgeReady` takes the `Clock` the same way (#445, the entry above). The OTLP exporter's
     last-success timestamp keeps reading `SystemClock` directly (exemption 4 of #404, an operator
     diagnostic).
+
+- **Breaking: the buffered writer and the audit writer ride out every write failure (#457)** — one
+  failed batch used to block `ManagedBatchWriter` (and `AuditWriter` over it) until the product
+  called `retry_failed()`, which neither product did, so a short database failure ended audit
+  persistence until the next restart. Now a failed write holds its records in memory and is
+  repeated (250 ms, doubling to at most 5 s, with jitter) until it succeeds.
+  - **Deployment: one more database connection per process.** On `PostgreSQL` and `MySQL`
+    `AuditWriter` uses a connection of its own in addition to `pool_size`, opened by the first
+    write. Count it in the server's connection limit. A write the server leaves unanswered keeps
+    that connection, and the next one waits for it; after five minutes the writer reconnects.
+  - **Shutdown:** a drain repeats a failed write every 250 ms until its deadline, so a stop during
+    a database outage takes the whole drain timeout.
+  - **Schema:** `m20261204_000001_audit_logs` gains the nullable column `truncated`. The entry was
+    never released; recreate a development database that already ran it.
+  - `AuditWriter::new(store, &db_handles)` and `with_config(store, &db_handles, ..)` take the
+    product's `DbHandles`. `retry_failed()` is removed; delete the call.
+  - `AuditWriter::snapshot()` returns `AuditWriterSnapshot`: read `.writer.persisted` instead of
+    `.persisted`. It adds `refused_invalid`, `refused_clock`, `truncated` and `key_conflicts`.
+    `BufferedWriterSnapshot` adds `oldest_pending_age` (the value to alert on), `retries`,
+    `refused`, the retries, hold times and possibly committed records of each lane.
+  - `WriteFailureClass` is `NotCommitted` or `UnknownCommit`; `Retryable` and `Permanent` are gone.
+    `WriteFailure` adds `reason` and `native_code`, `WriteFailureCause` adds `TimedOut`, and
+    `RecordError::Invalid`, which nothing returned, is removed.
+  - `ManagedBatchWriter::new` takes a `SinkReplay`. `Idempotent` repeats an unknown commit too, and
+    gives an attempt up after a minute; `NotIdempotent` never repeats one and blocks that lane.
+  - Client-controlled text no longer refuses a record, in the writer and in the atomic creates:
+    entity name, IP and user agent are cut to 255, 128 and 512 characters, `details` over 65,535
+    bytes become `{"truncated":true,"original_bytes":n}`, and a NUL becomes U+FFFD.
+    `AuditLogEntry::truncated` (and `AuditLogColumn::Truncated` in CSV exports) names the changed
+    fields. `AuditLogField` keeps `UserId`, `Action` and `EntityType`, and `TooLong` counts
+    `max_characters`. Code that reads `details` must accept the marker object.
+  - A key that belongs to a different entry no longer fails the writer or `create_many`: the entry
+    is stored under a key derived from its key and content, and counted
+    (`AuditLogBatchOutcome::key_conflicts`). Never build keys from values a client chooses.
+  - `flush(deadline)` waits for a retry while its deadline allows and then returns `Deadline`; it
+    returns `Write` only for a failure that is not retried.
+- **Startup refuses a database that cannot store Forge's rows (breaking, #457)** — the schema check
+  returns `SchemaCheckError::NotUtf8` for a `MySQL` column or session (a `charset` in the URL) that
+  is not `utf8mb4`, or a `PostgreSQL` database that is not `UTF8`, naming it, in the same one
+  query. For a column the error prints the statement that converts it; don't convert the whole
+  table, which would make its byte-exact keys case-insensitive. `AuditLogStore::connect` refuses a
+  `MySQL` `max_allowed_packet` below about 72 KB (`ForgeStore::MIN_ALLOWED_PACKET`,
+  `StoreNotReady::packet_too_small`). An exhaustive `match` on `SchemaCheckError` adds the arm.
+- **`DatabaseErrorKind::ReadOnly` and `DbHandles::open_dedicated` (#457)** — a server that refuses
+  writes (`25006`, `1290`, `1836`, `SQLITE_READONLY`) has a kind of its own. `DbError::is_retryable`
+  does not retry it (the audit writer holds its batch, as for any failure); an exhaustive `match` adds the arm. `open_dedicated` opens one more connection the way the writer
+  was opened, for work that may get stuck in the middle of a statement.
 
 - **`check_fence_in` returns its lock witness (breaking, #441)** —
   `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in(txn, &fence)` returns

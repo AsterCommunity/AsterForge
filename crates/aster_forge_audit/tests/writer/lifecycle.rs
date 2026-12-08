@@ -5,7 +5,10 @@ use super::*;
 #[tokio::test]
 async fn explicit_producer_dependencies_order_the_shutdown_record() {
     let db = sqlite().await;
-    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let writer = Arc::new(AuditWriter::new(
+        store(&db).await,
+        &DbHandles::single(db.clone()),
+    ));
     let mut registry = RuntimeComponentRegistry::new();
     audit_component_with_writer(
         (),
@@ -36,7 +39,7 @@ async fn explicit_producer_dependencies_order_the_shutdown_record() {
     );
     assert!(!registry.startup().await.aborted());
     assert!(!registry.shutdown().await.has_failures());
-    assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
+    assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
     assert_eq!(count(&db).await, 1);
     db.close().await.unwrap();
 }
@@ -44,7 +47,10 @@ async fn explicit_producer_dependencies_order_the_shutdown_record() {
 #[tokio::test]
 async fn unrepresentable_component_deadline_reports_failure_after_joining() {
     let db = sqlite().await;
-    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let writer = Arc::new(AuditWriter::new(
+        store(&db).await,
+        &DbHandles::single(db.clone()),
+    ));
     let mut registry = RuntimeComponentRegistry::new();
     audit_component_with_writer(
         (),
@@ -58,7 +64,7 @@ async fn unrepresentable_component_deadline_reports_failure_after_joining() {
     assert!(!registry.startup().await.aborted());
     let report = registry.shutdown().await;
     assert!(report.has_failures());
-    assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
+    assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
     assert!(report.phases.iter().any(|phase| {
         phase
             .status
@@ -74,7 +80,10 @@ async fn unrepresentable_component_deadline_reports_failure_after_joining() {
 #[tokio::test]
 async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
     let db = sqlite().await;
-    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let writer = Arc::new(AuditWriter::new(
+        store(&db).await,
+        &DbHandles::single(db.clone()),
+    ));
     let fault_db = db.clone();
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let close_writer = writer.clone();
@@ -114,7 +123,10 @@ async fn runtime_run_propagates_failed_audit_drain_after_database_close() {
                         let (db, writer, closed) =
                             (db.clone(), close_writer.clone(), close_flag.clone());
                         async move {
-                            assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
+                            assert_eq!(
+                                writer.snapshot().writer.state,
+                                BufferedWriterState::Stopped
+                            );
                             db.close().await?;
                             closed.store(true, std::sync::atomic::Ordering::SeqCst);
                             Ok(())

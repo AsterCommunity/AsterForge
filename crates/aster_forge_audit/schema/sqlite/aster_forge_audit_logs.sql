@@ -22,6 +22,7 @@ table def "id" "integer" NOT NULL PRIMARY KEY AUTOINCREMENT
 table def "idempotency_key" "varchar" ( 191 ) NOT NULL
 table def "ip_address" "varchar" ( 128 )
 table def "request_digest" "blob" ( 32 ) NOT NULL
+table def "truncated" "varchar" ( 255 )
 table def "user_agent" "varchar" ( 512 )
 table def "user_id" "integer" NOT NULL DEFAULT 0
 table options 

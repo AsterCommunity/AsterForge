@@ -39,6 +39,7 @@ fn only_deadlock_and_serialization_failures_prove_a_rollback() {
         DatabaseErrorKind::ForeignKeyConstraint,
         // The connection broke after COMMIT was sent: the server may have committed.
         DatabaseErrorKind::ConnectionLost,
+        DatabaseErrorKind::ReadOnly,
     ] {
         assert!(!commit_outcome_known_rolled_back(Some(kind)), "{kind:?}");
     }
