@@ -369,7 +369,7 @@ impl std::fmt::Debug for MigratedContent {
     }
 }
 
-/// Why [`migrate_config`] or [`migrate_config_content`] refused. Never contains values or file
+/// Why [`migrate_config`] or [`migrate_config_read_only`] refused. Never contains values or file
 /// content.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigMigrationError {
