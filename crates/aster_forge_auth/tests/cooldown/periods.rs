@@ -6,9 +6,16 @@ use super::*;
 /// set the store refuses to connect, naming its table and the domain, and nothing is created.
 pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
-        .await
-        .expect("no domain");
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("no domain");
     let error = CooldownStore::connect_with(&ready, key()).expect_err("not extended");
     assert_eq!(error.domain(), &DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);

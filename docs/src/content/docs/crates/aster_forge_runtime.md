@@ -132,7 +132,7 @@ let ready = run_product_migrations::<Migrator>(
 let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;
 ```
 
-不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<RuntimeLeaseDbStore>().run().await?`。缺表或缺列在这里失败，错误按名称指出缺失的表或列，并提示先跑 Forge migrations；store 方法里不再有 schema 检查，也没有 `new`、`db()`、`verify_schema()`。store 在启动时建一次，clone 后复用（clone 共享连接池）。
+不跑 migration 的运行时用 `SchemaPreflight::new(&db, clock.clone()).require::<RuntimeLeaseDbStore>().run().await?`。缺表或缺列在这里失败，错误按名称指出缺失的表或列，并提示先跑 Forge migrations；store 方法里不再有 schema 检查，也没有 `new`、`db()`、`verify_schema()`。store 在启动时建一次，clone 后复用（clone 共享连接池）。
 
 acquire 语义：
 
@@ -190,7 +190,7 @@ with_transaction(&writer_db, async |txn| {
 - 过期边界与 acquire 的接管边界相同：`expires_at == now` 已经没有持有者，另一个 owner 在同一个 `now` 可以接管。所以 `current_holder` 返回 `Some` 当且仅当另一个 owner 在 `now` 的 acquire 会 standby；`now` 先截断到微秒再比较，与 store 的其他时间一致。
 - 自然过期但尚未被接管的 lease 返回 `None`，尽管原 owner 的 fence 在接管之前仍能通过 `check_fence_in`：前者回答“现在谁持有”，后者回答“这次写入是否仍然安全”。
 - 已释放的 lease（`expires_at` 为 Unix epoch）对 epoch 之后的任何 `now` 都返回 `None`，调用方时钟落后也一样。
-- 这是 store 连接池上的普通读，不加锁、不等待持有 lease row 的受保护事务，也不是 fence：结果返回时可能已经过时（接管或释放随时可能发生）。它用于发现（例如把请求路由到持有者所在的实例），不用来保护写入；写入用自己的 fence 调 `check_fence_in`。`now` 来自 store 的时钟（`ForgeReady` 带的，测试用 `with_clock` 注入），与 acquire、renew、release 读的是同一个。
+- 这是 store 连接池上的普通读，不加锁、不等待持有 lease row 的受保护事务，也不是 fence：结果返回时可能已经过时（接管或释放随时可能发生）。它用于发现（例如把请求路由到持有者所在的实例），不用来保护写入；写入用自己的 fence 调 `check_fence_in`。`now` 来自 store 的时钟（生成 `ForgeReady` 时传入的那个，测试传 `ManualClock`），与 acquire、renew、release 读的是同一个。
 
 ## 数据库组件
 

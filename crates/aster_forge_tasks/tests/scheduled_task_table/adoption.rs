@@ -66,17 +66,24 @@ impl MigratorTrait for Adopted {
 
 async fn adopt(
     db: &DatabaseConnection,
+    clock: aster_forge_db::clock::Clock,
 ) -> Result<aster_forge_db::ForgeReady, ForgeMigrationsError> {
-    run_product_migrations::<Adopted>(db, ForgeMigrations::new().extend(migrations()), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
-        .await
+    run_product_migrations::<Adopted>(
+        db,
+        ForgeMigrations::new().extend(migrations()),
+        &lock(),
+        clock,
+    )
+    .await
 }
 
 /// A fresh install: the legacy migration creates an empty table, the import drops it.
 pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = adopt(&db).await.expect("fresh install");
+    let (clock, process) = Tasks::clock();
+    let ready = adopt(&db, process).await.expect("fresh install");
     assert!(!has_table(&db, "scheduled_tasks").await);
-    Tasks::connect(&ready)
+    Tasks::connect(&ready, clock)
         .at(at(0, 0))
         .ensure_scheduled_task(entry())
         .await
@@ -149,7 +156,8 @@ pub(super) async fn adoption_keeps_the_next_run(backend: Backend) {
         next_run,
     )
     .await;
-    let store = Tasks::connect(&adopt(&db).await.expect("adopt"));
+    let (clock, process) = Tasks::clock();
+    let store = Tasks::connect(&adopt(&db, process).await.expect("adopt"), clock);
     assert!(!has_table(&db, "scheduled_tasks").await);
     assert_eq!(count_rows(&db, TABLE).await, 1);
     assert_eq!(
@@ -179,9 +187,16 @@ pub(super) async fn adoption_keeps_the_next_run(backend: Backend) {
 /// The legacy table with its rows, the Forge table empty: the product's history holds only the
 /// legacy migration.
 async fn legacy_only(db: &DatabaseConnection, rows: &[(&str, &str, &str)]) {
-    run_product_migrations::<PreAdoption>(db, ForgeMigrations::new().extend(migrations()), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
-        .await
-        .expect("forge table and legacy schema");
+    run_product_migrations::<PreAdoption>(
+        db,
+        ForgeMigrations::new().extend(migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("forge table and legacy schema");
     // A test resetting the legacy table between cases recreates it with the shipped migration.
     if !has_table(db, "scheduled_tasks").await {
         LegacyScheduledTasks

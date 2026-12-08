@@ -56,7 +56,8 @@ async fn ready(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> ForgeRead
         ForgeMigrations::new()
             .extend(aster_forge_auth::verification::migrations())
             .extend(aster_forge_auth::mfa::migrations()),
-        &lock(), aster_forge_db::clock::Clock::new(clock),
+        &lock(),
+        aster_forge_db::clock::Clock::new(clock),
     )
     .await
     .expect("migrate")

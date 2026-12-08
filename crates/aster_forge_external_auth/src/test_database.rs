@@ -116,7 +116,8 @@ pub(crate) async fn migrate(
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(crate::migrations()),
-        &lock(), aster_forge_db::clock::Clock::new(clock),
+        &lock(),
+        aster_forge_db::clock::Clock::new(clock),
     )
     .await
 }

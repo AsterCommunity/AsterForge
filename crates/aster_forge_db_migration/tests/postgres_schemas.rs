@@ -87,9 +87,16 @@ impl MigratorTrait for NoProduct {
 }
 
 async fn migrate(db: &DatabaseConnection) {
-    run_product_migrations::<NoProduct>(db, forge(), &MigrationLockOptions::new("pg-schema-test"), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
-        .await
-        .expect("Forge migrations");
+    run_product_migrations::<NoProduct>(
+        db,
+        forge(),
+        &MigrationLockOptions::new("pg-schema-test"),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("Forge migrations");
 }
 
 /// Runs `sql`, which may hold several statements, outside the prepared-statement protocol.

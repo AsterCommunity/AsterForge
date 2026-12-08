@@ -4,12 +4,14 @@ use super::*;
 
 /// A store over `db`, verified by the preflight a runtime-only consumer runs.
 async fn preflight_store(db: &DatabaseConnection) -> Tasks {
+    let (clock, process) = Tasks::clock();
     Tasks::connect(
-        &SchemaPreflight::new(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
+        &SchemaPreflight::new(db, process)
             .require::<ScheduledTaskDbStore>()
             .run()
             .await
             .expect("preflight"),
+        clock,
     )
 }
 
@@ -61,7 +63,14 @@ pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
     use aster_forge_db::DbQueryKind;
 
     let (database, db) = backend.open().await;
-    migrate_tasks(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
+    migrate_tasks(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate");
     let log = std::sync::Arc::new(QueryLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
     let store = preflight_store(handles.writer()).await;
@@ -143,7 +152,14 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_ensure(backend: B
     use aster_forge_db::{DatabaseErrorKind, DbError};
 
     let (database, db) = backend.open().await;
-    migrate_tasks(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
+    migrate_tasks(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate");
     // The store gets one connection whose lock waits end quickly, the locker another.
     let store_db = second_connection(&database).await;
     aster_forge_db::lock_wait::short_lock_waits(&store_db)

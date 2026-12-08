@@ -135,10 +135,18 @@ sea-orm-migration = { version = "2.0.4", default-features = false, features = ["
 `run_product_migrations` takes a cross-process lock, runs the pending Forge entries of the domains you extend, then your own `Migrator`, and verifies every Forge table and column. It returns `ForgeReady` only when that check passes, and stores are built from it without a database query:
 
 ```rust
+use std::sync::Arc;
+
 use aster_forge_audit::AuditLogStore;
+use aster_forge_db::clock::Clock;
 use aster_forge_db::{Database, ForgeStore};
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_utils::time::{SystemClock, TimeSource};
 
+// The process's one time source and its one clock, built once at startup: the stores read the
+// clock the `ForgeReady` carries, and the product keeps a clone for its own reads.
+let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
+let clock = Clock::new(time_source.clone());
 let db = Database::connect(&config.database).open().await?;
 
 let forge = ForgeMigrations::new()
@@ -149,6 +157,7 @@ let ready = run_product_migrations::<Migrator>(
     db.writer(),
     forge,
     &MigrationLockOptions::new("my_product:database_migrations"),
+    clock.clone(),
 )
 .await?;
 

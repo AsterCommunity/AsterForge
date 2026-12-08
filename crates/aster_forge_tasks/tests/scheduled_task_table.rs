@@ -50,7 +50,7 @@ const LEGACY_NAMESPACE: &str = "aster_forge";
 const RENAMES: &[NamespaceRename] = &[NamespaceRename::new(LEGACY_NAMESPACE, NAMESPACE)];
 const CLAIM_TTL: Duration = Duration::from_secs(30);
 
-/// A store and the clock set on the `ForgeReady` it was connected from. Every call reads the
+/// A store and the clock its `ForgeReady` was made with ([`Tasks::clock`]). Every call reads the
 /// clock, so a test sets it to the time the call happens at ([`Tasks::at`]); clones share the
 /// store's pool and the clock.
 #[derive(Clone)]
@@ -60,16 +60,18 @@ struct Tasks {
 }
 
 impl Tasks {
-    fn connect(ready: &ForgeReady) -> Self {
+    /// A fresh test clock, and the process [`Clock`](aster_forge_db::clock::Clock) over it to
+    /// make the `ForgeReady` with; [`Self::connect`] takes the test clock back.
+    fn clock() -> (ManualClock, aster_forge_db::clock::Clock) {
         let clock = ManualClock::new(at(0, 0));
-        let ready =
-            ready
-                .clone()
-                .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-                    clock.clone(),
-                )));
+        let process = aster_forge_db::clock::Clock::new(std::sync::Arc::new(clock.clone()));
+        (clock, process)
+    }
+
+    /// The store from `ready`, which was made with [`Self::clock`]'s `clock`.
+    fn connect(ready: &ForgeReady, clock: ManualClock) -> Self {
         Self {
-            store: ScheduledTaskDbStore::connect(&ready).expect("store"),
+            store: ScheduledTaskDbStore::connect(ready).expect("store"),
             clock,
         }
     }
@@ -152,7 +154,8 @@ async fn column(db: &DatabaseConnection, task_id: &str, name: &str) -> Option<St
 }
 
 async fn store_on(db: &DatabaseConnection) -> Tasks {
-    Tasks::connect(&migrate_tasks(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate"))
+    let (clock, process) = Tasks::clock();
+    Tasks::connect(&migrate_tasks(db, process).await.expect("migrate"), clock)
 }
 
 // --- Startup contract -------------------------------------------------------------------------

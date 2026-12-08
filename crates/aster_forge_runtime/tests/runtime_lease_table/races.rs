@@ -11,12 +11,13 @@ const COORDINATION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A store over the already migrated `db`: the preflight a runtime-only consumer runs.
 pub(super) async fn races_store(db: &DatabaseConnection) -> Leases {
-    let ready = SchemaPreflight::new(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
+    let (clock, process) = Leases::clock();
+    let ready = SchemaPreflight::new(db, process)
         .require::<RuntimeLeaseDbStore>()
         .run()
         .await
         .expect("preflight");
-    Leases::connect(&ready)
+    Leases::connect(&ready, clock)
 }
 
 pub(super) async fn reset(db: &DatabaseConnection) {
@@ -448,11 +449,16 @@ pub(super) async fn assert_schema_check_follows_search_path(db: &DatabaseConnect
         .await
         .expect("app schema");
     let preflight = |db: DatabaseConnection| async move {
-        let result = SchemaPreflight::new(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
-            .require::<RuntimeLeaseDbStore>()
-            .run()
-            .await
-            .map(|_| ());
+        let result = SchemaPreflight::new(
+            &db,
+            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                aster_forge_utils::time::SystemClock,
+            )),
+        )
+        .require::<RuntimeLeaseDbStore>()
+        .run()
+        .await
+        .map(|_| ());
         db.close().await.expect("close");
         result
     };

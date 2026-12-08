@@ -77,8 +77,15 @@ impl MigratorTrait for Adopted {
 async fn adopt(
     db: &DatabaseConnection,
 ) -> Result<aster_forge_db::ForgeReady, ForgeMigrationsError> {
-    run_product_migrations::<Adopted>(db, ForgeMigrations::new().extend(migrations()), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
-        .await
+    run_product_migrations::<Adopted>(
+        db,
+        ForgeMigrations::new().extend(migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
 }
 
 /// A fresh install: the legacy migration creates an empty table, the import drops it, and the
@@ -241,7 +248,10 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
         &run_product_migrations::<PreAdoption>(
             &db,
             ForgeMigrations::new().extend(migrations()),
-            &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+            &lock(),
+            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                aster_forge_utils::time::SystemClock,
+            )),
         )
         .await
         .expect("pre-adoption"),
