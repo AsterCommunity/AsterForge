@@ -148,6 +148,47 @@ let report = ensure_generated_secrets(
 - Unix 上写入的文件和锁文件权限恰好为 `0600`，通过句柄显式设置，不受进程 umask 影响（原来是 `0644` 的文件写入后也变为 `0600`；过严的 umask 也不会让下次启动读不了文件）；Windows 上继承目录 ACL，应限制目录。
 - 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
 - 写入方 rename 成功后目录 fsync 失败时返回 `DirectorySync`（指明目录）：文件已替换，但新生成的 key 能否在崩溃后保留未知，因此不能使用，启动应失败（fail-fast）。重启时 key 已在文件中，按读取路径再次 fsync 目录。
+- 错误类型是 `aster_forge_config::config_file::ConfigFileError`：上面的写入规则属于 `config_file` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
+
+- `config-migrations`：启动时把运维的 `config.toml` 迁移到改名、改形或删除后的 key，而不是拒绝启动、让每个实例手工改文件（#415）。产品按顺序声明迁移，在加载和校验配置之前、`ensure_generated_secrets` 之前调用 `migrate_config`（这样改名的密钥是被搬走，而不是重新生成）：
+
+```toml
+aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", features = ["config-migrations", "generated-secrets"] }
+```
+
+```rust
+use aster_forge_config::config_migrations::{
+    ConfigMigration, ConfigMigrations, LEGACY_LOGGING_OUTPUTS, migrate_config,
+};
+
+// TODO(1.0): config.toml keys of releases before the Forge adoption; remove when every supported
+// upgrade starts from a release that writes the new keys (#399).
+const MIGRATIONS: &[ConfigMigration<'static>] = &[
+    ConfigMigration::Rename { from: &["auth", "mfa_secret_key"], to: &["auth", "master_key"] },
+    LEGACY_LOGGING_OUTPUTS,
+    ConfigMigration::Remove {
+        key: &["config_sync", "topic"],
+        reason: "the reload channel is derived from the namespace",
+    },
+];
+
+let report = migrate_config(
+    &config_path,
+    &ConfigMigrations { env_prefix: "ASTER", migrations: MIGRATIONS },
+    |name| std::env::var_os(name).is_some(),
+    &aster_forge_utils::time::SystemClock,
+)?;
+```
+
+语义：
+
+- 三种原语：`Rename`（连同上方注释把值搬到新 key，必要时创建新表；新旧 key 同时存在时拒绝启动，`Conflict`）、`Remove`（删除并在日志里记录原因）、`Transform`（`SectionTransform`：表里出现任一旧 key 时，把这张表交给产品函数改写；函数必须移除它声明的所有旧 key，不能承接的值用 `TransformRefusal` 指明 key 拒绝，`Refused`）。
+- 按声明顺序执行，每条作用于前面各条的结果；只在匹配时生效，已是新形状的文件只读不写，所以每次启动都可以调用。没有可迁移的内容时不取锁、不建锁文件、不备份，只读挂载照常启动。
+- 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `config_file` 的写入路径原子替换配置文件，并逐条记录 `info` 日志（只含 key 路径和原因，从不含值）。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
+- 不能写文件的加载（例如只读的 CLI 检查）用 `migrate_config_content(path, content, plan, env_is_set)`：在内存里按同样规则迁移内容并返回，不备份、不写文件、不取锁。
+- 环境变量从不改写：旧 key 的环境变量（`<env_prefix>__<表>__<KEY>`，大写）已设置时拒绝启动（`Environment`），错误里给出新变量名、替代配置或删除原因。产品自己按大小写不敏感读环境变量时，在 `env_is_set` 里同样处理。
+- `LEGACY_LOGGING_OUTPUTS` 是 Forge 声明的迁移：把 AsterDrive / AsterYggdrasil 接入 `aster_forge_logging` 之前的 `[logging]` 键 `format`、`file`、`enable_rotation`、`max_backups` 换成一个 `[[logging.outputs]]`（空 `file` 为 console 输出，非空为 file 输出；`enable_rotation` 对应 `rotation = "daily"` / `"never"`，`max_backups` 对应轮转时的 `retention`）。同时出现 `outputs`、类型不对、`format` 不是 `text`/`json`、`max_backups = 0` 时拒绝，要求手工修改。
+- 迁移机制本身是常规功能；每条具体声明（产品的，以及 Forge 自己的 `LEGACY_LOGGING_OUTPUTS`）都是兼容旧配置的路径，标注 `TODO(1.0): ...; remove when ... (#399)`。
 - 内联表（`auth = { ... }`）与标准表一样读取和追加；缺失的表按标准表创建。
 - 日志只记录 key 名，不记录值；错误不含值和文件内容。
 - 阻塞等待锁，只在启动阶段调用。
