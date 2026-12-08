@@ -110,5 +110,8 @@ fn many_long_prefixes_in_scope_cost_their_length_once() {
         );
     }
     // Each lookup of `a` compares at most one byte for each of the 128 prefixes in scope.
-    assert_linear(&format!("<r{declarations}>{}</r>", elements(50, 200)), 128);
+    assert_linear(
+        &format!("<a:r{declarations}>{}</a:r>", elements(50, 200)),
+        128,
+    );
 }

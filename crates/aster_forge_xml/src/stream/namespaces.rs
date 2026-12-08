@@ -125,7 +125,7 @@ impl StreamNamespaces {
         let namespace = self
             .table
             .element_namespace(start.name().into_inner())
-            .ok_or_else(unbound_prefix)?;
+            .map_err(|_| unbound_prefix())?;
         let mut expanded_names = Vec::new();
         for (index, attribute) in start.attributes().enumerate() {
             let attribute =

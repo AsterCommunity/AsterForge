@@ -504,8 +504,8 @@ impl<W: Write> XmlStreamWriter<W> {
 
     fn validate_element_namespace(&self, qualified_name: &str) -> Result<(), XmlError> {
         match self.bindings.element_namespace(qualified_name) {
-            Some(_) => Ok(()),
-            None => Err(XmlDataProblem::UnboundElementPrefix.into()),
+            Ok(_) => Ok(()),
+            Err(_) => Err(XmlDataProblem::UnboundElementPrefix.into()),
         }
     }
 

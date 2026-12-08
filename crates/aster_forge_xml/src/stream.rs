@@ -189,7 +189,7 @@ impl<'a> StreamAttribute<'a> {
         let namespace = self
             .namespaces
             .attribute_namespace(qualified)
-            .ok_or_else(unbound_prefix)?;
+            .map_err(|_| unbound_prefix())?;
         Ok(StreamName {
             qualified,
             local,
@@ -456,7 +456,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                     .namespaces
                     .table()
                     .element_namespace(end.name().into_inner())
-                    .ok_or_else(unbound_prefix)?;
+                    .map_err(|_| unbound_prefix())?;
                 self.state.depth -= 1;
                 if self.state.depth == 0 {
                     self.state.root_complete = true;
@@ -472,11 +472,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                 }
                 check_character_data(&text)?;
                 let value = text.xml10_content();
-                count_text(&mut self.state, &value)?;
-                Ok(XmlStreamEvent::Text(StreamText {
-                    value,
-                    namespaces: self.namespaces.table(),
-                }))
+                text_event(&mut self.state, value, self.namespaces.table())
             }
             Event::CData(_) | Event::GeneralRef(_) if self.state.depth == 0 => {
                 Err(content_outside_root())
@@ -499,11 +495,7 @@ impl<R: BufRead> XmlStreamReader<R> {
             )),
             Event::GeneralRef(reference) => {
                 let value = decode_reference(&reference)?;
-                count_text(&mut self.state, &value)?;
-                Ok(XmlStreamEvent::Text(StreamText {
-                    value,
-                    namespaces: self.namespaces.table(),
-                }))
+                text_event(&mut self.state, value, self.namespaces.table())
             }
             Event::Decl(_) => {
                 check_declaration_is_first(self.state.events == 1)?;
@@ -648,7 +640,7 @@ impl<R: BufRead> XmlStreamReader<R> {
 
 /// Resolves names for a [`FragmentBuilder`].
 fn outer<'n>(namespaces: &'n NamespaceTable) -> impl Fn(&str) -> Option<&'n str> {
-    move |name: &str| namespaces.element_namespace(name).flatten()
+    move |name: &str| namespaces.element_namespace(name).ok().flatten()
 }
 
 fn check_stream_position<R: BufRead>(
@@ -714,6 +706,15 @@ fn begin_element<'a>(
         namespaces: namespaces.table(),
         cached_attribute_values,
     })
+}
+
+fn text_event<'a>(
+    state: &mut StreamState,
+    value: Cow<'a, str>,
+    namespaces: &'a NamespaceTable,
+) -> Result<XmlStreamEvent<'a>, XmlError> {
+    count_text(state, &value)?;
+    Ok(XmlStreamEvent::Text(StreamText { value, namespaces }))
 }
 
 fn count_text(state: &mut StreamState, value: &str) -> Result<(), XmlError> {

@@ -46,6 +46,10 @@ pub(crate) fn has_duplicate_name(names: &mut [(NamespaceId, &str)]) -> bool {
     names.windows(2).any(|pair| pair[0] == pair[1])
 }
 
+/// A name has a prefix that no declaration in scope binds. Each user reports it as its own error.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UnboundPrefix;
+
 #[derive(Debug)]
 struct Binding {
     /// Empty for the default namespace.
@@ -119,23 +123,27 @@ impl NamespaceTable {
             .map(|binding| (binding.id, binding.name.as_str()))
     }
 
-    /// Returns the namespace of an element called `name`: `Some(None)` when it is in none, and
-    /// `None` when its prefix is not bound.
-    pub(crate) fn element_namespace(&self, name: &str) -> Option<Option<&str>> {
+    /// Returns the namespace of an element called `name`, or `None` when it is in none.
+    pub(crate) fn element_namespace(&self, name: &str) -> Result<Option<&str>, UnboundPrefix> {
         match split_qualified_name(name).0 {
-            Some(prefix) => self.lookup(prefix).map(|(_, namespace)| Some(namespace)),
-            None => Some(self.lookup("").map(|(_, namespace)| namespace)),
+            Some(prefix) => self.prefix_namespace(prefix),
+            None => Ok(self.lookup("").map(|(_, namespace)| namespace)),
         }
     }
 
-    /// Returns the namespace of an attribute called `name`, as [`Self::element_namespace`] does.
-    /// An attribute without a prefix is in no namespace.
-    pub(crate) fn attribute_namespace(&self, name: &str) -> Option<Option<&str>> {
+    /// Returns the namespace of an attribute called `name`. An attribute without a prefix is in
+    /// none.
+    pub(crate) fn attribute_namespace(&self, name: &str) -> Result<Option<&str>, UnboundPrefix> {
         match split_qualified_name(name).0 {
-            Some("xmlns") => Some(Some(XMLNS_NAMESPACE_URI)),
-            Some(prefix) => self.lookup(prefix).map(|(_, namespace)| Some(namespace)),
-            None => Some(None),
+            Some("xmlns") => Ok(Some(XMLNS_NAMESPACE_URI)),
+            Some(prefix) => self.prefix_namespace(prefix),
+            None => Ok(None),
         }
+    }
+
+    fn prefix_namespace(&self, prefix: &str) -> Result<Option<&str>, UnboundPrefix> {
+        let (_, namespace) = self.lookup(prefix).ok_or(UnboundPrefix)?;
+        Ok(Some(namespace))
     }
 }
 
