@@ -387,12 +387,6 @@ pub async fn run_periodic_task<
         clock,
         hooks,
     } = task;
-    let RecordedTaskHooks {
-        task_fn,
-        panic_outcome,
-        record_outcome,
-    } = hooks;
-
     if shutdown_token.is_cancelled() {
         return;
     }
@@ -402,9 +396,7 @@ pub async fn run_periodic_task<
         name,
         task_name,
         state.clone(),
-        &task_fn,
-        &panic_outcome,
-        &record_outcome,
+        &hooks,
         &clock,
         &clock_failures,
     )
@@ -426,9 +418,7 @@ pub async fn run_periodic_task<
             name,
             task_name,
             state.clone(),
-            &task_fn,
-            &panic_outcome,
-            &record_outcome,
+            &hooks,
             &clock,
             &clock_failures,
         )
@@ -455,9 +445,7 @@ pub async fn run_recorded_task_iteration<
     name: Name,
     task_name: &'static str,
     state: State,
-    task_fn: &TaskFn,
-    panic_outcome: &PanicFn,
-    record_outcome: &RecordFn,
+    hooks: &RecordedTaskHooks<TaskFn, PanicFn, RecordFn>,
     clock: &Clock,
     clock_failures: &FailureEdge,
 ) where
@@ -474,7 +462,7 @@ pub async fn run_recorded_task_iteration<
     async {
         let started_at = measured(clock, clock_failures, "start");
         let started = Instant::now();
-        let (outcome, result) = match AssertUnwindSafe(task_fn(state.clone()))
+        let (outcome, result) = match AssertUnwindSafe((hooks.task_fn)(state.clone()))
             .catch_unwind()
             .await
         {
@@ -482,7 +470,7 @@ pub async fn run_recorded_task_iteration<
             Err(panic) => {
                 let panic_message = panic_payload_message(&panic);
                 aster_forge_logging::error!("background task panicked");
-                (panic_outcome(panic_message), "panicked")
+                ((hooks.panic_outcome)(panic_message), "panicked")
             }
         };
         let finished_at = measured(clock, clock_failures, "finish");
@@ -493,7 +481,7 @@ pub async fn run_recorded_task_iteration<
         );
 
         if let (Some(started_at), Some(finished_at)) = (started_at, finished_at) {
-            record_outcome(state, name, started_at, finished_at, outcome).await;
+            (hooks.record_outcome)(state, name, started_at, finished_at, outcome).await;
         }
     }
     .instrument(aster_forge_logging::span!(

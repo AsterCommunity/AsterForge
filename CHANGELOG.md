@@ -1437,11 +1437,11 @@ cutover: stop old instances before the new one migrates. (#139)
     `task_lease_renewal_timeout`, which are removed. The step helpers take `at: DateTime<Utc>`.
     `ScheduledTaskStore` gains `clock()`; `LeasedScheduledRuntimeConfig::new` and
     `ScheduledPeriodicTask` lose their clock (the runner reads the schedule store's), and
-    `PeriodicTask.clock` and `run_recorded_task_iteration` take the `Clock` handle (and the latter
-    a `FailureEdge` for its clock failures). A body whose start or finish reads an unstorable time
-    is not recorded, logged edge-triggered (WARN, then DEBUG, INFO on recovery); a scheduled
-    firing whose finish was read still completes. The
-    `runtime` feature now depends on `aster_forge_db`.
+    `PeriodicTask.clock` and `run_recorded_task_iteration` take the `Clock` handle (the latter
+    also takes the `RecordedTaskHooks` by reference and a `FailureEdge` for its clock
+    failures). A body whose start or finish reads an unstorable time is not recorded, logged
+    edge-triggered (WARN, then DEBUG, INFO on recovery); a scheduled firing whose finish was
+    read still completes. The `runtime` feature now depends on `aster_forge_db`.
   - `aster_forge_auth`: `RefreshRotationRequest` loses `now`; `classify_refresh(request,
     session, now)` takes the store's reading, which the store takes after its account lock;
     `RefreshTokenService::new` loses its clock.
