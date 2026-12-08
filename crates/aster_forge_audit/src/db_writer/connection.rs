@@ -24,15 +24,16 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Makes a statement that waits or runs too long fail by itself, well before the buffered writer
 /// gives the attempt up after a minute. Runs in each attempt's transaction; on `PostgreSQL` it
-/// ends with it, so a shared server connection behind a pooler keeps its own settings.
+/// ends with it, so a shared server connection behind a pooler keeps its own settings. The lock
+/// limit is the shorter one, so a lock wait is reported as one.
 const fn statement_limits(backend: DatabaseBackend) -> Option<&'static str> {
     match backend {
         DatabaseBackend::Postgres => Some(
-            "SELECT set_config('lock_timeout', '30s', true), \
+            "SELECT set_config('lock_timeout', '20s', true), \
              set_config('statement_timeout', '30s', true)",
         ),
         DatabaseBackend::MySql => {
-            Some("SET SESSION innodb_lock_wait_timeout = 30, SESSION lock_wait_timeout = 30")
+            Some("SET SESSION innodb_lock_wait_timeout = 20, SESSION lock_wait_timeout = 20")
         }
         _ => None,
     }

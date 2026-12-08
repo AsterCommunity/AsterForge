@@ -474,38 +474,40 @@ async fn not_utf8(db: &DatabaseConnection) -> Vec<Utf8Gap> {
     }
 }
 
-/// A complete table with a column whose character set is not `utf8mb4` refuses the check, naming
-/// the column. The statement the error prints converts that column and leaves a byte-exact key's
-/// collation alone; then the check passes (#457).
+/// A complete table with columns whose character set is not `utf8mb4` refuses the check, naming
+/// each. The statements the error prints convert those columns, keep a byte-exact one byte-exact
+/// and leave the others alone; then the check passes (#457).
 async fn assert_a_latin1_column_is_refused_mysql(db: &DatabaseConnection) {
     execute(
         db,
         "CREATE TABLE forge_store_tokens (id BIGINT PRIMARY KEY, \
-         purpose VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL, \
-         holder VARCHAR(64) CHARACTER SET latin1 NOT NULL DEFAULT 'it''s')",
+         purpose VARCHAR(64) CHARACTER SET latin1 COLLATE latin1_bin, \
+         holder VARCHAR(64) CHARACTER SET latin1 NOT NULL DEFAULT 'it''s', \
+         other VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL)",
     )
     .await;
     let gaps = not_utf8(db).await;
-    let [
-        Utf8Gap::Column {
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    for (gap, name) in gaps.iter().zip(["purpose", "holder"]) {
+        let Utf8Gap::Column {
             table: TOKENS,
-            column: "holder",
+            column,
             charset,
             fix,
-        },
-    ] = gaps.as_slice()
-    else {
-        panic!("one column expected: {gaps:?}");
-    };
-    assert_eq!(charset, "latin1");
-    assert!(gaps[0].to_string().contains(fix), "{}", gaps[0]);
-    execute(db, fix).await;
+        } = gap
+        else {
+            panic!("a column expected: {gap:?}");
+        };
+        assert_eq!((*column, charset.as_str()), (name, "latin1"));
+        assert!(gap.to_string().contains(fix), "{gap}");
+        execute(db, fix).await;
+    }
     let columns = db
         .query_all_raw(Statement::from_string(
             DatabaseBackend::MySql,
             "SELECT CONVERT(CONCAT_WS(' ', column_name, column_type, is_nullable, \
-             IFNULL(column_default, '-'), IF(column_name = 'purpose', collation_name, '')) \
-             USING utf8mb4) FROM information_schema.columns \
+             IFNULL(column_default, '-'), RIGHT(collation_name, 4)) USING utf8mb4) \
+             FROM information_schema.columns \
              WHERE table_schema = DATABASE() AND table_name = 'forge_store_tokens' \
              AND column_name <> 'id' ORDER BY column_name",
         ))
@@ -517,8 +519,9 @@ async fn assert_a_latin1_column_is_refused_mysql(db: &DatabaseConnection) {
     assert_eq!(
         columns,
         [
-            "holder varchar(64) NO it's ",
-            "purpose varchar(64) NO - utf8mb4_0900_bin",
+            "holder varchar(64) NO it's i_ci",
+            "other varchar(64) NO - _bin",
+            "purpose varchar(64) YES - _bin",
         ]
     );
     let ready = verify(

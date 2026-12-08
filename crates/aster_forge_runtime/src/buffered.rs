@@ -570,7 +570,8 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
         }
     }
 
-    /// Stops admission, drains until the deadline, or until only blocked lanes are left, then cancels and joins the owned worker.
+    /// Stops admission, drains until the deadline, or until only blocked lanes are left, then
+    /// cancels and joins the owned worker.
     /// Repeated/concurrent calls share the same handle; cancelling a stop caller leaves the handle
     /// available for another caller. Dependencies must close only after this future returns.
     pub async fn stop(&self, deadline: Instant) -> BufferStopReport<E> {

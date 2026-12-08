@@ -257,8 +257,8 @@ impl Counters {
 /// - **Crash:** the queue is memory. A process that dies loses every record not yet stored:
 ///   usually the last `delayed_flush_after`, during an outage everything since it began.
 ///
-/// On the writer's own connection a statement that runs, or waits for a lock, longer than 30
-/// seconds fails (`MySQL` limits only the lock wait), and an attempt without an answer after a
+/// On the writer's own connection a statement that waits for a lock longer than 20 seconds fails,
+/// on `PostgreSQL` also one that runs longer than 30, and an attempt without an answer after a
 /// minute counts as failed. A slow database therefore gets smaller batches, down to one record;
 /// on `PostgreSQL` an insert of one record that always takes longer than 30 seconds never succeeds.
 ///

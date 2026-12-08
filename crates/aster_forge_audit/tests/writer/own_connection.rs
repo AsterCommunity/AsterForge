@@ -20,6 +20,8 @@ struct Rules {
     stalled: Notify,
     release: Notify,
     accepted: AtomicUsize,
+    /// Connections their client closed while their `COMMIT` was held back.
+    closed: AtomicUsize,
     /// Inserts sent for execution, after the answer to their preparation.
     inserts: AtomicUsize,
 }
@@ -63,7 +65,14 @@ async fn proxy(server: String, rules: Arc<Rules>) -> std::net::SocketAddr {
                         seen.clear();
                         if rules.stall_commit.swap(false, Ordering::SeqCst) {
                             rules.stalled.notify_one();
-                            rules.release.notified().await;
+                            let mut rest = Vec::new();
+                            tokio::select! {
+                                () = rules.release.notified() => {}
+                                _ = client_read.read_to_end(&mut rest) => {
+                                    rules.closed.fetch_add(1, Ordering::SeqCst);
+                                    rules.release.notified().await;
+                                }
+                            }
                         }
                     } else {
                         seen.drain(..seen.len().saturating_sub("INSERT INTO".len()));
@@ -206,8 +215,9 @@ async fn waits_for_an_unanswered_attempt(
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 5);
 }
 
-/// A peer that never answers: after five minutes the writer connects again. The old `COMMIT`
-/// still arrives afterwards; the entry is stored once.
+/// A peer that never answers: after five minutes the writer closes the connection and opens
+/// another. That one waits for the old transaction's rows, so it gets no answer either, and has
+/// ten minutes. The old `COMMIT` still arrives in the end; each entry is stored once.
 async fn closes_a_connection_without_an_answer(
     db: &DatabaseConnection,
     handles: &DbHandles,
@@ -225,22 +235,40 @@ async fn closes_a_connection_without_an_answer(
         a_minute_passes().await;
     }
     assert_eq!(rules.accepted.load(Ordering::SeqCst), 4, "four minutes");
-    let mut minutes = 4;
-    while rules.accepted.load(Ordering::SeqCst) == 4 {
-        assert!(minutes < 8, "still waiting after {minutes} minutes");
+    assert_eq!(rules.closed.load(Ordering::SeqCst), 0);
+    reconnects(rules, 5).await;
+    assert_eq!(rules.closed.load(Ordering::SeqCst), 1, "the old one");
+    for _ in 0..9 {
         a_minute_passes().await;
-        // The close gives the attempt in flight a second.
-        tokio::time::sleep(Duration::from_millis(1_500)).await;
-        minutes += 1;
     }
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 5, "nine minutes");
+    reconnects(rules, 6).await;
     rules.release.notify_one();
     writer
-        .flush(Instant::now() + Duration::from_secs(60))
+        .flush(Instant::now() + Duration::from_mins(1))
         .await
         .unwrap();
-    assert_eq!(rules.accepted.load(Ordering::SeqCst), 5);
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 6);
     assert_eq!(count(db).await, 10);
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 4);
+}
+
+/// Lets minutes pass until the writer opened connection number `accepted` and sent its insert.
+async fn reconnects(rules: &Rules, accepted: usize) {
+    let inserts = rules.inserts.load(Ordering::SeqCst);
+    for _ in 0..8 {
+        a_minute_passes().await;
+        // The close gives the attempt in flight a second.
+        for _ in 0..40 {
+            if rules.accepted.load(Ordering::SeqCst) == accepted
+                && rules.inserts.load(Ordering::SeqCst) > inserts
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    panic!("no connection number {accepted}");
 }
 
 async fn stalled(rules: &Rules) {
@@ -264,7 +292,7 @@ async fn sessions(db: &DatabaseConnection) -> i64 {
         .unwrap()
 }
 
-/// A locked audit table: the blocked statement fails by itself after 30 seconds (this test waits
+/// A locked audit table: the blocked statement fails by itself after 20 seconds (this test waits
 /// for that), and however many attempts are given up, the server sees no further connection.
 async fn locked_table(db: &DatabaseConnection, url: &str) {
     let handles = Database::connect(&DatabaseConfig {
@@ -315,7 +343,7 @@ async fn locked_table(db: &DatabaseConnection, url: &str) {
     holder.execute_unprepared_sql(unlock, None).await.unwrap();
     aster_forge_db::transaction::rollback(holder).await.unwrap();
     writer
-        .flush(Instant::now() + Duration::from_secs(60))
+        .flush(Instant::now() + Duration::from_mins(1))
         .await
         .unwrap();
     assert_eq!(count(db).await, 5);
