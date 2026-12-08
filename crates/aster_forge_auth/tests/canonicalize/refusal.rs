@@ -462,8 +462,10 @@ pub(super) async fn mysql_columns_it_cannot_rewrite_are_refused(backend: Backend
         ("handle", ByteExactProblem::NotAString),
     ] {
         let columns = CanonicalColumns::new().table(
+            // `username` and `email` share the FULLTEXT index, so they are listed together.
             CanonicalTable::new("users", "id")
                 .unique("username", USERNAME)
+                .unique("email", CanonicalForm::Email)
                 .column(column, USERNAME),
         );
         let error = run(db, &columns).await.expect_err("refused");

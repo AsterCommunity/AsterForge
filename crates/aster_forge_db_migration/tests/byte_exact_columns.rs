@@ -38,7 +38,7 @@ const FILES: &str = "CREATE TABLE files (
 /// Shares reference files by a string key, so both columns are a foreign key.
 const SHARES: &[&str] = &[
     "CREATE TABLE owners (code varchar(32) NOT NULL PRIMARY KEY, label varchar(32) CHARACTER SET \
-     latin1 NULL, rank int NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
+     latin1 NULL, seats int NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci",
     "CREATE TABLE shares (id bigint NOT NULL AUTO_INCREMENT PRIMARY KEY, owner_code varchar(32) \
      NOT NULL, slug varchar(64) NOT NULL, UNIQUE KEY idx_shares_slug (slug), CONSTRAINT \
      fk_shares_owner FOREIGN KEY (owner_code) REFERENCES owners (code)) ENGINE=InnoDB DEFAULT \
@@ -262,8 +262,8 @@ async fn mysql_unsupported_columns_are_refused(db: &DatabaseConnection) {
             ("owners", "label", ByteExactProblem::NotUtf8mb4),
         ),
         (
-            ByteExactColumns::new().table("owners", &["rank"]),
-            ("owners", "rank", ByteExactProblem::NotAString),
+            ByteExactColumns::new().table("owners", &["seats"]),
+            ("owners", "seats", ByteExactProblem::NotAString),
         ),
     ] {
         assert_eq!(refused(make_byte_exact(db, &columns).await), expected);
