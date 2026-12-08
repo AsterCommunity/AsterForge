@@ -221,7 +221,7 @@ async fn a_new_database_is_not_held_by_the_floor(db: &DatabaseConnection) {
         .await
         .expect("inspect the migrated database");
     assert_eq!(current, ProductHistory::Current { pending: vec![] });
-    assert!(current.pending().is_empty());
+    assert_eq!(current.pending(), &[] as &[String]);
 }
 
 /// A database from the floor release is inspected with the later migration pending, and
