@@ -153,6 +153,10 @@ impl MigrationLockOptions {
     }
 
     /// Overrides the `PostgreSQL` advisory key while preserving the shared namespace for `MySQL`.
+    ///
+    /// TODO(1.0): kept so a product migrating from its own lock implementation keeps the old
+    /// `PostgreSQL` advisory key during a rolling upgrade; remove when every product's deployed
+    /// instances take the key `Self::new` derives from the namespace (#399).
     #[must_use]
     pub const fn with_postgres_advisory_key(mut self, key: i64) -> Self {
         self.postgres_advisory_key = key;

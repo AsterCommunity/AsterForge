@@ -151,12 +151,12 @@ const DEFAULT_CACHE_TTL_SECS: u64 = 3600;
 
 /// Cache backend endpoint input.
 ///
-/// The untagged representation preserves the existing string configuration while allowing a
-/// structured base URL plus raw credentials.
+/// Either form is a normal configuration: a complete URL as one string, or a base URL plus raw
+/// credentials that Forge injects safely (no percent-encoding by hand).
 #[derive(Clone, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum CacheEndpoint {
-    /// A complete backend URL. Existing percent-encoded Redis URLs use this mode.
+    /// A complete backend URL, credentials percent-encoded in it.
     Url(String),
     /// A base URL without userinfo plus raw credentials.
     Credentials {

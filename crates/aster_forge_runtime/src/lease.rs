@@ -245,6 +245,10 @@ pub struct RuntimeLeaseFence {
 pub struct RuntimeLeaseOwner {
     /// The owner id the active process stored, as stored: a runtime id when a process of this
     /// version stored it, any text a row imported from the legacy table carried.
+    ///
+    /// TODO(1.0): free text only because leases imported from the legacy `runtime_leases` table
+    /// carry any owner text; remove when no legacy-imported lease can exist any more (every product
+    /// has squashed its migration history), and make it the typed runtime id (#399).
     pub owner_id: String,
     /// Generation of that owner's acquisition (its fence's generation).
     pub generation: i64,

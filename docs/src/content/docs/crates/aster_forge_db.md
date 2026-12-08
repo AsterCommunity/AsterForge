@@ -160,7 +160,7 @@ db.execute_unprepared_sql(
   共享的 clippy 禁用清单会在 aster-automation 合入对应条目后强制这一点（aster-automation#15）。
 - `aster_forge_test` 在 `aster_forge_db` 之下，不能依赖它；它的管理连接（建库、删库）用 `execute_raw`，不记指标。
 
-已有合法、已经 percent-encoded 的完整 URL 使用兼容模式：
+完整 URL 是正常的配置写法，凭据要自己 percent-encode：
 
 ```rust
 let config = aster_forge_db::DatabaseConfig::new(
