@@ -47,7 +47,7 @@
 //! - Forge squashes this list at 1.0 the same way products squash theirs: one baseline entry,
 //!   with older histories refused as unknown.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -72,6 +72,7 @@ mod floor;
 pub(crate) mod identifier;
 mod product_history;
 pub(crate) mod product_steps;
+pub(crate) mod requirements;
 mod sqlite_step;
 
 pub use add_columns::{AddForgeColumns, AddedColumn};
@@ -79,11 +80,12 @@ pub use error::{
     ForgeMigrationsError, ForgeMigrationsErrorKind, ForgeMigrationsPending, UnknownForgeMigrations,
 };
 pub use floor::UpgradeFloor;
-pub use identifier::{ForgeIndex, ForgeTableName};
+pub use identifier::{ForgeForeignKey, ForgeIndex, ForgeTableName};
 pub use product_history::{
     ProductHistory, ProductHistoryGap, UnanchoredProductHistory, UnknownProductMigrations,
     inspect_product_history,
 };
+use requirements::run_order;
 pub use sqlite_step::{ForeignKeyViolation, ForeignKeyViolations};
 
 /// History table of the Forge migrations, next to the product's `seaql_migrations`.
@@ -100,8 +102,8 @@ pub const FORGE_ENTRY_NAME_MAX_LEN: usize = 126;
 /// the tables (with every column) the domain declares, which are verified after the run.
 ///
 /// A domain crate defines its domain constant once; its store (`ForgeStore::DOMAIN`) and its
-/// migration set both refer to it. Entries never depend on another domain's tables (no
-/// cross-domain foreign keys or DDL), so the order of sets does not matter.
+/// migration set both refer to it. Entries depend on another domain's tables (a foreign key, see
+/// [`ForgeForeignKey`]) only when the set names that domain with [`Self::requires`].
 ///
 /// ```ignore
 /// pub fn migrations() -> ForgeMigrationSet {
@@ -111,6 +113,7 @@ pub const FORGE_ENTRY_NAME_MAX_LEN: usize = 126;
 /// ```
 pub struct ForgeMigrationSet {
     domain: ReverseDns,
+    pub(crate) requires: BTreeSet<ReverseDns>,
     tables: Vec<TableSpec>,
     entries: Vec<Arc<dyn MigrationTrait>>,
 }
@@ -121,9 +124,21 @@ impl ForgeMigrationSet {
     pub const fn new(domain: ReverseDns, tables: Vec<TableSpec>) -> Self {
         Self {
             domain,
+            requires: BTreeSet::new(),
             tables,
             entries: Vec::new(),
         }
+    }
+
+    /// Declares that the entries reference tables of `domain`, whose entries then run first. A
+    /// product that extends this set without `domain`'s is refused before any database access.
+    ///
+    /// Entries that already ran stay as they are: on a database migrated before the requirement
+    /// was added, only the missing entries run, in the new order.
+    #[must_use]
+    pub fn requires(mut self, domain: ReverseDns) -> Self {
+        self.requires.insert(domain);
+        self
     }
 
     /// Appends an entry; entries run in the order they were added. Its name (from
@@ -169,7 +184,7 @@ impl ForgeMigrationSet {
 #[derive(Default)]
 #[must_use = "the migrations run in `run_product_migrations`"]
 pub struct ForgeMigrations {
-    sets: Vec<ForgeMigrationSet>,
+    pub(crate) sets: Vec<ForgeMigrationSet>,
 }
 
 impl ForgeMigrations {
@@ -192,19 +207,12 @@ impl ForgeMigrations {
             .flat_map(|set| set.tables.iter().map(TableSpec::table))
     }
 
-    /// Checks the sets and orders them by domain, so the order of `extend` calls never changes
-    /// what runs or in which order.
+    /// Checks the sets and orders them by domain, required domains first, so the order of
+    /// `extend` calls never changes what runs or in which order.
     fn plan(&self) -> Result<ForgePlan, ForgeMigrationsAssemblyError> {
-        let mut sets: Vec<&ForgeMigrationSet> = self.sets.iter().collect();
-        sets.sort_by(|left, right| left.domain.cmp(&right.domain));
         let mut entries: Vec<PlannedEntry> = Vec::new();
         let mut tables = Vec::new();
-        for (index, set) in sets.iter().enumerate() {
-            if index > 0 && sets[index - 1].domain == set.domain {
-                return Err(ForgeMigrationsAssemblyError::DuplicateDomain(
-                    set.domain.clone(),
-                ));
-            }
+        for set in run_order(&self.sets)? {
             for migration in &set.entries {
                 let entry = migration.name();
                 if !valid_entry_name(entry) {
@@ -251,6 +259,24 @@ pub enum ForgeMigrationsAssemblyError {
     /// The same domain was extended twice.
     #[error("the Forge migration domain `{0}` is extended twice")]
     DuplicateDomain(ReverseDns),
+    /// A set requires a domain that is not extended.
+    #[error(
+        "the Forge migration domain `{domain}` requires `{required}`, which is not extended; \
+         extend its migrations too"
+    )]
+    MissingRequiredDomain {
+        /// The domain whose set has the requirement.
+        domain: ReverseDns,
+        /// The domain that is not extended.
+        required: ReverseDns,
+    },
+    /// Domains require each other in a circle: each one requires the next, the last the first (a
+    /// single one requires itself).
+    #[error(
+        "Forge migration domains require each other in a circle ({}); remove one `requires`",
+        requirements::circle(.0)
+    )]
+    RequirementCycle(Vec<ReverseDns>),
     /// An entry name breaks the entry name rule.
     #[error(
         "Forge migration entry `{entry}` of domain `{domain}` must start with a lowercase ASCII \
@@ -472,7 +498,7 @@ const STEP_FINISH: u8 = 4;
 ///    the Forge entries' DDL would otherwise already be committed);
 /// 2. inspect the Forge history ([`ForgeMigrationsError::UnknownHistory`] stops here, before any
 ///    change);
-/// 3. run the pending entries of `forge`, in domain order;
+/// 3. run the pending entries of `forge`, in domain order, required domains first;
 /// 4. run the product Migrator `M`;
 /// 5. on `SQLite`, when product migrations ran, run `PRAGMA foreign_key_check`: any violation
 ///    rolls the whole run back ([`ForgeMigrationsError::ForeignKeyViolations`]);
@@ -751,6 +777,7 @@ pub struct CreateForgeTable {
     table: ForgeTableName,
     create: fn(DatabaseBackend) -> TableCreateStatement,
     indexes: &'static [ForgeIndex],
+    foreign_keys: &'static [ForgeForeignKey],
 }
 
 impl CreateForgeTable {
@@ -768,6 +795,18 @@ impl CreateForgeTable {
             table,
             create,
             indexes,
+            foreign_keys: &[],
+        }
+    }
+
+    /// The same entry with `foreign_keys` in its `CREATE TABLE`. Name the domain of a parent
+    /// table in another one with [`ForgeMigrationSet::requires`]; the schema snapshot test fails
+    /// without it.
+    #[must_use]
+    pub const fn foreign_keys(self, foreign_keys: &'static [ForgeForeignKey]) -> Self {
+        Self {
+            foreign_keys,
+            ..self
         }
     }
 
@@ -777,10 +816,14 @@ impl CreateForgeTable {
         self.table.as_str()
     }
 
-    /// The table's create statement for `backend`.
+    /// The table's create statement for `backend`, with its foreign keys.
     #[must_use]
     pub fn create_statement(&self, backend: DatabaseBackend) -> TableCreateStatement {
-        (self.create)(backend)
+        let mut statement = (self.create)(backend);
+        for key in self.foreign_keys {
+            statement.foreign_key(&mut key.statement(self.table()));
+        }
+        statement
     }
 
     /// The table's indexes, in the order they are created.

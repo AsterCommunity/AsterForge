@@ -37,6 +37,20 @@ title: "RFC 0001：Crate 分层与领域自有表"
 - **唯一有记录的例外：`aster_forge_utils → md-5`。** `gravatar_hash` 用规范化邮箱的 MD5 命名头像，这是 Gravatar 的 URL 规定：它是协议标识，不是安全哈希，URL 也不能变。MD5 不放进 crypto，免得有人把它当安全原语去用；utils（L0）也不必为此新增一条到 crypto 的同层依赖。检查脚本的 `PRIMITIVE_EXCEPTIONS` 只放行这一条边，这条边不再需要时检查失败。
 - **对正文的补充。** 规则 4 的检查加上这条规则（这里 dev-dependency 也算，和分层规则不同）。分层表中 crypto 的职责写明 HMAC、常量时间比较，以及只有它依赖这些实现；`audit` 新增 `crypto?`（feature `store`），`mail` 新增 `crypto`。
 
+## 修订（2026-12-08）：外键可以指向已声明依赖的领域
+
+**迁移集合可以声明它依赖另一个领域，声明之后，它的条目可以有指向那个领域的表的外键**（#230）。这条取代「领域自有表」中的「不允许跨领域依赖」。
+
+- **原因。** Forge 将拥有账号表。属于账号的行（第二因子、外部身份）在别的领域里；没有外键，就只能靠 code review 防止它们指向不存在的账号。
+- **必须声明。** `ForgeMigrationSet::requires(domain)`。产品 extend 了这个集合却没有 extend 它依赖的领域时，启动被拒绝，不访问数据库，错误里写明两个领域。领域之间循环依赖也同样拒绝。
+- **顺序。** 不管 `extend` 的先后，集合仍按领域名的顺序运行。只有被依赖的领域会移动，移到第一个需要它的集合之前；有多个时按领域名排序。已经运行过的条目不会重跑，也不会重排：加上依赖之后，已有部署只运行历史里缺少的条目。
+- **一律 `ON DELETE RESTRICT`。** 外键用 `ForgeForeignKey` 构造，它没有别的动作：一个领域的删除不会悄悄带走另一个领域的行，那些行由拥有它们的领域通过自己的 store 删除。
+- **只写在 `CREATE TABLE` 里。** 外键和索引一样，声明在建表的条目上（`CreateForgeTable::foreign_keys`）。SQLite 要给已有的列加外键只能重建表，而重建不是 expand 步骤，所以已发布的表不再新增外键。
+- **外键会冻结什么。** 发布之后，父表的那一列和它的唯一键不再改变。引用它的列要有索引，因为删除父行时要查找引用它的行。
+- **产品只能引用公开的键。** 领域可以公开一个键，允许产品的表引用。第一个、也是目前唯一一个是账号表的 `id`，这样产品的资料行不会早于或晚于它的账号存在。产品的外键用 `ON DELETE RESTRICT`。产品可以依赖这张表已经存在，因为产品的 migration 在 Forge 的之后运行，而且 Forge 永远不修改或删除公开的键。除此之外，Forge 自有的表对产品仍然关闭：不能有其他引用，不能做 DDL，不能写入。
+- **不变的部分。** 外键是唯一允许的跨领域 DDL。
+- **检查。** 声明的外键属于 `assert_schema_equals_entities`（`EntityTable::foreign_key`）和 schema 快照的检查范围。外键指向没有声明依赖的领域时，快照检查也会失败，不论两个领域叫什么名字。
+
 ## 背景：问题出在 crate 边界
 
 最近反复遇到的结构性问题，最后都追到同一个原因：**一个领域的东西散在三个 crate 里，底层 crate 又反过来依赖领域 crate。**
@@ -223,7 +237,7 @@ let mail = MailOutboxStore::connect(&ready)?;
 
 - **语义沿用 #170**：Forge 条目写入独立的 `aster_forge_migrations` 历史表，在迁移锁内先于产品迁移执行，执行完再校验。上面的 extend 只是收集条目，**不是**把它们追加到产品自己的 `seaql_migrations` 列表里。#170 之前"追加到产品列表末尾"的做法，会和产品已发布的表冲突，并且全新安装时的执行顺序也有问题，所以已经被替换掉了。
 - **条目名带领域前缀**：领域名是反向域名，类型为 `aster_forge_utils` 的 `ReverseDns`（#184）。Forge 自己的领域统一放在 `com.astercosm.forge.<领域>` 下，例如条目名 `com.astercosm.forge.audit/m20261204_000001_audit_logs`。这个名字只写进 `aster_forge_migrations` 的 `version` 列。用反向域名是为了以后调整产品策略时（例如允许其他 crate 贡献条目）不必改名。
-- **不允许跨领域依赖**：迁移条目之间不能有跨领域的外键或 DDL 依赖，所以不同领域 extend 的先后顺序不影响结果。同一个领域被 extend 两次时报错。
+- **跨领域依赖必须声明**：条目只能用外键引用另一个领域的表，而且它的集合要先声明依赖那个领域（2026-12-08 修订）。不同领域 extend 的先后顺序不影响结果。同一个领域被 extend 两次时报错。
 - **fail-fast**：历史表中有本次构建不认识的条目时（例如去掉了某个领域），启动失败，沿用 #170 的 `UnknownHistory`。
 - **`ForgeReady` 只有一个构造入口**：`aster_forge_db::schema` 中的校验函数，查完数据库、没有缺失项才返回它。它包含**校验时使用的连接**和**已校验的表清单**。store 从它取得默认连接，因此 store 使用的一定是被校验过的那个连接，不会出现"校验 A 库、使用 B 库"。
 - **`S::connect(&ready)` 是同步的，不查数据库**：只核对 `S::tables()` 的每一张表、每一列是否都在 `ready` 的清单里。缺失时在启动时报错，写明 store、领域、表和列，并提示 extend 哪个领域的迁移，例如 `store AuditLogStore (domain \`com.astercosm.forge.audit\`) requires table aster_forge_audit_logs, which was not verified — extend \`com.astercosm.forge.audit\`'s migrations`。领域 crate 只需提供 `const DOMAIN: ReverseDns`、`type Config`、`tables()` 和 `assemble()`，`connect` 和 `connect_with` 由 `ForgeStore` trait 统一实现：没有配置的 store（`Config = ()`）用 `S::connect(&ready)`，有必需输入的 store 用 `S::connect_with(&ready, config)`（例如验证令牌 store 的 `CodeHashKey`、system config 的 registry）。必需输入属于构造本身，store 才不会以“配置了一半”的状态存在。领域 crate 只定义一次领域常量（`ReverseDns::new` 在编译期检查格式），store 和迁移集合都引用它，因此两边不会对不上。

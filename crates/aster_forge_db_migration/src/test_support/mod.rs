@@ -6,7 +6,8 @@
 //!   limit; table and index names are checked at compile time (`ForgeTableName`, `ForgeIndex`).
 //! - [`assert_expand_only`]: an `AddForgeColumns` entry renders only expand steps.
 //! - [`assert_schema_equals_entities`]: a migrated database has exactly the schema its entities
-//!   describe, plus the declared indexes and byte-wise keys (the entities cannot express them),
+//!   describe, plus the declared indexes, byte-wise keys and foreign keys (the entities cannot
+//!   express them),
 //!   its Forge domains' tables exactly as Forge's migrations create them, and no undeclared Forge
 //!   table. Forge domains check their own tables against their entities; products check theirs
 //!   and pass the Forge sets they migrate with. Run it on `SQLite`, `PostgreSQL` and `MySQL`.
@@ -77,7 +78,7 @@ pub use snapshot::{UPDATE_VARIABLE as UPDATE_SCHEMA_SNAPSHOTS, assert_schema_sna
 ///   private). The sets run on `expected`, through [`crate::run_product_migrations`], before the
 ///   entity tables are created there. A product passes the same sets it gives
 ///   [`crate::run_product_migrations`]; a Forge domain checking its own tables against its
-///   entities passes [`ForgeMigrations::new`](crate::ForgeMigrations::new) (#403).
+///   entities passes the sets its own set requires, if any (#403).
 ///
 /// ```ignore
 /// assert_schema_equals_entities(
