@@ -1,0 +1,606 @@
+//! The one write path for the product's `config.toml`.
+//!
+//! `generated_secrets` (feature `generated-secrets`) and `config_migrations` (feature
+//! `config-migrations`) both rewrite the
+//! configuration file at startup, and both go through this module:
+//!
+//! - Existing keys, comments and formatting are kept: `toml_edit` edits the parsed document and
+//!   serializes it again, which keeps ordinary layouts as they were but is not a byte-for-byte
+//!   guarantee (for example, interleaved dotted keys may be regrouped).
+//! - The write is atomic and durable: a private temporary file in the same directory is written,
+//!   synced and renamed over the configuration, then (on Unix) the directory is synced, so a
+//!   crash leaves either the old or the new file, never a torn one. If that directory sync fails,
+//!   the call fails with [`ConfigFileError::DirectorySync`]: the file was replaced, but whether it
+//!   survives a crash is unknown, so what it holds must not be used. A sidecar `<file>.lock` file
+//!   serializes concurrent starts: the first one writes, the others re-read under the lock and
+//!   find nothing left to do. The writer holds the lock until after the directory sync.
+//! - A start that finds nothing to write does not take the exclusive lock. If the lock file
+//!   exists (a writer has run), it waits on a shared lock, reads again and syncs the directory
+//!   (Unix), so it never uses a file another start has renamed in but not yet made durable, even
+//!   if that start crashed between its rename and its directory sync. The same holds for a start
+//!   that finds nothing to write under the exclusive lock. The lock file sits next to the
+//!   resolved target, so every spelling of the path (relative, absolute, through a symlink)
+//!   shares it.
+//! - On Unix the written file and the lock file are exactly mode `0600`, set through the handle
+//!   whatever the umask. On Windows the file inherits the directory's ACL; restrict the directory
+//!   instead. Windows has no directory sync (std cannot open a directory there); the file itself
+//!   is still synced.
+//! - When nothing is written the file is only read: no lock file is created, and read-only
+//!   mounts, symlinks and unwritable directories are fine. The same holds when another start
+//!   completed the file while this one waited for the lock.
+//! - When something must be written, the configuration must be a regular file without other hard
+//!   links, and must not be read-only: replacing a symlink or a hard-linked file would silently
+//!   detach it, and a read-only file signals the operator does not want it changed. Each case is
+//!   a typed error.
+//! - Known limitation on Windows: other hard links are not detected, because std's link count
+//!   (`MetadataExt::number_of_links`) is unstable there and Forge does not call the Win32 API
+//!   through unsafe code. Writing through a hard-linked configuration on Windows replaces this
+//!   name only and leaves the other links holding the old content.
+//! - A reader's directory sync (before using a file another start wrote) only logs a warning when
+//!   it fails and the configuration is still used: on a read-only mount no rename can be pending,
+//!   and the file was made durable or refused by its writer.
+//! - When the lock file cannot be created (an unwritable directory) and the configuration itself
+//!   would also refuse the write (read-only, a link), the configuration's error is reported, not
+//!   the lock's.
+//! - Values never reach logs or errors.
+
+use std::fs::{File, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use toml_edit::{DocumentMut, Item, Table, TableLike};
+
+/// Why reading or rewriting the configuration file failed. Never contains values or file
+/// content.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigFileError {
+    /// Reading, locking or writing a file failed.
+    #[error("failed to {operation} {}", path.display())]
+    Io {
+        /// What was being done.
+        operation: &'static str,
+        /// The file involved.
+        path: PathBuf,
+        /// The underlying error.
+        #[source]
+        source: std::io::Error,
+    },
+    /// The configuration is not valid TOML. The parser's message quotes the file, which holds
+    /// secrets, so only the position is kept.
+    #[error("{} is not valid TOML ({}; values redacted)", path.display(), TomlPosition(span.as_ref()))]
+    InvalidToml {
+        /// The configuration file.
+        path: PathBuf,
+        /// Byte range of the problem, when known.
+        span: Option<std::ops::Range<usize>>,
+    },
+    /// A table on a key's path exists but is not a table.
+    #[error("`{name}` in {} must be a table", path.display())]
+    NotATable {
+        /// The configuration file.
+        path: PathBuf,
+        /// Dotted name of the offending item.
+        name: String,
+    },
+    /// The configuration is a symlink, has other hard links, or is not a regular file.
+    #[error("{} must be a regular file without links", path.display())]
+    NotARegularFile {
+        /// The configuration file.
+        path: PathBuf,
+    },
+    /// The configuration file is read-only, and it has to be rewritten.
+    #[error("{} is read-only, and it has to be rewritten", path.display())]
+    ReadOnly {
+        /// The configuration file.
+        path: PathBuf,
+    },
+    /// The configuration was replaced, but syncing its directory failed: whether the new file
+    /// survives a crash is unknown, so what it holds must not be used yet. Restarting retries the
+    /// sync.
+    #[error(
+        "the configuration in {} was replaced, but syncing the directory failed, so the change \
+         may not survive a crash",
+        directory.display()
+    )]
+    DirectorySync {
+        /// The directory that could not be synced.
+        directory: PathBuf,
+        /// The underlying error.
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Renders [`ConfigFileError::InvalidToml`]'s byte range.
+struct TomlPosition<'a>(Option<&'a std::ops::Range<usize>>);
+
+impl std::fmt::Display for TomlPosition<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(span) => write!(formatter, "at bytes {}..{}", span.start, span.end),
+            None => formatter.write_str("position unavailable"),
+        }
+    }
+}
+
+/// One kind of change to the configuration document: what [`rewrite`] checks and applies.
+pub(crate) trait Rewrite {
+    /// The caller's error, which holds a [`ConfigFileError`].
+    type Error: From<ConfigFileError>;
+    /// What [`Self::apply`] reports it did.
+    type Applied;
+
+    /// Whether `document` needs a write. It may run on every start and on a file another start
+    /// is about to replace, so it must not generate anything.
+    fn needed(&self, document: &DocumentMut, file: &Path) -> Result<bool, Self::Error>;
+
+    /// Changes `document`, under the exclusive lock, after [`Self::needed`] returned `true` for
+    /// it.
+    fn apply(&self, document: &mut DocumentMut, file: &Path) -> Result<Self::Applied, Self::Error>;
+}
+
+/// What [`rewrite`] did.
+pub(crate) struct Rewritten<A> {
+    /// The configuration's content after the call (empty when there is no file).
+    #[cfg_attr(
+        not(feature = "generated-secrets"),
+        expect(
+            dead_code,
+            reason = "only generated secrets load the content they wrote"
+        )
+    )]
+    pub(crate) content: String,
+    /// What the change reported, when the file was written.
+    pub(crate) applied: Option<A>,
+    /// The backup of the previous content, when one was asked for and written.
+    #[cfg_attr(
+        not(feature = "config-migrations"),
+        expect(dead_code, reason = "only migrations ask for a backup")
+    )]
+    pub(crate) backup: Option<PathBuf>,
+}
+
+impl<A> Rewritten<A> {
+    const fn unchanged(content: String) -> Self {
+        Self {
+            content,
+            applied: None,
+            backup: None,
+        }
+    }
+}
+
+/// Test pause points of [`rewrite`], so tests can order concurrent starts deterministically.
+/// Production passes no-ops.
+#[derive(Default)]
+pub(crate) struct Pauses<'a> {
+    /// After the lock-free read found something to write, before the lock.
+    pub(crate) before_lock: Option<Box<dyn FnOnce() + 'a>>,
+    /// After the rename, before the directory sync, while the lock is held.
+    pub(crate) after_rename: Option<Box<dyn FnOnce() + 'a>>,
+    /// After the directory sync, before the lock is released.
+    pub(crate) after_sync: Option<Box<dyn FnOnce() + 'a>>,
+    /// On the read path, when the shared lock was found held by a writer, before waiting for it.
+    pub(crate) shared_lock_contended: Option<Box<dyn FnOnce() + 'a>>,
+    /// Makes every directory sync fail, to test both failure policies.
+    #[cfg(test)]
+    pub(crate) fail_directory_sync: bool,
+}
+
+impl Pauses<'_> {
+    fn run(pause: &mut Option<Box<dyn FnOnce() + '_>>) {
+        if let Some(pause) = pause.take() {
+            pause();
+        }
+    }
+}
+
+/// Applies `change` to the configuration at `path` when it is needed, under the rules of the
+/// module documentation. With `backup`, the previous content is first written to
+/// `<file>.bak-<UTC timestamp>` (private, synced, never overwritten), named from that clock.
+///
+/// A missing file reads as an empty document; when `change` is needed on it, the file is
+/// created.
+pub(crate) fn rewrite<R: Rewrite>(
+    path: &Path,
+    change: &R,
+    backup: Option<&dyn aster_forge_utils::time::TimeSource>,
+    pauses: &mut Pauses<'_>,
+) -> Result<Rewritten<R::Applied>, R::Error> {
+    // Fast path without the exclusive lock: when nothing is to be written, a read-only mount, a
+    // symlinked file or an unwritable directory is fine. Renames are atomic, so this read sees a
+    // whole file.
+    let content = read_config(path)?;
+    if !change.needed(&parse(path, content.as_deref().unwrap_or_default())?, path)? {
+        // Absent and nothing to write: nothing was ever written, so there is nothing to wait for
+        // and no lock to resolve.
+        let Some(content) = content else {
+            return Ok(Rewritten::unchanged(String::new()));
+        };
+        // A writer may have renamed its file in but not yet synced the directory: then the change
+        // is visible but not yet durable. A writer creates the lock file before it renames and
+        // holds the lock until after the directory sync, and the lock file is never removed, so
+        // if this read can see a written change, the lock file exists. Wait for any writer
+        // through a shared lock, then read again. The lock file sits next to the resolved target,
+        // so a symlinked or differently spelled path finds the writer's lock.
+        let lock_path = lock_path(path)?;
+        let lock = match File::open(&lock_path) {
+            Ok(lock) => lock,
+            // No writer has ever run: nothing is in flight.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Rewritten::unchanged(content));
+            }
+            Err(source) => return Err(io_error("open lock", &lock_path, source).into()),
+        };
+        match lock.try_lock_shared() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                Pauses::run(&mut pauses.shared_lock_contended);
+                lock.lock_shared()
+                    .map_err(|source| io_error("lock", &lock_path, source))?;
+            }
+            Err(std::fs::TryLockError::Error(source)) => {
+                return Err(io_error("lock", &lock_path, source).into());
+            }
+        }
+        let content = read_config(path)?;
+        if !change.needed(&parse(path, content.as_deref().unwrap_or_default())?, path)? {
+            sync_before_use(path, pauses);
+            return Ok(Rewritten::unchanged(content.unwrap_or_default()));
+        }
+        // The file changed under us (another start removed what was written): write it again.
+    }
+
+    Pauses::run(&mut pauses.before_lock);
+    let lock_path = lock_path(path)?;
+    let lock = match open_private(&lock_path, false) {
+        Ok(lock) => lock,
+        Err(source) => {
+            let error = io_error("open lock", &lock_path, source);
+            return Err(classify_lock_failure(path, change, error));
+        }
+    };
+    lock.lock()
+        .map_err(|source| io_error("lock", &lock_path, source))?;
+
+    // Under the lock: re-read, since another start may have written first. If it has, the
+    // configuration is used as it is, even if it has become read-only or a link meanwhile; the
+    // write preconditions apply only when this call must write.
+    let existing = read_config(path)?;
+    let mut document = parse(path, existing.as_deref().unwrap_or_default())?;
+    if !change.needed(&document, path)? {
+        sync_before_use(path, pauses);
+        return Ok(Rewritten::unchanged(existing.unwrap_or_default()));
+    }
+    check_writable(path)?;
+
+    let applied = change.apply(&mut document, path)?;
+    let backup = match (backup, existing.as_deref()) {
+        (Some(clock), Some(previous)) => Some(write_backup(path, previous, clock)?),
+        _ => None,
+    };
+    let content = document.to_string();
+    persist(path, &content, pauses)?;
+    // Held until after the directory sync, so lock-free readers wait for a durable file (see the
+    // fast path).
+    drop(lock);
+    Ok(Rewritten {
+        content,
+        applied: Some(applied),
+        backup,
+    })
+}
+
+/// The lock file could not be opened (typically: the directory is not writable). If the
+/// configuration itself would refuse the write, report that instead, so a read-only file is named
+/// as such; a file completed by another start meanwhile is not refused here (the lock error
+/// stands).
+fn classify_lock_failure<R: Rewrite>(
+    path: &Path,
+    change: &R,
+    lock_error: ConfigFileError,
+) -> R::Error {
+    let still_needed = read_config(path)
+        .and_then(|content| parse(path, content.as_deref().unwrap_or_default()))
+        .map(|document| change.needed(&document, path));
+    match still_needed {
+        Ok(Ok(true)) => check_writable(path).err().unwrap_or(lock_error).into(),
+        _ => lock_error.into(),
+    }
+}
+
+/// The sidecar lock of the configuration's resolved target, so every spelling of the path
+/// (relative, absolute, through a symlink or a symlinked directory) shares one lock. A missing
+/// file resolves through its directory.
+pub(crate) fn lock_path(path: &Path) -> Result<PathBuf, ConfigFileError> {
+    let resolved = match std::fs::canonicalize(path) {
+        Ok(resolved) => resolved,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let directory = std::fs::canonicalize(parent_dir(path))
+                .map_err(|source| io_error("resolve", parent_dir(path), source))?;
+            directory.join(path.file_name().unwrap_or_default())
+        }
+        Err(source) => return Err(io_error("resolve", path, source)),
+    };
+    Ok(sidecar(&resolved, ".lock"))
+}
+
+/// Before a start uses a configuration that another start may have written, syncs the directory
+/// holding its resolved target: a writer that crashed between its rename and its directory sync
+/// left the rename undurable. Unlike the writer's own sync, a failure here (for example on a
+/// read-only mount, where no rename can be pending) is logged and the configuration is still
+/// used.
+fn sync_before_use(path: &Path, pauses: &Pauses<'_>) {
+    let synced = std::fs::canonicalize(path)
+        .and_then(|resolved| sync_directory(parent_dir(&resolved), pauses));
+    if let Err(error) = synced {
+        aster_forge_logging::warn!(
+            error = &error as &dyn std::error::Error,
+            "could not sync the configuration directory before using it"
+        );
+    }
+}
+
+/// Reads the configuration when it is a regular file (or a symlink to one); `None` when it does
+/// not exist. Anything else is refused before it is opened: opening a FIFO would block startup.
+fn read_config(path: &Path) -> Result<Option<String>, ConfigFileError> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => std::fs::read_to_string(path)
+            .map(Some)
+            .map_err(|source| io_error("read", path, source)),
+        Ok(_) => Err(ConfigFileError::NotARegularFile {
+            path: path.to_path_buf(),
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(io_error("inspect", path, source)),
+    }
+}
+
+pub(crate) fn parse(path: &Path, content: &str) -> Result<DocumentMut, ConfigFileError> {
+    content
+        .parse::<DocumentMut>()
+        .map_err(|error| ConfigFileError::InvalidToml {
+            path: path.to_path_buf(),
+            span: error.span(),
+        })
+}
+
+/// The write preconditions: an existing configuration must be a regular file (not a symlink),
+/// without other hard links, and not read-only.
+fn check_writable(path: &Path) -> Result<(), ConfigFileError> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => return Err(io_error("inspect", path, source)),
+    };
+    if !metadata.file_type().is_file() || hard_link_count(&metadata) > 1 {
+        return Err(ConfigFileError::NotARegularFile {
+            path: path.to_path_buf(),
+        });
+    }
+    if metadata.permissions().readonly() {
+        return Err(ConfigFileError::ReadOnly {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn hard_link_count(metadata: &std::fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    metadata.nlink()
+}
+
+/// Windows exposes the link count only through an unstable std API, so other hard links are not
+/// detected there: a documented, accepted limitation (no unsafe FFI to
+/// `GetFileInformationByHandle`).
+#[cfg(not(unix))]
+fn hard_link_count(_metadata: &std::fs::Metadata) -> u64 {
+    1
+}
+
+/// The table at `path_in_file`, if every table on the way exists. A non-table on the way is an
+/// error.
+pub(crate) fn table<'d>(
+    document: &'d DocumentMut,
+    path_in_file: &[&str],
+    file: &Path,
+) -> Result<Option<&'d dyn TableLike>, ConfigFileError> {
+    let mut table: &dyn TableLike = document.as_table();
+    for (depth, name) in path_in_file.iter().enumerate() {
+        match table.get(name) {
+            None => return Ok(None),
+            Some(item) => {
+                table = item
+                    .as_table_like()
+                    .ok_or_else(|| not_a_table(file, &path_in_file[..=depth]))?;
+            }
+        }
+    }
+    Ok(Some(table))
+}
+
+/// [`table`], mutable: the table at `path_in_file`, if every table on the way exists.
+#[cfg(feature = "config-migrations")]
+pub(crate) fn existing_table_mut<'d>(
+    document: &'d mut DocumentMut,
+    path_in_file: &[&str],
+    file: &Path,
+) -> Result<Option<&'d mut dyn TableLike>, ConfigFileError> {
+    let mut table: &mut dyn TableLike = document.as_table_mut();
+    for (depth, name) in path_in_file.iter().enumerate() {
+        match table.get_mut(name) {
+            None => return Ok(None),
+            Some(item) => {
+                table = item
+                    .as_table_like_mut()
+                    .ok_or_else(|| not_a_table(file, &path_in_file[..=depth]))?;
+            }
+        }
+    }
+    Ok(Some(table))
+}
+
+/// The table at `path_in_file`, created as standard tables where missing. Existing inline tables
+/// (`auth = { ... }`) are used as they are.
+pub(crate) fn table_mut<'d>(
+    document: &'d mut DocumentMut,
+    path_in_file: &[&str],
+    file: &Path,
+) -> Result<&'d mut dyn TableLike, ConfigFileError> {
+    let mut table: &mut dyn TableLike = document.as_table_mut();
+    for (depth, name) in path_in_file.iter().enumerate() {
+        let item = table.entry(name).or_insert(Item::Table(Table::new()));
+        table = item
+            .as_table_like_mut()
+            .ok_or_else(|| not_a_table(file, &path_in_file[..=depth]))?;
+    }
+    Ok(table)
+}
+
+fn not_a_table(file: &Path, path_in_file: &[&str]) -> ConfigFileError {
+    ConfigFileError::NotATable {
+        path: file.to_path_buf(),
+        name: path_in_file.join("."),
+    }
+}
+
+/// The dotted name of a key: `auth.master_key`.
+pub(crate) fn dotted(path_in_file: &[&str]) -> String {
+    path_in_file.join(".")
+}
+
+/// Writes `previous` to `<file>.bak-<UTC timestamp>`: private, synced, and never over an existing
+/// file. The rename that follows syncs the directory, which makes the backup's name durable too.
+fn write_backup(
+    path: &Path,
+    previous: &str,
+    clock: &dyn aster_forge_utils::time::TimeSource,
+) -> Result<PathBuf, ConfigFileError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "exemption 5 of #404: a backup file name, never stored or compared, read before any database exists; config-migrations does not depend on aster_forge_db"
+    )]
+    let reading = clock.now();
+    let backup = sidecar(path, &format!(".bak-{}", reading.format("%Y%m%dT%H%M%SZ")));
+    let mut file =
+        open_private(&backup, true).map_err(|source| io_error("create backup", &backup, source))?;
+    file.write_all(previous.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|source| io_error("write backup", &backup, source))?;
+    Ok(backup)
+}
+
+/// The one durable write-back: a private temporary file next to `path` (exactly `0600` on Unix,
+/// whatever the umask), written and synced, renamed over `path`, then the directory synced.
+/// Every write path goes through it.
+///
+/// A failure before the rename leaves `path` untouched and removes the temporary file. A failed
+/// directory sync is [`ConfigFileError::DirectorySync`]: the file is replaced but may not survive
+/// a crash. On Windows there is no directory sync (std cannot open a directory there); the file
+/// itself is still synced.
+fn persist(path: &Path, content: &str, pauses: &mut Pauses<'_>) -> Result<(), ConfigFileError> {
+    // A random name: unique across processes and calls, whatever the clock reads.
+    let temporary = sidecar(
+        path,
+        &format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            aster_forge_utils::id::new_uuid()
+        ),
+    );
+    // A name clash fails here before anything is ours to clean up; only a file this call created
+    // is removed on a later failure.
+    let mut file =
+        open_private(&temporary, true).map_err(|source| io_error("create", &temporary, source))?;
+    let replaced = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|source| io_error("write", &temporary, source))
+        .and_then(|()| {
+            std::fs::rename(&temporary, path).map_err(|source| io_error("replace", path, source))
+        });
+    if let Err(error) = replaced {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    Pauses::run(&mut pauses.after_rename);
+    let directory = parent_dir(path);
+    sync_directory(directory, pauses).map_err(|source| ConfigFileError::DirectorySync {
+        directory: directory.to_path_buf(),
+        source,
+    })?;
+    Pauses::run(&mut pauses.after_sync);
+    Ok(())
+}
+
+/// Syncs a directory, making a rename in it durable. A no-op on Windows.
+fn sync_directory(directory: &Path, pauses: &Pauses<'_>) -> std::io::Result<()> {
+    #[cfg(test)]
+    if pauses.fail_directory_sync {
+        return Err(std::io::Error::other("injected directory sync failure"));
+    }
+    #[cfg(not(test))]
+    let _ = pauses;
+    #[cfg(unix)]
+    {
+        File::open(directory)?.sync_all()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        Ok(())
+    }
+}
+
+/// The directory holding `path`; a bare file name lives in the current directory (its `parent()`
+/// is empty).
+pub(crate) fn parent_dir(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
+/// Opens a private file for reading and writing: a new one (`create_new`) or an existing or new
+/// one. On Unix it is set to exactly `0600` through the handle before anything is written, so a
+/// restrictive umask can neither widen nor narrow it (a file the owner cannot read would fail the
+/// next start). On Windows the file inherits the directory's ACL.
+fn open_private(path: &Path, create_new: bool) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    if create_new {
+        options.create_new(true);
+    } else {
+        options.create(true).truncate(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        options.mode(0o600);
+        let file = options.open(path)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        options.open(path)
+    }
+}
+
+/// `<dir>/<file name><suffix>`.
+fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+fn io_error(operation: &'static str, path: &Path, source: std::io::Error) -> ConfigFileError {
+    ConfigFileError::Io {
+        operation,
+        path: path.to_path_buf(),
+        source,
+    }
+}

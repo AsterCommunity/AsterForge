@@ -5,10 +5,11 @@
 //!   run time (columns, and the names `PostgreSQL` derives from them) fits `PostgreSQL`'s 63-byte
 //!   limit; table and index names are checked at compile time (`ForgeTableName`, `ForgeIndex`).
 //! - [`assert_expand_only`]: an `AddForgeColumns` entry renders only expand steps.
-//! - [`assert_schema_equals_entities`]: a database migrated by the domain's entries has exactly
-//!   the schema its entities describe, plus the declared indexes and byte-wise keys (the entities
-//!   cannot express them), and no undeclared Forge table. Run it on `SQLite`, `PostgreSQL` and
-//!   `MySQL`.
+//! - [`assert_schema_equals_entities`]: a migrated database has exactly the schema its entities
+//!   describe, plus the declared indexes and byte-wise keys (the entities cannot express them),
+//!   its Forge domains' tables exactly as Forge's migrations create them, and no undeclared Forge
+//!   table. Forge domains check their own tables against their entities; products check theirs
+//!   and pass the Forge sets they migrate with. Run it on `SQLite`, `PostgreSQL` and `MySQL`.
 //! - [`capture_schema`]: one table's schema as its own database reports it ([`SchemaCapture`]),
 //!   which the comparison is built on.
 //! - [`assert_schema_snapshot`]: each table of a domain's set matches the snapshot committed in
@@ -62,24 +63,48 @@ pub use identifiers::{ForgeEntry, assert_forge_identifiers};
 pub use migrate_until::{MigrateUntilError, run_product_migrations_until};
 pub use snapshot::{UPDATE_VARIABLE as UPDATE_SCHEMA_SNAPSHOTS, assert_schema_snapshot};
 
-/// Asserts that every table of `tables`, as the migrations created it on `migrated`, has exactly
-/// the shape its entity and declarations describe, and that `migrated` holds no other Forge table
-/// (`aster_forge_*`, besides the migration history).
+/// Asserts that `migrated` has exactly the schema its declarations describe, and holds no Forge
+/// table (`aster_forge_*`, besides the migration history) nobody declared.
 ///
-/// For each table the expected side is created on `expected`, an empty database of the same
-/// backend: the entity's create statement ([`EntityTable`] explains its declarations) and the
-/// declared indexes. Both tables are captured with [`capture_schema`] and must be equal; a
-/// mismatch panics with the lines each side lacks (`-` expected, `+` migrated).
+/// Two kinds of declaration, each table declared once:
 ///
-/// `migrated` must already be migrated, through `run_product_migrations` with the domain's set.
+/// - `tables`: each [`EntityTable`] must have the shape its entity and declarations describe. For
+///   each one the expected side is created on `expected`, an empty database of the same backend:
+///   the entity's create statement ([`EntityTable`] explains its declarations) and the declared
+///   indexes.
+/// - `forge`: the Forge domain sets whose tables must have the shape Forge's own migrations give
+///   them, so a product checks the Forge tables it cannot name an entity for (Forge entities stay
+///   private). The sets run on `expected`, through [`crate::run_product_migrations`], before the
+///   entity tables are created there. A product passes the same sets it gives
+///   [`crate::run_product_migrations`]; a Forge domain checking its own tables against its
+///   entities passes [`ForgeMigrations::new`](crate::ForgeMigrations::new) (#403).
+///
+/// ```ignore
+/// assert_schema_equals_entities(
+///     &migrated,
+///     &expected,
+///     product_migration::forge_migrations(),
+///     [EntityTable::of::<user::Entity>().unique_index("idx_users_name", &["name"])],
+/// )
+/// .await;
+/// ```
+///
+/// Each table is captured on both sides with [`capture_schema`] and must be equal; a mismatch
+/// panics with the lines each side lacks (`-` expected, `+` migrated).
+///
+/// `migrated` must already be migrated, through [`crate::run_product_migrations`] with the same
+/// sets. On `SQLite`, open `expected` with a one-connection pool, as `run_product_migrations`
+/// expects of every `SQLite` database.
 ///
 /// # Panics
 ///
-/// On any difference, a table missing from `migrated`, an undeclared Forge table, a declaration
-/// that does not fit its entity, or a failed catalog query.
+/// On any difference, a table missing from `migrated`, an undeclared Forge table, a table declared
+/// by both an [`EntityTable`] and a set of `forge`, sets that do not migrate, a declaration that
+/// does not fit its entity, or a failed catalog query.
 pub async fn assert_schema_equals_entities(
     migrated: &DatabaseConnection,
     expected: &DatabaseConnection,
+    forge: crate::ForgeMigrations,
     tables: impl IntoIterator<Item = EntityTable>,
 ) {
     let backend = expected.get_database_backend();
@@ -88,7 +113,31 @@ pub async fn assert_schema_equals_entities(
         backend,
         "both databases use one backend"
     );
-    let mut declared = BTreeSet::new();
+    let forge_declared: BTreeSet<&'static str> = forge.declared_tables().collect();
+    let tables: Vec<EntityTable> = tables.into_iter().collect();
+    for table in &tables {
+        assert!(
+            !forge_declared.contains(table.table),
+            "{} is declared twice: by an EntityTable and by a Forge set; declare each table once",
+            table.table
+        );
+    }
+    if !forge_declared.is_empty() {
+        crate::run_product_migrations::<NoProductMigrations>(
+            expected,
+            forge,
+            &crate::MigrationLockOptions::new("aster_forge_db_migration:schema_check"),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("the Forge sets do not migrate the expected side: {error}"));
+    }
+    for name in &forge_declared {
+        assert_same_table(migrated, expected, name, "Forge's migrations").await;
+    }
+    let mut declared: BTreeSet<String> = forge_declared
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect();
     for table in tables {
         let name = table.table;
         declared.insert(name.to_owned());
@@ -110,13 +159,7 @@ pub async fn assert_schema_equals_entities(
                 .await
                 .unwrap_or_else(|error| panic!("declared index {}: {error}", index.name));
         }
-        let wanted = capture_schema(expected, name).await;
-        let actual = capture_schema(migrated, name).await;
-        assert!(
-            actual == wanted,
-            "{name} differs from its entity ({backend:?}); - expected, + migrated:\n{}",
-            wanted.diff(&actual)
-        );
+        assert_same_table(migrated, expected, name, "its entity").await;
     }
     let undeclared: Vec<String> = forge_tables(migrated)
         .await
@@ -125,8 +168,35 @@ pub async fn assert_schema_equals_entities(
         .collect();
     assert!(
         undeclared.is_empty(),
-        "{undeclared:?} were migrated but not declared: add an EntityTable for each ({backend:?})"
+        "{undeclared:?} were migrated but not declared: add an EntityTable for each, or pass the \
+         Forge set that declares it ({backend:?})"
     );
+}
+
+/// `name` on `migrated` captures the same as on `expected`, which `source` built.
+async fn assert_same_table(
+    migrated: &DatabaseConnection,
+    expected: &DatabaseConnection,
+    name: &str,
+    source: &str,
+) {
+    let wanted = capture_schema(expected, name).await;
+    let actual = capture_schema(migrated, name).await;
+    assert!(
+        actual == wanted,
+        "{name} differs from {source} ({:?}); - expected, + migrated:\n{}",
+        expected.get_database_backend(),
+        wanted.diff(&actual)
+    );
+}
+
+/// The expected side runs only the Forge sets.
+struct NoProductMigrations;
+
+impl MigratorTrait for NoProductMigrations {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        Vec::new()
+    }
 }
 
 /// The Forge tables of `db` (`aster_forge_*`), without the migration history.

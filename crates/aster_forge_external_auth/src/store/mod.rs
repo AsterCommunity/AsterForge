@@ -104,7 +104,7 @@ pub enum ExternalAuthStoreError {
         problem: ExternalAuthFieldProblem,
     },
     /// The clock, read under a row lock, reads a time the stores cannot use
-    /// ([`aster_forge_utils::time::stored_now`]: before the epoch, after
+    /// (a `Clock` reading: before the epoch, after
     /// [`aster_forge_utils::time::LATEST_STORABLE`] (the last time every backend stores), or
     /// inside a leap second). Nothing was written by the step that read it.
     #[error("the clock is outside the range the external auth stores can use")]

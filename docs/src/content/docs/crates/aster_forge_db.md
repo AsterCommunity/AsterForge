@@ -855,7 +855,7 @@ store 要交出自己的类型（解码后的条目、投影）时用 `Locked::m
 - 读数是存储形式（微秒、在三种后端都能存的范围内、不早于 Unix epoch），失败返回 `TimestampProblem`，调用方映射成
   自己的时钟错误。
 - 直接读 `TimeSource` 由共享 clippy 契约拒绝（`aster_forge_utils::time::TimeSource::now`），产品没有豁免；
-  Forge 内只有四处写明理由的豁免（见 `aster_forge_utils` 文档的 time 一节）。
+  Forge 内只有五处写明理由的豁免（见 `aster_forge_utils` 文档的 time 一节）。
 - 加锁的函数接收 `&Clock`，在锁之后读；只有纯函数接收 `DateTime` 参数。产品实现的 Forge trait 只收到时长，
   在自己的锁之后读自己的 `Clock`。
 - 见证证明的是“在某个锁之后”，不是“在最后一个锁之后”：传最后一次加锁的见证（Forge 的 store 同样如此）。

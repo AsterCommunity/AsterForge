@@ -7,11 +7,12 @@
 //!
 //! # Time
 //!
-//! The store dates catalog rows and claims from its own clock (`ScheduledTaskDbStore`: the clock
-//! set on its `ForgeReady`); requests carry no time. The runner reads that same clock, through
-//! [`ScheduledTaskStore::clock`], for what it measures itself: when a body started and finished,
-//! which the outcome hook records and the completion stores. One handle serves both by
-//! construction (#404).
+//! The store dates catalog rows, claims and completions from its own clock
+//! (`ScheduledTaskDbStore`: the clock set on its `ForgeReady`), and computes a completed task's
+//! next due time from its reading plus the task's interval. The runner reads that same clock,
+//! through [`ScheduledTaskStore::clock`], only for what it measures itself: when a body started
+//! and finished, which the outcome hook records and the completion stores as the last finish.
+//! One handle serves both by construction (#404).
 
 mod observed_lease_store;
 
@@ -73,14 +74,20 @@ pub struct ScheduledTaskClaim {
 }
 
 /// Completion update for a claimed scheduled task.
+///
+/// The store dates the completion with its own reading and sets the next due time to that
+/// reading plus [`Self::interval`], so time spent after the body (the outcome hook, the store
+/// call) never makes the row's times stale.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledTaskCompletion {
     /// Claimed firing to complete.
     pub claim: ScheduledTaskClaim,
-    /// Runtime completion timestamp.
+    /// When the task body finished, by the runner's clock: a measurement, like the
+    /// `finished_at` the outcome hook gets. The store keeps it as the task's last finish.
     pub finished_at: DateTime<Utc>,
-    /// Next due timestamp after this completion.
-    pub next_run_at: DateTime<Utc>,
+    /// The task's interval: the next firing is due this long after the store's reading when it
+    /// completes this one.
+    pub interval: Duration,
 }
 
 /// Renewal update for a claim whose task body is still running.
@@ -98,8 +105,9 @@ pub struct ScheduledTaskClaimRenewal<'a> {
 
 /// Persistence contract used by scheduled task runners.
 ///
-/// The store reads the current time from its own clock when it serves a call; only a
-/// completion carries a time, the runner's [`ScheduledTaskCompletion::finished_at`].
+/// The store reads the current time from its own clock when it serves a call, and derives every
+/// time it writes from that reading; only a completion carries a time, the runner's measured
+/// [`ScheduledTaskCompletion::finished_at`].
 #[async_trait::async_trait]
 pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// Store error type.
@@ -144,7 +152,8 @@ pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
         claim: &ScheduledTaskClaim,
     ) -> std::result::Result<bool, Self::Error>;
 
-    /// Completes a claimed firing and advances the next due timestamp.
+    /// Completes a claimed firing and advances the next due timestamp to the store's reading
+    /// plus the completion's interval.
     async fn complete_scheduled_task(
         &self,
         completion: ScheduledTaskCompletion,
@@ -348,7 +357,7 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
     ) -> LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, RecordFn> {
         let owner_id = self.owner_id;
         let lease_config =
-            aster_forge_runtime::RuntimeLeaseConfig::new(self.lease_id.as_str(), owner_id.clone())
+            aster_forge_runtime::RuntimeLeaseConfig::new(self.lease_id.clone(), owner_id.clone())
                 .ttl(self.lease_ttl)
                 .renew_interval(self.lease_renew_interval)
                 .standby_retry_interval(self.lease_standby_retry_interval)
@@ -886,25 +895,20 @@ async fn run_scheduled_periodic_iteration<
         return;
     }
 
-    let Some(next_run_at) = next_scheduled_run_at(finished_at, (task.interval_fn)(&task.state))
-    else {
-        aster_forge_logging::warn!("scheduled task interval overflowed while computing next run");
-        return;
-    };
-
+    let interval = (task.interval_fn)(&task.state);
     match task
         .store
         .complete_scheduled_task(ScheduledTaskCompletion {
             claim,
             finished_at,
-            next_run_at,
+            interval,
         })
         .await
     {
         Ok(true) => {
             aster_forge_logging::debug!(
                 decision = "completed",
-                next_run_at = %next_run_at,
+                interval_ms = duration_to_u64_millis_saturating(interval),
                 elapsed_ms = duration_to_u64_millis_saturating(started.elapsed()),
                 "scheduled task completed"
             );
@@ -950,16 +954,6 @@ fn log_tick_recovery(tick_failures: &FailureEdge) {
     if tick_failures.recovered() {
         aster_forge_logging::info!("scheduled task store calls recovered");
     }
-}
-
-/// Computes the next run timestamp after a completed scheduled task firing.
-#[must_use]
-pub fn next_scheduled_run_at(
-    finished_at: DateTime<Utc>,
-    interval: Duration,
-) -> Option<DateTime<Utc>> {
-    let interval = chrono::Duration::from_std(interval).ok()?;
-    finished_at.checked_add_signed(interval)
 }
 
 #[cfg(test)]

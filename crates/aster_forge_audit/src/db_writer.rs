@@ -44,7 +44,7 @@ pub enum AuditRecordError {
         problem: AuditLogFieldProblem,
     },
     /// The store's clock, read to date the record, gives a time no backend stores
-    /// ([`aster_forge_utils::time::stored_now`]: before the Unix epoch, after
+    /// (a `Clock` reading: before the Unix epoch, after
     /// [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap second, a
     /// [`TimeSource`](aster_forge_utils::time::TimeSource) that breaks its contract). The record was not
     /// admitted.
@@ -334,7 +334,7 @@ impl AuditWriter {
     /// Writing them again through [`AuditLogStore::create_many`] stores each entry once only
     /// while the row an earlier, unconfirmed attempt stored still exists: the key is checked
     /// against the table, not remembered elsewhere. A record whose row retention
-    /// ([`AuditLogStore::delete_before`]) already purged is created again by the replay, and
+    /// ([`AuditLogStore::delete_expired`]) already purged is created again by the replay, and
     /// retention removes it again on its next pass.
     ///
     /// Two records with one key and different content make the whole replay batch an

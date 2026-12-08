@@ -241,10 +241,37 @@ fn environment_overrides_static_config() {
     assert_eq!(loaded.server.host, "0.0.0.0");
 }
 
+/// `[config_sync].topic` was removed (the reload topic derives from `PRODUCT_NAMESPACE`): set
+/// through the environment it is refused, not ignored, and the error names the variable.
+#[test]
+fn a_config_sync_topic_from_the_environment_is_refused() {
+    let _guard = EnvGuard::capture();
+
+    unsafe {
+        std::env::remove_var(service::config::CONFIG_ENV_VAR);
+        std::env::set_var(CONFIG_SYNC_TOPIC_ENV_VAR, "aster.config_reload");
+    }
+
+    let error = service::config::load().expect_err("the removed key is refused");
+
+    let message = error.operator_detail();
+    assert!(message.contains("ASTER__CONFIG_SYNC__TOPIC"), "{message}");
+}
+
+/// The config-sync reload topic `<PRODUCT_NAMESPACE>.config_reload` fits a reverse-DNS name, so
+/// building the runtime never fails on it at startup.
+#[test]
+fn the_product_namespace_has_room_for_its_reload_topic() {
+    service::PRODUCT_NAMESPACE.join("config_reload").expect("the reload topic");
+}
+
+const CONFIG_SYNC_TOPIC_ENV_VAR: &str = "ASTER__CONFIG_SYNC__TOPIC";
+
 struct EnvGuard {
     _lock: MutexGuard<'static, ()>,
     config_path: Option<std::ffi::OsString>,
     server_host: Option<std::ffi::OsString>,
+    config_sync_topic: Option<std::ffi::OsString>,
 }
 
 impl EnvGuard {
@@ -254,6 +281,7 @@ impl EnvGuard {
             _lock: lock,
             config_path: std::env::var_os(service::config::CONFIG_ENV_VAR),
             server_host: std::env::var_os("ASTER__SERVER__HOST"),
+            config_sync_topic: std::env::var_os(CONFIG_SYNC_TOPIC_ENV_VAR),
         }
     }
 }
@@ -263,6 +291,7 @@ impl Drop for EnvGuard {
         unsafe {
             restore_env_var(service::config::CONFIG_ENV_VAR, self.config_path.clone());
             restore_env_var("ASTER__SERVER__HOST", self.server_host.clone());
+            restore_env_var(CONFIG_SYNC_TOPIC_ENV_VAR, self.config_sync_topic.clone());
         }
     }
 }

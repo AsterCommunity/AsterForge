@@ -9,6 +9,8 @@
 //! contains the table (`run_product_migrations` with `aster_forge_audit::migrations()` extended, or a
 //! `SchemaPreflight` requiring the store). The entity is crate-private: products use the store.
 
+use std::time::Duration;
+
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::StampError;
@@ -140,11 +142,11 @@ pub enum AuditLogStoreError {
     /// the same way; the caller reused a key for two entries, a product bug.
     #[error("the audit log idempotency key is already used by a different request")]
     IdempotencyConflict,
-    /// The store's clock, read to date an atomic batch ([`AuditLogStore::create_many_in`]), gives
-    /// a time no backend stores ([`aster_forge_utils::time::stored_now`]: before the Unix epoch,
-    /// after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap second, a
-    /// [`TimeSource`](aster_forge_utils::time::TimeSource) that breaks its contract). The chunk it would
-    /// date wrote nothing.
+    /// The store's clock, read to date an atomic batch ([`AuditLogStore::create_many_in`]) or to
+    /// find expired rows ([`AuditLogStore::delete_expired`]), gives a time no backend stores
+    /// (before the Unix epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a
+    /// leap second, a [`TimeSource`](aster_forge_utils::time::TimeSource) that breaks its
+    /// contract). The chunk it would date wrote nothing; the delete deleted nothing.
     #[error("the audit log store clock read an unstorable time")]
     Clock(#[source] TimestampProblem),
     /// **A row was written**, then setting its `created_at` failed ([`StampError`]): the clock
@@ -281,7 +283,7 @@ impl AuditLogStore {
     /// A retryable error comes from one of three statements: the insert itself (lock timeout,
     /// deadlock) or, only after the insert found the key taken, the read of the stored row (a
     /// lock timeout, or a serialization failure when the row was deleted between the insert and
-    /// the read, for example by [`Self::delete_before`] purging it concurrently), and neither
+    /// the read, for example by [`Self::delete_expired`] purging it concurrently), and neither
     /// wrote anything; or the stamp after an insert that wrote the row
     /// ([`AuditLogStoreError::AfterInsert`]), which the product's rollback undoes. A create whose
     /// insert stored the row never reads it back. Retrying after a
@@ -390,19 +392,45 @@ impl AuditLogStore {
         create_rows_in(txn, requests, &self.clock).await
     }
 
-    /// Deletes rows created before the supplied cutoff and returns how many were deleted.
+    /// Deletes the rows older than `retention` by the store's clock (created before its reading
+    /// minus `retention`), in one statement, and returns how many were deleted.
+    ///
+    /// The reading is taken before the statement, which may wait for the row locks of a
+    /// product transaction writing audit rows; a reading that is stale by then only deletes
+    /// less. A retention reaching back before the Unix epoch, where no row is dated, deletes
+    /// nothing and touches no row. A zero retention deletes every row created before the
+    /// reading: products that let operators disable retention skip the call.
     ///
     /// # Errors
     ///
-    /// Returns an error when the database operation fails.
-    pub async fn delete_before(&self, before: DateTime<Utc>) -> Result<u64> {
+    /// [`AuditLogStoreError::Clock`] when the store's clock reads a time no backend stores
+    /// (nothing deleted), and [`AuditLogStoreError::Database`] when the statement fails.
+    pub async fn delete_expired(&self, retention: Duration) -> Result<u64> {
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::RowLocksOf(
+                "a product transaction creating audit rows",
+            ))
+            .map_err(AuditLogStoreError::Clock)?;
+        let Some(cutoff) = retention_cutoff(now, retention) else {
+            return Ok(0);
+        };
         let result = Entity::delete_many()
-            .filter(Column::CreatedAt.lt(before))
+            .filter(Column::CreatedAt.lt(cutoff))
             .exec(&self.db)
             .await
             .map_err(database)?;
         Ok(result.rows_affected)
     }
+}
+
+/// `now - retention`, or `None` when that is before the Unix epoch (or outside `chrono`'s range):
+/// every stored time is at or after the epoch, so nothing is older.
+fn retention_cutoff(now: DateTime<Utc>, retention: Duration) -> Option<DateTime<Utc>> {
+    chrono::Duration::from_std(retention)
+        .ok()
+        .and_then(|retention| now.checked_sub_signed(retention))
+        .filter(|cutoff| *cutoff > DateTime::UNIX_EPOCH)
 }
 
 /// A driver error, classified by `DbError`.

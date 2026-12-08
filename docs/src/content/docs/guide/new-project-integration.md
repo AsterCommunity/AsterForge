@@ -34,7 +34,7 @@ cargo generate --path templates/aster-service-actix \
 
 生成项目会跟踪 `frontend-panel/generated/openapi.json` 和 `frontend-panel/src/types/api.generated.ts`。Rust CI 分成 format/clippy、OpenAPI 与 SDK drift、coverage、PostgreSQL/MySQL integration backend 四组 job；API schema 变化后必须同时运行 OpenAPI 测试和 `bun run generate-api`。
 
-模板生成阶段只暴露 `package_description` 和 `server_port`。Forge 依赖源固定为官方 Git 仓库；其余 server、database、cache、config sync 和 logging 设置使用保守默认值；`database.url` 和 `config_sync.topic` 默认由项目名派生，日志默认只有一个 text 控制台输出（`[[logging.outputs]]`），不写文件。生成后仍可在 `data/config.toml` 或环境变量中覆盖这些配置。生成后的 `AppConfig` 保留这些分组，后续接入真实 config loader 时不需要再重排结构。
+模板生成阶段只暴露 `package_description` 和 `server_port`。Forge 依赖源固定为官方 Git 仓库；其余 server、database、cache、config sync 和 logging 设置使用保守默认值；`database.url` 默认由项目名派生，config sync 的 reload channel 由 `PRODUCT_NAMESPACE` 和 Redis 库号派生（没有 topic 配置项），日志默认只有一个 text 控制台输出（`[[logging.outputs]]`），不写文件。生成后仍可在 `data/config.toml` 或环境变量中覆盖这些配置。生成后的 `AppConfig` 保留这些分组，后续接入真实 config loader 时不需要再重排结构。
 
 生成后的服务启动时由 Forge 的迁移器创建 Forge 拥有的基础设施表：`aster_forge_runtime_leases`、`aster_forge_scheduled_tasks`、`aster_forge_system_config`、`aster_forge_mail_outbox`、`aster_forge_audit_logs`。产品表继续作为新的 migration module 加在产品仓库里，不要把业务实体迁进 Forge。
 
@@ -388,9 +388,12 @@ let presented = entry.map(|entry| {
 启动时直接用 Forge builder，不要在产品仓库再写 backend match：
 
 ```rust
+// The product's reverse-DNS namespace; the reload channel derives from it and the Redis database.
+const PRODUCT_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.product");
+
 let config_sync = aster_forge_config::build_config_sync_runtime(
     &config.config_sync,
-    "aster_product",
+    PRODUCT_NAMESPACE,
 )?;
 ```
 

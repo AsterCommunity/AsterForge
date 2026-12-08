@@ -1,6 +1,10 @@
 use std::error::Error as _;
 
-use super::{RedisEventBus, RedisEventBusError};
+use aster_forge_utils::reverse_dns::ReverseDns;
+
+use super::{RedisEventBus, RedisEventBusError, redis_channel};
+
+const EVENTS: ReverseDns = ReverseDns::new("com.astercosm.test.events");
 
 /// With a Redis TLS backend a `rediss://` bus opens (it connects lazily); without one it fails
 /// at construction with the shared error naming the features. `redis-rustls` (a default feature)
@@ -14,7 +18,7 @@ fn a_tls_endpoint_opens_only_with_a_redis_tls_backend() {
     if cfg!(feature = "redis-rustls") {
         assert!(compiled, "redis-rustls compiles a Redis TLS backend");
     }
-    let result = RedisEventBus::from_url(endpoint, "aster.events");
+    let result = RedisEventBus::from_url(endpoint, EVENTS);
     if compiled {
         result.expect("a Redis TLS backend is compiled in");
         return;
@@ -28,12 +32,94 @@ fn a_tls_endpoint_opens_only_with_a_redis_tls_backend() {
     assert_eq!(missing.krate, "aster_forge_redis");
 }
 
+/// The channel is the topic's segments joined by `:` and the endpoint's database: the same topic
+/// on databases 0 and 2 are two channels, and the URL alone chooses (a URL without a path is
+/// database 0).
 #[test]
-fn rejects_empty_topics() {
-    assert!(matches!(
-        RedisEventBus::from_url("redis://127.0.0.1", "  "),
-        Err(RedisEventBusError::EmptyTopic)
-    ));
+fn the_channel_is_scoped_by_the_endpoint_database() {
+    assert_eq!(
+        redis_channel(&ReverseDns::new("com.astercosm.drive.config_reload"), 2),
+        "com:astercosm:drive:config_reload:db2"
+    );
+    for (url, channel) in [
+        ("redis://127.0.0.1", "com:astercosm:test:events:db0"),
+        ("redis://127.0.0.1/0", "com:astercosm:test:events:db0"),
+        ("redis://127.0.0.1:6379/2", "com:astercosm:test:events:db2"),
+        (
+            "redis://127.0.0.1:6379/15",
+            "com:astercosm:test:events:db15",
+        ),
+    ] {
+        let bus = RedisEventBus::from_url(url, EVENTS).expect("bus");
+        assert_eq!(bus.channel(), channel, "{url}");
+        assert_eq!(bus.topic(), &EVENTS);
+    }
+}
+
+/// The other URL forms carry the database too: `valkey://` in the path, a Unix socket in `?db=`.
+#[test]
+fn the_channel_reads_the_database_of_every_url_form() {
+    let mut forms = vec![
+        ("valkey://127.0.0.1/4", "com:astercosm:test:events:db4"),
+        ("valkey://127.0.0.1", "com:astercosm:test:events:db0"),
+    ];
+    if cfg!(unix) {
+        forms.extend([
+            (
+                "unix:///run/redis.sock?db=3",
+                "com:astercosm:test:events:db3",
+            ),
+            (
+                "redis+unix:///run/redis.sock?db=5",
+                "com:astercosm:test:events:db5",
+            ),
+            ("unix:///run/redis.sock", "com:astercosm:test:events:db0"),
+        ]);
+    }
+    for (url, channel) in forms {
+        let bus = RedisEventBus::from_url(url, EVENTS).expect("bus");
+        assert_eq!(bus.channel(), channel, "{url}");
+    }
+}
+
+/// A negative database, which Redis refuses on every connection, is refused at construction.
+#[test]
+fn a_negative_database_is_refused_at_construction() {
+    let mut urls = vec!["redis://127.0.0.1/-1"];
+    if cfg!(unix) {
+        urls.push("unix:///run/redis.sock?db=-2");
+    }
+    for url in urls {
+        let Err(error) = RedisEventBus::from_url(url, EVENTS) else {
+            panic!("{url} must be refused");
+        };
+        assert!(
+            matches!(error, RedisEventBusError::NegativeDatabase),
+            "{url}: {error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the Redis event endpoint selects a negative database"
+        );
+    }
+}
+
+/// Distinct (topic, database) pairs give distinct channels, including topics that differ only
+/// where one ends and the database begins.
+#[test]
+fn channels_are_injective() {
+    let pairs = [
+        (ReverseDns::new("com.example.a"), 1),
+        (ReverseDns::new("com.example.a"), 11),
+        (ReverseDns::new("com.example.a1"), 1),
+        (ReverseDns::new("com.example.a.db1"), 0),
+        (ReverseDns::new("com.example"), 1),
+    ];
+    let channels: std::collections::BTreeSet<String> = pairs
+        .iter()
+        .map(|(topic, database)| redis_channel(topic, *database))
+        .collect();
+    assert_eq!(channels.len(), pairs.len(), "{channels:?}");
 }
 
 #[test]
@@ -42,11 +128,12 @@ fn credentialed_bus_accepts_reserved_password_characters() {
         "redis://cache.example:6379/2?protocol=resp3",
         None,
         Some("#[]{}^+=*@:/?%\u{5bc6}\u{7801}"),
-        "aster.events",
+        EVENTS,
     )
     .unwrap();
 
-    assert_eq!(bus.topic(), "aster.events");
+    assert_eq!(bus.topic(), &EVENTS);
+    assert_eq!(bus.channel(), "com:astercosm:test:events:db2");
 }
 
 #[test]
@@ -56,7 +143,7 @@ fn credentialed_bus_rejects_conflicting_userinfo_without_secret_leak() {
         "redis://existing@cache.example:6379/0",
         Some("replacement"),
         Some(raw_password),
-        "aster.events",
+        EVENTS,
     );
     let Err(error) = result else {
         panic!("conflicting Redis credentials should be rejected");
@@ -91,7 +178,7 @@ async fn an_unreachable_redis_is_a_typed_unavailable_driver_error() {
         &format!("redis://127.0.0.1:{port}/0"),
         None,
         Some("hunter2"),
-        "aster.events",
+        EVENTS,
     )
     .expect("a valid endpoint");
 

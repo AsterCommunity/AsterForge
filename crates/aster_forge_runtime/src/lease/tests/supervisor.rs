@@ -18,7 +18,7 @@ use crate::lease::{
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::ManualClock;
 
-use super::{node, start};
+use super::{TEST_LEASE, node, start};
 
 #[derive(Debug, Clone)]
 struct TestLeaseError;
@@ -53,7 +53,9 @@ enum RenewStep {
 
 struct TestLeaseStore {
     /// The store's own clock, as a `RuntimeLeaseDbStore` has the `ForgeReady`'s.
-    clock: aster_forge_db::clock::Clock,
+    clock: ManualClock,
+    /// The handle over `clock` the store reads, as a `RuntimeLeaseDbStore` reads its own.
+    handle: aster_forge_db::clock::Clock,
     rows: Mutex<HashMap<String, TestLeaseRow>>,
     renew_steps: Mutex<VecDeque<RenewStep>>,
     /// Paused-clock delay before each scripted acquisition is applied.
@@ -66,8 +68,10 @@ struct TestLeaseStore {
 
 impl Default for TestLeaseStore {
     fn default() -> Self {
+        let clock = ManualClock::new(start());
         Self {
-            clock: aster_forge_db::clock::Clock::new(Arc::new(ManualClock::new(start()))),
+            clock: clock.clone(),
+            handle: aster_forge_db::clock::Clock::new(Arc::new(clock)),
             rows: Mutex::default(),
             renew_steps: Mutex::default(),
             acquire_delays: Mutex::default(),
@@ -81,7 +85,7 @@ impl Default for TestLeaseStore {
 impl TestLeaseStore {
     /// The store's reading, as a `RuntimeLeaseDbStore` takes it before its one statement.
     fn now(&self) -> DateTime<Utc> {
-        self.clock
+        self.handle
             .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
             .expect("a storable test time")
     }
@@ -117,7 +121,7 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
         }
         let now = self.now();
         let mut rows = self.rows.lock().await;
-        let previous = rows.get(claim.lease_id).cloned();
+        let previous = rows.get(claim.lease_id.as_str()).cloned();
         match previous {
             Some(row)
                 if row.owner_id != *claim.owner_id && !row.released && row.expires_at > now =>
@@ -159,7 +163,7 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
         }
 
         let mut rows = self.rows.lock().await;
-        match rows.get_mut(&fence.lease_id) {
+        match rows.get_mut(fence.lease_id.as_str()) {
             Some(row)
                 if row.owner_id == fence.owner_id
                     && row.generation == fence.generation
@@ -177,7 +181,7 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
 
     async fn release(&self, fence: &RuntimeLeaseFence) -> Result<(), Self::Error> {
         let mut rows = self.rows.lock().await;
-        if let Some(row) = rows.get_mut(&fence.lease_id)
+        if let Some(row) = rows.get_mut(fence.lease_id.as_str())
             && row.owner_id == fence.owner_id
             && row.generation == fence.generation
         {
@@ -242,7 +246,7 @@ fn spawn_supervisor(
 
 /// TTL 30s, renewal every 10s, default margin 6s: local deadline 24s after each send.
 fn deadline_config() -> RuntimeLeaseConfig {
-    RuntimeLeaseConfig::new("test.background", node('a'))
+    RuntimeLeaseConfig::new(TEST_LEASE.clone(), node('a'))
         .ttl(Duration::from_secs(30))
         .renew_interval(Duration::from_secs(10))
         .standby_retry_interval(Duration::from_hours(1))
@@ -430,7 +434,7 @@ async fn successful_renewal_moves_the_deadline_from_the_renewal_send_time() {
 /// Renew interval at or above the TTL is clamped to TTL/2 (5s for a 10s
 /// TTL) and the default margin is TTL/5 (2s), so the deadline is 8s.
 fn clamped_config() -> RuntimeLeaseConfig {
-    RuntimeLeaseConfig::new("test.background", node('a'))
+    RuntimeLeaseConfig::new(TEST_LEASE.clone(), node('a'))
         .ttl(Duration::from_secs(10))
         .renew_interval(Duration::from_secs(20))
         .standby_retry_interval(Duration::from_hours(1))
@@ -623,7 +627,7 @@ async fn persistently_late_acquisitions_release_each_time_and_never_start_work()
 #[tokio::test]
 async fn a_renewal_resolving_after_the_deadline_does_not_extend_it() {
     // TTL 2s: renew every 1s, margin 400ms, deadline 1.6s after each send.
-    let config = RuntimeLeaseConfig::new("test.background", node('a'))
+    let config = RuntimeLeaseConfig::new(TEST_LEASE.clone(), node('a'))
         .ttl(Duration::from_secs(2))
         .standby_retry_interval(Duration::from_hours(1));
     let store = Arc::new(TestLeaseStore::default());
@@ -695,7 +699,7 @@ async fn shutdown_during_an_acquisition_releases_it_without_starting_work() {
 async fn sub_second_ttl_renews_before_its_deadline() {
     // TTL 500ms with the default 10s interval: renew every 250ms, margin
     // 100ms, deadline 400ms after each send.
-    let config = RuntimeLeaseConfig::new("test.background", node('a'))
+    let config = RuntimeLeaseConfig::new(TEST_LEASE.clone(), node('a'))
         .ttl(Duration::from_millis(500))
         .standby_retry_interval(Duration::from_hours(1));
     assert_eq!(
@@ -757,7 +761,7 @@ async fn shutdown_during_a_deadline_stop_still_releases_the_lease() {
 async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
     fn claim(owner: &RuntimeId) -> RuntimeLeaseClaim<'_> {
         RuntimeLeaseClaim {
-            lease_id: "test.background",
+            lease_id: &TEST_LEASE,
             owner_id: owner,
             ttl: Duration::from_secs(30),
         }
@@ -767,7 +771,7 @@ async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
     let acquired = store.try_acquire(claim(&node_a)).await.expect("acquire");
     assert_eq!(acquired, RuntimeLeaseAcquire::Acquired { generation: 1 });
     let fence_a = RuntimeLeaseFence {
-        lease_id: "test.background".to_string(),
+        lease_id: TEST_LEASE.clone(),
         owner_id: node_a.clone(),
         generation: 1,
     };
@@ -891,7 +895,7 @@ async fn takeover_after_a_stalled_leader_gets_the_next_generation() {
     let shutdown_b = CancellationToken::new();
     let handle_b = spawn_supervisor(
         store.clone(),
-        RuntimeLeaseConfig::new("test.background", node('b')),
+        RuntimeLeaseConfig::new(TEST_LEASE.clone(), node('b')),
         shutdown_b.clone(),
         follower.clone(),
     );

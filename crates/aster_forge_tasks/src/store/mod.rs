@@ -58,7 +58,8 @@ pub enum ScheduledTaskField {
     DisplayName,
     /// The claim TTL.
     ClaimTtl,
-    /// The next due timestamp of a completion.
+    /// The next due timestamp of a completion: the store's reading plus the completion's
+    /// interval.
     NextRunAt,
 }
 
@@ -105,7 +106,8 @@ impl std::fmt::Display for ScheduledTaskFieldProblem {
 #[derive(Debug, thiserror::Error)]
 pub enum ScheduledTaskStoreError {
     /// A request value was refused before the database was touched. Retrying the same request
-    /// fails the same way.
+    /// fails the same way, except a completion's [`ScheduledTaskField::NextRunAt`], which is
+    /// derived from the store's reading.
     #[error("{field} {problem}")]
     InvalidEntry {
         /// The refused value.
@@ -117,8 +119,12 @@ pub enum ScheduledTaskStoreError {
     /// ([`LATEST_STORABLE`]).
     #[error("scheduled task claim expiry overflows the timestamp range")]
     ClaimExpiryOverflow,
+    /// A completion's interval added to the store's reading passes the latest time every backend
+    /// stores ([`LATEST_STORABLE`]). Nothing was written; the claim stays until it expires.
+    #[error("scheduled task next run overflows the timestamp range")]
+    NextRunOverflow,
     /// The store's clock reads a time no backend stores
-    /// ([`aster_forge_utils::time::stored_now`]). Nothing was written.
+    /// (a `Clock` reading). Nothing was written.
     #[error("the scheduled task store's clock reads an unstorable time")]
     Clock(#[source] TimestampProblem),
     /// A database operation failed. The driver's text stays in the source, with Forge's
@@ -268,9 +274,10 @@ impl ScheduledTaskDbStore {
         release_claim(&self.db, claim, self.reading()?).await
     }
 
-    /// Completes a claimed firing and advances the next due timestamp.
+    /// Completes a claimed firing: `updated_at` is the store's reading and the next due
+    /// timestamp is that reading plus the completion's interval.
     async fn complete_claim(&self, completion: ScheduledTaskCompletion) -> Result<bool> {
-        complete_claim(&self.db, completion).await
+        complete_claim(&self.db, completion, self.reading()?).await
     }
 }
 
@@ -448,13 +455,19 @@ async fn release_claim(
     Ok(update.rows_affected == 1)
 }
 
+/// The completion is dated `now`, the store's reading, not the runner's `finished_at`: the outcome
+/// hook runs between the two, and the row's `updated_at` and next due time must not lag by it.
+/// `last_finished_at` keeps the runner's measurement.
 async fn complete_claim(
     db: &DatabaseConnection,
     completion: ScheduledTaskCompletion,
+    now: DateTime<Utc>,
 ) -> Result<bool> {
-    validate_completion(&completion)?;
+    let next_run_at =
+        after(now, completion.interval).ok_or(ScheduledTaskStoreError::NextRunOverflow)?;
+    validate_next_run(&completion.claim, next_run_at)?;
     let update = Entity::update_many()
-        .col_expr(Column::NextRunAt, Expr::value(completion.next_run_at))
+        .col_expr(Column::NextRunAt, Expr::value(next_run_at))
         .col_expr(Column::ClaimOwnerId, Expr::value(Option::<String>::None))
         .col_expr(
             Column::ClaimExpiresAt,
@@ -464,7 +477,7 @@ async fn complete_claim(
             Column::LastFinishedAt,
             Expr::value(Some(completion.finished_at)),
         )
-        .col_expr(Column::UpdatedAt, Expr::value(completion.finished_at))
+        .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::TaskId.eq(completion.claim.key.id()))
         .filter(Column::ClaimOwnerId.eq(completion.claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(completion.claim.claimed_at))
@@ -482,17 +495,21 @@ fn is_claim_fresh(model: &Model, now: chrono::DateTime<chrono::Utc>) -> bool {
     )
 }
 
-/// `now + claim_ttl` with the TTL rounded **up** to whole microseconds (the stored precision),
-/// so an accepted (non-zero) TTL always ends after `now` and no other runtime can claim the
-/// firing at the same reading; an expiry past [`LATEST_STORABLE`] (or `chrono`'s range) is
-/// [`ScheduledTaskStoreError::ClaimExpiryOverflow`].
+/// `now + claim_ttl` (see [`after`]), so an accepted (non-zero) TTL always ends after `now` and no
+/// other runtime can claim the firing at the same reading; an expiry past [`LATEST_STORABLE`] (or
+/// `chrono`'s range) is [`ScheduledTaskStoreError::ClaimExpiryOverflow`].
 fn claim_expiry(now: DateTime<Utc>, claim_ttl: Duration) -> Result<DateTime<Utc>> {
-    i64::try_from(claim_ttl.as_nanos().div_ceil(1_000))
+    after(now, claim_ttl).ok_or(ScheduledTaskStoreError::ClaimExpiryOverflow)
+}
+
+/// `now + duration` with the duration rounded **up** to whole microseconds (the stored
+/// precision), or `None` past [`LATEST_STORABLE`] (or `chrono`'s range).
+fn after(now: DateTime<Utc>, duration: Duration) -> Option<DateTime<Utc>> {
+    i64::try_from(duration.as_nanos().div_ceil(1_000))
         .ok()
         .map(chrono::Duration::microseconds)
-        .and_then(|ttl| now.checked_add_signed(ttl))
-        .filter(|expiry| *expiry <= LATEST_STORABLE)
-        .ok_or(ScheduledTaskStoreError::ClaimExpiryOverflow)
+        .and_then(|duration| now.checked_add_signed(duration))
+        .filter(|time| *time <= LATEST_STORABLE)
 }
 
 fn validate_catalog_entry(entry: ScheduledTaskCatalogEntry<'_>) -> Result<()> {
@@ -509,8 +526,11 @@ fn validate_claim_request(request: ScheduledTaskClaimRequest<'_>) -> Result<()> 
     validate_non_zero_ttl(request.claim_ttl)
 }
 
-fn validate_completion(completion: &ScheduledTaskCompletion) -> Result<()> {
-    if completion.next_run_at <= completion.claim.scheduled_at {
+/// The next due time must pass the claimed one, or the completed firing would be due again at
+/// once. It does unless the store's clock reads behind the clock that dated the firing by more
+/// than the interval (or the interval is zero and the reading has not moved).
+fn validate_next_run(claim: &ScheduledTaskClaim, next_run_at: DateTime<Utc>) -> Result<()> {
+    if next_run_at <= claim.scheduled_at {
         return Err(ScheduledTaskStoreError::invalid(
             ScheduledTaskField::NextRunAt,
             ScheduledTaskFieldProblem::NotAfterScheduledAt,

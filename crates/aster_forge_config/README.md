@@ -27,6 +27,7 @@ Default features: none.
 Available features:
 
 - `generated-secrets`: generated secret keys written back to `config.toml`.
+- `config-migrations`: declared migrations of renamed, reshaped and removed `config.toml` keys, applied at startup.
 - `openapi`: `utoipa::ToSchema` for the public API types.
 - `redis-pubsub`: Redis config reload notifications through `aster_forge_events`. It selects no Redis TLS backend; the product selects one on `aster_forge_redis`.
 - `store`: the `aster_forge_system_config` table through `SystemConfigStore` (built from a verified `ForgeReady`). It selects no database TLS backend; the product selects one on `aster_forge_db`.

@@ -17,7 +17,10 @@ fn a_tls_redis_endpoint_is_accepted_only_with_a_redis_tls_backend() {
     if cfg!(feature = "redis-rustls") {
         assert!(compiled, "redis-rustls compiles a Redis TLS backend");
     }
-    let result = crate::RedisConfigChangeNotifier::from_url(endpoint, "aster:config");
+    let result = crate::RedisConfigChangeNotifier::from_url(
+        endpoint,
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.test.config_reload"),
+    );
     if compiled {
         result.expect("a Redis TLS backend is compiled in");
         return;
@@ -55,7 +58,7 @@ fn a_tls_redis_endpoint_is_accepted_only_with_a_redis_tls_backend() {
 fn a_rejected_redis_url_stays_out_of_the_error() {
     let Err(error) = crate::RedisConfigChangeNotifier::from_url(
         "redis://cache.example/?protocol=leaked-value",
-        "aster:config",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.test.config_reload"),
     ) else {
         panic!("an invalid protocol must be refused");
     };
@@ -88,7 +91,7 @@ async fn an_unreachable_redis_keeps_typed_sources_without_the_password() {
         &format!("redis://127.0.0.1:{port}/0"),
         None,
         Some("hunter2"),
-        "aster:config",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.test.config_reload"),
     )
     .unwrap();
     let Err(error) = notifier.subscribe().await else {

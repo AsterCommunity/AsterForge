@@ -5,6 +5,7 @@
 //! timestamps (an expired takeover updates the row in place, so `created_at` identifies it).
 
 use aster_forge_db::DbError;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::EntityTrait;
 
@@ -46,9 +47,9 @@ impl RuntimeLeaseDbStore {
     /// [`RuntimeLeaseStoreError::Database`] when the row cannot be read.
     pub async fn find(
         &self,
-        lease_id: &str,
+        lease_id: &ReverseDns,
     ) -> Result<Option<RuntimeLeaseSnapshot>, RuntimeLeaseStoreError> {
-        Ok(Entity::find_by_id(lease_id.to_owned())
+        Ok(Entity::find_by_id(lease_id.as_str().to_owned())
             .one(&self.db)
             .await
             .map_err(DbError::from)?

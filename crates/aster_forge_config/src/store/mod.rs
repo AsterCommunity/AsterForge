@@ -91,7 +91,7 @@ pub enum SystemConfigStoreError {
     #[error("the config registry's defaults are invalid")]
     InvalidRegistry(#[source] ConfigCoreError),
     /// The clock, read under the row's lock for an update, reads a time no backend stores
-    /// ([`aster_forge_utils::time::stored_now`]). Nothing was written by that step.
+    /// (a `Clock` reading). Nothing was written by that step.
     #[error("the clock is outside the range the system config store can write")]
     Clock(#[source] TimestampProblem),
     /// **A row was written**, then setting its `updated_at` failed ([`StampError`]). Return the

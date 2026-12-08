@@ -241,7 +241,7 @@ trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的�
 | `TaskPermanentFailure`（不带时间） | 无 | `mark_task_failed`：一次读数决定 `finished_at`、`updated_at`、保留期 `expires_at` 和失败步骤的时间 |
 | `ClaimedTaskExecutionConfig { heartbeat_interval, lease_ttl, retry_delay_secs }` | 无时钟 | 内存续约超时由 `lease_ttl.renewal_timeout(heartbeat_interval)` 推出 |
 | `PeriodicTask.clock: Clock`、`run_recorded_task_iteration(.., &Clock)` | Forge 自己读 | 任务体的开始/结束时间（`now_unlocked(WaitBound::NoLock)`，交给 record hook）；读数不可存时记 ERROR 并跳过记录 |
-| `ScheduledTaskStore::clock()`（`ScheduledTaskDbStore` 返回 `ForgeReady` 带来的那个） | Forge 自己读 | scheduled task 任务体的开始/结束时间，与 store 自己的时间同源；`LeasedScheduledRuntimeConfig::new` 不再接收时钟 |
+| `ScheduledTaskStore::clock()`（`ScheduledTaskDbStore` 返回 `ForgeReady` 带来的那个） | Forge 自己读 | scheduled task 任务体的开始/结束时间，与 store 自己的时间同源；completion 的 `finished_at`（存为 `last_finished_at`），`next_run_at` 由 store 自己的读数加 `interval` 算出（#418）；`LeasedScheduledRuntimeConfig::new` 不再接收时钟 |
 | `initial_task_steps_from_specs`、`set_task_step_*`、`mark_active_step_failed`（最后一个参数 `at: DateTime<Utc>`） | 纯函数 | 调用方用自己锁之后的那次读数 |
 
 `TaskClaimRequest::at`、`task_lease_expires_at`、`task_lease_renewal_timeout` 和 `ClaimedTaskExecutionStore::failed_steps_json`
@@ -402,7 +402,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 aster_forge_tasks::run_leased_background_tasks(
     lease_store.clone(),
     // `instance`：进程启动时 `RuntimeId::generate()` 生成一次的 runtime id。
-    aster_forge_runtime::RuntimeLeaseConfig::new("aster_product.background_tasks", instance),
+    aster_forge_runtime::RuntimeLeaseConfig::new(BACKGROUND_TASKS_LEASE, instance), // `ReverseDns`
     shutdown_token,
     move |leased_shutdown_token, fence| {
         spawn_singleton_runtime_background_tasks(state.clone(), leased_shutdown_token, fence)
@@ -430,14 +430,16 @@ key 的类型是 `aster_forge_utils::idempotency_key::IdempotencyKey`（最多 1
 - 外部幂等请求：使用产品自己的稳定 key。
 
 ```rust
+const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.yggdrasil");
+
 let key = aster_forge_tasks::scheduled_task_dedupe_key(
-    "aster_yggdrasil",
+    &NAMESPACE,
     "audit-cleanup",
     scheduled_at,
 )?;
 ```
 
-`scheduled_task_dedupe_key` 的格式是 `schedule:<namespace>:<task_name>:<RFC 3339 秒级时间>`；namespace 或任务名含空格、控制字符或非 ASCII 时返回 `IdempotencyKeyError::InvalidCharacter`，总长超过 191 字节时返回 `TooLong`。
+`scheduled_task_dedupe_key` 的格式是 `schedule:<namespace>:<task_name>:<RFC 3339 秒级时间>`。namespace 是产品的反向域名 `ReverseDns`（和 `ScheduledTaskKey`、`LeasedScheduledRuntimeConfig` 用的同一个），不接受字符串；任务名含空格、控制字符或非 ASCII 时返回 `IdempotencyKeyError::InvalidCharacter`，总长超过 191 字节时返回 `TooLong`。产品从旧 namespace（`aster_drive`）换成反向域名时，key 的格式不变但值变了：横跨升级的同一次触发会得到不同的 key，可能多插入一行，所以要停掉所有实例再升级。
 
 产品 repository 应该在 unique conflict 后按 `dedupe_key` 查询并返回已有 row。这样就算两个进程同时认为自己可以 enqueue，同一个逻辑触发点也只会落一条任务记录。
 
@@ -512,7 +514,7 @@ let outcome = aster_forge_tasks::ensure_active_task(
 - 用 `ScheduledTaskStore::claim_scheduled_task` 原子 claim 当前 due firing。
 - 只有 claim 成功的进程执行业务函数。
 - 业务函数执行期间，runner 按 `scheduled_claim_renew_interval(claim_ttl)`（TTL 的三分之一，下限 10ms）周期性调用 `renew_scheduled_task_claim` 延长 claim，任务运行超过 `claim_ttl` 也不会被其他实例重复认领执行。
-- 记录结果后用 `complete_scheduled_task` 推进 `next_run_at` 并释放 claim。
+- 记录结果后用 `complete_scheduled_task` 推进 `next_run_at`（store 完成时的读数加上任务的 interval）并释放 claim。
 - 如果进程在执行中崩溃，续约随之停止，其他进程会在 `claim_ttl` 过期后重新 claim——崩溃恢复语义不变。
 
 续约循环的错误语义和后台任务 heartbeat 对齐：
@@ -615,11 +617,11 @@ claim 生命周期有四个条件更新，分两类谓词：
 - `claim_scheduled_task`：原子认领 due firing，fresh claim 或未到期的 row 返回 `None`。
 - `renew_scheduled_task_claim`：任务体执行期间延长 `claim_expires_at`，谓词不匹配（firing 已被其他 runtime 认领）返回 `false`，不更新任何 row。
 - `release_scheduled_task_claim`：任务体没启动时释放 claim，保留 `next_run_at`，谓词不匹配返回 `false`。
-- `complete_scheduled_task`：推进 `next_run_at` 并释放 claim，谓词不匹配返回 `false`。
+- `complete_scheduled_task`：把 `next_run_at` 推进到 store 的读数加上 completion 的 `interval`，并释放 claim，谓词不匹配返回 `false`。
 
 这些 trait 方法就是这张表对产品的全部 facade。
 
-**时间**（#273）：请求不带时间。store 每次调用在语句之前读一次 `ForgeReady` 带来的 `Clock`（`now_unlocked(WaitBound::RowLocksOf(..))`：每个写都是一条自动提交语句，之前不持锁，可能等的只有同一行其他单语句写入的行锁），用它判断是否到期、claim 是否过期，并写 `last_claimed_at`、`claim_expires_at = now + claim_ttl`（TTL 向上取整到微秒，正的 TTL 不会让 claim 在读数当刻就过期）、`updated_at`；新任务以这个读数作为第一次到期时间。读数不可存返回 `ScheduledTaskStoreError::Clock`（什么都没写）；`now + claim_ttl` 超过 `LATEST_STORABLE` 返回 `ClaimExpiryOverflow`。completion 的 `finished_at`/`next_run_at` 由 runner 用 store 自己的 `clock()` 给出。
+**时间**（#273）：请求不带时间。store 每次调用在语句之前读一次 `ForgeReady` 带来的 `Clock`（`now_unlocked(WaitBound::RowLocksOf(..))`：每个写都是一条自动提交语句，之前不持锁，可能等的只有同一行其他单语句写入的行锁），用它判断是否到期、claim 是否过期，并写 `last_claimed_at`、`claim_expires_at = now + claim_ttl`（TTL 向上取整到微秒，正的 TTL 不会让 claim 在读数当刻就过期）、`updated_at`；新任务以这个读数作为第一次到期时间。读数不可存返回 `ScheduledTaskStoreError::Clock`（什么都没写）；`now + claim_ttl` 超过 `LATEST_STORABLE` 返回 `ClaimExpiryOverflow`。completion 同样由这个读数定时间（#412）：`updated_at` 是读数，`next_run_at` 是读数加上 completion 的 `interval`（同样向上取整到微秒），所以 record hook 跑多久都不会让这两个时间滞后；超过 `LATEST_STORABLE` 返回 `NextRunOverflow`；不晚于所认领的到期时间（store 的时钟比给 firing 定时的时钟慢出 interval 以上，或 interval 为零且读数没动）返回 `InvalidEntry { field: NextRunAt, problem: NotAfterScheduledAt }`，两种都什么都不写，claim 留到过期。completion 只带一个时间：runner 用 store 自己的 `clock()` 量出的任务体结束时间 `finished_at`，存为 `last_finished_at`，和交给 record hook 的 `finished_at` 相同。
 
 每个任务由 `ScheduledTaskKey { namespace: ReverseDns, name: ScheduledTaskName }` 标识。`ScheduledTaskName` 是一段反向域名的规则（小写字母开头，只含 `[a-z0-9_-]`，不以 `-` 结尾），最长 `SCHEDULED_TASK_NAME_MAX_LEN`（62）字节；两部分都不可能含 `:`，所以持久化的 id `<namespace>:<name>`（`ScheduledTaskKey::id()`）没有歧义：`("a:b", "c")` 和 `("a", "b:c")` 这样会撞在同一行的两个 key 根本构造不出来。长度按列宽定：namespace 最长 128（`REVERSE_DNS_MAX_LEN`）+ 1 + 62 = 191（`SCHEDULED_TASK_ID_MAX_LEN`，id 列宽）。常量 key 写错在编译期失败：
 
@@ -686,7 +688,7 @@ claim 语义：
 - row 已到期且没有 fresh claim：当前 runtime 写入 `claim_owner_id` 并执行。
 - row 被其他 runtime fresh claim：跳过本轮。
 - claim 过期：其他 runtime 可以接管，适合进程崩溃恢复。
-- completion 要求 claim owner 和 claim timestamp 匹配，然后推进 `next_run_at` 并清理 claim。
+- completion 要求 claim owner 和 claim timestamp 匹配，然后把 `next_run_at` 推进到 store 的读数加 interval，并清理 claim。
 
 推荐配合 `background_tasks.dedupe_key` 使用。`aster_forge_scheduled_tasks` 解决“谁跑这一次计划触发”，`background_tasks.dedupe_key` 解决“这一次触发最多写一条历史/业务任务 row”。
 

@@ -115,7 +115,7 @@ pub use runtime_metadata::{RegisteredRuntimeTaskKind, RuntimeTaskDefinition, Run
 pub use schedule::{
     LeasedScheduledRuntimeConfig, ScheduledPeriodicTask, ScheduledRuntimeTaskGroup,
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
-    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskStore, next_scheduled_run_at,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskStore,
     run_scheduled_claim_renewal_loop, run_scheduled_periodic_task, scheduled_claim_renew_interval,
 };
 pub use schedule_key::{

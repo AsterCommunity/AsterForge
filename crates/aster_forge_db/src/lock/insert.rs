@@ -191,7 +191,7 @@ impl<E: EntityTrait> Inserted<'_, E> {
 #[derive(Debug, thiserror::Error)]
 pub enum StampError {
     /// The reading, or the reading plus a column's offset, is a time no backend stores
-    /// ([`aster_forge_utils::time::stored_now`]).
+    /// (a `Clock` reading).
     #[error("the clock read after the insert gives a time the store cannot write")]
     Clock(#[source] TimestampProblem),
     /// The `UPDATE` failed. The [`DbError`] carries Forge's classification.
