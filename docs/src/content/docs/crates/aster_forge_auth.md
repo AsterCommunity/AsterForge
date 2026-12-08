@@ -21,6 +21,8 @@ title: "aster_forge_auth"
 ```toml
 [dependencies]
 aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge" }
+# 最小接入示例里的时间来源（`TimeSource`、`SystemClock`）来自 utils。
+aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
 `jwt` 是默认 feature，提供 JWT、会话和 refresh 轮换，使用 `aster_forge_crypto` 的 HMAC（`hmac` feature）。原来显式启用 `aws-lc-rs` 或 `rust-crypto` 的消费者改用 `jwt`。

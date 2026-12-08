@@ -44,6 +44,8 @@ This checkout targets `0.1.0-beta.1`. Check crates.io for published availability
 ```toml
 [dependencies]
 aster_forge_auth = "=0.1.0-beta.1"
+# The time source in the example above comes from utils.
+aster_forge_utils = "=0.1.0-beta.1"
 ```
 
 ## Features

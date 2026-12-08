@@ -323,21 +323,23 @@ fn unparsable_identifiers_cannot_reach_a_key() {
 /// a counter the cache cannot increment fails open instead of guessing.
 #[tokio::test]
 async fn foreign_values_are_ignored() {
+    let now = 1_800_000_000_u64;
+    let clock: Arc<dyn TimeSource> = Arc::new(aster_forge_utils::time::ManualClock::new(
+        chrono::DateTime::from_timestamp(i64::try_from(now).unwrap(), 0).unwrap(),
+    ));
     let store = Store {
         cache: Arc::new(aster_forge_cache::MemoryCache::new(
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
         namespace: Arc::from("ns"),
+        clock: Arc::clone(&clock),
     };
-    let now = 1_800_000_000_u64;
     let guard = LoginBackoff::new(
         Arc::clone(&store.cache),
         "ns",
         LoginBackoffPolicy::default(),
-        Arc::new(aster_forge_utils::time::ManualClock::new(
-            chrono::DateTime::from_timestamp(i64::try_from(now).unwrap(), 0).unwrap(),
-        )),
+        clock,
     );
     let epoch = now / LoginBackoffPolicy::default().window_seconds();
 
@@ -400,6 +402,7 @@ fn key_debug_and_cache_keys_hide_identifier_and_source() {
             aster_forge_cache::CacheMetrics::disabled(),
         )),
         namespace: Arc::from("ns"),
+        clock: Arc::new(aster_forge_utils::time::SystemClock),
     };
     for cache_key in [store.counter_key(&key, 1), store.deadline_key(&key)] {
         assert!(cache_key.starts_with("ns:"));
