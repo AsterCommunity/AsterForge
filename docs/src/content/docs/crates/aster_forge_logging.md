@@ -147,9 +147,13 @@ retention = 7                      # 保留的滚动文件数，或 "all"；默�
 ## 初始化
 
 ```rust
-let _logging = aster_forge_logging::Logging::from_config(&config.logging).init()?;
+// 日志初始化之前的启动工作（aster_forge_config 的生成密钥、config.toml 迁移）把给运维的说明放进 notes
+let mut notes = aster_forge_logging::StartupNotes::new();
+let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(notes)?;
 // 持有 `_logging` 直到进程退出：drop 时冲刷并停止写入线程，冲刷 `log` 目标
 ```
+
+`init` 必须传入 `StartupNotes`：日志装好之前运行的启动工作（例如 `aster_forge_config` 的 `ensure_generated_secrets`、`migrate_config`）无处记日志，就把给运维的说明（只有 key 和路径，从不含值）按级别（`info`、`warn`）放进这个收集器。subscriber 装好后（`RUST_LOG` 那条之后），`init` 按各自级别逐条输出，消息是 "noted before logging started"，正文在 `note` 字段。参数是必填的，所以调用方忘不掉这些说明。没能到达日志的说明（`init` 失败，或者某个命令根本不启动日志）在收集器 drop 时打印到 stderr，每行 `<level>: <text>`，不会丢。产品自己的启动说明也可以放进去（`notes.info(..)`、`notes.warn(..)`）；`entries()` 按顺序列出，给测试用。
 
 `init` 校验配置段、解析过滤、打开每个输出，然后先装 `tracing-log` 桥（只用 `log` 的库，比如 reqwest、rustls，通过它进入同一条总线；`LogTarget::Installed` 时不装，见下文），再装全局 subscriber。以下情况都返回 `LoggingInitError`，服务不应继续启动（Q-L1）：
 

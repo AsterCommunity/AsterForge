@@ -124,6 +124,7 @@ mod macros;
 mod output;
 mod sensitive;
 mod span;
+mod startup_notes;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(any(test, feature = "log", feature = "test-support"))]
@@ -142,3 +143,4 @@ pub use level::{Level, LevelFilter, UnknownLevel};
 pub use output::log::LogTarget;
 pub use sensitive::Sensitive;
 pub use span::{Entered, Instrument, Instrumented, Span, WithDispatch};
+pub use startup_notes::StartupNotes;
