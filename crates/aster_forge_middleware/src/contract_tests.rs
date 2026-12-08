@@ -139,14 +139,15 @@ async fn both_transports_preserve_product_security_policy_and_share_defaults() {
 #[actix_web::test]
 async fn cors_wire_status_and_headers_match_on_actual_preflight_and_denial() {
     use crate::shared::cors::{CorsAllowedOrigins, RuntimeCorsPolicy};
-    let policy = || RuntimeCorsPolicy {
+    let policy = std::sync::Arc::new(RuntimeCorsPolicy {
         enabled: true,
         allowed_origins: CorsAllowedOrigins::List(vec!["https://panel.example.com".into()]),
         allow_credentials: true,
         max_age_secs: 600,
-    };
+    });
+    let left_policy = policy.clone();
     let left_config = crate::actix::cors::RuntimeCorsConfig::new(
-        move |_| Ok(policy()),
+        move |_| Ok(left_policy.clone()),
         |_| false,
         |error| actix_web::error::ErrorBadRequest(error.to_string()),
     )
@@ -154,7 +155,7 @@ async fn cors_wire_status_and_headers_match_on_actual_preflight_and_denial() {
     .allowed_headers(["X-CSRF-Token"])
     .exposed_headers(["x-request-id"]);
     let right_config = crate::axum::cors::RuntimeCorsConfig::new(
-        move |_| Ok(policy()),
+        move |_| Ok(policy.clone()),
         |_| false,
         |_| http::StatusCode::BAD_REQUEST.into_response(),
     )

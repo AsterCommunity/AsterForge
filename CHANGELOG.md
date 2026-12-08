@@ -49,6 +49,12 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_config::DerivedConfig` (#449)** — a value computed from a `SyncRuntimeConfig` and
+  kept until that configuration changes. `DerivedConfig::new(config, build)` binds both;
+  `get() -> Arc<D>` compares revisions with the configuration, so it needs no notification and is
+  never older than the in-process values. Readers that meet a change together wait for one build,
+  so an invalid value is logged once per change.
+
 - **`aster_forge_crypto::Sha256Hasher` and `HmacSha256Key`; HMAC-SHA-1 (#440)** — the hashing
   and MAC primitives the other Forge crates used to write themselves:
   - `Sha256Hasher` (feature `sha256`): incremental SHA-256 with `update(bytes)`,
@@ -1449,6 +1455,13 @@ cutover: stop old instances before the new one migrates. (#139)
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **The runtime CORS resolver returns `Arc<RuntimeCorsPolicy>` (breaking, #449)** — on Actix and
+  Axum. It still runs once per request that carries an `Origin` header outside the exempt paths.
+  - **Migration (products):** put the `SyncRuntimeConfig` in an `Arc`, keep the policy in a
+    `DerivedConfig<RuntimeCorsPolicy>` built by the existing parse function (it takes the
+    `&SyncConfigSnapshot`), and return `cors.get()` from the resolver. Drop the raw `value` field
+    from that function's warnings.
 
 - **One way to validate a configuration: `ValidateConfig` derives `validate()` (breaking,
   #102)** — `#[derive(aster_forge_config::ValidateConfig)]` now implements

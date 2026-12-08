@@ -7,6 +7,7 @@
 //! allowed/exposed header lists, and error mapping.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use actix_web::{
     Error, HttpResponse,
@@ -25,7 +26,7 @@ pub use crate::shared::cors::{
 };
 use crate::shared::cors::{CorsDecision, CorsSettings};
 
-type PolicyResolver = dyn Fn(&ServiceRequest) -> Result<RuntimeCorsPolicy, Error>;
+type PolicyResolver = dyn Fn(&ServiceRequest) -> Result<Arc<RuntimeCorsPolicy>, Error>;
 type ExemptPathPredicate = dyn Fn(&str) -> bool;
 type ErrorMapper = dyn Fn(CorsMiddlewareError) -> Error;
 type RejectionResponse = dyn Fn(CorsRejection) -> HttpResponse;
@@ -41,9 +42,14 @@ pub struct RuntimeCorsConfig {
 
 impl RuntimeCorsConfig {
     /// Builds a configuration from product-provided callbacks.
+    ///
+    /// `policy` runs for every request that carries an `Origin` header outside `exempt_path`,
+    /// never for the others. It hands out the current policy, already parsed: keep it in an
+    /// `aster_forge_config::DerivedConfig`, so a setting is parsed, and an invalid one logged,
+    /// once per change.
     pub fn new<P, X, M>(policy: P, exempt_path: X, map_error: M) -> Self
     where
-        P: Fn(&ServiceRequest) -> Result<RuntimeCorsPolicy, Error> + 'static,
+        P: Fn(&ServiceRequest) -> Result<Arc<RuntimeCorsPolicy>, Error> + 'static,
         X: Fn(&str) -> bool + 'static,
         M: Fn(CorsMiddlewareError) -> Error + 'static,
     {
@@ -307,14 +313,14 @@ mod tests {
     fn test_config() -> RuntimeCorsConfig {
         RuntimeCorsConfig::new(
             |_req| {
-                Ok(RuntimeCorsPolicy {
+                Ok(Arc::new(RuntimeCorsPolicy {
                     enabled: true,
                     allowed_origins: CorsAllowedOrigins::List(vec![
                         "https://panel.example.com".to_string(),
                     ]),
                     allow_credentials: true,
                     max_age_secs: 600,
-                })
+                }))
             },
             |path| path == "/",
             |error| actix_web::error::ErrorBadRequest(error.to_string()),
@@ -408,14 +414,14 @@ mod tests {
     async fn cors_middleware_matches_configured_allowed_headers_case_insensitively() {
         let config = RuntimeCorsConfig::new(
             |_req| {
-                Ok(RuntimeCorsPolicy {
+                Ok(Arc::new(RuntimeCorsPolicy {
                     enabled: true,
                     allowed_origins: CorsAllowedOrigins::List(vec![
                         "https://panel.example.com".to_string(),
                     ]),
                     allow_credentials: true,
                     max_age_secs: 600,
-                })
+                }))
             },
             |path| path == "/",
             |error| actix_web::error::ErrorBadRequest(error.to_string()),
@@ -467,12 +473,12 @@ mod tests {
     async fn cors_middleware_does_not_parse_origins_when_policy_is_inactive() {
         let config = RuntimeCorsConfig::new(
             |_req| {
-                Ok(RuntimeCorsPolicy {
+                Ok(Arc::new(RuntimeCorsPolicy {
                     enabled: false,
                     allowed_origins: CorsAllowedOrigins::None,
                     allow_credentials: false,
                     max_age_secs: 60,
-                })
+                }))
             },
             |_| false,
             |error| actix_web::error::ErrorBadRequest(error.to_string()),
@@ -508,12 +514,12 @@ mod tests {
 
         let config = RuntimeCorsConfig::new(
             |_req| {
-                Ok(RuntimeCorsPolicy {
+                Ok(Arc::new(RuntimeCorsPolicy {
                     enabled: true,
                     allowed_origins: CorsAllowedOrigins::List(vec![EXTENSION_ORIGIN.to_string()]),
                     allow_credentials: true,
                     max_age_secs: 60,
-                })
+                }))
             },
             |_| false,
             |error| actix_web::error::ErrorBadRequest(error.to_string()),
@@ -551,14 +557,14 @@ mod tests {
             {
                 let origins = Arc::clone(&origins);
                 move |_req| {
-                    Ok(RuntimeCorsPolicy {
+                    Ok(Arc::new(RuntimeCorsPolicy {
                         enabled: true,
                         allowed_origins: CorsAllowedOrigins::List(
                             origins.lock().expect("origins lock").clone(),
                         ),
                         allow_credentials: false,
                         max_age_secs: 60,
-                    })
+                    }))
                 }
             },
             |_| false,
@@ -594,12 +600,12 @@ mod tests {
         let kinds = Arc::new(Mutex::new(Vec::new()));
         let config = RuntimeCorsConfig::new(
             |_req| {
-                Ok(RuntimeCorsPolicy {
+                Ok(Arc::new(RuntimeCorsPolicy {
                     enabled: true,
                     allowed_origins: CorsAllowedOrigins::Any,
                     allow_credentials: false,
                     max_age_secs: 60,
-                })
+                }))
             },
             |_| false,
             {
@@ -641,12 +647,12 @@ mod tests {
         let kinds = Arc::new(Mutex::new(Vec::new()));
         let config = RuntimeCorsConfig::new(
             |_req| {
-                Ok(RuntimeCorsPolicy {
+                Ok(Arc::new(RuntimeCorsPolicy {
                     enabled: true,
                     allowed_origins: CorsAllowedOrigins::Any,
                     allow_credentials: false,
                     max_age_secs: 60,
-                })
+                }))
             },
             |_| false,
             {
