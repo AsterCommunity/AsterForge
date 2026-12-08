@@ -91,21 +91,19 @@ async fn sqlite_store() -> Leases {
     let db = Database::connect(options)
         .await
         .expect("sqlite memory database should connect");
+    let clock = ManualClock::new(start());
     let ready = run_product_migrations::<NoProduct>(
         &db,
         ForgeMigrations::new().extend(crate::migrations()),
         &MigrationLockOptions::new("aster-forge-runtime-store-test"),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(clock.clone())),
     )
     .await
     .expect("the runtime migrations run");
     db.execute_sql("CREATE TABLE guarded_writes (id INTEGER PRIMARY KEY)")
         .await
         .expect("guarded write table should be created");
-    let clock = ManualClock::new(start());
-    let store = RuntimeLeaseDbStore::connect(&ready.with_clock(aster_forge_db::clock::Clock::new(
-        std::sync::Arc::new(clock.clone()),
-    )))
-    .expect("the store connects");
+    let store = RuntimeLeaseDbStore::connect(&ready).expect("the store connects");
     Leases { store, clock }
 }
 

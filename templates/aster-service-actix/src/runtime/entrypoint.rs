@@ -30,7 +30,11 @@ pub async fn run() -> io::Result<()> {
         .init()
         .map_err(to_io_error)?;
 
-    let state = crate::runtime::assembly::prepare_state(config)
+    // The process's one clock, built once here and passed down.
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        aster_forge_utils::time::SystemClock,
+    ));
+    let state = crate::runtime::assembly::prepare_state(config, clock)
         .await
         .map_err(to_io_error)?;
     crate::runtime::assembly::run(state).await

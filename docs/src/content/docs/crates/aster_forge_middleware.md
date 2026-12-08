@@ -95,7 +95,7 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 - CSRF source、CORS policy/request-origin 和 keyed-limit key resolver 失败时可以返回 `Err(Box::new(product_response))`，该响应原样保留。CSRF/CORS 校验错误分别交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
 - IP 限流通过 `ConnectInfo<SocketAddr>` 获取 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。其他可信 transport 可以显式设置 `peer_resolver`。缺失 peer 时 client IP helper 返回 `None`，IP limiter 使用共享 localhost 桶且忽略所有 forwarded headers；UDS 产品应关闭 IP limit 或改用字符串 key。
 - `IpRateLimitConfig::new(enabled, &gcra_limiter, tier: RateLimitTier, trusted: TrustedProxies, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response；限流模式由 cache 决定（见下文 Rate Limit）。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也跳过 peer/key resolver。
-- 进程内模式下 keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 给进程内模式注入 governor 时钟用于确定性测试；共享模式的本地兜底读 `GcraLimiter::with_clock` 注入的时钟。
+- 进程内模式下 keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 给进程内模式注入 governor 时钟用于确定性测试；共享模式的本地兜底读传给 `GcraLimiter::new` 的时间来源。
 - `/metrics` 路由仍属于 `aster_forge_observability::axum`，不由本 crate 注册。
 
 ### CORS 策略拒绝响应

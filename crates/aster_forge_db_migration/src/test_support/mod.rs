@@ -123,10 +123,14 @@ pub async fn assert_schema_equals_entities(
         );
     }
     if !forge_declared.is_empty() {
+        // The proof is dropped unused: no store is built from it, so nothing reads its clock.
         crate::run_product_migrations::<NoProductMigrations>(
             expected,
             forge,
             &crate::MigrationLockOptions::new("aster_forge_db_migration:schema_check"),
+            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                aster_forge_utils::time::SystemClock,
+            )),
         )
         .await
         .unwrap_or_else(|error| panic!("the Forge sets do not migrate the expected side: {error}"));

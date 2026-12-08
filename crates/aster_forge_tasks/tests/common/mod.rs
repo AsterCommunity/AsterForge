@@ -83,12 +83,16 @@ pub fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-tasks-test")
 }
 
-/// The product startup with the tasks domain extended.
-pub async fn migrate_tasks(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsError> {
+/// The product startup with the tasks domain extended, its stores reading `clock`.
+pub async fn migrate_tasks(
+    db: &DatabaseConnection,
+    clock: aster_forge_db::clock::Clock,
+) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(aster_forge_tasks::migrations()),
         &lock(),
+        clock,
     )
     .await
 }

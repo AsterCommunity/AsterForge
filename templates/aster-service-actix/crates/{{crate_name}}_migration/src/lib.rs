@@ -45,7 +45,7 @@ pub fn forge_migrations() -> aster_forge_db_migration::ForgeMigrations {
 /// lock, and verifies the Forge history under it; after the commit and the lock's release it
 /// verifies every Forge table and column. Startup and tests call
 /// this instead of `MigratorTrait::up`. The returned `ForgeReady` is what Forge stores are built
-/// from.
+/// from; it carries `clock`, the process's one clock, which every store built from it reads.
 ///
 /// # Errors
 ///
@@ -53,11 +53,13 @@ pub fn forge_migrations() -> aster_forge_db_migration::ForgeMigrations {
 /// verification).
 pub async fn run(
     db: &sea_orm_migration::sea_orm::DatabaseConnection,
+    clock: aster_forge_db::clock::Clock,
 ) -> Result<aster_forge_db_migration::ForgeReady, aster_forge_db_migration::ForgeMigrationsError> {
     aster_forge_db_migration::run_product_migrations::<Migrator>(
         db,
         forge_migrations(),
         &aster_forge_db_migration::MigrationLockOptions::new(MIGRATION_LOCK_NAMESPACE),
+        clock,
     )
     .await
 }

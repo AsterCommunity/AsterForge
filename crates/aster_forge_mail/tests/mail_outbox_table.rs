@@ -342,10 +342,12 @@ fn captured(sender: &Arc<dyn MailSender>) -> Vec<MailMessage> {
 
 /// The mail set migrated, its stores reading `clock` (#286).
 async fn ready_at(db: &DatabaseConnection, clock: &ManualClock) -> ForgeReady {
-    migrate_mail(db)
-        .await
-        .expect("migrate")
-        .with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock.clone())))
+    migrate_mail(
+        db,
+        aster_forge_db::clock::Clock::new(Arc::new(clock.clone())),
+    )
+    .await
+    .expect("migrate")
 }
 
 /// Another dispatcher on the same database, with its own clock reading `at`.

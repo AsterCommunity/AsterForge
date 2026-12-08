@@ -126,9 +126,16 @@ fn entity_tables() -> [EntityTable; 3] {
 }
 
 async fn migrate(db: &DatabaseConnection) {
-    run_product_migrations::<NoProduct>(db, ForgeMigrations::new().extend(migrations()), &lock())
-        .await
-        .expect("external auth migrations");
+    run_product_migrations::<NoProduct>(
+        db,
+        ForgeMigrations::new().extend(migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("external auth migrations");
 }
 
 async fn schema_equals_entity(backend: Backend) {
@@ -538,6 +545,9 @@ async fn adoption_moves_identities(backend: Backend) {
         &db,
         ForgeMigrations::new().extend(migrations()),
         &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
     )
     .await
     .expect("adopt");
@@ -623,6 +633,9 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
         &db,
         ForgeMigrations::new().extend(migrations()),
         &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
     )
     .await
     .expect("forge tables");
@@ -761,6 +774,9 @@ async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
         &db,
         ForgeMigrations::new().extend(migrations()),
         &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
     )
     .await
     .expect("forge tables");

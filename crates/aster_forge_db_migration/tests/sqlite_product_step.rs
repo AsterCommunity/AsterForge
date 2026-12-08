@@ -215,9 +215,16 @@ async fn foreign_key_check_rows(db: &DatabaseConnection) -> usize {
 
 /// The release before the rebuild, with a parent and a child that references it.
 async fn before_the_rebuild(db: &DatabaseConnection) {
-    run_product_migrations::<Parents>(db, forge(), &lock())
-        .await
-        .expect("the release before the rebuild");
+    run_product_migrations::<Parents>(
+        db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("the release before the rebuild");
     db.execute_sql("INSERT INTO parent (id, name) VALUES (1, 'kept')")
         .await
         .expect("parent row");
@@ -236,9 +243,16 @@ async fn a_parent_table_rebuild_keeps_its_children_and_restores_the_setting() {
         before_the_rebuild(&db).await;
         set_foreign_keys(&db, enabled).await;
 
-        run_product_migrations::<Rebuilt>(&db, forge(), &lock())
-            .await
-            .expect("the rebuild runs with foreign keys off");
+        run_product_migrations::<Rebuilt>(
+            &db,
+            forge(),
+            &lock(),
+            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                aster_forge_utils::time::SystemClock,
+            )),
+        )
+        .await
+        .expect("the rebuild runs with foreign keys off");
 
         assert!(applied(&db, REBUILD).await);
         assert_eq!(
@@ -263,9 +277,16 @@ async fn a_failed_rebuild_rolls_back_and_restores_the_setting() {
     before_the_rebuild(&db).await;
     assert!(foreign_keys_enabled(&db).await, "SQLx enables them");
 
-    let error = run_product_migrations::<BrokenRebuild>(&db, forge(), &lock())
-        .await
-        .expect_err("the rebuild fails");
+    let error = run_product_migrations::<BrokenRebuild>(
+        &db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("the rebuild fails");
     assert!(
         matches!(error, ForgeMigrationsError::ProductMigrations(_)),
         "{error:?}"
@@ -299,9 +320,16 @@ async fn an_existing_violation_rolls_the_run_back_and_is_reported() {
         .expect("an orphan child row");
     set_foreign_keys(&db, true).await;
 
-    let error = run_product_migrations::<Rebuilt>(&db, forge(), &lock())
-        .await
-        .expect_err("the foreign-key check refuses the run");
+    let error = run_product_migrations::<Rebuilt>(
+        &db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("the foreign-key check refuses the run");
     let ForgeMigrationsError::ForeignKeyViolations(found) = &error else {
         panic!("{error:?}");
     };
@@ -331,9 +359,16 @@ async fn an_existing_violation_rolls_the_run_back_and_is_reported() {
     db.execute_sql("DELETE FROM child WHERE id = 11")
         .await
         .expect("fix the row");
-    run_product_migrations::<Rebuilt>(&db, forge(), &lock())
-        .await
-        .expect("the run succeeds once the data is consistent");
+    run_product_migrations::<Rebuilt>(
+        &db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("the run succeeds once the data is consistent");
     assert!(applied(&db, REBUILD).await);
     drop(db);
     database.cleanup().await;
@@ -346,9 +381,16 @@ async fn a_violation_rolls_back_the_forge_entries_too() {
     let database = TestDatabase::sqlite("sqlite-step");
     let db = database.connect().await;
 
-    let error = run_product_migrations::<OrphanOnCreate>(&db, forge(), &lock())
-        .await
-        .expect_err("the orphan row is refused");
+    let error = run_product_migrations::<OrphanOnCreate>(
+        &db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("the orphan row is refused");
     assert!(
         matches!(error, ForgeMigrationsError::ForeignKeyViolations(_)),
         "{error:?}"
@@ -367,18 +409,32 @@ async fn a_violation_rolls_back_the_forge_entries_too() {
 async fn no_product_migration_no_foreign_key_check() {
     let database = TestDatabase::sqlite("sqlite-step");
     let db = database.connect().await;
-    run_product_migrations::<Rebuilt>(&db, forge(), &lock())
-        .await
-        .expect("current");
+    run_product_migrations::<Rebuilt>(
+        &db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("current");
     set_foreign_keys(&db, false).await;
     db.execute_sql("INSERT INTO child (id, parent_id) VALUES (12, 999)")
         .await
         .expect("an orphan child row");
     set_foreign_keys(&db, true).await;
 
-    run_product_migrations::<Rebuilt>(&db, forge(), &lock())
-        .await
-        .expect("nothing to apply, nothing checked");
+    run_product_migrations::<Rebuilt>(
+        &db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("nothing to apply, nothing checked");
     assert_eq!(foreign_key_check_rows(&db).await, 1);
     assert!(foreign_keys_enabled(&db).await);
     drop(db);
@@ -394,9 +450,16 @@ async fn a_multi_connection_pool_is_refused_before_anything_runs() {
     options.max_connections(2).min_connections(1);
     let db = Database::connect(options).await.expect("connect");
 
-    let error = run_product_migrations::<Rebuilt>(&db, forge(), &lock())
-        .await
-        .expect_err("two connections");
+    let error = run_product_migrations::<Rebuilt>(
+        &db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("two connections");
     assert!(
         matches!(
             error,

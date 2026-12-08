@@ -19,7 +19,7 @@ reverse-DNS domain), and records them as `<domain>/<entry>` in its own history t
 They are not part of `Migrator::migrations()`. Upgrading Forge brings later changes to these
 tables as new Forge entries. Keep every extended domain once its migrations have run: a history
 with entries this build does not know is refused at startup. `run` returns the verified
-`ForgeReady` that Forge stores are built from.
+`ForgeReady` that Forge stores are built from; it carries the process's `Clock` passed to `run`.
 
 ## Product Tables
 

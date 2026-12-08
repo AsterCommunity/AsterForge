@@ -430,7 +430,7 @@ API 迁移：原 `ConfigRegistry::validate_value()` 改为 `validate_value_struc
 
 ### 启动
 
-运行迁移的组件开 `migrations`，把 `aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`，条目 `com.astercosm.forge.config/m20261204_000001_system_config`）extend 进 `ForgeMigrations`；只读写的组件开 `store`，用 `SchemaPreflight::new(&db).require::<SystemConfigStore>()` 拿到同样的 `ForgeReady`。store 在启动时构造一次，之后 clone（clone 共享连接池）：
+运行迁移的组件开 `migrations`，把 `aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`，条目 `com.astercosm.forge.config/m20261204_000001_system_config`）extend 进 `ForgeMigrations`；只读写的组件开 `store`，用 `SchemaPreflight::new(&db, clock.clone()).require::<SystemConfigStore>()` 拿到同样的 `ForgeReady`。store 在启动时构造一次，之后 clone（clone 共享连接池）：
 
 ```rust
 use aster_forge_config::{SystemConfigStore, SystemConfigStoreConfig};
@@ -438,7 +438,7 @@ use aster_forge_db::schema::ForgeStore;
 
 let forge = aster_forge_db_migration::ForgeMigrations::new()
     .extend(aster_forge_config::migrations());
-let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &lock).await?;
+let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
 let system_config_store = SystemConfigStore::connect_with(
     &ready,
     SystemConfigStoreConfig::new(&CONFIG_REGISTRY, DEPRECATED_SYSTEM_CONFIG_KEYS),

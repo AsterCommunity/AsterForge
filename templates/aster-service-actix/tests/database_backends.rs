@@ -97,7 +97,10 @@ async fn wait_for_database(database_url: &str) -> DatabaseConnection {
 }
 
 async fn exercise_foundation_migration(db: &DatabaseConnection) {
-    {{crate_name}}_migration::run(db)
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        aster_forge_utils::time::SystemClock,
+    ));
+    {{crate_name}}_migration::run(db, clock.clone())
         .await
         .expect("apply and verify migrations");
     let manager = SchemaManager::new(db);
@@ -111,7 +114,7 @@ async fn exercise_foundation_migration(db: &DatabaseConnection) {
             "expected {table} to be created"
         );
     }
-    {{crate_name}}_migration::run(db)
+    {{crate_name}}_migration::run(db, clock)
         .await
         .expect("a second start is a no-op");
 }

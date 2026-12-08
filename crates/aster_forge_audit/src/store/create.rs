@@ -92,7 +92,7 @@ impl AuditLogCreate {
 /// [`super::AuditLogStore::create_many`] replays, so a replay, however much later, stores the time the
 /// event was recorded. Only the writer and [`crate::recovered`] (the operator's reconciliation
 /// of a recovery file) make one, so callers no longer pass times. The rows are dated by the
-/// store's configured clock, which the product supplies (`ForgeReady::with_clock`): this keeps
+/// store's clock, the process's own the product passed where its `ForgeReady` was made: this keeps
 /// times out of requests, it is not a tamper-proof property.
 ///
 /// ```compile_fail,E0451

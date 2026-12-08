@@ -227,10 +227,9 @@ pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backen
 
     let (database, db) = backend.open().await;
     let store = MailOutboxStore::connect_with(
-        &migrate_mail(&db)
+        &migrate_mail(&db, aster_forge_db::clock::Clock::new(Arc::new(Broken)))
             .await
-            .expect("migrate")
-            .with_clock(aster_forge_db::clock::Clock::new(Arc::new(Broken))),
+            .expect("migrate"),
         instance(),
     )
     .expect("store");

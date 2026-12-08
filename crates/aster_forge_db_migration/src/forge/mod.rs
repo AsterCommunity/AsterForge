@@ -51,6 +51,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeReady, ReverseDns, TableSpec, verify};
 use aster_forge_db::{DriverError, DriverStage};
 use aster_forge_logging::Instrument as _;
@@ -159,7 +160,7 @@ impl ForgeMigrationSet {
 /// let forge = ForgeMigrations::new()
 ///     .extend(aster_forge_runtime::migrations())
 ///     .extend(aster_forge_audit::migrations());
-/// let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
+/// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 /// ```
 ///
 /// `extend` only collects; nothing is appended to the product's own migration list. Extending
@@ -458,7 +459,9 @@ const STEP_PRODUCT_MIGRATIONS: u8 = 2;
 const STEP_FOREIGN_KEY_CHECK: u8 = 3;
 const STEP_FINISH: u8 = 4;
 
-/// Migrates and verifies in one step, and returns the [`ForgeReady`] the stores are built from.
+/// Migrates and verifies in one step, and returns the [`ForgeReady`] the stores are built from,
+/// carrying `clock`, the process's [`Clock`] (#445): build it once at startup over the process's
+/// one time source and keep a clone for the product's own reads.
 ///
 /// Under one cross-process migration lock ([`with_migration_lock`]):
 ///
@@ -501,11 +504,12 @@ pub async fn run_product_migrations<M>(
     db: &DatabaseConnection,
     forge: ForgeMigrations,
     options: &MigrationLockOptions,
+    clock: Clock,
 ) -> Result<ForgeReady, ForgeMigrationsError>
 where
     M: MigratorTrait + 'static,
 {
-    migrate::<M>(db, forge, options, product_steps::ProductSteps::All).await
+    migrate::<M>(db, forge, options, product_steps::ProductSteps::All, clock).await
 }
 
 /// [`run_product_migrations`], applying the product migrations `product` selects: all of them, or
@@ -515,6 +519,7 @@ pub(crate) async fn migrate<M>(
     forge: ForgeMigrations,
     options: &MigrationLockOptions,
     product: product_steps::ProductSteps,
+    clock: Clock,
 ) -> Result<ForgeReady, ForgeMigrationsError>
 where
     M: MigratorTrait + 'static,
@@ -525,7 +530,7 @@ where
         backend = aster_forge_db::backend_name(db.get_database_backend()),
         namespace = options.namespace()
     );
-    migrate_in_span::<M>(db, forge, options, product)
+    migrate_in_span::<M>(db, forge, options, product, clock)
         .instrument(span)
         .await
 }
@@ -536,6 +541,7 @@ async fn migrate_in_span<M>(
     forge: ForgeMigrations,
     options: &MigrationLockOptions,
     product: product_steps::ProductSteps,
+    clock: Clock,
 ) -> Result<ForgeReady, ForgeMigrationsError>
 where
     M: MigratorTrait + 'static,
@@ -560,7 +566,7 @@ where
     };
     // After the commit, on the pool the stores use: the proof is for the pool that was checked.
     // `verify` logs the result in its `schema_verify` span.
-    verify(db, tables)
+    verify(db, tables, clock)
         .await
         .map_err(ForgeMigrationsError::Schema)
 }
