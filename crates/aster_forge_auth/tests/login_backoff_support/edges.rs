@@ -60,7 +60,7 @@ pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &str) {
     let epoch_start = (START / window + 1) * window;
     let clock = clock_at(epoch_start);
     let policy = LoginBackoffPolicy::new(1, 10, 1, 4).unwrap();
-    let guard = LoginBackoff::with_clock(
+    let guard = LoginBackoff::new(
         Arc::clone(&cache),
         namespace,
         policy,
@@ -194,7 +194,7 @@ pub async fn a_late_deadline_write_never_loses_the_count(
         first: AtomicBool::new(true),
     });
     let clock = clock_at(START);
-    let guard = LoginBackoff::with_clock(
+    let guard = LoginBackoff::new(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
         namespace,
         LoginBackoffPolicy::default(),
@@ -277,7 +277,7 @@ pub async fn cancelled_failure_counts_without_a_backoff(
         release: tokio::sync::Semaphore::new(0),
         first: AtomicBool::new(true),
     });
-    let guard = LoginBackoff::with_clock(
+    let guard = LoginBackoff::new(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
         namespace,
         LoginBackoffPolicy::default(),
@@ -317,7 +317,7 @@ pub async fn source_failing_at_the_cap_stays_at_the_cap(
     let epoch_start = (START / window + 1) * window;
     let clock = clock_at(epoch_start);
     let policy = LoginBackoffPolicy::new(3, 10, 1, 1).unwrap();
-    let guard = LoginBackoff::with_clock(
+    let guard = LoginBackoff::new(
         Arc::clone(&cache),
         namespace,
         policy,
@@ -356,7 +356,7 @@ pub async fn longest_accepted_durations_still_back_off(
     let initial = longest.div_ceil(1 << aster_forge_auth::MAX_LOGIN_BACKOFF_DOUBLINGS);
     let policy = LoginBackoffPolicy::new(3, longest, initial, longest).unwrap();
     let clock = clock_at(START);
-    let guard = LoginBackoff::with_clock(
+    let guard = LoginBackoff::new(
         Arc::clone(&cache),
         namespace,
         policy,

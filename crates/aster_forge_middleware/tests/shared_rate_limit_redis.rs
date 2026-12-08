@@ -58,9 +58,13 @@ async fn instance(url: &str) -> GcraLimiter {
             .await
             .expect("Redis cache should connect to the test container"),
     );
-    GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
-        .await
-        .expect("the test container passes the GCRA startup checks")
+    GcraLimiter::new(
+        cache,
+        RedisEvictionPolicy::RequireNoEviction,
+        std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await
+    .expect("the test container passes the GCRA startup checks")
 }
 
 fn reject(rejection: RateLimitRejection) -> axum::response::Response {

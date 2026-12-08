@@ -19,13 +19,18 @@
 //! ```
 //! # #[cfg(feature = "jwt")]
 //! # fn main() -> aster_forge_auth::Result<()> {
+//! use std::sync::Arc;
 //! use aster_forge_auth::{AuthTokenType, JwtKey, JwtPolicy, JwtSigner, JwtVerifier,
-//!     AccountPublicId, Restriction, SessionId, SessionVersion};
+//!     AccountPublicId, RandomIdSource, Restriction, SessionId, SessionVersion};
+//! use aster_forge_utils::time::{SystemClock, TimeSource};
 //!
+//! // The process's one time source, built once at startup: the same `Arc` goes to
+//! // `aster_forge_db::clock::Clock::new` and to every type that reads time (#443).
+//! let source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 //! let key = JwtKey::hmac([42; 32])?; // Product loads a dedicated random signing key.
 //! let policy = JwtPolicy::new("product", "local-web", 900, 604_800)?;
-//! let signer = JwtSigner::with_system_clock(key.clone(), policy.clone());
-//! let verifier = JwtVerifier::with_system_clock(key, policy);
+//! let signer = JwtSigner::new(key.clone(), policy.clone(), source.clone(), Arc::new(RandomIdSource));
+//! let verifier = JwtVerifier::new(key, policy, source);
 //! // The account's public id, read from the product's column; never its internal id.
 //! let account = AccountPublicId::generate();
 //! let pair = signer.issue(account, SessionId::new("session-1")?,

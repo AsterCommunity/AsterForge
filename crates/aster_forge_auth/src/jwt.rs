@@ -1,9 +1,9 @@
 //! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
 use crate::time::unix_seconds;
-use crate::{AccountPublicId, AuthError, IdSource, RandomIdSource, RefreshJti, Result, SessionId};
+use crate::{AccountPublicId, AuthError, IdSource, RefreshJti, Result, SessionId};
 use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};
-use aster_forge_utils::time::{SystemClock, TimeSource};
+use aster_forge_utils::time::TimeSource;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};
@@ -294,7 +294,9 @@ impl fmt::Debug for JwtSigner {
     }
 }
 impl JwtSigner {
-    /// Creates an issuer with explicit policy, clock, and ID source.
+    /// Creates an issuer with its policy, the process's time source (the one its
+    /// `aster_forge_db::clock::Clock` wraps, #443) and an ID source ([`RandomIdSource`](crate::RandomIdSource) in
+    /// production).
     #[must_use]
     pub fn new(
         key: JwtKey,
@@ -308,11 +310,6 @@ impl JwtSigner {
             clock,
             ids,
         }
-    }
-    /// Creates a production issuer using system time and UUID v4.
-    #[must_use]
-    pub fn with_system_clock(key: JwtKey, policy: JwtPolicy) -> Self {
-        Self::new(key, policy, Arc::new(SystemClock), Arc::new(RandomIdSource))
     }
     /// Issues a pair bound to one subject, session, generation, and restriction.
     ///
@@ -386,15 +383,11 @@ impl JwtVerifier {
     pub(crate) const fn leeway_secs(&self) -> u64 {
         self.policy.leeway_secs
     }
-    /// Creates a verifier with an injectable clock.
+    /// Creates a verifier reading the process's time source (the one its
+    /// `aster_forge_db::clock::Clock` wraps, #443).
     #[must_use]
     pub fn new(key: JwtKey, policy: JwtPolicy, clock: Arc<dyn TimeSource>) -> Self {
         Self { key, policy, clock }
-    }
-    /// Creates a production verifier using system time.
-    #[must_use]
-    pub fn with_system_clock(key: JwtKey, policy: JwtPolicy) -> Self {
-        Self::new(key, policy, Arc::new(SystemClock))
     }
     /// Verifies signature, namespace, purpose, identifiers, and time boundaries.
     ///

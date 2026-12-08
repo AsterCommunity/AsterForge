@@ -64,7 +64,7 @@ const fn backoff(retry_after_seconds: u64) -> LoginBackoffDecision {
 use LoginBackoffDecision::Allowed;
 
 fn backoff_at(cache: &Arc<dyn CacheBackend>, namespace: &str, clock: &ManualClock) -> LoginBackoff {
-    LoginBackoff::with_clock(
+    LoginBackoff::new(
         Arc::clone(cache),
         namespace,
         LoginBackoffPolicy::default(),

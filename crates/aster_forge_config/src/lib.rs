@@ -37,8 +37,10 @@
 
 extern crate self as aster_forge_config;
 
-/// Configuration section validation contract.
+/// Configuration validation contract, the one way a configuration value is validated.
 ///
+/// A leaf section implements it by hand; a root (or a nested group of sections) derives it with
+/// [`ValidateConfig`], which validates every field and then the struct's cross-section rules.
 /// A Forge config type gets its implementation from the `aster_forge_config` feature named after
 /// its crate: `aster_forge_db::DatabaseConfigInput` needs `db`.
 /// `aster_forge_logging::LoggingConfig` has it in every build, as config logs through
@@ -59,37 +61,78 @@ pub trait ValidatableConfig {
     fn validate(&self) -> Result<()>;
 }
 
-/// Generated orchestration for a root configuration's named fields.
-pub trait ConfigSections {
-    /// Validates every configuration field in declaration order.
-    ///
-    /// # Errors
-    /// Returns the first section validation error.
-    fn validate_sections(&self) -> Result<()>;
-}
-
-/// Loads an already-deserialized configuration through the Forge validation pipeline.
+/// Loads an already-deserialized configuration and validates it with
+/// [`ValidatableConfig::validate`]: for a root that derives [`ValidateConfig`], every section in
+/// declaration order, then the root's cross-section rules.
 ///
-/// The loader runs generated section validation first and then the root value's
-/// cross-section validation. Applications should use this entry point after choosing
-/// their deserializer instead of duplicating that call sequence.
+/// Applications use this entry point after choosing their deserializer instead of duplicating
+/// the validation sequence. A configuration value that was not loaded (built in memory, changed
+/// after loading, kept in an `Arc<T>`) is validated by calling `validate()` on it: the one way,
+/// which runs the same sections and rules (#102).
 ///
 /// # Errors
 /// Returns [`ConfigCoreError::Load`] holding the loader's error (its text only through
 /// [`ConfigCoreError::operator_detail`]), or a section/root validation error.
 pub fn load_config<T, E, F>(loader: F) -> Result<T>
 where
-    T: ConfigSections + ValidatableConfig,
+    T: ValidatableConfig,
     E: std::error::Error + Send + Sync + 'static,
     F: FnOnce() -> std::result::Result<T, E>,
 {
     let config = loader().map_err(|error| ConfigCoreError::Load(LoaderError::new(error)))?;
-    config.validate_sections()?;
     config.validate()?;
     Ok(config)
 }
 
-/// Generates unconditional field validation; every field must implement the contract.
+/// Implements [`ValidatableConfig`] for a root (or nested) configuration struct: its `validate()`
+/// validates every field, in declaration order, then runs the struct's cross-section rules, the
+/// function named by `#[validate_config(cross_section = path::to::rules)]`
+/// (`fn(&Self) -> aster_forge_config::Result<()>`). Without the attribute there are no
+/// cross-section rules. A field that is itself a derived struct validates its own fields the same
+/// way; a leaf section implements [`ValidatableConfig`] by hand.
+///
+/// ```
+/// use aster_forge_config::{ConfigCoreError, ValidatableConfig, ValidateConfig};
+///
+/// #[derive(ValidateConfig)]
+/// #[validate_config(cross_section = Config::cross_section)]
+/// struct Config {
+///     logging: aster_forge_logging::LoggingConfig,
+/// }
+///
+/// impl Config {
+///     /// Rules between sections; they run after every section passed.
+///     fn cross_section(&self) -> aster_forge_config::Result<()> {
+///         Ok(())
+///     }
+/// }
+///
+/// // A configuration built in memory (a test, a CLI override) gets the same checks as a loaded
+/// // one, through the one entry point.
+/// let config = Config {
+///     logging: aster_forge_logging::LoggingConfig::default(),
+/// };
+/// config.validate()?;
+/// # Ok::<(), ConfigCoreError>(())
+/// ```
+///
+/// The derive is the struct's only `validate()`: a hand-written implementation next to it does
+/// not compile, so a root cannot validate its own sections a second time or skip them.
+///
+/// ```compile_fail,E0119
+/// #[derive(aster_forge_config::ValidateConfig)]
+/// struct Root {
+///     logging: aster_forge_logging::LoggingConfig,
+/// }
+///
+/// impl aster_forge_config::ValidatableConfig for Root {
+///     fn validate(&self) -> aster_forge_config::Result<()> {
+///         Ok(())
+///     }
+/// }
+/// ```
+///
+/// Every field must implement the contract:
 ///
 /// ```compile_fail,E0277
 /// struct UnvalidatedSection;

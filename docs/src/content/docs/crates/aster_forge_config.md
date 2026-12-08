@@ -6,28 +6,37 @@ title: "aster_forge_config"
 
 ## 配置段校验契约
 
-Forge 提供 `ValidatableConfig` 作为所有配置段的统一契约。每个段都必须实现
-`validate()`；没有段级规则的类型也要显式返回 `Ok(())`。根配置使用
-`#[derive(aster_forge_config::ValidateConfig)]`，derive 会无条件调用每个字段的
-校验，因此字段漏实现 trait 会在编译期失败。
-
-derive 生成的 `validate_sections()` 负责逐段调用，根配置自己的 `validate()` 负责跨段
-约束。正式加载统一使用 `load_config`，下游不需要手写两个调用：
+Forge 提供 `ValidatableConfig` 作为所有配置段的统一契约，`validate()` 是校验一个配置值的唯一入口（#102）。
+叶子段手写 `impl ValidatableConfig`；没有段级规则的类型也要显式返回 `Ok(())`。根配置（以及由多个段组成的嵌套结构）使用
+`#[derive(aster_forge_config::ValidateConfig)]`：derive 生成的 `validate()` 按声明顺序无条件调用每个字段的
+`validate()`，因此字段漏实现 trait 会在编译期失败；所有段通过后，再运行属性
+`#[validate_config(cross_section = path::to::rules)]` 指定的跨段规则（`fn(&Self) -> aster_forge_config::Result<()>`）。
+不写这个属性就没有跨段规则。嵌套的 derive 结构会自然递归校验。derive 就是这个结构唯一的 `validate()`：
+同时手写 `impl ValidatableConfig` 会编译失败（E0119），所以根配置既不会漏掉段校验，也不会把段校验跑两遍。
 
 ```rust
 #[derive(aster_forge_config::ValidateConfig, serde::Deserialize)]
+#[validate_config(cross_section = AppConfig::cross_section)]
 struct AppConfig {
     cache: CacheConfig,
+    database: aster_forge_db::DatabaseConfigInput,
 }
 
-impl aster_forge_config::ValidatableConfig for AppConfig {
-    fn validate(&self) -> aster_forge_config::Result<()> {
+impl AppConfig {
+    /// 段之间的规则；所有段都通过后才运行。
+    fn cross_section(&self) -> aster_forge_config::Result<()> {
         Ok(())
     }
 }
 
+// 正式加载：
 let config: AppConfig = aster_forge_config::load_config(|| toml::from_str(input))?;
+// 加载后又改过的值（CLI 覆盖 database.url）、内存里构造的值、测试注入的值：同一个入口。
+config.validate()?;
 ```
+
+`load_config` 在 loader 之后调用的也就是 `config.validate()`。成本与原来的“先段后根”两步完全相同：同样的调用、
+不新增分配或 clone，只在启动和配置重载时发生。
 
 loader 的错误必须是类型化错误（`std::error::Error + Send + Sync + 'static`），失败时成为
 `ConfigCoreError::Load(LoaderError)`：`Display` 固定为 "loading the configuration failed"，没有 `source()`，
@@ -37,9 +46,9 @@ loader 的错误必须是类型化错误（`std::error::Error + Send + Sync + 's
 `ConfigCoreError::InvalidSection { section, source }`，source 是那个 crate 自己的错误类型，产品可以
 `downcast_ref` 取回。
 
-Forge 配置段可以提供基础校验；产品需要增加规则时使用组合类型实现自己的
+Forge 配置段可以提供基础校验；产品需要给某一段增加规则时使用组合类型手写这一段的
 `ValidatableConfig`，先调用 Forge 段校验，再执行产品规则。产品不能替换或跳过 Forge
-基础边界。
+基础边界。涉及多个段的规则写进根的 `cross_section` 函数，不要在里面再调用各段的 `validate()`（derive 已经调用过）。
 
 其他 Forge crate 的配置类型由本 crate 中以那个 crate 命名的 feature 实现这个 trait，规则仍只写在那个 crate 里：
 产品的 `[database]` 段是 `aster_forge_db::DatabaseConfigInput`，需要 `db` feature，加载时校验调用

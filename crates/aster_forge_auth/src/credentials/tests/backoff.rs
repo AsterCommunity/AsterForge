@@ -156,7 +156,7 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
     ));
     let verifier = CredentialVerifier::new(
         PasswordHashRuntime::with_policy(1, policy(16)).unwrap(),
-        LoginBackoff::with_clock(
+        LoginBackoff::new(
             cache,
             "ns",
             LoginBackoffPolicy::default(),
@@ -236,7 +236,7 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
             inner: MemoryCache::new(3_600, aster_forge_cache::CacheMetrics::disabled()),
             reads,
         });
-        let backoff = LoginBackoff::with_clock(
+        let backoff = LoginBackoff::new(
             cache,
             "test:login",
             LoginBackoffPolicy::new(3, 900, 2, 60).unwrap(),

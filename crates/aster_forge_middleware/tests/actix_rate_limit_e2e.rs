@@ -17,9 +17,13 @@ async fn memory_limiter() -> aster_forge_cache::GcraLimiter {
     let cache: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(
         aster_forge_cache::MemoryCache::new(60, aster_forge_cache::CacheMetrics::disabled()),
     );
-    aster_forge_cache::GcraLimiter::new(cache, aster_forge_cache::RedisEvictionPolicy::default())
-        .await
-        .unwrap()
+    aster_forge_cache::GcraLimiter::new(
+        cache,
+        aster_forge_cache::RedisEvictionPolicy::default(),
+        std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await
+    .unwrap()
 }
 
 fn tier() -> aster_forge_middleware::shared::rate_limit::RateLimitTier {

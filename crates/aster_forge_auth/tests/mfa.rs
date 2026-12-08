@@ -106,10 +106,9 @@ async fn budget_on(
     seconds: u64,
     scope: &'static str,
 ) -> SecondFactorBudget {
-    let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
+    let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction, clock.clone())
         .await
-        .expect("memory passes the GCRA checks")
-        .with_clock(clock.clone());
+        .expect("memory passes the GCRA checks");
     SecondFactorBudget::new(
         limiter,
         GcraLimitConfig::new(

@@ -30,7 +30,8 @@ use crate::AccountId;
 /// until Redis is back. Once Redis is back, the shared bucket decides again either way.
 ///
 /// Built once at startup from the product's [`GcraLimiter`] (`GcraLimiter::new(cache,
-/// cfg.rate_limit.redis_eviction)`), a `[rate_limit]` tier, such as
+/// cfg.rate_limit.redis_eviction, source)`, with the process's one time source), a
+/// `[rate_limit]` tier, such as
 /// `second_factor = { seconds_per_request = 180, burst_size = 5 }`, and the fallback.
 #[derive(Clone, Debug)]
 pub struct SecondFactorBudget {

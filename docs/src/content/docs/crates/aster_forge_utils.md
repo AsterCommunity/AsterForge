@@ -283,7 +283,22 @@ Forge 唯一的墙钟来源（#219）。`TimeSource` 只被**实现**（`SystemC
 
 - **store**（auth 的 MFA、验证 token、冷却，mail，audit，external_auth 的身份与登录流程表，config，runtime 租约，tasks 的 scheduled task 表）：方法不接收时钟参数，请求里也不带 `now`。
 - **产品实现的 trait**（tasks 的认领、heartbeat、重试/失败，auth 的 refresh 轮换）：Forge 只给时长（`LeaseTtl`、`retry_delay`），从不给读数；实现在自己的锁之后用自己的 `Clock` 读（见 `aster_forge_tasks`、`aster_forge_auth` 文档）。
-- **五处有文档的豁免**直接读 `TimeSource`，各带 `#[expect(clippy::disallowed_methods, reason = "exemption N of #404 ...")]`：`Clock` 自己的那一次读取；auth 的 `unix_seconds`（JWT 与登录退避，`jwt` feature 不依赖 `aster_forge_db`，读数之前没有数据库锁）；cache 内存 GCRA 的 `acquire`（在自己的桶互斥锁之后读）；OTLP 导出器的“最近一次成功”诊断时间（只给运维看，不存储不比较）；config 迁移备份文件名里的时间（`migrate_config(.., &dyn TimeSource)`，数据库存在之前读，只是文件名）。所以 JWT（`JwtSigner::new` / `JwtVerifier::new`）、登录退避（`LoginBackoff::with_clock`）和 GCRA（`GcraLimiter::with_clock`）仍接收 `Arc<dyn TimeSource>`：产品把建 `Clock` 用的同一个来源传给它们。
+- **五处有文档的豁免**直接读 `TimeSource`，各带 `#[expect(clippy::disallowed_methods, reason = "exemption N of #404 ...")]`：`Clock` 自己的那一次读取；auth 的 `unix_seconds`（JWT 与登录退避，`jwt` feature 不依赖 `aster_forge_db`，读数之前没有数据库锁）；cache 内存 GCRA 的 `acquire`（在自己的桶互斥锁之后读）；OTLP 导出器的“最近一次成功”诊断时间（只给运维看，不存储不比较）；config 迁移备份文件名里的时间（`migrate_config(.., &dyn TimeSource)`，数据库存在之前读，只是文件名）。所以 JWT（`JwtSigner::new` / `JwtVerifier::new`）、登录退避（`LoginBackoff::new`）和 GCRA（`GcraLimiter::new`）在唯一的构造函数里接收 `Arc<dyn TimeSource>`，没有自己建 `SystemClock` 的默认构造（#443）：产品把建 `Clock` 用的同一个来源传给它们，测试的 `ManualClock` 因此同时驱动 store、登录退避、JWT 过期和本地限流。`Clock` 没有取出来源的方法，来源由产品在启动时持有：
+
+```rust
+use std::sync::Arc;
+use aster_forge_db::clock::Clock;
+use aster_forge_utils::time::{SystemClock, TimeSource};
+
+// 启动时建一次：测试换成 Arc::new(manual.clone())。
+let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
+let clock = Clock::new(time_source.clone());
+let ready = run_product_migrations::<Migrator>(&db, forge, &lock).await?.with_clock(clock.clone());
+let backoff = LoginBackoff::new(cache.clone(), "auth:login-failure", policy, time_source.clone());
+let limiter = GcraLimiter::new(cache, cfg.rate_limit.redis_eviction, time_source.clone()).await?;
+let signer = JwtSigner::new(key.clone(), jwt_policy.clone(), time_source.clone(), Arc::new(RandomIdSource));
+let verifier = JwtVerifier::new(key, jwt_policy, time_source);
+```
 
 **直接读系统时钟和时间来源由 clippy 拒绝**（#273、#404）：共享 clippy 契约（aster-automation `contracts/clippy-disallowed-methods.json`）禁止 `chrono::Utc::now`、`chrono::Local::now`、`std::time::SystemTime::now`（门槛 `aster_forge_utils` `0.1.0-beta.1`）和 `aster_forge_utils::time::TimeSource::now`（门槛 `aster_forge_db` `0.1.0-beta.1`，产品没有豁免）。Forge 里只有 `SystemClock` 的实现（和对照它的测试）带 `#[expect(clippy::disallowed_methods, reason = "...")]`；`aster_forge_panic` 默认的崩溃报告时间戳也保留一个（给人看的文本，产品可用 `PanicHookConfig::with_timestamp` 换掉）。需要唯一名字的地方（临时文件、临时目录、multipart boundary）用随机 UUID，不用时间。产品锁到 `aster_forge_utils >= 0.1.0-beta.1` 后经同步收到同样的条目。
 

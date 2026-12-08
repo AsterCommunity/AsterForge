@@ -20,12 +20,6 @@
 //!     database: aster_forge_db::DatabaseConfigInput,
 //! }
 //!
-//! impl aster_forge_config::ValidatableConfig for Root {
-//!     fn validate(&self) -> aster_forge_config::Result<()> {
-//!         Ok(())
-//!     }
-//! }
-//!
 //! let root: Root =
 //!     aster_forge_config::load_config(|| serde_json::from_str(r#"{"database": {"pool_size": 20}}"#))?;
 //! let database = root.database.resolve("sqlite://data/product.db?mode=rwc")?;

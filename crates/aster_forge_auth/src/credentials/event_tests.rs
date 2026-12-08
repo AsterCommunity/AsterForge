@@ -44,7 +44,7 @@ fn policy() -> PasswordHashPolicy {
 
 async fn verifier() -> CredentialVerifier<UsernamePolicy> {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
-    let backoff = LoginBackoff::with_clock(
+    let backoff = LoginBackoff::new(
         cache,
         "test:login",
         LoginBackoffPolicy::new(1, 900, 2, 60).unwrap(),
@@ -206,7 +206,7 @@ impl IdentifierParser for ExactAccounts {
 #[tokio::test]
 async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
-    let backoff = LoginBackoff::with_clock(
+    let backoff = LoginBackoff::new(
         cache,
         "test:login",
         LoginBackoffPolicy::new(1, 900, 2, 60).unwrap(),

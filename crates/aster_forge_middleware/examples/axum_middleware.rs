@@ -64,6 +64,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .allowed_headers(["content-type", "x-example-csrf"])
     .exposed_headers(["x-request-id"])
     .request_origin(|_| Ok(Some("http://127.0.0.1:3000".into())));
+    // The process's one time source, built once: the same `Arc` goes to
+    // `aster_forge_db::clock::Clock::new` and to every type that reads time (#443).
+    let source: std::sync::Arc<dyn aster_forge_utils::time::TimeSource> =
+        std::sync::Arc::new(aster_forge_utils::time::SystemClock);
     // The product's cache and its one GCRA limiter, built once at startup. A memory cache keeps
     // each tier in process; a Redis cache makes every tier one limit across the deployment.
     let cache = create_cache(
@@ -72,7 +76,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         CacheMetrics::disabled(),
     )
     .await?;
-    let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction).await?;
+    let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction, source).await?;
     let ip_config = IpRateLimitConfig::new(
         true,
         &limiter,

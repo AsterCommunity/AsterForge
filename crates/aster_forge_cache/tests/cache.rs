@@ -495,9 +495,13 @@ async fn test_a_limiter_refuses_to_start_on_a_backend_without_gcra() {
             RedisEvictionPolicy::AcceptEvictionRisk,
         ] {
             assert!(matches!(
-                GcraLimiter::new(std::sync::Arc::clone(&cache), eviction)
-                    .await
-                    .err(),
+                GcraLimiter::new(
+                    std::sync::Arc::clone(&cache),
+                    eviction,
+                    std::sync::Arc::new(aster_forge_utils::time::SystemClock)
+                )
+                .await
+                .err(),
                 Some(GcraStartupError::Unsupported)
             ));
         }
@@ -527,7 +531,13 @@ async fn test_a_limiter_starts_on_memory_and_takes_configured_limits() {
         let cache: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(
             aster_forge_cache::MemoryCache::new(3_600, aster_forge_cache::CacheMetrics::disabled()),
         );
-        let limiter = GcraLimiter::new(cache, eviction).await.unwrap();
+        let limiter = GcraLimiter::new(
+            cache,
+            eviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .unwrap();
         let decide = async |limit: GcraLimit| {
             limiter
                 .acquire("bucket", limit, GcraFallback::Refuse)
@@ -560,9 +570,13 @@ async fn test_the_scope_is_the_constructed_backends() {
     let wrapped: std::sync::Arc<dyn aster_forge_cache::CacheBackend> =
         std::sync::Arc::new(Forwarding(std::sync::Arc::clone(&memory)));
     assert_eq!(wrapped.scope(), CacheScope::Process);
-    let limiter = GcraLimiter::new(wrapped, RedisEvictionPolicy::RequireNoEviction)
-        .await
-        .unwrap();
+    let limiter = GcraLimiter::new(
+        wrapped,
+        RedisEvictionPolicy::RequireNoEviction,
+        std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await
+    .unwrap();
     assert_eq!(limiter.scope(), CacheScope::Process);
     assert_eq!(limiter.backend_name(), "memory");
     assert_eq!(CacheScope::Process.as_str(), "process");
@@ -588,9 +602,13 @@ async fn test_a_startup_fallback_to_memory_is_process_scope() {
     .unwrap();
     assert_eq!(cache.backend_name(), "memory");
     assert_eq!(cache.scope(), CacheScope::Process);
-    let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
-        .await
-        .unwrap();
+    let limiter = GcraLimiter::new(
+        cache,
+        RedisEvictionPolicy::RequireNoEviction,
+        std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await
+    .unwrap();
     assert_eq!(limiter.scope(), CacheScope::Process);
 }
 
