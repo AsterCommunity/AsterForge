@@ -1,4 +1,4 @@
-//! The reload worker and its observer.
+//! Notifications through the reload subscription, and its observer.
 
 use super::*;
 
@@ -12,19 +12,20 @@ async fn reload_worker_reloads_matching_remote_messages_until_cancelled() {
     let worker_notifier = notifier.clone();
 
     let worker = tokio::spawn(async move {
-        run_config_reload_worker(
-            worker_notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            worker_shutdown,
-            move |_| {
-                let observed = observed.clone();
-                async move {
-                    observed.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                }
-            },
-        )
-        .await
+        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(
+                quiet_check(),
+                || async { Ok(()) },
+                move |_| {
+                    let observed = observed.clone();
+                    async move {
+                        observed.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    }
+                },
+            )
+            .run(worker_shutdown)
+            .await
     });
 
     wait_for_subscriber(&notifier).await;
@@ -80,25 +81,26 @@ async fn reload_worker_keeps_listening_after_reload_error() {
     let worker_notifier = notifier.clone();
 
     let worker = tokio::spawn(async move {
-        run_config_reload_worker(
-            worker_notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            worker_shutdown,
-            move |_| {
-                let observed = observed.clone();
-                async move {
-                    let attempt = observed.fetch_add(1, Ordering::SeqCst);
-                    if attempt == 0 {
-                        Err(ConfigCoreError::store(std::io::Error::other(
-                            "temporary reload failure",
-                        )))
-                    } else {
-                        Ok(())
+        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(
+                quiet_check(),
+                || async { Ok(()) },
+                move |_| {
+                    let observed = observed.clone();
+                    async move {
+                        let attempt = observed.fetch_add(1, Ordering::SeqCst);
+                        if attempt == 0 {
+                            Err(ConfigCoreError::store(std::io::Error::other(
+                                "temporary reload failure",
+                            )))
+                        } else {
+                            Ok(())
+                        }
                     }
-                }
-            },
-        )
-        .await
+                },
+            )
+            .run(worker_shutdown)
+            .await
     });
 
     wait_for_subscriber(&notifier).await;
@@ -147,26 +149,27 @@ async fn reload_worker_observes_decisions_and_reload_errors() {
     let worker_notifier = notifier.clone();
 
     let worker = tokio::spawn(async move {
-        run_config_reload_worker_with_observer(
-            worker_notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            worker_shutdown,
-            move |_| {
-                let observed_attempts = observed_attempts.clone();
-                async move {
-                    let attempt = observed_attempts.fetch_add(1, Ordering::SeqCst);
-                    if attempt == 0 {
-                        Err(ConfigCoreError::store(std::io::Error::other(
-                            "temporary reload failure",
-                        )))
-                    } else {
-                        Ok(())
+        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(
+                quiet_check(),
+                || async { Ok(()) },
+                move |_| {
+                    let observed_attempts = observed_attempts.clone();
+                    async move {
+                        let attempt = observed_attempts.fetch_add(1, Ordering::SeqCst);
+                        if attempt == 0 {
+                            Err(ConfigCoreError::store(std::io::Error::other(
+                                "temporary reload failure",
+                            )))
+                        } else {
+                            Ok(())
+                        }
                     }
-                }
-            },
-            Some(worker_observer.as_ref()),
-        )
-        .await
+                },
+            )
+            .reload_observer(worker_observer.as_ref())
+            .run(worker_shutdown)
+            .await
     });
 
     wait_for_subscriber(&notifier).await;

@@ -1,17 +1,12 @@
 use aster_forge_utils::reverse_dns::ReverseDns;
 use std::future::Future;
-use tokio_util::sync::CancellationToken;
 
 use crate::Result;
 
 use super::check::ConfigCheck;
 use super::message::{ConfigNotificationSource, ConfigReloadMessage, ConfigReloadWorkerConfig};
 use super::notifier::SharedConfigChangeNotifier;
-use super::supervisor::{
-    ConfigReloadObserver, ConfigSyncConnectionObserver, run_config_reload_supervisor,
-    run_config_reload_supervisor_with_observers, run_config_reload_worker,
-    run_config_reload_worker_with_observer,
-};
+use super::supervisor::ConfigReloadSubscription;
 
 /// Namespaced runtime handle for cross-process config synchronization.
 ///
@@ -132,147 +127,74 @@ impl ConfigSyncRuntime {
             .await
     }
 
-    /// Runs this runtime's reload subscription worker until shutdown.
+    /// The reload subscription of this runtime, to run in a background task.
     ///
-    /// Disabled runtimes simply wait for shutdown, which lets callers spawn the
-    /// same task unconditionally if that is more convenient.
-    /// Failed reload hints are coalesced and retried without requiring another
-    /// notification. Callbacks must tolerate repeated reads and cancellation.
+    /// `check` names the store the callbacks load from and the cache they load into; `reconcile`
+    /// reloads the full snapshot after every (re)subscription and after a failed callback;
+    /// `reload` handles a notification or a change the check found. All three are required, so a
+    /// lost notification is repaired within [`CONFIG_CHECK_INTERVAL`](super::CONFIG_CHECK_INTERVAL)
+    /// instead of staying until a restart. Observers are optional:
     ///
-    /// # Errors
+    /// ```no_run
+    /// use aster_forge_config::{
+    ///     AsyncConfigStore, ConfigCheck, ConfigCoreError, ConfigReloadObservation, ConfigSyncRuntime,
+    ///     Result, SyncRuntimeConfig,
+    /// };
+    /// use tokio_util::sync::CancellationToken;
     ///
-    /// Returns [`ConfigCoreError`](crate::ConfigCoreError) when publishing, subscription,
-    /// reconciliation, or reload handling fails.
-    pub async fn run_reload_subscription<F, Fut>(
+    /// async fn sync(
+    ///     runtime: &ConfigSyncRuntime,
+    ///     store: &dyn AsyncConfigStore,
+    ///     cache: &SyncRuntimeConfig,
+    ///     shutdown: CancellationToken,
+    /// ) -> Result<()> {
+    ///     // Loads every row into the cache; derived state follows what `replace` reports.
+    ///     let load_all = || async move {
+    ///         let _changed = cache.replace(store.load_all().await?);
+    ///         Ok::<(), ConfigCoreError>(())
+    ///     };
+    ///     let reload_observer = |observation: ConfigReloadObservation| {
+    ///         println!("{} {}", observation.source, observation.status);
+    ///     };
+    ///     runtime
+    ///         .reload_subscription(ConfigCheck { store, cache }, load_all, |_message| load_all())
+    ///         .reload_observer(&reload_observer)
+    ///         .run(shutdown)
+    ///         .await
+    /// }
+    /// ```
+    ///
+    /// A subscription without a check does not compile:
+    ///
+    /// ```compile_fail,E0061
+    /// # use aster_forge_config::{ConfigSyncRuntime, Result};
+    /// # async fn sync(runtime: &ConfigSyncRuntime) -> Result<()> {
+    /// runtime
+    ///     .reload_subscription(|| async { Ok(()) }, |_message| async { Ok(()) })
+    ///     .run(tokio_util::sync::CancellationToken::new())
+    ///     .await
+    /// # }
+    /// ```
+    ///
+    /// A disabled runtime's subscription waits for shutdown and never reads the store.
+    pub fn reload_subscription<'a, R, RFut, F, Fut>(
         &self,
-        shutdown: CancellationToken,
-        reload: F,
-    ) -> Result<()>
-    where
-        F: FnMut(ConfigReloadMessage) -> Fut,
-        Fut: Future<Output = Result<()>>,
-    {
-        let Some(notifier) = self.notifier().cloned() else {
-            shutdown.cancelled().await;
-            return Ok(());
-        };
-        run_config_reload_worker(notifier, self.worker_config(), shutdown, reload).await
-    }
-
-    /// Runs this runtime's reload subscription worker and reports observations.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigCoreError`](crate::ConfigCoreError) when publishing, subscription,
-    /// reconciliation, or reload handling fails.
-    pub async fn run_reload_subscription_with_observer<F, Fut>(
-        &self,
-        shutdown: CancellationToken,
-        reload: F,
-        observer: Option<&dyn ConfigReloadObserver>,
-    ) -> Result<()>
-    where
-        F: FnMut(ConfigReloadMessage) -> Fut,
-        Fut: Future<Output = Result<()>>,
-    {
-        let Some(notifier) = self.notifier().cloned() else {
-            shutdown.cancelled().await;
-            return Ok(());
-        };
-        run_config_reload_worker_with_observer(
-            notifier,
-            self.worker_config(),
-            shutdown,
-            reload,
-            observer,
-        )
-        .await
-    }
-
-    /// Runs a reconnecting subscription with an authoritative reconcile callback.
-    ///
-    /// `reconcile` runs after each successful subscription. Product code should
-    /// reload its full snapshot and invalidate all derived configuration caches.
-    /// Failed reload or reconcile callbacks schedule a bounded reconcile retry,
-    /// even while the transport stays connected. Shutdown drops in-flight
-    /// callbacks, so reconciliation must be safe to cancel and repeat.
-    ///
-    /// `check` names the store the callbacks load from and the cache they load into. The two are
-    /// compared after waits of at most [`CONFIG_CHECK_INTERVAL`](super::CONFIG_CHECK_INTERVAL),
-    /// and `reload` is called with the keys that differ, so a change whose notification was lost
-    /// is applied within that time plus the read and the reload. A failed read calls neither
-    /// callback; the check is retried with backoff. See
-    /// [`run_config_reload_supervisor`]. A disabled runtime never reads the store.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigCoreError`](crate::ConfigCoreError) when publishing, subscription,
-    /// reconciliation, or reload handling fails.
-    pub async fn run_reload_subscription_with_reconcile<R, RFut, F, Fut>(
-        &self,
-        shutdown: CancellationToken,
-        check: ConfigCheck<'_>,
+        check: ConfigCheck<'a>,
         reconcile: R,
         reload: F,
-    ) -> Result<()>
+    ) -> ConfigReloadSubscription<'a, R, F>
     where
         R: FnMut() -> RFut,
         RFut: Future<Output = Result<()>>,
         F: FnMut(ConfigReloadMessage) -> Fut,
         Fut: Future<Output = Result<()>>,
     {
-        let Some(notifier) = self.notifier().cloned() else {
-            shutdown.cancelled().await;
-            return Ok(());
-        };
-        run_config_reload_supervisor(
-            notifier,
+        ConfigReloadSubscription::new(
+            self.notifier().cloned(),
             self.worker_config(),
-            shutdown,
             check,
             reconcile,
             reload,
         )
-        .await
-    }
-
-    /// Runs a reconnecting subscription and reports reload and connection observations.
-    ///
-    /// Otherwise as [`Self::run_reload_subscription_with_reconcile`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigCoreError`](crate::ConfigCoreError) when publishing, subscription,
-    /// reconciliation, or reload handling fails.
-    pub async fn run_reload_subscription_with_reconcile_and_observers<R, RFut, F, Fut>(
-        &self,
-        shutdown: CancellationToken,
-        check: ConfigCheck<'_>,
-        reconcile: R,
-        reload: F,
-        reload_observer: Option<&dyn ConfigReloadObserver>,
-        connection_observer: Option<&dyn ConfigSyncConnectionObserver>,
-    ) -> Result<()>
-    where
-        R: FnMut() -> RFut,
-        RFut: Future<Output = Result<()>>,
-        F: FnMut(ConfigReloadMessage) -> Fut,
-        Fut: Future<Output = Result<()>>,
-    {
-        let Some(notifier) = self.notifier().cloned() else {
-            shutdown.cancelled().await;
-            return Ok(());
-        };
-        run_config_reload_supervisor_with_observers(
-            notifier,
-            self.worker_config(),
-            shutdown,
-            check,
-            reconcile,
-            reload,
-            reload_observer,
-            connection_observer,
-        )
-        .await
     }
 }

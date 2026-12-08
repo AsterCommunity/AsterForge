@@ -1,10 +1,12 @@
 //! The periodic check of the stored configuration: lost notifications, what counts as a change,
-//! failures, and what it costs. Time is paused, so a minute is exact.
+//! failures, and what it costs. Time is paused, so every wait is exact.
 
-use super::tests::{ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestReloadObserver};
+use super::tests::{
+    ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestReloadObserver, runtime,
+};
 use super::{
     CONFIG_CHECK_INTERVAL, ConfigChangeEvent, ConfigCheck, ConfigNotificationSource,
-    ConfigReloadMessage, ConfigReloadWorkerConfig, run_config_reload_supervisor_with_observers,
+    ConfigReloadMessage,
 };
 use crate::{
     AsyncConfigStore, ConfigCoreError, ConfigSource, ConfigValueType, ConfigVisibility, Result,
@@ -158,32 +160,30 @@ impl Subscriber {
             );
             let capture = logs.clone();
             let supervisor = async move {
-                run_config_reload_supervisor_with_observers(
-                    notifier,
-                    ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "local"),
-                    shutdown,
-                    table.check(),
-                    || {
-                        calls.lock().unwrap().reconciles += 1;
-                        let failing = *table.failing_reconciles.lock().unwrap();
-                        if !failing {
-                            table.load_into_cache();
-                        }
-                        async move { if failing { Err(unavailable()) } else { Ok(()) } }
-                    },
-                    |message| {
-                        let mut calls = calls.lock().unwrap();
-                        calls.reloads.push(message);
-                        let failing = calls.failing_reloads;
-                        if !failing {
-                            table.load_into_cache();
-                        }
-                        async move { if failing { Err(unavailable()) } else { Ok(()) } }
-                    },
-                    Some(observer.as_ref()),
-                    None,
-                )
-                .await
+                runtime(notifier, TEST_NAMESPACE, "local")
+                    .reload_subscription(
+                        table.check(),
+                        || {
+                            calls.lock().unwrap().reconciles += 1;
+                            let failing = *table.failing_reconciles.lock().unwrap();
+                            if !failing {
+                                table.load_into_cache();
+                            }
+                            async move { if failing { Err(unavailable()) } else { Ok(()) } }
+                        },
+                        |message| {
+                            let mut calls = calls.lock().unwrap();
+                            calls.reloads.push(message);
+                            let failing = calls.failing_reloads;
+                            if !failing {
+                                table.load_into_cache();
+                            }
+                            async move { if failing { Err(unavailable()) } else { Ok(()) } }
+                        },
+                    )
+                    .reload_observer(observer.as_ref())
+                    .run(shutdown)
+                    .await
             };
             async move { capture.capture_future(supervisor).await }
         });
@@ -277,7 +277,7 @@ async fn a_change_without_a_notification_is_applied_within_the_interval() {
     subscriber.stop().await;
 }
 
-/// Reads are the only cost: one per 48 to 60 seconds.
+/// Reads are the only cost: one per 144 to 180 seconds.
 #[tokio::test(start_paused = true)]
 async fn an_unchanged_configuration_costs_one_read_per_interval_and_no_callback() {
     let subscriber = Subscriber::start(table(&[entry("cors", "*")]), true).await;
@@ -469,7 +469,7 @@ async fn slow_reads_leave_time_for_notifications() {
     assert_eq!(subscriber.table.reads(), 1);
     subscriber.notify("cors").await;
     assert_eq!(subscriber.reloaded_keys(), NO_RELOADS, "still reading");
-    // The read ends 168 to 180 seconds after the start, the next one starts 48 seconds later at
+    // The read ends 504 to 540 seconds after the start, the next one starts 144 seconds later at
     // the earliest.
     sleep(CONFIG_CHECK_INTERVAL * 2 + Duration::from_secs(1)).await;
     assert_eq!(subscriber.reloaded_keys(), [["cors"]]);

@@ -90,8 +90,7 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
     let worker_shutdown = shutdown.clone();
     let worker = tokio::spawn(async move {
         subscriber
-            .run_reload_subscription_with_reconcile_and_observers(
-                worker_shutdown,
+            .reload_subscription(
                 no_rows(),
                 move || {
                     let authoritative = reconcile_authoritative.clone();
@@ -112,9 +111,9 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
                         )))
                     }
                 },
-                None,
-                Some(&connection_observer),
             )
+            .connection_observer(&connection_observer)
+            .run(worker_shutdown)
             .await
     });
     assert_eq!(
@@ -236,8 +235,7 @@ async fn raw_reserved_password_delivers_config_reload() {
     let worker_shutdown = shutdown.clone();
     let worker = tokio::spawn(async move {
         subscriber
-            .run_reload_subscription_with_reconcile_and_observers(
-                worker_shutdown,
+            .reload_subscription(
                 no_rows(),
                 || async { Ok(()) },
                 move |message| {
@@ -247,9 +245,9 @@ async fn raw_reserved_password_delivers_config_reload() {
                         Ok(())
                     }
                 },
-                None,
-                Some(&connection_observer),
             )
+            .connection_observer(&connection_observer)
+            .run(worker_shutdown)
             .await
     });
 
@@ -302,8 +300,7 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
     let worker_shutdown = shutdown.clone();
     let worker = tokio::spawn(async move {
         subscriber
-            .run_reload_subscription_with_reconcile_and_observers(
-                worker_shutdown,
+            .reload_subscription(
                 no_rows(),
                 move || {
                     let worker_reconciles = worker_reconciles.clone();
@@ -319,9 +316,9 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
                         Ok(())
                     }
                 },
-                None,
-                Some(&connection_observer),
             )
+            .connection_observer(&connection_observer)
+            .run(worker_shutdown)
             .await
     });
 
@@ -400,20 +397,20 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
     let worker = tokio::spawn(async move {
         worker_logs
             .capture_future(
-                subscriber.run_reload_subscription_with_reconcile_and_observers(
-                    worker_shutdown,
-                    no_rows(),
-                    || async { Ok(()) },
-                    move |message| {
-                        let reload_tx = reload_tx.clone();
-                        async move {
-                            reload_tx.send(message).expect("reload receiver stays open");
-                            Ok(())
-                        }
-                    },
-                    None,
-                    Some(&connection_observer),
-                ),
+                subscriber
+                    .reload_subscription(
+                        no_rows(),
+                        || async { Ok(()) },
+                        move |message| {
+                            let reload_tx = reload_tx.clone();
+                            async move {
+                                reload_tx.send(message).expect("reload receiver stays open");
+                                Ok(())
+                            }
+                        },
+                    )
+                    .connection_observer(&connection_observer)
+                    .run(worker_shutdown),
             )
             .await
     });
@@ -499,8 +496,7 @@ async fn deployments_on_different_databases_do_not_hear_each_other() {
     let worker_shutdown = shutdown.clone();
     let worker = tokio::spawn(async move {
         subscriber
-            .run_reload_subscription_with_reconcile_and_observers(
-                worker_shutdown,
+            .reload_subscription(
                 no_rows(),
                 || async { Ok(()) },
                 move |message| {
@@ -510,9 +506,9 @@ async fn deployments_on_different_databases_do_not_hear_each_other() {
                         Ok(())
                     }
                 },
-                None,
-                Some(&connection_observer),
             )
+            .connection_observer(&connection_observer)
+            .run(worker_shutdown)
             .await
     });
     wait_for_connection_ready(&observations).await;

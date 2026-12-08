@@ -16,7 +16,7 @@ use super::message::{
     ConfigChangeEvent, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig,
     handle_config_reload_notification,
 };
-use super::notifier::{ConfigChangeNotifier, ConfigNotification};
+use super::notifier::{ConfigChangeNotifier, ConfigNotification, SharedConfigChangeNotifier};
 
 /// Observability event emitted after handling a config reload notification, or a change found
 /// without one.
@@ -123,296 +123,206 @@ fn default_config_reload_reconnect_policy() -> ConfigReloadReconnectPolicy {
     }
 }
 
-/// Runs a reload subscription loop until `shutdown` is cancelled.
+/// A reconnecting config reload subscription, built by [`ConfigSyncRuntime::reload_subscription`]
+/// and run by [`Self::run`].
 ///
-/// The loop never carries configuration values over pub/sub. A matching
-/// notification only tells this process to reload from its authoritative store.
-/// Failed reload hints are coalesced and retried with bounded exponential
-/// backoff, even if no further notification arrives. Callbacks must support
-/// repeated authoritative reads; an empty key list means reload all config.
-/// Shutdown drops in-flight callbacks, which must be safe to cancel and repeat.
+/// It never carries configuration values over pub/sub: a matching notification only tells this
+/// process to reload from its authoritative store.
 ///
-/// The loop uses the transport supervision of [`run_config_reload_supervisor`],
-/// but has no authoritative reconcile callback. It retries received hints;
-/// repairing notifications lost during disconnection requires the supervisor
-/// API with a full reconcile callback.
+/// `reconcile` runs after every successful subscription, including the initial connection. This
+/// closes the race between the product's startup snapshot load and the moment pub/sub begins
+/// receiving notifications. After a disconnect it also repairs any changes missed while the
+/// transport was unavailable.
 ///
-/// # Errors
+/// A disconnect is any of: subscribe failure, transport stream error or ending, and local broadcast
+/// lag (the receiver fell behind and events were dropped). Each one is observed, waited out with
+/// bounded exponential backoff (250 ms initial, 30 s cap, jittered; the failure counter resets
+/// after a subscription stays stable for 30 s), then followed by a fresh subscription and
+/// reconcile. Failed reloads or reconciliations schedule one reconcile retry with the same delay
+/// bounds, independent of transport health. Only a successful reconcile clears this pending work;
+/// a later key-specific reload cannot prove that all previously missed changes and derived caches
+/// are current.
 ///
-/// Returns [`ConfigCoreError`] when publishing, subscription, reconciliation, or reload handling fails.
-pub async fn run_config_reload_worker<N, F, Fut>(
-    notifier: Arc<N>,
-    config: ConfigReloadWorkerConfig,
-    shutdown: CancellationToken,
-    reload: F,
-) -> Result<()>
-where
-    N: ConfigChangeNotifier + ?Sized,
-    F: FnMut(ConfigReloadMessage) -> Fut,
-    Fut: Future<Output = Result<()>>,
-{
-    run_config_reload_worker_with_observer(
-        notifier,
-        config,
-        shutdown,
-        reload,
-        None::<&dyn ConfigReloadObserver>,
-    )
-    .await
-}
-
-/// Runs a reload subscription loop and reports low-cardinality observations.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when publishing, subscription, reconciliation, or reload handling fails.
-pub async fn run_config_reload_worker_with_observer<N, F, Fut>(
-    notifier: Arc<N>,
-    config: ConfigReloadWorkerConfig,
-    shutdown: CancellationToken,
-    mut reload: F,
-    observer: Option<&dyn ConfigReloadObserver>,
-) -> Result<()>
-where
-    N: ConfigChangeNotifier + ?Sized,
-    F: FnMut(ConfigReloadMessage) -> Fut,
-    Fut: Future<Output = Result<()>>,
-{
-    run_config_reload_supervisor_inner(
-        notifier,
-        config,
-        default_config_reload_reconnect_policy(),
-        shutdown,
-        None,
-        None::<&mut fn() -> std::future::Ready<Result<()>>>,
-        &mut reload,
-        observer,
-        None,
-    )
-    .await
-}
-
-/// Runs a reconnecting reload subscription with authoritative reconciliation.
-///
-/// `reconcile` runs after every successful subscription, including the initial
-/// connection. This closes the race between the product's startup snapshot load
-/// and the moment pub/sub begins receiving notifications. After a disconnect it
-/// also repairs any changes missed while the transient transport was unavailable.
-///
-/// A disconnect is any of: subscribe failure, transport stream error or ending,
-/// and local broadcast lag (the receiver fell behind and events were dropped).
-/// Each one is observed, waited out with bounded exponential backoff (250 ms
-/// initial, 30 s cap, jittered; the failure counter resets after a subscription
-/// stays stable for 30 s), then followed by a fresh subscription and reconcile.
-/// Failed reloads or reconciliations schedule one authoritative reconcile retry
-/// with the same delay bounds, independent of transport health. Only successful
-/// reconciliation clears this pending work; a later key-specific reload cannot
-/// prove that all previously missed changes and derived caches are current.
-///
-/// A notification can be lost while the subscription stays up. So the store of `check` is read
-/// after waits of at most [`CONFIG_CHECK_INTERVAL`](super::CONFIG_CHECK_INTERVAL), connected or
-/// not (one query for all rows), and compared with its cache. Keys that differ go to `reload` in
-/// one call, with this process's own runtime ID as the origin and the source
+/// A notification can be lost while the subscription stays up. So the store of the
+/// [`ConfigCheck`] is read after waits of at most [`CONFIG_CHECK_INTERVAL`](super::CONFIG_CHECK_INTERVAL),
+/// connected or not (one query for all rows), and compared with its cache. Keys that differ go to
+/// `reload` in one call, with this process's own runtime ID as the origin and the source
 /// `Other("periodic_check")`; when none differ, nothing is called. A failed read calls nothing
 /// either: the check alone is retried, with the delay bounds above. No check runs while a
-/// reconcile retry is pending, which covers it.
+/// reconcile retry is pending, which covers it. The check and the reconcile are required, so no
+/// subscription keeps stale configuration until a restart.
 ///
-/// A notified reload that loads every row also applies changes of keys its message does not
-/// name, and the check then finds no difference. So invalidate derived state by what the cache
-/// reports as changed (the return value of `replace`), not by the message's keys. The check does
-/// not see derived state either: build it from the cache after `replace`, under one lock with it,
-/// or a concurrent local write can leave it older than the cache.
+/// A notified reload that loads every row also applies changes of keys its message does not name,
+/// and the check then finds no difference. So invalidate derived state by what the cache reports
+/// as changed (the return value of `replace`), not by the message's keys. The check does not see
+/// derived state either: build it from the cache after `replace`, under one lock with it, or a
+/// concurrent local write can leave it older than the cache.
 ///
-/// Shutdown cancels both retry waits and in-flight callbacks. Callbacks must be
-/// safe to drop and repeat after partially completed work.
-/// The loop only returns when `shutdown` is cancelled.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when publishing, subscription, reconciliation, or reload handling fails.
-pub async fn run_config_reload_supervisor<N, R, RFut, F, Fut>(
-    notifier: Arc<N>,
-    config: ConfigReloadWorkerConfig,
-    shutdown: CancellationToken,
-    check: ConfigCheck<'_>,
-    reconcile: R,
-    reload: F,
-) -> Result<()>
-where
-    N: ConfigChangeNotifier + ?Sized,
-    R: FnMut() -> RFut,
-    RFut: Future<Output = Result<()>>,
-    F: FnMut(ConfigReloadMessage) -> Fut,
-    Fut: Future<Output = Result<()>>,
-{
-    run_config_reload_supervisor_with_observers(
-        notifier, config, shutdown, check, reconcile, reload, None, None,
-    )
-    .await
-}
-
-/// Runs a reconnecting reload subscription and reports reload and connection observations.
-/// Otherwise as [`run_config_reload_supervisor`].
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`] when publishing, subscription, reconciliation, or reload handling fails.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The notifier, its filter, shutdown, the check, two callbacks and two observers are independent."
-)]
-pub async fn run_config_reload_supervisor_with_observers<N, R, RFut, F, Fut>(
-    notifier: Arc<N>,
-    config: ConfigReloadWorkerConfig,
-    shutdown: CancellationToken,
-    check: ConfigCheck<'_>,
-    mut reconcile: R,
-    mut reload: F,
-    reload_observer: Option<&dyn ConfigReloadObserver>,
-    connection_observer: Option<&dyn ConfigSyncConnectionObserver>,
-) -> Result<()>
-where
-    N: ConfigChangeNotifier + ?Sized,
-    R: FnMut() -> RFut,
-    RFut: Future<Output = Result<()>>,
-    F: FnMut(ConfigReloadMessage) -> Fut,
-    Fut: Future<Output = Result<()>>,
-{
-    run_config_reload_supervisor_inner(
-        notifier,
-        config,
-        default_config_reload_reconnect_policy(),
-        shutdown,
-        Some(check),
-        Some(&mut reconcile),
-        &mut reload,
-        reload_observer,
-        connection_observer,
-    )
-    .await
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The supervisor accepts explicit notifier, retry, reload, cancellation, and observability dependencies."
-)]
-pub(super) async fn run_config_reload_supervisor_inner<N, R, RFut, F, Fut>(
-    notifier: Arc<N>,
+/// [`ConfigSyncRuntime::reload_subscription`]: super::ConfigSyncRuntime::reload_subscription
+#[must_use = "the subscription runs only when `run` is awaited"]
+pub struct ConfigReloadSubscription<'a, R, F> {
+    /// `None` for a disabled runtime, which waits for shutdown and never reads the store.
+    notifier: Option<SharedConfigChangeNotifier>,
     config: ConfigReloadWorkerConfig,
     reconnect_policy: ConfigReloadReconnectPolicy,
-    shutdown: CancellationToken,
-    check: Option<ConfigCheck<'_>>,
-    mut reconcile: Option<&mut R>,
-    reload: &mut F,
-    reload_observer: Option<&dyn ConfigReloadObserver>,
-    connection_observer: Option<&dyn ConfigSyncConnectionObserver>,
-) -> Result<()>
-where
-    N: ConfigChangeNotifier + ?Sized,
-    R: FnMut() -> RFut,
-    RFut: Future<Output = Result<()>>,
-    F: FnMut(ConfigReloadMessage) -> Fut,
-    Fut: Future<Output = Result<()>>,
-{
-    let source = Arc::new(ConfigNotifierSubscriptionSource { notifier });
-    let (updates_tx, mut updates_rx) = mpsc::channel(1);
-    let supervisor = aster_forge_events::supervise_event_subscription(
-        CONFIG_RELOAD_SUBSCRIPTION,
-        source,
-        reconnect_policy,
-        shutdown.clone(),
-        updates_tx,
-    );
-    tokio::pin!(supervisor);
-    let mut retry = ConfigReloadRetry::default();
-    let mut check = PeriodicCheck::new(check);
-    // Reload and reconcile failures repeat on every retry while the store is down: the first
-    // warns, the repeats are DEBUG and the first success after them is INFO (P3).
-    let reload_edge = FailureEdge::new();
+    check: ConfigCheck<'a>,
+    reconcile: R,
+    reload: F,
+    reload_observer: Option<&'a dyn ConfigReloadObserver>,
+    connection_observer: Option<&'a dyn ConfigSyncConnectionObserver>,
+}
 
-    loop {
-        let update = tokio::select! {
-            biased;
-            () = shutdown.cancelled() => return Ok(()),
-            () = retry.wait() => {
-                retry.deadline = None;
-                let Some(result) = await_config_callback(&shutdown, async {
-                        if let Some(reconcile) = reconcile.as_deref_mut() {
-                            reconcile().await
-                        } else if let Some(message) = retry.message.clone() {
-                            process_config_reload_message(&config, message, reload, reload_observer)
-                                .await.map(|_| ())
-                        } else {
-                            Ok(())
-                        }
-                    }).await else { return Ok(()); };
-                retry.finish(&result, &reload_edge, "reload_retry", reconnect_policy);
-                continue;
-            }
-            () = check.due(), if retry.deadline.is_none() => {
-                let checked =
-                    check.run(&config, reload, reload_observer, &reload_edge, reconnect_policy);
-                let Some(result) = await_config_callback(&shutdown, checked).await else { return Ok(()); };
-                if let Err(error) = result {
-                    report_reload_failure(&reload_edge, &error, PERIODIC_CHECK);
-                    retry.schedule(reconnect_policy);
-                }
-                continue;
-            }
-            () = &mut supervisor => return Ok(()),
-            update = updates_rx.recv() => update,
+impl<'a, R, F> ConfigReloadSubscription<'a, R, F> {
+    pub(super) fn new(
+        notifier: Option<SharedConfigChangeNotifier>,
+        config: ConfigReloadWorkerConfig,
+        check: ConfigCheck<'a>,
+        reconcile: R,
+        reload: F,
+    ) -> Self {
+        Self {
+            notifier,
+            config,
+            reconnect_policy: default_config_reload_reconnect_policy(),
+            check,
+            reconcile,
+            reload,
+            reload_observer: None,
+            connection_observer: None,
+        }
+    }
+
+    /// Reports each handled notification, and each change the check found, to `observer`.
+    pub fn reload_observer(mut self, observer: &'a dyn ConfigReloadObserver) -> Self {
+        self.reload_observer = Some(observer);
+        self
+    }
+
+    /// Reports each transport connection transition to `observer`.
+    pub fn connection_observer(mut self, observer: &'a dyn ConfigSyncConnectionObserver) -> Self {
+        self.connection_observer = Some(observer);
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn reconnect_policy(mut self, policy: ConfigReloadReconnectPolicy) -> Self {
+        self.reconnect_policy = policy;
+        self
+    }
+
+    /// Runs the subscription until `shutdown` is cancelled; it returns at no other time.
+    ///
+    /// Shutdown cancels the retry waits, a running check and in-flight callbacks. Callbacks must be
+    /// safe to drop and repeat after partially completed work: `reload` reads the authoritative
+    /// store again (an empty key list means reload all config), and `reconcile` reloads the full
+    /// snapshot and invalidates every derived configuration cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigCoreError`] when publishing, subscription, reconciliation, or reload
+    /// handling fails.
+    pub async fn run<RFut, Fut>(mut self, shutdown: CancellationToken) -> Result<()>
+    where
+        R: FnMut() -> RFut,
+        RFut: Future<Output = Result<()>>,
+        F: FnMut(ConfigReloadMessage) -> Fut,
+        Fut: Future<Output = Result<()>>,
+    {
+        let Some(notifier) = self.notifier.take() else {
+            shutdown.cancelled().await;
+            return Ok(());
         };
-        match update {
-            Some(aster_forge_events::EventSubscriptionUpdate::Connection(observation)) => {
-                observe_config_sync_connection(
-                    connection_observer,
-                    observation.state,
-                    observation.reconnect_attempt,
-                    observation.backoff,
-                );
-                if matches!(
-                    observation.state,
-                    EventConnectionState::Connected | EventConnectionState::Recovered
-                ) && let Some(reconcile) = reconcile.as_deref_mut()
-                {
-                    let Some(result) = await_config_callback(&shutdown, reconcile()).await else {
+        let source = Arc::new(ConfigNotifierSubscriptionSource { notifier });
+        let (updates_tx, mut updates_rx) = mpsc::channel(1);
+        let supervisor = aster_forge_events::supervise_event_subscription(
+            CONFIG_RELOAD_SUBSCRIPTION,
+            source,
+            self.reconnect_policy,
+            shutdown.clone(),
+            updates_tx,
+        );
+        tokio::pin!(supervisor);
+        let mut retry = ConfigReloadRetry::default();
+        let mut check = PeriodicCheck::new(self.check);
+        // Reload and reconcile failures repeat on every retry while the store is down: the first
+        // warns, the repeats are DEBUG and the first success after them is INFO (P3).
+        let reload_edge = FailureEdge::new();
+
+        loop {
+            let update = tokio::select! {
+                biased;
+                () = shutdown.cancelled() => return Ok(()),
+                () = retry.wait() => {
+                    retry.deadline = None;
+                    let Some(result) = await_config_callback(&shutdown, (self.reconcile)()).await
+                    else { return Ok(()); };
+                    retry.finish(&result, &reload_edge, "reload_retry", self.reconnect_policy);
+                    continue;
+                }
+                () = check.due(), if retry.deadline.is_none() => {
+                    let checked = check.run(
+                        &self.config,
+                        &mut self.reload,
+                        self.reload_observer,
+                        &reload_edge,
+                        self.reconnect_policy,
+                    );
+                    let Some(result) = await_config_callback(&shutdown, checked).await
+                    else { return Ok(()); };
+                    if let Err(error) = result {
+                        report_reload_failure(&reload_edge, &error, PERIODIC_CHECK);
+                        retry.schedule(self.reconnect_policy);
+                    }
+                    continue;
+                }
+                () = &mut supervisor => return Ok(()),
+                update = updates_rx.recv() => update,
+            };
+            let operation = match update {
+                Some(aster_forge_events::EventSubscriptionUpdate::Connection(observation)) => {
+                    observe_config_sync_connection(
+                        self.connection_observer,
+                        observation.state,
+                        observation.reconnect_attempt,
+                        observation.backoff,
+                    );
+                    if !matches!(
+                        observation.state,
+                        EventConnectionState::Connected | EventConnectionState::Recovered
+                    ) {
+                        continue;
+                    }
+                    let Some(result) = await_config_callback(&shutdown, (self.reconcile)()).await
+                    else {
                         return Ok(());
                     };
-                    retry.finish(&result, &reload_edge, "reconcile", reconnect_policy);
+                    retry.finish(&result, &reload_edge, "reconcile", self.reconnect_policy);
                     if result.is_ok() {
                         aster_forge_logging::debug!(
                             "runtime config reconciled after subscription connected"
                         );
                     }
+                    continue;
                 }
+                Some(aster_forge_events::EventSubscriptionUpdate::Item(
+                    ConfigChangeEvent::Reload(message),
+                )) => process_config_reload_message(
+                    &self.config,
+                    message,
+                    &mut self.reload,
+                    self.reload_observer,
+                ),
+                None => return Ok(()),
+            };
+            let Some(result) = await_config_callback(&shutdown, operation).await else {
+                return Ok(());
+            };
+            // A reload's success ends no failure run: only the reconcile or retry that clears the
+            // pending work does (above).
+            if let Err(error) = result {
+                report_reload_failure(&reload_edge, &error, "reload");
+                retry.schedule(self.reconnect_policy);
             }
-            Some(aster_forge_events::EventSubscriptionUpdate::Item(ConfigChangeEvent::Reload(
-                message,
-            ))) => {
-                let Some(result) = await_config_callback(
-                    &shutdown,
-                    process_config_reload_message(
-                        &config,
-                        message.clone(),
-                        reload,
-                        reload_observer,
-                    ),
-                )
-                .await
-                else {
-                    return Ok(());
-                };
-                // A reload's success ends no failure run: only the reconcile or retry that
-                // clears the pending work does (below and above).
-                if let Err(error) = result {
-                    report_reload_failure(&reload_edge, &error, "reload");
-                    if reconcile.is_none() {
-                        retry.merge_message(message);
-                    }
-                    retry.schedule(reconnect_policy);
-                }
-            }
-            None => return Ok(()),
         }
     }
 }
@@ -432,7 +342,6 @@ async fn await_config_callback<T>(
 struct ConfigReloadRetry {
     deadline: Option<RetryInstant>,
     attempt: u32,
-    message: Option<ConfigReloadMessage>,
 }
 
 impl ConfigReloadRetry {
@@ -470,25 +379,6 @@ impl ConfigReloadRetry {
         } else {
             std::future::pending::<()>().await;
         }
-    }
-
-    fn merge_message(&mut self, mut message: ConfigReloadMessage) {
-        const MAX_PENDING_KEYS: usize = 1024;
-        if let Some(pending) = &self.message {
-            if pending.keys.is_empty() || message.keys.is_empty() {
-                message.keys.clear();
-            } else {
-                message.keys.extend(pending.keys.iter().cloned());
-                message.keys.sort();
-                message.keys.dedup();
-            }
-        }
-        // A long outage must not accumulate an unbounded list of failed hints.
-        // Empty keys already mean an authoritative full reload.
-        if message.keys.len() > MAX_PENDING_KEYS {
-            message.keys.clear();
-        }
-        self.message = Some(message);
     }
 }
 

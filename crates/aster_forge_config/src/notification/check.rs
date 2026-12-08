@@ -23,7 +23,7 @@ use super::supervisor::{
 /// read and the reload.
 ///
 /// Each wait is 80% to 100% of it, so instances do not read in step.
-pub const CONFIG_CHECK_INTERVAL: Duration = Duration::from_mins(1);
+pub const CONFIG_CHECK_INTERVAL: Duration = Duration::from_mins(3);
 
 /// What the periodic check of a config-sync subscription compares: the stored rows and the cache
 /// this process reads its configuration from.
@@ -44,14 +44,14 @@ pub struct ConfigCheck<'a> {
 /// When the next check runs. It keeps no rows: each check compares the table with the cache as it
 /// is now, so whatever made the cache stale, the next check finds it.
 pub(super) struct PeriodicCheck<'a> {
-    check: Option<ConfigCheck<'a>>,
+    check: ConfigCheck<'a>,
     next: CheckInstant,
     /// Reads that failed in a row.
     failed_reads: u32,
 }
 
 impl<'a> PeriodicCheck<'a> {
-    pub(super) fn new(check: Option<ConfigCheck<'a>>) -> Self {
+    pub(super) fn new(check: ConfigCheck<'a>) -> Self {
         Self {
             check,
             next: next_check(),
@@ -59,13 +59,9 @@ impl<'a> PeriodicCheck<'a> {
         }
     }
 
-    /// Ends when the next check is due; never without a [`ConfigCheck`].
+    /// Ends when the next check is due.
     pub(super) async fn due(&self) {
-        if self.check.is_some() {
-            tokio::time::sleep_until(self.next).await;
-        } else {
-            std::future::pending::<()>().await;
-        }
+        tokio::time::sleep_until(self.next).await;
     }
 
     /// Compares once and calls `reload` with the keys that differ, if any.
@@ -89,9 +85,7 @@ impl<'a> PeriodicCheck<'a> {
         F: FnMut(ConfigReloadMessage) -> Fut,
         Fut: Future<Output = Result<()>>,
     {
-        let Some(check) = self.check else {
-            return Ok(());
-        };
+        let check = self.check;
         let rows = match check.store.load_all().await {
             Ok(rows) => rows,
             Err(error) => {

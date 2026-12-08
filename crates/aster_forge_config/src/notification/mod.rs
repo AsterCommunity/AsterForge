@@ -13,7 +13,7 @@
 //! loop only exits when its shutdown token is cancelled.
 //!
 //! A notification can also be lost while the subscriber stays connected: the publisher died
-//! after its commit, or every publish failed. A subscription with a reconcile callback therefore
+//! after its commit, or every publish failed. Every subscription therefore
 //! compares the stored rows with the process's cache after waits of at most
 //! [`CONFIG_CHECK_INTERVAL`] and reloads the keys that differ.
 
@@ -41,18 +41,14 @@ pub use notifier::{
 };
 pub use runtime::ConfigSyncRuntime;
 pub use supervisor::{
-    ConfigReloadObservation, ConfigReloadObserver, ConfigSyncConnectionObservation,
-    ConfigSyncConnectionObserver, run_config_reload_supervisor,
-    run_config_reload_supervisor_with_observers, run_config_reload_worker,
-    run_config_reload_worker_with_observer,
+    ConfigReloadObservation, ConfigReloadObserver, ConfigReloadSubscription,
+    ConfigSyncConnectionObservation, ConfigSyncConnectionObserver,
 };
 
 #[cfg(test)]
 use crate::Result;
 #[cfg(test)]
-use supervisor::{
-    ConfigReloadReconnectPolicy, config_reload_reconnect_delay, run_config_reload_supervisor_inner,
-};
+use supervisor::{ConfigReloadReconnectPolicy, config_reload_reconnect_delay};
 
 #[cfg(test)]
 mod check_tests;

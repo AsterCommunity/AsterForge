@@ -1,11 +1,9 @@
-use super::supervisor::{ConfigReloadReconnectPolicy, run_config_reload_supervisor_inner};
+use super::supervisor::ConfigReloadReconnectPolicy;
 use super::tests::{
     OTHER_NAMESPACE, ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestConnectionObserver,
-    TestReloadObserver,
+    TestReloadObserver, quiet_check, runtime,
 };
-use super::{
-    ConfigChangeEvent, ConfigNotificationSource, ConfigReloadMessage, ConfigReloadWorkerConfig,
-};
+use super::{ConfigChangeEvent, ConfigNotificationSource, ConfigReloadMessage};
 use crate::{ConfigCoreError, Result};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use std::sync::{
@@ -94,11 +92,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn start(
-        store: Arc<Store>,
-        senders: &[broadcast::Sender<ConfigChangeEvent>],
-        reconcile: bool,
-    ) -> Self {
+    fn start(store: Arc<Store>, senders: &[broadcast::Sender<ConfigChangeEvent>]) -> Self {
         let notifier = Arc::new(ScriptedConfigNotifier::new(
             senders.iter().cloned().map(SubscribeStep::Channel),
         ));
@@ -119,24 +113,19 @@ impl Worker {
                 let store = store.clone();
                 async move { store.load(Call::Reload(message)).await }
             };
-            run_config_reload_supervisor_inner(
-                worker_notifier,
-                ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "local"),
-                ConfigReloadReconnectPolicy {
+            runtime(worker_notifier, TEST_NAMESPACE, "local")
+                .reload_subscription(quiet_check(), &mut reconcile_callback, &mut reload)
+                .reconnect_policy(ConfigReloadReconnectPolicy {
                     initial_delay: Duration::from_millis(100),
                     max_delay: Duration::from_millis(400),
                     stable_reset_after: Duration::from_secs(30),
                     jitter_min_percent: 100,
                     jitter_max_percent: 100,
-                },
-                worker_shutdown,
-                None,
-                reconcile.then_some(&mut reconcile_callback),
-                &mut reload,
-                Some(worker_reload_observer.as_ref()),
-                Some(worker_connection_observer.as_ref()),
-            )
-            .await
+                })
+                .reload_observer(worker_reload_observer.as_ref())
+                .connection_observer(worker_connection_observer.as_ref())
+                .run(worker_shutdown)
+                .await
         });
         Self {
             shutdown,
@@ -191,7 +180,7 @@ async fn failed_notification_reconciles_without_new_messages_or_reconnects() {
     let (sender, _) = broadcast::channel(16);
     let store = Arc::new(Store::default());
     store.authoritative.store(1, Ordering::SeqCst);
-    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), true);
+    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender));
     pump().await;
     assert_eq!(store.snapshot.load(Ordering::SeqCst), 1);
 
@@ -223,7 +212,7 @@ async fn initial_and_recovered_reconcile_failures_retry_without_notifications() 
     let store = Arc::new(Store::default());
     store.authoritative.store(1, Ordering::SeqCst);
     store.fail_reconcile.store(true, Ordering::SeqCst);
-    let worker = Worker::start(store.clone(), &[first.clone(), second], true);
+    let worker = Worker::start(store.clone(), &[first.clone(), second]);
     pump().await;
     assert_eq!(store.reconciles(), 1);
     store.fail_reconcile.store(false, Ordering::SeqCst);
@@ -252,7 +241,7 @@ async fn retries_back_off_cap_coalesce_and_reset_only_after_reconcile_success() 
     let (sender, _) = broadcast::channel(16);
     let store = Arc::new(Store::default());
     store.fail_reconcile.store(true, Ordering::SeqCst);
-    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), true);
+    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender));
     pump().await;
     tick(50).await;
     // Even successful per-key reloads cannot clear a failed full reconciliation.
@@ -296,7 +285,7 @@ async fn successful_reconnect_reconcile_clears_an_existing_retry() {
     let (second, _) = broadcast::channel(16);
     let store = Arc::new(Store::default());
     store.fail_reconcile.store(true, Ordering::SeqCst);
-    let worker = Worker::start(store.clone(), &[first.clone(), second], true);
+    let worker = Worker::start(store.clone(), &[first.clone(), second]);
     pump().await;
     tick(100).await;
     assert_eq!(store.reconciles(), 2);
@@ -313,64 +302,14 @@ async fn successful_reconnect_reconcile_clears_an_existing_retry() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn worker_retries_coalesced_failed_hints_and_preserves_reload_all() {
-    let (sender, _) = broadcast::channel(16);
-    let store = Arc::new(Store::default());
-    store.authoritative.store(7, Ordering::SeqCst);
-    store.fail_reload.store(true, Ordering::SeqCst);
-    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), false);
-    pump().await;
-    send(&sender, TEST_NAMESPACE, "remote", &["a"]);
-    pump().await;
-    tick(50).await;
-    sender
-        .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
-            TEST_NAMESPACE,
-            "remote-b",
-            ["a", "b"],
-            ConfigNotificationSource::Cli,
-        )))
-        .unwrap();
-    send(&sender, OTHER_NAMESPACE, "remote", &["ignored"]);
-    send(&sender, TEST_NAMESPACE, "local", &["ignored"]);
-    pump().await;
-    store.fail_reload.store(false, Ordering::SeqCst);
-    send(&sender, TEST_NAMESPACE, "remote", &["c"]);
-    pump().await;
-    tick(50).await;
-    assert_eq!(store.reloads().len(), 4);
-    assert_eq!(store.reloads()[3].keys, vec!["a", "b"]);
-    assert_eq!(store.reloads()[3].origin_runtime_id, "remote-b");
-    assert_eq!(store.reloads()[3].source, ConfigNotificationSource::Cli);
-    assert_eq!(store.snapshot.load(Ordering::SeqCst), 7);
-    tick(5000).await;
-    assert_eq!(store.reloads().len(), 4);
-
-    store.fail_reload.store(true, Ordering::SeqCst);
-    send(&sender, TEST_NAMESPACE, "remote", &[]);
-    send(&sender, TEST_NAMESPACE, "remote", &["d"]);
-    pump().await;
-    store.fail_reload.store(false, Ordering::SeqCst);
-    tick(100).await;
-    assert_eq!(store.reloads().len(), 7);
-    assert_eq!(store.reloads()[6].keys, [] as [std::string::String; 0]);
-    assert_eq!(worker.notifier.subscribe_attempts(), 1);
-    worker.stop().await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn cancellation_stops_retry_wait_and_drops_in_flight_retry() {
-    for (reconcile, block_retry) in [(true, false), (true, true), (false, false), (false, true)] {
+    for block_retry in [false, true] {
         let (sender, _) = broadcast::channel(16);
         let store = Arc::new(Store::default());
         store.fail_reconcile.store(true, Ordering::SeqCst);
         store.fail_reload.store(true, Ordering::SeqCst);
-        let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), reconcile);
+        let worker = Worker::start(store.clone(), std::slice::from_ref(&sender));
         pump().await;
-        if !reconcile {
-            send(&sender, TEST_NAMESPACE, "remote", &["a"]);
-            pump().await;
-        }
         if block_retry {
             store.block.store(true, Ordering::SeqCst);
             tick(100).await;
@@ -385,65 +324,31 @@ async fn cancellation_stops_retry_wait_and_drops_in_flight_retry() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn worker_recovers_single_failed_notification_and_reads_latest_store_value() {
+async fn filtered_notifications_do_not_schedule_retries() {
     let (sender, _) = broadcast::channel(16);
     let store = Arc::new(Store::default());
-    store.authoritative.store(1, Ordering::SeqCst);
+    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender));
+    pump().await;
     store.fail_reload.store(true, Ordering::SeqCst);
-    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), false);
+    send(&sender, OTHER_NAMESPACE, "remote", &[]);
+    send(&sender, TEST_NAMESPACE, "local", &[]);
     pump().await;
-    send(&sender, TEST_NAMESPACE, "remote", &["a"]);
-    pump().await;
-    tick(100).await;
-    assert_eq!(store.reloads().len(), 2);
-    assert_eq!(store.snapshot.load(Ordering::SeqCst), 0);
-    store.authoritative.store(2, Ordering::SeqCst);
-    store.fail_reload.store(false, Ordering::SeqCst);
-    tick(199).await;
-    assert_eq!(store.reloads().len(), 2);
-    tick(1).await;
-    assert_eq!(store.reloads().len(), 3);
-    assert_eq!(store.snapshot.load(Ordering::SeqCst), 2);
-    let observations = worker.reload_observer.snapshot();
-    assert_eq!(
-        observations.iter().map(|o| o.status).collect::<Vec<_>>(),
-        vec!["error", "error", "ok"]
-    );
-    assert!(observations.iter().all(|o| o.changed_keys == 1));
-    assert_eq!(worker.notifier.subscribe_attempts(), 1);
     tick(5000).await;
-    assert_eq!(store.reloads().len(), 3);
+    assert_eq!(
+        store.reloads(),
+        [] as [crate::notification::message::ConfigReloadMessage; 0]
+    );
+    assert_eq!(store.reconciles(), 1);
+    assert_eq!(worker.reload_observer.snapshot().len(), 2);
+    assert_eq!(worker.notifier.subscribe_attempts(), 1);
     worker.stop().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn filtered_notifications_do_not_schedule_retries() {
-    for reconcile in [false, true] {
-        let (sender, _) = broadcast::channel(16);
-        let store = Arc::new(Store::default());
-        let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), reconcile);
-        pump().await;
-        store.fail_reload.store(true, Ordering::SeqCst);
-        send(&sender, OTHER_NAMESPACE, "remote", &[]);
-        send(&sender, TEST_NAMESPACE, "local", &[]);
-        pump().await;
-        tick(5000).await;
-        assert_eq!(
-            store.reloads(),
-            [] as [crate::notification::message::ConfigReloadMessage; 0]
-        );
-        assert_eq!(store.reconciles(), usize::from(reconcile));
-        assert_eq!(worker.reload_observer.snapshot().len(), 2);
-        assert_eq!(worker.notifier.subscribe_attempts(), 1);
-        worker.stop().await;
-    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn failed_notification_bursts_do_not_postpone_or_multiply_retry_timers() {
     let (sender, _) = broadcast::channel(16);
     let store = Arc::new(Store::default());
-    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), true);
+    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender));
     pump().await;
     store.fail_reload.store(true, Ordering::SeqCst);
     store.fail_reconcile.store(true, Ordering::SeqCst);
@@ -473,7 +378,7 @@ async fn failed_notification_bursts_do_not_postpone_or_multiply_retry_timers() {
 async fn pending_reconcile_recovers_while_transport_subscribe_is_stuck() {
     let (sender, _) = broadcast::channel(16);
     let store = Arc::new(Store::default());
-    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), true);
+    let worker = Worker::start(store.clone(), std::slice::from_ref(&sender));
     pump().await;
     store.fail_reload.store(true, Ordering::SeqCst);
     store.fail_reconcile.store(true, Ordering::SeqCst);
@@ -493,100 +398,20 @@ async fn pending_reconcile_recovers_while_transport_subscribe_is_stuck() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn too_many_failed_keys_collapse_to_a_full_reload_hint() {
-    for count in [1024, 1025] {
-        let (sender, _) = broadcast::channel(16);
-        let store = Arc::new(Store::default());
-        store.fail_reload.store(true, Ordering::SeqCst);
-        let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), false);
-        pump().await;
-        for offset in [0, 512] {
-            let keys = (offset..offset + count / 2).map(|i| format!("key-{i}"));
-            sender
-                .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
-                    TEST_NAMESPACE,
-                    "remote",
-                    keys,
-                    ConfigNotificationSource::Api,
-                )))
-                .unwrap();
-            pump().await;
-        }
-        if count == 1025 {
-            send(&sender, TEST_NAMESPACE, "remote", &["extra"]);
-            pump().await;
-        }
-        store.fail_reload.store(false, Ordering::SeqCst);
-        tick(100).await;
-        let reloads = store.reloads();
-        let last = reloads.last().unwrap();
-        assert_eq!(last.keys.len(), if count == 1024 { 1024 } else { 0 });
-        worker.stop().await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn already_cancelled_supervisor_never_subscribes_or_calls_products() {
     let notifier = Arc::new(ScriptedConfigNotifier::new([]));
     let shutdown = CancellationToken::new();
     shutdown.cancel();
-    super::run_config_reload_supervisor(
-        notifier.clone(),
-        ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "local"),
-        shutdown,
-        super::check_tests::Table::default().check(),
-        || async { panic!("cancelled reconcile must not run") },
-        |_| async { panic!("cancelled reload must not run") },
-    )
-    .await
-    .unwrap();
+    runtime(notifier.clone(), TEST_NAMESPACE, "local")
+        .reload_subscription(
+            quiet_check(),
+            || async { panic!("cancelled reconcile must not run") },
+            |_| async { panic!("cancelled reload must not run") },
+        )
+        .run(shutdown)
+        .await
+        .unwrap();
     assert_eq!(notifier.subscribe_attempts(), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn worker_reconnect_keeps_failed_hints_until_reload_succeeds() {
-    let (first, _) = broadcast::channel(16);
-    let (second, _) = broadcast::channel(16);
-    let store = Arc::new(Store::default());
-    store.fail_reload.store(true, Ordering::SeqCst);
-    let worker = Worker::start(store.clone(), &[first.clone(), second], false);
-    pump().await;
-    send(&first, TEST_NAMESPACE, "remote", &["a"]);
-    pump().await;
-    tick(100).await;
-    assert_eq!(store.reloads().len(), 2);
-    drop(first);
-    pump().await;
-    tick(100).await;
-    assert_eq!(worker.notifier.subscribe_attempts(), 2);
-    store.fail_reload.store(false, Ordering::SeqCst);
-    store.authoritative.store(9, Ordering::SeqCst);
-    tick(100).await;
-    assert_eq!(store.reloads().len(), 3);
-    assert_eq!(store.snapshot.load(Ordering::SeqCst), 9);
-    tick(5000).await;
-    assert_eq!(store.reloads().len(), 3);
-    worker.stop().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn reload_all_dominates_key_hints_in_either_arrival_order() {
-    for key_lists in [[&["a"][..], &[][..]], [&[][..], &["a"][..]]] {
-        let (sender, _) = broadcast::channel(16);
-        let store = Arc::new(Store::default());
-        store.fail_reload.store(true, Ordering::SeqCst);
-        let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), false);
-        pump().await;
-        for keys in key_lists {
-            send(&sender, TEST_NAMESPACE, "remote", keys);
-            pump().await;
-        }
-        store.fail_reload.store(false, Ordering::SeqCst);
-        tick(100).await;
-        assert_eq!(store.reloads().len(), 3);
-        assert_eq!(store.reloads()[2].keys, [] as [std::string::String; 0]);
-        worker.stop().await;
-    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -594,7 +419,7 @@ async fn cancellation_takes_priority_over_a_due_retry() {
     let (sender, _) = broadcast::channel(16);
     let store = Arc::new(Store::default());
     store.fail_reconcile.store(true, Ordering::SeqCst);
-    let worker = Worker::start(store.clone(), &[sender], true);
+    let worker = Worker::start(store.clone(), &[sender]);
     pump().await;
     worker.shutdown.cancel();
     tick(100).await;
@@ -604,13 +429,15 @@ async fn cancellation_takes_priority_over_a_due_retry() {
 
 #[tokio::test(start_paused = true)]
 async fn cancellation_drops_initial_reconcile_and_notification_callbacks() {
-    for reconcile in [true, false] {
+    for notification in [false, true] {
         let (sender, _) = broadcast::channel(16);
         let store = Arc::new(Store::default());
-        store.block.store(true, Ordering::SeqCst);
-        let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), reconcile);
+        // The initial reconcile, or a notification after it.
+        store.block.store(!notification, Ordering::SeqCst);
+        let worker = Worker::start(store.clone(), std::slice::from_ref(&sender));
         pump().await;
-        if !reconcile {
+        if notification {
+            store.block.store(true, Ordering::SeqCst);
             send(&sender, TEST_NAMESPACE, "remote", &["a"]);
             pump().await;
         }

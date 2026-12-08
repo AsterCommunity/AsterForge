@@ -26,18 +26,12 @@ async fn reload_supervisor_recovers_from_initial_subscribe_failures_and_reconcil
             }
         };
         let mut reload = |_| async { Ok(()) };
-        run_config_reload_supervisor_inner(
-            worker_notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            zero_reconnect_policy(),
-            worker_shutdown,
-            None,
-            Some(&mut reconcile),
-            &mut reload,
-            None,
-            Some(worker_observer.as_ref()),
-        )
-        .await
+        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
+            .reconnect_policy(zero_reconnect_policy())
+            .connection_observer(worker_observer.as_ref())
+            .run(worker_shutdown)
+            .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -110,18 +104,11 @@ async fn reload_supervisor_subscribes_before_reconcile_to_close_startup_race() {
                 Ok(())
             }
         };
-        run_config_reload_supervisor_inner(
-            worker_notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            zero_reconnect_policy(),
-            worker_shutdown,
-            None,
-            Some(&mut reconcile),
-            &mut reload,
-            None,
-            None,
-        )
-        .await
+        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
+            .reconnect_policy(zero_reconnect_policy())
+            .run(worker_shutdown)
+            .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -175,18 +162,12 @@ async fn lagged_subscription_reconnects_and_reconciles_without_reload_observatio
             }
         };
         let mut reload = |_| async { Ok(()) };
-        run_config_reload_supervisor_inner(
-            worker_notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            zero_reconnect_policy(),
-            worker_shutdown,
-            None,
-            Some(&mut reconcile),
-            &mut reload,
-            Some(worker_reload_observer.as_ref()),
-            None,
-        )
-        .await
+        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
+            .reconnect_policy(zero_reconnect_policy())
+            .reload_observer(worker_reload_observer.as_ref())
+            .run(worker_shutdown)
+            .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -239,18 +220,12 @@ async fn stable_subscription_resets_reconnect_attempt_sequence() {
             }
         };
         let mut reload = |_| async { Ok(()) };
-        run_config_reload_supervisor_inner(
-            worker_notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            policy,
-            worker_shutdown,
-            None,
-            Some(&mut reconcile),
-            &mut reload,
-            None,
-            Some(worker_observer.as_ref()),
-        )
-        .await
+        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
+            .reconnect_policy(policy)
+            .connection_observer(worker_observer.as_ref())
+            .run(worker_shutdown)
+            .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -307,18 +282,12 @@ async fn reload_supervisor_reconnects_after_subscription_closes_and_reconciles_a
             }
         };
         let mut reload = |_| async { Ok(()) };
-        run_config_reload_supervisor_inner(
-            worker_notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            zero_reconnect_policy(),
-            worker_shutdown,
-            None,
-            Some(&mut reconcile),
-            &mut reload,
-            None,
-            Some(worker_observer.as_ref()),
-        )
-        .await
+        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
+            .reconnect_policy(zero_reconnect_policy())
+            .connection_observer(worker_observer.as_ref())
+            .run(worker_shutdown)
+            .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -389,18 +358,11 @@ async fn reload_supervisor_keeps_subscription_after_reconcile_error() {
                 Ok(())
             }
         };
-        run_config_reload_supervisor_inner(
-            worker_notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            zero_reconnect_policy(),
-            worker_shutdown,
-            None,
-            Some(&mut reconcile),
-            &mut reload,
-            None,
-            None,
-        )
-        .await
+        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
+            .reconnect_policy(zero_reconnect_policy())
+            .run(worker_shutdown)
+            .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -450,18 +412,12 @@ async fn reload_supervisor_shutdown_interrupts_reconnect_backoff() {
     let worker = tokio::spawn(async move {
         let mut reconcile = || async { Ok(()) };
         let mut reload = |_| async { Ok(()) };
-        run_config_reload_supervisor_inner(
-            notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            policy,
-            worker_shutdown,
-            None,
-            Some(&mut reconcile),
-            &mut reload,
-            None,
-            Some(worker_observer.as_ref()),
-        )
-        .await
+        runtime(notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
+            .reconnect_policy(policy)
+            .connection_observer(worker_observer.as_ref())
+            .run(worker_shutdown)
+            .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -493,18 +449,11 @@ async fn reload_supervisor_shutdown_interrupts_pending_subscribe() {
     let worker = tokio::spawn(async move {
         let mut reconcile = || async { Ok(()) };
         let mut reload = |_| async { Ok(()) };
-        run_config_reload_supervisor_inner(
-            worker_notifier,
-            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-            zero_reconnect_policy(),
-            worker_shutdown,
-            None,
-            Some(&mut reconcile),
-            &mut reload,
-            None,
-            None,
-        )
-        .await
+        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
+            .reconnect_policy(zero_reconnect_policy())
+            .run(worker_shutdown)
+            .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -579,18 +528,11 @@ async fn one_disconnect_gives_one_warn() {
                     }
                 };
                 let mut reload = |_| async { Ok(()) };
-                run_config_reload_supervisor_inner(
-                    worker_notifier,
-                    ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-                    zero_reconnect_policy(),
-                    worker_shutdown,
-                    None,
-                    Some(&mut reconcile),
-                    &mut reload,
-                    None,
-                    None,
-                )
-                .await
+                runtime(worker_notifier, TEST_NAMESPACE, "node-a")
+                    .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
+                    .reconnect_policy(zero_reconnect_policy())
+                    .run(worker_shutdown)
+                    .await
             })
             .await
     });
@@ -667,18 +609,11 @@ async fn repeated_reconcile_failures_warn_once_and_recover_at_info() {
                     }
                 };
                 let mut reload = |_| async { Ok(()) };
-                run_config_reload_supervisor_inner(
-                    notifier,
-                    ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
-                    zero_reconnect_policy(),
-                    worker_shutdown,
-                    None,
-                    Some(&mut reconcile),
-                    &mut reload,
-                    None,
-                    None,
-                )
-                .await
+                runtime(notifier, TEST_NAMESPACE, "node-a")
+                    .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
+                    .reconnect_policy(zero_reconnect_policy())
+                    .run(worker_shutdown)
+                    .await
             })
             .await
     });

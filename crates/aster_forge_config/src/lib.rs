@@ -202,13 +202,11 @@ pub use notification::{
     CONFIG_CHECK_INTERVAL, CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS,
     ConfigChangeEvent, ConfigChangeNotifier, ConfigCheck, ConfigNotification,
     ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadObservation,
-    ConfigReloadObserver, ConfigReloadWorkerConfig, ConfigSyncConfig,
+    ConfigReloadObserver, ConfigReloadSubscription, ConfigReloadWorkerConfig, ConfigSyncConfig,
     ConfigSyncConnectionObservation, ConfigSyncConnectionObserver, ConfigSyncEndpoint,
     ConfigSyncRuntime, InMemoryConfigNotifier, SharedConfigChangeNotifier,
     build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
     decode_config_reload_transport_payload, handle_config_reload_notification,
-    run_config_reload_supervisor, run_config_reload_supervisor_with_observers,
-    run_config_reload_worker, run_config_reload_worker_with_observer,
 };
 pub use registry::{
     ConfigDefinition, ConfigDependencyValidator, ConfigNormalizer, ConfigRegistry,
