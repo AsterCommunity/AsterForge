@@ -107,18 +107,34 @@ async fn contract(db: &DatabaseConnection, url: &str) {
     .open()
     .await
     .unwrap();
-    let new_writer = async || {
-        AuditWriter::with_config(
-            store(handles.writer()).await,
-            &handles,
-            AuditLogBufferConfig::new(8, 4, Duration::from_secs(30)),
-            OverflowPolicy::DirectWrite,
-            None,
-        )
-    };
-    let writer = new_writer().await;
+    waits_for_a_connection(&handles, &rules, &log).await;
+    gives_up_a_batch(db, &handles, &rules).await;
+    assert_eq!(
+        store(handles.writer())
+            .await
+            .create_many(Vec::new())
+            .await
+            .unwrap()
+            .entries,
+        0,
+        "the product's pool still works"
+    );
+    handles.close().await.unwrap();
+}
 
-    // No free connection: the start succeeds and the first records wait.
+async fn new_writer(handles: &DbHandles) -> AuditWriter {
+    AuditWriter::with_config(
+        store(handles.writer()).await,
+        handles,
+        AuditLogBufferConfig::new(8, 4, Duration::from_secs(30)),
+        OverflowPolicy::DirectWrite,
+        None,
+    )
+}
+
+/// No free connection: the start succeeds and the first records wait.
+async fn waits_for_a_connection(handles: &DbHandles, rules: &Rules, log: &StatementLog) {
+    let writer = new_writer(handles).await;
     rules.refusing.store(true, Ordering::SeqCst);
     writer.start().await.unwrap();
     assert_eq!(rules.accepted.load(Ordering::SeqCst), 1, "only the pool's");
@@ -143,12 +159,13 @@ async fn contract(db: &DatabaseConnection, url: &str) {
             .contains(&LoggedStatement::Succeeded(DbQueryKind::Insert)),
         "the product's metrics see the writer's insert"
     );
-
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 1);
+}
 
-    // A batch whose COMMIT is under way when the attempt runs out of time. The failures above
-    // reduced the first writer's batches to one record; a new writer's have four.
-    let writer = new_writer().await;
+/// A batch whose COMMIT is under way when the attempt runs out of time. It needs a writer without
+/// earlier failures, which would have reduced its batches to one record.
+async fn gives_up_a_batch(db: &DatabaseConnection, handles: &DbHandles, rules: &Rules) {
+    let writer = new_writer(handles).await;
     writer.start().await.unwrap();
     writer.record(request(2)).await.unwrap();
     writer
@@ -194,17 +211,6 @@ async fn contract(db: &DatabaseConnection, url: &str) {
     assert_eq!(count(db).await, 6);
     assert_eq!(writer.snapshot().key_conflicts, 0);
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 5);
-    assert_eq!(
-        store(handles.writer())
-            .await
-            .create_many(Vec::new())
-            .await
-            .unwrap()
-            .entries,
-        0,
-        "the product's pool still works"
-    );
-    handles.close().await.unwrap();
 }
 
 #[tokio::test]
