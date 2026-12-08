@@ -39,6 +39,8 @@ impl std::fmt::Display for SchemaGap {
     }
 }
 
+mod catalog;
+
 pub use aster_forge_utils::reverse_dns::ReverseDns;
 
 use aster_forge_logging::Instrument as _;
@@ -441,8 +443,8 @@ pub enum SchemaCheckError {
 /// This is the only way to build a [`ForgeReady`], and the proof is always for the pool that was
 /// checked.
 ///
-/// Specs of one table are merged and the table is read once, so the proof for it comes from one
-/// catalog observation. Tables resolve exactly as the stores' unqualified SQL resolves them. The
+/// Specs of one table are merged, and every table is read by one catalog query (#449), so the proof
+/// comes from one catalog observation. Tables resolve exactly as the stores' unqualified SQL resolves them. The
 /// check runs on one pooled session and stands for the whole pool, so every session must resolve
 /// unqualified table names alike: configure a `PostgreSQL` search path or a `MySQL` database for
 /// the pool (connection URL or options), never with `SET` / `USE` on one session.
@@ -476,15 +478,9 @@ async fn check(
             merged.push(spec);
         }
     }
-    let mut gaps = Vec::new();
-    for spec in &merged {
-        if let Some(gap) = missing(db, spec.table, &spec.columns)
-            .await
-            .map_err(SchemaCheckError::Catalog)?
-        {
-            gaps.push(gap);
-        }
-    }
+    let gaps = catalog::gaps(db, &merged)
+        .await
+        .map_err(SchemaCheckError::Catalog)?;
     aster_forge_logging::debug!(tables = merged.len(), gaps = gaps.len(), "schema verified");
     if gaps.is_empty() {
         Ok(ForgeReady {
@@ -576,134 +572,6 @@ pub enum SchemaPreflightError {
     /// The schema check failed.
     #[error(transparent)]
     Check(#[from] SchemaCheckError),
-}
-
-/// Checks that `table` exists with every column in `columns`, resolving the table exactly as
-/// unqualified SQL does: the connection's `search_path` on `PostgreSQL`, the current database on
-/// `MySQL`, the main schema on `SQLite`. One catalog query.
-///
-/// # Errors
-///
-/// Returns the catalog query's error.
-pub(crate) async fn missing<C: sea_orm::ConnectionTrait>(
-    db: &C,
-    table: &'static str,
-    columns: &[&'static str],
-) -> crate::Result<Option<SchemaGap>> {
-    use sea_orm::{DatabaseBackend, Statement};
-    let backend = db.get_database_backend();
-    let sql = match backend {
-        DatabaseBackend::Postgres => {
-            "SELECT attname::text FROM pg_attribute WHERE attrelid = to_regclass($1::text) \
-             AND attnum > 0 AND NOT attisdropped"
-        }
-        DatabaseBackend::MySql => {
-            "SELECT column_name FROM information_schema.columns \
-             WHERE table_schema = DATABASE() AND table_name = ?"
-        }
-        // `table_xinfo` also lists hidden columns, so generated columns count.
-        _ => "SELECT name FROM pragma_table_xinfo(?)",
-    };
-    match table_kind(db, backend, table).await? {
-        TableKind::Table => {}
-        TableKind::Missing => {
-            aster_forge_logging::trace!(table, result = "missing_table", "table checked");
-            return Ok(Some(SchemaGap::Table(table)));
-        }
-        TableKind::NotATable => {
-            aster_forge_logging::trace!(table, result = "not_a_table", "table checked");
-            return Ok(Some(SchemaGap::NotATable(table)));
-        }
-    }
-    let present: Vec<String> = db
-        .query_all_raw(Statement::from_sql_and_values(backend, sql, [table.into()]))
-        .await
-        .map_err(crate::DbError::from)?
-        .iter()
-        .map(|row| row.try_get_by_index::<String>(0))
-        .collect::<Result<_, _>>()
-        .map_err(crate::DbError::from)?;
-    // PostgreSQL folds only unquoted names; Forge's names are lower case, so they must match
-    // exactly there. MySQL and SQLite compare column names case-insensitively.
-    let exact = backend == DatabaseBackend::Postgres;
-    let missing: Vec<&'static str> = columns
-        .iter()
-        .copied()
-        .filter(|column| {
-            !present.iter().any(|name| {
-                if exact {
-                    name == column
-                } else {
-                    name.eq_ignore_ascii_case(column)
-                }
-            })
-        })
-        .collect();
-    aster_forge_logging::trace!(
-        table,
-        result = if missing.is_empty() {
-            "complete"
-        } else {
-            "missing_columns"
-        },
-        missing = missing.len(),
-        "table checked"
-    );
-    Ok((!missing.is_empty()).then_some(SchemaGap::Columns {
-        table,
-        columns: missing,
-    }))
-}
-
-/// What unqualified SQL resolves a table name to, independently of its columns (a table can
-/// have none). A view, index, sequence or virtual table of that name is not a table: a store
-/// writes rows.
-enum TableKind {
-    /// An ordinary (or partitioned) table.
-    Table,
-    /// Nothing.
-    Missing,
-    /// A view or another object that is not a table.
-    NotATable,
-}
-
-async fn table_kind<C: sea_orm::ConnectionTrait>(
-    db: &C,
-    backend: sea_orm::DatabaseBackend,
-    table: &'static str,
-) -> crate::Result<TableKind> {
-    use sea_orm::{DatabaseBackend, Statement};
-    let sql = match backend {
-        // Resolved through the search path; `r` and `p` are ordinary and partitioned tables.
-        DatabaseBackend::Postgres => {
-            "SELECT CAST(CASE WHEN relkind IN ('r', 'p') THEN 1 ELSE 0 END AS BIGINT) \
-             FROM pg_class WHERE oid = to_regclass($1::text)"
-        }
-        DatabaseBackend::MySql => {
-            "SELECT CAST(CASE WHEN table_type = 'BASE TABLE' THEN 1 ELSE 0 END AS SIGNED) \
-             FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?"
-        }
-        // The object unqualified SQL resolves: `temp` first, then `main`, then attached schemas
-        // in attach order.
-        _ => {
-            "SELECT CAST(t.type = 'table' AS INTEGER) FROM pragma_table_list(?) AS t \
-             JOIN pragma_database_list AS d ON d.name = t.schema \
-             ORDER BY CASE t.schema WHEN 'temp' THEN 0 WHEN 'main' THEN 1 ELSE 2 END, d.seq \
-             LIMIT 1"
-        }
-    };
-    let is_table = db
-        .query_one_raw(Statement::from_sql_and_values(backend, sql, [table.into()]))
-        .await
-        .map_err(crate::DbError::from)?
-        .map(|row| row.try_get_by_index::<i64>(0))
-        .transpose()
-        .map_err(crate::DbError::from)?;
-    Ok(match is_table {
-        None => TableKind::Missing,
-        Some(0) => TableKind::NotATable,
-        Some(_) => TableKind::Table,
-    })
 }
 
 // They open SQLite databases.

@@ -1455,6 +1455,11 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **The startup schema check is one query (#449)** — `SchemaPreflight::run` and
+  `run_product_migrations` read every required table and its columns with one catalog query
+  instead of two per table. The gaps they report, and their order, are unchanged on all three
+  backends.
+
 - **A finished task is confirmed before its cancellation is checked (#449)** — when a handler
   returns `Ok`, the runtime calls `ClaimedTaskExecutionStore::confirm_task_succeeded` first and
   `cancel_task_if_requested` only when that returns `false`. AsterDrive saves a write transaction
