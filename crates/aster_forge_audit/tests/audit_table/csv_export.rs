@@ -662,7 +662,11 @@ pub(super) async fn csv_export_is_bounded_by_its_snapshot(backend: Backend) {
     let header = export.next_chunk().await.expect("header").expect("chunk");
     let first = export.next_chunk().await.expect("page").expect("chunk");
     // The oldest ten rows, on the second page, are purged in between.
-    let deleted = store.delete_before(at(10, 0)).await.expect("purge");
+    let deleted = store
+        .at(at(10, 0) + Duration::days(1))
+        .delete_expired(std::time::Duration::from_hours(24))
+        .await
+        .expect("purge");
     assert_eq!(deleted, 10);
     let rest = chunks(&mut export).await;
     assert!(rest.is_empty(), "the second page was empty: {rest:?}");

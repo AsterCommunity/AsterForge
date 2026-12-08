@@ -13,6 +13,11 @@
 //!   this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
+//! - `generated-secrets`: `generated_secrets`: secrets generated on first start and written back
+//!   to `config.toml`.
+//! - `config-migrations`: `config_migrations`: declared migrations of renamed, reshaped and
+//!   removed `config.toml` keys, applied at startup. Both rewrite the file through
+//!   `config_file`'s write path.
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): `SystemConfigStore::delete_any`,
 //!   which deletes a system row too, for tests simulating a lost row.
 //!
@@ -121,6 +126,10 @@ where
 /// ```
 pub use aster_forge_config_macros::ValidateConfig;
 
+#[cfg(any(feature = "generated-secrets", feature = "config-migrations"))]
+pub mod config_file;
+#[cfg(feature = "config-migrations")]
+pub mod config_migrations;
 #[cfg(feature = "db")]
 mod database;
 mod error;
@@ -152,10 +161,9 @@ pub use notification::{
     ConfigSyncConfig, ConfigSyncConnectionObservation, ConfigSyncConnectionObserver,
     ConfigSyncEndpoint, ConfigSyncRuntime, InMemoryConfigNotifier, SharedConfigChangeNotifier,
     build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
-    decode_config_reload_transport_payload, default_config_sync_topic,
-    handle_config_reload_notification, run_config_reload_supervisor,
-    run_config_reload_supervisor_with_observers, run_config_reload_worker,
-    run_config_reload_worker_with_observer,
+    decode_config_reload_transport_payload, handle_config_reload_notification,
+    run_config_reload_supervisor, run_config_reload_supervisor_with_observers,
+    run_config_reload_worker, run_config_reload_worker_with_observer,
 };
 pub use registry::{
     ConfigDefinition, ConfigDependencyValidator, ConfigNormalizer, ConfigRegistry,

@@ -39,12 +39,15 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
         },
     )
     .unwrap_err();
-    let GeneratedSecretsError::DirectorySync { directory, .. } = &error else {
+    let ConfigFileError::DirectorySync { directory, .. } = &error else {
         panic!("{error:?}");
     };
     assert_eq!(directory, &dir.path().to_path_buf());
     let text = error.to_string();
-    assert!(text.ends_with("so they may not survive a crash"), "{text}");
+    assert!(
+        text.ends_with("so the change may not survive a crash"),
+        "{text}"
+    );
     assert!(std::error::Error::source(&error).is_some());
     assert!(!text.contains("generated-value"), "{text}");
     // The rename happened; a restart finds the key and syncs again.
@@ -128,7 +131,7 @@ fn a_read_only_file_is_not_masked_by_an_unwritable_directory() {
     }
     let error = result.unwrap_err();
     assert!(
-        matches!(error, GeneratedSecretsError::ReadOnly { .. }),
+        matches!(error, ConfigFileError::ReadOnly { .. }),
         "{error:?}"
     );
 }

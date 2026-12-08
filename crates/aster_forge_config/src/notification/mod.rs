@@ -21,7 +21,6 @@ mod supervisor;
 pub use config::{
     CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS, ConfigSyncConfig, ConfigSyncEndpoint,
     build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
-    default_config_sync_topic,
 };
 pub use message::{
     ConfigChangeEvent, ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage,
@@ -43,8 +42,6 @@ pub use supervisor::{
 
 #[cfg(test)]
 use crate::Result;
-#[cfg(test)]
-use config::redis_channel_from_topic;
 #[cfg(test)]
 use supervisor::{
     ConfigReloadReconnectPolicy, config_reload_reconnect_delay, run_config_reload_supervisor_inner,

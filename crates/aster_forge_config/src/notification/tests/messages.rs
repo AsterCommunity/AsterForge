@@ -11,7 +11,7 @@ async fn in_memory_notifier_publish_without_subscribers_is_ok() {
     // succeeded must not report failure just because nobody is listening.
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "runtime-a",
             ["feature_enabled"],
             ConfigNotificationSource::Api,
@@ -27,7 +27,7 @@ async fn in_memory_notifier_broadcasts_reload_messages() {
 
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "runtime-a",
             ["b", "a", "a"],
             ConfigNotificationSource::Api,
@@ -37,7 +37,7 @@ async fn in_memory_notifier_broadcasts_reload_messages() {
 
     let event = subscription.recv().await.unwrap();
     let ConfigChangeEvent::Reload(message) = event;
-    assert_eq!(message.namespace, "aster_test");
+    assert_eq!(message.namespace, TEST_NAMESPACE);
     assert_eq!(message.origin_runtime_id, "runtime-a");
     assert_eq!(message.keys, vec!["a".to_string(), "b".to_string()]);
 }
@@ -45,7 +45,7 @@ async fn in_memory_notifier_broadcasts_reload_messages() {
 #[test]
 fn reload_message_round_trips_json() {
     let message = ConfigReloadMessage::new(
-        "aster_test",
+        TEST_NAMESPACE,
         "runtime-a",
         ["feature_enabled"],
         ConfigNotificationSource::Cli,
@@ -60,7 +60,7 @@ fn reload_message_round_trips_json() {
 #[test]
 fn transport_payload_decode_surfaces_malformed_messages() {
     let message = ConfigReloadMessage::new(
-        "aster_test",
+        TEST_NAMESPACE,
         "runtime-a",
         ["feature_enabled"],
         ConfigNotificationSource::Cli,
@@ -72,14 +72,46 @@ fn transport_payload_decode_surfaces_malformed_messages() {
     assert!(decode_config_reload_transport_payload("{not-json").is_err());
 }
 
+/// Decoding validates the namespace: a payload from a release before typed namespaces
+/// (`aster_drive`) fails to decode as a JSON data error, like any malformed payload, and neither
+/// the error chain nor its `Debug` repeats the value (the codec error keeps serde's text, the rule
+/// included, behind its never-log accessor). A valid reverse-DNS namespace decodes.
 #[test]
-fn config_sync_config_defaults_to_disabled_generic_topic() {
+fn transport_payload_decode_refuses_a_legacy_namespace() {
+    let legacy = r#"{"namespace":"aster_drive","origin_runtime_id":"runtime-old","keys":["site_name"],"source":"api"}"#;
+    let error = decode_config_reload_transport_payload(legacy).unwrap_err();
+    let mut chain = vec![error.to_string(), format!("{error:?}")];
+    let mut cause = std::error::Error::source(&error);
+    while let Some(link) = cause {
+        chain.push(link.to_string());
+        cause = link.source();
+    }
+    for text in &chain {
+        assert!(!text.contains("aster_drive"), "{text}");
+    }
+    let ConfigCoreError::Json(json) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        json.direction(),
+        aster_forge_utils::json::JsonDirection::Decode
+    );
+    assert_eq!(json.category(), serde_json::error::Category::Data);
+    let current = legacy.replace("aster_drive", "com.astercosm.drive");
+    let event = decode_config_reload_transport_payload(&current).unwrap();
+    assert_eq!(
+        event.reload_message().namespace.as_str(),
+        "com.astercosm.drive"
+    );
+}
+
+#[test]
+fn config_sync_config_defaults_to_disabled() {
     let config = ConfigSyncConfig::default();
 
     assert!(!config.enabled());
     assert_eq!(config.backend, CONFIG_SYNC_BACKEND_DISABLED);
     assert_eq!(config.endpoint, ConfigSyncEndpoint::default());
-    assert_eq!(config.topic, "aster.config_reload");
 }
 
 #[test]
@@ -87,7 +119,7 @@ fn config_sync_config_deserializes_structured_credentials_and_redacts_debug() {
     let raw_username = "sync-user@example.com";
     let raw_password = "sync#[]{}^+=*@:/?%secret";
     let config: ConfigSyncConfig = serde_json::from_str(&format!(
-        r#"{{"backend":"redis","endpoint":{{"base_url":"redis://cache.example/0","username":"{raw_username}","password":"{raw_password}"}},"topic":"aster.config_reload"}}"#,
+        r#"{{"backend":"redis","endpoint":{{"base_url":"redis://cache.example/0","username":"{raw_username}","password":"{raw_password}"}}}}"#,
     ))
     .unwrap();
 
@@ -113,47 +145,106 @@ fn config_sync_config_deserializes_structured_credentials_and_redacts_debug() {
 
 #[test]
 fn config_sync_runtime_holds_namespace_runtime_id_and_notifier() {
-    let disabled = ConfigSyncRuntime::disabled_with_runtime_id("aster_test", "runtime-a");
-    assert_eq!(disabled.namespace(), "aster_test");
+    let disabled = ConfigSyncRuntime::disabled_with_runtime_id(TEST_NAMESPACE, "runtime-a");
+    assert_eq!(disabled.namespace(), &TEST_NAMESPACE);
     assert_eq!(disabled.runtime_id(), "runtime-a");
     assert!(!disabled.enabled());
     assert!(disabled.notifier().is_none());
 
     let notifier: SharedConfigChangeNotifier = Arc::new(InMemoryConfigNotifier::default());
-    let enabled = ConfigSyncRuntime::new("aster_test", "runtime-b", notifier);
-    assert_eq!(enabled.namespace(), "aster_test");
+    let enabled = ConfigSyncRuntime::new(TEST_NAMESPACE, "runtime-b", notifier);
+    assert_eq!(enabled.namespace(), &TEST_NAMESPACE);
     assert_eq!(enabled.runtime_id(), "runtime-b");
     assert!(enabled.enabled());
     assert!(enabled.notifier().is_some());
     assert_eq!(
         enabled.worker_config(),
-        ConfigReloadWorkerConfig::new("aster_test", "runtime-b")
+        ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "runtime-b")
     );
 }
 
 #[test]
 fn config_sync_runtime_builds_disabled_defaults() {
-    let runtime = build_config_sync_runtime(&ConfigSyncConfig::default(), "aster_test").unwrap();
+    let runtime = build_config_sync_runtime(&ConfigSyncConfig::default(), TEST_NAMESPACE).unwrap();
 
     assert!(!runtime.enabled());
-    assert_eq!(runtime.namespace(), "aster_test");
+    assert_eq!(runtime.namespace(), &TEST_NAMESPACE);
     assert!(runtime.runtime_id().starts_with("runtime-"));
+}
+
+/// `[config_sync].topic` was removed: a configuration that still sets it, whatever the value
+/// (the old `aster.config_reload` default and `null` included), is refused when read, with the fix
+/// (and the environment variable that may set it) in the message; without it the same
+/// configuration reads.
+#[test]
+fn a_configured_topic_is_refused_with_the_fix() {
+    for topic in [
+        r#""aster.config_reload""#,
+        r#""com.astercosm.drive.config_reload""#,
+        r#""""#,
+        "null",
+    ] {
+        let error = serde_json::from_str::<ConfigSyncConfig>(&format!(
+            r#"{{"backend":"redis","endpoint":"redis://cache.example/2","topic":{topic}}}"#
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains(
+                "remove [config_sync].topic from the configuration file and the environment \
+                 (such as ASTER__CONFIG_SYNC__TOPIC): the reload channel is derived from the \
+                 product namespace and the Redis database of config_sync.endpoint"
+            ),
+            "{topic}: {error}"
+        );
+    }
+    let config: ConfigSyncConfig =
+        serde_json::from_str(r#"{"backend":"redis","endpoint":"redis://cache.example/2"}"#)
+            .expect("no topic");
     assert_eq!(
-        default_config_sync_topic("aster_test"),
-        "aster_test.config_reload"
+        config.endpoint,
+        ConfigSyncEndpoint::from("redis://cache.example/2")
     );
+}
+
+/// The reload topic is `<namespace>.config_reload`: a namespace whose topic would pass 128 bytes
+/// (115 bytes plus `.config_reload`) is the product-constant error `ReloadTopic`, not a setting
+/// error; 114 builds.
+#[test]
+fn the_reload_topic_derives_from_the_namespace() {
+    let namespace = |len: usize| {
+        ReverseDns::parse(&format!("{}.{}", "a".repeat(63), "b".repeat(len - 64))).unwrap()
+    };
+    let redis = ConfigSyncConfig {
+        backend: super::super::CONFIG_SYNC_BACKEND_REDIS.to_owned(),
+        endpoint: ConfigSyncEndpoint::from("redis://127.0.0.1:6379/0"),
+    };
+    let Err(error) = build_config_sync_runtime(&redis, namespace(115)) else {
+        panic!("a 129-byte reload topic must be refused");
+    };
+    assert!(
+        matches!(&error, ConfigCoreError::ReloadTopic(_)),
+        "{error:?}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the product namespace is too long for its config reload topic"
+    );
+    if cfg!(feature = "redis-pubsub") {
+        build_config_sync_runtime(&redis, namespace(114)).expect("a 128-byte reload topic");
+    }
 }
 
 #[test]
 fn config_sync_runtime_can_use_explicit_runtime_id() {
     let runtime = build_config_sync_runtime_with_runtime_id(
         &ConfigSyncConfig::default(),
-        "aster_test",
+        TEST_NAMESPACE,
         "runtime-explicit",
     )
     .unwrap();
 
     assert!(!runtime.enabled());
-    assert_eq!(runtime.namespace(), "aster_test");
+    assert_eq!(runtime.namespace(), &TEST_NAMESPACE);
     assert_eq!(runtime.runtime_id(), "runtime-explicit");
 }

@@ -164,10 +164,7 @@ fn invalid_toml_and_non_table_paths_are_typed_errors_without_values() {
     std::fs::write(&path, "secret = \"do-not-print\"\n[auth\n").unwrap();
     let error = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap_err();
     assert!(
-        matches!(
-            &error,
-            GeneratedSecretsError::InvalidToml { span: Some(_), .. }
-        ),
+        matches!(&error, ConfigFileError::InvalidToml { span: Some(_), .. }),
         "{error:?}"
     );
     assert!(
@@ -180,7 +177,7 @@ fn invalid_toml_and_non_table_paths_are_typed_errors_without_values() {
     std::fs::write(&path, "auth = \"not a table\"\n").unwrap();
     let error = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap_err();
     assert!(
-        matches!(&error, GeneratedSecretsError::NotATable { name, .. } if name == "auth"),
+        matches!(&error, ConfigFileError::NotATable { name, .. } if name == "auth"),
         "{error:?}"
     );
     assert_eq!(
@@ -201,7 +198,7 @@ fn a_read_only_file_is_a_clear_error() {
     let generate = fixed("generated");
     let error = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap_err();
     assert!(
-        matches!(error, GeneratedSecretsError::ReadOnly { .. }),
+        matches!(error, ConfigFileError::ReadOnly { .. }),
         "{error:?}"
     );
     assert!(error.to_string().contains("read-only"));
@@ -228,7 +225,7 @@ fn a_symlink_is_refused_instead_of_being_detached() {
     let generate = fixed("generated");
     let error = ensure_generated_secrets(&symlink, &[mfa(&generate)], no_env).unwrap_err();
     assert!(
-        matches!(error, GeneratedSecretsError::NotARegularFile { .. }),
+        matches!(error, ConfigFileError::NotARegularFile { .. }),
         "{error:?}"
     );
     assert!(
@@ -252,7 +249,7 @@ fn a_hard_linked_file_is_refused_instead_of_being_detached() {
     for path in [&hard_link, &target] {
         let error = ensure_generated_secrets(path, &[mfa(&generate)], no_env).unwrap_err();
         assert!(
-            matches!(error, GeneratedSecretsError::NotARegularFile { .. }),
+            matches!(error, ConfigFileError::NotARegularFile { .. }),
             "{error:?}"
         );
     }

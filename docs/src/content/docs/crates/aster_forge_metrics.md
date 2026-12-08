@@ -33,8 +33,8 @@ HTTP / DB / auth / tasks / 产品事件
 
 `ObservabilityConfig` 是可复用的 Forge 配置段，实现了
 `aster_forge_config::ValidatableConfig`。它负责环境、Prometheus/OTLP 开关、OTLP 限制和
-basic-auth hash 的基础校验（启用的 `prometheus.basic_auth` 必须同时启用 Prometheus 端点，否则无论 OTLP 是否启用都会被拒绝）；产品通过 `MetricsIdentity` 创建 provider；其中 `profile_namespace` 必须是
-`aster_forge_utils::reverse_dns::ReverseDns` 接受的反向域名（如 `com.astercosm.drive`），`a.`、`..` 这类值会被拒绝，错误只说明违反的规则、不回显取值。抓取端点的认证执行由 `aster_forge_middleware` 的 `metrics-auth` feature 负责，本 crate 只提供 `MetricsBasicAuthConfig` 配置形状。需要额外产品规则时，
+basic-auth hash 的基础校验（启用的 `prometheus.basic_auth` 必须同时启用 Prometheus 端点，否则无论 OTLP 是否启用都会被拒绝）；产品通过 `MetricsIdentity` 创建 provider；其中 `profile_namespace` 的类型是
+`aster_forge_utils::reverse_dns::ReverseDns`（如 `com.astercosm.drive`，产品传自己的 namespace 常量）：从配置反序列化时校验，`a.`、`..` 这类值会被拒绝，错误只说明违反的规则、不回显取值。抓取端点的认证执行由 `aster_forge_middleware` 的 `metrics-auth` feature 负责，本 crate 只提供 `MetricsBasicAuthConfig` 配置形状。需要额外产品规则时，
 组合该配置段并在自己的 `ValidatableConfig` 实现中先调用 Forge 校验。
 
 | Cargo feature | 编译能力 | 运行方式 |
@@ -120,7 +120,7 @@ fn create(instance_id: String) -> MetricResult<MetricsProvider> {
 
 产品身份、节点模式与进程职责是独立维度：例如 `service.name=asterdrive`、`aster.node.mode=primary/follower`、`aster.role=all/api/worker`。Forge 不定义产品枚举或拼接这些值；没有节点模式的产品可将 `node_mode` 留空。节点模式遵守相同的 128-byte/控制字符限制，`aster.node.mode` 与 `aster_node_mode` 均保留为资源身份，禁止业务 instrument 同名标签覆盖。
 
-Prometheus 生成 target_info；产品显式调用 `with_profile("com.astercosm.<product>", METRICS_PROFILE_VERSION)` 添加反向域名 service namespace 和统一 `astercosm-metrics/v1` schema。通用 builder 不替产品选择 namespace。Resource 属性附到样本。`job`、`instance` 由抓取配置附加，不混同于进程 instance ID。OTLP 使用显式 resource，不运行环境资源检测器。
+Prometheus 生成 target_info；产品显式调用 `with_profile(&PRODUCT_NAMESPACE, METRICS_PROFILE_VERSION)`（namespace 是 `ReverseDns`，例如 `com.astercosm.drive`）添加反向域名 service namespace 和统一 `astercosm-metrics/v1` schema。通用 builder 不替产品选择 namespace。Resource 属性附到样本。`job`、`instance` 由抓取配置附加，不混同于进程 instance ID。OTLP 使用显式 resource，不运行环境资源检测器。
 
 provider 的 clone 共享实例，创建第二个 provider 才有独立系列和预算。共享 schema 和每套产品 schema 各注册一次，再 clone recorder/handles 注入消费者；重复注册名称会返回错误。
 

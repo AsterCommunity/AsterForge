@@ -4,7 +4,7 @@ use super::*;
 
 #[tokio::test]
 async fn disabled_config_sync_publish_is_noop() {
-    let runtime = ConfigSyncRuntime::disabled_with_runtime_id("aster_test", "runtime-a");
+    let runtime = ConfigSyncRuntime::disabled_with_runtime_id(TEST_NAMESPACE, "runtime-a");
 
     runtime
         .publish_reload(["feature"], ConfigNotificationSource::Api)
@@ -14,7 +14,7 @@ async fn disabled_config_sync_publish_is_noop() {
 
 #[tokio::test]
 async fn disabled_config_sync_waits_for_shutdown_without_invoking_callbacks() {
-    let runtime = ConfigSyncRuntime::disabled_with_runtime_id("aster_test", "runtime-a");
+    let runtime = ConfigSyncRuntime::disabled_with_runtime_id(TEST_NAMESPACE, "runtime-a");
     let shutdown = CancellationToken::new();
     let worker_shutdown = shutdown.clone();
     let reconciles = Arc::new(AtomicUsize::new(0));
@@ -57,18 +57,6 @@ async fn disabled_config_sync_waits_for_shutdown_without_invoking_callbacks() {
         .unwrap();
 }
 
-#[test]
-fn config_sync_topic_maps_to_redis_channel_shape() {
-    assert_eq!(
-        redis_channel_from_topic(&default_config_sync_topic("aster_test")),
-        "aster_test:config_reload"
-    );
-    assert_eq!(
-        redis_channel_from_topic("custom.config.reload"),
-        "custom:config:reload"
-    );
-}
-
 #[cfg(not(feature = "redis-pubsub"))]
 #[test]
 fn redis_config_sync_backend_requires_feature() {
@@ -76,9 +64,8 @@ fn redis_config_sync_backend_requires_feature() {
         &ConfigSyncConfig {
             backend: CONFIG_SYNC_BACKEND_REDIS.to_string(),
             endpoint: "redis://127.0.0.1:6379/0".into(),
-            ..ConfigSyncConfig::default()
         },
-        "aster_test",
+        TEST_NAMESPACE,
     );
     let Err(error) = result else {
         panic!("redis config sync without redis-pubsub feature should fail");
@@ -96,7 +83,7 @@ async fn config_sync_runtime_publishes_namespaced_reload_messages() {
     let notifier = Arc::new(InMemoryConfigNotifier::default());
     let mut subscription = notifier.subscribe().await.unwrap();
     let runtime = ConfigSyncRuntime::with_notifier_for_test(
-        "aster_test",
+        TEST_NAMESPACE,
         "runtime-a",
         notifier as SharedConfigChangeNotifier,
     );
@@ -107,7 +94,7 @@ async fn config_sync_runtime_publishes_namespaced_reload_messages() {
         .unwrap();
 
     let message = subscription.recv().await.unwrap().reload_message().clone();
-    assert_eq!(message.namespace, "aster_test");
+    assert_eq!(message.namespace, TEST_NAMESPACE);
     assert_eq!(message.origin_runtime_id, "runtime-a");
     assert_eq!(message.keys, vec!["a".to_string(), "b".to_string()]);
     assert_eq!(message.source, ConfigNotificationSource::Api);
@@ -117,7 +104,7 @@ async fn config_sync_runtime_publishes_namespaced_reload_messages() {
 async fn config_sync_runtime_runs_reload_subscription_with_runtime_filter() {
     let notifier = Arc::new(InMemoryConfigNotifier::default());
     let runtime = ConfigSyncRuntime::with_notifier_for_test(
-        "aster_test",
+        TEST_NAMESPACE,
         "runtime-a",
         notifier.clone() as SharedConfigChangeNotifier,
     );
@@ -142,7 +129,7 @@ async fn config_sync_runtime_runs_reload_subscription_with_runtime_filter() {
 
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "other",
+            OTHER_NAMESPACE,
             "runtime-b",
             ["ignored"],
             ConfigNotificationSource::Api,
@@ -151,7 +138,7 @@ async fn config_sync_runtime_runs_reload_subscription_with_runtime_filter() {
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "runtime-a",
             ["ignored"],
             ConfigNotificationSource::Api,
@@ -160,7 +147,7 @@ async fn config_sync_runtime_runs_reload_subscription_with_runtime_filter() {
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "runtime-b",
             ["accepted"],
             ConfigNotificationSource::Api,
@@ -181,13 +168,13 @@ async fn config_sync_runtime_runs_reload_subscription_with_runtime_filter() {
 
 #[tokio::test]
 async fn reload_handler_filters_namespace_and_origin() {
-    let config = ConfigReloadWorkerConfig::new("aster_test", "runtime-a");
+    let config = ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "runtime-a");
     let reloads = Arc::new(AtomicUsize::new(0));
 
     let decision = handle_config_reload_notification(
         &config,
         ConfigReloadMessage::new(
-            "other",
+            OTHER_NAMESPACE,
             "runtime-b",
             ["feature"],
             ConfigNotificationSource::Api,
@@ -204,7 +191,7 @@ async fn reload_handler_filters_namespace_and_origin() {
     let decision = handle_config_reload_notification(
         &config,
         ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "runtime-a",
             ["feature"],
             ConfigNotificationSource::Api,
@@ -221,7 +208,7 @@ async fn reload_handler_filters_namespace_and_origin() {
     let decision = handle_config_reload_notification(
         &config,
         ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "runtime-b",
             ["feature"],
             ConfigNotificationSource::Api,

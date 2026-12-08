@@ -1,11 +1,13 @@
 use super::supervisor::{ConfigReloadReconnectPolicy, run_config_reload_supervisor_inner};
 use super::tests::{
-    ScriptedConfigNotifier, SubscribeStep, TestConnectionObserver, TestReloadObserver,
+    OTHER_NAMESPACE, ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestConnectionObserver,
+    TestReloadObserver,
 };
 use super::{
     ConfigChangeEvent, ConfigNotificationSource, ConfigReloadMessage, ConfigReloadWorkerConfig,
 };
 use crate::{ConfigCoreError, Result};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -119,7 +121,7 @@ impl Worker {
             };
             run_config_reload_supervisor_inner(
                 worker_notifier,
-                ConfigReloadWorkerConfig::new("aster_test", "local"),
+                ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "local"),
                 ConfigReloadReconnectPolicy {
                     initial_delay: Duration::from_millis(100),
                     max_delay: Duration::from_millis(400),
@@ -169,7 +171,7 @@ async fn tick(milliseconds: u64) {
 
 fn send(
     sender: &broadcast::Sender<ConfigChangeEvent>,
-    namespace: &str,
+    namespace: ReverseDns,
     origin: &str,
     keys: &[&str],
 ) {
@@ -194,9 +196,9 @@ async fn failed_notification_reconciles_without_new_messages_or_reconnects() {
 
     store.authoritative.store(2, Ordering::SeqCst);
     store.fail_reload.store(true, Ordering::SeqCst);
-    send(&sender, "aster_test", "remote", &["changed"]);
-    send(&sender, "foreign", "remote", &["ignored"]);
-    send(&sender, "aster_test", "local", &["ignored"]);
+    send(&sender, TEST_NAMESPACE, "remote", &["changed"]);
+    send(&sender, OTHER_NAMESPACE, "remote", &["ignored"]);
+    send(&sender, TEST_NAMESPACE, "local", &["ignored"]);
     pump().await;
     tick(99).await;
     assert_eq!(store.snapshot.load(Ordering::SeqCst), 1);
@@ -254,7 +256,7 @@ async fn retries_back_off_cap_coalesce_and_reset_only_after_reconcile_success() 
     tick(50).await;
     // Even successful per-key reloads cannot clear a failed full reconciliation.
     for key in ["a", "b", "c"] {
-        send(&sender, "aster_test", "remote", &[key]);
+        send(&sender, TEST_NAMESPACE, "remote", &[key]);
     }
     pump().await;
     tick(49).await;
@@ -278,7 +280,7 @@ async fn retries_back_off_cap_coalesce_and_reset_only_after_reconcile_success() 
     assert_eq!(store.reconciles(), 6);
 
     store.fail_reload.store(true, Ordering::SeqCst);
-    send(&sender, "aster_test", "remote", &["d"]);
+    send(&sender, TEST_NAMESPACE, "remote", &["d"]);
     pump().await;
     tick(99).await;
     assert_eq!(store.reconciles(), 6);
@@ -317,22 +319,22 @@ async fn worker_retries_coalesced_failed_hints_and_preserves_reload_all() {
     store.fail_reload.store(true, Ordering::SeqCst);
     let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), false);
     pump().await;
-    send(&sender, "aster_test", "remote", &["a"]);
+    send(&sender, TEST_NAMESPACE, "remote", &["a"]);
     pump().await;
     tick(50).await;
     sender
         .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "remote-b",
             ["a", "b"],
             ConfigNotificationSource::Cli,
         )))
         .unwrap();
-    send(&sender, "foreign", "remote", &["ignored"]);
-    send(&sender, "aster_test", "local", &["ignored"]);
+    send(&sender, OTHER_NAMESPACE, "remote", &["ignored"]);
+    send(&sender, TEST_NAMESPACE, "local", &["ignored"]);
     pump().await;
     store.fail_reload.store(false, Ordering::SeqCst);
-    send(&sender, "aster_test", "remote", &["c"]);
+    send(&sender, TEST_NAMESPACE, "remote", &["c"]);
     pump().await;
     tick(50).await;
     assert_eq!(store.reloads().len(), 4);
@@ -344,8 +346,8 @@ async fn worker_retries_coalesced_failed_hints_and_preserves_reload_all() {
     assert_eq!(store.reloads().len(), 4);
 
     store.fail_reload.store(true, Ordering::SeqCst);
-    send(&sender, "aster_test", "remote", &[]);
-    send(&sender, "aster_test", "remote", &["d"]);
+    send(&sender, TEST_NAMESPACE, "remote", &[]);
+    send(&sender, TEST_NAMESPACE, "remote", &["d"]);
     pump().await;
     store.fail_reload.store(false, Ordering::SeqCst);
     tick(100).await;
@@ -365,7 +367,7 @@ async fn cancellation_stops_retry_wait_and_drops_in_flight_retry() {
         let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), reconcile);
         pump().await;
         if !reconcile {
-            send(&sender, "aster_test", "remote", &["a"]);
+            send(&sender, TEST_NAMESPACE, "remote", &["a"]);
             pump().await;
         }
         if block_retry {
@@ -389,7 +391,7 @@ async fn worker_recovers_single_failed_notification_and_reads_latest_store_value
     store.fail_reload.store(true, Ordering::SeqCst);
     let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), false);
     pump().await;
-    send(&sender, "aster_test", "remote", &["a"]);
+    send(&sender, TEST_NAMESPACE, "remote", &["a"]);
     pump().await;
     tick(100).await;
     assert_eq!(store.reloads().len(), 2);
@@ -421,8 +423,8 @@ async fn filtered_notifications_do_not_schedule_retries() {
         let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), reconcile);
         pump().await;
         store.fail_reload.store(true, Ordering::SeqCst);
-        send(&sender, "foreign", "remote", &[]);
-        send(&sender, "aster_test", "local", &[]);
+        send(&sender, OTHER_NAMESPACE, "remote", &[]);
+        send(&sender, TEST_NAMESPACE, "local", &[]);
         pump().await;
         tick(5000).await;
         assert_eq!(
@@ -445,13 +447,13 @@ async fn failed_notification_bursts_do_not_postpone_or_multiply_retry_timers() {
     store.fail_reload.store(true, Ordering::SeqCst);
     store.fail_reconcile.store(true, Ordering::SeqCst);
     for _ in 0..10 {
-        send(&sender, "aster_test", "remote", &["a"]);
+        send(&sender, TEST_NAMESPACE, "remote", &["a"]);
         pump().await;
         tick(10).await;
     }
     assert_eq!(store.reconciles(), 2);
     for _ in 0..20 {
-        send(&sender, "aster_test", "remote", &["b"]);
+        send(&sender, TEST_NAMESPACE, "remote", &["b"]);
         pump().await;
         tick(10).await;
     }
@@ -474,7 +476,7 @@ async fn pending_reconcile_recovers_while_transport_subscribe_is_stuck() {
     pump().await;
     store.fail_reload.store(true, Ordering::SeqCst);
     store.fail_reconcile.store(true, Ordering::SeqCst);
-    send(&sender, "aster_test", "remote", &["a"]);
+    send(&sender, TEST_NAMESPACE, "remote", &["a"]);
     pump().await;
     drop(sender);
     pump().await;
@@ -501,7 +503,7 @@ async fn too_many_failed_keys_collapse_to_a_full_reload_hint() {
             let keys = (offset..offset + count / 2).map(|i| format!("key-{i}"));
             sender
                 .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
-                    "aster_test",
+                    TEST_NAMESPACE,
                     "remote",
                     keys,
                     ConfigNotificationSource::Api,
@@ -510,7 +512,7 @@ async fn too_many_failed_keys_collapse_to_a_full_reload_hint() {
             pump().await;
         }
         if count == 1025 {
-            send(&sender, "aster_test", "remote", &["extra"]);
+            send(&sender, TEST_NAMESPACE, "remote", &["extra"]);
             pump().await;
         }
         store.fail_reload.store(false, Ordering::SeqCst);
@@ -529,7 +531,7 @@ async fn already_cancelled_supervisor_never_subscribes_or_calls_products() {
     shutdown.cancel();
     super::run_config_reload_supervisor(
         notifier.clone(),
-        ConfigReloadWorkerConfig::new("aster_test", "local"),
+        ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "local"),
         shutdown,
         || async { panic!("cancelled reconcile must not run") },
         |_| async { panic!("cancelled reload must not run") },
@@ -547,7 +549,7 @@ async fn worker_reconnect_keeps_failed_hints_until_reload_succeeds() {
     store.fail_reload.store(true, Ordering::SeqCst);
     let worker = Worker::start(store.clone(), &[first.clone(), second], false);
     pump().await;
-    send(&first, "aster_test", "remote", &["a"]);
+    send(&first, TEST_NAMESPACE, "remote", &["a"]);
     pump().await;
     tick(100).await;
     assert_eq!(store.reloads().len(), 2);
@@ -574,7 +576,7 @@ async fn reload_all_dominates_key_hints_in_either_arrival_order() {
         let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), false);
         pump().await;
         for keys in key_lists {
-            send(&sender, "aster_test", "remote", keys);
+            send(&sender, TEST_NAMESPACE, "remote", keys);
             pump().await;
         }
         store.fail_reload.store(false, Ordering::SeqCst);
@@ -607,7 +609,7 @@ async fn cancellation_drops_initial_reconcile_and_notification_callbacks() {
         let worker = Worker::start(store.clone(), std::slice::from_ref(&sender), reconcile);
         pump().await;
         if !reconcile {
-            send(&sender, "aster_test", "remote", &["a"]);
+            send(&sender, TEST_NAMESPACE, "remote", &["a"]);
             pump().await;
         }
         assert!(store.active.load(Ordering::SeqCst));

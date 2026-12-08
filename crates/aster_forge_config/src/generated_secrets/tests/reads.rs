@@ -60,7 +60,7 @@ fn a_non_table_on_the_path_is_reported_on_the_read_only_path_too() {
     )
     .unwrap_err();
     assert!(
-        matches!(&error, GeneratedSecretsError::NotATable { name, .. } if name == "auth.nested"),
+        matches!(&error, ConfigFileError::NotATable { name, .. } if name == "auth.nested"),
         "{error:?}"
     );
 }
@@ -125,7 +125,7 @@ fn a_fifo_is_refused_without_blocking() {
     let generate = fixed("generated");
     assert!(matches!(
         ensure_generated_secrets(&path, &[mfa(&generate)], no_env),
-        Err(GeneratedSecretsError::NotARegularFile { .. })
+        Err(ConfigFileError::NotARegularFile { .. })
     ));
 }
 
@@ -227,7 +227,7 @@ fn an_unwritable_directory_is_an_error_when_a_secret_is_missing() {
     assert!(
         matches!(
             &error,
-            GeneratedSecretsError::Io {
+            ConfigFileError::Io {
                 operation: "open lock",
                 ..
             }

@@ -9,8 +9,8 @@ use tokio_util::sync::CancellationToken;
 use super::{
     LeasedScheduledRuntimeConfig, ScheduledPeriodicTask, ScheduledRuntimeTaskGroup,
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRequest,
-    ScheduledTaskCompletion, ScheduledTaskStore, next_scheduled_run_at,
-    run_scheduled_claim_renewal_loop, run_scheduled_periodic_task, scheduled_claim_renew_interval,
+    ScheduledTaskCompletion, ScheduledTaskStore, run_scheduled_claim_renewal_loop,
+    run_scheduled_periodic_task, scheduled_claim_renew_interval,
 };
 use crate::{RecordedTaskHooks, RegisteredRuntimeTaskKind, ScheduledTaskKey, ScheduledTaskName};
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -210,7 +210,10 @@ impl ScheduledTaskStore for MemoryScheduleStore {
         completion: ScheduledTaskCompletion,
     ) -> Result<bool, Self::Error> {
         assert_eq!(completion.claim.key.name().as_str(), "cleanup");
-        assert!(completion.next_run_at >= completion.finished_at);
+        // The runner passes its measured finish and the task's interval, never a next due time:
+        // the store derives that from its own reading.
+        assert_eq!(completion.finished_at, test_start());
+        assert_eq!(completion.interval, test_interval(&()));
         self.completions.fetch_add(1, Ordering::SeqCst);
         Ok(true)
     }
@@ -574,7 +577,7 @@ async fn leased_scheduled_runtime_group_runs_worker_and_scheduled_task() {
     assert_eq!(released.load(Ordering::SeqCst), 1);
     let fences = fences.lock().expect("fences should lock");
     assert_eq!(fences.len(), 1);
-    assert_eq!(fences[0].lease_id, "com.astercosm.test.background");
+    assert_eq!(fences[0].lease_id.as_str(), "com.astercosm.test.background");
     assert_eq!(fences[0].generation, 1);
     assert_eq!(
         fences[0].owner_id, instance,
@@ -584,15 +587,6 @@ async fn leased_scheduled_runtime_group_runs_worker_and_scheduled_task() {
     assert_eq!(scheduled_runs.load(Ordering::SeqCst), 1);
     assert_eq!(recorded_runs.load(Ordering::SeqCst), 1);
     assert_eq!(completions.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn next_scheduled_run_at_adds_interval() {
-    let finished_at = Utc.with_ymd_and_hms(2026, 6, 26, 1, 2, 3).unwrap();
-    assert_eq!(
-        next_scheduled_run_at(finished_at, std::time::Duration::from_mins(1)),
-        Some(Utc.with_ymd_and_hms(2026, 6, 26, 1, 3, 3).unwrap())
-    );
 }
 
 fn test_claim() -> ScheduledTaskClaim {

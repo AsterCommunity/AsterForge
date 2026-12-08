@@ -49,6 +49,22 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Declared `config.toml` migrations in `aster_forge_config` (#415)** — feature
+  `config-migrations`, module `config_migrations`. A product declares, in order, the keys it
+  renamed (`ConfigMigration::Rename`, refused when both names are set), removed
+  (`ConfigMigration::Remove`, with a logged reason) or reshaped (`ConfigMigration::Transform`, a
+  `SectionTransform` running a product function over one table, which may refuse a value with a
+  `TransformRefusal`), and `migrate_config(path, &ConfigMigrations { env_prefix, migrations },
+  env_is_set, clock)` applies the ones that match at startup, before the configuration is loaded
+  and before `ensure_generated_secrets`. It saves the previous file as `<file>.bak-<timestamp>`,
+  rewrites it through the same write path as generated secrets (comments kept, lock, atomic and
+  durable replace, links and read-only files refused), logs each change by key path and never a
+  value, and refuses an environment variable of an old key with what replaces it.
+  `migrate_config_content` applies the same migrations to content in memory, without writing,
+  for a load that must not change the file (a read-only CLI check).
+  `config_migrations::LEGACY_LOGGING_OUTPUTS` declares the `[logging]` keys `format`, `file`,
+  `enable_rotation` and `max_backups` of AsterDrive and AsterYggdrasil before
+  `aster_forge_logging`, replaced by one `[[logging.outputs]]` entry.
 - **Verification token and cooldown reads for product tests (#400)** — `aster_forge_auth`'s new
   `test-support` feature (implies `verification`; it enables `aster_forge_db/test-support`, so a
   release-profile build with it fails). `VerificationTokenStore::list(purpose)` returns every
@@ -1402,6 +1418,119 @@ cutover: stop old instances before the new one migrates. (#139)
     `coordination.rs`. An SQLite pool opened with more than one connection must be opened with
     one for migrations (`aster_forge_db` already opens SQLite with one).
 
+- **Scheduled task completion and audit retention read the store's clock
+  (breaking, #412)** — two store calls no longer take a time the caller
+  computed from its own clock.
+  - `ScheduledTaskCompletion` loses `next_run_at` and gains `interval:
+    Duration`. `ScheduledTaskDbStore` completes a firing with its own reading
+    (`now_unlocked(RowLocksOf(..))`, like its other calls): `updated_at` is the
+    reading and `next_run_at` is the reading plus the interval, rounded up to
+    whole microseconds. Before, the runner computed both from the body's end,
+    before the outcome hook ran, so they lagged by the hook's duration.
+    `finished_at` stays the runner's measured body end, stored as
+    `last_finished_at`. An interval past `LATEST_STORABLE` is the new
+    `ScheduledTaskStoreError::NextRunOverflow`; the runner used to log a
+    warning instead. A next run not after the claimed due time is still
+    `InvalidEntry { field: NextRunAt, problem: NotAfterScheduledAt }`. It now
+    happens only when the store's clock reads behind the firing's by more than
+    the interval. The public `next_scheduled_run_at` is removed.
+  - `AuditLogStore::delete_before(cutoff)` is replaced by
+    `delete_expired(retention: Duration)`. It reads the store's clock
+    (`now_unlocked(RowLocksOf(..))`; a reading made stale by a lock wait only
+    deletes less) and deletes rows created before the reading minus the
+    retention. A retention reaching back before the Unix epoch deletes nothing.
+    A zero retention deletes every row created before the reading. A reading no
+    backend stores is `AuditLogStoreError::Clock`.
+  - **Migration:** a custom `ScheduledTaskStore` reads its own clock in
+    `complete_scheduled_task` and sets the next run to that reading plus
+    `completion.interval`. Code that built a `ScheduledTaskCompletion` passes
+    the task's interval in place of `next_run_at`; a call to
+    `next_scheduled_run_at` is deleted. Replace `let cutoff = clock.now() -
+    retention; store.delete_before(cutoff)` with
+    `store.delete_expired(retention)`. Products that skip cleanup when
+    retention is disabled keep skipping before the call.
+
+- **Reverse-DNS namespaces are typed (breaking, #392)** — the last public
+  APIs that took a product's reverse-DNS namespace as a string take
+  `aster_forge_utils::reverse_dns::ReverseDns`, like `ScheduledTaskKey`,
+  `LeasedScheduledRuntimeConfig` and the Forge domains already did; there are
+  no string overloads. Products pass their namespace constant instead of
+  `.as_str()`. **Upgrade with every instance stopped**: the values below
+  change for a product that moves from its old namespace (`aster_drive`) to
+  its reverse-DNS one (`com.astercosm.drive`), and old and new instances do
+  not interoperate.
+  - `aster_forge_tasks::scheduled_task_dedupe_key(namespace: &ReverseDns,
+    task_name, scheduled_at)`. The key's format is unchanged, but its value
+    changes with the namespace: a scheduled firing whose key an old instance
+    already recorded gets a different key from the new release, so a firing
+    that straddles the upgrade can insert a second row.
+  - `aster_forge_config` config sync: `build_config_sync_runtime(config,
+    namespace: ReverseDns)` and `build_config_sync_runtime_with_runtime_id`,
+    every `ConfigSyncRuntime` constructor, `ConfigSyncRuntime::namespace()`
+    (`&ReverseDns`), `ConfigReloadMessage.namespace` and
+    `ConfigReloadWorkerConfig.namespace`. The namespace on the wire changes
+    with the product's (`aster_drive` → `com.astercosm.drive`). Decoding
+    validates it: a reload hint from an old instance fails to decode and is
+    skipped with a WARN per message (`failed to parse Redis config reload
+    message`), not counted as `IgnoredNamespace`, and old instances ignore the
+    new instances' hints as another namespace's. Config sync is broken both
+    ways while old and new instances run together.
+  - `ConfigSyncConfig.topic` is removed, with `default_topic()`,
+    `default_config_sync_topic(&str)` and the "derive it" sentinel. The
+    reload topic is always `<namespace>.config_reload`, and the Redis
+    channel derives from it and the endpoint's logical database (below):
+    the endpoint URL is the one isolation setting. **A configuration that
+    still sets `[config_sync].topic`, from any source (the file, or a
+    product's environment mapping such as `ASTER__CONFIG_SYNC__TOPIC`; any
+    value, `aster.config_reload` and `null` included), fails to load** with
+    "remove [config_sync].topic from the configuration file and the
+    environment (such as ASTER__CONFIG_SYNC__TOPIC): the reload channel is
+    derived from the product namespace and the Redis database of
+    config_sync.endpoint". Operators remove that line or variable; two
+    deployments that shared one Redis and told apart by their topics now use
+    different database numbers in their endpoint URLs. A product namespace
+    too long for `<namespace>.config_reload` is the new
+    `ConfigCoreError::ReloadTopic`, a product-constant error: products assert
+    `PRODUCT_NAMESPACE.join("config_reload")` in a test.
+  - `aster_forge_events::RedisEventBus` takes its topic as a `ReverseDns`
+    (`from_url`, `from_credentials`, `from_client`; `topic()` returns
+    `&ReverseDns`, `RedisEventBusError::EmptyTopic` is gone) and publishes on
+    the channel `RedisEventBus::channel()` returns: the topic's segments
+    joined by `:`, then `:db<N>` for the endpoint's logical database
+    (`com:astercosm:drive:config_reload:db2`). Redis Pub/Sub is not scoped by
+    the database index while keys are, so two deployments sharing a Redis
+    server on different databases used to hear each other's events; now they
+    don't, as for the cache. An endpoint that selects a negative database is
+    refused at construction (`RedisEventBusError::NegativeDatabase`;
+    `from_client` and `RedisConfigChangeNotifier::new` now return `Result`).
+    Redis Cluster is not supported (Forge does not enable redis-rs's cluster
+    client). `RedisConfigChangeNotifier` takes a `ReverseDns` topic the same
+    way.
+    Products name every Pub/Sub topic with the new
+    `ReverseDns::join(&self, suffix)` (`PRODUCT_NAMESPACE.join("storage_events")`)
+    and hand it to `RedisEventBus`; they no longer build channel strings.
+    The channel names change, which is one more reason the upgrade stops
+    every instance first.
+  - `aster_forge_metrics`: `MetricsIdentity.profile_namespace` is a
+    `ReverseDns` (validated when deserialized; `MetricsIdentity` no longer
+    implements `Default`), and `MetricsProviderBuilder::with_profile(namespace:
+    &ReverseDns, version)` checks only the version.
+  - `aster_forge_runtime` lease ids: `RuntimeLeaseConfig::new(lease_id:
+    ReverseDns, owner_id)` (now `const`), `RuntimeLeaseConfig.lease_id`,
+    `RuntimeLeaseFence.lease_id` and `RuntimeLeaseClaim.lease_id`
+    (`&ReverseDns`), `RuntimeLeaseDbStore::current_holder(&ReverseDns)`, and
+    the test-support `RuntimeLeaseDbStore::find(&ReverseDns)`.
+    A lease row under an old name is short-lived and needs no migration, but
+    renaming a lease means instances on the old and new release contend for
+    different rows and each can lead: every instance must run one version.
+    This includes product leases built at run time, such as AsterDrive's
+    per-follower remote-tunnel owner leases.
+  - The service template declares `PRODUCT_NAMESPACE`
+    (`com.example.<crate>`), the namespace its config-sync reload topic
+    derives from.
+  `MigrationLockOptions::new(namespace)` stays a string: products keep their
+  existing lock namespaces, which are not reverse DNS.
+
 - **`assert_schema_equals_entities` checks products' databases too (breaking for domain tests,
   #403)** — `aster_forge_db_migration::test_support::assert_schema_equals_entities(migrated,
   expected, forge, tables)` takes the Forge domain sets the database was migrated with. Before, a
@@ -1418,7 +1547,12 @@ cutover: stop old instances before the new one migrates. (#139)
     `forge_migrations()` and its `EntityTable`s (AsterDrive's replacement for its deleted table
     shape tests, `tests/platform/migrations.rs`; AsterYggdrasil's hand-written table checks in
     `tests/test_database_backends.rs`). On SQLite, open `expected` with a one-connection pool.
-
+- **`aster_forge_config`: one error for the `config.toml` write path (breaking, #415)** —
+  `generated_secrets::GeneratedSecretsError` is replaced by `config_file::ConfigFileError`, with
+  the same variants (`Io`, `InvalidToml`, `NotATable`, `NotARegularFile`, `ReadOnly`,
+  `DirectorySync`), which `ensure_generated_secrets` returns and `config_migrations` wraps. The
+  `ReadOnly` and `DirectorySync` messages no longer mention generated secrets. The write path
+  itself moved from `generated_secrets` to `config_file`, unchanged.
 - **Old-name aliases removed; pre-1.0 compatibility paths marked `TODO(1.0)` (breaking,
   #399)** — under "only the best API", two items that existed only to keep an old name are
   removed, with no replacement alias: `aster_forge_utils::http_validators::format_http_date`

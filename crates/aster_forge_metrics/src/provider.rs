@@ -3,6 +3,7 @@
 use crate::{
     MetricConfigProblem, MetricDescriptor, MetricError, MetricHandle, MetricKind, MetricResult,
 };
+use aster_forge_utils::reverse_dns::ReverseDns;
 use opentelemetry::metrics::{Meter, MeterProvider};
 use opentelemetry_sdk::{Resource, metrics::SdkMeterProvider};
 use parking_lot::Mutex;
@@ -123,28 +124,24 @@ impl MetricsProviderBuilder {
         Ok(self)
     }
 
-    /// Adds a reviewed service namespace and schema version to the explicit Resource.
+    /// Adds the product's reverse-DNS namespace (`service.namespace`) and the schema version to
+    /// the explicit Resource. The namespace is valid by construction (at most 128 bytes).
     /// # Errors
-    /// Rejects empty, oversized or control-character profile fields.
-    pub fn with_profile(mut self, namespace: &str, version: &str) -> MetricResult<Self> {
-        for (field, value) in [
-            ("metrics.profile.namespace", namespace),
-            ("metrics.profile.version", version),
-        ] {
-            let problem = if value.trim().is_empty() {
-                Some(MetricConfigProblem::Empty)
-            } else if value.len() > 128 {
-                Some(MetricConfigProblem::TooLong { max_bytes: 128 })
-            } else if value.chars().any(char::is_control) {
-                Some(MetricConfigProblem::ContainsControl)
-            } else {
-                None
-            };
-            if let Some(problem) = problem {
-                return Err(MetricError::config(field, problem));
-            }
+    /// Rejects an empty, oversized (over 128 bytes) or control-character version.
+    pub fn with_profile(mut self, namespace: &ReverseDns, version: &str) -> MetricResult<Self> {
+        let problem = if version.trim().is_empty() {
+            Some(MetricConfigProblem::Empty)
+        } else if version.len() > 128 {
+            Some(MetricConfigProblem::TooLong { max_bytes: 128 })
+        } else if version.chars().any(char::is_control) {
+            Some(MetricConfigProblem::ContainsControl)
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            return Err(MetricError::config("metrics.profile.version", problem));
         }
-        self.profile = Some((namespace.to_owned(), version.to_owned()));
+        self.profile = Some((namespace.as_str().to_owned(), version.to_owned()));
         Ok(self)
     }
 
