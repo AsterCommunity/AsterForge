@@ -645,7 +645,8 @@ pub async fn run_scheduled_periodic_task<
 
     // One failure run per task: a store outage fails every tick until it ends (#294 P3).
     let tick_failures = FailureEdge::new();
-    run_scheduled_periodic_iteration(&task, &tick_failures)
+    let clock_failures = FailureEdge::new();
+    run_scheduled_periodic_iteration(&task, &tick_failures, &clock_failures)
         .instrument(aster_forge_logging::span!(
             INFO,
             "scheduled_task",
@@ -666,7 +667,7 @@ pub async fn run_scheduled_periodic_task<
             break;
         }
 
-        run_scheduled_periodic_iteration(&task, &tick_failures)
+        run_scheduled_periodic_iteration(&task, &tick_failures, &clock_failures)
             .instrument(aster_forge_logging::span!(
                 INFO,
                 "scheduled_task",
@@ -758,6 +759,7 @@ async fn run_scheduled_periodic_iteration<
 >(
     task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
     tick_failures: &FailureEdge,
+    clock_failures: &FailureEdge,
 ) where
     Name: Copy + Send + 'static,
     State: Clone + Send + Sync + 'static,
@@ -852,7 +854,7 @@ async fn run_scheduled_periodic_iteration<
         renewal_stop.clone(),
     ));
 
-    let started_at = crate::runtime::measured(task.store.clock(), "start");
+    let started_at = crate::runtime::measured(task.store.clock(), clock_failures, "start");
     let started = std::time::Instant::now();
     let outcome = match std::panic::AssertUnwindSafe((task.hooks.task_fn)(task.state.clone()))
         .catch_unwind()
@@ -865,7 +867,7 @@ async fn run_scheduled_periodic_iteration<
             (task.hooks.panic_outcome)(panic_message)
         }
     };
-    let finished_at = crate::runtime::measured(task.store.clock(), "finish");
+    let finished_at = crate::runtime::measured(task.store.clock(), clock_failures, "finish");
 
     renewal_stop.cancel();
     if let Err(error) = renewal_handle.await {
@@ -874,25 +876,27 @@ async fn run_scheduled_periodic_iteration<
             "scheduled task claim renewal worker stopped unexpectedly"
         );
     }
-    // An unreadable clock is logged by `measured`; the firing is neither recorded nor completed,
-    // and its claim expires after its TTL.
-    let (Some(started_at), Some(finished_at)) = (started_at, finished_at) else {
+    // An unreadable clock is logged by `measured`. Without a finish there is no time to complete
+    // the firing with, so its claim expires after its TTL; without a start only the outcome goes
+    // unrecorded, and the firing still completes, so it does not run twice.
+    let Some(finished_at) = finished_at else {
         return;
     };
-
-    let record_result = std::panic::AssertUnwindSafe((task.hooks.record_outcome)(
-        task.state.clone(),
-        task.name,
-        claim.clone(),
-        started_at,
-        finished_at,
-        outcome,
-    ))
-    .catch_unwind()
-    .await;
-    if record_result.is_err() {
-        aster_forge_logging::error!("scheduled task outcome recorder panicked");
-        return;
+    if let Some(started_at) = started_at {
+        let record_result = std::panic::AssertUnwindSafe((task.hooks.record_outcome)(
+            task.state.clone(),
+            task.name,
+            claim.clone(),
+            started_at,
+            finished_at,
+            outcome,
+        ))
+        .catch_unwind()
+        .await;
+        if record_result.is_err() {
+            aster_forge_logging::error!("scheduled task outcome recorder panicked");
+            return;
+        }
     }
 
     let interval = (task.interval_fn)(&task.state);

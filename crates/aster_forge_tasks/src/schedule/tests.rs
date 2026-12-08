@@ -403,6 +403,62 @@ async fn scheduled_periodic_task_claims_records_and_completes_one_due_run() {
     assert_eq!(completions.load(Ordering::SeqCst), 1);
 }
 
+/// A start the clock cannot read skips only the outcome record: the firing still completes with
+/// its finish, so it does not run again once its claim expires (#404).
+#[tokio::test]
+async fn an_unreadable_start_skips_the_record_but_still_completes() {
+    let shutdown = CancellationToken::new();
+    let recorded = Arc::new(AtomicUsize::new(0));
+    let manual = aster_forge_utils::time::ManualClock::new(chrono::DateTime::<Utc>::UNIX_EPOCH);
+    manual.advance(chrono::TimeDelta::seconds(-1));
+    let store = MemoryScheduleStore {
+        clock: aster_forge_db::clock::Clock::new(Arc::new(manual.clone())),
+        ..memory_store()
+    };
+    let completions = store.completions.clone();
+    let recorded_for_hook = recorded.clone();
+    let shutdown_for_body = shutdown.clone();
+
+    run_scheduled_periodic_task(ScheduledPeriodicTask {
+        name: "cleanup",
+        key: test_key(),
+        display_name: "Cleanup",
+        owner_id: owner("runtime-a"),
+        claim_ttl: std::time::Duration::from_secs(30),
+        interval_fn: test_interval,
+        jitter_cap: None,
+        shutdown_token: shutdown.clone(),
+        state: (),
+        store,
+        hooks: RecordedTaskHooks::new(
+            move |()| {
+                // The clock reads before the epoch at the start; the body fixes it.
+                let (manual, shutdown) = (manual.clone(), shutdown_for_body.clone());
+                async move {
+                    manual.set(test_start());
+                    shutdown.cancel();
+                    "ok"
+                }
+            },
+            |_| "panic",
+            move |(), _name: &str, _claim, _started_at, _finished_at, _outcome| {
+                let recorded = recorded_for_hook.clone();
+                async move {
+                    recorded.fetch_add(1, Ordering::SeqCst);
+                }
+            },
+        ),
+    })
+    .await;
+
+    assert_eq!(recorded.load(Ordering::SeqCst), 0, "no start, no record");
+    assert_eq!(
+        completions.load(Ordering::SeqCst),
+        1,
+        "the firing completed"
+    );
+}
+
 #[tokio::test]
 async fn scheduled_periodic_task_records_panic_outcome_and_completes_claim() {
     let shutdown = CancellationToken::new();

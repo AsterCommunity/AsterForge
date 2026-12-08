@@ -79,6 +79,10 @@ async fn sqlite_store() -> Clocked {
     )
     .await
     .expect("the mail migrations run");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test clock starts at the wall-clock time, then the test moves it by hand"
+    )]
     let clock = ManualClock::new(SystemClock.now());
     let store = MailOutboxStore::connect_with(
         &ready.with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock.clone()))),

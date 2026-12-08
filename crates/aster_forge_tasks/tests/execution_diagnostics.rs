@@ -151,11 +151,12 @@ async fn execute(store: Store, attempt: i32, canceled: bool) -> Result<TaskDispa
         Record { attempt, canceled },
         TaskLease::new(7, 2),
         CancellationToken::new(),
-        ClaimedTaskExecutionConfig {
-            heartbeat_interval: Duration::from_mins(1),
-            lease_ttl: LeaseTtl::from_secs(std::num::NonZeroU32::new(120).unwrap()),
-            retry_delay_secs: default_task_retry_delay_secs,
-        },
+        ClaimedTaskExecutionConfig::new(
+            Duration::from_secs(30),
+            LeaseTtl::from_secs(std::num::NonZeroU32::new(120).unwrap()),
+            default_task_retry_delay_secs,
+        )
+        .expect("a heartbeat well inside the lease"),
     )
     .await
 }

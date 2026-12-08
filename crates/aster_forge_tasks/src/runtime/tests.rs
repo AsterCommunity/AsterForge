@@ -299,6 +299,7 @@ async fn recorded_iteration_records_success() {
             }
         },
         &aster_forge_db::clock::Clock::new(Arc::new(clock)),
+        &aster_forge_logging::FailureEdge::new(),
     )
     .await;
 
@@ -333,6 +334,7 @@ async fn recorded_iteration_converts_panic_to_failure_outcome() {
             }
         },
         &test_clock(),
+        &aster_forge_logging::FailureEdge::new(),
     )
     .await;
 

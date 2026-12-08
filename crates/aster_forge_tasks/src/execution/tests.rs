@@ -26,6 +26,33 @@ fn retry_update(delay_secs: i64) -> TaskRetryUpdate<'static> {
     }
 }
 
+/// A heartbeat that cannot renew the lease before the renewal timeout derived from it is refused
+/// before any task runs: a 60 s lease with 40 s heartbeats would time out a healthy task at 20 s.
+#[test]
+fn a_heartbeat_slower_than_half_the_lease_is_refused() {
+    let minute = LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap());
+    for heartbeat in [
+        Duration::ZERO,
+        Duration::from_secs(30),
+        Duration::from_secs(40),
+    ] {
+        assert!(
+            matches!(
+                ClaimedTaskExecutionConfig::new(heartbeat, minute, default_task_retry_delay_secs),
+                Err(TaskCoreError::HeartbeatTooSlow { .. })
+            ),
+            "{heartbeat:?}"
+        );
+    }
+    for heartbeat in [Duration::from_secs(10), Duration::from_secs(29)] {
+        assert!(
+            ClaimedTaskExecutionConfig::new(heartbeat, minute, default_task_retry_delay_secs)
+                .is_ok(),
+            "{heartbeat:?}"
+        );
+    }
+}
+
 /// A product's retry delay is not trusted: negative retries at the store's reading, a huge one
 /// is capped at the latest storable time, and nothing panics inside chrono's operators (#219).
 #[test]
@@ -319,12 +346,13 @@ impl ClaimedTaskExecutionStore<TestTask, TestKind> for TestStore {
 type TestExecutionConfig = ClaimedTaskExecutionConfig<fn(i32) -> i64>;
 
 fn config() -> TestExecutionConfig {
-    // A two-minute lease with one-minute heartbeats: a one-minute renewal timeout.
-    ClaimedTaskExecutionConfig {
-        heartbeat_interval: Duration::from_mins(1),
-        lease_ttl: LeaseTtl::from_secs(std::num::NonZeroU32::new(120).unwrap()),
-        retry_delay_secs: default_task_retry_delay_secs,
-    }
+    // A two-minute lease with 30-second heartbeats: a 90-second renewal timeout.
+    ClaimedTaskExecutionConfig::new(
+        Duration::from_secs(30),
+        LeaseTtl::from_secs(std::num::NonZeroU32::new(120).unwrap()),
+        default_task_retry_delay_secs as fn(i32) -> i64,
+    )
+    .expect("a heartbeat well inside the lease")
 }
 
 fn task(id: i64, attempt_count: i32, max_attempts: i32) -> TestTask {
@@ -597,10 +625,14 @@ async fn heartbeats_renew_a_handler_waiting_longer_than_its_original_lease() {
     let store = TestStore::with_results(vec![Ok(())]);
     let gate = Arc::new(tokio::sync::Notify::new());
     store.state().process_gate = Some(gate.clone());
-    let mut configuration = config();
-    configuration.heartbeat_interval = Duration::from_millis(10);
-    // A one-second lease: a one-second renewal timeout, which the three-second wait outlasts.
-    configuration.lease_ttl = LeaseTtl::from_secs(std::num::NonZeroU32::MIN);
+    // A one-second lease with 10 ms heartbeats: a one-second renewal timeout, which the
+    // three-second wait outlasts.
+    let configuration = ClaimedTaskExecutionConfig::new(
+        Duration::from_millis(10),
+        LeaseTtl::from_secs(std::num::NonZeroU32::MIN),
+        default_task_retry_delay_secs as fn(i32) -> i64,
+    )
+    .expect("a heartbeat well inside the lease");
     let worker = tokio::spawn(process_claimed_task(
         store.clone(),
         task(7, 0, 3),
@@ -644,10 +676,14 @@ async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success(
     let store = TestStore::with_results(vec![Ok(())]);
     let gate = Arc::new(tokio::sync::Notify::new());
     store.state().cancellation_gate = Some(gate.clone());
-    let mut configuration = config();
-    configuration.heartbeat_interval = Duration::from_millis(10);
-    // A one-second lease: a one-second renewal timeout, which the three-second wait outlasts.
-    configuration.lease_ttl = LeaseTtl::from_secs(std::num::NonZeroU32::MIN);
+    // A one-second lease with 10 ms heartbeats: a one-second renewal timeout, which the
+    // three-second wait outlasts.
+    let configuration = ClaimedTaskExecutionConfig::new(
+        Duration::from_millis(10),
+        LeaseTtl::from_secs(std::num::NonZeroU32::MIN),
+        default_task_retry_delay_secs as fn(i32) -> i64,
+    )
+    .expect("a heartbeat well inside the lease");
     let worker = tokio::spawn(process_claimed_task(
         store.clone(),
         task(7, 0, 3),

@@ -17,9 +17,9 @@ use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    LeaseTtl, TaskDispatchOutcome, TaskExecutionContext, TaskHeartbeatStore, TaskLease, TaskRecord,
-    TaskRetryClass, run_claimed_task_batch, spawn_task_heartbeat_with_interval,
-    stop_task_heartbeat,
+    LeaseTtl, TaskCoreError, TaskDispatchOutcome, TaskExecutionContext, TaskHeartbeatStore,
+    TaskLease, TaskRecord, TaskRetryClass, run_claimed_task_batch,
+    spawn_task_heartbeat_with_interval, stop_task_heartbeat,
 };
 
 tokio::task_local! {
@@ -231,15 +231,46 @@ pub trait ClaimedTaskExecutionStore<Task, Kind>: TaskHeartbeatStore + Clone + Se
 
 /// Configuration for the shared claimed-task execution lifecycle. It holds no clock: the
 /// product's stores date heartbeats, retries and failures from their own clock (#404).
+///
+/// Built only by [`Self::new`], which refuses a heartbeat that could not renew the lease before
+/// the in-memory renewal timeout derived from it.
 #[derive(Clone)]
 pub struct ClaimedTaskExecutionConfig<RetryDelayFn> {
-    /// Interval used by the heartbeat worker.
-    pub heartbeat_interval: Duration,
-    /// The lease each heartbeat renews; with the interval it also sets the in-memory renewal
-    /// timeout that stops an unsafe stale worker ([`LeaseTtl::renewal_timeout`]).
-    pub lease_ttl: LeaseTtl,
-    /// Computes automatic retry delay in seconds from the new attempt count.
-    pub retry_delay_secs: RetryDelayFn,
+    heartbeat_interval: Duration,
+    lease_ttl: LeaseTtl,
+    retry_delay_secs: RetryDelayFn,
+}
+
+impl<RetryDelayFn> ClaimedTaskExecutionConfig<RetryDelayFn> {
+    /// Heartbeats every `heartbeat_interval` renewing a `lease_ttl` lease, and retries after
+    /// `retry_delay_secs(attempt_count)` seconds. The in-memory renewal timeout that stops an
+    /// unsafe stale worker is `lease_ttl.renewal_timeout(heartbeat_interval)`
+    /// ([`LeaseTtl::renewal_timeout`]).
+    ///
+    /// # Errors
+    ///
+    /// [`TaskCoreError::HeartbeatTooSlow`] when the interval is zero or not shorter than that
+    /// renewal timeout (the first heartbeat comes one interval after the task starts, so a slower
+    /// one would time out a healthy task): heartbeat at most every half lease.
+    pub fn new(
+        heartbeat_interval: Duration,
+        lease_ttl: LeaseTtl,
+        retry_delay_secs: RetryDelayFn,
+    ) -> crate::Result<Self> {
+        if heartbeat_interval.is_zero()
+            || heartbeat_interval >= lease_ttl.renewal_timeout(heartbeat_interval)
+        {
+            return Err(TaskCoreError::HeartbeatTooSlow {
+                heartbeat_interval_ms: duration_to_u64_millis_saturating(heartbeat_interval),
+                lease_ttl_secs: lease_ttl.as_duration().as_secs(),
+            });
+        }
+        Ok(Self {
+            heartbeat_interval,
+            lease_ttl,
+            retry_delay_secs,
+        })
+    }
 }
 
 impl<RetryDelayFn> std::fmt::Debug for ClaimedTaskExecutionConfig<RetryDelayFn> {
