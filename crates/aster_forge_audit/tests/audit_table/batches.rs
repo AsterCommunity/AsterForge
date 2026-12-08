@@ -96,7 +96,12 @@ pub(super) async fn a_batch_runs_the_fewest_statements(backend: Backend) {
     migrate_audit(&db).await.expect("migrate");
     let log = std::sync::Arc::new(aster_forge_db::statement_log::StatementLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
-    let store = clocked(handles.writer()).await;
+    let ready = SchemaPreflight::new(handles.writer())
+        .require::<AuditLogStore>()
+        .run()
+        .await
+        .expect("preflight");
+    let store = AuditLogStore::connect(&ready).expect("store");
     let new = |name: &str| AuditLogCreate {
         idempotency_key: key(name),
         ..request("export")
