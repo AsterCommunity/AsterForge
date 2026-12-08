@@ -10,9 +10,11 @@ title: "aster_forge_events"
 
 默认不启用 transport，也不编译 TLS。
 
-- `redis`：启用 `RedisEventBus`。客户端经 [`aster_forge_redis`](/crates/aster_forge_redis/) 构造，**不选 TLS 后端**：Redis TLS 由产品在
-  `aster_forge_redis` 上选一次（`rustls-aws-lc-rs` 默认，或 `native-tls`），cache、events、config 共用这一个选择（#166）。没有 TLS 后端时，
+- `redis`：启用 `RedisEventBus`。客户端经 [`aster_forge_redis`](/crates/aster_forge_redis/) 构造。没有 TLS 后端时，
   `rediss://` 在构造时返回 `RedisEventBusError::Open(RedisClientError::Tls(TlsNotCompiled))`。
+- `redis-rustls`（默认）：`redis` 开启时给 `aster_forge_redis` 选 `rustls-aws-lc-rs`。
+
+默认 feature `redis-rustls` 在 Redis 开启时选 rustls（aws-lc-rs）：它是弱依赖 feature `aster_forge_redis?/rustls-aws-lc-rs`，不开 Redis 就不编译 TLS（#386，[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/) 2026-12-08 修订）。保留默认 feature 的产品不需要 `aster_forge_redis` 依赖就能用 `rediss://`；Cargo 合并 feature 后，cache、events、config 共用 `aster_forge_redis` 上的这一个选择。要 native-tls 或不要 TLS 的产品在用到的这几个 crate 上都写 `default-features = false`，再在 [`aster_forge_redis`](/crates/aster_forge_redis/) 上选；保留默认又选 native-tls 会得到 `aster_forge_redis` 两个后端同开的编译错误。
 
 `RedisEventBusError` 的 `Display` 是固定文本（#307）：`Open(RedisClientError)` 是构造失败；`Publish(RedisDriverError)`、`Subscribe(RedisDriverError)` 是连接或命令失败，source 是 `aster_forge_redis::RedisDriverError`，只打印 kind 和错误码，不带 URL、密码或 Redis 回复。要判断 Redis 是否不可达，用 `RedisDriverError::is_unavailable()`，不要解析文本；`EmptyTopic`、`StreamEnded` 没有 source。
 

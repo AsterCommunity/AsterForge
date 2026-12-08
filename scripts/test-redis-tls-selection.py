@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""The Redis TLS backend is chosen once, on aster_forge_redis, whatever cache, events and config enable.
+"""The Redis TLS backend is chosen once: by the default `redis-rustls` of cache, events and config,
+or, with their defaults off, on aster_forge_redis (#166, #386).
 
-Builds an isolated consumer (outside the workspace, so workspace feature unification can't hide a
-leak) that enables every Redis feature of aster_forge_cache, aster_forge_events and
-aster_forge_config, and checks, for each choice on aster_forge_redis:
+Builds isolated consumers (outside the workspace, so workspace feature unification can't hide a
+leak). The first enables every Redis feature of aster_forge_cache, aster_forge_events and
+aster_forge_config with `default-features = false`, and checks, for each choice on
+aster_forge_redis:
 
 - `rustls-aws-lc-rs`: redis-rs resolves to tokio-rustls-comp only, and rustls to aws-lc-rs only;
 - `native-tls`: tokio-native-tls-comp only, and no rustls;
 - none: no TLS integration at all;
 - two: the build fails with aster_forge_redis's compile error.
+
+The second keeps the three crates' default features and has no aster_forge_redis line, as a
+product does (#386): rustls with aws-lc-rs only, through `redis-rustls`. Each crate's default
+alone is enough. Choosing native-tls on aster_forge_redis on top of those defaults fails with
+aster_forge_redis's two-backend compile error.
 
     test-redis-tls-selection.py [<package>]   (the package argument from the crate test plan is ignored)
 """
@@ -58,6 +65,36 @@ aster_forge_redis = {{ path = {crate("aster_forge_redis")}, default-features = f
     return path
 
 
+DEFAULTS_CONSUMERS = {
+    "cache": 'aster_forge_cache = {{ path = {cache}, features = ["redis"] }}',
+    "events": 'aster_forge_events = {{ path = {events}, features = ["redis"] }}',
+    "config": 'aster_forge_config = {{ path = {config}, features = ["redis-pubsub"] }}',
+}
+
+
+def defaults_consumer(directory: Path, crates: list[str]) -> Path:
+    """A consumer of `crates` with their default features and no aster_forge_redis choice; its
+    feature `native` selects native-tls on aster_forge_redis on top."""
+    path = directory / f"redis-tls-defaults-{'-'.join(crates)}"
+    (path / "src").mkdir(parents=True)
+    paths = {name: json.dumps(str(ROOT / "crates" / f"aster_forge_{name}")) for name in DEFAULTS_CONSUMERS}
+    dependencies = "\n".join(DEFAULTS_CONSUMERS[name].format(**paths) for name in crates)
+    redis = json.dumps(str(ROOT / "crates" / "aster_forge_redis"))
+    (path / "Cargo.toml").write_text(f"""[workspace]
+[package]
+name = "redis-tls-defaults-consumer"
+version = "0.0.0"
+edition = "2024"
+[features]
+native = ["dep:aster_forge_redis", "aster_forge_redis/native-tls"]
+[dependencies]
+{dependencies}
+aster_forge_redis = {{ path = {redis}, default-features = false, optional = true }}
+""")
+    (path / "src/main.rs").write_text("fn main() {}\n")
+    return path
+
+
 def cargo(path: Path, *args: str) -> subprocess.CompletedProcess:
     command = ["cargo", *args, "--manifest-path", str(path / "Cargo.toml")]
     if os.environ.get("FORGE_FEATURE_TEST_OFFLINE"):
@@ -66,8 +103,8 @@ def cargo(path: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def resolved(path: Path, choice: str) -> dict[str, set[str]]:
-    """The features each package resolves to under `choice`."""
-    result = cargo(path, "metadata", "--format-version", "1", "--features", choice)
+    """The features each package resolves to under `choice` (none: the default features)."""
+    result = cargo(path, "metadata", "--format-version", "1", *(["--features", choice] if choice else []))
     if result.returncode:
         raise SystemExit(result.stderr)
     metadata = json.loads(result.stdout)
@@ -109,6 +146,22 @@ def main() -> int:
             result.returncode and "aster_forge_redis: features `rustls-aws-lc-rs` and `native-tls`" in result.stderr
         ), result.stderr
         print("PASS two backends fail with aster_forge_redis's compile error", flush=True)
+        for crates in (["cache"], ["events"], ["config"], ["cache", "events", "config"]):
+            path = defaults_consumer(Path(directory), crates)
+            features = resolved(path, "")
+            got = features["redis"] & {RUSTLS, NATIVE}
+            assert got == {RUSTLS}, f"defaults of {crates}: redis resolves {sorted(got)}"
+            providers = features["rustls"] & {"aws_lc_rs", "ring"}
+            assert providers == {"aws_lc_rs"}, f"defaults of {crates}: rustls resolves {sorted(providers)}"
+            print(f"PASS the defaults of {', '.join(crates)} resolve redis TLS to rustls", flush=True)
+        result = cargo(path, "check")
+        assert result.returncode == 0, result.stderr
+        print("PASS a consumer of the defaults builds", flush=True)
+        result = cargo(path, "check", "--features", "native")
+        assert (
+            result.returncode and "aster_forge_redis: features `rustls-aws-lc-rs` and `native-tls`" in result.stderr
+        ), result.stderr
+        print("PASS native-tls on top of the defaults fails with aster_forge_redis's compile error", flush=True)
     return 0
 
 

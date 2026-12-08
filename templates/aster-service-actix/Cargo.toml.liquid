@@ -45,7 +45,6 @@ aster_forge_metrics = { git = "https://github.com/AsterCommunity/AsterForge", pa
 aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_middleware" }
 aster_forge_observability = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_observability" }
 aster_forge_panic = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_panic" }
-aster_forge_redis = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_redis" }
 aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_runtime" }
 aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_tasks" }
 aster_forge_test = { git = "https://github.com/AsterCommunity/AsterForge", package = "aster_forge_test" }
@@ -152,6 +151,10 @@ aster_forge_alloc.workspace = true
 aster_forge_api.workspace = true
 aster_forge_api_docs_macros.workspace = true
 aster_forge_audit = { workspace = true, features = ["store"] }
+# Redis TLS: the default `redis-rustls` of cache and config selects rustls (aws-lc-rs) for the
+# cache and config sync. For native-tls or no TLS, set `default-features = false` on both (cache
+# then lists `memory` itself, as here) and select the backend on `aster_forge_redis`; keeping a
+# default and selecting native-tls there fails to compile (#386).
 aster_forge_cache = { workspace = true, features = ["memory", "redis", "runtime-component"] }
 aster_forge_config = { workspace = true, features = ["db", "redis-pubsub"] }
 aster_forge_db.workspace = true
@@ -163,9 +166,6 @@ aster_forge_metrics = { workspace = true, features = ["cache", "db"] }
 aster_forge_middleware = { workspace = true, features = ["metrics", "metrics-auth"] }
 aster_forge_observability.workspace = true
 aster_forge_panic.workspace = true
-# Selects the Redis TLS backend for cache and config sync, once (`rustls-aws-lc-rs` by default; `native-tls`
-# with `default-features = false`). Cache, events and config never select it themselves.
-aster_forge_redis.workspace = true
 aster_forge_runtime = { workspace = true, features = ["db"] }
 aster_forge_tasks = { workspace = true, features = ["runtime-component"] }
 aster_forge_utils.workspace = true

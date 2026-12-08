@@ -871,7 +871,7 @@ cutover: stop old instances before the new one migrates. (#139)
   dependency on `aster_forge_cache`) records them under `aster.cache.*`.
 
   Migration:
-  - Every cache constructor (`create_cache`, `create_cache_with_policy`,
+  - Every cache constructor (`create_cache`,
     `MemoryCache::new`, `RedisCache::new`, `RedisCache::from_credentials`)
     takes a `CacheMetrics`: `CacheMetrics::new(Arc::new(
     CacheClientMetrics::new(&provider)?))`, your own recorder, or
@@ -1352,6 +1352,65 @@ cutover: stop old instances before the new one migrates. (#139)
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **Redis TLS by default through cache, events and config (breaking, #386, RFC 0003 amendment
+  2026-12-08)** — `aster_forge_cache`, `aster_forge_events` and `aster_forge_config` each have a
+  new default feature, `redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]`. It takes effect
+  only with their Redis feature (`redis`, `redis-pubsub`), so a product that keeps their defaults
+  accepts `rediss://` with no `aster_forge_redis` dependency. Before, it got `TlsNotCompiled`
+  unless it selected a backend on `aster_forge_redis` itself.
+  - **Migration (rustls):** delete the `aster_forge_redis` workspace entry and dependency that
+    only selected `rustls-aws-lc-rs`, and keep the defaults of at least one of the three crates
+    that has its Redis feature on.
+  - **AsterDrive** and **AsterYggdrasil:** delete `aster_forge_redis = { version = ..,
+    default-features = false }` and `aster_forge_redis = { workspace = true, features =
+    ["rustls-aws-lc-rs"] }`. Both keep `aster_forge_config`'s defaults with `redis-pubsub`, which
+    compiles rustls for the cache too; AsterYggdrasil's `default-features = false` on
+    `aster_forge_cache` can stay.
+  - **Migration (native-tls or no TLS):** set `default-features = false` on each of the three
+    crates you use (re-adding `memory` on cache if needed), and keep selecting on
+    `aster_forge_redis`. Keeping a default and selecting `native-tls` fails to compile with
+    `aster_forge_redis`'s two-backend error.
+  - Forge-internal edges stay neutral: the workspace entries for `aster_forge_config` and
+    `aster_forge_events` are now `default-features = false`, like cache's, and
+    `check-db-tls-selection.py` fails any other dependency on the three with default features or
+    `redis-rustls`.
+  - The `aster-service-actix` template drops its `aster_forge_redis` dependency, and its comment
+    states the opt-out.
+  - Tests: each of the three crates has the sets `redis-tls-default` and `redis-tls-none`, and
+    `aster_forge_redis`'s `tls-selection` set builds isolated consumers that keep the defaults.
+
+- **Cache construction falls back to memory only when the backend is unavailable; one
+  constructor, `create_cache`, with a policy (breaking, #388)** — `create_cache_with_policy` with
+  `CacheBackendFailurePolicy::FallbackToMemory` built a memory cache for every construction error,
+  so a typo in `[cache]`, an invalid Redis URL or endpoint, a `rediss://` endpoint without a
+  Redis TLS backend, or a certificate rustls refuses started the service on memory with only a
+  WARN. Configuration errors are now returned under either policy (fail fast). The fallback
+  covers only an unavailable backend: a first connection that failed because Redis is
+  unreachable. The new `CacheError::is_unavailable()` decides with an exhaustive match on the
+  error kinds, and uses `RedisDriverError::is_unavailable()` for the Redis cases, so a Redis that
+  refuses the credentials is a configuration error too. `RedisDriverError::is_unavailable()` no
+  longer counts rustls's handshake failures as unavailability: redis-rs reports them (and a host
+  name that is no DNS name) as I/O errors, and they are now recognized by their typed source,
+  as native-tls already reported them as client errors. The old `create_cache(config, metrics) ->
+  Arc<dyn CacheBackend>`, which fell back on any error, is removed, and
+  `create_cache_with_policy` takes its name: `create_cache(&config, policy, metrics) ->
+  Result<Arc<dyn CacheBackend>>`.
+  - **Migration:** a call to the old `create_cache(&config, metrics).await` becomes
+    `create_cache(&config, policy, metrics).await?`. Startup code picks the policy it means
+    (`FallbackToMemory` still degrades on an unreachable Redis); tests usually want
+    `ReturnError` and `.expect(..)`. A call to `create_cache_with_policy` is renamed. A
+    configuration that relied on an invalid `[cache]` falling back to memory now fails at
+    startup; fix the configuration.
+  - **AsterDrive:** rename every `create_cache_with_policy` to `create_cache`. A test that builds
+    the backend name `unknown-backend` with `ReturnError` and expects a cache configures `memory`
+    instead (`tests/platform/cache.rs`).
+  - **AsterYggdrasil:** each `create_cache(&config, metrics)` gains a policy argument and a `?` or
+    `.expect(..)` (`src/runtime/test_support.rs`, `src/services/auth/login_backoff.rs`,
+    `src/services/auth/captcha/tests.rs`, `src/services/yggdrasil/session_flow/cache.rs`,
+    `tests/common/mod.rs`, `tests/test_auth_ip_rate_limit.rs`, `tests/test_cache.rs`,
+    `tests/test_login_backoff.rs`, `tests/test_rate_limit_outage.rs`).
+  - The cache's unit tests moved from `lib.rs` to `src/tests.rs`.
 
 - **`aster_forge_http` and URL errors: Forge-owned error types, no third-party error in the
   API (breaking, #389)** — `HttpClientBuildError` is an opaque struct (was an enum with
