@@ -7,12 +7,11 @@ use std::time::Duration;
 
 use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_tasks::{
-    ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord, Result,
+    ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord, LeaseTtl, Result,
     TaskCoreError, TaskDispatchOutcome, TaskExecutionContext, TaskHeartbeatOutcome,
     TaskHeartbeatStore, TaskLease, TaskPermanentFailure, TaskRecord, TaskRetryClass,
-    TaskRetryUpdate, default_task_retry_delay_secs, process_claimed_task, task_lease_expires_at,
+    TaskRetryUpdate, default_task_retry_delay_secs, process_claimed_task,
 };
-use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
@@ -72,8 +71,7 @@ impl TaskHeartbeatStore for Store {
     async fn touch_task_heartbeat(
         &self,
         _: TaskLease,
-        _: DateTime<Utc>,
-        _: DateTime<Utc>,
+        _: LeaseTtl,
     ) -> Result<TaskHeartbeatOutcome> {
         Ok(TaskHeartbeatOutcome::Renewed)
     }
@@ -113,9 +111,6 @@ impl ClaimedTaskExecutionStore<Record, &'static str> for Store {
     }
     fn display_error(&self, error: &str) -> String {
         error.to_owned()
-    }
-    async fn failed_steps_json(&self, _: &Record, _: &str) -> Option<String> {
-        None
     }
     async fn mark_task_failed(
         &self,
@@ -157,13 +152,9 @@ async fn execute(store: Store, attempt: i32, canceled: bool) -> Result<TaskDispa
         TaskLease::new(7, 2),
         CancellationToken::new(),
         ClaimedTaskExecutionConfig {
-            renewal_timeout: Duration::from_mins(1),
             heartbeat_interval: Duration::from_mins(1),
-            lease_expires_at: |now| task_lease_expires_at(now, 60),
+            lease_ttl: LeaseTtl::from_secs(std::num::NonZeroU32::new(120).unwrap()),
             retry_delay_secs: default_task_retry_delay_secs,
-            clock: std::sync::Arc::new(aster_forge_utils::time::ManualClock::new(
-                chrono::DateTime::UNIX_EPOCH,
-            )),
         },
     )
     .await

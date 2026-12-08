@@ -209,7 +209,7 @@ async fn store_reading(db: &DatabaseConnection, now: DateTime<Utc>) -> RuntimeLe
         .run()
         .await
         .expect("preflight")
-        .with_clock(std::sync::Arc::new(ManualClock::new(now)));
+        .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(ManualClock::new(now))));
     RuntimeLeaseDbStore::connect(&ready).expect("store")
 }
 
