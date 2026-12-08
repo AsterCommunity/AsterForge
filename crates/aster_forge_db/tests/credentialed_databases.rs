@@ -104,11 +104,18 @@ async fn postgres_connects_with_raw_reserved_password() {
 #[tokio::test]
 async fn mysql_connects_with_raw_reserved_password() {
     let container = MysqlTestContainer::start(test_suite()).await;
+    // The database is the container's registered lifecycle. The user and its grant stay here:
+    // aster_forge_test's cleanup of an earlier run drops every registered name as a database, so
+    // registering a user needs typed resources first (#391). The user's name is random, and the
+    // statement below removes a stale one.
+    let test_database = container
+        .create_database(&format!("forge_{}", uuid::Uuid::new_v4().simple()))
+        .await;
+    let database_name = test_database.name().to_owned();
     let admin = Database::connect(container.root_url())
         .await
         .expect("MySQL admin connection should open");
     let username = format!("forge_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]);
-    let database_name = format!("forge_{}", uuid::Uuid::new_v4().simple());
     admin
         .execute_sql(&format!("DROP USER IF EXISTS '{username}'@'%'"))
         .await
@@ -119,10 +126,6 @@ async fn mysql_connects_with_raw_reserved_password() {
         ))
         .await
         .expect("MySQL test user should be created");
-    admin
-        .execute_sql(&format!("CREATE DATABASE {database_name}"))
-        .await
-        .expect("MySQL test database should be created");
     admin
         .execute_sql(&format!(
             "GRANT ALL PRIVILEGES ON {database_name}.* TO '{username}'@'%'"
@@ -159,10 +162,7 @@ async fn mysql_connects_with_raw_reserved_password() {
     assert!(!message.contains(wrong_password));
     assert!(!message.contains("wrong%23mysql-secret"));
 
-    admin
-        .execute_sql(&format!("DROP DATABASE {database_name}"))
-        .await
-        .expect("MySQL test database should be removed");
+    test_database.cleanup().await;
     admin
         .execute_sql(&format!("DROP USER '{username}'@'%'"))
         .await

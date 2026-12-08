@@ -336,15 +336,10 @@ mod containers {
     #[tokio::test]
     async fn mysql_records_every_call() {
         let container = MysqlTestContainer::start(&suite()).await;
-        let name = format!("execute_sql_{}", uuid::Uuid::new_v4().simple());
-        container.remember_resource(&name);
-        let root = sea_orm::Database::connect(container.root_url())
-            .await
-            .expect("mysql root");
-        root.execute_sql(&format!("CREATE DATABASE `{name}`"))
-            .await
-            .expect("database");
-        let url = container.database_url(&name);
+        let database = container
+            .create_database(&format!("execute_sql_{}", uuid::Uuid::new_v4().simple()))
+            .await;
+        let url = database.url().to_owned();
         super::records_every_call(&url, DbMetricBackend::MySql).await;
         // `LOCK TABLES` is outside the prepared-statement protocol (error 1295).
         super::the_unprepared_path_runs_what_the_prepared_protocol_refuses(
@@ -354,10 +349,6 @@ mod containers {
             DbQueryKind::Other,
         )
         .await;
-        root.execute_sql(&format!("DROP DATABASE `{name}`"))
-            .await
-            .expect("drop");
-        root.close().await.expect("close");
-        container.forget_resource(&name);
+        database.cleanup().await;
     }
 }

@@ -15,7 +15,9 @@ use aster_forge_db::{
     TableSpec, Verified,
 };
 use aster_forge_test::{
-    mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
+    mysql::{MysqlTestContainer, MysqlTestDatabase},
+    postgres::PostgresTestContainer,
+    suite::TestContainerSuite,
 };
 use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm::DatabaseConnection;
@@ -299,8 +301,9 @@ async fn assert_the_check_reads_the_current_database_mysql(
     execute(
         &root,
         &format!(
-            "CREATE TABLE `{other}`.forge_store_tokens (id BIGINT PRIMARY KEY, \
-             purpose VARCHAR(64) NOT NULL, holder VARCHAR(64))"
+            "CREATE TABLE `{}`.forge_store_tokens (id BIGINT PRIMARY KEY, \
+             purpose VARCHAR(64) NOT NULL, holder VARCHAR(64))",
+            other.name()
         ),
     )
     .await;
@@ -329,33 +332,14 @@ async fn assert_the_check_reads_the_current_database_mysql(
     verify(db, Tokens::tables())
         .await
         .expect("the current database's table is complete");
-    drop_mysql_database(container, &other).await;
+    other.cleanup().await;
 }
 
-/// `MySQL` databases are process-scoped resources with unique names.
-async fn create_mysql_database(container: &MysqlTestContainer) -> String {
-    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let name = format!(
-        "forge_store_{}_{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    );
-    container.remember_resource(&name);
-    let root = sea_orm::Database::connect(container.root_url())
+/// A database of its own on the shared container, registered until its `cleanup`.
+async fn create_mysql_database(container: &MysqlTestContainer) -> MysqlTestDatabase {
+    container
+        .create_database(&format!("forge_store_{}", uuid::Uuid::new_v4().simple()))
         .await
-        .expect("mysql root");
-    execute(&root, &format!("CREATE DATABASE `{name}`")).await;
-    root.close().await.expect("close root");
-    name
-}
-
-async fn drop_mysql_database(container: &MysqlTestContainer, name: &str) {
-    let root = sea_orm::Database::connect(container.root_url())
-        .await
-        .expect("mysql root");
-    execute(&root, &format!("DROP DATABASE IF EXISTS `{name}`")).await;
-    root.close().await.expect("close root");
-    container.forget_resource(name);
 }
 
 #[tokio::test]
@@ -376,13 +360,13 @@ async fn postgres_forge_store_schema_check() {
 #[tokio::test]
 async fn mysql_forge_store_schema_check() {
     let container = MysqlTestContainer::start(test_suite()).await;
-    let name = create_mysql_database(&container).await;
-    let db = pool(&container.database_url(&name)).await;
+    let database = create_mysql_database(&container).await;
+    let db = pool(database.url()).await;
 
     assert_gaps_then_a_complete_schema(&db).await;
     assert_a_same_named_view_is_not_the_table(&db).await;
     assert_the_check_reads_the_current_database_mysql(&container, &db).await;
 
     db.close().await.expect("close");
-    drop_mysql_database(&container, &name).await;
+    database.cleanup().await;
 }
