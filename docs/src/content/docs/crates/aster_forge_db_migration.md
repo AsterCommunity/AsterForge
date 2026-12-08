@@ -121,7 +121,7 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
   - **产品也用同一个检查**（#403）：`assert_schema_equals_entities(&migrated, &expected, forge, tables)` 的 `forge` 是一组 Forge 领域集合。产品传入它交给 `run_product_migrations` 的同一组集合，`tables` 只放产品自己的 `EntityTable`。Forge 的 entity 仍然私有：检查先在 `expected` 上用 `run_product_migrations` 跑这些集合，再逐表比较迁移库里的 Forge 表，所以产品迁移改动了 Forge 表也会报错。领域 crate 检查自己的表时传 `ForgeMigrations::new()`，用 entity 声明自己的表。同一张表不能既由 `EntityTable` 又由集合声明。SQLite 的 `expected` 用单连接的池打开。
   - 检查自己有回归套件：`tests/schema_cases.rs` 和 `tests/fixtures/schema_cases/`（`cases.toml` 列出每个用例及其来源，`<后端>/<id>/` 下有 `expected.sql`、必须抓取相等的 `equal-<n>.sql`、必须抓取不同的 `wrong-<n>.sql`）。SQLite 部分始终运行，PostgreSQL、MySQL 部分在 RFC 0002 的 `containers` 测试集中运行。检查的任何漏洞都先作为一个失败的用例加入，修复让它变绿。
   - 同一测试经公开 store 每表写一行（微秒时间戳、最大长度、只差大小写的 id），读回逐字段比较。
-  - **发布快照**：拥有 Forge 表的 crate 提交 `schema/<后端>/<表>.sql`（三个后端各一份），由 `test_support::assert_schema_snapshot(&current, &released, 该 crate 的全部集合, schema 目录)` 检查。快照先列出集合里的条目（按顺序），再记录这些条目跑完后表的 `SchemaCapture`。发版 PR 的工作流（`scripts/ci/stamp-schema-snapshots.py`）把本次发布的 crate 的条目都标上 `(released)`，并记下“已发布 schema”。此后：已发布条目改了它建出的 schema 就失败（旁边再加新条目也一样）；已发布条目不能改名、删除、调换顺序；条目全部发布后，schema 变更只能靠新条目（`AddForgeColumns`、`CreateForgeTable`）。首次发布前没有任何标记，条目可以照常修改：用 `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` 重新生成，它永远不会改写已发布的 schema。快照文件不要手改，也不要手动加标记。
+  - **发布快照**：拥有 Forge 表的 crate 提交 `schema/<后端>/<表>.sql`（三个后端各一份），由 `test_support::assert_schema_snapshot(&current, &released, 依赖的其他 crate 的集合（通常为空）, 该 crate 的全部集合, schema 目录)` 检查。快照先列出集合里的条目（按顺序），再记录这些条目跑完后表的 `SchemaCapture`。发版 PR 的工作流（`scripts/ci/stamp-schema-snapshots.py`）把本次发布的 crate 的条目都标上 `(released)`，并记下“已发布 schema”。此后：已发布条目改了它建出的 schema 就失败（旁边再加新条目也一样）；已发布条目不能改名、删除、调换顺序；条目全部发布后，schema 变更只能靠新条目（`AddForgeColumns`、`CreateForgeTable`）。首次发布前没有任何标记，条目可以照常修改：用 `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1` 重新生成，它永远不会改写已发布的 schema。快照文件不要手改，也不要手动加标记。
   - 每张表都有一个不需要数据库的单元测试：entity 的表名、列集合与名称常量完全一致（在领域 crate 的 `migrations` 模块）。
 - **依赖方向只能是 migration → db**：只用表功能的程序（只发邮件的 worker、只查审计日志的读服务）只依赖 store：领域 crate 的 `store` feature（例如只查审计日志的读服务依赖 `aster_forge_audit` 的 `store`）；migration 由拥有 schema 的组件（服务启动、迁移 CLI）运行。`scripts/ci/check-db-runtime-isolation.py` 检查 `aster_forge_db` 本身和每个只开 `store` 的领域 crate 都能构建，且依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`（领域 crate 的树里也没有 TLS 后端）。
 
@@ -237,7 +237,7 @@ let product = inspect_product_history::<Migrator, _>(db, &lock_options())
 
 ### 当前列表
 
-每个领域的条目在集合里按添加顺序执行，领域之间按领域名排序（与 extend 顺序无关）。发布后，名称是持久契约：某张表之后的 schema 变更作为新条目追加到该表的组里，条目永不改名、删除或重排。序号在领域内从 `000001` 起算（领域前缀已经把不同领域的名字分开）。发布记录之前给已有表加的列（邮件 outbox）并入该表的建表条目。
+每个领域的条目在集合里按添加顺序执行，领域之间按领域名排序（与 extend 顺序无关）；集合用 `.requires(domain)` 声明的领域先于它运行，没有 extend 被依赖的领域或循环依赖时，在访问数据库之前报错。声明之后，条目可以用 `ForgeForeignKey`（一律 `ON DELETE RESTRICT`，写在建表语句里）引用那个领域的表，测试里用 `EntityTable::foreign_key` 声明。已有部署升级时只运行历史里缺少的条目。发布后，名称是持久契约：某张表之后的 schema 变更作为新条目追加到该表的组里，条目永不改名、删除或重排。序号在领域内从 `000001` 起算（领域前缀已经把不同领域的名字分开）。发布记录之前给已有表加的列（邮件 outbox）并入该表的建表条目。
 
 | 名称 | Feature | 创建 |
 | --- | --- | --- |
