@@ -10,7 +10,7 @@ use super::{
 use crate::{LeaseTtl, TaskRecord};
 
 /// The processing lease every test claim asks for.
-const TEST_TTL: LeaseTtl = LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap());
+const TEST_TTL: LeaseTtl = LeaseTtl::secs::<60>();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TestLane {

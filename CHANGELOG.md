@@ -49,6 +49,14 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Compile-time checked lease constant in `aster_forge_tasks` (#435)** — `LeaseTtl::secs::<N>()`
+  is a `const fn` for a constant lease: `const LEASE: LeaseTtl = LeaseTtl::secs::<300>();`, and
+  `LeaseTtl::secs::<0>()` does not compile (a `const` assertion). A product no longer writes
+  `NonZeroU32::new(300).unwrap()`, which products that deny `clippy::unwrap_used` and
+  `clippy::expect_used` cannot, nor a `match` with a fallback that would turn a mistyped 0 into a
+  one-second lease. `LeaseTtl::from_secs(NonZeroU32)` stays for a lease known only at run time
+  (a deserialized setting). Forge's own examples, tests and docs use `secs::<N>()`.
+
 - **Declared `config.toml` migrations in `aster_forge_config` (#415, #419)** — feature
   `config-migrations`, module `config_migrations`. A product declares, in order and as
   `'static` data (a `const` list), the keys it renamed (`ConfigMigration::Rename`, refused when

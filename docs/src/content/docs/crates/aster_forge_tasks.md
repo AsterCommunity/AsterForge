@@ -245,8 +245,10 @@ trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的�
 | `initial_task_steps_from_specs`、`set_task_step_*`、`mark_active_step_failed`（最后一个参数 `at: DateTime<Utc>`） | 纯函数 | 调用方用自己锁之后的那次读数 |
 
 `TaskClaimRequest::at`、`task_lease_expires_at`、`task_lease_renewal_timeout` 和 `ClaimedTaskExecutionStore::failed_steps_json`
-已删除，没有替代的别名：store 不再需要在等锁之后“刷新”Forge 给的时间，因为 Forge 根本不给。`LeaseTtl::from_secs(NonZeroU32)`
-是 `const fn`，产品写成常量（`const LEASE: LeaseTtl = LeaseTtl::from_secs(NonZeroU32::new(300).unwrap());`）。
+已删除，没有替代的别名：store 不再需要在等锁之后“刷新”Forge 给的时间，因为 Forge 根本不给。常量 lease
+用 `LeaseTtl::secs::<N>()`（`const fn`，`secs::<0>()` 在编译期失败，#435），例如
+`const LEASE: LeaseTtl = LeaseTtl::secs::<300>();`；只在运行时才知道的值（反序列化得到的 `NonZeroU32` 配置）用
+`LeaseTtl::from_secs(NonZeroU32)`。没有接收 `u32` 并返回 `Option` 的构造函数。
 
 `ScheduledTaskStore` 的实现自己读时钟：`ScheduledTaskDbStore` 用 `ForgeReady` 带来的 `Clock`（见下文“Scheduled task 表”），请求里不带 `now`。
 

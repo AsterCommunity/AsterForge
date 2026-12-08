@@ -302,19 +302,34 @@ pub const fn task_worker_shutdown_requested(lease: TaskLease) -> TaskCoreError {
 ///
 /// It is a duration, never a time: Forge hands it to the product's claim and heartbeat stores,
 /// which read their own `aster_forge_db::clock::Clock` after their locks and date the lease from
-/// that reading (#404). Whole seconds, at least one, so no lease is born expired:
+/// that reading (#404). Whole seconds, at least one, so no lease is born expired. A constant
+/// lease is [`Self::secs`], checked at compile time:
 ///
 /// ```
-/// use std::num::NonZeroU32;
 /// use aster_forge_tasks::LeaseTtl;
-/// const LEASE: LeaseTtl = LeaseTtl::from_secs(NonZeroU32::new(300).unwrap());
+/// const LEASE: LeaseTtl = LeaseTtl::secs::<300>();
 /// assert_eq!(LEASE.as_duration().as_secs(), 300);
 /// ```
+///
+/// A lease known only at run time (a setting) is [`Self::from_secs`] with a `NonZeroU32`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LeaseTtl(NonZeroU32);
 
 impl LeaseTtl {
-    /// A lease of `secs` whole seconds.
+    /// A lease of `N` whole seconds, for a constant: a zero lease does not compile (#435).
+    ///
+    /// ```compile_fail,E0080
+    /// const NONE: aster_forge_tasks::LeaseTtl = aster_forge_tasks::LeaseTtl::secs::<0>();
+    /// ```
+    #[must_use]
+    pub const fn secs<const N: u32>() -> Self {
+        const { assert!(N > 0, "a task lease lasts at least one second") };
+        // `N - 1` cannot underflow: the assertion above refuses `N == 0` at compile time.
+        Self(NonZeroU32::MIN.saturating_add(N - 1))
+    }
+
+    /// A lease of `secs` whole seconds, for a value known only at run time (a deserialized
+    /// `NonZeroU32` setting); a constant lease is [`Self::secs`].
     #[must_use]
     pub const fn from_secs(secs: NonZeroU32) -> Self {
         Self(secs)
@@ -430,7 +445,7 @@ mod tests {
     #[test]
     fn lease_timing_matches_yggdrasil_and_drive_policy() {
         let now = chrono::DateTime::<Utc>::from_timestamp(1_800_000_000, 0).expect("a valid time");
-        let minute = LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap());
+        let minute = LeaseTtl::secs::<60>();
 
         assert_eq!(minute.expires_at(now), now + chrono::Duration::seconds(60));
         assert_eq!(
@@ -441,10 +456,26 @@ mod tests {
             minute.renewal_timeout(Duration::from_secs(10)),
             Duration::from_secs(50)
         );
-        let second = LeaseTtl::from_secs(std::num::NonZeroU32::MIN);
+        let second = LeaseTtl::secs::<1>();
         assert_eq!(
             second.renewal_timeout(Duration::from_secs(10)),
             Duration::from_secs(1)
+        );
+    }
+
+    /// The compile-time constructor builds the same lease as the run-time one, at both ends of
+    /// the range (#435).
+    #[test]
+    fn a_constant_lease_equals_the_run_time_one() {
+        const MINUTE: LeaseTtl = LeaseTtl::secs::<60>();
+        assert_eq!(MINUTE.as_duration(), Duration::from_secs(60));
+        assert_eq!(
+            LeaseTtl::secs::<1>(),
+            LeaseTtl::from_secs(std::num::NonZeroU32::MIN)
+        );
+        assert_eq!(
+            LeaseTtl::secs::<{ u32::MAX }>(),
+            LeaseTtl::from_secs(std::num::NonZeroU32::MAX)
         );
     }
 
@@ -643,7 +674,7 @@ mod tests {
             context.lease_guard().clone(),
             stop.clone(),
             Duration::from_millis(10),
-            LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap()),
+            LeaseTtl::secs::<60>(),
         );
         entered.notified().await;
         let error = tokio::time::timeout(Duration::from_secs(1), context.stop_requested())
