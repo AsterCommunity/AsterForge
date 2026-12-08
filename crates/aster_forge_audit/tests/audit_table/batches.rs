@@ -86,6 +86,55 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
     database.cleanup().await;
 }
 
+/// The statements of a one-chunk batch (its transaction's `BEGIN` and `COMMIT` are not in the
+/// log): the insert alone when it wrote every entry, otherwise the locking read of every key's
+/// digest after it. `MySQL` does not tell how many rows the insert wrote, so it always reads. On
+/// `PostgreSQL` the last statement is the `SELECT 1` of `aster_forge_db::transaction::commit`.
+pub(super) async fn a_batch_runs_the_fewest_statements(backend: Backend) {
+    use aster_forge_db::DbQueryKind::{Insert, Select};
+    use aster_forge_db::statement_log::LoggedStatement::Succeeded;
+
+    let (database, db) = backend.open().await;
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        aster_forge_utils::time::SystemClock,
+    ));
+    migrate_audit(&db, clock.clone()).await.expect("migrate");
+    let log = std::sync::Arc::new(aster_forge_db::statement_log::StatementLog::default());
+    let handles = recorded_connection(&database, log.clone()).await;
+    let ready = SchemaPreflight::new(handles.writer(), clock)
+        .require::<AuditLogStore>()
+        .run()
+        .await
+        .expect("preflight");
+    let store = AuditLogStore::connect(&ready).expect("store");
+    let new = |name: &str| AuditLogCreate {
+        idempotency_key: key(name),
+        ..request("export")
+    };
+    let (insert, read) = (Succeeded(Insert), Succeeded(Select));
+    let (all_new, verified) = match db.get_database_backend() {
+        DatabaseBackend::MySql => (vec![insert, read], vec![insert, read]),
+        DatabaseBackend::Postgres => (vec![insert, read], vec![insert, read, read]),
+        _ => (vec![insert], vec![insert, read]),
+    };
+    for (case, requests, expected) in [
+        ("one new entry", vec![new("a")], &all_new),
+        ("new entries", vec![new("b"), new("c")], &all_new),
+        ("a key repeated", vec![new("d"), new("d")], &all_new),
+        ("one stored entry", vec![new("a"), new("e")], &verified),
+        ("only stored entries", vec![new("a"), new("b")], &verified),
+    ] {
+        let records = accepted(requests.into_iter().map(|request| (request, at(0, 0)))).await;
+        log.clear();
+        store.create_many(records).await.expect(case);
+        assert_eq!(&log.take(), expected, "{case}");
+    }
+    assert_eq!(stored_entries(&store).await.len(), 5);
+    handles.close().await.expect("close");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A batch that conflicts, with a stored row or inside itself, writes nothing of the batch on
 /// the store's connection: its chunk's transaction rolls back. In a product transaction (here a
 /// lent `TransactionRef`) a conflict with a stored row may leave rows of the batch behind, so the

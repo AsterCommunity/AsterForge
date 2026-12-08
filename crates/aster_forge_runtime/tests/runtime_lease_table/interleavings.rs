@@ -105,6 +105,39 @@ async fn expired_lease(store: &Leases, holder: &str) {
     );
 }
 
+// --- First acquisition --------------------------------------------------------------------------
+
+/// Two claimants of a lease nobody has held: the second acquires between the first's read (no
+/// row) and its insert (`runtime_lease_acquire.before_insert`). The first's insert fails on the
+/// taken key, and it stands by with the second as holder.
+pub(super) async fn first_acquisitions_racing_have_one_winner(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = migrated(&db).await;
+    let now = start();
+    let scenario = Scenario::new();
+    let before_insert = scenario
+        .arm("runtime_lease_acquire.before_insert")
+        .expect("arm");
+    let claimant = store.clone();
+    let first = scenario.spawn("first", async move {
+        acquire(&claimant, "node-a", now, TTL_SECS).await
+    });
+    let paused = before_insert.reached().await.expect("no row was read");
+    // Not a scenario task, so the armed point does not stop it.
+    assert_eq!(
+        acquire(&store, "node-b", now, TTL_SECS).await,
+        RuntimeLeaseAcquire::Acquired { generation: 1 }
+    );
+    paused.release();
+    assert_eq!(
+        first.join().await.expect("claimant task"),
+        standby("node-b", 1, claimed_until(now))
+    );
+    assert_eq!(held(&db).await, holding("node-b", 1, claimed_until(now)));
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 // --- Takeover and reacquisition -----------------------------------------------------------------
 
 /// Three claimants read the same expired row (generation 1) before any of them writes, and are

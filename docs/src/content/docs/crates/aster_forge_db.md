@@ -927,7 +927,7 @@ store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在
 
 - `ForgeReady` 只有一个构造函数 `schema::verify(&db, tables, clock)`：它在 `db` 上查询 catalog，检查每张表的每一列，
   一次报出全部缺口，没有缺口才返回 `ForgeReady`（持有被校验的那个连接池和已校验的表），所以证明永远属于被检查的
-  那个池。同一张表的多个规格先合并，每张表只读一次 catalog，证明来自同一次观察。跑迁移的产品从
+  那个池。同一张表的多个规格先合并，所有表用一条 catalog 查询读完（#449），证明来自同一次观察。跑迁移的产品从
   `aster_forge_db_migration::run_product_migrations` 拿到它（迁移提交并释放锁之后在 `db` 上只读校验，不受迁移锁保护）；不跑迁移的纯运行时
   消费方用 schema preflight。
 - `S::connect(&ready)` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
@@ -1034,6 +1034,10 @@ let others = OtherDbStore::connect(&ready)?;
     `assert_contends`（必须是可重试的 `LockTimeout`，成功也算失败）。SQLite 在 `BEGIN IMMEDIATE` 处竞争，用
     这一对断言。事务级的 `SET LOCAL` 留在测试里。
   - `tests/lock_wait.rs`（测试集 `lock-wait`）在 PostgreSQL/MySQL 上验证探针，SQLite 部分在模块单元测试里。
+- 断言一次 store 调用执行了哪些语句时用 `statement_log::StatementLog`（`test-support`，#449）：把它作为 handles 的
+  metrics recorder，准备完成后 `clear()`，调用之后用 `take()` 按顺序取出每条语句的类型和成败。它数的是语句，不是网络
+  往返：`BEGIN`/`COMMIT`/`ROLLBACK`、没传 recorder 的 unprepared SQL、连接池取连接时的 ping、连接初始化语句，以及每个
+  连接首次执行某语句时的 prepare 往返都不在其中。
 - 领域 store 的 D1 交错测试用 `clock::LockAwareClock`（`test-support`）：锁被另一个事务持有时读到 `while_held`、释放后读到
   `after`，并统计释放前的读取次数；store 应在锁之后读，所以释放前读取为 0、记录的是 `after`。
 
