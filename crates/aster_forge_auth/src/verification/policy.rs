@@ -2,49 +2,26 @@
 
 use chrono::{DateTime, Utc};
 
-use super::error::{Result, VerificationField, VerificationFieldProblem, invalid};
+use crate::setting::{CodeAttempts, CodeDigits, TokenTtl};
 
-/// Longest token lifetime: 30 days.
-pub const MAX_LIFETIME_SECS: u32 = 30 * 24 * 60 * 60;
-
-/// Fewest digits of a code.
-pub const MIN_CODE_DIGITS: u8 = 6;
-/// Most digits of a code.
-pub const MAX_CODE_DIGITS: u8 = 10;
-/// Most attempts a code allows.
-pub const MAX_CODE_ATTEMPTS: u8 = 20;
-
-/// How long a token is valid after the store issues it, in whole seconds (1 to
-/// [`MAX_LIFETIME_SECS`]), and optionally the latest expiry the caller allows
-/// ([`Self::not_after`]). The store reads its clock after its lock and stores microseconds: a
-/// token issued at `now` expires at `min(now + secs, not_after)` (`not_after` truncated to
-/// microseconds), so it is live through the microsecond before that.
+/// How long a token is valid after the store issues it ([`TokenTtl`]), and optionally the
+/// latest expiry the caller allows ([`Self::not_after`]). The store reads its clock after its
+/// lock and stores microseconds: a token issued at `now` expires at `min(now + ttl, not_after)`
+/// (`not_after` truncated to microseconds), so it is live through the microsecond before that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lifetime {
-    secs: u32,
+    ttl: TokenTtl,
     not_after: Option<DateTime<Utc>>,
 }
 
 impl Lifetime {
-    /// A lifetime of `secs` seconds.
-    ///
-    /// # Errors
-    ///
-    /// [`super::VerificationStoreError::InvalidEntry`] outside 1 to [`MAX_LIFETIME_SECS`].
-    pub const fn from_secs(secs: u32) -> Result<Self> {
-        if secs == 0 || secs > MAX_LIFETIME_SECS {
-            return Err(invalid(
-                VerificationField::Lifetime,
-                VerificationFieldProblem::OutOfRange {
-                    min: 1,
-                    max: MAX_LIFETIME_SECS as u64,
-                },
-            ));
-        }
-        Ok(Self {
-            secs,
+    /// A lifetime of `ttl`.
+    #[must_use]
+    pub const fn new(ttl: TokenTtl) -> Self {
+        Self {
+            ttl,
             not_after: None,
-        })
+        }
     }
 
     /// The same lifetime, never expiring after `cap` (a flow's own expiry, say). The store
@@ -58,10 +35,10 @@ impl Lifetime {
         }
     }
 
-    /// The lifetime in seconds.
+    /// The time to live.
     #[must_use]
-    pub const fn as_secs(self) -> u32 {
-        self.secs
+    pub const fn ttl(self) -> TokenTtl {
+        self.ttl
     }
 
     /// The latest expiry, if capped.
@@ -71,56 +48,34 @@ impl Lifetime {
     }
 }
 
-/// The shape of an issued code: [`MIN_CODE_DIGITS`] to [`MAX_CODE_DIGITS`] decimal digits,
-/// 1 to [`MAX_CODE_ATTEMPTS`] attempts, and its [`Lifetime`].
+/// The shape of an issued code: its [`CodeDigits`], its [`CodeAttempts`] and its [`Lifetime`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodePolicy {
-    digits: u8,
-    max_attempts: u8,
+    digits: CodeDigits,
+    max_attempts: CodeAttempts,
     ttl: Lifetime,
 }
 
 impl CodePolicy {
     /// A policy of `digits` digits and `max_attempts` attempts, valid for `ttl`.
-    ///
-    /// # Errors
-    ///
-    /// [`super::VerificationStoreError::InvalidEntry`] for digits or attempts out of range.
-    pub const fn new(digits: u8, max_attempts: u8, ttl: Lifetime) -> Result<Self> {
-        if digits < MIN_CODE_DIGITS || digits > MAX_CODE_DIGITS {
-            return Err(invalid(
-                VerificationField::CodeDigits,
-                VerificationFieldProblem::OutOfRange {
-                    min: MIN_CODE_DIGITS as u64,
-                    max: MAX_CODE_DIGITS as u64,
-                },
-            ));
-        }
-        if max_attempts == 0 || max_attempts > MAX_CODE_ATTEMPTS {
-            return Err(invalid(
-                VerificationField::CodeAttempts,
-                VerificationFieldProblem::OutOfRange {
-                    min: 1,
-                    max: MAX_CODE_ATTEMPTS as u64,
-                },
-            ));
-        }
-        Ok(Self {
+    #[must_use]
+    pub const fn new(digits: CodeDigits, max_attempts: CodeAttempts, ttl: Lifetime) -> Self {
+        Self {
             digits,
             max_attempts,
             ttl,
-        })
+        }
     }
 
     /// The number of digits.
     #[must_use]
-    pub const fn digits(self) -> u8 {
+    pub const fn digits(self) -> CodeDigits {
         self.digits
     }
 
     /// The number of attempts.
     #[must_use]
-    pub const fn max_attempts(self) -> u8 {
+    pub const fn max_attempts(self) -> CodeAttempts {
         self.max_attempts
     }
 

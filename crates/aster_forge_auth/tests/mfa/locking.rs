@@ -161,8 +161,9 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
-    let codes =
-        in_txn!(&db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 2)).expect("codes");
+    let codes = in_txn!(&db, ALICE, |auth| store
+        .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<2>()))
+    .expect("codes");
     assert_eq!(codes.codes().len(), 2);
     assert_eq!(
         store.status(ALICE).await.expect("status"),

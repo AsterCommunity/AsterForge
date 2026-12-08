@@ -1,5 +1,5 @@
-//! Unit tests of the cooldown types: subject encoding, the derived key's pinned digests, period
-//! bounds and serde, and the fixed error texts. The store is tested through the public API in
+//! Unit tests of the cooldown types: subject encoding, the derived key's pinned digests, periods
+//! as configuration, and the fixed error texts. The store is tested through the public API in
 //! `tests/cooldown.rs`.
 
 use aster_forge_crypto::MasterKey;
@@ -9,7 +9,7 @@ use sea_orm::{ConnectOptions, Database};
 
 use super::{
     COOLDOWN_KEY_LABEL, CooldownField, CooldownKey, CooldownPeriod, CooldownStoreError,
-    CooldownSubject, MAX_COOLDOWN_SECS,
+    CooldownSubject,
 };
 use crate::verification::{VerificationFieldProblem, VerificationSubject};
 use crate::{AccountId, with_auth_transaction};
@@ -110,31 +110,6 @@ async fn the_derived_digests_are_pinned() {
     assert_eq!(format!("{key:?}"), "CooldownKey(..)");
 }
 
-#[test]
-fn periods_are_1_to_a_day() {
-    for secs in [1, 60, MAX_COOLDOWN_SECS - 1, MAX_COOLDOWN_SECS] {
-        assert_eq!(
-            CooldownPeriod::from_secs(secs).expect("period").as_secs(),
-            secs
-        );
-    }
-    for secs in [0, MAX_COOLDOWN_SECS + 1, u32::MAX] {
-        match CooldownPeriod::from_secs(secs) {
-            Err(CooldownStoreError::InvalidEntry { field, problem }) => {
-                assert_eq!(field, CooldownField::Period);
-                assert_eq!(
-                    problem,
-                    VerificationFieldProblem::OutOfRange {
-                        min: 1,
-                        max: u64::from(MAX_COOLDOWN_SECS)
-                    }
-                );
-            }
-            other => panic!("{secs}: expected InvalidEntry, got {other:?}"),
-        }
-    }
-}
-
 /// Configuration loading refuses a bad period with the period's message, and a period
 /// round-trips as a plain number of seconds.
 #[test]
@@ -143,7 +118,7 @@ fn periods_load_as_seconds_and_refuse_bad_values() {
     assert_eq!(period.as_secs(), 60);
     assert_eq!(serde_json::to_string(&period).expect("serialize"), "60");
     let most: CooldownPeriod = serde_json::from_str("86400").expect("a day");
-    assert_eq!(most.as_secs(), MAX_COOLDOWN_SECS);
+    assert_eq!(most.as_secs(), 86_400);
     for refused in ["0", "86401", "-1", "1.5", "\"60\"", "null"] {
         assert!(
             serde_json::from_str::<CooldownPeriod>(refused).is_err(),
@@ -154,7 +129,7 @@ fn periods_load_as_seconds_and_refuse_bad_values() {
     assert!(
         error
             .to_string()
-            .contains("cooldown period must be between 1 and 86400"),
+            .contains("cooldown period (seconds) must be between 1 and 86400"),
         "{error}"
     );
 }

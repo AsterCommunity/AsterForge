@@ -2,7 +2,8 @@
 
 use crate::{
     AccountPublicId, AuthError, AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier,
-    RefreshCoordinator, RefreshJti, Restriction, SessionId, SessionVersion,
+    RefreshCoordinator, RefreshJti, Restriction, ReuseWindow, SessionId, SessionVersion,
+    TokenLifetimes,
 };
 use async_trait::async_trait;
 use std::{fmt, sync::Arc};
@@ -39,8 +40,8 @@ pub enum RefreshPolicy {
     /// stale, within this inclusive window. The product explicitly accepts spoofable fingerprint
     /// risk; missing/mismatched evidence still triggers reuse handling.
     SameClientWithin {
-        /// Maximum age of the previous rotation, in seconds.
-        seconds: u64,
+        /// Maximum age of the previous rotation.
+        window: ReuseWindow,
     },
 }
 
@@ -204,11 +205,10 @@ fn classify(
     if session.current_refresh_jti == request.current_refresh_jti {
         return RefreshDecision::Rotate;
     }
-    if let RefreshPolicy::SameClientWithin { seconds } = request.policy {
+    if let RefreshPolicy::SameClientWithin { window } = request.policy {
         let recent = now
             .checked_sub(session.last_seen_at)
-            .and_then(|age| u64::try_from(age).ok())
-            .is_some_and(|age| age <= seconds);
+            .is_some_and(|age| (0..=i64::from(window.as_secs())).contains(&age));
         let same_client = session
             .client
             .user_agent
@@ -312,7 +312,7 @@ pub enum RefreshOutcome {
 }
 
 /// Refresh workflow combining strict JWT checks, a shared instance coordinator, and product CAS.
-/// The coordinator can be reused while products rebuild signers for dynamic lifetime configuration.
+/// Lifetimes come with each refresh call, so one service serves live lifetime configuration.
 pub struct RefreshTokenService<S: ?Sized> {
     signer: JwtSigner,
     verifier: JwtVerifier,
@@ -345,7 +345,9 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
             coordinator,
         }
     }
-    /// Rotates or rejects a refresh credential. Dropping the future releases coordination resources.
+    /// Rotates or rejects a refresh credential; a rotated pair lives `lifetimes`, which the
+    /// product reads from its live configuration for this request. Dropping the future releases
+    /// coordination resources.
     ///
     /// # Errors
     /// Returns classified mechanism failures or the original store error; a failed commit never
@@ -354,8 +356,9 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
         &self,
         token: &str,
         client: ClientContext,
+        lifetimes: TokenLifetimes,
     ) -> std::result::Result<RefreshOutcome, RefreshError<S::Error>> {
-        self.refresh_with_cancellation(token, client, &CancellationToken::new())
+        self.refresh_with_cancellation(token, client, lifetimes, &CancellationToken::new())
             .await
     }
     /// Refreshes with cancellation while queued or before entering persistence. Once a store
@@ -369,6 +372,7 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
         &self,
         token: &str,
         client: ClientContext,
+        lifetimes: TokenLifetimes,
         cancel: &CancellationToken,
     ) -> std::result::Result<RefreshOutcome, RefreshError<S::Error>> {
         let claims = self
@@ -384,6 +388,7 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
             claims.sid.clone(),
             claims.session_version,
             claims.restriction,
+            lifetimes,
         )?;
         if candidate.refresh_jti == current {
             return Err(AuthError::InvalidPolicy.into());
@@ -398,7 +403,7 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
             restriction: claims.restriction,
             current_refresh_jti: current,
             current_refresh_valid_until: i128::from(claims.exp)
-                + i128::from(self.verifier.leeway_secs()),
+                + i128::from(self.verifier.leeway().as_secs()),
             next_refresh_jti: candidate.refresh_jti.clone(),
             next_refresh_expires_at: candidate.refresh_expires_at,
             client,

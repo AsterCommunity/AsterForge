@@ -3,7 +3,7 @@
 use super::*;
 
 /// `retry_after_seconds` never exceeds the policy's maximum delay (and so never
-/// `MAX_LOGIN_BACKOFF_SECONDS`), even when an instance whose clock runs ahead wrote the deadline.
+/// `BackoffSecondsBounds::MAX`), even when an instance whose clock runs ahead wrote the deadline.
 pub async fn retry_after_is_clamped_to_the_maximum_delay(
     cache: Arc<dyn CacheBackend>,
     namespace: &str,
@@ -25,7 +25,7 @@ pub async fn retry_after_is_clamped_to_the_maximum_delay(
     else {
         unreachable!()
     };
-    assert!((1..=MAX_LOGIN_BACKOFF_SECONDS).contains(&retry_after_seconds));
+    assert!((1..=u64::from(BackoffSecondsBounds::MAX)).contains(&retry_after_seconds));
 }
 
 /// Two instances sharing a cache share buckets (as two servers on one Redis do), including the
@@ -59,7 +59,13 @@ pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &str) {
     let window = 10;
     let epoch_start = (START / window + 1) * window;
     let clock = clock_at(epoch_start);
-    let policy = LoginBackoffPolicy::new(1, 10, 1, 4).unwrap();
+    let policy = LoginBackoffPolicy::new(
+        aster_forge_auth::BackoffThreshold::new::<1>(),
+        aster_forge_auth::BackoffSeconds::secs::<10>(),
+        aster_forge_auth::BackoffSeconds::secs::<1>(),
+        aster_forge_auth::BackoffSeconds::secs::<4>(),
+    )
+    .unwrap();
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
         namespace,
@@ -316,7 +322,13 @@ pub async fn source_failing_at_the_cap_stays_at_the_cap(
     let window = 10;
     let epoch_start = (START / window + 1) * window;
     let clock = clock_at(epoch_start);
-    let policy = LoginBackoffPolicy::new(3, 10, 1, 1).unwrap();
+    let policy = LoginBackoffPolicy::new(
+        aster_forge_auth::BackoffThreshold::new::<3>(),
+        aster_forge_auth::BackoffSeconds::secs::<10>(),
+        aster_forge_auth::BackoffSeconds::secs::<1>(),
+        aster_forge_auth::BackoffSeconds::secs::<1>(),
+    )
+    .unwrap();
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
         namespace,
@@ -352,9 +364,16 @@ pub async fn longest_accepted_durations_still_back_off(
     cache: Arc<dyn CacheBackend>,
     namespace: &str,
 ) {
-    let longest = aster_forge_auth::MAX_LOGIN_BACKOFF_SECONDS;
+    let longest = BackoffSecondsBounds::MAX;
     let initial = longest.div_ceil(1 << aster_forge_auth::MAX_LOGIN_BACKOFF_DOUBLINGS);
-    let policy = LoginBackoffPolicy::new(3, longest, initial, longest).unwrap();
+    let policy = LoginBackoffPolicy::new(
+        aster_forge_auth::BackoffThreshold::new::<3>(),
+        aster_forge_auth::BackoffSeconds::try_from(longest).unwrap(),
+        aster_forge_auth::BackoffSeconds::try_from(initial).unwrap(),
+        aster_forge_auth::BackoffSeconds::try_from(longest).unwrap(),
+    )
+    .unwrap();
+    let initial = u64::from(initial);
     let clock = clock_at(START);
     let guard = LoginBackoff::new(
         Arc::clone(&cache),

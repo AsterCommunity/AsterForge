@@ -8,13 +8,13 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ConnectOptions, Database};
 
 use super::error::VerificationStoreError;
-use super::policy::{CodePolicy, Lifetime, MAX_LIFETIME_SECS};
+use super::policy::{CodePolicy, Lifetime};
 use super::secret::{
     CodeHashKey, IssueId, LinkSecret, MALFORMED_CODE, code_input, fresh_code, generate_code,
 };
 use super::store::expiry;
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
-use super::{VerificationField, VerificationFieldProblem};
+use super::{CodeAttempts, CodeDigits, TokenTtl, VerificationField, VerificationFieldProblem};
 use crate::{AccountId, with_auth_transaction};
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
 
@@ -177,12 +177,16 @@ fn code_inputs_are_6_to_10_ascii_digits() {
 
 #[test]
 fn generated_codes_have_the_policy_digits() {
-    let ttl = Lifetime::from_secs(600).expect("ttl");
-    for digits in [6, 8, 10] {
-        let policy = CodePolicy::new(digits, 5, ttl).expect("policy");
+    let ttl = Lifetime::new(TokenTtl::secs::<600>());
+    for (digits, length) in [
+        (CodeDigits::new::<6>(), 6),
+        (CodeDigits::new::<8>(), 8),
+        (CodeDigits::new::<10>(), 10),
+    ] {
+        let policy = CodePolicy::new(digits, CodeAttempts::new::<5>(), ttl);
         for _ in 0..50 {
             let code = generate_code(policy);
-            assert_eq!(code.len(), usize::from(digits));
+            assert_eq!(code.len(), length);
             assert!(code_input(&code).is_some(), "{}", code.as_str());
         }
     }
@@ -235,49 +239,6 @@ fn targets_and_bindings_are_1_to_320_bytes_without_nul() {
     );
     assert!(!debug.contains("example"), "{debug}");
     assert!(debug.contains("value_bytes: 15"), "{debug}");
-}
-
-#[test]
-fn lifetimes_and_code_policies_have_fixed_bounds() {
-    let lifetime_range = (
-        VerificationField::Lifetime,
-        VerificationFieldProblem::OutOfRange {
-            min: 1,
-            max: u64::from(MAX_LIFETIME_SECS),
-        },
-    );
-    assert_eq!(invalid(Lifetime::from_secs(0)), lifetime_range);
-    assert_eq!(
-        invalid(Lifetime::from_secs(MAX_LIFETIME_SECS + 1)),
-        lifetime_range
-    );
-    assert_eq!(Lifetime::from_secs(1).expect("1").as_secs(), 1);
-    let ttl = Lifetime::from_secs(MAX_LIFETIME_SECS).expect("max");
-    for digits in [5, 11] {
-        assert_eq!(
-            invalid(CodePolicy::new(digits, 5, ttl)),
-            (
-                VerificationField::CodeDigits,
-                VerificationFieldProblem::OutOfRange { min: 6, max: 10 }
-            )
-        );
-    }
-    for attempts in [0, 21] {
-        assert_eq!(
-            invalid(CodePolicy::new(6, attempts, ttl)),
-            (
-                VerificationField::CodeAttempts,
-                VerificationFieldProblem::OutOfRange { min: 1, max: 20 }
-            )
-        );
-    }
-    for (digits, attempts) in [(6, 1), (10, 20)] {
-        let policy = CodePolicy::new(digits, attempts, ttl).expect("in range");
-        assert_eq!(
-            (policy.digits(), policy.max_attempts(), policy.ttl()),
-            (digits, attempts, ttl)
-        );
-    }
 }
 
 /// HMAC under the zero-padded key equals HMAC under the key itself, for every allowed length,
@@ -412,7 +373,7 @@ fn at(seconds: i64) -> DateTime<Utc> {
 #[test]
 fn expiry_is_the_earlier_of_ttl_and_not_after() {
     let now = at(1_800_000_000);
-    let ttl = Lifetime::from_secs(600).expect("ttl");
+    let ttl = Lifetime::new(TokenTtl::secs::<600>());
     assert_eq!(expiry(now, ttl).expect("ttl"), at(1_800_000_600));
     assert_eq!(
         expiry(now, ttl.not_after(at(1_800_000_300))).expect("cap"),

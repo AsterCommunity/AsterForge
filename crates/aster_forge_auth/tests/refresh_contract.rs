@@ -155,6 +155,11 @@ impl RefreshSessionStore for Store {
     }
 }
 
+const LIFETIMES: TokenLifetimes = TokenLifetimes {
+    access: TokenLifetime::secs::<60>(),
+    refresh: TokenLifetime::secs::<600>(),
+};
+
 struct Fixture {
     store: Arc<Store>,
     signer: JwtSigner,
@@ -169,14 +174,19 @@ impl Fixture {
         barrier: Option<Arc<Barrier>>,
     ) -> Self {
         let clock = Arc::new(ManualClock::new(at(NOW)));
-        let policy = JwtPolicy::new("issuer", "web", 60, 600).unwrap();
+        let domain = JwtDomain::new("issuer", "web").unwrap();
         let signer = JwtSigner::new(
             JwtKey::hmac(KEY).unwrap(),
-            policy.clone(),
+            domain.clone(),
             clock.clone(),
             Arc::new(Sequence(AtomicU64::new(0))),
         );
-        let verifier = JwtVerifier::new(JwtKey::hmac(KEY).unwrap(), policy, clock.clone());
+        let verifier = JwtVerifier::new(
+            JwtKey::hmac(KEY).unwrap(),
+            domain,
+            JwtLeeway::secs::<0>(),
+            clock.clone(),
+        );
         let pair = signer
             .issue(
                 "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
@@ -185,6 +195,7 @@ impl Fixture {
                 SessionId::new("session-1").unwrap(),
                 SessionVersion::new(7),
                 Restriction::None,
+                LIFETIMES,
             )
             .unwrap();
         let snapshot = RefreshSession {
@@ -241,13 +252,15 @@ fn client() -> ClientContext {
     }
 }
 fn retry() -> RefreshPolicy {
-    RefreshPolicy::SameClientWithin { seconds: 15 }
+    RefreshPolicy::SameClientWithin {
+        window: ReuseWindow::secs::<15>(),
+    }
 }
 fn spawn(
     service: Arc<RefreshTokenService<Store>>,
     token: String,
 ) -> tokio::task::JoinHandle<std::result::Result<RefreshOutcome, RefreshError<Failure>>> {
-    tokio::spawn(async move { service.refresh(&token, client()).await })
+    tokio::spawn(async move { service.refresh(&token, client(), LIFETIMES).await })
 }
 async fn wait_requests(coordinator: &RefreshCoordinator, count: usize) {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -265,7 +278,7 @@ async fn successful_refresh_preserves_ttls_and_commits_one_new_identity() {
     let coordinator = RefreshCoordinator::default();
     let service = f.service(coordinator.clone(), retry());
     let RefreshOutcome::Rotated(pair) = service
-        .refresh(&f.pair.refresh_token, client())
+        .refresh(&f.pair.refresh_token, client(), LIFETIMES)
         .await
         .unwrap()
     else {
@@ -291,7 +304,7 @@ async fn successful_refresh_preserves_ttls_and_commits_one_new_identity() {
     );
     assert_eq!(
         service
-            .refresh(&f.pair.refresh_token, client())
+            .refresh(&f.pair.refresh_token, client(), LIFETIMES)
             .await
             .unwrap(),
         RefreshOutcome::Rejected(RefreshRejection::Stale)
@@ -305,7 +318,7 @@ async fn successful_refresh_preserves_ttls_and_commits_one_new_identity() {
 async fn shared_coordinator_serializes_real_same_jti_contention_without_sleep() {
     let gate = Gate::new();
     let f = Fixture::new(None, Some(gate.clone()), None);
-    let coordinator = RefreshCoordinator::new(2).unwrap();
+    let coordinator = RefreshCoordinator::new(RefreshConcurrency::new::<2>());
     let service = f.service(coordinator.clone(), retry());
     let first = spawn(service.clone(), f.pair.refresh_token.clone());
     gate.entered.notified().await;
@@ -360,7 +373,7 @@ async fn old_replay_after_multiple_rotations_and_restart_commits_revoke_and_audi
     let f = Fixture::new(None, None, None);
     let service = f.service(RefreshCoordinator::default(), retry());
     let RefreshOutcome::Rotated(next) = service
-        .refresh(&f.pair.refresh_token, client())
+        .refresh(&f.pair.refresh_token, client(), LIFETIMES)
         .await
         .unwrap()
     else {
@@ -368,7 +381,7 @@ async fn old_replay_after_multiple_rotations_and_restart_commits_revoke_and_audi
     };
     assert!(matches!(
         service
-            .refresh(&next.refresh_token, client())
+            .refresh(&next.refresh_token, client(), LIFETIMES)
             .await
             .unwrap(),
         RefreshOutcome::Rotated(_)
@@ -376,7 +389,7 @@ async fn old_replay_after_multiple_rotations_and_restart_commits_revoke_and_audi
     let restarted = f.service(RefreshCoordinator::default(), retry());
     assert_eq!(
         restarted
-            .refresh(&f.pair.refresh_token, client())
+            .refresh(&f.pair.refresh_token, client(), LIFETIMES)
             .await
             .unwrap(),
         RefreshOutcome::Rejected(RefreshRejection::ReuseDetected)
@@ -388,7 +401,7 @@ async fn old_replay_after_multiple_rotations_and_restart_commits_revoke_and_audi
     drop(state);
     assert_eq!(
         restarted
-            .refresh(&f.pair.refresh_token, client())
+            .refresh(&f.pair.refresh_token, client(), LIFETIMES)
             .await
             .unwrap(),
         RefreshOutcome::Rejected(RefreshRejection::Unavailable)
@@ -412,12 +425,12 @@ async fn stale_retry_policy_is_explicit_and_never_authorizes_second_issuance() {
         let f = Fixture::new(None, None, None);
         let service = f.service(RefreshCoordinator::default(), retry());
         service
-            .refresh(&f.pair.refresh_token, client())
+            .refresh(&f.pair.refresh_token, client(), LIFETIMES)
             .await
             .unwrap();
         assert_eq!(
             service
-                .refresh(&f.pair.refresh_token, evidence)
+                .refresh(&f.pair.refresh_token, evidence, LIFETIMES)
                 .await
                 .unwrap(),
             RefreshOutcome::Rejected(RefreshRejection::ReuseDetected)
@@ -427,12 +440,12 @@ async fn stale_retry_policy_is_explicit_and_never_authorizes_second_issuance() {
     let f = Fixture::new(None, None, None);
     let strict = f.service(RefreshCoordinator::default(), RefreshPolicy::Strict);
     strict
-        .refresh(&f.pair.refresh_token, client())
+        .refresh(&f.pair.refresh_token, client(), LIFETIMES)
         .await
         .unwrap();
     assert_eq!(
         strict
-            .refresh(&f.pair.refresh_token, client())
+            .refresh(&f.pair.refresh_token, client(), LIFETIMES)
             .await
             .unwrap(),
         RefreshOutcome::Rejected(RefreshRejection::ReuseDetected)
@@ -473,7 +486,7 @@ async fn revoked_disabled_version_invalid_and_restricted_requests_never_get_cred
         drop(state);
         assert_eq!(
             f.service(RefreshCoordinator::default(), retry())
-                .refresh(&f.pair.refresh_token, client())
+                .refresh(&f.pair.refresh_token, client(), LIFETIMES)
                 .await
                 .unwrap(),
             RefreshOutcome::Rejected(expected)
@@ -489,7 +502,7 @@ async fn begin_commit_and_conflict_read_errors_preserve_the_original_product_err
         let before = f.store.state.lock().await.clone();
         let result = f
             .service(RefreshCoordinator::default(), retry())
-            .refresh(&f.pair.refresh_token, client())
+            .refresh(&f.pair.refresh_token, client(), LIFETIMES)
             .await;
         let expected = if failure == Failure::Cas {
             Failure::ConflictRead
@@ -556,7 +569,7 @@ async fn lost_cas_rereads_committed_winner_and_only_rejects_without_reissuing() 
         );
         assert_eq!(
             service
-                .refresh(&f.pair.refresh_token, client())
+                .refresh(&f.pair.refresh_token, client(), LIFETIMES)
                 .await
                 .unwrap(),
             RefreshOutcome::Rejected(expected)
@@ -591,7 +604,7 @@ async fn revoke_audit_and_commit_failures_roll_back_required_security_effects() 
         let before = f.store.state.lock().await.clone();
         let result = f
             .service(RefreshCoordinator::default(), RefreshPolicy::Strict)
-            .refresh(&f.pair.refresh_token, client())
+            .refresh(&f.pair.refresh_token, client(), LIFETIMES)
             .await;
         assert!(matches!(result, Err(RefreshError::Store(error)) if error == failure));
         assert_eq!(*f.store.state.lock().await, before);
@@ -603,7 +616,7 @@ async fn cancellation_while_waiting_and_shutdown_release_locks_and_budget() {
     for close in [false, true] {
         let gate = Gate::new();
         let f = Fixture::new(None, Some(gate.clone()), None);
-        let coordinator = RefreshCoordinator::new(2).unwrap();
+        let coordinator = RefreshCoordinator::new(RefreshConcurrency::new::<2>());
         let service = f.service(coordinator.clone(), retry());
         let first = spawn(service.clone(), f.pair.refresh_token.clone());
         gate.entered.notified().await;
@@ -612,7 +625,7 @@ async fn cancellation_while_waiting_and_shutdown_release_locks_and_budget() {
         let token = f.pair.refresh_token.clone();
         let second = tokio::spawn(async move {
             service
-                .refresh_with_cancellation(&token, client(), &waiter_cancel)
+                .refresh_with_cancellation(&token, client(), LIFETIMES, &waiter_cancel)
                 .await
         });
         wait_requests(&coordinator, 2).await;
@@ -639,7 +652,7 @@ async fn cancellation_while_waiting_and_shutdown_release_locks_and_budget() {
 async fn abandoned_waiter_and_store_future_are_reclaimed_and_uncommitted_state_is_unchanged() {
     let gate = Gate::new();
     let f = Fixture::new(None, Some(gate.clone()), None);
-    let coordinator = RefreshCoordinator::new(2).unwrap();
+    let coordinator = RefreshCoordinator::new(RefreshConcurrency::new::<2>());
     let service = f.service(coordinator.clone(), retry());
     let before = f.store.state.lock().await.clone();
     let first = spawn(service.clone(), f.pair.refresh_token.clone());
@@ -666,7 +679,7 @@ async fn cancellation_after_store_entry_preserves_the_committed_outcome() {
     let token = f.pair.refresh_token.clone();
     let task = tokio::spawn(async move {
         service
-            .refresh_with_cancellation(&token, client(), &request_cancel)
+            .refresh_with_cancellation(&token, client(), LIFETIMES, &request_cancel)
             .await
     });
     gate.entered.notified().await;
@@ -692,20 +705,22 @@ async fn cancellation_after_store_entry_preserves_the_committed_outcome() {
 
 #[tokio::test]
 async fn resource_exhaustion_is_prompt_and_invalid_tokens_never_enter_the_store() {
-    assert!(RefreshCoordinator::new(0).is_err());
-    assert!(RefreshCoordinator::new(usize::MAX).is_err());
     let gate = Gate::new();
     let f = Fixture::new(None, Some(gate.clone()), None);
-    let coordinator = RefreshCoordinator::new(1).unwrap();
+    let coordinator = RefreshCoordinator::new(RefreshConcurrency::new::<1>());
     let service = f.service(coordinator.clone(), retry());
     let first = spawn(service.clone(), f.pair.refresh_token.clone());
     gate.entered.notified().await;
     assert!(matches!(
-        service.refresh(&f.pair.refresh_token, client()).await,
+        service
+            .refresh(&f.pair.refresh_token, client(), LIFETIMES)
+            .await,
         Err(RefreshError::Auth(AuthError::ResourceLimit))
     ));
     assert!(matches!(
-        service.refresh(&f.pair.access_token, client()).await,
+        service
+            .refresh(&f.pair.access_token, client(), LIFETIMES)
+            .await,
         Err(RefreshError::Auth(AuthError::WrongTokenType))
     ));
     gate.release.notify_one();
@@ -717,7 +732,7 @@ async fn resource_exhaustion_is_prompt_and_invalid_tokens_never_enter_the_store(
 async fn queued_token_is_revalidated_when_expired_during_the_first_transaction() {
     let gate = Gate::new();
     let f = Fixture::new(None, Some(gate.clone()), None);
-    let coordinator = RefreshCoordinator::new(2).unwrap();
+    let coordinator = RefreshCoordinator::new(RefreshConcurrency::new::<2>());
     let service = f.service(coordinator.clone(), retry());
     let first = spawn(service.clone(), f.pair.refresh_token.clone());
     gate.entered.notified().await;
@@ -731,6 +746,30 @@ async fn queued_token_is_revalidated_when_expired_during_the_first_transaction()
         Err(RefreshError::Auth(AuthError::Expired))
     ));
     assert_eq!(coordinator.tracked_ids(), 0);
+}
+
+/// The rotated pair and the session the store records live the lifetimes of this call, not the
+/// ones the presented token was issued with.
+#[tokio::test]
+async fn each_refresh_uses_the_lifetimes_it_is_given() {
+    let f = Fixture::new(None, None, None);
+    let service = f.service(RefreshCoordinator::default(), RefreshPolicy::Strict);
+    let changed = TokenLifetimes {
+        access: TokenLifetime::secs::<120>(),
+        refresh: TokenLifetime::secs::<1200>(),
+    };
+    let RefreshOutcome::Rotated(pair) = service
+        .refresh(&f.pair.refresh_token, client(), changed)
+        .await
+        .unwrap()
+    else {
+        panic!("expected rotation")
+    };
+    assert_eq!(pair.access_expires_at, NOW + 120);
+    assert_eq!(pair.refresh_expires_at, NOW + 1200);
+    let state = f.store.state.lock().await;
+    let session = state.session.as_ref().unwrap();
+    assert_eq!(session.refresh_expires_at, NOW + 1200);
 }
 
 #[tokio::test]

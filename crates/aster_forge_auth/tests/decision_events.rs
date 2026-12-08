@@ -14,9 +14,9 @@ use std::sync::Arc;
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome};
 use aster_forge_auth::stage::{Cooldown, Mfa, Token};
 use aster_forge_auth::verification::{
-    CodeHashKey, CodePolicy, CodeVerdict, CooldownDecision, CooldownKey, CooldownPeriod,
-    CooldownStore, CooldownSubject, Lifetime, VerificationPurpose, VerificationSubject,
-    VerificationTokenStore,
+    CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, CooldownDecision, CooldownKey,
+    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenTtl, VerificationPurpose,
+    VerificationSubject, VerificationTokenStore,
 };
 use aster_forge_auth::{AccountId, with_auth_transaction};
 use aster_forge_cache::{
@@ -93,7 +93,7 @@ async fn issue_code_and_link(
                 &RESET,
                 &subject,
                 None,
-                Lifetime::from_secs(60).expect("lifetime"),
+                Lifetime::new(TokenTtl::secs::<60>()),
             )
             .await?;
         Ok::<_, aster_forge_auth::verification::VerificationStoreError>((code, link))
@@ -110,8 +110,11 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
     let store =
         VerificationTokenStore::connect_with(&ready, CodeHashKey::new(&[0x42; 32]).expect("key"))
             .expect("store");
-    let policy =
-        CodePolicy::new(6, 3, Lifetime::from_secs(600).expect("lifetime")).expect("policy");
+    let policy = CodePolicy::new(
+        CodeDigits::new::<6>(),
+        CodeAttempts::new::<3>(),
+        Lifetime::new(TokenTtl::secs::<600>()),
+    );
     let logs = CapturedLogs::new();
 
     let (code, link) = logs
@@ -201,7 +204,7 @@ async fn cooldowns_log_each_decision_with_the_wait() {
     let store = CooldownStore::connect_with(&ready, CooldownKey::derive(&master())).expect("store");
     let address = aster_forge_validation::email::NormalizedEmail::parse("canary@example.com")
         .expect("address");
-    let period = CooldownPeriod::from_secs(60).expect("period");
+    let period = CooldownPeriod::secs::<60>();
     let logs = CapturedLogs::new();
 
     logs.capture_future(async {

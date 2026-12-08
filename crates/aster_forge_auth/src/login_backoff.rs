@@ -58,119 +58,113 @@ use aster_forge_cache::CacheBackend;
 
 use aster_forge_utils::time::TimeSource;
 
-use crate::{AuthError, CredentialIdentifier, Result};
-
-/// Upper bound for [`LoginBackoffPolicy::threshold`].
-pub const MAX_LOGIN_BACKOFF_THRESHOLD: u32 = 16;
+use crate::{AuthError, BackoffSeconds, BackoffThreshold, CredentialIdentifier, Result};
 
 /// Upper bound for the doublings between a policy's initial delay and its cap: the cap may be at
-/// most `initial_delay_seconds × 2^16`, so the schedule reaches its cap by the
-/// `threshold + 16`-th failure.
+/// most `initial_delay × 2^16`, so the schedule reaches its cap by the `threshold + 16`-th
+/// failure.
 pub const MAX_LOGIN_BACKOFF_DOUBLINGS: u32 = 16;
-
-/// Upper bound for a policy's window and maximum delay (30 days). Both become cache TTLs
-/// (counters live for two windows), which must stay representable by every cache backend: a TTL
-/// the backend cannot represent would expire at once and silently disable the backoff.
-pub const MAX_LOGIN_BACKOFF_SECONDS: u64 = 30 * 24 * 60 * 60;
 
 /// IPv6 sources are grouped by their /64, the usual allocation for one subscriber.
 const IPV6_SOURCE_NETWORK_MASK: u128 = u128::MAX << 64;
 
-/// Failure threshold, window and delay schedule of a [`LoginBackoff`].
+/// Failure threshold, window and delay schedule of a [`LoginBackoff`]. The window and the cap
+/// become cache lifetimes (counters live for two windows), which [`BackoffSeconds`] keeps in a
+/// range every cache backend represents: a lifetime the backend cannot represent would expire at
+/// once and silently disable the backoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoginBackoffPolicy {
-    threshold: u32,
-    window_seconds: u64,
-    initial_delay_seconds: u64,
-    max_delay_seconds: u64,
+    threshold: BackoffThreshold,
+    window: BackoffSeconds,
+    initial_delay: BackoffSeconds,
+    max_delay: BackoffSeconds,
 }
 
 impl LoginBackoffPolicy {
-    /// Creates a policy: the `threshold`-th failure inside `window_seconds` starts a backoff of
-    /// `initial_delay_seconds`, each further failure doubles it, capped at `max_delay_seconds`.
+    /// Creates a policy: the `threshold`-th failure inside `window` starts a backoff of
+    /// `initial_delay`, each further failure doubles it, capped at `max_delay`.
     ///
     /// # Errors
     ///
-    /// Returns [`AuthError::InvalidPolicy`] when `threshold` is zero or above
-    /// [`MAX_LOGIN_BACKOFF_THRESHOLD`], the window or initial delay is zero, the window or cap is
-    /// above [`MAX_LOGIN_BACKOFF_SECONDS`], or the cap is below the initial delay or more than
-    /// [`MAX_LOGIN_BACKOFF_DOUBLINGS`] doublings above it.
+    /// Returns [`AuthError::InvalidPolicy`] when the cap is below the initial delay or more than
+    /// [`MAX_LOGIN_BACKOFF_DOUBLINGS`] doublings above it. Each value's own range is its type's.
     pub const fn new(
-        threshold: u32,
-        window_seconds: u64,
-        initial_delay_seconds: u64,
-        max_delay_seconds: u64,
+        threshold: BackoffThreshold,
+        window: BackoffSeconds,
+        initial_delay: BackoffSeconds,
+        max_delay: BackoffSeconds,
     ) -> Result<Self> {
-        if threshold == 0
-            || threshold > MAX_LOGIN_BACKOFF_THRESHOLD
-            || window_seconds == 0
-            || window_seconds > MAX_LOGIN_BACKOFF_SECONDS
-            || initial_delay_seconds == 0
-            || max_delay_seconds < initial_delay_seconds
-            || max_delay_seconds > MAX_LOGIN_BACKOFF_SECONDS
-        {
+        let (initial, cap) = (initial_delay.as_secs(), max_delay.as_secs());
+        if cap < initial {
             return Err(AuthError::InvalidPolicy);
         }
         // An overflowing limit means every representable cap is within it.
-        if let Some(largest_cap) =
-            initial_delay_seconds.checked_mul(1 << MAX_LOGIN_BACKOFF_DOUBLINGS)
-            && max_delay_seconds > largest_cap
+        if let Some(largest_cap) = initial.checked_mul(1 << MAX_LOGIN_BACKOFF_DOUBLINGS)
+            && cap > largest_cap
         {
             return Err(AuthError::InvalidPolicy);
         }
         Ok(Self {
             threshold,
-            window_seconds,
-            initial_delay_seconds,
-            max_delay_seconds,
+            window,
+            initial_delay,
+            max_delay,
         })
     }
 
     /// Failures inside the window that start the first backoff.
     #[must_use]
-    pub const fn threshold(&self) -> u32 {
+    pub const fn threshold(&self) -> BackoffThreshold {
         self.threshold
     }
 
-    /// Seconds a failure keeps counting.
+    /// How long a failure keeps counting.
     #[must_use]
-    pub const fn window_seconds(&self) -> u64 {
-        self.window_seconds
+    pub const fn window(&self) -> BackoffSeconds {
+        self.window
     }
 
     /// Backoff started by the threshold failure.
     #[must_use]
-    pub const fn initial_delay_seconds(&self) -> u64 {
-        self.initial_delay_seconds
+    pub const fn initial_delay(&self) -> BackoffSeconds {
+        self.initial_delay
     }
 
     /// Longest backoff any failure starts.
     #[must_use]
-    pub const fn max_delay_seconds(&self) -> u64 {
-        self.max_delay_seconds
+    pub const fn max_delay(&self) -> BackoffSeconds {
+        self.max_delay
+    }
+
+    fn window_seconds(&self) -> u64 {
+        u64::from(self.window.as_secs())
+    }
+
+    fn max_delay_seconds(&self) -> u64 {
+        u64::from(self.max_delay.as_secs())
     }
 
     /// Backoff started when a failure brings the count inside the window to `failures`, or `None`
     /// below the threshold.
     #[must_use]
     pub fn delay_for(&self, failures: u32) -> Option<u64> {
-        let doublings = failures.checked_sub(self.threshold)?;
+        let doublings = failures.checked_sub(self.threshold.get())?;
         Some(
             1_u64
                 .checked_shl(doublings)
-                .and_then(|factor| self.initial_delay_seconds.checked_mul(factor))
-                .map_or(self.max_delay_seconds, |delay| {
-                    delay.min(self.max_delay_seconds)
+                .and_then(|factor| u64::from(self.initial_delay.as_secs()).checked_mul(factor))
+                .map_or(self.max_delay_seconds(), |delay| {
+                    delay.min(self.max_delay_seconds())
                 }),
         )
     }
 
     /// The first failure count whose delay reaches the cap; counting further changes nothing.
     fn saturating_count(&self) -> u32 {
-        let mut count = self.threshold;
+        let mut count = self.threshold.get();
         while self
             .delay_for(count)
-            .is_some_and(|delay| delay < self.max_delay_seconds)
+            .is_some_and(|delay| delay < self.max_delay_seconds())
         {
             count += 1;
         }
@@ -182,10 +176,10 @@ impl Default for LoginBackoffPolicy {
     /// 3 failures within 15 minutes, then 2, 4, 8, 16, 32 and 60 seconds.
     fn default() -> Self {
         Self {
-            threshold: 3,
-            window_seconds: 15 * 60,
-            initial_delay_seconds: 2,
-            max_delay_seconds: 60,
+            threshold: BackoffThreshold::new::<3>(),
+            window: BackoffSeconds::secs::<{ 15 * 60 }>(),
+            initial_delay: BackoffSeconds::secs::<2>(),
+            max_delay: BackoffSeconds::secs::<60>(),
         }
     }
 }
@@ -362,7 +356,7 @@ impl LoginBackoff {
         };
         if blocked_until > now {
             LoginBackoffDecision::Backoff {
-                retry_after_seconds: (blocked_until - now).min(self.policy.max_delay_seconds),
+                retry_after_seconds: (blocked_until - now).min(self.policy.max_delay_seconds()),
             }
         } else {
             LoginBackoffDecision::Allowed
@@ -388,7 +382,7 @@ impl LoginBackoff {
         let Some((store, now)) = self.store_and_now() else {
             return LoginBackoffDecision::Allowed;
         };
-        let window = self.policy.window_seconds;
+        let window = self.policy.window_seconds();
         let epoch = now / window;
         // A counter is read as the next epoch's, its own, and the previous epoch's: two windows
         // after the start of its epoch at most.
@@ -458,7 +452,7 @@ impl LoginBackoff {
         let Some((store, now)) = self.store_and_now() else {
             return;
         };
-        let epoch = now / self.policy.window_seconds;
+        let epoch = now / self.policy.window_seconds();
         let mut keys: Vec<String> = [epoch.checked_sub(1), Some(epoch), epoch.checked_add(1)]
             .into_iter()
             .flatten()

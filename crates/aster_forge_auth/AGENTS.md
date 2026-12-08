@@ -42,10 +42,12 @@ bash scripts/test-auth-features.sh
 
 登录退避的计数依赖 `CacheBackend::increment` 的原子性（每个窗口 epoch 一个计数器 + 一个截止时间 key），不要退回 set-if-absent 槽位或令牌之类的模拟。登录退避测试用注入时钟（不 sleep），memory 与 Redis 跑同一套场景（`tests/login_backoff_support`）；并发测试用 barrier，顺序敏感的竞态用可控的缓存包装强制交错，不靠调度运气。
 
-JWT 相关模块（jwt、ids、refresh、coordinator）由默认 `jwt` feature 启用。关闭默认 feature 后，密码验证、退避和 credentials 可独立使用，依赖图中没有 HMAC。JWT 由 `aster_forge_crypto` 的 RustCrypto HMAC 签名和验签，算法由 `JwtPolicy` 选择，保留 HS256/384/512 和各自的密钥长度下限。JWT 公共接口和既有签发格式由固定向量锁定。
+JWT 相关模块（jwt、ids、refresh、coordinator）由默认 `jwt` feature 启用。关闭默认 feature 后，密码验证、退避和 credentials 可独立使用，依赖图中没有 HMAC。JWT 由 `aster_forge_crypto` 的 RustCrypto HMAC 签名和验签，算法由 `JwtDomain` 选择，保留 HS256/384/512 和各自的密钥长度下限。JWT 公共接口和既有签发格式由固定向量锁定。
 
 refresh store 必须证明 CAS 是跨实例事实源；`RefreshCoordinator` 由产品实例持有，包含有界请求预算、取消和回收，不能每次请求重建，也不能替代数据库 CAS。
 
 `rotate_refresh` / `resolve_conflict` 必须在产品事务里重新校验账号/version/restriction 和 sid。reuse 分类、必要撤销和必要审计同事务提交，再返回 typed rejection；不要通过 `Err` 认证拒绝把已安排的撤销回滚。产品错误通过 associated `Error` 原样返回。
+
+产品配置里的时长和数量一律是 `setting.rs` 的 `Bounded<S>`（#475）：新设置加一个标记类型（范围、`AuthSetting` 变体、越界常量的 compile_fail doctest、`setting/tests.rs` 里的范围断言），不要让公开 API 接收裸秒数或裸数量、加 `from_secs(u32) -> Result` 之类的第二个运行期入口，或用声明宏生成 newtype。签发时长只随每次签发传入（`TokenLifetimes`），不要放回 `JwtDomain`。
 
 禁止为了兼容旧 JWT 增加禁用 issuer/audience/sid 的开关或双来源 claims。公开 API 的注释应说明错误、提交、取消及授权边界，缺少文档会触发 `missing_docs`。
