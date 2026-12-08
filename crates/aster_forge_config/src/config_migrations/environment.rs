@@ -91,12 +91,10 @@ fn parse_path(mut rest: &str) -> Option<Vec<Segment>> {
         if let Some(after) = rest.strip_prefix('.') {
             rest = after;
             path.push(Segment::Key(identifier(&mut rest)?));
-        } else if let Some(after) = rest.strip_prefix('[') {
-            let (inside, after) = after.split_once(']')?;
+        } else {
+            let (inside, after) = rest.strip_prefix('[')?.split_once(']')?;
             path.push(Segment::Index(subscript(inside)?));
             rest = after;
-        } else {
-            return None;
         }
     }
     Some(path)
