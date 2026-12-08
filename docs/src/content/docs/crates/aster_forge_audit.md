@@ -224,7 +224,7 @@ aster_forge_db::transaction::with_transaction(&db, async |txn| {
 - `IdempotencyConflict`：key 已被另一个内容不同的请求占用（或同一批里同一个 key 内容不同）。单条创建和批内重复 key 的拒绝什么都没写；`create_many_in` 里与表里已有行的冲突可能让这批的部分行留在产品事务里，产品要回滚；`create_many` 在某一块里发现的冲突只撤销这一块，之前已提交的块保留，剩下的请求在 `AuditLogBatchError::unconfirmed` 里。原样重试会同样失败，这是产品的 bug（一个 key 用在了两条审计上）；`Display` 不带 key 和任何值。
 - `InvalidEntry { field: AuditLogField, problem: AuditLogFieldProblem }`：写入前的校验失败，不碰数据库，原样重试会同样失败。`problem` 是 `Empty`、`TooLong { max_bytes }`、`Negative`（`user_id < 0`）、`ContainsNul`（字符串里有 NUL 字符：PostgreSQL 的文本列存不了，所以三个后端一律在写入前拒绝）。请求不带时间，没有时间字段的校验；时钟读数无法存储时是 `Clock`（`create_many_in`）或 `AfterInsert(StampError::Clock)`（`create_in`）。按变体匹配，不要解析文案。
 
-`created_at` 来自 store 的时钟，按微秒存储：时钟读数已是共享的 `stored_now` 形式（整微秒、不落在闰秒内、在 Unix epoch 到 `LATEST_STORABLE` 之间），`create_in` 的返回值、`create_many` 写入的行和之后的读取结果在三个后端上相同。
+`created_at` 来自 store 的时钟，按微秒存储：时钟读数已是`Clock` 读数的存储形式（整微秒、不落在闰秒内、在 Unix epoch 到 `LATEST_STORABLE` 之间），`create_in` 的返回值、`create_many` 写入的行和之后的读取结果在三个后端上相同。
 
 字段上限（字节）：`action`、`entity_type` 64，`entity_name` 255，`ip_address` 128，`user_agent` 512，`details` 65,535。`details` 列在 MySQL 上是 `TEXT`，最多 65,535 字节；这个上限在 Rust 里对三个后端统一校验，所以三个后端接受的记录相同，MySQL 也不会在非严格 `sql_mode` 下悄悄截断。
 - `Database(DbError)`：数据库操作失败。`Display` 固定为 “the audit log database operation failed”，不带驱动文本（驱动错误可能带出行里的值）；`DbError` 在变体里，也是 `source()`，保留驱动分类（可重试、提交结果未知、唯一约束、锁超时等）；驱动错误在它的 `DriverError` 里，`Debug` 和整条链都不打印驱动文本（#305）。

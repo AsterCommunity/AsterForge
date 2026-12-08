@@ -223,6 +223,24 @@ impl Precedes<Identity> for Token {}
 /// # }
 /// ```
 ///
+/// The lent transaction is `Copy`: bound once, a lock witness taken through it borrows the local
+/// copy, not the `AuthTxn`, so it stays usable after the stage moves on, and the product reads
+/// its clock after the account lock with it (#404):
+///
+/// ```
+/// # use aster_forge_auth::{AccountId, AuthTxn, stage::{NoAccount, Open, Token}};
+/// # use aster_forge_db::{clock::Clock, lock::{LockedOne, LockingSelect as _}};
+/// # async fn lock<E: sea_orm::EntityTrait>(auth: AuthTxn<'_, Open, NoAccount>, clock: &Clock) {
+/// let txn = auth.transaction();
+/// let LockedOne::Found(account_row) = E::find().one_for_update(&txn).await.unwrap() else {
+///     return;
+/// };
+/// let token = auth.account_locked(AccountId::new(7)).advance::<Token>();
+/// let now = clock.now(&account_row);
+/// # drop((token, now));
+/// # }
+/// ```
+///
 /// The witness does not outlive its callback:
 ///
 /// ```compile_fail

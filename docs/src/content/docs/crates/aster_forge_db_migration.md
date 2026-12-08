@@ -38,7 +38,7 @@ let ready = run_product_migrations::<Migrator>(
 .await?;
 ```
 
-store 读的时钟默认是 `SystemClock`，随 `ForgeReady` 交给每个 store（`StoreClock`，#286）：store 凭锁见证读它，无锁读时写明
+store 读的时钟默认是 `SystemClock`，随 `ForgeReady` 交给每个 store（`Clock`，#286）：store 凭锁见证读它，无锁读时写明
 `WaitBound`，方法不接收时钟参数。测试要控制时间时，在构造 store 之前换掉它：
 
 ```rust

@@ -11,7 +11,10 @@ async fn assert_locked_out(probe: &DatabaseConnection, store: &SystemConfigStore
     assert_contends(
         with_transaction(probe, async |txn| {
             began.store(true, std::sync::atomic::Ordering::SeqCst);
-            store.lock_key_in(txn, LOCKED_KEY).await
+            store
+                .lock_key_in(txn, LOCKED_KEY)
+                .await
+                .map(aster_forge_db::lock::Locked::into_row)
         }),
         |error| match error {
             SystemConfigStoreError::Database(error) => Some(error),
@@ -40,7 +43,7 @@ fn spawn_holder(
             if let Some(value) = write {
                 store.upsert_in(txn, upsert(LOCKED_KEY, value)).await?;
             }
-            Ok(seen)
+            Ok(seen.into_row())
         })
         .await
     })
@@ -88,7 +91,10 @@ pub(super) async fn a_second_holder_waits_and_reads_the_committed_value(backend:
             "SQLite waits at BEGIN, the other backends at the row lock"
         );
         let attempt = with_transaction(&second, async |txn| {
-            store.lock_key_in(txn, LOCKED_KEY).await
+            store
+                .lock_key_in(txn, LOCKED_KEY)
+                .await
+                .map(aster_forge_db::lock::Locked::into_row)
         });
         tokio::pin!(attempt);
         if let Some(session) = session {

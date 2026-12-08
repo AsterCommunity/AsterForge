@@ -518,14 +518,16 @@ pub async fn create_in(&self, txn: &impl InTransaction, request: Request) -> Res
 - `TransactionRef<'t>` 借用一个 `DatabaseTransaction`，只能执行语句和查询：实现 `ConnectionTrait` 和
   `InTransaction`，不实现 `TransactionTrait`/`TransactionSession`，所以开不了 savepoint，也不能 commit 或
   rollback，拿不到里面的原始事务。`TransactionRef::new(&txn)` 只会收窄能力。`aster_forge_auth` 的
-  `AuthTxn::transaction()` 借出的就是它，所以 `with_auth_transaction` 里也能调用其他领域的 `_in` 方法，
-  让审计行或待发邮件和 auth 写入一起提交。
+  `AuthTxn::transaction()` 按值借出的就是它，所以 `with_auth_transaction` 里也能调用其他领域的 `_in` 方法，
+  让审计行或待发邮件和 auth 写入一起提交。它是 `Copy`（#404）：拷贝借出的是同一个事务、同样的生命周期 `'t`，
+  所以先 `let txn = auth.transaction();`，经 `&txn` 拿到的锁见证借用的是这个局部拷贝，而不是 `AuthTxn`，
+  `account_locked` / `advance` 按值推进阶段后见证仍然可用。
 - `ConnectionTrait` 的实现是能力本身，不是转发 API：SeaORM 的查询都接受 `&impl ConnectionTrait`。每个方法
   原样返回内部事务的 future，不再装箱一层。
 - 读快照（`with_read_snapshot`）也是 `DatabaseTransaction`，类型上同样满足 `InTransaction`；在里面写入会失败
   （PostgreSQL/MySQL 的 `READ ONLY`）或在快照结束时被撤销（SQLite）。写入放在写事务里。
 - 传参：自己持有的事务传 `&txn`；`with_transaction` / `with_effects` 回调里的 `txn` 已经是 `&DatabaseTransaction`，
-  直接传 `txn`；`with_auth_transaction` 里传 `auth.transaction()`。回调里写 `&txn` 是 `&&DatabaseTransaction`，
+  直接传 `txn`；`with_auth_transaction` 里先 `let txn = auth.transaction();` 再传 `&txn`。回调里写 `&txn` 是 `&&DatabaseTransaction`，
   旧的具体参数类型靠解引用强制转换接受它，泛型参数不会（引用本身不是 `ConnectionTrait`，孤儿规则也不允许补上）。
 - 新增 `_in` 方法用 `txn: &impl InTransaction`，不要用 `&DatabaseTransaction` 或泛型 `C: ConnectionTrait`。
 
@@ -788,7 +790,7 @@ let LockedOne::Found(user) = user::Entity::find_by_id(id).one_for_update(txn).aw
     return Err(NotFound); // 没有匹配的行：什么也没锁住
 };
 let rows = item::Entity::find().filter(item::Column::OwnerId.eq(owner)).all_for_update(txn).await?;
-let owner = user.row(); // 或 user.into_row()
+let owner_name = &user.name; // `Locked` 解引用到这一行；放弃见证用 user.into_row()
 ```
 
 只需要“锁住的那一行（如果有）”时用 `LockedOne::into_option()`（#373）：`Found` 变成仍是见证的 `Some(Locked)`，
@@ -803,7 +805,11 @@ let owner = user.row(); // 或 user.into_row()
   `_in` 方法收到的调用方事务可能以 `DEFERRED` 开始时，用 `touch_one_for_update`（SQLite 上先做一次不改值的 `UPDATE`
   拿写锁，再读）。
 - 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。需要自己组装查询时用
-  `for_update_on(backend)`。
+  `for_update_on(backend)`（不产生见证）。
+
+`Locked` 像锁守卫一样解引用（`Deref`）到行，所以仓储函数直接返回见证，调用方照旧读字段；没有单独的 `row()`。
+store 要交出自己的类型（解码后的条目、投影）时用 `Locked::map(f)`，锁和生命周期不变，见证随之交给调用方
+（`SystemConfigStore::lock_key_in` 返回 `Locked<'_, SystemConfigEntry>`，#404）。
 
 **锁见证（#286）**：加锁语句的结果是借用事务的见证，不能从连接池构造，也不能活过事务：
 
@@ -828,22 +834,31 @@ let owner = user.row(); // 或 user.into_row()
 保留插入时的占位时间（Unix epoch），已过期。领域错误把它包成一个变体（`ExternalAuthStoreError::AfterInsert`、
 `SystemConfigStoreError::AfterInsert`），不能冒充「什么也没写」的变体。
 
-### Store 的时钟：`StoreClock`
+### 读时钟：`Clock`
 
-模块：`clock`（`StoreClock`、`WaitBound`；`test-support` 下另有 `LockAwareClock`）
+模块：`clock`（`Clock`、`WaitBound`；`test-support` 下另有 `LockAwareClock`）
 
-store 方法先加锁、再检查时间（过期、冷却、claim 截止时间）时，时钟必须在锁之后读（D1）：锁之前的读数漏掉了等锁的时间，
-插入会记下过时的时间而少活一段，消费会拿过时的 `now` 比较并接受等待期间已过期的行。这条规则写在类型里：
+`Clock` 是 Forge 和产品读墙钟的唯一方式（#286、#404）。先加锁、再检查时间（过期、冷却、claim 截止时间、会话）时，
+时钟必须在锁之后读（D1）：锁之前的读数漏掉了等锁的时间，插入会记下过时的时间而少活一段，消费会拿过时的 `now`
+比较并接受等待期间已过期的行。这条规则写在类型里，对 store 和产品一样：
 
-- store 只持有 `StoreClock`，它没有公开构造函数、没有 `Deref`、也没有取出内部时钟的方法；只能读：
-  - `now(&held)`：需要一个 `Held` 见证（`Locked`，来自加锁读或 `ensure_locked`），即已持有的锁；
+- 产品在启动时用 `Clock::new(Arc::new(SystemClock))`（测试用 `ManualClock`）建一个句柄，克隆一份交给
+  `ForgeReady::with_clock(clock)`，另一份留在自己的状态里；store 经 `Verified::into_parts()` 拿到同一个句柄。
+  `Clock` 没有 `Deref`，也没有取出内部 `TimeSource` 的方法；只能读：
+  - `now(&held)`：需要一个 `Held` 见证（`Locked`，来自加锁读、`ensure_locked`，或 store 用 `Locked::map` 交出的
+    自己的类型），即已持有的锁；
   - `Inserted::stamp`：插入行的那次读取；
-  - `now_unlocked(WaitBound)`：没有锁在前的读取（普通读、清理、单条带条件的更新、提交之后），`WaitBound` 在代码里写明
-    之后的语句可能等什么：`NoLock`，或 `RowLocksOf("…")`（读数可能比写入早那段等待，比较要在这种过时下仍然正确，
-    例如清理只删按读数已过期的行）。
-- 读数是存储形式（`aster_forge_utils::time::stored_now`：微秒、在三种后端都能存的范围内、不早于 Unix epoch），
-  失败返回 `TimestampProblem`，store 映射成自己的 `Clock` 错误。
-- 产品自己的时钟读取不受影响：产品从不持有 `StoreClock`。
+  - `now_unlocked(WaitBound)`：没有锁在前的读取，`WaitBound` 在代码里写明之后的语句可能等什么：`NoLock`
+    （普通读、`SKIP LOCKED` 语句、提交之后、不加锁的操作的开头、离开数据库的值如响应时间、对端校验的时间、诊断），
+    或 `RowLocksOf("…")`（读数可能比写入早那段等待，比较要在这种过时下仍然正确，例如清理只删按读数已过期的行、
+    信息性的 `updated_at`）。
+- 读数是存储形式（微秒、在三种后端都能存的范围内、不早于 Unix epoch），失败返回 `TimestampProblem`，调用方映射成
+  自己的时钟错误。
+- 直接读 `TimeSource` 由共享 clippy 契约拒绝（`aster_forge_utils::time::TimeSource::now`），产品没有豁免；
+  Forge 内只有四处写明理由的豁免（见 `aster_forge_utils` 文档的 time 一节）。
+- 加锁的函数接收 `&Clock`，在锁之后读；只有纯函数接收 `DateTime` 参数。产品实现的 Forge trait 只收到时长，
+  在自己的锁之后读自己的 `Clock`。
+- 见证证明的是“在某个锁之后”，不是“在最后一个锁之后”：传最后一次加锁的见证（Forge 的 store 同样如此）。
 
 把读取挪到锁之前就编译不过：`clock.now()` 少参数（E0061），`clock.now(txn)` 不是 `Held`（E0277）。
 
@@ -917,10 +932,10 @@ store 离不开的输入（哈希密钥、registry）就是它的 `Config`，在
 - `S::connect(&ready)` 是同步的，不查询数据库：只在内存里检查 `S::tables()` 的每一列都在 `ready` 的已校验集合里，
   不在就返回 `StoreNotReady`，点名 store、它的领域和缺少的表或列（启动时就失败）。所以持有 store 就证明它的表检查过，
   store 的方法不再检查 schema，也没有“已验证”标志位。
-- `ForgeReady` 还带着所有 store 共用的时钟（#286）：默认 `SystemClock`，`ready.with_clock(Arc<dyn Clock>)` 换成产品
-  自己的时钟或测试的 `ManualClock`（在连接任何 store 之前设一次；`ForgeReady` 可以 clone，clone 保留当时的时钟）。
-  `assemble` 收到的 `Verified<Self>` 经 `into_parts()` 交出 `(DatabaseConnection, StoreClock)`；不读时间的 store
-  丢掉时钟（`let (db, _clock) = proof.into_parts();`），读时间的 store 只经 `StoreClock` 读，方法不再接收时钟参数。
+- `ForgeReady` 还带着所有 store 共用的时钟（#286）：默认 `SystemClock`，`ready.with_clock(clock)` 换成产品启动时建的
+  `Clock` 句柄（测试包一个 `ManualClock`；在连接任何 store 之前设一次；`ForgeReady` 可以 clone，clone 保留当时的时钟）。
+  `assemble` 收到的 `Verified<Self>` 经 `into_parts()` 交出 `(DatabaseConnection, Clock)`；不读时间的 store
+  丢掉时钟（`let (db, _clock) = proof.into_parts();`），读时间的 store 只经这个 `Clock` 读，方法不再接收时钟参数。
 
 ```rust
 // 纯运行时消费方：

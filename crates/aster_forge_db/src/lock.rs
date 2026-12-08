@@ -129,6 +129,16 @@ impl<'t, M> Locked<'t, M> {
 
     /// The same lock, witnessing `f(row)`: for a store that hands out its own type (a decoded
     /// entry, a projection) and keeps the witness for the caller's clock reading.
+    ///
+    /// ```
+    /// # use aster_forge_db::{clock::Clock, lock::{LockedOne, LockingSelect as _}};
+    /// # async fn entry<E: sea_orm::EntityTrait>(txn: &sea_orm::DatabaseTransaction, clock: &Clock) {
+    /// let LockedOne::Found(row) = E::find().one_for_update(txn).await.unwrap() else { return };
+    /// let entry = row.map(|_model| "a decoded entry");
+    /// let now = clock.now(&entry); // still a witness of the same lock
+    /// # drop(now);
+    /// # }
+    /// ```
     pub fn map<N>(self, f: impl FnOnce(M) -> N) -> Locked<'t, N> {
         Locked {
             row: f(self.row),

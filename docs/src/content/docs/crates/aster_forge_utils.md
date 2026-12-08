@@ -24,7 +24,7 @@ title: "aster_forge_utils"
 - public-site origin 列表解析和 origin/path 拼接。
 - 不可信 XML 的非递归结构校验、嵌套深度限制和 DTD/ENTITY 拒绝。
 - 指数退避的纯机械计算和随机抖动；重试条件、取消、日志与业务状态仍由调用方负责。
-- Forge 唯一的墙钟 `time::Clock`，以及 store 写入时间戳前的共享校验 `time::storable`。
+- Forge 唯一的墙钟来源 `time::TimeSource`（只实现，经 `aster_forge_db::clock::Clock` 读），以及 store 写入时间戳前的共享校验 `time::storable`。
 
 不适合放在这里的内容：
 
@@ -279,30 +279,31 @@ Unicode segmentation 策略。
 
 ### time
 
-Forge 唯一的墙钟（#219）。每个持久化或比较墙钟时间的 Forge 机制都经 `Clock` 读时间，不直接调 `Utc::now()`，测试和产品因此都能注入时间。按拿到时钟的方式分两类：
+Forge 唯一的墙钟来源（#219）。`TimeSource` 只被**实现**（`SystemClock`、测试的 `ManualClock`），不被直接读：Forge 和产品一律经 `aster_forge_db::clock::Clock` 读时间（#404）。`Clock` 只有两种读法：`now(&held)` 要求锁见证（锁之后读，D1），`now_unlocked(WaitBound)` 写明这次读数之前没有锁、之后的语句可能等什么。产品在启动时用 `Clock::new(Arc::new(SystemClock))` 建一个句柄，克隆一份交给 `ForgeReady::with_clock(clock)`（store 构造时经 `Verified::into_parts()` 拿到它），另一份留给自己读，整个进程读同一个来源。
 
-- **store**（auth 的 MFA、验证 token、冷却，mail 的 `dispatch_due`，external_auth 的身份与登录流程表，config，runtime 租约，tasks 的 scheduled task 表）：方法不接收时钟参数，请求里也不带 `now`。产品在 `ForgeReady::with_clock(Arc<dyn Clock>)` 设一次（默认 `SystemClock`），store 构造时经 `Verified::into_parts()` 拿到 `aster_forge_db::clock::StoreClock`，只能凭锁见证读，或无锁读时写明 `WaitBound`（#286）。
-- **其余机制**仍直接接收时钟：auth 的 JWT、refresh、登录退避在构造时持有 `Arc<dyn Clock>`；cache 的 GCRA（`GcraLimiter::with_clock(Arc<dyn Clock>)`，后端的 GCRA 操作每次调用传 `&dyn Clock`）；tasks 的执行、heartbeat、认领请求、周期任务和步骤（#273，见 `aster_forge_tasks` 文档“时钟”）。
+- **store**（auth 的 MFA、验证 token、冷却，mail，audit，external_auth 的身份与登录流程表，config，runtime 租约，tasks 的 scheduled task 表）：方法不接收时钟参数，请求里也不带 `now`。
+- **产品实现的 trait**（tasks 的认领、heartbeat、重试/失败，auth 的 refresh 轮换）：Forge 只给时长（`LeaseTtl`、`retry_delay`），从不给读数；实现在自己的锁之后用自己的 `Clock` 读（见 `aster_forge_tasks`、`aster_forge_auth` 文档）。
+- **四处有文档的豁免**直接读 `TimeSource`，各带 `#[expect(clippy::disallowed_methods, reason = "exemption N of #404 ...")]`：`Clock` 自己的那一次读取；auth 的 `unix_seconds`（JWT 与登录退避，`jwt` feature 不依赖 `aster_forge_db`，读数之前没有数据库锁）；cache 内存 GCRA 的 `acquire`（在自己的桶互斥锁之后读）；OTLP 导出器的“最近一次成功”诊断时间（只给运维看，不存储不比较）。所以 JWT（`JwtSigner::new` / `JwtVerifier::new`）、登录退避（`LoginBackoff::with_clock`）和 GCRA（`GcraLimiter::with_clock`）仍接收 `Arc<dyn TimeSource>`：产品把建 `Clock` 用的同一个来源传给它们。
 
-**直接读系统时钟由 clippy 拒绝**（#273）：共享 clippy 契约（aster-automation `contracts/clippy-disallowed-methods.json`，门槛 `aster_forge_utils` `0.1.0-beta.1`）禁止 `chrono::Utc::now`、`chrono::Local::now`、`std::time::SystemTime::now`。Forge 里只有 `SystemClock` 的实现（和对照它的测试）带 `#[expect(clippy::disallowed_methods, reason = "...")]`；`aster_forge_panic` 默认的崩溃报告时间戳也保留一个（给人看的文本，产品可用 `PanicHookConfig::with_timestamp` 换掉）。需要唯一名字的地方（临时文件、临时目录、multipart boundary）用随机 UUID，不用时间。产品锁到 `aster_forge_utils >= 0.1.0-beta.1` 后经同步收到同样的条目。
+**直接读系统时钟和时间来源由 clippy 拒绝**（#273、#404）：共享 clippy 契约（aster-automation `contracts/clippy-disallowed-methods.json`）禁止 `chrono::Utc::now`、`chrono::Local::now`、`std::time::SystemTime::now`（门槛 `aster_forge_utils` `0.1.0-beta.1`）和 `aster_forge_utils::time::TimeSource::now`（门槛 `aster_forge_db` `0.1.0-beta.1`，产品没有豁免）。Forge 里只有 `SystemClock` 的实现（和对照它的测试）带 `#[expect(clippy::disallowed_methods, reason = "...")]`；`aster_forge_panic` 默认的崩溃报告时间戳也保留一个（给人看的文本，产品可用 `PanicHookConfig::with_timestamp` 换掉）。需要唯一名字的地方（临时文件、临时目录、multipart boundary）用随机 UUID，不用时间。产品锁到 `aster_forge_utils >= 0.1.0-beta.1` 后经同步收到同样的条目。
 
 各 crate 原来的 `aster_forge_auth::Clock`、`GcraClock`、`MailOutboxClock` 已删除，没有别名。
 
 主要 API：
 
-- `trait Clock: Send + Sync { fn now(&self) -> DateTime<Utc>; }`
+- `trait TimeSource: Send + Sync { fn now(&self) -> DateTime<Utc>; }`：只实现，读时间用 `aster_forge_db::clock::Clock`。
 - `SystemClock`：读系统时钟，生产传它。系统时间超出 chrono 范围时饱和到 `MIN_UTC`/`MAX_UTC`；早于 1970 的时间照实返回，不会像 `Utc::now()` 那样 panic。
-- `ManualClock`（`test-support`）：测试手动设置和移动的时钟，clone 之间共享时间。`new(at)`、`set(at)`、`advance(TimeDelta)`；`advance` 接受负值，用来模拟时钟往回跳。
-- `storable(at) -> Result<DateTime<Utc>, TimestampProblem>`：store 写入不是直接来自 `Clock` 的时间（产品传入的时间，或由读数推出的时间如 `now + ttl`）之前的唯一校验，所有 store 共用。
-- `stored_now(clock) -> Result<DateTime<Utc>, TimestampProblem>`：读数的存储形式，等于对读数做 `storable`，再拒绝早于 Unix epoch 的读数；store 不直接调用它，而是经 `aster_forge_db::clock::StoreClock`（#286：锁之后凭见证读，或无锁读时写明 `WaitBound`）拿到这种形式的读数（`BeforeUnixEpoch`：store 用 epoch 标记从未用过或已过期的行，TOTP 按 Unix 秒计步）。`now` / `now_unlocked` 的读数有问题时，store 把它映射成自己的 `Clock` 错误；刚插入的行由 `Inserted::stamp` 读时钟，这时**行已经写入**，失败是 `StampError`，store 把它包成 `SystemConfigStoreError::AfterInsert`、`ExternalAuthStoreError::AfterInsert`，不是 `Clock`，调用方必须回滚事务（硬要提交，行保留 epoch 占位时间，已过期）。
+- `ManualClock`（`test-support`）：测试手动设置和移动的时钟，clone 之间共享时间。`new(at)`、`set(at)`、`advance(TimeDelta)`；`advance` 接受负值，用来模拟时钟往回跳。测试保留一个 clone 来移动时间，另一个包进 `Clock::new(Arc::new(manual.clone()))` 交给被测代码，期望的时间也经这个 `Clock` 读（`now_unlocked(WaitBound::NoLock)`）。
+- `storable(at) -> Result<DateTime<Utc>, TimestampProblem>`：store 写入不是直接来自读数的时间（产品传入的时间，或由读数推出的时间如 `now + ttl`）之前的唯一校验，所有 store 共用。
+- 读数的存储形式（原 `stored_now`，#404 起是 `aster_forge_db::clock::Clock` 的私有部分）：对读数做 `storable`，再拒绝早于 Unix epoch 的读数（`BeforeUnixEpoch`：store 用 epoch 标记从未用过或已过期的行，TOTP 按 Unix 秒计步）。`now` / `now_unlocked` 的读数有问题时，store 把它映射成自己的 `Clock` 错误；刚插入的行由 `Inserted::stamp` 读时钟，这时**行已经写入**，失败是 `StampError`，store 把它包成 `SystemConfigStoreError::AfterInsert`、`ExternalAuthStoreError::AfterInsert`，不是 `Clock`，调用方必须回滚事务（硬要提交，行保留 epoch 占位时间，已过期）。
 - `LATEST_STORABLE`：`storable` 接受的最晚时间 `9999-12-31T23:59:59.499999Z`；由读数推出、可以封顶的时间（mail 的 claim 截止时间、retry 时间）封顶在这里。
 
-**`Clock` 的保证**（写在 trait 上，`SystemClock` 和 `ManualClock` 都遵守，产品自己的实现也必须遵守）：
+**`TimeSource` 的保证**（写在 trait 上，`SystemClock` 和 `ManualClock` 都遵守，产品自己的实现也必须遵守）：
 
 - 读数**截断到整微秒**，这是三个后端都能保存的精度（MySQL `datetime(6)`、PostgreSQL `timestamptz`；SQLite 会保留纳秒），写入后读回的值与写入的值相等；
 - **不返回闰秒**（chrono 的 `23:59:60`：SQLite 原样保存，PostgreSQL 存成下一秒，MySQL 拒绝）。落在闰秒内的读数停在 `23:59:59.999999`：时间仍然向前，并留在同一秒内；往回停而不是进到下一秒，读数就不会跑到它代表的时刻前面。
 - 读数**不单调**：墙钟可能往回走。它只用于要记录、要和已记录值比较的时间戳；度量耗时、超时、间隔、退避一律用单调时钟（`std::time::Instant` 或 `tokio::time`）。已存储时间戳与读数的差可能为负，必须饱和或钳制，不能交给遇到负值会 panic 或回绕的代码（`Duration::from_*`、`rand` 区间、无符号转换）。
-- store 拿到锁之后再读时钟，`now` 必须立即返回，不能等待它所服务的那次操作。
+- 读的一方拿到锁之后再读，`now` 必须立即返回，不能等待它所服务的那次操作。
 
 `storable` 的规则：截断到微秒；闰秒拒绝（`TimestampProblem::LeapSecond`：它不是 Forge 自己的读数，store 判断不了调用方指的是哪一秒）；范围 `1000-01-01T00:00:00Z` 到 `LATEST_STORABLE`（`9999-12-31T23:59:59.499999Z`），即 [MySQL 文档写明的 `DATETIME` 范围](https://dev.mysql.com/doc/refman/8.4/en/datetime.html)（三个后端中最严格的；MySQL 8.4 实际能读回 `.999999`，但文档没有保证），也是 SQLite 文本排序正确的范围（`BeforeYear1000` / `AfterYear9999`）。store 把问题包进自己的错误（请求字段是 `InvalidEntry { field, problem }`），写入返回值。
 

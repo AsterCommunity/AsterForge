@@ -6,6 +6,7 @@ use aster_forge_db::ExecuteSql as _;
 use chrono::{TimeZone, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
 
+use aster_forge_db::lock::Locked;
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db::transaction;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
@@ -565,8 +566,10 @@ async fn lock_key_in_reports_missing_keys() {
     let store = sqlite_store().await;
     store.ensure_defaults().await.expect("seed");
     let lock = async |key: &str| {
-        transaction::with_transaction(&store.db, async |txn| store.lock_key_in(txn, key).await)
-            .await
+        transaction::with_transaction(&store.db, async |txn| {
+            store.lock_key_in(txn, key).await.map(Locked::into_row)
+        })
+        .await
     };
     let before = store.find(PRIMARY_KEY).await.expect("find").expect("row");
     assert_eq!(
@@ -599,10 +602,11 @@ async fn missing_keys_are_reported_exactly() {
     ];
     keys.push("long-key-".repeat(512));
     for key in &keys {
-        let error =
-            transaction::with_transaction(&store.db, async |txn| store.lock_key_in(txn, key).await)
-                .await
-                .expect_err("missing");
+        let error = transaction::with_transaction(&store.db, async |txn| {
+            store.lock_key_in(txn, key).await.map(Locked::into_row)
+        })
+        .await
+        .expect_err("missing");
         assert_eq!(key_not_found(&error), Some(key.as_str()), "{key:?}");
     }
 }

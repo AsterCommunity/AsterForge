@@ -330,8 +330,7 @@ mod store {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use super::{
-        Clock, GcraDecision, GcraError, GcraLimit, GcraRefusal, GcraSource, check_key, now_micros,
-        step,
+        GcraDecision, GcraError, GcraLimit, GcraRefusal, GcraSource, check_key, now_micros, step,
     };
     use crate::metrics::{CacheMetrics, GcraEvent};
     use aster_forge_logging::FailureEdge;
