@@ -138,7 +138,7 @@ fn no_step_runs_after_a_failed_tree_attempt() {
     for (operation, _) in TRANSFERS {
         for request in [request(operation), replacement(operation)] {
             let target = request.destination.clone().unwrap();
-            let file_target = target.member_path().unwrap();
+            let file_target = DavPath::new(target.as_str().trim_end_matches('/')).unwrap();
             let lock_root = DavPath::new("/destination/").unwrap();
             for (error, expected) in [
                 (
@@ -300,4 +300,70 @@ fn committed_tree_is_not_bound_by_the_traversal_limits() {
     ));
 
     assert!(outcome.is_complete_success(), "{outcome:?}");
+}
+
+/// RFC 4918 §9.8.4: every step knows about `Overwrite: F`, and no member that another request put
+/// into the new destination meanwhile is read or deleted.
+#[test]
+fn rfc4918_9_8_4_steps_carry_overwrite_and_delete_nothing_without_it() {
+    let enumerator = Enumerator::default()
+        .with("/source/", vec![Entry::file("a.txt")])
+        .with(
+            "/destination/",
+            vec![Entry::collection("a.txt"), Entry::file("foreign.txt")],
+        );
+    for (operation, _) in TRANSFERS {
+        for overwrite in [false, true] {
+            let port = Port::default();
+            let outcome = futures::executor::block_on(execute_recursive_mutation(
+                DavMutationRequest {
+                    overwrite,
+                    ..request(operation)
+                },
+                &enumerator,
+                &port,
+                &DavNeverCancelled,
+                limits(16, 16, 4, 4, 8),
+            ));
+
+            assert!(outcome.is_complete_success(), "{outcome:?}");
+            let commands = port.commands();
+            assert!(
+                commands
+                    .iter()
+                    .all(|command| command.overwrite == overwrite)
+            );
+            let deletes_in_destination = commands
+                .iter()
+                .filter(|command| {
+                    command.destination.is_none()
+                        && command.source.as_str().starts_with("/destination/")
+                })
+                .count();
+            assert_eq!(deletes_in_destination, if overwrite { 2 } else { 0 });
+        }
+    }
+}
+
+/// A destination that appears after the tree transfer declined stops the fallback with 412.
+#[test]
+fn rfc4918_9_8_4_a_destination_created_after_the_decline_is_not_replaced() {
+    let destination = DavPath::new("/destination/").unwrap();
+    let port = TreePort {
+        steps: Port::default().failing(
+            "/destination/",
+            DavMutationStepError::status(destination, 412),
+        ),
+        ..TreePort::answering(Ok(DavTreeTransferOutcome::Declined))
+    };
+    let outcome = run(
+        DavMutationRequest {
+            overwrite: false,
+            ..request(DavMutationOperation::Copy)
+        },
+        &port,
+    );
+
+    assert_eq!(port.steps.commands().len(), 1);
+    assert_eq!(status(&outcome), StatusCode::PRECONDITION_FAILED);
 }

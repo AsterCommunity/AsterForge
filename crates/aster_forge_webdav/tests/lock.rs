@@ -7,8 +7,8 @@ use aster_forge_webdav::{
     DavProtocolErrorKind, DavRequestHead, DavRequestOrigin, DavResponseBody, Depth, IfHeader,
     lock_acquire_success_response, lock_conflict_response, lock_discovery_element,
     lock_forbidden_response, lock_limit_response, lock_refresh_success_response,
-    lock_xml_error_response, parse_if_header, plan_lock_request, unlock_success_response,
-    unlock_token_mismatch_response,
+    lock_unusable_response, lock_xml_error_response, parse_if_header, plan_lock_request,
+    refresh_token_mismatch_response, unlock_success_response, unlock_token_mismatch_response,
 };
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderValue};
@@ -38,6 +38,23 @@ fn rfc4918_6_4_anonymous_lock_requests_are_refused() {
             Err(DavLockPlanError::AnonymousPrincipal)
         ));
     }
+}
+
+/// RFC 4918 §9.10.6 and §9.11.1; a 423 for a submitted token does not ask for that token again.
+#[test]
+fn refused_lock_operations_have_their_own_responses() {
+    let mismatch = refresh_token_mismatch_response().expect("refresh mismatch response");
+    assert_eq!(mismatch.status, StatusCode::PRECONDITION_FAILED);
+    let DavResponseBody::Bytes(body) = mismatch.body else {
+        panic!("a refresh mismatch should have an XML body");
+    };
+    let body = String::from_utf8(body.to_vec()).expect("UTF-8 body");
+    assert!(body.contains("lock-token-matches-request-uri"), "{body}");
+
+    let unusable = lock_unusable_response();
+    assert_eq!(unusable.status, StatusCode::LOCKED);
+    assert!(matches!(unusable.body, DavResponseBody::Empty));
+
     let response = lock_forbidden_response();
     assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
@@ -76,8 +93,7 @@ fn lock_plan_selects_acquire_with_parsed_body_depth_and_timeout() {
             shared: true,
             deep: true,
             owner: Some(_),
-            creator,
-        } if timeout == Duration::from_mins(1) && creator.as_str() == "alice"
+        } if timeout == Duration::from_mins(1)
     ));
 }
 

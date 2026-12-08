@@ -5,6 +5,8 @@
 //! facts: the [`DavPrincipal`] of the request and the creator of each lock. The decision is made
 //! here, and there is no other way to obtain credentials that satisfy a lock.
 
+use std::time::SystemTime;
+
 use crate::{
     DavFileSystem, DavIfEvaluationError, DavLock, DavLockSystem, DavRequestHead, IfHeader,
     IfStateCondition, enforce_if_header_with_backends,
@@ -46,7 +48,7 @@ pub enum DavPrincipal {
 /// A request's principal and the lock tokens it submitted, after its `If` header held.
 ///
 /// [`resolve_mutation_credentials`] is the only source of credentials with tokens. A backend keeps
-/// the value and asks [`Self::satisfies`] again in the transaction that writes.
+/// the value and calls [`Self::blocking_lock`] again in the transaction that writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavMutationCredentials {
     principal: DavPrincipal,
@@ -69,45 +71,153 @@ impl DavMutationCredentials {
         &self.principal
     }
 
-    /// Reports whether this request may change what the lock with `token` protects.
+    /// Returns the authenticated principal, to store it as the creator of a new lock.
+    #[must_use]
+    pub const fn principal_id(&self) -> Option<&DavPrincipalId> {
+        match &self.principal {
+            DavPrincipal::Authenticated(id) => Some(id),
+            DavPrincipal::Anonymous => None,
+        }
+    }
+
+    /// Decides whether the locks on an operation's resources allow this request.
+    ///
+    /// The operation changes `target` and, if `deep`, everything below it. `locks` holds every
+    /// lock that protects any of these resources. The check before execution and the check in the
+    /// writing transaction both use this function, because the answer depends on the whole set:
+    ///
+    /// 1. An expired lock counts for nothing (RFC 4918 §6.6).
+    /// 2. A lock without a creator blocks every request. No `WebDAV` principal made it, so §6.2,
+    ///    which describes locks that principals create with LOCK, does not apply to it.
+    /// 3. A lock is satisfied when the principal created it (§6.4) and its token was submitted
+    ///    (§7.5).
+    /// 4. An unsatisfied exclusive lock blocks.
+    /// 5. An unsatisfied shared lock blocks unless a satisfied shared lock protects everything it
+    ///    protects within this operation. By §6.2 a principal with a valid shared lock may use the
+    ///    locked resource although others share it, but only what its own lock covers (§7.4).
+    ///
+    /// Rule 5 is conservative in two cases, which are refused although each resource may have a
+    /// satisfied lock: when only several satisfied locks together cover the other lock, and when a
+    /// depth-infinity lock on a member file meets a depth-0 one in a deep operation, because a
+    /// lock does not say whether its root is a collection.
+    #[must_use]
+    pub fn blocking_lock<N: PartialEq>(
+        &self,
+        target: &[N],
+        deep: bool,
+        locks: &[DavLockFacts<'_, N>],
+        now: SystemTime,
+    ) -> Option<DavBlockingLock> {
+        let active = || {
+            locks
+                .iter()
+                .enumerate()
+                .filter(move |(_, lock)| !is_expired(lock.timeout_at, now))
+        };
+        active()
+            .find(|(_, lock)| {
+                if self.satisfies(lock.token, lock.creator) {
+                    return false;
+                }
+                if lock.creator.is_none() || !lock.shared {
+                    return true;
+                }
+                // What the lock protects within this operation. A backend may report a lock whose
+                // root is not related to `target` by name, such as a case-insensitive alias. Then
+                // all of it counts.
+                let (root, whole_tree) = if protects(lock.root, lock.deep, target) {
+                    (target, lock.deep && deep)
+                } else {
+                    (lock.root, lock.deep)
+                };
+                !active().any(|(_, own)| {
+                    own.shared
+                        && (own.deep || !whole_tree)
+                        && protects(own.root, own.deep, root)
+                        && self.satisfies(own.token, own.creator)
+                })
+            })
+            .map(|(index, lock)| DavBlockingLock {
+                index,
+                token_submitted: self.submitted(lock.token),
+            })
+    }
+
+    /// Reports whether the requesting principal created the lock and submitted its token.
     ///
     /// RFC 4918 §6.4: "a server MUST check that the authenticated principal matches the lock
-    /// creator (in addition to checking for valid lock token submission)". A lock without a
-    /// `creator` was made by no `WebDAV` principal, or its creator was not recorded. No request
-    /// satisfies it.
-    #[must_use]
-    pub fn satisfies(&self, token: &str, creator: Option<&DavPrincipalId>) -> bool {
-        self.created(creator)
-            && self
-                .submitted_lock_tokens
-                .iter()
-                .any(|submitted| submitted == token)
+    /// creator (in addition to checking for valid lock token submission)".
+    pub(crate) fn satisfies(&self, token: &str, creator: Option<&DavPrincipalId>) -> bool {
+        self.created(creator) && self.submitted(token)
     }
 
     /// Reports whether the requesting principal is `creator`.
     pub(crate) fn created(&self, creator: Option<&DavPrincipalId>) -> bool {
-        matches!(&self.principal, DavPrincipal::Authenticated(id) if creator == Some(id))
+        creator.is_some() && creator == self.principal_id()
     }
 
-    /// Returns the first lock that forbids the request, if any.
-    ///
-    /// RFC 4918 §6.2: a principal that holds a shared lock may use the resource although others
-    /// hold shared locks on it too. One satisfied shared lock therefore also clears the other
-    /// shared locks with the same root. An exclusive lock is cleared only by itself.
-    ///
-    /// §6.2 describes locks that principals create with LOCK. A lock without a creator is not one
-    /// of them, so it blocks every request, shared or not.
-    pub(crate) fn first_unsatisfied<'l>(&self, locks: &'l [DavLock]) -> Option<&'l DavLock> {
-        let satisfied = |lock: &DavLock| self.satisfies(&lock.token, lock.creator.as_ref());
-        locks.iter().find(|lock| {
-            !satisfied(lock)
-                && !(lock.shared
-                    && lock.creator.is_some()
-                    && locks
-                        .iter()
-                        .any(|other| other.shared && other.path == lock.path && satisfied(other)))
-        })
+    fn submitted(&self, token: &str) -> bool {
+        self.submitted_lock_tokens
+            .iter()
+            .any(|submitted| submitted == token)
     }
+}
+
+/// What a lock decision needs to know about one lock.
+///
+/// `root` names the lock root as the nodes from the top of a hierarchy down to it; the top itself
+/// is the empty slice. Any hierarchy works as long as the operation's target uses the same one: the
+/// segments of URL paths ([`DavPath::segments`](crate::DavPath::segments)), or a product's own
+/// resource ids. A node must differ from all its siblings, so ids of different kinds need a kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DavLockFacts<'a, N> {
+    /// Nodes from the top of the hierarchy to the lock root.
+    pub root: &'a [N],
+    /// Whether the lock protects everything below its root.
+    pub deep: bool,
+    /// Whether the lock is shared instead of exclusive.
+    pub shared: bool,
+    /// Lock token.
+    pub token: &'a str,
+    /// Principal that created the lock, as in [`DavLock::creator`].
+    pub creator: Option<&'a DavPrincipalId>,
+    /// Absolute expiry time, as in [`DavLock::timeout_at`].
+    pub timeout_at: Option<SystemTime>,
+}
+
+impl<'a, N> DavLockFacts<'a, N> {
+    /// Takes the facts of `lock`, whose root is given as `root`.
+    #[must_use]
+    pub fn new(lock: &'a DavLock, root: &'a [N]) -> Self {
+        Self {
+            root,
+            deep: lock.deep,
+            shared: lock.shared,
+            token: &lock.token,
+            creator: lock.creator.as_ref(),
+            timeout_at: lock.timeout_at,
+        }
+    }
+}
+
+/// The lock that forbids an operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DavBlockingLock {
+    /// Position in the locks that were passed in.
+    pub index: usize,
+    /// Whether the request submitted the token. If so, the principal may not use the lock, and
+    /// asking the client for the token (`DAV:lock-token-submitted`) would mislead it.
+    pub token_submitted: bool,
+}
+
+/// Reports whether a lock on `root` protects the resource at `target` (RFC 4918 §6.1 and §7.4).
+pub(crate) fn protects<N: PartialEq>(root: &[N], deep: bool, target: &[N]) -> bool {
+    target.starts_with(root) && (deep || target.len() == root.len())
+}
+
+/// Reports whether a lock has expired. A lock without a timeout does not expire.
+pub(crate) fn is_expired(timeout_at: Option<SystemTime>, now: SystemTime) -> bool {
+    timeout_at.is_some_and(|timeout_at| timeout_at <= now)
 }
 
 /// Evaluates the request's `If` header and returns the credentials for its mutation.

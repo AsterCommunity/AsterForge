@@ -246,6 +246,7 @@ where
                     role: DavMutationTargetRole::Destination,
                     source,
                     destination: Some(destination),
+                    overwrite,
                 };
                 if let Err(error) = apply_step(
                     port,
@@ -314,6 +315,7 @@ where
                     role: DavMutationTargetRole::Destination,
                     source: source.clone(),
                     destination: Some(destination.clone()),
+                    overwrite,
                 };
                 let applied = match apply_step(
                     port,
@@ -357,7 +359,9 @@ where
                             continue;
                         }
                     };
-                let destination_children =
+                // Without `overwrite` this transfer created the destination, so whatever else is
+                // in it now belongs to another request. It is neither read nor deleted.
+                let destination_children = if overwrite {
                     match read_children(enumerator, &destination, cancellation, limits).await {
                         Ok(children) => children,
                         Err(error) => {
@@ -373,7 +377,10 @@ where
                             propagate_frame_failure(frame, &mut frames);
                             continue;
                         }
-                    };
+                    }
+                } else {
+                    Vec::new()
+                };
                 let Some(child_depth) = depth.checked_add(1) else {
                     stop = Some(DavMutationStop::InsufficientStorage);
                     continue;
@@ -421,6 +428,7 @@ where
                     role,
                     source: path,
                     destination: None,
+                    overwrite,
                 };
                 if let Err(error) = apply_step(
                     port,
@@ -499,6 +507,7 @@ where
                     role: DavMutationTargetRole::Source,
                     source,
                     destination: None,
+                    overwrite,
                 };
                 if let Err(error) = apply_step(
                     port,
@@ -539,6 +548,7 @@ where
                     role: DavMutationTargetRole::Destination,
                     source,
                     destination: Some(file),
+                    overwrite,
                 };
                 if let Err(error) = apply_step(
                     port,
@@ -565,6 +575,7 @@ where
                     role,
                     source: path,
                     destination: None,
+                    overwrite,
                 };
                 if let Err(error) = apply_step(
                     port,

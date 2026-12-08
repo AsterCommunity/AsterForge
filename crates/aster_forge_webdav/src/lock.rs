@@ -5,14 +5,14 @@ use std::time::Duration;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, StatusCode};
 
-use crate::credential::submitted_lock_tokens;
+use crate::credential::{is_expired, submitted_lock_tokens};
 use crate::response::{no_store_empty_response, xml_request_error_response};
 use crate::{
-    DavBackendError, DavErrorCondition, DavLock, DavLockError, DavLockRemoval, DavLockRenewal,
-    DavLockSystem, DavLockXml, DavMutationCredentials, DavPath, DavPrincipal, DavPrincipalId,
-    DavProtocolError, DavRequestHead, DavResponse, DavXmlElement, DavXmlError, dav_error_element,
-    dav_lock_discovery_element, dav_lock_response_element, href_for_dav_path, parse_lock_request,
-    parse_lock_timeout,
+    DavBackendError, DavBackendErrorKind, DavErrorCondition, DavLock, DavLockError, DavLockFacts,
+    DavLockRemoval, DavLockRenewal, DavLockSystem, DavLockXml, DavMutationCredentials, DavPath,
+    DavPrincipal, DavProtocolError, DavRequestHead, DavResponse, DavXmlElement, DavXmlError,
+    dav_error_element, dav_lock_discovery_element, dav_lock_response_element, href_for_dav_path,
+    parse_lock_request, parse_lock_timeout,
 };
 
 /// Backend operation selected from a LOCK request.
@@ -20,8 +20,6 @@ use crate::{
 pub enum DavLockPlan {
     /// Create a new lock from a LOCK request without a submitted lock token.
     Acquire {
-        /// Principal that creates the lock.
-        creator: DavPrincipalId,
         /// Client-supplied `DAV:owner` XML, preserved verbatim.
         owner: Option<DavXmlElement>,
         /// Negotiated lock lifetime after clamping the `Timeout` header.
@@ -69,6 +67,9 @@ pub enum DavLockEnforcementError {
     Conflict {
         /// Lock root of the conflicting lock.
         path: DavPath,
+        /// Whether the request submitted the lock's token, so that another principal's lock or a
+        /// lock without a creator is the reason.
+        token_submitted: bool,
     },
 }
 
@@ -83,10 +84,22 @@ pub async fn enforce_unlocked(
     deep: bool,
     credentials: &DavMutationCredentials,
 ) -> Result<(), DavLockEnforcementError> {
+    let now = lock_system.now()?;
     let conflicts = lock_system.conflicting_locks(path, deep).await?;
-    match credentials.first_unsatisfied(&conflicts) {
-        Some(lock) => Err(DavLockEnforcementError::Conflict {
-            path: (*lock.path).clone(),
+    let roots = conflicts
+        .iter()
+        .map(|lock| lock.path.segments().collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    let facts = conflicts
+        .iter()
+        .zip(&roots)
+        .map(|(lock, root)| DavLockFacts::new(lock, root))
+        .collect::<Vec<_>>();
+    let target = path.segments().collect::<Vec<_>>();
+    match credentials.blocking_lock(&target, deep, &facts, now) {
+        Some(blocking) => Err(DavLockEnforcementError::Conflict {
+            path: (*conflicts[blocking.index].path).clone(),
+            token_submitted: blocking.token_submitted,
         }),
         None => Ok(()),
     }
@@ -131,7 +144,7 @@ pub async fn unlock(
             (DavPrincipal::Authenticated(principal), Some(_)) => lock_system
                 .may_remove_lock(principal, &lock)
                 .await
-                .map_err(|_| DavLockError::Backend)?,
+                .map_err(|error| lookup_error(&error))?,
             _ => false,
         };
     if !allowed {
@@ -174,13 +187,49 @@ async fn covering_lock(
     path: &DavPath,
     token: &str,
 ) -> Result<DavLock, DavLockError> {
-    lock_system
+    let locks = lock_system
         .discover(path)
         .await
-        .map_err(|_| DavLockError::Backend)?
+        .and_then(|locks| active_locks(lock_system, locks))
+        .map_err(|error| lookup_error(&error))?;
+    locks
         .into_iter()
         .find(|lock| lock.token == token)
         .ok_or(DavLockError::TokenMismatch)
+}
+
+/// Keeps a backend's refusal apart from its failures: 403, not 500.
+fn lookup_error(error: &DavBackendError) -> DavLockError {
+    match error.kind {
+        DavBackendErrorKind::Forbidden => DavLockError::Forbidden,
+        _ => DavLockError::Backend,
+    }
+}
+
+/// Returns the active locks that cover `collection` or any of its direct members, each once.
+///
+/// One call serves a whole `Depth: 1` PROPFIND, however many pages the listing has:
+/// [`DavLock::covers`] selects the locks of each member.
+///
+/// # Errors
+///
+/// Returns a backend error when the lock state or the time cannot be read.
+pub async fn member_locks(
+    lock_system: &dyn DavLockSystem,
+    collection: &DavPath,
+) -> Result<Vec<DavLock>, DavBackendError> {
+    let locks = lock_system.discover_members(collection).await?;
+    active_locks(lock_system, locks)
+}
+
+/// Drops expired locks (RFC 4918 §6.6), so that no backend has to.
+pub(crate) fn active_locks(
+    lock_system: &dyn DavLockSystem,
+    mut locks: Vec<DavLock>,
+) -> Result<Vec<DavLock>, DavBackendError> {
+    let now = lock_system.now()?;
+    locks.retain(|lock| !is_expired(lock.timeout_at, now));
+    Ok(locks)
 }
 
 /// Selects lock acquisition or refresh and validates all protocol-owned inputs.
@@ -196,9 +245,9 @@ pub fn plan_lock_request(
     maximum_timeout: Duration,
 ) -> Result<DavLockPlan, DavLockPlanError> {
     // RFC 4918 §8.1: authorization errors come before errors in the request.
-    let DavPrincipal::Authenticated(creator) = principal else {
+    if *principal == DavPrincipal::Anonymous {
         return Err(DavLockPlanError::AnonymousPrincipal);
-    };
+    }
     let timeout = parse_lock_timeout(headers, maximum_timeout)?;
     if body.is_empty() {
         let tokens = request_head
@@ -219,7 +268,6 @@ pub fn plan_lock_request(
         .depth
         .ok_or_else(|| DavProtocolError::bad_request("LOCK Depth was not parsed"))?;
     Ok(DavLockPlan::Acquire {
-        creator: creator.clone(),
         owner: request.owner,
         timeout,
         shared: request.shared,
@@ -317,6 +365,30 @@ pub fn lock_conflict_response(prefix: &str, path: &DavPath) -> Result<DavRespons
         &DavErrorCondition::LockTokenSubmitted {
             href: href_for_dav_path(prefix, path),
         },
+    )
+}
+
+/// Builds the 423 response for a lock whose token the request did submit, but may not use.
+///
+/// It carries no `DAV:lock-token-submitted`, which would ask for that token again.
+#[must_use]
+pub fn lock_unusable_response() -> DavResponse {
+    no_store_empty_response(StatusCode::LOCKED)
+}
+
+/// Builds the 412 response for a refresh whose lock does not exist or does not cover the request
+/// (RFC 4918 §9.10.6).
+///
+/// A lock that expired or was removed usually shows up earlier, as a false `If` header of the
+/// refresh request. This response fits there too.
+///
+/// # Errors
+///
+/// Returns [`DavXmlError`] when the response cannot be encoded.
+pub fn refresh_token_mismatch_response() -> Result<DavResponse, DavXmlError> {
+    lock_condition_response(
+        StatusCode::PRECONDITION_FAILED,
+        &DavErrorCondition::LockTokenMatchesRequestUri,
     )
 }
 

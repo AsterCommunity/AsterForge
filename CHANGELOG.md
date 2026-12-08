@@ -1456,45 +1456,51 @@ cutover: stop old instances before the new one migrates. (#139)
     once for the headers and again for each opened stream. A write in between could produce a 200
     or 206 with the old `ETag` and the new bytes, or a multi-range response whose parts came from
     different versions. `DavRepresentation` (`DavMetaData` plus `open(range)`) replaces
-    `DavDownloadSource`, and `open_download(&representation, body)` takes no path.
-    `DavDownloadOpenError::RepresentationGone` is new.
-  - **PROPFIND reads locks once per request (#450).** `DavLockSystem::discover_members(collection)`
+    `DavDownloadSource`. A download plan owns the representation it was made from and is the only
+    way to open it. `DavDownloadOpenError::RepresentationGone` is new.
+  - **A PROPFIND can read its locks with one query (#450).** `member_locks(locks, collection)`
     replaces `discover_many`, and `DavLock::covers(path)` selects each member's locks.
     `DavFileSystem::get_props_many` is removed: it was keyed by path, so a backend had to resolve
     every child of a listing again.
   - **Collection COPY and MOVE can be one commit (#448).** `DavMutationPort::transfer_tree` is
     called before any per-node step. `Declined` (nothing written) continues node by node with the
-    same responses as before; an error is final. `DavMutationRequest` has a new field, `overwrite`.
+    same responses as before; an error is final. `DavMutationRequest` and
+    `DavMutationCommand` have a new field, `overwrite`: with `Overwrite: F`, a destination that
+    appears during the request is a 412 and its members are not deleted (RFC 4918 §9.8.4).
   - **Locks check the lock creator (RFC 4918 §6.4).** A lock used to be satisfied by its token
     alone. Now the authenticated principal must also have created it. `DavLock::creator` replaces
     `principal`; a lock without one was not created by a `WebDAV` principal, and no `WebDAV`
     request can use, refresh or remove it. `unlock` and `refresh_lock` are new. UNLOCK by anyone
     but the creator is 403, unless `DavLockSystem::may_remove_lock` allows it. Anonymous requests
     get no locks.
+  - **Shared locks of other principals (RFC 4918 §6.2).** They no longer block a request whose own
+    shared lock protects the same resources, also from another lock root. A depth-0 shared lock no
+    longer gets a request past a depth-infinity one. `DavMutationCredentials::blocking_lock`
+    decides, before execution and in the writing transaction. Forge drops expired locks itself.
   - **A lock token counts as submitted wherever it appears in `If` (RFC 4918 §7.5.2, §10.4.1).** A
     token tagged with a member of the locked collection used to be refused. The header must still
     evaluate to true. `resolve_mutation_credentials` checks that and returns the
     `DavMutationCredentials` every lock check now takes. A refresh with two different tokens in
     `If` is 400 (§9.10.2).
-  - `DavFileSystem` loses `remove_dir`, `remove_file`, `rename`, `copy`, `have_props` and
-    `get_props`, which the protocol layer never called.
+  - `DavFileSystem` loses `remove_dir`, `remove_file`, `rename`, `copy`, `have_props`, `get_props`
+    and `patch_props`, and `DavLockSystem` loses `delete`. The protocol layer never called them.
 
   | Product code | Change |
   |---|---|
   | `impl DavDownloadSource` | Resolve the path once into a type that implements `DavRepresentation`; `open(None)` was `open_full`, `open(Some(range))` was `open_range` |
-  | `open_download(source, &path, body)` | `open_download(&representation, body)`, with the representation the plan was made from |
+  | `plan_download_response*(.., length, content_type, etag, modified)`, then `open_download(source, &path, body)` | `plan_download_response*(.., representation, content_type)`, then `plan.download.open()`; `plan.download.body()` shows the selected read |
   | Matching on `DavDownloadOpenError` | On `RepresentationGone`, resolve and plan again once, then answer 500. Return `NotFound` from `open` only when that version's bytes no longer exist |
   | `get_props_many(&paths, ..)`, `get_props`, `have_props` | Query by the resource ids the directory page already holds |
-  | `discover_many(&paths)` per page | `discover_members(&collection)` once per request, then `lock.covers(&child)` |
-  | `impl DavMutationPort` | Add `transfer_tree`. Returning `Ok(DavTreeTransferOutcome::Declined)` keeps today's behavior |
+  | `discover_many(&paths)` per page | `member_locks(locks, &collection)` once per request, then `lock.covers(&child)` |
+  | `impl DavMutationPort` | Add `transfer_tree`; `Ok(DavTreeTransferOutcome::Declined)` keeps today's per-node behavior, unless `overwrite` is unset and the destination exists (412). Check `command.overwrite` in transfer steps |
   | `DavMutationRequest { .. }` | Set `overwrite` from the request head |
   | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, deep, &credentials)`; the same for `enforce_parent_unlocked` |
-  | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.satisfies(&lock.token, creator)` in the writing transaction |
+  | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, deep, &facts, now)` over all locks of the operation, in the writing transaction |
   | `DavMutationCredentials::{default, merge}`, `DavWriteOptions::default` | One value for the whole request; `without_tokens(principal)` when there is no request |
   | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
-  | `impl DavLockSystem` | Fill `creator`; store `DavLockAcquireRequest::creator`; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
+  | `impl DavLockSystem` | Add `now`; fill `creator`; store `credentials.principal_id()` as a new lock's creator; refuse a new lock that overlaps one without a creator; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
   | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
-  | `DavFileSystem::{remove_dir, remove_file, rename, copy}` | Remove the implementations; use `DavMutationPort` |
+  | `DavFileSystem::{remove_dir, remove_file, rename, copy, patch_props}`, `DavLockSystem::delete` | Remove the implementations; use `DavMutationPort` and the product's PROPPATCH transaction |
 
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
   (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,

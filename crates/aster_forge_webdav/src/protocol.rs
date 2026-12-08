@@ -6,6 +6,7 @@ use http::header::HeaderMap;
 use http::uri::Authority;
 use http::{StatusCode, Uri};
 
+use crate::lock::active_locks;
 use crate::{
     DavBackendError, DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLockSystem, DavPath,
     FsError,
@@ -395,10 +396,7 @@ impl DavIfStateResolver for BackendIfStateResolver<'_> {
             Err(FsError::NotFound) => None,
             Err(error) => return Err(error.into()),
         };
-        let lock_tokens = self
-            .lock_system
-            .discover(path)
-            .await?
+        let lock_tokens = active_locks(self.lock_system, self.lock_system.discover(path).await?)?
             .into_iter()
             .map(|lock| lock.token)
             .collect();

@@ -85,7 +85,8 @@ pub use conditional::{
     plan_conditionals_with_backends, plan_http_conditionals,
 };
 pub use credential::{
-    DavMutationCredentials, DavPrincipal, DavPrincipalId, resolve_mutation_credentials,
+    DavBlockingLock, DavLockFacts, DavMutationCredentials, DavPrincipal, DavPrincipalId,
+    resolve_mutation_credentials,
 };
 pub use deltav::{
     DavExpandPropertyError, DavExpandPropertyProvider, DavExpandPropertyRequest,
@@ -114,8 +115,9 @@ pub use lock::{
     DavLockEnforcementError, DavLockPlan, DavLockPlanError, enforce_parent_unlocked,
     enforce_unlocked, lock_acquire_success_response, lock_conflict_response,
     lock_discovery_element, lock_forbidden_response, lock_limit_response,
-    lock_refresh_success_response, lock_xml_error_response, plan_lock_request, refresh_lock,
-    unlock, unlock_success_response, unlock_token_mismatch_response,
+    lock_refresh_success_response, lock_unusable_response, lock_xml_error_response, member_locks,
+    plan_lock_request, refresh_lock, refresh_token_mismatch_response, unlock,
+    unlock_success_response, unlock_token_mismatch_response,
 };
 pub use multistatus::{
     DavMultiStatusError, DavMultiStatusErrorKind, DavMultiStatusLimits, DavMultiStatusProgress,
@@ -170,10 +172,10 @@ pub use resource::{
 };
 pub use response::{
     DavBodyError, DavDownloadBody, DavDownloadPlan, DavDownloadPlanError, DavMultiRangeLimits,
-    DavMultiRangePolicy, DavMultipartDownloadPlan, DavMultipartSegmentPlan, DavRangeLimitBehavior,
-    DavResponse, DavResponseBody, backend_error_response, body_error_response,
-    capability_evaluation_error_response, conditional_plan_error_response, gate_method,
-    method_not_allowed_response, open_download, options_response, plan_download_response,
+    DavMultiRangePolicy, DavMultipartDownloadPlan, DavMultipartSegmentPlan, DavPlannedDownload,
+    DavRangeLimitBehavior, DavResponse, DavResponseBody, backend_error_response,
+    body_error_response, capability_evaluation_error_response, conditional_plan_error_response,
+    gate_method, method_not_allowed_response, options_response, plan_download_response,
     plan_download_response_with_multi_range, protocol_error_response,
     range_not_satisfiable_response,
 };

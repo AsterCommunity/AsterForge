@@ -12,12 +12,11 @@ use aster_forge_webdav::{
     DavCompatibilityCapabilities, DavComplianceClasses, DavConditionalPlanError, DavDownloadBody,
     DavDownloadOpenError, DavDownloadPlanError, DavLockingCapability, DavMetaData, DavMethod,
     DavMethodSet, DavMultiRangeLimits, DavMultiRangePolicy, DavOpenedDownload, DavPatchBodyPolicy,
-    DavPatchCapability, DavPatchFormat, DavPath, DavRangeLimitBehavior, DavRepresentation,
-    DavRequestHead, DavRequestOrigin, DavResourceState, DavResponseBody, DavSearchCapabilities,
+    DavPatchCapability, DavPatchFormat, DavRangeLimitBehavior, DavRepresentation, DavRequestHead,
+    DavRequestOrigin, DavResourceState, DavResponseBody, DavSearchCapabilities,
     DavWriteCapabilities, DavWritePrecondition, DavXmlError, backend_error_response,
     body_error_response, conditional_plan_error_response, method_not_allowed_response,
-    open_download, options_response, plan_capabilities, plan_download_response,
-    plan_download_response_with_multi_range, propfind_xml_error_response, protocol_error_response,
+    options_response, plan_capabilities, propfind_xml_error_response, protocol_error_response,
     range_not_satisfiable_response,
 };
 use bytes::Bytes;
@@ -151,13 +150,13 @@ impl Drop for DropTrackedStream {
     }
 }
 
-impl DavMetaData for TestRepresentation {
+impl DavMetaData for &TestRepresentation {
     fn len(&self) -> u64 {
-        0
+        20
     }
 
     fn modified(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
-        Ok(UNIX_EPOCH)
+        Ok(representation_time())
     }
 
     fn is_dir(&self) -> bool {
@@ -169,17 +168,17 @@ impl DavMetaData for TestRepresentation {
     }
 
     fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
-        Ok(UNIX_EPOCH)
+        Ok(representation_time())
     }
 }
 
-impl DavMetaData for MultipartRepresentation {
+impl DavMetaData for &MultipartRepresentation {
     fn len(&self) -> u64 {
-        0
+        20
     }
 
     fn modified(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
-        Ok(UNIX_EPOCH)
+        Ok(representation_time())
     }
 
     fn is_dir(&self) -> bool {
@@ -191,7 +190,7 @@ impl DavMetaData for MultipartRepresentation {
     }
 
     fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
-        Ok(UNIX_EPOCH)
+        Ok(representation_time())
     }
 }
 
@@ -201,7 +200,7 @@ impl TestRepresentation {
     }
 }
 
-impl DavRepresentation for TestRepresentation {
+impl DavRepresentation for &TestRepresentation {
     fn open(
         &self,
         range: Option<aster_forge_utils::http_range::HttpByteRange>,
@@ -212,11 +211,15 @@ impl DavRepresentation for TestRepresentation {
         } else {
             self.full
         };
-        std::future::ready(length.map(Self::opened).map_err(DavBackendError::new))
+        std::future::ready(
+            length
+                .map(TestRepresentation::opened)
+                .map_err(DavBackendError::new),
+        )
     }
 }
 
-impl DavRepresentation for MultipartRepresentation {
+impl DavRepresentation for &MultipartRepresentation {
     fn open(
         &self,
         range: Option<aster_forge_utils::http_range::HttpByteRange>,
@@ -246,6 +249,120 @@ impl DavRepresentation for MultipartRepresentation {
             open.declared_length,
         )))
     }
+}
+
+/// Metadata of a representation whose bytes no test opens.
+struct Metadata<'a> {
+    length: u64,
+    etag: Option<&'a str>,
+    modified: SystemTime,
+}
+
+impl DavMetaData for Metadata<'_> {
+    fn len(&self) -> u64 {
+        self.length
+    }
+
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+        Ok(self.modified)
+    }
+
+    fn is_dir(&self) -> bool {
+        false
+    }
+
+    fn etag(&self) -> Option<String> {
+        self.etag.map(str::to_owned)
+    }
+
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+        Ok(self.modified)
+    }
+}
+
+impl DavRepresentation for Metadata<'_> {
+    fn open(
+        &self,
+        _range: Option<aster_forge_utils::http_range::HttpByteRange>,
+    ) -> impl Future<Output = Result<DavOpenedDownload, DavBackendError>> {
+        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Unsupported)))
+    }
+}
+
+/// What a test reads from a plan.
+struct Planned {
+    response: aster_forge_webdav::DavResponse,
+    body: DavDownloadBody,
+}
+
+impl From<aster_forge_webdav::DavDownloadPlan<Metadata<'_>>> for Planned {
+    fn from(plan: aster_forge_webdav::DavDownloadPlan<Metadata<'_>>) -> Self {
+        Self {
+            response: plan.response,
+            body: plan.download.body().clone(),
+        }
+    }
+}
+
+fn plan_download_response(
+    headers: &HeaderMap,
+    head_only: bool,
+    length: u64,
+    content_type: &str,
+    etag: Option<&str>,
+    modified: SystemTime,
+) -> Result<Planned, DavDownloadPlanError> {
+    let representation = Metadata {
+        length,
+        etag,
+        modified,
+    };
+    aster_forge_webdav::plan_download_response(headers, head_only, representation, content_type)
+        .map(Planned::from)
+}
+
+fn plan_download_response_with_multi_range(
+    headers: &HeaderMap,
+    head_only: bool,
+    length: u64,
+    content_type: &str,
+    etag: Option<&str>,
+    modified: SystemTime,
+    policy: DavMultiRangePolicy,
+) -> Result<Planned, DavDownloadPlanError> {
+    let representation = Metadata {
+        length,
+        etag,
+        modified,
+    };
+    aster_forge_webdav::plan_download_response_with_multi_range(
+        headers,
+        head_only,
+        representation,
+        content_type,
+        policy,
+    )
+    .map(Planned::from)
+}
+
+/// Plans a GET of `representation`, with an optional `Range`.
+fn plan_open<R: DavRepresentation>(
+    representation: R,
+    range: Option<&'static str>,
+    content_type: &str,
+) -> aster_forge_webdav::DavDownloadPlan<R> {
+    let mut headers = HeaderMap::new();
+    if let Some(range) = range {
+        headers.insert(RANGE, HeaderValue::from_static(range));
+    }
+    aster_forge_webdav::plan_download_response_with_multi_range(
+        &headers,
+        false,
+        representation,
+        content_type,
+        generous_multi_range_policy(),
+    )
+    .expect("download plan")
 }
 
 fn full_capability_snapshot() -> aster_forge_webdav::DavCapabilitySnapshot {

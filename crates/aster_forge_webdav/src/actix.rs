@@ -229,7 +229,11 @@ pub fn lock_enforcement_error_response(
         DavLockEnforcementError::Backend(error) => {
             into_response(crate::backend_error_response(&error))
         }
-        DavLockEnforcementError::Conflict { path } => into_response(
+        DavLockEnforcementError::Conflict {
+            token_submitted: true,
+            ..
+        } => into_response(crate::lock_unusable_response()),
+        DavLockEnforcementError::Conflict { path, .. } => into_response(
             crate::lock_conflict_response(prefix, &path)
                 .unwrap_or_else(|_| DavResponse::empty(http::StatusCode::INTERNAL_SERVER_ERROR)),
         ),

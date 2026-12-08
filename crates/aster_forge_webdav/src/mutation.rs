@@ -68,6 +68,9 @@ pub struct DavMutationCommand {
     pub source: DavPath,
     /// Destination path for transfer steps; `None` for deletions.
     pub destination: Option<DavPath>,
+    /// Whether a transfer step may replace an existing destination. When `false` and the
+    /// destination exists in the transaction, the step fails with 412 (RFC 4918 §9.8.4).
+    pub overwrite: bool,
 }
 
 impl DavMutationCommand {
@@ -81,7 +84,7 @@ impl DavMutationCommand {
 /// Typed failure returned by the authoritative product mutation port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DavMutationStepError {
-    /// A rooted lock covers the resource and its token was not submitted.
+    /// The request does not satisfy a lock that protects the resource.
     Locked {
         /// Path the failure status is reported against.
         affected_path: DavPath,
@@ -167,9 +170,12 @@ pub trait DavMutationPort: Send + Sync {
     ///
     /// **An implementation decides before its first write to the tree.** It locks and checks
     /// everything the transfer needs, then either declines, rolling back, or performs the
-    /// transfer. It declines when:
+    /// transfer.
     ///
-    /// - a lock token is missing, or a member cannot be transferred for another reason. RFC 4918
+    /// First it checks `overwrite`: if that is unset and the destination exists, the result is a
+    /// 412 error, also when the transfer would be declined otherwise. Then it declines when:
+    ///
+    /// - the request does not satisfy a lock, or a member cannot be transferred for another reason. RFC 4918
     ///   §9.8.3 and §9.9.2 then require a 207 that names the member, and recommend finishing the
     ///   rest, which is what per-node execution does;
     /// - a lock is rooted below an existing destination. §7.6 keeps such a lock for the resource
@@ -186,8 +192,7 @@ pub trait DavMutationPort: Send + Sync {
     /// # Errors
     ///
     /// An error is final: no step runs after it. A commit whose outcome is unknown is an error,
-    /// never `Declined`, because per-node execution could then apply the transfer twice. So is an
-    /// existing destination with `overwrite` unset, which per-node execution would replace.
+    /// never `Declined`, because per-node execution could then apply the transfer twice.
     fn transfer_tree(
         &self,
         transfer: DavTreeTransfer<'_>,
@@ -251,7 +256,8 @@ pub struct DavMutationRequest {
     /// Whether the destination resource already exists before execution.
     pub destination_existed: bool,
     /// Whether the request may replace an existing destination (RFC 4918 §10.6). The planner has
-    /// already rejected a destination it saw; a tree transfer checks again in its transaction.
+    /// already rejected a destination it saw. Tree transfers and steps check again when they write,
+    /// and without `overwrite` no member of the destination is deleted.
     pub overwrite: bool,
     /// Whether collection children are recursed; `false` performs shallow transfers.
     pub recurse_collections: bool,

@@ -9,8 +9,8 @@ use aster_forge_webdav::{
     DavLockAcquireRequest, DavLockAcquireResult, DavLockEnforcementError, DavLockError,
     DavLockRemoval, DavLockRenewal, DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials,
     DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead, DavRequestOrigin,
-    FsError, FsFuture, LsFuture, enforce_parent_unlocked, enforce_unlocked, parse_if_header,
-    refresh_lock, resolve_mutation_credentials, unlock,
+    FsError, FsFuture, LsFuture, enforce_parent_unlocked, enforce_unlocked, member_locks,
+    parse_if_header, refresh_lock, resolve_mutation_credentials, unlock,
 };
 use futures::executor::block_on;
 use http::{HeaderMap, HeaderValue};
@@ -18,6 +18,7 @@ use http::{HeaderMap, HeaderValue};
 const ALICE: &str = "alice";
 const BOB: &str = "bob";
 const TOKEN: &str = "urn:uuid:alice-lock";
+const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 
 /// Every method that changes a resource, and so needs the tokens of the locks it meets.
 const MUTATING_METHODS: [DavMethod; 8] = [
@@ -53,7 +54,8 @@ struct Locks {
     locks: Vec<DavLock>,
     /// The principal the product lets remove other principals' locks.
     administrator: Option<&'static str>,
-    failing: bool,
+    failure: Option<DavBackendErrorKind>,
+    queries: Mutex<Vec<(String, bool)>>,
     removed: Mutex<Vec<String>>,
     refreshed: Mutex<Vec<String>>,
 }
@@ -66,14 +68,19 @@ impl Locks {
         }
     }
 
-    fn covering(&self, path: &DavPath) -> Result<Vec<DavLock>, DavBackendError> {
-        if self.failing {
-            return Err(DavBackendError::new(DavBackendErrorKind::Internal));
+    /// The locks on an operation's resources: those covering `path` and, if `deep`, those below.
+    fn touching(&self, path: &DavPath, deep: bool) -> Result<Vec<DavLock>, DavBackendError> {
+        if let Some(kind) = self.failure {
+            return Err(DavBackendError::new(kind));
         }
+        let whole_tree = DavLock {
+            deep: true,
+            ..lock(path.as_str(), "", None)
+        };
         Ok(self
             .locks
             .iter()
-            .filter(|lock| lock.covers(path))
+            .filter(|lock| lock.covers(path) || (deep && whole_tree.covers(&lock.path)))
             .cloned()
             .collect())
     }
@@ -88,6 +95,10 @@ impl Locks {
 }
 
 impl DavLockSystem for Locks {
+    fn now(&self) -> Result<SystemTime, DavBackendError> {
+        Ok(NOW)
+    }
+
     fn lock<'a>(
         &'a self,
         _request: DavLockAcquireRequest<'a>,
@@ -129,28 +140,33 @@ impl DavLockSystem for Locks {
     }
 
     fn discover(&self, path: &DavPath) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
-        let locks = self.covering(path);
+        let locks = self.touching(path, false);
         Box::pin(async { locks })
     }
 
     fn discover_members<'a>(
         &'a self,
-        _collection: &'a DavPath,
+        collection: &'a DavPath,
     ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>> {
-        Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
+        self.queries
+            .lock()
+            .unwrap()
+            .push((collection.as_str().to_owned(), true));
+        let locks = self.touching(collection, true);
+        Box::pin(async { locks })
     }
 
     fn conflicting_locks(
         &self,
         path: &DavPath,
-        _deep: bool,
+        deep: bool,
     ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
-        let locks = self.covering(path);
+        self.queries
+            .lock()
+            .unwrap()
+            .push((path.as_str().to_owned(), deep));
+        let locks = self.touching(path, deep);
         Box::pin(async { locks })
-    }
-
-    fn delete(&self, _path: &DavPath) -> LsFuture<'_, Result<(), DavLockError>> {
-        Box::pin(async { Ok(()) })
     }
 }
 
@@ -172,7 +188,7 @@ fn lock(root: &str, token: &str, creator: Option<&str>) -> DavLock {
         path: Box::new(path(root)),
         creator: creator.map(id),
         owner: None,
-        timeout_at: Some(SystemTime::UNIX_EPOCH),
+        timeout_at: Some(NOW + Duration::from_secs(1)),
         timeout: None,
         shared: false,
         deep: true,
@@ -234,7 +250,7 @@ fn passes(locks: &Locks, method: DavMethod, if_header: Option<&str>, who: DavPri
     for result in [&target, &parent] {
         if let Err(error) = result {
             assert!(
-                matches!(error, DavLockEnforcementError::Conflict { path } if path.as_str() == "/locked/")
+                matches!(error, DavLockEnforcementError::Conflict { path, .. } if path.as_str() == "/locked/")
             );
         }
     }
@@ -328,34 +344,183 @@ fn rfc4918_10_4_3_a_false_if_header_yields_no_credentials() {
     }
 }
 
-/// RFC 4918 §7.4: the member's own token is needed in addition to the collection's.
+/// RFC 4918 §7.4: a depth-0 collection lock protects the collection's membership, not its members'
+/// content. A member's own lock is needed in addition to change the member.
 #[test]
-fn rfc4918_7_4_every_lock_root_needs_its_own_token() {
-    let locks = Locks::new(vec![
-        lock("/locked/", TOKEN, Some(ALICE)),
-        lock("/locked/member", "urn:uuid:member", Some(ALICE)),
-    ]);
-    for (if_header, blocking) in [
-        (format!("(<{TOKEN}>)"), Some("/locked/member")),
-        ("(<urn:uuid:member>)".to_owned(), Some("/locked/")),
-        (format!("(<{TOKEN}> <urn:uuid:member>)"), None),
+fn rfc4918_7_4_membership_and_member_content_need_their_own_locks() {
+    let collection = DavLock {
+        deep: false,
+        ..lock("/locked/", TOKEN, Some(ALICE))
+    };
+    let member = DavLock {
+        deep: false,
+        ..lock("/locked/member", "urn:uuid:member", Some(ALICE))
+    };
+    let locks = Locks::new(vec![collection, member]);
+    for (if_header, content, membership) in [
+        ("(Not <DAV:no-lock>)".to_owned(), false, false),
+        (format!("(<{TOKEN}>) (Not <DAV:no-lock>)"), false, true),
+        ("(<urn:uuid:member>)".to_owned(), true, false),
+        (format!("(<{TOKEN}>) (<urn:uuid:member>)"), true, true),
     ] {
         let request = request(DavMethod::Delete, "/locked/member", Some(&if_header));
         let credentials = credentials(&locks, &request, principal(ALICE)).expect("If is true");
-        let result = block_on(enforce_unlocked(
-            &locks,
-            &request.target,
-            true,
-            &credentials,
-        ));
-        match blocking {
-            None => assert_eq!(result, Ok(())),
-            Some(root) => assert_eq!(
-                result,
-                Err(DavLockEnforcementError::Conflict { path: path(root) })
-            ),
-        }
+        let target = &request.target;
+        assert_eq!(
+            block_on(enforce_unlocked(&locks, target, false, &credentials)).is_ok(),
+            content,
+            "{if_header}"
+        );
+        assert_eq!(
+            block_on(enforce_parent_unlocked(&locks, target, &credentials)).is_ok(),
+            membership,
+            "{if_header}"
+        );
     }
+}
+
+/// The guards ask for the scope they were given, and the parent guard for the parent alone.
+#[test]
+fn guards_pass_the_operation_scope_to_the_backend() {
+    let locks = Locks::default();
+    let credentials = DavMutationCredentials::without_tokens(principal(ALICE));
+    for deep in [false, true] {
+        assert_eq!(
+            block_on(enforce_unlocked(&locks, &path("/a/b/"), deep, &credentials)),
+            Ok(())
+        );
+    }
+    assert_eq!(
+        block_on(enforce_parent_unlocked(
+            &locks,
+            &path("/a/b/"),
+            &credentials
+        )),
+        Ok(())
+    );
+    assert_eq!(
+        *locks.queries.lock().unwrap(),
+        [
+            ("/a/b/".to_owned(), false),
+            ("/a/b/".to_owned(), true),
+            ("/a/".to_owned(), false),
+        ]
+    );
+}
+
+/// A deep operation meets the locks below its target; a shallow one does not.
+#[test]
+fn deep_operations_need_the_locks_of_members() {
+    let locks = Locks::new(vec![lock("/tree/member", TOKEN, Some(BOB))]);
+    let credentials = DavMutationCredentials::without_tokens(principal(ALICE));
+    let check = |deep| {
+        block_on(enforce_unlocked(
+            &locks,
+            &path("/tree/"),
+            deep,
+            &credentials,
+        ))
+    };
+    assert_eq!(check(false), Ok(()));
+    assert_eq!(
+        check(true),
+        Err(DavLockEnforcementError::Conflict {
+            path: path("/tree/member"),
+            token_submitted: false,
+        })
+    );
+}
+
+/// A refusal says whether the client already sent the token.
+#[test]
+fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
+    let locks = Locks::new(vec![lock("/locked/", TOKEN, Some(ALICE))]);
+    let submitted = format!("(<{TOKEN}>)");
+    for (if_header, token_submitted) in [(None, false), (Some(submitted.as_str()), true)] {
+        let request = request(DavMethod::Put, "/locked/member", if_header);
+        let credentials = credentials(&locks, &request, principal(BOB)).expect("If is true");
+        assert_eq!(
+            block_on(enforce_unlocked(
+                &locks,
+                &request.target,
+                false,
+                &credentials
+            )),
+            Err(DavLockEnforcementError::Conflict {
+                path: path("/locked/"),
+                token_submitted,
+            })
+        );
+    }
+}
+
+/// RFC 4918 §6.6: an expired lock neither blocks nor helps, whichever backend still lists it.
+#[test]
+fn rfc4918_6_6_expired_locks_do_not_count() {
+    let expired = |lock: DavLock| DavLock {
+        timeout_at: Some(NOW),
+        ..lock
+    };
+    let submitted = format!("(<{TOKEN}>) (Not <DAV:no-lock>)");
+    let who = || principal(ALICE);
+
+    let blocking = Locks::new(vec![expired(lock("/locked/", "urn:uuid:bob", Some(BOB)))]);
+    assert!(passes(&blocking, DavMethod::Put, None, who()));
+
+    let helping = Locks::new(vec![
+        expired(shared(TOKEN, Some(ALICE))),
+        shared("urn:uuid:bob", Some(BOB)),
+    ]);
+    assert!(!passes(&helping, DavMethod::Put, Some(&submitted), who()));
+
+    let own = Locks::new(vec![expired(lock("/locked/", TOKEN, Some(ALICE)))]);
+    let request = request(DavMethod::Lock, "/locked/", Some(&submitted));
+    let credentials = credentials(&own, &request, who()).expect("If is true");
+    assert!(matches!(
+        block_on(refresh_lock(
+            &own,
+            &request.target,
+            TOKEN,
+            None,
+            &credentials
+        )),
+        Err(DavLockError::TokenMismatch)
+    ));
+    assert!(matches!(
+        block_on(unlock(&own, &request.target, TOKEN, &credentials)),
+        Err(DavLockError::TokenMismatch)
+    ));
+    assert!(
+        block_on(member_locks(&own, &request.target))
+            .expect("member locks")
+            .is_empty()
+    );
+
+    // In `If`, the token of an expired lock matches nothing.
+    let stale = format!("(<{TOKEN}>)");
+    let stale = self::request(DavMethod::Put, "/locked/", Some(&stale));
+    assert!(self::credentials(&own, &stale, who()).is_err());
+}
+
+/// One query serves every member of a listing.
+#[test]
+fn member_locks_serve_a_whole_listing() {
+    let locks = Locks::new(vec![
+        lock("/", "urn:uuid:root", Some(ALICE)),
+        lock("/list/a", "urn:uuid:a", Some(BOB)),
+        lock("/elsewhere", "urn:uuid:elsewhere", Some(BOB)),
+    ]);
+    let found = block_on(member_locks(&locks, &path("/list/"))).expect("member locks");
+    let tokens = |member: &str| {
+        found
+            .iter()
+            .filter(|lock| lock.covers(&path(member)))
+            .map(|lock| lock.token.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tokens("/list/a"), ["urn:uuid:root", "urn:uuid:a"]);
+    assert_eq!(tokens("/list/b/"), ["urn:uuid:root"]);
+    assert_eq!(locks.queries.lock().unwrap().len(), 1);
 }
 
 /// RFC 4918 §6.2: the holder of one shared lock may use the resource although others share it.
@@ -410,7 +575,7 @@ fn a_shared_lock_does_not_clear_a_lock_without_a_creator() {
 #[test]
 fn guards_skip_the_mount_root_parent_and_fail_closed() {
     let locks = Locks {
-        failing: true,
+        failure: Some(DavBackendErrorKind::Internal),
         ..Locks::default()
     };
     let credentials = DavMutationCredentials::without_tokens(principal(ALICE));
@@ -428,10 +593,19 @@ fn guards_skip_the_mount_root_parent_and_fail_closed() {
     ] {
         assert!(matches!(result, Err(DavLockEnforcementError::Backend(_))));
     }
-    assert!(matches!(
-        block_on(unlock(&locks, &path("/a"), TOKEN, &credentials)),
-        Err(DavLockError::Backend)
-    ));
+    // A backend's refusal stays a 403; everything else is a failure.
+    for (kind, forbidden) in [
+        (DavBackendErrorKind::Internal, false),
+        (DavBackendErrorKind::Forbidden, true),
+    ] {
+        let locks = Locks {
+            failure: Some(kind),
+            ..Locks::default()
+        };
+        let error = block_on(unlock(&locks, &path("/a"), TOKEN, &credentials)).unwrap_err();
+        assert_eq!(matches!(error, DavLockError::Forbidden), forbidden);
+        assert_eq!(matches!(error, DavLockError::Backend), !forbidden);
+    }
 }
 
 /// RFC 4918 §6.4 and §9.11.1: the creator or a privileged principal removes a lock, others get 403.
@@ -501,6 +675,24 @@ fn rfc4918_6_4_only_the_creator_refreshes_and_the_privilege_is_for_unlock() {
     }
 }
 
+/// RFC 4918 §9.10.2: the creator still has to submit the token to refresh the lock.
+#[test]
+fn rfc4918_9_10_2_refresh_needs_the_submitted_token() {
+    let locks = Locks::new(vec![lock("/locked/", TOKEN, Some(ALICE))]);
+    let credentials = DavMutationCredentials::without_tokens(principal(ALICE));
+    assert!(matches!(
+        block_on(refresh_lock(
+            &locks,
+            &path("/locked/"),
+            TOKEN,
+            None,
+            &credentials
+        )),
+        Err(DavLockError::Forbidden)
+    ));
+    assert!(locks.refreshed().is_empty());
+}
+
 /// RFC 4918 §9.10.6 and §9.11.1: the request must be within the scope of the lock it names.
 #[test]
 fn rfc4918_9_11_1_a_lock_that_does_not_cover_the_request_is_a_mismatch() {
@@ -524,3 +716,6 @@ fn rfc4918_9_11_1_a_lock_that_does_not_cover_the_request_is_a_mismatch() {
     }
     assert!(locks.removed().is_empty() && locks.refreshed().is_empty());
 }
+
+#[path = "credential/decision.rs"]
+mod decision;

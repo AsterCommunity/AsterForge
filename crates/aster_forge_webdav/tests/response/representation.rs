@@ -100,14 +100,15 @@ impl DavRepresentation for Version<'_> {
     }
 }
 
-fn plan(version: &Version<'_>, headers: &HeaderMap) -> aster_forge_webdav::DavDownloadPlan {
-    plan_download_response_with_multi_range(
+fn plan<'a>(
+    version: Version<'a>,
+    headers: &HeaderMap,
+) -> aster_forge_webdav::DavDownloadPlan<Version<'a>> {
+    aster_forge_webdav::plan_download_response_with_multi_range(
         headers,
         false,
-        version.len(),
+        version,
         "text/plain",
-        version.etag().as_deref(),
-        version.modified().unwrap(),
         generous_multi_range_policy(),
     )
     .expect("download plan")
@@ -120,14 +121,13 @@ fn headers(fields: &[(http::HeaderName, &'static str)]) -> HeaderMap {
         .collect()
 }
 
-fn open(
-    version: &Version<'_>,
-    body: DavDownloadBody,
-) -> Result<Option<DavOpenedDownload>, DavDownloadOpenError> {
-    futures::executor::block_on(open_download(version, body))
+type Opened = Result<Option<DavOpenedDownload>, DavDownloadOpenError>;
+
+fn open(download: aster_forge_webdav::DavPlannedDownload<Version<'_>>) -> Opened {
+    futures::executor::block_on(download.open())
 }
 
-fn text(opened: Result<Option<DavOpenedDownload>, DavDownloadOpenError>) -> String {
+fn text(opened: Opened) -> String {
     let stream = opened.expect("open").expect("body").stream;
     let chunks = futures::executor::block_on(stream.collect::<Vec<_>>());
     let bytes = chunks
@@ -146,14 +146,14 @@ fn rfc9110_8_8_1_a_write_between_resolve_and_open_never_mixes_versions() {
             (Some("bytes=2-5"), StatusCode::PARTIAL_CONTENT, "1111"),
         ] {
             let store = Store::new("v1", b"1111111111");
-            let version = store.resolve();
             let request = range.map_or_else(HeaderMap::new, |range| headers(&[(RANGE, range)]));
-            let plan = plan(&version, &request);
+            let plan = plan(store.resolve(), &request);
             store.put("v2", replacement);
 
             assert_eq!(plan.response.status, status);
             assert_eq!(plan.response.headers[ETAG], "\"v1\"");
-            assert_eq!(text(open(&version, plan.body)), expected);
+            assert_eq!(plan.download.representation().etag, "v1");
+            assert_eq!(text(open(plan.download)), expected);
         }
     }
 }
@@ -165,10 +165,10 @@ fn rfc9110_15_3_7_2_a_write_between_part_opens_never_mixes_versions() {
         after_open: Some(|store| store.put("v2", b"2222222222")),
         ..store.resolve()
     };
-    let plan = plan(&version, &headers(&[(RANGE, "bytes=0-1,8-9")]));
+    let plan = plan(version, &headers(&[(RANGE, "bytes=0-1,8-9")]));
 
     assert_eq!(plan.response.headers[ETAG], "\"v1\"");
-    let body = text(open(&version, plan.body));
+    let body = text(open(plan.download));
     assert_eq!(body.matches("\r\n\r\n11\r\n--").count(), 2, "{body}");
     assert_eq!(store.resolve().etag, "v2");
 }
@@ -198,22 +198,20 @@ fn rfc4918_12_1_a_vanished_version_is_planned_again_from_the_current_one() {
         ),
     ] {
         let store = Store::new("v1", b"1111111111");
-        let selected = store.resolve();
-        let first = plan(&selected, &request);
+        let first = plan(store.resolve(), &request);
         store.put("v2", b"2222222222");
         store.purge("v1");
         assert!(matches!(
-            open(&selected, first.body),
+            open(first.download),
             Err(DavDownloadOpenError::RepresentationGone)
         ));
 
-        let current = store.resolve();
-        let second = plan(&current, &request);
+        let second = plan(store.resolve(), &request);
         assert_eq!(second.response.status, status);
         assert_eq!(second.response.headers[ETAG], "\"v2\"");
         match body {
-            Some(body) => assert_eq!(text(open(&current, second.body)), body),
-            None => assert!(open(&current, second.body).expect("no open").is_none()),
+            Some(body) => assert_eq!(text(open(second.download)), body),
+            None => assert!(open(second.download).expect("no open").is_none()),
         }
     }
 }

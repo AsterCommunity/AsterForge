@@ -80,6 +80,10 @@ struct TestLockSystem {
 }
 
 impl DavLockSystem for TestLockSystem {
+    fn now(&self) -> Result<SystemTime, DavBackendError> {
+        Ok(SystemTime::UNIX_EPOCH)
+    }
+
     fn prepare_lock(&self, _path: &DavPath) -> LsFuture<'_, Result<(), DavLockPreflightError>> {
         Box::pin(async { Ok(()) })
     }
@@ -132,10 +136,6 @@ impl DavLockSystem for TestLockSystem {
         _deep: bool,
     ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
         Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
-    }
-
-    fn delete(&self, _path: &DavPath) -> LsFuture<'_, Result<(), DavLockError>> {
-        Box::pin(async { Ok(()) })
     }
 }
 
