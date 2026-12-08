@@ -83,9 +83,7 @@ pub async fn enforce_unlocked(
         .collect::<Vec<_>>();
     let target = path.segments().collect::<Vec<_>>();
     match credentials.blocking_lock(&target, depth, &facts, now) {
-        Some(blocking) => Err(blocking
-            .refusal((*conflicts[blocking.index()].path).clone())
-            .into()),
+        Some(blocking) => Err(blocking.refusal(&conflicts[blocking.index()].path).into()),
         None => Ok(()),
     }
 }

@@ -31,7 +31,7 @@ impl DavFileSystem for Backend<'_> {
                 if let Some(blocking) =
                     credentials.blocking_lock(&parent, DavTreeDepth::Zero, &facts, NOW)
                 {
-                    return Err(blocking.refusal((*lock.path).clone()).into());
+                    return Err(blocking.refusal(&lock.path).into());
                 }
             }
             Ok(())

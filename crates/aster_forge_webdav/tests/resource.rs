@@ -199,92 +199,42 @@ fn rfc4918_9_8_3_copy_and_move_plan_their_depths() {
     use DavCopyMoveMethod::{Copy, Move};
     use DavResourceKind::{Collection, File};
     use DavTreeDepth::{Infinity, Zero};
-    for (method, depth, source, destination, expected) in [
-        (
-            Copy,
-            Depth::Infinity,
-            Collection,
-            None,
-            (Infinity, Infinity),
-        ),
-        (
-            Copy,
-            Depth::Infinity,
-            Collection,
-            Some(Collection),
-            (Infinity, Infinity),
-        ),
-        (
-            Copy,
-            Depth::Infinity,
-            Collection,
-            Some(File),
-            (Infinity, Infinity),
-        ),
-        (Copy, Depth::Zero, Collection, None, (Zero, Zero)),
-        (Copy, Depth::Zero, Collection, Some(File), (Zero, Zero)),
-        (
-            Copy,
-            Depth::Zero,
-            Collection,
-            Some(Collection),
-            (Zero, Infinity),
-        ),
-        (Copy, Depth::Infinity, File, None, (Zero, Zero)),
-        (Copy, Depth::Zero, File, Some(File), (Zero, Zero)),
-        (
-            Copy,
-            Depth::Infinity,
-            File,
-            Some(Collection),
-            (Zero, Infinity),
-        ),
-        (
-            Move,
-            Depth::Infinity,
-            Collection,
-            None,
-            (Infinity, Infinity),
-        ),
-        (
-            Move,
-            Depth::Infinity,
-            Collection,
-            Some(File),
-            (Infinity, Infinity),
-        ),
-        (
-            Move,
-            Depth::Infinity,
-            Collection,
-            Some(Collection),
-            (Infinity, Infinity),
-        ),
-        (Move, Depth::Infinity, File, None, (Zero, Zero)),
-        (Move, Depth::Zero, File, Some(File), (Zero, Zero)),
-        (
-            Move,
-            Depth::Infinity,
-            File,
-            Some(Collection),
-            (Zero, Infinity),
-        ),
+    // The destination's depth for a destination that is missing, a file, and a collection.
+    let alone = Some((Zero, [Zero, Zero, Infinity]));
+    let tree = Some((Infinity, [Infinity; 3]));
+    for (method, depth, source, expected) in [
+        (Copy, Depth::Zero, File, alone),
+        (Copy, Depth::One, File, alone),
+        (Copy, Depth::Infinity, File, alone),
+        (Copy, Depth::Zero, Collection, alone),
+        (Copy, Depth::One, Collection, None),
+        (Copy, Depth::Infinity, Collection, tree),
+        (Move, Depth::Zero, File, alone),
+        (Move, Depth::One, File, alone),
+        (Move, Depth::Infinity, File, alone),
+        (Move, Depth::Zero, Collection, None),
+        (Move, Depth::One, Collection, None),
+        (Move, Depth::Infinity, Collection, tree),
     ] {
-        let plan = plan_copy_move_request(
-            method,
-            depth,
-            source,
-            destination,
-            "/docs",
-            "/archive",
-            DavOverwrite::Allowed,
-        )
-        .expect("valid plan");
-        assert_eq!(
-            (plan.depth, plan.destination_depth),
-            expected,
-            "{method:?} {depth:?} {source:?} onto {destination:?}"
-        );
+        for (index, destination) in [None, Some(File), Some(Collection)].into_iter().enumerate() {
+            let plan = plan_copy_move_request(
+                method,
+                depth,
+                source,
+                destination,
+                "/docs",
+                "/archive",
+                DavOverwrite::Allowed,
+            );
+            let expected = expected
+                .map(|(depth, destination_depths)| (depth, destination_depths[index]))
+                .ok_or(DavMutationPlanError::BadRequest);
+            assert_eq!(
+                plan.map(|plan| (plan.depth, plan.destination_depth)),
+                expected,
+                "{method:?} {depth:?} {source:?} onto {destination:?}"
+            );
+        }
     }
 }
 

@@ -189,7 +189,7 @@ fn rfc4918_6_2_a_shared_lock_clears_what_it_protects() {
             assert_eq!(blocking.is_none(), allowed, "{case}");
             if let Some(blocking) = blocking {
                 assert_eq!(locks[blocking.index()], bob, "{case}");
-                assert_eq!(blocking.refusal(path("/a/")), not_submitted("/a/"));
+                assert_eq!(blocking.refusal(&path("/a/")), not_submitted("/a/"));
             }
         }
     }
@@ -215,7 +215,7 @@ fn only_shared_webdav_locks_are_cleared_by_another_lock() {
         for depth in [ZERO, INF] {
             let blocking = credentials.blocking_lock(A, depth, &[own, other], NOW);
             assert_eq!(
-                blocking.map(|blocking| (blocking.index(), blocking.refusal(path("/a/")))),
+                blocking.map(|blocking| (blocking.index(), blocking.refusal(&path("/a/")))),
                 (!allowed).then(|| (
                     1,
                     DavLockRefusal::NotUsable {
@@ -323,7 +323,7 @@ fn every_lock_is_cleared_by_a_single_own_lock() {
     let one_left = [own((A_X, INF)), bob((A_X, ZERO)), bob((A, ZERO))];
     let blocking = credentials.blocking_lock(A, INF, &one_left, NOW);
     assert_eq!(
-        blocking.map(|blocking| (blocking.index(), blocking.refusal(path("/a/")))),
+        blocking.map(|blocking| (blocking.index(), blocking.refusal(&path("/a/")))),
         Some((2, not_submitted("/a/")))
     );
     let together = [own((A, ZERO)), own((A_X, INF)), bob((A, INF))];

@@ -1,12 +1,12 @@
 //! Contract tests for `PUT` plans: content handling, preconditions, and capability snapshots.
 
 use aster_forge_webdav::{
-    DavCapabilityDeclaration, DavCapabilitySnapshot, DavExtensionPackage, DavExtensionSet,
-    DavMethod, DavMethodSet, DavPartialPutCapability, DavPath, DavPrivateUpdateRangeCapability,
-    DavProtocolErrorKind, DavPutPlanError, DavPutResourceState, DavPutWritePlan, DavResourceState,
-    DavVersioningCapabilities, DavVersioningState, DavWriteCapabilities, DavWriteMode,
-    DavWritePrecondition, plan_capabilities, plan_put_request, put_plan_error_response,
-    put_success_response,
+    DavBackendErrorKind, DavCapabilityDeclaration, DavCapabilitySnapshot, DavExtensionPackage,
+    DavExtensionSet, DavMethod, DavMethodSet, DavPartialPutCapability, DavPath,
+    DavPrivateUpdateRangeCapability, DavProtocolErrorKind, DavPutPlanError, DavPutResourceState,
+    DavPutWritePlan, DavResourceState, DavVersioningCapabilities, DavVersioningState,
+    DavWriteCapabilities, DavWriteMode, DavWritePrecondition, plan_capabilities, plan_put_request,
+    put_plan_error_response, put_success_response,
 };
 use http::header::{
     CONTENT_LENGTH, CONTENT_LOCATION, CONTENT_RANGE, ETAG, IF_MATCH, IF_NONE_MATCH,
@@ -137,10 +137,6 @@ fn put_requires_the_method_and_rejects_undeclared_partial_write_headers() {
 
 /// RFC 9110 §13.1.1 and §13.1.2: `If-Match` and `If-None-Match: *` decide whether the backend
 /// may create the target, replace it, or both. It decides again when it opens the write.
-///
-/// `If-Match: "v1"` holds only while v1 exists. If a DELETE commits between this plan and the
-/// write, a `CreateOrReplace` write would create the file again, against the client's condition
-/// and over the other client's delete. `ReplaceOnly` makes the backend fail with `NotFound`.
 #[test]
 fn rfc9110_13_1_put_selects_the_write_mode_from_its_conditions() {
     let snapshot = ordinary_put_snapshot();
@@ -199,6 +195,42 @@ fn rfc9110_13_1_put_selects_the_write_mode_from_its_conditions() {
             DavPutWritePlan::Replace { mode: expected },
             "{header:?}: {value}"
         );
+    }
+}
+
+/// Opens a write on a one-file store as [`DavWriteMode`] documents it, and commits it.
+fn write_file(file_exists: &mut bool, mode: DavWriteMode) -> Result<(), DavBackendErrorKind> {
+    match (mode, *file_exists) {
+        (DavWriteMode::CreateOnly, true) => Err(DavBackendErrorKind::AlreadyExists),
+        (DavWriteMode::ReplaceOnly, false) => Err(DavBackendErrorKind::NotFound),
+        _ => {
+            *file_exists = true;
+            Ok(())
+        }
+    }
+}
+
+/// RFC 9110 §13.1.1: `If-Match: "v1"` holds only while v1 exists. A DELETE that commits between
+/// the plan and the write must not be undone by the write.
+#[test]
+fn rfc9110_13_1_1_if_match_does_not_recreate_a_file_deleted_after_the_plan() {
+    for if_match in ["*", "\"v1\""] {
+        let mut headers = HeaderMap::new();
+        headers.insert(IF_MATCH, HeaderValue::from_static(if_match));
+        let plan = plan_put_request(&ordinary_put_snapshot(), &headers, existing(Some("v1")))
+            .expect("v1 matches when the request is planned");
+        let DavPutWritePlan::Replace { mode } = plan.write else {
+            panic!("a complete PUT plans a replacement: {:?}", plan.write);
+        };
+
+        // Another client's DELETE committed here.
+        let mut file_exists = false;
+        assert_eq!(
+            write_file(&mut file_exists, mode),
+            Err(DavBackendErrorKind::NotFound),
+            "{if_match}"
+        );
+        assert!(!file_exists, "{if_match}");
     }
 }
 
@@ -363,6 +395,11 @@ fn private_update_range_is_separate_and_rejects_ambiguous_headers() {
     assert!(matches!(
         plan.write,
         DavPutWritePlan::PrivateUpdateRange { ref value } if value == "bytes=0-3"
+    ));
+    // A range update changes an existing representation and never creates one.
+    assert!(matches!(
+        plan_put_request(&snapshot, &headers, DavPutResourceState::Missing),
+        Err(DavPutPlanError::PartialTargetMissing)
     ));
 
     headers.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 0-3/10"));

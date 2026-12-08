@@ -325,23 +325,23 @@ pub fn parse_proppatch_request(body: &[u8]) -> Result<Vec<DavPropertyPatchReques
     let root_lang = xml_lang_value(root);
     let mut patches = Vec::new();
     let mut remaining_bytes = XmlSafetyPolicy::untrusted().max_input_bytes;
-    for action in root.child_elements() {
-        let instruction = if is_dav_element(action, "set") {
+    for update in root.child_elements() {
+        let action = if is_dav_element(update, "set") {
             DavPropertyPatchAction::Set
-        } else if is_dav_element(action, "remove") {
+        } else if is_dav_element(update, "remove") {
             DavPropertyPatchAction::Remove
         } else {
             // RFC 4918 section 17: unknown extension elements are ignored with their subtree.
             continue;
         };
-        require_element_content(action)?;
-        let action_lang = xml_lang_value(action).or(root_lang);
+        require_element_content(update)?;
+        let update_lang = xml_lang_value(update).or(root_lang);
         let prop_container =
-            unique_dav_child(action, "prop")?.ok_or(DavXmlError::InvalidGrammar)?;
+            unique_dav_child(update, "prop")?.ok_or(DavXmlError::InvalidGrammar)?;
         require_element_content(prop_container)?;
-        let container_lang = xml_lang_value(prop_container).or(action_lang);
+        let container_lang = xml_lang_value(prop_container).or(update_lang);
         for property in prop_container.child_elements() {
-            if instruction == DavPropertyPatchAction::Remove {
+            if action == DavPropertyPatchAction::Remove {
                 require_property_name(property)?;
             }
             let inherited_lang = xml_lang_value(property)
@@ -368,7 +368,7 @@ pub fn parse_proppatch_request(body: &[u8]) -> Result<Vec<DavPropertyPatchReques
                     .insert("xml:lang".to_owned(), lang.to_owned());
             }
             patches.push(DavPropertyPatchRequest {
-                action: instruction,
+                action,
                 property: DavPropertyPatchValue {
                     name: element.name.clone(),
                     namespace: element.namespace.clone(),

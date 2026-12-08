@@ -246,7 +246,8 @@ impl DavBlockingLock {
     /// If the request submitted the token, the principal may not use the lock, and asking the
     /// client for the token (`DAV:lock-token-submitted`) would mislead it.
     #[must_use]
-    pub const fn refusal(&self, lock_root: DavPath) -> DavLockRefusal {
+    pub fn refusal(&self, lock_root: &DavPath) -> DavLockRefusal {
+        let lock_root = lock_root.clone();
         if self.submitted {
             DavLockRefusal::NotUsable { lock_root }
         } else {

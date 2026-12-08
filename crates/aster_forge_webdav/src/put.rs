@@ -54,9 +54,11 @@ pub enum DavPutWritePlan {
         /// Whether the write may create the target, replace it, or both.
         mode: DavWriteMode,
     },
-    /// Replace one byte range relative to the current selected representation.
+    /// Replace one byte range of the existing representation. A missing target is
+    /// [`DavPutPlanError::PartialTargetMissing`].
     Partial(DavPartialPutPlan),
-    /// Execute the explicitly enabled private header contract in the product adapter.
+    /// Execute the explicitly enabled private header contract in the product adapter. It updates
+    /// a range of the existing representation, like [`Self::Partial`], and never creates one.
     PrivateUpdateRange {
         /// Raw private header value the product adapter must interpret.
         value: HeaderValue,
@@ -135,7 +137,7 @@ pub fn plan_put_request(
         DavPutResourceState::Collection => return Err(DavPutPlanError::CollectionTarget),
     };
     let (write, precondition) = plan_put_write(snapshot, headers)?;
-    if matches!(write, DavPutWritePlan::Partial(_)) && !resource.exists {
+    if !matches!(write, DavPutWritePlan::Replace { .. }) && !resource.exists {
         return Err(DavPutPlanError::PartialTargetMissing);
     }
     enforce_write_precondition(precondition, headers).map_err(|error| match error {
