@@ -326,12 +326,22 @@ pub(crate) fn map_quick_xml_error(error: quick_xml::Error) -> XmlError {
     }
 }
 
+/// Returns the length of the byte order mark at the start of `source`. quick-xml drops the mark
+/// without counting it, so this has to be added to every position it reports.
+pub(crate) fn byte_order_mark_length(source: &[u8]) -> u64 {
+    if source.starts_with("\u{feff}".as_bytes()) {
+        3
+    } else {
+        0
+    }
+}
+
 // External-entity classification relies on quick-xml reporting `InvalidBangMarkup` with
 // `error_position()` at the opening `<!ENTITY`. The complete-document entry-point tests pin this
 // contract so a quick-xml upgrade cannot silently downgrade the error to generic malformed XML.
 pub(crate) fn map_quick_xml_error_at(
     error: quick_xml::Error,
-    error_position: usize,
+    error_position: u64,
     input: &[u8],
     reject_doctype: bool,
 ) -> XmlError {
@@ -340,8 +350,9 @@ pub(crate) fn map_quick_xml_error_at(
             error,
             quick_xml::Error::Syntax(quick_xml::errors::SyntaxError::InvalidBangMarkup)
         )
-        && input
-            .get(error_position..)
+        && usize::try_from(error_position.saturating_add(byte_order_mark_length(input)))
+            .ok()
+            .and_then(|position| input.get(position..))
             .is_some_and(|input| input.starts_with(b"<!ENTITY"))
     {
         XmlSafetyError::ExternalEntity.into()

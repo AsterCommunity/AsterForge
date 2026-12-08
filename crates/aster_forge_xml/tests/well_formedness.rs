@@ -110,6 +110,8 @@ fn xml_2_1_rejects_character_data_outside_the_root() {
         b"<a/>garbage",
         "<a/>\u{2003}".as_bytes(),
         "\u{a0}<a/>".as_bytes(),
+        // Only the first one is a byte order mark.
+        "\u{feff}\u{feff}<a/>".as_bytes(),
         "<a/>\u{85}".as_bytes(),
     ] {
         assert_rejected(input, XmlSyntaxProblem::ContentOutsideRoot);

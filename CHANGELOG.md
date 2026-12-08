@@ -1489,6 +1489,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - Checking prefixes and attribute names takes linear time: a namespace name is compared where it
     is declared and by number after that. `xmlns:xml` counts toward `max_namespace_bindings` in the
     stream reader too.
+  - `ElementRef::raw_xml` is exact in a document that starts with a byte order mark. It was three
+    bytes off.
 
 - **`aster_forge_webdav`: one backend contract change for GET, PROPFIND and collection COPY/MOVE
   (breaking for backend implementers, #447, #448, #450)**

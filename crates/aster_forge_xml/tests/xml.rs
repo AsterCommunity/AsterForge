@@ -132,20 +132,21 @@ fn validates_complete_single_root_and_declarations() {
 fn classifies_entity_declarations_consistently_across_complete_document_entry_points() {
     let policy = XmlSafetyPolicy::untrusted();
     let options = ParseOptions::new().safety_policy(policy);
-    let entity = b"<!ENTITY x 'boom'><a/>";
-
-    assert_eq!(
-        validate_xml_input(entity, policy),
-        Err(XmlSafetyError::ExternalEntity)
-    );
-    assert!(matches!(
-        BorrowedDocument::parse_with_options(entity.as_slice(), &options),
-        Err(XmlError::Safety(XmlSafetyError::ExternalEntity))
-    ));
-    assert!(matches!(
-        OwnedDocument::from_reader_with_options(Cursor::new(entity), &options),
-        Err(XmlError::Safety(XmlSafetyError::ExternalEntity))
-    ));
+    for entity in ["<!ENTITY x 'boom'><a/>", "\u{feff}<!ENTITY x 'boom'><a/>"] {
+        let entity = entity.as_bytes();
+        assert_eq!(
+            validate_xml_input(entity, policy),
+            Err(XmlSafetyError::ExternalEntity)
+        );
+        assert!(matches!(
+            BorrowedDocument::parse_with_options(entity, &options),
+            Err(XmlError::Safety(XmlSafetyError::ExternalEntity))
+        ));
+        assert!(matches!(
+            OwnedDocument::from_reader_with_options(Cursor::new(entity), &options),
+            Err(XmlError::Safety(XmlSafetyError::ExternalEntity))
+        ));
+    }
 
     for harmless in [
         b"<!-- <!ENTITY x 'harmless'> --><a/>".as_slice(),

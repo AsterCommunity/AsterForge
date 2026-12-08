@@ -10,7 +10,7 @@ use quick_xml::events::{BytesStart, Event};
 
 use crate::namespaces::{NamespaceId, has_duplicate_name};
 use crate::syntax::{
-    check_attribute_text, check_character_data, check_declaration_is_first,
+    byte_order_mark_length, check_attribute_text, check_character_data, check_declaration_is_first,
     check_namespace_binding, check_text_outside_root, configure_reader, content_outside_root,
     decode_reference, duplicate_attribute, invalid_name, map_quick_xml_error_at,
     qualified_name_parts, split_qualified_name, trim_xml_whitespace, unbound_prefix,
@@ -67,19 +67,18 @@ impl<'a> DocumentBuilder<'a> {
         let mut reader = Reader::from_reader(self.source);
         configure_reader(reader.config_mut());
         reader.config_mut().check_end_names = true;
+        let mark = byte_order_mark_length(self.source);
         loop {
-            let event_start = reader.buffer_position();
+            let event_start = reader.buffer_position() + mark;
             let event = reader.read_event().map_err(|error| {
-                let error_position =
-                    usize::try_from(reader.error_position()).unwrap_or(self.source.len());
                 map_quick_xml_error_at(
                     error,
-                    error_position,
+                    reader.error_position(),
                     self.source,
                     self.options.safety.reject_doctype,
                 )
             })?;
-            let event_end = reader.buffer_position();
+            let event_end = reader.buffer_position() + mark;
             if !matches!(event, Event::Eof) {
                 self.count_event()?;
             }

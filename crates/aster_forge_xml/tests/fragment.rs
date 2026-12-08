@@ -156,6 +156,14 @@ fn a_binding_whose_prefix_begins_a_word_of_content_is_hoisted() {
 }
 
 #[test]
+fn a_byte_order_mark_is_no_part_of_the_element() {
+    let source = "\u{feff}<r xmlns:a='A'><a:p>x</a:p></r>";
+    assert_eq!(first_child(source).as_str(), "<a:p xmlns:a=\"A\">x</a:p>");
+    let stored = XmlFragment::from_stored("\u{feff}<p xmlns=''/>".as_bytes(), POLICY);
+    assert_eq!(stored.expect("stored").as_str(), "<p xmlns=\"\"/>");
+}
+
+#[test]
 fn the_root_names_are_read_from_the_fragment() {
     for (source, prefix, name, namespace) in [
         ("<r xmlns:a='u&amp;'><a:p/></r>", Some("a"), "p", Some("u&")),

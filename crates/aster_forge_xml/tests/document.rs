@@ -135,6 +135,18 @@ fn attributes_follow_xml_namespace_rules() {
 }
 
 #[test]
+fn raw_xml_is_exact_after_a_byte_order_mark() {
+    let source = "\u{feff}<?xml version=\"1.0\"?><r><p>x</p><q/></r>";
+    let document = BorrowedDocument::parse(source.as_bytes()).expect("document");
+    assert_eq!(document.root().raw_xml(), b"<r><p>x</p><q/></r>");
+    let children = document.root().child_elements();
+    assert_eq!(
+        children.map(|child| child.raw_xml()).collect::<Vec<_>>(),
+        [b"<p>x</p>".as_slice(), b"<q/>"]
+    );
+}
+
+#[test]
 fn subtree_raw_xml_is_an_exact_source_slice() {
     let source = br#"<?xml version="1.0"?><root><owner><href>a&amp;b</href><!-- exact --></owner><tail/></root>"#;
     let document = BorrowedDocument::parse(source.as_slice()).expect("document should parse");
