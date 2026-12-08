@@ -63,7 +63,10 @@ async fn walk(
 ) -> (Vec<AccountId>, u64) {
     let mut ids = Vec::new();
     let mut cursor = None;
+    let mut pages = 0;
     loop {
+        pages += 1;
+        assert!(pages <= 20, "the cursor moves on: {ids:?}");
         let page = store
             .page_in(
                 db,
@@ -395,21 +398,28 @@ pub(super) async fn deleted_accounts_page_and_label(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let accounts = seven(&db, &store, &clock).await;
     let doomed: Vec<AccountId> = accounts.iter().take(3).map(Account::id).collect();
-    for (id, deleted_at) in doomed.iter().zip([
-        "2027-02-01 00:00:00",
-        "2027-03-01 00:00:00",
-        "2027-03-01 00:00:00",
-    ]) {
+    // Deletion times written through a bound value, in the format the store writes and compares.
+    for (id, deleted_at) in doomed.iter().zip([T0 + 100, T0 + 200, T0 + 200]) {
         mark_deleted(&db, *id).await;
-        execute(
-            &db,
-            &format!("UPDATE {TABLE} SET deleted_at = '{deleted_at}' WHERE id = {id}"),
-        )
-        .await;
+        let backend = db.get_database_backend();
+        let placeholder = match backend {
+            DatabaseBackend::Postgres => "$1",
+            _ => "?",
+        };
+        db.execute_raw(Statement::from_sql_and_values(
+            backend,
+            format!("UPDATE {TABLE} SET deleted_at = {placeholder} WHERE id = {id}"),
+            [at(deleted_at).into()],
+        ))
+        .await
+        .expect("deletion time");
     }
     let mut seen = Vec::new();
     let mut cursor: Option<DeletedCursor> = None;
+    let mut pages = 0;
     loop {
+        pages += 1;
+        assert!(pages <= 10, "the cursor moves on: {seen:?}");
         let page = store
             .page_deleted_in(&db, 1, cursor)
             .await
@@ -428,8 +438,12 @@ pub(super) async fn deleted_accounts_page_and_label(backend: Backend) {
     let mut march = [doomed[1], doomed[2]];
     march.sort();
     march.reverse();
-    assert_eq!(seen[..2], march[..], "March, the larger id first");
-    assert_eq!(seen[2], doomed[0], "then February");
+    assert_eq!(
+        seen[..2],
+        march[..],
+        "the later deletion, the larger id first"
+    );
+    assert_eq!(seen[2], doomed[0], "then the earlier deletion");
     assert_eq!(seen.len(), 4);
 
     let live = accounts[3].id();
