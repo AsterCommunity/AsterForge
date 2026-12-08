@@ -43,7 +43,7 @@ pub(super) struct Table {
     rows: Mutex<Vec<SystemConfigEntry>>,
     reads: Mutex<usize>,
     failing_reads: Mutex<bool>,
-    /// Committed right after the next read.
+    /// Committed by another instance while the next reconcile runs, after its own load.
     late_commit: Mutex<Option<SystemConfigEntry>>,
 }
 
@@ -66,11 +66,7 @@ impl AsyncConfigStore for Table {
         if *self.failing_reads.lock().unwrap() {
             return Err(unavailable());
         }
-        let rows = self.rows.lock().unwrap().clone();
-        if let Some(entry) = self.late_commit.lock().unwrap().take() {
-            self.commit(entry);
-        }
-        Ok(rows)
+        Ok(self.rows.lock().unwrap().clone())
     }
 }
 
@@ -126,6 +122,10 @@ impl Subscriber {
                     table.as_ref(),
                     || {
                         calls.lock().unwrap().reconciles += 1;
+                        let late_commit = table.late_commit.lock().unwrap().take();
+                        if let Some(entry) = late_commit {
+                            table.commit(entry);
+                        }
                         async { Ok(()) }
                     },
                     |message| {
