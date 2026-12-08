@@ -2,9 +2,11 @@
 //! the OIDC driver accepts only a verified ID token from a 200 JSON reply.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use actix_web::http::StatusCode;
 use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_logging::test_support::CapturedLogs;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -43,10 +45,11 @@ fn signing_key(seed: u8) -> CoreEdDsaPrivateSigningKey {
 
 /// An ID token for the test client, signed by `key`.
 fn id_token(key: &CoreEdDsaPrivateSigningKey, issuer: &str, nonce: &str) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    // The verifier reads the system clock, so a fixed time would expire.
+    let now = Clock::new(Arc::new(aster_forge_utils::time::SystemClock))
+        .now_unlocked(WaitBound::NoLock)
         .unwrap()
-        .as_secs();
+        .timestamp();
     let claims = json!({
         "iss": issuer,
         "sub": "subject",
