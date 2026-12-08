@@ -5,8 +5,8 @@ use super::*;
 /// An empty database plus the audit set gives a `ForgeReady` the store connects from, and the
 /// store works.
 pub(super) async fn the_audit_set_makes_the_store_ready(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let ready = migrate_audit(&database.db).await.expect("migrate");
+    let (database, db) = backend.open().await;
+    let ready = migrate_audit(&db).await.expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -16,29 +16,26 @@ pub(super) async fn the_audit_set_makes_the_store_ready(backend: Backend) {
         [TABLE]
     );
     let store = AuditLogStore::connect(&ready).expect("store");
-    create(
-        &store,
-        &database.db,
-        request("server_start", product_time()),
-    )
-    .await
-    .expect("write")
-    .created();
+    create(&store, &db, request("server_start"))
+        .await
+        .expect("write")
+        .created();
     // A runtime that runs no migrations gets the same proof from the preflight.
-    let preflight = SchemaPreflight::new(&database.db)
+    let preflight = SchemaPreflight::new(&db)
         .require::<AuditLogStore>()
         .run()
         .await
         .expect("preflight");
     AuditLogStore::connect(&preflight).expect("store from the preflight");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Without the audit set, the store refuses to connect and names exactly the missing table and
 /// the domain to extend; the preflight reports the same table missing on the database.
 pub(super) async fn without_the_audit_set_the_table_is_missing(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let ready = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+    let (database, db) = backend.open().await;
+    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect("no domain");
     let error = AuditLogStore::connect(&ready).expect_err("audit not extended");
@@ -56,7 +53,7 @@ pub(super) async fn without_the_audit_set_the_table_is_missing(backend: Backend)
         "{error}"
     );
 
-    let error = SchemaPreflight::new(&database.db)
+    let error = SchemaPreflight::new(&db)
         .require::<AuditLogStore>()
         .run()
         .await
@@ -65,19 +62,18 @@ pub(super) async fn without_the_audit_set_the_table_is_missing(backend: Backend)
         panic!("expected a schema gap, got {error:?}");
     };
     assert_eq!(outdated.gaps(), [SchemaGap::Table(TABLE)]);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A column dropped after the migrations ran fails the next startup with exactly that column.
 pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    migrate_audit(&database.db).await.expect("migrate");
-    database
-        .db
-        .execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN user_agent"))
+    let (database, db) = backend.open().await;
+    migrate_audit(&db).await.expect("migrate");
+    db.execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN user_agent"))
         .await
         .expect("drop column");
-    let error = migrate_audit(&database.db).await.expect_err("column gone");
+    let error = migrate_audit(&db).await.expect_err("column gone");
     let ForgeMigrationsError::Schema(SchemaCheckError::SchemaOutdated(outdated)) = &error else {
         panic!("expected a schema gap, got {error:?}");
     };
@@ -88,7 +84,7 @@ pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Bac
             columns: vec!["user_agent"],
         }]
     );
-    let error = SchemaPreflight::new(&database.db)
+    let error = SchemaPreflight::new(&db)
         .require::<AuditLogStore>()
         .run()
         .await
@@ -104,14 +100,15 @@ pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Bac
         }],
         "the preflight names exactly the dropped column"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Extending the audit domain twice is an assembly error before any database access.
 pub(super) async fn extending_audit_twice_is_refused(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let error = run_product_migrations::<NoProduct>(
-        &database.db,
+        &db,
         ForgeMigrations::new()
             .extend(migrations())
             .extend(migrations()),
@@ -128,20 +125,21 @@ pub(super) async fn extending_audit_twice_is_refused(backend: Backend) {
         "{error:?}"
     );
     assert!(
-        !has_table(&database.db, FORGE_MIGRATION_TABLE).await,
+        !has_table(&db, FORGE_MIGRATION_TABLE).await,
         "nothing touched the database"
     );
-    assert!(!has_table(&database.db, TABLE).await);
+    assert!(!has_table(&db, TABLE).await);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// History entries this build does not know stop startup before any change: an audit entry from
 /// a newer build, and the audit entries when the domain is no longer extended.
 pub(super) async fn unknown_audit_history_is_refused(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    migrate_audit(&database.db).await.expect("migrate");
+    let (database, db) = backend.open().await;
+    migrate_audit(&db).await.expect("migrate");
 
-    let error = run_product_migrations::<NoProduct>(&database.db, ForgeMigrations::new(), &lock())
+    let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
         .await
         .expect_err("audit dropped from the build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
@@ -153,26 +151,25 @@ pub(super) async fn unknown_audit_history_is_refused(backend: Backend) {
     );
 
     let future = "com.astercosm.forge.audit/m20991231_000001_future";
-    database
-        .db
-        .execute_raw(Statement::from_sql_and_values(
-            database.backend(),
-            match database.backend() {
-                DatabaseBackend::Postgres => {
-                    "INSERT INTO aster_forge_migrations (version, applied_at) VALUES ($1, 0)"
-                }
-                _ => "INSERT INTO aster_forge_migrations (version, applied_at) VALUES (?, 0)",
-            },
-            [future.into()],
-        ))
-        .await
-        .expect("record a future entry");
-    let error = migrate_audit(&database.db)
+    db.execute_raw(Statement::from_sql_and_values(
+        db.get_database_backend(),
+        match db.get_database_backend() {
+            DatabaseBackend::Postgres => {
+                "INSERT INTO aster_forge_migrations (version, applied_at) VALUES ($1, 0)"
+            }
+            _ => "INSERT INTO aster_forge_migrations (version, applied_at) VALUES (?, 0)",
+        },
+        [future.into()],
+    ))
+    .await
+    .expect("record a future entry");
+    let error = migrate_audit(&db)
         .await
         .expect_err("entry from a newer build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
         panic!("expected unknown history, got {error:?}");
     };
     assert_eq!(unknown.unknown, [future]);
+    db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -49,6 +49,65 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Verification token and cooldown reads for product tests (#400)** — `aster_forge_auth`'s new
+  `test-support` feature (implies `verification`; it enables `aster_forge_db/test-support`, so a
+  release-profile build with it fails). `VerificationTokenStore::list(purpose)` returns every
+  stored token of a purpose as a `VerificationTokenSnapshot`: subject, kind, `issued_at`,
+  `expires_at`, `consumed_at`, `attempts_left` and `live` at the store's clock reading, by the
+  rule `find_link` and `find_pending` apply. A test counts the live ones after a supersede or
+  reads one subject's times. `CooldownStore::find(purpose, CooldownSubject)` returns when that
+  stored cooldown ends (`available_at`): `None` when none is stored, including the placeholder
+  a refused multi-subject start leaves for a subject that never started. Reads only: a test expires a token by
+  advancing the injected clock.
+- **Migration stepper for products' upgrade tests (#398)** — `aster_forge_db_migration`'s
+  `test-support` adds `test_support::run_product_migrations_until::<M>(db, forge, options,
+  stop)`. It is `run_product_migrations` itself: the same lock, the Forge entries first and in
+  full, the history check under the lock and the schema check after it. Only the product
+  migrator stops, before or through a named migration (`ProductMigrationStop::{Before,
+  Through}`), so an upgrade test writes rows in the old shape and then finishes with
+  `run_product_migrations`. A name that is not a product migration is
+  `MigrateUntilError::UnknownProductMigration` (before any database access). A name that is no
+  longer pending is `AlreadyApplied`. It replaces products' `MigratorTrait::up(Some(n))` calls,
+  which the clippy contract disallows. There is no rollback API. The crate's `test-support` now
+  enables `aster_forge_db/test-support`, so a release-profile build with it fails.
+- **`aster_forge_config`: reads inside the product's transaction (#377)** —
+  `SystemConfigStore::find_in(txn, key)` and `list_all_in(txn)` take any
+  `InTransaction`, like the other `_in` methods, and share one query each with
+  `find` and `list_all`. They see the transaction's own uncommitted writes and
+  take no lock (decide and write with `lock_key_in`). Use them inside a
+  transaction: a pool read (`find`, `list_all`) there does not see its writes, and
+  on SQLite, whose writer pool is one connection, it waits for the connection the
+  transaction holds until the pool's acquire timeout fails it. Products that read before their
+  transaction to avoid that (AsterDrive's CLI `config set` and `config import`)
+  should read inside it.
+- **Test support for products' mail, config, scheduled-task and lease tests (#377)** — a
+  test-only `test-support` feature on `aster_forge_mail`, `aster_forge_config`,
+  `aster_forge_tasks` and `aster_forge_runtime` (enable it in `[dev-dependencies]` only; `database-container-tests`
+  implies it; it enables `aster_forge_db/test-support`, so a release-profile build with it
+  fails):
+  - `MailOutboxStore::find(id)` returns a row in whatever state dispatch left it
+    (status, attempts, `last_error`, payload cleared or kept), and
+    `find_latest(&[MailTemplateCode])` the most recently queued row among those
+    codes, whatever its status (`None` for none, or an empty slice); both return
+    `MailOutboxEntry`, so products stop reading the table with SQL.
+  - `SmtpFailure::refused(reply_code)` builds the refusal a product's test
+    `MailSender` returns, classified by the same rule as a server's (5yz
+    `Permanent` except 530/534/535/538 `Authentication`, 4yz `Transient`), so
+    `is_permanent()`, `Display` and the outbox's retry or failure match a real
+    refusal with that code (they compare equal); `None` for a code that is not a
+    refusal. A product test builds a permanent failure with it (it cannot build
+    an `InvalidAddress`, whose source only Forge constructs).
+  - `ScheduledTaskDbStore::find(&ScheduledTaskKey)` (`aster_forge_tasks`) returns a
+    `ScheduledTaskSnapshot`: display name, next run, the claim the row holds (equal to the
+    `ScheduledTaskClaim` the claim returned, its expiry moved on by renewals), and the last
+    claim and finish times, so a test sees whether a runtime ran the task.
+  - `RuntimeLeaseDbStore::find(lease_id)` (`aster_forge_runtime`) returns a
+    `RuntimeLeaseSnapshot`: the stored owner, generation and expiry (expired or released
+    included, unlike `current_holder`; `is_released()` reads the release marker),
+    `last_renewed_at`, `created_at` (kept by a takeover) and `updated_at`.
+  - `SystemConfigStore::delete_any(key)` deletes any row, a system row included,
+    to simulate a row lost outside the product (`delete_custom_in` keeps
+    refusing system rows); `KeyNotFound` when no row has the key.
 - **Streaming, formula-safe audit CSV export (breaking, #143)** —
   `aster_forge_audit::AuditLogStore::export_csv(filter, order, layout, product)`
   (feature `store`) exports the audit log as CSV in chunks of at most
@@ -833,7 +892,7 @@ cutover: stop old instances before the new one migrates. (#139)
   dependency on `aster_forge_cache`) records them under `aster.cache.*`.
 
   Migration:
-  - Every cache constructor (`create_cache`, `create_cache_with_policy`,
+  - Every cache constructor (`create_cache`,
     `MemoryCache::new`, `RedisCache::new`, `RedisCache::from_credentials`)
     takes a `CacheMetrics`: `CacheMetrics::new(Arc::new(
     CacheClientMetrics::new(&provider)?))`, your own recorder, or
@@ -906,7 +965,16 @@ cutover: stop old instances before the new one migrates. (#139)
   `Debug` hold no stored value; converted to `DbErr` with `?` the report (at
   most 100 rows, then a count) reaches the operator through
   `operator_detail()`. The adoption release must stop every old instance
-  first. The tests run it on AsterDrive's schema (`users` with unique
+  first. `check(manager)` runs the same checks as `run` before its first
+  change (names, catalog, every stored value) and returns the same
+  `Refused` report, with no DDL and no writes; uniqueness comes from the
+  `unique`/`column` declarations, not the catalog. A product whose upgrade
+  runs other DDL first (AsterYggdrasil drops the `pending_email` unique
+  index) calls it from a preflight migration before that DDL (#393). The
+  migration calling `run` comes after every migration that changes the
+  uniqueness of a listed column. On `MySQL` the byte-exact collation also
+  makes `LIKE` and `FULLTEXT` searches on these columns case-sensitive, so
+  product searches canonicalize their query the same way. The tests run it on AsterDrive's schema (`users` with unique
   `username`, `email` and `pending_email`, `user_email_claims`, and on `MySQL`
   the `FULLTEXT` index over `username` and `email`); AsterYggdrasil's
   adoption replaces its local `m20261209_000001_canonical_usernames` with
@@ -1293,8 +1361,10 @@ cutover: stop old instances before the new one migrates. (#139)
   unique name on a suite's shared PostgreSQL or MySQL container
   (`TestDatabase::postgres(&suite, prefix)`, `TestDatabase::mysql(&suite, prefix)`),
   with `url`, `connect` (a SQLite pool has one connection) and `cleanup`.
-  `aster_forge_db_migration`'s and `aster_forge_runtime`'s migration tests use
-  it in place of their own copies.
+  `aster_forge_db_migration`'s migration tests and the database tests of
+  `aster_forge_audit`, `aster_forge_auth`, `aster_forge_config`,
+  `aster_forge_external_auth`, `aster_forge_mail`, `aster_forge_runtime` and
+  `aster_forge_tasks` (#366) use it in place of their own copies.
 - **`LockedOne::into_option` (#373)** — `aster_forge_db::lock::LockedOne::into_option(self)
   -> Option<Locked<'t, M>>` replaces the `match` every caller wrote for "the locked row, if
   any". It keeps the `Locked` witness; `Absent` becomes `None`, which locked nothing and is no
@@ -1348,7 +1418,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_runtime` lease ids: `RuntimeLeaseConfig::new(lease_id:
     ReverseDns, owner_id)` (now `const`), `RuntimeLeaseConfig.lease_id`,
     `RuntimeLeaseFence.lease_id` and `RuntimeLeaseClaim.lease_id`
-    (`&ReverseDns`), and `RuntimeLeaseDbStore::current_holder(&ReverseDns)`.
+    (`&ReverseDns`), `RuntimeLeaseDbStore::current_holder(&ReverseDns)`, and
+    the test-support `RuntimeLeaseDbStore::find(&ReverseDns)`.
     A lease row under an old name is short-lived and needs no migration, but
     renaming a lease means instances on the old and new release contend for
     different rows and each can lead: every instance must run one version.
@@ -1359,6 +1430,134 @@ cutover: stop old instances before the new one migrates. (#139)
   `MigrationLockOptions::new(namespace)` stays a string: products keep their
   existing lock namespaces, which are not reverse DNS.
 
+- **Audit and mail stores date their rows from their own clock (breaking,
+  #394)** — the stores read the clock set on `ForgeReady::with_clock` (D1,
+  #286), so products no longer read a clock to stamp audit or mail rows.
+  - `AuditLogCreate` loses `created_at`. `AuditLogStore::create_in` inserts
+    the row, then reads the store's clock under the row's lock and sets
+    `created_at` (`aster_forge_db::lock::Inserted::stamp`).
+    `AuditLogStore::create_many_in` dates each chunk with one reading taken
+    just before its insert. `AuditWriter::record` dates a record with the
+    store's clock when it accepts it, into the new `AuditRecord` (the request
+    and that time, readable, not constructible by products).
+    `AuditWriter::unconfirmed`, `AuditLogBatchError::unconfirmed` and
+    `AuditLogStore::create_many` (the replay) now take and return
+    `AuditRecord`s, so a replayed row keeps the time its event was recorded;
+    the recovery file keeps it too, and the new `aster_forge_audit::recovered`
+    reads it back for the operator's reconciliation (`version` 2,
+    `requires_database_reconciliation`, every key and time checked; typed
+    `AuditRecoveryError`). New errors: `AuditLogStoreError::Clock`,
+    `AuditLogStoreError::AfterInsert` and `AuditRecordError::Clock`;
+    `AuditLogField::CreatedAt` and `AuditLogFieldProblem::OutOfRange` are gone.
+    `AuditLogBatchError`'s `Display` counts "records unconfirmed" instead of
+    "requests unconfirmed".
+  - `create_in` (audit and mail) is an insert and then a stamp `UPDATE`: never
+    commit a transaction after a failed or cancelled `create_in`, since a create
+    stopped between the two leaves a row dated at the Unix epoch. An insert that
+    skipped the row on another unique key (a lagging identity sequence) and then
+    finds no row under its key is a retryable serialization failure (it was a
+    `UniqueConstraint` error on `PostgreSQL`); each attempt advances the
+    sequence, so retries succeed once it has passed the ids already taken.
+  - `MailOutboxCreate` loses `now` and `next_attempt_at`: `create_in` inserts
+    the row, then reads the store's clock under its lock and sets
+    `created_at`, `updated_at` and `next_attempt_at`, so a queued mail is due
+    at once. New error `MailOutboxStoreError::AfterInsert`;
+    `MailOutboxField::{NextAttemptAt, Now}` and
+    `MailOutboxFieldProblem::Timestamp` are gone.
+  - Legacy imports keep their rows' original times (they never went through
+    these create types); a retry under the same key still returns the stored
+    row with the first attempt's times.
+  - **Migration:** delete `created_at` from every `AuditLogCreate` and
+    `now` / `next_attempt_at` from every `MailOutboxCreate`, and drop the clock
+    the product threaded through to fill them. Connect the stores from a
+    `ForgeReady` carrying the product's clock (`with_clock`; `SystemClock`
+    otherwise). A replay passes `AuditWriter::unconfirmed()` to
+    `AuditLogStore::create_many` unchanged; code that read a record's fields
+    goes through `AuditRecord::request()` and `AuditRecord::created_at()`. An
+    operator reconciles a recovery file with
+    `store.create_many(aster_forge_audit::recovered(&path)?).await`.
+
+- **Redis TLS by default through cache, events and config (breaking, #386, RFC 0003 amendment
+  2026-12-08)** — `aster_forge_cache`, `aster_forge_events` and `aster_forge_config` each have a
+  new default feature, `redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]`. It takes effect
+  only with their Redis feature (`redis`, `redis-pubsub`), so a product that keeps their defaults
+  accepts `rediss://` with no `aster_forge_redis` dependency. Before, it got `TlsNotCompiled`
+  unless it selected a backend on `aster_forge_redis` itself.
+  - **Migration (rustls):** delete the `aster_forge_redis` workspace entry and dependency that
+    only selected `rustls-aws-lc-rs`, and keep the defaults of at least one of the three crates
+    that has its Redis feature on.
+  - **AsterDrive** and **AsterYggdrasil:** delete `aster_forge_redis = { version = ..,
+    default-features = false }` and `aster_forge_redis = { workspace = true, features =
+    ["rustls-aws-lc-rs"] }`. Both keep `aster_forge_config`'s defaults with `redis-pubsub`, which
+    compiles rustls for the cache too; AsterYggdrasil's `default-features = false` on
+    `aster_forge_cache` can stay.
+  - **Migration (native-tls or no TLS):** set `default-features = false` on each of the three
+    crates you use (re-adding `memory` on cache if needed), and keep selecting on
+    `aster_forge_redis`. Keeping a default and selecting `native-tls` fails to compile with
+    `aster_forge_redis`'s two-backend error.
+  - Forge-internal edges stay neutral: the workspace entries for `aster_forge_config` and
+    `aster_forge_events` are now `default-features = false`, like cache's, and
+    `check-db-tls-selection.py` fails any other dependency on the three with default features or
+    `redis-rustls`.
+  - The `aster-service-actix` template drops its `aster_forge_redis` dependency, and its comment
+    states the opt-out.
+  - Tests: each of the three crates has the sets `redis-tls-default` and `redis-tls-none`, and
+    `aster_forge_redis`'s `tls-selection` set builds isolated consumers that keep the defaults.
+
+- **Cache construction falls back to memory only when the backend is unavailable; one
+  constructor, `create_cache`, with a policy (breaking, #388)** — `create_cache_with_policy` with
+  `CacheBackendFailurePolicy::FallbackToMemory` built a memory cache for every construction error,
+  so a typo in `[cache]`, an invalid Redis URL or endpoint, a `rediss://` endpoint without a
+  Redis TLS backend, or a certificate rustls refuses started the service on memory with only a
+  WARN. Configuration errors are now returned under either policy (fail fast). The fallback
+  covers only an unavailable backend: a first connection that failed because Redis is
+  unreachable. The new `CacheError::is_unavailable()` decides with an exhaustive match on the
+  error kinds, and uses `RedisDriverError::is_unavailable()` for the Redis cases, so a Redis that
+  refuses the credentials is a configuration error too. `RedisDriverError::is_unavailable()` no
+  longer counts rustls's handshake failures as unavailability: redis-rs reports them (and a host
+  name that is no DNS name) as I/O errors, and they are now recognized by their typed source,
+  as native-tls already reported them as client errors. The old `create_cache(config, metrics) ->
+  Arc<dyn CacheBackend>`, which fell back on any error, is removed, and
+  `create_cache_with_policy` takes its name: `create_cache(&config, policy, metrics) ->
+  Result<Arc<dyn CacheBackend>>`.
+  - **Migration:** a call to the old `create_cache(&config, metrics).await` becomes
+    `create_cache(&config, policy, metrics).await?`. Startup code picks the policy it means
+    (`FallbackToMemory` still degrades on an unreachable Redis); tests usually want
+    `ReturnError` and `.expect(..)`. A call to `create_cache_with_policy` is renamed. A
+    configuration that relied on an invalid `[cache]` falling back to memory now fails at
+    startup; fix the configuration.
+  - **AsterDrive:** rename every `create_cache_with_policy` to `create_cache`. A test that builds
+    the backend name `unknown-backend` with `ReturnError` and expects a cache configures `memory`
+    instead (`tests/platform/cache.rs`).
+  - **AsterYggdrasil:** each `create_cache(&config, metrics)` gains a policy argument and a `?` or
+    `.expect(..)` (`src/runtime/test_support.rs`, `src/services/auth/login_backoff.rs`,
+    `src/services/auth/captcha/tests.rs`, `src/services/yggdrasil/session_flow/cache.rs`,
+    `tests/common/mod.rs`, `tests/test_auth_ip_rate_limit.rs`, `tests/test_cache.rs`,
+    `tests/test_login_backoff.rs`, `tests/test_rate_limit_outage.rs`).
+  - The cache's unit tests moved from `lib.rs` to `src/tests.rs`.
+
+- **`aster_forge_http` and URL errors: Forge-owned error types, no third-party error in the
+  API (breaking, #389)** — `HttpClientBuildError` is an opaque struct (was an enum with
+  `Transport(reqwest::Error)`). `BufferedHttpError::{Transport, ResponseBody}` and
+  `ResponseBodyError::Read` carry the new `HttpTransportError` (was `reqwest::Error`), whose
+  `kind()` is `HttpTransportKind::{Timeout, Connect, Request, Exchange}`, the crate's one
+  classifier, from reqwest's flags. `HttpTransportError: From<reqwest::Error>` applies it to the
+  `reqwest::Error` that `HttpClient::execute` / `HttpRequestBuilder::send` return (they keep
+  reqwest's request, response and error types on purpose: the crate is a thin reqwest
+  wrapper). `HttpOutcome` is `Response | Failed(HttpTransportKind) | Cancelled` (was
+  `Response | Timeout | Connect | Transport | Cancelled`). `Display` is fixed per kind and
+  `Debug` shows only the kind. reqwest's error, with its URL removed, is the `source()` of both
+  error types (`&dyn Error`), so logged chains keep it. `BufferedHttpError::ResponseBuild` is
+  removed: the buffered response is assembled from typed parts and cannot fail.
+  `aster_forge_utils::url::UrlProblem::NotAbsolute` and `aster_forge_external_auth`'s
+  `ExternalAuthFieldProblem::NotUrl` carry the new `aster_forge_utils::url::UrlParseProblem`
+  (`RelativeWithoutBase`, `EmptyHost`, `InvalidDomain`, `InvalidIpAddress`, `InvalidPort`,
+  `Other`) instead of `url::ParseError`. Migration: map `HttpClientBuildError` as a whole (it is
+  a configuration error, not a transient one) instead of matching `Transport(reqwest_error)`.
+  Branch on `HttpTransportError::kind()` (`HttpTransportError::from(error).kind()` on a
+  `send()` error) instead of `reqwest::Error::is_timeout()` / `is_connect()`. Match
+  `HttpOutcome::Failed(kind)`, and drop `ResponseBuild` arms. A caller that walked the source
+  chain for an `io::Error` still can.
 - **Credential verification and login backoff take an identifier type
   (breaking, #379)** — both identifier kinds implement the sealed
   `CredentialIdentifier`, whose `login_key()` is the one value lookups use and
@@ -1760,7 +1959,7 @@ cutover: stop old instances before the new one migrates. (#139)
 - **`aster_forge_http`: an oversized response body is its own error (breaking, #307)** —
   `BufferedHttpError::ResponseBody(String)` covered both a body over the limit and an interrupted
   stream, as text. Now `ResponseTooLarge { limit }` is the oversized body and
-  `ResponseBody(reqwest::Error)` is only a read failure (the reqwest error, without its URL, is the
+  `ResponseBody` is only a read failure (reqwest's error, without its URL, is the
   source). `read_reqwest_body_limited(response, max_bytes)` drops its `context` and `map_error`
   parameters and returns the typed `ResponseBodyError` (`TooLarge { limit }`, `Read`), which
   converts into `BufferedHttpError`. `aster_forge_external_auth` classifies both paths the same
@@ -1880,15 +2079,20 @@ cutover: stop old instances before the new one migrates. (#139)
   (breaking, #307)** — `MailDeliveryError` no longer carries message strings, and no longer
   derives `PartialEq`/`Eq` (it stays `Clone`). Its variants are `NotConfigured(MailSettingsProblem)`
   (`Missing`, `PartialCredentials`), `InvalidAddress { role: MailAddressRole, source:
-  AddressError }`, `Message(Arc<lettre::error::Error>)`, `Smtp(SmtpFailure)`, `TimedOut {
+  MailAddressParseError }`, `Message(MailMessageBuildError)`, `Smtp(SmtpFailure)`, `TimedOut {
   timeout: MailSendTimeout }`, `Tls(TlsNotCompiled)`, `ClaimEnded` and `NotSent`; `Config`,
   `Delivery`, `Internal` and `InvalidMessage` are removed (a poisoned `MemoryMailSender` now
   recovers instead of failing). `Display` is fixed text with at most an SMTP reply code or the
   timeout in milliseconds: never server text, an address or a subject. `SmtpFailure` keeps
-  lettre's error inside: `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
+  only `kind()` (`SmtpFailureKind::{Permanent, Transient, Authentication,
   Timeout, Tls, Protocol, Connection}`, from lettre's reply code and flags, never its text;
-  530/534/535/538 are `Authentication`), `reply_code()`, and `raw()`, documented never to be
-  logged; it has no `source()`. `MailDeliveryError::is_permanent()` is the one classifier: an
+  530/534/535/538 are `Authentication`) and `reply_code()`: the
+  classification reads lettre's error once and drops it, so the server's reply text, which can
+  echo addresses, is neither kept nor reachable (no `raw()`, no `source()`). `SmtpFailure` is
+  `Copy` and `Eq`. No variant names a lettre type: `MailAddressParseError` and
+  `MailMessageBuildError` have fixed `Display` and keep lettre's reason (fixed text, never the
+  address) only as their `source()`, so logged chains keep it and a lettre upgrade is not a
+  Forge break. `MailDeliveryError::is_permanent()` is the one classifier: an
   SMTP 5yz refusal other than authentication, or an unparsable recipient.
   `MailOutboxRetryPolicy::delivery_failure_decision(attempt_count, &MailDeliveryError)`
   replaces the `impl AsRef<str>` form and fails a permanent failure at once; others keep the
@@ -1902,8 +2106,11 @@ cutover: stop old instances before the new one migrates. (#139)
   failures are logged as `error = &e as &dyn std::error::Error`. `StoredMailPayload`'s `Debug`
   shows only its length. The retry policy moves to `outbox/retry.rs` (same public paths).
   Migration: match the new variants (or use `to_string()`, now safe to show) in
-  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`; a custom
-  `MailSender` returns `MailDeliveryError::TimedOut` or `Smtp` instead of `Delivery(text)`.
+  `From<MailDeliveryError>`; pass `&error` to `delivery_failure_decision`. Only Forge's SMTP
+  sender produces `Smtp`, `InvalidAddress` and `Message`; a test fake returns
+  `Smtp(SmtpFailure::refused(code).expect("a 4yz or 5yz code"))` (feature `test-support`), and another production
+  `MailSender` returns `NotConfigured` or `TimedOut` (both retried) instead of `Delivery(text)`.
+  A permanent refusal from a non-SMTP sender needs a Forge variant once such a sender exists.
 - **`DbErr::Conn` and `DbErr::ConnectionAcquire` are retryable connection failures (breaking,
   #288)** — `DbError::from` mapped `sea_orm::DbErr::Conn` (connecting, or a connection the pool
   could not hand out) and `DbErr::ConnectionAcquire` (the pool timed out or was closed) to a
@@ -2476,7 +2683,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `rustls-aws-lc-rs`; `default-features = false, features = ["native-tls"]` for native TLS);
   remove `rustls-*` / `native-tls*` from `aster_forge_external_auth` and `aster_forge_metrics`
   dependencies (enable them on `aster_forge_http` instead); match
-  `HttpClientBuildError::Transport` only; add arms for `MetricError::Tls` and `ExternalAuthError::Tls`; drop any application
+  `HttpClientBuildError` as a whole (opaque since #389); add arms for `MetricError::Tls` and `ExternalAuthError::Tls`; drop any application
   provider installation (keeping it is harmless: an installed provider wins over the derived
   one). A crate of the product that depends on
   `aster_forge_http` with default features while another selects `native-tls` now fails to
@@ -2893,8 +3100,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_http` keeps both as a legal build, because reqwest chooses per client. With both
     compiled in, `HttpClientBuilder::build()` / `build_blocking()` without `.tls_backend(..)` now
     fail with `HttpClientBuildError::TlsBackendNotChosen` instead of silently using native-tls.
-    Both return `Result<_, HttpClientBuildError>` (was `reqwest::Error`); the reqwest failure is
-    `HttpClientBuildError::Transport`, with the reqwest error as its source. `TlsBackend` and
+    Both return `Result<_, HttpClientBuildError>` (was `reqwest::Error`), an opaque error with
+    the reqwest error as its source (#389). `TlsBackend` and
     `tls_backend()` always exist (no variants without a TLS feature). New: `HttpClientBuilder`
     is `Clone`; `resolved_tls_backend()`; `settings()` → `HttpClientSettings` /
     `HttpProxySetting`. Migration: map the new error type; products that compile both backends

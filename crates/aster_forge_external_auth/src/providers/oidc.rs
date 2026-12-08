@@ -270,7 +270,10 @@ pub(super) async fn discover_provider(
         let http_client = oidc_http_client(provider)?;
         let issuer =
             IssuerUrl::new(provider.require_issuer_url()?.to_string()).map_err(|error| {
-                ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotUrl(error))
+                ExternalAuthError::invalid(
+                    "issuer_url",
+                    ExternalAuthFieldProblem::NotUrl(error.into()),
+                )
             })?;
         CoreProviderMetadata::discover_async(issuer, &http_client)
             .await
@@ -301,14 +304,20 @@ pub(super) fn stored_nonce_and_verifier(
 /// The redirect URI the product stored for a callback.
 pub(super) fn stored_redirect_uri(redirect_uri: &str) -> Result<RedirectUrl> {
     RedirectUrl::new(redirect_uri.to_string()).map_err(|error| {
-        ExternalAuthError::stored("redirect_uri", ExternalAuthFieldProblem::NotUrl(error))
+        ExternalAuthError::stored(
+            "redirect_uri",
+            ExternalAuthFieldProblem::NotUrl(error.into()),
+        )
     })
 }
 
 /// The redirect URI the product passed to start a sign-in.
 pub(super) fn redirect_url(redirect_uri: &str) -> Result<RedirectUrl> {
     RedirectUrl::new(redirect_uri.to_string()).map_err(|error| {
-        ExternalAuthError::invalid("redirect_uri", ExternalAuthFieldProblem::NotUrl(error))
+        ExternalAuthError::invalid(
+            "redirect_uri",
+            ExternalAuthFieldProblem::NotUrl(error.into()),
+        )
     })
 }
 
@@ -355,8 +364,7 @@ pub(super) fn transport_problem(error: &aster_forge_http::BufferedHttpError) -> 
             ProviderProblem::InvalidResponse
         }
         aster_forge_http::BufferedHttpError::Transport(_)
-        | aster_forge_http::BufferedHttpError::ResponseBody(_)
-        | aster_forge_http::BufferedHttpError::ResponseBuild(_) => ProviderProblem::Request,
+        | aster_forge_http::BufferedHttpError::ResponseBody(_) => ProviderProblem::Request,
     }
 }
 

@@ -279,28 +279,35 @@ fn the_redis_version_is_checked_at_both_sides_of_five() {
     );
 }
 
-/// The TLS backend is the product's choice on `aster_forge_redis`; without one, a `rediss://`
-/// cache fails at construction, before any connection, with the shared error.
+/// With a Redis TLS backend a `rediss://` cache gets past the client builder and fails only at
+/// the connection (nothing listens on port 1); without one it fails at construction, before any
+/// connection, with the shared `TlsNotCompiled`. `redis-rustls` always compiles one. Sets
+/// `redis-tls-default` and `redis-tls-none` (#386).
 #[tokio::test]
-async fn a_tls_endpoint_needs_the_products_redis_tls_backend() {
-    let endpoint = "rediss://cache.example:6380";
-    let missing =
-        match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())) {
-            // With a backend this would try to connect; aster_forge_redis covers that case.
-            Ok(_) => return,
-            Err(aster_forge_redis::RedisClientError::Tls(missing)) => missing,
-            Err(other) => panic!("{other:?}"),
-        };
-    let Err(error) = super::RedisCache::new(endpoint, 60, crate::CacheMetrics::disabled()).await
+async fn a_tls_endpoint_needs_a_redis_tls_backend() {
+    let compiled = crate::tests::redis_tls_compiled();
+    if cfg!(feature = "redis-rustls") {
+        assert!(compiled, "redis-rustls compiles a Redis TLS backend");
+    }
+    let Err(error) =
+        super::RedisCache::new("rediss://127.0.0.1:1", 60, crate::CacheMetrics::disabled()).await
     else {
-        panic!("rediss:// without a TLS backend must be refused");
+        panic!("nothing listens on port 1");
     };
-    assert!(
-        matches!(
-            &error,
-            crate::CacheError::RedisClient(aster_forge_redis::RedisClientError::Tls(found))
-                if *found == missing
-        ),
-        "{error:?}"
-    );
+    if compiled {
+        assert!(
+            matches!(
+                &error,
+                crate::CacheError::RedisClient(aster_forge_redis::RedisClientError::Connect(_))
+            ),
+            "{error:?}"
+        );
+        return;
+    }
+    let crate::CacheError::RedisClient(aster_forge_redis::RedisClientError::Tls(missing)) = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(missing.krate, "aster_forge_redis");
+    assert!(missing.what.contains("rediss://"), "{missing:?}");
 }

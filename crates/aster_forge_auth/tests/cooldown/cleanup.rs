@@ -5,16 +5,15 @@ use super::*;
 /// `delete_expired` deletes at most `limit` ended cooldowns, oldest first, across its batches of
 /// 256, and never a running one.
 pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     // 260 cooldowns (one per flow, started a second apart) that end, and one that runs.
     for index in 0..260 {
         let flow = flow(index);
         assert_eq!(
             start(
-                db,
+                &db,
                 &store,
                 &RESET,
                 &[CooldownSubject::Subject(&flow)],
@@ -28,15 +27,15 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
     let alice = address("alice@example.com");
     let running = [CooldownSubject::Address(&alice)];
     assert_eq!(
-        start(db, &store, &RESET, &running, period(60)).await,
+        start(&db, &store, &RESET, &running, period(60)).await,
         CooldownDecision::Started
     );
     clock.set(T0 + 259 + 10);
     let limit = |n| NonZeroU32::new(n).expect("limit");
     assert_eq!(store.delete_expired(limit(2)).await.expect("delete"), 2);
     // The two oldest went (ending at t0 + 10 and t0 + 11): the third flow's is the oldest left.
-    assert_eq!(ended_by(&database, T0 + 11).await, 0);
-    assert_eq!(ended_by(&database, T0 + 12).await, 1);
+    assert_eq!(ended_by(&db, T0 + 11).await, 0);
+    assert_eq!(ended_by(&db, T0 + 12).await, 1);
     assert_eq!(
         store.delete_expired(limit(257)).await.expect("delete"),
         257,
@@ -47,12 +46,13 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
         1,
         "the last ended row; the running ones stay"
     );
-    assert_eq!(row_count(db).await, 1);
+    assert_eq!(row_count(&db).await, 1);
     assert_eq!(
-        start(db, &store, &RESET, &running, period(60)).await,
+        start(&db, &store, &RESET, &running, period(60)).await,
         cooling(51),
         "still running"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -60,15 +60,14 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
 /// restarting instance's clock lags the cleanup's by more than the period (so the new end is
 /// still before the cleanup's `now`): the delete is fenced on the `available_at` it selected.
 pub(super) async fn a_restart_during_cleanup_survives_clock_skew(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let cleanup_store = ready_store(&database, ManualClock::at(T0 + 100)).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
+    let cleanup_store = ready_store(&db, ManualClock::at(T0 + 100)).await;
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(10)).await,
+        start(&db, &store, &RESET, &subjects, period(10)).await,
         CooldownDecision::Started
     );
     let scenario = Scenario::new();
@@ -88,7 +87,7 @@ pub(super) async fn a_restart_during_cleanup_survives_clock_skew(backend: Backen
     // ends at t0 + 60, before the cleanup's now (t0 + 100).
     clock.set(T0 + 50);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(10)).await,
+        start(&db, &store, &RESET, &subjects, period(10)).await,
         CooldownDecision::Started
     );
     cleanup_paused.release();
@@ -99,28 +98,27 @@ pub(super) async fn a_restart_during_cleanup_survives_clock_skew(backend: Backen
     );
     clock.set(T0 + 55);
     assert_eq!(
-        start(db, &store, &RESET, &subjects, period(10)).await,
+        start(&db, &store, &RESET, &subjects, period(10)).await,
         cooling(5),
         "the restarted cooldown still runs"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// D6: with the table dropped at runtime, a database error's `Display` has no driver text and its
 /// `source()` is the classified `DbError`.
 pub(super) async fn database_errors_hide_driver_text(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    database
-        .db
-        .execute_sql(&format!("DROP TABLE {TABLE}"))
+    let store = ready_store(&db, clock.clone()).await;
+    db.execute_sql(&format!("DROP TABLE {TABLE}"))
         .await
         .expect("drop");
     let alice = address("alice@example.com");
     let errors = [
         start_holding(
-            &database.db,
+            &db,
             &store,
             None,
             &RESET,
@@ -139,5 +137,6 @@ pub(super) async fn database_errors_hide_driver_text(backend: Backend) {
         let source = std::error::Error::source(&error).expect("source");
         assert!(source.downcast_ref::<aster_forge_db::DbError>().is_some());
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }

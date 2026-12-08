@@ -42,6 +42,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `store`：`aster_forge_scheduled_tasks` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore`（`ForgeStore`，`ScheduledTaskStore` 的数据库实现）、`ScheduledTaskStoreError` 和 `DOMAIN`，自动启用 `runtime`。只读写表、不跑 migration 的运行时只开这个。
 - `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import(renames)`），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - `store` 和 `migrations` 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
+- `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`ScheduledTaskDbStore::find(&key)` 返回 `ScheduledTaskSnapshot`（`display_name`、`next_run_at`、行上持有的 `claim`（与 claim 返回的 `ScheduledTaskClaim` 相同，续期后 `claim_expires_at` 前移；完成或释放后为 `None`）、`last_claimed_at`、`last_finished_at`），产品测试据此观察运行时是否执行了任务，不必用 SQL 读表。它同时启用 `aster_forge_db/test-support`，release profile 构建会被其 build script 拒绝。
 
 ## 模块地图
 

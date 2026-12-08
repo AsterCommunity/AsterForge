@@ -84,22 +84,19 @@ async fn adopt(
 /// A fresh install: the legacy migration creates an empty table, the import drops it, and the
 /// first row gets id 1.
 pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let ready = adopt(&database.db).await.expect("fresh install");
-    assert!(!has_table(&database.db, "mail_outbox").await);
+    let (database, db) = backend.open().await;
+    let ready = adopt(&db).await.expect("fresh install");
+    assert!(!has_table(&db, "mail_outbox").await);
     let store = MailOutboxStore::connect_with(&ready, instance()).expect("store");
     assert_eq!(
-        enqueue(
-            &store,
-            &database.db,
-            request("first@example.com", SystemClock.now())
-        )
-        .await
-        .expect("write")
-        .created()
-        .id,
+        enqueue(&store, &db, request("first@example.com"))
+            .await
+            .expect("write")
+            .created()
+            .id,
         1
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -118,8 +115,6 @@ async fn imported_rows_keep_their_requests(store: &MailOutboxStore, db: &Databas
         to_address: "legacy3@example.com".to_owned(),
         to_name: None,
         payload_json: StoredMailPayload::from("{}".to_owned()),
-        next_attempt_at: at(3, 7),
-        now: SystemClock.now(),
     };
     assert_eq!(
         enqueue(store, db, legacy_request.clone())
@@ -146,13 +141,12 @@ async fn imported_rows_keep_their_requests(store: &MailOutboxStore, db: &Databas
 /// new rows get ids past the imported ones. An imported processing row has no claim deadline: its
 /// dispatcher stopped before the hard cutover, so the first dispatch claims it at once.
 pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     #[expect(
         clippy::disallowed_methods,
         reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
     )]
-    PreAdoption::up(db, None).await.expect("legacy schema");
+    PreAdoption::up(&db, None).await.expect("legacy schema");
     for (id, status) in [(3, "pending"), (7, "processing"), (40, "sent")] {
         let mut insert = Query::insert();
         insert
@@ -184,22 +178,22 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
             ]);
         db.execute(&insert).await.expect("seed legacy row");
     }
-    let store =
-        MailOutboxStore::connect_with(&adopt(db).await.expect("adopt"), instance()).expect("store");
-    assert!(!has_table(db, "mail_outbox").await);
-    assert_eq!(count_rows(db, TABLE).await, 3);
+    let store = MailOutboxStore::connect_with(&adopt(&db).await.expect("adopt"), instance())
+        .expect("store");
+    assert!(!has_table(&db, "mail_outbox").await);
+    assert_eq!(count_rows(&db, TABLE).await, 3);
     assert_eq!(
         store.count_active().await.expect("count"),
         1,
         "the pending row"
     );
-    let processing = fresh_entry(db, 7).await;
+    let processing = fresh_entry(&db, 7).await;
     assert_eq!(
         (processing.status, processing.claim_stale_at),
         (MailOutboxStatus::Processing, None),
         "an imported claim has no deadline"
     );
-    imported_rows_keep_their_requests(&store, db).await;
+    imported_rows_keep_their_requests(&store, &db).await;
     // Imported rows start at state version 0, and the first claim fences them like any other.
     // The imported row's code, written by a product's enum, reads back and delivers unchanged.
     let delivered = std::sync::Mutex::new(Vec::new());
@@ -227,12 +221,13 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
             (7, MailTemplateCode::new("login_email_code"))
         ]
     );
-    let next = enqueue(&store, db, request("after@example.com", SystemClock.now()))
+    let next = enqueue(&store, &db, request("after@example.com"))
         .await
         .expect("new row")
         .created()
         .id;
     assert!(next > 40, "new ids continue past the imported ones: {next}");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -240,12 +235,11 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
 /// refused before anything is written: the legacy table stays as it was (no column added), the
 /// Forge row is unchanged.
 pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
     // The legacy schema and the Forge table, before the adoption migration runs.
     let store = MailOutboxStore::connect_with(
         &run_product_migrations::<PreAdoption>(
-            db,
+            &db,
             ForgeMigrations::new().extend(migrations()),
             &lock(),
         )
@@ -256,10 +250,10 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
     .expect("store");
     let taken = enqueue(
         &store,
-        db,
+        &db,
         MailOutboxCreate {
             idempotency_key: key("legacy:7"),
-            ..request("product@example.com", at(0, 0))
+            ..request("product@example.com")
         },
     )
     .await
@@ -296,7 +290,7 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
     db.execute(&insert).await.expect("seed legacy row");
     // The import a product's adoption migration runs, called directly to see its typed error.
     let error = legacy::import()
-        .run(&SchemaManager::new(db))
+        .run(&SchemaManager::new(&db))
         .await
         .expect_err("the taken key is refused");
     assert!(
@@ -307,8 +301,11 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
         ),
         "{error:?}"
     );
-    assert!(has_table(db, "mail_outbox").await, "the legacy table stays");
-    let manager = SchemaManager::new(db);
+    assert!(
+        has_table(&db, "mail_outbox").await,
+        "the legacy table stays"
+    );
+    let manager = SchemaManager::new(&db);
     for column in ["idempotency_key", "request_digest"] {
         assert!(
             !manager
@@ -318,7 +315,8 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
             "the legacy table is never altered: {column}"
         );
     }
-    assert_eq!(count_rows(db, TABLE).await, 1);
-    assert_eq!(fresh_entry(db, taken.id).await, taken);
+    assert_eq!(count_rows(&db, TABLE).await, 1);
+    assert_eq!(fresh_entry(&db, taken.id).await, taken);
+    db.close().await.expect("close");
     database.cleanup().await;
 }

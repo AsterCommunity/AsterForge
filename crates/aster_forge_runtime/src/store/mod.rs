@@ -42,6 +42,10 @@ use crate::{
 };
 
 pub(crate) mod entity;
+#[cfg(feature = "test-support")]
+mod test_support;
+#[cfg(feature = "test-support")]
+pub use test_support::RuntimeLeaseSnapshot;
 
 use entity::{ActiveModel, Column, Entity, Model};
 

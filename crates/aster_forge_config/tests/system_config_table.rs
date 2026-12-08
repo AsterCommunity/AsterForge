@@ -8,6 +8,9 @@
 //!   refused as unknown.
 //! - **Facade**: a round trip at the field limits, seeding, pages, audiences, rewrites, deletes
 //!   and rollbacks; keys compared byte for byte on every backend.
+//! - **Reads in a transaction**: `find_in` and `list_all_in` see the transaction's own writes
+//!   and never wait for its connection (`SQLite`'s one writer connection included); the
+//!   test-support `delete_any` deletes system rows too.
 //! - **Locks (#172 D3)**: a second holder of a key's lock, on another connection (a second pool
 //!   on the same file for `SQLite`), waits until the first commits and then reads what it
 //!   committed; with a short lock wait it fails with a retryable lock timeout instead.
@@ -51,7 +54,7 @@ use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError,
     run_product_migrations,
 };
-use common::{Backend, NoProduct, TestDatabase, lock, migrate_config};
+use common::{Backend, NoProduct, lock, migrate_config, second_connection};
 use futures::FutureExt;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::SchemaManager;
@@ -146,8 +149,8 @@ fn upsert<'a>(key: &'a str, value: &'a str) -> SystemConfigUpsert<'a> {
 }
 
 /// The store over `database`, connected from the config set's startup.
-async fn migrated(database: &TestDatabase, config: SystemConfigStoreConfig) -> SystemConfigStore {
-    let ready = migrate_config(&database.db).await.expect("migrate");
+async fn migrated(db: &DatabaseConnection, config: SystemConfigStoreConfig) -> SystemConfigStore {
+    let ready = migrate_config(db).await.expect("migrate");
     SystemConfigStore::connect_with(&ready, config).expect("store")
 }
 
@@ -199,24 +202,28 @@ async fn contract(backend: Backend) {
     page_limits_at_the_cap(backend).await;
     transactional_writes(backend).await;
     keys_compare_byte_for_byte(backend).await;
+    reads_in_a_transaction_see_its_writes(backend).await;
+    delete_any_removes_any_row(backend).await;
     a_second_holder_waits_and_reads_the_committed_value(backend).await;
 }
 
 /// The write-boundary scenarios, on one migrated database.
 async fn write_boundary(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, WRITE_CONFIG).await;
-    writes_are_verbatim(&database.db, &store).await;
-    validation_failures_change_nothing(&database.db, &store).await;
-    failures_stay_inside_the_transaction(&database.db, &store).await;
-    audit_redaction_follows_the_saved_row(&database.db, &store).await;
-    committed_writes_update_the_snapshot_then_publish(&database.db, &store).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, WRITE_CONFIG).await;
+    writes_are_verbatim(&db, &store).await;
+    validation_failures_change_nothing(&db, &store).await;
+    failures_stay_inside_the_transaction(&db, &store).await;
+    audit_redaction_follows_the_saved_row(&db, &store).await;
+    committed_writes_update_the_snapshot_then_publish(&db, &store).await;
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 async fn legacy_adoption(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    adoption::adoption(&database).await;
+    let (database, db) = backend.open().await;
+    adoption::adoption(&database, &db).await;
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -258,16 +265,18 @@ fn the_store_and_the_set_share_the_domain() {
 /// (`schema/<backend>/aster_forge_system_config.sql`, #169): it matches what the set creates,
 /// and released entries never change. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = TestDatabase::new(backend).await;
-    let released = TestDatabase::new(backend).await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
-        &current.db,
-        &released.db,
+        &current_db,
+        &released_db,
         [migrations()],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
     .await;
+    current_db.close().await.expect("close");
     current.cleanup().await;
+    released_db.close().await.expect("close");
     released.cleanup().await;
 }
 
@@ -294,6 +303,8 @@ mod boundary;
 mod facade;
 #[path = "system_config_table/locking.rs"]
 mod locking;
+#[path = "system_config_table/reads.rs"]
+mod reads;
 #[path = "system_config_table/store.rs"]
 mod store;
 
@@ -306,6 +317,7 @@ use facade::{
     seeding_pages_and_audiences, transactional_writes,
 };
 use locking::a_second_holder_waits_and_reads_the_committed_value;
+use reads::{delete_any_removes_any_row, reads_in_a_transaction_see_its_writes};
 use store::{
     a_dropped_column_fails_startup_with_that_column, extending_config_twice_is_refused,
     the_config_set_makes_the_store_ready, unknown_config_history_is_refused,

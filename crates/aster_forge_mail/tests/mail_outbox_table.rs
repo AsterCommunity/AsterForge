@@ -32,6 +32,11 @@
 //!   inside one.
 //! - **Backward clock** (#219): a dispatch clock stepping back an hour claims nothing early and
 //!   takes nothing over early; nothing panics or wraps.
+//! - **Test-support reads**: `find` returns each row as a fresh read does in every dispatch
+//!   state, and `find_latest` the newest row among some template codes, whatever its status.
+//! - **Product failures**: a row the product's `deliver` cannot render (unknown code,
+//!   undecodable payload) is retried unsent and then failed; a test sender's
+//!   `SmtpFailure::refused` fails or retries the row as the server's refusal would.
 //! - **Adoption**: the legacy `mail_outbox` table imported by `legacy::import()`.
 
 use aster_forge_db::ExecuteSql as _;
@@ -93,11 +98,10 @@ struct StoredRow {
     payload_json: String,
 }
 
-async fn stored_row(database: &TestDatabase, id: i64) -> StoredRow {
-    let row = database
-        .db
+async fn stored_row(db: &DatabaseConnection, id: i64) -> StoredRow {
+    let row = db
         .query_one_raw(Statement::from_string(
-            database.backend(),
+            db.get_database_backend(),
             format!(
                 "SELECT status, attempt_count, processing_started_at, payload_json FROM {TABLE} \
                  WHERE id = {id}"
@@ -134,9 +138,9 @@ use aster_forge_mail::{
     migrations,
 };
 use aster_forge_utils::idempotency_key::IdempotencyKey;
-use aster_forge_utils::time::{Clock, ManualClock, SystemClock, TimestampProblem};
+use aster_forge_utils::time::{Clock, ManualClock, TimestampProblem};
 use chrono::{DateTime, Duration, Utc};
-use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_mail};
+use common::{Backend, NoProduct, at, lock, migrate_mail, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 use std::sync::Arc;
@@ -154,15 +158,14 @@ fn fresh_key() -> IdempotencyKey {
     IdempotencyKey::parse(&uuid::Uuid::new_v4().to_string()).expect("a UUID is a valid key")
 }
 
-fn request(to_address: &str, now: DateTime<Utc>) -> MailOutboxCreate {
+/// A request to `to_address` with a fresh key; the store stamps its times from its clock.
+fn request(to_address: &str) -> MailOutboxCreate {
     MailOutboxCreate {
         idempotency_key: fresh_key(),
         template_code: MailTemplateCode::new("login_email_code"),
         to_address: to_address.to_owned(),
         to_name: Some("Operator".to_owned()),
         payload_json: StoredMailPayload::from(r#"{"code":"123456"}"#.to_owned()),
-        next_attempt_at: now,
-        now,
     }
 }
 
@@ -409,11 +412,13 @@ async fn contract(backend: Backend) {
     facade_round_trip(backend).await;
     invalid_requests_write_nothing(backend).await;
     create_in_follows_the_product_transaction(backend).await;
+    a_create_is_stamped_after_its_insert(backend).await;
     the_same_request_twice_is_one_row(backend).await;
     a_different_request_under_a_taken_key_conflicts(backend).await;
     a_request_rebuilt_at_another_time_is_already_present(backend).await;
     keys_differing_in_case_are_distinct(backend).await;
     a_retry_after_a_lost_response_finds_the_row(backend).await;
+    a_create_cancelled_before_its_stamp_commits_an_epoch_row(backend).await;
     concurrent_creates_of_one_request_queue_one_row(backend).await;
     #[cfg(feature = "database-container-tests")]
     if !matches!(backend, Backend::Sqlite) {
@@ -441,7 +446,10 @@ async fn contract(backend: Backend) {
     leap_seconds_are_refused_or_held(backend).await;
     a_contract_breaking_clock_fails_the_dispatch(backend).await;
     a_clock_stepping_backwards_claims_and_takes_over_nothing_early(backend).await;
-    a_failure_after_the_insert_cannot_fail_the_create(backend).await;
+    a_failed_stamp_rolls_back_and_a_retry_queues_once(backend).await;
+    test_support_reads_return_the_stored_rows(backend).await;
+    a_row_the_product_cannot_render_is_retried_unsent(backend).await;
+    a_test_refusal_decides_like_a_servers(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;
     adoption_refuses_a_taken_legacy_key(backend).await;
@@ -490,16 +498,18 @@ fn the_store_and_the_set_share_the_domain() {
 /// #169): it matches what the set creates, and released entries never change. Regenerate with
 /// `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = TestDatabase::new(backend).await;
-    let released = TestDatabase::new(backend).await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
-        &current.db,
-        &released.db,
+        &current_db,
+        &released_db,
         [aster_forge_mail::migrations()],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
     .await;
+    current_db.close().await.expect("close");
     current.cleanup().await;
+    released_db.close().await.expect("close");
     released.cleanup().await;
 }
 
@@ -530,8 +540,12 @@ mod clock;
 mod delivery;
 #[path = "mail_outbox_table/facade.rs"]
 mod facade;
+#[path = "mail_outbox_table/failures.rs"]
+mod failures;
 #[path = "mail_outbox_table/idempotency.rs"]
 mod idempotency;
+#[path = "mail_outbox_table/reads.rs"]
+mod reads;
 #[path = "mail_outbox_table/startup.rs"]
 mod startup;
 #[path = "mail_outbox_table/takeovers.rs"]
@@ -550,7 +564,7 @@ use claims::{
 use clock::{
     a_clock_stepping_backwards_claims_and_takes_over_nothing_early,
     a_contract_breaking_clock_fails_the_dispatch,
-    a_failure_after_the_insert_cannot_fail_the_create, leap_seconds_are_refused_or_held,
+    a_failed_stamp_rolls_back_and_a_retry_queues_once, leap_seconds_are_refused_or_held,
     returned_rows_equal_a_fresh_read,
 };
 use delivery::{
@@ -559,16 +573,22 @@ use delivery::{
     every_delivery_of_a_row_carries_its_message_id,
 };
 use facade::{
-    create_in_follows_the_product_transaction, facade_round_trip, invalid_requests_write_nothing,
+    a_create_is_stamped_after_its_insert, create_in_follows_the_product_transaction,
+    facade_round_trip, invalid_requests_write_nothing,
+};
+use failures::{
+    a_row_the_product_cannot_render_is_retried_unsent, a_test_refusal_decides_like_a_servers,
 };
 #[cfg(feature = "database-container-tests")]
 use idempotency::a_retry_in_an_older_snapshot_finds_the_row;
 use idempotency::{
+    a_create_cancelled_before_its_stamp_commits_an_epoch_row,
     a_different_request_under_a_taken_key_conflicts,
     a_request_rebuilt_at_another_time_is_already_present,
     a_retry_after_a_lost_response_finds_the_row, concurrent_creates_of_one_request_queue_one_row,
     keys_differing_in_case_are_distinct, the_same_request_twice_is_one_row,
 };
+use reads::test_support_reads_return_the_stored_rows;
 use startup::{
     a_dropped_column_fails_startup_with_that_column, extending_mail_twice_is_refused,
     the_mail_set_makes_the_store_ready, unknown_mail_history_is_refused,

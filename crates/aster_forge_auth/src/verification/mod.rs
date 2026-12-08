@@ -146,6 +146,8 @@ pub use secret::{
     CODE_HASH_KEY_LABEL, CodeHashKey, IssueId, LINK_SECRET_CHARS, LinkSecret,
     MAX_CODE_HASH_KEY_BYTES, MIN_CODE_HASH_KEY_BYTES,
 };
+#[cfg(feature = "test-support")]
+pub use store::VerificationTokenSnapshot;
 pub use store::{
     CodeVerdict, DOMAIN, FoundLink, IssuedCode, IssuedLink, PendingVerification, VerificationKind,
     VerificationRecord, VerificationTokenStore,

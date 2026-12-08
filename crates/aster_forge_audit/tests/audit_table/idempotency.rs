@@ -3,39 +3,35 @@
 use super::*;
 
 /// A retry with the same key and content returns the stored row and writes nothing, on the
-/// store's connection and in a product transaction, even when it is rebuilt later with another
-/// `created_at`: the stored row keeps the first attempt's timestamp.
+/// store's connection and in a product transaction, at whatever time the store's clock reads
+/// then: the stored row keeps the first attempt's timestamp.
 pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     let first = AuditLogCreate {
         idempotency_key: key("user.login:request-42"),
-        ..request("user.login", at(10, 5))
+        ..request("user.login")
     };
-    let created = create(&store, &database.db, first.clone())
+    let created = create(store.at(at(10, 5)), &db, first.clone())
         .await
         .expect("create")
         .created();
     assert_eq!(created.idempotency_key, key("user.login:request-42"));
-    for created_at in [
+    for retried_at in [
         at(10, 5),
         at(10, 5) + Duration::microseconds(1),
         at(10, 5) - Duration::microseconds(1),
         at(600, 0),
     ] {
-        let retry = AuditLogCreate {
-            created_at,
-            ..first.clone()
-        };
+        let retry = first.clone();
         assert_eq!(
-            create(&store, &database.db, retry.clone())
+            create(store.at(retried_at), &db, retry.clone())
                 .await
                 .expect("retry"),
             AuditLogCreateOutcome::AlreadyPresent(created.clone()),
-            "a retry at {created_at} is the same entry"
+            "a retry at {retried_at} is the same entry"
         );
-        let txn = transaction::begin(&database.db).await.expect("begin");
+        let txn = transaction::begin(&db).await.expect("begin");
         assert_eq!(
             store
                 .create_in(&txn, retry)
@@ -47,20 +43,20 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
     }
     assert_eq!(stored_entries(&store).await, std::slice::from_ref(&created));
     assert_eq!(created.created_at, at(10, 5), "the first timestamp stays");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// The same request with any one content field changed, under a taken key, is refused as a
 /// conflict naming no value, alone or in a batch, and nothing is written.
 pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     let first = AuditLogCreate {
         idempotency_key: key("team.invite:7"),
-        ..request("team.invite", at(0, 0))
+        ..request("team.invite")
     };
-    let created = create(&store, &database.db, first.clone())
+    let created = create(&store, &db, first.clone())
         .await
         .expect("create")
         .created();
@@ -81,7 +77,7 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
     for (index, change) in changes.into_iter().enumerate() {
         let mut different = first.clone();
         change(&mut different);
-        let error = create(&store, &database.db, different.clone())
+        let error = create(&store, &db, different.clone())
             .await
             .map(AuditLogCreateOutcome::into_entry)
             .expect_err("a conflict");
@@ -94,13 +90,28 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
             "the audit log idempotency key is already used by a different request"
         );
         let error = store
-            .create_many(vec![request("other", at(1, 0)), different])
+            .create_many(
+                accepted([(request("other"), at(1, 0)), (different.clone(), at(1, 0))]).await,
+            )
             .await
-            .expect_err("a conflict in a batch")
+            .expect_err("a conflict in a replay")
             .error;
         assert!(
             matches!(error, AuditLogStoreError::IdempotencyConflict),
-            "change {index} in a batch: {error:?}"
+            "change {index} in a replay: {error:?}"
+        );
+        let txn = transaction::begin(&db).await.expect("begin");
+        let error = store
+            .create_many_in(&txn, vec![request("other"), different])
+            .await
+            .expect_err("a conflict in an atomic batch");
+        // A key repeated inside the batch is refused before any write; a conflict with the
+        // stored row may leave the batch's other row in the transaction, which rolls back.
+        assert!(count_rows(&txn, TABLE).await <= 2);
+        transaction::rollback(txn).await.expect("rollback");
+        assert!(
+            matches!(error, AuditLogStoreError::IdempotencyConflict),
+            "change {index} in an atomic batch: {error:?}"
         );
     }
     assert_eq!(
@@ -108,22 +119,22 @@ pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Bac
         [created],
         "the stored row is unchanged, and no batch wrote its other request"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Keys compare byte for byte on every backend: `Key`, `key` and `KEY` are three rows, even
 /// under `MySQL`, whose default collation would fold them together.
 pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     for value in ["Key", "key", "KEY"] {
         create(
             &store,
-            &database.db,
+            &db,
             AuditLogCreate {
                 idempotency_key: key(value),
-                ..request("case", at(0, 0))
+                ..request("case")
             },
         )
         .await
@@ -132,17 +143,22 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
     }
     let outcome = store
         .create_many(
-            ["Batch", "batch"]
-                .map(|value| AuditLogCreate {
-                    idempotency_key: key(value),
-                    ..request("case", at(0, 0))
-                })
-                .to_vec(),
+            accepted(["Batch", "batch"].map(|value| {
+                (
+                    AuditLogCreate {
+                        idempotency_key: key(value),
+                        ..request("case")
+                    },
+                    at(0, 0),
+                )
+            }))
+            .await,
         )
         .await
         .expect("batch");
     assert_eq!(batch_entries(outcome), 2);
-    assert_eq!(count_rows(&database.db, TABLE).await, 5);
+    assert_eq!(count_rows(&db, TABLE).await, 5);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -153,16 +169,15 @@ pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
 pub(super) async fn a_cancelled_create_stores_nothing_and_a_retry_one_row(backend: Backend) {
     use aster_forge_db::interleave::{InterleaveError, Scenario};
 
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     let entry = AuditLogCreate {
         idempotency_key: key("file.delete:request-9"),
-        ..request("file.delete", at(3, 4))
+        ..request("file.delete")
     };
     let scenario = Scenario::new();
     let after_insert = scenario.arm("audit_log_create.after_insert").expect("arm");
-    let (writer, writer_db, lost) = (store.clone(), database.db.clone(), entry.clone());
+    let (writer, writer_db, lost) = (store.clone(), db.clone(), entry.clone());
     let cancelled = scenario.spawn(
         "create",
         async move { create(&writer, &writer_db, lost).await },
@@ -178,20 +193,21 @@ pub(super) async fn a_cancelled_create_stores_nothing_and_a_retry_one_row(backen
         Err(InterleaveError::TaskCancelled { .. })
     ));
     after_insert.disarm();
-    assert_eq!(count_rows(&database.db, TABLE).await, 0, "rolled back");
+    assert_eq!(count_rows(&db, TABLE).await, 0, "rolled back");
 
-    let recorded = create(&store, &database.db, entry.clone())
+    let recorded = create(&store, &db, entry.clone())
         .await
         .expect("the retry")
         .created();
     assert_eq!(
-        create(&store, &database.db, entry).await.expect("again"),
+        create(&store, &db, entry).await.expect("again"),
         AuditLogCreateOutcome::AlreadyPresent(recorded.clone())
     );
     assert_eq!(
         stored_entries(&store).await,
         std::slice::from_ref(&recorded)
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -209,10 +225,9 @@ pub(super) async fn a_cancelled_create_stores_nothing_and_a_retry_one_row(backen
 ///   the retry in a fresh snapshot finds the rows.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
-    let other = database.second_connection().await;
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
+    let other = second_connection(&database).await;
     let other_store = AuditLogStore::connect(
         &SchemaPreflight::new(&other)
             .require::<AuditLogStore>()
@@ -223,30 +238,30 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
     .expect("other store");
     let entry = AuditLogCreate {
         idempotency_key: key("snapshot:1"),
-        ..request("snapshot", at(0, 0))
+        ..request("snapshot")
     };
     let entries = vec![
         AuditLogCreate {
             idempotency_key: key("snapshot:2"),
-            ..request("snapshot", at(0, 0))
+            ..request("snapshot")
         },
         AuditLogCreate {
             idempotency_key: key("snapshot:3"),
-            ..request("snapshot", at(0, 0))
+            ..request("snapshot")
         },
     ];
     // One transaction for the single retry, one for the batch: the first read starts each
     // transaction's snapshot, before the rows exist.
-    let txn = repeatable_read(&database.db).await;
+    let txn = repeatable_read(&db).await;
     assert_eq!(count_rows(&txn, TABLE).await, 0);
-    let batch_txn = repeatable_read(&database.db).await;
+    let batch_txn = repeatable_read(&db).await;
     assert_eq!(count_rows(&batch_txn, TABLE).await, 0);
     let created = create(&other_store, &other, entry.clone())
         .await
         .expect("create elsewhere")
         .created();
     other_store
-        .create_many(entries.clone())
+        .create_many(accepted(entries.iter().cloned().map(|entry| (entry, at(0, 0)))).await)
         .await
         .expect("batch elsewhere");
     for snapshot in [&txn, &batch_txn] {
@@ -256,7 +271,7 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
             "the snapshot predates the rows"
         );
     }
-    match database.backend() {
+    match db.get_database_backend() {
         DatabaseBackend::MySql => {
             let outcome = store.create_in(&txn, entry).await.expect("the retry");
             // Committed first: its locks would hold the batch's lock waits otherwise. The
@@ -288,7 +303,7 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
             transaction::rollback(txn).await.expect("rollback");
             transaction::rollback(batch_txn).await.expect("rollback");
             // The product reruns its transaction: a fresh snapshot finds the rows.
-            let txn = repeatable_read(&database.db).await;
+            let txn = repeatable_read(&db).await;
             let outcome = store.create_in(&txn, entry).await.expect("the rerun");
             let stored = store
                 .create_many_in(&txn, entries)
@@ -300,8 +315,9 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
         }
         other => panic!("no snapshot scenario for {other:?}"),
     }
-    assert_eq!(count_rows(&database.db, TABLE).await, 3);
+    assert_eq!(count_rows(&db, TABLE).await, 3);
     other.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -351,15 +367,15 @@ async fn repeatable_read(db: &DatabaseConnection) -> sea_orm::DatabaseTransactio
 /// every other one returns it.
 pub(super) async fn concurrent_creates_of_one_request_store_one_row(backend: Backend) {
     const WRITERS: usize = 8;
-    let database = TestDatabase::new(backend).await;
-    migrate_audit(&database.db).await.expect("migrate");
+    let (database, db) = backend.open().await;
+    migrate_audit(&db).await.expect("migrate");
     let entry = AuditLogCreate {
         idempotency_key: key("role.grant:request-3"),
-        ..request("role.grant", at(0, 0))
+        ..request("role.grant")
     };
     let mut connections = Vec::new();
     for _ in 0..WRITERS {
-        let connection = database.second_connection().await;
+        let connection = second_connection(&database).await;
         let store = AuditLogStore::connect(
             &SchemaPreflight::new(&connection)
                 .require::<AuditLogStore>()
@@ -395,9 +411,10 @@ pub(super) async fn concurrent_creates_of_one_request_store_one_row(backend: Bac
     assert_eq!(created.len(), 1, "exactly one writer stored the row");
     assert_eq!(present.len(), WRITERS - 1);
     assert!(present.iter().all(|entry| *entry == created[0]));
-    assert_eq!(count_rows(&database.db, TABLE).await, 1);
+    assert_eq!(count_rows(&db, TABLE).await, 1);
     for (connection, _) in connections {
         connection.close().await.expect("close");
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }

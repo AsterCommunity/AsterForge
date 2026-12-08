@@ -4,9 +4,8 @@ title: "aster_forge_cache"
 
 > API 参考：[docs.rs/aster_forge_cache](https://docs.rs/aster_forge_cache)。docs.rs 按已发布版本生成，启用的 feature 见该 crate 的 `[package.metadata.docs.rs]`。
 
-默认 features（`memory`）不编译 Redis，也不编译 TLS。`redis` feature 启用 Redis backend，但**不选 TLS 后端**：Redis TLS 由产品在
-[`aster_forge_redis`](/crates/aster_forge_redis/) 上选一次（`rustls-aws-lc-rs` 默认，或 `native-tls`），cache、events、config 共用这一个选择（#166）。
-产品没有编译 TLS 后端时，`rediss://` endpoint 在构造时返回 `CacheError::RedisClient(RedisClientError::Tls(TlsNotCompiled))`，信息写明要开启的 feature。
+默认 features（`memory`、`redis-rustls`）不编译 Redis，也不编译 TLS。`redis` feature 启用 Redis backend。默认 feature `redis-rustls` 在 Redis 开启时选 rustls（aws-lc-rs）：它是弱依赖 feature `aster_forge_redis?/rustls-aws-lc-rs`，不开 Redis 就不编译 TLS（#386，[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/) 2026-12-08 修订）。保留默认 feature 的产品不需要 `aster_forge_redis` 依赖就能用 `rediss://`；Cargo 合并 feature 后，cache、events、config 共用 `aster_forge_redis` 上的这一个选择。要 native-tls 或不要 TLS 的产品在用到的这几个 crate 上都写 `default-features = false`，再在 [`aster_forge_redis`](/crates/aster_forge_redis/) 上选；保留默认又选 native-tls 会得到 `aster_forge_redis` 两个后端同开的编译错误。
+没有编译 TLS 后端时，`rediss://` endpoint 在构造时返回 `CacheError::RedisClient(RedisClientError::Tls(TlsNotCompiled))`，信息写明要开启的 feature。
 
 `aster_forge_cache` 提供共享缓存抽象和内存/Redis 后端构造。公共 API 是 byte-oriented 的 object-safe trait，并通过扩展 trait 提供 JSON 便利方法。
 
@@ -33,7 +32,8 @@ title: "aster_forge_cache"
 可选 feature：
 
 - `bloom`：启用并发 Bloom filter 和原子流式重建 session。
-- `redis`：启用 Redis backend，连接经 `aster_forge_redis` 构造（URL 或 base URL 加凭据、`ConnectionManager` 的超时和重连上限）。Redis backend 内部使用 memory fallback，所以会自动启用 `memory`。TLS 后端在 `aster_forge_redis` 上选。
+- `redis`：启用 Redis backend，连接经 `aster_forge_redis` 构造（URL 或 base URL 加凭据、`ConnectionManager` 的超时和重连上限）。Redis backend 内部使用 memory fallback，所以会自动启用 `memory`。TLS 后端见上文：默认 `redis-rustls`，否则在 `aster_forge_redis` 上选。
+- `redis-rustls`（默认）：`redis` 开启时给 `aster_forge_redis` 选 `rustls-aws-lc-rs`。
 - `runtime-component`：启用 `cache_health_component(...)` 等 runtime health 组件。
 
 只使用内存缓存时：
@@ -72,7 +72,7 @@ let config = aster_forge_cache::CacheConfig {
     endpoint: "redis://127.0.0.1/".into(),
     default_ttl: 3600,
 };
-let cache = aster_forge_cache::create_cache_with_policy(
+let cache = aster_forge_cache::create_cache(
     &config,
     aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
     // aster_forge_metrics 的 CacheClientMetrics（`cache` feature），或产品自己的 recorder；
@@ -83,7 +83,7 @@ let cache = aster_forge_cache::create_cache_with_policy(
 ).await?;
 ```
 
-每个构造入口（`create_cache_with_policy`、`create_cache`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入 recorder，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报 `CacheEvent`，不依赖调用方记得去记（见下文"指标"）。`aster_forge_metrics` 的 `CacheClientMetrics`（`cache` feature）是现成的 recorder。
+每个构造入口（`create_cache`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入 recorder，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报 `CacheEvent`，不依赖调用方记得去记（见下文"指标"）。`aster_forge_metrics` 的 `CacheClientMetrics`（`cache` feature）是现成的 recorder。
 
 缓存构造不涉及 GCRA：不读 `INFO`，不需要淘汰策略参数，也不要求 Redis 版本。只有用 GCRA 的产品才在启动时构造 `GcraLimiter`，由它做 Redis 版本与淘汰检查（见下文 GCRA 一节）。
 
@@ -109,9 +109,12 @@ default_ttl = 3600
 结构化 endpoint 可以反序列化原始 username/password；再次序列化配置时只保留非敏感的
 `base_url`，不会把凭据写入 JSON、TOML、日志或运行时快照。
 
-`create_cache_with_policy()` 让调用方显式决定 backend 构造失败时的行为，并返回 `Result<Arc<dyn CacheBackend>>`：
+`create_cache()` 是唯一的构造入口，返回 `Result<Arc<dyn CacheBackend>>`；调用方用 policy 显式决定配置的 backend **不可用**时怎么办（#388）：
 
-- `CacheBackendFailurePolicy::ReturnError`：保留 Redis 连接错误或配置错误，由产品启动层映射和处理。
+- `CacheBackendFailurePolicy::ReturnError`：返回错误，由产品启动层映射和处理。
+- `CacheBackendFailurePolicy::FallbackToMemory`：只在 backend 不可用时（`CacheError::is_unavailable()` 为真，比如启动时 Redis 不可达）记录 warn、计数（`CacheEvent::StartupFellBackToMemory`）并创建 memory backend。
+
+**配置错误在两种 policy 下都返回 `Err`**（fail-fast）：未知或没编译的 backend、无效的 Redis URL 或 endpoint、没有 Redis TLS 后端时的 `rediss://`、客户端拒绝的 TLS 握手（证书不受信任或不匹配、`rediss://` 指向明文端口），以及 Redis 确定性拒绝的连接（如认证失败）。这些错误每次启动都会一样失败，降级到 memory 只会把配置错误藏起来。分类是 `CacheError::is_unavailable()` 对错误种类的穷尽 match，Redis 部分沿用 `RedisDriverError::is_unavailable()`（它按类型识别 rustls 的握手失败，不看文本）。原来那个任何错误都降级、直接返回 `Arc<dyn CacheBackend>` 的 `create_cache(config, metrics)` 已删除，`create_cache_with_policy` 改名为 `create_cache`。
 
 `CacheError` 的 `Display` 是固定文本，不含配置值、URL 或 Redis 自己的文本（#307）：
 
@@ -119,9 +122,8 @@ default_ttl = 3600
 - `RedisClient(RedisClientError)`：endpoint 打不开（URL、凭据、TLS 后端、首次连接），原错误是 source。
 - `RedisHealthCheck(RedisDriverError)`：Redis 对健康检查回了错误。`RedisDriverError` 来自 `aster_forge_redis`，只打印 kind 和错误码；是不是故障用它的 `is_unavailable()` 判断，不看文本。
 - `RedisHealthCheckTimeout { timeout_ms }`、`RedisFallbackMode { remaining_ms }`。
-- `CacheBackendFailurePolicy::FallbackToMemory`：记录 warn、计数（`CacheEvent::StartupFellBackToMemory`）并创建 memory backend（比如启动时 Redis 不可达）。
 
-`create_cache()` 等同于 `FallbackToMemory`，直接返回 `Arc<dyn CacheBackend>`：任何构造错误都降级到 memory，同样记 warn 并计数。新的 runtime assembly 应优先调用显式 policy API。GCRA 的启动检查不在构造里，所以两种 policy 都绕不过它们：`GcraLimiter::new` 失败就拒绝启动。Forge 只提供机制，不替产品决定“启动失败”还是“降级运行”。
+GCRA 的启动检查不在构造里，所以两种 policy 都绕不过它们：`GcraLimiter::new` 失败就拒绝启动。Forge 只提供机制，不替产品决定 Redis 不可用时“启动失败”还是“降级运行”。
 
 ## CacheBackend 边界
 
@@ -247,7 +249,7 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 | `RedisCircuitOpened { reason: Unavailable \| Timeout }` | Redis 不可用或操作超时，fallback circuit 从关闭变为打开。每次故障只记一次：circuit 已打开时的失败、冷却期后探测仍失败都不再记 | warn |
 | `RedisCircuitClosed` | circuit 打开后（含冷却期结束后的探测）第一次成功，每次故障恢复只记一次 | info |
 | `RedisCommandFailed { operation }` | Redis 用确定性命令错误回答（WRONGTYPE、NOPERM、脚本错误），circuit 保持关闭。每次都计数 | 每个 operation 一次故障记一次 warn，重复记 debug，该 operation 再次成功记 info |
-| `StartupFellBackToMemory` | 构造失败、`FallbackToMemory`（含 `create_cache`）改建 memory cache | warn |
+| `StartupFellBackToMemory` | `FallbackToMemory` 下配置的 backend 不可用，改建 memory cache | warn |
 | `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`、`FallbackUsed`、`CapacityExhausted { source }` | fallback 的使用记 debug（circuit 打开时已 warn）；bucket 表满一次故障记一次 warn，重复记 debug，再放得下新 bucket 时记 info |
 
 选中的 backend 记一条 INFO `cache backend selected`：Redis 带 `endpoint_host`（只有主机名，不带凭据、端口、路径和查询），memory 带 `default_ttl_ms`。每次读取在 TRACE 级记 `operation`、`hit`、`source`（`redis`、`local_fallback` 或 `memory`），从不记录 key。

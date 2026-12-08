@@ -32,7 +32,7 @@ pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::ru
         )),
         None => aster_forge_cache::CacheMetrics::disabled(),
     };
-    let cache = aster_forge_cache::create_cache_with_policy(
+    let cache = aster_forge_cache::create_cache(
         &config.cache,
         aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
         cache_metrics,

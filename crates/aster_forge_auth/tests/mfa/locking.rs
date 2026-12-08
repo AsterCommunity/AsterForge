@@ -30,21 +30,20 @@ impl Clock for AdmittedSignal {
 /// the clock read can run, and `SQLite` exposes no lock wait a test could observe.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let staging = TestClock::at(T0);
-    let store = ready_store(&database, staging.clone()).await;
-    let db = &database.db;
-    let enrollment = stage(db, &store, ALICE).await;
+    let store = ready_store(&db, staging.clone()).await;
+    let enrollment = stage(&db, &store, ALICE).await;
     let code = code_at(enrollment.secret_base32(), T0 + 299);
 
-    let mut connections = database.independent_connections(2).await;
+    let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
     let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let holder = connections.pop().expect("holder");
     let holding = hold_the_factor_lock(&holder).await;
     // 299 s after staging while the lock is held, 300 s once it is released.
     let clock = Arc::new(LockAwareClock::new(T0 + 299, T0 + 300));
-    let waiting = ready_store(&database, clock.clone()).await;
+    let waiting = ready_store(&db, clock.clone()).await;
 
     let admitted = Arc::new(tokio::sync::Notify::new());
     let limiter = GcraLimiter::new(memory(), RedisEvictionPolicy::RequireNoEviction)
@@ -73,7 +72,7 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
         finished = &mut confirmation => panic!("the confirmation ended before its budget: {finished:?}"),
         () = tokio::time::sleep(Duration::from_secs(30)) => panic!("the confirmation never reached its budget"),
     }
-    wait_for_lock_waiter(&database.db, &[session], &mut confirmation, "confirm waits").await;
+    wait_for_lock_waiter(&db, &[session], &mut confirmation, "confirm waits").await;
 
     clock.release();
     aster_forge_db::transaction::commit(holding)
@@ -92,6 +91,7 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
     );
     holder.close().await.expect("close");
     waiter.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -102,10 +102,10 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
 /// at once and inserted afterwards, so the wait came after the reading.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 50));
-    let store = ready_store(&database, clock.clone()).await;
-    let mut connections = database.independent_connections(2).await;
+    let store = ready_store(&db, clock.clone()).await;
+    let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
     let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
     let holder = connections.pop().expect("holder");
@@ -126,7 +126,7 @@ pub(super) async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: 
                 .stage_totp_in(&auth, "Aster", "alice"))
         }
     });
-    wait_for_lock_waiter(&database.db, &[session], &mut staging, "stage waits").await;
+    wait_for_lock_waiter(&db, &[session], &mut staging, "stage waits").await;
     clock.release();
     aster_forge_db::transaction::rollback(holding)
         .await
@@ -144,18 +144,18 @@ pub(super) async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: 
     );
     holder.close().await.expect("close");
     waiter.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// Recovery codes need the clock, so the first ones lock an empty factor row (#286): it is no
 /// TOTP factor or enrolment, for the status or for the removal.
 pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     let codes =
-        in_txn!(db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 2)).expect("codes");
+        in_txn!(&db, ALICE, |auth| store.replace_recovery_codes_in(&auth, 2)).expect("codes");
     assert_eq!(codes.codes().len(), 2);
     assert_eq!(
         store.status(ALICE).await.expect("status"),
@@ -166,21 +166,22 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
         }
     );
     assert_eq!(
-        in_txn!(db, ALICE, |auth| store.delete_account_in(&auth)).expect("delete"),
+        in_txn!(&db, ALICE, |auth| store.delete_account_in(&auth)).expect("delete"),
         MfaRemoval {
             totp_factor: false,
             recovery_codes: 2
         }
     );
-    stage(db, &store, BOB).await;
+    stage(&db, &store, BOB).await;
     assert_eq!(
-        in_txn!(db, BOB, |auth| store.delete_account_in(&auth)).expect("delete"),
+        in_txn!(&db, BOB, |auth| store.delete_account_in(&auth)).expect("delete"),
         MfaRemoval {
             totp_factor: true,
             recovery_codes: 0
         },
         "a staged enrolment counts"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -204,13 +205,12 @@ async fn hold_the_factor_lock(holder: &DatabaseConnection) -> sea_orm::DatabaseT
 /// verification's `secret_envelope` and the confirmation's `pending_envelope` fences match only
 /// the exact envelope.
 pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let _store = ready_store(&database, TestClock::at(T0)).await;
-    let db = &database.db;
+    let (database, db) = backend.open().await;
+    let _store = ready_store(&db, TestClock::at(T0)).await;
     let at = "'2026-01-01 00:00:00'";
     for hash in ["abc", "ABC", "abc "] {
         execute(
-            db,
+            &db,
             &format!(
                 "INSERT INTO {RECOVERY_TABLE} (account_id, code_hash, used_at, created_at) \
                  VALUES ({ALICE}, '{hash}', NULL, {at})"
@@ -219,13 +219,13 @@ pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
         .await;
     }
     assert_eq!(
-        count_rows(db, RECOVERY_TABLE, ALICE).await,
+        count_rows(&db, RECOVERY_TABLE, ALICE).await,
         3,
         "case and trailing space make distinct hashes"
     );
 
     execute(
-        db,
+        &db,
         &format!(
             "INSERT INTO {TOTP_TABLE} (account_id, secret_envelope, pending_envelope, updated_at) \
              VALUES ({BOB}, 'Envelope', 'Envelope', {at})"
@@ -248,6 +248,7 @@ pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
             );
         }
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -258,12 +259,11 @@ pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
 /// backend: the verification pauses after matching the code (`mfa_totp.verify.matched`), and the
 /// replacement runs in its own transaction, between the two statements.
 pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
-    adopt_fixed(db, &store, ALICE).await;
+    adopt_fixed(&db, &store, ALICE).await;
     let at = T0 + 2 * STEP;
     clock.set(at);
     let code = raw_code_at(FIXED, at);
@@ -300,7 +300,7 @@ pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend)
     );
     let spent: Option<i64> = db
         .query_one_raw(Statement::from_string(
-            database.backend(),
+            db.get_database_backend(),
             format!("SELECT last_used_step FROM {TOTP_TABLE} WHERE account_id = {ALICE}"),
         ))
         .await
@@ -309,5 +309,6 @@ pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend)
         .try_get_by_index(0)
         .expect("step");
     assert_eq!(spent, None, "no step of the new secret was spent");
+    db.close().await.expect("close");
     database.cleanup().await;
 }

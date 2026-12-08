@@ -400,6 +400,7 @@ with_auth_transaction(&db, async |auth| {
 - **过期与时钟**：store 的时钟（`StoreClock`，#286，与 MFA 相同），在行锁之后读取（`find_link`、`find_pending` 是不加锁的普通读，`WaitBound::NoLock`；`delete_expired` 写明它可能等持锁的 token 事务），读数是共享的 `stored_now` 形式，一次读数用于这次操作的所有时间；所有时间都精确到微秒。`Lifetime::from_secs(1..=30 天)`，可以用 `.not_after(cap)`（`CodePolicy::not_after` 同理）封顶：过期时间 = `min(now + secs, cap)`（经共享的 `storable` 截断到微秒），结果不晚于 `now` 时返回 `InvalidEntry { NotAfter, NotInTheFuture }`，cap 落在闰秒内时返回 `InvalidEntry { NotAfter, Timestamp(LeapSecond) }`；先封顶再检查 `LATEST_STORABLE` 上限，超出才返回 `Clock`。`expires_at` 前一微秒仍有效，`expires_at` 起失效；时钟往回走只会让 token 多活一段，直到时钟再走到 `expires_at`。
 - **加锁**：签发先做 ensure-and-lock（`INSERT … ON CONFLICT DO UPDATE` 插入一个已失效的占位行或什么都不改，拿到行的排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），再读时钟、再 `UPDATE`；从不把共享锁升级成排他锁，并发签发排队而不是死锁。消费和撤销用 `SELECT … FOR UPDATE`（SQLite 上同样由 `BEGIN IMMEDIATE` 的写锁保证）。锁序阶段是 `Token`（account → flow → mfa → cooldown → **token** → identity）。
 - **其余操作**：`find_pending`（不带 secret，用于"验证码已发送"页面）、`revoke_in`（删一个用途的 token，返回是否撤销了有效 token）、`revoke_subject_in`（删账号时删掉它所有用途的 token，替代以前的外键级联）、`delete_expired(limit)`（每批最多 256 行，总数不超过 `limit`，最旧的先删；删除按 select 时读到的 `issue_id` 匹配，select 与 delete 之间被重新签发的行不会被删，即使重新签发的实例时钟落后超过有效期、新过期时间按删除方时钟也已过去）。表的行数上限是不同的（用途, 主体）对数，过期行直到 `delete_expired` 才删。
+- **测试读取**（feature `test-support`，只在 `[dev-dependencies]` 里开，它会启用 `aster_forge_db/test-support`，release profile 构建会被拒绝）：`list(purpose)` 返回这个用途存着的每个 token（`VerificationTokenSnapshot`：`subject`、`kind`、`issued_at`、`expires_at`、`consumed_at`、`attempts_left`（存储的剩余次数；消费后的验证码可能仍大于 0，是否还能验证看 `live`），以及按 store 时钟本次读数判断的 `live`，和 `find_link`/`find_pending` 用同一条规则），有效的、已消费的、已过期的都在，按主体排序，每个主体最多一行（再次签发原地取代）。产品测试据此断言"取代之后每个用途只剩一个有效 token"（`iter().filter(|t| t.live).count()`）或读某个主体签发与过期的时间，不必用 SQL 读表。中断的签发留下的占位行 `issued_at` 是 Unix epoch，且永远不 `live`。只读，没有测试用的写入：让链接过期请推进注入的时钟。
 - **同一个数据库**：所有 `*_in` 调用拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务（连接或连接池不限）。写入落在事务所在的数据库，`find_link`、`find_pending` 和 `delete_expired` 读的是验证过的那个；事务开在另一个（哪怕迁移相同的）数据库上时，写入会落到它们永远看不到的地方，而且不会报错。
 - **取消与超时**：出错时把错误从回调返回，事务回滚。取消整个 `with_auth_transaction` 调用也会回滚；只取消回调里某个方法的 future（比如外面套了 `timeout`）不会结束事务：锁之后被取消的签发可能留下已失效的占位行，验证码检查可能已经扣了次数。超时必须作为错误从回调返回，不能吞掉后返回 `Ok`。
 - **错误**：`VerificationStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带 secret、码、目标或驱动文本，`Database` 的 `source()` 是 `DbError`。
@@ -448,6 +449,7 @@ let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
 - **加锁与时钟**：先按 digest 排序，逐行 ensure-and-lock（`INSERT … ON CONFLICT DO UPDATE` 插入一个 `available_at` 为 epoch 的占位行或什么都不改，拿到排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），每行在自己的锁下读出（`SELECT … FOR UPDATE`），之后才读时钟（store 的 `StoreClock`，#286，凭最后一行的 ensure 见证读，`stored_now` 形式，微秒）。剩余等待向上取整为整秒，并钳制在 1 秒到冷却期之间：时钟往回走时存储的结束时间离读数可能超过冷却期，`retry_after` 仍不超过冷却期。所以并发的两次调用即使主体集合重叠、列出顺序相反，也会排队而不是死锁，等过锁的那次按等待之后的时间判定。**这个顺序只覆盖一次调用**：行锁一直持有到事务结束，同一事务里的第二次调用在第一次之后加锁。一个决定的所有主体放进一次调用；流程需要分开的决定时（邮箱变更：账号还在冷却就拒绝，新地址还在冷却只是不发邮件），每个事务都按同一顺序调用（先账号、后地址）。两个事务跨调用以相反顺序锁住重叠的行会死锁：PostgreSQL 和 MySQL 会中止其中一个，它的调用返回 `CooldownStoreError::Database`，`DbError` 是可重试的死锁，重试整个 `with_auth_transaction` 调用即可；SQLite 串行化写事务，不会在这里死锁。锁序阶段是 `Cooldown`（account → flow → mfa → **cooldown** → token → identity）；匿名请求在 `NoAccount` 下用，方法对 holder 泛型。
 - **周期**：`CooldownPeriod::from_secs(1..=86400)`，serde 按秒数读写，0、超过一天和非整数在加载配置时被拒绝（fail fast）。
 - **清理与上限**：`delete_expired(limit)` 删除冷却已结束的行（包括被拒绝的多主体请求留下的占位行），每批最多 256 行，总数不超过 `limit`，最旧的先删，不删期间重新开始的行：删除时按选中时读到的 `available_at` 匹配，即使重新开始冷却的实例时钟比清理慢了超过一个周期也一样。表的行数上限是不同的（用途, 主体）对数，结束的行直到 `delete_expired` 才删。
+- **测试读取**（feature `test-support`）：`find(purpose, CooldownSubject)` 返回这个用途和主体存着的冷却结束时间（`available_at`，从这时起可以再开始）；没有行时是 `None`，被拒绝的多主体请求为其余主体留下的占位行（`available_at` 为 Unix epoch，从未开始冷却）也是 `None`，被 `delete_expired` 清理后同样是 `None`。结束之后仍然读得到，测试据此断言开始冷却时按锁后读数盖上的时间。主体按同一个 key 摘要后查找，表里仍然没有明文主体。
 - **同一个数据库与取消**：和 token 一样，`try_start_in` 拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务，否则冷却写到 `delete_expired` 看不到的地方且不报错。出错时把错误从回调返回让事务回滚；只取消回调里 `try_start_in` 的 future（外面套 `timeout`）不会结束事务，可能留下占位行，或开始了一个调用方没看到的冷却，所以超时必须作为错误从回调返回。
 - **错误**：`CooldownStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带主体、digest 或驱动文本，`Database` 的 `source()` 是 `DbError`。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或冷却结束时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999），返回 `Clock`。
 - **旧数据**：产品以前从最新 token 的 `created_at` 推算冷却，不导入；token 在接入时丢弃，冷却也从空开始。
@@ -479,6 +481,8 @@ async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
     Ok(())
 }
 
+// AsterYggdrasil 的升级先删掉 pending_email 的唯一索引再规范化，所以在那条 DDL 之前的
+// 预检 migration 里用同一个 builder 调用 check，最后的 migration 再调用 run。
 // AsterYggdrasil：username 和 email 都有唯一索引，登录按字节比较两者。
 // 接入分支上 pending_email 不再唯一（待验证地址不占位），用 column。
 CanonicalColumns::new()
@@ -500,6 +504,9 @@ CanonicalColumns::new()
 - **幂等、不可逆**：再跑一次时所有值已规范、MySQL 列已是二进制排序规则，什么都不改（`CanonicalizeOutcome { rewritten_rows: 0, columns_made_byte_exact: 0 }`）。原来的大小写不保留。
 - **名称**：表、key 和列名必须是普通标识符（ASCII 字母、数字、下划线，不以数字开头，1 到 63 字节），在任何语句之前检查（`InvalidName`）；同一张表声明两次是 `DuplicateTable`，同一列声明两次或与 key 同名是 `DuplicateColumn`，没有表或表没有列是 `NoColumns`；表或列不存在是 `TableMissing` / `ColumnMissing`。
 - **错误边界**：`Display` 不含任何存的值，`UnparsableValue`、`CanonicalCollision`、`StoredValue` 的 `Debug` 也不含。产品 migration 用 `?` 把它转成 `DbErr` 时，报告（前 100 行的表、key 和转义后的值，之后只写剩余数量；错误本身保留全部）写进 `DbErr::Migration`，只通过启动错误的 `operator_detail()` 给运维看；语句失败（包括提交结果未知）时原样传出驱动的 `DbErr`。
+- **预检 `check`**：`CanonicalColumns::check(manager)` 只做 `run` 在第一次改动之前做的事（名称、catalog、每个已存值的解析/容量/冲突检查），同样的 `Refused` 报告，不执行 DDL、不写任何行。`run` 自己用的是同一段检查代码。唯一性只看 `unique`/`column` 声明，不看 catalog：预检跑在升级前的 schema 上，那时某列可能还带着升级要删掉的唯一索引。升级里还有其他 DDL（MySQL 上无法回滚）时，产品在升级的第一个 migration 里用和后面 `run` 相同的 builder 调用 `check`，在任何 DDL 之前失败。
+- **迁移顺序**：调用 `run` 的 migration 必须排在所有改变所列列唯一性的 migration 之后（例如删掉一个不同旧写法会撞上的唯一索引，或新增一个），调用 `check` 的预检排在它们所有之前。
+- **MySQL 上的搜索**：改成 `utf8mb4_0900_bin` 后，这些列上的 `LIKE` 和 `FULLTEXT` `MATCH` 也变成区分大小写。产品对这些列的搜索要用同样的方式规范化查询（用户名搜索把查询转小写），否则大小写混合的输入搜不到。
 - **部署**：接入这一版要停掉所有旧实例再迁移：旧实例会拿规范输入去查旧值，迁移期间也可能写入不规范的值。
 
 ## 决策日志

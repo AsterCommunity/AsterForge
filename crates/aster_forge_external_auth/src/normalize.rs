@@ -143,7 +143,7 @@ pub fn normalize_scopes(value: Option<&str>, protocol: ExternalAuthProtocol) -> 
 
 fn parse_external_auth_url(value: &str, field: &'static str) -> Result<url::Url> {
     url::Url::parse(value)
-        .map_err(|error| ExternalAuthError::invalid(field, Problem::NotUrl(error)))
+        .map_err(|error| ExternalAuthError::invalid(field, Problem::NotUrl(error.into())))
 }
 
 fn normalize_optional_url(

@@ -102,9 +102,8 @@ impl AuditCsvProductColumns for CountingPages {
 /// `AUDIT_CSV_BATCH_SIZE` rows, at the boundaries 0, 1, the batch size and one above it, and on
 /// a run of more than two pages. Rows come newest first, each exactly once.
 pub(super) async fn csv_export_streams_in_bounded_chunks(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     let batch = <usize as TryFrom<_>>::try_from(AUDIT_CSV_BATCH_SIZE).expect("batch size");
     for (action, rows) in [
         ("one", 1),
@@ -112,18 +111,21 @@ pub(super) async fn csv_export_streams_in_bounded_chunks(backend: Backend) {
         ("above", batch + 1),
         ("pages", 2 * batch + 7),
     ] {
-        let requests: Vec<AuditLogCreate> = (0..rows)
+        let requests: Vec<(AuditLogCreate, DateTime<Utc>)> = (0..rows)
             .map(|index| {
-                request(
-                    action,
+                (
+                    request(action),
                     at(<i64 as TryFrom<_>>::try_from(index % 40).expect("small"), 0),
                 )
             })
             .collect();
-        store.create_many(requests).await.expect("fixtures");
+        store
+            .create_many(accepted(requests).await)
+            .await
+            .expect("fixtures");
     }
     store
-        .create_many(vec![request("other", at(0, 0))])
+        .create_many(accepted(vec![(request("other"), at(0, 0))]).await)
         .await
         .expect("a row no filter below matches");
 
@@ -175,6 +177,7 @@ pub(super) async fn csv_export_streams_in_bounded_chunks(backend: Backend) {
             "{action}: the listing's order, each row once"
         );
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -244,29 +247,34 @@ pub(super) fn expected_order(entries: &[AuditLogEntry], order: AuditLogOrder) ->
 /// `NULL`s, so the keyset continues correctly from every kind of page end. The values are
 /// lowercase ASCII, which every backend's default collation orders like Rust.
 pub(super) async fn csv_export_orders_by_every_key(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     let actions = ["order.alpha", "order.bravo", "order.charlie"];
     let rows = 2 * AUDIT_CSV_BATCH_SIZE + 101;
-    let requests: Vec<AuditLogCreate> = (0..rows)
+    let requests: Vec<(AuditLogCreate, DateTime<Utc>)> = (0..rows)
         .map(|index| {
             let small =
                 |modulus: u64| <i64 as TryFrom<_>>::try_from(index % modulus).expect("small");
-            AuditLogCreate {
-                user_id: small(3),
-                action: actions[<usize as TryFrom<_>>::try_from(index / 7 % 3).expect("small")]
+            (
+                AuditLogCreate {
+                    user_id: small(3),
+                    action: actions[<usize as TryFrom<_>>::try_from(index / 7 % 3).expect("small")]
+                        .to_owned(),
+                    entity_type: ["file", "team"]
+                        [<usize as TryFrom<_>>::try_from(index % 2).expect("small")]
                     .to_owned(),
-                entity_type: ["file", "team"]
-                    [<usize as TryFrom<_>>::try_from(index % 2).expect("small")]
-                .to_owned(),
-                entity_name: (index % 5 != 0).then(|| format!("name{}", index % 4)),
-                ip_address: (index % 4 != 0).then(|| format!("10.0.0.{}", index % 3)),
-                ..request("unused", at(small(50), 0))
-            }
+                    entity_name: (index % 5 != 0).then(|| format!("name{}", index % 4)),
+                    ip_address: (index % 4 != 0).then(|| format!("10.0.0.{}", index % 3)),
+                    ..request("unused")
+                },
+                at(small(50), 0),
+            )
         })
         .collect();
-    store.create_many(requests).await.expect("fixtures");
+    store
+        .create_many(accepted(requests).await)
+        .await
+        .expect("fixtures");
     let mut entries = Vec::new();
     for action in actions {
         entries.extend(all_entries(&store, filter(action)).await);
@@ -304,6 +312,7 @@ pub(super) async fn csv_export_orders_by_every_key(backend: Backend) {
         },
         "the default is the listing's order"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -315,26 +324,28 @@ async fn all_entries(store: &AuditLogStore, filter: AuditLogFilter<'static>) -> 
 /// Each filter alone and all together select exactly what the cursor listing selects with the
 /// same `AuditLogFilter`; the time bounds are inclusive.
 pub(super) async fn csv_export_applies_the_listing_filters(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     let mut fixtures = Vec::new();
     for index in 0..12_i64 {
-        fixtures.push(AuditLogCreate {
-            user_id: index % 3,
-            entity_type: if index % 2 == 0 { "file" } else { "team" }.to_owned(),
-            entity_id: Some(index % 4),
-            ..request(
-                if index % 3 == 0 {
+        fixtures.push((
+            AuditLogCreate {
+                user_id: index % 3,
+                entity_type: if index % 2 == 0 { "file" } else { "team" }.to_owned(),
+                entity_id: Some(index % 4),
+                ..request(if index % 3 == 0 {
                     "filter.a"
                 } else {
                     "filter.b"
-                },
-                at(index, 0),
-            )
-        });
+                })
+            },
+            at(index, 0),
+        ));
     }
-    store.create_many(fixtures).await.expect("fixtures");
+    store
+        .create_many(accepted(fixtures).await)
+        .await
+        .expect("fixtures");
     let filters = [
         AuditLogFilter::default(),
         AuditLogFilter {
@@ -404,15 +415,15 @@ pub(super) async fn csv_export_applies_the_listing_filters(backend: Backend) {
         [12, 4, 4, 6, 3, 8, 5, 1, 1, 0],
         "every filter narrows as expected"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// An export that matches nothing is the header alone; with a byte order mark the file starts
 /// with it. Labels are the product's, localized or not, and encoded like any cell.
 pub(super) async fn csv_export_of_nothing_is_the_header(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     for (byte_order_mark, prefix) in [
         (ByteOrderMark::Omit, &[][..]),
         (ByteOrderMark::Utf8, &UTF8_BOM[..]),
@@ -448,6 +459,7 @@ pub(super) async fn csv_export_of_nothing_is_the_header(backend: Backend) {
         )
         .await;
     assert!(matches!(empty, Err(AuditCsvExportError::NoColumns)));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -518,25 +530,33 @@ impl AuditCsvProductColumns for Actors {
 /// a hostile value is neutralized and quoted like a Forge cell. A failed load ends the export
 /// with the product's error; the export returns nothing after it.
 pub(super) async fn csv_export_writes_product_columns(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     store
-        .create_many(vec![
-            AuditLogCreate {
-                user_id: 1,
-                details: Some(r#"{"password":"hunter2","note":"a;b"}"#.to_owned()),
-                ip_address: Some("-1+1".to_owned()),
-                user_agent: Some("Mozilla/5.0 (X11; Linux x86_64)".to_owned()),
-                ..request("product", at(1, 0))
-            },
-            AuditLogCreate {
-                user_id: 2,
-                details: None,
-                entity_name: Some("猫,\"admin\"\nname".to_owned()),
-                ..request("product", at(2, 0))
-            },
-        ])
+        .create_many(
+            accepted(vec![
+                (
+                    AuditLogCreate {
+                        user_id: 1,
+                        details: Some(r#"{"password":"hunter2","note":"a;b"}"#.to_owned()),
+                        ip_address: Some("-1+1".to_owned()),
+                        user_agent: Some("Mozilla/5.0 (X11; Linux x86_64)".to_owned()),
+                        ..request("product")
+                    },
+                    at(1, 0),
+                ),
+                (
+                    AuditLogCreate {
+                        user_id: 2,
+                        details: None,
+                        entity_name: Some("猫,\"admin\"\nname".to_owned()),
+                        ..request("product")
+                    },
+                    at(2, 0),
+                ),
+            ])
+            .await,
+        )
         .await
         .expect("fixtures");
     let lookups = Arc::new(Mutex::new(Vec::new()));
@@ -602,25 +622,28 @@ pub(super) async fn csv_export_writes_product_columns(backend: Backend) {
             .is_none()
     );
     assert_eq!(export.rows_written(), 0);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// The snapshot bounds the export: a row committed after it is not exported, and a row deleted
 /// during the export is skipped (`rows_written` then falls short of `total`).
 pub(super) async fn csv_export_is_bounded_by_its_snapshot(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     let rows = AUDIT_CSV_BATCH_SIZE + 10;
-    let requests: Vec<AuditLogCreate> = (0..rows)
+    let requests: Vec<(AuditLogCreate, DateTime<Utc>)> = (0..rows)
         .map(|index| {
-            request(
-                "bound",
+            (
+                request("bound"),
                 at(<i64 as TryFrom<_>>::try_from(index).expect("small"), 0),
             )
         })
         .collect();
-    store.create_many(requests).await.expect("fixtures");
+    store
+        .create_many(accepted(requests).await)
+        .await
+        .expect("fixtures");
 
     let mut export = store
         .export_csv(
@@ -632,7 +655,7 @@ pub(super) async fn csv_export_is_bounded_by_its_snapshot(backend: Backend) {
         .await
         .expect("export");
     assert_eq!(export.total(), rows);
-    let later = create(&store, &database.db, request("bound", at(10_000, 0)))
+    let later = create(store.at(at(10_000, 0)), &db, request("bound"))
         .await
         .expect("a later row")
         .created();
@@ -651,6 +674,7 @@ pub(super) async fn csv_export_is_bounded_by_its_snapshot(backend: Backend) {
     );
     assert_eq!(export.total(), rows);
     assert_eq!(export.rows_written(), AUDIT_CSV_BATCH_SIZE);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -659,19 +683,20 @@ pub(super) async fn csv_export_is_bounded_by_its_snapshot(backend: Backend) {
 pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend: Backend) {
     use aster_forge_db::interleave::Scenario;
 
-    let database = TestDatabase::new(backend).await;
-    if database.backend() == DatabaseBackend::Sqlite {
+    let (database, db) = backend.open().await;
+    if db.get_database_backend() == DatabaseBackend::Sqlite {
         // A WAL reader keeps its snapshot while another connection commits.
-        database
-            .db
-            .execute_sql("PRAGMA journal_mode=WAL")
+        db.execute_sql("PRAGMA journal_mode=WAL")
             .await
             .expect("wal");
     }
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
-    let seeded: Vec<AuditLogCreate> = (0..3).map(|i| request("snapshot", at(i, 0))).collect();
-    store.create_many(seeded).await.expect("seed");
+    let store = clocked(&db).await;
+    let seeded: Vec<(AuditLogCreate, DateTime<Utc>)> =
+        (0..3).map(|i| (request("snapshot"), at(i, 0))).collect();
+    store
+        .create_many(accepted(seeded).await)
+        .await
+        .expect("seed");
 
     let scenario = Scenario::new();
     let after_max_id = scenario.arm("audit_log_export.after_max_id").expect("arm");
@@ -696,16 +721,17 @@ pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend
         .reached()
         .await
         .expect("paused after the bound");
-    let writer = database.second_connection().await;
+    let writer = second_connection(&database).await;
     let second = AuditLogStore::connect(
         &SchemaPreflight::new(&writer)
             .require::<AuditLogStore>()
             .run()
             .await
-            .expect("preflight"),
+            .expect("preflight")
+            .with_clock(std::sync::Arc::new(ManualClock::new(at(100, 0)))),
     )
     .expect("second store");
-    let concurrent = create(&second, &writer, request("snapshot", at(100, 0)))
+    let concurrent = create(&second, &writer, request("snapshot"))
         .await
         .expect("concurrent insert commits")
         .created();
@@ -716,6 +742,7 @@ pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend
     assert_eq!(exported.len(), 3);
     assert!(!exported.contains(&concurrent.id));
     writer.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -724,17 +751,17 @@ pub(super) async fn csv_export_reads_its_bound_and_total_in_one_snapshot(backend
 /// writer, so it cannot interleave this way.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn csv_export_includes_a_lower_id_committed_late(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
-    let writer = database.second_connection().await;
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
+    let writer = second_connection(&database).await;
     let late = transaction::begin(&writer).await.expect("begin");
     let low = store
-        .create_in(&late, request("late", at(1, 0)))
+        .at(at(1, 0))
+        .create_in(&late, request("late"))
         .await
         .expect("insert, uncommitted")
         .created();
-    let high = create(&store, &database.db, request("late", at(2, 0)))
+    let high = create(store.at(at(2, 0)), &db, request("late"))
         .await
         .expect("a higher id commits first")
         .created();
@@ -758,6 +785,7 @@ pub(super) async fn csv_export_includes_a_lower_id_committed_late(backend: Backe
     assert_eq!(exported, [high.id, low.id]);
     assert_eq!(export.rows_written(), 2);
     writer.close().await.expect("close");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -767,11 +795,10 @@ pub(super) async fn csv_export_logs_counts_only(backend: Backend) {
     use aster_forge_logging::Level;
     use aster_forge_logging::test_support::CapturedLogs;
 
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     store
-        .create_many(vec![request("logged.export", at(1, 0))])
+        .create_many(accepted(vec![(request("logged.export"), at(1, 0))]).await)
         .await
         .expect("fixture");
 
@@ -820,6 +847,7 @@ pub(super) async fn csv_export_logs_counts_only(backend: Backend) {
     let text = logs.text();
     assert!(!text.contains("logged.export"), "{text}");
     assert!(!text.contains("127.0.0.1"), "{text}");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -864,20 +892,24 @@ impl AuditCsvProductColumns for StallsOnce {
 /// the next call reads the same page again, and every row is exported exactly once. The
 /// export's `Debug` shows progress and counts, never a row.
 pub(super) async fn csv_export_survives_a_cancelled_chunk(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = AuditLogStore::connect(&migrate_audit(&database.db).await.expect("migrate"))
-        .expect("store");
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
     let rows = AUDIT_CSV_BATCH_SIZE + 1;
-    let requests: Vec<AuditLogCreate> = (0..rows)
-        .map(|index| AuditLogCreate {
-            details: Some(r#"{"secret_detail":"hunter2"}"#.to_owned()),
-            ..request(
-                "cancelled",
+    let requests: Vec<(AuditLogCreate, DateTime<Utc>)> = (0..rows)
+        .map(|index| {
+            (
+                AuditLogCreate {
+                    details: Some(r#"{"secret_detail":"hunter2"}"#.to_owned()),
+                    ..request("cancelled")
+                },
                 at(<i64 as TryFrom<_>>::try_from(index).expect("small"), 0),
             )
         })
         .collect();
-    store.create_many(requests).await.expect("fixtures");
+    store
+        .create_many(accepted(requests).await)
+        .await
+        .expect("fixtures");
     let product = StallsOnce::default();
     let entered = product.entered.clone();
     let mut export = store
@@ -907,5 +939,6 @@ pub(super) async fn csv_export_survives_a_cancelled_chunk(backend: Backend) {
     for leaked in ["hunter2", "secret_detail", "cancelled", "127.0.0.1"] {
         assert!(!debug.contains(leaked), "{leaked} in {debug}");
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }

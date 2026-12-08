@@ -100,6 +100,8 @@ lease **不**保证：任意时刻至多一个进程在执行代码；未经 fen
 
 `RuntimeLeaseDbStore` 是 `RuntimeLeaseStore` 的数据库实现，用来协调多实例服务里的 process-level singleton worker group。名字保留 `Db` 后缀，因为 `RuntimeLeaseStore` 是与后端无关的契约 trait。表、crate 私有 entity、store（包括 fence 检查 `check_fence_in` 和 `current_holder`）、migration 条目和旧表导入都在这个 crate；它只管理 `aster_forge_runtime_leases` 表，不管理产品任务表。两个 feature 都不选数据库 TLS 后端；只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 
+产品测试用 feature `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`RuntimeLeaseDbStore::find(lease_id)` 返回 `RuntimeLeaseSnapshot`——按存储原样的 `owner`（`RuntimeLeaseOwner`：owner id、generation、到期时间）、`last_renewed_at`、`created_at`、`updated_at`。它不读时钟，过期或已释放（到期时间为 Unix epoch，`is_released()` 读的就是这个标记）的租约照样返回，这一点和只给出未过期持有者的 `current_holder` 不同；过期接管原地更新这一行，`created_at` 不变，测试据此确认接管。它同时启用 `aster_forge_db/test-support`，release profile 构建会被拒绝。
+
 表结构：
 
 ```text

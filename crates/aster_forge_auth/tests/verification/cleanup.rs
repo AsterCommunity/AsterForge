@@ -5,16 +5,15 @@ use super::*;
 /// `revoke_in` removes one purpose's token and says whether it was live; `revoke_subject_in`
 /// removes every token of a subject and no other.
 pub(super) async fn revocation_removes_tokens(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
-    let reset = issue_link(db, &store, ALICE, &RESET, None).await;
-    issue_link(db, &store, ALICE, &EMAIL_CHANGE, None).await;
-    issue_code(db, &store, ALICE, 5).await;
-    let bob = issue_link(db, &store, BOB, &RESET, None).await;
+    let store = ready_store(&db, clock.clone()).await;
+    let reset = issue_link(&db, &store, ALICE, &RESET, None).await;
+    issue_link(&db, &store, ALICE, &EMAIL_CHANGE, None).await;
+    issue_code(&db, &store, ALICE, 5).await;
+    let bob = issue_link(&db, &store, BOB, &RESET, None).await;
 
-    let revoked = as_account!(db, ALICE, |subject, token| store
+    let revoked = as_account!(&db, ALICE, |subject, token| store
         .revoke_in(&token, &RESET, &subject))
     .expect("revoke");
     assert!(revoked, "a live token was revoked");
@@ -25,45 +24,45 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
             .expect("find")
             .is_none()
     );
-    let again = as_account!(db, ALICE, |subject, token| store
+    let again = as_account!(&db, ALICE, |subject, token| store
         .revoke_in(&token, &RESET, &subject))
     .expect("revoke");
     assert!(!again, "nothing left to revoke");
     assert!(
-        confirm_link(db, &store, &RESET, bob.secret().expose())
+        confirm_link(&db, &store, &RESET, bob.secret().expose())
             .await
             .is_some()
     );
-    let spent = as_account!(db, BOB, |subject, token| store
+    let spent = as_account!(&db, BOB, |subject, token| store
         .revoke_in(&token, &RESET, &subject))
     .expect("revoke");
     assert!(!spent, "a consumed token is not live");
 
-    let removed = as_account!(db, ALICE, |subject, token| store
+    let removed = as_account!(&db, ALICE, |subject, token| store
         .revoke_subject_in(&token, &subject))
     .expect("revoke subject");
     assert_eq!(removed, 2, "the email change link and the code");
     assert_eq!(
-        row_count(db).await,
+        row_count(&db).await,
         0,
         "Bob's consumed row went with revoke_in"
     );
-    issue_link(db, &store, BOB, &RESET, None).await;
-    let removed = as_account!(db, ALICE, |subject, token| store
+    issue_link(&db, &store, BOB, &RESET, None).await;
+    let removed = as_account!(&db, ALICE, |subject, token| store
         .revoke_subject_in(&token, &subject))
     .expect("revoke subject");
     assert_eq!(removed, 0);
-    assert_eq!(row_count(db).await, 1, "Bob's token stays");
+    assert_eq!(row_count(&db).await, 1, "Bob's token stays");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// `delete_expired` deletes at most `limit` expired rows, oldest first, across its batches of
 /// 256, and never a live one.
 pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    let db = &database.db;
+    let store = ready_store(&db, clock.clone()).await;
     // 260 expired tokens (one per flow subject, issued a second apart) and one live one.
     let flow_of = |index: u16| {
         let mut digest = [0_u8; 32];
@@ -72,7 +71,7 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
     };
     for index in 0..260 {
         let flow = flow_of(index);
-        anonymous!(db, |token| store.issue_link_in(
+        anonymous!(&db, |token| store.issue_link_in(
             &token,
             &RESET,
             &flow,
@@ -82,7 +81,7 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
         .expect("issue");
         clock.advance(1);
     }
-    let live = issue_link(db, &store, ALICE, &RESET, None).await;
+    let live = issue_link(&db, &store, ALICE, &RESET, None).await;
     clock.set(T0 + 260 + 9);
     let limit = |n| NonZeroU32::new(n).expect("limit");
     assert_eq!(store.delete_expired(limit(2)).await.expect("delete"), 2);
@@ -90,10 +89,10 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
     let oldest_left = flow_of(2);
     let pending = db
         .query_one_raw(Statement::from_string(
-            database.backend(),
+            db.get_database_backend(),
             format!(
                 "SELECT subject FROM {TABLE} WHERE subject <> '{}' ORDER BY expires_at LIMIT 1",
-                account_subject(db, ALICE).await.as_str()
+                account_subject(&db, ALICE).await.as_str()
             ),
         ))
         .await
@@ -112,7 +111,7 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
         1,
         "the last expired row; the live one stays"
     );
-    assert_eq!(row_count(db).await, 1);
+    assert_eq!(row_count(&db).await, 1);
     assert!(
         store
             .find_link(&RESET, live.secret())
@@ -120,6 +119,7 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
             .expect("find")
             .is_some()
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -127,16 +127,16 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
 /// re-issuing instance's clock lags the deleter's by more than the lifetime (so the new expiry is
 /// also past by the deleter's clock): the delete matches the issue it selected, not the time.
 pub(super) async fn delete_expired_spares_a_re_issue_from_a_lagging_clock(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let issuer_clock = ManualClock::at(T0);
-    let store = ready_store(&database, issuer_clock.clone()).await;
-    let deleter_store = ready_store(&database, ManualClock::at(T0 + 20)).await;
-    let db = &database.db;
+    let store = ready_store(&db, issuer_clock.clone()).await;
+    let deleter_store = ready_store(&db, ManualClock::at(T0 + 20)).await;
+    let db_ref = &db;
     let flow = VerificationSubject::flow(&[0x5e; 32]);
     let issue = || {
         let (store, flow) = (store.clone(), flow.clone());
         async move {
-            anonymous!(db, |token| store.issue_link_in(
+            anonymous!(db_ref, |token| store.issue_link_in(
                 &token,
                 &RESET,
                 &flow,
@@ -176,18 +176,17 @@ pub(super) async fn delete_expired_spares_a_re_issue_from_a_lagging_clock(backen
             .is_some(),
         "the re-issued link survives"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// D6: with the table dropped at runtime, a database error's `Display` has no driver text and its
 /// `source()` is the classified `DbError`.
 pub(super) async fn database_errors_hide_driver_text(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
-    let store = ready_store(&database, clock.clone()).await;
-    database
-        .db
-        .execute_sql(&format!("DROP TABLE {TABLE}"))
+    let store = ready_store(&db, clock.clone()).await;
+    db.execute_sql(&format!("DROP TABLE {TABLE}"))
         .await
         .expect("drop");
     let secret = LinkSecret::parse(&"A".repeat(43)).expect("secret");
@@ -201,5 +200,6 @@ pub(super) async fn database_errors_hide_driver_text(backend: Backend) {
     );
     let source = std::error::Error::source(&error).expect("source");
     assert!(source.downcast_ref::<aster_forge_db::DbError>().is_some());
+    db.close().await.expect("close");
     database.cleanup().await;
 }

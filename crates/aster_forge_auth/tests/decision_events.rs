@@ -29,7 +29,8 @@ use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
 use aster_forge_utils::time::{Clock, ManualClock};
 use chrono::{DateTime, TimeDelta, Utc};
-use database_support::{Backend, NoProduct, TestDatabase, lock};
+use database_support::{Backend, NoProduct, lock};
+use sea_orm::DatabaseConnection;
 
 /// 2027-01-15T08:00:00Z, the start of a TOTP step.
 const T0: i64 = 1_800_000_000;
@@ -49,9 +50,9 @@ fn master() -> MasterKey {
     MasterKey::new("k".repeat(16) + &"0123456789abcdef".repeat(2)).expect("master key")
 }
 
-async fn ready(database: &TestDatabase, clock: Arc<dyn Clock>) -> ForgeReady {
+async fn ready(db: &DatabaseConnection, clock: Arc<dyn Clock>) -> ForgeReady {
     run_product_migrations::<NoProduct>(
-        &database.db,
+        db,
         ForgeMigrations::new()
             .extend(aster_forge_auth::verification::migrations())
             .extend(aster_forge_auth::mfa::migrations()),
@@ -103,9 +104,9 @@ async fn issue_code_and_link(
 
 #[tokio::test]
 async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
-    let database = TestDatabase::new(Backend::Sqlite).await;
+    let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
-    let ready = ready(&database, clock.clone()).await;
+    let ready = ready(&db, clock.clone()).await;
     let store =
         VerificationTokenStore::connect_with(&ready, CodeHashKey::new(&[0x42; 32]).expect("key"))
             .expect("store");
@@ -115,9 +116,9 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
 
     let (code, link) = logs
         .capture_future(async {
-            let issued = issue_code_and_link(&database.db, &store, policy).await;
+            let issued = issue_code_and_link(&db, &store, policy).await;
             for (input, accepted) in [("000000x", false), (issued.0.code(), true)] {
-                let verdict = with_auth_transaction(&database.db, async |auth| {
+                let verdict = with_auth_transaction(&db, async |auth| {
                     let held = auth.account_locked(ALICE);
                     let subject = VerificationSubject::account_of(&held)?;
                     store
@@ -133,7 +134,7 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
                 .await
                 .expect("find")
                 .expect("live link");
-            with_auth_transaction(&database.db, async |auth| {
+            with_auth_transaction(&db, async |auth| {
                 store
                     .consume_link_in(&auth.account_locked(ALICE).advance::<Token>(), found)
                     .await
@@ -189,13 +190,14 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
     assert!(!text.contains(&code), "{text}");
     assert!(!text.contains(&link), "{text}");
     assert!(!text.contains("account:7"), "{text}");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 #[tokio::test]
 async fn cooldowns_log_each_decision_with_the_wait() {
-    let database = TestDatabase::new(Backend::Sqlite).await;
-    let ready = ready(&database, Arc::new(ManualClock::new(at(T0)))).await;
+    let (database, db) = Backend::Sqlite.open().await;
+    let ready = ready(&db, Arc::new(ManualClock::new(at(T0)))).await;
     let store = CooldownStore::connect_with(&ready, CooldownKey::derive(&master())).expect("store");
     let address = aster_forge_validation::email::NormalizedEmail::parse("canary@example.com")
         .expect("address");
@@ -209,7 +211,7 @@ async fn cooldowns_log_each_decision_with_the_wait() {
                 retry_after: std::time::Duration::from_mins(1),
             },
         ] {
-            let decision = with_auth_transaction(&database.db, async |auth| {
+            let decision = with_auth_transaction(&db, async |auth| {
                 store
                     .try_start_in(
                         &auth.advance::<Cooldown>(),
@@ -239,14 +241,15 @@ async fn cooldowns_log_each_decision_with_the_wait() {
             .all(|event| event.field("purpose") == Some("com.astercosm.test.password-reset"))
     );
     assert!(!logs.text().contains("canary"));
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 #[tokio::test]
 async fn second_factor_checks_log_the_outcome_and_never_the_code() {
-    let database = TestDatabase::new(Backend::Sqlite).await;
+    let (database, db) = Backend::Sqlite.open().await;
     let clock = Arc::new(ManualClock::new(at(T0)));
-    let ready = ready(&database, clock.clone()).await;
+    let ready = ready(&db, clock.clone()).await;
     let store =
         MfaStore::connect_with(&ready, MfaSecretKeys::new(MasterKey::generate())).expect("store");
     let limiter = GcraLimiter::new(
@@ -270,7 +273,7 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let logs = CapturedLogs::new();
 
     logs.capture_future(async {
-        with_auth_transaction(&database.db, async |auth| {
+        with_auth_transaction(&db, async |auth| {
             store
                 .adopt_totp_secret_in(
                     &auth.account_locked(ALICE).advance::<Mfa>(),
@@ -283,7 +286,7 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
         .await
         .expect("adopt");
         for expected in [SecondFactorOutcome::Rejected.as_str(), "limited"] {
-            let outcome = with_auth_transaction(&database.db, async |auth| {
+            let outcome = with_auth_transaction(&db, async |auth| {
                 store
                     .verify_totp_in(
                         &auth.account_locked(ALICE).advance::<Mfa>(),
@@ -317,5 +320,6 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
         .expect("ms");
     assert!((1..=3_600_000).contains(&wait_ms), "{wait_ms}");
     assert!(!logs.text().contains("canary"));
+    db.close().await.expect("close");
     database.cleanup().await;
 }

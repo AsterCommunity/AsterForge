@@ -5,18 +5,15 @@ use super::*;
 /// One dispatch pass: the delivered row is marked sent with its payload cleared, the failing one
 /// goes to retry with the delivery error; neither stays due.
 pub(super) async fn dispatch_marks_sent_and_retry(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db).await.expect("migrate"),
-        instance(),
-    )
-    .expect("store");
-    let due = SystemClock.now() - Duration::seconds(5);
-    let sent = enqueue(&store, &database.db, request("ok@example.com", due))
+    let (database, db) = backend.open().await;
+    let store =
+        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+            .expect("store");
+    let sent = enqueue(&store, &db, request("ok@example.com"))
         .await
         .expect("row")
         .created();
-    enqueue(&store, &database.db, request("down@example.com", due))
+    enqueue(&store, &db, request("down@example.com"))
         .await
         .expect("row")
         .created();
@@ -42,10 +39,9 @@ pub(super) async fn dispatch_marks_sent_and_retry(backend: Backend) {
     assert_eq!(stats.sent, 1);
     assert_eq!(stats.retried, 1);
     assert_eq!(store.count_active().await.expect("count"), 1, "the retry");
-    let payload: String = database
-        .db
+    let payload: String = db
         .query_one_raw(Statement::from_string(
-            database.backend(),
+            db.get_database_backend(),
             format!("SELECT payload_json FROM {TABLE} WHERE id = {}", sent.id),
         ))
         .await
@@ -54,6 +50,7 @@ pub(super) async fn dispatch_marks_sent_and_retry(backend: Backend) {
         .try_get_by_index(0)
         .expect("text");
     assert_eq!(payload, StoredMailPayload::CLEARED_JSON);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -62,12 +59,12 @@ pub(super) async fn dispatch_marks_sent_and_retry(backend: Backend) {
 /// lost, RFC 5321 §4.5.3.2.6), so the row is retried and delivered again: both messages carry
 /// the row's key and the same id.
 pub(super) async fn every_delivery_of_a_row_carries_its_message_id(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
-    let row = enqueue(&store, &database.db, request("message-id@example.com", due))
+    let row = enqueue(&store, &db, request("message-id@example.com"))
         .await
         .expect("row")
         .created();
@@ -115,6 +112,7 @@ pub(super) async fn every_delivery_of_a_row_carries_its_message_id(backend: Back
         Some(message_id),
         "a redelivery carries the same Message-ID"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -122,12 +120,12 @@ pub(super) async fn every_delivery_of_a_row_carries_its_message_id(backend: Back
 /// sending (one that kept an earlier row's outcome, for example) leaves the row for a retry with
 /// the unsent error and its payload.
 pub(super) async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
-    let row = enqueue(&store, &database.db, request("unsent@example.com", due))
+    let row = enqueue(&store, &db, request("unsent@example.com"))
         .await
         .expect("row")
         .created();
@@ -143,7 +141,7 @@ pub(super) async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Bac
         .await
         .expect("dispatch");
     assert_eq!((stats.claimed, stats.sent, stats.retried), (1, 0, 1));
-    let stored = fresh_entry(&database.db, row.id).await;
+    let stored = fresh_entry(&db, row.id).await;
     assert_eq!(stored.status, MailOutboxStatus::Retry);
     assert_eq!(
         stored.last_error.as_deref(),
@@ -151,6 +149,7 @@ pub(super) async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Bac
     );
     assert_eq!(stored.payload_json, row.payload_json, "the payload is kept");
     assert!(captured(&sender).is_empty(), "no mail went out");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -158,30 +157,22 @@ pub(super) async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Bac
 /// delivery unchanged, and is stored as written.
 pub(super) async fn a_product_template_code_round_trips(backend: Backend) {
     const QUOTA_WARNING: MailTemplateCode = MailTemplateCode::new("quota_warning_90");
-    let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db).await.expect("migrate"),
-        instance(),
-    )
-    .expect("store");
+    let (database, db) = backend.open().await;
+    let store =
+        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+            .expect("store");
     let row = enqueue(
         &store,
-        &database.db,
+        &db,
         MailOutboxCreate {
             template_code: QUOTA_WARNING,
-            ..request(
-                "quota@example.com",
-                SystemClock.now() - Duration::seconds(1),
-            )
+            ..request("quota@example.com")
         },
     )
     .await
     .expect("row")
     .created();
-    assert_eq!(
-        stored_template_code(&database, row.id).await,
-        "quota_warning_90"
-    );
+    assert_eq!(stored_template_code(&db, row.id).await, "quota_warning_90");
     let delivered = std::sync::Mutex::new(Vec::new());
     let sent = std::sync::Mutex::new(Vec::new());
     let stats = store
@@ -205,37 +196,27 @@ pub(super) async fn a_product_template_code_round_trips(backend: Backend) {
     assert_eq!((stats.claimed, stats.sent), (1, 1));
     assert_eq!(*delivered.lock().expect("delivered"), [QUOTA_WARNING]);
     assert_eq!(*sent.lock().expect("sent"), ["quota_warning_90"]);
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A row whose stored code breaks the rules (written outside the store) fails the listing with
 /// a database error instead of reaching delivery as an unchecked code.
 pub(super) async fn a_stored_code_breaking_the_rules_fails_the_listing(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = MailOutboxStore::connect_with(
-        &migrate_mail(&database.db).await.expect("migrate"),
-        instance(),
-    )
-    .expect("store");
-    let row = enqueue(
-        &store,
-        &database.db,
-        request(
-            "tampered@example.com",
-            SystemClock.now() - Duration::seconds(1),
-        ),
-    )
-    .await
-    .expect("row")
-    .created();
-    database
-        .db
-        .execute_sql(&format!(
-            "UPDATE {TABLE} SET template_code = 'Login-Code' WHERE id = {}",
-            row.id
-        ))
+    let (database, db) = backend.open().await;
+    let store =
+        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+            .expect("store");
+    let row = enqueue(&store, &db, request("tampered@example.com"))
         .await
-        .expect("tamper");
+        .expect("row")
+        .created();
+    db.execute_sql(&format!(
+        "UPDATE {TABLE} SET template_code = 'Login-Code' WHERE id = {}",
+        row.id
+    ))
+    .await
+    .expect("tamper");
     let error = store
         .dispatch_due(
             &threshold_config(),
@@ -253,19 +234,18 @@ pub(super) async fn a_stored_code_breaking_the_rules_fails_the_listing(backend: 
         ),
         "{error:?}"
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
-async fn stored_template_code(database: &TestDatabase, id: i64) -> String {
-    database
-        .db
-        .query_one_raw(Statement::from_string(
-            database.backend(),
-            format!("SELECT template_code FROM {TABLE} WHERE id = {id}"),
-        ))
-        .await
-        .expect("code query")
-        .expect("row")
-        .try_get_by_index(0)
-        .expect("text")
+async fn stored_template_code(db: &DatabaseConnection, id: i64) -> String {
+    db.query_one_raw(Statement::from_string(
+        db.get_database_backend(),
+        format!("SELECT template_code FROM {TABLE} WHERE id = {id}"),
+    ))
+    .await
+    .expect("code query")
+    .expect("row")
+    .try_get_by_index(0)
+    .expect("text")
 }

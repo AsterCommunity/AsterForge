@@ -9,6 +9,8 @@
 //! - **Facade**: the `ScheduledTaskStore` round trip (ensure, claim, renew, release, complete) with
 //!   its ownership fences at their boundaries, the catalog at its field limits, and the ensure's
 //!   insert: no read after it, and a failure after it cannot fail the ensure (#211).
+//! - **Test-support read**: `find` returns a task's row after each runtime step (feature
+//!   `test-support`).
 //! - **Adoption**: the legacy `scheduled_tasks` table imported by `legacy::import()`.
 
 use aster_forge_db::ExecuteSql as _;
@@ -36,7 +38,7 @@ use aster_forge_tasks::{
 use aster_forge_utils::reverse_dns::{REVERSE_DNS_MAX_LEN, ReverseDns};
 use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, Utc};
-use common::{Backend, NoProduct, TestDatabase, at, lock, migrate_tasks};
+use common::{Backend, NoProduct, at, lock, migrate_tasks, recorded_connection, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 
@@ -144,8 +146,8 @@ async fn column(db: &DatabaseConnection, task_id: &str, name: &str) -> Option<St
     .expect("text")
 }
 
-async fn store_on(database: &TestDatabase) -> Tasks {
-    Tasks::connect(&migrate_tasks(&database.db).await.expect("migrate"))
+async fn store_on(db: &DatabaseConnection) -> Tasks {
+    Tasks::connect(&migrate_tasks(db).await.expect("migrate"))
 }
 
 // --- Startup contract -------------------------------------------------------------------------
@@ -169,6 +171,7 @@ async fn contract(backend: Backend) {
     catalog_limits_and_distinct_keys(backend).await;
     the_first_ensure_is_exactly_one_insert(backend).await;
     a_failure_after_the_insert_cannot_fail_the_ensure(backend).await;
+    find_reads_each_step_of_a_task(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_keeps_the_next_run(backend).await;
     adoption_refuses_unplaceable_rows(backend).await;
@@ -204,16 +207,18 @@ fn the_store_and_the_set_share_the_domain() {
 /// (`schema/<backend>/aster_forge_scheduled_tasks.sql`, #169): it matches what the set creates,
 /// and released entries never change. Regenerate with `ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1`.
 async fn schema_snapshot(backend: Backend) {
-    let current = TestDatabase::new(backend).await;
-    let released = TestDatabase::new(backend).await;
+    let (current, current_db) = backend.open().await;
+    let (released, released_db) = backend.open().await;
     aster_forge_db_migration::test_support::assert_schema_snapshot(
-        &current.db,
-        &released.db,
+        &current_db,
+        &released_db,
         [migrations()],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
     .await;
+    current_db.close().await.expect("close");
     current.cleanup().await;
+    released_db.close().await.expect("close");
     released.cleanup().await;
 }
 
@@ -253,6 +258,8 @@ mod adoption;
 mod claims;
 #[path = "scheduled_task_table/ensure.rs"]
 mod ensure;
+#[path = "scheduled_task_table/snapshot.rs"]
+mod snapshot;
 #[path = "scheduled_task_table/startup.rs"]
 mod startup;
 
@@ -267,6 +274,7 @@ use claims::{
 use ensure::{
     a_failure_after_the_insert_cannot_fail_the_ensure, the_first_ensure_is_exactly_one_insert,
 };
+use snapshot::find_reads_each_step_of_a_task;
 use startup::{
     a_dropped_column_fails_startup_with_that_column, extending_tasks_twice_is_refused,
     the_tasks_set_makes_the_store_ready, unknown_tasks_history_is_refused,

@@ -251,14 +251,16 @@ async fn a_memory_cache_selects_the_in_process_limiter() {
     );
 }
 
-/// A Redis configuration whose startup fell back to memory is per process: the mode follows the
-/// cache constructed, not the configured backend name.
+/// A Redis configuration whose startup fell back to memory (Redis unreachable) is per process:
+/// the mode follows the cache constructed, not the configured backend name. Only an unavailable
+/// Redis falls back (#388), so this needs the cache's `redis` feature.
+#[cfg(feature = "shared-rate-limit-redis-tests")]
 #[tokio::test]
 async fn a_startup_fallback_to_memory_selects_the_in_process_limiter() {
-    let cache = aster_forge_cache::create_cache_with_policy(
+    let cache = aster_forge_cache::create_cache(
         &aster_forge_cache::CacheConfig {
             backend: "redis".to_owned(),
-            endpoint: "not a redis url".into(),
+            endpoint: "redis://127.0.0.1:1".into(),
             default_ttl: 60,
         },
         aster_forge_cache::CacheBackendFailurePolicy::FallbackToMemory,

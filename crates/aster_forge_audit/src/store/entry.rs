@@ -4,7 +4,7 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Utc};
 
 use super::entity::Model;
-use super::{AuditLogCreate, AuditLogStoreError};
+use super::{AuditLogStoreError, AuditRecord};
 
 /// One stored audit log row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,28 +94,28 @@ pub struct AuditLogBatchOutcome {
     pub entries: u64,
 }
 
-/// Why [`AuditLogStore::create_many`](super::AuditLogStore::create_many) stopped, and the requests
+/// Why [`AuditLogStore::create_many`](super::AuditLogStore::create_many) stopped, and the records
 /// it did not confirm.
 ///
 /// The batch is stored in chunks of at most the backend's bind-parameter limit, each in its own
 /// transaction: every chunk committed before the failure stays stored. `unconfirmed` holds every
-/// request of the batch whose entry is not among them, in request order (all of them when the
-/// batch was refused before any write, for an invalid request or a key repeated with different
+/// record of the batch whose entry is not among them, in record order (all of them when the
+/// batch was refused before any write, for an invalid record or a key repeated with different
 /// content). It may include entries of the failed chunk that are stored after all, when the
-/// failure left the commit outcome unknown: writing the unconfirmed requests again is safe, since
-/// each carries its idempotency key.
+/// failure left the commit outcome unknown: replaying the unconfirmed records again is safe,
+/// since each carries its idempotency key, and each keeps the time the writer accepted it.
 ///
 /// `Display` and `Debug` show no record values, keys or driver text: `Display` the error's fixed
 /// text and how many requests are unconfirmed, `Debug` the error's variant and classification
 /// and the same count. The driver error stays reachable through `error`.
 #[derive(thiserror::Error)]
-#[error("an audit log batch stopped with {} requests unconfirmed", .unconfirmed.len())]
+#[error("an audit log batch stopped with {} records unconfirmed", .unconfirmed.len())]
 pub struct AuditLogBatchError {
     /// What stopped the batch.
     #[source]
     pub error: AuditLogStoreError,
-    /// The requests whose entries are not confirmed stored, in request order.
-    pub unconfirmed: Vec<AuditLogCreate>,
+    /// The records whose entries are not confirmed stored, in record order.
+    pub unconfirmed: Vec<AuditRecord>,
 }
 
 /// The same contract as `Display`: the error's variant and classification, never a record
@@ -142,6 +142,12 @@ impl std::fmt::Debug for ErrorClass<'_> {
                 .field("problem", problem)
                 .finish(),
             AuditLogStoreError::IdempotencyConflict => formatter.write_str("IdempotencyConflict"),
+            AuditLogStoreError::Clock(problem) => {
+                formatter.debug_tuple("Clock").field(problem).finish()
+            }
+            AuditLogStoreError::AfterInsert(stamp) => {
+                formatter.debug_tuple("AfterInsert").field(stamp).finish()
+            }
             AuditLogStoreError::Database(error) => formatter
                 .debug_struct("Database")
                 .field("kind", &error.database_error_kind())

@@ -52,6 +52,85 @@ fn listed(error: &CanonicalColumnsError) -> Listed {
     )
 }
 
+/// `check` and `run` refuse alike: the same lists, and `check` changes nothing (rows, and on
+/// `MySQL` the catalog). Returns `run`'s error.
+async fn refused_alike(
+    db: &DatabaseConnection,
+    columns: &CanonicalColumns,
+) -> CanonicalColumnsError {
+    let stored = (users(db).await, claims(db).await);
+    let catalogs = mysql_catalogs(db).await;
+    let checked = columns
+        .check(&SchemaManager::new(db))
+        .await
+        .expect_err("check refuses");
+    assert_eq!(
+        (users(db).await, claims(db).await),
+        stored,
+        "check writes nothing"
+    );
+    assert_eq!(mysql_catalogs(db).await, catalogs, "check alters nothing");
+    let error = run(db, columns).await.expect_err("run refuses");
+    assert_eq!(
+        listed(&checked),
+        listed(&error),
+        "check lists what run lists"
+    );
+    error
+}
+
+/// Uniqueness comes from the declarations, never from the catalog: with the pending-address index
+/// dropped (as an upgrade might do before canonicalizing), two rows holding one address are
+/// refused by `check` when the column is declared `unique`, and pass when it is declared
+/// `column`. Nothing changes either way.
+pub(super) async fn declarations_decide_uniqueness_not_the_catalog(backend: Backend) {
+    let database = new_drive_database(backend).await;
+    let db = &database.db;
+    let drop_index = if backend_is_mysql(db) {
+        "DROP INDEX idx_users_pending_email ON users"
+    } else {
+        "DROP INDEX idx_users_pending_email"
+    };
+    db.execute_sql(drop_index).await.expect("drop the index");
+    for (id, username, email) in [
+        (1, "alice", "alice@example.com"),
+        (2, "bob1", "bob@example.com"),
+    ] {
+        try_insert_user(db, id, username, email, Some("p@example.com"))
+            .await
+            .expect("no unique index any more");
+    }
+    let stored = users(db).await;
+    let catalogs = mysql_catalogs(db).await;
+    let pending = |table: CanonicalTable| CanonicalColumns::new().table(table);
+    let error =
+        pending(CanonicalTable::new("users", "id").unique("pending_email", CanonicalForm::Email))
+            .check(&SchemaManager::new(db))
+            .await
+            .expect_err("declared unique");
+    let (unparsable, collisions) = listed(&error);
+    assert!(unparsable.is_empty(), "{unparsable:?}");
+    assert_eq!(
+        collisions,
+        [(
+            "users",
+            "pending_email",
+            "p@example.com".to_owned(),
+            vec![
+                (1, "p@example.com".to_owned()),
+                (2, "p@example.com".to_owned())
+            ]
+        )]
+    );
+    pending(CanonicalTable::new("users", "id").column("pending_email", CanonicalForm::Email))
+        .check(&SchemaManager::new(db))
+        .await
+        .expect("declared repeatable");
+    assert_eq!(users(db).await, stored);
+    assert_eq!(mysql_catalogs(db).await, catalogs);
+    database.cleanup().await;
+}
+
 /// Unparsable values and canonical values shared in a unique column, in either table, are all
 /// listed, and nothing changes in either table: not the rows (users 5 and 6 alone would be
 /// rewritten), and on `MySQL` not the collation, since the DDL runs only after the check. A
@@ -71,7 +150,7 @@ pub(super) async fn offenders_of_both_tables_are_listed_and_nothing_changes(back
     let snapshot = (users(db).await, claims(db).await);
     let catalogs = mysql_catalogs(db).await;
 
-    let error = run(db, &drive()).await.expect_err("refused");
+    let error = refused_alike(db, &drive()).await;
     let (unparsable, collisions) = listed(&error);
     assert_eq!(
         unparsable,
@@ -197,7 +276,7 @@ pub(super) async fn a_pending_twin_is_refused_not_a_unique_failure(backend: Back
     let snapshot = (users(db).await, claims(db).await);
     let catalogs = mysql_catalogs(db).await;
 
-    let error = run(db, &drive()).await.expect_err("refused");
+    let error = refused_alike(db, &drive()).await;
     let (unparsable, collisions) = listed(&error);
     assert!(unparsable.is_empty(), "{unparsable:?}");
     assert_eq!(
@@ -228,6 +307,15 @@ pub(super) async fn a_pending_twin_is_refused_not_a_unique_failure(backend: Back
 pub(super) async fn keys_and_missing_schema_are_refused(backend: Backend) {
     let database = new_drive_database(backend).await;
     let db = &database.db;
+    // The database also carries Forge's migration history, as a product's does when its
+    // migration calls the helper.
+    aster_forge_db_migration::run_product_migrations::<super::database_support::NoProduct>(
+        db,
+        aster_forge_db_migration::ForgeMigrations::new(),
+        &super::database_support::lock(),
+    )
+    .await
+    .expect("Forge's history");
     add_user(db, 1, "Alice", "alice@example.com", None).await;
     let one = |table: CanonicalTable| CanonicalColumns::new().table(table);
     let cases = [
@@ -289,7 +377,7 @@ pub(super) async fn keys_and_missing_schema_are_refused(backend: Backend) {
 /// run refuses with `TooLong` before changing anything; in a varchar(7) it fits.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_value_too_long_once_canonical_is_refused(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = Fixture::open(backend).await;
     let db = &database.db;
     for (table, length) in [("short_handles", 6), ("handles", 7)] {
         let manager = SchemaManager::new(db);

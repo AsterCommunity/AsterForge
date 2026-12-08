@@ -9,6 +9,9 @@
 //!   differ are written, `NULL` stays, a rerun changes nothing; on `MySQL` every column becomes
 //!   `utf8mb4_0900_bin` keeping its type, length, nullability, comment and indexes, and `Alice`
 //!   and `alice` compare unequal afterwards.
+//! - **Check** (`CanonicalColumns::check`, in `rewrite` and `refusal`): passes where `run` succeeds
+//!   and refuses with the same lists where `run` refuses, changing nothing (rows, and on `MySQL`
+//!   the catalog); uniqueness comes from the `unique`/`column` declarations, not the catalog.
 //! - **Refusal** (`refusal`): every unparsable value and every canonical value shared in a
 //!   unique column, in either table, is listed and nothing changes in either table (rows, and on
 //!   `MySQL` the collation); a pending case twin is refused, never a unique-index failure; a key
@@ -17,9 +20,14 @@
 //!   reaches the operator detail; a writer waits until the rewrite commits (`PostgreSQL`,
 //!   `MySQL`).
 
-#[expect(
-    dead_code,
-    reason = "the shared support module serves the other store targets too"
+// Every item of the shared support module is used here except `independent_connections`,
+// which only the container tests need.
+#[cfg_attr(
+    not(feature = "database-container-tests"),
+    expect(
+        dead_code,
+        reason = "independent_connections serves the container tests only"
+    )
 )]
 mod database_support;
 
@@ -28,8 +36,9 @@ use aster_forge_auth::migrations::{
 };
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::big_integer_primary_key;
+use aster_forge_test::database::TestDatabase;
 use aster_forge_validation::username::UsernamePolicy;
-use database_support::{Backend, TestDatabase};
+use database_support::Backend;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};
 use sea_orm_migration::prelude::*;
 
@@ -142,8 +151,33 @@ async fn create_drive_schema(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
     Ok(())
 }
 
-async fn new_drive_database(backend: Backend) -> TestDatabase {
-    let database = TestDatabase::new(backend).await;
+/// One empty database on a backend and its main pool. `cleanup` closes the pool, then drops the
+/// database.
+struct Fixture {
+    database: TestDatabase,
+    db: DatabaseConnection,
+}
+
+impl Fixture {
+    async fn open(backend: Backend) -> Self {
+        let (database, db) = backend.open().await;
+        Self { database, db }
+    }
+
+    /// `n` more connections to the same database, each a pool of one.
+    #[cfg(feature = "database-container-tests")]
+    async fn independent_connections(&self, n: usize) -> Vec<DatabaseConnection> {
+        database_support::independent_connections(&self.database, n).await
+    }
+
+    async fn cleanup(self) {
+        self.db.close().await.expect("close");
+        self.database.cleanup().await;
+    }
+}
+
+async fn new_drive_database(backend: Backend) -> Fixture {
+    let database = Fixture::open(backend).await;
     create_drive_schema(&SchemaManager::new(&database.db))
         .await
         .expect("create Drive's tables");
@@ -346,6 +380,7 @@ async fn contract(backend: Backend) {
     rewrite::non_canonical_rows_are_rewritten(backend).await;
     refusal::offenders_of_both_tables_are_listed_and_nothing_changes(backend).await;
     refusal::a_pending_twin_is_refused_not_a_unique_failure(backend).await;
+    refusal::declarations_decide_uniqueness_not_the_catalog(backend).await;
     refusal::keys_and_missing_schema_are_refused(backend).await;
     product::a_product_migration_reports_every_row_to_the_operator(backend).await;
 }
