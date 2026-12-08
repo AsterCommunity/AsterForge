@@ -20,6 +20,7 @@ struct Rules {
     stalled: Notify,
     release: Notify,
     accepted: AtomicUsize,
+    /// Inserts sent for execution, after the answer to their preparation.
     inserts: AtomicUsize,
 }
 
@@ -45,17 +46,27 @@ async fn proxy(server: String, rules: Arc<Rules>) -> std::net::SocketAddr {
                 let _ = tokio::io::copy(&mut server_read, &mut client_write).await;
             });
             tokio::spawn(async move {
-                let mut message = vec![0; 65536];
-                while let Ok(length @ 1..) = client_read.read(&mut message).await {
-                    let message = &message[..length];
-                    if contains(message, "INSERT INTO") {
+                let mut buffer = vec![0; 65536];
+                // The end of what was read before: a statement may arrive in several reads.
+                let mut seen = Vec::new();
+                let mut prepared = false;
+                while let Ok(length @ 1..) = client_read.read(&mut buffer).await {
+                    let message = &buffer[..length];
+                    seen.extend_from_slice(message);
+                    if std::mem::take(&mut prepared) {
                         rules.inserts.fetch_add(1, Ordering::SeqCst);
                     }
-                    if contains(message, "COMMIT")
-                        && rules.stall_commit.swap(false, Ordering::SeqCst)
-                    {
-                        rules.stalled.notify_one();
-                        rules.release.notified().await;
+                    if contains(&seen, "INSERT INTO") {
+                        prepared = true;
+                        seen.clear();
+                    } else if contains(&seen, "COMMIT") {
+                        seen.clear();
+                        if rules.stall_commit.swap(false, Ordering::SeqCst) {
+                            rules.stalled.notify_one();
+                            rules.release.notified().await;
+                        }
+                    } else {
+                        seen.drain(..seen.len().saturating_sub("INSERT INTO".len()));
                     }
                     if server_write.write_all(message).await.is_err() {
                         return;
@@ -132,11 +143,13 @@ async fn contract(db: &DatabaseConnection, url: &str) {
 
     // A batch whose COMMIT is under way when the attempt runs out of time.
     rules.stall_commit.store(true, Ordering::SeqCst);
-    let inserts = rules.inserts.load(Ordering::SeqCst);
     for id in 2..=5 {
         writer.record(request(id)).await.unwrap();
     }
-    rules.stalled.notified().await;
+    tokio::time::timeout(Duration::from_secs(20), rules.stalled.notified())
+        .await
+        .expect("the batch reaches its COMMIT");
+    let inserts = rules.inserts.load(Ordering::SeqCst);
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(61)).await;
     tokio::time::resume();
@@ -150,14 +163,15 @@ async fn contract(db: &DatabaseConnection, url: &str) {
         WriteFailureCause::TimedOut
     ));
     assert_eq!(snapshot.batch_may_have_committed, 4);
-    // The retry inserts the same keys on a new connection while the old transaction is open.
+    // The retry sends its insert of the same keys on a new connection while the old transaction,
+    // which holds them, is open; the proxy releases the old COMMIT only after that.
     until("the retry inserts", || {
-        rules.inserts.load(Ordering::SeqCst) > inserts && rules.accepted.load(Ordering::SeqCst) == 3
+        rules.inserts.load(Ordering::SeqCst) > inserts
     })
     .await;
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 3);
     assert_eq!(count(db).await, 1, "the old attempt has not committed yet");
-    // Now it does. Either order of the two must store each entry once.
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(writer.snapshot().writer.persisted, 1, "the retry waits");
     rules.release.notify_one();
     writer
         .flush(Instant::now() + Duration::from_secs(30))

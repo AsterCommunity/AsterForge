@@ -91,6 +91,8 @@ fn fit_text(value: &mut Option<String>, max_characters: usize) -> Option<u64> {
     let characters = text.chars().count();
     if let Some(at) = cut {
         text.truncate(at);
+        // The record waits in memory; a client chose how much was cut.
+        text.shrink_to_fit();
     }
     Some(characters as u64)
 }

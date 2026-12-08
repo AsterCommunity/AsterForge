@@ -61,6 +61,65 @@ async fn a_worker_panic_outside_the_sink_holds_the_lanes_and_heals() {
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 2);
 }
 
+/// A drain that begins right after a panic gets its last attempt at once.
+#[tokio::test(start_paused = true)]
+async fn stop_does_not_wait_out_the_pause_after_a_worker_panic() {
+    let writer = ManagedBatchWriter::<PanicOnClone, &'static str>::new(
+        config(1, 1),
+        OverflowPolicy::Reject,
+        SinkReplay::Idempotent,
+        None,
+        |_| async { Ok(()) },
+    );
+    writer.start().await.unwrap();
+    let record = PanicOnClone {
+        id: 1,
+        should_panic: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+    };
+    writer.record(record).await.unwrap();
+    settle().await;
+    assert!(writer.snapshot().batch_retry.is_some());
+    let before = Instant::now();
+    let report = writer.stop(minute()).await;
+    assert_eq!(Instant::now(), before);
+    assert_eq!(report.snapshot.persisted, 1);
+}
+
+/// The queued original panics when it is dropped; its clones do not.
+#[derive(Debug)]
+struct PanicOnDrop(bool);
+
+impl Clone for PanicOnDrop {
+    fn clone(&self) -> Self {
+        Self(false)
+    }
+}
+
+impl Drop for PanicOnDrop {
+    fn drop(&mut self) {
+        assert!(!self.0, "record drop panicked");
+    }
+}
+
+/// An acknowledged write counts before its records are dropped.
+#[tokio::test(start_paused = true)]
+async fn a_panicking_record_drop_does_not_undo_its_acknowledgment() {
+    let writer = ManagedBatchWriter::<PanicOnDrop, &'static str>::new(
+        config(1, 1),
+        OverflowPolicy::Reject,
+        SinkReplay::Idempotent,
+        None,
+        |_| async { Ok(()) },
+    );
+    writer.start().await.unwrap();
+    writer.record(PanicOnDrop(true)).await.unwrap();
+    let before = Instant::now();
+    writer.flush(minute()).await.unwrap();
+    assert_eq!(Instant::now(), before);
+    assert_eq!(writer.snapshot().persisted, 1);
+    assert_eq!(writer.stop(deadline()).await.snapshot.queued, 0);
+}
+
 /// Panics on every clone, and counts them.
 #[derive(Debug)]
 struct NeverCloned(Arc<AtomicUsize>);

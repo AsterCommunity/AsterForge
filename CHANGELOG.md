@@ -1619,8 +1619,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `MySQL` `max_allowed_packet` below about 72 KB (`ForgeStore::MIN_ALLOWED_PACKET`,
   `StoreNotReady::packet_too_small`). An exhaustive `match` on `SchemaCheckError` adds the arm.
 - **`DatabaseErrorKind::ReadOnly` and `DbHandles::open_dedicated` (#457)** — a server that refuses
-  writes (`25006`, `1290`, `1836`, `SQLITE_READONLY`) has a kind of its own, which nothing retries;
-  an exhaustive `match` adds the arm. `open_dedicated` opens one more connection the way the writer
+  writes (`25006`, `1290`, `1836`, `SQLITE_READONLY`) has a kind of its own. `DbError::is_retryable`
+  does not retry it (the audit writer holds its batch, as for any failure); an exhaustive `match` adds the arm. `open_dedicated` opens one more connection the way the writer
   was opened, for work that may be dropped in the middle of a statement.
 
 - **`check_fence_in` returns its lock witness (breaking, #441)** —

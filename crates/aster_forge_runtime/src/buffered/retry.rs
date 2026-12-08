@@ -69,6 +69,8 @@ pub(super) struct LaneFailure<E> {
     /// Whether the hold logged anything above DEBUG.
     pub(super) announced: bool,
     last_error: Option<Instant>,
+    /// Whether a panic of this hold was an ERROR.
+    panic_logged: bool,
 }
 
 impl<E> LaneFailure<E> {
@@ -99,6 +101,7 @@ impl<E> LaneFailure<E> {
             }),
             announced: previous.is_some_and(|previous| previous.announced),
             last_error: previous.and_then(|previous| previous.last_error),
+            panic_logged: previous.is_some_and(|previous| previous.panic_logged),
         }
     }
 
@@ -119,8 +122,12 @@ impl<E> LaneFailure<E> {
         let long = self.records == 1 && now.duration_since(self.since) >= ERROR_AFTER;
         let alert = if draining {
             Alert::Warn
-        } else if self.retry.is_none() || (due && (panicked || long)) {
+        } else if self.retry.is_none()
+            || (panicked && !self.panic_logged)
+            || (due && (panicked || long))
+        {
             self.last_error = Some(now);
+            self.panic_logged |= panicked;
             Alert::Error
         } else if !quiet && self.retry.is_some_and(|retry| retry.failures == 1) {
             Alert::Warn

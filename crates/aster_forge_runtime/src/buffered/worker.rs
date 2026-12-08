@@ -3,6 +3,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -46,6 +47,7 @@ pub(super) async fn supervise<T: Clone + Send + 'static, E: Send + Sync + 'stati
         // A lane's own backoff spaces its writes; this covers a panic with nothing queued.
         tokio::select! {
             () = core.cancel.cancelled() => {},
+            () = core.drain_begins() => {},
             () = tokio::time::sleep(delay(panics)) => {},
         }
     }
@@ -78,6 +80,11 @@ async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: &Core<T,
             SinkReplay::Idempotent => Some(Instant::now() + ATTEMPT_LIMIT),
             SinkReplay::NotIdempotent => None,
         };
+        let entered = AtomicBool::new(false);
+        let attempt = async {
+            entered.store(true, Ordering::Relaxed);
+            (core.sink)(items).await
+        };
         let interrupted = |cause| {
             Err(WriteFailure::without_error(
                 WriteFailureClass::UnknownCommit,
@@ -86,8 +93,15 @@ async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: &Core<T,
         };
         let result = tokio::select! {
             biased;
-            () = core.cancel.cancelled() => interrupted(WriteFailureCause::Cancelled),
-            result = AssertUnwindSafe(async { (core.sink)(items).await }).catch_unwind() => {
+            () = core.cancel.cancelled() => if entered.load(Ordering::Relaxed) {
+                interrupted(WriteFailureCause::Cancelled)
+            } else {
+                Err(WriteFailure::without_error(
+                    WriteFailureClass::NotCommitted,
+                    WriteFailureCause::NotAttempted,
+                ))
+            },
+            result = AssertUnwindSafe(attempt).catch_unwind() => {
                 result.unwrap_or_else(|_| interrupted(WriteFailureCause::Panicked))
             }
             () = sleep_until(limit) => interrupted(WriteFailureCause::TimedOut),
@@ -151,6 +165,16 @@ impl<T: Clone, E> Core<T, E> {
 }
 
 impl<T, E> Core<T, E> {
+    /// Waits for a wake-up that finds the writer draining.
+    async fn drain_begins(&self) {
+        loop {
+            self.wake.notified().await;
+            if self.state().draining() {
+                return;
+            }
+        }
+    }
+
     /// Fails every lane with records as an unknown commit: the worker ended outside a write, so
     /// no write boundary is reliable. A lane that is not retried keeps its own failure.
     pub(super) fn fail_lanes(&self, cause: &WriteFailureCause<E>) {
@@ -185,7 +209,8 @@ impl<T, E> Core<T, E> {
         match result {
             Ok(()) => {
                 let held = state.failure.take();
-                state.queue.drain(..count);
+                // Dropped last: a record's `Drop` may panic, and the write is acknowledged.
+                let acknowledged: Vec<_> = state.queue.drain(..count).collect();
                 state.persisted += count as u64;
                 state.may_have_committed = state.may_have_committed.saturating_sub(count);
                 state.limit.stored();
@@ -194,6 +219,7 @@ impl<T, E> Core<T, E> {
                 if held.is_some_and(|held| held.announced) {
                     log_recovered(Lane::Batch);
                 }
+                drop(acknowledged);
             }
             Err(failure) => {
                 let draining = state.draining();
@@ -243,7 +269,7 @@ impl<T, E> Core<T, E> {
                 state.direct_persisted += 1;
                 self.event(&mut state, BufferedWriterEvent::DirectPersisted);
                 drop(state);
-                if pending.failure.is_some() {
+                if pending.failure.as_ref().is_some_and(|held| held.announced) {
                     log_recovered(Lane::Direct);
                 }
             }

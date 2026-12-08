@@ -209,7 +209,8 @@ pub enum RecordError<T, E> {
     /// The configured queue/direct-lane bound was reached.
     Full(T),
     /// The first attempt of an accepted direct write failed. The record remains unconfirmed in
-    /// the writer, which retries it in the background.
+    /// the writer, which retries it in the background, except an unknown commit of a
+    /// [`SinkReplay::NotIdempotent`] sink and a write the writer's stop ended.
     DirectFailed(WriteFailure<E>),
 }
 
@@ -367,7 +368,7 @@ impl<T, E> Core<T, E> {
 ///
 /// Admission keeps its bounds meanwhile: records queue up to the capacity, then follow the
 /// [`OverflowPolicy`]. A direct write reports its first failure to its caller and keeps the only
-/// overflow slot until a retry succeeds.
+/// overflow slot until a retry succeeds; meanwhile every further record is [`RecordError::Full`].
 pub struct ManagedBatchWriter<T, E> {
     core: Arc<Core<T, E>>,
     worker: AsyncMutex<Option<JoinHandle<()>>>,

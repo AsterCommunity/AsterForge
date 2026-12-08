@@ -214,6 +214,16 @@ fn long_text_is_cut_at_a_character_and_marked() {
     }
 }
 
+/// A cut text does not keep the memory of what was cut while the record waits.
+#[test]
+fn a_cut_text_gives_its_memory_back() {
+    let mut long = request();
+    long.user_agent = Some("u".repeat(1 << 20));
+    let record = record(long, 0);
+    let capacity = record.request().user_agent.as_ref().map(String::capacity);
+    assert!(capacity.is_some_and(|bytes| bytes < 4_096), "{capacity:?}");
+}
+
 /// A NUL in any free text becomes U+FFFD and marks the entry.
 #[test]
 fn a_nul_in_free_text_is_replaced_and_marked() {

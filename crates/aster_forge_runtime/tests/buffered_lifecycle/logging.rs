@@ -117,6 +117,64 @@ async fn a_sink_panic_is_an_error_at_once() {
     assert_eq!(alerts(&logs), [(Level::Error, HELD.to_owned())]);
 }
 
+/// The first panic of a hold is an ERROR even right after the hold's own ERROR.
+#[tokio::test(start_paused = true)]
+async fn a_panic_during_a_long_hold_is_an_error_of_its_own() {
+    let panics = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let switch = panics.clone();
+    let writer = sink(1, SinkReplay::Idempotent, move |_| {
+        assert!(!switch.load(Ordering::SeqCst), "sink panicked");
+        Err(WriteFailure::new(WriteFailureClass::NotCommitted, "down"))
+    });
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        writer.start().await.unwrap();
+        writer.record(1).await.unwrap();
+        tokio::time::sleep(Duration::from_secs(70)).await;
+        panics.store(true, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    })
+    .await;
+    assert_eq!(
+        alerts(&logs),
+        [
+            (Level::Warn, FAILED.to_owned()),
+            (Level::Error, HELD.to_owned()),
+            (Level::Error, HELD.to_owned()),
+        ]
+    );
+}
+
+/// An overflow record that recovers after a failure its caller got is no news.
+#[tokio::test(start_paused = true)]
+async fn a_direct_recovery_is_logged_only_after_an_alert() {
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let writer = Writer::new(
+        config(1, 8),
+        OverflowPolicy::DirectWrite,
+        SinkReplay::Idempotent,
+        None,
+        move |_| {
+            let first = attempts.fetch_add(1, Ordering::SeqCst) == 0;
+            std::future::ready(if first {
+                Err(WriteFailure::new(WriteFailureClass::NotCommitted, "once"))
+            } else {
+                Ok(())
+            })
+        },
+    );
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        writer.start().await.unwrap();
+        writer.record(1).await.unwrap();
+        assert!(writer.record(2).await.is_err());
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(writer.snapshot().direct_persisted, 1);
+    })
+    .await;
+    assert_eq!(alerts(&logs), []);
+}
+
 /// A batch size the sink never accepts fails again each time it grows back. Only the first
 /// failure of that run warns; the probes are DEBUG.
 #[tokio::test(start_paused = true)]
