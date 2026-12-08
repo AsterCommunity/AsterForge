@@ -41,17 +41,6 @@ impl ProviderFailure {
         self
     }
 
-    /// Replaces the reply's error code, for a driver that knows more about its meaning.
-    #[cfg(feature = "google")]
-    pub(crate) fn with_error_code(mut self, code: OAuth2ErrorCode) -> Self {
-        if let ProviderProblem::Status { error_code, .. }
-        | ProviderProblem::Refused { error_code } = &mut self.problem
-        {
-            *error_code = Some(code);
-        }
-        self
-    }
-
     /// The step that failed.
     #[must_use]
     pub const fn step(&self) -> ProviderStep {
@@ -128,19 +117,21 @@ impl std::error::Error for ProviderFailure {}
 pub enum ProviderFailureClass {
     /// The provider cannot answer now; trying again later can work, and neither the user nor the
     /// configuration is at fault. The request did not complete, the provider sent `server_error`
-    /// or `temporarily_unavailable`, or it answered HTTP 408, 429 or 5xx without a known code that
-    /// says otherwise. 429 belongs here because the provider limits the application, not
-    /// this user, and has not judged the sign-in.
+    /// or `temporarily_unavailable`, it answered HTTP 408, 429 or 5xx without a known code that
+    /// says otherwise, or its driver read the reply as a rate limit
+    /// ([`ProviderProblem::RateLimited`]). A rate limit belongs here because the provider limits
+    /// the application or the user's quota, and has not judged the sign-in.
     Unavailable,
     /// This sign-in is refused, and the user has to start again: the provider refused the grant
-    /// (`invalid_grant`, `access_denied`, `invalid_request`, or [`OAuth2ErrorCode::Other`] without
-    /// one of the statuses above), or the identity it returned failed a check. Never a discovery
-    /// step.
+    /// (`invalid_grant`, `access_denied`, `invalid_request`, `invalid_token`, or
+    /// [`OAuth2ErrorCode::Other`] without one of the statuses above), or the identity it returned
+    /// failed a check. Never a discovery step.
     Refused,
     /// The provider's reply or the provider configuration is wrong, for every user until an
     /// administrator fixes it: any other discovery failure, `invalid_client`,
-    /// `unauthorized_client`, `unsupported_grant_type`, `invalid_scope`, `insufficient_scope` or
-    /// [`OAuth2ErrorCode::Configuration`], any other HTTP status without an error code, or a reply that is not the expected document. Like
+    /// `unauthorized_client`, `unsupported_grant_type`, `invalid_scope` or `insufficient_scope`,
+    /// a provider's own code for a wrong setting ([`ProviderProblem::Misconfigured`]), any other
+    /// HTTP status without an error code, or a reply that is not the expected document. Like
     /// [`Self::Unavailable`] it is not the user's fault, but trying again does not help: report
     /// and log it apart.
     Invalid,
@@ -204,7 +195,11 @@ impl fmt::Display for ProviderStep {
 }
 
 /// What went wrong in a [`ProviderFailure`].
+///
+/// Products read [`ProviderFailure::class`], never this type: it gains variants without a
+/// breaking release.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ProviderProblem {
     /// The request did not complete (connection, timeout, TLS).
     Request,
@@ -220,6 +215,21 @@ pub enum ProviderProblem {
     Refused {
         /// The `OAuth2` error code, when the reply has one.
         error_code: Option<OAuth2ErrorCode>,
+    },
+    /// The provider says, in its own code, that its configuration of this client is wrong (a
+    /// wrong client secret or callback address, a deleted or unconfigured resource).
+    Misconfigured {
+        /// The HTTP status, or `None` for an error document sent with a 2xx status.
+        status: Option<u16>,
+        /// The provider's code, from the fixed set its driver matches (`redirect_uri_mismatch`,
+        /// QQ's `100009`); `None` for a code outside that set. Safe to log.
+        code: Option<&'static str>,
+    },
+    /// The provider refused the request under a rate limit it reports in its own way (GitHub's
+    /// 403 with `x-ratelimit-remaining: 0` or `retry-after`).
+    RateLimited {
+        /// The HTTP status.
+        status: u16,
     },
     /// The response is not the expected document, or larger than the driver reads.
     InvalidResponse,
@@ -254,6 +264,8 @@ impl ProviderProblem {
             Self::Request => "request",
             Self::Status { .. } => "status",
             Self::Refused { .. } => "refused",
+            Self::Misconfigured { .. } => "misconfigured",
+            Self::RateLimited { .. } => "rate_limited",
             Self::InvalidResponse => "invalid_response",
             Self::MissingField { .. } => "missing_field",
             Self::UnsupportedTokenType => "unsupported_token_type",
@@ -268,7 +280,7 @@ impl ProviderProblem {
     /// Whether the provider could not answer ([`ProviderFailureClass::Unavailable`]).
     const fn is_unavailable(self) -> bool {
         match self {
-            Self::Request => true,
+            Self::Request | Self::RateLimited { .. } => true,
             Self::Status { status, error_code } => match error_code {
                 Some(OAuth2ErrorCode::ServerError | OAuth2ErrorCode::TemporarilyUnavailable) => {
                     true
@@ -295,6 +307,7 @@ impl ProviderProblem {
                     OAuth2ErrorCode::InvalidGrant
                     | OAuth2ErrorCode::AccessDenied
                     | OAuth2ErrorCode::InvalidRequest
+                    | OAuth2ErrorCode::InvalidToken
                     | OAuth2ErrorCode::Other,
                 ) => true,
                 Some(
@@ -303,7 +316,6 @@ impl ProviderProblem {
                     | OAuth2ErrorCode::UnsupportedGrantType
                     | OAuth2ErrorCode::InvalidScope
                     | OAuth2ErrorCode::InsufficientScope
-                    | OAuth2ErrorCode::Configuration
                     | OAuth2ErrorCode::ServerError
                     | OAuth2ErrorCode::TemporarilyUnavailable,
                 ) => false,
@@ -315,17 +327,30 @@ impl ProviderProblem {
             | Self::ClientIdMismatch
             | Self::IdTokenRejected => true,
             Self::Request
+            | Self::Misconfigured { .. }
+            | Self::RateLimited { .. }
             | Self::InvalidResponse
             | Self::MissingField { .. }
             | Self::UnsupportedTokenType => false,
         }
     }
 
-    /// The HTTP status of a [`Self::Status`] problem.
+    /// The HTTP status of a [`Self::Status`], [`Self::Misconfigured`] or [`Self::RateLimited`]
+    /// problem.
     #[cfg(any(feature = "oauth2", feature = "oidc"))]
     pub(crate) const fn status(self) -> Option<u16> {
         match self {
-            Self::Status { status, .. } => Some(status),
+            Self::Status { status, .. } | Self::RateLimited { status } => Some(status),
+            Self::Misconfigured { status, .. } => status,
+            _ => None,
+        }
+    }
+
+    /// The provider's own code of a [`Self::Misconfigured`] problem.
+    #[cfg(any(feature = "oauth2", feature = "oidc"))]
+    pub(crate) const fn provider_code(self) -> Option<&'static str> {
+        match self {
+            Self::Misconfigured { code, .. } => code,
             _ => None,
         }
     }
@@ -351,6 +376,22 @@ impl fmt::Display for ProviderProblem {
             Self::Refused { error_code } => {
                 formatter.write_str("the provider refused the request")?;
                 write_error_code(formatter, *error_code)
+            }
+            Self::Misconfigured { status, code } => {
+                formatter.write_str("the provider reports a wrong client configuration")?;
+                if let Some(status) = status {
+                    write!(formatter, " with HTTP {status}")?;
+                }
+                match code {
+                    Some(code) => write!(formatter, " ({code})"),
+                    None => Ok(()),
+                }
+            }
+            Self::RateLimited { status } => {
+                write!(
+                    formatter,
+                    "the provider rate-limited the request (HTTP {status})"
+                )
             }
             Self::InvalidResponse => formatter.write_str("the response is malformed"),
             Self::MissingField { field } => write!(formatter, "the response has no {field}"),
@@ -378,8 +419,9 @@ fn write_error_code(
     }
 }
 
-/// An `OAuth2` error code (RFC 6749 sections 4.1.2.1 and 5.2, RFC 6750 section 3.1), or the
-/// meaning of a provider's own code; the reply text itself is in [`ProviderFailure::reply`].
+/// An `OAuth2` error code (RFC 6749 sections 4.1.2.1 and 5.2, RFC 6750 section 3.1); the reply
+/// text itself is in [`ProviderFailure::reply`]. A provider's own code for a wrong setting is not
+/// an `OAuth2` code: its driver reports [`ProviderProblem::Misconfigured`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OAuth2ErrorCode {
     /// `invalid_request`.
@@ -400,19 +442,17 @@ pub enum OAuth2ErrorCode {
     ServerError,
     /// `temporarily_unavailable`.
     TemporarilyUnavailable,
+    /// `invalid_token` (RFC 6750 section 3.1): the access token is expired, revoked or malformed.
+    InvalidToken,
     /// `insufficient_scope` (RFC 6750 section 3.1): the configured scopes do not cover the
     /// request.
     InsufficientScope,
-    /// A provider's own code for a wrong client or provider setting (`redirect_uri_mismatch`,
-    /// GitHub's `incorrect_client_credentials`), Google's `invalid_request` without a client
-    /// secret, or a QQ code that its documentation does not tie to the user or to an outage.
-    Configuration,
     /// Any other code: the provider refused the request in its own words.
     Other,
 }
 
 impl OAuth2ErrorCode {
-    /// Reads an `error` field; a code this type does not know is [`Self::Other`].
+    /// Reads an `error` field by RFC 6749 and RFC 6750 alone; any other code is [`Self::Other`].
     #[must_use]
     pub fn parse(code: &str) -> Self {
         match code.trim() {
@@ -425,13 +465,13 @@ impl OAuth2ErrorCode {
             "access_denied" => Self::AccessDenied,
             "server_error" => Self::ServerError,
             "temporarily_unavailable" => Self::TemporarilyUnavailable,
+            "invalid_token" => Self::InvalidToken,
             "insufficient_scope" => Self::InsufficientScope,
-            "incorrect_client_credentials" | "redirect_uri_mismatch" => Self::Configuration,
             _ => Self::Other,
         }
     }
 
-    /// The RFC code, `configuration` or `other`.
+    /// The RFC code, or `other`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -444,8 +484,8 @@ impl OAuth2ErrorCode {
             Self::AccessDenied => "access_denied",
             Self::ServerError => "server_error",
             Self::TemporarilyUnavailable => "temporarily_unavailable",
+            Self::InvalidToken => "invalid_token",
             Self::InsufficientScope => "insufficient_scope",
-            Self::Configuration => "configuration",
             Self::Other => "other",
         }
     }

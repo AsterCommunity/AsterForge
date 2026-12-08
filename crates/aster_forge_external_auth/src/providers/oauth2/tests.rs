@@ -203,7 +203,7 @@ async fn userinfo_error_includes_safe_provider_diagnostics() {
     );
     let http_client = oauth2_http_client(&provider).expect("HTTP client should build");
 
-    let error = fetch_userinfo(&http_client, &provider, "opaque-access-token")
+    let error = fetch_userinfo(&http_client, &provider, "opaque-access-token", rfc_problem)
         .await
         .expect_err("userinfo should fail");
     let ExternalAuthError::Provider(failure) = &error else {
@@ -386,6 +386,7 @@ mod injected_transport {
                     "a+b &",
                     "http://localhost/callback",
                     "verifier",
+                    rfc_problem,
                 ))
                 .await;
             assert_token_exchange_event(&logs, &provider, expected.as_ref().err());

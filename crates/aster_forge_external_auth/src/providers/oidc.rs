@@ -24,7 +24,9 @@ use crate::{
     Result,
 };
 
-use super::endpoint::{RESPONSE_MAX_BYTES, read_token_reply, request_failed, transport_problem};
+use super::endpoint::{
+    RESPONSE_MAX_BYTES, Replies, ReplyRules, request_failed, rfc_problem, transport_problem,
+};
 
 use crate::driver::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
@@ -67,29 +69,33 @@ impl<'client> AsyncHttpClient<'client> for OidcHttpClient {
     }
 }
 
-/// The HTTP client of a token exchange. It reads the reply itself, because `oauth2` drops the HTTP
-/// status of every failed one, and returns a failed reply as the call's error: the failure
-/// belongs to that one request, so concurrent sign-ins share no state.
-struct TokenEndpointClient(aster_forge_http::HttpClient);
+/// The HTTP client of a token exchange. It reads the reply itself, with the provider's reply
+/// rules, because `oauth2` drops the HTTP status of every failed one, and returns a failed reply as
+/// the call's error: the failure belongs to that one request, so concurrent sign-ins share no
+/// state.
+struct TokenEndpointClient<'a> {
+    http: aster_forge_http::HttpClient,
+    replies: Replies<'a>,
+}
 
-impl TokenEndpointClient {
+impl TokenEndpointClient<'_> {
     async fn send(
         &self,
         request: HttpRequest,
     ) -> std::result::Result<HttpResponse, ProviderFailure> {
         let failed = |error| request_failed(ProviderStep::TokenExchange, error);
         let request = reqwest::Request::try_from(request).map_err(failed)?;
-        let response = self.0.execute(request).await.map_err(failed)?;
+        let response = self.http.execute(request).await.map_err(failed)?;
         let status = response.status();
         let headers = response.headers().clone();
-        let mut reply = HttpResponse::new(read_token_reply(response).await?);
+        let mut reply = HttpResponse::new(self.replies.token_reply(response).await?);
         *reply.status_mut() = status;
         *reply.headers_mut() = headers;
         Ok(reply)
     }
 }
 
-impl<'client> AsyncHttpClient<'client> for TokenEndpointClient {
+impl<'client> AsyncHttpClient<'client> for TokenEndpointClient<'_> {
     type Error = ProviderFailure;
     type Future = Pin<
         Box<
@@ -164,44 +170,7 @@ impl ExternalAuthProviderDriver for OidcProviderDriver {
         provider: &ExternalAuthProviderConfig,
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
-        let result = async {
-            let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
-            // The stored redirect URI is checked as stored state before it builds the client.
-            let redirect_uri = stored_redirect_uri(&callback.redirect_uri)?;
-            let client = build_client(provider, &callback.redirect_uri).await?;
-            let token_response = exchange_code(
-                provider,
-                &client,
-                callback.code,
-                pkce_verifier,
-                redirect_uri,
-            )
-            .await?;
-
-            let id_token =
-                token_response
-                    .extra_fields()
-                    .id_token()
-                    .ok_or(ExternalAuthError::provider(
-                        ProviderStep::TokenExchange,
-                        ProviderProblem::MissingField { field: "id_token" },
-                    ))?;
-            let verifier = client.id_token_verifier();
-            let nonce = Nonce::new(nonce);
-            let claims = id_token
-                .claims(&verifier, &nonce)
-                .map_err(id_token_rejected)?;
-            let profile = profile_from_id_token(claims)?;
-            if profile.identity_namespace != provider.require_issuer_url()? {
-                return Err(ExternalAuthError::provider(
-                    ProviderStep::IdToken,
-                    ProviderProblem::IssuerMismatch,
-                ));
-            }
-            Ok(profile)
-        }
-        .await;
-        super::logged_step(provider.provider_kind, ProviderStep::TokenExchange, result)
+        exchange_profile(provider, callback, rfc_problem).await
     }
 
     async fn test_provider(
@@ -243,6 +212,54 @@ impl ExternalAuthProviderDriver for OidcProviderDriver {
             ],
         })
     }
+}
+
+/// The OIDC sign-in: discovery, the token exchange read with `rules`, and the ID token check.
+/// Google reuses it with its own reply rules.
+pub(super) async fn exchange_profile(
+    provider: &ExternalAuthProviderConfig,
+    callback: ExternalAuthCallback,
+    rules: ReplyRules,
+) -> Result<ExternalAuthProfile> {
+    let result = async {
+        let (nonce, pkce_verifier) = stored_nonce_and_verifier(&callback)?;
+        // The stored redirect URI is checked as stored state before it builds the client.
+        let redirect_uri = stored_redirect_uri(&callback.redirect_uri)?;
+        let client = build_client(provider, &callback.redirect_uri).await?;
+        let token_response = exchange_code(
+            provider,
+            &client,
+            callback.code,
+            pkce_verifier,
+            redirect_uri,
+            rules,
+        )
+        .await?;
+
+        let id_token =
+            token_response
+                .extra_fields()
+                .id_token()
+                .ok_or(ExternalAuthError::provider(
+                    ProviderStep::TokenExchange,
+                    ProviderProblem::MissingField { field: "id_token" },
+                ))?;
+        let verifier = client.id_token_verifier();
+        let nonce = Nonce::new(nonce);
+        let claims = id_token
+            .claims(&verifier, &nonce)
+            .map_err(id_token_rejected)?;
+        let profile = profile_from_id_token(claims)?;
+        if profile.identity_namespace != provider.require_issuer_url()? {
+            return Err(ExternalAuthError::provider(
+                ProviderStep::IdToken,
+                ProviderProblem::IssuerMismatch,
+            ));
+        }
+        Ok(profile)
+    }
+    .await;
+    super::logged_step(provider.provider_kind, ProviderStep::TokenExchange, result)
 }
 
 pub(super) fn start_authorization_with_oidc_client(
@@ -402,8 +419,12 @@ pub(super) async fn exchange_code(
     code: String,
     pkce_verifier: String,
     redirect_uri: RedirectUrl,
+    rules: ReplyRules,
 ) -> Result<CoreTokenResponse> {
-    let http_client = TokenEndpointClient(oidc_http_client(provider)?.client);
+    let http_client = TokenEndpointClient {
+        http: oidc_http_client(provider)?.client,
+        replies: Replies::new(provider, rules),
+    };
     client
         .exchange_code(AuthorizationCode::new(code))
         .map_err(no_token_endpoint)?

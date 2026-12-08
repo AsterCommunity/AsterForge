@@ -24,7 +24,7 @@ use crate::{
     Result,
 };
 
-use super::endpoint::{error_status, read_body, read_token_reply, request_failed};
+use super::endpoint::{Replies, ReplyRules, read_body, request_failed, rfc_problem};
 
 const OAUTH2_DEFAULT_SCOPES: &str = "openid email profile";
 const OAUTH2_NAMESPACE_MAX_LEN: usize = 512;
@@ -149,9 +149,10 @@ impl ExternalAuthProviderDriver for OAuth2ProviderDriver {
             &callback.code,
             &callback.redirect_uri,
             &pkce_verifier,
+            rfc_problem,
         )
         .await?;
-        let profile_json = fetch_userinfo(&http_client, provider, &token).await?;
+        let profile_json = fetch_userinfo(&http_client, provider, &token, rfc_problem).await?;
         profile_from_userinfo(provider, &profile_json)
     }
 
@@ -260,9 +261,10 @@ fn decode_json<T: serde::de::DeserializeOwned>(body: &[u8], step: ProviderStep) 
 pub(super) async fn read_json<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
     step: ProviderStep,
+    replies: Replies<'_>,
 ) -> Result<T> {
     if !response.status().is_success() {
-        return Err(error_status(response, step).await.into());
+        return Err(replies.error_status(response, step).await.into());
     }
     decode_json(&read_body(response, step).await?, step)
 }
@@ -286,6 +288,7 @@ pub(super) async fn exchange_code_for_token(
     code: &str,
     redirect_uri: &str,
     pkce_verifier: &str,
+    rules: ReplyRules,
 ) -> Result<String> {
     let result = async {
         let token_url = require_url(provider.token_url.as_deref(), "token_url")?;
@@ -314,7 +317,7 @@ pub(super) async fn exchange_code_for_token(
         } else {
             send_token_request(http_client, token_request).await?
         };
-        let body = read_token_reply(response).await?;
+        let body = Replies::new(provider, rules).token_reply(response).await?;
         let token_response: OAuth2TokenResponse = decode_json(&body, ProviderStep::TokenExchange)?;
         if token_response.access_token.trim().is_empty() {
             return Err(ExternalAuthError::provider(
@@ -378,6 +381,7 @@ pub(super) async fn fetch_userinfo(
     http_client: &aster_forge_http::HttpClient,
     provider: &ExternalAuthProviderConfig,
     access_token: &str,
+    rules: ReplyRules,
 ) -> Result<Value> {
     let result = async {
         let userinfo_url = require_url(provider.userinfo_url.as_deref(), "userinfo_url")?;
@@ -389,7 +393,12 @@ pub(super) async fn fetch_userinfo(
             .send()
             .await
             .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
-        read_json(response, ProviderStep::Userinfo).await
+        read_json(
+            response,
+            ProviderStep::Userinfo,
+            Replies::new(provider, rules),
+        )
+        .await
     }
     .await;
     super::logged_step(provider.provider_kind, ProviderStep::Userinfo, result)

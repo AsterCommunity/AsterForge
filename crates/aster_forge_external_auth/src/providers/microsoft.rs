@@ -22,7 +22,7 @@ use crate::{
 };
 use aster_forge_utils::net::is_loopback_host;
 
-use super::endpoint::{read_body, request_failed};
+use super::endpoint::{ErrorReply, read_body, request_failed, rfc_problem};
 use super::oidc::{
     OidcClient, discovery_failed, exchange_code, id_token_rejected, oidc_http_client,
     profile_from_id_token, redirect_url, start_authorization_with_oidc_client,
@@ -223,6 +223,7 @@ async fn exchange_microsoft_callback(
             callback.code,
             pkce_verifier,
             redirect_uri,
+            microsoft_problem,
         )
         .await?;
 
@@ -260,6 +261,24 @@ async fn exchange_microsoft_callback(
     }
     .await;
     super::logged_step(provider.provider_kind, ProviderStep::TokenExchange, result)
+}
+
+/// Microsoft's own token-endpoint codes for a wrong registration ("Error codes for token endpoint
+/// errors" in the authorization code flow reference): `invalid_resource`, a resource that "hasn't
+/// been configured in the tenant", and `consent_required`, "returned when a `scope` parameter was
+/// used on the code redemption flow that the client app doesn't have permission to request". The
+/// redemption scope comes from the configuration, not from the user, so trying again cannot help.
+const MICROSOFT_CONFIGURATION_CODES: [&str; 2] = ["invalid_resource", "consent_required"];
+
+/// How Microsoft's token replies read: its configuration codes, then RFC 6749.
+fn microsoft_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
+    match MICROSOFT_CONFIGURATION_CODES
+        .into_iter()
+        .find(|code| reply.error == Some(*code))
+    {
+        Some(code) => reply.misconfigured(Some(code)),
+        None => rfc_problem(reply),
+    }
 }
 
 /// Applies Microsoft-specific trust overrides to the extracted profile.

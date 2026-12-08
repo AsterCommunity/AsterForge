@@ -14,15 +14,15 @@ use openidconnect::PrivateSigningKey as _;
 use openidconnect::core::{CoreEdDsaPrivateSigningKey, CoreJwsSigningAlgorithm};
 use serde_json::json;
 
-use super::endpoint::{RESPONSE_MAX_BYTES, read_token_reply};
+use super::endpoint::{RESPONSE_MAX_BYTES, Replies, rfc_problem};
 use super::oauth2::{OAuth2ProviderDriver, fetch_userinfo, oauth2_http_client};
 use super::oidc::OidcProviderDriver;
 use super::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, http_builder, serve_once};
 use crate::ProviderFailureClass::{Invalid, Refused, Unavailable};
 use crate::{
     ExternalAuthCallback, ExternalAuthError, ExternalAuthProfile, ExternalAuthProviderConfig,
-    ExternalAuthProviderDriver, OAuth2ErrorCode, ProviderFailure, ProviderFailureClass,
-    ProviderProblem, ProviderStep, Result,
+    ExternalAuthProviderDriver, ExternalAuthProviderKind, OAuth2ErrorCode, ProviderFailure,
+    ProviderFailureClass, ProviderProblem, ProviderStep, Result,
 };
 
 const REDIRECT_URI: &str = "http://localhost/callback";
@@ -193,23 +193,30 @@ fn drivers() -> Vec<Box<dyn ExternalAuthProviderDriver>> {
     ])
 }
 
+fn callback() -> ExternalAuthCallback {
+    ExternalAuthCallback {
+        code: "canary-code".to_string(),
+        nonce: Some("nonce".to_string()),
+        pkce_verifier: Some("canary-verifier".to_string()),
+        redirect_uri: REDIRECT_URI.to_string(),
+    }
+}
+
 /// Exchanges the callback; whatever the outcome, no secret and no provider text is rendered.
 async fn exchange(
     driver: &dyn ExternalAuthProviderDriver,
     provider: &ExternalAuthProviderConfig,
 ) -> Result<ExternalAuthProfile> {
+    unrendered(driver.exchange_callback(provider, callback())).await
+}
+
+/// Runs a sign-in; whatever the outcome, no secret and no provider text is rendered, and the
+/// step is logged.
+async fn unrendered(
+    sign_in: impl Future<Output = Result<ExternalAuthProfile>>,
+) -> Result<ExternalAuthProfile> {
     let logs = CapturedLogs::new();
-    let result = logs
-        .capture_future(driver.exchange_callback(
-            provider,
-            ExternalAuthCallback {
-                code: "canary-code".to_string(),
-                nonce: Some("nonce".to_string()),
-                pkce_verifier: Some("canary-verifier".to_string()),
-                redirect_uri: REDIRECT_URI.to_string(),
-            },
-        ))
-        .await;
+    let result = logs.capture_future(sign_in).await;
     let rendered = format!("{result:?} {}", logs.text());
     assert!(rendered.contains("external auth provider step finished"));
     assert!(!rendered.contains("canary"), "{rendered}");
@@ -223,27 +230,36 @@ fn provider_failure<T: std::fmt::Debug>(result: Result<T>) -> ProviderFailure {
     }
 }
 
-/// What every driver reports for a failed reply.
-fn expected(status: u16, body: &str) -> (ProviderProblem, ProviderFailureClass) {
+/// What a driver reports for a failed reply: RFC 6749 alone, except Microsoft's own codes for a
+/// wrong registration.
+fn expected(
+    kind: ExternalAuthProviderKind,
+    status: u16,
+    body: &'static str,
+) -> (ProviderProblem, ProviderFailureClass) {
+    let reply_status = (status != 200).then_some(status);
+    if kind == ExternalAuthProviderKind::Microsoft
+        && matches!(body, "invalid_resource" | "consent_required")
+    {
+        let problem = ProviderProblem::Misconfigured {
+            status: reply_status,
+            code: Some(body),
+        };
+        return (problem, Invalid);
+    }
     let error_code = match body {
-        "invalid_grant" => Some(OAuth2ErrorCode::InvalidGrant),
-        "server_error" => Some(OAuth2ErrorCode::ServerError),
-        "incorrect_client_credentials" | "redirect_uri_mismatch" => {
-            Some(OAuth2ErrorCode::Configuration)
-        }
-        "bad_verification_code" | "unverified_user_email" => Some(OAuth2ErrorCode::Other),
-        _ => None,
+        "html" | "empty" => None,
+        code => Some(OAuth2ErrorCode::parse(code)),
     };
-    let problem = match (status, error_code) {
-        (200, None) => ProviderProblem::InvalidResponse,
-        (200, error_code) => ProviderProblem::Refused { error_code },
-        _ => ProviderProblem::Status { status, error_code },
+    let problem = match (reply_status, error_code) {
+        (None, None) => ProviderProblem::InvalidResponse,
+        (None, error_code) => ProviderProblem::Refused { error_code },
+        (Some(status), error_code) => ProviderProblem::Status { status, error_code },
     };
     let is_outage = matches!(status, 429 | 500 | 502 | 503);
     let class = match error_code {
-        Some(OAuth2ErrorCode::InvalidGrant) => Refused,
+        Some(OAuth2ErrorCode::InvalidGrant | OAuth2ErrorCode::InvalidToken) => Refused,
         Some(OAuth2ErrorCode::ServerError) => Unavailable,
-        Some(OAuth2ErrorCode::Configuration) => Invalid,
         _ if is_outage => Unavailable,
         Some(_) => Refused,
         None => Invalid,
@@ -262,7 +278,7 @@ async fn assert_failed_exchange(
     assert_eq!(failure.step(), ProviderStep::TokenExchange, "{case}");
     assert_eq!(
         (failure.problem(), failure.class()),
-        expected(status, body),
+        expected(driver.kind(), status, body),
         "{case}"
     );
     // The provider's text is in the never-log reply only.
@@ -282,7 +298,9 @@ async fn assert_failed_exchange(
 }
 
 /// Every failed reply, for every driver, at the same time through one shared client: no sign-in
-/// reports another one's status. The last four codes are GitHub's, which it sends with 200.
+/// reports another one's status. GitHub's four codes (which it sends with 200) are only `Other` to
+/// these drivers: GitHub's own rules belong to the GitHub driver. Microsoft's two configuration
+/// codes are `Misconfigured` for the Microsoft driver only.
 #[actix_web::test]
 async fn concurrent_exchanges_classify_each_reply_the_same_way_in_every_driver() {
     let (origin, handle) = start_provider();
@@ -298,6 +316,9 @@ async fn concurrent_exchanges_classify_each_reply_the_same_way_in_every_driver()
             "redirect_uri_mismatch",
             "bad_verification_code",
             "unverified_user_email",
+            "invalid_token",
+            "invalid_resource",
+            "consent_required",
         ] {
             for driver in drivers() {
                 exchanges.push(actix_web::rt::spawn(assert_failed_exchange(
@@ -312,6 +333,49 @@ async fn concurrent_exchanges_classify_each_reply_the_same_way_in_every_driver()
     for exchange in exchanges {
         exchange.await.unwrap();
     }
+    handle.stop(true).await;
+}
+
+/// Google's rule reads the provider configuration it was built with: `invalid_request` from a
+/// client without a secret is the configuration (Google requires one for a web client), from one
+/// with a secret a refusal. The generic OIDC driver does not apply Google's rule.
+#[cfg(feature = "google")]
+#[actix_web::test]
+async fn google_reads_invalid_request_without_a_client_secret_as_misconfigured() {
+    let (origin, handle) = start_provider();
+    let client = http_builder().no_proxy().build().unwrap();
+    let misconfigured = ProviderProblem::Misconfigured {
+        status: Some(400),
+        code: Some("invalid_request"),
+    };
+    let refused = ProviderProblem::Status {
+        status: 400,
+        error_code: Some(OAuth2ErrorCode::InvalidRequest),
+    };
+    for (secret, problem, class) in [
+        (None, misconfigured, Invalid),
+        (Some(""), misconfigured, Invalid),
+        (Some("canary-secret"), refused, Refused),
+    ] {
+        let mut provider = provider(&origin, &client, 400, "invalid_request");
+        provider.client_secret = secret.map(str::to_string);
+        let google = unrendered(super::google::exchange_google(&provider, callback())).await;
+        let failure = provider_failure(google);
+        assert_eq!(failure.step(), ProviderStep::TokenExchange);
+        assert_eq!(
+            (failure.problem(), failure.class()),
+            (problem, class),
+            "{secret:?}"
+        );
+        let generic = provider_failure(exchange(&OidcProviderDriver::new(), &provider).await);
+        assert_eq!((generic.problem(), generic.class()), (refused, Refused));
+    }
+    // Any other code is read by RFC 6749.
+    let mut provider = provider(&origin, &client, 400, "invalid_grant");
+    provider.client_secret = None;
+    let failure =
+        provider_failure(unrendered(super::google::exchange_google(&provider, callback())).await);
+    assert_eq!(failure.class(), Refused);
     handle.stop(true).await;
 }
 
@@ -358,7 +422,11 @@ fn response(status: u16, challenge: Option<&str>, body: impl Into<Vec<u8>>) -> r
 }
 
 async fn token_reply_problem(response: reqwest::Response) -> Option<ProviderProblem> {
-    let failure = read_token_reply(response).await.err()?;
+    let provider = crate::registry::tests_for_transport_config();
+    let failure = Replies::new(&provider, rfc_problem)
+        .token_reply(response)
+        .await
+        .err()?;
     assert_eq!(failure.step(), ProviderStep::TokenExchange);
     Some(failure.problem())
 }
