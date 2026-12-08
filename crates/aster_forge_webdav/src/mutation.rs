@@ -52,8 +52,11 @@ pub enum DavMutationStepKind {
     DeleteFile,
     /// Remove the collection itself after its children are gone.
     ///
-    /// A member that another request added meanwhile had no step of its own, so nobody checked its
-    /// locks. The step then fails with 409 and removes nothing.
+    /// Only an empty collection is removed. A member that another request added meanwhile had no
+    /// step of its own, so nobody checked its locks or meant to delete it. The step then fails with
+    /// 409 and removes nothing, and the ancestors stay too (RFC 4918 §9.6.1). The backend decides
+    /// "empty" in the transaction, under the lock that creating a member takes. Dead properties and
+    /// locks of the collection are not members.
     DeleteCollection,
 }
 

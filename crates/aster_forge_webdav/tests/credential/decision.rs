@@ -44,6 +44,13 @@ const SHARED_CASES: &[(&str, Scope, Scope, Scope, bool)] = &[
     // (case, operation, Bob's lock, Alice's lock, allowed)
     ("same file", (A_X, false), (A_X, false), (A_X, false), true),
     (
+        "both depth 0, deep operation",
+        (A, true),
+        (A, false),
+        (A, false),
+        true,
+    ),
+    (
         "same deep root, deep operation",
         (A, true),
         (A, true),
@@ -293,4 +300,25 @@ fn trailing_slashes_do_not_separate_lock_roots() {
     );
     assert_eq!(path("/").segments().count(), 0);
     assert!(path("/a/b/").segments().eq(["a", "b"]));
+}
+
+/// Each of another principal's locks needs to be cleared, and by one lock: several own locks that
+/// cover it only together are documented as refused.
+#[test]
+fn every_lock_is_cleared_by_a_single_own_lock() {
+    let (alice_id, bob_id) = (id(ALICE), id(BOB));
+    let credentials = alice();
+    let own = |scope| facts(scope, true, OWN, Some(&alice_id));
+    let bob = |scope| facts(scope, true, "urn:uuid:bob", Some(&bob_id));
+
+    let one_left = [own((A_X, true)), bob((A_X, false)), bob((A, false))];
+    assert_eq!(
+        credentials.blocking_lock(A, true, &one_left, NOW),
+        Some(DavBlockingLock {
+            index: 2,
+            token_submitted: false,
+        })
+    );
+    let together = [own((A, false)), own((A_X, true)), bob((A, true))];
+    assert!(credentials.blocking_lock(A, true, &together, NOW).is_some());
 }

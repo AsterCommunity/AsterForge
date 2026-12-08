@@ -475,6 +475,7 @@ fn delete_prunes_failed_collection_and_continues_sibling() {
             DavMutationStepError::locked(
                 locked_path.clone(),
                 DavPath::new("/source/failed/").unwrap(),
+                false,
             ),
         );
 
@@ -731,7 +732,7 @@ fn failed_collection_replacement_does_not_transfer_file() {
         let locked = DavPath::new(locked_path).unwrap();
         let port = Port::default().failing(
             locked_path,
-            DavMutationStepError::locked(locked.clone(), locked),
+            DavMutationStepError::locked(locked.clone(), locked, false),
         );
         let outcome = execute_recursive_mutation(
             DavMutationRequest {
@@ -844,6 +845,7 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
             DavMutationStepError::locked(
                 destination.clone(),
                 DavPath::new("/locked-root/").unwrap(),
+                false,
             ),
         );
         let outcome = execute_recursive_mutation(

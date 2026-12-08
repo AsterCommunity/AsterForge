@@ -150,7 +150,7 @@ fn no_step_runs_after_a_failed_tree_attempt() {
                     StatusCode::PRECONDITION_FAILED,
                 ),
                 (
-                    DavMutationStepError::locked(target.clone(), lock_root),
+                    DavMutationStepError::locked(target.clone(), lock_root, false),
                     StatusCode::LOCKED,
                 ),
                 // The member's non-collection path names the same request target.
@@ -186,7 +186,7 @@ fn declined_tree_continues_node_by_node() {
     for (operation, _) in TRANSFERS {
         for request in [request(operation), replacement(operation)] {
             let locked = DavPath::new("/destination/a.txt").unwrap();
-            let error = DavMutationStepError::locked(locked, lock_root.clone());
+            let error = DavMutationStepError::locked(locked, lock_root.clone(), false);
             let port = TreePort {
                 steps: Port::default().failing("/destination/a.txt", error.clone()),
                 ..TreePort::answering(Ok(DavTreeTransferOutcome::Declined))
@@ -366,4 +366,134 @@ fn rfc4918_9_8_4_a_destination_created_after_the_decline_is_not_replaced() {
 
     assert_eq!(port.steps.commands().len(), 1);
     assert_eq!(status(&outcome), StatusCode::PRECONDITION_FAILED);
+}
+
+/// RFC 4918 §9.8.4 and §9.9.3: replacing a destination that contains the source would delete the
+/// source first. Nothing runs, whatever the kinds and `Overwrite`.
+#[test]
+fn rfc4918_9_9_3_a_destination_containing_the_source_is_refused() {
+    for (operation, _) in TRANSFERS {
+        for source_kind in [DavResourceKind::File, DavResourceKind::Collection] {
+            for destination in ["/a/", "/a", "/a/b/", "/"] {
+                for overwrite in [false, true] {
+                    let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed {
+                        replaced: true,
+                    }));
+                    let outcome = run(
+                        DavMutationRequest {
+                            source: DavPath::new("/a/b/x").unwrap(),
+                            source_kind,
+                            destination: Some(DavPath::new(destination).unwrap()),
+                            overwrite,
+                            ..replacement(operation)
+                        },
+                        &port,
+                    );
+
+                    assert_eq!(status(&outcome), StatusCode::FORBIDDEN, "{destination}");
+                    assert_eq!(port.attempts(), []);
+                    assert_eq!(port.steps.commands(), []);
+                }
+            }
+        }
+    }
+}
+
+/// RFC 4918 §9.8.4: the executor itself protects an existing destination from `Overwrite: F`.
+#[test]
+fn rfc4918_9_8_4_overwrite_f_with_an_existing_destination_runs_nothing() {
+    for (operation, _) in TRANSFERS {
+        let existed = DavMutationRequest {
+            destination_existed: true,
+            ..request(operation)
+        };
+        for request in [replacement(operation), existed] {
+            let port = TreePort::answering(Ok(DavTreeTransferOutcome::Declined));
+            let outcome = run(
+                DavMutationRequest {
+                    overwrite: false,
+                    ..request
+                },
+                &port,
+            );
+
+            assert_eq!(status(&outcome), StatusCode::PRECONDITION_FAILED);
+            assert_eq!(port.attempts(), []);
+            assert_eq!(port.steps.commands(), []);
+        }
+    }
+}
+
+/// RFC 4918 §9.6.1 and §9.9.2: a member that appears while its collection is processed makes the
+/// removal of that collection fail with 409. Its ancestors stay, siblings still go, and the 207
+/// names the collection.
+#[test]
+fn rfc4918_9_6_1_a_collection_that_is_no_longer_empty_stays_with_its_ancestors() {
+    for operation in [DavMutationOperation::Delete, DavMutationOperation::Move] {
+        let nested = DavPath::new("/source/nested/").unwrap();
+        let port = Port::default().failing(
+            "/source/nested/",
+            DavMutationStepError::status(nested.clone(), 409),
+        );
+        let outcome = run(request(operation), &port);
+
+        assert_eq!(
+            outcome.failures,
+            [aster_forge_webdav::DavMutationFailure::status(nested, 409)]
+        );
+        let commands = port.commands();
+        let removed = commands
+            .iter()
+            .filter(|command| command.step == DavMutationStepKind::DeleteCollection)
+            .map(|command| command.source.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(removed, ["/source/nested/"], "the root must not be removed");
+        for member in ["/source/nested/b.txt", "/source/a.txt"] {
+            assert!(
+                commands
+                    .iter()
+                    .any(|command| command.source.as_str() == member)
+            );
+        }
+        let response =
+            mutation_outcome_response("/webdav", &outcome, DavMultiStatusLimits::default())
+                .unwrap();
+        assert_eq!(response.status, StatusCode::MULTI_STATUS);
+        let DavResponseBody::Bytes(body) = response.body else {
+            panic!("a Multi-Status body");
+        };
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(
+            body.contains("<D:href>/webdav/source/nested/</D:href>"),
+            "{body}"
+        );
+        assert!(body.contains("409"), "{body}");
+        assert_eq!(body.matches("<D:response>").count(), 1, "{body}");
+    }
+}
+
+/// RFC 4918 §16: a member's 423 names the lock root, or asks for no token if it was submitted.
+#[test]
+fn rfc4918_16_member_lock_failures_ask_only_for_missing_tokens() {
+    for (token_submitted, asks) in [(false, true), (true, false)] {
+        let port = Port::default().failing(
+            "/destination/nested/b.txt",
+            DavMutationStepError::locked(
+                DavPath::new("/destination/nested/b.txt").unwrap(),
+                DavPath::new("/source/nested/").unwrap(),
+                token_submitted,
+            ),
+        );
+        let outcome = run(request(DavMutationOperation::Move), &port);
+        let response =
+            mutation_outcome_response("/webdav", &outcome, DavMultiStatusLimits::default())
+                .unwrap();
+        let DavResponseBody::Bytes(body) = response.body else {
+            panic!("a Multi-Status body");
+        };
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        assert!(body.contains("423"), "{body}");
+        assert_eq!(body.contains("lock-token-submitted"), asks, "{body}");
+        assert_eq!(body.contains("/webdav/source/nested/"), asks, "{body}");
+    }
 }

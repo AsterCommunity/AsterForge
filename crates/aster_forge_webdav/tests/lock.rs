@@ -5,10 +5,11 @@ use std::time::Duration;
 use aster_forge_webdav::{
     DavLock, DavLockPlan, DavLockPlanError, DavMethod, DavPath, DavPrincipal, DavPrincipalId,
     DavProtocolErrorKind, DavRequestHead, DavRequestOrigin, DavResponseBody, Depth, IfHeader,
-    lock_acquire_success_response, lock_conflict_response, lock_discovery_element,
-    lock_forbidden_response, lock_limit_response, lock_refresh_success_response,
-    lock_unusable_response, lock_xml_error_response, parse_if_header, plan_lock_request,
-    refresh_token_mismatch_response, unlock_success_response, unlock_token_mismatch_response,
+    lock_acquire_conflict_response, lock_acquire_success_response, lock_conflict_response,
+    lock_discovery_element, lock_forbidden_response, lock_limit_response,
+    lock_refresh_success_response, lock_unusable_response, lock_xml_error_response,
+    parse_if_header, plan_lock_request, refresh_token_mismatch_response, unlock_success_response,
+    unlock_token_mismatch_response,
 };
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderValue};
@@ -50,6 +51,17 @@ fn refused_lock_operations_have_their_own_responses() {
     };
     let body = String::from_utf8(body.to_vec()).expect("UTF-8 body");
     assert!(body.contains("lock-token-matches-request-uri"), "{body}");
+
+    let conflict =
+        lock_acquire_conflict_response("/webdav", &DavPath::new("/locked/").expect("lock root"))
+            .expect("LOCK conflict response");
+    assert_eq!(conflict.status, StatusCode::LOCKED);
+    let DavResponseBody::Bytes(body) = conflict.body else {
+        panic!("a LOCK conflict should have an XML body");
+    };
+    let body = String::from_utf8(body.to_vec()).expect("UTF-8 body");
+    assert!(body.contains("no-conflicting-lock"), "{body}");
+    assert!(body.contains("/webdav/locked/"), "{body}");
 
     let unusable = lock_unusable_response();
     assert_eq!(unusable.status, StatusCode::LOCKED);

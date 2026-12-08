@@ -677,6 +677,30 @@ fn rfc4918_6_4_only_the_creator_refreshes_and_the_privilege_is_for_unlock() {
     }
 }
 
+/// RFC 4918 §6.4: a lock request always has a creator.
+#[test]
+fn rfc4918_6_4_a_lock_request_needs_an_authenticated_principal() {
+    let target = path("/a");
+    let acquire = |who| {
+        DavLockAcquireRequest::new(
+            &target,
+            None,
+            None,
+            false,
+            false,
+            DavMutationCredentials::without_tokens(who),
+        )
+    };
+    assert_eq!(
+        acquire(principal(ALICE)).expect("authenticated").creator(),
+        &id(ALICE)
+    );
+    assert!(matches!(
+        acquire(DavPrincipal::Anonymous),
+        Err(DavLockError::Forbidden)
+    ));
+}
+
 /// RFC 4918 §9.10.2: the creator still has to submit the token to refresh the lock.
 #[test]
 fn rfc4918_9_10_2_refresh_needs_the_submitted_token() {
@@ -722,3 +746,5 @@ fn rfc4918_9_11_1_a_lock_that_does_not_cover_the_request_is_a_mismatch() {
 
 #[path = "credential/decision.rs"]
 mod decision;
+#[path = "credential/oracle.rs"]
+mod oracle;

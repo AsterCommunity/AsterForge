@@ -76,7 +76,7 @@ fn rfc4918_9_8_4_file_replacing_a_member_collection_targets_the_member_file_path
     );
 }
 
-/// The mount root can't become a file: the request stops before any step runs.
+/// The mount root contains every source and can't become a file: 403 before any step runs.
 #[test]
 fn file_cannot_replace_the_mount_root() {
     let port = Port::default();
@@ -97,6 +97,8 @@ fn file_cannot_replace_the_mount_root() {
         limits(8, 8, 2, 3, 8),
     ));
 
-    assert_eq!(outcome.stop, Some(DavMutationStop::Backend));
+    let response =
+        mutation_outcome_response("/webdav", &outcome, DavMultiStatusLimits::default()).unwrap();
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert_eq!(port.commands(), Vec::<DavMutationCommand>::new());
 }

@@ -286,11 +286,11 @@ let prepared = aster_forge_webdav::axum::prepare_request_body(
 
 这三组新 port 使用 associated metadata/handle 和 `impl Future` 静态分发。Forge 不要求为 open、每个写入 chunk、finish 或 abort 分配 boxed future/handle；产品只有在自身需要运行时异构 backend 时才在自己的 adapter 边界做 type erasure。下载 body 最终保留一次现有 stream type erasure，用于把异构 storage stream 放入 transport-neutral response。
 
-GET/HEAD handler 先把请求路径解析一次，把得到的 representation 交给 `plan_download_response`。返回的 plan 持有这个 representation，只能通过 `plan.download.open()` 打开，所以响应头和字节不可能来自两次解析。Forge 会选择 full/range open，并核对 backend 声明的长度与协议 plan；HEAD、304、412 和 416 的 empty body 不会打开 storage stream。
+GET/HEAD handler 先把请求路径解析一次，把得到的 representation 交给 `plan_download_response`。返回的 plan 持有这个 representation，只能通过 `plan.download.open()` 打开，所以响应头（包括 `Content-Type`）和字节不可能来自两次解析。Forge 会选择 full/range open，并核对 backend 声明的长度与协议 plan；HEAD、304、412 和 416 的 empty body 不会打开 storage stream。
 
 ```rust
 let aster_forge_webdav::DavDownloadPlan { response, download } =
-    aster_forge_webdav::plan_download_response(&headers, false, representation, content_type)?;
+    aster_forge_webdav::plan_download_response(&headers, false, representation)?;
 let opened = download.open().await?;
 ```
 
@@ -314,7 +314,6 @@ let plan = aster_forge_webdav::plan_download_response_with_multi_range(
     &headers,
     false,
     representation,
-    content_type,
     aster_forge_webdav::DavMultiRangePolicy::new(
         limits,
         80, // coalesce gaps no larger than the multipart overhead budget
@@ -374,9 +373,12 @@ aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, false, &crede
   中，但任何 WebDAV 请求都不能使用、刷新或解除它，只能等它超时或由产品解除。
 - 别人的共享锁 L 不会阻止请求，条件是自己有一把已满足的共享锁，覆盖了 L 在本次操作范围内保护的全部资源（§6.2、§7.4）。
   例如两人分别锁住 `/a/` 和 `/a/x` 时都能 PUT `/a/x`；但 `/a/` 上的 depth 0 锁不能让人删除别人用 infinity 锁保护的 `/a/`。
-  两种情况会保守地回 423：几把自己的锁合起来才覆盖 L；深度操作中，成员文件上别人是 infinity 锁而自己是 depth 0 锁。
+  两种情况会保守地回 423：几把自己的锁合起来才覆盖 L；深度操作中，别人是 infinity 锁、自己是 depth 0 锁，而锁根恰好没有成员（文件或空集合）。
+- `blocking_lock` 每个目标调用一次，不能合并锁集合：DELETE 是资源加父集合，COPY 是 destination 加它的父集合，MOVE 是两端都查。
+  创建新资源时只查父集合。完整的表在 `blocking_lock` 和 `DavMutationStepKind` 的文档里。
 - `creator` 为 `None` 的锁无论是否共享，都会阻止请求，也与任何新的 WebDAV 锁冲突。
-- 过期的锁由 Forge 按 `DavLockSystem::now` 排除，backend 不必自己过滤。
+- 列表中过期的锁由 Forge 按 `DavLockSystem::now` 排除。`lock` 和 `refresh` 在自己的事务里、拿到行锁之后检查过期：新锁忽略过期锁，过期的锁不能被刷新复活。
+- 加锁冲突用 `lock_acquire_conflict_response` 回 423 和 `no-conflicting-lock`（§7.4）。
 - token 已提交但锁不能用时，423 不带 `lock-token-submitted`（`lock_unusable_response`），以免让客户端重复提交。
 - `unlock` 只允许创建者，或者 `DavLockSystem::may_remove_lock` 认可的特权用户，否则 403（§9.11.1）。该特权默认没有人拥有，
   只对 UNLOCK 有效，也不适用于 `creator` 为 `None` 的锁。
@@ -575,9 +577,12 @@ queued work、failure、depth 和 completed mutation 计数。取消只在仍有
 
 backend 必须在第一次写入这棵树之前决定是否 `Declined`。缺少 lock token、destination 之下存在锁根（RFC 4918
 §7.6）、COPY 会覆盖已有 collection（RFC 3253 §1.7）、树对单个事务过大，或者 backend 不支持整树操作时，都应
-返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误，这项检查先于所有 `Declined` 条件；逐节点的每个 command 也带 `overwrite`。移动整棵树时，其中文件的
+返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误，这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source 时同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。逐节点的每个 command 也带 `overwrite`。移动整棵树时，其中文件的
 `Last-Modified` 也要更新，因为同一 URL 的值不能倒退（RFC 4918 §8.8）。`Depth: 0` COPY、DELETE 和不涉及
 collection 的文件操作不调用 `transfer_tree`。
+
+`DeleteCollection` 步骤只删除空集合。执行期间别人新增了成员时返回 409，什么都不删，祖先集合也会保留（RFC 4918 §9.6.1）。
+“空”必须在事务内判断，并与新建成员使用同一把锁；集合自己的 dead property 和锁不算成员。
 
 产品实现 `DavMutationPort`，但不向 Forge 暴露 ORM transaction 类型。每个 `execute` 调用就是
 一个权威 commit boundary：产品在同一个 writer transaction 内重新锁定并读取受影响实体，重新
@@ -599,7 +604,9 @@ impl DavMutationPort for ProductMutationPort {
         &self,
         _transfer: DavTreeTransfer<'_>,
     ) -> Result<DavTreeTransferOutcome, DavMutationStepError> {
-        // This backend has no tree operation.
+        // This backend has no tree operation. With `overwrite` unset or a destination that contains
+        // the source, the executor has already refused what it knew about, and every step checks
+        // `command.overwrite` again.
         Ok(DavTreeTransferOutcome::Declined)
     }
 

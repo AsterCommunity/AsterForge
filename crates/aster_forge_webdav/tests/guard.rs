@@ -8,7 +8,7 @@ use aster_forge_webdav::{
     DavConditionalResource, DavFileSystem, DavIfEvaluationError, DavLock, DavLockAcquireRequest,
     DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
     DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials, DavParentCollectionError,
-    DavPath, FsError, FsFuture, LsFuture, enforce_if_header_with_backends,
+    DavPath, DavPrincipalId, FsError, FsFuture, LsFuture, enforce_if_header_with_backends,
     enforce_parent_collection, parse_if_header, plan_conditionals_with_backends,
 };
 use http::header::{HeaderMap, HeaderValue};
@@ -255,6 +255,18 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
         error,
         DavConditionalEvaluationError::InvalidRepresentation
     ));
+}
+
+/// RFC 4918 §6.4 makes the UNLOCK privilege optional; a backend that says nothing grants none.
+#[test]
+fn nobody_may_remove_another_principals_lock_by_default() {
+    let locks = TestLockSystem::default();
+    let administrator = DavPrincipalId::new("administrator").expect("principal id");
+    let lock = lock("/a.txt", "urn:uuid:lock");
+    assert_eq!(
+        futures::executor::block_on(locks.may_remove_lock(&administrator, &lock)),
+        Ok(false)
+    );
 }
 
 fn if_header(value: &'static str) -> aster_forge_webdav::IfHeader {
