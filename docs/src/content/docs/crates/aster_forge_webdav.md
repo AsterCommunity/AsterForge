@@ -281,7 +281,8 @@ let prepared = aster_forge_webdav::axum::prepare_request_body(
 读取、顺序写和随机写是三组独立能力：
 
 - `DavRepresentation` 是一个已选定的版本：实现 `DavMetaData`，并用 `open(range)` 打开这个版本的全部内容或一段 range。`open` 不接收路径，所以响应的 ETag、`Content-Range` 和实际字节总是来自同一版本（RFC 9110 §8.8.1、§15.3.7），multipart 的每一段也是如此。每次打开返回 `DavOpenedDownload`，同时携带 stream 与精确 `expected_length`。
-- `DavWriteSystem` 打开 `DavWriteHandle`。普通 writer 只接收顺序 `Bytes` chunk，并通过 `finish` 提交或通过 `abort` 清理；它不包含 read、seek 或虚假的随机写能力。
+- `DavWriteSystem` 打开 `DavWriteHandle`。普通 writer 只接收顺序 `Bytes` chunk，并通过 `finish` 提交或通过 `abort` 清理；它不包含 read、seek 或虚假的随机写能力。顺序写总是替换整个表示。
+- `DavWriteOptions::mode` 是 `DavWriteMode`：`CreateOrReplace`（普通 PUT）、`CreateOnly`（`If-None-Match: *`，已存在时返回 `AlreadyExists`）、`ReplaceOnly`（`If-Match: *` 和所有部分写，目标不存在时返回 `NotFound`）。条件头求值之后目标仍可能出现或消失，所以 backend 在打开写入时按 mode 原子地再判断一次（RFC 9110 §9.3.4、§13.1.1、§13.1.2）。
 - `DavRandomWriteSystem` 是 partial-write adapter 才实现的独立 port。`DavRandomWriteHandle::write_at` 显式接收 offset，不把远端对象存储伪装成本地 seekable file。
 
 这三组新 port 使用 associated metadata/handle 和 `impl Future` 静态分发。Forge 不要求为 open、每个写入 chunk、finish 或 abort 分配 boxed future/handle；产品只有在自身需要运行时异构 backend 时才在自己的 adapter 边界做 type erasure。下载 body 最终保留一次现有 stream type erasure，用于把异构 storage stream 放入 transport-neutral response。

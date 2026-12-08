@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavMutationCredentials, DavPrincipal,
-    DavRandomWriteHandle, DavRandomWriteSystem, DavWriteError, DavWriteHandle, DavWriteOptions,
-    DavWriteSystem, FsError,
+    DavRandomWriteHandle, DavRandomWriteSystem, DavWriteError, DavWriteHandle, DavWriteMode,
+    DavWriteOptions, DavWriteSystem, FsError,
 };
 use bytes::Bytes;
 
@@ -31,9 +31,7 @@ fn filesystem_errors_map_exhaustively_to_protocol_backend_categories() {
 
 fn write_options() -> DavWriteOptions {
     DavWriteOptions {
-        truncate: false,
-        create: false,
-        create_new: false,
+        mode: DavWriteMode::ReplaceOnly,
         expected_length: None,
         checksum: None,
         credentials: DavMutationCredentials::without_tokens(DavPrincipal::Anonymous),
@@ -175,7 +173,7 @@ fn sequential_and_random_write_ports_have_distinct_operations() {
             .open_write(
                 &path,
                 DavWriteOptions {
-                    create: true,
+                    mode: DavWriteMode::CreateOrReplace,
                     expected_length: Some(3),
                     ..write_options()
                 },

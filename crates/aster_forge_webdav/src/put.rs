@@ -14,8 +14,8 @@ use crate::{
     DavCapabilitySnapshot, DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError,
     DavConditionalResource, DavMethod, DavPartialPutCapability, DavPath,
     DavPrivateUpdateRangeCapability, DavProtocolError, DavResponse, DavVersioningPrecondition,
-    DavWritePrecondition, href_for_dav_path, plan_http_conditionals, plan_versioning_method,
-    versioning_precondition_response,
+    DavWriteMode, DavWritePrecondition, href_for_dav_path, plan_http_conditionals,
+    plan_versioning_method, versioning_precondition_response,
 };
 
 /// Resolved state of the PUT request target.
@@ -64,10 +64,8 @@ pub enum DavPutWritePlan {
 pub struct DavPutPlan {
     /// Whether the target had a stored representation before this request.
     pub resource_existed: bool,
-    /// Whether the backend should create the target when it is absent.
-    pub create: bool,
-    /// Whether the contract requires the target to be absent, failing if it exists.
-    pub create_new: bool,
+    /// Whether the backend may create the target, replace it, or both.
+    pub mode: DavWriteMode,
     /// Content-Length declared by the request, used only as a size hint.
     pub content_length_hint: Option<u64>,
     /// Write operation the product adapter must execute.
@@ -158,10 +156,18 @@ pub fn plan_put_request(
             content_length_hint(headers)
         }
     };
+    // A request with both `If-Match: *` and `If-None-Match: *` failed its conditions above.
+    let mode =
+        if matches!(write, DavPutWritePlan::Partial(_)) || header_equals(headers, IF_MATCH, "*") {
+            DavWriteMode::ReplaceOnly
+        } else if header_equals(headers, IF_NONE_MATCH, "*") {
+            DavWriteMode::CreateOnly
+        } else {
+            DavWriteMode::CreateOrReplace
+        };
     Ok(DavPutPlan {
         resource_existed: resource.exists,
-        create: !header_equals(headers, IF_MATCH, "*"),
-        create_new: header_equals(headers, IF_NONE_MATCH, "*"),
+        mode,
         content_length_hint,
         write,
     })

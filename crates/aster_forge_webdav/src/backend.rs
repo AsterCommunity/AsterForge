@@ -235,15 +235,32 @@ pub trait DavIfStateResolver: Send + Sync {
     -> Result<DavIfResourceState, DavBackendError>;
 }
 
-/// Sequential write contract selected by the protocol planner.
+/// Whether a write may create its target, replace it, or both (RFC 9110 §9.3.4, §13.1.1,
+/// §13.1.2).
+///
+/// The backend decides it atomically when it opens the write, because the target can appear or
+/// disappear after the conditional headers were evaluated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavWriteMode {
+    /// A PUT without `If-Match: *` or `If-None-Match: *`: create the target, or replace it.
+    CreateOrReplace,
+    /// `If-None-Match: *`: create the target, and fail with
+    /// [`DavBackendErrorKind::AlreadyExists`] if it exists.
+    CreateOnly,
+    /// `If-Match: *`, and every partial write: change the existing target, and fail with
+    /// [`DavBackendErrorKind::NotFound`] if it is gone.
+    ReplaceOnly,
+}
+
+/// Write contract selected by the protocol planner.
+///
+/// A sequential write ([`DavWriteSystem`]) always replaces the whole representation. A random
+/// write ([`DavRandomWriteSystem`]) changes only the ranges it writes, and is always
+/// [`DavWriteMode::ReplaceOnly`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavWriteOptions {
-    /// Truncates the existing representation before writing.
-    pub truncate: bool,
-    /// Creates the target resource when it does not exist.
-    pub create: bool,
-    /// Atomically fail if the target already exists; product adapters must enforce this at open.
-    pub create_new: bool,
+    /// Whether the write may create its target, replace it, or both.
+    pub mode: DavWriteMode,
     /// Planned final length, when the protocol layer can determine it up front.
     pub expected_length: Option<u64>,
     /// Integrity checksum the adapter should verify across the committed write, when provided.
