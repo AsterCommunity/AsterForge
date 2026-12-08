@@ -240,7 +240,7 @@ impl<A> Rewritten<A> {
     }
 }
 
-/// The operator's line for a failed [`sync_before_use`], shared by both reports.
+/// The operator's note for a failed [`sync_before_use`], shared by both helpers.
 pub(crate) fn unsynced_directory_notice(file: &Path, kind: std::io::ErrorKind) -> String {
     format!(
         "could not sync the directory holding {} before using it ({kind}); it is used as it is",
@@ -468,7 +468,7 @@ pub(crate) fn lock_path(path: &Path) -> Result<PathBuf, ConfigFileError> {
 /// Before a start uses a configuration that another start may have written, syncs the directory
 /// holding its resolved target: a writer that crashed between its rename and its directory sync
 /// left the rename undurable. Unlike the writer's own sync, a failure here (for example on a
-/// read-only mount, where no rename can be pending) is returned for the caller's report, and the
+/// read-only mount, where no rename can be pending) is returned for the caller to note, and the
 /// configuration is still used. Nothing is logged: this runs before logging is set up.
 fn sync_before_use(path: &Path, pauses: &Pauses<'_>) -> Option<std::io::ErrorKind> {
     std::fs::canonicalize(path)
