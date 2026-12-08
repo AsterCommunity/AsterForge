@@ -14,16 +14,17 @@
 //!
 //! A notification can also be lost while the subscriber stays connected: the publisher died
 //! after its commit, or every publish failed. A subscription with a reconcile callback therefore
-//! reads the stored rows at least every [`CONFIG_CHECK_INTERVAL`] and reloads the keys that
-//! changed.
+//! compares the stored rows with the process's cache after waits of at most
+//! [`CONFIG_CHECK_INTERVAL`] and reloads the keys that differ.
 
+mod check;
 mod config;
 mod message;
 mod notifier;
 mod runtime;
-mod stored;
 mod supervisor;
 
+pub use check::{CONFIG_CHECK_INTERVAL, ConfigCheck};
 pub use config::{
     CONFIG_SYNC_BACKEND_DISABLED, CONFIG_SYNC_BACKEND_REDIS, ConfigSyncConfig, ConfigSyncEndpoint,
     build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
@@ -39,7 +40,6 @@ pub use notifier::{
     ConfigChangeNotifier, ConfigNotification, InMemoryConfigNotifier, SharedConfigChangeNotifier,
 };
 pub use runtime::ConfigSyncRuntime;
-pub use stored::CONFIG_CHECK_INTERVAL;
 pub use supervisor::{
     ConfigReloadObservation, ConfigReloadObserver, ConfigSyncConnectionObservation,
     ConfigSyncConnectionObserver, run_config_reload_supervisor,
@@ -55,10 +55,10 @@ use supervisor::{
 };
 
 #[cfg(test)]
+mod check_tests;
+#[cfg(test)]
 mod error_tests;
 #[cfg(test)]
 mod retry_tests;
-#[cfg(test)]
-mod stored_tests;
 #[cfg(test)]
 mod tests;

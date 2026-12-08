@@ -353,6 +353,20 @@ where
         self.read_snapshot().clone()
     }
 
+    /// The keys [`Self::replace`] with `configs` would report, sorted. Changes nothing.
+    pub(crate) fn changed_keys(&self, configs: Vec<T>) -> Vec<String> {
+        let mut next = SyncConfigSnapshot::from_configs(configs);
+        let guard = self.read_snapshot();
+        preserve_restart_only_records(&guard.values, &mut next.values);
+        diff_sync_snapshots(&guard, &next)
+            .into_iter()
+            .map(|change| match change {
+                RuntimeConfigChange::Upserted(config) => config.config_key().to_string(),
+                RuntimeConfigChange::Removed(key) => key,
+            })
+            .collect()
+    }
+
     /// Returns the stored model for `key`.
     pub fn get_model(&self, key: &str) -> Option<T> {
         self.read_snapshot().get_model(key).cloned()
@@ -632,7 +646,7 @@ fn diff_snapshots(
     changes
 }
 
-pub(crate) fn diff_sync_snapshots<T>(
+fn diff_sync_snapshots<T>(
     previous: &SyncConfigSnapshot<T>,
     next: &SyncConfigSnapshot<T>,
 ) -> Vec<RuntimeConfigChange<T>>

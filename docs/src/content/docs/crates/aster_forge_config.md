@@ -793,7 +793,7 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 - `ConfigSyncConnectionObserver`
 - `ConfigReloadWorkerConfig`
 - `handle_config_reload_notification()`
-- `CONFIG_CHECK_INTERVAL`
+- `ConfigCheck` / `CONFIG_CHECK_INTERVAL`
 - `run_config_reload_supervisor()`
 - `run_config_reload_supervisor_with_observers()`
 - `run_config_reload_worker()`
@@ -803,7 +803,7 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 
 1. 启动时调用 `build_config_sync_runtime(&config.config_sync, PRODUCT_NAMESPACE)`。namespace 是产品的反向域名 `ReverseDns`（产品的那个常量，例如 `com.astercosm.drive`），不接受字符串；`ConfigSyncRuntime::namespace()`、`ConfigReloadMessage.namespace` 和 `ConfigReloadWorkerConfig.namespace` 都是这个类型，解码 payload 时会校验，namespace 不合法的消息解码失败。
 2. 本地配置写入成功后调用 `runtime.publish_reload(keys, ConfigNotificationSource::Api).await`。
-3. 后台任务中优先调用 `runtime.run_reload_subscription_with_reconcile_and_observers(...)`。`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload_callback` 继续处理真实 pub/sub 通知，并可以按 `message.keys` 做精细缓存失效。`store` 参数传连接 writer 的 `SystemConfigStore`（它实现了 `AsyncConfigStore`），供下面的定期检查使用。
+3. 后台任务中优先调用 `runtime.run_reload_subscription_with_reconcile_and_observers(...)`。`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload_callback` 继续处理真实 pub/sub 通知，并可以按 `replace` 返回的变更做精细缓存失效。`check` 参数是 `ConfigCheck { store, cache }`，供下面的定期检查使用：`store` 传连接 writer 的 `SystemConfigStore`（它实现了 `AsyncConfigStore`），`cache` 传回调写入的那个 `SyncRuntimeConfig`。
 4. 如果产品启用了 metrics，分别把 `ConfigReloadObservation` 和 `ConfigSyncConnectionObservation` 映射到产品 recorder。
 
 产品侧如果需要构造静态配置或测试数据，优先使用 `CONFIG_SYNC_BACKEND_DISABLED` 和 `CONFIG_SYNC_BACKEND_REDIS`，不要在各仓库散写 backend 字符串。
@@ -843,12 +843,13 @@ Forge 不感知产品环境变量名。结构化模式最终调用
 
 `run_config_reload_supervisor*` 在每次订阅成功后调用一次 `reconcile`，因此启动竞态和 Pub/Sub 断线期间丢失的通知（包括 lag 丢弃的事件）都由权威数据库全量加载补齐。Redis Pub/Sub 不重放历史消息；reconcile 是最终状态修复机制。
 
-订阅一直正常时通知也可能丢失：发布方提交后、发布前退出，或每次发布都失败。所以带 reconcile 的入口还会定期读一次 `store`（#455）：
+订阅一直正常时通知也可能丢失：发布方提交后、发布前退出，或每次发布都失败。所以带 reconcile 的入口还会定期比较 `store` 和 `cache`（#455）：
 
-- 两次读取最多相隔 `CONFIG_CHECK_INTERVAL`（60 秒，每次取 80%-100% 抖动），不管 transport 是否连接。数据库可读时，已提交但没有通知的修改最迟在这个时间（加上读取和 reload 的耗时）内生效。
-- 每次检查是一条读取全部配置行的查询，与上次已生效的读取逐行比较。新增、修改和删除都能发现；只有 `updated_at` / `updated_by` 变化不算修改。不用 `MAX(updated_at)`：删除不留时间戳，行的时间又来自写入实例的时钟，可能落后于其他实例。
+- 一次检查结束到下一次开始最多等待 `CONFIG_CHECK_INTERVAL`（60 秒，每次取 80%-100% 抖动），不管 transport 是否连接。数据库可读、worker 没有在执行其他回调时，已提交但没有通知的修改最迟在这个时间（加上读取和 reload 的耗时）内生效。
+- 每次检查是一条读取全部配置行的查询，再和进程内的 `cache` 比较：`SyncRuntimeConfig::replace` 会报告的 key 才算变化。新增、修改和删除都能发现；只有 `updated_at` / `updated_by` 变化、或要等重启才生效的修改不算。改动已生效、随后被撤销而撤销的通知丢失时也能发现。不用 `MAX(updated_at)`：删除不留时间戳，行的时间又来自写入实例的时钟，可能落后于其他实例。
 - 有变化时用变化的 key 调用一次 `reload` 回调（`source` 是 `Other("periodic_check")`，origin 是本实例的 runtime ID），不调用全量 `reconcile`。没有变化时不调用任何回调。
-- 本实例已经生效的修改（自己写入的或收到通知的）会在下一次检查时再 reload 一次，回调本来就必须允许重复执行。
+- `cache` 必须原样保存所有配置行；过滤或改写过的缓存每次检查都会有差异，每次都会 reload。
+- 收到某个 key 的通知后全量加载，也会让其他 key 丢失的修改生效，之后的检查就看不到差异。所以派生缓存要按 `replace` 返回的变更失效（或用会自己比较配置的派生值），不能只看 `message.keys`。
 - 检查失败与其他 reload 失败一样，转为待校准状态并退避重试全量 `reconcile`；待校准期间不另外检查。
 - `config_sync` 关闭时不读取。产品自己的非配置表状态（例如 Drive 的存储拓扑）不在检查范围内。
 
@@ -898,7 +899,10 @@ let connection_observer =
 runtime
     .run_reload_subscription_with_reconcile_and_observers(
         shutdown,
-        &system_config_store,
+        ConfigCheck {
+            store: &system_config_store, // 连接 writer
+            cache: &runtime_values,      // 回调写入的 SyncRuntimeConfig
+        },
         move || {
             let state = state.clone();
             async move {

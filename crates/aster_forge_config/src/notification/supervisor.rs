@@ -9,14 +9,14 @@ use tokio::sync::mpsc;
 use tokio::time::Instant as RetryInstant;
 use tokio_util::sync::CancellationToken;
 
-use crate::{AsyncConfigStore, ConfigCoreError, Result};
+use crate::{ConfigCoreError, Result};
 
+use super::check::{ConfigCheck, PeriodicCheck};
 use super::message::{
-    ConfigChangeEvent, ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage,
-    ConfigReloadWorkerConfig, handle_config_reload_notification,
+    ConfigChangeEvent, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig,
+    handle_config_reload_notification,
 };
 use super::notifier::{ConfigChangeNotifier, ConfigNotification};
-use super::stored::{Stored, StoredConfig};
 
 /// Observability event emitted after handling a config reload notification, or a change found
 /// without one.
@@ -109,7 +109,7 @@ const CONFIG_RELOAD_SUBSCRIPTION: &str = "config_reload";
 /// The observation source of a notification.
 const PUBSUB: &str = "pubsub";
 /// The observation source, message source and log `operation` of the stored-configuration check.
-const PERIODIC_CHECK: &str = "periodic_check";
+pub(super) const PERIODIC_CHECK: &str = "periodic_check";
 
 pub(super) type ConfigReloadReconnectPolicy = aster_forge_events::EventReconnectPolicy;
 
@@ -209,13 +209,16 @@ where
 /// reconciliation clears this pending work; a later key-specific reload cannot
 /// prove that all previously missed changes and derived caches are current.
 ///
-/// A notification can be lost while the subscription stays up. So `store` is read before every
-/// reconcile and then at least every [`CONFIG_CHECK_INTERVAL`](super::CONFIG_CHECK_INTERVAL),
-/// connected or not (one query for all rows). When rows were added, changed or removed since the
-/// last read that was applied, `reload` is called once with those keys, this process's own
-/// runtime ID as the origin and the source `Other("periodic_check")`. An unchanged table calls
-/// nothing. A change this process already applied, its own or a notified one, is reported once
-/// more by the next check. No check runs while a retry is pending, which covers it.
+/// A notification can be lost while the subscription stays up. So the store of `check` is read
+/// after waits of at most [`CONFIG_CHECK_INTERVAL`](super::CONFIG_CHECK_INTERVAL), connected or
+/// not (one query for all rows), and compared with its cache. Keys that differ go to `reload` in
+/// one call, with this process's own runtime ID as the origin and the source
+/// `Other("periodic_check")`; when none differ, nothing is called. No check runs while a retry is
+/// pending, which covers it.
+///
+/// A notified reload that loads every row also applies changes of keys its message does not
+/// name, and the check then finds no difference. State derived from the cache must follow what
+/// the cache reports as changed (the return value of `replace`), not only the message's keys.
 ///
 /// Shutdown cancels both retry waits and in-flight callbacks. Callbacks must be
 /// safe to drop and repeat after partially completed work.
@@ -228,7 +231,7 @@ pub async fn run_config_reload_supervisor<N, R, RFut, F, Fut>(
     notifier: Arc<N>,
     config: ConfigReloadWorkerConfig,
     shutdown: CancellationToken,
-    store: &dyn AsyncConfigStore,
+    check: ConfigCheck<'_>,
     reconcile: R,
     reload: F,
 ) -> Result<()>
@@ -240,7 +243,7 @@ where
     Fut: Future<Output = Result<()>>,
 {
     run_config_reload_supervisor_with_observers(
-        notifier, config, shutdown, store, reconcile, reload, None, None,
+        notifier, config, shutdown, check, reconcile, reload, None, None,
     )
     .await
 }
@@ -251,11 +254,15 @@ where
 /// # Errors
 ///
 /// Returns [`ConfigCoreError`] when publishing, subscription, reconciliation, or reload handling fails.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The notifier, its filter, shutdown, the check, two callbacks and two observers are independent."
+)]
 pub async fn run_config_reload_supervisor_with_observers<N, R, RFut, F, Fut>(
     notifier: Arc<N>,
     config: ConfigReloadWorkerConfig,
     shutdown: CancellationToken,
-    store: &dyn AsyncConfigStore,
+    check: ConfigCheck<'_>,
     mut reconcile: R,
     mut reload: F,
     reload_observer: Option<&dyn ConfigReloadObserver>,
@@ -273,7 +280,7 @@ where
         config,
         default_config_reload_reconnect_policy(),
         shutdown,
-        Some(store),
+        Some(check),
         Some(&mut reconcile),
         &mut reload,
         reload_observer,
@@ -291,7 +298,7 @@ pub(super) async fn run_config_reload_supervisor_inner<N, R, RFut, F, Fut>(
     config: ConfigReloadWorkerConfig,
     reconnect_policy: ConfigReloadReconnectPolicy,
     shutdown: CancellationToken,
-    store: Option<&dyn AsyncConfigStore>,
+    check: Option<ConfigCheck<'_>>,
     mut reconcile: Option<&mut R>,
     reload: &mut F,
     reload_observer: Option<&dyn ConfigReloadObserver>,
@@ -315,7 +322,7 @@ where
     );
     tokio::pin!(supervisor);
     let mut retry = ConfigReloadRetry::default();
-    let mut stored = StoredConfig::new(store);
+    let mut check = PeriodicCheck::new(check);
     // Reload and reconcile failures repeat on every retry while the store is down: the first
     // warns, the repeats are DEBUG and the first success after them is INFO (P3).
     let reload_edge = FailureEdge::new();
@@ -328,7 +335,7 @@ where
                 retry.deadline = None;
                 let Some(result) = await_config_callback(&shutdown, async {
                         if let Some(reconcile) = reconcile.as_deref_mut() {
-                            stored.reconcile(reconcile).await
+                            reconcile().await
                         } else if let Some(message) = retry.message.clone() {
                             process_config_reload_message(&config, message, reload, reload_observer)
                                 .await.map(|_| ())
@@ -336,19 +343,11 @@ where
                             Ok(())
                         }
                     }).await else { return Ok(()); };
-                if let Err(error) = result {
-                    report_reload_failure(&reload_edge, &error, "reload_retry");
-                    retry.schedule(reconnect_policy);
-                } else {
-                    report_reload_success(&reload_edge);
-                    retry = ConfigReloadRetry::default();
-                }
+                retry.finish(&result, &reload_edge, "reload_retry", reconnect_policy);
                 continue;
             }
-            () = stored.due(), if retry.deadline.is_none() => {
-                let checked = check_stored_config(
-                    &config, &mut stored, reconcile.as_deref_mut(), reload, reload_observer,
-                );
+            () = check.due(), if retry.deadline.is_none() => {
+                let checked = check.run(&config, reload, reload_observer);
                 let Some(result) = await_config_callback(&shutdown, checked).await else {
                     return Ok(());
                 };
@@ -374,17 +373,11 @@ where
                     EventConnectionState::Connected | EventConnectionState::Recovered
                 ) && let Some(reconcile) = reconcile.as_deref_mut()
                 {
-                    let Some(result) =
-                        await_config_callback(&shutdown, stored.reconcile(reconcile)).await
-                    else {
+                    let Some(result) = await_config_callback(&shutdown, reconcile()).await else {
                         return Ok(());
                     };
-                    if let Err(error) = result {
-                        report_reload_failure(&reload_edge, &error, "reconcile");
-                        retry.schedule(reconnect_policy);
-                    } else {
-                        report_reload_success(&reload_edge);
-                        retry = ConfigReloadRetry::default();
+                    retry.finish(&result, &reload_edge, "reconcile", reconnect_policy);
+                    if result.is_ok() {
                         aster_forge_logging::debug!(
                             "runtime config reconciled after subscription connected"
                         );
@@ -422,58 +415,6 @@ where
     }
 }
 
-/// Reads the stored configuration and applies what changed without a notification.
-async fn check_stored_config<R, RFut, F, Fut>(
-    config: &ConfigReloadWorkerConfig,
-    stored: &mut StoredConfig<'_>,
-    reconcile: Option<&mut R>,
-    reload: &mut F,
-    observer: Option<&dyn ConfigReloadObserver>,
-) -> Result<()>
-where
-    R: FnMut() -> RFut,
-    RFut: Future<Output = Result<()>>,
-    F: FnMut(ConfigReloadMessage) -> Fut,
-    Fut: Future<Output = Result<()>>,
-{
-    let (keys, rows) = match stored.check().await? {
-        Stored::Unchanged => return Ok(()),
-        // The transport has not connected since the start: without this the startup snapshot
-        // would stay until it does.
-        Stored::NeverApplied => {
-            return match reconcile {
-                Some(reconcile) => stored.reconcile(reconcile).await,
-                None => Ok(()),
-            };
-        }
-        Stored::Changed(keys, rows) => (keys, rows),
-    };
-    let changed_keys = keys.len();
-    let started = Instant::now();
-    let result = reload(ConfigReloadMessage::new(
-        config.namespace.clone(),
-        config.runtime_id.as_str(),
-        keys,
-        ConfigNotificationSource::Other(PERIODIC_CHECK.to_string()),
-    ))
-    .await;
-    observe_config_reload(
-        observer,
-        PERIODIC_CHECK,
-        ConfigReloadDecision::Reloaded,
-        if result.is_ok() { "ok" } else { "error" },
-        changed_keys,
-        started,
-    );
-    result?;
-    stored.applied(rows);
-    aster_forge_logging::debug!(
-        changed_keys,
-        "runtime config reloaded after the periodic check found a change"
-    );
-    Ok(())
-}
-
 async fn await_config_callback<T>(
     shutdown: &CancellationToken,
     callback: impl Future<Output = T>,
@@ -493,6 +434,23 @@ struct ConfigReloadRetry {
 }
 
 impl ConfigReloadRetry {
+    /// A reconcile or the retry itself ended: success clears the pending work, failure keeps it.
+    fn finish(
+        &mut self,
+        result: &Result<()>,
+        edge: &FailureEdge,
+        operation: &'static str,
+        policy: ConfigReloadReconnectPolicy,
+    ) {
+        if let Err(error) = result {
+            report_reload_failure(edge, error, operation);
+            self.schedule(policy);
+        } else {
+            report_reload_success(edge);
+            *self = Self::default();
+        }
+    }
+
     fn schedule(&mut self, policy: ConfigReloadReconnectPolicy) {
         // Further notifications must not postpone recovery or reset its backoff.
         if self.deadline.is_none() {
@@ -658,7 +616,7 @@ fn report_reload_success(edge: &FailureEdge) {
     }
 }
 
-fn observe_config_reload(
+pub(super) fn observe_config_reload(
     observer: Option<&dyn ConfigReloadObserver>,
     source: &'static str,
     decision: ConfigReloadDecision,

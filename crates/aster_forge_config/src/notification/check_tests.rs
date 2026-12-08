@@ -3,12 +3,12 @@
 
 use super::tests::{ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestReloadObserver};
 use super::{
-    CONFIG_CHECK_INTERVAL, ConfigChangeEvent, ConfigNotificationSource, ConfigReloadMessage,
-    ConfigReloadWorkerConfig, run_config_reload_supervisor_with_observers,
+    CONFIG_CHECK_INTERVAL, ConfigChangeEvent, ConfigCheck, ConfigNotificationSource,
+    ConfigReloadMessage, ConfigReloadWorkerConfig, run_config_reload_supervisor_with_observers,
 };
 use crate::{
     AsyncConfigStore, ConfigCoreError, ConfigSource, ConfigValueType, ConfigVisibility, Result,
-    SystemConfigEntry,
+    SyncRuntimeConfig, SystemConfigEntry,
 };
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
@@ -37,14 +37,28 @@ fn unavailable() -> ConfigCoreError {
     ConfigCoreError::store(std::io::Error::other("the database is down"))
 }
 
-/// The stored table, and what the supervisor did with it.
-#[derive(Default)]
+/// The stored table, this process's cache of it, and what the supervisor did with them.
 pub(super) struct Table {
     rows: Mutex<Vec<SystemConfigEntry>>,
+    cache: SyncRuntimeConfig,
     reads: Mutex<usize>,
     failing_reads: Mutex<bool>,
-    /// Committed by another instance while the next reconcile runs, after its own load.
+    read_time: Mutex<Duration>,
+    /// Committed by another instance right after the next load of a callback.
     late_commit: Mutex<Option<SystemConfigEntry>>,
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Self {
+            rows: Mutex::default(),
+            cache: SyncRuntimeConfig::new(),
+            reads: Mutex::default(),
+            failing_reads: Mutex::default(),
+            read_time: Mutex::default(),
+            late_commit: Mutex::default(),
+        }
+    }
 }
 
 impl Table {
@@ -54,8 +68,29 @@ impl Table {
         rows.push(entry);
     }
 
+    fn delete(&self, key: &str) {
+        self.rows.lock().unwrap().retain(|row| row.key != key);
+    }
+
     pub(super) fn reads(&self) -> usize {
         *self.reads.lock().unwrap()
+    }
+
+    pub(super) fn check(&self) -> ConfigCheck<'_> {
+        ConfigCheck {
+            store: self,
+            cache: &self.cache,
+        }
+    }
+
+    /// What a product callback does: it loads every row into the cache.
+    fn load_into_cache(&self) {
+        let rows = self.rows.lock().unwrap().clone();
+        self.cache.replace(rows);
+        let late_commit = self.late_commit.lock().unwrap().take();
+        if let Some(entry) = late_commit {
+            self.commit(entry);
+        }
     }
 }
 
@@ -63,6 +98,8 @@ impl Table {
 impl AsyncConfigStore for Table {
     async fn load_all(&self) -> Result<Vec<SystemConfigEntry>> {
         *self.reads.lock().unwrap() += 1;
+        let read_time = *self.read_time.lock().unwrap();
+        sleep(read_time).await;
         if *self.failing_reads.lock().unwrap() {
             return Err(unavailable());
         }
@@ -119,19 +156,19 @@ impl Subscriber {
                     notifier,
                     ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "local"),
                     shutdown,
-                    table.as_ref(),
+                    table.check(),
                     || {
                         calls.lock().unwrap().reconciles += 1;
-                        let late_commit = table.late_commit.lock().unwrap().take();
-                        if let Some(entry) = late_commit {
-                            table.commit(entry);
-                        }
+                        table.load_into_cache();
                         async { Ok(()) }
                     },
                     |message| {
                         let mut calls = calls.lock().unwrap();
                         calls.reloads.push(message);
                         let failing = calls.failing_reloads;
+                        if !failing {
+                            table.load_into_cache();
+                        }
                         async move { if failing { Err(unavailable()) } else { Ok(()) } }
                     },
                     Some(observer.as_ref()),
@@ -149,6 +186,19 @@ impl Subscriber {
             shutdown,
             task,
         }
+    }
+
+    /// Another instance's notification for `key`, handled.
+    async fn notify(&self, key: &str) {
+        self.notifications
+            .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+                TEST_NAMESPACE,
+                "remote",
+                [key],
+                ConfigNotificationSource::Api,
+            )))
+            .unwrap();
+        sleep(Duration::from_millis(1)).await;
     }
 
     fn reconciles(&self) -> usize {
@@ -172,6 +222,8 @@ fn table(rows: &[SystemConfigEntry]) -> Table {
     }
 }
 
+const NO_RELOADS: [Vec<String>; 0] = [];
+
 /// At least one check, which runs no later than the interval after the one before it.
 async fn one_interval() {
     sleep(CONFIG_CHECK_INTERVAL + Duration::from_millis(1)).await;
@@ -189,12 +241,7 @@ async fn a_change_without_a_notification_is_applied_within_the_interval() {
     // All rows keep the same `updated_at`, and a removed one leaves nothing to date.
     subscriber.table.commit(entry("cors", "https://a.example"));
     subscriber.table.commit(entry("added", "1"));
-    subscriber
-        .table
-        .rows
-        .lock()
-        .unwrap()
-        .retain(|row| row.key != "old");
+    subscriber.table.delete("old");
     one_interval().await;
     assert_eq!(subscriber.reloaded_keys(), [["added", "cors", "old"]]);
     {
@@ -219,24 +266,24 @@ async fn a_change_without_a_notification_is_applied_within_the_interval() {
     subscriber.stop().await;
 }
 
-/// Reads are the only cost: one to start, then one per 48 to 60 seconds.
+/// Reads are the only cost: one per 48 to 60 seconds.
 #[tokio::test(start_paused = true)]
 async fn an_unchanged_configuration_costs_one_read_per_interval_and_no_callback() {
     let subscriber = Subscriber::start(table(&[entry("cors", "*")]), true).await;
-    assert_eq!(subscriber.table.reads(), 1);
+    assert_eq!(subscriber.table.reads(), 0);
     sleep(CONFIG_CHECK_INTERVAL * 60).await;
-    let checks = subscriber.table.reads() - 1;
-    assert!((60..=75).contains(&checks), "{checks}");
+    let checks = subscriber.table.reads();
+    assert!((59..=75).contains(&checks), "{checks}");
     assert_eq!(subscriber.reconciles(), 1);
-    assert!(subscriber.reloaded_keys().is_empty());
-    assert!(subscriber.observer.snapshot().is_empty());
+    assert_eq!(subscriber.reloaded_keys(), NO_RELOADS);
+    assert_eq!(subscriber.observer.snapshot().len(), 0);
     subscriber.stop().await;
 }
 
-/// Writing the same value again moves only the bookkeeping columns. A restart-only change is
-/// reported once, although no cache applies it before the restart.
+/// Writing the same value again moves only the bookkeeping columns, and no reload applies a
+/// restart-only change before the restart.
 #[tokio::test(start_paused = true)]
-async fn bookkeeping_is_no_change_and_a_restart_only_change_is_reported_once() {
+async fn bookkeeping_and_restart_only_changes_are_not_reloaded() {
     let restart_only = |value| SystemConfigEntry {
         requires_restart: true,
         ..entry("port", value)
@@ -248,16 +295,52 @@ async fn bookkeeping_is_no_change_and_a_restart_only_change_is_reported_once() {
         updated_by: Some(7),
         ..entry("cors", "*")
     });
-    one_interval().await;
-    assert!(subscriber.reloaded_keys().is_empty());
     subscriber.table.commit(restart_only("81"));
     sleep(CONFIG_CHECK_INTERVAL * 5).await;
-    assert_eq!(subscriber.reloaded_keys(), [["port"]]);
+    assert_eq!(subscriber.reloaded_keys(), NO_RELOADS);
     subscriber.stop().await;
 }
 
-/// The rows are read before the reconcile. Read after it, a change committed in between would
-/// count as applied and never be found.
+/// A change that arrived and was then undone leaves the table as it was before both. Only the
+/// cache shows that the undo was lost.
+#[tokio::test(start_paused = true)]
+async fn an_undone_change_is_found_when_only_the_undo_was_lost() {
+    let subscriber = Subscriber::start(table(&[entry("cors", "https://a.example")]), true).await;
+    subscriber.table.commit(entry("cors", "*"));
+    subscriber.table.commit(entry("added", "1"));
+    subscriber.notify("cors").await;
+    assert_eq!(subscriber.table.cache.get("cors").as_deref(), Some("*"));
+
+    subscriber.table.commit(entry("cors", "https://a.example"));
+    subscriber.table.delete("added");
+    one_interval().await;
+    assert_eq!(
+        subscriber.reloaded_keys(),
+        [vec!["cors"], vec!["added", "cors"]]
+    );
+    assert_eq!(
+        subscriber.table.cache.get("cors").as_deref(),
+        Some("https://a.example")
+    );
+    assert_eq!(subscriber.table.cache.get("added"), None);
+    subscriber.stop().await;
+}
+
+/// The same for this process's own write, which the supervisor never sees.
+#[tokio::test(start_paused = true)]
+async fn another_instances_undo_of_a_local_write_is_found() {
+    let subscriber = Subscriber::start(table(&[entry("cors", "https://a.example")]), true).await;
+    subscriber.table.cache.apply(entry("cors", "*"));
+    one_interval().await;
+    assert_eq!(subscriber.reloaded_keys(), [["cors"]]);
+    assert_eq!(
+        subscriber.table.cache.get("cors").as_deref(),
+        Some("https://a.example")
+    );
+    subscriber.stop().await;
+}
+
+/// A change committed after a callback loaded the rows is not part of what it applied.
 #[tokio::test(start_paused = true)]
 async fn a_change_committed_during_the_reconcile_is_found_by_the_next_check() {
     let table = table(&[entry("cors", "*")]);
@@ -266,30 +349,6 @@ async fn a_change_committed_during_the_reconcile_is_found_by_the_next_check() {
     assert_eq!(subscriber.reconciles(), 1);
     one_interval().await;
     assert_eq!(subscriber.reloaded_keys(), [["cors"]]);
-    subscriber.stop().await;
-}
-
-/// A notified reload for one key does not count as applying another key's lost change.
-#[tokio::test(start_paused = true)]
-async fn a_notification_for_another_key_does_not_hide_a_lost_change() {
-    let subscriber =
-        Subscriber::start(table(&[entry("cors", "*"), entry("title", "a")]), true).await;
-    subscriber.table.commit(entry("cors", "https://a.example"));
-    subscriber.table.commit(entry("title", "b"));
-    subscriber
-        .notifications
-        .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
-            TEST_NAMESPACE,
-            "remote",
-            ["title"],
-            ConfigNotificationSource::Api,
-        )))
-        .unwrap();
-    one_interval().await;
-    assert_eq!(
-        subscriber.reloaded_keys(),
-        [vec!["title"], vec!["cors", "title"]]
-    );
     subscriber.stop().await;
 }
 
@@ -303,10 +362,9 @@ async fn a_failed_check_is_retried_as_a_full_reconcile() {
         *subscriber.table.failing_reads.lock().unwrap() = failing_read;
         subscriber.calls.lock().unwrap().failing_reloads = !failing_read;
         one_interval().await;
-        assert_eq!(subscriber.reloaded_keys().len(), usize::from(!failing_read));
-        *subscriber.table.failing_reads.lock().unwrap() = false;
-        sleep(Duration::from_secs(31)).await;
+        sleep(Duration::from_secs(1)).await;
         assert_eq!(subscriber.reconciles(), 2, "failing read: {failing_read}");
+        *subscriber.table.failing_reads.lock().unwrap() = false;
         sleep(CONFIG_CHECK_INTERVAL * 3).await;
         assert_eq!(subscriber.reconciles(), 2);
         assert_eq!(
@@ -318,16 +376,34 @@ async fn a_failed_check_is_retried_as_a_full_reconcile() {
     }
 }
 
-/// With the transport down from the start, the first check reconciles and later ones compare.
+/// The startup snapshot is checked too: no connection, so no reconcile.
 #[tokio::test(start_paused = true)]
 async fn the_check_runs_while_the_transport_is_down() {
-    let subscriber = Subscriber::start(table(&[entry("cors", "*")]), false).await;
-    assert_eq!((subscriber.reconciles(), subscriber.table.reads()), (0, 0));
-    one_interval().await;
-    assert_eq!(subscriber.reconciles(), 1);
+    let table = table(&[entry("cors", "*")]);
+    table.load_into_cache();
+    let subscriber = Subscriber::start(table, false).await;
     subscriber.table.commit(entry("cors", "https://a.example"));
     one_interval().await;
-    assert_eq!(subscriber.reconciles(), 1);
+    assert_eq!(subscriber.reconciles(), 0);
     assert_eq!(subscriber.reloaded_keys(), [["cors"]]);
+    subscriber.stop().await;
+}
+
+/// A read slower than the interval does not make the next check due at once: the wait starts
+/// when the check ends, and notifications are handled in it.
+#[tokio::test(start_paused = true)]
+async fn slow_reads_leave_time_for_notifications() {
+    let table = table(&[entry("cors", "*")]);
+    *table.read_time.lock().unwrap() = CONFIG_CHECK_INTERVAL * 2;
+    let subscriber = Subscriber::start(table, true).await;
+    one_interval().await;
+    assert_eq!(subscriber.table.reads(), 1);
+    subscriber.notify("cors").await;
+    assert_eq!(subscriber.reloaded_keys(), NO_RELOADS, "still reading");
+    // The read ends 168 to 180 seconds after the start, the next one starts 48 seconds later at
+    // the earliest.
+    sleep(CONFIG_CHECK_INTERVAL * 2 + Duration::from_secs(1)).await;
+    assert_eq!(subscriber.reloaded_keys(), [["cors"]]);
+    assert_eq!(subscriber.table.reads(), 1);
     subscriber.stop().await;
 }

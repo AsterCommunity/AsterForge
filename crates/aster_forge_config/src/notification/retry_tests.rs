@@ -534,7 +534,7 @@ async fn already_cancelled_supervisor_never_subscribes_or_calls_products() {
         notifier.clone(),
         ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "local"),
         shutdown,
-        &super::stored_tests::Table::default(),
+        super::check_tests::Table::default().check(),
         || async { panic!("cancelled reconcile must not run") },
         |_| async { panic!("cancelled reload must not run") },
     )

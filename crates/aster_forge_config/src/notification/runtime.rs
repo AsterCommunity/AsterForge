@@ -2,8 +2,9 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use std::future::Future;
 use tokio_util::sync::CancellationToken;
 
-use crate::{AsyncConfigStore, Result};
+use crate::Result;
 
+use super::check::ConfigCheck;
 use super::message::{ConfigNotificationSource, ConfigReloadMessage, ConfigReloadWorkerConfig};
 use super::notifier::SharedConfigChangeNotifier;
 use super::supervisor::{
@@ -196,10 +197,11 @@ impl ConfigSyncRuntime {
     /// even while the transport stays connected. Shutdown drops in-flight
     /// callbacks, so reconciliation must be safe to cancel and repeat.
     ///
-    /// `store` is the writer-connected store the callbacks load from. It is read at least every
-    /// [`CONFIG_CHECK_INTERVAL`](super::CONFIG_CHECK_INTERVAL), and `reload` is called with the
-    /// keys that changed, so a lost notification leaves this process stale for no longer. See
-    /// [`run_config_reload_supervisor`]. A disabled runtime never reads it.
+    /// `check` names the store the callbacks load from and the cache they load into. The two are
+    /// compared after waits of at most [`CONFIG_CHECK_INTERVAL`](super::CONFIG_CHECK_INTERVAL),
+    /// and `reload` is called with the keys that differ, so a change whose notification was lost
+    /// is applied within that time plus the read and the reload; a failed read is retried. See
+    /// [`run_config_reload_supervisor`]. A disabled runtime never reads the store.
     ///
     /// # Errors
     ///
@@ -208,7 +210,7 @@ impl ConfigSyncRuntime {
     pub async fn run_reload_subscription_with_reconcile<R, RFut, F, Fut>(
         &self,
         shutdown: CancellationToken,
-        store: &dyn AsyncConfigStore,
+        check: ConfigCheck<'_>,
         reconcile: R,
         reload: F,
     ) -> Result<()>
@@ -226,7 +228,7 @@ impl ConfigSyncRuntime {
             notifier,
             self.worker_config(),
             shutdown,
-            store,
+            check,
             reconcile,
             reload,
         )
@@ -244,7 +246,7 @@ impl ConfigSyncRuntime {
     pub async fn run_reload_subscription_with_reconcile_and_observers<R, RFut, F, Fut>(
         &self,
         shutdown: CancellationToken,
-        store: &dyn AsyncConfigStore,
+        check: ConfigCheck<'_>,
         reconcile: R,
         reload: F,
         reload_observer: Option<&dyn ConfigReloadObserver>,
@@ -264,7 +266,7 @@ impl ConfigSyncRuntime {
             notifier,
             self.worker_config(),
             shutdown,
-            store,
+            check,
             reconcile,
             reload,
             reload_observer,

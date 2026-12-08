@@ -1628,18 +1628,19 @@ cutover: stop old instances before the new one migrates. (#139)
     crate other than `aster_forge_crypto`. The one documented exception is
     `aster_forge_utils → md-5`, Gravatar's MD5 URL identifier.
 
-- **Breaking: a lost config reload notification leaves an instance stale for a minute at most
-  (#455)** — config sync reconciled only after a (re)subscription, so a committed change whose
-  notification was never published (the publisher died, or every publish failed) stayed unapplied
-  on the other instances until the next change or reconnect.
+- **Breaking: config sync finds changes whose reload notification was lost (#455)** — it
+  reconciled only after a (re)subscription, so a committed change whose notification was never
+  published (the publisher died, or every publish failed) stayed unapplied on the other instances
+  until the next change or reconnect.
   - `ConfigSyncRuntime::run_reload_subscription_with_reconcile` and `.._and_observers`, and
-    `run_config_reload_supervisor` and `.._with_observers`, take the store after `shutdown`:
-    `store: &dyn AsyncConfigStore`. `SystemConfigStore` now implements `AsyncConfigStore`; pass the
-    writer-connected one.
-  - The store is read at least every `CONFIG_CHECK_INTERVAL` (60 s, jittered to 80-100%), one query
-    for all rows. Changed, added and removed keys go to the `reload` callback with the source
-    `Other("periodic_check")`. An unchanged table calls nothing, and a disabled runtime never
-    reads. A change an instance already applied is reloaded once more by its next check.
+    `run_config_reload_supervisor` and `.._with_observers`, take a `ConfigCheck { store, cache }`
+    after `shutdown`: the writer-connected `SystemConfigStore`, which now implements
+    `AsyncConfigStore`, and the `SyncRuntimeConfig` the callbacks load into.
+  - The two are compared after waits of at most `CONFIG_CHECK_INTERVAL` (60 s, jittered to
+    80-100%), with one query for all rows. A lost change is applied within that time plus the read
+    and the reload; a failed read is retried with backoff. Keys that differ go to the `reload`
+    callback with the source `Other("periodic_check")`. An unchanged table calls nothing, and a
+    disabled runtime never reads.
   - `ConfigReloadObservation::source` can be `periodic_check`.
 
 - **`TokenHash` moves to `aster_forge_crypto` (breaking, #437)** — the stored-secret hash from

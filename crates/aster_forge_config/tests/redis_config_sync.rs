@@ -1,12 +1,13 @@
 //! Redis-backed configuration synchronization contract tests: reload delivery over
 //! reserved-password connections, failed subscription recovery, and reconciliation after
 //! Redis reconnects, against a real Redis container.
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use aster_forge_config::{
-    AsyncConfigStore, CONFIG_SYNC_BACKEND_REDIS, ConfigCoreError, ConfigNotificationSource,
-    ConfigSyncConfig, ConfigSyncConnectionObservation, ConfigSyncEndpoint, SystemConfigEntry,
+    AsyncConfigStore, CONFIG_SYNC_BACKEND_REDIS, ConfigCheck, ConfigCoreError,
+    ConfigNotificationSource, ConfigSyncConfig, ConfigSyncConnectionObservation,
+    ConfigSyncEndpoint, SyncRuntimeConfig, SystemConfigEntry,
     build_config_sync_runtime_with_runtime_id,
 };
 use aster_forge_events::EventConnectionState;
@@ -23,13 +24,21 @@ fn unique_namespace(prefix: &str) -> ReverseDns {
         .expect("a reverse-DNS namespace")
 }
 
-/// An empty table for the periodic check: these tests are about the transport.
 struct NoRows;
 
 #[async_trait::async_trait]
 impl AsyncConfigStore for NoRows {
     async fn load_all(&self) -> aster_forge_config::Result<Vec<SystemConfigEntry>> {
         Ok(Vec::new())
+    }
+}
+
+/// A periodic check that never finds a change: these tests are about the transport.
+fn no_rows() -> ConfigCheck<'static> {
+    static CACHE: LazyLock<SyncRuntimeConfig> = LazyLock::new(SyncRuntimeConfig::new);
+    ConfigCheck {
+        store: &NoRows,
+        cache: &CACHE,
     }
 }
 
@@ -83,7 +92,7 @@ async fn single_failed_reload_recovers_on_a_healthy_redis_subscription() {
         subscriber
             .run_reload_subscription_with_reconcile_and_observers(
                 worker_shutdown,
-                &NoRows,
+                no_rows(),
                 move || {
                     let authoritative = reconcile_authoritative.clone();
                     let snapshot = reconcile_snapshot.clone();
@@ -229,7 +238,7 @@ async fn raw_reserved_password_delivers_config_reload() {
         subscriber
             .run_reload_subscription_with_reconcile_and_observers(
                 worker_shutdown,
-                &NoRows,
+                no_rows(),
                 || async { Ok(()) },
                 move |message| {
                     let reload_tx = reload_tx.clone();
@@ -295,7 +304,7 @@ async fn config_runtime_reconciles_and_delivers_after_redis_recovery() {
         subscriber
             .run_reload_subscription_with_reconcile_and_observers(
                 worker_shutdown,
-                &NoRows,
+                no_rows(),
                 move || {
                     let worker_reconciles = worker_reconciles.clone();
                     async move {
@@ -393,7 +402,7 @@ async fn a_legacy_namespace_message_is_skipped_and_the_subscription_survives() {
             .capture_future(
                 subscriber.run_reload_subscription_with_reconcile_and_observers(
                     worker_shutdown,
-                    &NoRows,
+                    no_rows(),
                     || async { Ok(()) },
                     move |message| {
                         let reload_tx = reload_tx.clone();
@@ -492,7 +501,7 @@ async fn deployments_on_different_databases_do_not_hear_each_other() {
         subscriber
             .run_reload_subscription_with_reconcile_and_observers(
                 worker_shutdown,
-                &NoRows,
+                no_rows(),
                 || async { Ok(()) },
                 move |message| {
                     let reload_tx = reload_tx.clone();
