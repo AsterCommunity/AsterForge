@@ -264,7 +264,7 @@ fn requests_without_a_tree_transfer_go_straight_to_their_steps() {
 
         assert!(outcome.is_complete_success(), "{outcome:?}");
         assert_eq!(port.attempts(), []);
-        assert!(!port.steps.commands().is_empty());
+        assert_ne!(port.steps.commands(), []);
     }
 }
 

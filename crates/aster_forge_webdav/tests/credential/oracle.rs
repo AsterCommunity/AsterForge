@@ -37,10 +37,16 @@ fn is_blocked(changed: &[Vec<u8>], locks: &[Facts<'_>]) -> bool {
     })
 }
 
+struct Operation {
+    target: &'static [u8],
+    deep: bool,
+    /// Every resource the operation changes.
+    changed: Vec<Vec<u8>>,
+}
+
 struct Comparison {
     credentials: DavMutationCredentials,
-    /// Every operation, with the resources it changes.
-    operations: Vec<(&'static [u8], bool, Vec<Vec<u8>>)>,
+    operations: Vec<Operation>,
     compared: usize,
 }
 
@@ -61,7 +67,11 @@ impl Comparison {
                     })
                     .cloned()
                     .collect();
-                (target, deep, changed)
+                Operation {
+                    target,
+                    deep,
+                    changed,
+                }
             })
             .collect();
         let request = request(
@@ -78,7 +88,12 @@ impl Comparison {
     }
 
     fn compare(&mut self, locks: &[Facts<'_>]) {
-        for (target, deep, changed) in &self.operations {
+        for Operation {
+            target,
+            deep,
+            changed,
+        } in &self.operations
+        {
             let relevant = locks
                 .iter()
                 .all(|lock| changed.iter().any(|resource| protects(lock, resource)));
