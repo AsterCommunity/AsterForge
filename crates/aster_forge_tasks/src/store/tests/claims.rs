@@ -502,7 +502,7 @@ impl ScheduledTaskStore for CancelDuringClaim {
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<bool, Self::Error> {
         self.inner.ensure_scheduled_task(entry).await
     }
 

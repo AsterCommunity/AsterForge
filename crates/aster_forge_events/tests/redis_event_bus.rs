@@ -125,6 +125,67 @@ async fn raw_reserved_password_publishes_and_subscribes() {
     assert!(!message.contains("wrong%23event-secret"));
 }
 
+/// Redis closes the bus's publish connection while it is idle, as its `timeout` setting does: the
+/// next event is still delivered, over a second connection. Every other publish shares the first.
+#[tokio::test]
+async fn publishes_reuse_a_connection_and_survive_its_close() {
+    async fn connections(admin: &mut redis::aio::MultiplexedConnection) -> u64 {
+        let stats: redis::InfoDict = redis::cmd("INFO")
+            .arg("stats")
+            .query_async(admin)
+            .await
+            .expect("INFO stats");
+        stats
+            .get("total_connections_received")
+            .expect("the connection count")
+    }
+    let password = "events-reuse";
+    // A server of its own: no other test opens connections on it.
+    let server = AuthenticatedRedisTestContainer::start(password).await;
+    let bus = RedisEventBus::from_credentials(
+        server.base_url(),
+        None,
+        Some(password),
+        unique_topic("com.asterforge.events.reuse"),
+    )
+    .expect("bus");
+    let client = aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Credentials {
+        base_url: server.base_url().to_owned(),
+        username: None,
+        password: Some(password.to_owned()),
+    })
+    .expect("client");
+    let mut admin = client
+        .get_multiplexed_async_connection()
+        .await
+        .expect("admin connection");
+    let mut subscription = bus.subscribe().await.expect("subscribe");
+
+    let before = connections(&mut admin).await;
+    for _ in 0..5 {
+        bus.publish("kept").await.expect("publish");
+    }
+    assert_eq!(connections(&mut admin).await - before, 1, "five publishes");
+
+    // Every normal client but the one asking; the subscription is a Pub/Sub client.
+    let _: u64 = redis::cmd("CLIENT")
+        .arg(&["KILL", "TYPE", "normal", "SKIPME", "yes"])
+        .query_async(&mut admin)
+        .await
+        .expect("CLIENT KILL");
+    bus.publish("after-close").await.expect("publish");
+    assert_eq!(connections(&mut admin).await - before, 2);
+    for expected in ["kept", "kept", "kept", "kept", "kept", "after-close"] {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), subscription.receive())
+                .await
+                .expect("the event arrives")
+                .expect("the payload decodes"),
+            expected
+        );
+    }
+}
+
 fn clear_observations(observations: &Arc<Mutex<Vec<EventConnectionObservation>>>) {
     observations
         .lock()

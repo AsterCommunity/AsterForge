@@ -72,7 +72,7 @@ tokio-util.workspace = true
 [dev-dependencies]
 aster_forge_logging = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["redis"] }
-tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "test-util", "time"] }
 uuid.workspace = true
 
 [[test]]

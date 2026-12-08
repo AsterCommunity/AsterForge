@@ -41,7 +41,7 @@ fn test_clock() -> aster_forge_db::clock::Clock {
     )))
 }
 
-fn test_key() -> ScheduledTaskKey {
+pub(super) fn test_key() -> ScheduledTaskKey {
     ScheduledTaskKey::new(
         ReverseDns::new("com.astercosm.test"),
         ScheduledTaskName::new("cleanup"),
@@ -149,7 +149,7 @@ impl ScheduledTaskStore for MemoryScheduleStore {
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
-    ) -> Result<(), Self::Error> {
+    ) -> Result<bool, Self::Error> {
         assert_eq!(entry.key, &test_key());
         if let Some(token) = self
             .cancel_during_ensure
@@ -159,7 +159,7 @@ impl ScheduledTaskStore for MemoryScheduleStore {
         {
             token.cancel();
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn claim_scheduled_task(

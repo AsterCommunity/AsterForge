@@ -1,5 +1,5 @@
-//! Stored values and the insert (#211): timestamps as a fresh read sees them, and the first
-//! acquisition as exactly one insert.
+//! Stored values and statements: timestamps as a fresh read sees them, and what each acquisition
+//! runs (#211, #449).
 
 use super::*;
 
@@ -32,7 +32,7 @@ pub(super) async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
             .expect("clear leases");
         let ttl = chrono::Duration::seconds(30);
 
-        // The first acquisition: one insert.
+        // The first acquisition.
         assert_eq!(
             acquire(&store, "node-a", given, 30).await,
             RuntimeLeaseAcquire::Acquired { generation: 1 },
@@ -144,32 +144,14 @@ async fn assert_later_steps(
     );
 }
 
-/// Records the kind of every query a connection runs.
-#[derive(Default)]
-struct QueryLog(std::sync::Mutex<Vec<aster_forge_db::DbQueryKind>>);
-
-impl QueryLog {
-    fn take(&self) -> Vec<aster_forge_db::DbQueryKind> {
-        std::mem::take(&mut *self.0.lock().expect("query log"))
-    }
-}
-
-impl aster_forge_db::DbMetricsRecorder for QueryLog {
-    fn enabled(&self) -> bool {
-        true
-    }
-
-    fn record_db_query(&self, metric: &aster_forge_db::DbQueryMetric) {
-        self.0.lock().expect("query log").push(metric.kind);
-    }
-}
-
-/// The first acquisition of a lease is exactly one `INSERT` on the store's connection: no read
-/// before it and none after it (#211). Any statement after the insert could fail while the lease
-/// is already held; `interleavings` shows such a failure is reported, this shows none is
-/// issued, wherever it would sit relative to the test hook.
-pub(super) async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
-    use aster_forge_db::DbQueryKind;
+/// The statements of each acquisition, none of which fails (#449). The first reads, then inserts,
+/// and nothing follows the insert (#211): any statement after it could fail while the lease is
+/// already held; `interleavings` shows such a failure is reported, this shows none is issued. A
+/// takeover reads and updates. A standby, repeated every few seconds, is one read.
+pub(super) async fn acquisitions_run_the_fewest_statements(backend: Backend) {
+    use aster_forge_db::DbQueryKind::{Insert, Select, Update};
+    use aster_forge_db::statement_log::LoggedStatement::Succeeded;
+    use aster_forge_db::statement_log::StatementLog;
 
     let (database, db) = backend.open().await;
     migrate_runtime(
@@ -180,24 +162,41 @@ pub(super) async fn the_first_acquisition_is_exactly_one_insert(backend: Backend
     )
     .await
     .expect("migrate");
-    let log = std::sync::Arc::new(QueryLog::default());
+    let log = std::sync::Arc::new(StatementLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
     let store = store_on(handles.writer()).await;
-    log.take();
-    assert_eq!(
-        acquire(&store, "node-a", start(), 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 1 }
-    );
-    assert_eq!(log.take(), [DbQueryKind::Insert], "the first acquisition");
-    // A takeover is not a first acquisition: it reads the row, then updates it.
     let later = start() + chrono::Duration::minutes(5);
-    assert_eq!(
-        acquire(&store, "node-b", later, 30).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
-    );
-    let takeover = log.take();
-    assert_eq!(takeover.first(), Some(&DbQueryKind::Insert), "{takeover:?}");
-    assert!(takeover.contains(&DbQueryKind::Update), "{takeover:?}");
+    for (case, owner_id, at, expected, statements) in [
+        (
+            "the first acquisition",
+            "node-a",
+            start(),
+            RuntimeLeaseAcquire::Acquired { generation: 1 },
+            [Succeeded(Select), Succeeded(Insert)].as_slice(),
+        ),
+        (
+            "a takeover",
+            "node-b",
+            later,
+            RuntimeLeaseAcquire::Acquired { generation: 2 },
+            &[Succeeded(Select), Succeeded(Update)],
+        ),
+        (
+            "a standby",
+            "node-a",
+            later,
+            standby("node-b", 2, claimed_until(later)),
+            &[Succeeded(Select)],
+        ),
+    ] {
+        log.clear();
+        assert_eq!(
+            acquire(&store, owner_id, at, TTL_SECS).await,
+            expected,
+            "{case}"
+        );
+        assert_eq!(log.take(), statements, "{case}");
+    }
     handles.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
