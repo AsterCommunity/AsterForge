@@ -1498,6 +1498,19 @@ cutover: stop old instances before the new one migrates. (#139)
     `tests/test_login_backoff.rs`, `tests/test_rate_limit_outage.rs`).
   - The cache's unit tests moved from `lib.rs` to `src/tests.rs`.
 
+- **`aster_forge_test` registers test users (breaking, #410)** — the shared-state registry types
+  its entries: `TestResource::{Database, User}`. `SharedContainerState::{remember_resource,
+  remember_current_process_resource, forget_resource}` and `MysqlTestContainer::{remember_resource,
+  forget_resource, forget_resources}` take `TestResource` (was a database name), and
+  `live_resources` / `prune_stale*` return it. `MysqlTestContainer::create_user(name, password)`
+  returns a `MysqlTestUser` (`name`, `grant_all_on(&MysqlTestDatabase)`, `cleanup`) and
+  `PostgresTestContainer::create_user(name, password)` a `PostgresTestUser` (`name`, `cleanup`);
+  the name is registered before the user exists, and a later `start` drops a user an exited
+  process left (`DROP USER IF EXISTS`, which revokes its grants, or `DROP ROLE IF EXISTS` after
+  the databases). State files written before keep working: databases stay bare names in
+  `resources_by_pid`, users go to a new `users_by_pid` field that an older `aster_forge_test`
+  ignores. `aster_forge_db`'s credential and driver-error tests create their users this way, so a
+  panicking test no longer leaks one into the reusable container.
 - **`aster_forge_http` and URL errors: Forge-owned error types, no third-party error in the
   API (breaking, #389)** — `HttpClientBuildError` is an opaque struct (was an enum with
   `Transport(reqwest::Error)`). `BufferedHttpError::{Transport, ResponseBody}` and

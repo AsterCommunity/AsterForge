@@ -7,7 +7,6 @@ use aster_forge_db::DatabaseConfig;
 use aster_forge_test::{
     mysql::MysqlTestContainer, postgres::PostgresTestContainer, suite::TestContainerSuite,
 };
-use sea_orm::Database;
 use url::Url;
 
 /// Opens the writer only, as these tests need a bare connection.
@@ -44,20 +43,14 @@ fn base_url_for_database_without_userinfo(full_url: &str, database: &str) -> Str
 #[tokio::test]
 async fn postgres_connects_with_raw_reserved_password() {
     let container = PostgresTestContainer::start(test_suite()).await;
-    let admin = Database::connect(container.admin_url())
-        .await
-        .expect("PostgreSQL admin connection should open");
-    let username = format!("forge_{}", uuid::Uuid::new_v4().simple());
-    admin
-        .execute_sql(&format!("DROP ROLE IF EXISTS {username}"))
-        .await
-        .expect("stale PostgreSQL test role should be removable");
-    admin
-        .execute_sql(&format!(
-            "CREATE ROLE {username} LOGIN PASSWORD '{RAW_PASSWORD}'"
-        ))
-        .await
-        .expect("PostgreSQL test role should be created");
+    // Registered, so a panic leaves the role to a later run's `start`.
+    let user = container
+        .create_user(
+            &format!("forge_{}", uuid::Uuid::new_v4().simple()),
+            RAW_PASSWORD,
+        )
+        .await;
+    let username = user.name().to_owned();
 
     let mut config = DatabaseConfig::with_credentials(
         base_url_without_userinfo(container.admin_url()),
@@ -91,47 +84,26 @@ async fn postgres_connects_with_raw_reserved_password() {
     assert!(!message.contains(wrong_password));
     assert!(!message.contains("wrong%23postgres-secret"));
 
-    admin
-        .execute_sql(&format!("DROP ROLE {username}"))
-        .await
-        .expect("PostgreSQL test role should be removed");
-    admin
-        .close()
-        .await
-        .expect("PostgreSQL admin pool should close");
+    user.cleanup().await;
 }
 
 #[tokio::test]
 async fn mysql_connects_with_raw_reserved_password() {
     let container = MysqlTestContainer::start(test_suite()).await;
-    // The database is the container's registered lifecycle; the user and its grant are not. A
-    // panic between CREATE USER and DROP USER leaks both (the grant stays in `mysql.db`) into the
-    // reusable container until aster_forge_test registers test users (#410). The name is random,
-    // so `DROP USER IF EXISTS` below never removes an earlier run's user.
+    // The database and the user (with its grant) are registered, so a panic leaves them to the
+    // next run's `start`.
     let test_database = container
         .create_database(&format!("forge_{}", uuid::Uuid::new_v4().simple()))
         .await;
     let database_name = test_database.name().to_owned();
-    let admin = Database::connect(container.root_url())
-        .await
-        .expect("MySQL admin connection should open");
-    let username = format!("forge_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]);
-    admin
-        .execute_sql(&format!("DROP USER IF EXISTS '{username}'@'%'"))
-        .await
-        .expect("stale MySQL test user should be removable");
-    admin
-        .execute_sql(&format!(
-            "CREATE USER '{username}'@'%' IDENTIFIED BY '{RAW_PASSWORD}'"
-        ))
-        .await
-        .expect("MySQL test user should be created");
-    admin
-        .execute_sql(&format!(
-            "GRANT ALL PRIVILEGES ON {database_name}.* TO '{username}'@'%'"
-        ))
-        .await
-        .expect("MySQL test user should receive product database access");
+    let user = container
+        .create_user(
+            &format!("forge_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]),
+            RAW_PASSWORD,
+        )
+        .await;
+    user.grant_all_on(&test_database).await;
+    let username = user.name().to_owned();
 
     let mut config = DatabaseConfig::with_credentials(
         base_url_for_database_without_userinfo(container.root_url(), &database_name),
@@ -163,9 +135,5 @@ async fn mysql_connects_with_raw_reserved_password() {
     assert!(!message.contains("wrong%23mysql-secret"));
 
     test_database.cleanup().await;
-    admin
-        .execute_sql(&format!("DROP USER '{username}'@'%'"))
-        .await
-        .expect("MySQL test user should be removed");
-    admin.close().await.expect("MySQL admin pool should close");
+    user.cleanup().await;
 }

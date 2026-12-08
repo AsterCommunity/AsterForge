@@ -1,11 +1,11 @@
 //! Shared reusable `PostgreSQL` container for integration tests.
 //!
-//! The container provides isolated databases with automatic stale-resource cleanup. Products own
-//! their migrations and seed data; this module owns database creation, connection retry, and
-//! teardown mechanics.
+//! The container provides isolated databases and login roles with automatic stale-resource
+//! cleanup. Products own their migrations and seed data; this module owns database and role
+//! creation, connection retry, and teardown mechanics.
 
 use crate::database::connect_with_retry;
-use crate::state::{ContainerLease, ContainerStateLock};
+use crate::state::{ContainerLease, ContainerStateLock, TestResource};
 use crate::suite::TestContainerSuite;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use testcontainers::core::{ContainerAsync, ContainerRequest, IntoContainerPort};
@@ -31,6 +31,13 @@ pub struct PostgresTestDatabase {
     ownership: DatabaseOwnership,
 }
 
+/// `PostgreSQL` login role owned by one test process.
+pub struct PostgresTestUser {
+    name: String,
+    admin_url: String,
+    suite: TestContainerSuite,
+}
+
 #[derive(Clone, Copy)]
 enum DatabaseOwnership {
     Process,
@@ -38,11 +45,12 @@ enum DatabaseOwnership {
 }
 
 impl PostgresTestContainer {
-    /// Starts (or reuses) the shared `PostgreSQL` container with `postgres`/`postgres` credentials.
+    /// Starts (or reuses) the shared `PostgreSQL` container with `postgres`/`postgres` credentials,
+    /// then drops the databases and roles registered by exited processes and forgets them.
     ///
     /// # Panics
     ///
-    /// Panics when shared state, container startup, port discovery, readiness, stale-database
+    /// Panics when shared state, container startup, port discovery, readiness, stale-resource
     /// cleanup, or connection shutdown fails.
     pub async fn start(suite: &TestContainerSuite) -> Self {
         crate::reap::reap_orphaned_containers(suite).await;
@@ -80,7 +88,7 @@ impl PostgresTestContainer {
             _container: container,
             _lease: ContainerLease::new(suite.clone(), "postgres"),
         };
-        fixture.cleanup_databases(&stale_resources).await;
+        fixture.cleanup_resources(&stale_resources).await;
         fixture
     }
 
@@ -174,6 +182,42 @@ impl PostgresTestContainer {
             .await
     }
 
+    /// Creates and registers a login role with `password` and no other attribute. The default
+    /// `CONNECT` privilege of `PUBLIC` lets it connect to any database.
+    ///
+    /// The name is registered to this process before the role exists, so a run that dies before
+    /// [`PostgresTestUser::cleanup`] leaves it to a later `start`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the name is not 1-63 ASCII alphanumeric or `_` characters, shared state
+    /// fails, or the admin connection, `CREATE ROLE`, or connection shutdown fails.
+    pub async fn create_user(&self, name: &str, password: &str) -> PostgresTestUser {
+        assert_valid_role_name(name);
+        let lock = ContainerStateLock::acquire(&self.suite, "postgres");
+        let mut state = lock.load();
+        state.remember_current_process_resource(&TestResource::User(name.to_owned()));
+        lock.save(&state);
+        drop(lock);
+
+        execute_as_admin(
+            &self.admin_url,
+            &format!(
+                "CREATE ROLE {} LOGIN PASSWORD {}",
+                quote_identifier(name),
+                quote_string(password)
+            ),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("failed to create PostgreSQL test role {name}: {error}"));
+
+        PostgresTestUser {
+            name: name.to_owned(),
+            admin_url: self.admin_url.clone(),
+            suite: self.suite.clone(),
+        }
+    }
+
     /// Creates a suite-scoped database for a product-owned reusable fixture.
     ///
     /// Unlike [`Self::create_database`], this resource survives the producer process. Products
@@ -240,7 +284,9 @@ impl PostgresTestContainer {
         let lock = ContainerStateLock::acquire(&self.suite, "postgres");
         let mut state = lock.load();
         match ownership {
-            DatabaseOwnership::Process => state.remember_current_process_resource(name),
+            DatabaseOwnership::Process => {
+                state.remember_current_process_resource(&TestResource::Database(name.to_owned()));
+            }
             DatabaseOwnership::Shared => state.remember_shared_resource(name),
         }
         lock.save(&state);
@@ -271,27 +317,41 @@ impl PostgresTestContainer {
         }
     }
 
-    async fn cleanup_databases(&self, names: &[String]) {
-        if names.is_empty() {
+    /// Drops the databases, then the roles, of exited processes and forgets each once it is
+    /// gone. Databases go first: a dropped database takes the role's privileges on it along.
+    async fn cleanup_resources(&self, resources: &[TestResource]) {
+        if resources.is_empty() {
             return;
         }
+        let mut ordered = resources.to_vec();
+        ordered.sort_unstable();
         let admin = connect_with_retry(&self.admin_url, "PostgreSQL").await;
-        for name in names {
-            admin
-                .execute_raw(Statement::from_string(
-                    DatabaseBackend::Postgres,
+        for resource in &ordered {
+            let (kind, statement) = match resource {
+                TestResource::Database(name) => (
+                    "database",
                     format!(
                         "DROP DATABASE IF EXISTS {} WITH (FORCE)",
                         quote_identifier(name)
                     ),
-                ))
+                ),
+                TestResource::User(name) => (
+                    "role",
+                    format!("DROP ROLE IF EXISTS {}", quote_identifier(name)),
+                ),
+            };
+            admin
+                .execute_raw(Statement::from_string(DatabaseBackend::Postgres, statement))
                 .await
                 .unwrap_or_else(|error| {
-                    panic!("failed to drop stale PostgreSQL test database {name}: {error}")
+                    panic!(
+                        "failed to drop stale PostgreSQL test {kind} {}: {error}",
+                        resource.name()
+                    )
                 });
             let lock = ContainerStateLock::acquire(&self.suite, "postgres");
             let mut state = lock.load();
-            state.forget_resource(std::process::id(), name);
+            state.forget_resource(std::process::id(), resource);
             lock.save(&state);
         }
         admin
@@ -387,12 +447,63 @@ impl PostgresTestDatabase {
         let mut state = lock.load();
         match self.ownership {
             DatabaseOwnership::Process => {
-                state.forget_resource(std::process::id(), &self.name);
+                state.forget_resource(
+                    std::process::id(),
+                    &TestResource::Database(self.name.clone()),
+                );
             }
             DatabaseOwnership::Shared => state.forget_shared_resource(&self.name),
         }
         lock.save(&state);
     }
+}
+
+impl PostgresTestUser {
+    /// Returns the role name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Drops this role and removes it from the shared resource registry.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the admin connection, `DROP ROLE` (a role that still owns objects or holds
+    /// privileges outside a dropped database cannot be dropped), connection shutdown, or
+    /// shared-state update fails.
+    pub async fn cleanup(&self) {
+        execute_as_admin(
+            &self.admin_url,
+            &format!("DROP ROLE IF EXISTS {}", quote_identifier(&self.name)),
+        )
+        .await
+        .unwrap_or_else(|error| {
+            panic!("failed to drop PostgreSQL test role {}: {error}", self.name)
+        });
+
+        let lock = ContainerStateLock::acquire(&self.suite, "postgres");
+        let mut state = lock.load();
+        state.forget_resource(std::process::id(), &TestResource::User(self.name.clone()));
+        lock.save(&state);
+    }
+}
+
+/// Runs one statement on a fresh admin connection and closes it.
+///
+/// # Panics
+///
+/// Panics when the connection does not close.
+async fn execute_as_admin(admin_url: &str, sql: &str) -> Result<(), sea_orm::DbErr> {
+    let admin = connect_with_retry(admin_url, "PostgreSQL").await;
+    let result = admin
+        .execute_raw(Statement::from_string(DatabaseBackend::Postgres, sql))
+        .await;
+    admin
+        .close()
+        .await
+        .unwrap_or_else(|error| panic!("failed to close PostgreSQL admin connection: {error}"));
+    result.map(|_| ())
 }
 
 fn database_url(admin_url: &str, name: &str) -> String {
@@ -406,6 +517,12 @@ fn quote_identifier(value: &str) -> String {
     format!("\"{}\"", value.replace('"', "\"\""))
 }
 
+/// A string literal; with `standard_conforming_strings` (on since `PostgreSQL` 9.1) only a quote
+/// needs escaping.
+fn quote_string(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
 fn create_database_statement(name: &str, template: Option<&str>) -> String {
     template.map_or_else(
         || format!("CREATE DATABASE {}", quote_identifier(name)),
@@ -417,6 +534,17 @@ fn create_database_statement(name: &str, template: Option<&str>) -> String {
             )
         },
     )
+}
+
+fn assert_valid_role_name(name: &str) {
+    assert!(
+        !name.is_empty()
+            && name.len() <= 63
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+        "PostgreSQL test role name must be 1-63 ASCII alphanumeric or '_' characters: {name:?}"
+    );
 }
 
 fn assert_valid_database_name(name: &str) {

@@ -1,13 +1,14 @@
 //! Shared reusable `MySQL` container for integration tests.
 //!
-//! The container provides a root connection to the default `mysql` system database and isolated
-//! per-test databases ([`MysqlTestContainer::create_database`]). Granting product users stays with
-//! the product test harness, which can also register database names it creates itself via
-//! [`crate::state::SharedContainerState::remember_resource`]: the databases a process of an
-//! earlier run left behind are dropped when a later run starts the container.
+//! The container provides a root connection to the default `mysql` system database, isolated
+//! per-test databases ([`MysqlTestContainer::create_database`]) and per-test users
+//! ([`MysqlTestContainer::create_user`]). A product's own account model (its users and grants)
+//! stays with the product test harness, which can also register the databases and users it
+//! creates itself with [`MysqlTestContainer::remember_resource`]: the ones a process of an earlier
+//! run left behind are dropped when a later run starts the container.
 
 use crate::database::connect_with_retry;
-use crate::state::{ContainerLease, ContainerStateLock, SharedContainerEndpoint};
+use crate::state::{ContainerLease, ContainerStateLock, SharedContainerEndpoint, TestResource};
 use crate::suite::TestContainerSuite;
 use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement};
 use testcontainers::core::{ContainerAsync, IntoContainerPort};
@@ -37,10 +38,17 @@ pub struct MysqlTestDatabase {
     suite: TestContainerSuite,
 }
 
+/// `MySQL` user (`'name'@'%'`) owned by one test process.
+pub struct MysqlTestUser {
+    name: String,
+    root_url: String,
+    suite: TestContainerSuite,
+}
+
 impl MysqlTestContainer {
     /// Starts (or reuses) the shared `MySQL` container with `root`/`rootpass` credentials, then
-    /// drops the databases registered by processes of earlier runs that no longer exist (never a
-    /// live process's, never a suite-scoped fixture) and forgets them.
+    /// drops the databases and users registered by processes of earlier runs that no longer exist
+    /// (never a live process's, never a suite-scoped fixture) and forgets them.
     ///
     /// # Panics
     ///
@@ -77,7 +85,7 @@ impl MysqlTestContainer {
                     _container: None,
                     _lease: ContainerLease::new(suite.clone(), "mysql"),
                 };
-                fixture.cleanup_databases(&stale_resources).await;
+                fixture.cleanup_resources(&stale_resources).await;
                 return fixture;
             }
             state.clear_endpoint();
@@ -123,7 +131,7 @@ impl MysqlTestContainer {
             _container: Some(container),
             _lease: ContainerLease::new(suite.clone(), "mysql"),
         };
-        fixture.cleanup_databases(&stale_resources).await;
+        fixture.cleanup_resources(&stale_resources).await;
         fixture
     }
 
@@ -193,8 +201,16 @@ impl MysqlTestContainer {
         )
     }
 
-    /// Registers a product-owned resource, such as a per-test database name.
-    pub fn remember_resource(&self, resource: &str) {
+    /// Registers a product-owned resource, such as a per-test database, to this process.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a user's name is not 1-32 ASCII alphanumeric or `_` characters (a database
+    /// name is quoted, never validated), or shared state fails.
+    pub fn remember_resource(&self, resource: &TestResource) {
+        if let TestResource::User(name) = resource {
+            assert_valid_user_name(name);
+        }
         let lock = ContainerStateLock::acquire(&self.suite, "mysql");
         let mut state = lock.load();
         state.remember_current_process_resource(resource);
@@ -202,7 +218,7 @@ impl MysqlTestContainer {
     }
 
     /// Removes a resource after the product test harness cleaned it up.
-    pub fn forget_resource(&self, resource: &str) {
+    pub fn forget_resource(&self, resource: &TestResource) {
         let lock = ContainerStateLock::acquire(&self.suite, "mysql");
         let mut state = lock.load();
         state.forget_resource(std::process::id(), resource);
@@ -210,7 +226,7 @@ impl MysqlTestContainer {
     }
 
     /// Removes multiple resources after the product test harness cleaned all of them up.
-    pub fn forget_resources(&self, resources: &[String]) {
+    pub fn forget_resources(&self, resources: &[TestResource]) {
         if resources.is_empty() {
             return;
         }
@@ -253,7 +269,7 @@ impl MysqlTestContainer {
     /// `CREATE DATABASE`, or connection shutdown fails.
     pub async fn create_database(&self, name: &str) -> MysqlTestDatabase {
         assert_valid_database_name(name);
-        self.remember_resource(name);
+        self.remember_resource(&TestResource::Database(name.to_owned()));
 
         let root = connect_with_retry(&self.root_url, "MySQL").await;
         root.execute_raw(Statement::from_string(
@@ -269,6 +285,42 @@ impl MysqlTestContainer {
         MysqlTestDatabase {
             name: name.to_owned(),
             url: self.database_url(name),
+            root_url: self.root_url.clone(),
+            suite: self.suite.clone(),
+        }
+    }
+
+    /// Creates and registers a user (`'name'@'%'`) with `password` and no privileges; grant it a
+    /// test database with [`MysqlTestUser::grant_all_on`].
+    ///
+    /// The name is registered to this process before the user exists, so a run that dies before
+    /// [`MysqlTestUser::cleanup`] leaves it, and its grants, to the next run's `start`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the name is not 1-32 ASCII alphanumeric or `_` characters, the password holds
+    /// a backslash (its meaning in a string literal depends on the session's `sql_mode`), shared
+    /// state fails, or the root connection, `CREATE USER`, or connection shutdown fails.
+    pub async fn create_user(&self, name: &str, password: &str) -> MysqlTestUser {
+        assert!(
+            !password.contains('\\'),
+            "MySQL test user password must not contain a backslash"
+        );
+        self.remember_resource(&TestResource::User(name.to_owned()));
+
+        execute_as_root(
+            &self.root_url,
+            &format!(
+                "CREATE USER {} IDENTIFIED BY {}",
+                user_account(name),
+                quote_string(password)
+            ),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("failed to create MySQL test user {name}: {error}"));
+
+        MysqlTestUser {
+            name: name.to_owned(),
             root_url: self.root_url.clone(),
             suite: self.suite.clone(),
         }
@@ -322,34 +374,44 @@ impl MysqlTestContainer {
         self.forget_shared_resource(name);
     }
 
-    /// Drops the databases of exited processes of earlier runs, forgetting each once it is gone.
+    /// Drops the databases and users of exited processes of earlier runs, forgetting each once it
+    /// is gone. `DROP USER` also revokes the user's grants.
     ///
-    /// A drop that fails never stops `start`: the name stays registered (to this process, which
-    /// `start` made its owner), so the next run retries it, and the failure is reported on
+    /// A drop that fails never stops `start`: the resource stays registered (to this process,
+    /// which `start` made its owner), so the next run retries it, and the failure is reported on
     /// stderr. A transient failure is cleaned up on a later run; a name `MySQL` can never drop
     /// costs one failed `DROP` per run and nothing more.
     #[expect(
         clippy::print_stderr,
-        reason = "test support runs without a logging subscriber; a stale database it keeps is reported on the test's stderr"
+        reason = "test support runs without a logging subscriber; a stale resource it keeps is reported on the test's stderr"
     )]
-    async fn cleanup_databases(&self, names: &[String]) {
-        if names.is_empty() {
+    async fn cleanup_resources(&self, resources: &[TestResource]) {
+        if resources.is_empty() {
             return;
         }
         let root = connect_with_retry(&self.root_url, "MySQL").await;
-        for name in names {
-            // Any name a product registered: quoted, never validated.
-            match root
-                .execute_raw(Statement::from_string(
-                    DatabaseBackend::MySql,
+        for resource in resources {
+            // A database name a product registered is quoted, never validated; a user name was
+            // validated when `remember_resource` registered it.
+            let (kind, statement) = match resource {
+                TestResource::Database(name) => (
+                    "database",
                     format!("DROP DATABASE IF EXISTS {}", quote_identifier(name)),
-                ))
+                ),
+                TestResource::User(name) => (
+                    "user",
+                    format!("DROP USER IF EXISTS {}", user_account(name)),
+                ),
+            };
+            match root
+                .execute_raw(Statement::from_string(DatabaseBackend::MySql, statement))
                 .await
             {
-                Ok(_) => self.forget_resource(name),
+                Ok(_) => self.forget_resource(resource),
                 Err(error) => eprintln!(
-                    "aster_forge_test: could not drop stale MySQL test database {name:?} \
-                     (kept registered, retried next run): {error}"
+                    "aster_forge_test: could not drop stale MySQL test {kind} {:?} \
+                     (kept registered, retried next run): {error}",
+                    resource.name()
                 ),
             }
         }
@@ -403,9 +465,80 @@ impl MysqlTestDatabase {
 
         let lock = ContainerStateLock::acquire(&self.suite, "mysql");
         let mut state = lock.load();
-        state.forget_resource(std::process::id(), &self.name);
+        state.forget_resource(
+            std::process::id(),
+            &TestResource::Database(self.name.clone()),
+        );
         lock.save(&state);
     }
+}
+
+impl MysqlTestUser {
+    /// Returns the user name (the host part is `%`).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Grants this user every privilege on `database`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the root connection, `GRANT`, or connection shutdown fails.
+    pub async fn grant_all_on(&self, database: &MysqlTestDatabase) {
+        execute_as_root(
+            &self.root_url,
+            &format!(
+                "GRANT ALL PRIVILEGES ON {}.* TO {}",
+                quote_identifier(database.name()),
+                user_account(&self.name)
+            ),
+        )
+        .await
+        .unwrap_or_else(|error| {
+            panic!(
+                "failed to grant MySQL test user {} on {}: {error}",
+                self.name,
+                database.name()
+            )
+        });
+    }
+
+    /// Drops this user, with its grants, and removes it from the shared resource registry.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the root connection, `DROP USER`, connection shutdown, or shared-state update
+    /// fails.
+    pub async fn cleanup(&self) {
+        execute_as_root(
+            &self.root_url,
+            &format!("DROP USER IF EXISTS {}", user_account(&self.name)),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("failed to drop MySQL test user {}: {error}", self.name));
+
+        let lock = ContainerStateLock::acquire(&self.suite, "mysql");
+        let mut state = lock.load();
+        state.forget_resource(std::process::id(), &TestResource::User(self.name.clone()));
+        lock.save(&state);
+    }
+}
+
+/// Runs one statement on a fresh root connection and closes it.
+///
+/// # Panics
+///
+/// Panics when the connection does not close.
+async fn execute_as_root(root_url: &str, sql: &str) -> Result<(), sea_orm::DbErr> {
+    let root = connect_with_retry(root_url, "MySQL").await;
+    let result = root
+        .execute_raw(Statement::from_string(DatabaseBackend::MySql, sql))
+        .await;
+    root.close()
+        .await
+        .unwrap_or_else(|error| panic!("failed to close MySQL admin connection: {error}"));
+    result.map(|_| ())
 }
 
 fn root_url(port: u16) -> String {
@@ -414,6 +547,27 @@ fn root_url(port: u16) -> String {
 
 fn quote_identifier(value: &str) -> String {
     format!("`{}`", value.replace('`', "``"))
+}
+
+/// A string literal for a value without a backslash; `''` is a quote in every `sql_mode`.
+fn quote_string(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// The `'name'@'%'` account of a test user.
+fn user_account(name: &str) -> String {
+    format!("{}@'%'", quote_string(name))
+}
+
+fn assert_valid_user_name(name: &str) {
+    assert!(
+        !name.is_empty()
+            && name.len() <= 32
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+        "MySQL test user name must be 1-32 ASCII alphanumeric or '_' characters: {name:?}"
+    );
 }
 
 fn assert_valid_database_name(name: &str) {
