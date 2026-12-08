@@ -73,8 +73,9 @@ fn transport_payload_decode_surfaces_malformed_messages() {
 }
 
 /// Decoding validates the namespace: a payload from a release before typed namespaces
-/// (`aster_drive`) fails to decode like any malformed payload, and neither the error nor its
-/// `Debug` repeats the value. A valid reverse-DNS namespace decodes.
+/// (`aster_drive`) fails to decode as a JSON data error, like any malformed payload, and neither
+/// the error chain nor its `Debug` repeats the value (the codec error keeps serde's text, the rule
+/// included, behind its never-log accessor). A valid reverse-DNS namespace decodes.
 #[test]
 fn transport_payload_decode_refuses_a_legacy_namespace() {
     let legacy = r#"{"namespace":"aster_drive","origin_runtime_id":"runtime-old","keys":["site_name"],"source":"api"}"#;
@@ -88,12 +89,14 @@ fn transport_payload_decode_refuses_a_legacy_namespace() {
     for text in &chain {
         assert!(!text.contains("aster_drive"), "{text}");
     }
-    assert!(
-        chain
-            .iter()
-            .any(|text| text.contains("reverse-DNS identifier")),
-        "{chain:?}"
+    let ConfigCoreError::Json(json) = &error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(
+        json.direction(),
+        aster_forge_utils::json::JsonDirection::Decode
     );
+    assert_eq!(json.category(), serde_json::error::Category::Data);
     let current = legacy.replace("aster_drive", "com.astercosm.drive");
     let event = decode_config_reload_transport_payload(&current).unwrap();
     assert_eq!(
