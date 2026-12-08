@@ -124,7 +124,7 @@ mod tests {
     /// Unicode is skipped.
     #[test]
     fn lowercasing_and_non_unicode_names() {
-        assert!(keys(&["ASTER__ÉTAT__KEY"]).sets(&["état", "key"]));
+        assert!(keys(&["ASTER__\u{c9}TAT__KEY"]).sets(&["\u{e9}tat", "key"]));
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt as _;
