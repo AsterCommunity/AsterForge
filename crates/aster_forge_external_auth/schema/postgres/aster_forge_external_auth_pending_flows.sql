@@ -22,4 +22,5 @@ column return_path character varying(2048) NOT NULL
 column subject character varying(255) NOT NULL
 constraint aster_forge_external_auth_pending_flows_pkey PRIMARY KEY (flow_hash)
 index CREATE INDEX idx_aster_forge_external_auth_pending_flows_expires_at ON public.aster_forge_external_auth_pending_flows USING btree (expires_at)
+index CREATE INDEX idx_aster_forge_external_auth_pending_flows_offer_account_id ON public.aster_forge_external_auth_pending_flows USING btree (offer_account_id)
 table r p 

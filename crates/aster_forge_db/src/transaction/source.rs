@@ -2,8 +2,8 @@
 
 use sea_orm::TransactionTrait;
 
-/// What the transaction boundaries ([`super::with_transaction`], [`super::with_effects`] and their
-/// retry forms) begin a transaction on. It also decides what their callback receives
+/// What the transaction boundaries ([`super::with_transaction`], [`super::with_effects`] and
+/// [`super::with_effects_retry`]) begin a transaction on. It also decides what their callback receives
 /// ([`Self::Handle`]), so a domain that hands out its own view of the transaction needs no
 /// boundary of its own.
 ///

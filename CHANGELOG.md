@@ -1598,26 +1598,22 @@ cutover: stop old instances before the new one migrates. (#139)
     for this is tracked in #478. Tokens, stored rows and the JWT wire format
     are unchanged.
 - **Auth writes and commit effects in one transaction (breaking, #477, #476)** —
-  `with_transaction`, `with_transaction_retry`, `with_effects` and `with_effects_retry` take a
-  `TransactionSource`, which decides what the callback receives. A connection gives
+  `with_transaction`, `with_effects` and `with_effects_retry` take a `TransactionSource`, which decides what the callback receives. A connection gives
   `&DatabaseTransaction`, as before; `aster_forge_auth::AuthConnection` gives the lock-order
   witness `AuthTxn`, opened only from the `Fresh` transaction a boundary began on a connection.
   - `with_auth_transaction(&db, ..)` is removed: use
     `with_transaction(&AuthConnection::new(&db), ..)`, or `with_effects` when the operation has
     commit effects.
-  - `with_transaction_retry` takes an async closure, as `with_effects_retry` does, instead of a
-    closure that returns a boxed future. Each attempt borrows what it captures, so the clones for
-    every attempt can go.
   - `CooldownStore::delete_account_in` is new, and `VerificationTokenStore::delete_account_in`
     replaces `revoke_subject_in`. An account's deletion calls `delete_account_in` of every auth
     store in the deleting transaction: a later account with the same id would inherit what is
     left.
   - The primary key of `aster_forge_auth_verification_cooldowns` is now
     `(subject_digest, purpose)`. The entry was in no published version and is edited in place:
-    recreate a development database that already ran it.
-  - **Migration (products):** `async |txn|` call sites stay as they are. A
-    `with_transaction_retry` callback `|txn| Box::pin(async move { .. })` becomes
-    `async |txn| { .. }` (six in AsterDrive). A function generic over
+    recreate a development database that already ran it. The same holds for
+    `aster_forge_external_auth_pending_flows`, which gets an index on `offer_account_id` for
+    deleting the flows offered to an account.
+  - **Migration (products):** `async |txn|` call sites stay as they are. A function generic over
     the connection that calls `with_transaction` inside asks for `TransactionSource` instead of
     `TransactionTrait` (AsterDrive `upload_session_repo::try_create`). Move the revocation of a
     deleted account's links into the deleting transaction.

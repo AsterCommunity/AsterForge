@@ -11,8 +11,8 @@ use aster_forge_db::DbError;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{
-    TransactionEffects, TransactionOutcome, with_effects, with_effects_retry, with_transaction,
-    with_transaction_retry,
+    InTransaction, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
+    with_transaction,
 };
 use sea_orm::{ConnectOptions, ConnectionTrait as _, Database, DatabaseConnection, Statement};
 
@@ -184,7 +184,7 @@ async fn auth_writes_and_commit_effects_share_one_transaction() {
     );
 }
 
-/// Every attempt of a retry form opens a new witness at `Open`.
+/// Every attempt of the retry form opens a new witness at `Open`.
 #[tokio::test]
 async fn every_retry_attempt_opens_a_new_witness() {
     let db = database().await;
@@ -218,58 +218,42 @@ async fn every_retry_attempt_opens_a_new_witness() {
     assert_eq!(attempts, 2);
     assert_eq!(finished.lock().expect("lock").len(), 2);
     assert_eq!(notes(&db).await, ["effects"]);
-
-    let mut attempts = 0;
-    with_transaction_retry(
-        &AuthConnection::new(&db),
-        &config,
-        async |auth| {
-            attempts += 1;
-            let flow = auth.account_locked(ALICE).advance::<Flow>();
-            flow.transaction()
-                .execute_sql("INSERT INTO accounts (id, note) VALUES (8, 'retry')")
-                .await
-                .map_err(DbError::from)?;
-            if attempts == 1 {
-                return Err(ProductError::Refused);
-            }
-            Ok(())
-        },
-        retryable,
-    )
-    .await
-    .expect("second attempt");
-    assert_eq!(attempts, 2);
-    assert_eq!(notes(&db).await, ["effects", "retry"]);
 }
 
-/// Auth transactions with captured state run in spawned tasks and `Send` handlers.
+/// Auth transactions that borrow captured state run in spawned tasks and `Send` handlers.
 #[tokio::test]
 async fn auth_transactions_are_send() {
     let db = database().await;
     let spawned = db.clone();
     tokio::spawn(async move {
-        let account = ALICE;
-        let config = RetryConfig::deadlock();
+        let label = String::from("spawned");
+        let finished = Mutex::new(Vec::new());
         let source = AuthConnection::new(&spawned);
-        with_transaction_retry(
-            &source,
-            &config,
-            async |auth| {
-                let token = auth.account_locked(account).advance::<Token>();
-                token
-                    .transaction()
-                    .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'spawned')")
-                    .await
-                    .map_err(DbError::from)?;
-                Ok::<_, ProductError>(())
-            },
-            |_: &ProductError| false,
-        )
+        with_transaction(&source, async |auth| {
+            insert(&auth.transaction(), 7, &label).await
+        })
+        .await?;
+        let effects = Recorded {
+            notes: Vec::new(),
+            finished: &finished,
+        };
+        with_effects(&source, effects, async |auth, effects| {
+            effects.notes.push("invalidate");
+            insert(&auth.transaction(), 8, &label).await
+        })
         .await
     })
     .await
     .expect("join")
     .expect("committed");
-    assert_eq!(notes(&db).await, ["spawned"]);
+    assert_eq!(notes(&db).await, ["spawned", "spawned"]);
+}
+
+async fn insert(txn: &impl InTransaction, id: i64, note: &str) -> Result<(), ProductError> {
+    txn.execute_sql(&format!(
+        "INSERT INTO accounts (id, note) VALUES ({id}, '{note}')"
+    ))
+    .await
+    .map_err(DbError::from)?;
+    Ok(())
 }

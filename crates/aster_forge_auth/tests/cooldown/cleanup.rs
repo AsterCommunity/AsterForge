@@ -163,7 +163,8 @@ pub(super) async fn deleting_an_account_removes_its_cooldowns(backend: Backend) 
         CooldownSubject::Address(&address),
         CooldownSubject::Subject(&flow),
     ];
-    start(&db, &store, &RESET, &others, period(60)).await;
+    let started = start(&db, &store, &RESET, &others, period(60)).await;
+    assert_eq!(started, CooldownDecision::Started);
     assert_eq!(row_count(&db).await, 6);
 
     let delete = async |fail: bool| {

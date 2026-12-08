@@ -31,12 +31,7 @@ use crate::{DbError, DriverError, DriverStage, Result};
 use aster_forge_logging::{Instrument, Span};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use sea_orm::DbErr;
-use std::{
-    future::Future,
-    ops::{AsyncFnMut, AsyncFnOnce},
-    panic::Location,
-    time::Duration,
-};
+use std::{future::Future, ops::AsyncFnOnce, panic::Location, pin::Pin, time::Duration};
 
 mod effects;
 mod in_transaction;
@@ -470,7 +465,9 @@ fn commit_outcome_known_rolled_back(kind: Option<crate::DatabaseErrorKind>) -> b
 /// `DbError::CommitOutcomeUnknown`, because the server may have committed the transaction even
 /// though the client did not receive a success response.
 ///
-/// `db` decides what the callback receives for each attempt ([`TransactionSource`]).
+/// The callback returns a boxed `Send` future, so the whole boundary is `Send` whatever the
+/// callback captures. It therefore runs on a connection and receives `&C::Transaction`, not
+/// another [`TransactionSource`]'s handle.
 ///
 /// Use [`crate::retry::RetryConfig::deadlock`] as the config profile: deadlock and
 /// serialization conflicts resolve inside short lock-wait windows, so the fast profile fits.
@@ -479,15 +476,18 @@ fn commit_outcome_known_rolled_back(kind: Option<crate::DatabaseErrorKind>) -> b
 ///
 /// Returns an error when transaction setup, execution, or finalization fails.
 #[track_caller]
-pub fn with_transaction_retry<S, F, T, E, P>(
-    db: &S,
+pub fn with_transaction_retry<C, F, T, E, P>(
+    db: &C,
     config: &crate::retry::RetryConfig,
     mut operation: F,
     should_retry: P,
 ) -> impl Future<Output = std::result::Result<T, E>>
 where
-    S: TransactionSource,
-    F: for<'txn> AsyncFnMut(S::Handle<'txn>) -> std::result::Result<T, E>,
+    C: sea_orm::TransactionTrait<Transaction: 'static>,
+    F: for<'txn> FnMut(
+        &'txn C::Transaction,
+    )
+        -> Pin<Box<dyn Future<Output = std::result::Result<T, E>> + Send + 'txn>>,
     E: From<DbError> + std::fmt::Display,
     P: Fn(&E) -> bool,
 {
@@ -496,7 +496,7 @@ where
         let mut attempt = 1;
         loop {
             let (result, outcome) =
-                run_transaction(db, attempt, async |txn: S::Handle<'_>| operation(txn).await).await;
+                run_transaction(db, attempt, async |txn| operation(txn).await).await;
             match result {
                 Ok(value) => return Ok(value),
                 Err(error) => {

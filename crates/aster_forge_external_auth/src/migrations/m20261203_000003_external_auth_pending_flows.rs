@@ -1,4 +1,4 @@
-//! Frozen: creates `aster_forge_external_auth_pending_flows` and its index. A later change is a
+//! Frozen: creates `aster_forge_external_auth_pending_flows` and its indexes. A later change is a
 //! new entry.
 
 use aster_forge_db_migration::ddl::{binary_key, timestamp};
@@ -15,10 +15,10 @@ pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
     NAME,
     ForgeTableName::new(names::TABLE),
     create,
-    &[ForgeIndex::new(
-        names::EXPIRES_AT_INDEX,
-        &[names::EXPIRES_AT],
-    )],
+    &[
+        ForgeIndex::new(names::EXPIRES_AT_INDEX, &[names::EXPIRES_AT]),
+        ForgeIndex::new(names::OFFER_ACCOUNT_ID_INDEX, &[names::OFFER_ACCOUNT_ID]),
+    ],
 );
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {

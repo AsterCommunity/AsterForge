@@ -562,6 +562,22 @@ impl ExternalAuthFlowStore {
         Ok(Some(flow))
     }
 
+    /// Deletes every pending flow offered to the account the transaction holds, consumed or not,
+    /// for its deletion, in its transaction: the browser starts its sign-in again. Returns how
+    /// many it deleted. A login flow names no account, so there is none to delete.
+    ///
+    /// # Errors
+    ///
+    /// [`super::ExternalAuthStoreError::Database`]; return it from the callback.
+    pub(crate) async fn delete_account_in(&self, txn: &AuthTxn<'_, Flow>) -> Result<u64> {
+        let removed = pending_flow::Entity::delete_many()
+            .filter(pending_flow::Column::OfferAccountId.eq(txn.account().get()))
+            .exec(&txn.transaction())
+            .await
+            .map_err(database)?;
+        Ok(removed.rows_affected)
+    }
+
     /// Deletes up to `limit` login and pending flows that expired by now, login flows first, in
     /// batches of at most 256 rows, and returns how many it deleted. Each delete commits on its
     /// own, and a batch deletes its login flows before it reads the pending flows that fill the
