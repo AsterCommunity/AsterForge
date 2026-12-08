@@ -307,6 +307,15 @@ pub(super) async fn a_pending_twin_is_refused_not_a_unique_failure(backend: Back
 pub(super) async fn keys_and_missing_schema_are_refused(backend: Backend) {
     let database = new_drive_database(backend).await;
     let db = &database.db;
+    // The database also carries Forge's migration history, as a product's does when its
+    // migration calls the helper.
+    aster_forge_db_migration::run_product_migrations::<super::database_support::NoProduct>(
+        db,
+        aster_forge_db_migration::ForgeMigrations::new(),
+        &super::database_support::lock(),
+    )
+    .await
+    .expect("Forge's history");
     add_user(db, 1, "Alice", "alice@example.com", None).await;
     let one = |table: CanonicalTable| CanonicalColumns::new().table(table);
     let cases = [

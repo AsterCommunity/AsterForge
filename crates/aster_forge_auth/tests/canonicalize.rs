@@ -20,9 +20,14 @@
 //!   reaches the operator detail; a writer waits until the rewrite commits (`PostgreSQL`,
 //!   `MySQL`).
 
-#[expect(
-    dead_code,
-    reason = "the shared support module serves the other store targets too"
+// Every item of the shared support module is used here except `independent_connections`,
+// which only the container tests need.
+#[cfg_attr(
+    not(feature = "database-container-tests"),
+    expect(
+        dead_code,
+        reason = "independent_connections serves the container tests only"
+    )
 )]
 mod database_support;
 
