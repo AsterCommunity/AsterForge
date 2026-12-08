@@ -24,6 +24,7 @@ pub mod axum;
 pub mod backend;
 pub mod capability;
 pub mod conditional;
+pub mod credential;
 pub mod deltav;
 pub mod event;
 pub mod extension;
@@ -47,10 +48,10 @@ pub use backend::{
     DavBackendError, DavBackendErrorKind, DavContentStream, DavDirectoryEntry,
     DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageRequest, DavDownloadOpenError,
     DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLock, DavLockAcquireRequest,
-    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockSystem, DavMetaData,
-    DavMutationCredentials, DavOpenedDownload, DavProp, DavRandomWriteHandle, DavRandomWriteSystem,
-    DavRepresentation, DavResourceKind, DavWriteHandle, DavWriteOptions, DavWriteSystem, FsError,
-    FsFuture, FsResult, LsFuture,
+    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
+    DavLockSystem, DavMetaData, DavOpenedDownload, DavProp, DavRandomWriteHandle,
+    DavRandomWriteSystem, DavRepresentation, DavResourceKind, DavWriteHandle, DavWriteOptions,
+    DavWriteSystem, FsError, FsFuture, FsResult, LsFuture,
 };
 pub use capability::{
     DavAccessControlExtension, DavAccessControlSupport, DavActivityExtension, DavActivitySupport,
@@ -83,6 +84,9 @@ pub use conditional::{
     DavConditionalPlanError, DavConditionalResource, DavRangeEvaluation, plan_conditionals,
     plan_conditionals_with_backends, plan_http_conditionals,
 };
+pub use credential::{
+    DavMutationCredentials, DavPrincipal, DavPrincipalId, resolve_mutation_credentials,
+};
 pub use deltav::{
     DavExpandPropertyError, DavExpandPropertyProvider, DavExpandPropertyRequest,
     DavExpandPropertySelection, DavExpandPropertyValue, DavReportErrorResponsePolicy,
@@ -109,9 +113,9 @@ pub use extension::{
 pub use lock::{
     DavLockEnforcementError, DavLockPlan, DavLockPlanError, enforce_parent_unlocked,
     enforce_unlocked, lock_acquire_success_response, lock_conflict_response,
-    lock_discovery_element, lock_limit_response, lock_refresh_success_response,
-    lock_xml_error_response, plan_lock_request, unlock_success_response,
-    unlock_token_mismatch_response, unsubmitted_lock_conflicts,
+    lock_discovery_element, lock_forbidden_response, lock_limit_response,
+    lock_refresh_success_response, lock_xml_error_response, plan_lock_request, refresh_lock,
+    unlock, unlock_success_response, unlock_token_mismatch_response,
 };
 pub use multistatus::{
     DavMultiStatusError, DavMultiStatusErrorKind, DavMultiStatusLimits, DavMultiStatusProgress,
@@ -145,7 +149,7 @@ pub use protocol::{
     IfResourceGroup, IfStateCondition, IfStateList, destination_relative_path, enforce_if_header,
     enforce_if_header_with_backends, parse_copy_depth, parse_delete_depth, parse_if_header,
     parse_lock_depth, parse_lock_timeout, parse_lock_token_header, parse_move_depth,
-    parse_overwrite, parse_propfind_depth, submitted_lock_tokens, submitted_lock_tokens_for_path,
+    parse_overwrite, parse_propfind_depth,
 };
 pub use put::{
     DavPartialPutPlan, DavPutPlan, DavPutPlanError, DavPutResourceState, DavPutResponseError,

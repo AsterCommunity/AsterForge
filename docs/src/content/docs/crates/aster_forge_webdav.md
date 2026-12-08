@@ -350,6 +350,40 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
 
 这一版直接移除了混合 `DavFile` 与 `OpenOptions`。下游迁移时把原 `open` 拆为 download、sequential write 和可选 random write impl；不保留只返回 unsupported/forbidden 的旧 read/seek facade。
 
+## 锁凭据与锁创建者
+
+修改资源或锁的每个方法都先调用一次 `resolve_mutation_credentials`，再把得到的 `DavMutationCredentials` 用于所有锁检查。
+一个请求只有同时满足三个条件，才能修改被锁保护的资源：
+
+1. 整个 `If` header 求值为真，否则 412（RFC 4918 §10.4.3）。
+2. 请求提交了这把锁的 token。token 出现在 `If` 里就算提交，与 resource tag 和 `Not` 无关（§7.5.2、§10.4.1）。
+3. 已认证的 principal 就是锁的创建者（§6.4）。
+
+产品只提供事实：请求的 `DavPrincipal`，以及每把锁的 `DavLock::creator`。判断由 Forge 完成，没有跳过检查的开关。
+backend 在写事务内用 `credentials.satisfies(token, creator)` 复核。
+
+```rust
+let credentials = aster_forge_webdav::resolve_mutation_credentials(
+    &request_head,
+    principal, // DavPrincipal::Authenticated(id) or DavPrincipal::Anonymous
+    &filesystem,
+    &locks,
+    prefix,
+)
+.await?;
+aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, false, &credentials).await?;
+```
+
+- `DavPrincipalId` 是不透明的稳定标识，只用于比较，不会发给客户端。
+- 匿名请求不能创建或刷新锁，也不满足任何锁。`plan_lock_request` 返回 `AnonymousPrincipal`，用
+  `lock_forbidden_response` 回 403。能认证客户端的服务器应改回 401，并带上自己的 `WWW-Authenticate`。
+- `creator` 为 `None` 表示这把锁不是由 WebDAV principal 创建的，或者没有记录创建者。它照常出现在 `lockdiscovery`
+  中，但任何 WebDAV 请求都不能使用、刷新或解除它，只能等它超时或由产品解除。
+- 同一锁根上有多把共享锁时，持有其中一把并提交它的 token 即可（§6.2）。
+- `unlock` 只允许创建者，或者 `DavLockSystem::may_remove_lock` 认可的特权用户，否则 403（§9.11.1）。该特权默认没有人拥有，
+  只对 UNLOCK 有效，也不适用于 `creator` 为 `None` 的锁。
+- `refresh_lock` 只允许创建者。
+
 ## 协议所有权
 
 Forge 负责：

@@ -3,11 +3,12 @@
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    DavLock, DavLockPlan, DavLockPlanError, DavMethod, DavPath, DavProtocolErrorKind,
-    DavRequestHead, DavRequestOrigin, DavResponseBody, Depth, IfHeader,
+    DavLock, DavLockPlan, DavLockPlanError, DavMethod, DavPath, DavPrincipal, DavPrincipalId,
+    DavProtocolErrorKind, DavRequestHead, DavRequestOrigin, DavResponseBody, Depth, IfHeader,
     lock_acquire_success_response, lock_conflict_response, lock_discovery_element,
-    lock_limit_response, lock_refresh_success_response, lock_xml_error_response, parse_if_header,
-    plan_lock_request, unlock_success_response, unlock_token_mismatch_response,
+    lock_forbidden_response, lock_limit_response, lock_refresh_success_response,
+    lock_xml_error_response, parse_if_header, plan_lock_request, unlock_success_response,
+    unlock_token_mismatch_response,
 };
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderValue};
@@ -16,6 +17,30 @@ fn headers(name: &'static str, value: &'static str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(name, HeaderValue::from_static(value));
     headers
+}
+
+fn principal() -> DavPrincipal {
+    DavPrincipal::Authenticated(DavPrincipalId::new("alice").expect("principal id"))
+}
+
+/// RFC 4918 §6.4 and §8.1: refused before the body is looked at, for a new lock and a refresh.
+#[test]
+fn rfc4918_6_4_anonymous_lock_requests_are_refused() {
+    for body in [b"".as_slice(), b"not XML"] {
+        assert!(matches!(
+            plan_lock_request(
+                &HeaderMap::new(),
+                body,
+                &request_head(Depth::Infinity, None),
+                &DavPrincipal::Anonymous,
+                Duration::from_mins(10),
+            ),
+            Err(DavLockPlanError::AnonymousPrincipal)
+        ));
+    }
+    let response = lock_forbidden_response();
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
+    assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
 }
 
 fn request_head(depth: Depth, if_header: Option<IfHeader>) -> DavRequestHead {
@@ -40,7 +65,7 @@ fn lock_plan_selects_acquire_with_parsed_body_depth_and_timeout() {
         &headers("Timeout", "Second-60"),
         body,
         &request_head(Depth::Infinity, None),
-        "/webdav",
+        &principal(),
         Duration::from_mins(10),
     )
     .expect("acquire plan");
@@ -51,33 +76,61 @@ fn lock_plan_selects_acquire_with_parsed_body_depth_and_timeout() {
             shared: true,
             deep: true,
             owner: Some(_),
-        } if timeout == Duration::from_mins(1)
+            creator,
+        } if timeout == Duration::from_mins(1) && creator.as_str() == "alice"
     ));
 }
 
+/// RFC 4918 §9.10.2: a refresh names its lock with a single token in `If`. Tags do not matter, and
+/// the always-true condition of §10.4.8 is no lock token.
 #[test]
-fn empty_lock_body_requires_exactly_one_scoped_refresh_token() {
-    let if_header = parse_if_header(&headers(
-        "If",
+fn rfc4918_9_10_2_refresh_requires_a_single_lock_token() {
+    let plan = |value| {
+        let if_header = parse_if_header(&headers("If", value))
+            .expect("If grammar")
+            .expect("If header");
+        plan_lock_request(
+            &HeaderMap::new(),
+            &[],
+            &request_head(Depth::Zero, Some(if_header)),
+            &principal(),
+            Duration::from_mins(10),
+        )
+    };
+    for value in [
+        "(<urn:uuid:a>)",
+        "</webdav/> (<urn:uuid:a>)",
+        "(<urn:uuid:a>) ([\"etag\"] <urn:uuid:a>)",
+        "(<urn:uuid:a>) (Not <DAV:no-lock>)",
+    ] {
+        assert!(
+            matches!(
+                plan(value),
+                Ok(DavLockPlan::Refresh { token, .. }) if token == "urn:uuid:a"
+            ),
+            "{value}"
+        );
+    }
+    for value in [
         "</webdav/a.txt> (<urn:uuid:a>) </webdav/b.txt> (<urn:uuid:b>)",
-    ))
-    .expect("If grammar")
-    .expect("If header");
-    let plan = plan_lock_request(
-        &HeaderMap::new(),
-        &[],
-        &request_head(Depth::Zero, Some(if_header)),
-        "/webdav",
-        Duration::from_mins(10),
-    )
-    .expect("one path-scoped token should refresh");
-    assert!(matches!(plan, DavLockPlan::Refresh { token, .. } if token == "urn:uuid:a"));
+        "([\"etag\"])",
+        "(Not <DAV:no-lock>)",
+    ] {
+        assert!(
+            matches!(
+                plan(value),
+                Err(DavLockPlanError::Protocol(error))
+                    if error.kind() == DavProtocolErrorKind::BadRequest
+            ),
+            "{value}"
+        );
+    }
 
     let error = plan_lock_request(
         &HeaderMap::new(),
         &[],
         &request_head(Depth::Zero, None),
-        "/webdav",
+        &principal(),
         Duration::from_mins(10),
     )
     .expect_err("missing refresh token should fail");
@@ -92,7 +145,7 @@ fn lock_success_responses_own_status_xml_and_lock_token_header_contract() {
     let lock = DavLock {
         token: "urn:uuid:lock".to_string(),
         path: Box::new(DavPath::new("/a.txt").expect("path")),
-        principal: None,
+        creator: None,
         owner: None,
         timeout_at: None,
         timeout: Some(Duration::from_mins(1)),
@@ -215,7 +268,7 @@ fn rfc4918_7_4_lock_coverage_follows_depth_on_segment_boundaries() {
         let lock = DavLock {
             token: "urn:uuid:covers".to_owned(),
             path: Box::new(DavPath::new(root).expect("lock root")),
-            principal: None,
+            creator: None,
             owner: None,
             timeout_at: None,
             timeout: None,

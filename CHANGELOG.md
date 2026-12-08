@@ -1465,6 +1465,17 @@ cutover: stop old instances before the new one migrates. (#139)
   - **Collection COPY and MOVE can be one commit (#448).** `DavMutationPort::transfer_tree` is
     called before any per-node step. `Declined` (nothing written) continues node by node with the
     same 207 as before; an error is final. `DavMutationRequest` has a new field, `overwrite`.
+  - **Locks check the lock creator (RFC 4918 §6.4).** A lock used to be satisfied by its token
+    alone. Now the authenticated principal must also have created it. `DavLock::creator` replaces
+    `principal`; a lock without one was not created by a `WebDAV` principal, and no `WebDAV`
+    request can use, refresh or remove it. `unlock` and `refresh_lock` are new. UNLOCK by anyone
+    but the creator is 403, unless `DavLockSystem::may_remove_lock` allows it. Anonymous requests
+    get no locks.
+  - **A lock token counts as submitted wherever it appears in `If` (RFC 4918 §7.5.2, §10.4.1).** A
+    token tagged with a member of the locked collection used to be refused. The header must still
+    evaluate to true. `resolve_mutation_credentials` checks that and returns the
+    `DavMutationCredentials` every lock check now takes. A refresh with two different tokens in
+    `If` is 400 (§9.10.2).
   - `DavFileSystem` loses `remove_dir`, `remove_file`, `rename`, `copy`, `have_props` and
     `get_props`, which the protocol layer never called.
 
@@ -1477,6 +1488,12 @@ cutover: stop old instances before the new one migrates. (#139)
   | `discover_many(&paths)` per page | `discover_members(&collection)` once per request, then `lock.covers(&child)` |
   | `impl DavMutationPort` | Add `transfer_tree`. Returning `Ok(DavTreeTransferOutcome::Declined)` keeps today's behavior |
   | `DavMutationRequest { .. }` | Set `overwrite` from the request head |
+  | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, deep, &credentials)`; the same for `enforce_parent_unlocked` |
+  | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.satisfies(&lock.token, creator)` in the writing transaction |
+  | `DavMutationCredentials::{default, merge}`, `DavWriteOptions::default` | One value for the whole request; `without_tokens(principal)` when there is no request |
+  | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
+  | `impl DavLockSystem` | Fill `creator`; store `DavLockAcquireRequest::creator`; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
+  | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
   | `DavFileSystem::{remove_dir, remove_file, rename, copy}` | Remove the implementations; use `DavMutationPort` |
 
 - **One way to validate a configuration: `ValidateConfig` derives `validate()` (breaking,

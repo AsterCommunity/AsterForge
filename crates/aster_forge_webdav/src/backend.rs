@@ -11,7 +11,7 @@ use bytes::Bytes;
 use futures::Stream;
 use http::StatusCode;
 
-use crate::{DavPath, DavXmlElement};
+use crate::{DavMutationCredentials, DavPath, DavPrincipalId, DavXmlElement};
 
 /// Stream used for product-independent `WebDAV` content transfer.
 pub type DavContentStream =
@@ -190,24 +190,7 @@ pub trait DavIfStateResolver: Send + Sync {
 }
 
 /// Sequential write contract selected by the protocol planner.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DavMutationCredentials {
-    /// Positively submitted lock tokens whose URI scope applies to this mutation.
-    pub submitted_lock_tokens: Vec<String>,
-}
-
-impl DavMutationCredentials {
-    /// Merges another validated credential set while preserving a canonical unique token list.
-    pub fn merge(&mut self, other: Self) {
-        self.submitted_lock_tokens
-            .extend(other.submitted_lock_tokens);
-        self.submitted_lock_tokens.sort();
-        self.submitted_lock_tokens.dedup();
-    }
-}
-
-/// Sequential write contract selected by the protocol planner.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavWriteOptions {
     /// Truncates the existing representation before writing.
     pub truncate: bool,
@@ -219,7 +202,7 @@ pub struct DavWriteOptions {
     pub expected_length: Option<u64>,
     /// Integrity checksum the adapter should verify across the committed write, when provided.
     pub checksum: Option<String>,
-    /// Validated mutation credentials such as submitted lock tokens.
+    /// Credentials the backend checks again in the transaction that commits.
     pub credentials: DavMutationCredentials,
 }
 
@@ -448,8 +431,12 @@ pub struct DavLock {
     pub token: String,
     /// Root path the lock directly covers.
     pub path: Box<DavPath>,
-    /// Authenticated principal that created the lock, when known.
-    pub principal: Option<String>,
+    /// Principal that created the lock through `WebDAV` (RFC 4918 §6.4).
+    ///
+    /// `None` for a lock that no `WebDAV` principal created, such as one of another protocol or of
+    /// the product itself, and for a lock whose creator was not recorded. Such a lock is listed
+    /// like any other, but no `WebDAV` request can use, refresh or remove it.
+    pub creator: Option<DavPrincipalId>,
     /// Client-supplied `owner` XML preserved verbatim.
     pub owner: Option<Box<DavXmlElement>>,
     /// Absolute expiry time, when the adapter tracks one.
@@ -502,6 +489,8 @@ pub enum DavLockError {
     ParentMissing,
     /// Submitted token does not match the lock being modified.
     TokenMismatch,
+    /// The requesting principal may not refresh or remove the lock: 403 (RFC 4918 §9.11.1).
+    Forbidden,
     /// Lock count or depth limit for the target scope is exceeded.
     LimitExceeded,
     /// Referenced lock or resource does not exist.
@@ -524,8 +513,8 @@ pub struct DavLockAcquireResult {
 pub struct DavLockAcquireRequest<'a> {
     /// Resource path the lock root covers.
     pub path: &'a DavPath,
-    /// Authenticated principal creating the lock, when known.
-    pub principal: Option<&'a str>,
+    /// Principal creating the lock, to be stored with it (RFC 4918 §6.4).
+    pub creator: &'a DavPrincipalId,
     /// Client-supplied `owner` XML to persist with the lock.
     pub owner: Option<&'a DavXmlElement>,
     /// Requested lifetime; the adapter may clamp it.
@@ -534,8 +523,50 @@ pub struct DavLockAcquireRequest<'a> {
     pub shared: bool,
     /// Whether the lock covers the subtree below `path`.
     pub deep: bool,
-    /// Validated mutation credentials such as submitted lock tokens.
+    /// Credentials the backend checks again in the transaction that commits.
     pub credentials: DavMutationCredentials,
+}
+
+/// Permission to remove one lock, issued by [`crate::unlock`].
+#[derive(Debug, Clone, Copy)]
+pub struct DavLockRemoval<'a> {
+    pub(crate) path: &'a DavPath,
+    pub(crate) token: &'a str,
+}
+
+impl<'a> DavLockRemoval<'a> {
+    /// Returns the request path, which the lock covers.
+    #[must_use]
+    pub const fn path(&self) -> &'a DavPath {
+        self.path
+    }
+
+    /// Returns the token of the lock to remove.
+    #[must_use]
+    pub const fn token(&self) -> &'a str {
+        self.token
+    }
+}
+
+/// Permission to refresh one lock, issued by [`crate::refresh_lock`].
+#[derive(Debug, Clone, Copy)]
+pub struct DavLockRenewal<'a> {
+    pub(crate) path: &'a DavPath,
+    pub(crate) token: &'a str,
+}
+
+impl<'a> DavLockRenewal<'a> {
+    /// Returns the request path, which the lock covers.
+    #[must_use]
+    pub const fn path(&self) -> &'a DavPath {
+        self.path
+    }
+
+    /// Returns the token of the lock to refresh.
+    #[must_use]
+    pub const fn token(&self) -> &'a str {
+        self.token
+    }
 }
 
 /// Canonical lock persistence and conflict backend port.
@@ -559,24 +590,27 @@ pub trait DavLockSystem: Send + Sync {
         request: DavLockAcquireRequest<'a>,
     ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>>;
 
-    /// Removes the lock identified by `token` covering `path`.
-    fn unlock(&self, path: &DavPath, token: &str) -> LsFuture<'_, Result<(), DavLockError>>;
-    /// Refreshes the lock lifetime, optionally negotiating a new timeout.
-    fn refresh(
-        &self,
-        path: &DavPath,
-        token: &str,
+    /// Removes one lock. Called through [`crate::unlock`], which decides whether it may go.
+    fn unlock<'a>(&'a self, removal: DavLockRemoval<'a>) -> LsFuture<'a, Result<(), DavLockError>>;
+    /// Refreshes one lock, optionally negotiating a new timeout. Called through
+    /// [`crate::refresh_lock`], which decides whether the request may refresh it.
+    fn refresh<'a>(
+        &'a self,
+        renewal: DavLockRenewal<'a>,
         timeout: Option<Duration>,
-    ) -> LsFuture<'_, Result<DavLock, DavLockError>>;
-    /// Validates lock coverage for one mutation against the submitted tokens.
-    fn check(
-        &self,
-        path: &DavPath,
-        principal: Option<&str>,
-        ignore_principal: bool,
-        deep: bool,
-        submitted_tokens: &[String],
-    ) -> LsFuture<'_, Result<(), DavLockError>>;
+    ) -> LsFuture<'a, Result<DavLock, DavLockError>>;
+    /// Reports whether `principal`, which did not create `lock`, may remove it with UNLOCK.
+    ///
+    /// RFC 4918 §6.4 allows this for privileged users such as the resource owner or an
+    /// administrator. The privilege covers UNLOCK only, never a change of the locked resource or a
+    /// refresh, and Forge never asks about a lock without a creator. Nobody has it by default.
+    fn may_remove_lock<'a>(
+        &'a self,
+        _principal: &'a DavPrincipalId,
+        _lock: &'a DavLock,
+    ) -> LsFuture<'a, Result<bool, DavBackendError>> {
+        Box::pin(async { Ok(false) })
+    }
     /// Returns all locks directly or deeply covering `path`.
     fn discover(&self, path: &DavPath) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>>;
     /// Returns every visible lock that covers `collection` or any of its direct members, each

@@ -11,8 +11,8 @@ use crate::{
     DavBodyError, DavBodyPolicy, DavCapabilityContext, DavCapabilityProvider,
     DavCapabilitySnapshot, DavCapabilityTarget, DavConditionalPlan, DavConditionalResource,
     DavFileSystem, DavIfEvaluationError, DavLockEnforcementError, DavLockSystem, DavMethod,
-    DavMutationCredentials, DavParentCollectionError, DavPath, DavRequestHead, DavRequestOrigin,
-    DavRequestTarget, DavResponse, DavResponseBody, IfHeader,
+    DavParentCollectionError, DavPath, DavRequestHead, DavRequestOrigin, DavRequestTarget,
+    DavResponse, DavResponseBody, IfHeader,
 };
 
 /// Request body prepared according to the selected `WebDAV` method contract.
@@ -181,56 +181,6 @@ pub async fn enforce_if_header_with_backends(
         lock_system,
         request_path,
         prefix,
-        request_scheme,
-        request_host,
-    )
-    .await
-}
-
-/// Enforces resource lock submission and returns a compact typed failure.
-///
-/// # Errors
-///
-/// Returns [`DavLockEnforcementError`] when a conflicting lock exists or lock lookup fails.
-pub async fn enforce_unlocked(
-    lock_system: &dyn DavLockSystem,
-    path: &DavPath,
-    deep: bool,
-    prefix: &str,
-    if_header: Option<&IfHeader>,
-    request_scheme: &str,
-    request_host: &str,
-) -> Result<DavMutationCredentials, DavLockEnforcementError> {
-    crate::enforce_unlocked(
-        lock_system,
-        path,
-        deep,
-        prefix,
-        if_header,
-        request_scheme,
-        request_host,
-    )
-    .await
-}
-
-/// Enforces lock submission for the canonical parent and returns a compact typed failure.
-///
-/// # Errors
-///
-/// Returns [`DavLockEnforcementError`] when the parent is locked or lock lookup fails.
-pub async fn enforce_parent_unlocked(
-    lock_system: &dyn DavLockSystem,
-    path: &DavPath,
-    prefix: &str,
-    if_header: Option<&IfHeader>,
-    request_scheme: &str,
-    request_host: &str,
-) -> Result<DavMutationCredentials, DavLockEnforcementError> {
-    crate::enforce_parent_unlocked(
-        lock_system,
-        path,
-        prefix,
-        if_header,
         request_scheme,
         request_host,
     )

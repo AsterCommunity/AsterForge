@@ -1,17 +1,15 @@
-//! Contract tests for lock guards and `If` header state evaluation against lock tokens.
+//! Contract tests for `If` header state evaluation and the parent-collection guard.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavConditionalEvaluationError, DavConditionalOutcome,
     DavConditionalResource, DavFileSystem, DavIfEvaluationError, DavLock, DavLockAcquireRequest,
-    DavLockAcquireResult, DavLockEnforcementError, DavLockError, DavLockPreflightError,
+    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
     DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials, DavParentCollectionError,
     DavPath, FsError, FsFuture, LsFuture, enforce_if_header_with_backends,
-    enforce_parent_collection, enforce_parent_unlocked, enforce_unlocked, parse_if_header,
-    plan_conditionals_with_backends, unsubmitted_lock_conflicts,
+    enforce_parent_collection, parse_if_header, plan_conditionals_with_backends,
 };
 use http::header::{HeaderMap, HeaderValue};
 
@@ -78,10 +76,7 @@ impl DavFileSystem for TestFileSystem {
 #[derive(Default)]
 struct TestLockSystem {
     discovered: Vec<DavLock>,
-    conflicts: Vec<DavLock>,
     discovery_failure: Option<DavBackendErrorKind>,
-    conflict_failure: Option<DavBackendErrorKind>,
-    conflict_calls: Mutex<Vec<(String, bool)>>,
 }
 
 impl DavLockSystem for TestLockSystem {
@@ -96,28 +91,19 @@ impl DavLockSystem for TestLockSystem {
         Box::pin(async { Err(DavLockError::Backend) })
     }
 
-    fn unlock(&self, _path: &DavPath, _token: &str) -> LsFuture<'_, Result<(), DavLockError>> {
+    fn unlock<'a>(
+        &'a self,
+        _removal: DavLockRemoval<'a>,
+    ) -> LsFuture<'a, Result<(), DavLockError>> {
         Box::pin(async { Err(DavLockError::TokenMismatch) })
     }
 
-    fn refresh(
-        &self,
-        _path: &DavPath,
-        _token: &str,
+    fn refresh<'a>(
+        &'a self,
+        _renewal: DavLockRenewal<'a>,
         _timeout: Option<Duration>,
-    ) -> LsFuture<'_, Result<DavLock, DavLockError>> {
+    ) -> LsFuture<'a, Result<DavLock, DavLockError>> {
         Box::pin(async { Err(DavLockError::TokenMismatch) })
-    }
-
-    fn check(
-        &self,
-        _path: &DavPath,
-        _principal: Option<&str>,
-        _ignore_principal: bool,
-        _deep: bool,
-        _submitted_tokens: &[String],
-    ) -> LsFuture<'_, Result<(), DavLockError>> {
-        Box::pin(async { Ok(()) })
     }
 
     fn discover(&self, path: &DavPath) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
@@ -142,18 +128,10 @@ impl DavLockSystem for TestLockSystem {
 
     fn conflicting_locks(
         &self,
-        path: &DavPath,
-        deep: bool,
+        _path: &DavPath,
+        _deep: bool,
     ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
-        self.conflict_calls
-            .lock()
-            .expect("conflict call log should not be poisoned")
-            .push((path.as_str().to_owned(), deep));
-        let failure = self.conflict_failure;
-        let conflicts = self.conflicts.clone();
-        Box::pin(async move {
-            failure.map_or_else(|| Ok(conflicts), |kind| Err(DavBackendError::new(kind)))
-        })
+        Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
     }
 
     fn delete(&self, _path: &DavPath) -> LsFuture<'_, Result<(), DavLockError>> {
@@ -165,7 +143,7 @@ fn lock(path: &str, token: &str) -> DavLock {
     DavLock {
         token: token.to_owned(),
         path: Box::new(DavPath::new(path).expect("test lock path should be valid")),
-        principal: None,
+        creator: None,
         owner: None,
         timeout_at: None,
         timeout: Some(Duration::from_mins(1)),
@@ -369,316 +347,6 @@ fn backend_if_resolver_preserves_failures_and_treats_missing_as_empty_state() {
         assert!(matches!(
             error,
             DavIfEvaluationError::Backend(error) if error.kind == DavBackendErrorKind::Internal
-        ));
-    });
-}
-
-#[test]
-fn lock_guard_requires_a_token_scoped_to_the_conflicting_lock_root() {
-    futures::executor::block_on(async {
-        let target = DavPath::new("/locked/child.txt").expect("test path");
-        let lock_system = TestLockSystem {
-            conflicts: vec![lock("/locked/", "urn:uuid:root-lock")],
-            ..TestLockSystem::default()
-        };
-
-        let response = enforce_unlocked(
-            &lock_system,
-            &target,
-            true,
-            "/webdav",
-            Some(&if_header("</webdav/other> (<urn:uuid:root-lock>)")),
-            "https",
-            "dav.example",
-        )
-        .await
-        .expect_err("a token tagged for another resource must not unlock this target");
-        assert!(matches!(
-            response,
-            DavLockEnforcementError::Conflict { path } if path.as_str() == "/locked/"
-        ));
-
-        let credentials = match enforce_unlocked(
-            &lock_system,
-            &target,
-            true,
-            "/webdav",
-            Some(&if_header("</webdav/locked/> (<urn:uuid:root-lock>)")),
-            "https",
-            "dav.example",
-        )
-        .await
-        {
-            Ok(credentials) => credentials,
-            Err(error) => {
-                panic!("a token tagged for the lock root should unlock the target, got {error:?}")
-            }
-        };
-        assert_eq!(
-            credentials.submitted_lock_tokens,
-            ["urn:uuid:root-lock".to_string()]
-        );
-
-        assert_eq!(
-            lock_system
-                .conflict_calls
-                .lock()
-                .expect("conflict call log should not be poisoned")
-                .as_slice(),
-            [
-                ("/locked/child.txt".to_owned(), true),
-                ("/locked/child.txt".to_owned(), true),
-            ]
-        );
-    });
-}
-
-#[test]
-fn lock_guard_does_not_forward_negated_or_unrelated_tokens_as_credentials() {
-    futures::executor::block_on(async {
-        let target = DavPath::new("/locked/child.txt").expect("test path");
-        let lock_system = TestLockSystem {
-            conflicts: vec![lock("/locked/", "urn:uuid:root-lock")],
-            ..TestLockSystem::default()
-        };
-        let header = if_header(
-            "</webdav/locked/> (Not <urn:uuid:negated>) (<urn:uuid:root-lock>) </webdav/other/> (<urn:uuid:other>)",
-        );
-
-        let credentials = match enforce_unlocked(
-            &lock_system,
-            &target,
-            false,
-            "/webdav",
-            Some(&header),
-            "https",
-            "dav.example",
-        )
-        .await
-        {
-            Ok(credentials) => credentials,
-            Err(error) => {
-                panic!("the positively submitted root token should satisfy the lock, got {error:?}")
-            }
-        };
-
-        assert_eq!(
-            credentials.submitted_lock_tokens,
-            ["urn:uuid:root-lock".to_string()]
-        );
-    });
-}
-
-#[test]
-fn parent_lock_guard_checks_the_canonical_parent_and_skips_mount_root() {
-    futures::executor::block_on(async {
-        let target = DavPath::new("/folder/new.txt").expect("test path");
-        let lock_system = TestLockSystem {
-            conflicts: vec![lock("/folder/", "urn:uuid:parent-lock")],
-            ..TestLockSystem::default()
-        };
-
-        let credentials = match enforce_parent_unlocked(
-            &lock_system,
-            &target,
-            "/webdav",
-            Some(&if_header("</webdav/folder/> (<urn:uuid:parent-lock>)")),
-            "https",
-            "dav.example",
-        )
-        .await
-        {
-            Ok(credentials) => credentials,
-            Err(error) => {
-                panic!("the parent-scoped token should allow the mutation, got {error:?}")
-            }
-        };
-        assert_eq!(
-            credentials.submitted_lock_tokens,
-            ["urn:uuid:parent-lock".to_string()]
-        );
-        assert_eq!(
-            lock_system
-                .conflict_calls
-                .lock()
-                .expect("conflict call log should not be poisoned")
-                .as_slice(),
-            [("/folder/".to_owned(), false)]
-        );
-
-        let literal_target =
-            DavPath::new("/folder%252F/new.txt").expect("literal percent parent target");
-        let literal_lock_system = TestLockSystem {
-            conflicts: vec![lock("/folder%252F/", "urn:uuid:literal-parent-lock")],
-            ..TestLockSystem::default()
-        };
-        let credentials = match enforce_parent_unlocked(
-            &literal_lock_system,
-            &literal_target,
-            "/webdav",
-            Some(&if_header(
-                "</webdav/folder%252F/> (<urn:uuid:literal-parent-lock>)",
-            )),
-            "https",
-            "dav.example",
-        )
-        .await
-        {
-            Ok(credentials) => credentials,
-            Err(error) => {
-                panic!("canonical parent must not be percent-decoded again, got {error:?}")
-            }
-        };
-        assert_eq!(
-            credentials.submitted_lock_tokens,
-            ["urn:uuid:literal-parent-lock".to_string()]
-        );
-        assert_eq!(
-            literal_lock_system
-                .conflict_calls
-                .lock()
-                .expect("conflict call log should not be poisoned")
-                .as_slice(),
-            [("/folder%2F/".to_owned(), false)]
-        );
-
-        let root_locks = TestLockSystem::default();
-        let root_result = enforce_parent_unlocked(
-            &root_locks,
-            &DavPath::new("/").expect("mount root"),
-            "/webdav",
-            None,
-            "https",
-            "dav.example",
-        )
-        .await;
-        match root_result {
-            Ok(credentials) => assert_eq!(
-                credentials.submitted_lock_tokens,
-                [] as [std::string::String; 0]
-            ),
-            Err(error) => panic!("the mount root has no parent to check, got {error:?}"),
-        }
-        assert!(
-            root_locks
-                .conflict_calls
-                .lock()
-                .expect("conflict call log should not be poisoned")
-                .is_empty()
-        );
-    });
-}
-
-#[test]
-fn conflict_filter_removes_only_tokens_submitted_for_each_lock_root() {
-    futures::executor::block_on(async {
-        let target = DavPath::new("/tree/").expect("test path");
-        let lock_system = TestLockSystem {
-            conflicts: vec![
-                lock("/tree/a.txt", "urn:uuid:a"),
-                lock("/tree/b.txt", "urn:uuid:b"),
-                lock("/tree/c.txt", "urn:uuid:c"),
-            ],
-            ..TestLockSystem::default()
-        };
-        let header = if_header(
-            "</webdav/tree/a.txt> (<urn:uuid:a>) </webdav/tree/b.txt> (<urn:uuid:wrong>) </webdav/other> (<urn:uuid:c>)",
-        );
-
-        let conflicts = unsubmitted_lock_conflicts(
-            &lock_system,
-            &target,
-            true,
-            "/webdav",
-            Some(&header),
-            "https",
-            "dav.example",
-        )
-        .await
-        .expect("lock lookup should succeed");
-        assert_eq!(
-            conflicts
-                .iter()
-                .map(|lock| lock.path.as_str())
-                .collect::<Vec<_>>(),
-            ["/tree/b.txt", "/tree/c.txt"]
-        );
-    });
-}
-
-#[test]
-fn conflict_filter_requires_each_lock_root_but_accepts_one_shared_lock_token() {
-    futures::executor::block_on(async {
-        let target = DavPath::new("/tree/file.txt").expect("test path");
-        let lock_system = TestLockSystem {
-            conflicts: vec![
-                lock("/tree/", "urn:uuid:parent"),
-                lock("/tree/file.txt", "urn:uuid:shared-a"),
-                lock("/tree/file.txt", "urn:uuid:shared-b"),
-            ],
-            ..TestLockSystem::default()
-        };
-        let header = if_header(
-            "</webdav/tree/> (<urn:uuid:parent>) </webdav/tree/file.txt> (<urn:uuid:shared-b>)",
-        );
-
-        let conflicts = unsubmitted_lock_conflicts(
-            &lock_system,
-            &target,
-            false,
-            "/webdav",
-            Some(&header),
-            "https",
-            "dav.example",
-        )
-        .await
-        .expect("lock lookup should succeed");
-        assert!(conflicts.is_empty());
-
-        let child_only = if_header("</webdav/tree/file.txt> (<urn:uuid:shared-a>)");
-        let conflicts = unsubmitted_lock_conflicts(
-            &lock_system,
-            &target,
-            false,
-            "/webdav",
-            Some(&child_only),
-            "https",
-            "dav.example",
-        )
-        .await
-        .expect("lock lookup should succeed");
-        assert_eq!(
-            conflicts
-                .iter()
-                .map(|lock| lock.path.as_str())
-                .collect::<Vec<_>>(),
-            ["/tree/"]
-        );
-    });
-}
-
-#[test]
-fn lock_guard_fails_closed_when_conflict_lookup_fails() {
-    futures::executor::block_on(async {
-        let lock_system = TestLockSystem {
-            conflict_failure: Some(DavBackendErrorKind::Internal),
-            ..TestLockSystem::default()
-        };
-        let response = enforce_unlocked(
-            &lock_system,
-            &DavPath::new("/tree/file.txt").expect("test path"),
-            false,
-            "/webdav",
-            None,
-            "https",
-            "dav.example",
-        )
-        .await
-        .expect_err("backend lock lookup failure must reject the mutation");
-        assert!(matches!(
-            response,
-            DavLockEnforcementError::Backend(error)
-                if error.kind == DavBackendErrorKind::Internal
         ));
     });
 }

@@ -5,7 +5,6 @@ use std::time::Duration;
 use http::header::HeaderMap;
 use http::uri::Authority;
 use http::{StatusCode, Uri};
-use percent_encoding::percent_decode_str;
 
 use crate::{
     DavBackendError, DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLockSystem, DavPath,
@@ -451,77 +450,6 @@ fn tagged_dav_path(
         .map_err(|_| DavProtocolError::bad_request("Invalid If header"))
 }
 
-/// Extracts submitted lock tokens that apply to one request path.
-#[must_use]
-pub fn submitted_lock_tokens_for_path(
-    headers: &HeaderMap,
-    request_path: &str,
-    request_scheme: &str,
-    request_host: &str,
-) -> Vec<String> {
-    let Some(if_header) = parse_if_header(headers).ok().flatten() else {
-        return Vec::new();
-    };
-    submitted_lock_tokens(&if_header, request_path, request_scheme, request_host)
-}
-
-/// Extracts submitted lock tokens from an already parsed `If` header.
-#[must_use]
-pub fn submitted_lock_tokens(
-    if_header: &IfHeader,
-    request_path: &str,
-    request_scheme: &str,
-    request_host: &str,
-) -> Vec<String> {
-    submitted_lock_tokens_matching_path(if_header, request_path, request_scheme, request_host, true)
-}
-
-pub(crate) fn submitted_mutation_lock_tokens(
-    if_header: &IfHeader,
-    request_path: &str,
-    request_scheme: &str,
-    request_host: &str,
-) -> Vec<String> {
-    submitted_lock_tokens_matching_path(
-        if_header,
-        request_path,
-        request_scheme,
-        request_host,
-        false,
-    )
-}
-
-fn submitted_lock_tokens_matching_path(
-    if_header: &IfHeader,
-    request_path: &str,
-    request_scheme: &str,
-    request_host: &str,
-    include_negated: bool,
-) -> Vec<String> {
-    let mut tokens = Vec::new();
-    for group in &if_header.groups {
-        match group.tagged_path.as_deref() {
-            None => {}
-            Some(tagged_path)
-                if if_tag_matches_path(tagged_path, request_path, request_scheme, request_host) => {
-            }
-            Some(_) => continue,
-        }
-        for list in &group.lists {
-            for condition in &list.conditions {
-                if let IfStateCondition::Token { value, negated } = condition
-                    && (include_negated || !negated)
-                {
-                    tokens.push(value.clone());
-                }
-            }
-        }
-    }
-    tokens.sort();
-    tokens.dedup();
-    tokens
-}
-
 /// Parses a bounded LOCK timeout using a product-supplied maximum duration.
 ///
 /// # Errors
@@ -794,41 +722,5 @@ impl<'a> IfHeaderParser<'a> {
 
     fn is_eof(&self) -> bool {
         self.position >= self.input.len()
-    }
-}
-
-fn if_tag_matches_path(
-    tagged_path: &str,
-    request_path: &str,
-    request_scheme: &str,
-    request_host: &str,
-) -> bool {
-    if path_equivalent(tagged_path, request_path) {
-        return true;
-    }
-    let Ok(uri) = tagged_path.parse::<Uri>() else {
-        return false;
-    };
-    match (uri.scheme_str(), uri.authority()) {
-        (Some(scheme), Some(authority)) => {
-            origin_authority_matches(scheme, authority, request_scheme, request_host)
-                && path_equivalent(uri.path(), request_path)
-        }
-        (None, None) => path_equivalent(uri.path(), request_path),
-        _ => false,
-    }
-}
-
-fn path_equivalent(left: &str, right: &str) -> bool {
-    if left == right {
-        return true;
-    }
-    let left_decoded = percent_decode_str(left).decode_utf8().ok();
-    let right_decoded = percent_decode_str(right).decode_utf8().ok();
-    match (left_decoded.as_deref(), right_decoded.as_deref()) {
-        (Some(left), Some(right)) => left == right,
-        (Some(left), None) => left == right,
-        (None, Some(right)) => left == right,
-        (None, None) => false,
     }
 }
