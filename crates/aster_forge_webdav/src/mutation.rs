@@ -32,8 +32,7 @@ pub enum DavMutationOperation {
 ///
 /// Each step checks the locks of its own targets in its transaction, with one
 /// [`blocking_lock`](crate::DavMutationCredentials::blocking_lock) call for each, at
-/// [`DavTreeDepth::Zero`](crate::DavTreeDepth::Zero),
-/// because members have their own steps:
+/// [`DavTreeDepth::Zero`], because members have their own steps:
 ///
 /// | Step | Targets |
 /// |---|---|
