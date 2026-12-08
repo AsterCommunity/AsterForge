@@ -247,6 +247,4 @@ class TestWorkspace:
             assert "low -> sha2: hashing, MAC and constant-time primitives" in output
             assert len(re.findall(r"(?<!primitive )exception no longer needed", output)) == len(layers.EXCEPTIONS)
             # The throwaway workspace has no aster_forge_utils, so the documented edges are stale.
-            assert len(re.findall(r"primitive exception no longer needed", output)) == len(
-                layers.PRIMITIVE_EXCEPTIONS
-            )
+            assert len(re.findall(r"primitive exception no longer needed", output)) == len(layers.PRIMITIVE_EXCEPTIONS)
