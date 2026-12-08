@@ -86,32 +86,7 @@ pub(super) async fn find_reads_when_a_cooldown_ends(backend: Backend) {
         (Some(at(T0 + 65)), Some(at(T0 + 160)))
     );
 
-    // A start refused because the address is cooling down leaves a placeholder for the other
-    // subject, which never started: still `None`.
-    let other = super::address("other@example.com");
-    clock.set(T0 + 110);
-    assert_eq!(
-        start(
-            &db,
-            &store,
-            &EMAIL_CHANGE,
-            &[
-                CooldownSubject::Address(&other),
-                CooldownSubject::Address(&address)
-            ],
-            period(60)
-        )
-        .await,
-        cooling(50)
-    );
-    assert_eq!(
-        store
-            .find(&EMAIL_CHANGE, CooldownSubject::Address(&other))
-            .await
-            .expect("find"),
-        None,
-        "a placeholder is not a cooldown"
-    );
+    a_refused_starts_placeholder_reads_none(&db, &store, &clock, &address).await;
 
     // Another purpose and another address are their own rows.
     assert_eq!(ends(&RESET).await, (None, None));
@@ -127,4 +102,38 @@ pub(super) async fn find_reads_when_a_cooldown_ends(backend: Backend) {
     );
     db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// A start refused because `cooling_address` is still cooling down (until `T0 + 160`) leaves a
+/// placeholder for its other subject, which never started: `find` reads `None` for it.
+async fn a_refused_starts_placeholder_reads_none(
+    db: &DatabaseConnection,
+    store: &CooldownStore,
+    clock: &ManualClock,
+    cooling_address: &NormalizedEmail,
+) {
+    let other = super::address("other@example.com");
+    clock.set(T0 + 110);
+    assert_eq!(
+        start(
+            db,
+            store,
+            &EMAIL_CHANGE,
+            &[
+                CooldownSubject::Address(&other),
+                CooldownSubject::Address(cooling_address)
+            ],
+            period(60)
+        )
+        .await,
+        cooling(50)
+    );
+    assert_eq!(
+        store
+            .find(&EMAIL_CHANGE, CooldownSubject::Address(&other))
+            .await
+            .expect("find"),
+        None,
+        "a placeholder is not a cooldown"
+    );
 }
