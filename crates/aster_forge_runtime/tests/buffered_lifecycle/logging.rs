@@ -132,7 +132,7 @@ async fn a_panic_during_a_long_hold_is_an_error_of_its_own() {
         writer.record(1).await.unwrap();
         tokio::time::sleep(Duration::from_secs(70)).await;
         panics.store(true, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        tokio::time::sleep(Duration::from_mins(1)).await;
     })
     .await;
     assert_eq!(
