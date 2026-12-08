@@ -750,10 +750,6 @@ pub async fn run_scheduled_claim_renewal_loop<Store>(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Fenced claim, renewal, panic capture, recording, and completion form one scheduled iteration."
-)]
 async fn run_scheduled_periodic_iteration<
     Name,
     State,

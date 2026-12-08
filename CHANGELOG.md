@@ -1492,13 +1492,15 @@ cutover: stop old instances before the new one migrates. (#139)
   taken, and every chunk on MySQL (its row count includes skipped duplicates), still reads.
 
 - **`RedisEventBus` publishes on one kept connection (#449)** — `publish` used to open a TCP
-  connection each time. All publishes of a bus and its clones now share one. When a publish on it
+  connection each time; AsterDrive publishes an event per file mutation, so a bulk upload opened
+  one connection per event. All publishes of a bus and its clones now share one. When a publish on it
   fails (closed while idle, Redis restarted, no answer), the payload is published once more on a
   new connection, so a dead connection loses no event. A publish whose first attempt had been
   delivered reaches subscribers twice, possibly after a newer event: a subscriber must tolerate
   that. Forge's config reload, AsterDrive's storage events and AsterYggdrasil's config reload do.
   The connection is replaced 30 seconds after it was opened, which bounds how long events can go
-  to a primary that a failover demoted to a replica.
+  to a primary that a failover demoted to a replica. Redis Sentinel disconnects that primary's
+  clients, which ends it sooner.
 
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
   (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,
