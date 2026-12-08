@@ -140,34 +140,26 @@ fn rfc4918_9_9_4_committed_tree_runs_no_step_and_selects_the_status() {
 fn no_step_runs_after_a_failed_tree_attempt() {
     for (operation, _) in TRANSFERS {
         for request in [request(operation), replacement(operation)] {
-            let target = request.destination.clone().unwrap();
-            let file_target = DavPath::new(target.as_str().trim_end_matches('/')).unwrap();
             let lock_root = DavPath::new("/destination/").unwrap();
             for (error, expected) in [
                 (
-                    DavMutationStepError::backend(target.clone()),
+                    DavMutationStepError::backend(DavMutationTargetRole::Destination),
                     StatusCode::INTERNAL_SERVER_ERROR,
                 ),
                 (
-                    DavMutationStepError::status(target.clone(), 412),
+                    DavMutationStepError::status(DavMutationTargetRole::Destination, 412),
                     StatusCode::PRECONDITION_FAILED,
                 ),
                 (
                     DavMutationStepError::locked(
-                        target.clone(),
+                        DavMutationTargetRole::Destination,
                         DavLockRefusal::TokenNotSubmitted { lock_root },
                     ),
                     StatusCode::LOCKED,
                 ),
-                // The member's non-collection path names the same request target.
                 (
-                    DavMutationStepError::status(file_target, 412),
-                    StatusCode::PRECONDITION_FAILED,
-                ),
-                // RFC 4918 §9.8.3 and §9.9.2: a failure of another resource is a 207.
-                (
-                    DavMutationStepError::backend(DavPath::new("/source/a.txt").unwrap()),
-                    StatusCode::MULTI_STATUS,
+                    DavMutationStepError::status(DavMutationTargetRole::Source, 404),
+                    StatusCode::NOT_FOUND,
                 ),
             ] {
                 let port = TreePort::answering(Err(error));
@@ -207,7 +199,7 @@ fn rfc4918_9_8_3_a_destination_inside_the_source_by_identity_is_403_and_runs_no_
             Err(DavMutationPlanError::Forbidden)
         );
 
-        let refusal = DavMutationStepError::status(destination.clone(), 403);
+        let refusal = DavMutationStepError::status(DavMutationTargetRole::Destination, 403);
         let port = TreePort::answering(Err(refusal));
         let outcome = run(
             DavMutationRequest {
@@ -265,9 +257,8 @@ fn declined_tree_continues_node_by_node() {
     let lock_root = DavPath::new("/source/a.txt").unwrap();
     for (operation, _) in TRANSFERS {
         for request in [request(operation), replacement(operation)] {
-            let locked = DavPath::new("/destination/a.txt").unwrap();
             let error = DavMutationStepError::locked(
-                locked,
+                DavMutationTargetRole::Source,
                 DavLockRefusal::TokenNotSubmitted {
                     lock_root: lock_root.clone(),
                 },
@@ -440,11 +431,10 @@ fn rfc4918_9_8_4_steps_carry_overwrite_and_delete_nothing_without_it() {
 /// A destination that appears after the tree transfer declined stops the fallback with 412.
 #[test]
 fn rfc4918_9_8_4_a_destination_created_after_the_decline_is_not_replaced() {
-    let destination = DavPath::new("/destination/").unwrap();
     let port = TreePort {
         steps: Port::default().failing(
             "/destination/",
-            DavMutationStepError::status(destination, 412),
+            DavMutationStepError::status(DavMutationTargetRole::Destination, 412),
         ),
         ..TreePort::answering(Ok(DavTreeTransferOutcome::Declined))
     };
@@ -525,7 +515,7 @@ fn rfc4918_9_6_1_a_collection_that_is_no_longer_empty_stays_with_its_ancestors()
         let nested = DavPath::new("/source/nested/").unwrap();
         let port = Port::default().failing(
             "/source/nested/",
-            DavMutationStepError::status(nested.clone(), 409),
+            DavMutationStepError::status(DavMutationTargetRole::Source, 409),
         );
         let outcome = run(request(operation), &port);
 
@@ -567,7 +557,7 @@ fn rfc4918_9_6_1_a_collection_that_is_no_longer_empty_stays_with_its_ancestors()
 /// RFC 4918 §16: a member's 423 names the lock root, or asks for no token if it was submitted.
 #[test]
 fn rfc4918_16_member_lock_failures_ask_only_for_missing_tokens() {
-    let lock_root = || DavPath::new("/source/nested/").unwrap();
+    let lock_root = || DavPath::new("/destination/").unwrap();
     for (refusal, asks) in [
         (
             DavLockRefusal::TokenNotSubmitted {
@@ -584,10 +574,7 @@ fn rfc4918_16_member_lock_failures_ask_only_for_missing_tokens() {
     ] {
         let port = Port::default().failing(
             "/destination/nested/b.txt",
-            DavMutationStepError::locked(
-                DavPath::new("/destination/nested/b.txt").unwrap(),
-                refusal,
-            ),
+            DavMutationStepError::locked(DavMutationTargetRole::Destination, refusal),
         );
         let outcome = run(request(DavMutationOperation::Move), &port);
         let response =
@@ -599,6 +586,10 @@ fn rfc4918_16_member_lock_failures_ask_only_for_missing_tokens() {
         let body = String::from_utf8(body.to_vec()).unwrap();
         assert!(body.contains("423"), "{body}");
         assert_eq!(body.contains("lock-token-submitted"), asks, "{body}");
-        assert_eq!(body.contains("/webdav/source/nested/"), asks, "{body}");
+        assert_eq!(
+            body.contains("<D:href>/webdav/destination/</D:href>"),
+            asks,
+            "{body}"
+        );
     }
 }

@@ -239,6 +239,13 @@ fn plan_response_shell(
     response
         .headers
         .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    // RFC 9110 §8.4 reserves "identity" for `Accept-Encoding`, and a sender SHOULD NOT name it
+    // here. It stays because, with their default settings, actix-web's `Compress` and tower-http's
+    // `CompressionLayer` compress a full 200 of most media types unless it already has a
+    // `Content-Encoding` (tower-http a multipart 206 too), and neither reads
+    // `Cache-Control: no-transform` (RFC 9111 §5.2.2.6). Compressed, the response would keep the
+    // strong `ETag` of bytes it no longer sends, and a later `Range` request would address bytes
+    // the client never received (RFC 9110 §8.8.3.3, §14).
     response
         .headers
         .insert(CONTENT_ENCODING, HeaderValue::from_static("identity"));
