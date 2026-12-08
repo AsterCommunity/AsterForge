@@ -257,6 +257,12 @@ async fn shutdown_interrupts_reconnect_backoff() {
 /// database do.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn buses_on_different_databases_do_not_hear_each_other() {
+    async fn received(subscription: &mut aster_forge_events::RedisEventSubscription) -> String {
+        tokio::time::timeout(Duration::from_secs(5), subscription.receive())
+            .await
+            .expect("an event arrives")
+            .expect("the payload decodes")
+    }
     let _guard = redis_lock().lock().await;
     let redis = RedisTestContainer::start(test_suite()).await;
     let topic = unique_topic("com.asterforge.events.isolation");
@@ -278,12 +284,6 @@ async fn buses_on_different_databases_do_not_hear_each_other() {
         .publish("from-database-1")
         .await
         .expect("publish on database 1");
-    async fn received(subscription: &mut aster_forge_events::RedisEventSubscription) -> String {
-        tokio::time::timeout(Duration::from_secs(5), subscription.receive())
-            .await
-            .expect("an event arrives")
-            .expect("the payload decodes")
-    }
     // Each subscriber gets exactly its own database's event: the other one would arrive first or
     // second, and the next receive finds nothing.
     assert_eq!(received(&mut on_first).await, "from-database-1");

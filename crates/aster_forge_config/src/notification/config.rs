@@ -145,8 +145,17 @@ struct ConfigSyncConfigInput {
     backend: String,
     #[serde(default)]
     endpoint: ConfigSyncEndpoint,
-    #[serde(default)]
-    topic: Option<serde::de::IgnoredAny>,
+    /// Set whenever the key is present, whatever its value (`null` included).
+    #[serde(default, deserialize_with = "present")]
+    topic: Option<()>,
+}
+
+/// `Some(())` for a present key, whatever its value: `Option`'s own deserializer would read
+/// `null` as absent.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<()>, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(|_| Some(()))
 }
 
 /// `[config_sync].topic` is set; it was removed (#392).
