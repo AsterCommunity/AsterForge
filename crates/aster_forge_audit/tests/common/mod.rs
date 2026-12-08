@@ -53,6 +53,23 @@ pub async fn second_connection(database: &TestDatabase) -> DatabaseConnection {
     Database::connect(options).await.expect("second connection")
 }
 
+/// A connection to the same database whose every query is reported to `recorder` (a pool
+/// of one connection, through `aster_forge_db::Database`'s metrics hook).
+pub async fn recorded_connection(
+    database: &TestDatabase,
+    recorder: aster_forge_db::SharedDbMetricsRecorder,
+) -> aster_forge_db::DbHandles {
+    aster_forge_db::Database::connect(&aster_forge_db::DatabaseConfig {
+        url: database.url().into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .metrics(recorder)
+    .open()
+    .await
+    .expect("recorded connection")
+}
+
 /// A product without migrations of its own.
 pub struct NoProduct;
 

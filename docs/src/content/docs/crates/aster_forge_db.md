@@ -1032,6 +1032,10 @@ let others = OtherDbStore::connect(&ready)?;
     `assert_contends`（必须是可重试的 `LockTimeout`，成功也算失败）。SQLite 在 `BEGIN IMMEDIATE` 处竞争，用
     这一对断言。事务级的 `SET LOCAL` 留在测试里。
   - `tests/lock_wait.rs`（测试集 `lock-wait`）在 PostgreSQL/MySQL 上验证探针，SQLite 部分在模块单元测试里。
+- 断言一次 store 调用执行了哪些语句时用 `statement_log::StatementLog`（`test-support`，#449）：把它作为 handles 的
+  metrics recorder，准备完成后 `clear()`，调用之后用 `take()` 按顺序取出每条语句的类型和成败。它数的是语句，不是网络
+  往返：`BEGIN`/`COMMIT`/`ROLLBACK`、没传 recorder 的 unprepared SQL、连接池取连接时的 ping、连接初始化语句，以及每个
+  连接首次执行某语句时的 prepare 往返都不在其中。
 - 领域 store 的 D1 交错测试用 `clock::LockAwareClock`（`test-support`）：锁被另一个事务持有时读到 `while_held`、释放后读到
   `after`，并统计释放前的读取次数；store 应在锁之后读，所以释放前读取为 0、记录的是 `after`。
 

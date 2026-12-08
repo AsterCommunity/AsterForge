@@ -49,6 +49,11 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Statement counter for tests (#449)** — `aster_forge_db::statement_log::StatementLog` (feature
+  `test-support`) is a metrics recorder that keeps the kind and outcome of every statement its
+  handles run, so a test can assert what a store call sends. It counts statements, not round
+  trips: `BEGIN`/`COMMIT`, unprepared SQL without a recorder and the pool's ping are not in it.
+
 - **`aster_forge_crypto::Sha256Hasher` and `HmacSha256Key`; HMAC-SHA-1 (#440)** — the hashing
   and MAC primitives the other Forge crates used to write themselves:
   - `Sha256Hasher` (feature `sha256`): incremental SHA-256 with `update(bytes)`,

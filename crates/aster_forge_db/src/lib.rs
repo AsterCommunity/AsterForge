@@ -47,6 +47,8 @@ pub mod schema;
 pub mod search_query;
 pub mod sort;
 pub mod sql;
+#[cfg(any(test, feature = "test-support"))]
+pub mod statement_log;
 pub mod transaction;
 
 pub use connection::{

@@ -764,53 +764,55 @@ async fn assert_later_steps(
     );
 }
 
-/// Records the kind of every query a connection runs.
-#[derive(Default)]
-struct QueryLog(std::sync::Mutex<Vec<aster_forge_db::DbQueryKind>>);
-
-impl QueryLog {
-    fn take(&self) -> Vec<aster_forge_db::DbQueryKind> {
-        std::mem::take(&mut *self.0.lock().expect("query log"))
-    }
-}
-
-impl aster_forge_db::DbMetricsRecorder for QueryLog {
-    fn enabled(&self) -> bool {
-        true
-    }
-
-    fn record_db_query(&self, metric: &aster_forge_db::DbQueryMetric) {
-        self.0.lock().expect("query log").push(metric.kind);
-    }
-}
-
 /// The first acquisition of a lease is exactly one `INSERT` on the store's connection: no read
 /// before it and none after it (#211). Any statement after the insert could fail while the lease
 /// is already held; `interleavings` shows such a failure is reported, this shows none is
 /// issued, wherever it would sit relative to the test hook.
 async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
     use aster_forge_db::DbQueryKind;
+    use aster_forge_db::statement_log::LoggedStatement::{Failed, Succeeded};
+    use aster_forge_db::statement_log::StatementLog;
 
     let (database, db) = backend.open().await;
     migrate_runtime(&db).await.expect("migrate");
-    let log = std::sync::Arc::new(QueryLog::default());
+    let log = std::sync::Arc::new(StatementLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
     let store = store_on(handles.writer()).await;
-    log.take();
+    log.clear();
     assert_eq!(
         acquire(&store, "node-a", start(), 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
-    assert_eq!(log.take(), [DbQueryKind::Insert], "the first acquisition");
+    assert_eq!(
+        log.take(),
+        [Succeeded(DbQueryKind::Insert)],
+        "the first acquisition"
+    );
     // A takeover is not a first acquisition: it reads the row, then updates it.
     let later = start() + chrono::Duration::minutes(5);
     assert_eq!(
         acquire(&store, "node-b", later, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 2 }
     );
-    let takeover = log.take();
-    assert_eq!(takeover.first(), Some(&DbQueryKind::Insert), "{takeover:?}");
-    assert!(takeover.contains(&DbQueryKind::Update), "{takeover:?}");
+    assert_eq!(
+        log.take(),
+        [
+            Failed(DbQueryKind::Insert),
+            Succeeded(DbQueryKind::Select),
+            Succeeded(DbQueryKind::Update),
+        ],
+        "a takeover"
+    );
+    // A standby reads the holder's row and writes nothing.
+    assert_eq!(
+        acquire(&store, "node-a", later, 30).await,
+        standby("node-b", 2, claimed_until(later))
+    );
+    assert_eq!(
+        log.take(),
+        [Failed(DbQueryKind::Insert), Succeeded(DbQueryKind::Select)],
+        "a standby"
+    );
     handles.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;

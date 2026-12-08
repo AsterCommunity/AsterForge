@@ -32,26 +32,6 @@ async fn read_task_row(db: &DatabaseConnection) -> Result<Option<sea_orm::QueryR
     .await
 }
 
-/// Records the kind of every query a connection runs.
-#[derive(Default)]
-struct QueryLog(std::sync::Mutex<Vec<aster_forge_db::DbQueryKind>>);
-
-impl QueryLog {
-    fn take(&self) -> Vec<aster_forge_db::DbQueryKind> {
-        std::mem::take(&mut *self.0.lock().expect("query log"))
-    }
-}
-
-impl aster_forge_db::DbMetricsRecorder for QueryLog {
-    fn enabled(&self) -> bool {
-        true
-    }
-
-    fn record_db_query(&self, metric: &aster_forge_db::DbQueryMetric) {
-        self.0.lock().expect("query log").push(metric.kind);
-    }
-}
-
 /// The first ensure of a task is exactly one `INSERT` on the store's connection: nothing is read
 /// after it (#211), where `ActiveModel::insert` read the row back on `MySQL`. The pause-point test
 /// below shows that a statement after the insert could fail while the row is already stored; this
@@ -59,19 +39,25 @@ impl aster_forge_db::DbMetricsRecorder for QueryLog {
 /// only when the display name changed; nothing reads the row back after that update either.
 pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
     use aster_forge_db::DbQueryKind;
+    use aster_forge_db::statement_log::LoggedStatement::{Failed, Succeeded};
+    use aster_forge_db::statement_log::StatementLog;
 
     let (database, db) = backend.open().await;
     migrate_tasks(&db).await.expect("migrate");
-    let log = std::sync::Arc::new(QueryLog::default());
+    let log = std::sync::Arc::new(StatementLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
     let store = preflight_store(handles.writer()).await;
-    log.take();
+    log.clear();
     store
         .at(at(0, 0))
         .ensure_scheduled_task(entry())
         .await
         .expect("ensure");
-    assert_eq!(log.take(), [DbQueryKind::Insert], "the first ensure");
+    assert_eq!(
+        log.take(),
+        [Succeeded(DbQueryKind::Insert)],
+        "the first ensure"
+    );
     store
         .at(at(60, 0))
         .ensure_scheduled_task(entry())
@@ -79,7 +65,7 @@ pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
         .expect("ensure again");
     assert_eq!(
         log.take(),
-        [DbQueryKind::Insert, DbQueryKind::Select],
+        [Failed(DbQueryKind::Insert), Succeeded(DbQueryKind::Select)],
         "an unchanged task"
     );
     store
@@ -93,9 +79,9 @@ pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
     assert_eq!(
         log.take(),
         [
-            DbQueryKind::Insert,
-            DbQueryKind::Select,
-            DbQueryKind::Update
+            Failed(DbQueryKind::Insert),
+            Succeeded(DbQueryKind::Select),
+            Succeeded(DbQueryKind::Update)
         ],
         "a renamed task"
     );
