@@ -63,6 +63,25 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
+# The account table, its store and its migrations on SQLite; the doctests hold the proofs'
+# compile-fail cases.
+[[package.metadata.aster-forge.test]]
+name = "accounts"
+no-default-features = true
+features = ["accounts", "migrations"]
+tests = ["lib", "accounts"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
+# A runtime-only consumer of the accounts: no migrations.
+[[package.metadata.aster-forge.test]]
+name = "accounts-store"
+no-default-features = true
+features = ["accounts"]
+toolchain = "msrv"
+checks = ["clippy", "doc"]
+
 # Second factors: the primitives, the MFA store and its migrations on SQLite, with no JWT.
 [[package.metadata.aster-forge.test]]
 name = "mfa"
@@ -83,12 +102,12 @@ features = ["mfa"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
-# One-time verification tokens and cooldowns: the stores and their migrations on SQLite, with
-# no JWT; with `mfa` too, so the schema snapshot check sees every set of the crate.
+# One-time verification tokens and cooldowns: the stores and their migrations on SQLite; with
+# `accounts` and `mfa` too, so the schema snapshot check sees every set of the crate.
 [[package.metadata.aster-forge.test]]
 name = "verification"
 no-default-features = true
-features = ["mfa", "verification", "migrations", "test-support"]
+features = ["accounts", "mfa", "verification", "migrations", "test-support"]
 tests = ["lib", "verification", "cooldown", "decision_events"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
@@ -114,18 +133,18 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# The MFA, verification token and cooldown tables, the schema snapshots and the canonical
+# The account, MFA, verification token and cooldown tables, the schema snapshots and the canonical
 # columns on PostgreSQL and MySQL.
 [[package.metadata.aster-forge.test]]
 name = "containers"
 no-default-features = true
 features = ["database-container-tests"]
-tests = ["lib", "mfa", "verification", "cooldown", "canonicalize"]
+tests = ["lib", "accounts", "mfa", "verification", "cooldown", "canonicalize"]
 services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
 
-# `store` with `mfa` and `verification` builds without the migration crate, sea-orm-migration or a database TLS
+# `store` with `accounts`, `mfa` and `verification` builds without the migration crate, sea-orm-migration or a database TLS
 # backend (the script checks every domain crate's store; it runs here so auth changes trigger it).
 [[package.metadata.aster-forge.test]]
 name = "runtime-isolation"
@@ -140,7 +159,7 @@ toolchain = "msrv"
 
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["jwt", "credentials", "store", "mfa", "verification", "migrations"]
+features = ["jwt", "credentials", "store", "accounts", "mfa", "verification", "migrations"]
 
 [features]
 default = ["jwt"]
@@ -169,6 +188,9 @@ login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 # `AccountId` stores: the `AuthTxn` lock-order witness over a transaction
 # a boundary begins on an `AuthConnection`. Never selects a database TLS backend.
 store = ["dep:aster_forge_db", "dep:sea-orm"]
+# The account table (domain `com.astercosm.forge.auth.accounts`, `accounts::migrations()` with
+# `migrations`) and its store, with the proofs of a first factor and a session its locks take.
+accounts = ["store", "credentials", "jwt", "dep:chrono"]
 # The Forge migration sets of the enabled capabilities, for the component that
 # runs the migrations, and `migrations::CanonicalColumns`, the one-time rewrite of
 # stored usernames and email addresses that products call from their own migration.
@@ -213,9 +235,9 @@ verification = [
 # in `[dependencies]`: it enables `aster_forge_db/test-support`, whose build script fails a
 # release-profile build, so a shipping build that enables it does not compile.
 test-support = ["verification", "aster_forge_db/test-support"]
-# Test-only: the MFA, verification token and cooldown tables and the canonical columns on
+# Test-only: the account, MFA, verification token and cooldown tables and the canonical columns on
 # PostgreSQL and MySQL containers (needs Docker).
-database-container-tests = ["mfa", "verification", "migrations", "test-support"]
+database-container-tests = ["accounts", "mfa", "verification", "migrations", "test-support"]
 
 [dependencies]
 aster_forge_cache = { workspace = true, optional = true }
@@ -292,6 +314,11 @@ required-features = ["login-backoff"]
 name = "account"
 path = "tests/account.rs"
 required-features = ["store"]
+
+[[test]]
+name = "accounts"
+path = "tests/accounts.rs"
+required-features = ["accounts", "migrations"]
 
 [[test]]
 name = "mfa"

@@ -29,6 +29,8 @@ pub enum Restriction {
     None,
     /// Only product-approved password-change operations are permitted.
     MustChangePassword,
+    /// Only reviewing what keeps access to the account, and signing out, are permitted.
+    ReviewAccess,
 }
 
 /// Required local web-session claims. No product entities or permissions are embedded. Claims are

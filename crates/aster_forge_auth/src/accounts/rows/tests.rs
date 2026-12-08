@@ -1,0 +1,328 @@
+//! The migration set agrees with the entity: names, identifiers, and the migrated schema on every
+//! backend (schema equals entity). These need the private entity, so they live beside it; the
+//! store and the startup contract are tested through the public API in `tests/accounts.rs`.
+
+use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec};
+use aster_forge_db_migration::test_support::{
+    EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
+};
+use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_test::database::TestDatabase;
+use sea_orm_migration::prelude::*;
+
+use super::entity::Entity;
+use super::{Insert, insert, insert_with_ids};
+use crate::AccountPublicId;
+use crate::accounts::migrations::{m20261208_000001_accounts, migrations, names};
+use crate::accounts::{ACCOUNTS_DOMAIN, AccountStore, AccountStoreError, NewAccount, NewStanding};
+use aster_forge_validation::email::NormalizedEmail;
+use aster_forge_validation::username::Username;
+
+/// Every column, in table order.
+const COLUMNS: &[&str] = &[
+    names::ID,
+    names::PUBLIC_ID,
+    names::USERNAME,
+    names::EMAIL,
+    names::EMAIL_STANDING,
+    names::EMAIL_PROVEN_AT,
+    names::PENDING_EMAIL,
+    names::PASSWORD_HASH,
+    names::STATUS,
+    names::MUST_CHANGE_PASSWORD,
+    names::SESSION_VERSION,
+    names::DELETED_AT,
+    names::CREATED_AT,
+    names::UPDATED_AT,
+];
+
+/// The entity carries its names as literals; the frozen entry uses [`names`]. They agree.
+#[test]
+fn the_entity_uses_the_migration_names() {
+    let table = TableSpec::of::<Entity>();
+    assert_eq!(table.table(), names::TABLE);
+    assert_eq!(table.columns(), COLUMNS, "in table order");
+}
+
+/// The set is the accounts domain's, its own beside the auth domain, declares exactly the store's
+/// table, and its entry name is a persistent contract.
+#[test]
+fn the_set_is_the_accounts_domain_with_its_entry() {
+    let set = migrations();
+    assert_eq!(set.domain(), &ACCOUNTS_DOMAIN);
+    assert_eq!(
+        set.domain().to_string(),
+        "com.astercosm.forge.auth.accounts"
+    );
+    assert!(
+        set.domain()
+            .is_within(&ReverseDns::new("com.astercosm.forge.auth"))
+    );
+    assert_eq!(<AccountStore as ForgeStore>::DOMAIN, ACCOUNTS_DOMAIN);
+    assert_eq!(
+        <AccountStore as ForgeStore>::tables()
+            .iter()
+            .map(TableSpec::table)
+            .collect::<Vec<_>>(),
+        [names::TABLE]
+    );
+    assert_eq!(
+        m20261208_000001_accounts::ENTRY.name(),
+        "m20261208_000001_accounts"
+    );
+    assert_eq!(m20261208_000001_accounts::ENTRY.table(), names::TABLE);
+}
+
+#[test]
+fn every_identifier_fits_the_postgres_limit() {
+    assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
+}
+
+fn account_table() -> EntityTable {
+    EntityTable::of::<Entity>()
+        .unique_index(names::PUBLIC_ID_INDEX, &[names::PUBLIC_ID])
+        .unique_index(names::USERNAME_INDEX, &[names::USERNAME])
+        .unique_index(names::EMAIL_INDEX, &[names::EMAIL])
+        .index(
+            names::CREATED_INDEX,
+            &[names::DELETED_AT, names::CREATED_AT, names::ID],
+        )
+        .index(
+            names::STATUS_INDEX,
+            &[
+                names::DELETED_AT,
+                names::STATUS,
+                names::CREATED_AT,
+                names::ID,
+            ],
+        )
+        .binary_key(names::PUBLIC_ID)
+        .binary_key(names::USERNAME)
+        .binary_key(names::EMAIL)
+        .binary_key(names::EMAIL_STANDING)
+        .binary_key(names::PENDING_EMAIL)
+        .binary_key(names::PASSWORD_HASH)
+        .binary_key(names::STATUS)
+}
+
+/// A product without migrations of its own.
+struct NoProduct;
+
+impl MigratorTrait for NoProduct {
+    fn migrations() -> Vec<Box<dyn MigrationTrait>> {
+        Vec::new()
+    }
+}
+
+async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) {
+    let (migrated_db, expected_db) = (migrated.connect().await, expected.connect().await);
+    run_product_migrations::<NoProduct>(
+        &migrated_db,
+        ForgeMigrations::new().extend(migrations()),
+        &MigrationLockOptions::new("aster-forge-auth-accounts-schema-test"),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("accounts migrations");
+    assert_schema_equals_entities(
+        &migrated_db,
+        &expected_db,
+        ForgeMigrations::new(),
+        [account_table()],
+    )
+    .await;
+    migrated_db.close().await.expect("close");
+    expected_db.close().await.expect("close");
+    migrated.cleanup().await;
+    expected.cleanup().await;
+}
+
+#[tokio::test]
+async fn sqlite_schema_equals_entities() {
+    schema_equals_entities(
+        TestDatabase::sqlite("auth-accounts-schema"),
+        TestDatabase::sqlite("auth-accounts-schema"),
+    )
+    .await;
+}
+
+#[cfg(feature = "database-container-tests")]
+fn suite() -> &'static aster_forge_test::suite::TestContainerSuite {
+    static SUITE: std::sync::OnceLock<aster_forge_test::suite::TestContainerSuite> =
+        std::sync::OnceLock::new();
+    SUITE.get_or_init(|| aster_forge_test::suite::TestContainerSuite::new("aster-forge-auth"))
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn postgres_schema_equals_entities() {
+    schema_equals_entities(
+        TestDatabase::postgres(suite(), "accounts_migrated").await,
+        TestDatabase::postgres(suite(), "accounts_expected").await,
+    )
+    .await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_schema_equals_entities() {
+    schema_equals_entities(
+        TestDatabase::mysql(suite(), "accounts_migrated").await,
+        TestDatabase::mysql(suite(), "accounts_expected").await,
+    )
+    .await;
+}
+
+fn new_account<'a>(
+    username: &'a Username,
+    email: &'a NormalizedEmail,
+    password: &'a crate::PasswordHash,
+) -> NewAccount<'a> {
+    NewAccount {
+        username,
+        email,
+        password,
+        standing: NewStanding::Assumed,
+        must_change_password: false,
+    }
+}
+
+/// A connection to `database` after the accounts migrations, the clock they ran with, and a cheap
+/// password hash.
+async fn migrated_with_hash(
+    database: &TestDatabase,
+) -> (
+    sea_orm::DatabaseConnection,
+    aster_forge_db::clock::Clock,
+    crate::PasswordHash,
+) {
+    let db = database.connect().await;
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        aster_forge_utils::time::SystemClock,
+    ));
+    run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(migrations()),
+        &MigrationLockOptions::new("aster-forge-auth-accounts-public-id-test"),
+        clock.clone(),
+    )
+    .await
+    .expect("accounts migrations");
+    let password = crate::PasswordHashRuntime::with_policy(
+        crate::PasswordHashConcurrency::new::<1>(),
+        aster_forge_crypto::PasswordHashPolicy::new(
+            aster_forge_crypto::PasswordHashWorkFactor::new(8, 1, 1, 32).expect("work factor"),
+            aster_forge_crypto::PasswordHashVerificationLimits::new(64, 1, 1, 32).expect("limits"),
+        )
+        .expect("policy"),
+    )
+    .hash_password("pw")
+    .await
+    .expect("hash");
+    (db, clock, password)
+}
+
+/// A public id that is already taken is replaced once, through `insert`'s id source: a taken id
+/// then a fresh one creates the account under the fresh id; two taken ids are
+/// `GeneratedKeyTaken` (retryable), never a taken name or address, and write nothing.
+async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
+    let (db, clock, password) = migrated_with_hash(&database).await;
+    let policy = aster_forge_validation::username::UsernamePolicy::ASCII_4_TO_16;
+    let (alice, bobby) = (
+        policy.parse("alice").expect("name"),
+        policy.parse("bobby").expect("name"),
+    );
+    let (alice_at, bob_at) = (
+        NormalizedEmail::parse("alice@example.com").expect("address"),
+        NormalizedEmail::parse("bob@example.com").expect("address"),
+    );
+    let txn = aster_forge_db::transaction::begin(&db)
+        .await
+        .expect("begin");
+    let Insert::Inserted(first, _) =
+        insert(&txn, &clock, new_account(&alice, &alice_at, &password))
+            .await
+            .expect("insert")
+    else {
+        panic!("a new account");
+    };
+    let taken = first.public_id();
+
+    let collided = insert_with_ids(
+        &txn,
+        &clock,
+        new_account(&bobby, &bob_at, &password),
+        || taken,
+    )
+    .await;
+    assert!(
+        matches!(&collided, Err(error @ AccountStoreError::GeneratedKeyTaken) if error.is_retryable()),
+        "two taken ids"
+    );
+    let fresh = AccountPublicId::generate();
+    let mut ids = [taken, fresh].into_iter();
+    let Insert::Inserted(second, _) = insert_with_ids(
+        &txn,
+        &clock,
+        new_account(&bobby, &bob_at, &password),
+        || ids.next().expect("two ids"),
+    )
+    .await
+    .expect("insert") else {
+        panic!("a new account under the fresh id");
+    };
+    assert_eq!(second.public_id(), fresh);
+    assert_eq!(ids.next(), None, "exactly two ids were drawn");
+    assert!(
+        matches!(
+            insert_with_ids(
+                &txn,
+                &clock,
+                new_account(&bobby, &alice_at, &password),
+                || taken
+            )
+            .await,
+            Ok(Insert::UsernameTaken)
+        ),
+        "a taken name is still reported as one"
+    );
+    assert!(
+        matches!(
+            insert_with_ids(
+                &txn,
+                &clock,
+                new_account(&policy.parse("carol").expect("name"), &bob_at, &password),
+                || { taken }
+            )
+            .await,
+            Ok(Insert::EmailTaken)
+        ),
+        "a taken address is still reported as one"
+    );
+    aster_forge_db::transaction::rollback(txn)
+        .await
+        .expect("roll back");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+#[tokio::test]
+async fn sqlite_a_taken_public_id_is_replaced_once() {
+    a_taken_public_id_is_replaced_once(TestDatabase::sqlite("auth-accounts-public-id")).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn postgres_a_taken_public_id_is_replaced_once() {
+    a_taken_public_id_is_replaced_once(TestDatabase::postgres(suite(), "accounts_public_id").await)
+        .await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_a_taken_public_id_is_replaced_once() {
+    a_taken_public_id_is_replaced_once(TestDatabase::mysql(suite(), "accounts_public_id").await)
+        .await;
+}

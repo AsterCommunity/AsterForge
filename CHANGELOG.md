@@ -26,6 +26,11 @@ own migrations. Its entries (see the crate docs for the table shapes):
   (`aster_forge_auth::mfa::migrations()`, features `mfa` and `migrations` of
   `aster_forge_auth`) — `aster_forge_auth_totp_factors`,
   `aster_forge_auth_recovery_codes`. Only products that use MFA extend them.
+- `com.astercosm.forge.auth.accounts/m20261208_000001_accounts`
+  (`aster_forge_auth::accounts::migrations()`, features `accounts` and `migrations` of
+  `aster_forge_auth`) — `aster_forge_auth_accounts`, with unique byte-wise `public_id`,
+  `username` and `email` and two list indexes (#230). Products move their own account rows into
+  it in a later adoption step; nothing is imported yet.
 - `com.astercosm.forge.config/m20261204_000001_system_config`
   (`aster_forge_config::migrations()`, feature `migrations`) — `aster_forge_system_config`.
 - `com.astercosm.forge.auth/m20261203_000001_verification_tokens`
@@ -49,6 +54,38 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Accounts in a Forge-owned table: `aster_forge_auth::accounts` (#230)** — feature `accounts`
+  (implies `store`, `credentials` and `jwt`), its own domain `ACCOUNTS_DOMAIN`
+  (`com.astercosm.forge.auth.accounts`), apart from `com.astercosm.forge.auth`: a product that
+  uses accounts gets no verification tables, and one that uses verification gets no account table.
+  - `AccountStore` (`ForgeStore`, `connect`): `lock(auth, id)` (`Held` or `NotFound`),
+    `lock_first_factor(auth, &FirstFactor)` (`Held` or `Refused`: the account may not sign in, or
+    its session version moved since the factor passed), `lock_session(auth, &proof, Recency)`
+    (`Held` or `SignInAgain`, judged under the lock; the proof is any `SessionKind`; `Recent` is a
+    sign-in at most `RECENT_SIGN_IN`, 10 minutes, from the clock read after the lock), and
+    `create(auth, NewAccount)` (`Held`, `UsernameTaken` or `EmailTaken`; it inserts without
+    reading first, tries once more with new generated keys when neither the name nor the address
+    was taken, and is one per transaction: a refusal consumes the witness). Each takes an `AuthTxn<'_, Open, NoAccount>`, makes
+    its lock the first statement, and returns `Held`: the lock-order witness together with the
+    row it locked and the clock read after the lock.
+  - Writes: `bump_session_version(&mut Held)` at any later stage ("sign out everywhere"; an
+    exhausted version is `SessionVersionExhausted`), and `rehash(&LoginAccount, &PasswordHash)`,
+    one statement that replaces the hash only while it is the one the login read.
+  - Reads: `find_in`, `find_public_in` (a token's `sub`), `find_login_in` (the
+    `CredentialVerifier` lookup, returning `LoginAccount`) and `any_ever_in`.
+  - Proofs: `FirstFactor` (`password`, `passkey`, `from_mfa_flow`) issues a session and nothing
+    else; `SessionProof` (an unrestricted access token of the account at its current version),
+    `PasswordChangeProof` (also `MustChangePassword`) and `AccessReviewProof` (also the new
+    `Restriction::ReviewAccess`) take the session's sign-in time, not the token's `iat`, refuse an
+    account that may no longer sign in, and are the sealed `SessionKind`s `lock_session` takes.
+  - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`, `AwaitingClaim`,
+    `Unchecked`, `Assumed`, `Proven { at }`), `NewStanding` (only `AwaitingActivation` and
+    `Assumed`), `AccountStoreError` (`CorruptRow`, `SessionVersionExhausted`,
+    `GeneratedKeyTaken`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`, true for
+    `GeneratedKeyTaken`).
+  - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
+    sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
+    administrative locks, lists and counts follow in later #230 changes.
 - **Migration sets can require another domain (#230, RFC 0001 amendment)** —
   `ForgeMigrationSet::requires(domain)` runs that domain's entries first and allows foreign keys
   to its tables. A required domain that is not extended
@@ -1466,6 +1503,13 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`UsernamePolicy::new` refuses `~` and more than 64 characters (breaking, #230)** — every
+  `Username` fits the 64-character `username` column of `aster_forge_auth_accounts`
+  (`MAX_USERNAME_LEN`), and `~` is kept for the names of deleted accounts. Both are compile errors
+  in a `const` policy. `ASCII_4_TO_16` is unchanged.
+- **`Restriction::ReviewAccess` (breaking for exhaustive matches, #230)** — a session restricted
+  to reviewing what keeps access to the account, and signing out. Serialized as
+  `"review_access"`.
 - **Breaking: an audit request waits at most five seconds for its direct write (#457)** —
   `AuditWriter::record` (and `ManagedBatchWriter::record`) could hold a request for about two
   minutes when its record took the overflow slot: up to a minute for the write in flight, then up
@@ -1473,7 +1517,6 @@ cutover: stop old instances before the new one migrates. (#139)
   (5 s) and then gets the new `AuditRecordError::DirectPending` (`RecordError::DirectPending`):
   accepted, not confirmed, still owned and written by the writer, as after `DirectFailed`.
   Nothing failed yet, so it carries no `WriteFailure`. An exhaustive `match` adds the arm.
-
 - **`aster_forge_xml`: `XmlFragment` replaces `ValidatedXml`; character data follows XML 1.0
   (breaking)**
   - `XmlFragment` is one validated, self-contained element kept as text, for elements that a

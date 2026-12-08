@@ -11,9 +11,13 @@
 //! ASCII lowercasing, identical on every database backend when the value is
 //! stored in a binary-collated column.
 
-use crate::{MAX_INPUT_BYTES, Result, ValidationError, ValidationErrorKind, check_input_len};
+use crate::{Result, ValidationError, ValidationErrorKind, check_input_len};
 
 const FIELD: &str = "username";
+
+/// The longest username any [`UsernamePolicy`] allows, in characters: every
+/// [`Username`] fits a 64-character column.
+pub const MAX_USERNAME_LEN: usize = 64;
 
 /// Lengths and characters a product allows in usernames. ASCII letters and
 /// digits are always allowed; `extra` adds ASCII punctuation such as `_` and
@@ -36,6 +40,7 @@ impl UsernamePolicy {
     /// ```
     /// use aster_forge_validation::username::UsernamePolicy;
     /// const HANDLES: UsernamePolicy = UsernamePolicy::new(3, 32, "_.");
+    /// const LONGEST: UsernamePolicy = UsernamePolicy::new(4, 64, "-");
     /// ```
     ///
     /// An invalid policy in a `const` fails compilation:
@@ -45,13 +50,23 @@ impl UsernamePolicy {
     /// const BAD: UsernamePolicy = UsernamePolicy::new(4, 16, "é");
     /// ```
     ///
+    /// ```compile_fail,E0080
+    /// use aster_forge_validation::username::UsernamePolicy;
+    /// const RESERVED: UsernamePolicy = UsernamePolicy::new(4, 16, "-~");
+    /// ```
+    ///
+    /// ```compile_fail,E0080
+    /// use aster_forge_validation::username::UsernamePolicy;
+    /// const TOO_LONG: UsernamePolicy = UsernamePolicy::new(4, 65, "-");
+    /// ```
+    ///
     /// # Panics
     ///
     /// Panics when `min_len` is zero, `min_len > max_len`, `max_len` is over
-    /// [`MAX_INPUT_BYTES`], or `extra` holds
-    /// anything but ASCII punctuation other than `@` (which marks an email
-    /// address); in a `const` item that is a compile
-    /// error.
+    /// [`MAX_USERNAME_LEN`], or `extra` holds anything but ASCII punctuation
+    /// other than `@` (which marks an email address) and `~` (which marks the
+    /// released name of a deleted account); in a `const` item that is a
+    /// compile error.
     #[must_use]
     pub const fn new(min_len: usize, max_len: usize, extra: &'static str) -> Self {
         assert!(
@@ -59,15 +74,15 @@ impl UsernamePolicy {
             "username policy needs 1 <= min_len <= max_len"
         );
         assert!(
-            max_len <= MAX_INPUT_BYTES,
-            "username policy needs max_len <= MAX_INPUT_BYTES"
+            max_len <= MAX_USERNAME_LEN,
+            "username policy needs max_len <= MAX_USERNAME_LEN"
         );
         let bytes = extra.as_bytes();
         let mut index = 0;
         while index < bytes.len() {
             assert!(
-                bytes[index].is_ascii_punctuation() && bytes[index] != b'@',
-                "username policy extras must be ASCII punctuation other than '@'"
+                bytes[index].is_ascii_punctuation() && bytes[index] != b'@' && bytes[index] != b'~',
+                "username policy extras must be ASCII punctuation other than '@' and '~'"
             );
             index += 1;
         }
@@ -94,7 +109,7 @@ impl UsernamePolicy {
         byte.is_ascii_alphanumeric() || self.extra.as_bytes().contains(&byte)
     }
 
-    /// Parses submitted text: refuses input over [`MAX_INPUT_BYTES`] without
+    /// Parses submitted text: refuses input over [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES) without
     /// reading it, rejects control characters, trims surrounding whitespace,
     /// then applies the length and character rules.
     ///
@@ -147,7 +162,7 @@ impl UsernamePolicy {
     /// `.` and spaces into the policy's first extra character (dropped when
     /// it has none), trims extras from both ends and cuts to the maximum
     /// length. `None` when fewer than the minimum characters remain, or the
-    /// hint is over [`MAX_INPUT_BYTES`].
+    /// hint is over [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES).
     #[must_use]
     pub fn derive(&self, hint: &str) -> Option<Username> {
         check_input_len(FIELD, hint).ok()?;

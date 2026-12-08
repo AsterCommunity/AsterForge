@@ -1,7 +1,7 @@
 //! Accounts and the lock order of auth writes.
 //!
-//! [`AccountId`] is the product's account (user) id. Forge has no account table: every
-//! Forge-owned auth row carries the product's id, with no foreign key across domains.
+//! [`AccountId`] is the account (user) id. Every Forge-owned auth row carries it, with no foreign
+//! key across domains yet; feature `accounts` adds Forge's own account table (`accounts`).
 //! [`AccountPublicId`] is the account's public identity, a UUID v4 in the product's own column,
 //! and the only JWT subject: the internal id never reaches a client.
 //!

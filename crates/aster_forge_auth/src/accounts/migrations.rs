@@ -1,0 +1,24 @@
+//! The Forge migrations of the accounts domain (features `accounts` and `migrations`): the frozen
+//! entry that creates `aster_forge_auth_accounts`.
+//!
+//! Entries are history: each one is a frozen module (`m<date>_<seq>_<table>`). A schema change is
+//! an entity change plus a new entry; a released entry never changes.
+
+use aster_forge_db::schema::ForgeStore as _;
+use aster_forge_db_migration::ForgeMigrationSet;
+
+pub(super) mod m20261208_000001_accounts;
+pub(super) mod names;
+
+/// The accounts domain's migration set, for `ForgeMigrations::extend`.
+///
+/// ```ignore
+/// let forge = ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations());
+/// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
+/// let accounts = AccountStore::connect(&ready)?;
+/// ```
+#[must_use]
+pub fn migrations() -> ForgeMigrationSet {
+    ForgeMigrationSet::new(super::ACCOUNTS_DOMAIN, super::AccountStore::tables())
+        .entry(m20261208_000001_accounts::ENTRY)
+}

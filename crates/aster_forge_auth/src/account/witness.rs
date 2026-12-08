@@ -275,7 +275,8 @@ impl<'t> AuthTxn<'t, Open, NoAccount> {
 
     /// Records that the product holds the lock on `account`'s row, the first lock of the
     /// order. Take it first, through [`Self::transaction`] (`SELECT … FOR UPDATE` on the
-    /// product's account table): Forge has no account table and cannot take it itself.
+    /// product's account table). With feature `accounts`, `AccountStore`'s locks take it on
+    /// Forge's account table and record it themselves.
     pub fn account_locked(self, account: AccountId) -> AuthTxn<'t, Account, AccountHeld> {
         AuthTxn {
             txn: self.txn,

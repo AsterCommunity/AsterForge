@@ -58,7 +58,7 @@ manual.advance(chrono::TimeDelta::seconds(30));
 let expected = clock.now_unlocked(WaitBound::NoLock)?; // 期望值也经同一个句柄读
 ```
 
-拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）、`aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）、`aster_forge_runtime::migrations()`（领域 `com.astercosm.forge.runtime`）、`aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`）、`aster_forge_auth::verification::migrations()`（领域 `com.astercosm.forge.auth`）、`aster_forge_auth::mfa::migrations()`（领域 `com.astercosm.forge.auth.mfa`）和 `aster_forge_external_auth::migrations()`（领域 `com.astercosm.forge.external_auth`）已经照搬。本 crate 不再提供任何表的迁移集合，也没有表 feature。领域 crate 的结构（以 `aster_forge_audit` 为准）：
+拥有表的领域 crate 自己提供迁移集合：`aster_forge_audit::migrations()`（feature `migrations`，领域 `com.astercosm.forge.audit`）是第一个，也是其余领域照搬的模板；`aster_forge_mail::migrations()`（领域 `com.astercosm.forge.mail`）、`aster_forge_tasks::migrations()`（领域 `com.astercosm.forge.tasks`）、`aster_forge_runtime::migrations()`（领域 `com.astercosm.forge.runtime`）、`aster_forge_config::migrations()`（领域 `com.astercosm.forge.config`）、`aster_forge_auth::verification::migrations()`（领域 `com.astercosm.forge.auth`）、`aster_forge_auth::accounts::migrations()`（领域 `com.astercosm.forge.auth.accounts`）、`aster_forge_auth::mfa::migrations()`（领域 `com.astercosm.forge.auth.mfa`）和 `aster_forge_external_auth::migrations()`（领域 `com.astercosm.forge.external_auth`）已经照搬。本 crate 不再提供任何表的迁移集合，也没有表 feature。领域 crate 的结构（以 `aster_forge_audit` 为准）：
 
 ```text
 src/store/        pub const DOMAIN、store（impl ForgeStore）、crate 私有的 entity   ← feature `store`
@@ -244,6 +244,7 @@ let product = inspect_product_history::<Migrator, _>(db, &lock_options())
 | `com.astercosm.forge.audit/m20261204_000001_audit_logs` | `aster_forge_audit` 的 `migrations` | `aster_forge_audit_logs`；`idx_aster_forge_audit_logs_idempotency_key`（唯一）、`_created_at`、`_action`、`_user_id`、`_action_created_user`、`_created_id`、`_user_created_id`、`_action_created_id`、`_entity_type_created_id` |
 | `com.astercosm.forge.auth/m20261203_000001_verification_tokens` | `aster_forge_auth` 的 `verification` + `migrations` | `aster_forge_auth_verification_tokens`；`idx_aster_forge_auth_verification_tokens_token_hash`（唯一）、`_expires_at` |
 | `com.astercosm.forge.auth/m20261203_000002_verification_cooldowns` | 同上 | `aster_forge_auth_verification_cooldowns`；`idx_aster_forge_auth_verification_cooldowns_available_at` |
+| `com.astercosm.forge.auth.accounts/m20261208_000001_accounts` | `aster_forge_auth` 的 `accounts` + `migrations` | `aster_forge_auth_accounts`；`idx_aster_forge_auth_accounts_public_id`、`_username`、`_email`（三个唯一）、`_created`、`_status` |
 | `com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors` | `aster_forge_auth` 的 `mfa` + `migrations` | `aster_forge_auth_totp_factors` |
 | `com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes` | 同上 | `aster_forge_auth_recovery_codes`；`idx_aster_forge_auth_recovery_codes_account_hash`（唯一） |
 | `com.astercosm.forge.config/m20261204_000001_system_config` | `aster_forge_config` 的 `migrations` | `aster_forge_system_config`；`idx_aster_forge_system_config_key_unique`（唯一） |

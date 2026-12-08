@@ -272,7 +272,7 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 
 ## 账号与锁序（`store`）
 
-`AccountId(i64)` 是产品的账号 id（不带 feature）。Forge 没有账号表：Forge 拥有的 auth 表都存产品的 id，不跨 domain 建外键。
+`AccountId(i64)` 是账号的 id（不带 feature）。Forge 拥有的 auth 表都存这个 id，目前不跨 domain 建外键；`accounts` feature 提供 Forge 的账号表（见下一节）。
 
 `AccountPublicId` 是账号的公开身份，也是唯一的 JWT subject（不带 feature）：随机 UUID v4，存在产品 `users` 表自己的列里（服务端用 `AccountPublicId::generate()` 生成、唯一、不再修改），产品把它解析回自己的 `AccountId`。两者之间没有任何转换，公开 id 也不从内部 id 推导。它是身份而不是凭据，知道它不授予任何权限。从字符串只接受规范形式（`FromStr`），从产品的 UUID 列读出时用 `TryFrom<Uuid>`，两者都只接受 v4，错误是 `AccountPublicIdError::{NotCanonical, NotVersion4}`。账号表之后移入 Forge 时（#230 第 2 阶段），这一列原样导入。
 
@@ -310,6 +310,51 @@ let value = with_transaction(&AuthConnection::new(&db), async |auth| {
 Forge 的 store（都要求阶段见证）因此在事务里不可能先锁较后阶段再锁较早阶段，Forge 在事务里的写入和回调结果一起提交或回滚。构造见证、往回走、复制较早阶段、借出的事务开 savepoint、拿到原始事务、把见证带出回调，都有 compile-fail 文档测试。见证约束的是接受它的 store API，看不到产品通过 `transaction()` 执行的自有 SQL：这些 SQL 仍须自己遵守全局锁序（在 `Open` 锁账号行，在 `Flow` 锁自己的 flow 行，之后不再锁更早的东西），产品也要保证锁的是正确的账号行；经它执行的事务控制 SQL（`SAVEPOINT`、`ROLLBACK TO`）不在契约内。
 
 两次事务调用是两个连接上的两个事务：锁序只在各自内部成立，一个请求里嵌套调用并锁同一行会等自己。一个请求的 auth 写入放在一次调用里。
+
+## 账号表（`accounts`）
+
+`accounts` feature（隐含 `store`、`credentials` 和 `jwt`）提供 Forge 拥有的账号表 `aster_forge_auth_accounts` 和它的 `AccountStore`，domain 是 `ACCOUNTS_DOMAIN`（`com.astercosm.forge.auth.accounts`），独立于 token 与 cooldown 的 `com.astercosm.forge.auth`：用账号的产品不会多出验证 token 表，只用验证 token 的产品也不会多出账号表。产品的角色、配额、显示名等仍在产品自己的资料表里，主键引用账号的 `id`（RFC 0001 的公开键）。
+
+只使用账号的运行时组件用 `features = ["accounts"]`，跑迁移的组件用 `features = ["accounts", "migrations"]`：
+
+```rust
+use aster_forge_auth::accounts::{AccountStore, Recency, SessionLock, SignInLock};
+use aster_forge_db::schema::ForgeStore as _; // AccountStore::connect
+
+// 启动时
+let forge = ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations());
+let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
+let accounts = AccountStore::connect(&ready)?;
+
+// 签发会话：密码、passkey 和第二因子流程最后都走到这里
+let issued = with_transaction(&AuthConnection::new(&db), async |auth| {
+    let SignInLock::Held(held) = accounts.lock_first_factor(auth, &first_factor).await? else {
+        return Ok(SignIn::Refused);
+    };
+    insert_session(&held.auth().transaction(), held.account().id()).await?;
+    Ok(SignIn::Issued)
+})
+.await?;
+
+// 已登录用户添加 passkey：在账号锁下插入
+let added = with_transaction(&AuthConnection::new(&db), async |auth| {
+    let SessionLock::Held(held) = accounts.lock_session(auth, &session, Recency::Recent).await? else {
+        return Ok(AddPasskey::SignInAgain);
+    };
+    insert_passkey(&held.auth().transaction(), held.account().id(), &credential).await
+})
+.await?;
+```
+
+- **先查找，事务里先加锁**：按用户名、地址或 token 的 `sub` 查账号（`find_in`、`find_public_in`、`find_login_in`）放在事务之外；事务里 store 的锁是第一条语句，判断用锁下读到的行（`Held::account`）。MySQL 上更早的普通读会固定事务快照，之后的普通读看不到等锁期间提交的修改。`lock`、`lock_first_factor`、`lock_session` 和 `create` 只接受 `AuthTxn<'_, Open, NoAccount>`，返回的 `Held` 带着锁序见证和那一行，只有 store 能造出来，离不开事务回调。时钟在锁之后读一次（`Held::locked_at`）。
+- **锁**：`lock(auth, id)` 是 `Held` 或 `NotFound`，给没有会话授权的工作用（产品自己的 token 刷新在锁下再检查一次旧 token、系统任务）。`lock_first_factor(auth, &FirstFactor)` 在账号可以登录（`active`，且不在等待激活或认领）并且会话版本仍是因子通过时的版本时是 `Held`，否则 `Refused`。`lock_session(auth, &proof, Recency)` 在锁下判断会话：版本变了、账号不能再登录、或者要求 `Recent` 而登录时间与锁后读到的时钟相差超过 `RECENT_SIGN_IN`（10 分钟，两个方向都算，容许实例间的时钟偏差；窗口在本机时钟上总是到 `signed_in_at + 10 分钟` 为止，所以别的实例时钟走快时，最长约 20 分钟真实时间内仍算 recent）时是 `SignInAgain`。`proof` 是三种证明之一（密封 trait `SessionKind`）。
+- **证明**：`FirstFactor` 只用于签发会话（`password(&VerifiedCredential)`、`passkey(&Account)`，后者传验证断言之前读到的账号，期间结束的会话会被发现；删除 passkey 不结束会话，所以要在账号锁下再查一次 passkey 行、`from_mfa_flow(id, version)`）。已登录用户做的事要 `SessionProof`：只有访问 token、属于这个账号、版本是当前版本且没有 restriction 才能造出来。`PasswordChangeProof` 另外接受 `Restriction::MustChangePassword`，`AccessReviewProof` 另外接受新的 `Restriction::ReviewAccess`。三者都用产品 session 行的创建时间作为登录时间，不用每次刷新都会更新的 `iat`；账号已不能登录时三者都造不出来（`Ended`）。受限会话只能造出它的 restriction 允许的那种证明，所以改密码会话只能用 `PasswordChangeProof` 加锁。给登录的人加访问途径（passkey、应用密码、WebDAV 账号）用 `Recent`，分享等用 `Any`，都在账号锁下插入。
+- **创建**：`create(auth, NewAccount)` 不先读，直接插入（`insert_locked`），返回锁住的新账号，或者 `UsernameTaken`（任何账号，包括已删除的）、`EmailTaken`（存活账号）；两者都被占时报告用户名。被拒时什么都没写。插入被拒、名字和地址却都没被占时，被占的是 store 生成的键（PostgreSQL 上落后于显式写入 id 的序列，或公开 id），换新的键再试一次，仍被拒是可重试的 `GeneratedKeyTaken`，不会报成名字或地址被占。一个事务只调用一次 `create`：被拒会消耗见证，事务还持有占着名字或地址的那个账号的行，之后只能执行产品自己的 SQL，要尽快结束；换个候选名要开新事务。新账号是 `active`、会话版本 1，`NewStanding` 只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
+- **写入**：`bump_session_version(&mut Held)`（"退出所有设备"）在任意后续阶段推进版本，同时更新 `Held::account`；版本用尽时 `SessionVersionExhausted`，不回绕。`rehash(&LoginAccount, &PasswordHash)` 在事务外用一条语句换成更强的 hash，只在存储的 hash 仍是登录时读到的那个时才写，返回是否写入；会话保留。
+- **删除只做标记**：账号行永不删除，`deleted_at` 标记已删除，id、公开 id 和用户名不再复用，地址立即释放。每个查找、锁和写入都只看存活账号；`any_ever_in` 是唯一把已删除账号算进去的读，首次安装向导问它，不问存活账号数。删除本身、管理员加锁、列表和计数在后续 PR 中加入（#230）。
+- **用户名**：`UsernamePolicy::new` 在编译期拒绝 `~` 和超过 `MAX_USERNAME_LEN`（64）个字符，所以任何 `Username` 都放得进 64 字符的列，`~` 开头的名字留给以后释放的已删除账号。
+- **表**：`aster_forge_auth_accounts`：`id`（自增）、`public_id`、`username`、`email`（已删除时为 NULL）、`email_standing`、`email_proven_at`、`pending_email`、`password_hash`、`status`、`must_change_password`、`session_version`、`deleted_at`、`created_at`、`updated_at`。`public_id`、`username`、`email` 各有唯一索引，另有 `(deleted_at, created_at, id)` 和 `(deleted_at, status, created_at, id)` 两个列表索引；比较和唯一的列在 MySQL 上按字节比较（`ddl::binary_key`）。`accounts::migrations()` 的条目是 `com.astercosm.forge.auth.accounts/m20261208_000001_accounts`。没有 extend 这个 domain 时 `AccountStore::connect` 在启动时失败，列出缺失的表和要 extend 的 domain。
+- **失败模型**：找不到账号、名字被占、会话结束都是结果，不是错误。错误是 `AccountStoreError::{CorruptRow { account, column }, SessionVersionExhausted, GeneratedKeyTaken, Clock, AfterInsert, Database}`：一行里出现 store 从不写入的值时只拒绝那个账号，不猜测；`AfterInsert` 表示已经插入了一行，要把错误从事务回调返回让事务回滚。`is_retryable()` 是 `aster_forge_db` 重试边界的判断函数。`Display` 不带用户名、地址、hash 或驱动文本，`Account` 和 `LoginAccount` 的 `Debug` 也不显示它们。
 
 ## 第二因子（`mfa`）
 
@@ -588,8 +633,9 @@ CanonicalColumns::new()
 - 本地密码验证入口：每种拒绝的公开形态相同、输入上限含边界、已知/未知账号各排队恰好一个哈希许可（含不可用的存储 hash：空、bcrypt、过长、超出上限）、被退避的尝试不做事也不记录、并发失败精确计数（阈值 −1 与阈值）、突发中排队的尝试在退避后拿不到结果、dummy 跟随运行时策略、无法解析的标识符不碰任何桶、恰好在退避截止时刻的成功清空桶、旧参数 hash 的耗时差异（已接受风险）、过时 hash 接受后要求重新哈希、错误 `Display` 不含来源消息。
 - 登录失败退避（memory 与真实 Redis 跑同一套场景，注入时钟、无 sleep）：无失败放行且 `check` 只读一次、单次调用的读写次数、阈值边界与每级精确延迟、上限前后（cap−1/cap/cap+1）、截止时间前一秒/恰好/后一秒、`retry_after` 不为 0 且被限制在最大延迟内、被拦截尝试不计数、计数窗口 1 到 2 个 epoch 的四个边界与两个窗口后重置、窗口在退避中途结束、成功只重置本来源且清除全部 key、来源/标识符隔离、IPv6 /64 与 IPv4-mapped、标识符规范化、2 到 24 个并发失败全部精确计数、成功与失败并发后状态一致、较晚的截止时间写入不丢计数、取消的失败仍计数、多实例共享、跨 epoch 时钟偏差、持续失败跨三个窗口保持上限、自定义策略、最长合法时长、时钟回拨与早于 epoch（不读写缓存）、disabled/no-op 缓存、外来值。单元测试覆盖延迟公式的全范围属性循环与策略校验的全部边界。可信代理解析的伪造头测试归 `aster_forge_middleware::client_ip`。
 - 锁序见证（`tests/account.rs`，SQLite）：`AuthConnection` 上的事务在 `Ok` 时提交回调写入的内容，在 `Err` 时回滚并原样返回错误，语句失败时整个回调回滚，各阶段都带着锁住的账号；compile-fail 文档测试覆盖构造见证、往回走、在后面的阶段 `account_locked`、复制、借出事务开 savepoint、拿原始事务、读私有字段和把见证带出回调。
+- 账号表（`tests/accounts.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪，不 extend 时 connect 精确列出表和 domain 且不建表；用户名和地址只差大小写或尾部空格是不同的行，查找只找到完全相同的值；store 从不写入的值（状态、地址状态、没有证明时间的 `proven`、有证明时间的其他状态、公开 id、负的会话版本）对读和锁都是 `CorruptRow` 并指出列，其他账号不受影响；新账号带锁返回、字段与提交的一致、时间是插入后读的时钟；被占的用户名（大小写不同也算）和地址是结果、不写入，两者都占时报告用户名；被拒的创建之后事务仍可执行语句并提交；8 个独立连接并发注册同一用户名、或不同用户名同一地址，都恰好一个成功；比序列靠前的显式 id 不会让注册报成名字或地址被占（PostgreSQL 上先是可重试的 `GeneratedKeyTaken`，再试成功）；锁只找存活账号，返回锁下的行和锁后的时钟；第一因子在版本推进、等待激活或认领、禁用之后被拒，`unchecked` 和 `proven` 可以登录；会话的 `Recent` 在 600 秒（两个方向）内成立、601 秒不成立，`Any` 不看时间，禁用和退出所有设备之后要求重新登录；三种证明按 restriction 的矩阵接受或拒绝，refresh token、别的账号的 token、已结束会话的 token 和已禁用账号都被拒；受限会话只能用自己的证明加锁；刷新一小时后的 token 仍按登录时间判断 `Recent`；密码经过 `CredentialVerifier` 按用户名或地址通过并签发会话，已删除账号视为不存在；推进会话版本在后续阶段也可以，回滚时不变，版本用尽时拒绝且不写入；rehash 只替换登录时读到的那个 hash，过时的登录、没有密码和已删除的账号都不写；已删除账号对每个查找、锁和 rehash 都不存在，只有 `any_ever_in` 算它，用户名仍被占、地址可以给新账号。只在 PostgreSQL 和 MySQL 上跑（锁等待视图确认在等）：`lock_session` 在等锁之后读时钟判断 `Recent`；等锁期间提交的禁用或版本推进决定结果；rehash 等改密码的事务提交后什么都不写。迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
 - 第二因子（`tests/mfa.rs`，SQLite、PostgreSQL、MySQL 跑同一套，注入时钟、无 sleep）：MFA set 让 store 就绪；不 extend 时 connect 精确列出两张表和 domain，且不建表；auth 与 MFA 两个 domain 一起 extend 时各自以自己的前缀记录、重复运行无变化，去掉任何一个都以 `UnknownHistory` 精确列出该 domain 的条目；TOTP 前后一步接受、两步拒绝，同一步和更早的步重放拒绝，两步同码时记较晚一步、窗口后移后同一串数字被拒，导入时带入产品已用的最大步、导入前已接受的码导入后被拒，确认码不能在登录时重放；注册在 299 秒可确认、300 秒与 301 秒过期；重新注册在确认前保留旧 secret；信封绑定账号与槽位；密钥轮换时重新封装；同一个码 8 个各自独立连接上的并发事务恰好一个通过（PostgreSQL 和 MySQL 上其余都是 `Rejected`，这里能抓住无锁的先读后写；SQLite 上连接真实竞争，但单写锁本身已串行化写入，失败者只会是 `Rejected` 或 busy）；采用 AsterDrive v1 fixture 解密出的 secret；标签与数量边界不写入任何东西；恢复码只能用一次、只属于自己的账号、整组替换、数量 1 到 32、8 个独立连接并发恰好一个成功；回滚的事务不消耗码（预算尝试仍计数）；删除只影响该账号；预算耗尽时返回 `Limited`，回填后同一个码仍然可用，scope 彼此隔离，删掉两张表后被限的尝试仍然照常回答（证明不查询）；bucket 表满返回 `Budget(CapacityExhausted)`。单元测试覆盖 RFC 6238 向量、窗口在步边界的逐秒变化、epoch 前后、输入形态表、错误 secret、secret 长度、URI 与 AsterDrive 一致、最长标签下 URI 不重新分配、恢复码生成与规范化、哈希固定值和脱敏；迁移测试覆盖名称、标识符长度和三种后端的 schema 与 entity 一致。
-- 一次性验证 token（`tests/verification.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪、重复运行无变化，不 extend 时 connect 精确列出表和 domain 且不建表；任何列里都没有链接 secret，验证码存的不是它的普通 SHA-256；链接和验证码只能用一次；再次签发立即让旧链接和旧码失效，签发前找到的链接不会消费新签发，链接与验证码互相覆盖；消费后可以再签发；用途和主体绑定（别的主体或用途的尝试不扣本主体的次数）；账号主体在别的账号或匿名事务里被拒，`flow:` 主体可以匿名签发和消费；`expires_at - 1` 有效、`expires_at` 失效，找到时有效、消费时已过期也拒绝；封顶生效、封顶已过时拒绝且回滚；`max - 1` 次错后正确码通过，`max` 次错后拒绝，格式不对也扣次数，回滚还原次数；8 个独立连接并发消费同一链接、同一验证码恰好一个成功且没有失败者，8 个并发签发全部完成、只剩一个有效链接；等锁的签发读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑，用锁等待视图确认确实在等；SQLite 的写事务以 IMMEDIATE 开始，结构上没有行锁等待）；暂停点强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）：持锁的消费者让重新签发等待并消费自己找到的那次、持锁的重新签发让等待的消费者什么都不消费；撤销、删账号与 `delete_expired` 的上限（跨批），以及暂停点 `verification_cleanup.expired_selected` 强制的交错：select 之后由时钟落后的实例重新签发，新签发不被删除；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、`LinkSecret` 解析（42/43/44 字符、填充、空白、标准 base64 字符、非规范尾位）、验证码输入、目标与绑定的 319/320/321 字节和 NUL、策略边界、HMAC 等价与绑定、派生 key 的固定向量、过期计算和错误文本。`tests/verification.rs` 在同时启用 `mfa` 时一次检查本 crate 所有集合的 release schema 快照。
+- 一次性验证 token（`tests/verification.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪、重复运行无变化，不 extend 时 connect 精确列出表和 domain 且不建表；任何列里都没有链接 secret，验证码存的不是它的普通 SHA-256；链接和验证码只能用一次；再次签发立即让旧链接和旧码失效，签发前找到的链接不会消费新签发，链接与验证码互相覆盖；消费后可以再签发；用途和主体绑定（别的主体或用途的尝试不扣本主体的次数）；账号主体在别的账号或匿名事务里被拒，`flow:` 主体可以匿名签发和消费；`expires_at - 1` 有效、`expires_at` 失效，找到时有效、消费时已过期也拒绝；封顶生效、封顶已过时拒绝且回滚；`max - 1` 次错后正确码通过，`max` 次错后拒绝，格式不对也扣次数，回滚还原次数；8 个独立连接并发消费同一链接、同一验证码恰好一个成功且没有失败者，8 个并发签发全部完成、只剩一个有效链接；等锁的签发读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑，用锁等待视图确认确实在等；SQLite 的写事务以 IMMEDIATE 开始，结构上没有行锁等待）；暂停点强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）：持锁的消费者让重新签发等待并消费自己找到的那次、持锁的重新签发让等待的消费者什么都不消费；撤销、删账号与 `delete_expired` 的上限（跨批），以及暂停点 `verification_cleanup.expired_selected` 强制的交错：select 之后由时钟落后的实例重新签发，新签发不被删除；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、`LinkSecret` 解析（42/43/44 字符、填充、空白、标准 base64 字符、非规范尾位）、验证码输入、目标与绑定的 319/320/321 字节和 NUL、策略边界、HMAC 等价与绑定、派生 key 的固定向量、过期计算和错误文本。`tests/verification.rs` 在同时启用 `accounts` 和 `mfa` 时一次检查本 crate 所有集合的 release schema 快照。
 - 发送冷却（`tests/cooldown.rs`，SQLite、PostgreSQL、MySQL 跑同一套，手动时钟）：set 让 store 就绪且声明两张表、重复运行保留数据，不 extend 时 connect 精确列出表和 domain 且不建表；`t0 + 1`、`t0 + period - 1`（剩 1 秒）拒绝，`t0 + period` 重新开始，拒绝不延长；周期调短后 `retry_after` 封顶为新周期；回滚不留冷却；用途、地址、账号和 flow 互相独立；匿名事务里按地址冷却，不同写法的同一地址共用一个冷却，表里没有地址字节、也不是无 key 的 SHA-256；账号主体在别的账号或匿名事务里返回 `AccountNotHeld` 且不写入；多主体全有或全无（返回最长等待，拒绝只留下已结束的占位行）、重复主体、空列表；时钟早于 epoch、冷却结束恰好在最后可存的一秒与超出一秒；8 个独立连接并发开始同一冷却恰好一个 `Started`、其余 `CoolingDown` 且没有失败者；暂停点强制的交错：顺序相反的两组主体排队而不是死锁（PostgreSQL 和 MySQL 上用锁等待视图确认对方在等锁）；同一事务里分两次调用时，按同一顺序的两个事务排队，按相反顺序的两个事务在 PostgreSQL 和 MySQL 上恰好一个以可重试的死锁中止、另一个完成；等锁的冷却读到等待之后的时钟（D1，只在 PostgreSQL 和 MySQL 上跑）；`delete_expired` 的上限（跨批）；删表后的错误 `Display` 不带驱动文本。单元测试覆盖主体编码表、派生 key 下 digest 的固定向量（Rust 之外交叉核对）、周期边界与 serde、错误文本。去掉排序、先读时钟、拒绝时延长、非全有或全无、去掉持有账号检查、`>=` 边界和去掉封顶这几处变异都会让这套测试失败。
 - 已存值规范化（`tests/canonicalize.rs`，SQLite、PostgreSQL、MySQL 跑同一套，表照 AsterDrive 的真实 schema：`users` 三列各有唯一索引，`user_email_claims` 的 `email` 唯一、`(user_id, kind)` 组合唯一，MySQL 上 `FULLTEXT` 索引覆盖 `username` 和 `email`；两张表在一次调用里）：两张表里大小写混合、带空白、邮箱大小写的行改成规范值，只改不同的行，`NULL` 不动，再跑一次什么都不改；两张表的解析不了的值和共享规范值的行全部列出（只有一条过期登记冲突也会让 `users` 一起不改），行和 MySQL 的排序规则都不变，改好后能通过；待验证地址的大小写孪生（MySQL 上用前导空格）得到 `Refused`，而不是改写到一半撞上唯一索引；表、列、key 不存在、key 不是单列主键或唯一索引（`user_id`、`kind`）和非法名称是类型化错误；PostgreSQL 和 MySQL 上规范形式比 `varchar(6)` 长（`\u{958}@x.co`，NFC 后 7 个字符）是 `TooLong`、什么都不改，`varchar(7)` 能通过；MySQL 上四列变成 `utf8mb4_0900_bin`，catalog 核对每列的类型、长度、可空性、注释和全部索引不变，之后 `ALICE-01` 和 `alice-01` 按字节不相等；有默认值或不是 `varchar` 的 MySQL 列在任何改动之前被拒绝；在 `run_product_migrations` 的产品 migration 里拒绝时 `operator_detail()` 带出每一行、migration 不记录，改好后下次启动通过；暂停点 `canonical_columns.locked` 强制的交错（PostgreSQL 和 MySQL 上用锁等待视图确认）：改写持有两张表时登记新地址要等到提交之后。单元测试覆盖标识符规则、名称检查（含重复表）、改写计划（只改不同的值、`NULL`、`column` 允许重复）、跨表的拒绝列表、容量边界（7 字符放进 7、放不进 6）、`Display`/`Debug` 不含值、报告转义与 100 行上限、`DbErr` 转换（含提交结果未知）。去掉冲突检测、拒绝本身、MySQL 改列前的检查、PostgreSQL 的 `LOCK TABLE` 或 MySQL 的 `FOR UPDATE` 的变异都会让这套测试失败。
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
@@ -606,16 +652,17 @@ cargo clippy -p aster_forge_auth --features password,login-backoff --all-targets
 cargo test -p aster_forge_auth --no-default-features --features password,login-backoff,credentials --all-targets
 cargo test -p aster_forge_auth --no-default-features --features store --lib --test account
 cargo test -p aster_forge_auth --no-default-features --features store --doc
+cargo test -p aster_forge_auth --no-default-features --features accounts,migrations --lib --test accounts
 cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
 cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations --lib --test verification --test cooldown
 cargo test -p aster_forge_auth --no-default-features --features migrations --lib --test canonicalize
-cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test mfa --test verification --test cooldown --test canonicalize   # 需要 Docker
+cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test mfa --test verification --test cooldown --test canonicalize   # 需要 Docker
 bash scripts/test-auth-features.sh
 cargo check --workspace
 cargo test --workspace
 ```
 
-CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）、`store`、`mfa` 和 `mfa` + `verification` + `migrations`（tests、doctests、Clippy、rustdoc）；`mfa`、`verification` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc，`canonical-columns`（只有 `migrations`）在三个平台的 SQLite 上跑已存值规范化（tests、doctests、Clippy、rustdoc）；`containers` 在 PostgreSQL 和 MySQL 上跑 MFA 与 verification 的表、schema 快照和已存值规范化；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store` + `mfa` + `verification` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
+CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`jwt`（tests、doctests、example、Clippy）、`jwt` + `credentials`（tests、Clippy、rustdoc）、不启用 JWT 的 `password` + `login-backoff` + `credentials`（tests、Clippy）、`store`、`accounts` + `migrations`、`mfa` 和 `accounts` + `mfa` + `verification` + `migrations`（tests、doctests、Clippy、rustdoc）；`accounts`、`mfa`、`verification` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc，`canonical-columns`（只有 `migrations`）在三个平台的 SQLite 上跑已存值规范化（tests、doctests、Clippy、rustdoc）；`containers` 在 PostgreSQL 和 MySQL 上跑账号、MFA 与 verification 的表、schema 快照和已存值规范化；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `jwt` + `credentials` + `store` + `accounts` + `mfa` + `verification` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
 
 ## 参考项目
 

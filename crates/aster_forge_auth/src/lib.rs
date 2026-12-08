@@ -7,7 +7,8 @@
 //! permissions, audit events, and error presentation. Refresh sessions are accessed through
 //! `RefreshSessionStore`, so the JWT, password, backoff and credentials code does not depend on
 //! `SeaORM` or a product schema. Feature `store` adds [`AccountId`] stores: the lock-order witness
-//! of auth writes (`AuthTxn`, `AuthConnection`) over a `SeaORM` transaction. Feature
+//! of auth writes (`AuthTxn`, `AuthConnection`) over a `SeaORM` transaction. Feature `accounts`
+//! adds the account table and its store, `accounts::AccountStore`. Feature
 //! `migrations` adds the Forge migration sets of the enabled capabilities and
 //! `migrations::CanonicalColumns`, the one-time rewrite of stored usernames and email
 //! addresses to their canonical form that products run from their own migration.
@@ -115,6 +116,11 @@ pub use setting::{
 };
 #[cfg(feature = "password")]
 pub use setting::{PasswordHashConcurrency, PasswordHashConcurrencyBounds};
+
+#[cfg(feature = "accounts")]
+pub mod accounts;
+#[cfg(feature = "accounts")]
+pub use accounts::ACCOUNTS_DOMAIN;
 
 #[cfg(feature = "migrations")]
 pub mod migrations;
