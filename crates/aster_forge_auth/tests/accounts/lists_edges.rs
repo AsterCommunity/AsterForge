@@ -91,12 +91,22 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
         Err(AccountStoreError::CorruptRow { .. })
     ));
 
-    mark_deleted(&db, accounts[0].id()).await;
-    mark_deleted(&db, accounts[1].id()).await;
+    deleted_and_labels_set_aside(&db, &store, &accounts).await;
+    close(database, db).await;
+}
+
+/// The deleted page and the labels set aside a row they cannot read, like a page of live ones.
+async fn deleted_and_labels_set_aside(
+    db: &DatabaseConnection,
+    store: &AccountStore,
+    accounts: &[Account],
+) {
+    mark_deleted(db, accounts[0].id()).await;
+    mark_deleted(db, accounts[1].id()).await;
     // The newer deletion (or the higher id at the same time) comes first, so the next deleted
     // page starts after a row that is not read.
     execute(
-        &db,
+        db,
         &format!(
             "UPDATE {TABLE} SET email = 'still@x.example' WHERE id = {}",
             accounts[1].id()
@@ -104,11 +114,11 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
     )
     .await;
     let deleted = store
-        .page_deleted_in(&db, 1, None)
+        .page_deleted_in(db, 1, None)
         .await
         .expect("a deleted page with a broken row");
     let more = store
-        .page_deleted_in(&db, 1, deleted.next_cursor)
+        .page_deleted_in(db, 1, deleted.next_cursor)
         .await
         .expect("the next deleted page");
     assert_eq!(
@@ -128,7 +138,7 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
     );
 
     execute(
-        &db,
+        db,
         &format!(
             "UPDATE {TABLE} SET public_id = 'not-a-uuid' WHERE id = {}",
             accounts[4].id()
@@ -136,7 +146,7 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
     )
     .await;
     let labels = store
-        .labels_in(&db, &[accounts[2].id(), accounts[4].id()])
+        .labels_in(db, &[accounts[2].id(), accounts[4].id()])
         .await
         .expect("labels");
     assert_eq!(labels.items.len(), 1);
@@ -147,7 +157,6 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
             column: "public_id",
         }]
     );
-    close(database, db).await;
 }
 
 /// A term with the escape character, alone or beside a wildcard, matches it literally and is

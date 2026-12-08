@@ -85,16 +85,14 @@ pub(super) async fn walk(
             .expect("page");
         assert!(<u64 as TryFrom<usize>>::try_from(page.items.len()).expect("small") <= limit);
         ids.extend(page.ids());
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => {
-                let total = store
-                    .count_in(db, filter, scope.cloned())
-                    .await
-                    .expect("count");
-                return (ids, total);
-            }
-        }
+        let Some(next) = page.next_cursor else {
+            let total = store
+                .count_in(db, filter, scope.cloned())
+                .await
+                .expect("count");
+            return (ids, total);
+        };
+        cursor = Some(next);
     }
 }
 
@@ -383,33 +381,7 @@ pub(super) async fn a_product_scope_and_restriction_meet_the_filter(backend: Bac
     let (ids, total) = walk(&db, &store, &active, Some(&scope), order, 1).await;
     assert_eq!(ids, [by_name("alpha"), by_name("echo")], "golf is disabled");
     assert_eq!(total, 2);
-    // A scope must not carry its own LIMIT: MySQL refuses one inside `IN (…)`.
-    let limited = AccountScope::ids(
-        product_role::Entity::find()
-            .filter(product_role::Column::Role.eq("admin"))
-            .limit(1),
-        product_role::Column::AccountId,
-    );
-    let page = store
-        .page_in(
-            &db,
-            AccountPageQuery {
-                filter: &AccountFilter::default(),
-                scope: Some(limited),
-                order,
-                limit: 10,
-                cursor: None,
-            },
-        )
-        .await;
-    if db.get_database_backend() == DatabaseBackend::MySql {
-        assert!(
-            matches!(page, Err(AccountStoreError::Database(_))),
-            "MySQL refuses a LIMIT inside IN: {page:?}"
-        );
-    } else {
-        assert_eq!(page.expect("page").items.len(), 1);
-    }
+    a_limit_in_a_scope(&db, &store, order).await;
 
     let restricted = async |filter: &AccountFilter| {
         let mut kept: Vec<AccountId> = product_role::Entity::find()
@@ -442,6 +414,37 @@ pub(super) async fn a_product_scope_and_restriction_meet_the_filter(backend: Bac
         "live and active: not golf either"
     );
     close(database, db).await;
+}
+
+/// A scope must not carry its own `LIMIT`: `MySQL` refuses one inside `IN (…)`; the other
+/// databases apply it.
+async fn a_limit_in_a_scope(db: &DatabaseConnection, store: &AccountStore, order: AccountOrder) {
+    let limited = AccountScope::ids(
+        product_role::Entity::find()
+            .filter(product_role::Column::Role.eq("admin"))
+            .limit(1),
+        product_role::Column::AccountId,
+    );
+    let page = store
+        .page_in(
+            db,
+            AccountPageQuery {
+                filter: &AccountFilter::default(),
+                scope: Some(limited),
+                order,
+                limit: 10,
+                cursor: None,
+            },
+        )
+        .await;
+    if db.get_database_backend() == DatabaseBackend::MySql {
+        assert!(
+            matches!(page, Err(AccountStoreError::Database(_))),
+            "MySQL refuses a LIMIT inside IN: {page:?}"
+        );
+    } else {
+        assert_eq!(page.expect("page").items.len(), 1);
+    }
 }
 
 /// Deleted accounts page by deletion time, newest first, with the id breaking ties; labels name
