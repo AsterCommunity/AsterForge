@@ -169,6 +169,8 @@ sea-orm.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 # The schema-case manifest (tests/fixtures/schema_cases/cases.toml).
 toml_edit.workspace = true
+# Unique database names for the container tests.
+uuid.workspace = true
 
 [[test]]
 name = "add_columns"

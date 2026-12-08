@@ -197,8 +197,8 @@ impl MysqlDatabase {
         }
     }
 
-    fn url(&self) -> String {
-        self.database.url().to_owned()
+    fn url(&self) -> &str {
+        self.database.url()
     }
 
     async fn cleanup(self) {
@@ -213,7 +213,7 @@ impl MysqlDatabase {
 #[tokio::test]
 async fn mysql_a_killed_session_is_a_lost_connection() {
     let database = MysqlDatabase::new().await;
-    let victim = one_connection(&database.url()).await;
+    let victim = one_connection(database.url()).await;
     let session = Session::of(&victim).await.expect("session").expect("mysql");
     let txn = begin(&victim).await.expect("begin");
     txn.execute_sql("SELECT 1").await.expect("alive");
@@ -254,7 +254,7 @@ async fn mysql_a_killed_session_is_a_lost_connection() {
 #[tokio::test]
 async fn mysql_an_idle_timeout_is_a_lost_connection() {
     let database = MysqlDatabase::new().await;
-    let victim = one_connection(&database.url()).await;
+    let victim = one_connection(database.url()).await;
     let session = Session::of(&victim).await.expect("session").expect("mysql");
     let txn = begin(&victim).await.expect("begin");
     txn.execute_sql("SET SESSION wait_timeout = 1")

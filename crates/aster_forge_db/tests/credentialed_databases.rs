@@ -104,10 +104,10 @@ async fn postgres_connects_with_raw_reserved_password() {
 #[tokio::test]
 async fn mysql_connects_with_raw_reserved_password() {
     let container = MysqlTestContainer::start(test_suite()).await;
-    // The database is the container's registered lifecycle. The user and its grant stay here:
-    // aster_forge_test's cleanup of an earlier run drops every registered name as a database, so
-    // registering a user needs typed resources first (#391). The user's name is random, and the
-    // statement below removes a stale one.
+    // The database is the container's registered lifecycle; the user and its grant are not. A
+    // panic between CREATE USER and DROP USER leaks both (the grant stays in `mysql.db`) into the
+    // reusable container until aster_forge_test registers test users (#410). The name is random,
+    // so `DROP USER IF EXISTS` below never removes an earlier run's user.
     let test_database = container
         .create_database(&format!("forge_{}", uuid::Uuid::new_v4().simple()))
         .await;

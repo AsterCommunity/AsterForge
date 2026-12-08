@@ -35,12 +35,7 @@ fn test_suite() -> &'static TestContainerSuite {
 }
 
 fn unique_database_name(prefix: &str) -> String {
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    format!(
-        "{prefix}_{}_{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
+    format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
 }
 
 fn update_max(max_active: &AtomicUsize, active: usize) {

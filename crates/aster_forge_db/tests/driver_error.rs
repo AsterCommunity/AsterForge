@@ -144,8 +144,9 @@ async fn postgres_driver_text_stays_inside_the_driver_error() {
 #[tokio::test]
 async fn mysql_driver_text_stays_inside_the_driver_error() {
     let container = MysqlTestContainer::start(test_suite()).await;
-    // The database is the container's registered lifecycle; the user below stays with this test
-    // (see `credentialed_databases.rs`, #391).
+    // The database is the container's registered lifecycle; the `forge_secret_` user below is
+    // not, and a panic before its DROP USER leaks it into the reusable container until
+    // aster_forge_test registers test users (#410).
     let test_database = container
         .create_database(&format!(
             "forge_driver_error_{}",
