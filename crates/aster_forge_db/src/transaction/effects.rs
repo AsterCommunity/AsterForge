@@ -1,8 +1,8 @@
 //! Transaction boundary with side effects applied according to its outcome.
 
 use super::{
-    BoundaryKind, RootConnection, TransactionOutcome, boundary_span, retry_decision,
-    run_transaction,
+    BoundaryKind, RootConnection, TransactionOutcome, TransactionSource, boundary_span,
+    retry_decision, run_transaction,
 };
 use crate::DbError;
 use aster_forge_logging::Instrument;
@@ -44,6 +44,9 @@ pub trait TransactionEffects {
 /// should accept `(&txn, &mut effects)` and compose into the caller's
 /// transaction instead of opening its own.
 ///
+/// `db` decides what the callback receives besides `&mut effects` ([`TransactionSource`]): a
+/// connection gives `&DatabaseTransaction`, `aster_forge_auth::AuthConnection` the auth witness.
+///
 /// Errors follow [`super::with_transaction`]: callback errors return unchanged,
 /// boundary errors convert through `E: From<DbError>`, and a commit that may
 /// have succeeded returns [`DbError::CommitOutcomeUnknown`] after `finish` ran
@@ -62,23 +65,25 @@ pub trait TransactionEffects {
 ///
 /// Returns an error when transaction setup, execution, or finalization fails.
 #[track_caller]
-pub fn with_effects<C, X, F, T, E>(
-    db: &C,
+pub fn with_effects<S, X, F, T, E>(
+    db: &S,
     effects: X,
     operation: F,
 ) -> impl Future<Output = std::result::Result<T, E>>
 where
-    C: RootConnection,
+    S: TransactionSource<Connection: RootConnection>,
     X: TransactionEffects,
-    F: for<'txn> AsyncFnOnce(&'txn C::Transaction, &mut X) -> std::result::Result<T, E>,
+    F: for<'txn> AsyncFnOnce(S::Handle<'txn>, &mut X) -> std::result::Result<T, E>,
     E: From<DbError> + std::fmt::Display,
 {
     let span = boundary_span(BoundaryKind::Transaction, Location::caller());
     async move {
         let mut effects = effects;
         let mut pending = PendingEffects::new();
-        let (result, outcome) =
-            run_transaction(db, 1, async |txn| operation(txn, &mut effects).await).await;
+        let (result, outcome) = run_transaction(db, 1, async |txn: S::Handle<'_>| {
+            operation(txn, &mut effects).await
+        })
+        .await;
         pending.applying(outcome);
         effects.finish(outcome).await;
         pending.done();
@@ -100,18 +105,18 @@ where
 ///
 /// Returns the last attempt's error when it is not retried.
 #[track_caller]
-pub fn with_effects_retry<C, X, M, F, T, E, P>(
-    db: &C,
+pub fn with_effects_retry<S, X, M, F, T, E, P>(
+    db: &S,
     config: &crate::retry::RetryConfig,
     mut make_effects: M,
     mut operation: F,
     should_retry: P,
 ) -> impl Future<Output = std::result::Result<T, E>>
 where
-    C: RootConnection,
+    S: TransactionSource<Connection: RootConnection>,
     X: TransactionEffects,
     M: FnMut() -> X,
-    F: for<'txn> AsyncFnMut(&'txn C::Transaction, &mut X) -> std::result::Result<T, E>,
+    F: for<'txn> AsyncFnMut(S::Handle<'txn>, &mut X) -> std::result::Result<T, E>,
     E: From<DbError> + std::fmt::Display,
     P: Fn(&E) -> bool,
 {
@@ -121,8 +126,10 @@ where
         loop {
             let mut effects = make_effects();
             let mut pending = PendingEffects::new();
-            let (result, outcome) =
-                run_transaction(db, attempt, async |txn| operation(txn, &mut effects).await).await;
+            let (result, outcome) = run_transaction(db, attempt, async |txn: S::Handle<'_>| {
+                operation(txn, &mut effects).await
+            })
+            .await;
             pending.applying(outcome);
             effects.finish(outcome).await;
             pending.done();

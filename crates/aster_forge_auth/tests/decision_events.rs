@@ -18,12 +18,13 @@ use aster_forge_auth::verification::{
     CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenTtl, VerificationPurpose,
     VerificationSubject, VerificationTokenStore,
 };
-use aster_forge_auth::{AccountId, with_auth_transaction};
+use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_cache::{
     CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache, RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns};
+use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
@@ -80,7 +81,7 @@ async fn issue_code_and_link(
     aster_forge_auth::verification::IssuedCode,
     aster_forge_auth::verification::IssuedLink,
 ) {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let held = auth.account_locked(ALICE);
         let subject = VerificationSubject::account_of(&held)?;
         let token = held.advance::<Token>();
@@ -121,7 +122,7 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
         .capture_future(async {
             let issued = issue_code_and_link(&db, &store, policy).await;
             for (input, accepted) in [("000000x", false), (issued.0.code(), true)] {
-                let verdict = with_auth_transaction(&db, async |auth| {
+                let verdict = with_transaction(&AuthConnection::new(&db), async |auth| {
                     let held = auth.account_locked(ALICE);
                     let subject = VerificationSubject::account_of(&held)?;
                     store
@@ -137,7 +138,7 @@ async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
                 .await
                 .expect("find")
                 .expect("live link");
-            with_auth_transaction(&db, async |auth| {
+            with_transaction(&AuthConnection::new(&db), async |auth| {
                 store
                     .consume_link_in(&auth.account_locked(ALICE).advance::<Token>(), found)
                     .await
@@ -214,7 +215,7 @@ async fn cooldowns_log_each_decision_with_the_wait() {
                 retry_after: std::time::Duration::from_mins(1),
             },
         ] {
-            let decision = with_auth_transaction(&db, async |auth| {
+            let decision = with_transaction(&AuthConnection::new(&db), async |auth| {
                 store
                     .try_start_in(
                         &auth.advance::<Cooldown>(),
@@ -276,7 +277,7 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let logs = CapturedLogs::new();
 
     logs.capture_future(async {
-        with_auth_transaction(&db, async |auth| {
+        with_transaction(&AuthConnection::new(&db), async |auth| {
             store
                 .adopt_totp_secret_in(
                     &auth.account_locked(ALICE).advance::<Mfa>(),
@@ -289,7 +290,7 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
         .await
         .expect("adopt");
         for expected in [SecondFactorOutcome::Rejected.as_str(), "limited"] {
-            let outcome = with_auth_transaction(&db, async |auth| {
+            let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
                 store
                     .verify_totp_in(
                         &auth.account_locked(ALICE).advance::<Mfa>(),

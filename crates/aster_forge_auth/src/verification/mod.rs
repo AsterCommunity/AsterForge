@@ -14,10 +14,12 @@
 //!   row lock (`aster_forge_db::clock::Clock`, #286).
 //! - Every write runs in the product's transaction through an [`AuthTxn`](crate::AuthTxn) at
 //!   the [`Cooldown`](crate::stage::Cooldown) or [`Token`](crate::stage::Token) stage of the
-//!   lock order, inside one
-//!   [`with_auth_transaction`](crate::with_auth_transaction) call, so the product's own writes
-//!   and the token's commit or roll back together. An account subject is built only from a
+//!   lock order, in a transaction of an [`AuthConnection`](crate::AuthConnection), so the
+//!   product's own writes and the token's commit or roll back together. An account subject is built only from a
 //!   transaction that holds the account ([`VerificationSubject::account_of`]).
+//! - Deleting an account deletes both its tokens and its cooldowns in the deleting transaction
+//!   ([`CooldownStore::delete_account_in`], then [`VerificationTokenStore::delete_account_in`]):
+//!   a later account with the same id would inherit what is left.
 //! - `migrations()` (with feature `migrations`) is the auth domain's migration set (both
 //!   tables); connecting a store without it fails at startup naming the table.
 //!
@@ -32,7 +34,8 @@
 //! #     CooldownStoreError, CooldownSubject, IssueId, Lifetime, LinkSecret, TokenTtl,
 //! #     VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTokenStore,
 //! # };
-//! # use aster_forge_auth::{AccountId, with_auth_transaction};
+//! # use aster_forge_auth::{AccountId, AuthConnection};
+//! # use aster_forge_db::transaction::with_transaction;
 //! # use aster_forge_crypto::MasterKey;
 //! # use aster_forge_db::DbError;
 //! # use aster_forge_db::schema::{ForgeReady, ForgeStore as _, ReverseDns};
@@ -81,7 +84,7 @@
 //!
 //! // Request: lock the account, start the address's cooldown, then issue (superseding an
 //! // earlier link). While the address cools down nothing is issued or sent.
-//! let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
+//! let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<_, AppError> {
 //!     lock_account_row(&auth.transaction(), account).await?;
 //!     let account = auth.account_locked(account);
 //!     let subject = VerificationSubject::account_of(&account)?;
@@ -108,7 +111,7 @@
 //! let account = found.subject().account().ok_or(AppError::Rejected)?;
 //! // Consume the link and change the password in one transaction: a failed change rolls the
 //! // consumption back, so the user can retry.
-//! with_auth_transaction(&db, async |auth| -> Result<(), AppError> {
+//! with_transaction(&AuthConnection::new(&db), async |auth| -> Result<(), AppError> {
 //!     lock_account_row(&auth.transaction(), account).await?;
 //!     let token = auth.account_locked(account).advance::<Token>();
 //!     let Some(_record) = tokens.consume_link_in(&token, found).await? else {

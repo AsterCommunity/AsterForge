@@ -272,7 +272,7 @@ impl ExternalAuthFlowStore {
     /// [`super::ExternalAuthStoreError::Database`] for a failed insert or a `state` whose hash is
     /// taken (a 256-bit `state` never repeats), and nothing is written then;
     /// [`super::ExternalAuthStoreError::AfterInsert`] after the row was written: the caller's
-    /// transaction must roll back (`with_auth_transaction` does on `Err`), and a row committed
+    /// transaction must roll back (its boundary does on `Err`), and a row committed
     /// anyway keeps its placeholder epoch times, so it is already expired.
     pub(crate) async fn insert_login_in<H>(
         &self,
@@ -405,7 +405,7 @@ impl ExternalAuthFlowStore {
     /// [`super::ExternalAuthStoreError::Database`] for a failed insert or a taken flow hash (a
     /// 256-bit flow token never repeats), and nothing is written then;
     /// [`super::ExternalAuthStoreError::AfterInsert`] after the row was written: the caller's
-    /// transaction must roll back (`with_auth_transaction` does on `Err`), and a row committed
+    /// transaction must roll back (its boundary does on `Err`), and a row committed
     /// anyway keeps its placeholder epoch times, so it is already expired.
     pub(crate) async fn insert_pending_in<H>(
         &self,

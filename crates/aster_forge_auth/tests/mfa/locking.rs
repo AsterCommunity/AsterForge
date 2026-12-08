@@ -280,7 +280,7 @@ pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend)
     let verifying = scenario.spawn("verify", {
         let (db, store) = (db.clone(), store.clone());
         async move {
-            with_auth_transaction(&db, async |auth| {
+            with_transaction(&AuthConnection::new(&db), async |auth| {
                 let auth = auth.account_locked(ALICE).advance::<Mfa>();
                 let replace = async {
                     let paused = matched.reached().await.expect("the code matched");

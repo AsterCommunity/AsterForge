@@ -52,7 +52,7 @@ services = ["redis"]
 toolchain = "msrv"
 checks = ["test"]
 
-# The lock-order witness on SQLite, with no JWT: `with_auth_transaction` commits and rolls
+# The lock-order witness on SQLite, with no JWT: `AuthConnection` commits and rolls
 # back, and the doctests hold its compile-fail proofs.
 [[package.metadata.aster-forge.test]]
 name = "store"
@@ -167,7 +167,7 @@ credentials = ["password", "login-backoff"]
 # Runs the login backoff against a real Redis container (needs Docker).
 login-backoff-redis-tests = ["login-backoff", "aster_forge_cache/redis"]
 # `AccountId` stores: the `AuthTxn` lock-order witness over a transaction
-# `with_auth_transaction` begins. Never selects a database TLS backend.
+# a boundary begins on an `AuthConnection`. Never selects a database TLS backend.
 store = ["dep:aster_forge_db", "dep:sea-orm"]
 # The Forge migration sets of the enabled capabilities, for the component that
 # runs the migrations, and `migrations::CanonicalColumns`, the one-time rewrite of

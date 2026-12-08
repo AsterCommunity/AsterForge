@@ -49,14 +49,15 @@ pub(crate) const EXPIRES_AT_INDEX: &str = "idx_aster_forge_auth_verification_tok
 
 /// Verification cooldown table.
 pub(crate) const COOLDOWN_TABLE: &str = "aster_forge_auth_verification_cooldowns";
-/// The keyed digest of the cooldown's subject (primary key part 2).
+/// The keyed digest of the cooldown's subject (primary key part 1, so an
+/// account's cooldowns of every purpose are one key range).
 pub(crate) const SUBJECT_DIGEST: &str = "subject_digest";
 /// When the next start is allowed.
 pub(crate) const AVAILABLE_AT: &str = "available_at";
 /// Every cooldown column, in table order.
 #[cfg(test)]
-pub(crate) const COOLDOWN_COLUMNS: &[&str] = &[PURPOSE, SUBJECT_DIGEST, AVAILABLE_AT];
-/// The cooldown primary key (`purpose`, `subject_digest`), named as `SeaORM` names an entity's
+pub(crate) const COOLDOWN_COLUMNS: &[&str] = &[SUBJECT_DIGEST, PURPOSE, AVAILABLE_AT];
+/// The cooldown primary key (`subject_digest`, `purpose`), named as `SeaORM` names an entity's
 /// composite key.
 pub(crate) const COOLDOWN_PRIMARY_KEY: &str = "pk-aster_forge_auth_verification_cooldowns";
 /// Cleanup of cooldowns that ended.

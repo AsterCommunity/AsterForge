@@ -518,7 +518,7 @@ pub async fn create_in(&self, txn: &impl InTransaction, request: Request) -> Res
 - `TransactionRef<'t>` 借用一个 `DatabaseTransaction`，只能执行语句和查询：实现 `ConnectionTrait` 和
   `InTransaction`，不实现 `TransactionTrait`/`TransactionSession`，所以开不了 savepoint，也不能 commit 或
   rollback，拿不到里面的原始事务。`TransactionRef::new(&txn)` 只会收窄能力。`aster_forge_auth` 的
-  `AuthTxn::transaction()` 按值借出的就是它，所以 `with_auth_transaction` 里也能调用其他领域的 `_in` 方法，
+  `AuthTxn::transaction()` 按值借出的就是它，所以 `AuthConnection` 的事务里也能调用其他领域的 `_in` 方法，
   让审计行或待发邮件和 auth 写入一起提交。它是 `Copy`（#404）：拷贝借出的是同一个事务、同样的生命周期 `'t`，
   所以先 `let txn = auth.transaction();`，经 `&txn` 拿到的锁见证借用的是这个局部拷贝，而不是 `AuthTxn`，
   `account_locked` / `advance` 按值推进阶段后见证仍然可用。
@@ -527,7 +527,7 @@ pub async fn create_in(&self, txn: &impl InTransaction, request: Request) -> Res
 - 读快照（`with_read_snapshot`）也是 `DatabaseTransaction`，类型上同样满足 `InTransaction`；在里面写入会失败
   （PostgreSQL/MySQL 的 `READ ONLY`）或在快照结束时被撤销（SQLite）。写入放在写事务里。
 - 传参：自己持有的事务传 `&txn`；`with_transaction` / `with_effects` 回调里的 `txn` 已经是 `&DatabaseTransaction`，
-  直接传 `txn`；`with_auth_transaction` 里先 `let txn = auth.transaction();` 再传 `&txn`。回调里写 `&txn` 是 `&&DatabaseTransaction`，
+  直接传 `txn`；`AuthConnection` 的事务里先 `let txn = auth.transaction();` 再传 `&txn`。回调里写 `&txn` 是 `&&DatabaseTransaction`，
   旧的具体参数类型靠解引用强制转换接受它，泛型参数不会（引用本身不是 `ConnectionTrait`，孤儿规则也不允许补上）。
 - 新增 `_in` 方法用 `txn: &impl InTransaction`，不要用 `&DatabaseTransaction` 或泛型 `C: ConnectionTrait`。
 
@@ -567,6 +567,7 @@ let deleted = transaction::with_effects(db, Effects::new(state), async |txn, eff
   或 `RolledBack`。begin 失败、回调失败、已确认回滚的提交失败都是 `RolledBack`。
 - 收集器在事务闭包外部，回调在失败语句之前登记的副作用，仍会按真实结局执行。
 - 参与更大操作的代码接受 `(&txn, &mut effects)`，组合进调用方的事务，不自己开事务。
+- 第一个参数是 `TransactionSource`（#477），它决定回调拿到什么：连接给 `&DatabaseTransaction`，`aster_forge_auth::AuthConnection` 给锁序见证 `AuthTxn`。`with_transaction`、`with_transaction_retry` 同样如此。对连接泛型、里面调用 `with_transaction` 的函数写 `C: ConnectionTrait + TransactionSource`。
 - `with_effects`、`with_effects_retry`、`with_read_snapshot`、`begin_read_snapshot` 只接受 `RootConnection`（即 `DatabaseConnection`）。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
 - `finish` 不能失败；问题写日志或持久化重试记录，因为事务结局已经确定。
 - 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。

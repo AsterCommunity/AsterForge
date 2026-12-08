@@ -140,3 +140,61 @@ pub(super) async fn database_errors_hide_driver_text(backend: Backend) {
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// `delete_account_in` removes the held account's cooldowns of every purpose, in the caller's
+/// transaction, and nothing else: not another account's (70 starts with 7), a flow's or the
+/// address's.
+pub(super) async fn deleting_an_account_removes_its_cooldowns(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, ManualClock::at(T0)).await;
+    let (deleted, kept) = (AccountId::new(7), AccountId::new(70));
+    let address = address("alice@example.com");
+    let flow = flow(1);
+    for account in [deleted, kept] {
+        let subject = account_subject(&db, account).await;
+        let subjects = [CooldownSubject::Subject(&subject)];
+        for purpose in [&RESET, &EMAIL_CHANGE] {
+            let started =
+                start_holding(&db, &store, Some(account), purpose, &subjects, period(60)).await;
+            assert_eq!(started.expect("start"), CooldownDecision::Started);
+        }
+    }
+    let others = [
+        CooldownSubject::Address(&address),
+        CooldownSubject::Subject(&flow),
+    ];
+    start(&db, &store, &RESET, &others, period(60)).await;
+    assert_eq!(row_count(&db).await, 6);
+
+    let delete = async |fail: bool| {
+        with_transaction(&AuthConnection::new(&db), async |auth| {
+            let cooling = auth.account_locked(deleted).advance::<Cooldown>();
+            let removed = store.delete_account_in(&cooling).await?;
+            if fail {
+                return Err(CooldownStoreError::Clock);
+            }
+            Ok(removed)
+        })
+        .await
+    };
+    assert!(matches!(delete(true).await, Err(CooldownStoreError::Clock)));
+    assert_eq!(row_count(&db).await, 6, "a rollback keeps the cooldowns");
+    assert_eq!(delete(false).await.expect("delete"), 2);
+    assert_eq!(row_count(&db).await, 4);
+    assert_eq!(delete(false).await.expect("delete again"), 0);
+
+    // A later account with the same id starts fresh; the others still cool down.
+    for (account, expected) in [(deleted, CooldownDecision::Started), (kept, cooling(60))] {
+        let subject = account_subject(&db, account).await;
+        let subjects = [CooldownSubject::Subject(&subject)];
+        let decision =
+            start_holding(&db, &store, Some(account), &RESET, &subjects, period(60)).await;
+        assert_eq!(decision.expect("start"), expected, "{account:?}");
+    }
+    for other in others {
+        let decision = start(&db, &store, &RESET, &[other], period(60)).await;
+        assert_eq!(decision, cooling(60));
+    }
+    db.close().await.expect("close");
+    database.cleanup().await;
+}

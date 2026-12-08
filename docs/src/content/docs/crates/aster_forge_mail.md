@@ -193,7 +193,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 
 产品可用的操作：
 
-- `create_in(txn, request)`：唯一的入队入口，每个幂等键只入队一次（#232）。`txn` 是任何 `InTransaction`（#255）：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`，在 `with_auth_transaction` 里先绑定 `let txn = auth.transaction();`（按值返回的 `TransactionRef`，`Copy`，#404）再传 `&txn`；连接池不能编译。邮件随产品的写入一起提交，事务回滚则这行不存在。
+- `create_in(txn, request)`：唯一的入队入口，每个幂等键只入队一次（#232）。`txn` 是任何 `InTransaction`（#255）：自己持有的事务传 `&txn`，`with_transaction` 回调里直接传 `txn`，在 `AuthConnection` 的事务里先绑定 `let txn = auth.transaction();`（按值返回的 `TransactionRef`，`Copy`，#404）再传 `&txn`；连接池不能编译。邮件随产品的写入一起提交，事务回滚则这行不存在。
   - 没有单独的 `create`：AsterDrive（9 处）和 AsterYggdrasil 的每一处生产入队都已经传入产品事务，因为每封邮件都属于一次业务写入（签发 token、修改邮箱、邀请）；独立的 `create` 只会诱导把邮件和它的写入拆进两个事务。确实没有业务写入的邮件，自己开一个 `with_transaction` 再调用 `create_in`。审计不同：普通审计条目走尽力而为的 `AuditWriter`，它从不加入业务事务；原子审计用 `create_in`（#272）。邮件没有尽力而为的路径，因为每一次入队都属于一次业务写入。
   - `MailOutboxCreate::idempotency_key`（`aster_forge_utils::idempotency_key::IdempotencyKey`，必填）标识这封邮件，应由产品里使这封邮件唯一的东西派生（例如 `password_reset:<request id>`），不能每次尝试随机生成。
   - 先是一条 `aster_forge_db::lock::insert_locked`（PostgreSQL 和 SQLite 上是不带目标的 `ON CONFLICT DO NOTHING`，任何唯一键被占都跳过这一行；MySQL 上是 `ON DUPLICATE KEY UPDATE id = id`，不是会吞掉其他错误的 `INSERT IGNORE`）。插入成功后读 store 的时钟、用一条 `UPDATE` 写入三个时间，返回 `MailOutboxCreateOutcome::Created(entry)`：由请求、insert 报告的 id 和写入的时间构造，不回读（#211），与之后读到的行在三个后端上完全相同。
