@@ -39,8 +39,8 @@ impl ScheduledTaskStore for FlakyStore {
     async fn ensure_scheduled_task(
         &self,
         _: ScheduledTaskCatalogEntry<'_>,
-    ) -> Result<(), Self::Error> {
-        Ok(())
+    ) -> Result<bool, Self::Error> {
+        Ok(false)
     }
 
     async fn claim_scheduled_task(

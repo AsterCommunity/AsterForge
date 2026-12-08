@@ -14,6 +14,7 @@
 //! and finished, which the outcome hook records and the completion stores as the last finish.
 //! One handle serves both by construction (#404).
 
+mod claim;
 mod observed_lease_store;
 
 use std::future::Future;
@@ -35,6 +36,7 @@ use crate::{
     BackgroundTasks, RecordedTaskHooks, RegisteredRuntimeTaskKind, ScheduledTaskKey,
     periodic_sleep_duration,
 };
+use claim::claim_firing;
 use observed_lease_store::ObservedLeaseStore;
 
 /// One scheduled runtime task entry registered by a product runtime.
@@ -118,14 +120,19 @@ pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// and the store's come from one source.
     fn clock(&self) -> &Clock;
 
-    /// Ensures one scheduled task is present in the catalog. A task the catalog does not hold
-    /// yet is due at once: its first due time is the store's reading.
+    /// Ensures one scheduled task is present in the catalog, with the entry's display name. A
+    /// task the catalog does not hold yet is due at once: its first due time is the store's
+    /// reading.
+    ///
+    /// Returns whether this call added the task. The runner ensures a task when it starts and
+    /// after a declined claim, and claims again in the same tick when the task was missing.
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
-    ) -> std::result::Result<(), Self::Error>;
+    ) -> std::result::Result<bool, Self::Error>;
 
-    /// Attempts to claim one due scheduled task firing.
+    /// Attempts to claim one due scheduled task firing. `None` when the task is not due, another
+    /// runtime holds a fresh claim, or the catalog does not hold the task.
     async fn claim_scheduled_task(
         &self,
         request: ScheduledTaskClaimRequest<'_>,
@@ -647,7 +654,8 @@ pub async fn run_scheduled_periodic_task<
     // One failure run per task: a store outage fails every tick until it ends (#294 P3).
     let tick_failures = FailureEdge::new();
     let clock_failures = FailureEdge::new();
-    run_scheduled_periodic_iteration(&task, &tick_failures, &clock_failures)
+    let mut catalogued = false;
+    run_scheduled_periodic_iteration(&task, &mut catalogued, &tick_failures, &clock_failures)
         .instrument(aster_forge_logging::span!(
             INFO,
             "scheduled_task",
@@ -668,7 +676,7 @@ pub async fn run_scheduled_periodic_task<
             break;
         }
 
-        run_scheduled_periodic_iteration(&task, &tick_failures, &clock_failures)
+        run_scheduled_periodic_iteration(&task, &mut catalogued, &tick_failures, &clock_failures)
             .instrument(aster_forge_logging::span!(
                 INFO,
                 "scheduled_task",
@@ -744,7 +752,7 @@ pub async fn run_scheduled_claim_renewal_loop<Store>(
 
 #[expect(
     clippy::too_many_lines,
-    reason = "Catalog ensure, fenced claim, renewal, panic capture, recording, and completion form one scheduled iteration."
+    reason = "Fenced claim, renewal, panic capture, recording, and completion form one scheduled iteration."
 )]
 async fn run_scheduled_periodic_iteration<
     Name,
@@ -759,6 +767,7 @@ async fn run_scheduled_periodic_iteration<
     Outcome,
 >(
     task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
+    catalogued: &mut bool,
     tick_failures: &FailureEdge,
     clock_failures: &FailureEdge,
 ) where
@@ -776,54 +785,8 @@ async fn run_scheduled_periodic_iteration<
     RecordFut: Future<Output = ()> + Send + 'static,
     Outcome: Send + 'static,
 {
-    if let Err(error) = task
-        .store
-        .ensure_scheduled_task(ScheduledTaskCatalogEntry {
-            key: &task.key,
-            display_name: task.display_name,
-        })
-        .await
-    {
-        log_tick_failure(tick_failures, "ensure_catalog", &error);
+    let Ok(Some(claim)) = claim_firing(task, catalogued, tick_failures).await else {
         return;
-    }
-
-    // The runtime may have been cancelled (lease deadline or shutdown) while
-    // the catalog row was being ensured; do not take a claim it cannot run.
-    if task.shutdown_token.is_cancelled() {
-        return;
-    }
-
-    let claim = match task
-        .store
-        .claim_scheduled_task(ScheduledTaskClaimRequest {
-            key: &task.key,
-            owner_id: &task.owner_id,
-            claim_ttl: task.claim_ttl,
-        })
-        .await
-    {
-        Ok(Some(claim)) => {
-            log_tick_recovery(tick_failures);
-            aster_forge_logging::debug!(
-                decision = "acquired",
-                claim_ttl_ms = duration_to_u64_millis_saturating(task.claim_ttl),
-                "scheduled task claimed"
-            );
-            claim
-        }
-        Ok(None) => {
-            log_tick_recovery(tick_failures);
-            aster_forge_logging::debug!(
-                decision = "declined",
-                "scheduled task not claimed: not due, or another runtime holds a fresh claim"
-            );
-            return;
-        }
-        Err(error) => {
-            log_tick_failure(tick_failures, "claim", &error);
-            return;
-        }
     };
 
     // The claim call may have outlived the lease's local deadline (or the
@@ -929,35 +892,6 @@ async fn run_scheduled_periodic_iteration<
                 "failed to complete scheduled task claim"
             );
         }
-    }
-}
-
-/// Logs a failed store call of a scheduled task tick, edge-triggered (#294 P3): the first of a
-/// run at WARN, repeats at DEBUG. `operation` is `"ensure_catalog"` or `"claim"`.
-fn log_tick_failure(
-    tick_failures: &FailureEdge,
-    operation: &'static str,
-    error: &(dyn std::error::Error + 'static),
-) {
-    if tick_failures.failed() {
-        aster_forge_logging::warn!(
-            operation,
-            error,
-            "scheduled task tick failed; retrying next tick"
-        );
-    } else {
-        aster_forge_logging::debug!(
-            operation,
-            error,
-            "scheduled task tick failed; retrying next tick"
-        );
-    }
-}
-
-/// Logs the end of a scheduled task's failure run at INFO, once.
-fn log_tick_recovery(tick_failures: &FailureEdge) {
-    if tick_failures.recovered() {
-        aster_forge_logging::info!("scheduled task store calls recovered");
     }
 }
 

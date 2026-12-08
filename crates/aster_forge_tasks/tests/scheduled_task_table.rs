@@ -174,7 +174,8 @@ async fn contract(backend: Backend) {
     the_store_round_trip(backend).await;
     claim_expiry_is_the_exact_takeover_boundary(backend).await;
     catalog_limits_and_distinct_keys(backend).await;
-    the_first_ensure_is_exactly_one_insert(backend).await;
+    store_calls_run_the_fewest_statements(backend).await;
+    an_ensure_that_loses_the_first_insert_succeeds(backend).await;
     a_failure_after_the_insert_cannot_fail_the_ensure(backend).await;
     find_reads_each_step_of_a_task(backend).await;
     adoption_on_a_fresh_install(backend).await;
@@ -277,7 +278,8 @@ use claims::{
     the_store_round_trip,
 };
 use ensure::{
-    a_failure_after_the_insert_cannot_fail_the_ensure, the_first_ensure_is_exactly_one_insert,
+    a_failure_after_the_insert_cannot_fail_the_ensure,
+    an_ensure_that_loses_the_first_insert_succeeds, store_calls_run_the_fewest_statements,
 };
 use snapshot::find_reads_each_step_of_a_task;
 use startup::{

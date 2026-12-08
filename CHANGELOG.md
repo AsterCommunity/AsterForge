@@ -1455,6 +1455,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **A scheduled task tick runs 2 statements instead of 5 (breaking, #449)** — every tick used to
+  start with an `INSERT` of a catalog row that was already there: on PostgreSQL one ERROR line and
+  one dead tuple each time. The runner now ensures the row when it starts and after a declined
+  claim (a deleted row is still restored and claimed in the same tick), and an ensure reads before
+  it inserts. A claim is one `UPDATE ... RETURNING`; MySQL keeps a read before the update, 3
+  statements per due tick. A claim TTL past the storable range is now refused before the due
+  check.
+  - **Migration:** `ScheduledTaskStore::ensure_scheduled_task` returns `bool`, whether the call
+    added the task. Only implementations of the trait change.
+
 - **Audit batches of new entries skip the verifying read (#449)** — on PostgreSQL and SQLite a
   chunk whose insert wrote every entry is no longer followed by the locking read of its digests:
   `BEGIN`, `INSERT`, `COMMIT` instead of four round trips. A chunk with a key that was already

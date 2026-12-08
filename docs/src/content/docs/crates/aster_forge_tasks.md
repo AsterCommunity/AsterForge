@@ -528,7 +528,7 @@ assert!(!runner.take());
 
 `run_scheduled_periodic_task` 是比普通 `run_periodic_task` 更适合多实例服务的周期任务入口。它会：
 
-- 先通过 `ScheduledTaskStore::ensure_scheduled_task` 确保 catalog row 存在。
+- runner 启动时通过 `ScheduledTaskStore::ensure_scheduled_task` 确保 catalog row 存在（失败则下一 tick 重试），之后不再每个 tick 都确认（#449）。claim 没拿到时再确认一次：row 被删掉的话会重新插入，并在同一个 tick 里认领。
 - 用 `ScheduledTaskStore::claim_scheduled_task` 原子 claim 当前 due firing。
 - 只有 claim 成功的进程执行业务函数。
 - 业务函数执行期间，runner 按 `scheduled_claim_renew_interval(claim_ttl)`（TTL 的三分之一，下限 10ms）周期性调用 `renew_scheduled_task_claim` 延长 claim，任务运行超过 `claim_ttl` 也不会被其他实例重复认领执行。
@@ -629,10 +629,10 @@ group 在每次获得 lease 时重建，闭包捕获的 fence 总是属于同一
 
 claim 生命周期有四个条件更新，分两类谓词：
 
-- 首次认领 `claim_scheduled_task` 不要求 owner：条件是 task id、读到的 `next_run_at` 未变且 `<= now`，以及 claim 可用（没有 owner、没有过期时间，或 `claim_expires_at <= now`）。
+- 首次认领 `claim_scheduled_task` 不要求 owner：条件是 task id、`next_run_at <= now`，以及 claim 可用（没有 owner、没有过期时间，或 `claim_expires_at <= now`）。PostgreSQL 和 SQLite 上是一条 `UPDATE ... RETURNING`；MySQL 没有 `RETURNING`，先读一次，到期才更新，并要求读到的 `next_run_at` 未变。
 - renew、release、complete 以 task id + owner id + `last_claimed_at` 为 ownership 谓词，只有当前 claim 的持有者能更新。
 
-- `claim_scheduled_task`：原子认领 due firing，fresh claim 或未到期的 row 返回 `None`。
+- `claim_scheduled_task`：原子认领 due firing，fresh claim、未到期或不存在的 row 返回 `None`。
 - `renew_scheduled_task_claim`：任务体执行期间延长 `claim_expires_at`，谓词不匹配（firing 已被其他 runtime 认领）返回 `false`，不更新任何 row。
 - `release_scheduled_task_claim`：任务体没启动时释放 claim，保留 `next_run_at`，谓词不匹配返回 `false`。
 - `complete_scheduled_task`：把 `next_run_at` 推进到 store 的读数加上 completion 的 `interval`，并释放 claim，谓词不匹配返回 `false`。
@@ -697,7 +697,7 @@ let schedule_store = aster_forge_tasks::ScheduledTaskDbStore::connect(&ready)?;
 
 错误是 `ScheduledTaskStoreError`：`InvalidEntry { field, problem }`（只剩类型表达不了的值：display name 为空、超长，零 TTL；owner id 是 `RuntimeId`，由类型保证合法，completion 没有推进计划时间；key 由类型保证合法。请求没有触达数据库，原样重试结果相同）、`ClaimExpiryOverflow`、`Database(DbError)`。
 
-ensure 语义：task 还不在 catalog 时是一条 `INSERT`，之后不再读回 row，所以插入已经提交之后不会再有失败把它报告成错误（#211）；插入失败时读已有 row，display name 变了才更新（计划时间不变），更新之后也不读回；没有 row 时返回插入的错误。
+ensure 语义：先读 row（#449：直接 `INSERT` 已有的 row 必然失败，PostgreSQL 每次都记一条 ERROR）。row 已存在时，display name 变了才更新（计划时间不变），返回 `false`。不存在时是一条 `INSERT`，返回 `true`，之后不再读回 row，所以插入已经提交之后不会再有失败把它报告成错误（#211）。插入失败时（另一个 runtime 抢先插入）再读一次，有 row 就按已存在处理，没有就返回插入的错误。
 
 claim 语义：
 
