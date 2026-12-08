@@ -4,7 +4,6 @@
 //! doctests.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use aster_forge_auth::stage::{Flow, Mfa, Token};
 use aster_forge_auth::{AccountId, AuthConnection};
@@ -220,28 +219,57 @@ async fn every_retry_attempt_opens_a_new_witness() {
     assert_eq!(finished.lock().expect("lock").len(), 2);
     assert_eq!(notes(&db).await, ["effects"]);
 
-    let attempts = AtomicU32::new(0);
+    let mut attempts = 0;
     with_transaction_retry(
         &AuthConnection::new(&db),
         &config,
-        |auth| {
-            let attempt = attempts.fetch_add(1, Ordering::Relaxed);
-            Box::pin(async move {
-                let flow = auth.account_locked(ALICE).advance::<Flow>();
-                flow.transaction()
-                    .execute_sql("INSERT INTO accounts (id, note) VALUES (8, 'retry')")
-                    .await
-                    .map_err(DbError::from)?;
-                if attempt == 0 {
-                    return Err(ProductError::Refused);
-                }
-                Ok(())
-            })
+        async |auth| {
+            attempts += 1;
+            let flow = auth.account_locked(ALICE).advance::<Flow>();
+            flow.transaction()
+                .execute_sql("INSERT INTO accounts (id, note) VALUES (8, 'retry')")
+                .await
+                .map_err(DbError::from)?;
+            if attempts == 1 {
+                return Err(ProductError::Refused);
+            }
+            Ok(())
         },
         retryable,
     )
     .await
     .expect("second attempt");
-    assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    assert_eq!(attempts, 2);
     assert_eq!(notes(&db).await, ["effects", "retry"]);
+}
+
+/// Auth transactions with captured state run in spawned tasks and `Send` handlers.
+#[tokio::test]
+async fn auth_transactions_are_send() {
+    let db = database().await;
+    let spawned = db.clone();
+    tokio::spawn(async move {
+        let account = ALICE;
+        let config = RetryConfig::deadlock();
+        let source = AuthConnection::new(&spawned);
+        with_transaction_retry(
+            &source,
+            &config,
+            async |auth| {
+                let token = auth.account_locked(account).advance::<Token>();
+                token
+                    .transaction()
+                    .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'spawned')")
+                    .await
+                    .map_err(DbError::from)?;
+                Ok::<_, ProductError>(())
+            },
+            |_: &ProductError| false,
+        )
+        .await
+    })
+    .await
+    .expect("join")
+    .expect("committed");
+    assert_eq!(notes(&db).await, ["spawned"]);
 }

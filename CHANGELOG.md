@@ -1605,6 +1605,9 @@ cutover: stop old instances before the new one migrates. (#139)
   - `with_auth_transaction(&db, ..)` is removed: use
     `with_transaction(&AuthConnection::new(&db), ..)`, or `with_effects` when the operation has
     commit effects.
+  - `with_transaction_retry` takes an async closure, as `with_effects_retry` does, instead of a
+    closure that returns a boxed future. Each attempt borrows what it captures, so the clones for
+    every attempt can go.
   - `CooldownStore::delete_account_in` is new, and `VerificationTokenStore::delete_account_in`
     replaces `revoke_subject_in`. An account's deletion calls `delete_account_in` of every auth
     store in the deleting transaction: a later account with the same id would inherit what is
@@ -1612,7 +1615,9 @@ cutover: stop old instances before the new one migrates. (#139)
   - The primary key of `aster_forge_auth_verification_cooldowns` is now
     `(subject_digest, purpose)`. The entry was in no published version and is edited in place:
     recreate a development database that already ran it.
-  - **Migration (products):** `async |txn|` call sites stay as they are. A function generic over
+  - **Migration (products):** `async |txn|` call sites stay as they are. A
+    `with_transaction_retry` callback `|txn| Box::pin(async move { .. })` becomes
+    `async |txn| { .. }` (six in AsterDrive). A function generic over
     the connection that calls `with_transaction` inside asks for `TransactionSource` instead of
     `TransactionTrait` (AsterDrive `upload_session_repo::try_create`). Move the revocation of a
     deleted account's links into the deleting transaction.

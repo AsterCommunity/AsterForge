@@ -475,7 +475,7 @@ use aster_forge_db::{DatabaseErrorKind, DbError};
 let file = transaction::with_transaction_retry(
     db,
     &config,
-    |txn| Box::pin(async move { file_repo::create(txn, input).await }),
+    async |txn| file_repo::create(txn, &input).await,
     |error: &DbError| {
         error.database_error_kind() == Some(DatabaseErrorKind::Deadlock)
     },

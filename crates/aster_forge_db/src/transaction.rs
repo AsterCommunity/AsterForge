@@ -31,7 +31,12 @@ use crate::{DbError, DriverError, DriverStage, Result};
 use aster_forge_logging::{Instrument, Span};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use sea_orm::DbErr;
-use std::{future::Future, ops::AsyncFnOnce, panic::Location, pin::Pin, time::Duration};
+use std::{
+    future::Future,
+    ops::{AsyncFnMut, AsyncFnOnce},
+    panic::Location,
+    time::Duration,
+};
 
 mod effects;
 mod in_transaction;
@@ -482,10 +487,7 @@ pub fn with_transaction_retry<S, F, T, E, P>(
 ) -> impl Future<Output = std::result::Result<T, E>>
 where
     S: TransactionSource,
-    F: for<'txn> FnMut(
-        S::Handle<'txn>,
-    )
-        -> Pin<Box<dyn Future<Output = std::result::Result<T, E>> + Send + 'txn>>,
+    F: for<'txn> AsyncFnMut(S::Handle<'txn>) -> std::result::Result<T, E>,
     E: From<DbError> + std::fmt::Display,
     P: Fn(&E) -> bool,
 {

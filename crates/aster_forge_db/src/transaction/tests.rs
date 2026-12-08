@@ -146,18 +146,15 @@ async fn with_transaction_retry_restarts_after_callback_failure() {
         super::with_transaction_retry(
             &db,
             &config,
-            move |_txn| {
-                let attempts = Arc::clone(&attempts);
-                Box::pin(async move {
-                    let attempt = attempts.fetch_add(1, Ordering::SeqCst);
-                    if attempt < 2 {
-                        Err(DbError::from(sea_orm::DbErr::Custom(
-                            "temporary failure".to_owned(),
-                        )))
-                    } else {
-                        Ok::<_, DbError>("ok")
-                    }
-                })
+            async |_txn| {
+                let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                if attempt < 2 {
+                    Err(DbError::from(sea_orm::DbErr::Custom(
+                        "temporary failure".to_owned(),
+                    )))
+                } else {
+                    Ok::<_, DbError>("ok")
+                }
             },
             |error| matches!(error, DbError::Driver(_)),
         )
@@ -229,14 +226,11 @@ async fn with_transaction_retry_zero_budget_runs_callback_once() {
         super::with_transaction_retry(
             &db,
             &config,
-            move |_txn| {
-                let attempts = attempts.clone();
-                Box::pin(async move {
-                    attempts.fetch_add(1, Ordering::SeqCst);
-                    Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(
-                        "temporary failure".to_owned(),
-                    )))
-                })
+            async |_txn| {
+                attempts.fetch_add(1, Ordering::SeqCst);
+                Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(
+                    "temporary failure".to_owned(),
+                )))
             },
             |error| matches!(error, DbError::Driver(_)),
         )
@@ -471,9 +465,9 @@ async fn retry_begin_failure_records_every_attempt_without_invoking_callback() {
             super::with_transaction_retry(
                 &db,
                 &config,
-                |_txn| {
+                async |_txn| {
                     callbacks.fetch_add(1, Ordering::SeqCst);
-                    Box::pin(async { Ok::<_, DbError>(()) })
+                    Ok::<_, DbError>(())
                 },
                 |_| {
                     predicates.fetch_add(1, Ordering::SeqCst);
@@ -539,14 +533,12 @@ async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
             super::with_transaction_retry(
                 &db,
                 &config,
-                |txn| {
+                async |txn| {
                     callbacks.fetch_add(1, Ordering::SeqCst);
-                    Box::pin(async move {
-                        txn.execute_sql("INSERT INTO child VALUES (1,99)")
-                            .await
-                            .map_err(DbError::from)?;
-                        Ok::<_, DbError>(())
-                    })
+                    txn.execute_sql("INSERT INTO child VALUES (1,99)")
+                        .await
+                        .map_err(DbError::from)?;
+                    Ok::<_, DbError>(())
                 },
                 |_| true,
             )
@@ -582,11 +574,7 @@ async fn retry_rollback_failure_retains_callback_error_and_attempt_identity() {
             super::with_transaction_retry(
                 &db,
                 &config,
-                |_txn| {
-                    Box::pin(async move {
-                        Err::<(), _>(ProductError::Validation("secret-retry-canary"))
-                    })
-                },
+                async |_txn| Err::<(), _>(ProductError::Validation("secret-retry-canary")),
                 |_| false,
             )
             .await
