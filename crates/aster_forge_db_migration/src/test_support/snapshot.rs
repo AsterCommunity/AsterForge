@@ -16,7 +16,8 @@ use sea_orm_migration::sea_orm::{DatabaseBackend, DatabaseConnection};
 
 use super::capture::{SchemaCapture, capture_schema};
 use super::forge_tables;
-use crate::ForgeMigrationSet;
+use crate::forge::requirements::run_order;
+use crate::{ForgeMigrationSet, ForgeMigrations};
 
 /// Set to `1` to write the snapshots instead of comparing them. A released schema is never
 /// rewritten: a change to it fails either way.
@@ -29,7 +30,9 @@ const CURRENT: &str = "-- current schema";
 
 /// Asserts that each table the `sets` of one crate declare matches its snapshot in `directory`
 /// (`<directory>/<backend>/<table>.sql`), on the backend of `current` and `released`, two empty
-/// databases. All entries run on `current`, the released ones on `released`:
+/// databases. The sets of other crates that `sets` require (`required`, usually none) run first on
+/// both and are not compared. All entries of `sets` run on `current`, the released ones on
+/// `released`:
 ///
 /// - the entry list in a table's snapshot must be its set's (names and order);
 /// - the schema after the released entries must equal the snapshot's released schema, so an edit
@@ -49,6 +52,7 @@ const CURRENT: &str = "-- current schema";
 pub async fn assert_schema_snapshot(
     current: &DatabaseConnection,
     released: &DatabaseConnection,
+    required: ForgeMigrations,
     sets: impl IntoIterator<Item = ForgeMigrationSet>,
     directory: &Path,
 ) {
@@ -56,6 +60,7 @@ pub async fn assert_schema_snapshot(
     check(
         current,
         released,
+        &required,
         &sets.into_iter().collect::<Vec<_>>(),
         directory,
         update,
@@ -66,6 +71,7 @@ pub async fn assert_schema_snapshot(
 async fn check(
     current: &DatabaseConnection,
     released: &DatabaseConnection,
+    required: &ForgeMigrations,
     sets: &[ForgeMigrationSet],
     directory: &Path,
     update: bool,
@@ -86,9 +92,16 @@ async fn check(
         })
         .collect();
     stray_files(&backend_directory, &declared);
-    // Sets never depend on each other (no cross-domain DDL), so they share the two databases.
+    // The sets share the two databases, in the order a product runs them.
+    let ordered = run_order(required.sets().iter().chain(sets))
+        .unwrap_or_else(|error| panic!("the sets do not assemble: {error}"));
     let mut failures = Vec::new();
-    for set in sets {
+    for set in ordered {
+        if !sets.iter().any(|own| own.domain() == set.domain()) {
+            run(current, set.entries()).await;
+            run(released, set.entries()).await;
+            continue;
+        }
         check_set(
             current,
             released,
@@ -554,7 +567,16 @@ mod tests {
     async fn passes(directory: &Path, set: ForgeMigrationSet, update: bool) -> bool {
         let directory = directory.to_owned();
         tokio::spawn(async move {
-            check(&sqlite().await, &sqlite().await, &[set], &directory, update).await;
+            let required = ForgeMigrations::new();
+            check(
+                &sqlite().await,
+                &sqlite().await,
+                &required,
+                &[set],
+                &directory,
+                update,
+            )
+            .await;
         })
         .await
         .is_ok()
