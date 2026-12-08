@@ -6,13 +6,13 @@ use aster_forge_test::temp::TestTempDir;
 
 use super::*;
 
-const ENV: &str = "ASTER__AUTH__MFA_SECRET_KEY";
+const ENV: &[&str] = &["auth", "mfa_secret_key"];
 
 fn fixed(value: &'static str) -> impl Fn() -> String {
     move || value.to_string()
 }
 
-fn no_env(_: &str) -> bool {
+fn no_env(_: &[&str]) -> bool {
     false
 }
 
@@ -20,7 +20,6 @@ fn mfa(generate: &dyn Fn() -> String) -> GeneratedSecret<'_> {
     GeneratedSecret {
         table: &["auth"],
         key: "mfa_secret_key",
-        env_var: ENV,
         generate,
     }
 }

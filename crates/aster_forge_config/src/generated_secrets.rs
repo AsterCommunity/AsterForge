@@ -33,11 +33,9 @@ use crate::config_file::{lock_path, parent_dir};
 pub struct GeneratedSecret<'a> {
     /// Path of tables holding the key, such as `["auth"]`.
     pub table: &'a [&'a str],
-    /// The key, such as `"mfa_secret_key"`.
+    /// The key, such as `"mfa_secret_key"`. When the environment sets the key (see
+    /// [`ensure_generated_secrets`]), nothing is generated or written back.
     pub key: &'a str,
-    /// The environment variable that overrides it, such as
-    /// `"ASTER__AUTH__MFA_SECRET_KEY"`; when set, nothing is written back.
-    pub env_var: &'a str,
     /// Produces a new value; for an encryption key,
     /// `&|| aster_forge_crypto::MasterKey::generate().expose_secret().to_owned()`.
     pub generate: &'a dyn Fn() -> String,
@@ -49,7 +47,6 @@ impl std::fmt::Debug for GeneratedSecret<'_> {
             .debug_struct("GeneratedSecret")
             .field("table", &self.table)
             .field("key", &self.key)
-            .field("env_var", &self.env_var)
             .finish_non_exhaustive()
     }
 }
@@ -92,9 +89,14 @@ impl std::fmt::Debug for GeneratedSecretsReport {
 /// Fills in every missing secret of `secrets` in the configuration at `path`
 /// and persists them, unless the secret's environment override is set.
 ///
-/// `env_is_set` reports whether an environment variable is set (pass
-/// `|name| std::env::var_os(name).is_some()`); it is a parameter so tests do
-/// not touch the process environment. A missing file is created holding only
+/// `env_sets_key` reports whether the environment sets the key at a path
+/// (`&["auth", "mfa_secret_key"]`) as the product reads it, as
+/// `config_migrations::migrate_config` asks it too:
+/// a product that loads through config-rs's
+/// `Environment::with_prefix(prefix).separator("__")` passes `|path| keys.sets(path)`
+/// with `keys` an [`EnvironmentKeys::from_process`](crate::environment::EnvironmentKeys::from_process), and `|_| false` when it
+/// reads no environment. It is a parameter so tests do not touch the process
+/// environment. A missing file is created holding only
 /// the generated secrets. Blocks while another process holds the lock, so
 /// call it at startup, before the async runtime serves requests.
 ///
@@ -109,33 +111,28 @@ impl std::fmt::Debug for GeneratedSecretsReport {
 pub fn ensure_generated_secrets(
     path: &Path,
     secrets: &[GeneratedSecret<'_>],
-    env_is_set: impl Fn(&str) -> bool,
+    env_sets_key: impl Fn(&[&str]) -> bool,
 ) -> Result<GeneratedSecretsReport, ConfigFileError> {
-    ensure_with_pauses(path, secrets, env_is_set, &mut Pauses::default())
+    ensure_with_pauses(path, secrets, env_sets_key, &mut Pauses::default())
 }
 
 fn ensure_with_pauses(
     path: &Path,
     secrets: &[GeneratedSecret<'_>],
-    env_is_set: impl Fn(&str) -> bool,
+    env_sets_key: impl Fn(&[&str]) -> bool,
     pauses: &mut Pauses<'_>,
 ) -> Result<GeneratedSecretsReport, ConfigFileError> {
-    for secret in secrets.iter().filter(|secret| env_is_set(secret.env_var)) {
+    let missing = MissingSecrets {
+        secrets,
+        env_sets_key,
+    };
+    for secret in secrets.iter().filter(|secret| missing.overridden(secret)) {
         aster_forge_logging::debug!(
             key = %dotted(secret),
-            env_var = secret.env_var,
             "generated secret skipped: its environment override supplies it"
         );
     }
-    let rewritten = config_file::rewrite(
-        path,
-        &MissingSecrets {
-            secrets,
-            env_is_set,
-        },
-        None,
-        pauses,
-    )?;
+    let rewritten = config_file::rewrite(path, &missing, None, pauses)?;
     let written = rewritten.applied.unwrap_or_default();
     if !written.is_empty() {
         aster_forge_logging::info!(
@@ -155,18 +152,22 @@ fn ensure_with_pauses(
 /// [`ensure_generated_secrets`] writes.
 struct MissingSecrets<'s, 'a, F> {
     secrets: &'s [GeneratedSecret<'a>],
-    env_is_set: F,
+    env_sets_key: F,
 }
 
-impl<F: Fn(&str) -> bool> MissingSecrets<'_, '_, F> {
+impl<F: Fn(&[&str]) -> bool> MissingSecrets<'_, '_, F> {
+    fn overridden(&self, secret: &GeneratedSecret<'_>) -> bool {
+        (self.env_sets_key)(&key_path(secret))
+    }
+
     fn to_write(&self) -> impl Iterator<Item = &GeneratedSecret<'_>> {
         self.secrets
             .iter()
-            .filter(|secret| !(self.env_is_set)(secret.env_var))
+            .filter(|secret| !self.overridden(secret))
     }
 }
 
-impl<F: Fn(&str) -> bool> Rewrite for MissingSecrets<'_, '_, F> {
+impl<F: Fn(&[&str]) -> bool> Rewrite for MissingSecrets<'_, '_, F> {
     type Error = ConfigFileError;
     type Applied = Vec<String>;
 
@@ -218,10 +219,15 @@ fn is_present(item: Option<&toml_edit::Item>) -> bool {
     item.is_some_and(|item| item.as_str() != Some(""))
 }
 
-fn dotted(secret: &GeneratedSecret<'_>) -> String {
+/// The secret's key path: its tables, then the key.
+fn key_path<'a>(secret: &GeneratedSecret<'a>) -> Vec<&'a str> {
     let mut path = secret.table.to_vec();
     path.push(secret.key);
-    config_file::dotted(&path)
+    path
+}
+
+fn dotted(secret: &GeneratedSecret<'_>) -> String {
+    key_path(secret).join(".")
 }
 
 #[cfg(test)]

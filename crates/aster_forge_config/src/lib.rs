@@ -132,6 +132,7 @@ pub mod config_file;
 pub mod config_migrations;
 #[cfg(feature = "db")]
 mod database;
+pub mod environment;
 mod error;
 #[cfg(feature = "generated-secrets")]
 pub mod generated_secrets;
