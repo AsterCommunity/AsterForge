@@ -23,6 +23,11 @@ pub enum DavErrorCondition {
         /// Encoded resource href whose token must be submitted.
         href: String,
     },
+    /// RFC 4918 `no-conflicting-lock` precondition.
+    NoConflictingLock {
+        /// Encoded root of the lock that conflicts with the requested one.
+        href: String,
+    },
     /// RFC 4918 `lock-token-matches-request-uri` precondition.
     LockTokenMatchesRequestUri,
     /// RFC 4918 `propfind-finite-depth` precondition.
@@ -292,6 +297,9 @@ pub(crate) fn error_condition_parts(condition: &DavErrorCondition) -> (&'static 
         DavErrorCondition::NoExternalEntities => ("no-external-entities", None),
         DavErrorCondition::LockTokenSubmitted { href } => {
             ("lock-token-submitted", Some(href.as_str()))
+        }
+        DavErrorCondition::NoConflictingLock { href } => {
+            ("no-conflicting-lock", Some(href.as_str()))
         }
         DavErrorCondition::LockTokenMatchesRequestUri => ("lock-token-matches-request-uri", None),
         DavErrorCondition::PropfindFiniteDepth => ("propfind-finite-depth", None),

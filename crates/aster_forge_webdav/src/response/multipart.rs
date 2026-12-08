@@ -8,16 +8,16 @@ use futures::Stream;
 
 use crate::{
     DavBackendError, DavBackendErrorKind, DavContentStream, DavDownloadOpenError,
-    DavDownloadSource, DavOpenedDownload, DavPath,
+    DavOpenedDownload, DavRepresentation,
 };
 
 use super::DavMultipartDownloadPlan;
+use super::download::open_exact;
 
-pub(super) async fn open_multipart_download<Source: DavDownloadSource>(
-    source: &Source,
-    path: &DavPath,
+pub(super) async fn open_multipart_download<R: DavRepresentation>(
+    representation: &R,
     plan: DavMultipartDownloadPlan,
-) -> Result<Option<DavOpenedDownload>, DavDownloadOpenError> {
+) -> Result<DavOpenedDownload, DavDownloadOpenError> {
     let DavMultipartDownloadPlan {
         expected_length,
         segments,
@@ -27,13 +27,8 @@ pub(super) async fn open_multipart_download<Source: DavDownloadSource>(
     } = plan;
     let mut parts = Vec::with_capacity(segments.len());
     for segment in segments {
-        let opened = source.open_range(path, segment.range).await?;
-        if opened.expected_length != segment.range.length() {
-            return Err(DavDownloadOpenError::LengthMismatch {
-                planned: segment.range.length(),
-                opened: opened.expected_length,
-            });
-        }
+        let opened =
+            open_exact(representation, Some(segment.range), segment.range.length()).await?;
         parts.push(DavOpenedMultipartPart {
             stream: opened.stream,
             expected_length: opened.expected_length,
@@ -49,10 +44,7 @@ pub(super) async fn open_multipart_download<Source: DavDownloadSource>(
         part_index: 0,
         phase: DavMultipartStreamPhase::Frame,
     };
-    Ok(Some(DavOpenedDownload::new(
-        Box::pin(stream),
-        expected_length,
-    )))
+    Ok(DavOpenedDownload::new(Box::pin(stream), expected_length))
 }
 
 struct DavOpenedMultipartPart {

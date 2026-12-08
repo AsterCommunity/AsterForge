@@ -15,9 +15,7 @@ use crate::{
 mod download;
 mod multipart;
 
-pub use download::{
-    open_download, plan_download_response, plan_download_response_with_multi_range,
-};
+pub use download::{plan_download_response, plan_download_response_with_multi_range};
 
 /// Failure while enforcing a request body policy in the transport adapter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -179,17 +177,40 @@ impl DavMultipartDownloadPlan {
     }
 }
 
-/// A complete response shell plus the storage read selected by the protocol layer.
-pub struct DavDownloadPlan {
+/// A complete response shell plus the read selected by the protocol layer.
+pub struct DavDownloadPlan<R> {
     /// Transport-neutral response shell with status and headers ready to emit.
     pub response: DavResponse,
-    /// Storage read the product adapter must execute to satisfy the response.
-    pub body: DavDownloadBody,
+    /// The bytes that belong to the response.
+    pub download: DavPlannedDownload<R>,
+}
+
+/// The read a response needs, bound to the representation its headers were planned from.
+pub struct DavPlannedDownload<R> {
+    representation: R,
+    body: DavDownloadBody,
+}
+
+impl<R> DavPlannedDownload<R> {
+    /// Returns the representation the response describes.
+    #[must_use]
+    pub const fn representation(&self) -> &R {
+        &self.representation
+    }
+
+    /// Returns which bytes [`Self::open`] will open.
+    #[must_use]
+    pub const fn body(&self) -> &DavDownloadBody {
+        &self.body
+    }
 }
 
 /// Failure while building a product-neutral download response plan.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DavDownloadPlanError {
+    /// The representation's metadata could not be read.
+    #[error(transparent)]
+    Backend(DavBackendError),
     /// The request head violated a protocol contract while parsing download inputs.
     #[error(transparent)]
     Protocol(#[from] DavProtocolError),
