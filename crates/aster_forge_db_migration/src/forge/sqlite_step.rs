@@ -44,11 +44,9 @@ pub(super) async fn with_foreign_keys_off<T>(
     db: &DatabaseConnection,
     run: impl Future<Output = Result<T, ForgeMigrationsError>>,
 ) -> Result<T, ForgeMigrationsError> {
-    match max_connections(db) {
-        Some(1) => {}
-        max_connections => {
-            return Err(ForgeMigrationsError::SqliteWriterPool { max_connections });
-        }
+    let max_connections = max_connections(db);
+    if max_connections != Some(1) {
+        return Err(ForgeMigrationsError::SqliteWriterPool { max_connections });
     }
     let enabled = foreign_keys_enabled(db).await?;
     if let Err(error) = set_foreign_keys(db, false).await {

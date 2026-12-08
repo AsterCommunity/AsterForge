@@ -2,9 +2,10 @@
 //!
 //! A product that squashes or drops old migrations (and the data-upgrade code and tests that
 //! went with them) supports upgrading only from a release that has applied a given migration.
-//! It declares that once, with [`MigrationLockOptions::with_upgrade_floor`], and
-//! [`super::run_product_migrations`] refuses a database whose product history lacks the floor
-//! migration before any migration runs. A database without product history (a new one) is
+//! It declares that once, with
+//! [`MigrationLockOptions::with_upgrade_floor`](crate::MigrationLockOptions::with_upgrade_floor),
+//! and [`super::run_product_migrations`] refuses a database whose product history lacks the
+//! floor migration before any migration runs. A database without product history (a new one) is
 //! unaffected.
 
 use aster_forge_db::{DriverError, DriverStage};
@@ -12,8 +13,6 @@ use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::ConnectionTrait;
 
 use super::ForgeMigrationsError;
-#[cfg(doc)]
-use crate::coordination::MigrationLockOptions;
 
 /// The oldest release a product upgrades from, named by the last product migration that release
 /// applied.
