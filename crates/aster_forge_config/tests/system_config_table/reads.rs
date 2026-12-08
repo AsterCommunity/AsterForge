@@ -13,8 +13,8 @@ const BLOCKED_READ_BOUND: Duration = Duration::from_millis(200);
 /// transaction holds the one connection (`SQLite`, where the in-transaction reads complete).
 /// A rollback leaves what the pool reads; a commit leaves what the transaction read last.
 pub(super) async fn reads_in_a_transaction_see_its_writes(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     store.ensure_defaults().await.expect("seed");
     let kept = store
         .upsert(upsert("custom.kept", "kept"))
@@ -28,7 +28,7 @@ pub(super) async fn reads_in_a_transaction_see_its_writes(backend: Backend) {
     assert_eq!(committed.len(), 4);
 
     // With nothing written, the transaction reads equal the pool reads.
-    let (listed, found, missing) = with_transaction(&database.db, async |txn| {
+    let (listed, found, missing) = with_transaction(&db, async |txn| {
         Ok::<_, SystemConfigStoreError>((
             store.list_all_in(txn).await?,
             store.find_in(txn, "custom.kept").await?,
@@ -43,7 +43,7 @@ pub(super) async fn reads_in_a_transaction_see_its_writes(backend: Backend) {
     assert_eq!(store.find("custom.kept").await.expect("find"), found);
 
     // Inside a write transaction (`BEGIN IMMEDIATE`, holding `SQLite`'s one connection).
-    let txn = transaction::begin(&database.db).await.expect("begin");
+    let txn = transaction::begin(&db).await.expect("begin");
     write_and_read_back(&store, &txn, &committed).await;
     if matches!(backend, Backend::Sqlite) {
         assert!(
@@ -61,7 +61,7 @@ pub(super) async fn reads_in_a_transaction_see_its_writes(backend: Backend) {
     assert_eq!(store.find("custom.new").await.expect("find"), None);
 
     // The same writes committed: the pool then reads what the transaction read last.
-    let (read_last, inserted_committed) = with_transaction(&database.db, async |txn| {
+    let (read_last, inserted_committed) = with_transaction(&db, async |txn| {
         Ok::<_, SystemConfigStoreError>(write_and_read_back(&store, txn, &committed).await)
     })
     .await
@@ -71,6 +71,7 @@ pub(super) async fn reads_in_a_transaction_see_its_writes(backend: Backend) {
         store.find("custom.new").await.expect("find"),
         Some(inserted_committed)
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -132,8 +133,8 @@ async fn write_and_read_back(
 /// refuses, and a custom row; it matches the key byte for byte, refuses a missing key with
 /// `KeyNotFound`, touches no other row, and `ensure_defaults` seeds the deleted system row again.
 pub(super) async fn delete_any_removes_any_row(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
-    let store = migrated(&database, SEED_CONFIG).await;
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, SEED_CONFIG).await;
     store.ensure_defaults().await.expect("seed");
     store
         .upsert(upsert("custom.kept", "kept"))
@@ -141,7 +142,7 @@ pub(super) async fn delete_any_removes_any_row(backend: Backend) {
         .expect("custom row");
     let before = store.list_all().await.expect("list");
 
-    let refused = with_transaction(&database.db, async |txn| {
+    let refused = with_transaction(&db, async |txn| {
         store.delete_custom_in(txn, "site_name").await
     })
     .await
@@ -197,5 +198,6 @@ pub(super) async fn delete_any_removes_any_row(backend: Backend) {
             .map(|row| row.value),
         Some("Aster".to_owned())
     );
+    db.close().await.expect("close");
     database.cleanup().await;
 }
