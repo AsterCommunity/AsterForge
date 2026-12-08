@@ -73,7 +73,7 @@ aster_forge_external_auth = {
 
 ```rust
 let forge = ForgeMigrations::new().extend(aster_forge_external_auth::migrations());
-let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
+let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 let identities = ExternalIdentityStore::connect(&ready)?;
 
 // 删除账号：在锁住账号行的同一个 auth 事务里删除它的外部身份。

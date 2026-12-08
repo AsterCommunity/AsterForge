@@ -217,9 +217,16 @@ async fn a_new_database_is_not_held_by_the_floor(db: &DatabaseConnection) {
         !has_table(db, "seaql_migrations").await,
         "inspection creates nothing"
     );
-    run_product_migrations::<Current>(db, ForgeMigrations::new(), &with_floor(FLOOR))
-        .await
-        .expect("a new database");
+    run_product_migrations::<Current>(
+        db,
+        ForgeMigrations::new(),
+        &with_floor(FLOOR),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("a new database");
     assert_eq!(history(db).await, [BASELINE, LATER]);
     let current = inspect_product_history::<Current, _>(db, &with_floor(FLOOR))
         .await
@@ -239,9 +246,16 @@ async fn a_new_database_is_not_held_by_the_floor(db: &DatabaseConnection) {
 /// A database from the floor release is inspected with the later migration pending, and
 /// upgrades.
 async fn the_floor_release_upgrades(db: &DatabaseConnection) {
-    run_product_migrations::<FloorRelease>(db, ForgeMigrations::new(), &with_floor(FLOOR))
-        .await
-        .expect("the floor release");
+    run_product_migrations::<FloorRelease>(
+        db,
+        ForgeMigrations::new(),
+        &with_floor(FLOOR),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("the floor release");
     assert_eq!(
         inspect_product_history::<Current, _>(db, &with_floor(FLOOR))
             .await
@@ -251,9 +265,16 @@ async fn the_floor_release_upgrades(db: &DatabaseConnection) {
             pending: vec![LATER.to_owned()]
         }
     );
-    run_product_migrations::<Current>(db, ForgeMigrations::new(), &with_floor(FLOOR))
-        .await
-        .expect("an upgrade from the floor release");
+    run_product_migrations::<Current>(
+        db,
+        ForgeMigrations::new(),
+        &with_floor(FLOOR),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("an upgrade from the floor release");
     assert_eq!(history(db).await, [BASELINE, LATER]);
 }
 
@@ -261,9 +282,16 @@ async fn the_floor_release_upgrades(db: &DatabaseConnection) {
 /// release to upgrade to first, before any change: the product history and tables are as they
 /// were, and no Forge entry ran.
 async fn a_database_below_the_floor_is_refused(db: &DatabaseConnection) {
-    run_product_migrations::<OldRelease>(db, ForgeMigrations::new(), &options())
-        .await
-        .expect("the old release");
+    run_product_migrations::<OldRelease>(
+        db,
+        ForgeMigrations::new(),
+        &options(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("the old release");
     let inspected = inspect_product_history::<Current, _>(db, &with_floor(FLOOR))
         .await
         .expect_err("inspected below the floor");
@@ -271,9 +299,16 @@ async fn a_database_below_the_floor_is_refused(db: &DatabaseConnection) {
         matches!(inspected, ForgeMigrationsError::BelowUpgradeFloor(floor) if floor == FLOOR),
         "{inspected:?}"
     );
-    let error = run_product_migrations::<Current>(db, forge(), &with_floor(FLOOR))
-        .await
-        .expect_err("below the floor");
+    let error = run_product_migrations::<Current>(
+        db,
+        forge(),
+        &with_floor(FLOOR),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("below the floor");
     assert!(
         matches!(error, ForgeMigrationsError::BelowUpgradeFloor(floor) if floor == FLOOR),
         "{error:?}"
@@ -298,9 +333,16 @@ async fn a_database_below_the_floor_is_refused(db: &DatabaseConnection) {
 /// A floor that names none of the product's migrations is refused before any database access.
 async fn an_unknown_floor_is_refused_before_any_access(db: &DatabaseConnection) {
     let unknown = UpgradeFloor::new("m20260101_000009_missing", "v1.2.0");
-    let error = run_product_migrations::<Current>(db, ForgeMigrations::new(), &with_floor(unknown))
-        .await
-        .expect_err("an unknown floor");
+    let error = run_product_migrations::<Current>(
+        db,
+        ForgeMigrations::new(),
+        &with_floor(unknown),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("an unknown floor");
     assert!(
         matches!(error, ForgeMigrationsError::UnknownUpgradeFloor(floor) if floor == unknown),
         "{error:?}"
@@ -329,9 +371,16 @@ async fn nothing_changed(db: &DatabaseConnection, history_before: &[&str]) {
 /// A history with a version another build applied is refused by the inspection and by the run,
 /// before the Forge entries (on `MySQL` their DDL would already be committed).
 async fn unknown_versions_are_refused_before_the_forge_entries(db: &DatabaseConnection) {
-    run_product_migrations::<OtherBuild>(db, ForgeMigrations::new(), &options())
-        .await
-        .expect("another build");
+    run_product_migrations::<OtherBuild>(
+        db,
+        ForgeMigrations::new(),
+        &options(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("another build");
     let expected = UnknownProductMigrations {
         unknown: vec![FOREIGN.to_owned()],
     };
@@ -342,9 +391,16 @@ async fn unknown_versions_are_refused_before_the_forge_entries(db: &DatabaseConn
         matches!(&inspected, ForgeMigrationsError::UnknownProductHistory(found) if *found == expected),
         "{inspected:?}"
     );
-    let error = run_product_migrations::<Current>(db, forge(), &options())
-        .await
-        .expect_err("unknown versions");
+    let error = run_product_migrations::<Current>(
+        db,
+        forge(),
+        &options(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("unknown versions");
     assert!(
         matches!(&error, ForgeMigrationsError::UnknownProductHistory(found) if *found == expected),
         "{error:?}"
@@ -362,9 +418,16 @@ async fn unknown_versions_are_refused_before_the_forge_entries(db: &DatabaseConn
 
 /// A history that lacks a migration before one it records is refused the same way.
 async fn a_gap_is_refused_before_the_forge_entries(db: &DatabaseConnection) {
-    run_product_migrations::<Current>(db, ForgeMigrations::new(), &options())
-        .await
-        .expect("a build without the middle migration");
+    run_product_migrations::<Current>(
+        db,
+        ForgeMigrations::new(),
+        &options(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("a build without the middle migration");
     let expected = ProductHistoryGap {
         missing: vec![MIDDLE.to_owned()],
     };
@@ -375,9 +438,16 @@ async fn a_gap_is_refused_before_the_forge_entries(db: &DatabaseConnection) {
         matches!(&inspected, ForgeMigrationsError::ProductHistoryGap(found) if *found == expected),
         "{inspected:?}"
     );
-    let error = run_product_migrations::<WithMiddle>(db, forge(), &options())
-        .await
-        .expect_err("a gap");
+    let error = run_product_migrations::<WithMiddle>(
+        db,
+        forge(),
+        &options(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("a gap");
     assert!(
         matches!(&error, ForgeMigrationsError::ProductHistoryGap(found) if *found == expected),
         "{error:?}"
@@ -416,9 +486,16 @@ async fn an_existing_installation_without_history_is_refused(db: &DatabaseConnec
         matches!(&inspected, ForgeMigrationsError::UnanchoredProductHistory(found) if *found == expected),
         "{inspected:?}"
     );
-    let error = run_product_migrations::<Current>(db, forge(), &markers)
-        .await
-        .expect_err("an unanchored installation");
+    let error = run_product_migrations::<Current>(
+        db,
+        forge(),
+        &markers,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("an unanchored installation");
     assert!(
         matches!(&error, ForgeMigrationsError::UnanchoredProductHistory(found) if *found == expected),
         "{error:?}"

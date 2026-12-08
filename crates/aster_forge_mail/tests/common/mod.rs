@@ -66,12 +66,16 @@ pub fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-mail-test")
 }
 
-/// The product startup with the mail domain extended.
-pub async fn migrate_mail(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsError> {
+/// The product startup with the mail domain extended, its stores reading `clock`.
+pub async fn migrate_mail(
+    db: &DatabaseConnection,
+    clock: aster_forge_db::clock::Clock,
+) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(aster_forge_mail::migrations()),
         &lock(),
+        clock,
     )
     .await
 }

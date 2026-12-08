@@ -94,6 +94,9 @@ async fn schema_equals_entity(migrated: TestDatabase, expected: TestDatabase) {
         &migrated_db,
         ForgeMigrations::new().extend(migrations()),
         &MigrationLockOptions::new("aster-forge-audit-schema-test"),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
     )
     .await
     .expect("audit migrations");

@@ -81,23 +81,20 @@ async fn sqlite_store() -> Clocked {
     let db = Database::connect(options)
         .await
         .expect("sqlite memory database should connect");
-    let ready = run_product_migrations::<NoProduct>(
-        &db,
-        ForgeMigrations::new().extend(crate::migrations()),
-        &MigrationLockOptions::new("aster-forge-mail-store-test"),
-    )
-    .await
-    .expect("the mail migrations run");
     #[expect(
         clippy::disallowed_methods,
         reason = "the test clock starts at the wall-clock time, then the test moves it by hand"
     )]
     let clock = ManualClock::new(SystemClock.now());
-    let store = MailOutboxStore::connect_with(
-        &ready.with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock.clone()))),
-        instance(),
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(crate::migrations()),
+        &MigrationLockOptions::new("aster-forge-mail-store-test"),
+        aster_forge_db::clock::Clock::new(Arc::new(clock.clone())),
     )
-    .expect("the store connects");
+    .await
+    .expect("the mail migrations run");
+    let store = MailOutboxStore::connect_with(&ready, instance()).expect("the store connects");
     Clocked { store, clock }
 }
 

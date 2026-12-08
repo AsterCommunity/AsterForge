@@ -1450,6 +1450,25 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
+  (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,
+  `SchemaPreflight::new(db, clock)`, `run_product_migrations::<M>(db, forge, options, clock)` and
+  `test_support::run_product_migrations_until::<M>(db, forge, options, stop, clock)` take the
+  `aster_forge_db::clock::Clock` every store built from the returned `ForgeReady` reads.
+  `ForgeReady::with_clock` and the internal `SystemClock` default are removed: a `ForgeReady`
+  without the process's clock cannot exist, so a product that forgot `with_clock` no longer
+  compiles and runs with a second time source (its tests' `ManualClock` drove the product but not
+  the Forge stores).
+  - **Migration (products):** build the clock once at startup over the process's one time
+    source (`let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock); let clock =
+    Clock::new(time_source.clone());`), pass `clock.clone()` as the new last argument of
+    `run_product_migrations` / `SchemaPreflight::new` / `verify`, and delete the
+    `.with_clock(clock)` after it. AsterDrive's `ForgeStores::connect` (which built its own
+    `Clock::new(Arc::new(SystemClock))`, `src/db/forge_stores.rs:46`) takes the clock from its
+    caller instead, so its tests can pass a `ManualClock`. Test helpers that set a clock with
+    `with_clock` after migrating pass it to the migration instead.
+  - The Actix service template's `{crate}_migration::run(db, clock)` and `prepare_state(config,
+    clock)` take the clock; its entrypoint builds the one `Clock`.
 - **One way to validate a configuration: `ValidateConfig` derives `validate()` (breaking,
   #102)** — `#[derive(aster_forge_config::ValidateConfig)]` now implements
   `ValidatableConfig::validate` itself: every field's `validate()` in declaration order, then
@@ -1489,9 +1508,9 @@ cutover: stop old instances before the new one migrates. (#139)
     Arc::new(SystemClock);`, then `Clock::new(time_source.clone())`, and pass `time_source.clone()`
     to `LoginBackoff::new`, `GcraLimiter::new`, `JwtSigner::new` and `JwtVerifier::new`. Tests
     build the source from their `ManualClock` (`Arc::new(manual.clone())`) the same way.
-  - `ForgeReady`'s default store clock (`SystemClock` until `with_clock(clock)`) is tracked in
-    #445. The OTLP exporter's last-success timestamp keeps reading `SystemClock` directly
-    (exemption 4 of #404, an operator diagnostic).
+  - `ForgeReady` takes the `Clock` the same way (#445, the entry above). The OTLP exporter's
+    last-success timestamp keeps reading `SystemClock` directly (exemption 4 of #404, an operator
+    diagnostic).
 
 - **`check_fence_in` returns its lock witness (breaking, #441)** —
   `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in(txn, &fence)` returns

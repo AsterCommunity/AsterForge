@@ -289,10 +289,7 @@ pub(super) async fn secrets_are_bound_to_their_account_and_slot(backend: Backend
 pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
-    let ready = migrate_mfa(&db)
-        .await
-        .expect("migrate")
-        .with_clock(aster_forge_db::clock::Clock::new(clock.clone()));
+    let ready = migrate_mfa(&db, clock.clone()).await.expect("migrate");
     let (old_key, new_key) = (MasterKey::generate(), MasterKey::generate());
     let old = MfaStore::connect_with(&ready, MfaSecretKeys::new(old_key.clone())).expect("store");
     let budget = ample().await;

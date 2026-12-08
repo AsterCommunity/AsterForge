@@ -135,10 +135,17 @@ sea-orm-migration = { version = "2.0.4", default-features = false, features = ["
 `run_product_migrations` 先拿跨进程锁，执行你 extend 的领域里尚未执行的 Forge 条目，再执行你自己的 `Migrator`，然后校验每张 Forge 表、每一列。只有校验通过才返回 `ForgeReady`，store 从它构造，不查询数据库：
 
 ```rust
+use std::sync::Arc;
+
 use aster_forge_audit::AuditLogStore;
+use aster_forge_db::clock::Clock;
 use aster_forge_db::{Database, ForgeStore};
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_utils::time::{SystemClock, TimeSource};
 
+// 进程唯一的时间来源和唯一的时钟，启动时建一次：store 读 `ForgeReady` 带的时钟，产品留一份自己读。
+let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
+let clock = Clock::new(time_source.clone());
 let db = Database::connect(&config.database).open().await?;
 
 let forge = ForgeMigrations::new()
@@ -149,6 +156,7 @@ let ready = run_product_migrations::<Migrator>(
     db.writer(),
     forge,
     &MigrationLockOptions::new("my_product:database_migrations"),
+    clock.clone(),
 )
 .await?;
 

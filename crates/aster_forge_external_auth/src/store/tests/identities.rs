@@ -151,9 +151,16 @@ async fn find(store: &ExternalIdentityStore, key: (&str, &str)) -> Option<Extern
 /// to connect, naming its table.
 async fn the_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let bare = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
-        .await
-        .expect("no domain");
+    let bare = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("no domain");
     let error = ExternalIdentityStore::connect(&bare).expect_err("not verified");
     assert!(error.to_string().contains(TABLE), "{error}");
     stores(&db, SecondsClock::at(T0)).await;

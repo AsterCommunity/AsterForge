@@ -104,12 +104,16 @@ fn key() -> CodeHashKey {
     CodeHashKey::new(&KEY).expect("key")
 }
 
-/// The product startup with the auth domain extended.
-async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsError> {
+/// The product startup with the auth domain extended, its stores reading `clock`.
+async fn migrate(
+    db: &DatabaseConnection,
+    clock: Arc<dyn TimeSource>,
+) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(aster_forge_auth::verification::migrations()),
         &lock(),
+        aster_forge_db::clock::Clock::new(clock),
     )
     .await
 }
@@ -120,10 +124,7 @@ async fn ready_store(
     db: &DatabaseConnection,
     clock: Arc<dyn TimeSource>,
 ) -> VerificationTokenStore {
-    let ready = migrate(db)
-        .await
-        .expect("migrate")
-        .with_clock(aster_forge_db::clock::Clock::new(clock));
+    let ready = migrate(db, clock).await.expect("migrate");
     VerificationTokenStore::connect_with(&ready, key()).expect("store")
 }
 

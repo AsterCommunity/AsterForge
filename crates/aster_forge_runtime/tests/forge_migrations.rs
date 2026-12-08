@@ -194,11 +194,16 @@ async fn history(db: &DatabaseConnection, table: &str) -> Vec<String> {
 }
 
 async fn acquire(db: &DatabaseConnection) -> RuntimeLeaseAcquire {
-    let ready = SchemaPreflight::new(db)
-        .require::<RuntimeLeaseDbStore>()
-        .run()
-        .await
-        .expect("preflight");
+    let ready = SchemaPreflight::new(
+        db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .require::<RuntimeLeaseDbStore>()
+    .run()
+    .await
+    .expect("preflight");
     RuntimeLeaseDbStore::connect(&ready)
         .expect("store")
         .try_acquire(RuntimeLeaseClaim {
@@ -217,9 +222,16 @@ fn tables(ready: &ForgeReady) -> Vec<&'static str> {
 }
 
 async fn migrate(db: &DatabaseConnection, forge: ForgeMigrations) -> ForgeReady {
-    run_product_migrations::<Product>(db, forge, &lock())
-        .await
-        .expect("migrate")
+    run_product_migrations::<Product>(
+        db,
+        forge,
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate")
 }
 
 /// Empty history: everything runs, Forge first, and the ready set lists every extended table;
@@ -292,17 +304,31 @@ async fn extend_order_does_not_matter(db: &DatabaseConnection) {
 /// No set and an empty set: nothing Forge runs, the ready set is empty, the product still runs.
 async fn empty_sets(db: &DatabaseConnection) {
     reset(db).await;
-    let ready = run_product_migrations::<NoProduct>(db, ForgeMigrations::new(), &lock())
-        .await
-        .expect("nothing to run");
+    let ready = run_product_migrations::<NoProduct>(
+        db,
+        ForgeMigrations::new(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("nothing to run");
     assert_eq!(ready.tables(), []);
     let empty = ForgeMigrations::new().extend(ForgeMigrationSet::new(
         aster_forge_runtime::DOMAIN,
         Vec::new(),
     ));
-    let ready = run_product_migrations::<NoProduct>(db, empty, &lock())
-        .await
-        .expect("an empty set");
+    let ready = run_product_migrations::<NoProduct>(
+        db,
+        empty,
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("an empty set");
     assert_eq!(ready.tables(), []);
     assert_eq!(
         history(db, FORGE_MIGRATION_TABLE).await,
@@ -321,6 +347,9 @@ async fn duplicate_domain(db: &DatabaseConnection) {
             .extend(aster_forge_runtime::migrations())
             .extend(aster_forge_runtime::migrations()),
         &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
     )
     .await
     .expect_err("runtime twice");
@@ -366,9 +395,16 @@ async fn history_only(db: &DatabaseConnection, entries: &[&str]) {
 
 /// Refused before anything runs: no table created, no history row added.
 async fn assert_refused_unchanged(db: &DatabaseConnection, recorded: &[&str]) {
-    let error = run_product_migrations::<Product>(db, forge(), &lock())
-        .await
-        .expect_err("unknown history");
+    let error = run_product_migrations::<Product>(
+        db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("unknown history");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
         panic!("unexpected error: {error}");
     };
@@ -425,9 +461,16 @@ async fn a_dropped_domain_is_unknown_history(db: &DatabaseConnection) {
             .await
             .contains(&"com.example.extra/m20261203_000001_extra".to_owned())
     );
-    let error = run_product_migrations::<Product>(db, forge(), &lock())
-        .await
-        .expect_err("extra is recorded but not extended");
+    let error = run_product_migrations::<Product>(
+        db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("extra is recorded but not extended");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
         panic!("unexpected error: {error}");
     };
@@ -449,9 +492,16 @@ async fn a_dropped_column_is_a_gap(db: &DatabaseConnection) {
     db.execute_sql("ALTER TABLE aster_forge_runtime_leases DROP COLUMN last_renewed_at")
         .await
         .expect("drop column");
-    let error = run_product_migrations::<Product>(db, forge(), &lock())
-        .await
-        .expect_err("a column is missing");
+    let error = run_product_migrations::<Product>(
+        db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("a column is missing");
     let ForgeMigrationsError::Schema(SchemaCheckError::SchemaOutdated(outdated)) = &error else {
         panic!("unexpected error: {error}");
     };
@@ -474,9 +524,16 @@ async fn a_dropped_column_is_a_gap(db: &DatabaseConnection) {
 /// `PostgreSQL` by default) the Forge entries of the same run roll back with it; `MySQL` keeps them.
 async fn a_failed_product_migration_names_its_step(db: &DatabaseConnection) {
     reset(db).await;
-    let error = run_product_migrations::<BrokenProduct>(db, forge(), &lock())
-        .await
-        .expect_err("the product migration fails");
+    let error = run_product_migrations::<BrokenProduct>(
+        db,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("the product migration fails");
     assert!(
         matches!(error, ForgeMigrationsError::ProductMigrations(_)),
         "{error}"
@@ -516,8 +573,22 @@ async fn concurrent_starts(first: &DatabaseConnection, second: &DatabaseConnecti
     reset(first).await;
     let lock = lock();
     let (one, two) = tokio::join!(
-        run_product_migrations::<Product>(first, forge(), &lock),
-        run_product_migrations::<Product>(second, forge(), &lock),
+        run_product_migrations::<Product>(
+            first,
+            forge(),
+            &lock,
+            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                aster_forge_utils::time::SystemClock
+            ))
+        ),
+        run_product_migrations::<Product>(
+            second,
+            forge(),
+            &lock,
+            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                aster_forge_utils::time::SystemClock
+            ))
+        ),
     );
     let one = one.expect("first starter");
     let two = two.expect("second starter");
@@ -577,9 +648,16 @@ async fn postgres_runs_and_verifies_in_the_configured_schema() {
     let app = Database::connect(options)
         .await
         .expect("postgres app schema");
-    let ready = run_product_migrations::<Product>(&app, forge(), &lock())
-        .await
-        .expect("migrate and verify in schema app");
+    let ready = run_product_migrations::<Product>(
+        &app,
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate and verify in schema app");
     assert!(tables(&ready).contains(&"aster_forge_runtime_leases"));
     let located = |relation: &'static str| {
         let public = public.clone();
@@ -621,9 +699,16 @@ async fn start(config: &aster_forge_db::DatabaseConfig) -> aster_forge_db::DbHan
         .open()
         .await
         .expect("open");
-    run_product_migrations::<Product>(handles.writer(), forge(), &lock())
-        .await
-        .expect("migrate");
+    run_product_migrations::<Product>(
+        handles.writer(),
+        forge(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate");
     handles.attach_reader().await.expect("attach the reader");
     handles
 }

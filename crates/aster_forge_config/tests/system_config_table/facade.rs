@@ -35,11 +35,16 @@ pub(super) async fn facade_round_trip(backend: Backend) {
     assert_eq!(written.updated_by, Some(i64::MAX));
 
     let reader = SystemConfigStore::connect_with(
-        &SchemaPreflight::new(&second_connection(&database).await)
-            .require::<SystemConfigStore>()
-            .run()
-            .await
-            .expect("preflight"),
+        &SchemaPreflight::new(
+            &second_connection(&database).await,
+            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                aster_forge_utils::time::SystemClock,
+            )),
+        )
+        .require::<SystemConfigStore>()
+        .run()
+        .await
+        .expect("preflight"),
         SEED_CONFIG,
     )
     .expect("reader");

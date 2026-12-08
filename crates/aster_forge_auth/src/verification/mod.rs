@@ -74,8 +74,8 @@
 //!     VerificationPurpose::new(ReverseDns::new("com.example.product.password-reset"));
 //!
 //! // Startup: `ready` is what `run_product_migrations` returned with `verification::migrations()`
-//! // extended (the stores read its clock, `SystemClock` unless `ForgeReady::with_clock` set
-//! // another); `reset_cooldown` is a `CooldownPeriod` from the configuration (checked at load).
+//! // extended and the process's `Clock` passed (the stores read that clock); `reset_cooldown` is
+//! // a `CooldownPeriod` from the configuration (checked at load).
 //! let tokens = VerificationTokenStore::connect_with(&ready, CodeHashKey::derive(&master_key))?;
 //! let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
 //!
