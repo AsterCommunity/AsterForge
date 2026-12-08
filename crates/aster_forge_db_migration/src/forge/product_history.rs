@@ -6,12 +6,15 @@
 //!
 //! 1. it is empty, but tables of an existing installation are present
 //!    ([`MigrationLockOptions::with_existing_install_markers`]): an installation whose history was
-//!    lost or never written, on which the first migration would fail partway
-//!    ([`ForgeMigrationsError::UnanchoredProductHistory`]);
+//!    lost or never written, or (on `MySQL`, whose DDL commits statement by statement) a first
+//!    run whose first migration created a marker table and then failed; running the first
+//!    migration again would fail partway ([`ForgeMigrationsError::UnanchoredProductHistory`]);
 //! 2. it is not empty and lacks the upgrade floor migration
 //!    ([`MigrationLockOptions::with_upgrade_floor`], [`ForgeMigrationsError::BelowUpgradeFloor`]);
 //! 3. it records versions the product's migrator does not know: a newer or another build
-//!    migrated it ([`ForgeMigrationsError::UnknownProductHistory`]);
+//!    migrated it ([`ForgeMigrationsError::UnknownProductHistory`]). Versions before the floor
+//!    are no exception: sea-orm's product step refuses any applied version missing from the
+//!    list too, and this only moves that refusal before the Forge entries;
 //! 4. a migration is missing before one that ran: not a history any build of the product wrote
 //!    ([`ForgeMigrationsError::ProductHistoryGap`]).
 
