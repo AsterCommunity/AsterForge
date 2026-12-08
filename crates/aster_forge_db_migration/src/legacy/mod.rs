@@ -15,9 +15,11 @@
 //! tables, the import moves nothing and drops them. The adoption release needs a hard cutover:
 //! old instances (which use the legacy tables) must be stopped before the new one migrates.
 //!
-//! TODO(v1.0.0): delete this module. Products squash their migration histories into a baseline
-//! (`AsterDrive` at 0.9.0 or 1.0.0, `AsterYggdrasil` at 0.1.0); after that no shipped migration
-//! refers to the legacy shapes and nothing needs importing.
+//! TODO(1.0): this module keeps the import from the legacy (pre-`aster_forge_`) tables that
+//! products' shipped migrations still create; remove when every product has squashed its
+//! migration history into a baseline (`AsterDrive` at 0.9.0 or 1.0.0, `AsterYggdrasil` at
+//! 0.1.0), so no shipped migration refers to the legacy shapes and nothing needs importing
+//! (#399).
 
 mod import;
 mod name;

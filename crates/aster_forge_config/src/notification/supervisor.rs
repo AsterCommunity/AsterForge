@@ -1,3 +1,4 @@
+use aster_forge_events::EventConnectionState;
 use aster_forge_logging::{EscapedChain, FailureEdge};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use async_trait::async_trait;
@@ -49,14 +50,11 @@ impl ConfigReloadObservation {
     }
 }
 
-/// Connection lifecycle state for a config-sync subscription.
-pub type ConfigSyncConnectionState = aster_forge_events::EventConnectionState;
-
 /// Low-cardinality observation emitted for config-sync connection transitions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConfigSyncConnectionObservation {
     /// Connection lifecycle state.
-    pub state: ConfigSyncConnectionState,
+    pub state: EventConnectionState,
     /// One-based reconnect attempt number, or zero outside reconnect attempts.
     pub reconnect_attempt: u32,
     /// Planned backoff for a reconnect attempt, or zero for other states.
@@ -64,7 +62,7 @@ pub struct ConfigSyncConnectionObservation {
 }
 
 impl ConfigSyncConnectionObservation {
-    fn new(state: ConfigSyncConnectionState, reconnect_attempt: u32, backoff: Duration) -> Self {
+    fn new(state: EventConnectionState, reconnect_attempt: u32, backoff: Duration) -> Self {
         Self {
             state,
             reconnect_attempt,
@@ -337,7 +335,7 @@ where
                 );
                 if matches!(
                     observation.state,
-                    ConfigSyncConnectionState::Connected | ConfigSyncConnectionState::Recovered
+                    EventConnectionState::Connected | EventConnectionState::Recovered
                 ) && let Some(reconcile) = reconcile.as_mut()
                 {
                     let Some(result) = await_config_callback(&shutdown, reconcile()).await else {
@@ -506,7 +504,7 @@ pub(super) fn config_reload_reconnect_delay(
 
 fn observe_config_sync_connection(
     observer: Option<&dyn ConfigSyncConnectionObserver>,
-    state: ConfigSyncConnectionState,
+    state: EventConnectionState,
     reconnect_attempt: u32,
     backoff: Duration,
 ) {
@@ -520,17 +518,17 @@ fn observe_config_sync_connection(
     // The event supervisor reports the outage once, in its `event_subscription` span (WARN at the
     // first failure, INFO at recovery): these transitions are DEBUG only.
     match state {
-        ConfigSyncConnectionState::Connected => {}
-        ConfigSyncConnectionState::Recovered => {
+        EventConnectionState::Connected => {}
+        EventConnectionState::Recovered => {
             aster_forge_logging::debug!(reconnect_attempt, "config reload subscription recovered");
         }
-        ConfigSyncConnectionState::Disconnected => {
+        EventConnectionState::Disconnected => {
             aster_forge_logging::debug!(
                 reconnect_attempt,
                 "config reload subscription disconnected"
             );
         }
-        ConfigSyncConnectionState::Reconnecting => {
+        EventConnectionState::Reconnecting => {
             aster_forge_logging::debug!(
                 reconnect_attempt,
                 backoff_ms = duration_to_u64_millis_saturating(backoff),

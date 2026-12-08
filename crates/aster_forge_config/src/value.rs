@@ -494,6 +494,10 @@ fn json_type_name(value: &serde_json::Value) -> &'static str {
 /// previously treated them like enum sets. This helper keeps that migration-compatible shape in one
 /// place while product crates still own the concrete enum and accepted values.
 ///
+/// TODO(1.0): the single-item array form is accepted only for values older deployments stored;
+/// remove when every product has rewritten its stored single-select values to scalar strings
+/// (#399).
+///
 /// # Errors
 ///
 /// Returns [`ConfigCoreError`] when selection count or a selected value is invalid.

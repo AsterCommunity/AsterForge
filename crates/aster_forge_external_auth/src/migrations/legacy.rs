@@ -24,8 +24,9 @@
 //! old instances must be stopped before the new one migrates. See
 //! `aster_forge_db_migration::legacy` for the import's guarantees.
 //!
-//! TODO(v1.0.0): delete this module, with `aster_forge_db_migration::legacy`, once the products
-//! have squashed their migration histories.
+//! TODO(1.0): this module keeps the frozen legacy `external_auth_*` builders and their import for
+//! products' shipped migrations, together with `aster_forge_db_migration::legacy`; remove when
+//! every product has squashed its migration history into a baseline (#399).
 
 use aster_forge_db_migration::legacy::{DerivedColumn, DerivedValue, LegacyImport};
 

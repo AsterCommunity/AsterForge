@@ -135,6 +135,8 @@ jobs:
         run: uv run --locked scripts/ci/check-crate-layers.py
       - name: Database TLS selection policy (RFC 0001)
         run: uv run --locked scripts/ci/check-db-tls-selection.py
+      - name: Pre-1.0 compatibility markers (#399)
+        run: uv run --locked scripts/ci/check-todo-markers.py
       - name: Logging dependency policy (#295)
         run: uv run --locked scripts/ci/check-logging-deps.py
       - name: Crate test plan policy (RFC 0002)

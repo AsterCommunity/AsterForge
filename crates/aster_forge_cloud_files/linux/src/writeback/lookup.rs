@@ -241,6 +241,8 @@ where
             // A current overlay entry is authoritative over an older tombstone for the same
             // parent/name. Transition code removes those tombstones, while this subtraction keeps
             // a restored legacy state internally consistent during migration.
+            // TODO(1.0): this subtraction exists for restored legacy state, like the transition;
+            // remove when no persisted state predating the overlay can be restored (#399).
             tombstoned_names.retain(|name| !overlay_names.contains(name));
             (tombstoned_names, overlay_names, local)
         };
