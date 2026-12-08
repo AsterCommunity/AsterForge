@@ -20,9 +20,14 @@
 //!   reaches the operator detail; a writer waits until the rewrite commits (`PostgreSQL`,
 //!   `MySQL`).
 
-#[expect(
-    dead_code,
-    reason = "the shared support module serves the other store targets too"
+// Every item of the shared support module is used here except `independent_connections`,
+// which only the container tests need.
+#[cfg_attr(
+    not(feature = "database-container-tests"),
+    expect(
+        dead_code,
+        reason = "independent_connections serves the container tests only"
+    )
 )]
 mod database_support;
 
@@ -31,8 +36,9 @@ use aster_forge_auth::migrations::{
 };
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::big_integer_primary_key;
+use aster_forge_test::database::TestDatabase;
 use aster_forge_validation::username::UsernamePolicy;
-use database_support::{Backend, TestDatabase};
+use database_support::Backend;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement, Value};
 use sea_orm_migration::prelude::*;
 
@@ -145,8 +151,33 @@ async fn create_drive_schema(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
     Ok(())
 }
 
-async fn new_drive_database(backend: Backend) -> TestDatabase {
-    let database = TestDatabase::new(backend).await;
+/// One empty database on a backend and its main pool. `cleanup` closes the pool, then drops the
+/// database.
+struct Fixture {
+    database: TestDatabase,
+    db: DatabaseConnection,
+}
+
+impl Fixture {
+    async fn open(backend: Backend) -> Self {
+        let (database, db) = backend.open().await;
+        Self { database, db }
+    }
+
+    /// `n` more connections to the same database, each a pool of one.
+    #[cfg(feature = "database-container-tests")]
+    async fn independent_connections(&self, n: usize) -> Vec<DatabaseConnection> {
+        database_support::independent_connections(&self.database, n).await
+    }
+
+    async fn cleanup(self) {
+        self.db.close().await.expect("close");
+        self.database.cleanup().await;
+    }
+}
+
+async fn new_drive_database(backend: Backend) -> Fixture {
+    let database = Fixture::open(backend).await;
     create_drive_schema(&SchemaManager::new(&database.db))
         .await
         .expect("create Drive's tables");

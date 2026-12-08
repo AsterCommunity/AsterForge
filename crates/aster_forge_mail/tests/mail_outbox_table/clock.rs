@@ -8,11 +8,12 @@ fn utc(text: &str) -> DateTime<Utc> {
         .to_utc()
 }
 
-/// Every entry `create_in` returns equals a fresh read of its row, field by field, on
-/// every backend: the timestamps are truncated to microseconds the same way everywhere,
-/// including before 1970 and 2000 (where `PostgreSQL`'s wire format counts from) and at both
-/// ends of `MySQL`'s `datetime(6)` range. The claimed row `deliver` receives, built from the
-/// listing and a clock reading with sub-microsecond digits, equals a fresh read too.
+/// Every entry `create_in` returns equals a fresh read of its row, field by field, on every
+/// backend: the store stamps it with its clock's reading in stored form (microseconds; a reading
+/// with sub-microsecond digits is truncated the same way everywhere), including before 2000
+/// (where `PostgreSQL`'s wire format counts from) and at the end of `MySQL`'s `datetime(6)`
+/// range. The claimed row `deliver` receives, built from the listing and a clock reading with
+/// sub-microsecond digits, equals a fresh read too.
 pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
@@ -26,42 +27,31 @@ pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
             utc("1999-12-31T23:59:59.999999Z"),
         ),
         (
-            utc("1969-12-31T23:59:59.000000001Z"),
-            utc("1969-12-31T23:59:59Z"),
-        ),
-        (
-            utc("1000-01-01T00:00:00.000000999Z"),
-            utc("1000-01-01T00:00:00Z"),
-        ),
-        (
             utc("9999-12-31T23:59:59.499999999Z"),
             utc("9999-12-31T23:59:59.499999Z"),
         ),
     ];
     let mut returned = Vec::new();
-    for (written, stored) in cases {
-        // `now` and `next_attempt_at` differ, so a swap between them shows.
+    for (reading, stored) in cases {
         let entry = enqueue(
-            &store,
+            at_time(&store, &clock, reading),
             &db,
-            MailOutboxCreate {
-                next_attempt_at: written,
-                ..request("returned@example.com", at(1, 2) + sub_micro)
-            },
+            request("returned@example.com"),
         )
         .await
         .expect("create")
         .created();
         assert_eq!(
-            entry.next_attempt_at, stored,
-            "{written} truncates to {stored}"
+            (entry.created_at, entry.updated_at, entry.next_attempt_at),
+            (stored, stored, stored),
+            "{reading} is stamped as {stored}"
         );
-        assert_eq!(entry.created_at, at(1, 2));
         returned.push(entry);
     }
+    clock.set(at(5, 7) + sub_micro);
     let txn = transaction::begin(&db).await.expect("begin");
     let in_txn = store
-        .create_in(&txn, request("in-txn@example.com", at(5, 7) + sub_micro))
+        .create_in(&txn, request("in-txn@example.com"))
         .await
         .expect("create in the transaction")
         .created();
@@ -79,7 +69,8 @@ pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
         );
     }
 
-    // Every row except the one due in 9999 is due at this reading; its claim writes the reading.
+    // Every row except the one queued in 9999 is due at this reading; its claim writes the
+    // reading.
     let reading = at(60, 3) + sub_micro;
     let compared = std::sync::Mutex::new(Vec::new());
     let stats = at_time(&store, &clock, reading)
@@ -102,7 +93,7 @@ pub(super) async fn returned_rows_equal_a_fresh_read(backend: Backend) {
         )
         .await
         .expect("dispatch");
-    assert_eq!(stats.claimed, 5);
+    assert_eq!(stats.claimed, 3);
     for (claimed, fresh) in compared.into_inner().expect("compared") {
         assert_eq!(claimed, fresh, "the claimed row is the stored row");
     }
@@ -120,74 +111,13 @@ fn leap_second(nanos: u32) -> DateTime<Utc> {
         .and_utc()
 }
 
-/// Requests with `next_attempt_at` or `now` inside a leap second (its first and last nanosecond
-/// and one between) are refused with `LeapSecond` for that field, through `create_in` in a
-/// transaction of its own (`enqueue`) and in one the test owns.
-async fn leap_second_requests_are_refused(
-    store: &MailOutboxStore,
-    db: &DatabaseConnection,
-    before: DateTime<Utc>,
-) {
-    let refused = |error: MailOutboxStoreError, field: MailOutboxField| {
-        assert!(
-            matches!(
-                error,
-                MailOutboxStoreError::InvalidEntry {
-                    field: f,
-                    problem: MailOutboxFieldProblem::Timestamp(TimestampProblem::LeapSecond),
-                }
-                    if f == field
-            ),
-            "{error:?}"
-        );
-    };
-    for leap in [
-        leap_second(0),
-        leap_second(123_456_000),
-        leap_second(999_999_999),
-    ] {
-        let error = enqueue(
-            store,
-            db,
-            MailOutboxCreate {
-                next_attempt_at: leap,
-                ..request("leap@example.com", before)
-            },
-        )
-        .await
-        .expect_err("a leap-second next attempt");
-        refused(error, MailOutboxField::NextAttemptAt);
-        let error = enqueue(
-            store,
-            db,
-            MailOutboxCreate {
-                next_attempt_at: before,
-                ..request("leap@example.com", leap)
-            },
-        )
-        .await
-        .expect_err("a leap-second now");
-        refused(error, MailOutboxField::Now);
-        let txn = transaction::begin(db).await.expect("begin");
-        let error = store
-            .create_in(&txn, request("leap@example.com", leap))
-            .await
-            .expect_err("a leap-second create_in");
-        refused(error, MailOutboxField::NextAttemptAt);
-        transaction::commit(txn).await.expect("commit");
-    }
-}
-
 /// No timestamp inside a leap second is written, on every backend: they store it differently
 /// (`SQLite` keeps `23:59:60`, `PostgreSQL` stores the next second, `MySQL` refuses it), so no
-/// returned value could equal a later read everywhere. A request carrying one, as
-/// `next_attempt_at` or `now`, at the leap second's first and last nanosecond, is refused with
-/// `LeapSecond` before anything is written, through `create_in` in a transaction of its own
-/// (`enqueue`) and in one the test owns; the nanosecond before it is stored as
-/// `23:59:59.999999`. A `Clock` set inside it reads `23:59:59.999999` (the guarantee every clock
-/// keeps, so the store no longer holds it itself): the claim and the sent mark write that, the
-/// claim deadline counts from it, the claimed row equals a fresh read, and a row due at the next
-/// second is not claimed early.
+/// returned value could equal a later read everywhere. A `Clock` set inside it reads
+/// `23:59:59.999999` (the guarantee every clock keeps, so the store does not hold it itself): a
+/// create in it is stamped with that, as is one at the nanosecond before it; the claim and the
+/// sent mark write that, the claim deadline counts from it, the claimed row equals a fresh read,
+/// and a row queued at the next second is not claimed early.
 pub(super) async fn leap_seconds_are_refused_or_held(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
@@ -195,23 +125,45 @@ pub(super) async fn leap_seconds_are_refused_or_held(backend: Backend) {
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let before = utc("2016-12-31T23:59:59.999999Z");
     let next_second = utc("2017-01-01T00:00:00Z");
-    leap_second_requests_are_refused(&store, &db, before).await;
+    for reading in [
+        leap_second(0),
+        leap_second(123_456_000),
+        leap_second(999_999_999),
+    ] {
+        let held = enqueue(
+            at_time(&store, &clock, reading),
+            &db,
+            request("leap@example.com"),
+        )
+        .await
+        .expect("create inside the leap second")
+        .created();
+        assert_eq!(
+            (held.created_at, held.next_attempt_at),
+            (before, before),
+            "{reading} is held"
+        );
+        db.execute_sql(&format!("DELETE FROM {TABLE} WHERE id = {}", held.id))
+            .await
+            .expect("delete");
+    }
     assert_eq!(count_rows(&db, TABLE).await, 0);
 
     // The nanosecond before the leap second is an ordinary time.
     let last_nano = utc("2016-12-31T23:59:59.999999999Z");
-    let due = enqueue(&store, &db, request("due@example.com", last_nano))
-        .await
-        .expect("create")
-        .created();
+    let due = enqueue(
+        at_time(&store, &clock, last_nano),
+        &db,
+        request("due@example.com"),
+    )
+    .await
+    .expect("create")
+    .created();
     assert_eq!(due.next_attempt_at, before);
     let early = enqueue(
-        &store,
+        at_time(&store, &clock, next_second),
         &db,
-        MailOutboxCreate {
-            next_attempt_at: next_second,
-            ..request("early@example.com", before)
-        },
+        request("early@example.com"),
     )
     .await
     .expect("create")
@@ -282,14 +234,29 @@ pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backen
         instance(),
     )
     .expect("store");
-    let due = enqueue(
-        &store,
-        &db,
-        request("due@example.com", utc("2016-12-31T23:59:59Z")),
-    )
-    .await
-    .expect("create")
-    .created();
+    // A create through the broken clock is stamped with nothing: the insert rolls back.
+    let refused = enqueue(&store, &db, request("refused@example.com"))
+        .await
+        .expect_err("a contract-breaking clock");
+    assert!(
+        matches!(
+            refused,
+            MailOutboxStoreError::AfterInsert(aster_forge_db::lock::StampError::Clock(
+                TimestampProblem::LeapSecond
+            ))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        count_rows(&db, TABLE).await,
+        0,
+        "the stamped insert rolled back"
+    );
+    let (queuer, _clock) = dispatcher(&db, utc("2016-12-31T23:59:59Z")).await;
+    let due = enqueue(&queuer, &db, request("due@example.com"))
+        .await
+        .expect("create")
+        .created();
     let error = store
         .dispatch_due(
             &threshold_config(),
@@ -325,7 +292,7 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
     let (store, clock) = dispatcher(&db, start).await;
     // A dispatcher whose clock stays at `start` while `clock` steps back.
     let (steady, _steady_clock) = dispatcher(&db, start).await;
-    let retry = enqueue(&store, &db, request("retry@example.com", start))
+    let retry = enqueue(&store, &db, request("retry@example.com"))
         .await
         .expect("row")
         .created();
@@ -347,7 +314,7 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
         );
 
     // A row claimed at `start` whose delivery is still running while the clock steps back.
-    let stuck = enqueue(&store, &db, request("stuck@example.com", start))
+    let stuck = enqueue(&store, &db, request("stuck@example.com"))
         .await
         .expect("row")
         .created();
@@ -411,21 +378,21 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
     database.cleanup().await;
 }
 
-/// A failure after the insert cannot fail the create, because nothing after the insert touches
-/// the database (#211): a read-back failure used to report a queued mail as failed. The create
-/// is paused right after its insert (`mail_outbox_create.after_insert`), and the test, in the
-/// same transaction, reads the inserted row and deletes it: from then on a read-back finds no
-/// row. The create still returns its entry, and the entry is the row the insert wrote.
-pub(super) async fn a_failure_after_the_insert_cannot_fail_the_create(backend: Backend) {
+/// A failure after the insert is `AfterInsert`, which says a row was written: the caller rolls
+/// back, and a retry queues the mail exactly once (#211). The create is paused right after its
+/// insert (`mail_outbox_create.after_insert`), and the test, in the same transaction, deletes the
+/// inserted row: the stamp then finds no row (`StampError::RowGone`).
+pub(super) async fn a_failed_stamp_rolls_back_and_a_retry_queues_once(backend: Backend) {
     use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::lock::StampError;
 
     let (database, db) = backend.open().await;
+    let clock = ManualClock::new(at(30, 0));
     let store =
-        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
-            .expect("store");
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("once:1"),
-        ..request("once@example.com", at(30, 0))
+        ..request("once@example.com")
     };
 
     let scenario = Scenario::new();
@@ -433,45 +400,38 @@ pub(super) async fn a_failure_after_the_insert_cannot_fail_the_create(backend: B
         .arm("mail_outbox_create.after_insert")
         .expect("arm");
     let txn = std::sync::Arc::new(transaction::begin(&db).await.expect("begin"));
-    let (writer, writer_txn) = (store.clone(), txn.clone());
+    let (writer, writer_txn, first) = (store.clone(), txn.clone(), mail.clone());
     let create = scenario.spawn("create", async move {
-        writer.create_in(writer_txn.as_ref(), mail).await
+        writer.create_in(writer_txn.as_ref(), first).await
     });
     let paused = after_insert
         .reached()
         .await
         .expect("paused after the insert");
-    let id = txn
-        .query_one_raw(Statement::from_string(
-            txn.get_database_backend(),
-            format!("SELECT id FROM {TABLE} WHERE idempotency_key = 'once:1'"),
-        ))
-        .await
-        .expect("read the inserted row's id")
-        .expect("the insert wrote the row")
-        .try_get_by_index::<i64>(0)
-        .expect("id");
-    let written = fresh_entry(txn.as_ref(), id).await;
-    txn.execute_sql(&format!("DELETE FROM {TABLE} WHERE id = {id}"))
-        .await
-        .expect("delete the inserted row");
-    assert_eq!(
-        count_rows(txn.as_ref(), TABLE).await,
-        0,
-        "a read-back finds no row"
-    );
+    txn.execute_sql(&format!(
+        "DELETE FROM {TABLE} WHERE idempotency_key = 'once:1'"
+    ))
+    .await
+    .expect("delete the inserted row");
     paused.release();
     let created = create.join().await.expect("create task");
     after_insert.disarm();
     let txn = std::sync::Arc::into_inner(txn).expect("the create released the transaction");
     transaction::rollback(txn).await.expect("rollback");
+    assert!(
+        matches!(
+            created,
+            Err(MailOutboxStoreError::AfterInsert(StampError::RowGone))
+        ),
+        "{created:?}"
+    );
 
-    let entry = created
-        .unwrap_or_else(|error| {
-            panic!("the queued mail was reported as failed: {error:?}");
-        })
+    let entry = enqueue(&store, &db, mail)
+        .await
+        .expect("the retry")
         .created();
-    assert_eq!(entry, written, "the entry is the row the insert wrote");
+    assert_eq!(fresh_entry(&db, entry.id).await, entry);
+    assert_eq!(count_rows(&db, TABLE).await, 1, "queued exactly once");
     db.close().await.expect("close");
     database.cleanup().await;
 }

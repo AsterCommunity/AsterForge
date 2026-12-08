@@ -89,7 +89,7 @@ pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
     assert!(!has_table(&db, "mail_outbox").await);
     let store = MailOutboxStore::connect_with(&ready, instance()).expect("store");
     assert_eq!(
-        enqueue(&store, &db, request("first@example.com", SystemClock.now()))
+        enqueue(&store, &db, request("first@example.com"))
             .await
             .expect("write")
             .created()
@@ -115,8 +115,6 @@ async fn imported_rows_keep_their_requests(store: &MailOutboxStore, db: &Databas
         to_address: "legacy3@example.com".to_owned(),
         to_name: None,
         payload_json: StoredMailPayload::from("{}".to_owned()),
-        next_attempt_at: at(3, 7),
-        now: SystemClock.now(),
     };
     assert_eq!(
         enqueue(store, db, legacy_request.clone())
@@ -223,7 +221,7 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
             (7, MailTemplateCode::new("login_email_code"))
         ]
     );
-    let next = enqueue(&store, &db, request("after@example.com", SystemClock.now()))
+    let next = enqueue(&store, &db, request("after@example.com"))
         .await
         .expect("new row")
         .created()
@@ -255,7 +253,7 @@ pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
         &db,
         MailOutboxCreate {
             idempotency_key: key("legacy:7"),
-            ..request("product@example.com", at(0, 0))
+            ..request("product@example.com")
         },
     )
     .await

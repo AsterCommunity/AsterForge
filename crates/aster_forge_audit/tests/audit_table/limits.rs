@@ -7,7 +7,7 @@ use super::*;
 /// in strict mode, so an oversized value could not be truncated silently either.
 pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     if db.get_database_backend() == DatabaseBackend::MySql {
         let mode: String = db
             .query_one_raw(Statement::from_string(
@@ -25,7 +25,7 @@ pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
         &db,
         AuditLogCreate {
             details: Some("d".repeat(65_535)),
-            ..request("details.limit", product_time())
+            ..request("details.limit")
         },
     )
     .await
@@ -43,7 +43,7 @@ pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
         &db,
         AuditLogCreate {
             details: Some("d".repeat(65_536)),
-            ..request("details.over", product_time())
+            ..request("details.over")
         },
     )
     .await
@@ -69,10 +69,10 @@ type StringField = (AuditLogField, fn(&mut AuditLogCreate, String));
 
 /// A NUL at the start, middle or end of any stored string is `InvalidEntry { field, ContainsNul }`
 /// on every backend (`PostgreSQL` cannot store it, so all three refuse it the same way), alone or
-/// inside a batch, and nothing is written.
+/// inside an atomic batch, and nothing is written.
 pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     let fields: [StringField; 6] = [
         (AuditLogField::Action, |r, v| r.action = v),
         (AuditLogField::EntityType, |r, v| r.entity_type = v),
@@ -83,7 +83,7 @@ pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Bac
     ];
     for (field, set) in fields {
         for value in ["\0ab", "a\0b", "ab\0"] {
-            let mut record = request("nul", product_time());
+            let mut record = request("nul");
             set(&mut record, value.to_owned());
             let error = create(&store, &db, record.clone())
                 .await
@@ -97,11 +97,13 @@ pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Bac
                 ),
                 "{field:?} {value:?}: {error:?}"
             );
+            let txn = transaction::begin(&db).await.expect("begin");
             let error = store
-                .create_many(vec![request("valid", product_time()), record])
+                .create_many_in(&txn, vec![request("valid"), record])
                 .await
-                .expect_err("one NUL refuses the batch")
-                .error;
+                .expect_err("one NUL refuses the batch");
+            assert_eq!(count_rows(&txn, TABLE).await, 0, "refused before any write");
+            transaction::rollback(txn).await.expect("rollback");
             assert!(
                 matches!(
                     error,
@@ -117,15 +119,19 @@ pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Bac
     database.cleanup().await;
 }
 
-/// `created_at` at both ends of the range every backend stores round-trips exactly; one
-/// microsecond outside either end is `InvalidEntry { CreatedAt, OutOfRange }` and nothing is written.
+/// The store's clock read at both ends of what it can store (the Unix epoch, which a store
+/// clock never reads before, and `LATEST_STORABLE`) dates a row exactly; one microsecond outside
+/// either end fails the create after its insert (`AfterInsert`, the transaction rolls the row
+/// back), or an atomic batch before its insert (`Clock`), and nothing is written.
 pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
+    use aster_forge_db::lock::StampError;
+    use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
+
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
-    let min = utc("1000-01-01T00:00:00Z");
-    let max = utc("9999-12-31T23:59:59.999999Z");
+    let store = clocked(&db).await;
+    let (min, max) = (DateTime::UNIX_EPOCH, LATEST_STORABLE);
     for created_at in [min, max] {
-        let entry = create(&store, &db, request("range.edge", created_at))
+        let entry = create(store.at(created_at), &db, request("range.edge"))
             .await
             .expect("an edge of the range is stored")
             .created();
@@ -139,20 +145,32 @@ pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
     assert_eq!(stored, [max, min], "read back exactly, newest first");
 
     let one = Duration::microseconds(1);
-    for created_at in [min - one, max + one] {
-        let error = create(&store, &db, request("range.out", created_at))
+    for (outside, problem) in [
+        (min - one, TimestampProblem::BeforeUnixEpoch),
+        (max + one, TimestampProblem::AfterYear9999),
+    ] {
+        let error = create(store.at(outside), &db, request("range.out"))
             .await
             .map(AuditLogCreateOutcome::into_entry)
             .expect_err("outside the range");
         assert!(
-            matches!(
-                error,
-                AuditLogStoreError::InvalidEntry {
-                    field: AuditLogField::CreatedAt,
-                    problem: AuditLogFieldProblem::OutOfRange
-                }
-            ),
-            "{created_at}: {error:?}"
+            matches!(error, AuditLogStoreError::AfterInsert(StampError::Clock(p)) if p == problem),
+            "{outside}: {error:?}"
+        );
+        let txn = transaction::begin(&db).await.expect("begin");
+        let error = store
+            .create_many_in(&txn, vec![request("range.out")])
+            .await
+            .expect_err("outside the range");
+        assert_eq!(
+            count_rows(&txn, TABLE).await,
+            2,
+            "the chunk wrote nothing, in the transaction"
+        );
+        transaction::rollback(txn).await.expect("rollback");
+        assert!(
+            matches!(error, AuditLogStoreError::Clock(p) if p == problem),
+            "{outside}: {error:?}"
         );
     }
     assert_eq!(
@@ -165,12 +183,13 @@ pub(super) async fn created_at_is_limited_on_every_backend(backend: Backend) {
 }
 
 /// Every entry `create` and `create_in` return equals a fresh read of its row, field by field, on
-/// every backend: `created_at` is truncated to microseconds the same way everywhere, including
-/// before 1970 and 2000 (where `PostgreSQL`'s wire format counts from) and at both ends of the
-/// range. `create_many` stores the same truncated values.
+/// every backend: the store's clock reads `created_at` at microseconds (a reading with
+/// sub-microsecond digits is truncated the same way everywhere), including before 2000 (where
+/// `PostgreSQL`'s wire format counts from) and at the end of the range. A replay stores its
+/// records' times the same way.
 pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     let sub_micro = Duration::nanoseconds(999);
     let cases = [
         (at(0, 1) + sub_micro, at(0, 1)),
@@ -179,21 +198,13 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
             utc("1999-12-31T23:59:59.999999Z"),
         ),
         (
-            utc("1969-12-31T23:59:59.000000001Z"),
-            utc("1969-12-31T23:59:59Z"),
-        ),
-        (
-            utc("1000-01-01T00:00:00.000000999Z"),
-            utc("1000-01-01T00:00:00Z"),
-        ),
-        (
-            utc("9999-12-31T23:59:59.999999999Z"),
-            utc("9999-12-31T23:59:59.999999Z"),
+            utc("9999-12-31T23:59:59.499999999Z"),
+            utc("9999-12-31T23:59:59.499999Z"),
         ),
     ];
     let mut returned = Vec::new();
     for (created_at, stored) in cases {
-        let entry = create(&store, &db, request("returned", created_at))
+        let entry = create(store.at(created_at), &db, request("returned"))
             .await
             .expect("create")
             .created();
@@ -205,7 +216,8 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
     }
     let txn = transaction::begin(&db).await.expect("begin");
     let in_txn = store
-        .create_in(&txn, request("returned", at(5, 7) + sub_micro))
+        .at(at(5, 7) + sub_micro)
+        .create_in(&txn, request("returned"))
         .await
         .expect("create in the transaction")
         .created();
@@ -232,10 +244,13 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
     assert_eq!(fresh, returned, "the returned entries are the stored rows");
 
     store
-        .create_many(vec![
-            request("many", at(9, 3) + sub_micro),
-            request("many", utc("1969-12-31T23:59:59.000000001Z")),
-        ])
+        .create_many(
+            accepted([
+                (request("many"), at(9, 3) + sub_micro),
+                (request("many"), utc("1999-12-31T23:59:59.000000001Z")),
+            ])
+            .await,
+        )
         .await
         .expect("create many");
     let many: Vec<DateTime<Utc>> = fresh_store
@@ -246,7 +261,7 @@ pub(super) async fn returned_entries_equal_a_fresh_read(backend: Backend) {
         .iter()
         .map(|entry| entry.created_at)
         .collect();
-    assert_eq!(many, [at(9, 3), utc("1969-12-31T23:59:59Z")]);
+    assert_eq!(many, [at(9, 3), utc("1999-12-31T23:59:59Z")]);
     reader.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
@@ -266,8 +281,8 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
             .await
             .expect("wal");
     }
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
-    let seeded: Vec<AuditLogCreate> = (0..3).map(|i| request("snap", at(i, 0))).collect();
+    let store = clocked(&db).await;
+    let seeded = accepted((0..3).map(|i| (request("snap"), at(i, 0)))).await;
     store.create_many(seeded).await.expect("seed");
 
     let scenario = Scenario::new();
@@ -284,10 +299,11 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
             .require::<AuditLogStore>()
             .run()
             .await
-            .expect("preflight"),
+            .expect("preflight")
+            .with_clock(std::sync::Arc::new(ManualClock::new(at(100, 0)))),
     )
     .expect("second store");
-    let concurrent = create(&second, &writer, request("snap", at(100, 0)))
+    let concurrent = create(&second, &writer, request("snap"))
         .await
         .expect("concurrent insert commits")
         .created();
@@ -324,11 +340,14 @@ fn backend_is_sqlite(db: &DatabaseConnection) -> bool {
     db.get_database_backend() == DatabaseBackend::Sqlite
 }
 
-/// A failed insert keeps the driver's classification: on `PostgreSQL` a row written with an
-/// explicit id leaves the identity sequence behind, so the next create collides on the key.
+/// A collision on another unique key is retryable, and the retry stores the row: on `PostgreSQL`
+/// a row written with an explicit id leaves the identity sequence behind, so the next create
+/// collides on the primary key. The insert skips any taken unique key (`insert_locked`), so the
+/// create finds no row under its idempotency key: a retryable serialization failure. The
+/// sequence moved on, so the retry gets the next id.
 pub(super) async fn driver_errors_keep_their_classification(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     db.execute_sql(&format!(
         "INSERT INTO {TABLE} (id, idempotency_key, request_digest, user_id, action, entity_type, \
          created_at) VALUES (1, 'explicit:1', {digest}, 0, 'explicit', 'test', \
@@ -337,16 +356,25 @@ pub(super) async fn driver_errors_keep_their_classification(backend: Backend) {
     ))
     .await
     .expect("explicit id");
-    let result = create(&store, &db, request("next", product_time())).await;
+    let result = create(&store, &db, request("next")).await;
     if backend_is_postgres(&db) {
-        let error = result.expect_err("the sequence still hands out 1");
+        let error = result
+            .map(AuditLogCreateOutcome::into_entry)
+            .expect_err("the sequence still hands out 1");
         let AuditLogStoreError::Database(error) = error else {
             panic!("expected a database error, got {error:?}");
         };
         assert_eq!(
             error.database_error_kind(),
-            Some(DatabaseErrorKind::UniqueConstraint)
+            Some(DatabaseErrorKind::SerializationFailure)
         );
+        assert!(error.is_retryable(), "{error:?}");
+        let retried = create(&store, &db, request("next"))
+            .await
+            .expect("the retry")
+            .created();
+        assert_eq!(retried.id, 2, "the sequence moved on");
+        assert_eq!(count_rows(&db, TABLE).await, 2);
     } else {
         assert_eq!(result.expect("next id").created().id, 2);
     }

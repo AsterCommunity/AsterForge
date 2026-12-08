@@ -60,10 +60,10 @@ async fn pass_through(
 /// kept and nothing sent, and on its last attempt it fails with the payload cleared. `on_sent`
 /// never runs; `on_failed` runs once.
 pub(super) async fn a_row_the_product_cannot_render_is_retried_unsent(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
     let mut queued = Vec::new();
     for (template_code, payload) in [
@@ -71,12 +71,12 @@ pub(super) async fn a_row_the_product_cannot_render_is_retried_unsent(backend: B
         (MailTemplateCode::new("login_email_code"), UNDECODABLE),
     ] {
         let row = enqueue(
-            &store,
-            &database.db,
+            at_time(&store, &clock, due),
+            &db,
             MailOutboxCreate {
                 template_code,
                 payload_json: StoredMailPayload::from(payload.to_owned()),
-                ..request("unrenderable@example.com", due)
+                ..request("unrenderable@example.com")
             },
         )
         .await
@@ -123,6 +123,7 @@ pub(super) async fn a_row_the_product_cannot_render_is_retried_unsent(backend: B
         assert_eq!(stored.sent_at, None);
     }
     assert!(captured(&sender).is_empty(), "no mail went out");
+    db.close().await.expect("close");
     database.cleanup().await;
 }
 
@@ -150,10 +151,10 @@ impl MailSender for RefusingSender {
 /// row on its first attempt, and a transient one (450) or a refused login (535) is retried,
 /// each with the refusal's fixed text as the row's error.
 pub(super) async fn a_test_refusal_decides_like_a_servers(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     // One second apart: a retried row is due again only 5 seconds after its attempt, so each
     // pass claims only its own row.
     for (second, (code, status, text)) in (0..).zip([
@@ -174,10 +175,14 @@ pub(super) async fn a_test_refusal_decides_like_a_servers(backend: Backend) {
         ),
     ]) {
         let due = instant() + Duration::seconds(second);
-        let row = enqueue(&store, &database.db, request("refused@example.com", due))
-            .await
-            .expect("row")
-            .created();
+        let row = enqueue(
+            at_time(&store, &clock, due),
+            &db,
+            request("refused@example.com"),
+        )
+        .await
+        .expect("row")
+        .created();
         let sender: Arc<dyn MailSender> = Arc::new(RefusingSender(code));
         let (stats, sent, failed) = pass_through(&store, &clock, &sender, due, 3).await;
         let permanent = status == MailOutboxStatus::Failed;
@@ -192,5 +197,6 @@ pub(super) async fn a_test_refusal_decides_like_a_servers(backend: Backend) {
         assert_eq!(stored.attempt_count, 1, "{code}");
         assert_eq!(stored.last_error.as_deref(), Some(text), "{code}");
     }
+    db.close().await.expect("close");
     database.cleanup().await;
 }

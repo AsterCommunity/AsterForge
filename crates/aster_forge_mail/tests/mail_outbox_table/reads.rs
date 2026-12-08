@@ -7,14 +7,12 @@ const ACTIVATION: MailTemplateCode = MailTemplateCode::new("register_activation"
 const CONTACT_CHANGE: MailTemplateCode = MailTemplateCode::new("contact_change_confirmation");
 const INVITATION: MailTemplateCode = MailTemplateCode::new("user_invitation");
 
-/// A request for `template`, due at `due`, created at [`instant`].
-fn templated(template: MailTemplateCode, to_address: &str, due: DateTime<Utc>) -> MailOutboxCreate {
+/// A request for `template`; the store dates it when it is queued.
+fn templated(template: MailTemplateCode, to_address: &str) -> MailOutboxCreate {
     MailOutboxCreate {
         template_code: template,
         payload_json: StoredMailPayload::from(format!(r#"{{"token":"{to_address}"}}"#)),
-        next_attempt_at: due,
-        now: instant(),
-        ..request(to_address, instant())
+        ..request(to_address)
     }
 }
 
@@ -79,10 +77,10 @@ fn assert_dispatch_states(
 /// template codes whatever its status, `None` for codes no row has or none at all, and ignores
 /// rows of other codes.
 pub(super) async fn test_support_reads_return_the_stored_rows(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
-    let store = MailOutboxStore::connect_with(&ready_at(&database.db, &clock).await, instance())
-        .expect("store");
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     assert_eq!(store.find(1).await.expect("find"), None);
     assert_eq!(
         store.find_latest(&[ACTIVATION]).await.expect("latest"),
@@ -90,35 +88,38 @@ pub(super) async fn test_support_reads_return_the_stored_rows(backend: Backend) 
     );
 
     let due = instant();
-    let queue = |request| {
-        let store = &store;
-        let db = &database.db;
-        async move { enqueue(store, db, request).await.expect("create").created() }
+    // Queued at `at`, so due then.
+    let queue = |request, at| {
+        let (store, clock, db) = (&store, &clock, &db);
+        async move {
+            enqueue(at_time(store, clock, at), db, request)
+                .await
+                .expect("create")
+                .created()
+        }
     };
-    let sent = queue(templated(ACTIVATION, "ok-sent@example.com", due)).await;
-    let failed = queue(templated(CONTACT_CHANGE, "down-failed@example.com", due)).await;
+    let sent = queue(templated(ACTIVATION, "ok-sent@example.com"), due).await;
+    let failed = queue(templated(CONTACT_CHANGE, "down-failed@example.com"), due).await;
     // The first pass fails on the first attempt: `failed` is final, `sent` is sent.
     pass(&store, &clock, due, 1).await;
-    let retried = queue(templated(CONTACT_CHANGE, "down-retry@example.com", due)).await;
+    let retried = queue(templated(CONTACT_CHANGE, "down-retry@example.com"), due).await;
     // The second pass allows more attempts: `retried` is scheduled again.
     pass(&store, &clock, due + Duration::seconds(1), 3).await;
-    let pending = queue(templated(
-        ACTIVATION,
-        "ok-later@example.com",
+    let pending = queue(
+        templated(ACTIVATION, "ok-later@example.com"),
         due + Duration::hours(1),
-    ))
+    )
     .await;
-    let invitation = queue(templated(
-        INVITATION,
-        "ok-invited@example.com",
+    let invitation = queue(
+        templated(INVITATION, "ok-invited@example.com"),
         due + Duration::hours(1),
-    ))
+    )
     .await;
 
     let mut found = Vec::new();
     for queued in [&sent, &failed, &retried, &pending, &invitation] {
         let entry = store.find(queued.id).await.expect("find").expect("the row");
-        assert_eq!(entry, fresh_entry(&database.db, queued.id).await);
+        assert_eq!(entry, fresh_entry(&db, queued.id).await);
         found.push(entry);
     }
     let [sent, failed, retried, pending, invitation] =
@@ -155,15 +156,15 @@ pub(super) async fn test_support_reads_return_the_stored_rows(backend: Backend) 
     );
     assert_eq!(latest(&[]).await, None);
     // A sent row is the latest even though its payload is gone.
-    let resent = queue(templated(
-        ACTIVATION,
-        "ok-resent@example.com",
+    let resent = queue(
+        templated(ACTIVATION, "ok-resent@example.com"),
         due + Duration::hours(2),
-    ))
+    )
     .await;
     pass(&store, &clock, due + Duration::hours(2), 3).await;
     let resent = store.find(resent.id).await.expect("find").expect("row");
     assert_eq!(resent.status, MailOutboxStatus::Sent);
     assert_eq!(latest(&[ACTIVATION]).await.as_ref(), Some(&resent));
+    db.close().await.expect("close");
     database.cleanup().await;
 }

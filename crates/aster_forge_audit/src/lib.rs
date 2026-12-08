@@ -55,6 +55,8 @@ mod db_writer;
 #[cfg(feature = "migrations")]
 mod migrations;
 #[cfg(feature = "store")]
+mod recovery;
+#[cfg(feature = "store")]
 mod recovery_file;
 #[cfg(feature = "store")]
 mod store;
@@ -74,16 +76,18 @@ pub use db_writer::{
     AUDIT_WRITER_START_PHASE, AuditLogBufferConfig, AuditRecordError, AuditWriter,
     AuditWriterPhaseError, DEFAULT_AUDIT_LOG_BATCH_SIZE, DEFAULT_AUDIT_LOG_DELAYED_FLUSH_AFTER,
     DEFAULT_AUDIT_LOG_QUEUE_CAPACITY, audit_component_with_writer, audit_writer_component,
-    finish_audit, preserve_unconfirmed,
+    finish_audit,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
+#[cfg(feature = "store")]
+pub use recovery::{AuditRecoveryError, preserve_unconfirmed, recovered};
 #[cfg(feature = "store")]
 pub use store::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome,
     AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogFilter,
     AuditLogOrder, AuditLogPage, AuditLogQuery, AuditLogQueryError, AuditLogSortKey,
-    AuditLogSortValue, AuditLogStore, AuditLogStoreError, DOMAIN,
+    AuditLogSortValue, AuditLogStore, AuditLogStoreError, AuditRecord, DOMAIN,
 };
 
 /// Stable component name used for process lifecycle audit records.

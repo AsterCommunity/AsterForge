@@ -42,11 +42,10 @@ pub(super) async fn a_takeover_records_the_new_claimant(backend: Backend) {
     let claimed = instant();
     let takeover_at = claimed + takeover_window();
     let (first_id, second_id) = (&instance(), &instance());
-    let first_store = MailOutboxStore::connect_with(
-        &ready_at(&db, &ManualClock::new(claimed)).await,
-        first_id.clone(),
-    )
-    .expect("store");
+    let first_clock = ManualClock::new(claimed);
+    let first_store =
+        MailOutboxStore::connect_with(&ready_at(&db, &first_clock).await, first_id.clone())
+            .expect("store");
     let second_store = MailOutboxStore::connect_with(
         &ready_at(&db, &ManualClock::new(takeover_at)).await,
         second_id.clone(),
@@ -54,9 +53,9 @@ pub(super) async fn a_takeover_records_the_new_claimant(backend: Backend) {
     .expect("store");
     let db_ref = &db;
     let row = enqueue(
-        &first_store,
+        at_time(&first_store, &first_clock, claimed - Duration::seconds(1)),
         &db,
-        request("claimant@example.com", claimed - Duration::seconds(1)),
+        request("claimant@example.com"),
     )
     .await
     .expect("row")
@@ -64,6 +63,7 @@ pub(super) async fn a_takeover_records_the_new_claimant(backend: Backend) {
     assert_eq!(row.claimed_by, None, "no claim yet");
     let (first_delivering, takeover_delivering, release_takeover) =
         (&Notify::new(), &Notify::new(), &Notify::new());
+    first_clock.set(claimed);
     let first = async {
         first_store
             .dispatch_due(
@@ -145,16 +145,17 @@ pub(super) async fn a_taken_over_claim_cannot_overwrite_the_takeover(
     let (database, db) = backend.open().await;
     let claimed = instant();
     let takeover_at = claimed + takeover_window();
-    let (store, _clock) = dispatcher(&db, claimed).await;
+    let (store, clock) = dispatcher(&db, claimed).await;
     let (taker, _taker_clock) = dispatcher(&db, takeover_at).await;
     let row = enqueue(
-        &store,
+        at_time(&store, &clock, claimed - Duration::seconds(1)),
         &db,
-        request("contended@example.com", claimed - Duration::seconds(1)),
+        request("contended@example.com"),
     )
     .await
     .expect("row")
     .created();
+    clock.set(claimed);
     let (first_delivering, takeover_delivering, release_takeover) =
         (&Notify::new(), &Notify::new(), &Notify::new());
 
@@ -251,21 +252,19 @@ pub(super) async fn a_retry_after_the_listing_does_not_lose_an_attempt(backend: 
     let first_at = instant();
     let (store, clock) = dispatcher(&db, first_at).await;
     let created = first_at - Duration::seconds(10);
-    enqueue(&store, &db, request("first@example.com", created))
-        .await
-        .expect("row")
-        .created();
-    let contended = enqueue(
-        &store,
+    enqueue(
+        at_time(&store, &clock, created),
         &db,
-        MailOutboxCreate {
-            now: created + TICK,
-            ..request("contended@example.com", created)
-        },
+        request("first@example.com"),
     )
     .await
     .expect("row")
     .created();
+    let contended = enqueue(&store, &db, request("contended@example.com"))
+        .await
+        .expect("row")
+        .created();
+    clock.set(first_at);
     let policy = MailOutboxRetryPolicy::new(2, DEFAULT_ERROR_MAX_LEN);
     let config = MailOutboxDispatchConfig::new(20, 1, policy.clone());
     // The second dispatcher's retry is due exactly at the first one's clock.

@@ -2,31 +2,47 @@
 
 use super::*;
 
-/// A batch retried after its response was lost creates nothing new, even rebuilt later; a batch
-/// overlapping stored entries creates only the missing ones; a key repeated inside a batch with
-/// the same content is one entry, stored with the first request's timestamp.
+/// A replay retried after its response was lost creates nothing new, even with the records
+/// accepted again later; an atomic batch of the same requests finds them too; a replay
+/// overlapping stored entries creates only the missing ones; a key repeated inside a replay with
+/// the same content is one entry, stored with the first record's time.
 pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     let requests: Vec<AuditLogCreate> = (0..3)
         .map(|index| AuditLogCreate {
             idempotency_key: key(&format!("export:{index}")),
             entity_id: Some(index),
-            ..request("export", at(index, 0))
+            ..request("export")
         })
         .collect();
-    let outcome = store.create_many(requests.clone()).await.expect("batch");
+    let records = accepted(
+        requests
+            .iter()
+            .cloned()
+            .zip((0..).map(|index| at(index, 0))),
+    )
+    .await;
+    let outcome = store.create_many(records).await.expect("batch");
     assert_eq!(batch_entries(outcome), 3);
     let stored = stored_entries(&store).await;
     assert_eq!(stored.len(), 3);
+    assert_eq!(
+        stored
+            .iter()
+            .map(|entry| entry.created_at)
+            .collect::<Vec<_>>(),
+        [at(0, 0), at(1, 0), at(2, 0)],
+        "each row has its record's time"
+    );
 
-    let rebuilt: Vec<AuditLogCreate> = requests
-        .iter()
-        .map(|entry| AuditLogCreate {
-            created_at: at(900, 0),
-            ..entry.clone()
-        })
-        .collect();
+    let rebuilt = accepted(
+        requests
+            .iter()
+            .cloned()
+            .map(|request| (request, at(900, 0))),
+    )
+    .await;
     let outcome = store.create_many(rebuilt.clone()).await.expect("the retry");
     assert_eq!(batch_entries(outcome), 3);
     assert_eq!(
@@ -37,7 +53,8 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
 
     let txn = transaction::begin(&db).await.expect("begin");
     let outcome = store
-        .create_many_in(&txn, rebuilt.clone())
+        .at(at(950, 0))
+        .create_many_in(&txn, requests.clone())
         .await
         .expect("the retry in a transaction");
     assert_eq!(batch_entries(outcome), 3);
@@ -46,19 +63,17 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
 
     let new = AuditLogCreate {
         idempotency_key: key("export:3"),
-        ..request("export", at(3, 0))
+        ..request("export")
     };
-    let repeated = AuditLogCreate {
-        created_at: at(4, 0),
-        ..new.clone()
-    };
+    let overlapping = accepted([
+        (requests[0].clone(), at(900, 0)),
+        (new.clone(), at(3, 0)),
+        (new.clone(), at(4, 0)),
+        (requests[2].clone(), at(900, 0)),
+    ])
+    .await;
     let outcome = store
-        .create_many(vec![
-            rebuilt[0].clone(),
-            new.clone(),
-            repeated,
-            rebuilt[2].clone(),
-        ])
+        .create_many(overlapping)
         .await
         .expect("an overlapping batch");
     assert_eq!(batch_entries(outcome), 3);
@@ -66,11 +81,7 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
     assert_eq!(after.len(), 4, "only the missing entry was created");
     assert_eq!(&after[..3], stored.as_slice());
     assert_eq!(after[3].idempotency_key, new.idempotency_key);
-    assert_eq!(
-        after[3].created_at,
-        at(3, 0),
-        "the first request of the key"
-    );
+    assert_eq!(after[3].created_at, at(3, 0), "the first record of the key");
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -82,12 +93,12 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
 /// product's own entry may still commit.
 pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
+    let store = clocked(&db).await;
     let stored = AuditLogCreate {
         idempotency_key: key("payment.refund:1"),
-        ..request("payment.refund", at(0, 0))
+        ..request("payment.refund")
     };
-    let first = create(&store, &db, stored.clone())
+    let first = create(store.at(at(0, 0)), &db, stored.clone())
         .await
         .expect("create")
         .created();
@@ -97,16 +108,12 @@ pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
     };
     let repeated_differently = AuditLogCreate {
         idempotency_key: key("payment.refund:2"),
-        ..request("payment.refund", at(1, 0))
+        ..request("payment.refund")
     };
     let batches = [
+        vec![request("new"), taken.clone(), request("new")],
         vec![
-            request("new", at(2, 0)),
-            taken.clone(),
-            request("new", at(3, 0)),
-        ],
-        vec![
-            request("new", at(2, 0)),
+            request("new"),
             repeated_differently.clone(),
             AuditLogCreate {
                 user_id: 1,
@@ -116,14 +123,12 @@ pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
     ];
     let mut expected = vec![first];
     for (index, requests) in batches.into_iter().enumerate() {
+        let records = accepted(requests.iter().cloned().map(|request| (request, at(2, 0)))).await;
         let failure = store
-            .create_many(requests.clone())
+            .create_many(records.clone())
             .await
             .expect_err("a conflict");
-        assert_eq!(
-            failure.unconfirmed, requests,
-            "one chunk: nothing confirmed"
-        );
+        assert_eq!(failure.unconfirmed, records, "one chunk: nothing confirmed");
         let error = failure.error;
         assert!(
             matches!(error, AuditLogStoreError::IdempotencyConflict),
@@ -134,7 +139,8 @@ pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
         // In a product transaction, lent as a `TransactionRef` (no savepoint possible).
         let txn = transaction::begin(&db).await.expect("begin");
         let product = store
-            .create_in(&txn, request("product.write", at(5, 0)))
+            .at(at(5, 0))
+            .create_in(&txn, request("product.write"))
             .await
             .expect("the product's own entry")
             .created();
@@ -180,9 +186,19 @@ fn above_every_bind_limit(prefix: &str) -> Vec<AuditLogCreate> {
             entity_name: None,
             details: None,
             user_agent: None,
-            ..request("replay", at(index, 0))
+            ..request("replay")
         })
         .collect()
+}
+
+/// [`above_every_bind_limit`] as a writer accepted it, one record a second.
+async fn replay_above_every_bind_limit(prefix: &str) -> Vec<AuditRecord> {
+    accepted(
+        above_every_bind_limit(prefix)
+            .into_iter()
+            .zip((0..).map(|index| at(index, 0))),
+    )
+    .await
 }
 
 /// A batch above every backend's bind-parameter limit is stored whole, on the store's
@@ -190,8 +206,8 @@ fn above_every_bind_limit(prefix: &str) -> Vec<AuditLogCreate> {
 /// creates nothing new.
 pub(super) async fn a_batch_above_the_bind_parameter_limit_is_stored(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
-    let requests = above_every_bind_limit("replay");
+    let store = clocked(&db).await;
+    let requests = replay_above_every_bind_limit("replay").await;
     let outcome = store
         .create_many(requests.clone())
         .await
@@ -219,9 +235,9 @@ pub(super) async fn a_batch_above_the_bind_parameter_limit_is_stored(backend: Ba
 /// again (without the conflicting one) completes it.
 pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
-    let requests = above_every_bind_limit("progress");
-    let last = requests.last().expect("a request").clone();
+    let store = clocked(&db).await;
+    let requests = replay_above_every_bind_limit("progress").await;
+    let last = requests.last().expect("a record").request().clone();
     create(
         &store,
         &db,
@@ -247,16 +263,16 @@ pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) 
     assert_eq!(
         unconfirmed.as_slice(),
         &requests[confirmed..],
-        "the unconfirmed requests are the failed chunk and everything after it"
+        "the unconfirmed records are the failed chunk and everything after it"
     );
     assert_eq!(
         count_rows(&db, TABLE).await,
         <i64 as TryFrom<usize>>::try_from(confirmed + 1).expect("small"),
         "the confirmed chunks and the conflicting row, nothing of the failed chunk"
     );
-    let retry: Vec<AuditLogCreate> = unconfirmed
+    let retry: Vec<AuditRecord> = unconfirmed
         .into_iter()
-        .filter(|request| request.idempotency_key != last.idempotency_key)
+        .filter(|record| record.request().idempotency_key != last.idempotency_key)
         .collect();
     store.create_many(retry).await.expect("the rest");
     assert_eq!(count_rows(&db, TABLE).await, 6_000);
@@ -272,12 +288,16 @@ pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
     const WRITERS: usize = 4;
     let (database, db) = backend.open().await;
     migrate_audit(&db).await.expect("migrate");
-    let requests: Vec<AuditLogCreate> = (0..5)
-        .map(|index| AuditLogCreate {
-            idempotency_key: key(&format!("import:{index}")),
-            ..request("import", at(index, 0))
-        })
-        .collect();
+    let requests = accepted((0..5).map(|index| {
+        (
+            AuditLogCreate {
+                idempotency_key: key(&format!("import:{index}")),
+                ..request("import")
+            },
+            at(index, 0),
+        )
+    }))
+    .await;
     let mut connections = Vec::new();
     for _ in 0..WRITERS {
         let connection = second_connection(&database).await;
@@ -336,19 +356,19 @@ pub(super) async fn a_stored_batch_logs_entries_and_already_present(backend: Bac
     use aster_forge_logging::test_support::CapturedLogs;
 
     let (database, db) = backend.open().await;
-    let store = AuditLogStore::connect(&migrate_audit(&db).await.expect("migrate")).expect("store");
-    let requests: Vec<AuditLogCreate> = (0..3)
-        .map(|index| AuditLogCreate {
-            idempotency_key: key(&format!("logged:{index}")),
-            ..request("logged-action", at(index, 0))
-        })
-        .collect();
-    store.create_many(requests.clone()).await.expect("batch");
-    let mut retried = requests;
-    retried.push(AuditLogCreate {
-        idempotency_key: key("logged:3"),
-        ..request("logged-action", at(3, 0))
-    });
+    let store = clocked(&db).await;
+    let logged = |index: i64| {
+        (
+            AuditLogCreate {
+                idempotency_key: key(&format!("logged:{index}")),
+                ..request("logged-action")
+            },
+            at(index, 0),
+        )
+    };
+    let requests = accepted((0..3).map(logged)).await;
+    store.create_many(requests).await.expect("batch");
+    let retried = accepted((0..4).map(logged)).await;
     let logs = CapturedLogs::new();
     logs.capture_future(store.create_many(retried))
         .await

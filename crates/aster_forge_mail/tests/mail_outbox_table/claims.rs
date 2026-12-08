@@ -11,12 +11,9 @@ pub(super) async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
     enqueue(
-        &store,
+        at_time(&store, &clock, due),
         &db,
-        MailOutboxCreate {
-            now: due - Duration::seconds(1),
-            ..request("due@example.com", due)
-        },
+        request("due@example.com"),
     )
     .await
     .expect("row")
@@ -63,11 +60,11 @@ pub(super) async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
 pub(super) async fn a_processing_row_is_taken_over_exactly_when_stale(backend: Backend) {
     let (database, db) = backend.open().await;
     let claimed = instant();
-    let (store, _clock) = dispatcher(&db, claimed).await;
+    let (store, clock) = dispatcher(&db, claimed).await;
     enqueue(
-        &store,
+        at_time(&store, &clock, claimed - Duration::seconds(1)),
         &db,
-        request("stuck@example.com", claimed - Duration::seconds(1)),
+        request("stuck@example.com"),
     )
     .await
     .expect("row")
@@ -76,7 +73,7 @@ pub(super) async fn a_processing_row_is_taken_over_exactly_when_stale(backend: B
     let seen = std::sync::Mutex::new(Vec::new());
     let (taker, taker_clock) = dispatcher(&db, stale).await;
     let (taker, taker_clock, seen_ref) = (&taker, &taker_clock, &seen);
-    let stats = store
+    let stats = at_time(&store, &clock, claimed)
         .dispatch_due(
             &threshold_config(),
             &memory_sender(),
@@ -109,7 +106,7 @@ pub(super) async fn a_processing_row_is_taken_over_exactly_when_stale(backend: B
 pub(super) async fn a_takeover_waits_for_the_claimants_own_deadline(backend: Backend) {
     let (database, db) = backend.open().await;
     let claimed = instant();
-    let (long_store, _long_clock) = dispatcher(&db, claimed).await;
+    let (long_store, long_clock) = dispatcher(&db, claimed).await;
     let (short_store, short_clock) = dispatcher(&db, claimed).await;
     let (long, short) = (
         test_sender(std::time::Duration::from_hours(1), 0),
@@ -122,9 +119,9 @@ pub(super) async fn a_takeover_waits_for_the_claimants_own_deadline(backend: Bac
     let (long_window, short_window) = (window(&long), window(&short));
     assert!(short_window < long_window);
     let row = enqueue(
-        &long_store,
+        at_time(&long_store, &long_clock, claimed - Duration::seconds(1)),
         &db,
-        request("long@example.com", claimed - Duration::seconds(1)),
+        request("long@example.com"),
     )
     .await
     .expect("row")
@@ -132,7 +129,7 @@ pub(super) async fn a_takeover_waits_for_the_claimants_own_deadline(backend: Bac
     let seen = std::sync::Mutex::new(Vec::new());
     let (db_ref, short_store, short_clock, short, seen_ref) =
         (&db, &short_store, &short_clock, &short, &seen);
-    let stats = long_store
+    let stats = at_time(&long_store, &long_clock, claimed)
         .dispatch_due(
             &threshold_config(),
             &long,
@@ -221,9 +218,9 @@ pub(super) async fn a_delayed_claim_takes_its_deadline_from_after_the_lock(backe
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let listed_at = instant();
     let row = enqueue(
-        &store,
+        at_time(&store, &clock, listed_at - Duration::seconds(1)),
         &db,
-        request("delayed@example.com", listed_at - Duration::seconds(1)),
+        request("delayed@example.com"),
     )
     .await
     .expect("row")
@@ -278,9 +275,9 @@ pub(super) async fn a_claim_without_a_send_timeout_left_is_released_unsent(backe
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = instant();
     let row = enqueue(
-        &store,
+        at_time(&store, &clock, first - Duration::seconds(1)),
         &db,
-        request("late@example.com", first - Duration::seconds(1)),
+        request("late@example.com"),
     )
     .await
     .expect("row")

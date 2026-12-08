@@ -2,12 +2,13 @@
 
 use super::*;
 
-/// Every field at its limit and microsecond timestamps read back unchanged.
+/// Every field at its limit reads back unchanged, and the row's times are the store clock's
+/// reading at the create: queued and due at once.
 pub(super) async fn facade_round_trip(backend: Backend) {
     let (database, db) = backend.open().await;
+    let clock = ManualClock::new(at(0, 2));
     let store =
-        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
-            .expect("store");
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
     let address = format!("{}@example.com", long("a", 255 - "@example.com".len()));
     // A product's own code at the column's width.
     let code = format!("share_notice_{}", long("x", 64 - "share_notice_".len()));
@@ -19,8 +20,6 @@ pub(super) async fn facade_round_trip(backend: Backend) {
         to_address: address.clone(),
         to_name: Some(long("Name ", 255)),
         payload_json: StoredMailPayload::from(format!("{{\"text\":\"{}\"}}", long("p", 60_000))),
-        next_attempt_at: at(90, 1),
-        now: at(0, 2),
     };
     let entry = enqueue(&store, &db, full.clone())
         .await
@@ -34,14 +33,28 @@ pub(super) async fn facade_round_trip(backend: Backend) {
     assert_eq!(entry.payload_json, full.payload_json);
     assert_eq!(entry.status, MailOutboxStatus::Pending);
     assert_eq!(entry.attempt_count, 0);
-    assert_eq!(entry.next_attempt_at, at(90, 1));
+    assert_eq!(entry.next_attempt_at, at(0, 2));
     assert_eq!(entry.processing_started_at, None);
     assert_eq!(entry.sent_at, None);
     assert_eq!(entry.last_error, None);
     assert_eq!(entry.created_at, at(0, 2));
     assert_eq!(entry.updated_at, at(0, 2));
-    // Not due yet: nothing is active-and-due, but the row counts as active.
+    assert_eq!(
+        fresh_entry(&db, entry.id).await,
+        entry,
+        "the stamped row as stored"
+    );
     assert_eq!(store.count_active().await.expect("count"), 1);
+    assert_eq!(
+        claimed_at(&store, &clock, at(0, 2) - TICK).await,
+        0,
+        "a tick before the create"
+    );
+    assert_eq!(
+        claimed_at(&store, &clock, at(0, 2)).await,
+        1,
+        "due when queued"
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -52,12 +65,11 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
-    let now = SystemClock.now();
     for (invalid, field, problem) in [
         (
             MailOutboxCreate {
                 to_address: " ".to_owned(),
-                ..request("x@example.com", now)
+                ..request("x@example.com")
             },
             MailOutboxField::RecipientAddress,
             MailOutboxFieldProblem::Empty,
@@ -65,7 +77,7 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
         (
             MailOutboxCreate {
                 to_address: long("a", 256),
-                ..request("x@example.com", now)
+                ..request("x@example.com")
             },
             MailOutboxField::RecipientAddress,
             MailOutboxFieldProblem::TooLong { max_bytes: 255 },
@@ -73,7 +85,7 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
         (
             MailOutboxCreate {
                 to_name: Some(long("n", 256)),
-                ..request("x@example.com", now)
+                ..request("x@example.com")
             },
             MailOutboxField::RecipientName,
             MailOutboxFieldProblem::TooLong { max_bytes: 255 },
@@ -133,8 +145,8 @@ pub(super) async fn create_in_follows_the_product_transaction(backend: Backend) 
     let store =
         MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
             .expect("store");
-    let rolled_back = request("rolled-back@example.com", at(1, 0));
-    let lent_rolled_back = request("lent-rolled-back@example.com", at(1, 0));
+    let rolled_back = request("rolled-back@example.com");
+    let lent_rolled_back = request("lent-rolled-back@example.com");
     let result = transaction::with_transaction(&db, async |txn| {
         store.create_in(txn, rolled_back.clone()).await?.created();
         store
@@ -191,6 +203,61 @@ pub(super) async fn create_in_follows_the_product_transaction(backend: Backend) 
         )
     );
     assert_eq!(count_rows(&db, TABLE).await, 2);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The clock is read for a new row only after its insert (D1, #286): a create paused right after
+/// the insert, while the clock moves on, stamps the later reading. A reading no backend stores
+/// fails the stamp as `AfterInsert`, and the transaction rolls the row back.
+pub(super) async fn a_create_is_stamped_after_its_insert(backend: Backend) {
+    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::lock::StampError;
+
+    let (database, db) = backend.open().await;
+    let clock = ManualClock::new(at(10, 0));
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let scenario = Scenario::new();
+    let inserted = scenario
+        .arm("mail_outbox_create.after_insert")
+        .expect("arm");
+    let (creator, creator_db, queued) = (store.clone(), db.clone(), request("late@example.com"));
+    let create = scenario.spawn("create", async move {
+        enqueue(&creator, &creator_db, queued).await
+    });
+    let paused = inserted.reached().await.expect("the insert ran");
+    clock.set(at(25, 7));
+    paused.release();
+    let entry = create
+        .join()
+        .await
+        .expect("join")
+        .expect("create")
+        .created();
+    assert_eq!(
+        (entry.created_at, entry.updated_at, entry.next_attempt_at),
+        (at(25, 7), at(25, 7), at(25, 7)),
+        "read after the insert, not when the create started"
+    );
+    assert_eq!(fresh_entry(&db, entry.id).await, entry);
+
+    clock.set(DateTime::UNIX_EPOCH - Duration::microseconds(1));
+    let refused = enqueue(&store, &db, request("pre-epoch@example.com"))
+        .await
+        .expect_err("a pre-epoch reading");
+    assert!(
+        matches!(
+            refused,
+            MailOutboxStoreError::AfterInsert(StampError::Clock(TimestampProblem::BeforeUnixEpoch))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        count_rows(&db, TABLE).await,
+        1,
+        "the stamped insert rolled back"
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }
