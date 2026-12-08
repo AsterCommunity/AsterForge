@@ -11,6 +11,10 @@ use super::DerivedConfig;
 use crate::{ConfigReadError, SyncConfigSnapshot, SyncRuntimeConfig, read_parsed};
 
 /// The stored `origins`.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "a DerivedConfig build function, which can refuse"
+)]
 fn origins(values: &SyncConfigSnapshot) -> Result<Option<String>, ConfigReadError> {
     Ok(values.get("origins").map(str::to_owned))
 }
@@ -242,6 +246,10 @@ fn a_refused_value_keeps_the_last_good_one_and_warns_once_per_value() {
 #[test]
 fn a_panicking_build_is_tried_again() {
     static BUILDS: AtomicUsize = AtomicUsize::new(0);
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "a DerivedConfig build function, which can refuse"
+    )]
     fn panics_once(_: &SyncConfigSnapshot) -> Result<Bounded<Positive>, ConfigReadError> {
         assert_ne!(
             BUILDS.fetch_add(1, Ordering::SeqCst),

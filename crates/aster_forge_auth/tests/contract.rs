@@ -496,7 +496,7 @@ fn a_pair_over_the_size_budget_is_not_issued() {
 fn lifetimes_are_chosen_per_issuance() {
     let signer = signer(NOW);
     for (access, refresh) in [(1, 31_536_000), (900, 604_800), (31_536_000, 1)] {
-        let lifetime = |secs: u64| TokenLifetime::try_from(secs).unwrap();
+        let lifetime = |secs: u32| TokenLifetime::try_from(u64::from(secs)).unwrap();
         let pair = signer
             .issue(
                 "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
