@@ -9,6 +9,8 @@
 //! - **Facade**: the `ScheduledTaskStore` round trip (ensure, claim, renew, release, complete) with
 //!   its ownership fences at their boundaries, the catalog at its field limits, and the ensure's
 //!   insert: no read after it, and a failure after it cannot fail the ensure (#211).
+//! - **Claim races** (`claim_races`, `PostgreSQL` and `MySQL`): a claim that loses to one committed
+//!   while it waits for the row, or after it read the row (`MySQL`).
 //! - **Test-support read**: `find` returns a task's row after each runtime step (feature
 //!   `test-support`).
 //! - **Adoption**: the legacy `scheduled_tasks` table imported by `legacy::import()`.
@@ -177,7 +179,8 @@ async fn contract(backend: Backend) {
     the_store_round_trip(backend).await;
     claim_expiry_is_the_exact_takeover_boundary(backend).await;
     catalog_limits_and_distinct_keys(backend).await;
-    the_first_ensure_is_exactly_one_insert(backend).await;
+    store_calls_run_the_fewest_statements(backend).await;
+    an_ensure_that_loses_the_first_insert_succeeds(backend).await;
     a_failure_after_the_insert_cannot_fail_the_ensure(backend).await;
     find_reads_each_step_of_a_task(backend).await;
     adoption_on_a_fresh_install(backend).await;
@@ -262,6 +265,9 @@ fn owner(name: &str) -> aster_forge_utils::id::RuntimeId {
 
 #[path = "scheduled_task_table/adoption.rs"]
 mod adoption;
+#[cfg(feature = "database-container-tests")]
+#[path = "scheduled_task_table/claim_races.rs"]
+mod claim_races;
 #[path = "scheduled_task_table/claims.rs"]
 mod claims;
 #[path = "scheduled_task_table/ensure.rs"]
@@ -280,7 +286,8 @@ use claims::{
     the_store_round_trip,
 };
 use ensure::{
-    a_failure_after_the_insert_cannot_fail_the_ensure, the_first_ensure_is_exactly_one_insert,
+    a_failure_after_the_insert_cannot_fail_the_ensure,
+    an_ensure_that_loses_the_first_insert_succeeds, store_calls_run_the_fewest_statements,
 };
 use snapshot::find_reads_each_step_of_a_task;
 use startup::{

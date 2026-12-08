@@ -161,6 +161,9 @@ struct StoreState {
     process_gate: Option<Arc<tokio::sync::Notify>>,
     cancellation_gate: Option<Arc<tokio::sync::Notify>>,
     cancellation_checks: usize,
+    confirmations: usize,
+    /// A cancellation request that commits after the handler returned, before the confirmation.
+    cancel_before_confirmation: bool,
     /// The confirmation result: `Err` holds a business failure message.
     success_confirmation: Option<std::result::Result<bool, String>>,
     heartbeat_touches: usize,
@@ -218,10 +221,15 @@ impl ClaimedTaskExecutionStore<TestTask, TestKind> for TestStore {
         _: &TestTask,
         _: TaskLease,
     ) -> std::result::Result<bool, Self::Error> {
-        let state = self.state();
+        let mut state = self.state();
+        state.confirmations += 1;
+        if std::mem::take(&mut state.cancel_before_confirmation) {
+            state.cancel_requested = true;
+        }
         match &state.success_confirmation {
             Some(value) => value.clone().map_err(TestError::Business),
-            None => Ok(true),
+            // As the contract requires: a requested cancellation excludes success.
+            None => Ok(!state.cancel_requested),
         }
     }
 
@@ -690,11 +698,62 @@ async fn permanent_failure_racing_a_cancellation_acknowledges_without_failure() 
     assert_eq!(store.state().failed, 0);
     assert_eq!(store.state().transitions, vec!["canceled"]);
 }
+
+/// A confirmed success is one store call: no cancellation check before or after it (#449).
+#[tokio::test]
+async fn a_confirmed_success_checks_no_cancellation() {
+    let store = TestStore::with_results(vec![Ok(())]);
+    let result = process_claimed_task(
+        store.clone(),
+        task(7, 0, 3),
+        TaskLease::new(7, 2),
+        CancellationToken::new(),
+        config(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.succeeded, 1);
+    assert_eq!(store.state().confirmations, 1);
+    assert_eq!(store.state().cancellation_checks, 0);
+    assert_eq!(store.state().transitions, vec!["succeeded"]);
+}
+
+/// A cancellation that commits between the handler's return and the confirmation wins, as one
+/// that committed while the handler ran does.
+#[tokio::test]
+async fn a_cancellation_before_the_confirmation_wins_over_success() {
+    for between in [true, false] {
+        let store = TestStore::with_results(vec![Ok(())]);
+        if between {
+            store.state().cancel_before_confirmation = true;
+        } else {
+            store.state().cancel_requested = true;
+        }
+        let result = process_claimed_task(
+            store.clone(),
+            task(7, 0, 3),
+            TaskLease::new(7, 2),
+            CancellationToken::new(),
+            config(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.canceled, 1, "between: {between}");
+        assert_eq!(result.succeeded, 0, "between: {between}");
+        assert_eq!(store.state().confirmations, 1);
+        assert_eq!(store.state().cancellation_checks, 1);
+        assert_eq!(store.state().transitions, vec!["canceled"]);
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success() {
     let store = TestStore::with_results(vec![Ok(())]);
     let gate = Arc::new(tokio::sync::Notify::new());
     store.state().cancellation_gate = Some(gate.clone());
+    // A cancellation was requested, so the success is not confirmed and the worker acknowledges
+    // the cancellation.
+    store.state().cancel_requested = true;
     // A one-second lease with 10 ms heartbeats: a one-second renewal timeout, which the
     // three-second wait outlasts.
     let configuration = ClaimedTaskExecutionConfig::new(
@@ -717,8 +776,9 @@ async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success(
         "heartbeat must continue while cancel acknowledgement is pending"
     );
     assert!(!worker.is_finished());
-    // Model a takeover detected by the authoritative terminal-state/token read.
-    store.state().success_confirmation = Some(Ok(false));
+    // Another worker takes the task over during the wait: the acknowledgement no longer matches
+    // this lease.
+    store.state().cancel_requested = false;
     store.state().cancellation_gate = None;
     gate.notify_one();
     assert_eq!(
@@ -726,6 +786,8 @@ async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success(
         crate::TaskDispatchOutcome::default()
     );
     assert_eq!(store.state().transitions, [] as [&str; 0]);
+    assert_eq!(store.state().canceled, 0);
+    assert_eq!(store.state().confirmations, 1, "no success after the wait");
     let touches = store.state().heartbeat_touches;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(store.state().heartbeat_touches, touches);

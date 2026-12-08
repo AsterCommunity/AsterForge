@@ -135,9 +135,9 @@ let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;
 
 不跑 migration 的运行时用 `SchemaPreflight::new(&db, clock.clone()).require::<RuntimeLeaseDbStore>().run().await?`。缺表或缺列在这里失败，错误按名称指出缺失的表或列，并提示先跑 Forge migrations；store 方法里不再有 schema 检查，也没有 `new`、`db()`、`verify_schema()`。store 在启动时建一次，clone 后复用（clone 共享连接池）。
 
-acquire 语义：
+acquire 先用一条普通 `SELECT` 读 row（#449），备节点每次重试只有这一条语句：不加锁、不写入，也不等 leader 的受保护事务持有的行锁。然后：
 
-- 没有 row：一条 `INSERT` 获得 lease，`generation = 1`。插入之后不再读回 row，所以插入已经提交之后不会再有失败把它变成错误或跳过 generation（#211）；只有主键冲突才走下面的接管路径，其他插入错误原样返回（响应丢失时结果未知，同一 owner 下一次尝试会以更大的 generation 拿回自己的 row）。
+- 没有 row：一条 `INSERT` 获得 lease，`generation = 1`。插入之后不再读回 row，所以插入已经提交之后不会再有失败把它变成错误或跳过 generation（#211）；只有主键冲突（另一个实例在读和插入之间抢先插入）才再读一次、走下面的接管路径，其他插入错误原样返回（响应丢失时结果未知，同一 owner 下一次尝试会以更大的 generation 拿回自己的 row）。
 - row 已过期，或 row 属于同 owner：按读到的 generation 做 compare-and-set，更新 owner/expiry，`generation + 1`，并获得 lease。读取到同一 generation 的并发获得只有一个胜出；同一 owner 的请求若读取到更新后的 generation，仍可以再次获得（得到下一个 generation），不会有两个获得拿到同一 generation。
 - row 属于其他未过期 owner：返回 standby owner（`RuntimeLeaseOwner`：owner、它的 generation、expiry），generation 不变。
 

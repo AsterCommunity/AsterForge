@@ -206,9 +206,10 @@ pub(super) async fn create_rows_in_chunks(
     Ok(outcome)
 }
 
-/// One multi-row `INSERT ... ON CONFLICT DO NOTHING`, then one locking read of the digest stored
-/// under every key of the chunk, each compared with its request's. Returns how many rows the
-/// insert wrote, or `None` on `MySQL`, whose count includes skipped duplicates.
+/// One multi-row `INSERT ... ON CONFLICT DO NOTHING`, then, unless the insert wrote every entry,
+/// one locking read of the digest stored under every key of the chunk, each compared with its
+/// request's. Returns how many rows the insert wrote, or `None` on `MySQL`, whose count includes
+/// skipped duplicates, so it always reads.
 async fn store_chunk<C>(
     txn: &C,
     chunk: Vec<StoredAuditLog>,
@@ -248,9 +249,8 @@ where
         };
         models.push(entry.into_active_model());
     }
-    // How many rows the insert wrote only feeds the log: `MySQL`'s driver counts a skipped
-    // duplicate as an affected row, so it says nothing there. The read below is what proves
-    // every key holds its request.
+    // `MySQL`'s driver counts a skipped duplicate as an affected row, so the count says nothing
+    // there.
     let written = Entity::insert_many(models)
         .on_conflict_do_nothing_on([Column::IdempotencyKey])
         .exec_without_returning(txn)
@@ -262,6 +262,11 @@ where
         TryInsertResult::Conflicted | TryInsertResult::Empty => 0,
     };
     let inserted = (txn.get_database_backend() != DatabaseBackend::MySql).then_some(written);
+    // A batch holds each key once (`StoredBatch::new`), so as many rows as entries means no key
+    // was taken: every key holds the row this transaction just wrote.
+    if inserted.is_some_and(|rows| u64::try_from(digests.len()) == Ok(rows)) {
+        return Ok(inserted);
+    }
     // A locking read, as in `already_present`: the latest committed rows, not a snapshot.
     let stored: Vec<(String, Vec<u8>)> = Entity::find()
         .select_only()
