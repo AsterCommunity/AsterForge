@@ -278,7 +278,7 @@ registry.register(driver)?;
 
 错误码优先于 HTTP 状态：有的 provider 用 5xx 拒绝已用过的 code，GitHub 用 200 返回错误文档。429 是 provider 对应用限流，没有对这次登录作出判断，所以归 `Unavailable`。OIDC 和 OAuth2 driver 对同一个失败的 token 回复给出同样的 `problem()` 和 `class()`；带 token 的回复 OIDC 更严格：只接受 HTTP 200、JSON 类型，并且 ID token 要通过校验。
 
-产品只读 `class()`，不要匹配 `ProviderProblem`：它是 `#[non_exhaustive]`，以后加变体不算破坏性变更。
+产品只按 `class()` 映射，不要匹配 `ProviderProblem`：它用于日志、指标和管理员排查，加变体是破坏性变更（根目录 `AGENTS.md` R7），只读 `class()` 的产品不受影响。
 
 `OAuth2ErrorCode` 只有 RFC 6749、RFC 6750 的错误码和 `Other`，`OAuth2ErrorCode::parse` 不认任何 provider 自己的错误码。provider 自己的错误码由各自的 driver 在构建失败的那一处读，失败构建后不再改写；通用 OAuth2、OIDC driver 只按 RFC 读。`ProviderProblem::Misconfigured { status, code }` 是 provider 用自己的错误码说明这个 client 的配置有误，`code` 来自 driver 匹配的固定集合，可以显示也可以写日志：
 

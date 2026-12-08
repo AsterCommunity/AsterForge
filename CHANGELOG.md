@@ -1627,8 +1627,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - New `ProviderProblem::RateLimited { status }` (`Unavailable`): GitHub's 403 with
     `x-ratelimit-remaining: 0` or `retry-after`, at the token, `/user` and `/user/emails` steps
     (was `Invalid`).
-  - `ProviderProblem` is `#[non_exhaustive]`: products read `ProviderFailure::class()`, never the
-    problem.
+  - Products map `ProviderFailure::class()`, never `ProviderProblem`, whose new variants are the
+    breaking part of this change.
   - QQ: numeric error codes, which QQ sends, are read (the reply was `InvalidResponse`) and
     classified by QQ Connect's table of return codes, every code of which the driver lists. A code
     the table does not tie to the user's grant or to an outage, and an unlisted one, is

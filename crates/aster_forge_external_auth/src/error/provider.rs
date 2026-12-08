@@ -196,10 +196,9 @@ impl fmt::Display for ProviderStep {
 
 /// What went wrong in a [`ProviderFailure`].
 ///
-/// Products read [`ProviderFailure::class`], never this type: it gains variants without a
-/// breaking release.
+/// Products map [`ProviderFailure::class`], not this type: it is for logs, metrics and the
+/// administrator's diagnosis. A new variant is a breaking change (root `AGENTS.md`, R7).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
 pub enum ProviderProblem {
     /// The request did not complete (connection, timeout, TLS).
     Request,
