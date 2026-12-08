@@ -168,7 +168,7 @@ async fn foreign_keys_enabled(db: &DatabaseConnection) -> bool {
 }
 
 async fn set_foreign_keys(db: &DatabaseConnection, enabled: bool) {
-    db.execute_unprepared(if enabled {
+    db.execute_sql(if enabled {
         "PRAGMA foreign_keys = ON"
     } else {
         "PRAGMA foreign_keys = OFF"

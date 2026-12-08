@@ -10,7 +10,7 @@
 
 use std::future::Future;
 
-use aster_forge_db::{DriverError, DriverStage};
+use aster_forge_db::{DriverError, DriverStage, ExecuteSql as _};
 use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement,
 };
@@ -116,7 +116,7 @@ async fn set_foreign_keys(
     db: &DatabaseConnection,
     enabled: bool,
 ) -> Result<(), ForgeMigrationsError> {
-    db.execute_unprepared(if enabled {
+    db.execute_sql(if enabled {
         "PRAGMA foreign_keys = ON"
     } else {
         "PRAGMA foreign_keys = OFF"
