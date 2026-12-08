@@ -35,7 +35,8 @@ async fn named(db: &DatabaseConnection, store: &AccountStore, names: &[&str]) ->
 pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let accounts = named(&db, &store, &["anna", "bert", "carl", "dora", "emil"]).await;
-    let broken = accounts[2].id();
+    // Last on the second page of two, so the next page starts after a row that is not read.
+    let broken = accounts[3].id();
     execute(
         &db,
         &format!("UPDATE {TABLE} SET email_standing = 'verified' WHERE id = {broken}"),
@@ -76,7 +77,7 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
     };
     assert_eq!(
         seen,
-        [0, 1, 3, 4].map(|index| accounts[index].id()),
+        [0, 1, 2, 4].map(|index| accounts[index].id()),
         "every readable account, in order, past the broken one"
     );
     assert_eq!(unreadable, [expected], "reported once");
@@ -92,11 +93,13 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
 
     mark_deleted(&db, accounts[0].id()).await;
     mark_deleted(&db, accounts[1].id()).await;
+    // The newer deletion (or the higher id at the same time) comes first, so the next deleted
+    // page starts after a row that is not read.
     execute(
         &db,
         &format!(
             "UPDATE {TABLE} SET email = 'still@x.example' WHERE id = {}",
-            accounts[0].id()
+            accounts[1].id()
         ),
     )
     .await;
@@ -111,7 +114,7 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
     assert_eq!(
         [deleted.unreadable, more.unreadable].concat(),
         [UnreadableAccount {
-            account: accounts[0].id(),
+            account: accounts[1].id(),
             column: "email",
         }]
     );
@@ -121,7 +124,7 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
             .iter()
             .map(aster_forge_auth::accounts::DeletedAccount::id)
             .collect::<Vec<_>>(),
-        [accounts[1].id()]
+        [accounts[0].id()]
     );
 
     execute(
@@ -133,7 +136,7 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
     )
     .await;
     let labels = store
-        .labels_in(&db, &[accounts[3].id(), accounts[4].id()])
+        .labels_in(&db, &[accounts[2].id(), accounts[4].id()])
         .await
         .expect("labels");
     assert_eq!(labels.items.len(), 1);
