@@ -352,26 +352,24 @@ fn explicit_properties_group_success_and_missing_with_requested_qnames() {
         client_xml.contains("xmlns:meta=\"urn:metadata\""),
         "{client_xml}"
     );
-    let custom_xml = String::from_utf8(
-        property_element(&item, 200, "color")
-            .to_bytes()
-            .expect("custom-prefixed property XML"),
-    )
-    .expect("UTF-8 custom property XML");
-    assert!(custom_xml.contains("<custom:color"), "{custom_xml}");
-    assert!(
-        custom_xml.contains("xmlns:custom=\"urn:test\""),
-        "{custom_xml}"
+    // A stored value keeps its own prefix: the request only names the property.
+    let color = item.propstats[0]
+        .properties
+        .iter()
+        .find(|property| property.name() == "color")
+        .expect("stored property");
+    let DavPropertyElement::Fragment(color) = color else {
+        panic!("a stored XML value is a fragment: {color:?}");
+    };
+    assert_eq!(
+        color.as_str(),
+        r#"<x:color xmlns:x="urn:test">blue</x:color>"#
     );
     assert_eq!(
         property_element(&item, 200, "displayname")
             .prefix
             .as_deref(),
         Some("client")
-    );
-    assert_eq!(
-        property_element(&item, 200, "color").prefix.as_deref(),
-        Some("custom")
     );
 
     let default_namespace_item = build_live_propfind_item(

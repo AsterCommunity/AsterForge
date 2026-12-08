@@ -6,11 +6,13 @@ use http::{HeaderValue, StatusCode};
 
 use crate::xml::parse_report_request;
 use crate::{
-    DavCapabilitySnapshot, DavErrorCondition, DavMultiStatusLimits, DavReportType,
-    DavRequestedProperty, DavResponse, DavXmlElement, DavXmlError, Depth, dav_error_element,
+    DavCapabilitySnapshot, DavErrorCondition, DavMultiStatusLimits, DavPropertyElement,
+    DavReportType, DavRequestedProperty, DavResponse, DavXmlElement, DavXmlError, Depth,
+    dav_error_element,
 };
 
 mod expand;
+mod hrefs;
 mod version_control;
 mod version_tree;
 
@@ -70,9 +72,9 @@ impl Default for DavReportLimits {
         let xml = XmlSafetyPolicy::untrusted();
         Self {
             maximum_input_bytes: xml.max_input_bytes,
-            maximum_xml_depth: xml.max_depth,
+            maximum_xml_depth: crate::xml::REQUEST_XML_MAX_DEPTH,
             maximum_selection_depth: 16,
-            maximum_selection_properties: 100_000,
+            maximum_selection_properties: crate::xml::REQUEST_XML_MAX_ELEMENTS,
             maximum_expansion_depth: 16,
             maximum_expanded_resources: 10_000,
             maximum_expanded_properties: 100_000,
@@ -299,6 +301,17 @@ fn relexicalize(mut element: DavXmlElement, property: &DavRequestedProperty) -> 
         );
     }
     element
+}
+
+/// Gives a composed value the name the request used. A stored one keeps its own.
+fn response_property(
+    value: DavPropertyElement,
+    property: &DavRequestedProperty,
+) -> DavPropertyElement {
+    match value {
+        DavPropertyElement::Element(element) => relexicalize(element, property).into(),
+        fragment @ DavPropertyElement::Fragment(_) => fragment,
+    }
 }
 
 fn text_response(status: StatusCode, body: impl Into<String>) -> DavResponse {

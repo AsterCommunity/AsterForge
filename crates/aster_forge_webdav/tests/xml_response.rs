@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use aster_forge_webdav::{
     DavErrorCondition, DavLockScope, DavLockXml, DavMultiStatusItem, DavMultiStatusLimits,
-    DavPropStat, DavTreeDepth, DavXmlElement, DavXmlNode, dav_dead_property_element, dav_element,
-    dav_error_element, dav_lock_discovery_element, dav_lock_response_element,
-    dav_multistatus_bytes, dav_property_child_element, dav_property_name_element,
-    dav_property_text_element, dav_supported_lock_element,
+    DavPropStat, DavTreeDepth, DavXmlElement, DavXmlFragment, dav_element, dav_error_element,
+    dav_lock_discovery_element, dav_lock_response_element, dav_multistatus_bytes,
+    dav_property_child_element, dav_property_name_element, dav_property_text_element,
+    dav_supported_lock_element,
 };
+use aster_forge_xml::{BorrowedDocument, ElementRef};
 use http::StatusCode;
 
 fn xml(element: &DavXmlElement) -> String {
@@ -25,11 +26,14 @@ fn multistatus_preserves_response_propstat_and_property_order() {
                     vec![
                         DavPropStat {
                             status: StatusCode::OK.as_u16(),
-                            properties: vec![dav_element("displayname"), dav_element("getetag")],
+                            properties: vec![
+                                dav_element("displayname").into(),
+                                dav_element("getetag").into(),
+                            ],
                         },
                         DavPropStat {
                             status: StatusCode::NOT_FOUND.as_u16(),
-                            properties: vec![dav_element("quota-used-bytes")],
+                            properties: vec![dav_element("quota-used-bytes").into()],
                         },
                     ],
                 ),
@@ -52,7 +56,7 @@ fn multistatus_preserves_response_propstat_and_property_order() {
         output.find("displayname").unwrap() < output.find("getetag").unwrap(),
         "{output}"
     );
-    DavXmlElement::parse(output.as_bytes()).unwrap();
+    BorrowedDocument::parse(output.as_bytes()).unwrap();
 }
 
 #[test]
@@ -95,7 +99,7 @@ fn error_documents_cover_every_owned_condition_and_escape_hrefs() {
             assert!(output.contains("&amp;"), "{output}");
             assert!(output.contains("&lt;2&gt;"), "{output}");
         }
-        DavXmlElement::parse(output.as_bytes()).unwrap();
+        BorrowedDocument::parse(output.as_bytes()).unwrap();
     }
 }
 
@@ -110,17 +114,14 @@ fn supportedlock_has_exclusive_and_shared_write_entries() {
 
 #[test]
 fn lockdiscovery_covers_owner_timeout_scope_depth_token_and_root() {
-    let mut owner = dav_element("owner");
-    owner
-        .children
-        .push(DavXmlNode::Element(aster_forge_webdav::dav_text_element(
-            "href",
-            "用户 & owner",
-        )));
+    let owner = DavXmlFragment::from_stored(
+        "<Z:owner xmlns:Z=\"DAV:\"> <Z:href>用户 &amp; owner</Z:href>\n</Z:owner>".as_bytes(),
+    )
+    .expect("owner");
     let locks = [
         DavLockXml {
             token: "urn:uuid:a b".to_owned(),
-            owner: Some(owner),
+            owner: Some(owner.clone()),
             timeout: Some(Duration::from_mins(2)),
             scope: DavLockScope::Exclusive,
             depth: DavTreeDepth::Infinity,
@@ -142,14 +143,14 @@ fn lockdiscovery_covers_owner_timeout_scope_depth_token_and_root() {
     assert!(output.contains("Infinite"), "{output}");
     assert!(output.contains("<D:depth>infinity</D:depth>"), "{output}");
     assert!(output.contains("urn:uuid:a%20b"), "{output}");
-    assert!(output.contains("用户 &amp; owner"), "{output}");
-    let parsed = DavXmlElement::parse(output.as_bytes()).expect("lockdiscovery XML");
-    let active_locks = parsed.child_elements().collect::<Vec<_>>();
+    assert!(output.contains(owner.as_str()), "{output}");
+    let parsed = BorrowedDocument::parse(output.as_bytes()).expect("lockdiscovery XML");
+    let active_locks = parsed.root().child_elements().collect::<Vec<_>>();
     assert_eq!(active_locks.len(), 2);
     assert_eq!(
         active_locks[0]
             .child_elements()
-            .map(|element| element.name.as_str())
+            .map(ElementRef::name)
             .collect::<Vec<_>>(),
         [
             "lockscope",
@@ -164,7 +165,7 @@ fn lockdiscovery_covers_owner_timeout_scope_depth_token_and_root() {
     assert_eq!(
         active_locks[1]
             .child_elements()
-            .map(|element| element.name.as_str())
+            .map(ElementRef::name)
             .collect::<Vec<_>>(),
         [
             "lockscope",
@@ -178,7 +179,7 @@ fn lockdiscovery_covers_owner_timeout_scope_depth_token_and_root() {
 
     let response = xml(&dav_lock_response_element(&locks));
     assert!(response.contains("xmlns:D=\"DAV:\""), "{response}");
-    DavXmlElement::parse(response.as_bytes()).unwrap();
+    BorrowedDocument::parse(response.as_bytes()).unwrap();
 }
 
 #[test]
@@ -242,39 +243,4 @@ fn property_builders_preserve_qnames_values_and_namespace_declarations() {
         xml(&dav_property_name_element(&reserved_dav)).contains("<D:getetag"),
         "reserved DAV prefix should fall back to D"
     );
-}
-
-#[test]
-fn dead_property_builder_preserves_valid_content_and_escapes_invalid_values() {
-    let stored_name = aster_forge_webdav::DavRequestedProperty {
-        name: "title".to_owned(),
-        namespace: Some("urn:custom".to_owned()),
-        prefix: Some("A".to_owned()),
-    };
-    let requested_name = aster_forge_webdav::DavRequestedProperty {
-        name: "title".to_owned(),
-        namespace: Some("urn:custom".to_owned()),
-        prefix: Some("X".to_owned()),
-    };
-    let valid = dav_dead_property_element(
-        &stored_name,
-        Some(&requested_name),
-        Some(
-            r#"<A:title xmlns:A="urn:custom" xml:lang="zh">标题<B:b xmlns:B="urn:b">粗体</B:b></A:title>"#
-                .as_bytes(),
-        ),
-    );
-    let valid_xml = xml(&valid);
-    assert!(valid_xml.contains("<X:title"), "{valid_xml}");
-    assert!(valid_xml.contains("xmlns:X=\"urn:custom\""), "{valid_xml}");
-    assert!(valid_xml.contains("xml:lang=\"zh\""), "{valid_xml}");
-    assert!(valid_xml.contains("<B:b"), "{valid_xml}");
-
-    let invalid = xml(&dav_dead_property_element(
-        &stored_name,
-        None,
-        Some(b"<broken & value>"),
-    ));
-    assert!(invalid.contains("&lt;broken &amp; value&gt;"), "{invalid}");
-    DavXmlElement::parse(invalid.as_bytes()).unwrap();
 }

@@ -16,7 +16,7 @@ use aster_forge_webdav::{
     DavVersionControlPlanError, DavVersionControlPort, DavVersionControlResult, DavVersionProperty,
     DavVersionReportItem, DavVersionTreeRequest, DavVersioningCapabilities,
     DavVersioningMethodPlan, DavVersioningPrecondition, DavVersioningState, DavWriteError,
-    DavXmlElement, DavXmlError, DavXmlNode, Depth, dav_property_text_element,
+    DavXmlElement, DavXmlError, DavXmlFragment, DavXmlNode, Depth, dav_property_text_element,
     execute_expand_property, execute_version_control, expand_property_error_response,
     plan_capabilities, plan_report_request, plan_report_request_with_limits,
     plan_version_control_request, plan_versioning_method, report_plan_error_response,

@@ -28,8 +28,7 @@ fn advertised_names(snapshot: &DavCapabilitySnapshot, property: &str) -> Vec<Str
     )
     .expect("discovery item");
     let element = property_element(&item, 200, property);
-    let parsed = DavXmlElement::parse(&element.to_bytes().expect("XML")).expect("parses");
-    let mut names = parsed
+    let mut names = element
         .child_elements()
         .map(|supported| {
             let wrapper = supported.child_elements().next().expect("wrapper");

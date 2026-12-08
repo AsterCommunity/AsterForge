@@ -10,14 +10,15 @@ use aster_forge_webdav::{
     DavCurrentPrincipal, DavExtensionPackage, DavExtensionSet, DavLiveProperty,
     DavLivePropertyError, DavLivePropertyEvaluationError, DavLivePropertyMetadata,
     DavLivePropertyProvider, DavLivePropertyRequirements, DavLivePropertyValueSnapshot,
-    DavLockScope, DavLockingCapability, DavMethod, DavMethodSet, DavProp, DavPropfindRequest,
-    DavQuotaSnapshot, DavReportType, DavRequestedProperty, DavResourceState, DavResponseBody,
-    DavSearchCapabilities, DavSearchGrammar, DavTreeDepth, DavXmlElement, DavXmlError, DavXmlNode,
-    build_live_propfind_item, build_live_propfind_item_with_provider, build_proppatch_item,
-    dav_property_name_element, dav_property_text_element, format_creation_date,
-    is_protected_live_property, live_property_requirements, plan_atomic_proppatch,
-    plan_capabilities, property_multistatus_response, propfind_finite_depth_response,
-    propfind_request_label, propfind_xml_error_response, proppatch_xml_error_response,
+    DavLockScope, DavLockingCapability, DavMethod, DavMethodSet, DavProp, DavPropertyElement,
+    DavPropfindRequest, DavQuotaSnapshot, DavReportType, DavRequestedProperty, DavResourceState,
+    DavResponseBody, DavSearchCapabilities, DavSearchGrammar, DavTreeDepth, DavXmlElement,
+    DavXmlError, DavXmlNode, build_live_propfind_item, build_live_propfind_item_with_provider,
+    build_proppatch_item, dav_property_name_element, dav_property_text_element,
+    format_creation_date, is_protected_live_property, live_property_requirements,
+    plan_atomic_proppatch, plan_capabilities, property_multistatus_response,
+    propfind_finite_depth_response, propfind_request_label, propfind_xml_error_response,
+    proppatch_xml_error_response,
 };
 use http::StatusCode;
 
@@ -199,7 +200,7 @@ fn property_names(item: &aster_forge_webdav::DavMultiStatusItem, status: u16) ->
             group
                 .properties
                 .iter()
-                .map(|property| property.name.as_str())
+                .map(DavPropertyElement::name)
                 .collect()
         })
         .unwrap_or_default()
@@ -214,10 +215,10 @@ fn property_element<'a>(
         .iter()
         .find(|group| group.status == status)
         .and_then(|group| {
-            group
-                .properties
-                .iter()
-                .find(|property| property.name == name)
+            group.properties.iter().find_map(|property| match property {
+                DavPropertyElement::Element(element) if element.name == name => Some(element),
+                _ => None,
+            })
         })
         .expect("property element")
 }

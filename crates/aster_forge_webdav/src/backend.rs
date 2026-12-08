@@ -11,7 +11,7 @@ use bytes::Bytes;
 use futures::Stream;
 
 use crate::credential::protects;
-use crate::{DavMutationCredentials, DavPath, DavPrincipalId, DavTreeDepth, DavXmlElement};
+use crate::{DavMutationCredentials, DavPath, DavPrincipalId, DavTreeDepth, DavXmlFragment};
 
 /// Stream used for product-independent `WebDAV` content transfer.
 pub type DavContentStream =
@@ -457,7 +457,9 @@ pub struct DavProp {
     pub prefix: Option<String>,
     /// Namespace URI of the property, when declared.
     pub namespace: Option<String>,
-    /// Raw XML value bytes; `None` for properties without content.
+    /// The stored value: the text of a [`DavXmlFragment`], or any other text. `None` for a
+    /// property without one. [`DavPropertyElement::from_stored`](crate::DavPropertyElement::from_stored)
+    /// says how a response shows it.
     pub xml: Option<Vec<u8>>,
 }
 
@@ -503,8 +505,8 @@ pub struct DavLock {
     /// the product itself, and for a lock whose creator was not recorded. Such a lock is listed
     /// like any other, but no `WebDAV` request can use, refresh or remove it.
     pub creator: Option<DavPrincipalId>,
-    /// Client-supplied `owner` XML preserved verbatim.
-    pub owner: Option<Box<DavXmlElement>>,
+    /// Client-supplied `owner` XML.
+    pub owner: Option<DavXmlFragment>,
     /// Absolute expiry time, when the adapter tracks one.
     pub timeout_at: Option<SystemTime>,
     /// Remaining lifetime granted at creation or refresh.
@@ -588,7 +590,7 @@ pub struct DavLockAcquireRequest<'a> {
     /// Resource path the lock root covers.
     pub path: &'a DavPath,
     /// Client-supplied `owner` XML to persist with the lock.
-    pub owner: Option<&'a DavXmlElement>,
+    pub owner: Option<&'a DavXmlFragment>,
     /// Requested lifetime; the adapter may clamp it.
     pub timeout: Option<Duration>,
     /// Exclusive or shared.
@@ -608,7 +610,7 @@ impl<'a> DavLockAcquireRequest<'a> {
     /// without a creator (RFC 4918 §6.4).
     pub fn new(
         path: &'a DavPath,
-        owner: Option<&'a DavXmlElement>,
+        owner: Option<&'a DavXmlFragment>,
         timeout: Option<Duration>,
         scope: DavLockScope,
         depth: DavTreeDepth,

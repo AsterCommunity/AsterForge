@@ -9,8 +9,9 @@ use http::{HeaderValue, StatusCode};
 use crate::response::{xml_document_response, xml_request_error_response};
 use crate::{
     DavBackendError, DavErrorCondition, DavLiveProperty, DavLockXml, DavMultiStatusError,
-    DavMultiStatusItem, DavMultiStatusLimits, DavPath, DavProp, DavPropStat, DavPropfindRequest,
-    DavResponse, DavXmlElement, DavXmlError, dav_error_element, dav_multistatus_bytes,
+    DavMultiStatusItem, DavMultiStatusLimits, DavPath, DavProp, DavPropStat, DavPropertyElement,
+    DavPropfindRequest, DavResponse, DavXmlElement, DavXmlError, dav_error_element,
+    dav_multistatus_bytes,
 };
 
 mod elements;
@@ -160,7 +161,7 @@ pub trait DavLivePropertyProvider: Send + Sync {
 /// Per-resource property composition bounds, independent of serialized response limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DavPropertyMaterializationLimits {
-    /// Retained string and node payload budget, checked before materializing the next value.
+    /// The most bytes of names, attribute values, text and stored XML in one response item.
     pub maximum_bytes: usize,
     /// Maximum number of properties retained per response item.
     pub maximum_properties: usize,
@@ -248,9 +249,9 @@ pub fn build_proppatch_item(
     href: String,
     outcomes: impl IntoIterator<Item = (u16, DavXmlElement)>,
 ) -> DavMultiStatusItem {
-    let mut groups = BTreeMap::<u16, Vec<DavXmlElement>>::new();
+    let mut groups = BTreeMap::<u16, Vec<DavPropertyElement>>::new();
     for (status, property) in outcomes {
-        groups.entry(status).or_default().push(property);
+        groups.entry(status).or_default().push(property.into());
     }
     DavMultiStatusItem::properties(
         href,
@@ -332,7 +333,10 @@ pub const fn propfind_request_label(request: &DavPropfindRequest) -> &'static st
     }
 }
 
-fn propstat_groups(ok: Vec<DavXmlElement>, missing: Vec<DavXmlElement>) -> Vec<DavPropStat> {
+fn propstat_groups(
+    ok: Vec<DavPropertyElement>,
+    missing: Vec<DavPropertyElement>,
+) -> Vec<DavPropStat> {
     let mut groups = Vec::with_capacity(2);
     if !ok.is_empty() {
         groups.push(DavPropStat {

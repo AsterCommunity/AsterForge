@@ -7,11 +7,11 @@ use http::{HeaderValue, StatusCode};
 
 use crate::{
     DavBackendErrorKind, DavMultiStatusError, DavMultiStatusItem, DavMultiStatusLimits,
-    DavPropStat, DavRequestedProperty, DavResponse, DavXmlElement, DavXmlNode,
+    DavPropStat, DavPropertyElement, DavRequestedProperty, DavResponse, DavXmlNode,
     dav_multistatus_bytes, dav_property_name_element, dav_property_text_element, dav_text_element,
 };
 
-use super::{DAV_NAMESPACE, DavVersionTreeRequest, property_element, relexicalize};
+use super::{DAV_NAMESPACE, DavVersionTreeRequest, property_element, response_property};
 
 /// One product-resolved property for an immutable version resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,12 +23,12 @@ pub struct DavVersionProperty {
 }
 
 impl DavVersionProperty {
-    /// Creates a resolved property carrying one XML element value.
+    /// Creates a resolved property from an element the server composed or a stored one.
     #[must_use]
-    pub fn value(property: DavRequestedProperty, value: DavXmlElement) -> Self {
+    pub fn value(property: DavRequestedProperty, value: impl Into<DavPropertyElement>) -> Self {
         Self {
             property,
-            result: DavVersionPropertyResult::Value(value),
+            result: DavVersionPropertyResult::Value(value.into()),
         }
     }
 
@@ -73,8 +73,8 @@ impl DavVersionProperty {
 /// Product property outcome grouped into canonical property-level propstats.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DavVersionPropertyResult {
-    /// Property resolved to an XML element value.
-    Value(DavXmlElement),
+    /// Property resolved to a value.
+    Value(DavPropertyElement),
     /// Version does not define this property.
     Missing,
     /// Backend classification surfaced as the per-property status.
@@ -134,22 +134,24 @@ fn version_multistatus_item(
     version: DavVersionReportItem,
     requested: &[DavRequestedProperty],
 ) -> DavMultiStatusItem {
-    let mut groups: BTreeMap<u16, Vec<DavXmlElement>> = BTreeMap::new();
+    let mut groups: BTreeMap<u16, Vec<DavPropertyElement>> = BTreeMap::new();
     for property in requested {
         let resolved = version.properties.iter().find(|candidate| {
             candidate.property.name == property.name
                 && candidate.property.namespace == property.namespace
         });
         let (status, element) = match resolved.map(|property| &property.result) {
-            Some(DavVersionPropertyResult::Value(element)) => {
-                (StatusCode::OK, relexicalize(element.clone(), property))
+            Some(DavVersionPropertyResult::Value(value)) => {
+                (StatusCode::OK, response_property(value.clone(), property))
             }
-            Some(DavVersionPropertyResult::Missing) | None => {
-                (StatusCode::NOT_FOUND, dav_property_name_element(property))
-            }
-            Some(DavVersionPropertyResult::BackendError(kind)) => {
-                (backend_status(*kind), dav_property_name_element(property))
-            }
+            Some(DavVersionPropertyResult::Missing) | None => (
+                StatusCode::NOT_FOUND,
+                dav_property_name_element(property).into(),
+            ),
+            Some(DavVersionPropertyResult::BackendError(kind)) => (
+                backend_status(*kind),
+                dav_property_name_element(property).into(),
+            ),
         };
         groups.entry(status.as_u16()).or_default().push(element);
     }

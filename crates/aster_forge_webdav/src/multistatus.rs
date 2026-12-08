@@ -1,17 +1,17 @@
 //! Bounded incremental RFC 4918 Multi-Status response writing.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use aster_forge_xml::{XmlDataProblem, XmlError, XmlSafetyError, XmlStreamWriter, XmlWriteOptions};
+use aster_forge_xml::{XmlDataProblem, XmlError, XmlSafetyError, XmlStreamWriter};
 use bytes::{Bytes, BytesMut};
 use futures::Stream;
 use http::header::CONTENT_TYPE;
 use http::{HeaderValue, StatusCode};
 
-use crate::xml::write_element;
+use crate::xml::{NamespaceScope, response_write_options, write_property};
 use crate::xml_response::error_condition_parts;
 use crate::{
     DavBackendError, DavCancellationToken, DavErrorCondition, DavMultiStatusItem, DavPropStat,
@@ -55,7 +55,7 @@ impl DavMultiStatusLimits {
         }
     }
 
-    fn validate(self) -> Result<(), DavMultiStatusError> {
+    pub(crate) fn validate(self) -> Result<(), DavMultiStatusError> {
         if self.maximum_output_bytes == 0
             || self.maximum_items == 0
             || self.maximum_properties_per_item == 0
@@ -136,7 +136,10 @@ pub struct DavMultiStatusError {
 }
 
 impl DavMultiStatusError {
-    const fn new(kind: DavMultiStatusErrorKind, progress: DavMultiStatusProgress) -> Self {
+    pub(crate) const fn new(
+        kind: DavMultiStatusErrorKind,
+        progress: DavMultiStatusProgress,
+    ) -> Self {
         Self { kind, progress }
     }
 }
@@ -159,7 +162,7 @@ pub type DavMultiStatusStream =
 /// Stateful writer for one RFC 4918 `<D:multistatus>` document.
 pub struct DavMultiStatusWriter<W: Write> {
     writer: XmlStreamWriter<TrackingWriter<W>>,
-    inherited_namespaces: BTreeMap<String, String>,
+    scope: NamespaceScope,
     limits: DavMultiStatusLimits,
     emitted_items: usize,
 }
@@ -172,18 +175,16 @@ impl<W: Write> DavMultiStatusWriter<W> {
     /// Returns [`DavMultiStatusError`] when limits are zero or the XML prologue exceeds them.
     pub fn new(inner: W, limits: DavMultiStatusLimits) -> Result<Self, DavMultiStatusError> {
         limits.validate()?;
-        let options = XmlWriteOptions::new().max_output_bytes(limits.maximum_output_bytes);
+        let options = response_write_options().max_output_bytes(limits.maximum_output_bytes);
         let tracking = TrackingWriter::new(inner);
         let mut writer = XmlStreamWriter::with_options(tracking, options)
             .map_err(|error| map_writer_error(&error, DavMultiStatusProgress::default()))?;
         if let Err(error) = writer.start_element("D:multistatus", [("xmlns:D", DAV_NAMESPACE)]) {
             return Err(map_writer_error(&error, writer_progress(&writer, 0)));
         }
-        let mut inherited_namespaces = BTreeMap::new();
-        inherited_namespaces.insert("D".to_owned(), DAV_NAMESPACE.to_owned());
         Ok(Self {
             writer,
-            inherited_namespaces,
+            scope: NamespaceScope::dav(),
             limits,
             emitted_items: 0,
         })
@@ -205,8 +206,7 @@ impl<W: Write> DavMultiStatusWriter<W> {
         validate_item(&item, self.limits.maximum_properties_per_item)
             .map_err(|kind| self.error(kind))?;
 
-        if let Err(error) = write_response_item(&mut self.writer, &self.inherited_namespaces, item)
-        {
+        if let Err(error) = write_response_item(&mut self.writer, &mut self.scope, item) {
             return Err(map_writer_error(&error, self.progress()));
         }
         self.emitted_items = next_items;
@@ -499,13 +499,13 @@ fn validate_item(
 
 fn write_response_item<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
-    inherited_namespaces: &BTreeMap<String, String>,
+    scope: &mut NamespaceScope,
     item: DavMultiStatusItem,
 ) -> Result<(), XmlError> {
     writer.start("D:response")?;
     write_text_element(writer, "D:href", &item.href)?;
     for propstat in &item.propstats {
-        write_propstat(writer, inherited_namespaces, propstat)?;
+        write_propstat(writer, scope, propstat)?;
     }
     if let Some(status) = item.status {
         write_status(writer, status)?;
@@ -518,13 +518,13 @@ fn write_response_item<W: Write>(
 
 fn write_propstat<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
-    inherited_namespaces: &BTreeMap<String, String>,
+    scope: &mut NamespaceScope,
     propstat: &DavPropStat,
 ) -> Result<(), XmlError> {
     writer.start("D:propstat")?;
     writer.start("D:prop")?;
     for property in &propstat.properties {
-        write_element(writer, property, inherited_namespaces)?;
+        write_property(writer, property, scope)?;
     }
     writer.end_element()?;
     write_status(writer, propstat.status)?;
