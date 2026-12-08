@@ -1487,7 +1487,8 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **Audit batches of new entries skip the verifying read (#449)** — on PostgreSQL and SQLite a
   chunk whose insert wrote every entry is no longer followed by the locking read of its digests:
-  `BEGIN`, `INSERT`, `COMMIT` instead of four round trips. A chunk with a key that was already
+  one round trip less per chunk: 3 instead of 4 on SQLite, 4 instead of 5 on PostgreSQL, where the
+  commit also sends a `SELECT 1`. A chunk with a key that was already
   taken, and every chunk on MySQL (its row count includes skipped duplicates), still reads.
 
 - **`RedisEventBus` publishes on one kept connection (#449)** — `publish` used to open a TCP

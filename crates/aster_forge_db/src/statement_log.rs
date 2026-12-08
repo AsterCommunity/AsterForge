@@ -16,7 +16,8 @@
 //! The log holds statements, not network round trips. The hook behind it misses:
 //!
 //! - transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`, savepoints), which `SeaORM` sends through
-//!   the driver: add two round trips for a committed transaction;
+//!   the driver: add two round trips for a committed transaction (the `SELECT 1` that
+//!   [`commit`](crate::transaction::commit) runs before `COMMIT` on `PostgreSQL` is in the log);
 //! - `ConnectionTrait::execute_unprepared`, except through
 //!   [`ExecuteSql::execute_unprepared_sql`](crate::ExecuteSql::execute_unprepared_sql) when it is
 //!   given this recorder; a script counts as one statement;

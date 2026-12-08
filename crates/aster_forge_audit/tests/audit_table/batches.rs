@@ -88,7 +88,8 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
 
 /// The statements of a one-chunk batch (its transaction's `BEGIN` and `COMMIT` are not in the
 /// log): the insert alone when it wrote every entry, otherwise the locking read of every key's
-/// digest after it. `MySQL` does not tell how many rows the insert wrote, so it always reads.
+/// digest after it. `MySQL` does not tell how many rows the insert wrote, so it always reads. On
+/// `PostgreSQL` the last statement is the `SELECT 1` of `aster_forge_db::transaction::commit`.
 pub(super) async fn a_batch_runs_the_fewest_statements(backend: Backend) {
     use aster_forge_db::DbQueryKind::{Insert, Select};
     use aster_forge_db::statement_log::LoggedStatement::Succeeded;
@@ -110,10 +111,11 @@ pub(super) async fn a_batch_runs_the_fewest_statements(backend: Backend) {
         idempotency_key: key(name),
         ..request("export")
     };
-    let verified = vec![Succeeded(Insert), Succeeded(Select)];
-    let all_new = match db.get_database_backend() {
-        DatabaseBackend::MySql => verified.clone(),
-        _ => vec![Succeeded(Insert)],
+    let (insert, read) = (Succeeded(Insert), Succeeded(Select));
+    let (all_new, verified) = match db.get_database_backend() {
+        DatabaseBackend::MySql => (vec![insert, read], vec![insert, read]),
+        DatabaseBackend::Postgres => (vec![insert, read], vec![insert, read, read]),
+        _ => (vec![insert], vec![insert, read]),
     };
     for (case, requests, expected) in [
         ("one new entry", vec![new("a")], &all_new),

@@ -117,16 +117,13 @@ async fn the_catalog_row_is_ensured_at_the_start_and_after_a_declined_claim() {
         display_name: "Cleanup",
         owner_id: owner("runtime-a"),
         claim_ttl: Duration::from_secs(30),
-        interval_fn: |(): &()| Duration::from_secs(5),
+        // A claim calls no function of the task.
+        interval_fn: (),
         jitter_cap: None,
         shutdown_token: CancellationToken::new(),
         state: (),
         store: catalog.clone(),
-        hooks: RecordedTaskHooks::new(
-            |()| async { "ok" },
-            |_| "panic",
-            |(), _name: &str, _claim, _started_at, _finished_at, _outcome| async {},
-        ),
+        hooks: RecordedTaskHooks::new((), (), ()),
     };
     let failures = FailureEdge::new();
     let mut catalogued = false;
