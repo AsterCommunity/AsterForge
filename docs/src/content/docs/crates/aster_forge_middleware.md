@@ -90,7 +90,7 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 - Axum 最后添加的 `.layer(...)` 最先处理请求。示例的外到内顺序是：可选 `Extension(recorder)` → metrics → request ID → security headers → CORS → IP limit → 选定路由的 CSRF → handler。CORS preflight 在 CSRF 之前处理；短路响应仍经过外层 request ID、安全头和 metrics。
 - 需要从 extensions 读取产品状态或 recorder 时，把 `Extension(...)` 放在相应 middleware 外层。metrics 从 `SharedMetricsRecorder` extension 读取 recorder；缺失或 disabled 时透传。使用 `Router::layer` 可以同时统计 fallback 请求；matched pattern 优先，未知路径使用低基数标签。
 - `CsrfConfig::new(names, protect, source, map_error)` 的 predicate 表达产品的 cookie-authenticated 路由范围；安全方法总是跳过。source resolver 返回 `RequestSourcePolicy`，包含可信 scheme/host、规范化的 public origins 和 source mode。校验先检查来源，再做 double-submit。
-- `RuntimeCorsConfig::new(policy, exempt_path, map_error)` 每次跨源请求重新解析 policy。`enabled = false` 或 `CorsAllowedOrigins::None` 在解析 Origin 前透传；`List([])` 是显式空白名单，拒绝跨源请求。`Any` + credentials 会反射具体 origin，不发送 `*`。
+- `RuntimeCorsConfig::new(policy, exempt_path, map_error)` 对每个带 `Origin` header 且不在 exempt path 上的请求调用一次 `policy`，取当前的 `Arc<RuntimeCorsPolicy>`；没有 `Origin` 的请求不调用。policy 应当已经解析好：用 `aster_forge_config::DerivedConfig` 保存，配置变更后才重新解析，非法值也只在变更后记一次 WARN（#449）。`enabled = false` 或 `CorsAllowedOrigins::None` 在解析 Origin 前透传；`List([])` 是显式空白名单，拒绝跨源请求。`Any` + credentials 会反射具体 origin，不发送 `*`。
 - `RuntimeCorsConfig::request_origin(...)` 默认返回 `None`，关闭 same-origin bypass。只有产品提供经过信任校验的规范化 origin 后才启用 bypass。Host、Forwarded、X-Forwarded-Proto 本身不能证明来源可信。Actix 保留已有 `connection_info()` 行为，产品必须在入口控制或清理代理头。
 - CSRF source、CORS policy/request-origin 和 keyed-limit key resolver 失败时可以返回 `Err(Box::new(product_response))`，该响应原样保留。CSRF/CORS 校验错误分别交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
 - IP 限流通过 `ConnectInfo<SocketAddr>` 获取 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。其他可信 transport 可以显式设置 `peer_resolver`。缺失 peer 时 client IP helper 返回 `None`，IP limiter 使用共享 localhost 桶且忽略所有 forwarded headers；UDS 产品应关闭 IP limit 或改用字符串 key。
@@ -443,7 +443,7 @@ Forge 负责产品无关的 Actix CORS 机械行为：
 
 产品侧通过 `RuntimeCorsConfig` 注入：
 
-- runtime policy resolver，例如从 `AppState` 读取当前 `RuntimeConfig`。
+- runtime policy resolver，返回当前的 `Arc<RuntimeCorsPolicy>`，例如从 `AppState` 的 `RuntimeConfig` 取 `DerivedConfig` 的值。
 - exempt path predicate，例如静态前端资源、favicon、service worker。
 - allowed methods、allowed request headers、exposed response headers。
 - 可选的额外 origin scheme 解析规则；这只扩展语法，最终仍需精确 origin 白名单匹配。
@@ -461,8 +461,7 @@ Forge 负责产品无关的 Actix CORS 机械行为：
 ```rust
 use actix_web::{Error, dev::ServiceRequest, web};
 use aster_forge_middleware::actix::cors::{
-    CorsAllowedOrigins, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCors,
-    RuntimeCorsConfig, RuntimeCorsPolicy,
+    CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCors, RuntimeCorsConfig,
 };
 
 fn runtime_cors() -> RuntimeCors {
@@ -472,12 +471,8 @@ fn runtime_cors() -> RuntimeCors {
                 let state = req
                     .app_data::<web::Data<AppState>>()
                     .ok_or_else(|| AsterError::internal_error("AppState not found"))?;
-                Ok(RuntimeCorsPolicy {
-                    enabled: state.runtime_config().cors_enabled(),
-                    allowed_origins: CorsAllowedOrigins::List(state.runtime_config().cors_origins()),
-                    allow_credentials: state.runtime_config().cors_credentials(),
-                    max_age_secs: state.runtime_config().cors_max_age_secs(),
-                })
+                // `DerivedConfig<RuntimeCorsPolicy>`：配置变更后才重新解析。
+                Ok(state.runtime_config().cors_policy())
             },
             |path| path == "/" || path.starts_with("/assets/"),
             |error: CorsMiddlewareError| -> Error {
