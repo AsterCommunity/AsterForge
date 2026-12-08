@@ -4469,6 +4469,13 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **`CursorPage`'s `next_cursor` is inline and nullable in `OpenAPI`** — it referred to its cursor
+  type by name. `ApiResponse` renders a page without its generic arguments, so a `String` cursor
+  became an unresolved `#/components/schemas/String` (AsterDrive's audit-log lists), and a named
+  cursor such as `IdCursor` resolved only if the product registered it. Where utoipa composed the
+  page itself, it inlined the cursor and dropped `null`. Now every cursor type is rendered inline
+  as `cursor | null`; generated clients see a structural type in place of the cursor's name.
+
 - **`aster_forge_db_migration` finds Forge's PostgreSQL tables in the schema `CREATE` targets
   (#376)** — `run_product_migrations`, `inspect_forge_history` and
   `verify_forge_migrations_applied` looked for `aster_forge_migrations` along the whole
