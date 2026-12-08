@@ -26,7 +26,8 @@
 //! keys that need a manual edit.
 //!
 //! A product's declarations are compatibility paths for configurations older releases wrote, so
-//! each carries `TODO(1.0): ...; remove when ... (#399)`; the mechanism itself is not one.
+//! each carries the 1.0 removal marker with its condition (#399); the mechanism itself is not
+//! one.
 
 use std::path::{Path, PathBuf};
 
