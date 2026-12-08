@@ -308,7 +308,7 @@ mod sqlite {
 
 #[cfg(feature = "database-container-tests")]
 mod containers {
-    use aster_forge_db::{DbMetricBackend, DbQueryKind, ExecuteSql as _};
+    use aster_forge_db::{DbMetricBackend, DbQueryKind};
     use aster_forge_test::mysql::MysqlTestContainer;
     use aster_forge_test::postgres::PostgresTestContainer;
     use aster_forge_test::suite::TestContainerSuite;
