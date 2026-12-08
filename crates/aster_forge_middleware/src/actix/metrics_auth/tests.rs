@@ -395,6 +395,7 @@ async fn malformed_stored_hash_fails_closed() {
 
 #[test]
 fn realm_must_fit_an_unescaped_quoted_string() {
+    const DRIVE: MetricsRealm = MetricsRealm::new("AsterDrive metrics");
     // A `const` refuses these at compile time (the `compile_fail` doctest on `MetricsRealm`);
     // evaluated at run time, the same check panics.
     for realm in [
@@ -423,7 +424,6 @@ fn realm_must_fit_an_unescaped_quoted_string() {
     ] {
         assert_eq!(MetricsRealm::new(realm).as_str(), realm);
     }
-    const DRIVE: MetricsRealm = MetricsRealm::new("AsterDrive metrics");
     let auth = MetricsBasicAuth::new(MetricsBasicAuthConfig::default(), DRIVE);
     assert_eq!(
         auth.unauthorized()
