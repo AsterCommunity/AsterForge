@@ -114,8 +114,8 @@ fn token_hash_persists_as_its_string_and_compares_with_the_stored_column() {
     assert_eq!(stored, token_hash("browser-proof").as_str());
     assert_eq!(stored.len(), 64);
     // `PartialEq<str>` and `PartialEq<&str>`, the hash on the left.
-    assert!(token_hash("browser-proof") == *stored.as_str());
-    assert!(token_hash("browser-proof") == stored.as_str());
+    assert_eq!(token_hash("browser-proof"), *stored.as_str());
+    assert_eq!(token_hash("browser-proof"), stored.as_str());
     assert_eq!(token_hash("browser-proof"), token_hash("browser-proof"));
 }
 
@@ -138,7 +138,7 @@ fn token_hash_refuses_everything_but_its_own_stored_form() {
         String::new(),
         last_changed,
     ] {
-        assert!(hash != other.as_str(), "{other:?}");
+        assert_ne!(hash, other.as_str(), "{other:?}");
     }
     assert_ne!(hash, token_hash("browser-proof2"));
 }
