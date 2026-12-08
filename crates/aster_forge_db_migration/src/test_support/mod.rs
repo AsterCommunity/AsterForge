@@ -15,6 +15,8 @@
 //!   which the comparison is built on.
 //! - [`assert_schema_snapshot`]: each table of a domain's set matches the snapshot committed in
 //!   the domain crate (`schema/<backend>/<table>.sql`), and released entries never change.
+//! - [`assert_byte_exact_keys`]: on `MySQL`, every string column of a product's unique indexes
+//!   and primary keys is byte-exact, except an explicit allowlist.
 //!
 //! The functions panic on a mismatch, like assertions.
 //!
@@ -41,6 +43,7 @@
     )
 )]
 
+mod byte_exact;
 mod capture;
 mod expand;
 mod expected;
@@ -57,6 +60,7 @@ use sea_orm_migration::sea_orm::{
 };
 
 pub use crate::forge::product_steps::ProductMigrationStop;
+pub use byte_exact::assert_byte_exact_keys;
 pub use capture::{SchemaCapture, capture_schema};
 pub use expand::assert_expand_only;
 pub use expected::EntityTable;

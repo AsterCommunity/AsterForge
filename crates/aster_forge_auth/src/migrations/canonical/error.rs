@@ -3,13 +3,14 @@
 use std::fmt::{self, Write as _};
 
 use aster_forge_db::DbError;
+use aster_forge_db_migration::ByteExactColumnsError;
 use aster_forge_validation::ValidationError;
 use sea_orm_migration::prelude::DbErr;
 
 /// Why [`super::CanonicalColumns::run`] refused or failed. No variant follows a row rewrite.
-/// Only [`Self::Database`] after the `MySQL` collation change, and [`Self::Refused`] from the
-/// check inside the rewrite transaction on `MySQL`, can follow that change; a rerun after fixing
-/// the cause completes the work.
+/// Only [`Self::ByteExact`] from a failed `ALTER TABLE`, [`Self::Database`] after the `MySQL`
+/// collation change, and [`Self::Refused`] from the check inside the rewrite transaction on
+/// `MySQL`, can follow that change; a rerun after fixing the cause completes the work.
 ///
 /// `Display` holds no stored value. A product migration returns it as a `DbErr` with `?`: the
 /// conversion writes the full report, every listed row with its key and stored value, into
@@ -85,17 +86,12 @@ pub enum CanonicalColumnsError {
         /// Every canonical value two or more rows of a unique column share.
         collisions: Vec<CanonicalCollision>,
     },
-    /// A `MySQL` column is not byte-exact yet, and this helper cannot make it so without changing
-    /// what the column is. Nothing changed.
-    #[error("MySQL column {table}.{column} cannot be made byte-exact: {problem}")]
-    UnsupportedMysqlColumn {
-        /// The table.
-        table: &'static str,
-        /// The column.
-        column: &'static str,
-        /// What stands in the way.
-        problem: MysqlColumnProblem,
-    },
+    /// A configured column is not byte-exact on `MySQL` yet, and
+    /// `aster_forge_db_migration::ByteExactColumns` cannot make it so (its
+    /// `ByteExactColumnsError::Unsupported` names the column and the problem), or its `ALTER
+    /// TABLE` failed. A refusal changes nothing.
+    #[error("a column cannot be made byte-exact")]
+    ByteExact(#[from] ByteExactColumnsError),
     /// A statement failed. The `DbError` carries Forge's classification; its driver text stays
     /// hidden. After a `MySQL` collation change the rewrite may not have run: a rerun completes
     /// it.
@@ -249,43 +245,5 @@ impl fmt::Debug for StoredValue {
             .debug_struct("StoredValue")
             .field("key", &self.key)
             .finish_non_exhaustive()
-    }
-}
-
-/// Why a `MySQL` column cannot be made byte-exact by [`super::CanonicalColumns::run`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MysqlColumnProblem {
-    /// The column is not a `varchar` (the canonical forms are bounded strings, and
-    /// `aster_forge_db_migration::ddl::binary_key` is a `varchar`).
-    NotVarchar,
-    /// The column has a default, which the rewritten definition would drop.
-    HasDefault,
-    /// The column has extra attributes (generated, `ON UPDATE`, invisible), which the rewritten
-    /// definition would drop.
-    HasExtraAttributes,
-}
-
-impl MysqlColumnProblem {
-    /// The problem as a static `snake_case` string.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotVarchar => "not_varchar",
-            Self::HasDefault => "has_default",
-            Self::HasExtraAttributes => "has_extra_attributes",
-        }
-    }
-}
-
-impl fmt::Display for MysqlColumnProblem {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::NotVarchar => "it is not a varchar",
-            Self::HasDefault => "it has a default the new definition would drop",
-            Self::HasExtraAttributes => {
-                "it has extra attributes (generated, ON UPDATE, invisible) the new definition \
-                 would drop"
-            }
-        })
     }
 }

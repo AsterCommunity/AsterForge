@@ -85,6 +85,7 @@ features = ["database-container-tests"]
 services = ["postgres", "mysql"]
 tests = [
     "lib",
+    "byte_exact_columns",
     "coordination_containers",
     "schema_cases",
     "add_columns",
@@ -255,6 +256,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "legacy_derived_columns"
 path = "tests/legacy_derived_columns.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "byte_exact_columns"
+path = "tests/byte_exact_columns.rs"
 required-features = ["database-container-tests"]
 
 [[test]]
