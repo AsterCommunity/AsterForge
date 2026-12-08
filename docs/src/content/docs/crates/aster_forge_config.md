@@ -702,7 +702,6 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 - `ConfigReloadObserver`
 - `ConfigSyncConnectionObservation`
 - `ConfigSyncConnectionObserver`
-- `ConfigSyncConnectionState`
 - `ConfigReloadWorkerConfig`
 - `handle_config_reload_notification()`
 - `run_config_reload_supervisor()`

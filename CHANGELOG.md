@@ -1358,8 +1358,12 @@ cutover: stop old instances before the new one migrates. (#139)
   removed, with no replacement alias: `aster_forge_utils::http_validators::format_http_date`
   (deprecated; use `try_format_http_date`, which refuses a time outside the HTTP-date range) and
   `aster_forge_events::RedisEventReconnectPolicy` (an alias of `EventReconnectPolicy`, which
-  `RedisEventBus::with_reconnect_policy` now names). No AsterDrive, AsterYggdrasil or AsterACME
-  branch uses either. The data, configuration and storage compatibility paths that 1.0 removes
+  `RedisEventBus::with_reconnect_policy` now names). Under "one best API",
+  `aster_forge_config::ConfigSyncConnectionState`, a second name for
+  `aster_forge_events::EventConnectionState`, is removed too:
+  `ConfigSyncConnectionObservation::state` is an `aster_forge_events::EventConnectionState`.
+  No AsterDrive, AsterYggdrasil or AsterACME branch uses any of the three; AsterDrive already
+  names `aster_forge_events::EventConnectionState`. The data, configuration and storage compatibility paths that 1.0 removes
   or keeps in one sweep (the legacy table imports and their `legacy:` keys, the mail outbox's
   imported claims, the `redis_url` and `oauth2` config values, the single-item array form of a
   single-select config value, unlabelled test containers) carry `TODO(1.0): <what>; remove when
