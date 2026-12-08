@@ -80,7 +80,7 @@ async fn store_on(db: &DatabaseConnection) -> Tasks {
     )
     .await
     .expect("the tasks migrations run")
-    .with_clock(Arc::new(clock.clone()));
+    .with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock.clone())));
     let store = ScheduledTaskDbStore::connect(&ready).expect("the store connects");
     Tasks { store, clock }
 }

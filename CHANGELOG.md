@@ -1441,6 +1441,63 @@ cutover: stop old instances before the new one migrates. (#139)
     (AsterYggdrasil `api/routes/health.rs`, AsterDrive's metrics route setup, the service
     template's `create_metrics_auth`, which now returns the `web::Data` directly).
 
+- **One lock-aware clock API for Forge and products (breaking, #404)** — rule D1 ("read the
+  clock after the locks") is enforced by types and the shared clippy contract everywhere, not
+  only inside Forge stores, and a store handles its own time.
+  - `aster_forge_utils::time::Clock` is renamed `TimeSource`. It is only implemented
+    (`SystemClock`, `ManualClock`, `LockAwareClock`): the shared clippy contract refuses
+    `aster_forge_utils::time::TimeSource::now` (gated on `aster_forge_db` `0.1.0-beta.1`).
+    Products get no contract-level exemption (a test fake that wraps `ManualClock` may carry an
+    `#[expect]` with a reason); Forge reads a source directly in five documented places, each an
+    `#[expect]` naming its exemption (the read inside `aster_forge_db::clock::Clock`, the JWT and
+    login backoff seconds, the memory GCRA under its mutex, the OTLP last-success diagnostic, and
+    the config migration backup's file name). `aster_forge_config::config_migrations::migrate_config`
+    therefore takes `&dyn TimeSource`.
+    `stored_now` is gone from `aster_forge_utils`; the stored form of a reading is now private to
+    `Clock`.
+  - `aster_forge_db::clock::StoreClock` is renamed `Clock` and is the one way to read time, for
+    stores and products alike: `now(&held)` with a lock witness, `now_unlocked(WaitBound)`
+    otherwise. It has a public constructor, `Clock::new(Arc<dyn TimeSource>)`: build one at
+    startup, hand a clone to `ForgeReady::with_clock(clock)` (which now takes the `Clock`, not
+    an `Arc<dyn Clock>`) and keep another for the product's own reads. Migration: replace
+    `with_clock(Arc::new(source))` with `with_clock(Clock::new(Arc::new(source)))`, and every
+    `clock.now()` with `clock.now(&locked)` after a lock or `clock.now_unlocked(WaitBound::..)`.
+    `WaitBound::NoLock` now also names statements that skip locked rows and values that leave
+    the database (responses, peer-checked times, diagnostics).
+  - Lock witnesses for products: `Locked` dereferences to its row (`Locked::row()` is removed),
+    so a repository returns the witness and its callers keep reading fields; `Locked::map`
+    keeps the witness over a store's own type. `SystemConfigStore::lock_key_in` returns
+    `Locked<'_, SystemConfigEntry>`. `aster_forge_db::transaction::TransactionRef` is `Copy`, and
+    `AuthTxn::transaction()` returns it by value: bind it once (`let txn = auth.transaction();`
+    and pass `&txn`), so a witness taken through it survives `account_locked` and `advance`.
+  - `aster_forge_tasks`: the traits products implement receive durations, never a reading.
+    `TaskClaimRequest` is `{ lane, max_claim, lease_ttl }` (`now`, `stale_before`,
+    `lease_expires_at` and `at()` are removed): the claim store reads its clock after its quota
+    lock and derives the times from that reading. `claim_due_for_lane` takes a `LeaseTtl` and no
+    clock. `TaskHeartbeatStore::touch_task_heartbeat(lease, lease_ttl)` and the heartbeat loop
+    and spawn functions take a `LeaseTtl` (no clock, no `LeaseExpiresFn`). `TaskRetryUpdate`
+    carries `retry_delay` (`retry_at(now)` with the store's reading) and `TaskPermanentFailure`
+    no time; both lose `failed_steps_json`, and `ClaimedTaskExecutionStore::failed_steps_json`
+    is removed: the store builds the failed steps with its own reading.
+    `ClaimedTaskExecutionConfig` is built by `ClaimedTaskExecutionConfig::new(heartbeat_interval,
+    lease_ttl, retry_delay_secs)`, which derives the renewal timeout
+    (`lease_ttl.renewal_timeout(heartbeat_interval)`) and refuses, with the new
+    `TaskCoreError::HeartbeatTooSlow`, a zero interval, one longer than half the lease, or one not
+    shorter than that timeout (the first heartbeat comes one interval in, so it would time out a
+    healthy task). The new `LeaseTtl`
+    (`from_secs(NonZeroU32)`, `const`) replaces `task_lease_expires_at` and
+    `task_lease_renewal_timeout`, which are removed. The step helpers take `at: DateTime<Utc>`.
+    `ScheduledTaskStore` gains `clock()`; `LeasedScheduledRuntimeConfig::new` and
+    `ScheduledPeriodicTask` lose their clock (the runner reads the schedule store's), and
+    `PeriodicTask.clock` and `run_recorded_task_iteration` take the `Clock` handle (the latter
+    also takes the `RecordedTaskHooks` by reference and a `FailureEdge` for its clock
+    failures). A body whose start or finish reads an unstorable time is not recorded, logged
+    edge-triggered (WARN, then DEBUG, INFO on recovery); a scheduled firing whose finish was
+    read still completes. The `runtime` feature now depends on `aster_forge_db`.
+  - `aster_forge_auth`: `RefreshRotationRequest` loses `now`; `classify_refresh(request,
+    session, now)` takes the store's reading, which the store takes after its account lock;
+    `RefreshTokenService::new` loses its clock.
+
 - **Product history inspected read-only and refused before any change (breaking, #423)** —
   `aster_forge_db_migration::inspect_product_history::<M, _>(&db, &options)` is the product
   counterpart of `inspect_forge_history`: it returns `ProductHistory::Empty { pending }` or

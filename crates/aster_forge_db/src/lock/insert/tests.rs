@@ -5,7 +5,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{EntityTrait, NotSet, Set};
 
 use super::{StampError, ensure_locked, insert_locked};
-use crate::clock::StoreClock;
+use crate::clock::Clock;
 use crate::lock::tests::sqlite;
 
 /// A table keyed by a text it is given, with a second unique key.
@@ -78,8 +78,8 @@ fn counted_row(name: &str, hits: i64) -> counted::ActiveModel {
     }
 }
 
-fn clock(manual: &ManualClock) -> StoreClock {
-    StoreClock::new(Arc::new(manual.clone()))
+fn clock(manual: &ManualClock) -> Clock {
+    Clock::new(Arc::new(manual.clone()))
 }
 
 /// An insert reports its key; a taken primary or secondary key reports `None`, writes nothing

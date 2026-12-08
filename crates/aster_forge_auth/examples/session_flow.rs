@@ -7,7 +7,8 @@ use aster_forge_auth::{
     RefreshStoreOutcome, RefreshTokenService, Restriction, Result, SessionId, SessionVersion,
     classify_refresh,
 };
-use aster_forge_utils::time::{Clock, SystemClock};
+use aster_forge_db::clock::{Clock, WaitBound};
+use aster_forge_utils::time::{SystemClock, TimeSource};
 use async_trait::async_trait;
 use std::{
     error::Error,
@@ -16,6 +17,7 @@ use std::{
 
 struct Store {
     state: Mutex<(SessionVersion, Option<RefreshSession>)>,
+    clock: Clock,
 }
 impl Store {
     fn transition(
@@ -24,16 +26,23 @@ impl Store {
         rotate: bool,
     ) -> Result<RefreshStoreOutcome> {
         let mut state = self.state.lock().map_err(|_| AuthError::InvalidPolicy)?;
+        // The decision time is the store's own reading, after its lock: a database store reads
+        // `clock.now(&locked_account_row)`; this in-memory fixture's lock is the mutex above.
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(|_| AuthError::InvalidPolicy)?
+            .timestamp();
         if state.0 != request.session_version {
             return Ok(RefreshStoreOutcome::Rejected(RefreshRejection::Unavailable));
         }
-        match classify_refresh(request, state.1.as_ref()) {
+        match classify_refresh(request, state.1.as_ref(), now) {
             RefreshDecision::Rotate if rotate => {
                 if let Some(session) = &mut state.1 {
                     session.previous_refresh_jti = Some(session.current_refresh_jti.clone());
                     session.current_refresh_jti = request.next_refresh_jti.clone();
                     session.refresh_expires_at = request.next_refresh_expires_at;
-                    session.last_seen_at = request.now;
+                    session.last_seen_at = now;
                     session.client = request.client.clone();
                 }
                 Ok(RefreshStoreOutcome::Rotated)
@@ -68,16 +77,17 @@ impl RefreshSessionStore for Store {
 
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn Error>> {
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let source: Arc<dyn TimeSource> = Arc::new(SystemClock);
+    let clock = Clock::new(source.clone());
     let policy = JwtPolicy::new("example-product", "local-web", 900, 604_800)?;
     let key = JwtKey::hmac([42; 32])?; // Fixture only; products load independent high-entropy keys.
     let signer = JwtSigner::new(
         key.clone(),
         policy.clone(),
-        clock.clone(),
+        source.clone(),
         Arc::new(RandomIdSource),
     );
-    let verifier = JwtVerifier::new(key, policy, clock.clone());
+    let verifier = JwtVerifier::new(key, policy, source);
     // The account's public id from the product's column; never its internal id.
     let subject = AccountPublicId::generate();
     let sid = SessionId::new("session-1")?;
@@ -91,12 +101,13 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                 session_id: sid,
                 current_refresh_jti: pair.refresh_jti.clone(),
                 previous_refresh_jti: None,
-                last_seen_at: clock.now().timestamp(),
+                last_seen_at: clock.now_unlocked(WaitBound::NoLock)?.timestamp(),
                 refresh_expires_at: pair.refresh_expires_at,
                 revoked: false,
                 client: ClientContext::default(),
             }),
         )),
+        clock,
     });
     // Credentials are publishable only after the product's session creation has committed.
     let authenticated = verifier.verify(&pair.access_token, AuthTokenType::Access)?;
@@ -109,7 +120,6 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         signer,
         verifier,
         store.clone(),
-        clock,
         RefreshPolicy::Strict,
         coordinator.clone(),
     );

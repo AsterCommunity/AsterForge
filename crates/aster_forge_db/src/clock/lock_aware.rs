@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use aster_forge_utils::time::Clock;
+use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
 
 /// A clock for lock-wait tests (feature `test-support`): it reads `while_held` until
@@ -43,7 +43,7 @@ impl LockAwareClock {
     }
 }
 
-impl Clock for LockAwareClock {
+impl TimeSource for LockAwareClock {
     fn now(&self) -> DateTime<Utc> {
         let seconds = if self.held.load(Ordering::SeqCst) {
             self.reads_while_held.fetch_add(1, Ordering::SeqCst);

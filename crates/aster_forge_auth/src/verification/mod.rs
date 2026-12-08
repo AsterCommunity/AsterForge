@@ -11,7 +11,7 @@
 //!   A start is all or nothing, never extends a running cooldown, and commits or rolls back
 //!   with the send's transaction. Subjects are stored only as keyed digests ([`CooldownKey`]).
 //! - The stores read the clock set on the `ForgeReady` they were connected from, only after the
-//!   row lock (`aster_forge_db::clock::StoreClock`, #286).
+//!   row lock (`aster_forge_db::clock::Clock`, #286).
 //! - Every write runs in the product's transaction through an [`AuthTxn`](crate::AuthTxn) at
 //!   the [`Cooldown`](crate::stage::Cooldown) or [`Token`](crate::stage::Token) stage of the
 //!   lock order, inside one
@@ -82,7 +82,7 @@
 //! // Request: lock the account, start the address's cooldown, then issue (superseding an
 //! // earlier link). While the address cools down nothing is issued or sent.
 //! let issued = with_auth_transaction(&db, async |auth| -> Result<_, AppError> {
-//!     lock_account_row(auth.transaction(), account).await?;
+//!     lock_account_row(&auth.transaction(), account).await?;
 //!     let account = auth.account_locked(account);
 //!     let subject = VerificationSubject::account_of(&account)?;
 //!     let cooling = account.advance::<Cooldown>();
@@ -109,12 +109,12 @@
 //! // Consume the link and change the password in one transaction: a failed change rolls the
 //! // consumption back, so the user can retry.
 //! with_auth_transaction(&db, async |auth| -> Result<(), AppError> {
-//!     lock_account_row(auth.transaction(), account).await?;
+//!     lock_account_row(&auth.transaction(), account).await?;
 //!     let token = auth.account_locked(account).advance::<Token>();
 //!     let Some(_record) = tokens.consume_link_in(&token, found).await? else {
 //!         return Err(AppError::Rejected); // used, superseded or expired meanwhile: one answer
 //!     };
-//!     set_password(token.transaction(), account, new_password_hash).await?;
+//!     set_password(&token.transaction(), account, new_password_hash).await?;
 //!     Ok(())
 //! })
 //! .await?;

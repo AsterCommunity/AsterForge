@@ -219,7 +219,7 @@ pub(super) async fn leap_seconds_are_refused_or_held(backend: Backend) {
 /// reading with `MailOutboxStoreError::Clock` instead of holding it, and writes nothing.
 pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backend) {
     struct Broken;
-    impl Clock for Broken {
+    impl TimeSource for Broken {
         fn now(&self) -> DateTime<Utc> {
             leap_second(0)
         }
@@ -230,7 +230,7 @@ pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backen
         &migrate_mail(&db)
             .await
             .expect("migrate")
-            .with_clock(Arc::new(Broken)),
+            .with_clock(aster_forge_db::clock::Clock::new(Arc::new(Broken))),
         instance(),
     )
     .expect("store");
@@ -364,13 +364,13 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
     // Forward again: the retry is due exactly when it was scheduled.
     clock.set(retry_due - TICK);
     assert_eq!(
-        claimed_at(&store, &clock, clock.now()).await,
+        claimed_at(&store, &clock, retry_due - TICK).await,
         0,
         "a tick before the retry"
     );
     clock.set(retry_due);
     assert_eq!(
-        claimed_at(&store, &clock, clock.now()).await,
+        claimed_at(&store, &clock, retry_due).await,
         1,
         "exactly at the retry"
     );

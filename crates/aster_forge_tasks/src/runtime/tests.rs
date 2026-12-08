@@ -262,8 +262,8 @@ fn test_start() -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
 }
 
-fn test_clock() -> Arc<dyn aster_forge_utils::time::Clock> {
-    Arc::new(ManualClock::new(test_start()))
+fn test_clock() -> aster_forge_db::clock::Clock {
+    aster_forge_db::clock::Clock::new(Arc::new(ManualClock::new(test_start())))
 }
 
 /// The start and finish come from the injected clock, read before and after the body.
@@ -277,28 +277,31 @@ async fn recorded_iteration_records_success() {
         TestTaskName::Cleanup,
         "cleanup",
         (),
-        &move |()| {
-            let clock = body_clock.clone();
-            async move {
-                clock.advance(chrono::TimeDelta::seconds(5));
-                TestOutcome::Succeeded
-            }
-        },
-        &TestOutcome::Failed,
-        &{
-            let recorded = recorded.clone();
-            move |(), name, started_at: DateTime<Utc>, finished_at, outcome| {
-                let recorded = recorded.clone();
+        &RecordedTaskHooks::new(
+            move |()| {
+                let clock = body_clock.clone();
                 async move {
-                    assert_eq!(name, TestTaskName::Cleanup);
-                    assert_eq!(started_at, test_start());
-                    assert_eq!(finished_at, test_start() + chrono::TimeDelta::seconds(5));
-                    assert_eq!(outcome, TestOutcome::Succeeded);
-                    recorded.fetch_add(1, Ordering::SeqCst);
+                    clock.advance(chrono::TimeDelta::seconds(5));
+                    TestOutcome::Succeeded
                 }
-            }
-        },
-        &clock,
+            },
+            TestOutcome::Failed,
+            {
+                let recorded = recorded.clone();
+                move |(), name, started_at: DateTime<Utc>, finished_at, outcome| {
+                    let recorded = recorded.clone();
+                    async move {
+                        assert_eq!(name, TestTaskName::Cleanup);
+                        assert_eq!(started_at, test_start());
+                        assert_eq!(finished_at, test_start() + chrono::TimeDelta::seconds(5));
+                        assert_eq!(outcome, TestOutcome::Succeeded);
+                        recorded.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            },
+        ),
+        &aster_forge_db::clock::Clock::new(Arc::new(clock)),
+        &aster_forge_logging::FailureEdge::new(),
     )
     .await;
 
@@ -313,26 +316,29 @@ async fn recorded_iteration_converts_panic_to_failure_outcome() {
         TestTaskName::Cleanup,
         "cleanup",
         (),
-        &|()| async {
-            panic!("boom");
-            #[expect(
-                unreachable_code,
-                reason = "The test intentionally panics to exercise runtime task failure handling."
-            )]
-            TestOutcome::Succeeded
-        },
-        &TestOutcome::Failed,
-        &{
-            let recorded = recorded.clone();
-            move |(), _name, _started_at, _finished_at, outcome| {
+        &RecordedTaskHooks::new(
+            |()| async {
+                panic!("boom");
+                #[expect(
+                    unreachable_code,
+                    reason = "The test intentionally panics to exercise runtime task failure handling."
+                )]
+                TestOutcome::Succeeded
+            },
+            TestOutcome::Failed,
+            {
                 let recorded = recorded.clone();
-                async move {
-                    assert_eq!(outcome, TestOutcome::Failed("boom".to_string()));
-                    recorded.fetch_add(1, Ordering::SeqCst);
+                move |(), _name, _started_at, _finished_at, outcome| {
+                    let recorded = recorded.clone();
+                    async move {
+                        assert_eq!(outcome, TestOutcome::Failed("boom".to_string()));
+                        recorded.fetch_add(1, Ordering::SeqCst);
+                    }
                 }
-            }
-        },
-        &*test_clock(),
+            },
+        ),
+        &test_clock(),
+        &aster_forge_logging::FailureEdge::new(),
     )
     .await;
 

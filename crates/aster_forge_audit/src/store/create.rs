@@ -1,7 +1,7 @@
 //! Requests, the records the writer accepts, their validated stored form, and the single
 //! create: an insert, then its time stamped under the row's lock.
 
-use aster_forge_db::clock::StoreClock;
+use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::insert_locked;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
@@ -220,7 +220,7 @@ pub(super) const UNSTAMPED: DateTime<Utc> = DateTime::UNIX_EPOCH;
 pub(super) async fn create_row(
     txn: &impl InTransaction,
     request: AuditLogCreate,
-    clock: &StoreClock,
+    clock: &Clock,
 ) -> Result<AuditLogCreateOutcome> {
     let stored = request.into_stored(UNSTAMPED)?;
     let Some(inserted) = insert_locked(txn, stored.clone().into_active_model())

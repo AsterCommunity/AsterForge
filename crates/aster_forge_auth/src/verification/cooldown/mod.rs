@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use aster_forge_db::DbError;
-use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{self, Locked};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
@@ -119,7 +119,7 @@ impl CooldownDecision {
 /// mfa → **cooldown** → token → identity) inside the product's
 /// [`with_auth_transaction`](crate::with_auth_transaction) call; anonymous requests use it
 /// without an account. It locks its rows first, in digest order, and reads the clock after the
-/// locks (an [`aster_forge_db::clock::StoreClock`], which reads only with a lock witness, #286),
+/// locks (an [`aster_forge_db::clock::Clock`], which reads only with a lock witness, #286),
 /// so a start that waited decides at the time it ran. Times have microsecond precision (the
 /// shared [`aster_forge_utils::time`] check).
 ///
@@ -139,7 +139,7 @@ impl CooldownDecision {
 #[derive(Clone)]
 pub struct CooldownStore {
     db: DatabaseConnection,
-    clock: StoreClock,
+    clock: Clock,
     key: CooldownKey,
 }
 
@@ -275,7 +275,7 @@ impl CooldownStore {
         digests.sort_unstable();
         digests.dedup();
 
-        let db = txn.transaction();
+        let db = &txn.transaction();
         // `subjects` is not empty, so neither are the digests: the last ensure is the witness the
         // clock reads after, once every row is locked.
         let Some((last, earlier)) = digests.split_last() else {

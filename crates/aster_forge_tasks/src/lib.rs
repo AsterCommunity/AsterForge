@@ -97,10 +97,7 @@ pub use heartbeat::{
     TaskHeartbeatOutcome, TaskHeartbeatStore, evaluate_heartbeat_result, run_task_heartbeat_loop,
     spawn_task_heartbeat_with_interval, stop_task_heartbeat,
 };
-pub use lease::{
-    TaskExecutionContext, TaskLease, TaskLeaseGuard, task_lease_expires_at,
-    task_lease_renewal_timeout,
-};
+pub use lease::{LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 pub use registry::TaskRecord;

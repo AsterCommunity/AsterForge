@@ -219,7 +219,25 @@ impl Precedes<Identity> for Token {}
 /// # use aster_forge_db::transaction::InTransaction;
 /// # async fn create_in(_txn: &impl InTransaction) {}
 /// # async fn compose(token: AuthTxn<'_, Token>) {
-/// create_in(token.transaction()).await;
+/// create_in(&token.transaction()).await;
+/// # }
+/// ```
+///
+/// The lent transaction is `Copy`: bound once, a lock witness taken through it borrows the local
+/// copy, not the `AuthTxn`, so it stays usable after the stage moves on, and the product reads
+/// its clock after the account lock with it (#404):
+///
+/// ```
+/// # use aster_forge_auth::{AccountId, AuthTxn, stage::{NoAccount, Open, Token}};
+/// # use aster_forge_db::{clock::Clock, lock::{LockedOne, LockingSelect as _}};
+/// # async fn lock<E: sea_orm::EntityTrait>(auth: AuthTxn<'_, Open, NoAccount>, clock: &Clock) {
+/// let txn = auth.transaction();
+/// let LockedOne::Found(account_row) = E::find().one_for_update(&txn).await.unwrap() else {
+///     return;
+/// };
+/// let token = auth.account_locked(AccountId::new(7)).advance::<Token>();
+/// let now = clock.now(&account_row);
+/// # drop((token, now));
 /// # }
 /// ```
 ///
@@ -287,9 +305,14 @@ impl<'t, S, H> AuthTxn<'t, S, H> {
     /// queued mail that must commit with the auth writes): statements and queries only. It has
     /// no `begin` (savepoint), `commit` or `rollback`: [`with_auth_transaction`] ends the
     /// transaction.
+    ///
+    /// It is returned by value (a `TransactionRef` is `Copy`): bind it once
+    /// (`let txn = auth.transaction();`), so a lock witness taken through it borrows `txn`, not
+    /// this `AuthTxn`, and stays usable after [`Self::account_locked`] or [`Self::advance`] moves
+    /// the stage on.
     #[must_use]
-    pub const fn transaction(&self) -> &TransactionRef<'t> {
-        &self.txn
+    pub const fn transaction(&self) -> TransactionRef<'t> {
+        self.txn
     }
 }
 
@@ -322,7 +345,7 @@ impl<S> AuthTxn<'_, S, AccountHeld> {
 ///
 /// ```ignore
 /// let outcome = with_auth_transaction(&db, async |auth| {
-///     lock_account_row(auth.transaction(), account).await?;
+///     lock_account_row(&auth.transaction(), account).await?;
 ///     let mfa = auth.account_locked(account).advance::<Mfa>();
 ///     store.verify_totp_in(&mfa, &budget, &aster_forge_utils::time::SystemClock, &code).await
 /// })

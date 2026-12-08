@@ -86,7 +86,7 @@ pub async fn deadline_boundaries_are_exact(cache: Arc<dyn CacheBackend>, namespa
         }
     }
     // Seventh failure: 32 s. Walk every second of it.
-    let deadline = clock.now().timestamp();
+    let deadline = seconds_of(&clock);
     assert_eq!(
         guard.check(&alice).await,
         Allowed,
@@ -99,7 +99,7 @@ pub async fn deadline_boundaries_are_exact(cache: Arc<dyn CacheBackend>, namespa
     );
     let deadline = deadline + 60;
     for second in 0..60 {
-        let now = clock.now().timestamp();
+        let now = seconds_of(&clock);
         let decision = guard.check(&alice).await;
         assert_eq!(
             decision,
@@ -108,7 +108,7 @@ pub async fn deadline_boundaries_are_exact(cache: Arc<dyn CacheBackend>, namespa
         );
         clock.advance(TimeDelta::seconds(1));
     }
-    assert_eq!(clock.now().timestamp(), deadline);
+    assert_eq!(seconds_of(&clock), deadline);
     assert_eq!(
         guard.check(&alice).await,
         Allowed,

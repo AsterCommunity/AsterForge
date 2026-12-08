@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 
 use aster_forge_auth::stage::Identity;
 use aster_forge_auth::{AccountId, AuthTxn};
-use aster_forge_db::clock::StoreClock;
+use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -167,7 +167,7 @@ pub struct IdentityPage {
 pub struct ExternalIdentityStore {
     db: DatabaseConnection,
     /// Read only after a lock, by the kernel's link and sign-in ([`link`]).
-    clock: StoreClock,
+    clock: Clock,
 }
 
 impl std::fmt::Debug for ExternalIdentityStore {
@@ -275,7 +275,7 @@ impl ExternalIdentityStore {
         let removed = identity::Entity::delete_many()
             .filter(identity::Column::Id.eq(identity.get()))
             .filter(identity::Column::AccountId.eq(txn.account().get()))
-            .exec(txn.transaction())
+            .exec(&txn.transaction())
             .await
             .map_err(database)?;
         aster_forge_db::pause_point!("external_auth_identities.unlink.deleted");
@@ -298,7 +298,7 @@ impl ExternalIdentityStore {
     pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Identity>) -> Result<u64> {
         let removed = identity::Entity::delete_many()
             .filter(identity::Column::AccountId.eq(txn.account().get()))
-            .exec(txn.transaction())
+            .exec(&txn.transaction())
             .await
             .map_err(database)?;
         Ok(removed.rows_affected)
@@ -317,7 +317,7 @@ impl ExternalIdentityStore {
     ) -> Result<u64> {
         let removed = identity::Entity::delete_many()
             .filter(identity::Column::ProviderId.eq(provider.get()))
-            .exec(txn.transaction())
+            .exec(&txn.transaction())
             .await
             .map_err(database)?;
         Ok(removed.rows_affected)

@@ -65,9 +65,14 @@ pub(super) async fn facade_round_trip(backend: Backend) {
             .expect("public"),
         Vec::new()
     );
-    let locked = with_transaction(&db, async |txn| store.lock_key_in(txn, &key).await)
-        .await
-        .expect("lock");
+    let locked = with_transaction(&db, async |txn| {
+        store
+            .lock_key_in(txn, &key)
+            .await
+            .map(aster_forge_db::lock::Locked::into_row)
+    })
+    .await
+    .expect("lock");
     assert_eq!(locked, written, "the lock returns the stored row");
     db.close().await.expect("close");
     database.cleanup().await;

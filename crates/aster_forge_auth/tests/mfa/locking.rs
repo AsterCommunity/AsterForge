@@ -11,10 +11,14 @@ struct AdmittedSignal {
 }
 
 #[cfg(feature = "database-container-tests")]
-impl Clock for AdmittedSignal {
+impl TimeSource for AdmittedSignal {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test time source that delegates to ManualClock"
+    )]
     fn now(&self) -> DateTime<Utc> {
         self.admitted.notify_one();
-        Clock::now(&*self.clock)
+        TimeSource::now(&*self.clock)
     }
 }
 

@@ -40,7 +40,6 @@ fn request(jti: &str) -> RefreshRotationRequest {
         next_refresh_jti: RefreshJti::new("canary-next").unwrap(),
         next_refresh_expires_at: NOW + 600,
         client: client(),
-        now: NOW,
         policy: RefreshPolicy::Strict,
     }
 }
@@ -51,9 +50,9 @@ fn each_classification_is_one_debug_event_without_identifiers() {
     let session = session();
     let decisions = logs.capture(|| {
         [
-            classify_refresh(&request("canary-current"), Some(&session)),
-            classify_refresh(&request("canary-previous"), Some(&session)),
-            classify_refresh(&request("canary-current"), None),
+            classify_refresh(&request("canary-current"), Some(&session), NOW),
+            classify_refresh(&request("canary-previous"), Some(&session), NOW),
+            classify_refresh(&request("canary-current"), None, NOW),
         ]
     });
     assert_eq!(

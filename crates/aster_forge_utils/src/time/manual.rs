@@ -5,12 +5,13 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use super::{Clock, canonical};
+use super::{TimeSource, canonical};
 
-/// A [`Clock`] the test moves by hand. Clones share the time, so a test keeps one clone and hands
-/// another (or an `Arc<dyn Clock>` of it) to the code under test.
+/// A [`TimeSource`] the test moves by hand. Clones share the time, so a test keeps one clone and
+/// hands another (as `Arc<dyn TimeSource>`, inside `aster_forge_db::clock::Clock::new`) to the code
+/// under test, and reads expected times through that same handle.
 ///
-/// It keeps the [`Clock`] guarantees: every value it is given is truncated to microseconds and a
+/// It keeps the [`TimeSource`] guarantees: every value it is given is truncated to microseconds and a
 /// time inside a leap second is held at `23:59:59.999999`. [`Self::advance`] takes a negative
 /// delta, so a test can step the clock **backwards** the way an NTP step or a VM migration does.
 /// Values beyond chrono's range saturate to [`DateTime::<Utc>::MIN_UTC`] or
@@ -52,7 +53,7 @@ impl ManualClock {
     }
 }
 
-impl Clock for ManualClock {
+impl TimeSource for ManualClock {
     fn now(&self) -> DateTime<Utc> {
         from_micros(self.0.load(Ordering::SeqCst))
     }

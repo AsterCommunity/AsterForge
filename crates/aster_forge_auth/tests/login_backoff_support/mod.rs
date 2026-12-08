@@ -13,7 +13,7 @@ use aster_forge_auth::{
     MAX_LOGIN_BACKOFF_SECONDS,
 };
 use aster_forge_cache::CacheBackend;
-use aster_forge_utils::time::{Clock, ManualClock};
+use aster_forge_utils::time::{ManualClock, TimeSource};
 use chrono::{DateTime, TimeDelta, Utc};
 
 const WINDOW: i64 = 15 * 60;
@@ -23,6 +23,15 @@ const START: i64 = 1_800_000_123;
 /// A manual clock reading `seconds` since the Unix epoch.
 pub fn clock_at(seconds: i64) -> ManualClock {
     ManualClock::new(at(seconds))
+}
+
+/// The Unix seconds `clock` reads: the time the test set on its own source.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reads the time it set on its own ManualClock"
+)]
+pub fn seconds_of(clock: &ManualClock) -> i64 {
+    clock.now().timestamp()
 }
 
 /// `seconds` since the Unix epoch.
@@ -145,7 +154,7 @@ impl CacheBackend for CountingCache {
         ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
-        clock: &dyn aster_forge_utils::time::Clock,
+        clock: &dyn aster_forge_utils::time::TimeSource,
         fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         self.inner

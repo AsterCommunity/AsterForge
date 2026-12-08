@@ -1,7 +1,8 @@
 # SeaORM and SeaORM migration entry points that must go through Forge
 # primitives, the entity DDL builders: entities never create tables, whose
-# DDL comes only from their migration entries (#177), and the raw system clock
-# reads, which go through aster_forge_utils::time::Clock (#273).
+# DDL comes only from their migration entries (#177), the raw system clock
+# reads (#273), and a direct read of a time source: every reading goes through
+# aster_forge_db::clock::Clock, after a lock or with a named WaitBound (#404).
 #
 # The managed block is synced from aster-automation
 # (contracts/clippy-disallowed-methods.json) with
@@ -33,9 +34,10 @@ disallowed-methods = [
   { path = "sea_orm::Schema::create_enum_from_active_enum", reason = "entities never create tables: tables, indexes and types come only from migration entries (a Forge domain's migration set or the product's migrator), applied through aster_forge_db_migration::run_product_migrations, in tests too; a schema-equals-entity check (aster_forge_db_migration::test_support::assert_schema_equals_entities) needs #[expect] with a reason" },
   { path = "sea_orm::SchemaBuilder::register", reason = "entities never create tables: tables, indexes and types come only from migration entries (a Forge domain's migration set or the product's migrator), applied through aster_forge_db_migration::run_product_migrations, in tests too; a schema-equals-entity check (aster_forge_db_migration::test_support::assert_schema_equals_entities) needs #[expect] with a reason" },
   { path = "sea_orm::SchemaBuilder::apply", reason = "entities never create tables: tables, indexes and types come only from migration entries (a Forge domain's migration set or the product's migrator), applied through aster_forge_db_migration::run_product_migrations, in tests too; a schema-equals-entity check (aster_forge_db_migration::test_support::assert_schema_equals_entities) needs #[expect] with a reason" },
-  { path = "chrono::Utc::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests)" },
-  { path = "chrono::Local::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests)" },
-  { path = "std::time::SystemTime::now", reason = "use aster_forge_utils::time::Clock (inject it; SystemClock in production, ManualClock in tests); for elapsed time use std::time::Instant" },
+  { path = "chrono::Utc::now", reason = "read time through aster_forge_db::clock::Clock (one handle over SystemClock in production, ManualClock in tests; now(&held) after a lock, now_unlocked(WaitBound) otherwise); a crate without aster_forge_db reads an injected aster_forge_utils::time::TimeSource (after its own lock where one applies)" },
+  { path = "chrono::Local::now", reason = "read time through aster_forge_db::clock::Clock (one handle over SystemClock in production, ManualClock in tests; now(&held) after a lock, now_unlocked(WaitBound) otherwise); a crate without aster_forge_db reads an injected aster_forge_utils::time::TimeSource (after its own lock where one applies)" },
+  { path = "std::time::SystemTime::now", reason = "read time through aster_forge_db::clock::Clock (one handle over SystemClock in production, ManualClock in tests; now(&held) after a lock, now_unlocked(WaitBound) otherwise); a crate without aster_forge_db reads an injected aster_forge_utils::time::TimeSource (after its own lock where one applies); for elapsed time use std::time::Instant" },
+  { path = "aster_forge_utils::time::TimeSource::now", reason = "a TimeSource is only implemented: read time through aster_forge_db::clock::Clock, with now(&held) after a lock and now_unlocked(WaitBound) where no lock precedes the reading (AsterForge #404)" },
   { path = "sea_orm::ConnectionTrait::execute_unprepared", reason = "skips the SeaORM metric callback, so the statement is missing from db.client.* metrics; use aster_forge_db::ExecuteSql::execute_sql, or execute_unprepared_sql (records into the recorder it is given) for what the prepared-statement protocol refuses" },
   # END aster-automation managed block
 ]

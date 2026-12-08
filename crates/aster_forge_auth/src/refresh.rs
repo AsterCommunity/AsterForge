@@ -4,7 +4,6 @@ use crate::{
     AccountPublicId, AuthError, AuthTokenPair, AuthTokenType, JwtSigner, JwtVerifier,
     RefreshCoordinator, RefreshJti, Restriction, SessionId, SessionVersion,
 };
-use aster_forge_utils::time::Clock;
 use async_trait::async_trait;
 use std::{fmt, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -67,7 +66,8 @@ pub struct RefreshSession {
 }
 
 /// Candidate mutation submitted to the product's writer transaction. It contains IDs and expiry,
-/// never token strings. Stores must recheck current account state, version, restriction and session
+/// never token strings, and no decision time: the store reads its own clock after its locks
+/// (#404). Stores must recheck current account state, version, restriction and session
 /// ownership, then use [`classify_refresh`] before conditional rotation or atomic reuse revocation.
 #[derive(Debug, Clone)]
 pub struct RefreshRotationRequest {
@@ -82,7 +82,8 @@ pub struct RefreshRotationRequest {
     /// Expected usable refresh identity.
     pub current_refresh_jti: RefreshJti,
     /// Exclusive credential deadline (`exp` plus verifier leeway), widened to avoid overflow.
-    /// Stores must refresh `now` after waiting for database locks before classification.
+    /// [`classify_refresh`] compares it with the store's reading taken after its locks, so a lock
+    /// wait cannot extend the verified credential.
     pub current_refresh_valid_until: i128,
     /// Candidate next identity; uniqueness must be enforced by persistence.
     pub next_refresh_jti: RefreshJti,
@@ -90,8 +91,6 @@ pub struct RefreshRotationRequest {
     pub next_refresh_expires_at: i64,
     /// Current client evidence. Do not substitute stored evidence before replay classification.
     pub client: ClientContext,
-    /// Decision timestamp supplied by the injected clock.
-    pub now: i64,
     /// Explicit product-selected stale/reuse policy.
     pub policy: RefreshPolicy,
 }
@@ -154,14 +153,18 @@ impl RefreshRejection {
 /// nonnegative rotation age inside the explicit window. Older replays remain identifiable by `sid`;
 /// foreign or absent sessions never cause another account's revocation.
 ///
+/// `now` is the decision time in Unix seconds: the store's own reading, taken after the locks
+/// its transaction holds (the account row: `clock.now(&locked)`), never a time read before them.
+///
 /// The decision is logged at DEBUG (`decision`, `rejection`), never a JTI, the session id or the
 /// client evidence.
 #[must_use]
 pub fn classify_refresh(
     request: &RefreshRotationRequest,
     session: Option<&RefreshSession>,
+    now: i64,
 ) -> RefreshDecision {
-    let decision = classify(request, session);
+    let decision = classify(request, session, now);
     match decision {
         RefreshDecision::Rotate => {
             aster_forge_logging::debug!(decision = decision.as_str(), "refresh classified");
@@ -175,10 +178,15 @@ pub fn classify_refresh(
     decision
 }
 
-fn classify(request: &RefreshRotationRequest, session: Option<&RefreshSession>) -> RefreshDecision {
+fn classify(
+    request: &RefreshRotationRequest,
+    session: Option<&RefreshSession>,
+    now: i64,
+) -> RefreshDecision {
     let reject = RefreshDecision::Reject;
-    // Database-lock waits can outlast JWT validity even after the coordinator recheck.
-    if i128::from(request.now) >= request.current_refresh_valid_until {
+    // Database-lock waits can outlast JWT validity even after the coordinator recheck; `now` is
+    // read after them.
+    if i128::from(now) >= request.current_refresh_valid_until {
         return reject(RefreshRejection::Expired);
     }
     let Some(session) = session else {
@@ -190,15 +198,14 @@ fn classify(request: &RefreshRotationRequest, session: Option<&RefreshSession>) 
     {
         return reject(RefreshRejection::Unavailable);
     }
-    if request.now >= session.refresh_expires_at {
+    if now >= session.refresh_expires_at {
         return reject(RefreshRejection::Expired);
     }
     if session.current_refresh_jti == request.current_refresh_jti {
         return RefreshDecision::Rotate;
     }
     if let RefreshPolicy::SameClientWithin { seconds } = request.policy {
-        let recent = request
-            .now
+        let recent = now
             .checked_sub(session.last_seen_at)
             .and_then(|age| u64::try_from(age).ok())
             .is_some_and(|age| age <= seconds);
@@ -240,8 +247,9 @@ pub trait RefreshSessionStore: Send + Sync {
 
     /// Checks current account/version/restriction state and applies a conditional JTI rotation or
     /// rejection. Reuse classification, version bump, session purge and required security audit
-    /// must use the same transaction. Refresh `request.now` from the product's trusted clock after
-    /// acquiring database locks, so waiting cannot extend the verified credential deadline.
+    /// must use the same transaction. Read the decision time from the product's
+    /// `aster_forge_db::clock::Clock` after acquiring the database locks (`clock.now(&locked)`) and
+    /// pass it to [`classify_refresh`], so waiting cannot extend the verified credential deadline.
     /// Authentication rejection is an `Ok(Rejected(..))`, so it
     /// cannot accidentally roll back already-required revocation.
     ///
@@ -309,7 +317,6 @@ pub struct RefreshTokenService<S: ?Sized> {
     signer: JwtSigner,
     verifier: JwtVerifier,
     store: Arc<S>,
-    clock: Arc<dyn Clock>,
     policy: RefreshPolicy,
     coordinator: RefreshCoordinator,
 }
@@ -327,7 +334,6 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
         signer: JwtSigner,
         verifier: JwtVerifier,
         store: Arc<S>,
-        clock: Arc<dyn Clock>,
         policy: RefreshPolicy,
         coordinator: RefreshCoordinator,
     ) -> Self {
@@ -335,7 +341,6 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
             signer,
             verifier,
             store,
-            clock,
             policy,
             coordinator,
         }
@@ -374,7 +379,6 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
         let _guard = self.coordinator.acquire(current.clone(), cancel).await?;
         // Queued credentials may expire while awaiting the previous request's transaction.
         self.verifier.verify(token, AuthTokenType::Refresh)?;
-        let now = crate::time::unix_seconds(&*self.clock)?;
         let candidate = self.signer.issue(
             claims.sub,
             claims.sid.clone(),
@@ -398,7 +402,6 @@ impl<S: RefreshSessionStore + ?Sized> RefreshTokenService<S> {
             next_refresh_jti: candidate.refresh_jti.clone(),
             next_refresh_expires_at: candidate.refresh_expires_at,
             client,
-            now,
             policy: self.policy,
         };
         match self

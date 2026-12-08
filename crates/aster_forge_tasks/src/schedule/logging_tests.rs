@@ -25,11 +25,16 @@ const FAILED: &str = "scheduled task tick failed; retrying next tick";
 struct FlakyStore {
     claims: Arc<AtomicUsize>,
     shutdown: CancellationToken,
+    clock: aster_forge_db::clock::Clock,
 }
 
 #[async_trait::async_trait]
 impl ScheduledTaskStore for FlakyStore {
     type Error = std::io::Error;
+
+    fn clock(&self) -> &aster_forge_db::clock::Clock {
+        &self.clock
+    }
 
     async fn ensure_scheduled_task(
         &self,
@@ -77,6 +82,9 @@ async fn tick_failures_warn_once_per_task_and_recovery_logs_info() {
     let store = FlakyStore {
         claims: Arc::new(AtomicUsize::new(0)),
         shutdown: shutdown.clone(),
+        clock: aster_forge_db::clock::Clock::new(Arc::new(
+            aster_forge_utils::time::ManualClock::new(test_start()),
+        )),
     };
     let logs = CapturedLogs::new();
     logs.capture_future(run_scheduled_periodic_task(ScheduledPeriodicTask {
@@ -93,7 +101,6 @@ async fn tick_failures_warn_once_per_task_and_recovery_logs_info() {
         shutdown_token: shutdown,
         state: (),
         store: store.clone(),
-        clock: Arc::new(aster_forge_utils::time::ManualClock::new(test_start())),
         hooks: RecordedTaskHooks::new(
             |()| async { "ok" },
             |_| "panic",

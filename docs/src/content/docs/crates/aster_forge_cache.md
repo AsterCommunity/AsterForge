@@ -210,7 +210,7 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
   - 保护凭据的限流应保持默认，必要时给它一个独立的、不淘汰的 Redis。缓存本身不受这个设置影响：会淘汰的 Redis 照样可以做通用缓存。
 - **构造即保证**：`CacheBackend::gcra_acquire` 要一个 `&GcraReady` 证明，它只能由 `GcraLimiter::new` 在检查通过后构造，且不是 `Clone`/`Copy`，包装器只能转发、不能留存。所以产品没法绕过启动检查直接调 backend。`check_gcra_support` 和 `gcra_acquire` 都没有默认实现，包装器必须转发两者，否则装饰器会悄悄跳过内层 backend 的检查。
 - **范围**：`GcraLimiter::scope()` 和 `GcraLimiter::backend_name()` 转发它所在 cache 的 `scope()` 和 `backend_name()`；中间件的限流档位据此在进程内（governor）和全部署（本 GCRA）之间选择，产品只需建一个 `GcraLimiter`。
-- **时钟**：`GcraLimiter` 默认读系统时钟（`aster_forge_utils::time::SystemClock`），`with_clock(Arc<dyn aster_forge_utils::time::Clock>)` 注入测试时钟（如 utils `test-support` 的 `ManualClock`）；它只用于 memory backend 和 Redis 的本地 fallback，Redis 本身总用服务端 `TIME`。
+- **时钟**：`GcraLimiter` 默认读系统时钟（`aster_forge_utils::time::SystemClock`），`with_clock(Arc<dyn aster_forge_utils::time::TimeSource>)` 注入测试时钟（如 utils `test-support` 的 `ManualClock`）；它只用于 memory backend 和 Redis 的本地 fallback，Redis 本身总用服务端 `TIME`。
 
 - **保证**：桶允许一次突发 `B`（`limit.burst()`），之后每个周期 `T`（`limit.period()`）再放行一次。**任意**长度为 `t` 的区间内至多放行 `B + t/T` 次，不存在窗口边界上的例外（固定窗口计数器在边界附近会放行两倍）。
 - **独立的命名空间（结构保证）**：GCRA 桶不是字节 API 的 key。任何 `get_bytes`、`set_bytes`、`delete`、`take_bytes`、`invalidate_prefix` 调用都读不到、写不了、也重置不了桶，两种 backend 都一样。

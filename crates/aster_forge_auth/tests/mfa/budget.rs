@@ -303,7 +303,7 @@ impl CacheBackend for RedisDown {
         ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
-        clock: &dyn Clock,
+        clock: &dyn TimeSource,
         fallback: GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         match fallback {

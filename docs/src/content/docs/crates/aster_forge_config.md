@@ -430,7 +430,7 @@ store 连接的是 `ForgeReady` 的连接：从 reader 的 `ForgeReady` 连出�
 
 **事务内读取**。不在事务里时用 `find` / `list_all`。持有事务时用 `find_in` / `list_all_in`：连接池读取会另取一个连接，看不到事务自己未提交的写入；SQLite 的写连接池只有一个连接，事务占着它，池读取会一直等这个连接，事务不结束就无法执行，直到连接池的获取超时让它失败。`_in` 读取不加锁：PostgreSQL / MySQL 上别的事务可以在本事务提交前改这一行；要按某个值决策再写，用 `lock_key_in`（SQLite 的写事务从 `BEGIN` 起持有写锁，期间没有别的写者）。例如 CLI 的 `config set` / `config import` 在写入事务里用 `list_all_in(txn)` 读当前配置，而不是在事务之前读。
 
-**时间**（#286）：store 构造时从 `ForgeReady` 得到时钟（`StoreClock`），只在锁之后读。新插入的行（新 key 的 upsert、每个默认值）先以 epoch 作为 `updated_at` 写入，插入持有该行之后再读时钟补上时间（`Inserted::stamp`）：等过另一个事务插入同一 key 的写入，时间记在等待之后；补时间失败返回 `SystemConfigStoreError::AfterInsert`（行已写入，回滚事务）。更新已有行时在 `Locked` 见证之后读时钟，读数不可存返回 `SystemConfigStoreError::Clock`。`ensure_system_value_if_missing` 也一样（#273）：在自己的事务里用 `insert_locked` 插入，插入之后用 store 的时钟补 `updated_at`，补时间失败返回 `AfterInsert` 并回滚（什么都没留下）。
+**时间**（#286）：store 构造时从 `ForgeReady` 得到时钟（`Clock`），只在锁之后读。新插入的行（新 key 的 upsert、每个默认值）先以 epoch 作为 `updated_at` 写入，插入持有该行之后再读时钟补上时间（`Inserted::stamp`）：等过另一个事务插入同一 key 的写入，时间记在等待之后；补时间失败返回 `SystemConfigStoreError::AfterInsert`（行已写入，回滚事务）。更新已有行时在 `Locked` 见证之后读时钟，读数不可存返回 `SystemConfigStoreError::Clock`。`ensure_system_value_if_missing` 也一样（#273）：在自己的事务里用 `insert_locked` 插入，插入之后用 store 的时钟补 `updated_at`，补时间失败返回 `AfterInsert` 并回滚（什么都没留下）。
 
 **写入**。`SystemConfigUpsert { key, value, visibility, sensitivity, updated_by }`：registry 里的 key 按 registry 的元数据写成 system 行，`visibility` 被忽略；其他 key 是 `string` 类型的 custom 行，`visibility` 为 `None` 时保留原值（新行为 `private`）。`sensitivity`（#172 D6）只对 custom key 有效：对 system key 设置返回 `SensitivityOnSystemKey`；只能加不能去，对已敏感的行传 `NotSensitive` 返回 `SensitivityRemoval`，`None` 保留原值（新行为不敏感）。
 

@@ -12,7 +12,7 @@
 use std::time::Duration;
 
 use aster_forge_db::DbError;
-use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::StampError;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
@@ -144,10 +144,9 @@ pub enum AuditLogStoreError {
     IdempotencyConflict,
     /// The store's clock, read to date an atomic batch ([`AuditLogStore::create_many_in`]) or to
     /// find expired rows ([`AuditLogStore::delete_expired`]), gives a time no backend stores
-    /// ([`aster_forge_utils::time::stored_now`]: before the Unix epoch, after
-    /// [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap second, a
-    /// [`Clock`](aster_forge_utils::time::Clock) that breaks its contract). The chunk it would
-    /// date wrote nothing; the delete deleted nothing.
+    /// (before the Unix epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a
+    /// leap second, a [`TimeSource`](aster_forge_utils::time::TimeSource) that breaks its
+    /// contract). The chunk it would date wrote nothing; the delete deleted nothing.
     #[error("the audit log store clock read an unstorable time")]
     Clock(#[source] TimestampProblem),
     /// **A row was written**, then setting its `created_at` failed ([`StampError`]): the clock
@@ -223,7 +222,7 @@ pub struct AuditLogStore {
     db: DatabaseConnection,
     /// The store's clock (the one set on the `ForgeReady` it was connected from): it dates every
     /// row a create stores and every record the writer accepts.
-    clock: StoreClock,
+    clock: Clock,
 }
 
 impl ForgeStore for AuditLogStore {

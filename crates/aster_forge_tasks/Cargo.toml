@@ -62,7 +62,8 @@ features = ["openapi", "runtime-component", "store", "migrations"]
 [features]
 default = []
 openapi = ["dep:utoipa"]
-runtime = ["dep:aster_forge_config", "dep:aster_forge_runtime", "dep:uuid"]
+# The runners read the product's `aster_forge_db::clock::Clock` (#404).
+runtime = ["dep:aster_forge_config", "dep:aster_forge_db", "dep:aster_forge_runtime", "dep:uuid"]
 runtime-component = ["runtime"]
 # The `aster_forge_scheduled_tasks` table: `ScheduledTaskDbStore` (a `ForgeStore`, the
 # database `ScheduledTaskStore`). Runtime-only consumers enable this alone.

@@ -242,7 +242,7 @@ async fn recovered_records_replay_with_their_accepted_times() {
                 .run()
                 .await
                 .unwrap()
-                .with_clock(Arc::new(clock));
+                .with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock)));
             AuditLogStore::connect(&ready).unwrap()
         }
     };

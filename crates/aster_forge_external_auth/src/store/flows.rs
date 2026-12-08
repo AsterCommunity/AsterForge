@@ -12,7 +12,7 @@ use std::num::NonZeroU32;
 
 use aster_forge_auth::stage::Flow;
 use aster_forge_auth::{AccountId, AuthTxn};
-use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
@@ -189,7 +189,7 @@ pub(crate) struct PendingFlow {
 #[derive(Clone)]
 pub(crate) struct ExternalAuthFlowStore {
     db: DatabaseConnection,
-    clock: StoreClock,
+    clock: Clock,
 }
 
 impl std::fmt::Debug for ExternalAuthFlowStore {
@@ -227,7 +227,7 @@ const UNSTAMPED: DateTime<Utc> = DateTime::UNIX_EPOCH;
 /// to `lifetime` after it. A failure is [`ExternalAuthStoreError::AfterInsert`]: the caller's
 /// transaction rolls back with the row (committed anyway, the row is expired from the start).
 async fn stamp<E: EntityTrait>(
-    clock: &StoreClock,
+    clock: &Clock,
     inserted: Inserted<'_, E>,
     [created_at, expires_at]: [E::Column; 2],
     lifetime: FlowLifetime,
@@ -298,7 +298,7 @@ impl ExternalAuthFlowStore {
             URI_MAX_BYTES,
             false,
         )?;
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let inserted = insert_locked(
             db,
             login_flow::ActiveModel {
@@ -343,7 +343,7 @@ impl ExternalAuthFlowStore {
         state: &StateHash,
         binding: &BrowserBinding,
     ) -> Result<Option<LoginFlow>> {
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let key = Condition::all()
             .add(login_flow::Column::StateHash.eq(state.as_str()))
             .add(login_flow::Column::BrowserBindingHash.eq(binding.as_str()));
@@ -447,7 +447,7 @@ impl ExternalAuthFlowStore {
             expires_at: UNSTAMPED,
             consumed_at: None,
         };
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let inserted = insert_locked(db, pending_flow::ActiveModel::from(row.clone()))
             .await
             .map_err(database)?
@@ -479,7 +479,7 @@ impl ExternalAuthFlowStore {
         flow: &FlowHash,
         binding: &BrowserBinding,
     ) -> Result<Option<PendingFlow>> {
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let row = lock_live_pending(db, &self.clock, flow, binding).await?;
         let flow = row.map(|(row, _)| pending(row));
         log_pending("lock_pending", flow.as_ref(), "locked");
@@ -508,7 +508,7 @@ impl ExternalAuthFlowStore {
             }
             LinkOffer::Password { account } => (*account, OFFER_PASSWORD, None),
         };
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let Some((mut row, _)) = lock_live_pending(db, &self.clock, flow, binding).await? else {
             log_pending("offer", None, "offered");
             return Ok(None);
@@ -545,7 +545,7 @@ impl ExternalAuthFlowStore {
         flow: &FlowHash,
         binding: &BrowserBinding,
     ) -> Result<Option<PendingFlow>> {
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let Some((row, now)) = lock_live_pending(db, &self.clock, flow, binding).await? else {
             log_pending("consume_pending", None, "consumed");
             return Ok(None);
@@ -663,7 +663,7 @@ impl ExternalAuthFlowStore {
 /// returns the row and the reading if it is neither consumed nor expired.
 async fn lock_live_pending(
     db: &impl InTransaction,
-    clock: &StoreClock,
+    clock: &Clock,
     flow: &FlowHash,
     binding: &BrowserBinding,
 ) -> Result<Option<(pending_flow::Model, DateTime<Utc>)>> {

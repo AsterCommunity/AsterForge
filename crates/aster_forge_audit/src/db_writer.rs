@@ -44,9 +44,9 @@ pub enum AuditRecordError {
         problem: AuditLogFieldProblem,
     },
     /// The store's clock, read to date the record, gives a time no backend stores
-    /// ([`aster_forge_utils::time::stored_now`]: before the Unix epoch, after
+    /// (a `Clock` reading: before the Unix epoch, after
     /// [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap second, a
-    /// [`Clock`](aster_forge_utils::time::Clock) that breaks its contract). The record was not
+    /// [`TimeSource`](aster_forge_utils::time::TimeSource) that breaks its contract). The record was not
     /// admitted.
     Clock(TimestampProblem),
     /// The writer has not started or is draining.

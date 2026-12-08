@@ -292,7 +292,7 @@ pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
     let ready = migrate_mfa(&db)
         .await
         .expect("migrate")
-        .with_clock(clock.clone());
+        .with_clock(aster_forge_db::clock::Clock::new(clock.clone()));
     let (old_key, new_key) = (MasterKey::generate(), MasterKey::generate());
     let old = MfaStore::connect_with(&ready, MfaSecretKeys::new(old_key.clone())).expect("store");
     let budget = ample().await;

@@ -102,8 +102,10 @@ async fn sqlite_store() -> Leases {
         .await
         .expect("guarded write table should be created");
     let clock = ManualClock::new(start());
-    let store = RuntimeLeaseDbStore::connect(&ready.with_clock(std::sync::Arc::new(clock.clone())))
-        .expect("the store connects");
+    let store = RuntimeLeaseDbStore::connect(&ready.with_clock(aster_forge_db::clock::Clock::new(
+        std::sync::Arc::new(clock.clone()),
+    )))
+    .expect("the store connects");
     Leases { store, clock }
 }
 
