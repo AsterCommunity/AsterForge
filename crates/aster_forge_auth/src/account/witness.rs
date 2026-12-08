@@ -347,9 +347,9 @@ impl<S> AuthTxn<'_, S, AccountHeld> {
 /// .await?;
 /// ```
 ///
-/// Every boundary keeps its own semantics (`with_transaction`, `with_effects`,
-/// `with_effects_retry`), so auth writes commit together with whatever else the
-/// callback writes, and its commit effects run by the outcome. Each attempt of the retry form gets
+/// Every boundary keeps its own semantics (`with_transaction`, `with_effects`
+/// and their retry forms), so auth writes commit together with whatever else the
+/// callback writes, and its commit effects run by the outcome. Each attempt of a retry form gets
 /// a new witness. The callback never sees the raw transaction, and the witness cannot leave it.
 ///
 /// Only a connection begins one; a savepoint does not:

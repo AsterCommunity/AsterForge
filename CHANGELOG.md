@@ -1676,12 +1676,23 @@ cutover: stop old instances before the new one migrates. (#139)
     for this is tracked in #478. Tokens, stored rows and the JWT wire format
     are unchanged.
 - **Auth writes and commit effects in one transaction (breaking, #477, #476)** —
-  `with_transaction`, `with_effects` and `with_effects_retry` take a `TransactionSource`, which decides what the callback receives. A connection gives
+  `with_transaction`, `with_effects` and their retry forms take a `TransactionSource`, which decides what the callback receives. A connection gives
   `&DatabaseTransaction`, as before; `aster_forge_auth::AuthConnection` gives the lock-order
   witness `AuthTxn`, opened only from the `Fresh` transaction a boundary began on a connection.
   - `with_auth_transaction(&db, ..)` is removed: use
     `with_transaction(&AuthConnection::new(&db), ..)`, or `with_effects` when the operation has
     commit effects.
+  - `with_transaction_retry` and `with_effects_retry` take the same kind of callback (#483): a
+    closure that receives an `Attempt { txn, effects, .. }` and returns a boxed `Send` future. Both
+    are `Send` whatever the callback borrows, so they run in `tokio::spawn` and axum handlers.
+    Migration: `|txn| Box::pin(async move { .. })` becomes
+    `|Attempt { txn, .. }| Box::pin(async move { .. })`, and `async |txn, effects| { .. }` becomes
+    `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`. State can be borrowed instead of
+    cloned for every attempt: bind a reference first (`let store = &store;`).
+    `with_transaction_retry` runs only on a connection, as `with_effects_retry` already did: a
+    nested retry no longer compiles.
+  - Beginning a transaction on a connection is cancellation-safe. `transaction::BeginTransaction` is what a
+    transaction begins on (`DatabaseConnection`, `DatabaseTransaction`, `DatabaseExecutor`).
   - `CooldownStore::delete_account_in` is new, and `VerificationTokenStore::delete_account_in`
     replaces `revoke_subject_in`. An account's deletion calls `delete_account_in` of every auth
     store in the deleting transaction: a later account with the same id would inherit what is
@@ -1690,10 +1701,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `(subject_digest, purpose)`. The entry was in no published version and is edited in place:
     recreate a development database that already ran it.
   - **Migration (products):** `async |txn|` call sites stay as they are. A function generic over
-    the connection that calls `with_transaction` inside asks for
-    `TransactionTrait<Transaction: 'static>` instead of `TransactionTrait` (AsterDrive
-    `upload_session_repo::try_create`). Move the revocation of a
-    deleted account's links into the deleting transaction.
+    the connection that calls `with_transaction` or `transaction::begin` inside asks for
+    `BeginTransaction` instead of `TransactionTrait`. Move the revocation of a deleted account's
+    links into the deleting transaction.
 - **`PasswordHashRuntime::hash_password` returns a `PasswordHash` (breaking, #230)** — only the
   hasher makes one, so an API that takes it can't be given a password or arbitrary text. `Debug`
   hides it. `SessionVersion` is available without the `jwt` feature, at the same path and with the

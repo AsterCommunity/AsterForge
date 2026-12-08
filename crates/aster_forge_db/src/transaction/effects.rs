@@ -2,15 +2,12 @@
 
 use super::{
     BoundaryKind, RootConnection, TransactionOutcome, TransactionSource, boundary_span,
-    retry_decision, run_transaction,
+    run_transaction,
 };
 use crate::DbError;
 use aster_forge_logging::Instrument;
 use std::panic::Location;
-use std::{
-    future::Future,
-    ops::{AsyncFnMut, AsyncFnOnce},
-};
+use std::{future::Future, ops::AsyncFnOnce};
 
 /// Side effects recorded while a transaction runs and applied once it ends.
 ///
@@ -92,86 +89,33 @@ where
     .instrument(span)
 }
 
-/// [`with_effects`] with the bounded retries of [`super::with_transaction_retry`].
-///
-/// Every attempt gets a fresh collector from `make_effects` and its own
-/// `finish` with that attempt's outcome, so effects recorded by an attempt
-/// that rolled back are applied as [`TransactionOutcome::RolledBack`] and
-/// never mixed into the attempt that commits. An attempt is retried only when
-/// it is known to have rolled back and `should_retry` accepts its error; an
-/// unknown commit outcome is never replayed.
-///
-/// The returned future is not `Send` when `operation` borrows captured state (#483), so such a
-/// call does not compile in `tokio::spawn` or an axum handler.
-///
-/// # Errors
-///
-/// Returns the last attempt's error when it is not retried.
-#[track_caller]
-pub fn with_effects_retry<S, X, M, F, T, E, P>(
-    db: &S,
-    config: &crate::retry::RetryConfig,
-    mut make_effects: M,
-    mut operation: F,
-    should_retry: P,
-) -> impl Future<Output = std::result::Result<T, E>>
-where
-    S: TransactionSource<Connection: RootConnection>,
-    X: TransactionEffects,
-    M: FnMut() -> X,
-    F: for<'txn> AsyncFnMut(S::Handle<'txn>, &mut X) -> std::result::Result<T, E>,
-    E: From<DbError> + std::fmt::Display,
-    P: Fn(&E) -> bool,
-{
-    let span = boundary_span(BoundaryKind::Retry, Location::caller());
-    async move {
-        let mut attempt = 1;
-        loop {
-            let mut effects = make_effects();
-            let mut pending = PendingEffects::new();
-            let (result, outcome) = run_transaction(db, attempt, async |txn: S::Handle<'_>| {
-                operation(txn, &mut effects).await
-            })
-            .await;
-            pending.applying(outcome);
-            effects.finish(outcome).await;
-            pending.done();
-            match result {
-                Ok(value) => return Ok(value),
-                Err(error) => {
-                    let Some(delay) =
-                        retry_decision(config, attempt, outcome, || should_retry(&error))
-                    else {
-                        return Err(error);
-                    };
-                    tokio::time::sleep(delay).await;
-                    attempt += 1;
-                }
-            }
-        }
-    }
-    .instrument(span)
-}
-
 /// Logs when recorded effects are dropped without being applied.
-struct PendingEffects {
+pub(super) struct PendingEffects {
     outcome: Option<TransactionOutcome>,
     done: bool,
 }
 
 impl PendingEffects {
-    const fn new() -> Self {
+    /// No effects to lose, so nothing to log.
+    pub(super) const fn none() -> Self {
+        Self {
+            outcome: None,
+            done: true,
+        }
+    }
+
+    pub(super) const fn new() -> Self {
         Self {
             outcome: None,
             done: false,
         }
     }
 
-    fn applying(&mut self, outcome: TransactionOutcome) {
+    pub(super) fn applying(&mut self, outcome: TransactionOutcome) {
         self.outcome = Some(outcome);
     }
 
-    fn done(&mut self) {
+    pub(super) fn done(&mut self) {
         self.done = true;
     }
 }

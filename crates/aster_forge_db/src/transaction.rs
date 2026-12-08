@@ -9,7 +9,15 @@
 //! - [`with_effects`] records side effects outside the database during the transaction and applies
 //!   them according to the [`TransactionOutcome`], so an unknown commit outcome never skips a
 //!   cache invalidation and a rollback never releases external objects.
+//! - [`with_transaction_retry`] and [`with_effects_retry`] repeat a transaction that is known to
+//!   have rolled back.
 //! - [`with_read_snapshot`] runs several reads against one committed snapshot.
+//!
+//! The callback has one of two shapes, for a reason (#483). A transaction that runs once takes an
+//! async closure, the form that reads best. A retry callback runs more than once, so it has to lend
+//! the state it uses to each attempt, and an async closure that does so is not `Send`: it would not
+//! compile in `tokio::spawn` or an axum handler. The two retry runners therefore take a closure
+//! that receives an [`Attempt`] and returns a boxed `Send` future.
 //!
 //! A commit failure that is not known to have rolled back is always reported as
 //! [`DbError::CommitOutcomeUnknown`], whichever helper ran the commit.
@@ -31,18 +39,22 @@ use crate::{DbError, DriverError, DriverStage, Result};
 use aster_forge_logging::{Instrument, Span};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 use sea_orm::DbErr;
-use std::{future::Future, ops::AsyncFnOnce, panic::Location, pin::Pin, time::Duration};
+use std::{future::Future, ops::AsyncFnOnce, panic::Location, time::Duration};
 
+mod begin_transaction;
 mod effects;
 mod in_transaction;
+mod retry;
 mod snapshot;
 mod source;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
-pub use effects::{TransactionEffects, with_effects, with_effects_retry};
+pub use begin_transaction::BeginTransaction;
+pub use effects::{TransactionEffects, with_effects};
 pub(crate) use in_transaction::lend;
 pub use in_transaction::{InTransaction, TransactionRef};
+pub use retry::{Attempt, AttemptFuture, with_effects_retry, with_transaction_retry};
 pub use snapshot::{begin_read_snapshot, with_read_snapshot};
 pub use source::{Fresh, TransactionSource};
 
@@ -51,9 +63,9 @@ pub use source::{Fresh, TransactionSource};
 /// Beginning on an existing `DatabaseTransaction` opens a savepoint: its
 /// "commit" persists nothing until the outer transaction commits, and its
 /// reads see the outer transaction's uncommitted writes. Boundaries whose
-/// guarantees depend on a real commit or a committed snapshot
-/// ([`with_effects`], [`with_effects_retry`], [`with_read_snapshot`],
-/// [`begin_read_snapshot`]) therefore begin only on a root connection. Code that
+/// guarantees depend on a real commit, a complete rollback or a committed snapshot
+/// ([`with_effects`], [`with_transaction_retry`], [`with_effects_retry`],
+/// [`with_read_snapshot`], [`begin_read_snapshot`]) therefore begin only on a root connection. Code that
 /// takes part in a caller's transaction composes through `*_on(txn, effects)`
 /// functions instead of opening a nested boundary.
 ///
@@ -70,7 +82,36 @@ pub use source::{Fresh, TransactionSource};
 /// }
 /// ```
 ///
+/// Nor does a retry inside a transaction: only the whole outer transaction can run again.
+///
+/// ```compile_fail,E0277
+/// # use aster_forge_db::{DbError, retry::RetryConfig};
+/// # use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+/// async fn nested(txn: &sea_orm::DatabaseTransaction, config: &RetryConfig) {
+///     let _ = with_transaction_retry(
+///         txn,
+///         config,
+///         |Attempt { .. }| Box::pin(async move { Ok::<_, DbError>(()) }),
+///         DbError::is_retryable,
+///     )
+///     .await;
+/// }
 /// ```
+///
+/// On a connection, both do:
+///
+/// ```
+/// # use aster_forge_db::{DbError, retry::RetryConfig};
+/// # use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+/// async fn retried(db: &sea_orm::DatabaseConnection, config: &RetryConfig) {
+///     let _ = with_transaction_retry(
+///         db,
+///         config,
+///         |Attempt { .. }| Box::pin(async move { Ok::<_, DbError>(()) }),
+///         DbError::is_retryable,
+///     )
+///     .await;
+/// }
 /// async fn root(db: &sea_orm::DatabaseConnection) {
 ///     let _ = aster_forge_db::transaction::with_read_snapshot(db, async |_snapshot| {
 ///         Ok::<_, aster_forge_db::DbError>(())
@@ -78,7 +119,7 @@ pub use source::{Fresh, TransactionSource};
 ///     .await;
 /// }
 /// ```
-pub trait RootConnection: sea_orm::TransactionTrait + sealed::Sealed {}
+pub trait RootConnection: BeginTransaction + sealed::Sealed {}
 
 impl RootConnection for sea_orm::DatabaseConnection {}
 
@@ -271,6 +312,12 @@ impl Drop for TransactionObservation {
 /// belongs in [`with_read_snapshot`], which takes no writer lock, and a write transaction on
 /// `SQLite`'s read-only reader handle fails at BEGIN.
 ///
+/// On a connection it is cancellation-safe: when this future is dropped, the transaction it was
+/// beginning is rolled back. A savepoint belongs to its outer transaction: when a nested begin
+/// fails, return its error from the outer callback, and cancel only the whole outer boundary,
+/// never a nested begin alone. On `MySQL`, a begin dropped while it waits for a pool connection stays in the
+/// pool's queue until it gets one, and gives it back, or the pool's acquire timeout ends it.
+///
 /// `PostgreSQL` and `MySQL` ignore the `SQLite` mode. On an existing transaction it begins a
 /// savepoint, as before; the mode applies only to the top-level BEGIN.
 ///
@@ -279,12 +326,8 @@ impl Drop for TransactionObservation {
 /// Returns an error when transaction setup, execution, or finalization fails. On `SQLite` a
 /// writer lock that stays held for the whole busy timeout fails here as
 /// [`crate::DatabaseErrorKind::LockTimeout`].
-pub async fn begin<C: sea_orm::TransactionTrait>(db: &C) -> Result<C::Transaction> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the transaction boundary primitive that the lint redirects to"
-    )]
-    db.begin_with_options(sea_orm::TransactionOptions {
+pub async fn begin<C: BeginTransaction>(db: &C) -> Result<C::Transaction> {
+    db.begin_transaction(sea_orm::TransactionOptions {
         sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
         ..sea_orm::TransactionOptions::default()
     })
@@ -458,62 +501,6 @@ fn commit_outcome_known_rolled_back(kind: Option<crate::DatabaseErrorKind>) -> b
     )
 }
 
-/// Runs a complete transaction boundary with bounded retries selected by the product.
-///
-/// The callback is rerun only after rollback or a commit failure known to have rolled back the
-/// transaction. Any commit error with an uncertain server-side outcome is returned as
-/// `DbError::CommitOutcomeUnknown`, because the server may have committed the transaction even
-/// though the client did not receive a success response.
-///
-/// The callback returns a boxed `Send` future, so the whole boundary is `Send` when the callback
-/// itself, its result and `should_retry` are. It therefore runs on a connection and receives
-/// `&C::Transaction`, not another [`TransactionSource`]'s handle.
-///
-/// Use [`crate::retry::RetryConfig::deadlock`] as the config profile: deadlock and
-/// serialization conflicts resolve inside short lock-wait windows, so the fast profile fits.
-///
-/// # Errors
-///
-/// Returns an error when transaction setup, execution, or finalization fails.
-#[track_caller]
-pub fn with_transaction_retry<C, F, T, E, P>(
-    db: &C,
-    config: &crate::retry::RetryConfig,
-    mut operation: F,
-    should_retry: P,
-) -> impl Future<Output = std::result::Result<T, E>>
-where
-    C: sea_orm::TransactionTrait<Transaction: 'static>,
-    F: for<'txn> FnMut(
-        &'txn C::Transaction,
-    )
-        -> Pin<Box<dyn Future<Output = std::result::Result<T, E>> + Send + 'txn>>,
-    E: From<DbError> + std::fmt::Display,
-    P: Fn(&E) -> bool,
-{
-    let span = boundary_span(BoundaryKind::Retry, Location::caller());
-    async move {
-        let mut attempt = 1;
-        loop {
-            let (result, outcome) =
-                run_transaction(db, attempt, async |txn| operation(txn).await).await;
-            match result {
-                Ok(value) => return Ok(value),
-                Err(error) => {
-                    let Some(delay) =
-                        retry_decision(config, attempt, outcome, || should_retry(&error))
-                    else {
-                        return Err(error);
-                    };
-                    tokio::time::sleep(delay).await;
-                    attempt += 1;
-                }
-            }
-        }
-    }
-    .instrument(span)
-}
-
 /// Runs a transaction callback with consistent tracing and rollback guarding.
 ///
 /// `db` decides what the callback receives ([`TransactionSource`]): a connection gives
@@ -531,7 +518,7 @@ pub fn with_transaction<S, F, T, E>(
     operation: F,
 ) -> impl Future<Output = std::result::Result<T, E>>
 where
-    S: TransactionSource,
+    S: TransactionSource<Connection: BeginTransaction>,
     F: for<'txn> AsyncFnOnce(S::Handle<'txn>) -> std::result::Result<T, E>,
     E: From<DbError> + std::fmt::Display,
 {
@@ -582,48 +569,85 @@ async fn run_transaction<S, F, T, E>(
     operation: F,
 ) -> (std::result::Result<T, E>, TransactionOutcome)
 where
-    S: TransactionSource,
+    S: TransactionSource<Connection: BeginTransaction>,
     F: for<'txn> AsyncFnOnce(S::Handle<'txn>) -> std::result::Result<T, E>,
     E: From<DbError>,
 {
-    let mut observation = TransactionObservation::new(attempt);
-    let txn = match begin(db.connection()).await {
-        Ok(txn) => txn,
-        Err(error) => {
-            observation.finish(BoundaryEnd::BeginError);
-            return (Err(E::from(error)), TransactionOutcome::RolledBack);
+    match OpenBoundary::begin(db.connection(), attempt).await {
+        Ok(boundary) => {
+            let result = operation(boundary.open::<S>()).await;
+            boundary.end(result).await
         }
-    };
-    observation.phase("callback");
-    match operation(S::open(Fresh::new(&txn))).await {
-        Ok(value) => {
-            observation.phase("commit");
-            match commit(txn).await {
-                Ok(()) => {
-                    observation.finish(BoundaryEnd::Committed);
-                    (Ok(value), TransactionOutcome::Committed)
-                }
-                Err(error) => {
-                    let outcome = if error.commit_outcome_is_unknown() {
-                        observation.finish(BoundaryEnd::CommitErrorOutcomeUnknown);
-                        TransactionOutcome::CommitOutcomeUnknown
-                    } else {
-                        observation.finish(BoundaryEnd::CommitErrorRolledBack);
-                        TransactionOutcome::RolledBack
-                    };
-                    (Err(E::from(error)), outcome)
-                }
+        Err(error) => (Err(E::from(error)), TransactionOutcome::RolledBack),
+    }
+}
+
+/// A begun boundary: every runner begins and ends through it, with its callback in between.
+struct OpenBoundary<C: BeginTransaction> {
+    txn: C::Transaction,
+    observation: TransactionObservation,
+}
+
+impl<C: BeginTransaction> OpenBoundary<C> {
+    async fn begin(db: &C, attempt: u32) -> Result<Self> {
+        let mut observation = TransactionObservation::new(attempt);
+        match begin(db).await {
+            Ok(txn) => {
+                observation.phase("callback");
+                Ok(Self { txn, observation })
+            }
+            Err(error) => {
+                observation.finish(BoundaryEnd::BeginError);
+                Err(error)
             }
         }
-        Err(error) => {
-            observation.phase("rollback");
-            match rollback(txn).await {
-                Ok(()) => observation.finish(BoundaryEnd::CallbackErrorRolledBack),
-                Err(rollback_error) => {
-                    observation.finish(BoundaryEnd::CallbackErrorRollbackFailed(&rollback_error));
+    }
+
+    /// The callback's handle of the transaction. Called once, before the callback.
+    fn open<S: TransactionSource<Connection = C>>(&self) -> S::Handle<'_> {
+        S::open(Fresh::new(&self.txn))
+    }
+
+    /// Commits after `Ok` and rolls back after `Err`, and reports how the boundary ended.
+    async fn end<T, E: From<DbError>>(
+        self,
+        result: std::result::Result<T, E>,
+    ) -> (std::result::Result<T, E>, TransactionOutcome) {
+        let Self {
+            txn,
+            mut observation,
+        } = self;
+        match result {
+            Ok(value) => {
+                observation.phase("commit");
+                match commit(txn).await {
+                    Ok(()) => {
+                        observation.finish(BoundaryEnd::Committed);
+                        (Ok(value), TransactionOutcome::Committed)
+                    }
+                    Err(error) => {
+                        let outcome = if error.commit_outcome_is_unknown() {
+                            observation.finish(BoundaryEnd::CommitErrorOutcomeUnknown);
+                            TransactionOutcome::CommitOutcomeUnknown
+                        } else {
+                            observation.finish(BoundaryEnd::CommitErrorRolledBack);
+                            TransactionOutcome::RolledBack
+                        };
+                        (Err(E::from(error)), outcome)
+                    }
                 }
             }
-            (Err(error), TransactionOutcome::RolledBack)
+            Err(error) => {
+                observation.phase("rollback");
+                match rollback(txn).await {
+                    Ok(()) => observation.finish(BoundaryEnd::CallbackErrorRolledBack),
+                    Err(rollback_error) => {
+                        observation
+                            .finish(BoundaryEnd::CallbackErrorRollbackFailed(&rollback_error));
+                    }
+                }
+                (Err(error), TransactionOutcome::RolledBack)
+            }
         }
     }
 }

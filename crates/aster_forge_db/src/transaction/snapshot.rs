@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{DbError, Result};
 use aster_forge_logging::Instrument;
-use sea_orm::{AccessMode, ConnectionTrait, DatabaseBackend, IsolationLevel};
+use sea_orm::{AccessMode, ConnectionTrait, DatabaseBackend, IsolationLevel, TransactionOptions};
 use std::panic::Location;
 use std::{future::Future, ops::AsyncFnOnce};
 
@@ -36,7 +36,7 @@ fn snapshot_config(backend: DatabaseBackend) -> (Option<IsolationLevel>, Option<
 /// Pass the reader handle: on `SQLite` the writer pool has a single connection
 /// that the snapshot would hold for its whole lifetime.
 ///
-/// Prefer [`with_read_snapshot`], which also releases the transaction.
+/// Like [`super::begin`], it is cancellation-safe. Prefer [`with_read_snapshot`], which also releases the transaction.
 ///
 /// # Errors
 ///
@@ -46,13 +46,13 @@ where
     C: RootConnection + ConnectionTrait,
 {
     let (isolation, access) = snapshot_config(db.get_database_backend());
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the read-snapshot primitive that the lint redirects to"
-    )]
-    db.begin_with_config(isolation, access)
-        .await
-        .map_err(|error| super::driver_error(crate::DriverStage::Begin, error))
+    db.begin_transaction(TransactionOptions {
+        isolation_level: isolation,
+        access_mode: access,
+        sqlite_transaction_mode: None,
+    })
+    .await
+    .map_err(|error| super::driver_error(crate::DriverStage::Begin, error))
 }
 
 /// Runs `operation` inside a read snapshot ([`begin_read_snapshot`]) and

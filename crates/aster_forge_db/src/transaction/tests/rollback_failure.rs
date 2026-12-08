@@ -3,6 +3,7 @@
 //! as success, so raw SQL is no longer a reliable failure injection mechanism.
 //! The injected errors carry no driver code, so they are unclassified: a failed
 //! commit is therefore reported as an unknown outcome.
+use super::super::begin_transaction::{Begin, BeginFuture, direct};
 use sea_orm::{
     AccessMode, ConnectionTrait, DbBackend, DbErr, ExecResult, IsolationLevel, QueryResult,
     Statement, TransactionError, TransactionOptions, TransactionSession, TransactionTrait,
@@ -27,6 +28,14 @@ pub(super) const FAILING_COMMIT: Scripted = Scripted {
 };
 
 impl super::super::RootConnection for Scripted {}
+
+impl super::super::BeginTransaction for Scripted {}
+
+impl Begin for Scripted {
+    fn begin_transaction(&self, options: TransactionOptions) -> BeginFuture<'_, Self> {
+        direct(self, options)
+    }
+}
 
 #[async_trait::async_trait]
 impl ConnectionTrait for Scripted {
