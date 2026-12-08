@@ -21,13 +21,12 @@ use super::{ConfigMigration, SectionTransform, TransformRefusal};
 // TODO(1.0): the [logging] shape of AsterDrive and AsterYggdrasil before aster_forge_logging;
 // remove when every supported upgrade starts from a product release that writes
 // [[logging.outputs]] (#399).
-pub const LEGACY_LOGGING_OUTPUTS: ConfigMigration<'static> =
-    ConfigMigration::Transform(SectionTransform {
-        table: &["logging"],
-        keys: &["format", "file", "enable_rotation", "max_backups"],
-        replacement: "[[logging.outputs]]",
-        transform: &reshape,
-    });
+pub const LEGACY_LOGGING_OUTPUTS: ConfigMigration = ConfigMigration::Transform(SectionTransform {
+    table: &["logging"],
+    keys: &["format", "file", "enable_rotation", "max_backups"],
+    replacement: "[[logging.outputs]]",
+    transform: &reshape,
+});
 
 fn reshape(section: &mut dyn TableLike) -> Result<(), TransformRefusal> {
     if section.contains_key("outputs") {

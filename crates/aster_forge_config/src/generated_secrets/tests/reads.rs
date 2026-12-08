@@ -25,8 +25,7 @@ fn nothing_missing_needs_no_lock_and_no_write_access() {
         std::fs::write(&target, "[auth]\n").unwrap();
         let link = dir.join("linked.toml");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let report =
-            ensure_generated_secrets(&link, &[mfa(&generate)], |name| name == ENV).unwrap();
+        let report = ensure_generated_secrets(&link, &[mfa(&generate)], |key| key == ENV).unwrap();
         assert!(report.written().is_empty(), "the env override supplies it");
         assert!(!dir.join("linked.toml.lock").exists());
     }
@@ -53,7 +52,6 @@ fn a_non_table_on_the_path_is_reported_on_the_read_only_path_too() {
         &[GeneratedSecret {
             table: &["auth", "nested"],
             key: "key",
-            env_var: "X",
             generate: &generate,
         }],
         no_env,
@@ -104,7 +102,7 @@ fn a_missing_file_with_nothing_to_generate_stays_missing() {
     let path = dir.join("config.toml");
     let generate = fixed("generated");
     for secrets in [vec![mfa(&generate)], Vec::new()] {
-        let report = ensure_generated_secrets(&path, &secrets, |name| name == ENV).unwrap();
+        let report = ensure_generated_secrets(&path, &secrets, |key| key == ENV).unwrap();
         assert_eq!(report.written(), [] as [&str; 0]);
         assert_eq!(report.content(), "");
         assert!(!path.exists());
@@ -169,12 +167,11 @@ fn an_override_skips_only_its_own_secret() {
             GeneratedSecret {
                 table: &["auth"],
                 key: "jwt_secret",
-                env_var: "ASTER__AUTH__JWT_SECRET",
                 generate: &jwt,
             },
             mfa(&generate),
         ],
-        |name| name == "ASTER__AUTH__JWT_SECRET",
+        |key| key == ["auth", "jwt_secret"],
     )
     .unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
@@ -253,4 +250,28 @@ fn generated_values_are_escaped_toml_strings() {
         document["auth"]["mfa_secret_key"].as_str(),
         Some("quote\" backslash\\ hash# end")
     );
+}
+
+/// An override in any spelling config-rs reads (here lowercase, with `.` for `__`) skips its
+/// secret: through `EnvironmentKeys`, nothing is generated or written.
+#[test]
+fn an_override_in_any_spelling_config_rs_reads_skips_the_secret() {
+    let dir = TestTempDir::new("generated-secrets-env-spelling");
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[auth]\n").unwrap();
+    let calls = AtomicUsize::new(0);
+    let generate = || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        "generated".to_string()
+    };
+    let environment =
+        crate::environment::EnvironmentKeys::from_names("ASTER", ["aster__auth.mfa_secret_key"]);
+
+    let report =
+        ensure_generated_secrets(&path, &[mfa(&generate)], |key| environment.sets(key)).unwrap();
+
+    assert_eq!(report.written(), [] as [String; 0]);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "[auth]\n");
+    assert!(!dir.join("config.toml.lock").exists());
 }

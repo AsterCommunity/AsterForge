@@ -466,11 +466,6 @@ fn not_a_table(file: &Path, path_in_file: &[&str]) -> ConfigFileError {
     }
 }
 
-/// The dotted name of a key: `auth.master_key`.
-pub(crate) fn dotted(path_in_file: &[&str]) -> String {
-    path_in_file.join(".")
-}
-
 /// Writes `previous` to `<file>.bak-<UTC timestamp>`: private, synced, and never over an existing
 /// file. The rename that follows syncs the directory, which makes the backup's name durable too.
 fn write_backup(

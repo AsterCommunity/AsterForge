@@ -49,22 +49,31 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
-- **Declared `config.toml` migrations in `aster_forge_config` (#415)** — feature
-  `config-migrations`, module `config_migrations`. A product declares, in order, the keys it
-  renamed (`ConfigMigration::Rename`, refused when both names are set), removed
-  (`ConfigMigration::Remove`, with a logged reason) or reshaped (`ConfigMigration::Transform`, a
-  `SectionTransform` running a product function over one table, which may refuse a value with a
-  `TransformRefusal`), and `migrate_config(path, &ConfigMigrations { env_prefix, migrations },
-  env_is_set, clock)` applies the ones that match at startup, before the configuration is loaded
-  and before `ensure_generated_secrets`. It saves the previous file as `<file>.bak-<timestamp>`,
-  rewrites it through the same write path as generated secrets (comments kept, lock, atomic and
-  durable replace, links and read-only files refused), logs each change by key path and never a
-  value, and refuses an environment variable of an old key with what replaces it.
+- **Declared `config.toml` migrations in `aster_forge_config` (#415, #419)** — feature
+  `config-migrations`, module `config_migrations`. A product declares, in order and as
+  `'static` data (a `const` list), the keys it renamed (`ConfigMigration::Rename`, refused when
+  both names are set), removed (`ConfigMigration::Remove`, with a logged reason) or reshaped
+  (`ConfigMigration::Transform`, a `SectionTransform` running a product function over one table,
+  which may refuse a value with a `TransformRefusal`), and
+  `migrate_config(path, &ConfigMigrations { env_prefix, migrations }, env_sets_key, clock)`
+  applies the ones that match at startup, before the configuration is loaded and before
+  `ensure_generated_secrets`. It saves the previous file as `<file>.bak-<timestamp>`, rewrites it
+  through the same write path as generated secrets (comments kept, lock, atomic and durable
+  replace, links and read-only files refused), logs each change by key path and never a value,
+  and refuses an environment variable that sets an old key. `env_sets_key` is asked about key
+  paths (`["auth", "mfa_secret_key"]`) and answers as the product reads its environment: pass
+  `|key| keys.sets(key)` with `keys` an `environment::EnvironmentKeys` (see Changed).
   `migrate_config_content` applies the same migrations to content in memory, without writing,
-  for a load that must not change the file (a read-only CLI check).
-  `config_migrations::LEGACY_LOGGING_OUTPUTS` declares the `[logging]` keys `format`, `file`,
-  `enable_rotation` and `max_backups` of AsterDrive and AsterYggdrasil before
-  `aster_forge_logging`, replaced by one `[[logging.outputs]]` entry.
+  for a load that must not change the file (a read-only CLI check). The refusals
+  (`ConfigMigrationError`) are typed: `Conflict { from, to }`, `Refused { key, replacement,
+  reason }` and `Environment { key, name, fix }` name keys as `ConfigKeyPath` (`table()`,
+  `key()`, dotted `Display`), `fix` is an `EnvironmentFix` (`Renamed { to, name }`,
+  `Removed { reason }`, `Replaced { replacement }`) with `name` the canonical variable
+  (`ASTER__AUTH__MASTER_KEY`), `Declaration { index, problem }` carries a `DeclarationProblem`,
+  and an empty prefix is `EmptyEnvironmentPrefix`. `config_migrations::LEGACY_LOGGING_OUTPUTS`
+  declares the `[logging]` keys `format`, `file`, `enable_rotation` and `max_backups` of
+  AsterDrive and AsterYggdrasil before `aster_forge_logging`, replaced by one
+  `[[logging.outputs]]` entry.
 - **Verification token and cooldown reads for product tests (#400)** — `aster_forge_auth`'s new
   `test-support` feature (implies `verification`; it enables `aster_forge_db/test-support`, so a
   release-profile build with it fails). `VerificationTokenStore::list(purpose)` returns every
@@ -1445,6 +1454,66 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_auth`: `RefreshRotationRequest` loses `now`; `classify_refresh(request,
     session, now)` takes the store's reading, which the store takes after its account lock;
     `RefreshTokenService::new` loses its clock.
+- **Product history inspected read-only and refused before any change (breaking, #423)** —
+  `aster_forge_db_migration::inspect_product_history::<M, _>(&db, &options)` is the product
+  counterpart of `inspect_forge_history`: it returns `ProductHistory::Empty { pending }` or
+  `Current { pending }` and creates nothing, for a CLI preflight or `doctor`.
+  `run_product_migrations` runs the same classification under the lock **before** the Forge
+  entries (on MySQL their DDL would otherwise already be committed) and refuses, in this order:
+  an empty history over a table the product declared with
+  `MigrationLockOptions::with_existing_install_markers(&[...])` (`UnanchoredProductHistory`); a
+  history below the upgrade floor (`BelowUpgradeFloor`, as before); applied versions the
+  product's migrator does not know (`UnknownProductHistory`, which sea-orm used to report only
+  in the product step, after the Forge entries ran); and a history missing a migration before
+  one it records (`ProductHistoryGap`; sea-orm used to apply it out of order).
+  `ForgeMigrationsError::ProductHistory` now also covers reading the catalog for the markers.
+  - **Migration (products):** AsterDrive replaces `inspect_migration_history` and
+    `MigrationTrack` with `inspect_product_history` in its copy preflight and `doctor`, and
+    declares its sentinel tables (`users`, `storage_policies`, `folders`, `files`) as install
+    markers; AsterYggdrasil replaces its CLI `pending_migrations` history checks the same way.
+
+- **`run_product_migrations` declares an upgrade floor and runs the product step SQLite-safely
+  (breaking on SQLite, #401, #402)** — two product-side guards move into the one startup call.
+  - **Upgrade floor (#401):** `MigrationLockOptions::with_upgrade_floor(UpgradeFloor::new(
+    migration, release))` names the last product migration of the oldest release a product
+    upgrades from. Under the lock and before any change (the Forge entries included), a product
+    history that is not empty and lacks that migration is refused with
+    `ForgeMigrationsError::BelowUpgradeFloor` ("upgrade to `<release>` and start it once, then
+    upgrade to this release"); a new database is unaffected. A floor that names none of
+    `M::migrations()` is `UnknownUpgradeFloor`, before any database access. Reading the product
+    history can fail as `ProductHistory`.
+  - **SQLite-safe product step (#402):** on SQLite, `run_product_migrations` (and the
+    test-support stepper, which shares its path) now refuses a pool that may hold more than one
+    connection (`SqliteWriterPool`, before the connection is touched), turns foreign keys off
+    before the lock's `BEGIN IMMEDIATE` (and refuses, before any change, a transaction whose
+    connection still enforces them: the pool replaced an expired or broken one), runs `PRAGMA foreign_key_check` before the commit when
+    product migrations ran (any violation rolls the whole run back, Forge entries included:
+    `ForeignKeyViolations` lists the rows), and restores the connection's own foreign-key setting
+    on every path (`SqliteForeignKeys`, `SqliteForeignKeyState`). A table rebuild of a referenced
+    parent therefore works without product code, and a violation already in the data stops an
+    upgrade until it is fixed. `ForeignKeyViolation`, `ForeignKeyViolations` and `UpgradeFloor`
+    are exported.
+  - **Migration (products):** AsterDrive drops its v0.7.3 history guard's floor part, its SQLite
+    foreign-key wrapper, `foreign_key_check` and single-writer check (`aster_drive_migration::run`
+    calls `run_product_migrations` directly) and moves its `production_sqlite_migrator_*` tests'
+    product cases onto the new behavior; AsterYggdrasil drops the same logic from
+    `coordination.rs`. An SQLite pool opened with more than one connection must be opened with
+    one for migrations (`aster_forge_db` already opens SQLite with one).
+
+- **`generated_secrets`: the environment probe is asked about key paths (breaking, #419)** —
+  `ensure_generated_secrets` takes `env_sets_key: impl Fn(&[&str]) -> bool`, asked about a
+  secret's key path (`["auth", "mfa_secret_key"]`), instead of `env_is_set: impl Fn(&str) ->
+  bool` asked about the exact name in `GeneratedSecret::env_var`, which is removed: a secret's
+  `table` and `key` are the path asked about. Products read the environment through config-rs,
+  which also reads `ASTER__AUTH.MFA_SECRET_KEY` and any case of the name, so a secret overridden
+  that way was still generated and written. The new module `environment` answers the probe for
+  them, and for `config_migrations`: `EnvironmentKeys::from_process(prefix)` (or `from_names`)
+  reads the variable names as config-rs 0.15's `Environment::with_prefix(prefix).separator("__")`
+  does (`ENVIRONMENT_SEPARATOR` is `"__"`) and places the keys as its path parser does; pass
+  `|key| keys.sets(key)`. A variable below a table, or an array subscript such as
+  `ASTER__OLD[0]`, sets `old`; a key the path parser refuses is one literal top-level key; and
+  since keys are case-sensitive and variables only set lowercase ones, a path is compared as
+  written.
 
 - **Scheduled task completion and audit retention read the store's clock
   (breaking, #412)** — two store calls no longer take a time the caller
@@ -1575,6 +1644,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `forge_migrations()` and its `EntityTable`s (AsterDrive's replacement for its deleted table
     shape tests, `tests/platform/migrations.rs`; AsterYggdrasil's hand-written table checks in
     `tests/test_database_backends.rs`). On SQLite, open `expected` with a one-connection pool.
+
 - **`aster_forge_config`: one error for the `config.toml` write path (breaking, #415)** —
   `generated_secrets::GeneratedSecretsError` is replaced by `config_file::ConfigFileError`, with
   the same variants (`Io`, `InvalidToml`, `NotATable`, `NotARegularFile`, `ReadOnly`,

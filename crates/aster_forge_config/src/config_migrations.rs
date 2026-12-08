@@ -21,8 +21,10 @@
 //! durable replace, links and read-only files refused). Each applied migration is logged with its
 //! key paths, never a value.
 //!
-//! Environment variables are never rewritten: a set variable for an old key refuses startup with
-//! [`ConfigMigrationError::Environment`], which names what replaces it. Every refusal names the
+//! Environment variables are never rewritten: a variable that sets an old key refuses startup with
+//! [`ConfigMigrationError::Environment`], which names what replaces it. Whether the environment
+//! sets a key is the product's question, answered by its own mapping; [`EnvironmentKeys`](crate::environment::EnvironmentKeys) answers
+//! it as config-rs's `Environment` source reads the variables. Every refusal names the
 //! keys that need a manual edit.
 //!
 //! A product's declarations are compatibility paths for configurations older releases wrote, so
@@ -39,30 +41,33 @@ mod logging;
 
 pub use logging::LEGACY_LOGGING_OUTPUTS;
 
+use crate::environment::ENVIRONMENT_SEPARATOR;
+
 /// One declared change to the configuration file. Key paths are table names then the key:
-/// `&["auth", "mfa_secret_key"]` is `mfa_secret_key` in `[auth]`.
-pub enum ConfigMigration<'a> {
+/// `&["auth", "mfa_secret_key"]` is `mfa_secret_key` in `[auth]`. Declarations are `'static`
+/// (a product's `const` list), so a refusal names their keys without copying text.
+pub enum ConfigMigration {
     /// Moves `from`'s value, with the comments above it, to `to`, creating `to`'s tables where
     /// missing. Refused when both are set.
     Rename {
         /// The old key.
-        from: &'a [&'a str],
+        from: &'static [&'static str],
         /// The new key.
-        to: &'a [&'a str],
+        to: &'static [&'static str],
     },
     /// Deletes `key`, logging `reason`.
     Remove {
         /// The removed key.
-        key: &'a [&'a str],
+        key: &'static [&'static str],
         /// Why it is gone, for the log and for an environment variable that still sets it
         /// ("the reload channel is derived from the namespace").
-        reason: &'a str,
+        reason: &'static str,
     },
     /// Rewrites old keys of one table through a product function.
-    Transform(SectionTransform<'a>),
+    Transform(SectionTransform),
 }
 
-impl std::fmt::Debug for ConfigMigration<'_> {
+impl std::fmt::Debug for ConfigMigration {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Rename { from, to } => formatter
@@ -86,20 +91,20 @@ impl std::fmt::Debug for ConfigMigration<'_> {
 pub type TransformFn = dyn Fn(&mut dyn TableLike) -> Result<(), TransformRefusal>;
 
 /// A table rewrite: it applies when `table` holds any of `keys`, and must leave none of them.
-pub struct SectionTransform<'a> {
+pub struct SectionTransform {
     /// The table's path: `&["logging"]`.
-    pub table: &'a [&'a str],
+    pub table: &'static [&'static str],
     /// The old keys the transform consumes. Their presence makes it apply, and their environment
     /// variables are refused.
-    pub keys: &'a [&'a str],
+    pub keys: &'static [&'static str],
     /// What replaces them, for the log and the refusals: `"[[logging.outputs]]"`.
-    pub replacement: &'a str,
+    pub replacement: &'static str,
     /// Rewrites the table, standard or inline. It removes every key of `keys` it finds, or
     /// refuses with the key it cannot carry over; a refusal leaves the file unchanged.
-    pub transform: &'a TransformFn,
+    pub transform: &'static TransformFn,
 }
 
-impl std::fmt::Debug for SectionTransform<'_> {
+impl std::fmt::Debug for SectionTransform {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("SectionTransform")
@@ -110,46 +115,136 @@ impl std::fmt::Debug for SectionTransform<'_> {
     }
 }
 
-/// Why a [`SectionTransform`] cannot carry a key over. Name the key and the problem, never the
-/// value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why a [`SectionTransform`] cannot carry a key over: the key and the problem, never the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TransformRefusal {
-    key: String,
-    reason: String,
+    key: &'static str,
+    reason: &'static str,
 }
 
 impl TransformRefusal {
     /// A refusal of `key` (in the transformed table) for `reason` ("must be `text` or `json`").
     #[must_use]
-    pub fn new(key: impl Into<String>, reason: impl Into<String>) -> Self {
-        Self {
-            key: key.into(),
-            reason: reason.into(),
-        }
+    pub const fn new(key: &'static str, reason: &'static str) -> Self {
+        Self { key, reason }
     }
 
     /// The refused key, relative to the transformed table.
     #[must_use]
-    pub fn key(&self) -> &str {
-        &self.key
+    pub const fn key(&self) -> &'static str {
+        self.key
     }
 
     /// Why it was refused.
     #[must_use]
-    pub fn reason(&self) -> &str {
-        &self.reason
+    pub const fn reason(&self) -> &'static str {
+        self.reason
     }
 }
 
 /// A product's migrations and how its environment overrides are named.
 #[derive(Debug)]
 pub struct ConfigMigrations<'a> {
-    /// The prefix of the product's environment overrides: with `"ASTER"`, `auth.master_key` is
-    /// read from `ASTER__AUTH__MASTER_KEY` (the prefix, then each path segment in upper case,
-    /// joined by `__`).
+    /// The prefix of the product's environment overrides, for the canonical variable names in
+    /// refusals: with `"ASTER"`, `auth.master_key` is `ASTER__AUTH__MASTER_KEY` (the prefix, then
+    /// each path segment in upper case, joined by `__`).
     pub env_prefix: &'a str,
     /// The migrations, in the order they apply.
-    pub migrations: &'a [ConfigMigration<'a>],
+    pub migrations: &'a [ConfigMigration],
+}
+
+/// A key a migration names: the tables on its path, then the key. Displays dotted
+/// (`auth.mfa_secret_key`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigKeyPath {
+    table: &'static [&'static str],
+    key: &'static str,
+}
+
+impl ConfigKeyPath {
+    /// The key at `path` (tables, then the key); `None` for an empty path.
+    #[must_use]
+    pub fn of(path: &'static [&'static str]) -> Option<Self> {
+        path.split_last().map(|(key, table)| Self { table, key })
+    }
+
+    /// The tables on the path, outermost first.
+    #[must_use]
+    pub const fn table(&self) -> &'static [&'static str] {
+        self.table
+    }
+
+    /// The key in its table.
+    #[must_use]
+    pub const fn key(&self) -> &'static str {
+        self.key
+    }
+
+    /// The path's segments, the key last.
+    fn segments(&self) -> Vec<&'static str> {
+        let mut segments = self.table.to_vec();
+        segments.push(self.key);
+        segments
+    }
+
+    /// `<prefix>__<SEGMENT>__<SEGMENT>`, the canonical variable of the key.
+    fn variable(&self, prefix: &str) -> String {
+        let mut name = prefix.to_owned();
+        for segment in self.segments() {
+            name.push_str(ENVIRONMENT_SEPARATOR);
+            name.push_str(&segment.to_ascii_uppercase());
+        }
+        name
+    }
+}
+
+impl std::fmt::Display for ConfigKeyPath {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for segment in self.table {
+            write!(formatter, "{segment}.")?;
+        }
+        formatter.write_str(self.key)
+    }
+}
+
+/// What an operator does about an environment variable [`ConfigMigrationError::Environment`]
+/// refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvironmentFix {
+    /// The key was renamed: set the new one's variable.
+    Renamed {
+        /// The new key.
+        to: ConfigKeyPath,
+        /// Its canonical variable.
+        name: String,
+    },
+    /// The key was removed: unset the variable.
+    Removed {
+        /// Why, as the migration declares it.
+        reason: &'static str,
+    },
+    /// The key was replaced by another shape: configure that.
+    Replaced {
+        /// What replaces it (`[[logging.outputs]]`).
+        replacement: &'static str,
+    },
+}
+
+impl std::fmt::Display for EnvironmentFix {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Renamed { to, name } => {
+                write!(formatter, "it was renamed to {to}; set {name} instead")
+            }
+            Self::Removed { reason } => write!(formatter, "it was removed ({reason}); unset it"),
+            Self::Replaced { replacement } => {
+                write!(
+                    formatter,
+                    "it was replaced by {replacement}; configure that instead"
+                )
+            }
+        }
+    }
 }
 
 /// What [`migrate_config`] did.
@@ -220,10 +315,10 @@ pub enum ConfigMigrationError {
     Conflict {
         /// The configuration file.
         path: PathBuf,
-        /// The old key, dotted.
-        from: String,
-        /// The new key, dotted.
-        to: String,
+        /// The old key.
+        from: ConfigKeyPath,
+        /// The new key.
+        to: ConfigKeyPath,
     },
     /// A transform cannot carry a key over.
     #[error(
@@ -233,39 +328,66 @@ pub enum ConfigMigrationError {
     Refused {
         /// The configuration file.
         path: PathBuf,
-        /// The refused key, dotted.
-        key: String,
+        /// The refused key.
+        key: ConfigKeyPath,
         /// What replaces the transformed keys.
-        replacement: String,
-        /// Why.
-        reason: String,
+        replacement: &'static str,
+        /// Why, as the transform states it.
+        reason: &'static str,
     },
     /// An environment variable sets an old key. Environment variables are never rewritten.
-    #[error("the environment variable {name} is no longer read: {fix}")]
+    #[error(
+        "the environment sets {key} ({name}, in any case and with `.` or `__`), which is no longer read: {fix}"
+    )]
     Environment {
-        /// The variable.
+        /// The old key.
+        key: ConfigKeyPath,
+        /// Its canonical variable name; the product may read other spellings of it.
         name: String,
-        /// What to set instead, or why the key is gone.
-        fix: String,
+        /// What to do instead.
+        fix: EnvironmentFix,
     },
-    /// A migration is declared wrong (a product bug).
-    #[error("configuration migration {migration} is declared wrong: {problem}")]
+    /// The migration at `index` of the list is declared wrong (a product bug).
+    #[error("the configuration migration at index {index} is declared wrong: {problem}")]
     Declaration {
-        /// The migration, by its keys.
-        migration: String,
+        /// Its position in [`ConfigMigrations::migrations`], from 0.
+        index: usize,
         /// What is wrong.
-        problem: &'static str,
+        problem: DeclarationProblem,
     },
+    /// [`ConfigMigrations::env_prefix`] is empty (a product bug).
+    #[error("the configuration migrations have an empty environment prefix")]
+    EmptyEnvironmentPrefix,
+}
+
+/// What is wrong with a declared migration ([`ConfigMigrationError::Declaration`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum DeclarationProblem {
+    /// A rename's or a removal's key path is empty.
+    #[error("a key path is empty")]
+    EmptyKeyPath,
+    /// A rename's old and new key are the same.
+    #[error("the old and the new key are the same")]
+    SameKey,
+    /// A transform names no keys.
+    #[error("the transform names no keys")]
+    NoKeys,
+    /// A transform left one of its keys in the table.
+    #[error("the transform left one of its keys in place")]
+    TransformLeftKey,
 }
 
 /// Applies the migrations of `plan` that match the configuration at `path`.
 ///
 /// Call it at startup before anything else reads or writes the file (in particular before
 /// `generated_secrets::ensure_generated_secrets` (feature `generated-secrets`), so a renamed
-/// secret is moved, not generated anew), then load the configuration as usual. `env_is_set`
-/// reports whether an environment variable is set (pass
-/// `|name| std::env::var_os(name).is_some()`, or the product's case-insensitive lookup); it is a
-/// parameter so tests do not touch the process environment. `clock` names the backup. A missing
+/// secret is moved, not generated anew), then load the configuration as usual. `env_sets_key`
+/// reports whether the environment sets the key at a path (`&["auth", "mfa_secret_key"]`) as the
+/// product reads it: a product that loads through config-rs's
+/// `Environment::with_prefix(prefix).separator("__")` passes
+/// `|path| keys.sets(path)` with `keys` an [`EnvironmentKeys::from_process`](crate::environment::EnvironmentKeys::from_process), and `|_| false`
+/// when it reads no environment. It is a parameter so tests do not touch the process
+/// environment. `clock` names the backup. A missing
 /// file needs no migration. Blocks while another process holds the configuration's lock.
 ///
 /// # Errors
@@ -278,11 +400,11 @@ pub enum ConfigMigrationError {
 pub fn migrate_config(
     path: &Path,
     plan: &ConfigMigrations<'_>,
-    env_is_set: impl Fn(&str) -> bool,
+    env_sets_key: impl Fn(&[&str]) -> bool,
     clock: &dyn aster_forge_utils::time::TimeSource,
 ) -> Result<ConfigMigrationReport, ConfigMigrationError> {
     check_declarations(plan)?;
-    refuse_environment(plan, &env_is_set)?;
+    refuse_environment(plan, &env_sets_key)?;
     let rewritten =
         config_file::rewrite(path, &Migrations(plan), Some(clock), &mut Pauses::default())?;
     let applied = rewritten.applied.unwrap_or_default();
@@ -320,10 +442,10 @@ pub fn migrate_config_content(
     path: &Path,
     content: &str,
     plan: &ConfigMigrations<'_>,
-    env_is_set: impl Fn(&str) -> bool,
+    env_sets_key: impl Fn(&[&str]) -> bool,
 ) -> Result<MigratedContent, ConfigMigrationError> {
     check_declarations(plan)?;
-    refuse_environment(plan, &env_is_set)?;
+    refuse_environment(plan, &env_sets_key)?;
     let mut document = config_file::parse(path, content)?;
     let applied = Migrations(plan).apply(&mut document, path)?;
     let content = if applied.is_empty() {
@@ -355,12 +477,12 @@ impl Rewrite for Migrations<'_, '_> {
         file: &Path,
     ) -> Result<Vec<String>, ConfigMigrationError> {
         let mut applied = Vec::new();
-        for migration in self.0.migrations {
+        for (index, migration) in self.0.migrations.iter().enumerate() {
             let change = match migration {
                 ConfigMigration::Rename { from, to } => rename(document, from, to, file)?,
                 ConfigMigration::Remove { key, reason } => remove(document, key, reason, file)?,
                 ConfigMigration::Transform(transform) => {
-                    apply_transform(document, transform, file)?
+                    apply_transform(document, index, transform, file)?
                 }
             };
             applied.extend(change);
@@ -371,74 +493,64 @@ impl Rewrite for Migrations<'_, '_> {
 
 fn rename(
     document: &mut DocumentMut,
-    from: &[&str],
-    to: &[&str],
+    from: &'static [&'static str],
+    to: &'static [&'static str],
     file: &Path,
 ) -> Result<Option<String>, ConfigMigrationError> {
-    let (Some((from_key, from_table)), Some((to_key, to_table))) =
-        (from.split_last(), to.split_last())
-    else {
+    let (Some(from), Some(to)) = (ConfigKeyPath::of(from), ConfigKeyPath::of(to)) else {
         return Ok(None);
     };
-    let Some(decor) = config_file::table(document, from_table, file)?
-        .and_then(|table| table.get_key_value(from_key))
+    let Some(decor) = config_file::table(document, from.table, file)?
+        .and_then(|table| table.get_key_value(from.key))
         .map(|(key, _)| key.leaf_decor().clone())
     else {
         return Ok(None);
     };
-    if config_file::table(document, to_table, file)?.is_some_and(|table| table.contains_key(to_key))
+    let conflict = || ConfigMigrationError::Conflict {
+        path: file.to_path_buf(),
+        from,
+        to,
+    };
+    if config_file::table(document, to.table, file)?.is_some_and(|table| table.contains_key(to.key))
     {
-        return Err(ConfigMigrationError::Conflict {
-            path: file.to_path_buf(),
-            from: config_file::dotted(from),
-            to: config_file::dotted(to),
-        });
+        return Err(conflict());
     }
-    let Some(item) = config_file::existing_table_mut(document, from_table, file)?
-        .and_then(|table| table.remove(from_key))
+    let Some(item) = config_file::existing_table_mut(document, from.table, file)?
+        .and_then(|table| table.remove(from.key))
     else {
         return Ok(None);
     };
-    let mut new_key = Key::new(*to_key);
+    let mut new_key = Key::new(to.key);
     *new_key.leaf_decor_mut() = decor;
-    match config_file::table_mut(document, to_table, file)?.entry_format(&new_key) {
+    match config_file::table_mut(document, to.table, file)?.entry_format(&new_key) {
         Entry::Vacant(entry) => {
             entry.insert(item);
         }
         // Checked above, on the same document.
-        Entry::Occupied(_) => {
-            return Err(ConfigMigrationError::Conflict {
-                path: file.to_path_buf(),
-                from: config_file::dotted(from),
-                to: config_file::dotted(to),
-            });
-        }
+        Entry::Occupied(_) => return Err(conflict()),
     }
-    Ok(Some(format!(
-        "renamed {} to {}",
-        config_file::dotted(from),
-        config_file::dotted(to)
-    )))
+    Ok(Some(format!("renamed {from} to {to}")))
 }
 
 fn remove(
     document: &mut DocumentMut,
-    key: &[&str],
+    key: &'static [&'static str],
     reason: &str,
     file: &Path,
 ) -> Result<Option<String>, ConfigMigrationError> {
-    let Some((name, table)) = key.split_last() else {
+    let Some(key) = ConfigKeyPath::of(key) else {
         return Ok(None);
     };
-    let removed = config_file::existing_table_mut(document, table, file)?
-        .and_then(|table| table.remove(name))
+    let removed = config_file::existing_table_mut(document, key.table, file)?
+        .and_then(|table| table.remove(key.key))
         .is_some();
-    Ok(removed.then(|| format!("removed {} ({reason})", config_file::dotted(key))))
+    Ok(removed.then(|| format!("removed {key} ({reason})")))
 }
 
 fn apply_transform(
     document: &mut DocumentMut,
-    transform: &SectionTransform<'_>,
+    index: usize,
+    transform: &SectionTransform,
     file: &Path,
 ) -> Result<Option<String>, ConfigMigrationError> {
     let Some(table) = config_file::existing_table_mut(document, transform.table, file)? else {
@@ -448,21 +560,21 @@ fn apply_transform(
         .keys
         .iter()
         .filter(|key| table.contains_key(key))
-        .map(|key| key_path(transform.table, key))
+        .map(|key| in_table(transform.table, key).to_string())
         .collect::<Vec<_>>();
     if present.is_empty() {
         return Ok(None);
     }
     (transform.transform)(table).map_err(|refusal| ConfigMigrationError::Refused {
         path: file.to_path_buf(),
-        key: key_path(transform.table, refusal.key()),
-        replacement: transform.replacement.to_owned(),
+        key: in_table(transform.table, refusal.key),
+        replacement: transform.replacement,
         reason: refusal.reason,
     })?;
     if transform.keys.iter().any(|key| table.contains_key(key)) {
         return Err(ConfigMigrationError::Declaration {
-            migration: transform_name(transform),
-            problem: "the transform left one of its keys in place",
+            index,
+            problem: DeclarationProblem::TransformLeftKey,
         });
     }
     Ok(Some(format!(
@@ -474,116 +586,80 @@ fn apply_transform(
 
 /// Refuses migrations a product declared wrong, before anything is read.
 fn check_declarations(plan: &ConfigMigrations<'_>) -> Result<(), ConfigMigrationError> {
-    let declaration =
-        |migration: String, problem| Err(ConfigMigrationError::Declaration { migration, problem });
     if plan.env_prefix.is_empty() {
-        return declaration("env_prefix".to_owned(), "the environment prefix is empty");
+        return Err(ConfigMigrationError::EmptyEnvironmentPrefix);
     }
-    for migration in plan.migrations {
-        match migration {
-            ConfigMigration::Rename { from, to } => {
-                let name = format!(
-                    "rename {} -> {}",
-                    config_file::dotted(from),
-                    config_file::dotted(to)
-                );
-                if from.is_empty() || to.is_empty() {
-                    return declaration(name, "a key path is empty");
-                }
-                if from == to {
-                    return declaration(name, "the old and the new key are the same");
-                }
+    for (index, migration) in plan.migrations.iter().enumerate() {
+        let problem = match migration {
+            ConfigMigration::Rename { from, to } if from.is_empty() || to.is_empty() => {
+                DeclarationProblem::EmptyKeyPath
             }
-            ConfigMigration::Remove { key: [], .. } => {
-                return declaration("remove".to_owned(), "the key path is empty");
-            }
+            ConfigMigration::Rename { from, to } if from == to => DeclarationProblem::SameKey,
+            ConfigMigration::Remove { key: [], .. } => DeclarationProblem::EmptyKeyPath,
             ConfigMigration::Transform(transform) if transform.keys.is_empty() => {
-                return declaration(transform_name(transform), "it names no keys");
+                DeclarationProblem::NoKeys
             }
-            ConfigMigration::Remove { .. } | ConfigMigration::Transform(_) => {}
-        }
+            ConfigMigration::Rename { .. }
+            | ConfigMigration::Remove { .. }
+            | ConfigMigration::Transform(_) => continue,
+        };
+        return Err(ConfigMigrationError::Declaration { index, problem });
     }
     Ok(())
 }
 
-/// Refuses a set environment variable of an old key: environment variables are never rewritten.
+/// Refuses an environment variable that sets an old key: environment variables are never
+/// rewritten. Runs after [`check_declarations`], so no key path is empty.
 fn refuse_environment(
     plan: &ConfigMigrations<'_>,
-    env_is_set: &impl Fn(&str) -> bool,
+    env_sets_key: &impl Fn(&[&str]) -> bool,
 ) -> Result<(), ConfigMigrationError> {
-    let refused = |name: String, fix: String| Err(ConfigMigrationError::Environment { name, fix });
+    let refused = |key: ConfigKeyPath, fix: EnvironmentFix| {
+        Err(ConfigMigrationError::Environment {
+            key,
+            name: key.variable(plan.env_prefix),
+            fix,
+        })
+    };
     for migration in plan.migrations {
         match migration {
-            ConfigMigration::Rename { from, to } => {
-                let name = env_name(plan.env_prefix, from);
-                if env_is_set(&name) {
+            ConfigMigration::Rename { from, to } if env_sets_key(from) => {
+                if let (Some(from), Some(to)) = (ConfigKeyPath::of(from), ConfigKeyPath::of(to)) {
                     return refused(
-                        name,
-                        format!(
-                            "{} was renamed to {}; set {} instead",
-                            config_file::dotted(from),
-                            config_file::dotted(to),
-                            env_name(plan.env_prefix, to)
-                        ),
+                        from,
+                        EnvironmentFix::Renamed {
+                            to,
+                            name: to.variable(plan.env_prefix),
+                        },
                     );
                 }
             }
-            ConfigMigration::Remove { key, reason } => {
-                let name = env_name(plan.env_prefix, key);
-                if env_is_set(&name) {
-                    return refused(
-                        name,
-                        format!(
-                            "{} was removed ({reason}); unset it",
-                            config_file::dotted(key)
-                        ),
-                    );
+            ConfigMigration::Remove { key, reason } if env_sets_key(key) => {
+                if let Some(key) = ConfigKeyPath::of(key) {
+                    return refused(key, EnvironmentFix::Removed { reason });
                 }
             }
             ConfigMigration::Transform(transform) => {
                 for key in transform.keys {
-                    let mut path = transform.table.to_vec();
-                    path.push(key);
-                    let name = env_name(plan.env_prefix, &path);
-                    if env_is_set(&name) {
+                    let key = in_table(transform.table, key);
+                    if env_sets_key(&key.segments()) {
                         return refused(
-                            name,
-                            format!(
-                                "{} was replaced by {}; configure that instead",
-                                config_file::dotted(&path),
-                                transform.replacement
-                            ),
+                            key,
+                            EnvironmentFix::Replaced {
+                                replacement: transform.replacement,
+                            },
                         );
                     }
                 }
             }
+            ConfigMigration::Rename { .. } | ConfigMigration::Remove { .. } => {}
         }
     }
     Ok(())
 }
 
-/// `<prefix>__<SEGMENT>__<SEGMENT>`, the variable a key is read from.
-fn env_name(prefix: &str, path: &[&str]) -> String {
-    let mut name = prefix.to_owned();
-    for segment in path {
-        name.push_str("__");
-        name.push_str(&segment.to_ascii_uppercase());
-    }
-    name
-}
-
-fn key_path(table: &[&str], key: &str) -> String {
-    let mut path = table.to_vec();
-    path.push(key);
-    config_file::dotted(&path)
-}
-
-fn transform_name(transform: &SectionTransform<'_>) -> String {
-    format!(
-        "transform {} -> {}",
-        config_file::dotted(transform.table),
-        transform.replacement
-    )
+const fn in_table(table: &'static [&'static str], key: &'static str) -> ConfigKeyPath {
+    ConfigKeyPath { table, key }
 }
 
 #[cfg(test)]
