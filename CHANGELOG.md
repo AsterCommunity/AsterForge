@@ -1468,7 +1468,9 @@ cutover: stop old instances before the new one migrates. (#139)
 - **Product history inspected read-only and refused before any change (breaking, #423)** —
   `aster_forge_db_migration::inspect_product_history::<M, _>(&db, &options)` is the product
   counterpart of `inspect_forge_history`: it returns `ProductHistory::Empty { pending }` or
-  `Current { pending }` and creates nothing, for a CLI preflight or `doctor`.
+  `Current { applied, pending }` and creates nothing, for a CLI preflight or `doctor`;
+  `applied()` lists the recorded product migrations in run order (none for `Empty`), so tools
+  and tests no longer read the history table themselves (#431).
   `run_product_migrations` runs the same classification under the lock **before** the Forge
   entries (on MySQL their DDL would otherwise already be committed) and refuses, in this order:
   an empty history over a table the product declared with
@@ -1482,6 +1484,15 @@ cutover: stop old instances before the new one migrates. (#139)
     `MigrationTrack` with `inspect_product_history` in its copy preflight and `doctor`, and
     declares its sentinel tables (`users`, `storage_policies`, `folders`, `files`) as install
     markers; AsterYggdrasil replaces its CLI `pending_migrations` history checks the same way.
+  - **Classification in Forge (#431):** `ForgeMigrationsError::kind()` returns a
+    `ForgeMigrationsErrorKind`: `RefusedHistory` (`UnknownHistory`, `Pending`,
+    `BelowUpgradeFloor`, `UnanchoredProductHistory`, `UnknownProductHistory`,
+    `ProductHistoryGap`: nothing changed, `Display` says what to do), `Misconfigured`
+    (`Assembly`, `UnknownUpgradeFloor`, `SqliteWriterPool`: a product bug, refused before the
+    database is touched) or `Failed` (every other variant). Forge classifies in one exhaustive
+    `match`, so a new variant does not compile until it is classified and products need no
+    change. Products match on the kind instead of listing variants: AsterDrive's `other =>` arm
+    and AsterYggdrasil's 18-variant `history_error` (both `TODO(AF #431)`) go.
 
 - **`run_product_migrations` declares an upgrade floor and runs the product step SQLite-safely
   (breaking on SQLite, #401, #402)** — two product-side guards move into the one startup call.

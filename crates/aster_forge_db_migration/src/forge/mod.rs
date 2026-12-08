@@ -74,7 +74,9 @@ pub(crate) mod product_steps;
 mod sqlite_step;
 
 pub use add_columns::{AddForgeColumns, AddedColumn};
-pub use error::{ForgeMigrationsError, ForgeMigrationsPending, UnknownForgeMigrations};
+pub use error::{
+    ForgeMigrationsError, ForgeMigrationsErrorKind, ForgeMigrationsPending, UnknownForgeMigrations,
+};
 pub use floor::UpgradeFloor;
 pub use identifier::{ForgeIndex, ForgeTableName};
 pub use product_history::{

@@ -37,17 +37,29 @@ pub enum ProductHistory {
     },
     /// Every recorded version is the product's, at or past the floor, with no gap.
     Current {
+        /// The product migrations the history records, in run order.
+        applied: Vec<String>,
         /// The product migrations not recorded yet, in run order.
         pending: Vec<String>,
     },
 }
 
 impl ProductHistory {
+    /// The product migrations the history records, in run order: none for a new database. Tools
+    /// and tests read the recorded versions here, never from the history table.
+    #[must_use]
+    pub fn applied(&self) -> &[String] {
+        match self {
+            Self::Empty { .. } => &[],
+            Self::Current { applied, .. } => applied,
+        }
+    }
+
     /// The product migrations a run would apply, in run order.
     #[must_use]
     pub fn pending(&self) -> &[String] {
         match self {
-            Self::Empty { pending } | Self::Current { pending } => pending,
+            Self::Empty { pending } | Self::Current { pending, .. } => pending,
         }
     }
 }
@@ -172,16 +184,16 @@ where
             UnknownProductMigrations { unknown },
         ));
     }
-    let applied: HashSet<&str> = applied.iter().map(String::as_str).collect();
+    let recorded: HashSet<&str> = applied.iter().map(String::as_str).collect();
     // Every recorded version is known, so the last applied one has a position.
     let last_applied = migrations
         .iter()
-        .rposition(|name| applied.contains(name.as_str()))
+        .rposition(|name| recorded.contains(name.as_str()))
         .unwrap_or(0);
-    let (before, after) = migrations.split_at(last_applied);
+    let before = &migrations[..last_applied];
     let missing: Vec<String> = before
         .iter()
-        .filter(|name| !applied.contains(name.as_str()))
+        .filter(|name| !recorded.contains(name.as_str()))
         .cloned()
         .collect();
     if !missing.is_empty() {
@@ -189,17 +201,17 @@ where
             missing,
         }));
     }
-    let pending: Vec<String> = after
+    // No gap, so every pending migration comes after the last applied one.
+    let (applied, pending): (Vec<String>, Vec<String>) = migrations
         .iter()
-        .filter(|name| !applied.contains(name.as_str()))
         .cloned()
-        .collect();
+        .partition(|name| recorded.contains(name.as_str()));
     aster_forge_logging::debug!(
         history = "current",
         pending = pending.len(),
         "product migration history inspected"
     );
-    Ok(ProductHistory::Current { pending })
+    Ok(ProductHistory::Current { applied, pending })
 }
 
 fn read_error(error: DbErr) -> ForgeMigrationsError {
