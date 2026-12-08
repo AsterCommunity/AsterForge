@@ -26,8 +26,9 @@ pub async fn run() -> io::Result<()> {
     prepare_runtime_directories(&config).map_err(to_io_error)?;
     // Fails fast: an unopenable log file, an invalid `RUST_LOG` or a second subscriber stops
     // startup. Keep the guard until the process exits.
+    // The template has no startup work before logging that leaves notes.
     let _logging = aster_forge_logging::Logging::from_config(&config.logging)
-        .init()
+        .init(aster_forge_logging::StartupNotes::new())
         .map_err(to_io_error)?;
 
     // The process's one clock, built once here and passed down.

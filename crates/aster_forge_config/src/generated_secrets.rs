@@ -8,6 +8,16 @@
 //! kept, sidecar lock, atomic and durable replace, links and read-only files
 //! refused); in addition:
 //!
+//! - A missing file is created from the product's template, complete with the generated secrets,
+//!   also when the environment supplies every secret. Missing directories on its path are
+//!   created. An existing file, even an empty one, never takes anything from the template. The
+//!   template is checked on every call all the same, so a broken one fails every start, not only
+//!   a fresh install.
+//! - An existing file that holds one of the secrets is kept private to the service user: on Unix
+//!   the permissions of its group and other users are removed. Where that is not possible (a
+//!   read-only mount, another owner) a warning note says so and the start goes on, a deliberate
+//!   exception to failing fast, since the operator often cannot change a mounted file in place.
+//!   On Windows the directory's ACL applies; nothing is checked.
 //! - A secret supplied through its environment override is never written
 //!   back (the operator chose where it lives).
 //! - Concurrent starts: the first one generates and writes, the others re-read
@@ -22,17 +32,62 @@
 //! - Values never reach logs or errors.
 //!
 //! [`ensure_generated_secrets`] runs before the configuration is loaded, so before logging is set
-//! up from it, and it logs nothing: which secrets it generated comes back in the
-//! [`GeneratedSecretsReport`], whose `Display` the product prints to the operator (stderr) before
-//! it starts logging. The report names keys and the file, never a value.
+//! up from it, and it logs nothing: what the operator should know (the file was created, a secret
+//! was generated, the file's mode) goes into the caller's [`StartupNotes`], which
+//! `aster_forge_logging::Logging::init` takes and emits. Notes name keys and the file, never a
+//! value.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use aster_forge_logging::StartupNotes;
 
 use toml_edit::{DocumentMut, value};
 
-use crate::config_file::{self, ConfigFileError, Pauses, Rewrite};
+use crate::config_file::{self, ConfigFileError, Pauses, Rewrite, TomlPosition};
 #[cfg(test)]
 use crate::config_file::{lock_path, parent_dir};
+
+#[cfg(unix)]
+mod file_access;
+
+#[cfg(all(test, unix))]
+use file_access::{FileAccess, OpenReason};
+
+/// Why [`ensure_generated_secrets`] failed. Never contains values or file content.
+#[derive(Debug, thiserror::Error)]
+pub enum GeneratedSecretsError {
+    /// The configuration file could not be read, created or rewritten.
+    #[error(transparent)]
+    File(#[from] ConfigFileError),
+    /// The product's template is unusable: a bug in the product. It is checked on every call,
+    /// whether or not the file exists, and nothing is read, created or written then.
+    #[error(transparent)]
+    Template(#[from] TemplateError),
+}
+
+/// Why the product's template is unusable. Never contains values.
+#[derive(Debug, thiserror::Error)]
+pub enum TemplateError {
+    /// The template is not valid TOML.
+    #[error("the template is not valid TOML ({})", TomlPosition(span.as_ref()))]
+    InvalidToml {
+        /// Byte range of the problem, when known.
+        span: Option<std::ops::Range<usize>>,
+    },
+    /// The template sets one of the secrets, which would then not be generated, or would be
+    /// written although the environment supplies it.
+    #[error("the template sets {key}, which must be generated")]
+    SetsSecret {
+        /// Dotted name of the secret.
+        key: String,
+    },
+    /// A table on a secret's path is something else in the template.
+    #[error("`{name}` in the template must be a table")]
+    NotATable {
+        /// Dotted name of the offending item.
+        name: String,
+    },
+}
 
 /// One secret the product generates when it is missing.
 pub struct GeneratedSecret<'a> {
@@ -56,34 +111,23 @@ impl std::fmt::Debug for GeneratedSecret<'_> {
     }
 }
 
-/// Outcome of [`ensure_generated_secrets`]: the only record of what it wrote, since it runs
-/// before logging exists.
-///
-/// Its `Display` is the operator's message: one line per generated secret (key and file, never
-/// the value), and one when the directory could not be synced before using a file another start
-/// wrote (see [`unsynced_directory`](Self::unsynced_directory)). Print it to stderr at startup
-/// unless [`is_empty`](Self::is_empty):
-///
-/// ```no_run
-/// # fn run(report: aster_forge_config::generated_secrets::GeneratedSecretsReport) {
-/// if !report.is_empty() {
-///     eprintln!("{report}");
-/// }
-/// # }
-/// ```
-///
-/// ```text
-/// generated auth.mfa_secret_key and saved it in config.toml
-/// ```
+/// What [`ensure_generated_secrets`] produced: the content to load and what it changed. What the
+/// operator should know goes into the caller's [`StartupNotes`] instead.
 #[derive(Clone)]
 pub struct GeneratedSecretsReport {
-    file: PathBuf,
     content: String,
+    created: bool,
     written: Vec<String>,
-    unsynced_directory: Option<std::io::ErrorKind>,
 }
 
 impl GeneratedSecretsReport {
+    /// Whether this call created the file from the template. Of several concurrent first starts,
+    /// one reports it.
+    #[must_use]
+    pub fn created(&self) -> bool {
+        self.created
+    }
+
     /// The configuration file's content after the call. Load configuration
     /// from it, then apply environment overrides as usual: it holds the
     /// file's values, never an override's. Loading it (rather than reading
@@ -100,57 +144,25 @@ impl GeneratedSecretsReport {
     pub fn written(&self) -> &[String] {
         &self.written
     }
-
-    /// Whether there is nothing to tell the operator: no secret was generated, and the directory
-    /// sync before use (if any) succeeded. `Display` is empty then.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.written.is_empty() && self.unsynced_directory.is_none()
-    }
-
-    /// Why syncing the configuration's directory failed when this start used a file another
-    /// start had written, if it did (a read-only mount, for example). The file is used as it
-    /// is; a writer that crashed between its rename and its sync may have left the secrets
-    /// undurable.
-    #[must_use]
-    pub fn unsynced_directory(&self) -> Option<std::io::ErrorKind> {
-        self.unsynced_directory
-    }
 }
 
 impl std::fmt::Debug for GeneratedSecretsReport {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("GeneratedSecretsReport")
-            .field("file", &self.file)
+            .field("created", &self.created)
             .field("written", &self.written)
             .finish_non_exhaustive()
     }
 }
 
-impl std::fmt::Display for GeneratedSecretsReport {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let file = self.file.display();
-        let lines = self
-            .written
-            .iter()
-            .map(|key| format!("generated {key} and saved it in {file}"))
-            .chain(
-                self.unsynced_directory
-                    .map(|kind| config_file::unsynced_directory_notice(&self.file, kind)),
-            );
-        for (index, line) in lines.enumerate() {
-            if index > 0 {
-                formatter.write_str("\n")?;
-            }
-            formatter.write_str(&line)?;
-        }
-        Ok(())
-    }
-}
-
 /// Fills in every missing secret of `secrets` in the configuration at `path`
 /// and persists them, unless the secret's environment override is set.
+///
+/// `template` is the text of the product's default configuration, with its comments. It is used
+/// only when there is no file at `path`: the file is then created from it, with the generated
+/// secrets added and the missing directories on its path created. It must be valid TOML and leave
+/// the secrets out (or empty); that is checked on every call.
 ///
 /// `env_sets_key` reports whether the environment sets the key at a path
 /// (`&["auth", "mfa_secret_key"]`) as the product reads it, as
@@ -159,50 +171,142 @@ impl std::fmt::Display for GeneratedSecretsReport {
 /// `Environment::with_prefix(prefix).separator("__")` passes `|path| keys.sets(path)`
 /// with `keys` an [`EnvironmentKeys::from_process`](crate::environment::EnvironmentKeys::from_process), and `|_| false` when it
 /// reads no environment. It is a parameter so tests do not touch the process
-/// environment. A missing file is created holding only
-/// the generated secrets. It logs nothing (logging is not set up yet): print
-/// the returned report to the operator. Blocks while another process holds the lock, so
-/// call it at startup, before the async runtime serves requests.
+/// environment.
+///
+/// It logs nothing (logging is not set up yet). It adds to `notes`, for the operator: at INFO, that
+/// the file was created, each generated secret and a tightened mode; at WARN, a mode that gives
+/// others access and could not be changed, and a failed directory sync before using a file
+/// another start wrote. Pass `notes` on to `aster_forge_logging::Logging::init`. Blocks while
+/// another process holds the lock, so call it at startup, before the async runtime serves
+/// requests.
 ///
 /// # Errors
 ///
-/// Returns a [`ConfigFileError`] when the file cannot be read, locked,
-/// parsed or replaced, is a link or read-only, or a table on a secret's path
-/// is not a table. The configuration file is not replaced in that case; the
-/// sidecar `<file>.lock` may already have been created and is left in place.
+/// Returns [`GeneratedSecretsError::Template`] when the template is unusable, before anything is
+/// read or created, and [`GeneratedSecretsError::File`] when the file cannot be read, locked,
+/// parsed, created or replaced, is a link or read-only and has to be rewritten,
+/// or a table on a secret's path is not a table. The configuration file is not replaced in that
+/// case; directories created for a new file and the sidecar `<file>.lock` may already exist and
+/// are left in place.
 /// The one exception is [`ConfigFileError::DirectorySync`]: the file was
 /// replaced, but its durability is unknown, so the secrets must not be used.
 pub fn ensure_generated_secrets(
     path: &Path,
     secrets: &[GeneratedSecret<'_>],
+    template: &str,
     env_sets_key: impl Fn(&[&str]) -> bool,
-) -> Result<GeneratedSecretsReport, ConfigFileError> {
-    ensure_with_pauses(path, secrets, env_sets_key, &mut Pauses::default())
+    notes: &mut StartupNotes,
+) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
+    ensure_with_pauses(
+        path,
+        secrets,
+        template,
+        env_sets_key,
+        notes,
+        &mut Pauses::default(),
+    )
 }
 
 fn ensure_with_pauses(
     path: &Path,
     secrets: &[GeneratedSecret<'_>],
+    template: &str,
     env_sets_key: impl Fn(&[&str]) -> bool,
+    notes: &mut StartupNotes,
     pauses: &mut Pauses<'_>,
-) -> Result<GeneratedSecretsReport, ConfigFileError> {
+) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
     let missing = MissingSecrets {
         secrets,
+        template: parse_template(template, secrets)?,
         env_sets_key,
     };
     let rewritten = config_file::rewrite(path, &missing, None, pauses)?;
+    #[cfg(unix)]
+    let file_access = rewritten
+        .opened
+        .filter(|_| holds_a_secret(secrets, &rewritten.content, path))
+        .and_then(|opened| file_access::restrict(&opened, rustix::process::geteuid().as_raw()));
+    let Applied { created, written } = rewritten.applied.unwrap_or_default();
+    let file = path.display();
+    if created {
+        notes.info(format!("created {file} with the default configuration"));
+    }
+    for key in &written {
+        notes.info(format!("generated {key} and saved it in {file}"));
+    }
+    #[cfg(unix)]
+    if let Some(access) = file_access {
+        access.note(path, notes);
+    }
+    if let Some(kind) = rewritten.unsynced_directory {
+        notes.warn(config_file::unsynced_directory_notice(path, kind));
+    }
     Ok(GeneratedSecretsReport {
-        file: path.to_path_buf(),
         content: rewritten.content,
-        written: rewritten.applied.unwrap_or_default(),
-        unsynced_directory: rewritten.unsynced_directory,
+        created,
+        written,
     })
 }
 
-/// The secrets without an environment override that are absent: the change
-/// [`ensure_generated_secrets`] writes.
+/// Whether the configuration sets any of `secrets`, including one the environment overrides: the
+/// file exposes it all the same.
+#[cfg(unix)]
+fn holds_a_secret(secrets: &[GeneratedSecret<'_>], content: &str, file: &Path) -> bool {
+    config_file::parse(file, content).is_ok_and(|document| {
+        secrets.iter().any(|secret| {
+            config_file::table(&document, secret.table, file)
+                .ok()
+                .flatten()
+                .is_some_and(|table| is_present(table.get(secret.key)))
+        })
+    })
+}
+
+/// The product's template as the document of a new file: valid TOML, without a value for any of
+/// `secrets`, every table on their paths a table.
+fn parse_template(
+    template: &str,
+    secrets: &[GeneratedSecret<'_>],
+) -> Result<DocumentMut, TemplateError> {
+    let document = template
+        .parse::<DocumentMut>()
+        .map_err(|error| TemplateError::InvalidToml { span: error.span() })?;
+    for secret in secrets {
+        let mut table: &dyn toml_edit::TableLike = document.as_table();
+        let mut found = true;
+        for (depth, name) in secret.table.iter().enumerate() {
+            let Some(item) = table.get(name) else {
+                found = false;
+                break;
+            };
+            table = item
+                .as_table_like()
+                .ok_or_else(|| TemplateError::NotATable {
+                    name: secret.table[..=depth].join("."),
+                })?;
+        }
+        if found && is_present(table.get(secret.key)) {
+            return Err(TemplateError::SetsSecret {
+                key: dotted(secret),
+            });
+        }
+    }
+    Ok(document)
+}
+
+/// What [`MissingSecrets`] wrote.
+#[derive(Default)]
+struct Applied {
+    created: bool,
+    written: Vec<String>,
+}
+
+/// The change [`ensure_generated_secrets`] writes: the secrets without an environment override
+/// that are absent, and the template when there is no file.
 struct MissingSecrets<'s, 'a, F> {
     secrets: &'s [GeneratedSecret<'a>],
+    /// The document of a new file, checked by [`parse_template`].
+    template: DocumentMut,
     env_sets_key: F,
 }
 
@@ -219,10 +323,17 @@ impl<F: Fn(&[&str]) -> bool> MissingSecrets<'_, '_, F> {
 }
 
 impl<F: Fn(&[&str]) -> bool> Rewrite for MissingSecrets<'_, '_, F> {
-    type Error = ConfigFileError;
-    type Applied = Vec<String>;
+    type Error = GeneratedSecretsError;
+    type Applied = Applied;
 
-    fn needed(&self, document: &DocumentMut, file: &Path) -> Result<bool, ConfigFileError> {
+    fn needed(
+        &self,
+        document: Option<&DocumentMut>,
+        file: &Path,
+    ) -> Result<bool, GeneratedSecretsError> {
+        let Some(document) = document else {
+            return Ok(true);
+        };
         for secret in self.to_write() {
             let table = config_file::table(document, secret.table, file)?;
             if !is_present(table.and_then(|table| table.get(secret.key))) {
@@ -234,12 +345,17 @@ impl<F: Fn(&[&str]) -> bool> Rewrite for MissingSecrets<'_, '_, F> {
 
     fn apply(
         &self,
-        document: &mut DocumentMut,
+        document: Option<DocumentMut>,
         file: &Path,
-    ) -> Result<Vec<String>, ConfigFileError> {
+    ) -> Result<(DocumentMut, Applied), GeneratedSecretsError> {
+        let created = document.is_none();
+        let mut document = match document {
+            Some(document) => document,
+            None => self.template.clone(),
+        };
         let mut written = Vec::new();
         for secret in self.to_write() {
-            let table = config_file::table_mut(document, secret.table, file)?;
+            let table = config_file::table_mut(&mut document, secret.table, file)?;
             if is_present(table.get(secret.key)) {
                 continue;
             }
@@ -261,7 +377,7 @@ impl<F: Fn(&[&str]) -> bool> Rewrite for MissingSecrets<'_, '_, F> {
             }
             written.push(dotted(secret));
         }
-        Ok(written)
+        Ok((document, Applied { created, written }))
     }
 }
 

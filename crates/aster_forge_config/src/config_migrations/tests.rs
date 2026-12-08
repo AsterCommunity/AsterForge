@@ -4,8 +4,12 @@ use aster_forge_test::temp::TestTempDir;
 use aster_forge_utils::time::ManualClock;
 use chrono::{TimeZone as _, Utc};
 
+use aster_forge_logging::{Level, StartupNotes};
+
 use super::*;
 use crate::environment::EnvironmentKeys;
+
+const NO_NOTES: [(Level, String); 0] = [];
 
 const BACKUP_SUFFIX: &str = ".bak-20261208T010203Z";
 
@@ -44,11 +48,8 @@ fn config(directory: &TestTempDir, content: &str) -> PathBuf {
     path
 }
 
-fn migrate(
-    path: &Path,
-    migrations: &[ConfigMigration],
-) -> Result<ConfigMigrationReport, ConfigMigrationError> {
-    migrate_config(path, &plan(migrations), no_env, &clock())
+fn migrate(path: &Path, migrations: &[ConfigMigration]) -> Result<Migrated, ConfigMigrationError> {
+    run_migrations(path, &plan(migrations), no_env, &clock())
 }
 
 fn backups(directory: &TestTempDir) -> Vec<String> {
@@ -72,7 +73,7 @@ fn rename_moves_the_value_and_backs_up_the_file() {
     let report = migrate(&path, &[RENAME]).unwrap();
 
     assert_eq!(
-        report.applied(),
+        report.applied,
         ["renamed auth.mfa_secret_key to auth.master_key"]
     );
     let after = std::fs::read_to_string(&path).unwrap();
@@ -80,17 +81,17 @@ fn rename_moves_the_value_and_backs_up_the_file() {
         after,
         "[server]\nport = 3000\n\n[auth]\nother = 1\n# Seals MFA secrets.\nmaster_key = \"k\"\n"
     );
-    let backup = report.backup().unwrap();
+    let backup = report.backup.unwrap();
     assert_eq!(
         backup,
         directory.join(format!("config.toml{BACKUP_SUFFIX}"))
     );
-    assert_eq!(std::fs::read_to_string(backup).unwrap(), before);
-    assert_private(backup);
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), before);
+    assert_private(&backup);
 
     let again = migrate(&path, &[RENAME]).unwrap();
-    assert_eq!(again.applied(), NONE);
-    assert!(again.backup().is_none());
+    assert_eq!(again.applied, NONE);
+    assert!(again.backup.is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
 }
 
@@ -149,6 +150,7 @@ fn environment_variables_of_old_keys_are_refused_with_the_fix() {
             &plan(&[migration]),
             |key| environment.sets(key),
             &clock(),
+            &mut StartupNotes::new(),
         )
         .unwrap_err()
     };
@@ -208,6 +210,7 @@ fn environment_variables_of_old_keys_are_refused_with_the_fix() {
         &plan(&[RENAME, REMOVE_TOPIC, LEGACY_LOGGING_OUTPUTS]),
         |key| environment.sets(key),
         &clock(),
+        &mut StartupNotes::new(),
     )
     .unwrap();
     assert!(!path.exists(), "nothing is written");
@@ -225,7 +228,7 @@ fn remove_deletes_the_key() {
     let report = migrate(&path, &[REMOVE_TOPIC]).unwrap();
 
     assert_eq!(
-        report.applied(),
+        report.applied,
         ["removed config_sync.topic (the reload channel is derived from the namespace)"]
     );
     assert_eq!(
@@ -240,9 +243,7 @@ fn nothing_to_migrate_reads_only() {
     let directory = TestTempDir::new("config-migrations-none");
     let missing = directory.join("missing.toml");
     assert_eq!(
-        migrate(&missing, &[RENAME, REMOVE_TOPIC])
-            .unwrap()
-            .applied(),
+        migrate(&missing, &[RENAME, REMOVE_TOPIC]).unwrap().applied,
         NONE
     );
     assert!(!missing.exists());
@@ -251,7 +252,7 @@ fn nothing_to_migrate_reads_only() {
     let path = config(&directory, content);
     make_read_only(&path);
     let report = migrate(&path, &[RENAME, REMOVE_TOPIC, LEGACY_LOGGING_OUTPUTS]).unwrap();
-    assert_eq!(report.applied(), NONE);
+    assert_eq!(report.applied, NONE);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
     assert_eq!(backups(&directory), NONE);
     assert!(!directory.join("config.toml.lock").exists());
@@ -299,7 +300,7 @@ fn migrations_apply_in_order() {
     .unwrap();
 
     assert_eq!(
-        report.applied(),
+        report.applied,
         [
             "renamed log to logging",
             "replaced logging.format with [[logging.outputs]]"
@@ -311,13 +312,7 @@ fn migrations_apply_in_order() {
     );
 }
 
-fn logging(
-    old: &str,
-) -> (
-    TestTempDir,
-    PathBuf,
-    Result<ConfigMigrationReport, ConfigMigrationError>,
-) {
+fn logging(old: &str) -> (TestTempDir, PathBuf, Result<Migrated, ConfigMigrationError>) {
     let directory = TestTempDir::new("config-migrations-logging");
     let path = config(&directory, old);
     let result = migrate(&path, &[LEGACY_LOGGING_OUTPUTS]);
@@ -494,6 +489,7 @@ fn wrong_declarations_are_refused() {
         },
         no_env,
         &clock(),
+        &mut StartupNotes::new(),
     )
     .unwrap_err();
     assert!(
@@ -523,7 +519,9 @@ fn a_renamed_secret_is_moved_before_secrets_are_generated() {
             key: "master_key",
             generate: &|| "generated".to_owned(),
         }],
+        "",
         no_env,
+        &mut StartupNotes::new(),
     )
     .unwrap();
 
@@ -558,19 +556,23 @@ fn migrate_config_read_only_writes_nothing() {
     let path = config(&directory, before);
     make_read_only(&path);
 
-    let migrated = migrate_config_read_only(&path, &plan(&[RENAME]), no_env)
+    let mut notes = StartupNotes::new();
+    let migrated = migrate_config_read_only(&path, &plan(&[RENAME]), no_env, &mut notes)
         .unwrap()
         .unwrap();
 
+    assert_eq!(migrated, "[auth]\nmaster_key = \"do-not-print\"\n");
     assert_eq!(
-        migrated.content(),
-        "[auth]\nmaster_key = \"do-not-print\"\n"
+        notes.take(),
+        [(
+            Level::Info,
+            format!(
+                "{} has a key the next start migrates: renamed auth.mfa_secret_key to \
+                 auth.master_key",
+                path.display()
+            )
+        )]
     );
-    assert_eq!(
-        migrated.applied(),
-        ["renamed auth.mfa_secret_key to auth.master_key"]
-    );
-    assert!(!format!("{migrated:?}").contains("do-not-print"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     assert_eq!(backups(&directory), NONE);
     assert!(!directory.join("config.toml.lock").exists());
@@ -579,11 +581,22 @@ fn migrate_config_read_only_writes_nothing() {
     let current = "[auth]\n# kept\nmaster_key = 1\n";
     let path = directory.join("current.toml");
     std::fs::write(&path, current).unwrap();
-    let unchanged = migrate_config_read_only(&path, &plan(&[RENAME]), no_env)
+    let mut quiet = StartupNotes::new();
+    let unchanged = migrate_config_read_only(&path, &plan(&[RENAME]), no_env, &mut quiet)
         .unwrap()
         .unwrap();
-    assert_eq!(unchanged.applied(), NONE);
-    assert_eq!(unchanged.content(), current);
+    assert_eq!(quiet.take(), NO_NOTES);
+    assert_eq!(unchanged, current);
+}
+
+/// A missing file needs no migration: nothing is created, not even its directory.
+#[test]
+fn migrate_config_creates_nothing_for_a_missing_file() {
+    let directory = TestTempDir::new("config-migrations-missing");
+    let report = migrate(&directory.join("data").join("config.toml"), &[RENAME]).unwrap();
+    assert_eq!(report.applied, NONE);
+    assert!(report.backup.is_none() && report.unsynced_directory.is_none());
+    assert!(!directory.join("data").exists());
 }
 
 /// No file is `None`, for the product to decide; anything but a regular file and invalid TOML
@@ -594,12 +607,18 @@ fn migrate_config_read_only_reports_missing_files_and_refusals() {
     let directory = TestTempDir::new("config-migrations-read-only-errors");
     let missing = directory.join("absent.toml");
     assert!(
-        migrate_config_read_only(&missing, &plan(&[RENAME]), no_env)
+        migrate_config_read_only(&missing, &plan(&[RENAME]), no_env, &mut StartupNotes::new())
             .unwrap()
             .is_none()
     );
 
-    let error = migrate_config_read_only(directory.path(), &plan(&[RENAME]), no_env).unwrap_err();
+    let error = migrate_config_read_only(
+        directory.path(),
+        &plan(&[RENAME]),
+        no_env,
+        &mut StartupNotes::new(),
+    )
+    .unwrap_err();
     assert!(
         matches!(
             error,
@@ -609,7 +628,9 @@ fn migrate_config_read_only_reports_missing_files_and_refusals() {
     );
 
     let invalid = config(&directory, "[auth\nmfa_secret_key = \"do-not-print\"\n");
-    let error = migrate_config_read_only(&invalid, &plan(&[RENAME]), no_env).unwrap_err();
+    let error =
+        migrate_config_read_only(&invalid, &plan(&[RENAME]), no_env, &mut StartupNotes::new())
+            .unwrap_err();
     assert!(
         matches!(
             error,
@@ -621,7 +642,13 @@ fn migrate_config_read_only_reports_missing_files_and_refusals() {
 
     let env_sets_old = |key: &[&str]| key == ["auth", "mfa_secret_key"];
     for path in [&missing, &invalid] {
-        let error = migrate_config_read_only(path, &plan(&[RENAME]), env_sets_old).unwrap_err();
+        let error = migrate_config_read_only(
+            path,
+            &plan(&[RENAME]),
+            env_sets_old,
+            &mut StartupNotes::new(),
+        )
+        .unwrap_err();
         assert!(
             matches!(error, ConfigMigrationError::Environment { .. }),
             "{error:?}"
@@ -629,45 +656,58 @@ fn migrate_config_read_only_reports_missing_files_and_refusals() {
     }
 }
 
-/// The report is the only channel: its `Display` names every change, the backup and the file,
-/// never a value, and `migrate_config` logs nothing (it runs before logging exists).
+/// The notes are the only channel: one per change and one for the backup, naming the file and
+/// keys, never a value, and `migrate_config` logs nothing (it runs before logging exists).
 #[test]
-fn the_report_is_the_operator_message_and_nothing_is_logged() {
+fn the_notes_tell_the_operator_and_nothing_is_logged() {
     let directory = TestTempDir::new("config-migrations-report");
     let path = config(
         &directory,
         "[auth]\nmfa_secret_key = \"do-not-print\"\n\n[config_sync]\ntopic = \"do-not-print\"\n",
     );
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
-
-    let report = logs
-        .capture(|| migrate(&path, &[RENAME, REMOVE_TOPIC]))
+    let run = |path: &Path, notes: &mut StartupNotes| {
+        logs.capture(|| {
+            migrate_config(
+                path,
+                &plan(&[RENAME, REMOVE_TOPIC]),
+                no_env,
+                &clock(),
+                notes,
+            )
+        })
         .unwrap();
+    };
 
-    assert!(!report.is_empty());
+    let mut notes = StartupNotes::new();
+    run(&path, &mut notes);
     let file = path.display();
     let backup = directory.join(format!("config.toml{BACKUP_SUFFIX}"));
     assert_eq!(
-        report.to_string(),
-        format!(
-            "migrated {file}: renamed auth.mfa_secret_key to auth.master_key\n\
-             migrated {file}: removed config_sync.topic ({REMOVE_TOPIC_REASON})\n\
-             saved the previous {file} as {}",
-            backup.display()
-        )
+        notes.take(),
+        [
+            (
+                Level::Info,
+                format!("migrated {file}: renamed auth.mfa_secret_key to auth.master_key")
+            ),
+            (
+                Level::Info,
+                format!("migrated {file}: removed config_sync.topic ({REMOVE_TOPIC_REASON})")
+            ),
+            (
+                Level::Info,
+                format!("saved the previous {file} as {}", backup.display())
+            ),
+        ]
     );
-    assert!(!format!("{report}{report:?}").contains("do-not-print"));
-    assert_eq!(report.unsynced_directory(), None);
+    assert!(!format!("{notes:?}").contains("do-not-print"));
 
-    let again = logs
-        .capture(|| migrate(&path, &[RENAME, REMOVE_TOPIC]))
-        .unwrap();
-    assert!(again.is_empty());
-    assert_eq!(again.to_string(), "");
+    let mut again = StartupNotes::new();
+    run(&path, &mut again);
+    assert_eq!(again.take(), NO_NOTES);
     // A missing file needs nothing and says nothing.
-    let absent = logs
-        .capture(|| migrate(&directory.join("absent.toml"), &[RENAME]))
-        .unwrap();
-    assert!(absent.is_empty());
+    let mut absent = StartupNotes::new();
+    run(&directory.join("absent.toml"), &mut absent);
+    assert_eq!(absent.take(), NO_NOTES);
     assert_eq!(logs.text(), "");
 }

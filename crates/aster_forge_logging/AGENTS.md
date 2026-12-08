@@ -11,6 +11,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 - This crate is L0 (RFC 0001) and depends on no Forge crate. `aster_forge_config` validates `LoggingConfig` through its `logging` feature, calling `LoggingConfig::validate`; the rules live only here.
 - It owns the only logging API of Forge (#295): the five level macros, `span!`, `record!`, `enabled!`, `Span`, `Instrument`, `Sensitive` and the shared field names in `fields`. `tracing` is its internal event bus; it does not re-export `tracing` or `log`, and the macros reach `tracing` only through the hidden `__private` module.
+- It owns `StartupNotes` (#495): the operator's notes from startup work that runs before logging (`aster_forge_config`'s generated secrets and migrations, the product's own). `Logging::init` takes it as a required argument and emits each note at its level after the subscriber is installed; notes that never reach logging are printed to stderr on drop. Keep it the only way such work reports: no second `init` without notes, no operator-text channels in the helpers.
 - It owns subscriber installation: the level filter (`target=level` semantics, from config or `RUST_LOG`), the outputs selected by cargo feature (`fmt`, `log`), the `tracing-log` bridge, the non-blocking writers and their guard.
 - Products own deployment configuration sources, which outputs they compile, their own events, request/user/task context, and audit events. Forge crates choose no output: they depend with `default-features = false`.
 

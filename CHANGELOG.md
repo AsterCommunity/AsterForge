@@ -154,19 +154,19 @@ cutover: stop old instances before the new one migrates. (#139)
   both names are set), removed (`ConfigMigration::Remove`, with a reason) or reshaped
   (`ConfigMigration::Transform`, a `SectionTransform` running a product function over one table,
   which may refuse a value with a `TransformRefusal`), and
-  `migrate_config(path, &ConfigMigrations { env_prefix, migrations }, env_sets_key, clock)`
+  `migrate_config(path, &ConfigMigrations { env_prefix, migrations }, env_sets_key, clock, notes)`
   applies the ones that match at startup, before the configuration is loaded and before
   `ensure_generated_secrets`. It saves the previous file as `<file>.bak-<timestamp>`, rewrites it
   through the same write path as generated secrets (comments kept, lock, atomic and durable
   replace, links and read-only files refused), and refuses an environment variable that sets an
-  old key. It logs nothing, since it runs before logging is set up from the configuration: the
-  returned `ConfigMigrationReport` is the only record (`applied()` by key path, never a value;
-  `backup()`; `unsynced_directory()`), and its `Display` is the operator's message, which the
-  product prints to stderr unless `is_empty()`. `env_sets_key` is asked about key
+  old key. It logs nothing, since it runs before logging is set up from the configuration: each
+  applied migration (by key path, never a value) and the backup are INFO notes, and a failed
+  directory sync before use a WARN note, in the caller's `aster_forge_logging::StartupNotes`
+  (#495). `env_sets_key` is asked about key
   paths (`["auth", "mfa_secret_key"]`) and answers as the product reads its environment: pass
   `|key| keys.sets(key)` with `keys` an `environment::EnvironmentKeys` (see Changed).
-  `migrate_config_read_only(path, plan, env_sets_key) -> Result<Option<MigratedContent>, _>`
-  reads the file and applies the same migrations to its content in memory, without writing,
+  `migrate_config_read_only(path, plan, env_sets_key, notes) -> Result<Option<String>, _>`
+  reads the file and applies the same migrations to its content in memory (each an INFO note), without writing,
   locking or backing up, for a load that must not change the file (a read-only CLI check); a
   missing file is `None`, for the product to decide. The refusals
   (`ConfigMigrationError`) are typed: `Conflict { from, to }`, `Refused { key, replacement,
@@ -420,8 +420,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_config`'s new `logging` feature implements `ValidatableConfig` with it, and the
     implementation in `aster_forge_logging` is gone.
   - `init_logging(&config) -> LoggingInitResult` is replaced by
-    `Logging::from_config(&config).init() -> Result<LoggingGuard, LoggingInitError>`, with no
-    alias. Startup now fails where it used to warn: an unopenable log file (no stdout fallback),
+    `Logging::from_config(&config).init(notes) -> Result<LoggingGuard, LoggingInitError>`, with no
+    alias (`notes`, the startup notes, since #495). Startup now fails where it used to warn: an unopenable log file (no stdout fallback),
     an invalid `RUST_LOG`, and an already-installed subscriber or `log` logger.
     `LoggingInitResult::warning` is removed; a valid `RUST_LOG` replaces `level` and `targets`
     and is reported once at INFO after start.
@@ -1194,11 +1194,10 @@ cutover: stop old instances before the new one migrates. (#139)
   apply their overrides after loading it), only reads the file when nothing
   is missing (read-only mounts work), and, when it must write, refuses
   symlinks, hard-linked files, FIFOs and read-only files with typed errors.
-  It logs nothing, since it runs before logging is set up (#430): the
-  returned `GeneratedSecretsReport` is the only record (`written()` keys,
-  `unsynced_directory()` when the reader's directory sync failed), and its
-  `Display` is the operator's message (keys and file, never a value), which
-  the product prints to stderr unless `is_empty()`.
+  It logs nothing, since it runs before logging is set up (#430): what the
+  operator should know (keys and file, never a value) goes into the caller's
+  `aster_forge_logging::StartupNotes` (#495); the returned
+  `GeneratedSecretsReport` has `content()` and `written()`.
   Known limitation: hard links are not detected on Windows, where std's link
   count is unstable. (#145)
 
@@ -2429,12 +2428,68 @@ cutover: stop old instances before the new one migrates. (#139)
     shape tests, `tests/platform/migrations.rs`; AsterYggdrasil's hand-written table checks in
     `tests/test_database_backends.rs`). On SQLite, open `expected` with a one-connection pool.
 
+- **Startup notes: what runs before logging reaches the log (breaking, #495)** —
+  `aster_forge_logging::StartupNotes` collects notes for the operator from startup work that runs
+  before logging is installed, each with a level (`info`, `warn`) and text that names keys and
+  paths, never a value. `Logging::init` takes it as a required argument, `init(notes)`, and emits
+  every note at its level right after the subscriber is installed (target
+  `aster_forge_logging::startup_notes`, message "noted before logging started", the text in the
+  `note` field), so no caller can forget them. Notes that do not reach the log (a refused
+  `init`, a command that never starts logging, or a note the configured filter drops, such as an
+  INFO note under `level = "warn"`) are printed to stderr, one per line as `<level>: <text>`,
+  when the collector is dropped; a failed write is ignored. `take()` hands them to a product
+  that reports them itself (a CLI's JSON output) or to a test. `std::process::exit` and
+  `panic = "abort"` skip the drop, so hand the collector on before such a path. `aster_forge_config`'s pre-logging helpers take `&mut StartupNotes` instead of returning
+  operator text:
+  - `generated_secrets::ensure_generated_secrets(path, secrets, template, env_sets_key, notes)`.
+    `GeneratedSecretsReport` keeps `content()`, `created()` and `written()`; `info()`,
+    `warnings()`, `is_empty()`, `file_access()`, `unsynced_directory()` and `Display` are gone,
+    and with them the public `FileAccess` and `OpenReason`.
+  - `config_migrations::migrate_config(path, plan, env_sets_key, clock, notes)` returns `()`;
+    `ConfigMigrationReport` is removed.
+  - `config_migrations::migrate_config_read_only(path, plan, env_sets_key, notes)` returns the
+    migrated content as `Option<String>`; `MigratedContent` is removed.
+  - **Migration (products):** create one `StartupNotes` before the configuration is loaded, pass
+    it to `migrate_config`, `ensure_generated_secrets` (and `migrate_config_read_only`), add the
+    product's own startup lines to it (`notes.info(..)`), and hand it to `Logging::init(notes)`.
+    Delete the `eprintln!("{report}")` calls and the stored report text (AsterDrive's
+    `ConfigLoadReport::messages()` lines for migrations, created defaults and generated keys).
+- **`generated_secrets`: `config.toml` is created from a template and kept private (breaking,
+  #481, #479)** — `ensure_generated_secrets` takes the text of the product's default
+  configuration as its third argument, `template: &str`. When there is no file, it is created
+  from the template plus the generated secrets, through the existing write path (lock, private
+  temporary file, atomic rename, directory sync), also when the environment supplies every
+  secret. Missing directories on its path are created, and concurrent first starts all use one
+  file. The new file is published with a hard link, so a file that something outside Forge
+  creates meanwhile is kept, and only the missing secrets are added to it. Where the filesystem
+  has no hard links (FAT, many SMB and FUSE mounts), a first start is refused with the new
+  `ConfigFileError::HardLinksUnsupported`, which tells the operator to create the file from the
+  product's default configuration or keep it on a filesystem with hard links (creating it there
+  is #497). A writer now also removes, best effort, the temporary files an interrupted writer left
+  (`<file>.tmp-<pid>-<uuid>`). An existing file, even an empty one, takes
+  nothing from the template. `GeneratedSecretsReport::created()` says that this call created the
+  file. The template must be valid TOML and leave the generated secrets out (or empty). It is
+  checked on every call, also when the file exists, so a broken template fails every start.
+  - An existing file that holds one of the secrets and that its group or other users can access
+    loses those permissions on Unix (`0644` becomes `0600`, `0440` becomes `0400`), through the
+    open file, never widening a mode the operator set meanwhile. Only a file the process's
+    effective user owns is changed, also behind a symlink. ACLs are not inspected. When it
+    cannot be changed (a read-only mount, another owner), a WARN startup note gives the file, its
+    mode and what to do, and the start goes on. On Windows nothing is checked; restrict the
+    directory.
+  - The error is `GeneratedSecretsError`: `File(ConfigFileError)` and
+    `Template(TemplateError)` (`InvalidToml`, `SetsSecret`, `NotATable`).
+  - **Migration (AsterDrive, AsterYggdrasil):** pass the default file's text to
+    `ensure_generated_secrets` and delete `create_default_config`, AsterDrive's
+    `write_private_config`, the check for an existing file and the directory creation before it.
+    Take "default configuration created" from `report.created()`. Deployments where another local user or a
+    group reads `config.toml` lose that access when the service user owns the file.
 - **`aster_forge_config`: one error for the `config.toml` write path (breaking, #415)** —
-  `generated_secrets::GeneratedSecretsError` is replaced by `config_file::ConfigFileError`, with
-  the same variants (`Io`, `InvalidToml`, `NotATable`, `NotARegularFile`, `ReadOnly`,
-  `DirectorySync`), which `ensure_generated_secrets` returns and `config_migrations` wraps. The
+  the write path's failures are `config_file::ConfigFileError` (`Io`, `InvalidToml`,
+  `NotATable`, `NotARegularFile`, `ReadOnly`, `DirectorySync`), which
+  `generated_secrets::GeneratedSecretsError::File` and `config_migrations` wrap; the
   `ReadOnly` and `DirectorySync` messages no longer mention generated secrets. The write path
-  itself moved from `generated_secrets` to `config_file`, unchanged.
+  itself moved from `generated_secrets` to `config_file`.
 - **Old-name aliases removed; pre-1.0 compatibility paths marked `TODO(1.0)` (breaking,
   #399)** — under "only the best API", two items that existed only to keep an old name are
   removed, with no replacement alias: `aster_forge_utils::http_validators::format_http_date`

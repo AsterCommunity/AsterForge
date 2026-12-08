@@ -9,7 +9,7 @@ use crate::filter::{Filter, RustLogError};
 use crate::output::BoxedLayer;
 #[cfg(feature = "log")]
 use crate::output::log::{LogForward, LogTarget, Sink};
-use crate::{LevelFilter, LoggingConfig, LoggingConfigError, OutputConfig};
+use crate::{LevelFilter, LoggingConfig, LoggingConfigError, OutputConfig, StartupNotes};
 
 /// Installs logging from a [`LoggingConfig`]: one level filter, one layer per output, and the
 /// bridge that brings `log`-only crates onto the same events, except with a `log` output given
@@ -17,7 +17,9 @@ use crate::{LevelFilter, LoggingConfig, LoggingConfigError, OutputConfig};
 ///
 /// ```no_run
 /// let config = aster_forge_logging::LoggingConfig::default();
-/// let _logging = aster_forge_logging::Logging::from_config(&config).init()?;
+/// // The notes of the startup work that ran before logging (generated secrets, migrations).
+/// let notes = aster_forge_logging::StartupNotes::new();
+/// let _logging = aster_forge_logging::Logging::from_config(&config).init(notes)?;
 /// // Keep `_logging` alive until shutdown: dropping it flushes and stops the writers.
 /// # Ok::<(), aster_forge_logging::LoggingInitError>(())
 /// ```
@@ -131,19 +133,21 @@ impl<'config> Logging<'config> {
     }
 
     /// Validates the section, resolves the filter, opens every output and installs them as the
-    /// process's global subscriber.
+    /// process's global subscriber, then emits `notes`, the startup notes from before logging,
+    /// each at its level; a note the filter drops is printed to stderr instead ([`StartupNotes`]).
     ///
     /// # Errors
     /// Returns a [`LoggingInitError`] and installs no subscriber when the section is invalid,
     /// `RUST_LOG` is invalid, an output cannot be opened, or a global subscriber or `log` logger
-    /// is already installed.
-    pub fn init(self) -> Result<LoggingGuard, LoggingInitError> {
-        self.init_with_rust_log(std::env::var_os("RUST_LOG"))
+    /// is already installed. `notes` are then printed to stderr ([`StartupNotes`]).
+    pub fn init(self, notes: StartupNotes) -> Result<LoggingGuard, LoggingInitError> {
+        self.init_with_rust_log(std::env::var_os("RUST_LOG"), notes)
     }
 
     fn init_with_rust_log(
         self,
         rust_log: Option<std::ffi::OsString>,
+        notes: StartupNotes,
     ) -> Result<LoggingGuard, LoggingInitError> {
         self.config.validate()?;
         let (filter, rust_log) = Filter::resolve(self.config, rust_log)?;
@@ -178,6 +182,7 @@ impl<'config> Logging<'config> {
                 "RUST_LOG replaces logging.level and logging.targets"
             );
         }
+        notes.emit();
         Ok(guard)
     }
 }

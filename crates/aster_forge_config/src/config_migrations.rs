@@ -7,8 +7,8 @@
 //!
 //! - [`ConfigMigration::Rename`] moves a key's value (and its comments) to a new key. Both set is
 //!   a conflict: startup is refused and the operator keeps one.
-//! - [`ConfigMigration::Remove`] deletes a key that no longer means anything; the report gives the
-//!   reason.
+//! - [`ConfigMigration::Remove`] deletes a key that no longer means anything; the operator's note
+//!   gives the reason.
 //! - [`ConfigMigration::Transform`] hands one table to a product function
 //!   ([`SectionTransform`]) that replaces old keys with their new shape, or refuses a value it
 //!   cannot carry over.
@@ -21,11 +21,11 @@
 //! durable replace, links and read-only files refused).
 //!
 //! [`migrate_config`] runs before the configuration is loaded, so before logging is set up from
-//! it, and it logs nothing: what it did comes back as a [`ConfigMigrationReport`], each applied
-//! migration by key path (never a value) and the backup's path. The product prints the report to
-//! the operator (its `Display`, on stderr) before it starts logging. A load that must not change
-//! the file (a read-only CLI check) uses [`migrate_config_read_only`], which reads the file and
-//! migrates its content in memory.
+//! it, and it logs nothing: what it did goes into the caller's
+//! [`StartupNotes`], each applied migration by key path (never
+//! a value) and the backup's path, which `aster_forge_logging::Logging::init` takes and emits. A
+//! load that must not change the file (a read-only CLI check) uses [`migrate_config_read_only`],
+//! which reads the file and migrates its content in memory.
 //!
 //! Environment variables are never rewritten: a variable that sets an old key refuses startup with
 //! [`ConfigMigrationError::Environment`], which names what replaces it. Whether the environment
@@ -39,6 +39,7 @@
 
 use std::path::{Path, PathBuf};
 
+use aster_forge_logging::StartupNotes;
 use toml_edit::{DocumentMut, Entry, Key, TableLike};
 
 use crate::config_file::{self, ConfigFileError, Pauses, Rewrite};
@@ -253,120 +254,12 @@ impl std::fmt::Display for EnvironmentFix {
     }
 }
 
-/// What [`migrate_config`] did: the only record of it, since it runs before logging exists.
-///
-/// Its `Display` is the operator's message: one line per applied migration, one for the backup,
-/// and one when the directory could not be synced before using a file another start wrote (see
-/// [`unsynced_directory`](Self::unsynced_directory)). Print it to stderr at startup unless
-/// [`is_empty`](Self::is_empty):
-///
-/// ```no_run
-/// # fn run(report: aster_forge_config::config_migrations::ConfigMigrationReport) {
-/// if !report.is_empty() {
-///     eprintln!("{report}");
-/// }
-/// # }
-/// ```
-///
-/// For a file `config.toml` that had `auth.mfa_secret_key`, it reads:
-///
-/// ```text
-/// migrated config.toml: renamed auth.mfa_secret_key to auth.master_key
-/// saved the previous config.toml as config.toml.bak-20261208T010203Z
-/// ```
-#[derive(Debug, Clone)]
-pub struct ConfigMigrationReport {
-    file: PathBuf,
+/// What a run of the migrations did, which [`migrate_config`] turns into notes.
+#[derive(Debug)]
+struct Migrated {
     applied: Vec<String>,
     backup: Option<PathBuf>,
     unsynced_directory: Option<std::io::ErrorKind>,
-}
-
-impl ConfigMigrationReport {
-    /// Whether there is nothing to tell the operator: no migration applied, and the directory
-    /// sync before use (if any) succeeded. `Display` is empty then.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.applied.is_empty() && self.backup.is_none() && self.unsynced_directory.is_none()
-    }
-
-    /// The applied migrations, described by key path, such as
-    /// `renamed auth.mfa_secret_key to auth.master_key`; empty when the file needed none.
-    #[must_use]
-    pub fn applied(&self) -> &[String] {
-        &self.applied
-    }
-
-    /// The backup of the previous content, when the file was rewritten.
-    #[must_use]
-    pub fn backup(&self) -> Option<&Path> {
-        self.backup.as_deref()
-    }
-
-    /// Why syncing the configuration's directory failed when this start used a file another
-    /// start had written, if it did (a read-only mount, for example). The file is used as it
-    /// is; a writer that crashed between its rename and its sync may have left the change
-    /// undurable.
-    #[must_use]
-    pub fn unsynced_directory(&self) -> Option<std::io::ErrorKind> {
-        self.unsynced_directory
-    }
-}
-
-impl std::fmt::Display for ConfigMigrationReport {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let file = self.file.display();
-        let lines = self
-            .applied
-            .iter()
-            .map(|change| format!("migrated {file}: {change}"))
-            .chain(
-                self.backup
-                    .iter()
-                    .map(|backup| format!("saved the previous {file} as {}", backup.display())),
-            )
-            .chain(
-                self.unsynced_directory
-                    .map(|kind| config_file::unsynced_directory_notice(&self.file, kind)),
-            );
-        for (index, line) in lines.enumerate() {
-            if index > 0 {
-                formatter.write_str("\n")?;
-            }
-            formatter.write_str(&line)?;
-        }
-        Ok(())
-    }
-}
-
-/// What [`migrate_config_read_only`] produced: the migrated content, never written.
-#[derive(Clone)]
-pub struct MigratedContent {
-    content: String,
-    applied: Vec<String>,
-}
-
-impl MigratedContent {
-    /// The content with the matching migrations applied (the input when none matched).
-    #[must_use]
-    pub fn content(&self) -> &str {
-        &self.content
-    }
-
-    /// The applied migrations, as [`ConfigMigrationReport::applied`] describes them.
-    #[must_use]
-    pub fn applied(&self) -> &[String] {
-        &self.applied
-    }
-}
-
-impl std::fmt::Debug for MigratedContent {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("MigratedContent")
-            .field("applied", &self.applied)
-            .finish_non_exhaustive()
-    }
 }
 
 /// Why [`migrate_config`] or [`migrate_config_read_only`] refused. Never contains values or file
@@ -460,7 +353,9 @@ pub enum DeclarationProblem {
 /// environment. `clock` names the backup. A missing
 /// file needs no migration. Blocks while another process holds the configuration's lock.
 ///
-/// It logs nothing (logging is not set up yet): print the returned report to the operator.
+/// It logs nothing (logging is not set up yet). It adds to `notes`, for the operator: at INFO, each
+/// applied migration (by key path, never a value) and the backup; at WARN, a failed directory sync
+/// before using a file another start wrote. Pass `notes` on to `aster_forge_logging::Logging::init`.
 ///
 /// # Errors
 ///
@@ -474,13 +369,33 @@ pub fn migrate_config(
     plan: &ConfigMigrations<'_>,
     env_sets_key: impl Fn(&[&str]) -> bool,
     clock: &dyn aster_forge_utils::time::TimeSource,
-) -> Result<ConfigMigrationReport, ConfigMigrationError> {
+    notes: &mut StartupNotes,
+) -> Result<(), ConfigMigrationError> {
+    let migrated = run_migrations(path, plan, env_sets_key, clock)?;
+    let file = path.display();
+    for change in &migrated.applied {
+        notes.info(format!("migrated {file}: {change}"));
+    }
+    if let Some(backup) = &migrated.backup {
+        notes.info(format!("saved the previous {file} as {}", backup.display()));
+    }
+    if let Some(kind) = migrated.unsynced_directory {
+        notes.warn(config_file::unsynced_directory_notice(path, kind));
+    }
+    Ok(())
+}
+
+fn run_migrations(
+    path: &Path,
+    plan: &ConfigMigrations<'_>,
+    env_sets_key: impl Fn(&[&str]) -> bool,
+    clock: &dyn aster_forge_utils::time::TimeSource,
+) -> Result<Migrated, ConfigMigrationError> {
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;
     let rewritten =
         config_file::rewrite(path, &Migrations(plan), Some(clock), &mut Pauses::default())?;
-    Ok(ConfigMigrationReport {
-        file: path.to_path_buf(),
+    Ok(Migrated {
         applied: rewritten.applied.unwrap_or_default(),
         backup: rewritten.backup,
         unsynced_directory: rewritten.unsynced_directory,
@@ -492,7 +407,8 @@ pub fn migrate_config(
 /// file, such as a read-only CLI check, so it reads an old file as the next start will migrate
 /// it. `None` when there is no file at `path`; the product decides whether that is an error. The
 /// same refusals as [`migrate_config`] apply, and the file is read the same way, so a read-only
-/// mount or a linked file is fine.
+/// mount or a linked file is fine. Each migration the next start will apply is added to `notes`
+/// at INFO.
 ///
 /// ```no_run
 /// use aster_forge_config::config_migrations::{ConfigMigrations, migrate_config_read_only};
@@ -500,9 +416,9 @@ pub fn migrate_config(
 ///
 /// # fn load(path: &std::path::Path, plan: &ConfigMigrations<'_>) -> Result<(), Box<dyn std::error::Error>> {
 /// let keys = EnvironmentKeys::from_process(plan.env_prefix);
+/// let mut notes = aster_forge_logging::StartupNotes::new();
 /// // `None`: no file; load from the environment only, or refuse with the product's error.
-/// let content = migrate_config_read_only(path, plan, |key| keys.sets(key))?
-///     .map(|migrated| migrated.content().to_owned());
+/// let content = migrate_config_read_only(path, plan, |key| keys.sets(key), &mut notes)?;
 /// // Load `content` (config-rs: `File::from_str(&content, FileFormat::Toml)`).
 /// # Ok(())
 /// # }
@@ -518,38 +434,32 @@ pub fn migrate_config_read_only(
     path: &Path,
     plan: &ConfigMigrations<'_>,
     env_sets_key: impl Fn(&[&str]) -> bool,
-) -> Result<Option<MigratedContent>, ConfigMigrationError> {
+    notes: &mut StartupNotes,
+) -> Result<Option<String>, ConfigMigrationError> {
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;
-    let Some(content) = config_file::read_config(path)? else {
+    let Some(config_file::ConfigFile { content, .. }) = config_file::read_config(path)? else {
         return Ok(None);
     };
     let mut document = config_file::parse(path, &content)?;
-    let applied = Migrations(plan).apply(&mut document, path)?;
-    let content = if applied.is_empty() {
-        content
-    } else {
-        document.to_string()
-    };
-    Ok(Some(MigratedContent { content, applied }))
+    let applied = Migrations(plan).run(&mut document, path)?;
+    if applied.is_empty() {
+        return Ok(Some(content));
+    }
+    let file = path.display();
+    for change in &applied {
+        notes.info(format!(
+            "{file} has a key the next start migrates: {change}"
+        ));
+    }
+    Ok(Some(document.to_string()))
 }
 
 /// The declared migrations as one [`Rewrite`].
 struct Migrations<'p, 'a>(&'p ConfigMigrations<'a>);
 
-impl Rewrite for Migrations<'_, '_> {
-    type Error = ConfigMigrationError;
-    type Applied = Vec<String>;
-
-    /// Runs the migrations on a copy: they apply only where they match, so a copy that comes out
-    /// unchanged needs no write. A conflict or a refusal is reported here already, on the
-    /// lock-free read.
-    fn needed(&self, document: &DocumentMut, file: &Path) -> Result<bool, ConfigMigrationError> {
-        let mut copy = document.clone();
-        Ok(!self.apply(&mut copy, file)?.is_empty())
-    }
-
-    fn apply(
+impl Migrations<'_, '_> {
+    fn run(
         &self,
         document: &mut DocumentMut,
         file: &Path,
@@ -566,6 +476,35 @@ impl Rewrite for Migrations<'_, '_> {
             applied.extend(change);
         }
         Ok(applied)
+    }
+}
+
+impl Rewrite for Migrations<'_, '_> {
+    type Error = ConfigMigrationError;
+    type Applied = Vec<String>;
+
+    /// Runs the migrations on a copy: they apply only where they match, so a copy that comes out
+    /// unchanged needs no write. A conflict or a refusal is reported here already, on the
+    /// lock-free read. A missing file needs no migration.
+    fn needed(
+        &self,
+        document: Option<&DocumentMut>,
+        file: &Path,
+    ) -> Result<bool, ConfigMigrationError> {
+        let Some(document) = document else {
+            return Ok(false);
+        };
+        Ok(!self.run(&mut document.clone(), file)?.is_empty())
+    }
+
+    fn apply(
+        &self,
+        document: Option<DocumentMut>,
+        file: &Path,
+    ) -> Result<(DocumentMut, Vec<String>), ConfigMigrationError> {
+        let mut document = document.unwrap_or_default();
+        let applied = self.run(&mut document, file)?;
+        Ok((document, applied))
     }
 }
 

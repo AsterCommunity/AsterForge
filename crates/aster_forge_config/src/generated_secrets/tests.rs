@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use aster_forge_logging::{Level, StartupNotes};
 use aster_forge_test::temp::TestTempDir;
 
 use super::*;
@@ -15,6 +16,8 @@ fn fixed(value: &'static str) -> impl Fn() -> String {
 fn no_env(_: &[&str]) -> bool {
     false
 }
+
+const NO_NOTES: [(Level, String); 0] = [];
 
 fn mfa(generate: &dyn Fn() -> String) -> GeneratedSecret<'_> {
     GeneratedSecret {
@@ -140,7 +143,10 @@ fn join_reporting_the_first_failure<T>(threads: Vec<std::thread::JoinHandle<T>>)
     values
 }
 
+mod creation;
 mod failures;
+#[cfg(unix)]
+mod file_access;
 mod locking;
 mod reads;
 mod writes;

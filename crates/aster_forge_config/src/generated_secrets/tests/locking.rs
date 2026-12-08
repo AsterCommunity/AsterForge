@@ -23,7 +23,9 @@ fn a_start_failing_before_the_meeting_does_not_hang_the_others() {
                 ensure_with_pauses(
                     &path,
                     &[mfa(&generate)],
+                    "",
                     no_env,
+                    &mut StartupNotes::new(),
                     &mut Pauses {
                         before_lock: Some(Box::new(|| arrival.arrive())),
                         ..Pauses::default()
@@ -65,7 +67,9 @@ fn reader_waits_for_the_writer(path: &Path, reader_path: &Path) {
                 ensure_with_pauses(
                     path,
                     &[mfa(&generate)],
+                    "",
                     no_env,
+                    &mut StartupNotes::new(),
                     &mut Pauses {
                         after_rename: Some(Box::new(move || {
                             renamed.send(()).unwrap();
@@ -99,7 +103,9 @@ fn reader_waits_for_the_writer(path: &Path, reader_path: &Path) {
                 let report = ensure_with_pauses(
                     reader_path,
                     &[mfa(&generate)],
+                    "",
                     no_env,
+                    &mut StartupNotes::new(),
                     &mut Pauses {
                         // Runs only when the reader's non-blocking attempt at
                         // the shared lock found it held by the writer.
@@ -184,7 +190,14 @@ fn a_complete_file_without_a_lock_file_is_read_without_locking() {
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\nmfa_secret_key = \"present\"\n").unwrap();
     let generate = fixed("generated");
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], no_env).unwrap();
+    let report = ensure_generated_secrets(
+        &path,
+        &[mfa(&generate)],
+        "",
+        no_env,
+        &mut StartupNotes::new(),
+    )
+    .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert!(!dir.join("config.toml.lock").exists());
 }
@@ -202,7 +215,9 @@ fn a_file_completed_and_made_read_only_while_waiting_for_the_lock_is_used() {
     let report = ensure_with_pauses(
         &path,
         &[mfa(&generate)],
+        "",
         no_env,
+        &mut StartupNotes::new(),
         &mut Pauses {
             before_lock: Some(Box::new(|| {
                 std::fs::write(&path, "[auth]\nmfa_secret_key = \"from-operator\"\n").unwrap();

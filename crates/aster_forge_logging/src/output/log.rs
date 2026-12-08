@@ -29,7 +29,7 @@ use crate::visit::{Fields, SpanFields};
 ///
 /// let config = LoggingConfig { outputs: vec![OutputConfig::Log {}], ..LoggingConfig::default() };
 /// let logging = Logging::from_config(&config).log_target(LogTarget::Logger(Box::new(Stderr)));
-/// // `logging.init()?` installs it, once per process.
+/// // `logging.init(notes)?` installs it, once per process.
 /// # drop(logging);
 /// ```
 pub enum LogTarget {
