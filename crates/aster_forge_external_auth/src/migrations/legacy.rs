@@ -17,10 +17,15 @@
 //!   short-lived flow tables without copying: sign-ins in progress at the upgrade start over
 //!   (their secrets, binding and shape differ from the Forge tables).
 //!
-//! The legacy tables had foreign keys to the product's `users` and `external_auth_providers`; the
-//! Forge tables have none. After adoption the product deletes identities itself when it deletes
-//! an account or a provider (`ExternalIdentityStore::delete_account_in`,
-//! `ExternalIdentityStore::delete_for_provider_in`). The adoption release needs a hard cutover:
+//! The legacy tables had foreign keys to the product's `users` and `external_auth_providers`. The
+//! Forge identity table references the account table instead (`ON DELETE RESTRICT`), so the
+//! product's account import runs **before** [`identities()`]: on `PostgreSQL` and `MySQL` an
+//! identity whose account is not there yet is refused at its insert, and the migration fails; on
+//! `SQLite` the keys are checked at the end of the product's migrations, which fail there
+//! instead. Account rows are never deleted, so the key never blocks a deletion: the product
+//! removes an account's identities in the deleting transaction, and a provider's when it deletes
+//! the provider (`ExternalIdentityStore::delete_account_in`,
+//! `ExternalIdentityStore::delete_for_provider_in`); the provider has no key. The adoption release needs a hard cutover:
 //! old instances must be stopped before the new one migrates. See
 //! `aster_forge_db_migration::legacy` for the import's guarantees.
 //!

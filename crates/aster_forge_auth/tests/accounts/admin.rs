@@ -1,12 +1,22 @@
 //! `lock_for_admin` and `lock_deleted`: who acts on whom, and the lock a purge takes.
 
 use aster_forge_auth::accounts::{Actor, AdminLock, DeletedLock};
+#[cfg(feature = "database-container-tests")]
+pub(super) use waits::{
+    a_deletion_that_commits_while_the_purge_waits_is_held,
+    an_administrator_whose_sessions_end_while_waiting_signs_in_again,
+    the_administrator_reads_the_clock_after_both_locks,
+};
+
+#[cfg(feature = "database-container-tests")]
+#[path = "admin/waits.rs"]
+mod waits;
 
 use super::*;
 
 /// What [`AccountStore::lock_for_admin`] found, outside the transaction.
 #[derive(Debug, PartialEq, Eq)]
-enum Admin {
+pub(super) enum Admin {
     Held {
         target: Account,
         actor: Option<AccountId>,
@@ -16,22 +26,36 @@ enum Admin {
     NotFound,
 }
 
-async fn administer(
+/// [`AccountStore::lock_for_admin`] with any sign-in, in its own transaction.
+pub(super) async fn administer(
     db: &DatabaseConnection,
     store: &AccountStore,
     by: &Actor<'_>,
     target: AccountId,
 ) -> Admin {
+    administer_with(db, store, by, target, Recency::Any).await
+}
+
+/// [`AccountStore::lock_for_admin`] asking for `recency`, in its own transaction.
+pub(super) async fn administer_with(
+    db: &DatabaseConnection,
+    store: &AccountStore,
+    by: &Actor<'_>,
+    target: AccountId,
+    recency: Recency,
+) -> Admin {
     with_transaction(&AuthConnection::new(db), async |auth| {
-        Ok::<_, AccountStoreError>(match store.lock_for_admin(auth, by, target).await? {
-            AdminLock::Held(held) => Admin::Held {
-                target: held.target().clone(),
-                actor: held.actor(),
-                witness: held.auth().account(),
+        Ok::<_, AccountStoreError>(
+            match store.lock_for_admin(auth, by, target, recency).await? {
+                AdminLock::Held(held) => Admin::Held {
+                    target: held.target().clone(),
+                    actor: held.actor(),
+                    witness: held.auth().account(),
+                },
+                AdminLock::SignInAgain => Admin::SignInAgain,
+                AdminLock::NotFound => Admin::NotFound,
             },
-            AdminLock::SignInAgain => Admin::SignInAgain,
-            AdminLock::NotFound => Admin::NotFound,
-        })
+        )
     })
     .await
     .expect("lock for admin")
@@ -248,5 +272,108 @@ pub(super) async fn administrators_lock_in_ascending_id_order(backend: Backend) 
     holder.close().await.expect("close");
     waiter.close().await.expect("close");
     prober.close().await.expect("close");
+    close(database, db).await;
+}
+
+/// An administrator's lock moves through the stages and ends the target's sessions, as every
+/// administrative write goes: the target's sessions and first factors then count no more, the
+/// administrator's own still do, and a rollback changes nothing.
+pub(super) async fn an_administrator_ends_another_accounts_sessions(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let bob = create_with(
+        &db,
+        &store,
+        "bobby",
+        "bob@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .account();
+    let (admin, bobs) = (session_of(&alice, T0), session_of(&bob, T0));
+    let by_alice = Actor::Session(&admin);
+    let end = async |commit: bool| {
+        with_transaction(&AuthConnection::new(&db), async |auth| {
+            let AdminLock::Held(held) = store
+                .lock_for_admin(auth, &by_alice, bob.id(), Recency::Any)
+                .await?
+            else {
+                panic!("held");
+            };
+            let mut token = held.advance::<aster_forge_auth::stage::Token>();
+            let version = store.bump_session_version(&mut token).await?;
+            assert_eq!(
+                token.target().session_version(),
+                version,
+                "the held row follows"
+            );
+            assert_eq!(token.auth().account(), bob.id());
+            if commit {
+                Ok(version)
+            } else {
+                Err(AccountStoreError::SessionVersionExhausted { account: bob.id() })
+            }
+        })
+        .await
+    };
+    assert!(end(false).await.is_err());
+    assert!(
+        in_session(&db, &store, &bobs, Recency::Any).await.is_some(),
+        "rolled back"
+    );
+    assert_eq!(end(true).await.expect("ended").value(), 2);
+    assert_eq!(
+        in_session(&db, &store, &bobs, Recency::Any).await,
+        None,
+        "the target signs in again"
+    );
+    assert_eq!(
+        signed_in(&db, &store, &FirstFactor::passkey(&bob)).await,
+        None
+    );
+    assert!(
+        in_session(&db, &store, &admin, Recency::Any)
+            .await
+            .is_some(),
+        "the administrator's own session stays"
+    );
+    close(database, db).await;
+}
+
+/// `lock_for_admin` asks for the actor's sign-in to be `recency`, on the clock read after both
+/// locks: an hour-old session is held for `Any` and asked to sign in again for `Recent`; the
+/// command line has no sign-in and is held either way.
+pub(super) async fn an_administrator_may_need_a_recent_sign_in(backend: Backend) {
+    let (database, db, store, clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let bob = create_with(
+        &db,
+        &store,
+        "bobby",
+        "bob@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .account();
+    let admin = session_of(&alice, T0);
+    let by_alice = Actor::Session(&admin);
+    clock.set(at(T0 + 600));
+    assert!(matches!(
+        administer_with(&db, &store, &by_alice, bob.id(), Recency::Recent).await,
+        Admin::Held { .. }
+    ));
+    clock.set(at(T0 + 3_600));
+    assert!(matches!(
+        administer_with(&db, &store, &by_alice, bob.id(), Recency::Any).await,
+        Admin::Held { .. }
+    ));
+    assert_eq!(
+        administer_with(&db, &store, &by_alice, bob.id(), Recency::Recent).await,
+        Admin::SignInAgain
+    );
+    assert!(matches!(
+        administer_with(&db, &store, &Actor::Offline, bob.id(), Recency::Recent).await,
+        Admin::Held { actor: None, .. }
+    ));
     close(database, db).await;
 }

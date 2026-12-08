@@ -47,8 +47,8 @@ mod store;
 
 pub use error::AccountStoreError;
 pub use held::{
-    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held, SessionLock,
-    SignInLock,
+    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
+    HoldsAccount, SessionLock, SignInLock,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;

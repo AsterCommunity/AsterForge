@@ -74,7 +74,7 @@ cutover: stop old instances before the new one migrates. (#139)
     was taken, and is one per transaction: a refusal consumes the witness). Each takes an `AuthTxn<'_, Open, NoAccount>`, makes
     its lock the first statement, and returns `Held`: the lock-order witness together with the
     row it locked and the clock read after the lock.
-  - Writes: `bump_session_version(&mut Held)` at any later stage ("sign out everywhere"; an
+  - Writes: `bump_session_version(&mut held)` (a `Held` or an `AdminHeld`) at any later stage ("sign out everywhere"; an
     exhausted version is `SessionVersionExhausted`), and `rehash(&LoginAccount, &PasswordHash)`,
     one statement that replaces the hash only while it is the one the login read.
   - Reads: `find_in`, `find_public_in` (a token's `sub`), `find_login_in` (the
@@ -92,10 +92,13 @@ cutover: stop old instances before the new one migrates. (#139)
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
     sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
     lists and counts follow in later #230 changes.
-  - Administration: `lock_for_admin(auth, &Actor, target)` locks the acting account and the target
-    in ascending id order (once when they are the same) and judges the actor's session under its
-    lock first: `AdminLock::{Held(AdminHeld), SignInAgain, NotFound}`, `Actor::{Session(&SessionProof),
-    Offline}`. `AdminHeld` gives the target, the actor's id and the witness, which names the target.
+  - Administration: `lock_for_admin(auth, &Actor, target, Recency)` locks the acting account and
+    the target in ascending id order (once when they are the same) and judges the actor's session
+    under its lock first, recency on the clock read after both locks (`Actor::Offline` has no
+    sign-in): `AdminLock::{Held(AdminHeld), SignInAgain, NotFound}`, `Actor::{Session(&SessionProof),
+    Offline}`. `AdminHeld<'t, S>` moves through the stages like `Held` and gives the target, the
+    actor's id and the witness, which names the target. `bump_session_version` takes either
+    (`HoldsAccount`, sealed), so an administrator ends another account's sessions through it.
   - Purge: `lock_deleted(auth, id)` locks a deleted account only (`DeletedLock::{Held(DeletedHeld),
     NotDeleted}`); `DeletedHeld` (only the store makes one) gives the `DeletedAccount`: id, public
     id, the kept username, creation and deletion times.
@@ -1518,6 +1521,8 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
+  their writes for an account take a witness only the account store's locks give.
 - **Only `AccountStore` locks an account into an auth transaction (breaking, #230)** —
   `AuthTxn::account_locked` is no longer public: the witness's `stage::Account` is entered only
   through `accounts::AccountStore`'s locks, so the account it names is always the row Forge locked.

@@ -8,8 +8,8 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::error::{AccountStoreError, Result};
 use super::held::{
-    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held, SessionLock,
-    SignInLock,
+    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
+    HoldsAccount, SessionLock, SignInLock,
 };
 use super::model::{Account, LoginAccount, NewAccount};
 use super::proof::sealed::Proven as _;
@@ -57,7 +57,8 @@ impl AccountStore {
     /// Locks the live account `id`, the first lock of the order. For work that no session
     /// authorises: a product's own token refresh (check the old token again under this lock), a
     /// system task. Call it before any other statement of the transaction, the product's earlier
-    /// locks aside.
+    /// locks aside. On `MySQL` a lock on an id that does not exist takes a gap lock that holds back
+    /// new accounts: end the transaction promptly on [`AccountLock::NotFound`].
     ///
     /// # Errors
     ///
@@ -141,9 +142,14 @@ impl AccountStore {
     /// Locks the target of an administrative change and the account acting on it, in ascending id
     /// order (once when they are the same), as the first statements of the transaction, the
     /// product's earlier locks aside. The actor is judged under its lock: it is
-    /// [`AdminLock::SignInAgain`] when [`Actor::Session`]'s sessions ended or the actor may no
-    /// longer sign in. A target that is not a live account is [`AdminLock::NotFound`]; a disabled
-    /// one is held.
+    /// [`AdminLock::SignInAgain`] when [`Actor::Session`]'s sessions ended, the actor may no
+    /// longer sign in, or its sign-in is not `recency` on the clock read after both locks
+    /// ([`Actor::Offline`] has no sign-in and ignores it). A target that is not a live account is
+    /// [`AdminLock::NotFound`]; a disabled one is held. Which changes ask for a recent sign-in is
+    /// the caller's choice.
+    ///
+    /// On `MySQL` a lock on an id that does not exist takes a gap lock that holds back new
+    /// accounts: end the transaction promptly on [`AdminLock::NotFound`].
     ///
     /// Every administrative write goes through the [`AdminHeld`] this returns; whether the actor
     /// may make the change is the product's decision, made on the rows it holds.
@@ -156,6 +162,7 @@ impl AccountStore {
         auth: AuthTxn<'t, Open, NoAccount>,
         by: &Actor<'_>,
         target: AccountId,
+        recency: Recency,
     ) -> Result<AdminLock<'t>> {
         let txn = auth.transaction();
         let session = match by {
@@ -179,23 +186,36 @@ impl AccountStore {
                 second_row.as_ref()
             }
         };
-        let (actor, actor_read) = match session {
-            None => (None, None),
+        // The clock after both locks: the later of the two readings.
+        let Some(locked_at) = [first_row.as_ref(), second_row.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|(_, read)| *read)
+            .max()
+        else {
+            // Neither account is live: an actor's ended session answers first.
+            return Ok(match session {
+                Some(_) => AdminLock::SignInAgain,
+                None => AdminLock::NotFound,
+            });
+        };
+        let actor = match session {
+            None => None,
             Some(session) => match row_of(session.account) {
-                Some((actor, read))
+                Some((actor, _))
                     if actor.may_sign_in()
-                        && actor.session_version() == session.session_version =>
+                        && actor.session_version() == session.session_version
+                        && (recency == Recency::Any
+                            || is_recent(session.signed_in_at, locked_at)) =>
                 {
-                    (Some(actor.id()), Some(*read))
+                    Some(actor.id())
                 }
                 _ => return Ok(AdminLock::SignInAgain),
             },
         };
-        let Some((account, target_read)) = row_of(target) else {
+        let Some((account, _)) = row_of(target) else {
             return Ok(AdminLock::NotFound);
         };
-        // The later reading: after both locks.
-        let locked_at = actor_read.map_or(*target_read, |read| read.max(*target_read));
         Ok(AdminLock::Held(AdminHeld::new(
             Held::new(auth.account_locked(target), account.clone(), locked_at),
             actor,
@@ -256,30 +276,27 @@ impl AccountStore {
         )
     }
 
-    /// Ends every session of the account ("sign out everywhere"), and every first factor that
-    /// passed but has no session yet. Returns the new version, which [`Held::account`] has too.
+    /// Ends every session of the held account ("sign out everywhere"), and every first factor
+    /// that passed but has no session yet: the account's own [`Held`], or an administrator's
+    /// [`AdminHeld`] (its target). Returns the new version, which the held account has too.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::SessionVersionExhausted`] or [`AccountStoreError::Database`]; nothing
     /// was written.
-    pub async fn bump_session_version<S>(&self, held: &mut Held<'_, S>) -> Result<SessionVersion> {
-        let account = held.account().id();
+    pub async fn bump_session_version<H: HoldsAccount>(
+        &self,
+        held: &mut H,
+    ) -> Result<SessionVersion> {
+        let (account, current) = {
+            let account = held.held_mut();
+            (account.id(), account.session_version())
+        };
         let exhausted = || AccountStoreError::SessionVersionExhausted { account };
-        let next = held
-            .account()
-            .session_version()
-            .next()
-            .map_err(|_| exhausted())?;
+        let next = current.next().map_err(|_| exhausted())?;
         let stored = i64::try_from(next.value()).map_err(|_| exhausted())?;
-        rows::set_session_version(
-            &held.auth().transaction(),
-            account,
-            stored,
-            held.locked_at(),
-        )
-        .await?;
-        held.account_mut().session_version = next;
+        rows::set_session_version(&held.transaction(), account, stored, held.read_at()).await?;
+        held.held_mut().session_version = next;
         Ok(next)
     }
 

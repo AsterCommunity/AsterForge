@@ -92,7 +92,7 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# What a runtime-only consumer builds: `mfa` (with `store`) and no migrations, linted and
+# What a runtime-only consumer builds: `mfa` (with `accounts`) and no migrations, linted and
 # documented (rustdoc with `-D warnings` catches links to items that exist only with
 # `migrations`).
 [[package.metadata.aster-forge.test]]
@@ -113,7 +113,7 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# A runtime-only consumer of the tokens and cooldowns: `verification` (with `store`) and no
+# A runtime-only consumer of the tokens and cooldowns: `verification` (with `accounts`) and no
 # migrations.
 [[package.metadata.aster-forge.test]]
 name = "verification-store"
@@ -202,9 +202,10 @@ migrations = [
 ]
 # Second factors: TOTP and recovery codes in Forge-owned tables (domain
 # `com.astercosm.forge.auth.mfa`, `mfa::migrations()` with `migrations`), and
-# the second-factor attempt budget on the cache's `GcraLimiter`.
+# the second-factor attempt budget on the cache's `GcraLimiter`. The rows belong to accounts,
+# and every write takes an account the account store locked, so it implies `accounts`.
 mfa = [
-    "store",
+    "accounts",
     "dep:aster_forge_cache",
     "dep:aster_forge_crypto",
     "aster_forge_crypto/hmac",
@@ -218,9 +219,10 @@ mfa = [
 ]
 # One-time verification tokens (links and codes) and the cooldowns between sends, in
 # Forge-owned tables (domain `com.astercosm.forge.auth`, `verification::migrations()` with
-# `migrations`).
+# `migrations`). An account subject needs an account the account store locked, so it implies
+# `accounts`.
 verification = [
-    "store",
+    "accounts",
     "dep:aster_forge_crypto",
     "aster_forge_crypto/hmac",
     "aster_forge_crypto/master-key",

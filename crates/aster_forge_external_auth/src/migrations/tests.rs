@@ -326,7 +326,6 @@ fn legacy_identities(backend: DatabaseBackend) -> TableCreateStatement {
         .to_owned()
 }
 
-/// The adoption migration: the identities imported, the flows discarded.
 /// The account import that comes before the identities' (the identities reference accounts).
 struct ImportAccounts;
 
@@ -343,6 +342,7 @@ impl MigrationTrait for ImportAccounts {
     }
 }
 
+/// The adoption migration: the identities imported, the flows discarded.
 struct AdoptExternalAuth;
 
 impl MigrationName for AdoptExternalAuth {
@@ -829,7 +829,55 @@ async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
     database.cleanup().await;
 }
 
+/// The identity table references the account table, `ON DELETE RESTRICT`: an identity of an
+/// account that does not exist is refused, and an account with an identity is never deleted from
+/// under it.
+async fn identities_reference_accounts(backend: Backend) {
+    let (database, db) = backend.open().await;
+    migrate(&db).await;
+    seed_accounts(&db, ACCOUNTS).await.expect("accounts");
+    insert_forge(&db, 1, 1, 1, "kept").await;
+    let mut columns = IDENTITY_COLUMNS.to_vec();
+    columns[1] = identities::ACCOUNT_ID;
+    let orphan = Query::insert()
+        .into_table(Alias::new(identities::TABLE))
+        .columns(columns.iter().map(|column| Alias::new(*column)))
+        .values_panic(
+            [
+                Value::from(2_i64),
+                999_i64.into(),
+                1_i64.into(),
+                ISSUER.into(),
+                "orphan".into(),
+                Option::<String>::None.into(),
+                Option::<String>::None.into(),
+                time("2026-05-01T10:00:00Z").into(),
+                time("2026-05-01T10:00:00Z").into(),
+                Option::<chrono::DateTime<chrono::Utc>>::None.into(),
+            ]
+            .into_iter()
+            .map(Expr::val),
+        )
+        .to_owned();
+    assert!(
+        db.execute(&orphan).await.is_err(),
+        "no identity without its account"
+    );
+    let delete = format!(
+        "DELETE FROM {} WHERE id = 1",
+        aster_forge_auth::ACCOUNTS_TABLE
+    );
+    assert!(
+        db.execute_sql(&delete).await.is_err(),
+        "an account with an identity is never deleted"
+    );
+    assert_eq!(imported(&db).await.len(), 1);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 async fn contract(backend: Backend) {
+    identities_reference_accounts(backend).await;
     schema_equals_entity(backend).await;
     schema_snapshot(backend).await;
     adoption_moves_identities(backend).await;

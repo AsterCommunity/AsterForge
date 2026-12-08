@@ -1,7 +1,7 @@
 //! Every statement on `aster_forge_auth_accounts`. The entity is private to this module, so no
 //! other code can read the table without going through [`live`]: a deleted account is invisible
-//! to every lookup and lock. [`any_ever`], the taken-key check of [`insert`] and [`deleted`] (the
-//! purge's lock, which sees deleted accounts only) are the only reads that see one.
+//! to every lookup and lock. [`any_ever`], the taken-key check of [`insert`] and [`lock_deleted`]
+//! (the purge's lock, which holds deleted accounts only) are the only reads that see one.
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
@@ -116,24 +116,25 @@ pub(super) async fn lock(
     Ok(Some((row.into_row().try_into()?, now)))
 }
 
-/// The deleted accounts: the start of the purge's lock, and of nothing else.
-fn deleted() -> Select<Entity> {
-    Entity::find().filter(Column::DeletedAt.is_not_null())
-}
-
-/// Locks the deleted account `id` and reads the clock after the lock.
+/// Locks the account `id` if it is deleted, and reads the clock after the lock. The row is locked
+/// whatever its state and judged afterwards, so a deletion that commits while the lock waits is
+/// seen on every backend (`PostgreSQL` would skip a row whose old version fails a filter, without
+/// waiting for it).
 pub(super) async fn lock_deleted(
     txn: &impl InTransaction,
     clock: &Clock,
     id: AccountId,
 ) -> Result<Option<(DeletedAccount, DateTime<Utc>)>> {
-    let LockedOne::Found(row) = deleted()
+    let LockedOne::Found(row) = Entity::find()
         .filter(Column::Id.eq(id.get()))
         .one_for_update(txn)
         .await?
     else {
         return Ok(None);
     };
+    if row.deleted_at.is_none() {
+        return Ok(None);
+    }
     let now = clock.now(&row).map_err(AccountStoreError::Clock)?;
     Ok(Some((row.into_row().try_into()?, now)))
 }

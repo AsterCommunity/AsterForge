@@ -132,7 +132,7 @@ qq = ["oauth2"]
 # enable this alone; it selects no database TLS backend.
 store = [
     "dep:aster_forge_auth",
-    "aster_forge_auth/store",
+    "aster_forge_auth/accounts",
     "dep:aster_forge_crypto",
     "dep:aster_forge_db",
     "dep:chrono",
@@ -145,7 +145,8 @@ migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
 database-container-tests = ["migrations"]
 
 [dependencies]
-# Same layer (RFC 0001): `AccountId` and `AuthTxn`, never auth's JWT backend.
+# Same layer (RFC 0001): `AccountId`, `AuthTxn` and the account lock its writes take
+# (`accounts`).
 aster_forge_auth = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, features = ["sha256"], optional = true }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).

@@ -137,19 +137,37 @@ pub enum AdminLock<'t> {
     NotFound,
 }
 
-/// An administrative lock: the target account held (the witness names it), and the acting account,
-/// whose session was judged under its own lock. The accounts were locked in ascending id order,
-/// once if they are the same. Only [`AccountStore`](super::AccountStore) makes one.
+/// An administrative lock at stage `S` of the lock order: the target account held (the witness
+/// names it), and the acting account, whose session was judged under its own lock. The accounts
+/// were locked in ascending id order, once if they are the same. Only
+/// [`AccountStore`](super::AccountStore) makes one; it moves forward like [`Held`], and every
+/// write of an administrator goes through it.
+///
+/// With two accounts held, the product locks their profile rows in ascending id order too, and
+/// never another account's profile row.
 #[derive(Debug)]
 #[must_use = "the accounts stay locked until the transaction ends"]
-pub struct AdminHeld<'t> {
-    target: Held<'t>,
+pub struct AdminHeld<'t, S = stage::Account> {
+    target: Held<'t, S>,
     actor: Option<AccountId>,
 }
 
 impl<'t> AdminHeld<'t> {
     pub(super) const fn new(target: Held<'t>, actor: Option<AccountId>) -> Self {
         Self { target, actor }
+    }
+}
+
+impl<'t, S> AdminHeld<'t, S> {
+    /// Moves forward to stage `Next` ([`AuthTxn::advance`]).
+    pub fn advance<Next>(self) -> AdminHeld<'t, Next>
+    where
+        S: Precedes<Next>,
+    {
+        AdminHeld {
+            target: self.target.advance(),
+            actor: self.actor,
+        }
     }
 
     /// The account being administered, as read under its lock.
@@ -168,7 +186,7 @@ impl<'t> AdminHeld<'t> {
     /// The witness, holding the target, for the stores of this stage and the product's own SQL
     /// (its profile rows, its guards).
     #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
-    pub const fn auth(&self) -> &AuthTxn<'t, stage::Account> {
+    pub const fn auth(&self) -> &AuthTxn<'t, S> {
         self.target.auth()
     }
 
@@ -240,5 +258,59 @@ impl<'t> DeletedHeld<'t> {
     #[must_use]
     pub const fn locked_at(&self) -> DateTime<Utc> {
         self.locked_at
+    }
+}
+
+/// A lock that holds one live account a store may write: [`Held`] or [`AdminHeld`] (the target),
+/// at any stage. Not [`DeletedHeld`]: a deleted account has no sessions to end. Sealed.
+pub trait HoldsAccount: sealed::HoldsAccount {}
+
+impl<S> HoldsAccount for Held<'_, S> {}
+impl<S> HoldsAccount for AdminHeld<'_, S> {}
+
+pub(super) mod sealed {
+    use chrono::{DateTime, Utc};
+
+    use aster_forge_db::transaction::TransactionRef;
+
+    use super::{AdminHeld, Held};
+    use crate::accounts::model::Account;
+
+    /// What a store's write needs of the lock.
+    pub trait HoldsAccount {
+        /// The held account, as the store keeps it current.
+        fn held_mut(&mut self) -> &mut Account;
+        /// The transaction the account is locked in.
+        fn transaction(&self) -> TransactionRef<'_>;
+        /// The store's clock, read after the lock.
+        fn read_at(&self) -> DateTime<Utc>;
+    }
+
+    impl<S> HoldsAccount for Held<'_, S> {
+        fn held_mut(&mut self) -> &mut Account {
+            self.account_mut()
+        }
+
+        fn transaction(&self) -> TransactionRef<'_> {
+            self.auth().transaction()
+        }
+
+        fn read_at(&self) -> DateTime<Utc> {
+            self.locked_at()
+        }
+    }
+
+    impl<S> HoldsAccount for AdminHeld<'_, S> {
+        fn held_mut(&mut self) -> &mut Account {
+            self.target.account_mut()
+        }
+
+        fn transaction(&self) -> TransactionRef<'_> {
+            self.target.auth().transaction()
+        }
+
+        fn read_at(&self) -> DateTime<Utc> {
+            self.target.locked_at()
+        }
     }
 }
