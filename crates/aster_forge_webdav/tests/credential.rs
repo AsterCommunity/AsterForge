@@ -364,13 +364,11 @@ fn rfc4918_6_2_only_the_principals_own_shared_lock_counts() {
     let locks = Locks::new(vec![
         shared("urn:uuid:shared-alice", Some(ALICE)),
         shared("urn:uuid:shared-bob", Some(BOB)),
-        shared("urn:uuid:shared-other", None),
     ]);
     for (token, who, expected) in [
         ("urn:uuid:shared-alice", ALICE, true),
         ("urn:uuid:shared-bob", BOB, true),
         ("urn:uuid:shared-bob", ALICE, false),
-        ("urn:uuid:shared-other", ALICE, false),
     ] {
         let if_header = format!("(<{token}>)");
         assert_eq!(
@@ -378,6 +376,33 @@ fn rfc4918_6_2_only_the_principals_own_shared_lock_counts() {
             expected,
             "{who} with {token}"
         );
+    }
+}
+
+/// RFC 4918 §6.2 is about locks created with LOCK: the principal's own shared lock does not get it
+/// past a lock that no `WebDAV` principal created, whatever the scope of that lock.
+#[test]
+fn a_shared_lock_does_not_clear_a_lock_without_a_creator() {
+    for other in [
+        shared("urn:uuid:other", None),
+        lock("/locked/", "urn:uuid:other", None),
+    ] {
+        // In either order: the result does not depend on which lock the backend lists first.
+        for locks in [
+            vec![shared(TOKEN, Some(ALICE)), other.clone()],
+            vec![other.clone(), shared(TOKEN, Some(ALICE))],
+        ] {
+            let locks = Locks::new(locks);
+            for if_header in [
+                format!("(<{TOKEN}>)"),
+                format!("(<{TOKEN}> <urn:uuid:other>)"),
+            ] {
+                assert!(
+                    !passes(&locks, DavMethod::Put, Some(&if_header), principal(ALICE)),
+                    "{if_header}"
+                );
+            }
+        }
     }
 }
 

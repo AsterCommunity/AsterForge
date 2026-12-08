@@ -379,7 +379,7 @@ aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, false, &crede
   `lock_forbidden_response` 回 403。能认证客户端的服务器应改回 401，并带上自己的 `WWW-Authenticate`。
 - `creator` 为 `None` 表示这把锁不是由 WebDAV principal 创建的，或者没有记录创建者。它照常出现在 `lockdiscovery`
   中，但任何 WebDAV 请求都不能使用、刷新或解除它，只能等它超时或由产品解除。
-- 同一锁根上有多把共享锁时，持有其中一把并提交它的 token 即可（§6.2）。
+- 同一锁根上有多把共享锁时，持有其中一把并提交它的 token 即可（§6.2）。这只适用于 WebDAV principal 创建的锁；`creator` 为 `None` 的锁无论是否共享都会阻止请求。
 - `unlock` 只允许创建者，或者 `DavLockSystem::may_remove_lock` 认可的特权用户，否则 403（§9.11.1）。该特权默认没有人拥有，
   只对 UNLOCK 有效，也不适用于 `creator` 为 `None` 的锁。
 - `refresh_lock` 只允许创建者。

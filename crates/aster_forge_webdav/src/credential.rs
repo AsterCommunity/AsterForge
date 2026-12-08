@@ -94,13 +94,18 @@ impl DavMutationCredentials {
     /// RFC 4918 §6.2: a principal that holds a shared lock may use the resource although others
     /// hold shared locks on it too. One satisfied shared lock therefore also clears the other
     /// shared locks with the same root. An exclusive lock is cleared only by itself.
+    ///
+    /// §6.2 describes locks that principals create with LOCK. A lock without a creator is not one
+    /// of them, so it blocks every request, shared or not.
     pub(crate) fn first_unsatisfied<'l>(&self, locks: &'l [DavLock]) -> Option<&'l DavLock> {
         let satisfied = |lock: &DavLock| self.satisfies(&lock.token, lock.creator.as_ref());
         locks.iter().find(|lock| {
             !satisfied(lock)
-                && !locks.iter().any(|other| {
-                    lock.shared && other.shared && other.path == lock.path && satisfied(other)
-                })
+                && !(lock.shared
+                    && lock.creator.is_some()
+                    && locks
+                        .iter()
+                        .any(|other| other.shared && other.path == lock.path && satisfied(other)))
         })
     }
 }
