@@ -18,6 +18,8 @@ use http::{HeaderMap, HeaderValue};
 const ALICE: &str = "alice";
 const BOB: &str = "bob";
 const TOKEN: &str = "urn:uuid:alice-lock";
+/// No lock was removed or refreshed.
+const NONE: [String; 0] = [];
 const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 
 /// Every method that changes a resource, and so needs the tokens of the locks it meets.
@@ -51,7 +53,7 @@ impl DavFileSystem for NoFiles {
 /// Holds locks and records which of them were changed.
 #[derive(Default)]
 struct Locks {
-    locks: Vec<DavLock>,
+    held: Vec<DavLock>,
     /// The principal the product lets remove other principals' locks.
     administrator: Option<&'static str>,
     failure: Option<DavBackendErrorKind>,
@@ -61,9 +63,9 @@ struct Locks {
 }
 
 impl Locks {
-    fn new(locks: Vec<DavLock>) -> Self {
+    fn new(held: Vec<DavLock>) -> Self {
         Self {
-            locks,
+            held,
             ..Self::default()
         }
     }
@@ -78,7 +80,7 @@ impl Locks {
             ..lock(path.as_str(), "", None)
         };
         Ok(self
-            .locks
+            .held
             .iter()
             .filter(|lock| lock.covers(path) || (deep && whole_tree.covers(&lock.path)))
             .cloned()
@@ -124,7 +126,7 @@ impl DavLockSystem for Locks {
             .unwrap()
             .push(renewal.token().to_owned());
         let lock = self
-            .locks
+            .held
             .iter()
             .find(|lock| lock.token == renewal.token() && lock.covers(renewal.path()))
             .cloned();
@@ -632,7 +634,7 @@ fn rfc4918_9_11_1_unlock_needs_the_creator_or_the_privilege() {
             assert_eq!(locks.removed(), [TOKEN]);
         } else {
             assert!(matches!(result, Err(DavLockError::Forbidden)), "{who:?}");
-            assert!(locks.removed().is_empty());
+            assert_eq!(locks.removed(), NONE);
         }
     }
 }
@@ -666,7 +668,7 @@ fn rfc4918_6_4_only_the_creator_refreshes_and_the_privilege_is_for_unlock() {
             assert_eq!(locks.refreshed(), [TOKEN]);
         } else {
             assert!(matches!(result, Err(DavLockError::Forbidden)), "{who:?}");
-            assert!(locks.refreshed().is_empty());
+            assert_eq!(locks.refreshed(), NONE);
         }
         assert_eq!(
             passes(&locks, DavMethod::Put, Some(&submitted), who),
@@ -690,7 +692,7 @@ fn rfc4918_9_10_2_refresh_needs_the_submitted_token() {
         )),
         Err(DavLockError::Forbidden)
     ));
-    assert!(locks.refreshed().is_empty());
+    assert_eq!(locks.refreshed(), NONE);
 }
 
 /// RFC 4918 §9.10.6 and §9.11.1: the request must be within the scope of the lock it names.
@@ -714,7 +716,8 @@ fn rfc4918_9_11_1_a_lock_that_does_not_cover_the_request_is_a_mismatch() {
             Err(DavLockError::TokenMismatch)
         ));
     }
-    assert!(locks.removed().is_empty() && locks.refreshed().is_empty());
+    assert_eq!(locks.removed(), NONE);
+    assert_eq!(locks.refreshed(), NONE);
 }
 
 #[path = "credential/decision.rs"]
