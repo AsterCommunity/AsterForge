@@ -50,7 +50,7 @@ where
 {
     let operation = request.operation;
     let destination_existed = request.destination_existed;
-    let depth = request.depth;
+    let members = request.depth;
     let overwrite = request.overwrite;
     let request_target = request
         .destination
@@ -109,7 +109,7 @@ where
         request.destination_kind,
     ) {
         (DavMutationOperation::Move, DavResourceKind::Collection, Some(_), _)
-            if depth == DavMutationDepth::Zero =>
+            if members == DavMutationDepth::Zero =>
         {
             return DavMutationOutcome {
                 operation,
@@ -186,7 +186,7 @@ where
         }
     };
 
-    if let Some(transfer) = tree_transfer(operation, &root, depth, overwrite) {
+    if let Some(transfer) = tree_transfer(operation, &root, members, overwrite) {
         let mut outcome = DavMutationOutcome {
             operation,
             request_target: request_target.clone(),
@@ -355,7 +355,7 @@ where
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
-                if depth == DavMutationDepth::Zero {
+                if members == DavMutationDepth::Zero {
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
