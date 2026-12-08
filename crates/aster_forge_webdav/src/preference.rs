@@ -5,13 +5,23 @@ use http::header::HeaderMap;
 
 use crate::{DavCapabilitySnapshot, DavExtensionPackage, DavMethod, DavPreferenceSet, Depth};
 
+/// The `return` preference (RFC 7240 §4.2), whose two values exclude each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavReturnPreference {
+    /// `return=minimal`.
+    Minimal,
+    /// `return=representation`.
+    Representation,
+}
+
 /// Applicable RFC 8144 preferences for one request.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DavPreferencePlan {
-    /// `return=minimal` was requested and is applicable to this method.
-    pub return_minimal: bool,
-    /// `return=representation` was requested and is applicable to this method.
-    pub return_representation: bool,
+    /// The `return` value that was requested and applies to this method.
+    ///
+    /// `minimal` and `representation` apply to different methods, so a request that asks for both
+    /// gets the one its method supports.
+    pub return_preference: Option<DavReturnPreference>,
     /// `depth-noroot` was requested and is applicable to this method and depth.
     pub depth_no_root: bool,
 }
@@ -25,9 +35,14 @@ impl DavPreferencePlan {
     /// representation is returned.
     #[must_use]
     pub fn preference_applied_header(&self, applied: DavPreferenceSet) -> Option<HeaderValue> {
+        let return_preference = self.return_preference.filter(|preference| {
+            applied.contains(match preference {
+                DavReturnPreference::Minimal => DavPreferenceSet::RETURN_MINIMAL,
+                DavReturnPreference::Representation => DavPreferenceSet::RETURN_REPRESENTATION,
+            })
+        });
         applied_header(
-            self.return_minimal && applied.contains(DavPreferenceSet::RETURN_MINIMAL),
-            self.return_representation && applied.contains(DavPreferenceSet::RETURN_REPRESENTATION),
+            return_preference,
             self.depth_no_root && applied.contains(DavPreferenceSet::DEPTH_NO_ROOT),
         )
     }
@@ -49,20 +64,26 @@ pub fn plan_preferences(
     }
 
     let requested = requested_preferences(headers);
-    let return_minimal =
-        requested.contains(DavPreferenceSet::RETURN_MINIMAL) && minimal_applies(snapshot, method);
-    let return_representation = requested.contains(DavPreferenceSet::RETURN_REPRESENTATION)
+    let return_preference = if requested.contains(DavPreferenceSet::RETURN_MINIMAL)
+        && minimal_applies(snapshot, method)
+    {
+        Some(DavReturnPreference::Minimal)
+    } else if requested.contains(DavPreferenceSet::RETURN_REPRESENTATION)
         && matches!(
             method,
             DavMethod::Put | DavMethod::Copy | DavMethod::Move | DavMethod::Patch | DavMethod::Post
-        );
+        )
+    {
+        Some(DavReturnPreference::Representation)
+    } else {
+        None
+    };
     let depth_no_root = requested.contains(DavPreferenceSet::DEPTH_NO_ROOT)
         && method_supports_depth(method)
         && matches!(depth, Some(Depth::One | Depth::Infinity));
 
     DavPreferencePlan {
-        return_minimal,
-        return_representation,
+        return_preference,
         depth_no_root,
     }
 }
@@ -140,19 +161,16 @@ const fn method_supports_depth(method: DavMethod) -> bool {
 }
 
 fn applied_header(
-    return_minimal: bool,
-    return_representation: bool,
+    return_preference: Option<DavReturnPreference>,
     depth_no_root: bool,
 ) -> Option<HeaderValue> {
-    let value = match (return_minimal, return_representation, depth_no_root) {
-        (false, false, false) => return None,
-        (true, false, false) => "return=minimal",
-        (false, true, false) => "return=representation",
-        (false, false, true) => "depth-noroot",
-        (true, true, false) => "return=minimal, return=representation",
-        (true, false, true) => "return=minimal, depth-noroot",
-        (false, true, true) => "return=representation, depth-noroot",
-        (true, true, true) => "return=minimal, return=representation, depth-noroot",
+    let value = match (return_preference, depth_no_root) {
+        (None, false) => return None,
+        (Some(DavReturnPreference::Minimal), false) => "return=minimal",
+        (Some(DavReturnPreference::Representation), false) => "return=representation",
+        (None, true) => "depth-noroot",
+        (Some(DavReturnPreference::Minimal), true) => "return=minimal, depth-noroot",
+        (Some(DavReturnPreference::Representation), true) => "return=representation, depth-noroot",
     };
     Some(HeaderValue::from_static(value))
 }

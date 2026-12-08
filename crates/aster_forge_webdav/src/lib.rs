@@ -136,7 +136,7 @@ pub use path::{
     DavPath, DavPathError, child_relative_path, decode_relative_path, display_name, encode_href,
     href_for_dav_path, href_for_relative, parent_relative_path,
 };
-pub use preference::{DavPreferencePlan, plan_preferences};
+pub use preference::{DavPreferencePlan, DavReturnPreference, plan_preferences};
 pub use property::{
     DavCurrentPrincipal, DavLivePropertyError, DavLivePropertyEvaluationError,
     DavLivePropertyMetadata, DavLivePropertyProvider, DavLivePropertyRequirements,

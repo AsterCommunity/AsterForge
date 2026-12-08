@@ -1567,6 +1567,9 @@ cutover: stop old instances before the new one migrates. (#139)
       destination's lock check.
     - `DavPropertyPatchAction::{Set, Remove}` replaces `DavPropertyPatchRequest::set` (now
       `action`).
+    - `DavReturnPreference::{Minimal, Representation}` replaces `DavPreferencePlan::return_minimal`
+      and `return_representation` with `return_preference: Option<DavReturnPreference>`. RFC 7240
+      §4.2 makes the two values exclude each other, and they apply to different methods.
   - **A destination inside the source is 403 by identity too.** `plan_copy_move_request` compares
     text, so `MOVE /a/` to `/A/x/` passes it on a backend that ignores case. The contract of
     `DavMutationPort` now requires the backend to refuse it.
@@ -1585,6 +1588,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `plan_download_response*(headers, head_only, ..)` | `plan_download_response*(headers, DavDownloadMethod::Get` or `Head`, ..)` |
   | `recurse_collections: plan.recursive_collection`, `plan.destination_deep` | `depth: plan.depth`; `enforce_unlocked(locks, destination, plan.destination_depth, ..)` |
   | `patch.set` from `parse_proppatch_request` | `patch.action == DavPropertyPatchAction::Set` |
+  | `plan.return_minimal`, `plan.return_representation` | `plan.return_preference == Some(DavReturnPreference::Minimal)` or `Representation` |
   | `overwrite: true` / `false`, `if overwrite`, `!overwrite` | `DavOverwrite::Allowed` / `Forbidden`, `== DavOverwrite::Allowed`, `== DavOverwrite::Forbidden`; `request_head.overwrite` is `Option<DavOverwrite>` |
   | `DavMutationPort::transfer_tree` | Return 403 if the destination's parent resolves to the source collection or anything below it, before any `Declined`. `PrepareCollection` of a MOVE checks the same, but not that of a COPY, which may have `Depth: 0` |
 
