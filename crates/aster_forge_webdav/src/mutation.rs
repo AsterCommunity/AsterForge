@@ -207,19 +207,20 @@ pub trait DavMutationPort: Send + Sync {
     /// decline, the implementation returns an error:
     ///
     /// - 403 if the destination contains the source, or if a COPY's destination is the source.
-    ///   Replacing it would delete the source. The executor has compared the two paths as text, which misses a backend
-    ///   that resolves `/A/` and `/a/`, or two Unicode forms of a name, to one resource. So the
-    ///   implementation decides this by the identities it resolved in the transaction. **This holds
-    ///   for a backend that declines every transfer too**: the steps that follow see one member at
-    ///   a time and cannot tell that they delete the source;
+    ///   Replacing it would delete the source. The executor has compared the two paths as text,
+    ///   which misses a backend that resolves `/A/` and `/a/`, or two Unicode forms of a name, to
+    ///   one resource. So the implementation decides this by the identities it resolved in the
+    ///   transaction. **This holds for a backend that declines every transfer too**: the steps that
+    ///   follow see one member at a time and cannot tell that they delete the source;
     /// - 412 if `overwrite` is unset and the destination exists.
     ///
     /// A MOVE whose destination is the source itself under another spelling, such as `/a/` to `/A/`
     /// where the backend ignores case, is a rename in place:
     ///
     /// - The resource keeps its identity, with everything attached to it. Nothing is deleted.
-    /// - The destination counts as unmapped (see [`plan_copy_move_request`](crate::plan_copy_move_request)), so `overwrite` does
-    ///   not matter and the result is `Committed { replaced: false }`, 201.
+    /// - The destination counts as unmapped, as
+    ///   [`plan_copy_move_request`](crate::plan_copy_move_request) describes. `overwrite` does not
+    ///   matter, and the result is `Committed { replaced: false }`, 201.
     /// - The locks of the source and of its parent must be satisfied. The transfer is never
     ///   declined, because the steps would see one collection on both sides. A lock that is not
     ///   satisfied is an error.
