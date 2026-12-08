@@ -22,7 +22,7 @@
 //!
 //! [`migrate_config`] runs before the configuration is loaded, so before logging is set up from
 //! it, and it logs nothing: what it did goes into the caller's
-//! [`StartupNotes`](aster_forge_logging::StartupNotes), each applied migration by key path (never
+//! [`StartupNotes`], each applied migration by key path (never
 //! a value) and the backup's path, which `aster_forge_logging::Logging::init` takes and emits. A
 //! load that must not change the file (a read-only CLI check) uses [`migrate_config_read_only`],
 //! which reads the file and migrates its content in memory.

@@ -47,6 +47,7 @@ use crate::config_file::{self, ConfigFileError, Pauses, Rewrite, TomlPosition};
 #[cfg(test)]
 use crate::config_file::{lock_path, parent_dir};
 
+#[cfg(unix)]
 mod file_access;
 
 #[cfg(all(test, unix))]
@@ -225,8 +226,6 @@ fn ensure_with_pauses(
         .opened
         .filter(|_| holds_a_secret(secrets, &rewritten.content, path))
         .and_then(|opened| file_access::restrict(&opened, rustix::process::geteuid().as_raw()));
-    #[cfg(not(unix))]
-    let file_access: Option<file_access::FileAccess> = None;
     let Applied { created, written } = rewritten.applied.unwrap_or_default();
     let file = path.display();
     if created {
@@ -235,6 +234,7 @@ fn ensure_with_pauses(
     for key in &written {
         notes.info(format!("generated {key} and saved it in {file}"));
     }
+    #[cfg(unix)]
     if let Some(access) = file_access {
         access.note(path, notes);
     }
