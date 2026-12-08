@@ -10,7 +10,7 @@ use crate::errors::Result;
 /// Prepares all resources needed by the runtime component graph.
 pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::runtime::AppState> {
     let metrics = crate::runtime::metrics::create_metrics_recorder(&config.observability)?;
-    let metrics_auth = crate::runtime::metrics::create_metrics_auth(&config.observability)?;
+    let metrics_auth = crate::runtime::metrics::create_metrics_auth(&config.observability);
     // This process's runtime id, generated once: the mail outbox records it as `claimed_by`, and
     // config sync filters its own notifications with it.
     let instance = aster_forge_utils::id::RuntimeId::generate();

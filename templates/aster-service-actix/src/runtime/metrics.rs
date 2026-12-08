@@ -2,7 +2,7 @@
 use aster_forge_metrics::{
     InfrastructureMetricsRecorder, MetricsProvider, ObservabilityConfig, SharedMetricsRecorder,
 };
-use aster_forge_middleware::actix::metrics_auth::MetricsBasicAuth;
+use aster_forge_middleware::actix::metrics_auth::{MetricsBasicAuth, MetricsRealm};
 use std::sync::Arc;
 
 /// Builds the shared recorder; the Prometheus reader exists only when the `metrics` feature is
@@ -33,6 +33,9 @@ pub fn create_metrics_recorder(
     ))
 }
 
+/// The realm the scrape route's Basic challenge names, checked at compile time.
+const METRICS_REALM: MetricsRealm = MetricsRealm::new(concat!(env!("CARGO_PKG_NAME"), " metrics"));
+
 /// Builds the process-wide scrape checker from the validated observability section.
 ///
 /// Call this once per process: clones share one password-work budget, so building it inside the
@@ -40,15 +43,13 @@ pub fn create_metrics_recorder(
 /// `basic_auth` section yields a disabled passthrough.
 pub fn create_metrics_auth(
     observability: &ObservabilityConfig,
-) -> crate::errors::Result<actix_web::web::Data<MetricsBasicAuth>> {
-    MetricsBasicAuth::new(
+) -> actix_web::web::Data<MetricsBasicAuth> {
+    actix_web::web::Data::new(MetricsBasicAuth::new(
         observability
             .prometheus
             .basic_auth
             .clone()
             .unwrap_or_default(),
-        concat!(env!("CARGO_PKG_NAME"), " metrics"),
-    )
-    .map(actix_web::web::Data::new)
-    .map_err(|error| crate::errors::AppError::Config(error.to_string()))
+        METRICS_REALM,
+    ))
 }
