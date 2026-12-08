@@ -18,12 +18,30 @@ use crate::accounts::{ACCOUNTS_DOMAIN, AccountStore, AccountStoreError, NewAccou
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::username::Username;
 
+/// Every column, in table order.
+const COLUMNS: &[&str] = &[
+    names::ID,
+    names::PUBLIC_ID,
+    names::USERNAME,
+    names::EMAIL,
+    names::EMAIL_STANDING,
+    names::EMAIL_PROVEN_AT,
+    names::PENDING_EMAIL,
+    names::PASSWORD_HASH,
+    names::STATUS,
+    names::MUST_CHANGE_PASSWORD,
+    names::SESSION_VERSION,
+    names::DELETED_AT,
+    names::CREATED_AT,
+    names::UPDATED_AT,
+];
+
 /// The entity carries its names as literals; the frozen entry uses [`names`]. They agree.
 #[test]
 fn the_entity_uses_the_migration_names() {
     let table = TableSpec::of::<Entity>();
     assert_eq!(table.table(), names::TABLE);
-    assert_eq!(table.columns(), names::COLUMNS, "in table order");
+    assert_eq!(table.columns(), COLUMNS, "in table order");
 }
 
 /// The set is the accounts domain's, its own beside the auth domain, declares exactly the store's

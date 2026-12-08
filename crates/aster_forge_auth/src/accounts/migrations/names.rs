@@ -31,24 +31,6 @@ pub(crate) const DELETED_AT: &str = "deleted_at";
 pub(crate) const CREATED_AT: &str = "created_at";
 /// Last change.
 pub(crate) const UPDATED_AT: &str = "updated_at";
-/// Every column, in table order.
-#[cfg(test)]
-pub(crate) const COLUMNS: &[&str] = &[
-    ID,
-    PUBLIC_ID,
-    USERNAME,
-    EMAIL,
-    EMAIL_STANDING,
-    EMAIL_PROVEN_AT,
-    PENDING_EMAIL,
-    PASSWORD_HASH,
-    STATUS,
-    MUST_CHANGE_PASSWORD,
-    SESSION_VERSION,
-    DELETED_AT,
-    CREATED_AT,
-    UPDATED_AT,
-];
 /// One account per public id.
 pub(crate) const PUBLIC_ID_INDEX: &str = "idx_aster_forge_auth_accounts_public_id";
 /// One account, live or deleted, per username.
