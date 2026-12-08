@@ -531,7 +531,8 @@ async fn unreadable_bodies_are_classified_the_same_way_at_every_step() {
         assert_eq!(token_reply_problem(response).await, Some(expected));
 
         provider.userinfo_url = Some(serve_once(reply).await);
-        let failure = provider_failure(fetch_userinfo(&client, &provider, "token").await);
+        let failure =
+            provider_failure(fetch_userinfo(&client, &provider, "token", rfc_problem).await);
         assert_eq!(failure.problem(), expected);
     }
     // The limit is exact.
