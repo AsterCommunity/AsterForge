@@ -364,13 +364,13 @@ pub(super) async fn a_clock_stepping_backwards_claims_and_takes_over_nothing_ear
     // Forward again: the retry is due exactly when it was scheduled.
     clock.set(retry_due - TICK);
     assert_eq!(
-        claimed_at(&store, &clock, clock.now()).await,
+        claimed_at(&store, &clock, retry_due - TICK).await,
         0,
         "a tick before the retry"
     );
     clock.set(retry_due);
     assert_eq!(
-        claimed_at(&store, &clock, clock.now()).await,
+        claimed_at(&store, &clock, retry_due).await,
         1,
         "exactly at the retry"
     );
