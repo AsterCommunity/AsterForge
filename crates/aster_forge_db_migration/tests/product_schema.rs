@@ -278,6 +278,10 @@ async fn scenarios(fresh: impl AsyncFn() -> (TestDatabase, DatabaseConnection)) 
 
 #[tokio::test]
 async fn sqlite_product_schema() {
+    #[expect(
+        clippy::large_futures,
+        reason = "the scenarios migrate several databases one after another; the test runs once, so the future's size costs nothing"
+    )]
     scenarios(async || {
         let database = TestDatabase::sqlite("product-schema");
         let db = database.connect().await;
@@ -290,6 +294,10 @@ async fn sqlite_product_schema() {
 #[tokio::test]
 async fn postgres_product_schema() {
     let suite = TestContainerSuite::new(SUITE);
+    #[expect(
+        clippy::large_futures,
+        reason = "the scenarios migrate several databases one after another; the test runs once, so the future's size costs nothing"
+    )]
     scenarios(async || {
         let database = TestDatabase::postgres(&suite, "product_schema").await;
         let db = database.connect().await;
@@ -302,6 +310,10 @@ async fn postgres_product_schema() {
 #[tokio::test]
 async fn mysql_product_schema() {
     let suite = TestContainerSuite::new(SUITE);
+    #[expect(
+        clippy::large_futures,
+        reason = "the scenarios migrate several databases one after another; the test runs once, so the future's size costs nothing"
+    )]
     scenarios(async || {
         let database = TestDatabase::mysql(&suite, "product_schema").await;
         let db = database.connect().await;

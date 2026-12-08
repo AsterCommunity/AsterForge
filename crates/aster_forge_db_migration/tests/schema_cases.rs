@@ -319,7 +319,7 @@ async fn rejects(
 ) -> bool {
     let (migrated, expected) = (migrated.clone(), expected.clone());
     tokio::spawn(async move {
-        assert_schema_equals_entities(&migrated, &expected, ForgeMigrations::new(), tables()).await
+        assert_schema_equals_entities(&migrated, &expected, ForgeMigrations::new(), tables()).await;
     })
     .await
     .is_err_and(|error| error.is_panic())
