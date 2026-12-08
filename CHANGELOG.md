@@ -1396,7 +1396,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_utils::time::Clock` is renamed `TimeSource`. It is only implemented
     (`SystemClock`, `ManualClock`, `LockAwareClock`): the shared clippy contract refuses
     `aster_forge_utils::time::TimeSource::now` (gated on `aster_forge_db` `0.1.0-beta.1`).
-    Products get no exemption; Forge reads a source directly in five documented places, each an
+    Products get no contract-level exemption (a test fake that wraps `ManualClock` may carry an
+    `#[expect]` with a reason); Forge reads a source directly in five documented places, each an
     `#[expect]` naming its exemption (the read inside `aster_forge_db::clock::Clock`, the JWT and
     login backoff seconds, the memory GCRA under its mutex, the OTLP last-success diagnostic, and
     the config migration backup's file name). `aster_forge_config::config_migrations::migrate_config`
