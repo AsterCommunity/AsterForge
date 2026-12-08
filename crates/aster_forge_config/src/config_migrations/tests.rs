@@ -577,7 +577,8 @@ fn migrate_config_read_only_writes_nothing() {
 
     // Already migrated: the content as it is, byte for byte.
     let current = "[auth]\n# kept\nmaster_key = 1\n";
-    let path = config(&directory, current);
+    let path = directory.join("current.toml");
+    std::fs::write(&path, current).unwrap();
     let unchanged = migrate_config_read_only(&path, &plan(&[RENAME]), no_env)
         .unwrap()
         .unwrap();

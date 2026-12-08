@@ -166,11 +166,11 @@ pub enum ForgeMigrationsErrorKind {
     /// Nothing was changed, and `Display` says what the operator does next; show it to them.
     RefusedHistory,
     /// The product's own declarations or setup are wrong (the migration sets do not assemble,
-    /// the upgrade floor names no product migration, an SQLite pool of more than one
+    /// the upgrade floor names no product migration, an `SQLite` pool of more than one
     /// connection): a product bug, refused before the database is touched.
     Misconfigured,
     /// The database or a migration failed: reading the history, the lock, running a migration,
-    /// verifying the schema, or the SQLite foreign-key checks. What was applied depends on the
+    /// verifying the schema, or the `SQLite` foreign-key checks. What was applied depends on the
     /// variant (see its docs); the cause is in
     /// [`operator_detail`](ForgeMigrationsError::operator_detail).
     Failed,
