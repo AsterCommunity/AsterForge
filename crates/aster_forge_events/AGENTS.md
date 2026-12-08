@@ -19,6 +19,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 - Product callbacks handle and skip malformed payloads; malformed payloads must not kill the subscription supervisor.
 - Distinguish connection failure, stream termination, and cancellation explicitly. Never reconnect after cancellation.
 - Backoff requires a cap and jitter. Tests use controlled policies rather than real long sleeps.
+- A bus publishes on one kept connection and, when a publish on it fails, once more on a new one (`redis_transport/publisher.rs`, #449): a publish that succeeds may be delivered twice, so every subscriber tolerates duplicates. Never replace it with a bare `ConnectionManager`, which loses the event that finds the connection dead.
 - With the `redis` feature disabled, the local bus and broker-neutral supervisor must remain usable.
 - Redis clients are built through `aster_forge_redis` (`default-features = false`); never enable a TLS feature of `redis` here. The only TLS choice this crate makes is its default `redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]` (#386); a product that turns the defaults off selects on `aster_forge_redis` (#166).
 

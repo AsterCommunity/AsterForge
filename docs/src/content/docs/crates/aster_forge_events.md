@@ -58,6 +58,8 @@ let bus = RedisEventBus::from_credentials(
 )?;
 ```
 
+**发布连接与重复事件（#449）。** 同一个 bus（含它的 clone）的所有 `publish` 共用一个连接，首次发布时建立。在这个连接上发布失败时（空闲时被 Redis 关闭、Redis 重启、对端不再应答），bus 换一个新连接把同一个 payload 再发一次，新连接上的结果就是最终结果。如果第一次其实已经送达，订阅方会收到两次，所以**订阅回调必须能容忍重复事件**（重新加载、失效缓存、刷新都可以；按事件累加计数不行）。没连上的订阅方仍然收不到：Pub/Sub 不保存事件。
+
 **Channel 与隔离。** topic 是 `ReverseDns`，不接受字符串。bus 在 `bus.channel()` 返回的 Redis channel 上发布和订阅：topic 的各段用 `:` 连接，再加 endpoint 的逻辑库号 `:db<N>`（`com.astercosm.drive.config_reload` 在 2 号库是 `com:astercosm:drive:config_reload:db2`）。endpoint 选了负数库号（`redis://host/-1`、`?db=-1`）时，构造 bus 就返回 `RedisEventBusError::NegativeDatabase`（`from_client` 因此返回 `Result`）。反向域名不含 `:`，所以最后一段总是库号，映射是单射。原因：Redis Pub/Sub 不按库号隔离（`PUBLISH` 发给服务器上所有订阅了这个 channel 的连接，不管它们 `SELECT` 了哪个库），而 key 是按库隔离的；把库号放进 channel 后，共用一台 Redis、用不同库号的两个部署，事件和缓存一样互不影响，部署的隔离设置只有 endpoint URL 一个。不支持 Redis Cluster：Forge 没有启用 redis-rs 的 cluster 客户端。产品的其他 Pub/Sub topic 也这样命名（例如 `PRODUCT_NAMESPACE.join("storage_events")`），不要自己拼 channel。
 
 `from_url()` 保留完整 URL 兼容模式，`from_client()` 继续用于调用方已经创建 client 的场景。

@@ -1455,6 +1455,13 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`RedisEventBus` publishes on one kept connection (#449)** — `publish` used to open a TCP
+  connection each time. All publishes of a bus and its clones now share one. When a publish on it
+  fails (closed while idle, Redis restarted, no answer), the payload is published once more on a
+  new connection, so a dead connection loses no event. A publish whose first attempt had been
+  delivered reaches subscribers twice: a subscriber must tolerate a duplicate event. Forge's
+  config reload, AsterDrive's storage events and AsterYggdrasil's config reload do.
+
 - **One way to validate a configuration: `ValidateConfig` derives `validate()` (breaking,
   #102)** — `#[derive(aster_forge_config::ValidateConfig)]` now implements
   `ValidatableConfig::validate` itself: every field's `validate()` in declaration order, then
