@@ -25,7 +25,7 @@
 //! renewal stores an earlier expiry than it could.
 
 use aster_forge_db::clock::{Clock, WaitBound};
-use aster_forge_db::lock::{LockedOne, LockingSelect};
+use aster_forge_db::lock::{Locked, LockedOne, LockingSelect};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
@@ -155,33 +155,46 @@ impl RuntimeLeaseDbStore {
     /// store's own pool); its database must be the one this store was verified
     /// on.
     ///
+    /// On success it returns the checked fence as the lock's witness
+    /// ([`Locked`], #441), borrowed from `txn`: the one proof that the fence
+    /// holds, and what a guarded write reads its clock with
+    /// (`clock.now(&fenced)`), after the wait for the lease row. It covers the
+    /// reading on every backend: on `PostgreSQL` and `MySQL` the row lock this
+    /// check took, on `SQLite` the writer lock the transaction holds since
+    /// BEGIN.
+    ///
+    /// ```ignore
+    /// with_transaction(&db, async |txn| {
+    ///     let fenced = lease_store.check_fence_in(txn, &fence).await?;
+    ///     let now = clock.now(&fenced)?; // after the wait for the lease row
+    ///     write_guarded_rows(txn, now).await
+    /// })
+    /// .await?;
+    /// ```
+    ///
     /// # Errors
     ///
     /// Returns [`RuntimeLeaseFenceError::Superseded`] for a stale fence and
     /// [`RuntimeLeaseFenceError::Database`] when the lease row cannot be read.
-    pub async fn check_fence_in(
+    pub async fn check_fence_in<'t>(
         &self,
-        txn: &impl InTransaction,
+        txn: &'t impl InTransaction,
         fence: &RuntimeLeaseFence,
-    ) -> Result<(), RuntimeLeaseFenceError> {
+    ) -> Result<Locked<'t, RuntimeLeaseFence>, RuntimeLeaseFenceError> {
         let current = Entity::find_by_id(fence.lease_id.as_str().to_owned())
             .one_for_update(txn)
             .await
             .map_err(DbError::from)?;
-        let current = match current {
-            LockedOne::Found(row) => Some(row.into_row()),
-            LockedOne::Absent => None,
-        };
         match current {
-            Some(row)
+            LockedOne::Found(row)
                 if row.owner_id == fence.owner_id.as_str()
                     && row.generation == fence.generation =>
             {
-                Ok(())
+                Ok(row.map(|_| fence.clone()))
             }
             current => Err(RuntimeLeaseFenceError::Superseded {
                 held: fence.generation,
-                current: current.map(|row| row.generation),
+                current: current.into_option().map(|row| row.generation),
             }),
         }
     }

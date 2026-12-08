@@ -584,7 +584,13 @@ async fn update_lease(db: &DatabaseConnection, column: &str, value: sea_orm::Val
 
 /// The returned fence passes the fence check in a fresh transaction.
 async fn assert_fence_current(store: &Leases, db: &DatabaseConnection, fence: &RuntimeLeaseFence) {
-    with_transaction(db, async |txn| store.store.check_fence_in(txn, fence).await)
-        .await
-        .expect("the returned fence is current");
+    with_transaction(db, async |txn| {
+        store
+            .store
+            .check_fence_in(txn, fence)
+            .await
+            .map(|_fenced| ())
+    })
+    .await
+    .expect("the returned fence is current");
 }
