@@ -1694,6 +1694,12 @@ cutover: stop old instances before the new one migrates. (#139)
     `TransactionTrait<Transaction: 'static>` instead of `TransactionTrait` (AsterDrive
     `upload_session_repo::try_create`). Move the revocation of a
     deleted account's links into the deleting transaction.
+- **`PasswordHashRuntime::hash_password` returns a `PasswordHash` (breaking, #230)** — only the
+  hasher makes one, so an API that takes it can't be given a password or arbitrary text. `Debug`
+  hides it. `SessionVersion` is available without the `jwt` feature, at the same path and with the
+  same behavior and JWT format.
+  - **Migration (products):** add `.into_string()` where the hash is stored and `.as_str()` where
+    it is compared or verified.
 - **One time source per process: no constructor builds its own `SystemClock` (breaking,
   #443)** — the types that read an `aster_forge_utils::time::TimeSource` directly (#426's
   exemptions) take the process's one source in their one constructor, the same
@@ -4330,6 +4336,14 @@ cutover: stop old instances before the new one migrates. (#139)
   only in `current_schema()`, like sea-orm-migration's probes; `test_support::capture_schema`
   captures the table there too. MySQL (`DATABASE()`) and SQLite (`main`) already looked in the
   one schema they create in. Single-schema deployments see no change.
+- **`aster_forge_validation` refuses oversized input before normalizing it (#482)** —
+  `NormalizedEmail::parse`, `LoginIdentifier::parse`, `UsernamePolicy::parse` and `ascii_domain`
+  answer `TooLong` for input over the new `MAX_INPUT_BYTES` (2048) without reading it, and
+  `UsernamePolicy::derive` answers `None`. Before, any length was scanned, composed and mapped
+  first. The limit is on the submitted spelling and leaves room for the longest spelling of a
+  deliverable address; the normalized address still has at most 254 bytes. `validate_email`
+  checks its length first. A `UsernamePolicy` whose `max_len` is over the limit does not compile
+  in a `const`. `LoginIdentifier` reports the `identifier` field for oversized input.
 - **`aster_forge_webdav` protocol fixes against RFC 4918, RFC 3253 and RFC 9110 (#337)** — no
   API changes; what products observe:
   - `execute_recursive_mutation` reports a step that committed with its real status (RFC 4918

@@ -466,8 +466,8 @@ fn commit_outcome_known_rolled_back(kind: Option<crate::DatabaseErrorKind>) -> b
 /// though the client did not receive a success response.
 ///
 /// The callback returns a boxed `Send` future, so the whole boundary is `Send` when the callback
-/// itself, its result and `should_retry` are. It therefore runs on a connection and receives `&C::Transaction`, not
-/// another [`TransactionSource`]'s handle.
+/// itself, its result and `should_retry` are. It therefore runs on a connection and receives
+/// `&C::Transaction`, not another [`TransactionSource`]'s handle.
 ///
 /// Use [`crate::retry::RetryConfig::deadlock`] as the config profile: deadlock and
 /// serialization conflicts resolve inside short lock-wait windows, so the fast profile fits.
