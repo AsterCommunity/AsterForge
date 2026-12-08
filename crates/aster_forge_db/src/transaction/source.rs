@@ -11,8 +11,9 @@ use sea_orm::TransactionTrait;
 /// - `aster_forge_auth::AuthConnection` is one over a `DatabaseConnection`: the callback receives
 ///   the lock-order witness `AuthTxn`.
 ///
-/// A function generic over the connection asks for `C: ConnectionTrait + TransactionSource` or
-/// `C: TransactionTrait<Transaction: 'static>`.
+/// A function generic over the connection asks for
+/// `C: ConnectionTrait + TransactionTrait<Transaction: 'static>`, so its callback can use the
+/// transaction: with `C: TransactionSource` alone, the handle is an unknown type.
 pub trait TransactionSource {
     /// The connection the transaction begins on. On a transaction, that is a savepoint.
     type Connection: TransactionTrait;

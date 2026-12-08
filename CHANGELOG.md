@@ -1690,8 +1690,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `(subject_digest, purpose)`. The entry was in no published version and is edited in place:
     recreate a development database that already ran it.
   - **Migration (products):** `async |txn|` call sites stay as they are. A function generic over
-    the connection that calls `with_transaction` inside asks for `TransactionSource` instead of
-    `TransactionTrait` (AsterDrive `upload_session_repo::try_create`). Move the revocation of a
+    the connection that calls `with_transaction` inside asks for
+    `TransactionTrait<Transaction: 'static>` instead of `TransactionTrait` (AsterDrive
+    `upload_session_repo::try_create`). Move the revocation of a
     deleted account's links into the deleting transaction.
 - **One time source per process: no constructor builds its own `SystemClock` (breaking,
   #443)** — the types that read an `aster_forge_utils::time::TimeSource` directly (#426's
