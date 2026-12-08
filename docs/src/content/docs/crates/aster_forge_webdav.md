@@ -572,7 +572,7 @@ queued work、failure、depth 和 completed mutation 计数。取消只在仍有
 完成整棵树；它不受遍历上限约束。返回值决定后续行为：
 
 - `Committed { replaced }`：全部完成，`replaced` 决定 204 或 201。
-- `Declined`：什么都没有写，executor 改为逐节点执行，并照常生成 207。
+- `Declined`：什么都没有写，executor 改为逐节点执行，并按实际结果生成响应：全部成功为 201 或 204，部分失败为 207。
 - `Err`：最终失败，之后不会执行任何步骤。commit 结果未知时必须返回 `Err`，不能返回 `Declined`，否则操作可能被执行两次。
 
 backend 必须在第一次写入这棵树之前决定是否 `Declined`。缺少 lock token、destination 之下存在锁根（RFC 4918

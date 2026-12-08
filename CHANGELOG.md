@@ -1464,7 +1464,7 @@ cutover: stop old instances before the new one migrates. (#139)
     every child of a listing again.
   - **Collection COPY and MOVE can be one commit (#448).** `DavMutationPort::transfer_tree` is
     called before any per-node step. `Declined` (nothing written) continues node by node with the
-    same 207 as before; an error is final. `DavMutationRequest` has a new field, `overwrite`.
+    same responses as before; an error is final. `DavMutationRequest` has a new field, `overwrite`.
   - **Locks check the lock creator (RFC 4918 §6.4).** A lock used to be satisfied by its token
     alone. Now the authenticated principal must also have created it. `DavLock::creator` replaces
     `principal`; a lock without one was not created by a `WebDAV` principal, and no `WebDAV`
