@@ -1387,7 +1387,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - **SQLite-safe product step (#402):** on SQLite, `run_product_migrations` (and the
     test-support stepper, which shares its path) now refuses a pool that may hold more than one
     connection (`SqliteWriterPool`, before the connection is touched), turns foreign keys off
-    before the lock's `BEGIN IMMEDIATE`, runs `PRAGMA foreign_key_check` before the commit when
+    before the lock's `BEGIN IMMEDIATE` (and refuses, before any change, a transaction whose
+    connection still enforces them: the pool replaced an expired or broken one), runs `PRAGMA foreign_key_check` before the commit when
     product migrations ran (any violation rolls the whole run back, Forge entries included:
     `ForeignKeyViolations` lists the rows), and restores the connection's own foreign-key setting
     on every path (`SqliteForeignKeys`, `SqliteForeignKeyState`). A table rebuild of a referenced

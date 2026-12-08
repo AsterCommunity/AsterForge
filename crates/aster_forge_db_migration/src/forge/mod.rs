@@ -586,7 +586,9 @@ const STEP_FINISH: u8 = 4;
 /// connection ([`ForgeMigrationsError::SqliteWriterPool`], refused before the connection is
 /// touched), foreign keys are turned off on it before the lock's transaction begins (`SQLite`
 /// ignores the pragma inside one), and the connection's own setting is restored afterwards on
-/// every path.
+/// every path. The transaction checks its own connection first: one the pool opened in the
+/// meantime (the old one expired or broke) still enforces foreign keys, and the run stops there,
+/// before any change ([`ForgeMigrationsError::SqliteForeignKeyState`]).
 ///
 /// Then, after the run committed and the lock is released, it verifies every table and column
 /// every extended domain declares, read-only, on `db` itself, reporting all gaps in one error
