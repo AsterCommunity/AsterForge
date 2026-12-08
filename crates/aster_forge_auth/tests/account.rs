@@ -1,12 +1,19 @@
-//! `with_auth_transaction` on `SQLite`: the witness's transaction commits on `Ok` and rolls back on
+//! `AuthConnection` on `SQLite`: the witness's transaction commits on `Ok` and rolls back on
 //! `Err` (the error returned unchanged), stages carry the locked account, and the lent
 //! transaction runs the product's statements. The compile-time proofs are the `AuthTxn`
 //! doctests.
 
+use std::sync::Mutex;
+
 use aster_forge_auth::stage::{Flow, Mfa, Token};
-use aster_forge_auth::{AccountId, with_auth_transaction};
+use aster_forge_auth::{AccountId, AuthConnection, AuthTxn};
 use aster_forge_db::DbError;
 use aster_forge_db::ExecuteSql as _;
+use aster_forge_db::retry::RetryConfig;
+use aster_forge_db::transaction::{
+    InTransaction, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
+    with_transaction,
+};
 use sea_orm::{ConnectOptions, ConnectionTrait as _, Database, DatabaseConnection, Statement};
 
 const ALICE: AccountId = AccountId::new(7);
@@ -46,7 +53,7 @@ enum ProductError {
 #[tokio::test]
 async fn ok_commits_what_the_callback_wrote() {
     let db = database().await;
-    let value = with_auth_transaction(&db, async |auth| {
+    let value = with_transaction(&AuthConnection::new(&db), async |auth| {
         auth.transaction()
             .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'open')")
             .await
@@ -75,7 +82,7 @@ async fn ok_commits_what_the_callback_wrote() {
 #[tokio::test]
 async fn err_rolls_back_and_is_returned_unchanged() {
     let db = database().await;
-    let error = with_auth_transaction(&db, async |auth| {
+    let error = with_transaction(&AuthConnection::new(&db), async |auth| {
         auth.transaction()
             .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'rolled back')")
             .await
@@ -92,7 +99,7 @@ async fn err_rolls_back_and_is_returned_unchanged() {
         "nothing was committed"
     );
     // The connection is free again: a later call commits normally.
-    with_auth_transaction(&db, async |auth| {
+    with_transaction(&AuthConnection::new(&db), async |auth| {
         auth.transaction()
             .execute_sql("INSERT INTO accounts (id, note) VALUES (8, 'next')")
             .await
@@ -109,7 +116,7 @@ async fn err_rolls_back_and_is_returned_unchanged() {
 #[tokio::test]
 async fn a_failed_statement_rolls_back_the_whole_callback() {
     let db = database().await;
-    let error = with_auth_transaction(&db, async |auth| {
+    let error = with_transaction(&AuthConnection::new(&db), async |auth| {
         let db = auth.transaction();
         db.execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'first')")
             .await
@@ -123,4 +130,157 @@ async fn a_failed_statement_rolls_back_the_whole_callback() {
     .expect_err("the duplicate key fails");
     assert!(matches!(error, ProductError::Database(_)), "{error:?}");
     assert_eq!(notes(&db).await, Vec::<String>::new());
+}
+
+/// Effects that record how their transaction ended.
+struct Recorded<'a> {
+    notes: Vec<&'static str>,
+    finished: &'a Mutex<Vec<(Vec<&'static str>, TransactionOutcome)>>,
+}
+
+impl TransactionEffects for Recorded<'_> {
+    async fn finish(self, outcome: TransactionOutcome) {
+        self.finished
+            .lock()
+            .expect("lock")
+            .push((self.notes, outcome));
+    }
+}
+
+/// An account deletion as the products write it: the auth stages and the commit effects share one
+/// transaction, so the effects see the outcome of the auth writes.
+#[tokio::test]
+async fn auth_writes_and_commit_effects_share_one_transaction() {
+    let db = database().await;
+    let finished = Mutex::new(Vec::new());
+    for refuse in [true, false] {
+        let effects = Recorded {
+            notes: Vec::new(),
+            finished: &finished,
+        };
+        let result = with_effects(&AuthConnection::new(&db), effects, async |auth, effects| {
+            auth.transaction()
+                .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'token')")
+                .await
+                .map_err(DbError::from)?;
+            effects.notes.push("invalidate");
+            let token = auth.account_locked(ALICE).advance::<Token>();
+            assert_eq!(token.account(), ALICE);
+            if refuse {
+                return Err(ProductError::Refused);
+            }
+            Ok(())
+        })
+        .await;
+        assert_eq!(result.is_err(), refuse);
+        assert_eq!(notes(&db).await.len(), usize::from(!refuse));
+    }
+    assert_eq!(
+        *finished.lock().expect("lock"),
+        [
+            (vec!["invalidate"], TransactionOutcome::RolledBack),
+            (vec!["invalidate"], TransactionOutcome::Committed),
+        ]
+    );
+}
+
+/// A product hook a kernel calls at whatever stage it has reached.
+trait Hooks {
+    fn after_lock<S: Sync>(
+        &self,
+        auth: &AuthTxn<'_, S>,
+    ) -> impl Future<Output = Result<(), ProductError>> + Send;
+}
+
+struct ProductHooks;
+
+impl Hooks for ProductHooks {
+    async fn after_lock<S: Sync>(&self, auth: &AuthTxn<'_, S>) -> Result<(), ProductError> {
+        auth.transaction()
+            .execute_sql("UPDATE accounts SET note = 'hook' WHERE id = 7")
+            .await
+            .map_err(DbError::from)?;
+        Ok(())
+    }
+}
+
+/// Every attempt of the retry form opens a new witness at `Open`, and a hook generic over the
+/// stage takes it.
+#[tokio::test]
+async fn every_retry_attempt_opens_a_new_witness() {
+    let db = database().await;
+    let finished = Mutex::new(Vec::new());
+    let config = RetryConfig::deadlock();
+    let retryable = |error: &ProductError| matches!(error, ProductError::Refused);
+    let hooks = ProductHooks;
+    let mut attempts = 0;
+    with_effects_retry(
+        &AuthConnection::new(&db),
+        &config,
+        || Recorded {
+            notes: Vec::new(),
+            finished: &finished,
+        },
+        async |auth, _effects| {
+            attempts += 1;
+            auth.transaction()
+                .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'effects')")
+                .await
+                .map_err(DbError::from)?;
+            let token = auth.account_locked(ALICE).advance::<Token>();
+            hooks.after_lock(&token).await?;
+            if attempts == 1 {
+                return Err(ProductError::Refused);
+            }
+            Ok(())
+        },
+        retryable,
+    )
+    .await
+    .expect("second attempt");
+    assert_eq!(attempts, 2);
+    assert_eq!(finished.lock().expect("lock").len(), 2);
+    assert_eq!(notes(&db).await, ["hook"]);
+}
+
+/// Effects that own what they hold, as the products' do.
+struct Counted(usize);
+
+impl TransactionEffects for Counted {
+    async fn finish(self, outcome: TransactionOutcome) {
+        assert_eq!((self.0, outcome), (1, TransactionOutcome::Committed));
+    }
+}
+
+/// Auth transactions that borrow captured state run in spawned tasks and `Send` handlers.
+#[tokio::test]
+async fn auth_transactions_are_send() {
+    let db = database().await;
+    let spawned = db.clone();
+    tokio::spawn(async move {
+        let label = String::from("spawned");
+        let source = AuthConnection::new(&spawned);
+        with_transaction(&source, async |auth| {
+            insert(&auth.transaction(), 7, &label).await
+        })
+        .await?;
+        with_effects(&source, Counted(0), async |auth, effects| {
+            effects.0 += 1;
+            insert(&auth.transaction(), 8, &label).await
+        })
+        .await
+    })
+    .await
+    .expect("join")
+    .expect("committed");
+    assert_eq!(notes(&db).await, ["spawned", "spawned"]);
+}
+
+async fn insert(txn: &impl InTransaction, id: i64, note: &str) -> Result<(), ProductError> {
+    txn.execute_sql(&format!(
+        "INSERT INTO accounts (id, note) VALUES ({id}, '{note}')"
+    ))
+    .await
+    .map_err(DbError::from)?;
+    Ok(())
 }

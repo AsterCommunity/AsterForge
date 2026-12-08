@@ -27,12 +27,13 @@ use aster_forge_auth::verification::{
     VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTarget,
     VerificationTokenStore,
 };
-use aster_forge_auth::{AccountId, DOMAIN, with_auth_transaction};
+use aster_forge_auth::{AccountId, AuthConnection, DOMAIN};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::interleave::Scenario;
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
+use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
 use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
@@ -132,12 +133,12 @@ async fn ready_store(
 
 type Outcome<T> = Result<T, VerificationStoreError>;
 
-/// Runs one token operation in its own `with_auth_transaction` call holding `$account` (the
+/// Runs one token operation in its own auth transaction holding `$account` (the
 /// product's account lock is omitted: Forge has no account table), with `$subject` the account's
 /// subject and `$token` the `Token` stage. `Ok` commits; evaluates to the callback's result.
 macro_rules! as_account {
     ($db:expr, $account:expr, |$subject:ident, $token:ident| $body:expr) => {{
-        with_auth_transaction($db, async |auth| {
+        with_transaction(&AuthConnection::new($db), async |auth| {
             let held = auth.account_locked($account);
             let $subject = VerificationSubject::account_of(&held)?;
             let $token = held.advance::<Token>();
@@ -147,10 +148,10 @@ macro_rules! as_account {
     }};
 }
 
-/// One token operation in an anonymous `with_auth_transaction` call (no account held).
+/// One token operation in an anonymous auth transaction (no account held).
 macro_rules! anonymous {
     ($db:expr, |$token:ident| $body:expr) => {{
-        with_auth_transaction($db, async |auth| {
+        with_transaction(&AuthConnection::new($db), async |auth| {
             let $token = auth.advance::<Token>();
             $body.await
         })
@@ -159,7 +160,7 @@ macro_rules! anonymous {
 }
 
 async fn account_subject(db: &DatabaseConnection, account: AccountId) -> VerificationSubject {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         VerificationSubject::account_of(&auth.account_locked(account))
     })
     .await

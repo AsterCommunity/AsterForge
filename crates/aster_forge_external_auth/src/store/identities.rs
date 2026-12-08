@@ -265,7 +265,7 @@ impl ExternalIdentityStore {
     ///
     /// # Errors
     ///
-    /// [`super::ExternalAuthStoreError::Database`]; return it from the `with_auth_transaction`
+    /// [`super::ExternalAuthStoreError::Database`]; return it from the transaction
     /// callback so the transaction rolls back.
     pub async fn unlink_in(
         &self,

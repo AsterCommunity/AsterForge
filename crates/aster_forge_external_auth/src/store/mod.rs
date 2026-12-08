@@ -113,7 +113,7 @@ pub enum ExternalAuthStoreError {
     /// after the insert is unusable (as for [`Self::Clock`], or so late that a new sign-in flow's
     /// expiry falls after [`aster_forge_utils::time::LATEST_STORABLE`]: a flow lifetime is at most
     /// `u32::MAX` seconds, about 136 years, so only a clock past the year 9863 gets there), or the
-    /// update failed. The caller's transaction must roll back (`with_auth_transaction` does on
+    /// update failed. The caller's transaction must roll back (its boundary does on
     /// `Err`); a row committed anyway keeps its placeholder times (the epoch), so it is
     /// epoch-dated and, for a flow, already expired.
     #[error("an external auth row was written, then setting its times failed")]

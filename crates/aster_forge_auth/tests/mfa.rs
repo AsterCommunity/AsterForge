@@ -26,7 +26,7 @@ use aster_forge_auth::mfa::{
     TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpStep,
 };
 use aster_forge_auth::stage::Mfa;
-use aster_forge_auth::{AccountId, MFA_DOMAIN, with_auth_transaction};
+use aster_forge_auth::{AccountId, AuthConnection, MFA_DOMAIN};
 use aster_forge_cache::{
     CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
     RedisEvictionPolicy,
@@ -37,6 +37,7 @@ use aster_forge_db::clock::LockAwareClock;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap, TableSpec};
+use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{
     CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsError, ForgeTableName,
     run_product_migrations,
@@ -208,13 +209,13 @@ async fn migrate_mfa(
 
 // --- Transactions ---------------------------------------------------------------------------------
 
-/// Runs one MFA operation in its own `with_auth_transaction` call, as a product's request does
+/// Runs one MFA operation in its own auth transaction, as a product's request does
 /// (the product's account lock is omitted: Forge has no account table): `Ok` commits, an error
 /// rolls back and is returned unchanged. A begin or commit failure arrives as
 /// `MfaStoreError::Database`.
 macro_rules! in_txn {
     ($db:expr, $account:expr, |$auth:ident| $body:expr) => {{
-        with_auth_transaction($db, async |auth| {
+        with_transaction(&AuthConnection::new($db), async |auth| {
             let $auth = auth.account_locked($account).advance::<Mfa>();
             $body.await
         })
@@ -227,7 +228,7 @@ macro_rules! in_txn {
 /// read afterwards would see it. Evaluates to the operation's result.
 macro_rules! committed {
     ($db:expr, $account:expr, |$auth:ident| $body:expr) => {{
-        with_auth_transaction($db, async |auth| {
+        with_transaction(&AuthConnection::new($db), async |auth| {
             let $auth = auth.account_locked($account).advance::<Mfa>();
             Ok::<_, aster_forge_db::DbError>($body.await)
         })
@@ -316,7 +317,7 @@ async fn race(
     code: String,
     recovery: bool,
 ) -> Result<SecondFactorOutcome, RaceError> {
-    with_auth_transaction(&db, async |auth| {
+    with_transaction(&AuthConnection::new(&db), async |auth| {
         let auth = auth.account_locked(ALICE).advance::<Mfa>();
         if recovery {
             store.use_recovery_code_in(&auth, &budget, &code).await
@@ -513,7 +514,7 @@ async fn contract(backend: Backend) {
     deleting_an_account_removes_its_factors_only(backend).await;
     recovery_codes_alone_are_no_totp_factor(backend).await;
     a_rolled_back_check_spends_nothing(backend).await;
-    with_auth_transaction_commits_or_rolls_back(backend).await;
+    auth_transactions_commit_or_roll_back(backend).await;
     an_exhausted_budget_never_touches_the_store(backend).await;
     a_full_budget_map_is_not_admitted(backend).await;
     a_failed_write_rolls_back_its_earlier_writes(backend).await;
@@ -576,9 +577,9 @@ use locking::{
     the_spent_step_is_bound_to_the_secret_read,
 };
 use recovery::{
-    a_rolled_back_check_spends_nothing, concurrent_recovery_code_use_has_one_winner,
-    deleting_an_account_removes_its_factors_only, recovery_code_counts_are_1_to_32,
-    recovery_codes_are_single_use_and_per_account, with_auth_transaction_commits_or_rolls_back,
+    a_rolled_back_check_spends_nothing, auth_transactions_commit_or_roll_back,
+    concurrent_recovery_code_use_has_one_winner, deleting_an_account_removes_its_factors_only,
+    recovery_code_counts_are_1_to_32, recovery_codes_are_single_use_and_per_account,
 };
 use schema::{
     the_auth_and_mfa_domains_extend_together, the_mfa_set_makes_the_store_ready,

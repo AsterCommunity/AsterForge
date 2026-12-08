@@ -8,10 +8,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use aster_forge_auth::stage::{Identity, NoAccount};
-use aster_forge_auth::{AccountId, AuthTxn, with_auth_transaction};
+use aster_forge_auth::{AccountId, AuthConnection, AuthTxn};
 use aster_forge_db::interleave::Scenario;
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::ForgeStore as _;
+use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use chrono::DateTime;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection};
@@ -49,7 +50,7 @@ fn at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
     DateTime::from_timestamp(seconds, 0).expect("time")
 }
 
-/// Links in its own `with_auth_transaction` call holding `account` (the product's account lock
+/// Links in its own auth transaction holding `account` (the product's account lock
 /// is omitted: Forge has no account table).
 async fn link(
     db: &DatabaseConnection,
@@ -61,7 +62,7 @@ async fn link(
 ) -> Outcome<LinkOutcome> {
     let namespace = IdentityNamespace::new(namespace)?;
     let subject = IdentitySubject::new(subject)?;
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let identity = auth.account_locked(account).advance::<Identity>();
         store
             .link_in(
@@ -109,7 +110,7 @@ async fn sign_in(
     provider: ProviderId,
     profile: ProfileSnapshot<'_>,
 ) -> Outcome<SignIn> {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let identity = auth.advance::<Identity>();
         store.sign_in_in(&identity, found, provider, profile).await
     })
@@ -122,7 +123,7 @@ async fn unlink(
     account: AccountId,
     identity: IdentityId,
 ) -> Outcome<bool> {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let held = auth.account_locked(account).advance::<Identity>();
         store.unlink_in(&held, identity).await
     })
@@ -674,7 +675,7 @@ async fn a_link_rolls_back_with_the_transaction(backend: Backend) {
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let (namespace, subject) = (ns(ISSUER), sub("rolled"));
-    let result: Outcome<()> = with_auth_transaction(&db, async |auth| {
+    let result: Outcome<()> = with_transaction(&AuthConnection::new(&db), async |auth| {
         let identity = auth.account_locked(ALICE).advance::<Identity>();
         let outcome = store
             .link_in(
@@ -795,14 +796,14 @@ async fn deletes_replace_the_cascades(backend: Backend) {
     linked(&db, &store, ALICE, MIRROR, (ISSUER, "a2")).await;
     linked(&db, &store, BOB, GITHUB, (ISSUER, "b1")).await;
     let bob_mirror = linked(&db, &store, BOB, MIRROR, (ISSUER, "b2")).await;
-    let removed: Outcome<u64> = with_auth_transaction(&db, async |auth| {
+    let removed: Outcome<u64> = with_transaction(&AuthConnection::new(&db), async |auth| {
         let held = auth.account_locked(ALICE).advance::<Identity>();
         store.delete_account_in(&held).await
     })
     .await;
     assert_eq!(removed.expect("delete account"), 2);
     assert_eq!(row_count(&db).await, 2);
-    let removed: Outcome<u64> = with_auth_transaction(&db, async |auth| {
+    let removed: Outcome<u64> = with_transaction(&AuthConnection::new(&db), async |auth| {
         let anonymous: AuthTxn<'_, Identity, NoAccount> = auth.advance();
         store.delete_for_provider_in(&anonymous, GITHUB).await
     })

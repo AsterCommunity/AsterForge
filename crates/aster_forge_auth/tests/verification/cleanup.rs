@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// `revoke_in` removes one purpose's token and says whether it was live; `revoke_subject_in`
-/// removes every token of a subject and no other.
+/// `revoke_in` removes one purpose's token and says whether it was live; `delete_account_in`
+/// removes every token of the held account and no other.
 pub(super) async fn revocation_removes_tokens(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
@@ -38,9 +38,9 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
     .expect("revoke");
     assert!(!spent, "a consumed token is not live");
 
-    let removed = as_account!(&db, ALICE, |subject, token| store
-        .revoke_subject_in(&token, &subject))
-    .expect("revoke subject");
+    let removed = as_account!(&db, ALICE, |_subject, token| store
+        .delete_account_in(&token))
+    .expect("delete account");
     assert_eq!(removed, 2, "the email change link and the code");
     assert_eq!(
         row_count(&db).await,
@@ -48,11 +48,13 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
         "Bob's consumed row went with revoke_in"
     );
     issue_link(&db, &store, BOB, &RESET, None).await;
-    let removed = as_account!(&db, ALICE, |subject, token| store
-        .revoke_subject_in(&token, &subject))
-    .expect("revoke subject");
+    // Account 70's encoded subject starts with Alice's ("account:7").
+    issue_link(&db, &store, AccountId::new(70), &RESET, None).await;
+    let removed = as_account!(&db, ALICE, |_subject, token| store
+        .delete_account_in(&token))
+    .expect("delete account");
     assert_eq!(removed, 0);
-    assert_eq!(row_count(&db).await, 1, "Bob's token stays");
+    assert_eq!(row_count(&db).await, 2, "the other accounts' tokens stay");
     db.close().await.expect("close");
     database.cleanup().await;
 }

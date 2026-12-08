@@ -180,7 +180,7 @@ pub(super) async fn values_are_refused_before_writing(backend: Backend) {
 
 /// An expiry past `LATEST_STORABLE` is found only after the insert (the clock is read after
 /// it), so it is [`ExternalAuthStoreError::AfterInsert`], never `InvalidEntry` (which promises
-/// nothing was written) or `Clock` (a locked read that wrote nothing). Through `with_auth_transaction` the insert rolls back, for login and pending
+/// nothing was written) or `Clock` (a locked read that wrote nothing). Through a transaction boundary the insert rolls back, for login and pending
 /// flows alike; a caller that swallows the error and commits keeps a row dated at the epoch,
 /// which no step takes and the cleanup removes.
 pub(super) async fn an_expiry_past_the_stored_range_fails_after_the_insert(backend: Backend) {
@@ -230,7 +230,7 @@ pub(super) async fn an_expiry_past_the_stored_range_fails_after_the_insert(backe
     );
     // A caller that ignores the error and commits anyway.
     clock.set(253_402_300_799 - i64::from(LOGIN_TTL) + 1);
-    let swallowed: Outcome<()> = with_auth_transaction(&db, async |auth| {
+    let swallowed: Outcome<()> = with_transaction(&AuthConnection::new(&db), async |auth| {
         let flow_stage = auth.advance::<Flow>();
         let inserted = store
             .insert_login_in(&flow_stage, new_login(&late, &binding), ttl(LOGIN_TTL))

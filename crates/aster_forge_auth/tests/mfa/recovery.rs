@@ -174,7 +174,7 @@ pub(super) async fn a_rolled_back_check_spends_nothing(backend: Backend) {
     clock.set(T0 + 2 * STEP);
     let code = code_at(&secret, clock.now());
     // Both checks succeed, then the product's own step fails: the callback's error rolls back.
-    let error = with_auth_transaction(&db, async |auth| {
+    let error = with_transaction(&AuthConnection::new(&db), async |auth| {
         let auth = auth.account_locked(ALICE).advance::<Mfa>();
         assert_eq!(
             store.verify_totp_in(&auth, &budget, &code).await?,
@@ -203,9 +203,9 @@ pub(super) async fn a_rolled_back_check_spends_nothing(backend: Backend) {
     database.cleanup().await;
 }
 
-/// `with_auth_transaction`: the callback gets the witness, never the raw transaction; its `Ok`
+/// `with_transaction` over an `AuthConnection`: the callback gets the witness, never the raw transaction; its `Ok`
 /// commits what it spent, and an error rolls it back.
-pub(super) async fn with_auth_transaction_commits_or_rolls_back(backend: Backend) {
+pub(super) async fn auth_transactions_commit_or_roll_back(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
@@ -218,7 +218,7 @@ pub(super) async fn with_auth_transaction_commits_or_rolls_back(backend: Backend
     clock.set(T0 + 2 * STEP);
     let code = raw_code_at(FIXED, clock.now());
 
-    let outcome = with_auth_transaction(&db, async |auth| {
+    let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
         let mfa = auth.account_locked(ALICE).advance::<Mfa>();
         let outcome = store.verify_totp_in(&mfa, &budget, &code).await?;
         Ok::<_, MfaStoreError>(outcome)
@@ -232,7 +232,7 @@ pub(super) async fn with_auth_transaction_commits_or_rolls_back(backend: Backend
         "the committed step is spent"
     );
 
-    let error = with_auth_transaction(&db, async |auth| {
+    let error = with_transaction(&AuthConnection::new(&db), async |auth| {
         let mfa = auth.account_locked(ALICE).advance::<Mfa>();
         let used = store.use_recovery_code_in(&mfa, &budget, &recovery).await?;
         assert_eq!(used, SecondFactorOutcome::Accepted);
