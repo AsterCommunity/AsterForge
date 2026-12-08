@@ -105,7 +105,7 @@ features = ["config-migrations", "db", "generated-secrets", "openapi", "redis-pu
 default = ["redis-rustls"]
 openapi = ["dep:utoipa"]
 # Generated secret keys written back to `config.toml` (`generated_secrets`).
-generated-secrets = ["dep:toml_edit"]
+generated-secrets = ["dep:rustix", "dep:toml_edit"]
 # Declared migrations of renamed, reshaped and removed `config.toml` keys (`config_migrations`),
 # through the same write path as `generated-secrets`.
 config-migrations = ["dep:toml_edit"]
@@ -181,6 +181,10 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"
 # Parses a TOML file in the loader test, as a product's loader would.
 toml_edit.workspace = true
 uuid.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# The process's effective user id: `generated-secrets` tightens only a file that user owns.
+rustix = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 # Sets the process umask in the generated-secrets permission test's child process.

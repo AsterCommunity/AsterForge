@@ -521,11 +521,11 @@ pub fn migrate_config_read_only(
 ) -> Result<Option<MigratedContent>, ConfigMigrationError> {
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;
-    let Some(content) = config_file::read_config(path)? else {
+    let Some(config_file::ConfigFile { content, .. }) = config_file::read_config(path)? else {
         return Ok(None);
     };
     let mut document = config_file::parse(path, &content)?;
-    let applied = Migrations(plan).apply(&mut document, path)?;
+    let applied = Migrations(plan).run(&mut document, path)?;
     let content = if applied.is_empty() {
         content
     } else {
@@ -537,19 +537,8 @@ pub fn migrate_config_read_only(
 /// The declared migrations as one [`Rewrite`].
 struct Migrations<'p, 'a>(&'p ConfigMigrations<'a>);
 
-impl Rewrite for Migrations<'_, '_> {
-    type Error = ConfigMigrationError;
-    type Applied = Vec<String>;
-
-    /// Runs the migrations on a copy: they apply only where they match, so a copy that comes out
-    /// unchanged needs no write. A conflict or a refusal is reported here already, on the
-    /// lock-free read.
-    fn needed(&self, document: &DocumentMut, file: &Path) -> Result<bool, ConfigMigrationError> {
-        let mut copy = document.clone();
-        Ok(!self.apply(&mut copy, file)?.is_empty())
-    }
-
-    fn apply(
+impl Migrations<'_, '_> {
+    fn run(
         &self,
         document: &mut DocumentMut,
         file: &Path,
@@ -566,6 +555,35 @@ impl Rewrite for Migrations<'_, '_> {
             applied.extend(change);
         }
         Ok(applied)
+    }
+}
+
+impl Rewrite for Migrations<'_, '_> {
+    type Error = ConfigMigrationError;
+    type Applied = Vec<String>;
+
+    /// Runs the migrations on a copy: they apply only where they match, so a copy that comes out
+    /// unchanged needs no write. A conflict or a refusal is reported here already, on the
+    /// lock-free read. A missing file needs no migration.
+    fn needed(
+        &self,
+        document: Option<&DocumentMut>,
+        file: &Path,
+    ) -> Result<bool, ConfigMigrationError> {
+        let Some(document) = document else {
+            return Ok(false);
+        };
+        Ok(!self.run(&mut document.clone(), file)?.is_empty())
+    }
+
+    fn apply(
+        &self,
+        document: Option<DocumentMut>,
+        file: &Path,
+    ) -> Result<(DocumentMut, Vec<String>), ConfigMigrationError> {
+        let mut document = document.unwrap_or_default();
+        let applied = self.run(&mut document, file)?;
+        Ok((document, applied))
     }
 }
 

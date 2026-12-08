@@ -28,6 +28,10 @@
 //! - When nothing is written the file is only read: no lock file is created, and read-only
 //!   mounts, symlinks and unwritable directories are fine. The same holds when another start
 //!   completed the file while this one waited for the lock.
+//! - What a missing file means is the change's decision: migrations have nothing to do,
+//!   generated secrets create it from the product's template. Missing directories on its path are
+//!   then created too, with the process's default permissions, and (on Unix) synced into their
+//!   parents.
 //! - When something must be written, the configuration must be a regular file without other hard
 //!   links, and must not be read-only: replacing a symlink or a hard-linked file would silently
 //!   detach it, and a read-only file signals the operator does not want it changed. Each case is
@@ -45,7 +49,7 @@
 //! - Values never reach logs or errors.
 
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, Item, Table, TableLike};
@@ -111,8 +115,8 @@ pub enum ConfigFileError {
     },
 }
 
-/// Renders [`ConfigFileError::InvalidToml`]'s byte range.
-struct TomlPosition<'a>(Option<&'a std::ops::Range<usize>>);
+/// Renders the byte range of a TOML error.
+pub(crate) struct TomlPosition<'a>(pub(crate) Option<&'a std::ops::Range<usize>>);
 
 impl std::fmt::Display for TomlPosition<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -130,13 +134,34 @@ pub(crate) trait Rewrite {
     /// What [`Self::apply`] reports it did.
     type Applied;
 
-    /// Whether `document` needs a write. It may run on every start and on a file another start
-    /// is about to replace, so it must not generate anything.
-    fn needed(&self, document: &DocumentMut, file: &Path) -> Result<bool, Self::Error>;
+    /// Whether `document` (`None`: there is no file) needs a write. It may run on every start and
+    /// on a file another start is about to replace, so it must not generate anything.
+    fn needed(&self, document: Option<&DocumentMut>, file: &Path) -> Result<bool, Self::Error>;
 
-    /// Changes `document`, under the exclusive lock, after [`Self::needed`] returned `true` for
-    /// it.
-    fn apply(&self, document: &mut DocumentMut, file: &Path) -> Result<Self::Applied, Self::Error>;
+    /// The document to write, under the exclusive lock, after [`Self::needed`] returned `true`
+    /// for `document`.
+    fn apply(
+        &self,
+        document: Option<DocumentMut>,
+        file: &Path,
+    ) -> Result<(DocumentMut, Self::Applied), Self::Error>;
+}
+
+/// The configuration as [`read_config`] read it.
+pub(crate) struct ConfigFile {
+    pub(crate) content: String,
+    /// The open file `content` came from. Not kept on Windows, where an open handle can make
+    /// replacing the file fail.
+    #[cfg(all(unix, feature = "generated-secrets"))]
+    pub(crate) opened: OpenedFile,
+}
+
+/// A file that was read, still open, so its mode is checked and changed on the file itself rather
+/// than on whatever its path names by then.
+#[cfg(all(unix, feature = "generated-secrets"))]
+pub(crate) struct OpenedFile {
+    pub(crate) file: File,
+    pub(crate) metadata: std::fs::Metadata,
 }
 
 /// What [`rewrite`] did.
@@ -150,6 +175,9 @@ pub(crate) struct Rewritten<A> {
         )
     )]
     pub(crate) content: String,
+    /// The file `content` was read from; `None` when this call wrote it or there is no file.
+    #[cfg(all(unix, feature = "generated-secrets"))]
+    pub(crate) opened: Option<OpenedFile>,
     /// What the change reported, when the file was written.
     pub(crate) applied: Option<A>,
     /// The backup of the previous content, when one was asked for and written.
@@ -163,22 +191,21 @@ pub(crate) struct Rewritten<A> {
 }
 
 impl<A> Rewritten<A> {
-    const fn unchanged(content: String) -> Self {
-        Self {
-            content,
-            applied: None,
-            backup: None,
-            unsynced_directory: None,
-        }
-    }
-
-    /// Unchanged, after [`sync_before_use`].
-    const fn unchanged_after_sync(
-        content: String,
+    /// Nothing was written; `unsynced_directory` is the result of [`sync_before_use`], if it ran.
+    fn unchanged(
+        existing: Option<ConfigFile>,
         unsynced_directory: Option<std::io::ErrorKind>,
     ) -> Self {
+        #[cfg(all(unix, feature = "generated-secrets"))]
+        let (content, opened) = existing
+            .map(|config| (config.content, config.opened))
+            .unzip();
+        #[cfg(not(all(unix, feature = "generated-secrets")))]
+        let content = existing.map(|config| config.content);
         Self {
-            content,
+            content: content.unwrap_or_default(),
+            #[cfg(all(unix, feature = "generated-secrets"))]
+            opened,
             applied: None,
             backup: None,
             unsynced_directory,
@@ -223,8 +250,7 @@ impl Pauses<'_> {
 /// module documentation. With `backup`, the previous content is first written to
 /// `<file>.bak-<UTC timestamp>` (private, synced, never overwritten), named from that clock.
 ///
-/// A missing file reads as an empty document; when `change` is needed on it, the file is
-/// created.
+/// When `change` is needed on a missing file, the file is created, with its missing directories.
 pub(crate) fn rewrite<R: Rewrite>(
     path: &Path,
     change: &R,
@@ -234,13 +260,13 @@ pub(crate) fn rewrite<R: Rewrite>(
     // Fast path without the exclusive lock: when nothing is to be written, a read-only mount, a
     // symlinked file or an unwritable directory is fine. Renames are atomic, so this read sees a
     // whole file.
-    let content = read_config(path)?;
-    if !change.needed(&parse(path, content.as_deref().unwrap_or_default())?, path)? {
+    let existing = read_config(path)?;
+    if !change.needed(parse_existing(path, existing.as_ref())?.as_ref(), path)? {
         // Absent and nothing to write: nothing was ever written, so there is nothing to wait for
         // and no lock to resolve.
-        let Some(content) = content else {
-            return Ok(Rewritten::unchanged(String::new()));
-        };
+        if existing.is_none() {
+            return Ok(Rewritten::unchanged(None, None));
+        }
         // A writer may have renamed its file in but not yet synced the directory: then the change
         // is visible but not yet durable. A writer creates the lock file before it renames and
         // holds the lock until after the directory sync, and the lock file is never removed, so
@@ -252,7 +278,7 @@ pub(crate) fn rewrite<R: Rewrite>(
             Ok(lock) => lock,
             // No writer has ever run: nothing is in flight.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Rewritten::unchanged(content));
+                return Ok(Rewritten::unchanged(existing, None));
             }
             Err(source) => return Err(io_error("open lock", &lock_path, source).into()),
         };
@@ -267,18 +293,16 @@ pub(crate) fn rewrite<R: Rewrite>(
                 return Err(io_error("lock", &lock_path, source).into());
             }
         }
-        let content = read_config(path)?;
-        if !change.needed(&parse(path, content.as_deref().unwrap_or_default())?, path)? {
+        let existing = read_config(path)?;
+        if !change.needed(parse_existing(path, existing.as_ref())?.as_ref(), path)? {
             let unsynced = sync_before_use(path, pauses);
-            return Ok(Rewritten::unchanged_after_sync(
-                content.unwrap_or_default(),
-                unsynced,
-            ));
+            return Ok(Rewritten::unchanged(existing, unsynced));
         }
         // The file changed under us (another start removed what was written): write it again.
     }
 
     Pauses::run(&mut pauses.before_lock);
+    create_directory(parent_dir(path), pauses)?;
     let lock_path = lock_path(path)?;
     let lock = match open_private(&lock_path, false) {
         Ok(lock) => lock,
@@ -294,19 +318,16 @@ pub(crate) fn rewrite<R: Rewrite>(
     // configuration is used as it is, even if it has become read-only or a link meanwhile; the
     // write preconditions apply only when this call must write.
     let existing = read_config(path)?;
-    let mut document = parse(path, existing.as_deref().unwrap_or_default())?;
-    if !change.needed(&document, path)? {
+    let document = parse_existing(path, existing.as_ref())?;
+    if !change.needed(document.as_ref(), path)? {
         let unsynced = sync_before_use(path, pauses);
-        return Ok(Rewritten::unchanged_after_sync(
-            existing.unwrap_or_default(),
-            unsynced,
-        ));
+        return Ok(Rewritten::unchanged(existing, unsynced));
     }
     check_writable(path)?;
 
-    let applied = change.apply(&mut document, path)?;
-    let backup = match (backup, existing.as_deref()) {
-        (Some(clock), Some(previous)) => Some(write_backup(path, previous, clock)?),
+    let (document, applied) = change.apply(document, path)?;
+    let backup = match (backup, &existing) {
+        (Some(clock), Some(previous)) => Some(write_backup(path, &previous.content, clock)?),
         _ => None,
     };
     let content = document.to_string();
@@ -316,6 +337,8 @@ pub(crate) fn rewrite<R: Rewrite>(
     drop(lock);
     Ok(Rewritten {
         content,
+        #[cfg(all(unix, feature = "generated-secrets"))]
+        opened: None,
         applied: Some(applied),
         backup,
         unsynced_directory: None,
@@ -332,8 +355,8 @@ fn classify_lock_failure<R: Rewrite>(
     lock_error: ConfigFileError,
 ) -> R::Error {
     let still_needed = read_config(path)
-        .and_then(|content| parse(path, content.as_deref().unwrap_or_default()))
-        .map(|document| change.needed(&document, path));
+        .and_then(|existing| parse_existing(path, existing.as_ref()))
+        .map(|document| change.needed(document.as_ref(), path));
     match still_needed {
         Ok(Ok(true)) => check_writable(path).err().unwrap_or(lock_error).into(),
         _ => lock_error.into(),
@@ -370,9 +393,9 @@ fn sync_before_use(path: &Path, pauses: &Pauses<'_>) -> Option<std::io::ErrorKin
 
 /// Reads the configuration when it is a regular file (or a symlink to one); `None` when it does
 /// not exist. Anything else is refused before it is opened: opening a FIFO would block startup.
-pub(crate) fn read_config(path: &Path) -> Result<Option<String>, ConfigFileError> {
+pub(crate) fn read_config(path: &Path) -> Result<Option<ConfigFile>, ConfigFileError> {
     match std::fs::metadata(path) {
-        Ok(metadata) if metadata.is_file() => std::fs::read_to_string(path)
+        Ok(metadata) if metadata.is_file() => read_open(path)
             .map(Some)
             .map_err(|source| io_error("read", path, source)),
         Ok(_) => Err(ConfigFileError::NotARegularFile {
@@ -381,6 +404,29 @@ pub(crate) fn read_config(path: &Path) -> Result<Option<String>, ConfigFileError
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(io_error("inspect", path, source)),
     }
+}
+
+fn read_open(path: &Path) -> std::io::Result<ConfigFile> {
+    let mut file = File::open(path)?;
+    let mut content = String::new();
+    file.read_to_string(&mut content)?;
+    Ok(ConfigFile {
+        content,
+        #[cfg(all(unix, feature = "generated-secrets"))]
+        opened: OpenedFile {
+            metadata: file.metadata()?,
+            file,
+        },
+    })
+}
+
+fn parse_existing(
+    path: &Path,
+    existing: Option<&ConfigFile>,
+) -> Result<Option<DocumentMut>, ConfigFileError> {
+    existing
+        .map(|config| parse(path, &config.content))
+        .transpose()
 }
 
 pub(crate) fn parse(path: &Path, content: &str) -> Result<DocumentMut, ConfigFileError> {
@@ -554,6 +600,27 @@ fn persist(path: &Path, content: &str, pauses: &mut Pauses<'_>) -> Result<(), Co
         source,
     })?;
     Pauses::run(&mut pauses.after_sync);
+    Ok(())
+}
+
+/// Creates `directory` and its missing ancestors, then syncs each new one's parent, so a crash
+/// cannot lose the directory together with the configuration written into it. Concurrent starts
+/// may both create it.
+fn create_directory(directory: &Path, pauses: &Pauses<'_>) -> Result<(), ConfigFileError> {
+    let missing: Vec<&Path> = directory
+        .ancestors()
+        .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(directory)
+        .map_err(|source| io_error("create directory", directory, source))?;
+    for created in missing {
+        let parent = parent_dir(created);
+        sync_directory(parent, pauses)
+            .map_err(|source| io_error("sync directory", parent, source))?;
+    }
     Ok(())
 }
 
