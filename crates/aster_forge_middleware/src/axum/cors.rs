@@ -12,7 +12,8 @@ use axum::{
 use http::{StatusCode, header};
 use std::sync::Arc;
 
-type PolicyResolver = dyn Fn(&Request) -> Result<RuntimeCorsPolicy, Box<Response>> + Send + Sync;
+type PolicyResolver =
+    dyn Fn(&Request) -> Result<Arc<RuntimeCorsPolicy>, Box<Response>> + Send + Sync;
 type ExemptPredicate = dyn Fn(&str) -> bool + Send + Sync;
 type ErrorMapper = dyn Fn(CorsMiddlewareError) -> Response + Send + Sync;
 type OriginResolver = dyn Fn(&Request) -> Result<Option<String>, Box<Response>> + Send + Sync;
@@ -31,9 +32,14 @@ pub struct RuntimeCorsConfig {
 
 impl RuntimeCorsConfig {
     /// Supplies dynamic product policy, exempt paths, and classified error mapping.
+    ///
+    /// `policy` runs for every request that carries an `Origin` header outside `exempt_path`,
+    /// never for the others. It hands out the current policy, already parsed: keep it in an
+    /// `aster_forge_config::DerivedConfig`, so a setting is parsed, and an invalid one logged,
+    /// once per change.
     pub fn new<P, X, M>(policy: P, exempt_path: X, map_error: M) -> Self
     where
-        P: Fn(&Request) -> Result<RuntimeCorsPolicy, Box<Response>> + Send + Sync + 'static,
+        P: Fn(&Request) -> Result<Arc<RuntimeCorsPolicy>, Box<Response>> + Send + Sync + 'static,
         X: Fn(&str) -> bool + Send + Sync + 'static,
         M: Fn(CorsMiddlewareError) -> Response + Send + Sync + 'static,
     {
@@ -188,6 +194,7 @@ mod tests {
         }
     }
     fn config(policy: RuntimeCorsPolicy) -> RuntimeCorsConfig {
+        let policy = Arc::new(policy);
         RuntimeCorsConfig::new(
             move |_| Ok(policy.clone()),
             |path| path == "/public",
@@ -388,7 +395,7 @@ mod tests {
         )));
         let state = Arc::clone(&current);
         let config = RuntimeCorsConfig::new(
-            move |_| Ok(state.lock().unwrap().clone()),
+            move |_| Ok(Arc::new(state.lock().unwrap().clone())),
             |_| false,
             |_| StatusCode::BAD_REQUEST.into_response(),
         );

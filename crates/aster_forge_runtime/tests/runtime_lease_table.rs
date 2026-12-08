@@ -7,7 +7,7 @@
 //!   twice is refused before any database access; history entries the build does not know are
 //!   refused as unknown; the schema check follows the `PostgreSQL` search path.
 //! - **Facade**: acquire, the fence check after a takeover, release, the current holder, the
-//!   stored timestamps and the single insert of a first acquisition.
+//!   stored timestamps and the statements each acquisition runs.
 //! - **Interleavings** (`interleavings`, every backend, #240): pause points stop a claimant after
 //!   its insert or its read, and the other side runs in a scripted order: takeover contenders
 //!   released in three orders, same-owner reacquisitions reading one generation and the next,
@@ -685,9 +685,7 @@ async fn stored_lease(db: &DatabaseConnection) -> StoredLease {
 #[path = "runtime_lease_table/stored_values.rs"]
 mod stored_values;
 
-use stored_values::{
-    stored_timestamps_equal_a_fresh_read, the_first_acquisition_is_exactly_one_insert,
-};
+use stored_values::{acquisitions_run_the_fewest_statements, stored_timestamps_equal_a_fresh_read};
 
 // --- Test-support read -----------------------------------------------------------------------------
 
@@ -732,7 +730,8 @@ async fn contract(backend: Backend) {
     current_holder_follows_expiry_takeover_and_release(backend).await;
     find_reads_the_row_as_stored(backend).await;
     stored_timestamps_equal_a_fresh_read(backend).await;
-    the_first_acquisition_is_exactly_one_insert(backend).await;
+    acquisitions_run_the_fewest_statements(backend).await;
+    first_acquisitions_racing_have_one_winner(backend).await;
     a_failure_after_the_insert_cannot_fail_the_acquisition(backend).await;
     owner_ids_differing_in_case_are_different_owners(backend).await;
     takeover_contenders_reading_one_generation_have_one_winner(backend).await;
@@ -761,6 +760,7 @@ async fn postgres_runtime_lease_table() {
     assert_takeover_waits_for_open_guarded_transaction(&database, &db).await;
     assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(&database, &db).await;
     assert_current_holder_does_not_wait_for_the_fence_lock(&db).await;
+    assert_a_standby_does_not_wait_for_the_fence_lock(&db).await;
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -776,6 +776,7 @@ async fn mysql_runtime_lease_table() {
     assert_takeover_waits_for_open_guarded_transaction(&database, &db).await;
     assert_a_takeover_that_read_first_waits_for_the_guarded_transaction(&database, &db).await;
     assert_current_holder_does_not_wait_for_the_fence_lock(&db).await;
+    assert_a_standby_does_not_wait_for_the_fence_lock(&db).await;
     db.close().await.expect("close");
     database.cleanup().await;
 }

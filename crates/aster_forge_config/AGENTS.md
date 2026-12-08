@@ -16,6 +16,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Change Constraints
 
 - Write-path normalizers should reject bad values strictly. Runtime read helpers may fail soft and use defaults according to the existing contract. Do not conflate the two paths.
+- `DerivedConfig` compares revisions with the `SyncRuntimeConfig` it was made with and listens to no notification (#449). `revision` moves only under the snapshot write lock, and a value is stored under the revision read together with its snapshot; keep both, or a change during a build is lost. The build function is a `fn` pointer, not a boxed closure: a derived value depends only on the configuration.
 - Notifications carry product-neutral reload hints, not secrets or complete configuration snapshots.
 - Value-parsing errors name the key and the shape problem but never quote the value or wrap a `serde_json` message that does; configuration values can be personal data and error text reaches logs.
 - Preserve namespace and origin filtering, self-message suppression, reconnect behavior, cancellation, and observer-failure isolation.

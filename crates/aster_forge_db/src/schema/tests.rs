@@ -132,6 +132,19 @@ fn preflight_gaps(error: SchemaPreflightError) -> SchemaOutdated {
     }
 }
 
+/// The gap of one table that no entity maps.
+async fn gap_of(
+    db: &DatabaseConnection,
+    table: &'static str,
+    columns: &[&'static str],
+) -> Option<SchemaGap> {
+    let spec = TableSpec {
+        table,
+        columns: columns.to_vec(),
+    };
+    super::catalog::gaps(db, &[spec]).await.unwrap().pop()
+}
+
 fn columns(table: &'static str, columns: &[&'static str]) -> SchemaGap {
     SchemaGap::Columns {
         table,
@@ -531,12 +544,9 @@ async fn sqlite_table_check_rejects_a_view_of_the_same_name() {
     .await
     .expect_err("a view is not the table");
     assert_eq!(check_gaps(error).gaps(), [SchemaGap::NotATable("t_tokens")]);
+    assert_eq!(gap_of(&db, "shadowed", &["a", "b"]).await, None);
     assert_eq!(
-        super::missing(&db, "shadowed", &["a", "b"]).await.unwrap(),
-        None
-    );
-    assert_eq!(
-        super::missing(&db, "hidden", &["a", "b"]).await.unwrap(),
+        gap_of(&db, "hidden", &["a", "b"]).await,
         Some(SchemaGap::NotATable("hidden"))
     );
 }
@@ -571,9 +581,7 @@ async fn sqlite_table_check_follows_the_attach_order() {
     .expect_err("the earlier attached view is what the store would read");
     assert_eq!(check_gaps(error).gaps(), [SchemaGap::NotATable("t_tokens")]);
     assert_eq!(
-        super::missing(&db, "t_cooldowns", &["id", "available_at", "holder"])
-            .await
-            .unwrap(),
+        gap_of(&db, "t_cooldowns", &["id", "available_at", "holder"]).await,
         None,
         "the earlier attached table is what the store would read"
     );

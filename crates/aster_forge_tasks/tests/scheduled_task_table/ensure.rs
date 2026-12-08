@@ -3,7 +3,7 @@
 use super::*;
 
 /// A store over `db`, verified by the preflight a runtime-only consumer runs.
-async fn preflight_store(db: &DatabaseConnection) -> Tasks {
+pub(super) async fn preflight_store(db: &DatabaseConnection) -> Tasks {
     let (clock, process) = Tasks::clock();
     Tasks::connect(
         &SchemaPreflight::new(db, process)
@@ -34,33 +34,20 @@ async fn read_task_row(db: &DatabaseConnection) -> Result<Option<sea_orm::QueryR
     .await
 }
 
-/// Records the kind of every query a connection runs.
-#[derive(Default)]
-struct QueryLog(std::sync::Mutex<Vec<aster_forge_db::DbQueryKind>>);
-
-impl QueryLog {
-    fn take(&self) -> Vec<aster_forge_db::DbQueryKind> {
-        std::mem::take(&mut *self.0.lock().expect("query log"))
-    }
-}
-
-impl aster_forge_db::DbMetricsRecorder for QueryLog {
-    fn enabled(&self) -> bool {
-        true
-    }
-
-    fn record_db_query(&self, metric: &aster_forge_db::DbQueryMetric) {
-        self.0.lock().expect("query log").push(metric.kind);
-    }
-}
-
-/// The first ensure of a task is exactly one `INSERT` on the store's connection: nothing is read
-/// after it (#211), where `ActiveModel::insert` read the row back on `MySQL`. The pause-point test
-/// below shows that a statement after the insert could fail while the row is already stored; this
-/// shows none is issued. Ensuring an existing task is the insert, then one read, and an update
-/// only when the display name changed; nothing reads the row back after that update either.
-pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
-    use aster_forge_db::DbQueryKind;
+/// The statements of every store call a tick makes, none of which fails (#449): `PostgreSQL` would
+/// log each failure.
+///
+/// - The first ensure reads, then inserts, and nothing is read after the insert (#211), where
+///   `ActiveModel::insert` read the row back on `MySQL`. The pause-point test below shows that a
+///   statement after the insert could fail while the row is already stored; this shows none is
+///   issued. Ensuring an existing task is one read, and an update only when the display name
+///   changed.
+/// - A claim is one `UPDATE ... RETURNING`, due or not; without `RETURNING` (`MySQL`) one read, and
+///   the update only when the firing is due. A completion is one update.
+pub(super) async fn store_calls_run_the_fewest_statements(backend: Backend) {
+    use aster_forge_db::DbQueryKind::{Insert, Select, Update};
+    use aster_forge_db::statement_log::LoggedStatement::Succeeded;
+    use aster_forge_db::statement_log::StatementLog;
 
     let (database, db) = backend.open().await;
     migrate_tasks(
@@ -71,26 +58,28 @@ pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
     )
     .await
     .expect("migrate");
-    let log = std::sync::Arc::new(QueryLog::default());
+    let log = std::sync::Arc::new(StatementLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
     let store = preflight_store(handles.writer()).await;
-    log.take();
-    store
+    log.clear();
+    let added = store
         .at(at(0, 0))
         .ensure_scheduled_task(entry())
         .await
         .expect("ensure");
-    assert_eq!(log.take(), [DbQueryKind::Insert], "the first ensure");
-    store
+    assert!(added);
+    assert_eq!(
+        log.take(),
+        [Succeeded(Select), Succeeded(Insert)],
+        "the first ensure"
+    );
+    let added = store
         .at(at(60, 0))
         .ensure_scheduled_task(entry())
         .await
         .expect("ensure again");
-    assert_eq!(
-        log.take(),
-        [DbQueryKind::Insert, DbQueryKind::Select],
-        "an unchanged task"
-    );
+    assert!(!added);
+    assert_eq!(log.take(), [Succeeded(Select)], "an unchanged task");
     store
         .at(at(60, 0))
         .ensure_scheduled_task(ScheduledTaskCatalogEntry {
@@ -101,11 +90,7 @@ pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
         .expect("refresh");
     assert_eq!(
         log.take(),
-        [
-            DbQueryKind::Insert,
-            DbQueryKind::Select,
-            DbQueryKind::Update
-        ],
+        [Succeeded(Select), Succeeded(Update)],
         "a renamed task"
     );
     assert_eq!(
@@ -114,7 +99,93 @@ pub(super) async fn the_first_ensure_is_exactly_one_insert(backend: Backend) {
             .as_deref(),
         Some("Cleanup v2")
     );
+
+    let (due, declined) = match db.get_database_backend() {
+        DatabaseBackend::MySql => (
+            vec![Succeeded(Select), Succeeded(Update)],
+            vec![Succeeded(Select)],
+        ),
+        // `RETURNING` makes the claim a query, which the log names by its first keyword too.
+        _ => (vec![Succeeded(Update)], vec![Succeeded(Update)]),
+    };
+    log.clear();
+    let claim = store
+        .at(at(60, 0))
+        .claim_scheduled_task(request(&owner("runtime-a")))
+        .await
+        .expect("claim")
+        .expect("due");
+    assert_eq!(claim.scheduled_at, at(0, 0));
+    assert_eq!(log.take(), due, "a due claim");
+    let held = store
+        .at(at(61, 0))
+        .claim_scheduled_task(request(&owner("runtime-b")))
+        .await
+        .expect("claim");
+    assert_eq!(held, None);
+    assert_eq!(log.take(), declined, "a declined claim");
+    assert!(
+        store
+            .at(at(62, 0))
+            .complete_scheduled_task(ScheduledTaskCompletion {
+                claim,
+                finished_at: at(62, 0),
+                interval: std::time::Duration::from_secs(5),
+            })
+            .await
+            .expect("complete")
+    );
+    assert_eq!(log.take(), [Succeeded(Update)], "a completion");
     handles.close().await.expect("close");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Two runtimes ensure a new task at once: the second inserts between the first's read (no row)
+/// and its insert (`scheduled_task_ensure.before_insert`). The first's insert fails on the taken
+/// key, and its ensure succeeds on the row the second wrote, whose schedule it keeps.
+pub(super) async fn an_ensure_that_loses_the_first_insert_succeeds(backend: Backend) {
+    use aster_forge_db::interleave::Scenario;
+
+    let (database, db) = backend.open().await;
+    let store = store_on(&db).await;
+    let scenario = Scenario::new();
+    let before_insert = scenario
+        .arm("scheduled_task_ensure.before_insert")
+        .expect("arm");
+    let first = store.clone();
+    let ensure = scenario.spawn("first", async move {
+        first
+            .at(at(5, 0))
+            .ensure_scheduled_task(ScheduledTaskCatalogEntry {
+                display_name: "Cleanup v2",
+                ..entry()
+            })
+            .await
+    });
+    let paused = before_insert.reached().await.expect("no row was read");
+    // Not a scenario task, so the armed point does not stop it.
+    assert!(
+        store
+            .at(at(0, 0))
+            .ensure_scheduled_task(entry())
+            .await
+            .expect("the second ensure")
+    );
+    paused.release();
+    assert!(
+        !ensure
+            .join()
+            .await
+            .expect("ensure task")
+            .expect("the row is there"),
+        "the first ensure added nothing"
+    );
+    assert_eq!(count_rows(&db, TABLE).await, 1);
+    assert_eq!(
+        column(&db, &KEY.id(), "display_name").await.as_deref(),
+        Some("Cleanup v2")
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }

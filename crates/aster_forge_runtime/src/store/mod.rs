@@ -262,7 +262,7 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
         &self,
         claim: RuntimeLeaseClaim<'_>,
     ) -> std::result::Result<RuntimeLeaseAcquire, Self::Error> {
-        try_insert_lease(&self.db, claim, self.write_reading()?).await
+        acquire_lease(&self.db, claim, self.write_reading()?).await
     }
 
     async fn renew(
@@ -279,25 +279,34 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
     }
 }
 
-/// One `INSERT` for a lease nobody has held yet; on a duplicate key, the existing row's takeover.
+/// Reads the lease row, then takes it over (or stands by) when it exists and inserts it when it
+/// does not.
 ///
-/// `ActiveModel::insert` would read the row back on backends without `RETURNING` (`MySQL`, and
-/// `SQLite` unless sea-orm's `sqlite-use-returning-for-3_35` happens to be unified in). A failure
-/// of that read after the autocommitted insert sent the claim into the takeover path, which found
-/// the claimant's own row and bumped its generation to 2, skipping a fence value; when that read
-/// failed too, the claimant got an error while holding the lease (#211). Now nothing after the
-/// insert touches the database, and only a duplicate key means "the row exists": any other insert
-/// error is returned as it is (an insert that failed wrote nothing; a lost response leaves the
-/// outcome unknown, and the owner's next attempt reacquires its own row under a higher
-/// generation).
+/// The read comes first (#449), as a plain read: a standby retries every few seconds, and an
+/// `INSERT` that finds the row fails, which `PostgreSQL` logs as an error, while `MySQL` makes it
+/// (like a conditional `UPDATE`) wait for a guarded transaction that holds the row. Only a
+/// takeover, which must wait for that transaction, writes.
+///
+/// Nothing after the insert touches the database (#211). `ActiveModel::insert` would read the row
+/// back on backends without `RETURNING` (`MySQL`, and `SQLite` unless sea-orm's
+/// `sqlite-use-returning-for-3_35` happens to be unified in), and a failure of that read reported
+/// a held lease as failed or skipped a fence value. Only a duplicate key means another claimant
+/// inserted the row after this one's read: any other insert error is returned as it is (an insert
+/// that failed wrote nothing; a lost response leaves the outcome unknown, and the owner's next
+/// attempt reacquires its own row under a higher generation).
 ///
 /// `now` is the store's reading, already at the stored precision.
-async fn try_insert_lease(
+async fn acquire_lease(
     db: &DatabaseConnection,
     claim: RuntimeLeaseClaim<'_>,
     now: DateTime<Utc>,
 ) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
     let expires_at = runtime_lease_expires_at(now, claim.ttl);
+    if let Some(existing) = find_lease(db, claim.lease_id.as_str()).await? {
+        return acquire_existing_lease(db, existing, claim.owner_id, now, expires_at).await;
+    }
+    // Test hook: no row was read, and the insert has not run.
+    aster_forge_db::pause_point!("runtime_lease_acquire.before_insert");
     let inserted = Entity::insert(ActiveModel {
         lease_id: Set(claim.lease_id.as_str().to_owned()),
         owner_id: Set(claim.owner_id.as_str().to_owned()),
@@ -326,39 +335,38 @@ async fn try_insert_lease(
             })
         }
         Err(error) if error.database_error_kind() == Some(DatabaseErrorKind::UniqueConstraint) => {
-            acquire_existing_lease(
-                db,
-                claim.lease_id.as_str(),
-                claim.owner_id,
-                now,
-                expires_at,
-                error,
-            )
-            .await
+            // Rows are never deleted (release keeps them), so a duplicate key with no row means
+            // the table was changed outside the store: report the insert's error.
+            match find_lease(db, claim.lease_id.as_str()).await? {
+                Some(existing) => {
+                    acquire_existing_lease(db, existing, claim.owner_id, now, expires_at).await
+                }
+                None => Err(error.into()),
+            }
         }
         Err(error) => Err(error.into()),
     }
 }
 
-/// Takes over (or reacquires) a lease whose row exists. `now` and `expires_at` are already at the
-/// stored precision.
-async fn acquire_existing_lease(
+async fn find_lease(
     db: &DatabaseConnection,
     lease_id: &str,
+) -> aster_forge_db::Result<Option<Model>> {
+    Entity::find_by_id(lease_id.to_owned())
+        .one(db)
+        .await
+        .map_err(DbError::from)
+}
+
+/// Takes over (or reacquires) a lease whose row was read as `existing`. `now` and `expires_at` are
+/// already at the stored precision.
+async fn acquire_existing_lease(
+    db: &DatabaseConnection,
+    existing: Model,
     owner_id: &RuntimeId,
     now: DateTime<Utc>,
     expires_at: DateTime<Utc>,
-    duplicate_key: DbError,
 ) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
-    let existing = Entity::find_by_id(lease_id.to_owned())
-        .one(db)
-        .await
-        .map_err(DbError::from)?;
-    // Rows are never deleted (release keeps them), so a duplicate key with no row means the
-    // table was changed outside the store: report the insert's error.
-    let Some(existing) = existing else {
-        return Err(duplicate_key.into());
-    };
     // Test hook: the row is read, the compare-and-set below has not run.
     aster_forge_db::pause_point!("runtime_lease_acquire.after_read");
 
@@ -388,7 +396,7 @@ async fn acquire_existing_lease(
         .col_expr(Column::LastRenewedAt, Expr::value(now))
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .col_expr(Column::Generation, Expr::value(generation))
-        .filter(Column::LeaseId.eq(lease_id))
+        .filter(Column::LeaseId.eq(existing.lease_id.as_str()))
         .filter(Column::Generation.eq(existing.generation))
         .filter(owner_or_expired)
         .exec(db)
@@ -413,14 +421,10 @@ async fn acquire_existing_lease(
         "runtime lease row moved before the update"
     );
 
-    Ok(Entity::find_by_id(lease_id.to_owned())
-        .one(db)
-        .await
-        .map_err(DbError::from)?
-        .map_or(
-            RuntimeLeaseAcquire::Standby { owner: None },
-            standby_from_model,
-        ))
+    Ok(find_lease(db, &existing.lease_id).await?.map_or(
+        RuntimeLeaseAcquire::Standby { owner: None },
+        standby_from_model,
+    ))
 }
 
 async fn renew_lease(
