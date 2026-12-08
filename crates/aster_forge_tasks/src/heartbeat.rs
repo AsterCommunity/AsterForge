@@ -191,7 +191,7 @@ mod tests {
     use crate::{LeaseTtl, TaskCoreError, TaskLease, TaskLeaseGuard};
 
     /// The lease every test heartbeat renews.
-    const TEST_TTL: LeaseTtl = LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap());
+    const TEST_TTL: LeaseTtl = LeaseTtl::secs::<60>();
 
     struct TestHeartbeatStore {
         touches: Arc<AtomicUsize>,

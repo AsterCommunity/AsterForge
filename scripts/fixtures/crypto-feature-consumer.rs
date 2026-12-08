@@ -1,6 +1,8 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use aster_forge_crypto::bytes_to_hex;
     assert_eq!(bytes_to_hex(&[0, 255]), "00ff");
+    assert!(aster_forge_crypto::constant_time_eq(b"token", b"token"));
+    assert!(!aster_forge_crypto::constant_time_eq(b"token", b"tokeN"));
     #[cfg(feature = "sha256")]
     assert_eq!(
         aster_forge_crypto::sha256_hex(b"abc"),

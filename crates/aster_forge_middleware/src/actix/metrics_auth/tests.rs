@@ -13,7 +13,7 @@ use super::*;
 
 const USER: &str = "prometheus";
 const PASSWORD: &str = "pass:with:colons";
-const REALM: &str = "Forge test metrics";
+const REALM: MetricsRealm = MetricsRealm::new("Forge test metrics");
 
 fn hash(password: &str) -> String {
     let policy = PasswordHashPolicy::new(
@@ -33,7 +33,7 @@ fn config_for(username: &str, password: &str) -> MetricsBasicAuthConfig {
 }
 
 fn auth() -> MetricsBasicAuth {
-    MetricsBasicAuth::new(config_for(USER, PASSWORD), REALM).unwrap()
+    MetricsBasicAuth::new(config_for(USER, PASSWORD), REALM)
 }
 
 fn basic(user: &str, password: &str) -> String {
@@ -228,7 +228,7 @@ async fn valid_credentials_with_any_scheme_case_reach_the_route_and_force_no_sto
 async fn disabled_auth_is_a_passthrough_that_still_forces_no_store() {
     let mut config = config_for(USER, PASSWORD);
     config.enabled = false;
-    let auth = web::Data::new(MetricsBasicAuth::new(config, REALM).unwrap());
+    let auth = web::Data::new(MetricsBasicAuth::new(config, REALM));
     assert!(!auth.enabled());
     let calls = Rc::new(Cell::new(0));
     let app = scrape_app!(auth.clone(), calls);
@@ -264,11 +264,7 @@ async fn disabled_auth_is_a_passthrough_that_still_forces_no_store() {
     assert_eq!(calls.get(), 5);
     // The default configuration is disabled, which is how products mount the checker
     // unconditionally when no basic-auth section is configured.
-    assert!(
-        !MetricsBasicAuth::new(MetricsBasicAuthConfig::default(), REALM)
-            .unwrap()
-            .enabled()
-    );
+    assert!(!MetricsBasicAuth::new(MetricsBasicAuthConfig::default(), REALM).enabled());
 }
 
 #[test]
@@ -348,7 +344,7 @@ fn control_characters_in_either_field_are_rejected() {
 async fn caps_hold_end_to_end_for_a_credential_at_the_limits() {
     let user = "u".repeat(MAX_USERNAME_LEN);
     let password = "p".repeat(MAX_PASSWORD_LEN);
-    let auth = MetricsBasicAuth::new(config_for(&user, &password), REALM).unwrap();
+    let auth = MetricsBasicAuth::new(config_for(&user, &password), REALM);
     assert!(
         auth.authorize(&request_with(Some(&basic(&user, &password))))
             .await
@@ -373,7 +369,7 @@ async fn rotation_requires_a_new_snapshot() {
     assert!(first.authorize(&old).await);
     assert!(!first.authorize(&new).await);
 
-    let rotated = MetricsBasicAuth::new(config_for(USER, "rotated-password"), REALM).unwrap();
+    let rotated = MetricsBasicAuth::new(config_for(USER, "rotated-password"), REALM);
     assert!(!rotated.authorize(&old).await);
     assert!(rotated.authorize(&new).await);
     // The earlier instance keeps its own snapshot.
@@ -389,8 +385,7 @@ async fn malformed_stored_hash_fails_closed() {
             password_hash: "not-a-phc-string".to_owned(),
         },
         REALM,
-    )
-    .unwrap();
+    );
     assert!(
         !auth
             .authorize(&request_with(Some(&basic(USER, PASSWORD))))
@@ -400,23 +395,36 @@ async fn malformed_stored_hash_fails_closed() {
 
 #[test]
 fn realm_must_fit_an_unescaped_quoted_string() {
+    const DRIVE: MetricsRealm = MetricsRealm::new("AsterDrive metrics");
+    // A `const` refuses these at compile time (the `compile_fail` doctest on `MetricsRealm`);
+    // evaluated at run time, the same check panics.
     for realm in [
         "",
         "quote\"realm",
         "back\\slash",
         "line\nbreak",
         "tab\there",
+        "nul\0byte",
+        "unit\u{1f}separator",
         "del\u{7f}",
         "猫 metrics",
+        "caf\u{e9}",
     ] {
-        assert_eq!(
-            MetricsBasicAuth::new(MetricsBasicAuthConfig::default(), realm).unwrap_err(),
-            MetricsBasicAuthError::InvalidRealm,
+        assert!(
+            std::panic::catch_unwind(|| MetricsRealm::new(realm)).is_err(),
             "{realm:?}"
         );
     }
-    let auth =
-        MetricsBasicAuth::new(MetricsBasicAuthConfig::default(), "AsterDrive metrics").unwrap();
+    // The printable ASCII bounds and every punctuation mark but `"` and `\` are accepted.
+    for realm in [
+        " ",
+        "~",
+        " ~!#$%&'()*+,-./:;<=>?@[]^_`{|}",
+        "AsterDrive metrics",
+    ] {
+        assert_eq!(MetricsRealm::new(realm).as_str(), realm);
+    }
+    let auth = MetricsBasicAuth::new(MetricsBasicAuthConfig::default(), DRIVE);
     assert_eq!(
         auth.unauthorized()
             .headers()
@@ -424,14 +432,24 @@ fn realm_must_fit_an_unescaped_quoted_string() {
             .unwrap(),
         "Basic realm=\"AsterDrive metrics\""
     );
-    assert!(MetricsBasicAuth::new(MetricsBasicAuthConfig::default(), " ~!#$%&'()*+,-./").is_ok());
+    let edge = MetricsBasicAuth::new(
+        MetricsBasicAuthConfig::default(),
+        MetricsRealm::new(" ~!#$%&'()*+,-./:;<=>?@[]^_`{|}"),
+    );
+    assert_eq!(
+        edge.unauthorized()
+            .headers()
+            .get(header::WWW_AUTHENTICATE)
+            .unwrap(),
+        "Basic realm=\" ~!#$%&'()*+,-./:;<=>?@[]^_`{|}\""
+    );
 }
 
 #[test]
 fn debug_output_redacts_the_credential() {
     let config = config_for(USER, PASSWORD);
     let password_hash = config.password_hash.clone();
-    let debug = format!("{:?}", MetricsBasicAuth::new(config, REALM).unwrap());
+    let debug = format!("{:?}", MetricsBasicAuth::new(config, REALM));
     assert!(!debug.contains(&password_hash));
     assert!(!debug.contains(USER));
     assert!(!debug.contains(PASSWORD));

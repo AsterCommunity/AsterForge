@@ -5,7 +5,6 @@ use http::{
 };
 use rand::RngExt;
 use std::sync::OnceLock;
-use subtle::ConstantTimeEq;
 
 /// Default CSRF cookie name used by compatibility helpers.
 ///
@@ -499,7 +498,7 @@ fn check_token_values(cookie: Option<&str>, header: Option<&str>) -> Result<()> 
         .filter(|value| !value.is_empty())
         .ok_or_else(|| CsrfError::new(CsrfErrorKind::HeaderMissing, "missing CSRF header"))?;
     // Issued token lengths are public. Compare the secret bytes in constant time.
-    if header.len() != cookie.len() || !bool::from(header.as_bytes().ct_eq(cookie.as_bytes())) {
+    if !aster_forge_crypto::constant_time_eq(header.as_bytes(), cookie.as_bytes()) {
         return Err(CsrfError::new(
             CsrfErrorKind::TokenInvalid,
             "invalid CSRF token",
