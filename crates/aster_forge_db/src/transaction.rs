@@ -53,7 +53,7 @@ pub use source::{Fresh, TransactionSource};
 /// reads see the outer transaction's uncommitted writes. Boundaries whose
 /// guarantees depend on a real commit or a committed snapshot
 /// ([`with_effects`], [`with_effects_retry`], [`with_read_snapshot`],
-/// [`begin_read_snapshot`]) therefore accept only a root connection. Code that
+/// [`begin_read_snapshot`]) therefore begin only on a root connection. Code that
 /// takes part in a caller's transaction composes through `*_on(txn, effects)`
 /// functions instead of opening a nested boundary.
 ///

@@ -568,7 +568,7 @@ let deleted = transaction::with_effects(db, Effects::new(state), async |txn, eff
 - 收集器在事务闭包外部，回调在失败语句之前登记的副作用，仍会按真实结局执行。
 - 参与更大操作的代码接受 `(&txn, &mut effects)`，组合进调用方的事务，不自己开事务。
 - 第一个参数是 `TransactionSource`（#477），它决定回调拿到什么：连接给 `&DatabaseTransaction`，`aster_forge_auth::AuthConnection` 给锁序见证 `AuthTxn`。`with_transaction` 同样如此；`with_transaction_retry` 只接收连接。对连接泛型、里面调用 `with_transaction` 的函数写 `C: ConnectionTrait + TransactionSource`。
-- `with_effects`、`with_effects_retry`、`with_read_snapshot`、`begin_read_snapshot` 只接受 `RootConnection`（即 `DatabaseConnection`）。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
+- `with_effects`、`with_effects_retry` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot`、`begin_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
 - `finish` 不能失败；问题写日志或持久化重试记录，因为事务结局已经确定。
 - 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。
 - 提交已确认、`finish` 正在执行（例如清理对象存储）时 future 被丢弃（请求超时），剩余副作用直接中止，只记录
