@@ -450,10 +450,16 @@ mod usernames {
     #[test]
     fn a_released_name_never_parses() {
         assert_eq!(
-            POLICY.parse("~12").map_err(|error| error.kind()),
+            POLICY.parse("~1234").map_err(|error| error.kind()),
             Err(ValidationErrorKind::ForbiddenChar)
         );
-        assert!(LoginIdentifier::parse("~12", &POLICY).is_err());
+        for released in ["~12", "~1234"] {
+            assert!(POLICY.parse(released).is_err(), "{released}");
+            assert!(
+                LoginIdentifier::parse(released, &POLICY).is_err(),
+                "{released}"
+            );
+        }
         assert_eq!(POLICY.derive("~12"), None, "too short without the `~`");
         assert_eq!(
             POLICY.derive("~1234").map(|name| name.as_str().to_owned()),
