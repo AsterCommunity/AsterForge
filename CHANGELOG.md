@@ -1401,8 +1401,15 @@ cutover: stop old instances before the new one migrates. (#139)
   variables and places the keys (pass `|key| keys.sets(key)`; a variable below a table or an
   array subscript such as `ASTER__OLD[0]` sets `old`, and a key config-rs's path parser refuses
   is one literal top-level key, as config-rs sets it).
-  `ConfigMigrationError::Environment` gains `key` (the old key, dotted); `name` stays the canonical
-  variable, for operators.
+  `ConfigMigrationError::Environment` gains `key`; `name` stays the canonical variable, for
+  operators. The errors carry no message `String` any more (R3, #307): declarations are
+  `'static` (`ConfigMigration`, `SectionTransform` and `TransformRefusal` lose their lifetime
+  parameter, and `TransformRefusal::new` takes `&'static str`), so `Conflict`, `Refused` and
+  `Environment` name keys as the new `ConfigKeyPath` (`table()`, `key()`, `Display` dotted),
+  `Refused` carries `&'static str` replacement and reason, `Environment::fix` is the new
+  `EnvironmentFix` (`Renamed { to, name }`, `Removed { reason }`, `Replaced { replacement }`),
+  `Declaration` is `{ index, problem }` (the migration's position in the list), and an empty
+  prefix is the new `EmptyEnvironmentPrefix`.
 - **Scheduled task completion and audit retention read the store's clock
   (breaking, #412)** — two store calls no longer take a time the caller
   computed from its own clock.

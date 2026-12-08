@@ -18,17 +18,19 @@ fn no_env(_: &[&str]) -> bool {
     false
 }
 
-const RENAME: ConfigMigration<'static> = ConfigMigration::Rename {
+const RENAME: ConfigMigration = ConfigMigration::Rename {
     from: &["auth", "mfa_secret_key"],
     to: &["auth", "master_key"],
 };
 
-const REMOVE_TOPIC: ConfigMigration<'static> = ConfigMigration::Remove {
+const REMOVE_TOPIC_REASON: &str = "the reload channel is derived from the namespace";
+
+const REMOVE_TOPIC: ConfigMigration = ConfigMigration::Remove {
     key: &["config_sync", "topic"],
-    reason: "the reload channel is derived from the namespace",
+    reason: REMOVE_TOPIC_REASON,
 };
 
-fn plan<'a>(migrations: &'a [ConfigMigration<'a>]) -> ConfigMigrations<'a> {
+fn plan(migrations: &[ConfigMigration]) -> ConfigMigrations<'_> {
     ConfigMigrations {
         env_prefix: "ASTER",
         migrations,
@@ -43,7 +45,7 @@ fn config(directory: &TestTempDir, content: &str) -> PathBuf {
 
 fn migrate(
     path: &Path,
-    migrations: &[ConfigMigration<'_>],
+    migrations: &[ConfigMigration],
 ) -> Result<ConfigMigrationReport, ConfigMigrationError> {
     migrate_config(path, &plan(migrations), no_env, &clock())
 }
@@ -125,7 +127,7 @@ fn rename_refuses_when_both_keys_are_set() {
 
     assert!(
         matches!(&error, ConfigMigrationError::Conflict { from, to, .. }
-            if from == "auth.mfa_secret_key" && to == "auth.master_key"),
+            if from.to_string() == "auth.mfa_secret_key" && to.to_string() == "auth.master_key"),
         "{error:?}"
     );
     assert!(!error.to_string().contains("do-not-print"));
@@ -139,7 +141,7 @@ fn rename_refuses_when_both_keys_are_set() {
 fn environment_variables_of_old_keys_are_refused_with_the_fix() {
     let directory = TestTempDir::new("config-migrations-env");
     let path = directory.join("config.toml");
-    let refuse = |migration: ConfigMigration<'static>, variable: &str| {
+    let refuse = |migration: ConfigMigration, variable: &str| {
         let environment = EnvironmentKeys::from_names("ASTER", [variable]);
         migrate_config(
             &path,
@@ -167,18 +169,18 @@ fn environment_variables_of_old_keys_are_refused_with_the_fix() {
     let error = refuse(REMOVE_TOPIC, "Aster__Config_Sync__Topic");
     assert!(
         matches!(&error, ConfigMigrationError::Environment { key, name, fix }
-            if key == "config_sync.topic"
+            if key.to_string() == "config_sync.topic"
                 && name == "ASTER__CONFIG_SYNC__TOPIC"
-                && fix.contains("derived from the namespace")),
+                && *fix == EnvironmentFix::Removed { reason: REMOVE_TOPIC_REASON }),
         "{error:?}"
     );
 
     let error = refuse(LEGACY_LOGGING_OUTPUTS, "aster__logging.file");
     assert!(
         matches!(&error, ConfigMigrationError::Environment { key, name, fix }
-            if key == "logging.file"
+            if key.to_string() == "logging.file"
                 && name == "ASTER__LOGGING__FILE"
-                && fix.contains("[[logging.outputs]]")),
+                && *fix == EnvironmentFix::Replaced { replacement: "[[logging.outputs]]" }),
         "{error:?}"
     );
 
@@ -191,7 +193,7 @@ fn environment_variables_of_old_keys_are_refused_with_the_fix() {
         "ASTER__LOG__LEVEL",
     );
     assert!(
-        matches!(&error, ConfigMigrationError::Environment { key, .. } if key == "log"),
+        matches!(&error, ConfigMigrationError::Environment { key, .. } if key.to_string() == "log"),
         "{error:?}"
     );
 
@@ -398,7 +400,7 @@ fn legacy_logging_refusals_name_the_key() {
         let error = result.unwrap_err();
         assert!(
             matches!(&error, ConfigMigrationError::Refused { key: refused, replacement, .. }
-                if refused == key && replacement == "[[logging.outputs]]"),
+                if refused.to_string() == key && *replacement == "[[logging.outputs]]"),
             "{old}: {error:?}"
         );
         assert!(!error.to_string().contains("do-not-print"));
@@ -423,16 +425,19 @@ fn wrong_declarations_are_refused() {
 
     let error = migrate(
         &path,
-        &[ConfigMigration::Transform(SectionTransform {
-            table: &["section"],
-            keys: &["old"],
-            replacement: "new",
-            transform: &leaves_its_key,
-        })],
+        &[
+            RENAME,
+            ConfigMigration::Transform(SectionTransform {
+                table: &["section"],
+                keys: &["old"],
+                replacement: "new",
+                transform: &leaves_its_key,
+            }),
+        ],
     )
     .unwrap_err();
     assert!(
-        matches!(error, ConfigMigrationError::Declaration { .. }),
+        matches!(error, ConfigMigrationError::Declaration { index: 1, .. }),
         "{error:?}"
     );
 
@@ -452,7 +457,7 @@ fn wrong_declarations_are_refused() {
     ] {
         let error = migrate(&path, &[migration]).unwrap_err();
         assert!(
-            matches!(error, ConfigMigrationError::Declaration { .. }),
+            matches!(error, ConfigMigrationError::Declaration { index: 0, .. }),
             "{error:?}"
         );
     }
@@ -467,7 +472,7 @@ fn wrong_declarations_are_refused() {
     )
     .unwrap_err();
     assert!(
-        matches!(error, ConfigMigrationError::Declaration { .. }),
+        matches!(error, ConfigMigrationError::EmptyEnvironmentPrefix),
         "{error:?}"
     );
     assert_eq!(
