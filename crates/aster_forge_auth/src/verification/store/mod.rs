@@ -23,7 +23,7 @@ use super::error::{
 use super::policy::{CodePolicy, Lifetime};
 use super::secret::{
     CodeHashKey, IssueId, LinkSecret, MALFORMED_CODE, code_input, fresh_code, generate_code,
-    hashes_match, random_hash,
+    random_hash,
 };
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use crate::AuthTxn;
@@ -667,7 +667,8 @@ impl VerificationTokenStore {
             log_consumed(purpose, CODE, CodeVerdict::Rejected.as_str());
             return Ok(CodeVerdict::Rejected);
         }
-        let matched = code.is_some() && hashes_match(&hash, &row.token_hash);
+        let matched = code.is_some()
+            && aster_forge_crypto::constant_time_eq(hash.as_bytes(), row.token_hash.as_bytes());
         let mut update = token::Entity::update_many().col_expr(
             token::Column::AttemptsLeft,
             Expr::value(row.attempts_left.saturating_sub(1)),
