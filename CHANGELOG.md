@@ -1477,11 +1477,16 @@ cutover: stop old instances before the new one migrates. (#139)
   crate's traits of its own, and the other two duplicated `Sha256Hasher::finalize_hex` and
   `HmacSha256Key::mac_hex`. `HmacAlgorithm` gains the `Sha1` variant, so an exhaustive `match`
   on it needs an arm.
-  - **Migration (products):** `new_sha256()` + `update` + `sha256_digest_to_hex(&finalize())`
-    becomes `Sha256Hasher::new()` + `update` + `finalize_hex()`; `hmac_sha256_hex(key, data)?`
-    becomes `HmacSha256Key::new(key).ok_or(..)?.mac_hex(&[data])` for a 32- to 64-byte key, or
-    `bytes_to_hex(hmac_sign(HmacAlgorithm::Sha256, key, data)?.as_bytes())` for another. Neither
-    AsterDrive nor AsterYggdrasil calls the removed functions.
+  - **Migration (products):** AsterDrive's adoption branch calls all three (offline download,
+    storage migration, file content, chunked upload, workspace ingest, the WebDAV backend and its
+    auth cache); AsterYggdrasil calls none. `new_sha256()` becomes `Sha256Hasher::new()` (a
+    stored `sha2::Sha256`, such as Drive's `HashDigestHandle`, becomes a `Sha256Hasher`);
+    `sha256_digest_to_hex(&h.finalize())` becomes `bytes_to_hex(&h.finalize())`, or
+    `h.finalize_hex()`; `hmac_sha256_hex(key, data)?` becomes
+    `HmacSha256Key::new(key).ok_or(..)?.mac_hex(&[data])` for a 32- to 64-byte key (`None`
+    otherwise; Drive's WebDAV cache key is a 64-byte SHA-512 digest), or
+    `bytes_to_hex(hmac_sign(HmacAlgorithm::Sha256, key, data)?.as_bytes())` for another length.
+    The outputs are byte-identical, so cached and stored values stay valid.
   - **Internal (no public API change outside crypto):** `aster_forge_audit` and
     `aster_forge_mail` compute their request digests and mail's `Message-ID` with
     `Sha256Hasher` (mail's hand-written hex table is gone); `aster_forge_auth`'s `CodeHashKey`
