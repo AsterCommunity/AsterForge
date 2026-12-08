@@ -140,6 +140,13 @@ pub trait ClaimedTaskExecutionStore<Task, Kind>: TaskHeartbeatStore + Clone + Se
 
     /// Confirms durable success for this exact task and processing token using authoritative
     /// storage. A terminal success is valid even if heartbeats no longer renew Processing rows.
+    ///
+    /// `true` is final: the runtime asks this first when the handler returned `Ok`, and checks
+    /// [`Self::cancel_task_if_requested`] only after `false` (#449). So the same statement must
+    /// exclude a persisted cancellation request: a request that committed before the success must
+    /// make it `false`. One status column does that when the success is written only over the
+    /// executing state (never over a requested cancellation) and a request is refused once the
+    /// task succeeded. A store that keeps the request apart from the status must check both here.
     async fn confirm_task_succeeded(
         &self,
         task: &Task,
@@ -421,7 +428,11 @@ where
     Kind: Copy + std::fmt::Display,
     RetryDelayFn: Fn(i32) -> i64,
 {
-    if let Some(outcome) = cancellation_outcome(store, task, lease).await? {
+    // A confirmed success excludes a pending cancellation (`confirm_task_succeeded`), so only the
+    // other outcomes look for one first.
+    if task_result.is_err()
+        && let Some(outcome) = cancellation_outcome(store, task, lease).await?
+    {
         return Ok(outcome);
     }
 

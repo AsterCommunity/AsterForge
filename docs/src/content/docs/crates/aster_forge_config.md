@@ -694,6 +694,30 @@ Forge 提供两条 runtime cache 路径：
 
 产品如果保留本地 runtime，也应该保持同样语义，避免配置在不同服务中表现不一致。
 
+### 派生值 `DerivedConfig`
+
+每个请求都要用、又要从几个 key 解析出来的值（CORS policy、认证 policy）放进 `DerivedConfig<D>`（#449），不要每次请求重新解析，也不要自己在 `reload` / `apply` / `remove` 里手动重建：
+
+```rust
+struct RuntimeConfig {
+    values: Arc<SyncRuntimeConfig>,
+    cors: DerivedConfig<RuntimeCorsPolicy>,
+}
+
+let values = Arc::new(SyncRuntimeConfig::new());
+let cors = DerivedConfig::new(values.clone(), cors::policy_from); // fn(&SyncConfigSnapshot) -> RuntimeCorsPolicy
+let policy: Arc<RuntimeCorsPolicy> = cors.get();
+```
+
+- 配置和构建函数在创建时绑定，一个派生值不会被喂两份配置或两个函数。
+- `get()` 直接和 `SyncRuntimeConfig` 比较 revision，不依赖通知：改了值的 `replace` / `apply` / `remove` 返回之后，后续每次 `get()` 都来自新配置。它不会比进程内配置更旧；进程内配置本身因漏掉跨进程通知而变旧，不归它管。
+- 只有这些调用报告的变更才算：只动了 `updated_at` / `updated_by` 的 row，和等待重启的变更，都不触发重建。
+- 值总是存在它所用快照的 revision 之下。构建期间又有变更时，下一次 `get()` 会再构建。
+- 同时遇到变更的读者等同一次构建，所以构建函数对非法值的日志每次变更只有一次。等待期间不返回旧值：被收紧的设置不能在变更之后继续生效。构建时不持有配置的锁，不影响其他读写。
+- 一个例外：构建函数还在读旧的非法值时，同一个 key 又换成另一个非法值，两个值合起来只记一次 WARN。
+- 构建函数里 panic 会传到执行它的那次 `get()`，什么都不存；正在等待的和之后的每次 `get()` 都会重新构建，所以原因消除之前每次都 panic。非法值应当回退到默认值，不要 panic。
+- 构建函数是 `fn` 指针，不捕获任何状态，派生值只取决于传入的快照，由编译器保证。它不能经由 static 直接或经由另一个 `DerivedConfig` 间接 `get()` 自己：会等待自己，互相 `get()` 的两个派生值会让两个读者死锁。共用的中间值写成两边都用快照调用的函数。日志只写 key 不写值：用 `read_*` helper，或用 `ConfigValueLookup::first_refusal(key)` 控制自己的 WARN。
+
 ### Runtime 读取 helper
 
 很多产品模块会有 `operations.rs` 这类 helper，用产品 key 和默认值读取运行时配置。Forge 不应该拥有这些 key，但可以统一“怎么读”：

@@ -54,7 +54,7 @@ use aster_forge_db_migration::{
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, Duration, Utc};
-use common::{Backend, NoProduct, at, lock, migrate_audit, second_connection};
+use common::{Backend, NoProduct, at, lock, migrate_audit, recorded_connection, second_connection};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 
@@ -348,6 +348,7 @@ async fn contract(backend: Backend) {
     concurrent_creates_of_one_request_store_one_row(backend).await;
     a_retried_batch_creates_nothing_new(backend).await;
     a_stored_batch_logs_entries_and_already_present(backend).await;
+    a_batch_runs_the_fewest_statements(backend).await;
     a_conflicting_batch_writes_nothing(backend).await;
     concurrent_batches_store_each_entry_once(backend).await;
     a_batch_above_the_bind_parameter_limit_is_stored(backend).await;
@@ -462,9 +463,10 @@ use adoption::{
     ids_below_one_restart_the_sequence,
 };
 use batches::{
-    a_batch_above_the_bind_parameter_limit_is_stored, a_conflicting_batch_writes_nothing,
-    a_failed_chunk_keeps_the_chunks_before_it, a_retried_batch_creates_nothing_new,
-    a_stored_batch_logs_entries_and_already_present, concurrent_batches_store_each_entry_once,
+    a_batch_above_the_bind_parameter_limit_is_stored, a_batch_runs_the_fewest_statements,
+    a_conflicting_batch_writes_nothing, a_failed_chunk_keeps_the_chunks_before_it,
+    a_retried_batch_creates_nothing_new, a_stored_batch_logs_entries_and_already_present,
+    concurrent_batches_store_each_entry_once,
 };
 #[cfg(feature = "database-container-tests")]
 use csv_export::csv_export_includes_a_lower_id_committed_late;

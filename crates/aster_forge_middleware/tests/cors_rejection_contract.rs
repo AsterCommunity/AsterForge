@@ -140,8 +140,8 @@ fn cases() -> Vec<Case> {
     ]
 }
 
-fn policy(path: &str) -> RuntimeCorsPolicy {
-    RuntimeCorsPolicy {
+fn policy(path: &str) -> Arc<RuntimeCorsPolicy> {
+    Arc::new(RuntimeCorsPolicy {
         enabled: path != "/disabled",
         allowed_origins: if path == "/none" {
             CorsAllowedOrigins::None
@@ -150,7 +150,7 @@ fn policy(path: &str) -> RuntimeCorsPolicy {
         },
         allow_credentials: false,
         max_age_secs: 600,
-    }
+    })
 }
 
 #[derive(Default)]

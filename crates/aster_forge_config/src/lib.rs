@@ -215,7 +215,7 @@ pub use registry::{
     ConfigSeedRecord, ConfigValueLookup,
 };
 pub use runtime::{
-    AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, RuntimeConfigChange,
+    AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, DerivedConfig, RuntimeConfigChange,
     RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig, normalize_bool_config_value,
     normalize_bounded_u8_config_value, normalize_bounded_u64_config_value,
     normalize_finite_f32_config_value, normalize_non_negative_u64_config_value,
