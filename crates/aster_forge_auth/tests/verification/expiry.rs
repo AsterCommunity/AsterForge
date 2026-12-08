@@ -281,10 +281,12 @@ pub(super) async fn codes_count_attempts(backend: Backend) {
     );
 
     let code = issue_code(&db, &store, ALICE, 1).await;
+    let accounts = accounts_of(&db).await;
     let rolled_back = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = auth.account_locked(ALICE);
-        let subject = VerificationSubject::account_of(&held)?;
-        let token = held.advance::<Token>();
+        let held = hold(&accounts, auth, ALICE).await;
+        let subject = VerificationSubject::account_of(held.auth())?;
+        let held = held.advance::<Token>();
+        let token = held.auth();
         let verdict = store
             .consume_code_in(&token, &EMAIL_CODE, &subject, &wrong(code.code()))
             .await?;

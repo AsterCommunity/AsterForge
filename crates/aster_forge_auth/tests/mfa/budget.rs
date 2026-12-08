@@ -10,7 +10,7 @@ pub(super) async fn an_exhausted_budget_never_touches_the_store(backend: Backend
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let secret = enrol(&db, &store, ALICE, &clock).await;
-    let codes = in_txn!(&db, ALICE, |auth| store
+    let codes = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     let recovery = codes.codes()[0].to_owned();
@@ -119,7 +119,7 @@ pub(super) async fn a_full_budget_map_is_not_admitted(backend: Backend) {
         SecondFactorOutcome::Rejected
     );
     execute(&db, &format!("DROP TABLE {TOTP_TABLE}")).await;
-    let error = in_txn!(&db, BOB, |auth| store
+    let error = in_txn!(store, &db, BOB, |auth| store
         .verify_totp_in(&auth, &budget, "000000"))
     .expect_err("the map is full");
     assert!(
@@ -223,12 +223,12 @@ pub(super) async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backen
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
     let secret = enrol(&db, &store, ALICE, &clock).await;
-    let codes = in_txn!(&db, ALICE, |auth| store
+    let codes = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<3>()))
     .expect("codes");
 
     inject_fault(&db, Fault::CodeInsertAfterOldCodesDeleted).await;
-    let error = in_txn!(&db, ALICE, |auth| store
+    let error = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<3>()))
     .expect_err("the insert fails after the delete");
     assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
@@ -239,7 +239,7 @@ pub(super) async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backen
     );
 
     inject_fault(&db, Fault::CodeDeleteAfterFactorDeleted).await;
-    let error = in_txn!(&db, ALICE, |auth| store.delete_account_in(&auth))
+    let error = in_txn!(store, &db, ALICE, |auth| store.delete_account_in(&auth))
         .expect_err("the recovery-code delete fails after the factor delete");
     assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
     clock.set(T0 + 2 * STEP);
@@ -360,7 +360,7 @@ pub(super) async fn each_budget_fallback_applies_while_redis_is_down(backend: Ba
     clock.set(T0 + 2 * STEP);
     let code = code_at(&secret, clock.now());
     let refusing = down(GcraFallback::Refuse).await;
-    let error = in_txn!(&db, ALICE, |auth| store
+    let error = in_txn!(store, &db, ALICE, |auth| store
         .verify_totp_in(&auth, &refusing, &code))
     .expect_err("Refuse admits nothing while Redis is down");
     assert!(

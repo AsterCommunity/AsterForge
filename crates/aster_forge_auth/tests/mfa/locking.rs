@@ -47,7 +47,11 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
     let holding = hold_the_factor_lock(&holder).await;
     // 299 s after staging while the lock is held, 300 s once it is released.
     let clock = Arc::new(LockAwareClock::new(T0 + 299, T0 + 300));
-    let waiting = ready_store(&db, clock.clone()).await;
+    // The account lock reads its own clock: only the MFA store reads the lock-aware one.
+    let waiting = Stores {
+        accounts: store.accounts.clone(),
+        ..ready_store(&db, clock.clone()).await
+    };
 
     let admitted = Arc::new(tokio::sync::Notify::new());
     let limiter = GcraLimiter::new(
@@ -70,7 +74,7 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
     let mut confirmation = tokio::spawn({
         let (store, waiter) = (waiting, waiter.clone());
         async move {
-            in_txn!(&waiter, ALICE, |auth| store
+            in_txn!(store, &waiter, ALICE, |auth| store
                 .confirm_totp_in(&auth, &budget, &code))
         }
     });
@@ -111,7 +115,11 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
 pub(super) async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = Arc::new(LockAwareClock::new(T0, T0 + 50));
-    let store = ready_store(&db, clock.clone()).await;
+    // The account lock reads its own clock: only the MFA store reads the lock-aware one.
+    let store = Stores {
+        accounts: ready_store(&db, TestClock::at(T0)).await.accounts,
+        ..ready_store(&db, clock.clone()).await
+    };
     let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
     let session = Session::of(&waiter).await.unwrap().expect("not SQLite");
@@ -129,7 +137,7 @@ pub(super) async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: 
     let mut staging = tokio::spawn({
         let (store, waiter) = (store.clone(), waiter.clone());
         async move {
-            in_txn!(&waiter, ALICE, |auth| store
+            in_txn!(store, &waiter, ALICE, |auth| store
                 .stage_totp_in(&auth, "Aster", "alice"))
         }
     });
@@ -161,7 +169,7 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
-    let codes = in_txn!(&db, ALICE, |auth| store
+    let codes = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     assert_eq!(codes.codes().len(), 2);
@@ -174,7 +182,7 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
         }
     );
     assert_eq!(
-        in_txn!(&db, ALICE, |auth| store.delete_account_in(&auth)).expect("delete"),
+        in_txn!(store, &db, ALICE, |auth| store.delete_account_in(&auth)).expect("delete"),
         MfaRemoval {
             totp_factor: false,
             recovery_codes: 2
@@ -182,7 +190,7 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
     );
     stage(&db, &store, BOB).await;
     assert_eq!(
-        in_txn!(&db, BOB, |auth| store.delete_account_in(&auth)).expect("delete"),
+        in_txn!(store, &db, BOB, |auth| store.delete_account_in(&auth)).expect("delete"),
         MfaRemoval {
             totp_factor: true,
             recovery_codes: 0
@@ -281,7 +289,8 @@ pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend)
         let (db, store) = (db.clone(), store.clone());
         async move {
             with_transaction(&AuthConnection::new(&db), async |auth| {
-                let auth = auth.account_locked(ALICE).advance::<Mfa>();
+                let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
+                let auth = held.auth();
                 let replace = async {
                     let paused = matched.reached().await.expect("the code matched");
                     auth.transaction()

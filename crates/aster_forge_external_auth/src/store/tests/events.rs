@@ -14,7 +14,7 @@ use super::super::flows::{
     BrowserBinding, FlowHash, FlowLifetime, NewLoginFlow, PendingIdentity, StateHash,
 };
 use super::super::identities::link::{NewIdentity, ProfileSnapshot};
-use crate::test_database::{Backend, SecondsClock, stores};
+use crate::test_database::{Backend, SecondsClock, accounts_of, hold, stores};
 use crate::{ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId};
 
 const T0: i64 = 1_800_000_000;
@@ -161,6 +161,7 @@ async fn flow_decisions_are_debug_events_without_flow_secrets() {
 async fn identity_decisions_are_debug_events_without_personal_data() {
     let (database, db) = Backend::Sqlite.open().await;
     let (identities, _) = stores(&db, SecondsClock::at(T0)).await;
+    let accounts = accounts_of(&db).await;
     let namespace = IdentityNamespace::new("https://github.com").expect("namespace");
     let subject = IdentitySubject::new("canary-subject").expect("subject");
     let logs = CapturedLogs::new();
@@ -169,7 +170,10 @@ async fn identity_decisions_are_debug_events_without_personal_data() {
         let linked = with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
             identities
                 .link_in(
-                    &auth.account_locked(ALICE).advance::<Identity>(),
+                    hold(&accounts, auth, ALICE)
+                        .await
+                        .advance::<Identity>()
+                        .auth(),
                     NewIdentity {
                         provider: GITHUB,
                         namespace: &namespace,
@@ -206,7 +210,10 @@ async fn identity_decisions_are_debug_events_without_personal_data() {
         let unlinked = with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
             identities
                 .unlink_in(
-                    &auth.account_locked(ALICE).advance::<Identity>(),
+                    hold(&accounts, auth, ALICE)
+                        .await
+                        .advance::<Identity>()
+                        .auth(),
                     identity.id,
                 )
                 .await

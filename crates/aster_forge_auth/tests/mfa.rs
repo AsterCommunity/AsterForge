@@ -14,19 +14,22 @@
 //!   apart, and a full bucket map is "not admitted".
 
 use aster_forge_db::ExecuteSql as _;
+mod account_support;
 mod database_support;
 
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
+use account_support::{hold, seed_accounts};
+use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::mfa::{
     MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys, MfaStatus, MfaStore, MfaStoreError,
     RecoveryCodeCount, SecondFactorBudget, SecondFactorBudgetError, SecondFactorOutcome,
     TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpStep,
 };
 use aster_forge_auth::stage::Mfa;
-use aster_forge_auth::{AccountId, AuthConnection, MFA_DOMAIN};
+use aster_forge_auth::{ACCOUNTS_DOMAIN, ACCOUNTS_TABLE, AccountId, AuthConnection, MFA_DOMAIN};
 use aster_forge_cache::{
     CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
     RedisEvictionPolicy,
@@ -39,8 +42,8 @@ use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap, TableSpec};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{
-    CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsError, ForgeTableName,
-    run_product_migrations,
+    CreateForgeTable, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsAssemblyError,
+    ForgeMigrationsError, ForgeTableName, run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::time::{LATEST_STORABLE, ManualClock, TimeSource, TimestampProblem};
@@ -200,7 +203,9 @@ async fn migrate_mfa(
 ) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations()),
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
+            .extend(aster_forge_auth::mfa::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )
@@ -209,14 +214,16 @@ async fn migrate_mfa(
 
 // --- Transactions ---------------------------------------------------------------------------------
 
-/// Runs one MFA operation in its own auth transaction, as a product's request does
-/// (the product's account lock is omitted: Forge has no account table): `Ok` commits, an error
-/// rolls back and is returned unchanged. A begin or commit failure arrives as
-/// `MfaStoreError::Database`.
+/// Runs one MFA operation in its own auth transaction, as a product's request does: the account
+/// is locked first, through `stores`' account store. `Ok` commits, an error rolls back and is
+/// returned unchanged. A begin or commit failure arrives as `MfaStoreError::Database`.
 macro_rules! in_txn {
-    ($db:expr, $account:expr, |$auth:ident| $body:expr) => {{
+    ($stores:expr, $db:expr, $account:expr, |$auth:ident| $body:expr) => {{
         with_transaction(&AuthConnection::new($db), async |auth| {
-            let $auth = auth.account_locked($account).advance::<Mfa>();
+            let held = hold(&$stores.accounts, auth, $account)
+                .await
+                .advance::<Mfa>();
+            let $auth = held.auth();
             $body.await
         })
         .await
@@ -227,9 +234,12 @@ macro_rules! in_txn {
 /// whatever it answered, so anything the store wrote before failing would stay and the caller's
 /// read afterwards would see it. Evaluates to the operation's result.
 macro_rules! committed {
-    ($db:expr, $account:expr, |$auth:ident| $body:expr) => {{
+    ($stores:expr, $db:expr, $account:expr, |$auth:ident| $body:expr) => {{
         with_transaction(&AuthConnection::new($db), async |auth| {
-            let $auth = auth.account_locked($account).advance::<Mfa>();
+            let held = hold(&$stores.accounts, auth, $account)
+                .await
+                .advance::<Mfa>();
+            let $auth = held.auth();
             Ok::<_, aster_forge_db::DbError>($body.await)
         })
         .await
@@ -238,51 +248,51 @@ macro_rules! committed {
 }
 
 /// Adopts [`FIXED`] as `account`'s active secret: an enrolled account whose codes are known.
-async fn adopt_fixed(db: &DatabaseConnection, store: &MfaStore, account: AccountId) {
+async fn adopt_fixed(db: &DatabaseConnection, store: &Stores, account: AccountId) {
     let enabled = chrono::DateTime::from_timestamp(T0, 0).expect("time");
-    in_txn!(db, account, |auth| store
+    in_txn!(store, db, account, |auth| store
         .adopt_totp_secret_in(&auth, FIXED, enabled, None))
     .expect("adopt");
 }
 
-async fn stage(db: &DatabaseConnection, store: &MfaStore, account: AccountId) -> TotpEnrollment {
-    in_txn!(db, account, |auth| store
+async fn stage(db: &DatabaseConnection, store: &Stores, account: AccountId) -> TotpEnrollment {
+    in_txn!(store, db, account, |auth| store
         .stage_totp_in(&auth, "Aster", "alice"))
     .expect("stage")
 }
 
 async fn confirm(
     db: &DatabaseConnection,
-    store: &MfaStore,
+    store: &Stores,
     account: AccountId,
     budget: &SecondFactorBudget,
     code: &str,
 ) -> SecondFactorOutcome {
-    in_txn!(db, account, |auth| store
+    in_txn!(store, db, account, |auth| store
         .confirm_totp_in(&auth, budget, code))
     .expect("confirm")
 }
 
 async fn verify(
     db: &DatabaseConnection,
-    store: &MfaStore,
+    store: &Stores,
     account: AccountId,
     budget: &SecondFactorBudget,
     code: &str,
 ) -> SecondFactorOutcome {
-    in_txn!(db, account, |auth| store
+    in_txn!(store, db, account, |auth| store
         .verify_totp_in(&auth, budget, code))
     .expect("verify")
 }
 
 async fn use_code(
     db: &DatabaseConnection,
-    store: &MfaStore,
+    store: &Stores,
     account: AccountId,
     budget: &SecondFactorBudget,
     code: &str,
 ) -> SecondFactorOutcome {
-    in_txn!(db, account, |auth| store
+    in_txn!(store, db, account, |auth| store
         .use_recovery_code_in(&auth, budget, code))
     .expect("use recovery code")
 }
@@ -312,13 +322,14 @@ impl RaceError {
 /// the structured error of any step (rolled back).
 async fn race(
     db: DatabaseConnection,
-    store: MfaStore,
+    store: Stores,
     budget: Arc<SecondFactorBudget>,
     code: String,
     recovery: bool,
 ) -> Result<SecondFactorOutcome, RaceError> {
     with_transaction(&AuthConnection::new(&db), async |auth| {
-        let auth = auth.account_locked(ALICE).advance::<Mfa>();
+        let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
+        let auth = held.auth();
         if recovery {
             store.use_recovery_code_in(&auth, &budget, &code).await
         } else {
@@ -345,7 +356,7 @@ async fn race(
 async fn exactly_one_winner(
     database: &TestDatabase,
     db: &DatabaseConnection,
-    store: &MfaStore,
+    store: &Stores,
     code: &str,
     recovery: bool,
 ) {
@@ -391,7 +402,7 @@ async fn exactly_one_winner(
 /// Stages and confirms a secret for `account` at the clock's time; returns the base32 secret.
 async fn enrol(
     db: &DatabaseConnection,
-    store: &MfaStore,
+    store: &Stores,
     account: AccountId,
     clock: &TestClock,
 ) -> String {
@@ -405,11 +416,42 @@ async fn enrol(
     secret
 }
 
-/// The store over a migrated database, reading `clock` (each call migrates again, which finds
-/// nothing to run, so a test can have stores on several clocks).
-async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> MfaStore {
+/// The MFA store, and the account store a transaction locks its account with.
+#[derive(Clone)]
+struct Stores {
+    mfa: MfaStore,
+    accounts: AccountStore,
+}
+
+impl std::ops::Deref for Stores {
+    type Target = MfaStore;
+
+    fn deref(&self) -> &MfaStore {
+        &self.mfa
+    }
+}
+
+/// Every account id the scenarios name.
+const ACCOUNTS: [AccountId; 8] = [
+    ALICE,
+    BOB,
+    AccountId::new(9),
+    AccountId::new(10),
+    AccountId::new(11),
+    AccountId::new(12),
+    AccountId::new(13),
+    AccountId::new(70),
+];
+
+/// The stores over a migrated database with the scenarios' accounts, reading `clock` (each call
+/// migrates again, which finds nothing to run, so a test can have stores on several clocks).
+async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Stores {
     let ready = migrate_mfa(db, clock).await.expect("migrate");
-    MfaStore::connect_with(&ready, keys()).expect("store")
+    seed_accounts(db, &ACCOUNTS).await;
+    Stores {
+        mfa: MfaStore::connect_with(&ready, keys()).expect("store"),
+        accounts: AccountStore::connect(&ready).expect("account store"),
+    }
 }
 
 async fn has_table(db: &DatabaseConnection, table: &str) -> bool {

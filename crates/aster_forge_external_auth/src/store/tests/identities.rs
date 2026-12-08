@@ -18,7 +18,9 @@ use chrono::DateTime;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection};
 
 use super::super::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot, SignIn};
-use crate::test_database::{Backend, NoProduct, SecondsClock, lock, racing_connections, stores};
+use crate::test_database::{
+    Backend, NoProduct, SecondsClock, accounts_of, hold, lock, racing_connections, stores,
+};
 use crate::{
     ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, ExternalIdentity,
     ExternalIdentityStore, IdentityId, IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE,
@@ -62,11 +64,12 @@ async fn link(
 ) -> Outcome<LinkOutcome> {
     let namespace = IdentityNamespace::new(namespace)?;
     let subject = IdentitySubject::new(subject)?;
+    let accounts = accounts_of(db).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let identity = auth.account_locked(account).advance::<Identity>();
+        let held = hold(&accounts, auth, account).await.advance::<Identity>();
         store
             .link_in(
-                &identity,
+                held.auth(),
                 NewIdentity {
                     provider,
                     namespace: &namespace,
@@ -123,9 +126,10 @@ async fn unlink(
     account: AccountId,
     identity: IdentityId,
 ) -> Outcome<bool> {
+    let accounts = accounts_of(db).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let held = auth.account_locked(account).advance::<Identity>();
-        store.unlink_in(&held, identity).await
+        let held = hold(&accounts, auth, account).await.advance::<Identity>();
+        store.unlink_in(held.auth(), identity).await
     })
     .await
 }
@@ -675,11 +679,12 @@ async fn a_link_rolls_back_with_the_transaction(backend: Backend) {
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
     let (namespace, subject) = (ns(ISSUER), sub("rolled"));
+    let accounts = accounts_of(&db).await;
     let result: Outcome<()> = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let identity = auth.account_locked(ALICE).advance::<Identity>();
+        let held = hold(&accounts, auth, ALICE).await.advance::<Identity>();
         let outcome = store
             .link_in(
-                &identity,
+                held.auth(),
                 NewIdentity {
                     provider: GITHUB,
                     namespace: &namespace,
@@ -796,9 +801,10 @@ async fn deletes_replace_the_cascades(backend: Backend) {
     linked(&db, &store, ALICE, MIRROR, (ISSUER, "a2")).await;
     linked(&db, &store, BOB, GITHUB, (ISSUER, "b1")).await;
     let bob_mirror = linked(&db, &store, BOB, MIRROR, (ISSUER, "b2")).await;
+    let accounts = accounts_of(&db).await;
     let removed: Outcome<u64> = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = auth.account_locked(ALICE).advance::<Identity>();
-        store.delete_account_in(&held).await
+        let held = hold(&accounts, auth, ALICE).await.advance::<Identity>();
+        store.delete_account_in(held.auth()).await
     })
     .await;
     assert_eq!(removed.expect("delete account"), 2);

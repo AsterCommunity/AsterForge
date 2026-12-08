@@ -15,11 +15,14 @@
 //! - **Cleanup**: revocation, account deletion, bounded expiry deletion; D6 error texts.
 
 use aster_forge_db::ExecuteSql as _;
+mod account_support;
 mod database_support;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use account_support::{hold, seed_accounts};
+use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::stage::Token;
 use aster_forge_auth::verification::{
     CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, IssuedCode, IssuedLink,
@@ -114,7 +117,9 @@ async fn migrate(
 ) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new().extend(aster_forge_auth::verification::migrations()),
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
+            .extend(aster_forge_auth::verification::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )
@@ -128,20 +133,32 @@ async fn ready_store(
     clock: Arc<dyn TimeSource>,
 ) -> VerificationTokenStore {
     let ready = migrate(db, clock).await.expect("migrate");
+    seed_accounts(db, &[ALICE, BOB, AccountId::new(70)]).await;
     VerificationTokenStore::connect_with(&ready, key()).expect("store")
+}
+
+/// The account store a transaction locks its account with, on the system clock (the token store's
+/// clock decides; the lock's reading is not used). Migrating again finds nothing to run.
+async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
+    let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
+        .await
+        .expect("migrate");
+    AccountStore::connect(&ready).expect("account store")
 }
 
 type Outcome<T> = Result<T, VerificationStoreError>;
 
-/// Runs one token operation in its own auth transaction holding `$account` (the
-/// product's account lock is omitted: Forge has no account table), with `$subject` the account's
-/// subject and `$token` the `Token` stage. `Ok` commits; evaluates to the callback's result.
+/// Runs one token operation in its own auth transaction that locks `$account` first, with
+/// `$subject` the account's subject and `$token` the `Token` stage. `Ok` commits; evaluates to
+/// the callback's result.
 macro_rules! as_account {
     ($db:expr, $account:expr, |$subject:ident, $token:ident| $body:expr) => {{
+        let accounts = accounts_of($db).await;
         with_transaction(&AuthConnection::new($db), async |auth| {
-            let held = auth.account_locked($account);
-            let $subject = VerificationSubject::account_of(&held)?;
-            let $token = held.advance::<Token>();
+            let held = hold(&accounts, auth, $account).await;
+            let $subject = VerificationSubject::account_of(held.auth())?;
+            let held = held.advance::<Token>();
+            let $token = held.auth();
             $body.await
         })
         .await
@@ -160,8 +177,9 @@ macro_rules! anonymous {
 }
 
 async fn account_subject(db: &DatabaseConnection, account: AccountId) -> VerificationSubject {
+    let accounts = accounts_of(db).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        VerificationSubject::account_of(&auth.account_locked(account))
+        VerificationSubject::account_of(hold(&accounts, auth, account).await.auth())
     })
     .await
     .expect("subject")

@@ -1,10 +1,14 @@
 //! Test support: the backends the external auth table tests run on (one empty
 //! `aster_forge_test::database::TestDatabase` per call, a file-backed `SQLite` database or one
 //! database on the shared `PostgreSQL` and `MySQL` test containers with
-//! `database-container-tests`), the migrated stores, and hand-set clocks.
+//! `database-container-tests`), the migrated stores, the accounts identities belong to, and
+//! hand-set clocks.
 
 use std::sync::Arc;
 
+use aster_forge_auth::accounts::{AccountLock, AccountStore, Held};
+use aster_forge_auth::stage::{NoAccount, Open};
+use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthTxn};
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db_migration::{
     ForgeMigrations, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
@@ -12,7 +16,10 @@ use aster_forge_db_migration::{
 use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
-use sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection};
+use sea_orm::{
+    ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, DbErr,
+    Statement, Value,
+};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use crate::ExternalIdentityStore;
@@ -115,11 +122,87 @@ pub(crate) async fn migrate(
 ) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new().extend(crate::migrations()),
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
+            .extend(crate::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )
     .await
+}
+
+/// The account ids the scenarios name, and the users the legacy rows reference.
+pub(crate) const ACCOUNTS: std::ops::RangeInclusive<i64> = 1..=9;
+
+/// A live account for each of [`ACCOUNTS`] that has no row yet, written with its id as the
+/// account import writes it (`user<id>`), so the identities' key to the account table holds.
+pub(crate) async fn seed_accounts(db: &impl ConnectionTrait) -> Result<(), DbErr> {
+    let backend = db.get_database_backend();
+    let at = DateTime::from_timestamp(1_700_000_000, 0).unwrap_or(DateTime::<Utc>::MIN_UTC);
+    for id in ACCOUNTS {
+        let exists = db
+            .query_one_raw(Statement::from_string(
+                backend,
+                format!("SELECT id FROM {ACCOUNTS_TABLE} WHERE id = {id}"),
+            ))
+            .await?
+            .is_some();
+        if exists {
+            continue;
+        }
+        let placeholders = (1..=10)
+            .map(|index| match backend {
+                DatabaseBackend::Postgres => format!("${index}"),
+                _ => "?".to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let values: [Value; 10] = [
+            id.into(),
+            AccountPublicId::generate().to_string().into(),
+            format!("user{id}").into(),
+            format!("user{id}@example.com").into(),
+            "assumed".into(),
+            "active".into(),
+            false.into(),
+            1_i64.into(),
+            at.into(),
+            at.into(),
+        ];
+        db.execute_raw(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "INSERT INTO {ACCOUNTS_TABLE} (id, public_id, username, email, email_standing, \
+                 status, must_change_password, session_version, created_at, updated_at) \
+                 VALUES ({placeholders})"
+            ),
+            values,
+        ))
+        .await?;
+    }
+    Ok(())
+}
+
+/// The account store a transaction locks its account with, on the system clock (the stores' own
+/// clocks decide; the lock's reading is not used). Migrating again finds nothing to run.
+pub(crate) async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
+    let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
+        .await
+        .expect("migrate");
+    AccountStore::connect(&ready).expect("account store")
+}
+
+/// `account`, locked through the account store as the first statement of the transaction: the
+/// witness the identity store's writes take.
+pub(crate) async fn hold<'t>(
+    accounts: &AccountStore,
+    auth: AuthTxn<'t, Open, NoAccount>,
+    account: AccountId,
+) -> Held<'t> {
+    match accounts.lock(auth, account).await.expect("lock") {
+        AccountLock::Held(held) => held,
+        AccountLock::NotFound => panic!("account {account} is not seeded"),
+    }
 }
 
 /// Both stores over a migrated database, reading `clock` (each call migrates again, which finds
@@ -129,6 +212,7 @@ pub(crate) async fn stores(
     clock: Arc<dyn TimeSource>,
 ) -> (ExternalIdentityStore, ExternalAuthFlowStore) {
     let ready = migrate(db, clock).await.expect("migrate");
+    seed_accounts(db).await.expect("accounts");
     (
         ExternalIdentityStore::connect(&ready).expect("identity store"),
         ExternalAuthFlowStore::connect(&ready).expect("flow store"),

@@ -14,7 +14,7 @@ pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [TOTP_TABLE, RECOVERY_TABLE]
+        [ACCOUNTS_TABLE, TOTP_TABLE, RECOVERY_TABLE]
     );
     let store = MfaStore::connect_with(&ready, keys()).expect("store");
     assert_eq!(
@@ -117,14 +117,39 @@ mod auth_domain {
     }
 }
 
-/// One product extends the auth domain and the MFA domain: both run, both are recorded under
-/// their own prefix, the store connects, and running again changes nothing. Dropping either
-/// domain from the build later (the `mfa` feature toggled off, say) is refused as unknown history
-/// naming exactly that domain's entries, before any change.
+/// MFA requires the accounts domain (its tables reference accounts): extended alone, it is refused
+/// before any database access. One product extends the accounts, auth and MFA domains: all run,
+/// each is recorded under its own prefix, the store connects, and running again changes nothing.
+/// Dropping the auth or MFA domain from the build later (the `mfa` feature toggled off, say) is
+/// refused as unknown history naming exactly that domain's entries, before any change.
 pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
     let (database, db) = backend.open().await;
+    let alone = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("mfa without accounts");
+    assert!(
+        matches!(
+            &alone,
+            ForgeMigrationsError::Assembly(
+                ForgeMigrationsAssemblyError::MissingRequiredDomain { domain, required }
+            ) if *domain == MFA_DOMAIN && *required == ACCOUNTS_DOMAIN
+        ),
+        "{alone:?}"
+    );
+    assert!(
+        !has_table(&db, "aster_forge_migrations").await,
+        "refused before any change"
+    );
+    let accounts = || ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations());
     let both = || {
-        ForgeMigrations::new()
+        accounts()
             .extend(auth_domain::set())
             .extend(aster_forge_auth::mfa::migrations())
     };
@@ -153,8 +178,9 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
     recorded.sort();
     assert_eq!(
         recorded,
-        // Byte order: `.` sorts before `/`, so the MFA domain's entries come first.
+        // Byte order: `.` sorts before `/`, so the accounts and MFA domains' entries come first.
         [
+            "com.astercosm.forge.auth.accounts/m20261208_000001_accounts",
             "com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors",
             "com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes",
             auth_domain::ENTRY,
@@ -171,7 +197,7 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
     .await
     .expect("again: nothing to do");
 
-    let without_mfa = ForgeMigrations::new().extend(auth_domain::set());
+    let without_mfa = accounts().extend(auth_domain::set());
     let error = run_product_migrations::<NoProduct>(
         &db,
         without_mfa,
@@ -193,7 +219,7 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
         ]
     );
 
-    let without_auth = ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations());
+    let without_auth = accounts().extend(aster_forge_auth::mfa::migrations());
     let error = run_product_migrations::<NoProduct>(
         &db,
         without_auth,

@@ -9,7 +9,7 @@ pub(super) async fn recovery_codes_are_single_use_and_per_account(backend: Backe
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
-    let codes = in_txn!(&db, ALICE, |auth| store
+    let codes = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<10>()))
     .expect("codes");
     let codes: Vec<String> = codes.codes().into_iter().map(str::to_owned).collect();
@@ -56,7 +56,7 @@ pub(super) async fn recovery_codes_are_single_use_and_per_account(backend: Backe
         8
     );
 
-    let fresh = in_txn!(&db, ALICE, |auth| store
+    let fresh = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<32>()))
     .expect("codes");
     assert_eq!(fresh.codes().len(), 32);
@@ -83,12 +83,12 @@ pub(super) async fn recovery_code_counts_are_1_to_32(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
-    let all = in_txn!(&db, ALICE, |auth| store
+    let all = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<32>()))
     .expect("codes");
     assert_eq!(all.codes().len(), 32);
     assert_eq!(recovery_rows(&db, ALICE).await.len(), 32);
-    let one = in_txn!(&db, BOB, |auth| store
+    let one = in_txn!(store, &db, BOB, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<1>()))
     .expect("one");
     assert_eq!(one.codes().len(), 1);
@@ -103,7 +103,7 @@ pub(super) async fn concurrent_recovery_code_use_has_one_winner(backend: Backend
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
-    let codes = in_txn!(&db, ALICE, |auth| store
+    let codes = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<3>()))
     .expect("codes");
     exactly_one_winner(&database, &db, &store, codes.codes()[0], true).await;
@@ -126,13 +126,13 @@ pub(super) async fn deleting_an_account_removes_its_factors_only(backend: Backen
     let store = ready_store(&db, clock.clone()).await;
     for account in [ALICE, BOB] {
         enrol(&db, &store, account, &clock).await;
-        let codes = in_txn!(&db, account, |auth| store
+        let codes = in_txn!(store, &db, account, |auth| store
             .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<4>()))
         .expect("codes");
         assert_eq!(codes.codes().len(), 4);
     }
     assert_eq!(
-        in_txn!(&db, ALICE, |auth| store.delete_account_in(&auth)).expect("delete"),
+        in_txn!(store, &db, ALICE, |auth| store.delete_account_in(&auth)).expect("delete"),
         MfaRemoval {
             totp_factor: true,
             recovery_codes: 4
@@ -150,7 +150,7 @@ pub(super) async fn deleting_an_account_removes_its_factors_only(backend: Backen
     assert!(bob.totp_enabled_at.is_some());
     assert_eq!(bob.recovery_codes_remaining, 4);
     assert_eq!(
-        in_txn!(&db, ALICE, |auth| store.delete_account_in(&auth)).expect("delete again"),
+        in_txn!(store, &db, ALICE, |auth| store.delete_account_in(&auth)).expect("delete again"),
         MfaRemoval {
             totp_factor: false,
             recovery_codes: 0
@@ -168,14 +168,15 @@ pub(super) async fn a_rolled_back_check_spends_nothing(backend: Backend) {
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
     let secret = enrol(&db, &store, ALICE, &clock).await;
-    let codes = in_txn!(&db, ALICE, |auth| store
+    let codes = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     clock.set(T0 + 2 * STEP);
     let code = code_at(&secret, clock.now());
     // Both checks succeed, then the product's own step fails: the callback's error rolls back.
     let error = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let auth = auth.account_locked(ALICE).advance::<Mfa>();
+        let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
+        let auth = held.auth();
         assert_eq!(
             store.verify_totp_in(&auth, &budget, &code).await?,
             SecondFactorOutcome::Accepted
@@ -211,7 +212,7 @@ pub(super) async fn auth_transactions_commit_or_roll_back(backend: Backend) {
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
     adopt_fixed(&db, &store, ALICE).await;
-    let codes = in_txn!(&db, ALICE, |auth| store
+    let codes = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     let recovery = codes.codes()[0].to_owned();
@@ -219,7 +220,8 @@ pub(super) async fn auth_transactions_commit_or_roll_back(backend: Backend) {
     let code = raw_code_at(FIXED, clock.now());
 
     let outcome = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let mfa = auth.account_locked(ALICE).advance::<Mfa>();
+        let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
+        let mfa = held.auth();
         let outcome = store.verify_totp_in(&mfa, &budget, &code).await?;
         Ok::<_, MfaStoreError>(outcome)
     })
@@ -233,7 +235,8 @@ pub(super) async fn auth_transactions_commit_or_roll_back(backend: Backend) {
     );
 
     let error = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let mfa = auth.account_locked(ALICE).advance::<Mfa>();
+        let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
+        let mfa = held.auth();
         let used = store.use_recovery_code_in(&mfa, &budget, &recovery).await?;
         assert_eq!(used, SecondFactorOutcome::Accepted);
         // A later failure: the transaction rolls back.

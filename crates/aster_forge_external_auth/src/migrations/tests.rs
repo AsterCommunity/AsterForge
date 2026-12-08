@@ -7,7 +7,9 @@ use aster_forge_db_migration::legacy::{LegacyImportError, LegacyImportOutcome};
 use aster_forge_db_migration::test_support::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
-use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
+use aster_forge_db_migration::{
+    ForgeForeignKey, ForgeMigrations, ForgeTableName, run_product_migrations,
+};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{DatabaseBackend, DatabaseConnection, Statement};
 
@@ -19,7 +21,7 @@ use super::{
 };
 use crate::ExternalIdentityStore;
 use crate::store::{identity, login_flow, pending_flow};
-use crate::test_database::{Backend, NoProduct, lock};
+use crate::test_database::{Backend, NoProduct, lock, seed_accounts};
 
 /// The entities carry their names as literals; the frozen entries use [`super::names`].
 #[test]
@@ -110,7 +112,13 @@ fn entity_tables() -> [EntityTable; 3] {
                 &[i::ACCOUNT_ID, i::CREATED_AT, i::ID],
             )
             .binary_key(i::IDENTITY_NAMESPACE)
-            .binary_key(i::SUBJECT),
+            .binary_key(i::SUBJECT)
+            .foreign_key(ForgeForeignKey::new(
+                i::ACCOUNT_KEY,
+                i::ACCOUNT_ID,
+                ForgeTableName::new(aster_forge_auth::ACCOUNTS_TABLE),
+                "id",
+            )),
         EntityTable::of::<login_flow::Entity>()
             .index(login_flows::EXPIRES_AT_INDEX, &[login_flows::EXPIRES_AT])
             .binary_key(login_flows::STATE_HASH)
@@ -125,10 +133,15 @@ fn entity_tables() -> [EntityTable; 3] {
     ]
 }
 
+/// The sets the external auth domain's set requires: the account table its identities reference.
+fn required() -> ForgeMigrations {
+    ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations())
+}
+
 async fn migrate(db: &DatabaseConnection) {
     run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new().extend(migrations()),
+        required().extend(migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(std::sync::Arc::new(
             aster_forge_utils::time::SystemClock,
@@ -142,13 +155,7 @@ async fn schema_equals_entity(backend: Backend) {
     let (migrated, migrated_db) = backend.open().await;
     let (expected, expected_db) = backend.open().await;
     migrate(&migrated_db).await;
-    assert_schema_equals_entities(
-        &migrated_db,
-        &expected_db,
-        ForgeMigrations::new(),
-        entity_tables(),
-    )
-    .await;
+    assert_schema_equals_entities(&migrated_db, &expected_db, required(), entity_tables()).await;
     migrated_db.close().await.expect("close");
     migrated.cleanup().await;
     expected_db.close().await.expect("close");
@@ -164,7 +171,7 @@ async fn schema_snapshot(backend: Backend) {
     aster_forge_db_migration::test_support::assert_schema_snapshot(
         &current_db,
         &released_db,
-        aster_forge_db_migration::ForgeMigrations::new(),
+        required(),
         [migrations()],
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/schema")),
     )
@@ -320,6 +327,22 @@ fn legacy_identities(backend: DatabaseBackend) -> TableCreateStatement {
 }
 
 /// The adoption migration: the identities imported, the flows discarded.
+/// The account import that comes before the identities' (the identities reference accounts).
+struct ImportAccounts;
+
+impl MigrationName for ImportAccounts {
+    fn name(&self) -> &'static str {
+        "m20261204_000000_import_accounts"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for ImportAccounts {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        seed_accounts(manager.get_connection()).await
+    }
+}
+
 struct AdoptExternalAuth;
 
 impl MigrationName for AdoptExternalAuth {
@@ -350,7 +373,11 @@ struct Adopted;
 
 impl MigratorTrait for Adopted {
     fn migrations() -> Vec<Box<dyn MigrationTrait>> {
-        vec![Box::new(LegacyExternalAuth), Box::new(AdoptExternalAuth)]
+        vec![
+            Box::new(LegacyExternalAuth),
+            Box::new(ImportAccounts),
+            Box::new(AdoptExternalAuth),
+        ]
     }
 }
 
@@ -544,7 +571,7 @@ async fn adoption_moves_identities(backend: Backend) {
     seed_legacy(&db).await;
     let ready = run_product_migrations::<Adopted>(
         &db,
-        ForgeMigrations::new().extend(migrations()),
+        required().extend(migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(std::sync::Arc::new(
             aster_forge_utils::time::SystemClock,
@@ -632,7 +659,7 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
     seed_legacy(&db).await;
     run_product_migrations::<PreAdoption>(
         &db,
-        ForgeMigrations::new().extend(migrations()),
+        required().extend(migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(std::sync::Arc::new(
             aster_forge_utils::time::SystemClock,
@@ -640,6 +667,7 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
     )
     .await
     .expect("forge tables");
+    seed_accounts(&db).await.expect("accounts");
     let manager = SchemaManager::new(&db);
     // The identity of legacy row 3, linked again under id 900.
     insert_forge(&db, 900, 1, 2, "AbC").await;
@@ -773,7 +801,7 @@ async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
     .await;
     run_product_migrations::<PreAdoption>(
         &db,
-        ForgeMigrations::new().extend(migrations()),
+        required().extend(migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(std::sync::Arc::new(
             aster_forge_utils::time::SystemClock,
@@ -781,6 +809,7 @@ async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
     )
     .await
     .expect("forge tables");
+    seed_accounts(&db).await.expect("accounts");
     let error = legacy::identities()
         .run(&SchemaManager::new(&db))
         .await

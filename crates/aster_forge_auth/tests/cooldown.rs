@@ -17,12 +17,15 @@
 //! - **Cleanup**: bounded deletion of ended cooldowns; D6 error texts.
 
 use aster_forge_db::ExecuteSql as _;
+mod account_support;
 mod database_support;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use account_support::{hold, seed_accounts};
+use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::stage::Cooldown;
 use aster_forge_auth::verification::{
     CooldownDecision, CooldownField, CooldownKey, CooldownPeriod, CooldownStore,
@@ -132,7 +135,9 @@ async fn migrate(
 ) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new().extend(aster_forge_auth::verification::migrations()),
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
+            .extend(aster_forge_auth::verification::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )
@@ -143,13 +148,23 @@ async fn migrate(
 /// nothing to run, so a test can have stores on several clocks).
 async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> CooldownStore {
     let ready = migrate(db, clock).await.expect("migrate");
+    seed_accounts(db, &[ALICE, BOB, AccountId::new(70)]).await;
     CooldownStore::connect_with(&ready, key()).expect("store")
+}
+
+/// The account store a transaction locks its account with, on the system clock (the cooldown
+/// store's clock decides; the lock's reading is not used). Migrating again finds nothing to run.
+async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
+    let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
+        .await
+        .expect("migrate");
+    AccountStore::connect(&ready).expect("account store")
 }
 
 type Outcome<T> = Result<T, CooldownStoreError>;
 
-/// One start in its own auth transaction, holding `holder`'s account (the product's
-/// account lock is omitted: Forge has no account table) or none. `Ok` commits.
+/// One start in its own auth transaction, holding `holder`'s account (locked first) or none.
+/// `Ok` commits.
 async fn start_holding(
     db: &DatabaseConnection,
     store: &CooldownStore,
@@ -158,11 +173,16 @@ async fn start_holding(
     subjects: &[CooldownSubject<'_>],
     period: CooldownPeriod,
 ) -> Outcome<CooldownDecision> {
+    // Only a held account needs the account store: anonymous races stay as tight as they were.
+    let accounts = match holder {
+        Some(account) => Some((accounts_of(db).await, account)),
+        None => None,
+    };
     with_transaction(&AuthConnection::new(db), async |auth| {
-        if let Some(account) = holder {
-            let cooling = auth.account_locked(account).advance::<Cooldown>();
+        if let Some((accounts, account)) = &accounts {
+            let held = hold(accounts, auth, *account).await.advance::<Cooldown>();
             store
-                .try_start_in(&cooling, purpose, subjects, period)
+                .try_start_in(held.auth(), purpose, subjects, period)
                 .await
         } else {
             let cooling = auth.advance::<Cooldown>();
@@ -189,8 +209,9 @@ async fn start(
 
 /// The account subject of a transaction holding `account`.
 async fn account_subject(db: &DatabaseConnection, account: AccountId) -> VerificationSubject {
+    let accounts = accounts_of(db).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        VerificationSubject::account_of(&auth.account_locked(account))
+        VerificationSubject::account_of(hold(&accounts, auth, account).await.auth())
     })
     .await
     .expect("subject")

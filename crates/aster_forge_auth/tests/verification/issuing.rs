@@ -30,16 +30,17 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     let ready = migrate(&db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
         .expect("migrate");
-    assert_eq!(
-        ready
-            .tables()
-            .iter()
-            .map(aster_forge_db::schema::TableSpec::table)
-            .collect::<Vec<_>>(),
-        [TABLE, "aster_forge_auth_verification_cooldowns"]
-    );
+    let tables: Vec<_> = ready
+        .tables()
+        .iter()
+        .map(aster_forge_db::schema::TableSpec::table)
+        .collect();
+    for table in [TABLE, "aster_forge_auth_verification_cooldowns"] {
+        assert!(tables.contains(&table), "{table} in {tables:?}");
+    }
     assert_eq!(<VerificationTokenStore as ForgeStore>::DOMAIN, DOMAIN);
     let store = VerificationTokenStore::connect_with(&ready, key()).expect("store");
+    seed_accounts(&db, &[ALICE]).await;
     issue_link(&db, &store, ALICE, &RESET, None).await;
     let rerun = migrate(&db, Arc::new(aster_forge_utils::time::SystemClock))
         .await

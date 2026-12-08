@@ -13,10 +13,12 @@ async fn race_consume(
         Some(secret) => store.find_link(&RESET, secret).await?,
         None => None,
     };
+    let accounts = accounts_of(&db).await;
     let won = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = auth.account_locked(ALICE);
-        let subject = VerificationSubject::account_of(&held)?;
-        let token = held.advance::<Token>();
+        let held = hold(&accounts, auth, ALICE).await;
+        let subject = VerificationSubject::account_of(held.auth())?;
+        let held = held.advance::<Token>();
+        let token = held.auth();
         match found {
             Some(found) => Ok(store.consume_link_in(&token, found).await?.is_some()),
             None if secret.is_some() => Ok(false),
