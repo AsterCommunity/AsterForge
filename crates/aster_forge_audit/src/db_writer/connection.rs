@@ -5,7 +5,8 @@ use std::panic::resume_unwind;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use aster_forge_db::DbHandles;
+use aster_forge_db::{DbError, DbHandles, DriverStage};
+use aster_forge_logging::Instrument as _;
 use sea_orm::{DatabaseBackend, DatabaseConnection};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use tokio::task::AbortHandle;
@@ -14,10 +15,17 @@ use tokio::time::Instant;
 use crate::AuditLogStoreError;
 
 /// How long an attempt may stay unanswered before its connection is closed. A peer that vanished
-/// silently never answers, and the driver sets no TCP keepalive. Each close in a row doubles it:
-/// a server that is alive but stuck (a `COMMIT` waiting for a dead standby) may keep the closed
-/// session, so a day of that leaves about eight, not hundreds.
+/// silently never answers, and the driver sets no TCP keepalive. Each close in a row doubles it
+/// ([`next_limit`]): a server that is alive but stuck (a `COMMIT` waiting for a dead standby) may
+/// keep the closed session, so a day of that leaves about 27, not hundreds.
 const UNANSWERED_LIMIT: Duration = Duration::from_mins(5);
+
+/// The longest limit: after a long outage, a peer that vanishes is still noticed within the hour.
+const MAX_UNANSWERED_LIMIT: Duration = Duration::from_hours(1);
+
+pub(super) fn next_limit(limit: Duration) -> Duration {
+    limit.saturating_mul(2).min(MAX_UNANSWERED_LIMIT)
+}
 
 /// How long a close waits for the attempt in flight.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -47,10 +55,26 @@ const fn statement_limits(backend: DatabaseBackend) -> Option<&'static str> {
 pub(super) struct WriterConnection {
     store: DatabaseConnection,
     handles: DbHandles,
-    /// Locked by the attempt that uses it. Empty before the first and after a closed one.
+    /// Locked by the attempt that uses it. Empty before the first one and after its pool was
+    /// closed.
     own: Arc<AsyncMutex<Option<DatabaseConnection>>>,
     /// The last attempt on the own connection.
     last: Mutex<Option<Attempt>>,
+}
+
+/// Closes a pool for new work at once, and waits a moment for what still uses its connection.
+async fn close(database: &DatabaseConnection) {
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, database.close_by_ref()).await;
+}
+
+/// Whether an attempt got no connection from its pool. The pool may then be stuck for good: it
+/// checks a connection that comes back before it lends it again, and a vanished peer never
+/// answers that check. So the next attempt opens a new pool.
+fn no_connection(error: &AuditLogStoreError) -> bool {
+    matches!(
+        error,
+        AuditLogStoreError::Database(DbError::Driver(error)) if error.stage() == DriverStage::Connect
+    )
 }
 
 #[derive(Clone)]
@@ -70,7 +94,7 @@ impl Attempt {
     /// `MySQL`, a task of its own, keeps its socket until an answer or TCP ends it; it holds no
     /// rows and writes none.
     async fn close(&self) {
-        let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.database.close_by_ref()).await;
+        close(&self.database).await;
         self.task.abort();
     }
 }
@@ -112,11 +136,16 @@ impl WriterConnection {
             statement_limits(database.get_database_backend()),
         );
         let used = database.clone();
-        let task = tokio::spawn(async move {
+        let attempt = async move {
             let result = attempt.await;
-            *own = Some(used);
+            if result.as_ref().is_err_and(no_connection) {
+                close(&used).await;
+            } else {
+                *own = Some(used);
+            }
             result
-        });
+        };
+        let task = tokio::spawn(attempt.in_current_span().with_current_dispatch());
         *self.last() = Some(Attempt {
             database,
             task: task.abort_handle(),
@@ -157,7 +186,7 @@ impl WriterConnection {
         last.close().await;
         let mut own = self.own.clone().lock_owned().await;
         *own = None;
-        (own, last.limit.saturating_mul(2))
+        (own, next_limit(last.limit))
     }
 
     /// Closes the writer's own connection and ends an attempt still running on it.

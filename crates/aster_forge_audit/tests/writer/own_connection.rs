@@ -18,6 +18,8 @@ struct Rules {
     refusing: AtomicBool,
     /// Hold the next message with this statement back until `release`.
     stall: Mutex<Option<&'static str>>,
+    /// The same for the next message after a `COMMIT`: the pool's check of a returned connection.
+    stall_return: AtomicBool,
     stalled: Notify,
     release: Notify,
     accepted: AtomicUsize,
@@ -61,22 +63,27 @@ async fn proxy(server: String, rules: Arc<Rules>) -> std::net::SocketAddr {
                 // The end of what was read before: a statement may arrive in several reads.
                 let mut seen = Vec::new();
                 let mut prepared = false;
+                let mut committed = false;
                 while let Ok(length @ 1..) = client_read.read(&mut buffer).await {
                     let message = &buffer[..length];
                     seen.extend_from_slice(message);
                     if std::mem::take(&mut prepared) {
                         rules.inserts.fetch_add(1, Ordering::SeqCst);
                     }
+                    let returned = std::mem::take(&mut committed)
+                        && rules.stall_return.swap(false, Ordering::SeqCst);
                     let stalled = rules
                         .stall
                         .lock()
                         .unwrap()
                         .take_if(|statement| contains(&seen, statement))
-                        .is_some();
+                        .is_some()
+                        || returned;
+                    committed = contains(&seen, "COMMIT");
                     if contains(&seen, "INSERT INTO") {
                         prepared = true;
                         seen.clear();
-                    } else if stalled || contains(&seen, "COMMIT") {
+                    } else if stalled || committed {
                         seen.clear();
                     } else {
                         seen.drain(..seen.len().saturating_sub("INSERT INTO".len()));
@@ -126,6 +133,7 @@ async fn contract(db: &DatabaseConnection, url: &str) {
     waits_for_an_unanswered_attempt(db, &handles, &rules).await;
     closes_a_connection_without_an_answer(db, &handles, &rules).await;
     closes_a_connection_stuck_in_begin(db, &handles, &rules).await;
+    replaces_a_connection_stuck_on_its_return(db, &handles, &rules).await;
     assert_eq!(
         store(handles.writer())
             .await
@@ -181,8 +189,12 @@ async fn waits_for_a_connection(handles: &DbHandles, rules: &Rules, log: &Statem
 
 /// More than the writer waits for an attempt, without waiting.
 async fn a_minute_passes() {
+    passes(Duration::from_secs(61)).await;
+}
+
+async fn passes(time: Duration) {
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::advance(time).await;
     tokio::time::resume();
     tokio::time::sleep(Duration::from_millis(100)).await;
 }
@@ -233,8 +245,8 @@ async fn waits_for_an_unanswered_attempt(
 }
 
 /// A peer that never answers: after five minutes the writer closes the connection and opens
-/// another. That one waits for the old transaction's rows, so it gets no answer either, and has
-/// ten minutes. The old `COMMIT` still arrives in the end; each entry is stored once.
+/// another. That one waits for the old transaction's rows, and the clock jumps past its limit of ten
+/// minutes before the server's real lock limit ends the wait. The old `COMMIT` still arrives in the end; each entry is stored once.
 async fn closes_a_connection_without_an_answer(
     db: &DatabaseConnection,
     handles: &DbHandles,
@@ -300,16 +312,53 @@ async fn closes_a_connection_stuck_in_begin(
     assert_eq!(count(db).await, 14, "the old BEGIN has no answer yet");
     rules.release.notify_one();
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 4);
-    let closed = async {
-        while rules.ended.load(Ordering::SeqCst) < 7 {
+    ended(rules, 7).await;
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 8);
+    assert_eq!(count(db).await, 14);
+}
+
+/// After a stored batch the pool checks the connection before it lends it again. Without an
+/// answer the next attempt gets none, and the one after it uses a new connection.
+async fn replaces_a_connection_stuck_on_its_return(
+    db: &DatabaseConnection,
+    handles: &DbHandles,
+    rules: &Rules,
+) {
+    let writer = new_writer(handles).await;
+    writer.start().await.unwrap();
+    rules.stall_return.store(true, Ordering::SeqCst);
+    for id in 15..=18 {
+        writer.record(request(id)).await.unwrap();
+    }
+    stalled(rules).await;
+    assert_eq!(count(db).await, 18);
+    for id in 19..=22 {
+        writer.record(request(id)).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The pool's own limit is 30 seconds, less than an attempt's.
+    passes(Duration::from_secs(31)).await;
+    writer
+        .flush(Instant::now() + Duration::from_secs(20))
+        .await
+        .unwrap();
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 10);
+    assert_eq!(count(db).await, 22);
+    rules.release.notify_one();
+    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 8);
+    ended(rules, 9).await;
+}
+
+/// Waits until `connections` are gone: all but the product's.
+async fn ended(rules: &Rules, connections: usize) {
+    let ended = async {
+        while rules.ended.load(Ordering::SeqCst) < connections {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), closed)
+    tokio::time::timeout(Duration::from_secs(20), ended)
         .await
         .expect("only the product's connection is left");
-    assert_eq!(rules.accepted.load(Ordering::SeqCst), 8);
-    assert_eq!(count(db).await, 14);
 }
 
 /// The minute that ends the writer's patience passes: it opens connection number `accepted` and

@@ -175,7 +175,9 @@ impl<E> WriteFailure<E> {
 pub enum OverflowPolicy {
     /// Reject and return ownership of the record.
     Reject,
-    /// Use a separate single-record persistence lane, bounded to one outstanding record.
+    /// Use a separate single-record persistence lane, bounded to one outstanding record. Its
+    /// caller waits for the write in flight and then for the record's first attempt, each up to a
+    /// minute with an idempotent sink and without a limit otherwise.
     DirectWrite,
 }
 

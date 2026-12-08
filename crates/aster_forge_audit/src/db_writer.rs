@@ -271,8 +271,8 @@ impl Counters {
 ///
 /// An attempt the server leaves unanswered keeps that connection, and the next one waits for it
 /// instead of opening another. After five minutes the writer closes it and connects again, which
-/// ends a connection whose peer vanished; each further close in a row waits twice as long, because
-/// a server that is alive but stuck may keep the closed session until it recovers. `SQLite`, and
+/// ends a connection whose peer vanished; each further close in a row waits twice as long, up to
+/// an hour, because a server that is alive but stuck may keep the closed session until it recovers. `SQLite`, and
 /// handles built by [`DbHandles::single`], use the store's connection.
 ///
 /// A product reconciles unconfirmed records by writing them again through
@@ -364,6 +364,10 @@ impl AuditWriter {
     /// late it is written, a replay of [`Self::unconfirmed`] included. `Queued` acknowledges
     /// memory only; `DirectPersisted` acknowledges just this overflow record. A cancelled direct
     /// waiter does not revoke accepted admission.
+    ///
+    /// With a full queue and [`OverflowPolicy::DirectWrite`], the call that takes the free overflow
+    /// slot waits for the write in flight and then for its own first attempt, each up to a minute.
+    /// While the slot is taken, other calls return [`AuditRecordError::Full`] at once.
     ///
     /// Only what the product controls is refused as invalid; the optional text is fitted into its
     /// columns and the entry marked ([`crate::AuditLogTruncation`]).

@@ -331,6 +331,7 @@ drain timeout 超出时钟范围是 `DrainTimeoutOutOfRange`，用 `downcast_ref
 - `Queued`：仅接收到内存，不代表持久化。mandatory 策略不能仅检查此结果。
 - `DirectPersisted`：仅本次 overflow 记录已提交，不代表 queued batch 提交。
 - 错误为 `AuditRecordError`（`Invalid { field, problem }` / `NotRunning` / `Full` / `DirectFailed(WriteFailure<AuditLogStoreError>)`）。它**不携带记录内容**：被拒绝的记录直接丢弃，`Debug` / `Display` 打日志不会泄露 action、实体名或 details。
+- 队列已满、slot 空闲时，`record` 先等正在进行的写入，再等这条记录的第一次写入，各最多 60 s；slot 被占用时立即返回 `Full`。
 - `NotRunning` / `Full`：未接受记录。`Full` 时操作要不要在没有审计的情况下继续，由产品决定；修复数据库要用到的操作（管理员登录、健康检查、改配置）不能依赖审计队列，否则系统会把自己锁在门外。不要重试或改走另一条写入路径；确实需要重试的产品在调用前自行 clone。
 - `DirectFailed(failure)`：已接受的 direct record 第一次写入失败，仍保留在 writer，在后台重试；用同一个请求（同一个 key）从别的路径再写一次是安全的（前提是已存的行还在），store 会找到已存的行而不是写第二行。`WriteFailureCause::Persistence` 保留原始的 `AuditLogStoreError`（任意变体，包括 `IdempotencyConflict`），只有它的 `Database` 变体里才有 `DbError`。
 
@@ -353,7 +354,7 @@ direct slot 仅允许一个未确认记录，两条 lane 由同一 worker 公平
 它用 `DbHandles::open_dedicated()` 按产品的连接方式打开，指标照常记录；第一次写入时才打开，所以服务器没有空闲连接时是记录被保留，不是启动失败。
 每次写入的事务里，等锁超过 20 s 的语句自行失败；PostgreSQL 上执行超过 30 s 的语句也是，所以单条插入总要 30 s 以上时永远写不成功。
 服务器一分钟没有应答时这次写入记为失败，但仍占着这条连接，下一次写入等它结束，不另开连接，也不占用产品池。五分钟仍没有应答就关掉重连：对端悄悄消失时只能这样恢复。
-连续关闭时等待时间每次翻倍，因为活着但卡住的服务器（例如 `COMMIT` 在等一台已经下线的同步备库）可能留着被关掉的会话，卡一整天大约留下 8 个，服务器恢复后消失。SQLite 用 store 的连接；`DbHandles::single`（没有连接配置，只给测试用）也是，生产环境用 `Database::connect(..).open()` 得到的 handles。
+写入拿不到这条连接时（例如归还时的检查没有应答）也会关掉它重连。连续关闭时等待时间每次翻倍，最长一小时，因为活着但卡住的服务器（例如 `COMMIT` 在等一台已经下线的同步备库）可能留着被关掉的会话，卡一整天大约留下 27 个，服务器恢复后消失。SQLite 用 store 的连接；`DbHandles::single`（没有连接配置，只给测试用）也是，生产环境用 `Database::connect(..).open()` 得到的 handles。
 
 **MySQL `max_allowed_packet`**：至少要放得下最大的一行（约 72 KB），否则 `AuditLogStore::connect` 返回 `StoreNotReady`。
 

@@ -26,6 +26,15 @@ fn clock_refusal_keeps_its_problem_as_the_source() {
     assert!(AuditRecordError::Full.source().is_none());
 }
 
+/// The wait before an unanswered connection is closed doubles up to an hour.
+#[test]
+fn the_unanswered_limit_is_capped() {
+    let next = super::connection::next_limit;
+    assert_eq!(next(Duration::from_mins(5)), Duration::from_mins(10));
+    assert_eq!(next(Duration::from_mins(40)), Duration::from_hours(1));
+    assert_eq!(next(Duration::from_hours(1)), Duration::from_hours(1));
+}
+
 /// The record error stays small (Clippy's default 128-byte `result_large_err` threshold)
 /// and carries no record.
 #[test]
