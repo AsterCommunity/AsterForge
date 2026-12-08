@@ -97,6 +97,10 @@ runtime-health = ["dep:aster_forge_runtime"]
 
 [dependencies]
 aster_forge_config.workspace = true
+# Only the OTLP exporter (`otlp`, src/otlp.rs) uses it. A build that switches it on without `otlp`
+# (`--features aster_forge_http/blocking` on the command line, which enables the optional
+# dependency) compiles none of that code, and stable cargo's `unused dependency` lint is right
+# to warn there; `otlp`, the feature builds and `--all-features` use it and do not warn.
 aster_forge_http = { workspace = true, features = ["blocking"], optional = true }
 aster_forge_logging.workspace = true
 # `TlsNotCompiled`, for an https OTLP endpoint in a build without an HTTP TLS backend.
