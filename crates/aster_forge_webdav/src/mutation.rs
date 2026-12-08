@@ -321,8 +321,21 @@ pub struct DavMutationRequest {
     /// already rejected a destination it saw. Tree transfers and steps check again when they write,
     /// and with [`DavOverwrite::Forbidden`] no member of the destination is deleted.
     pub overwrite: DavOverwrite,
-    /// Whether collection children are recursed; `false` performs shallow transfers.
-    pub recurse_collections: bool,
+    /// Whether a collection's members are transferred too: `Zero` only for a `Depth: 0` COPY.
+    pub depth: DavMutationDepth,
+}
+
+/// Depth of a COPY, MOVE or DELETE of a collection (RFC 4918 §9.6.1, §9.8.3, §9.9.2).
+///
+/// `Infinity` includes every member. `Zero` is valid only for COPY, which then creates the
+/// destination collection with the source's properties and none of its members. A file has no
+/// members, and either value transfers it alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavMutationDepth {
+    /// The collection itself.
+    Zero,
+    /// The collection and all its members.
+    Infinity,
 }
 
 /// Terminal reason when bounded execution stops before draining its work queue.

@@ -2,7 +2,7 @@
 
 use crate::{DavCopyMoveMethod, DavOverwrite, DavPath};
 
-use super::{DavMutationOperation, Work};
+use super::{DavMutationDepth, DavMutationOperation, Work};
 
 /// A COPY or MOVE in which the source or the replaced destination is a collection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub enum DavTreeTransferOutcome {
 pub(super) fn tree_transfer(
     operation: DavMutationOperation,
     root: &Work,
-    recurse_collections: bool,
+    depth: DavMutationDepth,
     overwrite: DavOverwrite,
 ) -> Option<DavTreeTransfer<'_>> {
     let method = match operation {
@@ -49,7 +49,7 @@ pub(super) fn tree_transfer(
             source,
             destination,
             ..
-        } if recurse_collections => (source, destination),
+        } if depth == DavMutationDepth::Infinity => (source, destination),
         Work::ReplaceWithFile { source, file, .. } => (source, file),
         _ => return None,
     };

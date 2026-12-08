@@ -4,8 +4,8 @@ use http::StatusCode;
 
 use crate::resource::is_inside;
 use crate::{
-    DavCancellation, DavDirectoryEnumerator, DavMutationFailure, DavOverwrite, DavResourceKind,
-    DavTraversalBudget, DavTraversalError,
+    DavCancellation, DavDirectoryEnumerator, DavMutationDepth, DavMutationFailure, DavOverwrite,
+    DavResourceKind, DavTraversalBudget, DavTraversalError,
 };
 
 use super::children::{
@@ -50,7 +50,7 @@ where
 {
     let operation = request.operation;
     let destination_existed = request.destination_existed;
-    let recurse_collections = request.recurse_collections;
+    let depth = request.depth;
     let overwrite = request.overwrite;
     let request_target = request
         .destination
@@ -109,7 +109,7 @@ where
         request.destination_kind,
     ) {
         (DavMutationOperation::Move, DavResourceKind::Collection, Some(_), _)
-            if !recurse_collections =>
+            if depth == DavMutationDepth::Zero =>
         {
             return DavMutationOutcome {
                 operation,
@@ -186,7 +186,7 @@ where
         }
     };
 
-    if let Some(transfer) = tree_transfer(operation, &root, recurse_collections, overwrite) {
+    if let Some(transfer) = tree_transfer(operation, &root, depth, overwrite) {
         let mut outcome = DavMutationOutcome {
             operation,
             request_target: request_target.clone(),
@@ -355,7 +355,7 @@ where
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
-                if !recurse_collections {
+                if depth == DavMutationDepth::Zero {
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }

@@ -89,7 +89,7 @@ fn replacement(operation: DavMutationOperation) -> DavMutationRequest {
         destination_kind: Some(DavResourceKind::Collection),
         destination_existed: true,
         overwrite: DavOverwrite::Allowed,
-        recurse_collections: true,
+        depth: DavMutationDepth::Infinity,
     }
 }
 
@@ -245,7 +245,7 @@ fn rfc4918_9_8_3_depth_zero_copy_into_the_source_is_one_step() {
     let outcome = run(
         DavMutationRequest {
             destination: Some(destination),
-            recurse_collections: false,
+            depth: DavMutationDepth::Zero,
             ..request(DavMutationOperation::Copy)
         },
         &port,
@@ -330,7 +330,7 @@ fn tree_attempt_carries_the_request() {
 #[test]
 fn requests_without_a_tree_transfer_go_straight_to_their_steps() {
     let depth_zero = DavMutationRequest {
-        recurse_collections: false,
+        depth: DavMutationDepth::Zero,
         ..request(DavMutationOperation::Copy)
     };
     let file = |destination_kind| DavMutationRequest {

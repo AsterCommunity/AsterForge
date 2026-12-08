@@ -126,10 +126,10 @@ pub use multistatus::{
     multistatus_stream_response, multistatus_stream_response_with_cancellation,
 };
 pub use mutation::{
-    DavMutationCommand, DavMutationComposeError, DavMutationExecutorLimits, DavMutationOperation,
-    DavMutationOutcome, DavMutationPort, DavMutationRequest, DavMutationStepError,
-    DavMutationStepKind, DavMutationStop, DavMutationTargetRole, DavTreeTransfer,
-    DavTreeTransferOutcome, execute_recursive_mutation, mutation_outcome_response,
+    DavMutationCommand, DavMutationComposeError, DavMutationDepth, DavMutationExecutorLimits,
+    DavMutationOperation, DavMutationOutcome, DavMutationPort, DavMutationRequest,
+    DavMutationStepError, DavMutationStepKind, DavMutationStop, DavMutationTargetRole,
+    DavTreeTransfer, DavTreeTransferOutcome, execute_recursive_mutation, mutation_outcome_response,
 };
 pub use patch::{DavPatchPlan, DavPatchPlanError, patch_plan_error_response, plan_patch_request};
 pub use path::{

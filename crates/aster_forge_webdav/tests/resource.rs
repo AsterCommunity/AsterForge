@@ -1,12 +1,12 @@
 //! Contract tests for resource identity, descendant rules, and path boundaries.
 
 use aster_forge_webdav::{
-    DavCopyMoveMethod, DavMutationFailure, DavMutationPlanError, DavOverwrite, DavPath,
-    DavResourceKind, DavResponseBody, Depth, collection_created_response, delete_success_response,
-    is_descendant_path, mutation_multistatus_response, mutation_plan_error_response,
-    mutation_success_response, plan_copy_move_request, replace_relative_prefix,
-    resource_identity_path, same_resource_path, validate_collection_create_target,
-    validate_delete_target,
+    DavCopyMoveMethod, DavLockDepth, DavMutationDepth, DavMutationFailure, DavMutationPlanError,
+    DavOverwrite, DavPath, DavResourceKind, DavResponseBody, Depth, collection_created_response,
+    delete_success_response, is_descendant_path, mutation_multistatus_response,
+    mutation_plan_error_response, mutation_success_response, plan_copy_move_request,
+    replace_relative_prefix, resource_identity_path, same_resource_path,
+    validate_collection_create_target, validate_delete_target,
 };
 use http::StatusCode;
 
@@ -201,8 +201,8 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
         DavOverwrite::Allowed,
     )
     .expect("shallow copy");
-    assert!(!shallow.recursive_collection);
-    assert!(!shallow.destination_deep);
+    assert_eq!(shallow.depth, DavMutationDepth::Zero);
+    assert_eq!(shallow.destination_depth, DavLockDepth::Zero);
 }
 
 #[test]
