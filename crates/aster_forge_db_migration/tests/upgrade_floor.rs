@@ -4,9 +4,11 @@
 //! or past the floor migrate; a floor that names no product migration is refused before any
 //! database access.
 
+use aster_forge_db::schema::{ReverseDns, TableSpec};
 use aster_forge_db_migration::{
-    FORGE_MIGRATION_TABLE, ForgeMigrations, ForgeMigrationsError, MigrationLockOptions,
-    UpgradeFloor, run_product_migrations,
+    CreateForgeTable, FORGE_MIGRATION_TABLE, ForgeMigrationSet, ForgeMigrations,
+    ForgeMigrationsError, ForgeTableName, MigrationLockOptions, UpgradeFloor,
+    run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
 #[cfg(feature = "database-container-tests")]
@@ -26,6 +28,53 @@ const BASELINE: &str = "m20260101_000001_baseline";
 const LATER: &str = "m20260201_000001_later";
 
 const FLOOR: UpgradeFloor = UpgradeFloor::new(BASELINE, "v1.2.0");
+
+const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.test.floor");
+const FORGE_TABLE: &str = "aster_forge_floor_probe";
+
+mod probe {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "aster_forge_floor_probe")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
+fn create_probe(_: sea_orm::DatabaseBackend) -> TableCreateStatement {
+    Table::create()
+        .table(Alias::new(FORGE_TABLE))
+        .if_not_exists()
+        .col(
+            ColumnDef::new(Alias::new("id"))
+                .big_integer()
+                .not_null()
+                .auto_increment()
+                .primary_key(),
+        )
+        .to_owned()
+}
+
+/// One Forge entry, so a refused run shows the Forge entries did not run either.
+fn forge() -> ForgeMigrations {
+    ForgeMigrations::new().extend(
+        ForgeMigrationSet::new(DOMAIN, vec![TableSpec::of::<probe::Entity>()]).entry(
+            CreateForgeTable::new(
+                "m20270101_000001_floor_probe",
+                ForgeTableName::new(FORGE_TABLE),
+                create_probe,
+                &[],
+            ),
+        ),
+    )
+}
 
 fn with_floor(floor: UpgradeFloor) -> MigrationLockOptions {
     MigrationLockOptions::new("upgrade-floor-test").with_upgrade_floor(floor)
@@ -91,6 +140,18 @@ async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
         .expect("table check")
 }
 
+async fn count(db: &DatabaseConnection, table: &str) -> i64 {
+    db.query_one_raw(Statement::from_string(
+        db.get_database_backend(),
+        format!("SELECT COUNT(*) FROM {table}"),
+    ))
+    .await
+    .expect("count")
+    .expect("row")
+    .try_get_by_index::<i64>(0)
+    .expect("count value")
+}
+
 async fn history(db: &DatabaseConnection) -> Vec<String> {
     db.query_all_raw(Statement::from_string(
         db.get_database_backend(),
@@ -122,8 +183,9 @@ async fn the_floor_release_upgrades(db: &DatabaseConnection) {
     assert_eq!(history(db).await, [BASELINE, LATER]);
 }
 
-/// A database from before the floor is refused with the release to upgrade to first, before any
-/// change: the product history, the product tables and the Forge history are as they were.
+/// A database from before the floor (and before it adopted Forge's tables) is refused with the
+/// release to upgrade to first, before any change: the product history and tables are as they
+/// were, and no Forge entry ran.
 async fn a_database_below_the_floor_is_refused(db: &DatabaseConnection) {
     run_product_migrations::<OldRelease>(
         db,
@@ -132,7 +194,7 @@ async fn a_database_below_the_floor_is_refused(db: &DatabaseConnection) {
     )
     .await
     .expect("the old release");
-    let error = run_product_migrations::<Current>(db, ForgeMigrations::new(), &with_floor(FLOOR))
+    let error = run_product_migrations::<Current>(db, forge(), &with_floor(FLOOR))
         .await
         .expect_err("below the floor");
     assert!(
@@ -146,9 +208,11 @@ async fn a_database_below_the_floor_is_refused(db: &DatabaseConnection) {
     );
     assert_eq!(history(db).await, [SQUASHED], "nothing migrated");
     assert!(!has_table(db, "baseline").await);
-    assert!(
-        !has_table(db, FORGE_MIGRATION_TABLE).await,
-        "no Forge entry ran"
+    assert!(!has_table(db, FORGE_TABLE).await, "no Forge entry ran");
+    assert_eq!(
+        count(db, FORGE_MIGRATION_TABLE).await,
+        0,
+        "no Forge entry recorded"
     );
 }
 
