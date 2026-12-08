@@ -143,9 +143,7 @@ async fn ready_for(db: &DatabaseConnection, tables: Vec<TableSpec>) -> ForgeRead
     verify(
         db,
         tables,
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("the tables match")
@@ -178,9 +176,7 @@ async fn verification_reports_every_gap_in_check_order() {
     let error = verify(
         &db,
         Cooldowns::tables(),
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("no tables");
@@ -201,9 +197,7 @@ async fn verification_reports_every_gap_in_check_order() {
     let error = verify(
         &db,
         Cooldowns::tables(),
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("missing columns");
@@ -239,9 +233,7 @@ async fn specs_of_one_table_are_merged_into_one_check() {
     let error = verify(
         &db,
         specs(),
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("no tables");
@@ -261,9 +253,7 @@ async fn specs_of_one_table_are_merged_into_one_check() {
     let error = verify(
         &db,
         specs(),
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("holder is missing");
@@ -363,9 +353,7 @@ async fn columns_outside_the_verified_set_are_not_ready() {
 async fn an_empty_preflight_is_ready() {
     let ready = SchemaPreflight::new(
         &memory().await,
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .run()
     .await
@@ -379,9 +367,7 @@ async fn a_one_store_preflight_verifies_that_store() {
     let db = memory().await;
     let error = SchemaPreflight::new(
         &db,
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .require::<Tokens>()
     .run()
@@ -391,9 +377,7 @@ async fn a_one_store_preflight_verifies_that_store() {
     execute(&db, TOKENS).await;
     let ready = SchemaPreflight::new(
         &db,
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .require::<Tokens>()
     .run()
@@ -415,9 +399,7 @@ async fn the_gaps_of_every_required_store_land_in_one_error_in_require_order() {
     .await;
     let error = SchemaPreflight::new(
         &db,
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .require::<Tokens>()
     .require::<Cooldowns>()
@@ -433,9 +415,7 @@ async fn the_gaps_of_every_required_store_land_in_one_error_in_require_order() {
     );
     let error = SchemaPreflight::new(
         &db,
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .require::<Cooldowns>()
     .require::<Tokens>()
@@ -454,9 +434,7 @@ async fn the_gaps_of_every_required_store_land_in_one_error_in_require_order() {
     execute(&db, COOLDOWNS).await;
     let ready = SchemaPreflight::new(
         &db,
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .require::<Tokens>()
     .require::<Cooldowns>()
@@ -475,9 +453,7 @@ async fn requiring_a_store_twice_fails_before_reading_the_catalog() {
     db.clone().close().await.unwrap();
     let error = SchemaPreflight::new(
         &db,
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .require::<Tokens>()
     .require::<Cooldowns>()
@@ -500,9 +476,7 @@ async fn a_failed_catalog_query_is_reported_without_driver_text() {
     let error = verify(
         &db,
         Tokens::tables(),
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("closed pool");
@@ -515,9 +489,7 @@ async fn a_failed_catalog_query_is_reported_without_driver_text() {
 
     let error = SchemaPreflight::new(
         &db,
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .require::<Tokens>()
     .run()
@@ -554,9 +526,7 @@ async fn sqlite_table_check_rejects_a_view_of_the_same_name() {
     let error = verify(
         &db,
         Tokens::tables(),
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("a view is not the table");
@@ -595,9 +565,7 @@ async fn sqlite_table_check_follows_the_attach_order() {
     let error = verify(
         &db,
         Tokens::tables(),
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("the earlier attached view is what the store would read");
@@ -626,9 +594,7 @@ async fn a_shadowing_view_is_reported_as_such() {
         verify(
             &db,
             Tokens::tables(),
-            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-                aster_forge_utils::time::SystemClock,
-            )),
+            crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
         )
         .await
         .expect_err("the temp view shadows the table"),
@@ -648,9 +614,7 @@ async fn a_shadowing_view_is_reported_as_such() {
         verify(
             &db,
             Cooldowns::tables(),
-            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-                aster_forge_utils::time::SystemClock,
-            )),
+            crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
         )
         .await
         .expect_err("cooldowns is missing too"),
@@ -687,9 +651,7 @@ async fn sqlite_generated_columns_count_as_present() {
     let error = verify(
         &db,
         Cooldowns::tables(),
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("available_at is missing");
