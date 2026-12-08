@@ -1467,9 +1467,9 @@ cutover: stop old instances before the new one migrates. (#139)
     a success body that is cut short is `Request` (was `InvalidResponse`).
   - `aster_forge_crypto` is a dependency only with `oauth2` or `store`.
   - **Migration (products):** replace the match on `failure.problem()` with one on
-    `failure.class()`: `Unavailable` is 503 and `Refused` is 401 in both products; `Invalid` is the
-    product's configuration error (AsterDrive keeps its validation error for
-    `failure.step().is_discovery()`). AsterDrive's `refuses_request` (`src/errors/forge.rs`) and
+    `failure.class()`. In a sign-in, `Unavailable` and `Invalid` are both 503 and only `Refused`
+    is 401. Give `Invalid` its own error code, text and log level: retrying does not fix a wrong
+    client secret, an administrator has to act. AsterDrive's `refuses_request` (`src/errors/forge.rs`) and
     AsterYggdrasil's `provider_failure_error` (`src/errors.rs`) are deleted.
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
   (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,

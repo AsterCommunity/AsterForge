@@ -274,7 +274,7 @@ registry.register(driver)?;
 | --- | --- | --- |
 | `Unavailable` | 请求没有完成；provider 返回 `server_error`、`temporarily_unavailable`；或 HTTP 408、429、5xx 且没有能说明原因的 RFC 6749 错误码 | `503`，稍后重试 |
 | `Refused` | 本次登录被拒：`invalid_grant`、`access_denied`、`invalid_request`，其他状态下的非 RFC 6749 错误码，或返回的身份没有通过检查（ID token、claim、issuer、client_id） | `401`，重新登录 |
-| `Invalid` | provider 的回复或配置有误，要管理员处理：其余 discovery、JWKS 失败，`invalid_client`、`unauthorized_client`、`unsupported_grant_type`、`invalid_scope`，其他没有错误码的 HTTP 状态，以及不是预期文档的回复 | 配置错误；管理端测试 provider 时是校验错误 |
+| `Invalid` | provider 的回复或配置有误，要管理员处理：其余 discovery、JWKS 失败，`invalid_client`、`unauthorized_client`、`unsupported_grant_type`、`invalid_scope`，其他没有错误码的 HTTP 状态，以及不是预期文档的回复 | 登录中也是 `503`，但用单独的错误码、文案和日志级别：重试没有用，要管理员处理（例如 client secret 配错）；管理端测试 provider 时是校验错误 |
 
 错误码优先于 HTTP 状态：有的 provider 用 5xx 拒绝已用过的 code，GitHub 用 200 返回错误文档。429 是 provider 对应用限流，没有对这次登录作出判断，所以归 `Unavailable`。OIDC 和 OAuth2 driver 对同一个回复给出同样的 `problem()` 和 `class()`。
 

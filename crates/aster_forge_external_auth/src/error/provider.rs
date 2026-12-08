@@ -129,7 +129,9 @@ pub enum ProviderFailureClass {
     /// The provider's reply or the provider configuration is wrong, for every user until an
     /// administrator fixes it: any other discovery failure, `invalid_client`,
     /// `unauthorized_client`, `unsupported_grant_type` or `invalid_scope`, any other HTTP status
-    /// without an error code, or a reply that is not the expected document.
+    /// without an error code, or a reply that is not the expected document. Like
+    /// [`Self::Unavailable`] it is not the user's fault, but trying again does not help: report
+    /// and log it apart.
     Invalid,
 }
 
