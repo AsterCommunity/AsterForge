@@ -108,7 +108,7 @@ where
     .collect()
 }
 
-async fn foreign_keys_enabled(db: &DatabaseConnection) -> Result<bool, ForgeMigrationsError> {
+async fn foreign_keys_enabled<C: ConnectionTrait>(db: &C) -> Result<bool, ForgeMigrationsError> {
     let row = db
         .query_one_raw(Statement::from_string(
             DatabaseBackend::Sqlite,
@@ -118,6 +118,21 @@ async fn foreign_keys_enabled(db: &DatabaseConnection) -> Result<bool, ForgeMigr
         .map_err(pragma_error)?
         .ok_or_else(|| pragma_error(DbErr::RecordNotFound("PRAGMA foreign_keys".to_owned())))?;
     Ok(row.try_get_by_index::<i64>(0).map_err(pragma_error)? != 0)
+}
+
+/// Refuses to migrate on a connection that enforces foreign keys. A pool of one connection
+/// still replaces it when it expires or breaks, so the migration transaction may hold a new
+/// connection, not the one [`ForeignKeysOff::begin`] turned them off on; `SQLite` cannot turn them
+/// off inside the transaction, so the run stops before any change instead.
+pub(super) async fn ensure_off<C: ConnectionTrait>(db: &C) -> Result<(), ForgeMigrationsError> {
+    if foreign_keys_enabled(db).await? {
+        Err(ForgeMigrationsError::SqliteForeignKeyState {
+            requested: false,
+            actual: true,
+        })
+    } else {
+        Ok(())
+    }
 }
 
 async fn set_foreign_keys(
@@ -168,3 +183,7 @@ fn max_connections(db: &DatabaseConnection) -> Option<u32> {
     }
     None
 }
+
+// The unit tests open a SQLite database.
+#[cfg(all(test, feature = "sqlite"))]
+mod tests;

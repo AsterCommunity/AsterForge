@@ -688,6 +688,10 @@ where
     let found = Arc::clone(&violations);
     let result = with_migration_lock(db, options, move |executor| {
         Box::pin(async move {
+            // The connection the run holds must not enforce foreign keys (`SQLite`).
+            if sqlite && let Err(error) = sqlite_step::ensure_off(&executor).await {
+                return Ok(Err(error));
+            }
             // A database older than the floor stops here, before any change.
             if let Some(floor) = floor
                 && let Err(error) = floor::check::<M, _>(&executor, floor).await
