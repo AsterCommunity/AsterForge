@@ -1,6 +1,6 @@
 //! The writer's own connection on `PostgreSQL` and `MySQL` (feature `database-container-tests`):
-//! opened by the first write with the product's metrics, and given up with an attempt that took
-//! too long, which may still commit while its retry runs.
+//! opened by the first write with the product's metrics, the only one while the server leaves an
+//! attempt unanswered, and closed when the answer never comes.
 
 use super::*;
 use aster_forge_db::statement_log::{LoggedStatement, StatementLog};
@@ -78,16 +78,6 @@ async fn proxy(server: String, rules: Arc<Rules>) -> std::net::SocketAddr {
     address
 }
 
-async fn until(what: &str, mut done: impl FnMut() -> bool) {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while !done() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out: {what}"));
-}
-
 /// `db` observes the database at `url` directly; the product's pool and the writer reach it
 /// through the proxy.
 async fn contract(db: &DatabaseConnection, url: &str) {
@@ -108,7 +98,8 @@ async fn contract(db: &DatabaseConnection, url: &str) {
     .await
     .unwrap();
     waits_for_a_connection(&handles, &rules, &log).await;
-    gives_up_a_batch(db, &handles, &rules).await;
+    waits_for_an_unanswered_attempt(db, &handles, &rules).await;
+    closes_a_connection_without_an_answer(db, &handles, &rules).await;
     assert_eq!(
         store(handles.writer())
             .await
@@ -162,9 +153,22 @@ async fn waits_for_a_connection(handles: &DbHandles, rules: &Rules, log: &Statem
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 1);
 }
 
-/// A batch whose COMMIT is under way when the attempt runs out of time. It needs a writer without
-/// earlier failures, which would have reduced its batches to one record.
-async fn gives_up_a_batch(db: &DatabaseConnection, handles: &DbHandles, rules: &Rules) {
+/// More than the writer waits for an attempt, without waiting.
+async fn a_minute_passes() {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// A batch whose `COMMIT` gets no answer for a minute counts as failed, but keeps the connection:
+/// the retry waits for it, and finds the rows once it commits. It needs a writer without earlier
+/// failures, which would have reduced its batches to one record.
+async fn waits_for_an_unanswered_attempt(
+    db: &DatabaseConnection,
+    handles: &DbHandles,
+    rules: &Rules,
+) {
     let writer = new_writer(handles).await;
     writer.start().await.unwrap();
     writer.record(request(2)).await.unwrap();
@@ -177,40 +181,146 @@ async fn gives_up_a_batch(db: &DatabaseConnection, handles: &DbHandles, rules: &
     for id in 3..=6 {
         writer.record(request(id)).await.unwrap();
     }
-    tokio::time::timeout(Duration::from_secs(20), rules.stalled.notified())
-        .await
-        .expect("the batch reaches its COMMIT");
+    stalled(rules).await;
     let inserts = rules.inserts.load(Ordering::SeqCst);
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(61)).await;
-    tokio::time::resume();
-    until("the attempt is given up", || {
-        writer.snapshot().writer.batch_failure.is_some()
-    })
-    .await;
+    a_minute_passes().await;
     let snapshot = writer.snapshot().writer;
     assert!(matches!(
         snapshot.batch_failure.unwrap().cause,
         WriteFailureCause::TimedOut
     ));
     assert_eq!(snapshot.batch_may_have_committed, 4);
-    // The retry, half the batch, sends its insert of the same keys on a new connection while the
-    // old transaction, which holds them, is open; the proxy releases the old COMMIT only after that.
-    until("the retry inserts", || {
-        rules.inserts.load(Ordering::SeqCst) > inserts
-    })
-    .await;
-    assert_eq!(rules.accepted.load(Ordering::SeqCst), 4);
-    assert_eq!(count(db).await, 2, "the old attempt has not committed yet");
-    assert_eq!(writer.snapshot().writer.persisted, 1, "the retry waits");
+    a_minute_passes().await;
+    assert!(writer.snapshot().writer.retries > 0);
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 3, "no other one");
+    assert_eq!(rules.inserts.load(Ordering::SeqCst), inserts);
+    assert_eq!(count(db).await, 2, "the attempt has not committed yet");
     rules.release.notify_one();
     writer
         .flush(Instant::now() + Duration::from_secs(30))
         .await
         .unwrap();
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 3);
     assert_eq!(count(db).await, 6);
     assert_eq!(writer.snapshot().key_conflicts, 0);
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 5);
+}
+
+/// A peer that never answers: after five minutes the writer connects again. The old `COMMIT`
+/// still arrives afterwards; the entry is stored once.
+async fn closes_a_connection_without_an_answer(
+    db: &DatabaseConnection,
+    handles: &DbHandles,
+    rules: &Rules,
+) {
+    let writer = new_writer(handles).await;
+    writer.start().await.unwrap();
+    rules.stall_commit.store(true, Ordering::SeqCst);
+    for id in 7..=10 {
+        writer.record(request(id)).await.unwrap();
+    }
+    stalled(rules).await;
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 4);
+    for _ in 0..4 {
+        a_minute_passes().await;
+    }
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 4, "four minutes");
+    let mut minutes = 4;
+    while rules.accepted.load(Ordering::SeqCst) == 4 {
+        assert!(minutes < 8, "still waiting after {minutes} minutes");
+        a_minute_passes().await;
+        // The close gives the attempt in flight a second.
+        tokio::time::sleep(Duration::from_millis(1_500)).await;
+        minutes += 1;
+    }
+    rules.release.notify_one();
+    writer
+        .flush(Instant::now() + Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 5);
+    assert_eq!(count(db).await, 10);
+    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 4);
+}
+
+async fn stalled(rules: &Rules) {
+    tokio::time::timeout(Duration::from_secs(20), rules.stalled.notified())
+        .await
+        .expect("the batch reaches its COMMIT");
+}
+
+/// The sessions of this database, as the server counts them.
+async fn sessions(db: &DatabaseConnection) -> i64 {
+    let sql = if db.get_database_backend() == sea_orm::DatabaseBackend::Postgres {
+        "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database()"
+    } else {
+        "SELECT COUNT(*) FROM information_schema.processlist WHERE db = DATABASE()"
+    };
+    db.query_one_raw(Statement::from_string(db.get_database_backend(), sql))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index(0)
+        .unwrap()
+}
+
+/// A locked audit table: the blocked statement fails by itself after 30 seconds (this test waits
+/// for that), and however many attempts are given up, the server sees no further connection.
+async fn locked_table(db: &DatabaseConnection, url: &str) {
+    let handles = Database::connect(&DatabaseConfig {
+        url: url.into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .open()
+    .await
+    .unwrap();
+    let writer = new_writer(&handles).await;
+    writer.start().await.unwrap();
+    writer.record(request(1)).await.unwrap();
+    writer
+        .flush(Instant::now() + Duration::from_secs(20))
+        .await
+        .unwrap();
+    let (lock, unlock) = if db.get_database_backend() == sea_orm::DatabaseBackend::Postgres {
+        (
+            "LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE",
+            "SELECT 1",
+        )
+    } else {
+        ("LOCK TABLES aster_forge_audit_logs WRITE", "UNLOCK TABLES")
+    };
+    let holder = aster_forge_db::transaction::begin(db).await.unwrap();
+    holder.execute_unprepared_sql(lock, None).await.unwrap();
+    let before = sessions(db).await;
+    for id in 2..=5 {
+        writer.record(request(id)).await.unwrap();
+    }
+    let started = Instant::now();
+    while writer.snapshot().writer.batch_failure.is_none() {
+        assert!(started.elapsed() < Duration::from_secs(50), "no timeout");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let failure = writer.snapshot().writer.batch_failure.unwrap();
+    assert_eq!(failure.class, WriteFailureClass::NotCommitted);
+    assert_eq!(failure.reason, Some("lock_timeout"));
+    for _ in 0..3 {
+        a_minute_passes().await;
+        assert_eq!(sessions(db).await, before);
+    }
+    assert!(matches!(
+        writer.snapshot().writer.batch_failure.unwrap().cause,
+        WriteFailureCause::TimedOut
+    ));
+    holder.execute_unprepared_sql(unlock, None).await.unwrap();
+    aster_forge_db::transaction::rollback(holder).await.unwrap();
+    writer
+        .flush(Instant::now() + Duration::from_secs(60))
+        .await
+        .unwrap();
+    assert_eq!(count(db).await, 5);
+    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 5);
+    handles.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -239,6 +349,36 @@ async fn mysql_the_writer_has_its_own_connection() {
     let db = fixture.connect().await;
     schema(&db).await;
     contract(&db, fixture.url()).await;
+    db.close().await.unwrap();
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn postgres_a_locked_table_costs_no_further_connection() {
+    use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
+    let container =
+        PostgresTestContainer::start(&TestContainerSuite::new("asterforge-audit-writer")).await;
+    let fixture = container
+        .create_database(&format!("audit_{}", uuid::Uuid::new_v4().simple()))
+        .await;
+    let db = fixture.connect().await;
+    schema(&db).await;
+    locked_table(&db, fixture.url()).await;
+    db.close().await.unwrap();
+    fixture.cleanup().await;
+}
+
+#[tokio::test]
+async fn mysql_a_locked_table_costs_no_further_connection() {
+    use aster_forge_test::{mysql::MysqlTestContainer, suite::TestContainerSuite};
+    let container =
+        MysqlTestContainer::start(&TestContainerSuite::new("asterforge-audit-writer")).await;
+    let fixture = container
+        .create_database(&format!("audit_{}", uuid::Uuid::new_v4().simple()))
+        .await;
+    let db = fixture.connect().await;
+    schema(&db).await;
+    locked_table(&db, fixture.url()).await;
     db.close().await.unwrap();
     fixture.cleanup().await;
 }

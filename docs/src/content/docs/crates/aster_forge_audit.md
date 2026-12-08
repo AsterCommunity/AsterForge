@@ -342,15 +342,18 @@ direct slot 仅允许一个未确认记录，两条 lane 由同一 worker 公平
 每批一个事务，批次大小不超过一条语句能带的行数。任何写入失败都保留整批、退避重写，直到成功（#457；退避、减半、
 60 s 时限、告警和 drain 见 `aster_forge_runtime` 的 Buffered Batch Writer），产品不需要调用任何方法：
 
-- **可以无限重写**：每条记录带幂等 key，`COMMIT` 应答丢失后重写会找到已提交的行，不会写第二遍。保留期清理（`delete_expired`）在重试之前删掉的行会按原来的时间重新写入，下次清理再删掉。
+- **可以无限重写**：每条记录带幂等 key，`COMMIT` 应答丢失后重写会找到已提交的行，不会写第二遍。保留期清理（`delete_expired`）在重试之前删掉的行会按原来的时间重新写入，下次清理再删掉。极少见的例外：条目已存在派生的 key 下但应答丢失，而占用原 key 的行恰好在重试前被清理，这条会再按原来的 key 存一次。
 - **key 被另一个条目占用**：存到派生的 key 下，计入 `snapshot().key_conflicts`，第一次以及之后至多每五分钟一条 ERROR。
 - **不隔离记录**：表能不能存下记录在 admission 就校验过，所以写入被拒绝是数据库的状态。给审计表加会拒绝某些记录的触发器或约束，会让 batch lane 停到它被撤销为止。
 - **故障切换**：writer 的连接仍连着已降级的只读服务器时，要等连接被替换（sqlx 默认最长 30 分钟）才会恢复，见 #467。
 - **崩溃窗口**：队列在内存里，审计不在业务事务中。进程被杀会丢掉所有未写入的记录：平时是最近 `delayed_flush_after` 内的，数据库故障期间是故障开始以来的全部。不能丢的审计用 `create_in`。
+- **内存**：队列只按条数限制。默认 4,096 条，每条都带最大的 `details`（64 KB）时约 270 MB。
 
 **连接数**：PostgreSQL 和 MySQL 上，writer 每个进程自用一条连接，**在 `pool_size` 之外**，部署时要算进服务器的连接上限。
 它用 `DbHandles::open_dedicated()` 按产品的连接方式打开，指标照常记录；第一次写入时才打开，所以服务器没有空闲连接时是记录被保留，不是启动失败。
-超时的写入连同这条连接一起丢弃，不会占用产品池里的连接。SQLite 用 store 的连接；`DbHandles::single`（没有连接配置，只给测试用）也是，生产环境用 `Database::connect(..).open()` 得到的 handles。
+每次写入的事务里，等锁超过 30 s 的语句自行失败；PostgreSQL 上执行超过 30 s 的语句也是，所以单条插入总要 30 s 以上时永远写不成功。
+服务器一分钟没有应答时这次写入记为失败，但仍占着这条连接，下一次写入等它结束，不另开连接，也不占用产品池。五分钟仍没有应答就关掉重连：对端悄悄消失时只能这样恢复。
+连续关闭时等待时间每次翻倍，因为活着但卡住的服务器（例如 `COMMIT` 在等一台已经下线的同步备库）可能留着被关掉的会话，卡一整天大约留下 8 个，服务器恢复后消失。SQLite 用 store 的连接；`DbHandles::single`（没有连接配置，只给测试用）也是，生产环境用 `Database::connect(..).open()` 得到的 handles。
 
 **MySQL `max_allowed_packet`**：至少要放得下最大的一行（约 72 KB），否则 `AuditLogStore::connect` 返回 `StoreNotReady`。
 
@@ -368,7 +371,7 @@ let report = writer.stop(tokio::time::Instant::now() + Duration::from_secs(5)).a
 let remaining = report.snapshot.queued + report.snapshot.direct_pending;
 ```
 
-stop 停止 admission，等待已接受写入直到 deadline 或不可继续的失败，再取消并 join worker。
+stop 停止 admission，写入失败就每 250 ms 重写，直到全部写完或到 deadline，再取消并 join worker；数据库故障期间 stop 会用满整个 deadline。
 超时时返回未确认记录数和原始错误，runtime phase 同时说明 worker 已 join、数据库可进入
 后续关闭阶段。部分失败时继续 drain 另一条正常 lane；重复、并发 stop 安全。取消 direct
 等待方或 flush future 不会丢弃已接受记录。取消 stop 等待方后仍需另一次 stop 完成 join。

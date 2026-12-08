@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// A stop deadline before a drain's second retry: no write is interrupted, so the failure's class
+/// is known.
+#[cfg(unix)]
+fn between_retries() -> Instant {
+    Instant::now() + Duration::from_millis(125)
+}
+
 #[tokio::test]
 async fn malformed_audit_record_is_rejected_before_queue_or_overflow_admission() {
     let db = sqlite().await;
@@ -77,7 +84,7 @@ async fn recovery_file_preserves_unconfirmed_records_without_replay() {
     let (db, writer) = writer_without_table(4, 1, Duration::from_secs(30)).await;
     writer.start().await.unwrap();
     writer.record(request(991)).await.unwrap();
-    let report = writer.stop(deadline()).await;
+    let report = writer.stop(between_retries()).await;
     assert_eq!(report.snapshot.queued, 1);
     assert_eq!(writer.unconfirmed().len(), 1);
 
@@ -257,7 +264,7 @@ async fn recovered_records_replay_with_their_accepted_times() {
     let mut long = request(2);
     long.user_agent = Some("u".repeat(600));
     writer.record(long).await.unwrap();
-    writer.stop(deadline()).await;
+    writer.stop(between_retries()).await;
     let directory = TestTempDir::new("audit-recovered");
     // A directory the recovery file creates itself, owner-only.
     let recovery_directory = directory.path().canonicalize().unwrap().join("private");

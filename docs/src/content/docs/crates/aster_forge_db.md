@@ -216,7 +216,7 @@ retry loop 前返回不重试的 `DbError::Config(DbConfigProblem)`：`EmptyUrl`
 db_handles.close().await?;
 ```
 
-`DbHandles::open_dedicated()`（#457）按 writer 的连接方式（同一 URL、TLS、会话设置和指标 recorder）再开一个只有一条连接的池，给可能在语句中途被取消的工作用；取消后丢掉整个池，连接不会回到产品的池里。SQLite 和 `DbHandles::single` 返回 `None`，用 `writer()`。目前只有 `AuditWriter` 使用。
+`DbHandles::open_dedicated()`（#457）按 writer 的连接方式（同一 URL、TLS、会话设置和指标 recorder）再开一个只有一条连接的池，给可能卡在语句中途的工作用，卡住时占的是这条连接，不是产品池里的。只丢弃工作不会结束连接（池会一直等对端应答）：先关闭这个池，再丢弃工作。SQLite 和 `DbHandles::single` 返回 `None`，用 `writer()`。目前只有 `AuditWriter` 使用。
 
 产品侧应把 `DbError` 映射到自己的启动错误或内部错误。不要吞掉 close 错误，至少要记录。`close()` 总是尝试关闭所有池：split SQLite 配置下即使 reader 关闭失败，writer 池也会被关闭（`close` 消费句柄，提前返回会让 writer 池泄漏且无法重试），返回的是首个失败。
 
@@ -965,7 +965,7 @@ let others = OtherDbStore::connect(&ready)?;
   `SchemaGap::NotATable`（不是“缺表”）：错误提示去查当前数据库、search path 和同名的 view 或临时对象，而不是重跑迁移。检查在连接池的
   一个会话上进行，代表整个池，所以 search path 或 database 要在连接 URL 或连接选项里为整个池配置，不要在某个
   会话上 `SET` / `USE`。
-- 表和列都齐全后，还检查它们能否存下全部 UTF-8（#457）：MySQL 上每个 Forge 列的字符集必须是 `utf8mb4`（常见的是从库的默认字符集继承了 `latin1` 或 `utf8mb3`），PostgreSQL 上数据库的 `server_encoding` 必须是 `UTF8`，SQLite 总是 Unicode。不满足时返回 `SchemaCheckError::NotUtf8`，`NotUtf8::gaps()` 列出每个 `Utf8Gap::Column { table, column, charset }` 或 `Utf8Gap::Database { encoding }`，错误文本给出改法（`ALTER TABLE ... CONVERT TO CHARACTER SET utf8mb4`，或用 `ENCODING 'UTF8'` 建库）。Forge 不替运维转换。这仍是同一条目录查询，不多发语句。
+- 表和列都齐全后，还检查它们能否存下全部 UTF-8（#457）：MySQL 上每个 Forge 列的字符集必须是 `utf8mb4`（常见的是从库的默认字符集继承了 `latin1` 或 `utf8mb3`），PostgreSQL 上数据库的 `server_encoding` 必须是 `UTF8`，SQLite 总是 Unicode。不满足时返回 `SchemaCheckError::NotUtf8`，`NotUtf8::gaps()` 列出每个 `Utf8Gap::Column { table, column, charset, fix }`、`Utf8Gap::Session { charset }` 或 `Utf8Gap::Database { encoding }`，错误文本给出改法：执行 `fix` 里的 `ALTER TABLE ... MODIFY`，它只转换这一列；去掉 URL 里的 `charset` 参数（会话不是 `utf8mb4` 时，MySQL 会拒绝或改写四字节字符）；或用 `ENCODING 'UTF8'` 建库。**不要用 `CONVERT TO CHARACTER SET` 转换整张表**：它会把按字节比较的 key 列也改成不区分大小写的 collation。Forge 不替运维转换。这仍是同一条目录查询，不多发语句。
 - 同一条查询还读出 MySQL 的 `max_allowed_packet`（`Verified::max_allowed_packet()`，其他后端是 `None`）。store 用关联常量 `ForgeStore::MIN_ALLOWED_PACKET` 声明自己最大的一条不可拆语句要多少字节（默认 0，不要求），服务器的值更小时 `connect` 返回 `StoreNotReady`，错误里写明变量名、最小值和当前值，`packet_too_small()` 给出两个数。只有声明了下限的 store 受影响。
 - `verify` 失败返回 `SchemaCheckError::{SchemaOutdated, NotUtf8, Catalog}`；preflight 返回
   `SchemaPreflightError::{DuplicateStore, Check}`，同一个 store 被 require 两次时在任何 catalog 查询之前就报

@@ -59,8 +59,8 @@ pub enum AuditRecordError {
     /// The queue and the direct-write lane are full.
     Full,
     /// The record was accepted for a direct write, whose first attempt failed. The writer keeps
-    /// it unconfirmed and, unless the class is final, retries it in the background; writing the same request (same key) another way is
-    /// safe while its stored row exists. The failure keeps the original [`AuditLogStoreError`]
+    /// it unconfirmed and retries it in the background until it is stored or the writer stops;
+    /// writing the same request (same key) another way is safe while its stored row exists. The failure keeps the original [`AuditLogStoreError`]
     /// (`WriteFailureCause::Persistence`), which is a `DbError` only for
     /// [`AuditLogStoreError::Database`].
     DirectFailed(WriteFailure<AuditLogStoreError>),
@@ -250,21 +250,29 @@ impl Counters {
 ///   slot, then [`AuditRecordError::Full`]. The product decides whether the operation goes on
 ///   without its entry. What an operator needs to repair the database (signing in, health checks,
 ///   configuration) must not depend on it.
-/// - **Stop:** a held lane gets one last attempt; what is left stays in [`Self::unconfirmed`] for
-///   [`crate::preserve_unconfirmed`].
+/// - **Memory:** the queue is bounded by count: 4,096 records (the default) with the largest
+///   `details` (64 KB each) are about 270 MB.
+/// - **Stop:** failed writes are repeated until the deadline, so a stop during an outage takes all
+///   of it; what is left stays in [`Self::unconfirmed`] for [`crate::preserve_unconfirmed`].
 /// - **Crash:** the queue is memory. A process that dies loses every record not yet stored:
 ///   usually the last `delayed_flush_after`, during an outage everything since it began.
 ///
-/// An attempt that takes longer than a minute is dropped and written again. A slow database
-/// therefore gets smaller batches, down to one record; an insert of one record that always takes
-/// longer than a minute never succeeds.
+/// On the writer's own connection a statement that runs, or waits for a lock, longer than 30
+/// seconds fails (`MySQL` limits only the lock wait), and an attempt without an answer after a
+/// minute counts as failed. A slow database therefore gets smaller batches, down to one record;
+/// on `PostgreSQL` an insert of one record that always takes longer than 30 seconds never succeeds.
 ///
 /// # Connections
 ///
 /// On `PostgreSQL` and `MySQL` the writer uses **one connection of its own per process, in
-/// addition to `pool_size`** ([`DbHandles::open_dedicated`]), so a dropped attempt never
+/// addition to `pool_size`** ([`DbHandles::open_dedicated`]), so a stuck attempt never
 /// occupies a connection of the product's pool. The first write opens it, so a server
-/// without a free connection holds the records instead of failing the startup. `SQLite`, and
+/// without a free connection holds the records instead of failing the startup.
+///
+/// An attempt the server leaves unanswered keeps that connection, and the next one waits for it
+/// instead of opening another. After five minutes the writer closes it and connects again, which
+/// ends a connection whose peer vanished; each further close in a row waits twice as long, because
+/// a server that is alive but stuck may keep the closed session until it recovers. `SQLite`, and
 /// handles built by [`DbHandles::single`], use the store's connection.
 ///
 /// A product reconciles unconfirmed records by writing them again through
@@ -326,13 +334,12 @@ impl AuditWriter {
                 async move {
                     // One transaction per batch makes failure atomic and exposes uncertain commit
                     // outcomes. No retries here: the buffered writer retries.
-                    let lease = connection
-                        .lease()
+                    let outcome = connection
+                        .run(move |database, limits| async move {
+                            crate::store::create_rows(&database, limits, rows, &records).await
+                        })
                         .await
-                        .map_err(|error| classify_failure(error.into()))?;
-                    let stored = crate::store::create_rows(lease.database(), rows, &records).await;
-                    lease.finish();
-                    let outcome = stored.map_err(classify_failure)?;
+                        .map_err(classify_failure)?;
                     counters.count_key_conflicts(outcome.key_conflicts);
                     Ok(())
                 }

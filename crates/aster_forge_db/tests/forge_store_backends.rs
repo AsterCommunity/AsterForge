@@ -20,7 +20,7 @@ use aster_forge_test::{
     suite::TestContainerSuite,
 };
 use aster_forge_utils::reverse_dns::ReverseDns;
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, Statement};
 
 mod tokens {
     use sea_orm::entity::prelude::*;
@@ -475,27 +475,52 @@ async fn not_utf8(db: &DatabaseConnection) -> Vec<Utf8Gap> {
 }
 
 /// A complete table with a column whose character set is not `utf8mb4` refuses the check, naming
-/// the column; converted, it passes (#457).
+/// the column. The statement the error prints converts that column and leaves a byte-exact key's
+/// collation alone; then the check passes (#457).
 async fn assert_a_latin1_column_is_refused_mysql(db: &DatabaseConnection) {
     execute(
         db,
-        "CREATE TABLE forge_store_tokens (id BIGINT PRIMARY KEY, purpose VARCHAR(64) NOT NULL, \
-         holder VARCHAR(64) CHARACTER SET latin1)",
+        "CREATE TABLE forge_store_tokens (id BIGINT PRIMARY KEY, \
+         purpose VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL, \
+         holder VARCHAR(64) CHARACTER SET latin1 NOT NULL DEFAULT 'it''s')",
     )
     .await;
-    assert_eq!(
-        not_utf8(db).await,
-        [Utf8Gap::Column {
+    let gaps = not_utf8(db).await;
+    let [
+        Utf8Gap::Column {
             table: TOKENS,
             column: "holder",
-            charset: "latin1".to_owned(),
-        }]
+            charset,
+            fix,
+        },
+    ] = gaps.as_slice()
+    else {
+        panic!("one column expected: {gaps:?}");
+    };
+    assert_eq!(charset, "latin1");
+    assert!(gaps[0].to_string().contains(fix), "{}", gaps[0]);
+    execute(db, fix).await;
+    let columns = db
+        .query_all_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            "SELECT CONVERT(CONCAT_WS(' ', column_name, column_type, is_nullable, \
+             IFNULL(column_default, '-'), IF(column_name = 'purpose', collation_name, '')) \
+             USING utf8mb4) FROM information_schema.columns \
+             WHERE table_schema = DATABASE() AND table_name = 'forge_store_tokens' \
+             AND column_name <> 'id' ORDER BY column_name",
+        ))
+        .await
+        .expect("columns")
+        .iter()
+        .map(|row| row.try_get_by_index::<String>(0).expect("text"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        columns,
+        [
+            "holder varchar(64) NO it's ",
+            "purpose varchar(64) NO - utf8mb4_0900_bin",
+        ]
     );
-    execute(
-        db,
-        "ALTER TABLE forge_store_tokens MODIFY holder VARCHAR(64) CHARACTER SET utf8mb4",
-    )
-    .await;
     let ready = verify(
         db,
         Tokens::tables(),
@@ -511,6 +536,20 @@ async fn assert_a_latin1_column_is_refused_mysql(db: &DatabaseConnection) {
     let packet = refused.packet_too_small().expect("the limit is the reason");
     assert!(packet.max_allowed_packet >= 1024, "{packet:?}");
     assert_eq!(packet.minimum, Wide::MIN_ALLOWED_PACKET);
+}
+
+/// A URL that asks for another character set refuses the check on the same complete table: the
+/// server would refuse or alter four-byte characters (#457).
+async fn assert_a_utf8mb3_session_is_refused_mysql(url: &str) {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let db = pool(&format!("{url}{separator}charset=utf8mb3")).await;
+    assert_eq!(
+        not_utf8(&db).await,
+        [Utf8Gap::Session {
+            charset: "utf8mb3".to_owned(),
+        }]
+    );
+    db.close().await.expect("close");
 }
 
 /// A `LATIN1` database refuses the check, naming its encoding (#457).
@@ -589,6 +628,7 @@ async fn mysql_forge_store_schema_check() {
     assert_the_check_reads_the_current_database_mysql(&container, &db).await;
     assert_a_broken_view_is_not_the_table_mysql(&db).await;
     assert_a_latin1_column_is_refused_mysql(&db).await;
+    assert_a_utf8mb3_session_is_refused_mysql(database.url()).await;
 
     db.close().await.expect("close");
     database.cleanup().await;

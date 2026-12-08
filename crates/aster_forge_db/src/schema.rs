@@ -482,6 +482,15 @@ pub enum Utf8Gap {
         column: &'static str,
         /// Its character set, as the catalog names it.
         charset: String,
+        /// The statement that converts this column alone. `CONVERT TO CHARACTER SET` would also
+        /// change the collation of the table's byte-exact keys.
+        fix: String,
+    },
+    /// The `MySQL` session's character set is not `utf8mb4` (a `charset` parameter in the URL):
+    /// the server refuses or alters other text on its way in.
+    Session {
+        /// `character_set_client`.
+        charset: String,
     },
     /// The `PostgreSQL` database's encoding is not `UTF8`.
     Database {
@@ -497,9 +506,14 @@ impl std::fmt::Display for Utf8Gap {
                 table,
                 column,
                 charset,
+                fix,
             } => write!(
                 formatter,
-                "column {table}.{column} uses character set {charset} (convert the table: ALTER TABLE {table} CONVERT TO CHARACTER SET utf8mb4)"
+                "column {table}.{column} uses character set {charset} (convert this column, not the whole table: {fix})"
+            ),
+            Self::Session { charset } => write!(
+                formatter,
+                "the connection uses character set {charset} (remove `charset` from the database URL, or set it to utf8mb4)"
             ),
             Self::Database { encoding } => write!(
                 formatter,

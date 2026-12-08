@@ -61,7 +61,7 @@ async fn a_worker_panic_outside_the_sink_holds_the_lanes_and_heals() {
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 2);
 }
 
-/// A drain that begins right after a panic gets its last attempt at once.
+/// A drain that begins right after a panic writes at once.
 #[tokio::test(start_paused = true)]
 async fn stop_does_not_wait_out_the_pause_after_a_worker_panic() {
     let writer = ManagedBatchWriter::<PanicOnClone, &'static str>::new(

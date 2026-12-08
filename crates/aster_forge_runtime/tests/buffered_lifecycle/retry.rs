@@ -404,14 +404,17 @@ async fn a_flush_waits_for_the_retry_as_long_as_its_deadline_allows() {
     writer.stop(deadline()).await;
 }
 
+/// A drain starts both lanes' retries at once and repeats them every 250 ms, not after their long
+/// backoff, until they succeed or its deadline passes.
 #[tokio::test(start_paused = true)]
-async fn draining_ends_the_backoff_with_one_last_attempt_per_lane() {
+async fn a_drain_retries_until_its_deadline() {
     for recovers in [true, false] {
-        // Both lanes fail twice (batch `[1]`, direct `[2]`), so each is in its second backoff.
+        // Both lanes fail twice (batch `[1]`, direct `[2]`), so each is in its second backoff;
+        // then twice more each while draining.
         let (writer, seen) = scripted(
             config(1, 1),
             OverflowPolicy::DirectWrite,
-            move |attempt, _| (attempt < 4 || !recovers).then_some(WriteFailureClass::NotCommitted),
+            move |attempt, _| (attempt < 8 || !recovers).then_some(WriteFailureClass::NotCommitted),
         );
         writer.start().await.unwrap();
         writer.record(1).await.unwrap();
@@ -421,16 +424,20 @@ async fn draining_ends_the_backoff_with_one_last_attempt_per_lane() {
             settle().await;
         }
         let before = Instant::now();
-        let report = writer.stop(minute()).await;
-        assert_eq!(Instant::now(), before, "stop never sits out a backoff");
-        assert!(!report.deadline_elapsed);
-        assert_eq!(seen.count(), 6);
+        // Between two retries, so no write is interrupted.
+        let budget = Duration::from_millis(60_100);
+        let report = writer.stop(before + budget).await;
+        let took = Instant::now() - before;
+        assert_eq!(report.deadline_elapsed, !recovers);
         let snapshot = report.snapshot;
         assert_eq!((snapshot.batch_retry, snapshot.direct_retry), (None, None));
         if recovers {
-            assert_eq!(snapshot.persisted, 2);
+            assert!(took < Duration::from_millis(600), "{took:?}");
+            assert_eq!((seen.count(), snapshot.persisted), (10, 2));
             assert_eq!(writer.unconfirmed(), [] as [usize; 0]);
         } else {
+            assert!(took >= budget, "{took:?}");
+            assert!(seen.count() > 400, "{}", seen.count());
             assert_eq!(snapshot.persisted, 0);
             assert_eq!(writer.unconfirmed(), [1, 2]);
             for failure in [snapshot.batch_failure, snapshot.direct_failure] {
@@ -438,6 +445,24 @@ async fn draining_ends_the_backoff_with_one_last_attempt_per_lane() {
             }
         }
     }
+}
+
+/// One failed batch does not end a drain with time left: its halves are written.
+#[tokio::test(start_paused = true)]
+async fn a_batch_that_fails_while_draining_is_halved_and_stored() {
+    let (writer, seen) = scripted(config(8, 8), OverflowPolicy::Reject, |_, items| {
+        (items.len() > 2).then_some(WriteFailureClass::NotCommitted)
+    });
+    writer.start().await.unwrap();
+    for item in 0..7 {
+        writer.record(item).await.unwrap();
+    }
+    let report = writer.stop(minute()).await;
+    assert_eq!(
+        (report.snapshot.persisted, report.deadline_elapsed),
+        (7, false)
+    );
+    assert_eq!(seen.stored(), (0..7).collect::<Vec<_>>());
 }
 
 #[tokio::test(start_paused = true)]

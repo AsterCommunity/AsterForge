@@ -83,7 +83,7 @@ impl FailureReport {
                 reason,
                 native_code,
                 records,
-                "buffered writer write failed while draining; its records stay unconfirmed"
+                "buffered writer stopped with a failed write; its records stay unconfirmed"
             ),
             (Alert::Debug, failures) => aster_forge_logging::debug!(
                 lane,

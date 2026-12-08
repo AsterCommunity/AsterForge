@@ -10,7 +10,7 @@ use futures::FutureExt;
 use tokio::time::Instant;
 
 use super::log::FailureReport;
-use super::retry::{LaneFailure, Turn, delay};
+use super::retry::{Alert, LaneFailure, Turn, delay};
 use super::{
     BufferedWriterEvent, BufferedWriterState, Core, RecordAdmission, SinkReplay, WriteFailure,
     WriteFailureCause, WriteFailureClass,
@@ -21,7 +21,7 @@ use super::{
 const ATTEMPT_LIMIT: Duration = Duration::from_mins(1);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Lane {
+pub(super) enum Lane {
     Batch,
     Direct,
 }
@@ -291,9 +291,7 @@ impl<T, E> Core<T, E> {
                 state.direct = Some(pending);
                 self.event(&mut state, BufferedWriterEvent::Failed);
                 drop(state);
-                if !(returned && draining) {
-                    report.log();
-                }
+                report.log();
             }
         }
     }
@@ -301,7 +299,7 @@ impl<T, E> Core<T, E> {
     // Wake every direct/flush waiter on exit. An overflow slot not yet attempted is safe to
     // recover; an interrupted sink was already marked UnknownCommit by the worker.
     pub(super) fn finish(&self) {
-        {
+        let reports = {
             let mut state = self.state();
             // A direct admission may still be waiting behind another in-flight operation.
             if let Some(pending) = &mut state.direct
@@ -317,14 +315,19 @@ impl<T, E> Core<T, E> {
                 pending.failure = Some(LaneFailure::after(None, failure, 1, self.replay, true));
             }
             // No worker is left to run a scheduled retry.
-            if let Some(lane) = &mut state.failure {
-                lane.retry = None;
-            }
-            if let Some(lane) = state.direct.as_mut().and_then(|d| d.failure.as_mut()) {
-                lane.retry = None;
-            }
+            let reports = state
+                .failures()
+                .filter_map(|(lane, failure)| {
+                    let news = failure.end();
+                    news.then(|| FailureReport::new(Alert::Warn, lane.as_str(), failure))
+                })
+                .collect::<Vec<_>>();
             state.lifecycle = BufferedWriterState::Stopped;
             self.event(&mut state, BufferedWriterEvent::Stopped);
+            reports
+        };
+        for report in reports {
+            report.log();
         }
         self.changed.notify_waiters();
     }

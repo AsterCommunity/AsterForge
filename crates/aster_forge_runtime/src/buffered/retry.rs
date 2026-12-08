@@ -7,7 +7,7 @@ use tokio::time::Instant;
 
 use super::{SinkReplay, WriteFailure, WriteFailureCause, WriteFailureClass};
 
-/// The wait after the first failure; each further failure doubles it.
+/// The wait after the first failure; each further failure doubles it, except while draining.
 const INITIAL_DELAY: Duration = Duration::from_millis(250);
 /// The longest wait, jitter included, so a flush with a deadline of a few seconds sees a retry.
 const MAX_DELAY: Duration = Duration::from_secs(5);
@@ -74,9 +74,9 @@ pub(super) struct LaneFailure<E> {
 }
 
 impl<E> LaneFailure<E> {
-    /// The failure of an attempt, the next one of `previous`'s hold if there is one. A draining
-    /// writer never waits, so a failure there is final; so is an unknown commit of a sink that
-    /// must not write it again.
+    /// The failure of an attempt, the next one of `previous`'s hold if there is one. Only an
+    /// unknown commit of a sink that must not write it again is final. A draining writer has
+    /// little time left, so it retries after the shortest wait.
     pub(super) fn after(
         previous: Option<&Self>,
         failure: WriteFailure<E>,
@@ -95,9 +95,14 @@ impl<E> LaneFailure<E> {
             failure,
             records,
             since: previous.map_or(now, |previous| previous.since),
-            retry: (repeatable && !draining).then(|| BufferedWriterRetry {
+            retry: repeatable.then(|| BufferedWriterRetry {
                 failures,
-                next_attempt_at: now + delay(failures),
+                next_attempt_at: now
+                    + if draining {
+                        INITIAL_DELAY
+                    } else {
+                        delay(failures)
+                    },
             }),
             announced: previous.is_some_and(|previous| previous.announced),
             last_error: previous.and_then(|previous| previous.last_error),
@@ -112,7 +117,8 @@ impl<E> LaneFailure<E> {
 
     /// How loud this failure is. `quiet` is a failure already reported another way: returned to
     /// its caller, or while the batch limit still recovers from an earlier one. A long hold is
-    /// an ERROR only once a single record failed too, which rules out the batch's size.
+    /// an ERROR only once a single record failed too, which rules out the batch's size. A write
+    /// the writer's end interrupted is reported by [`Self::end`].
     pub(super) fn alert(&mut self, quiet: bool, draining: bool) -> Alert {
         let now = Instant::now();
         let due = self
@@ -120,7 +126,9 @@ impl<E> LaneFailure<E> {
             .is_none_or(|at| now.duration_since(at) >= ERROR_EVERY);
         let panicked = matches!(self.failure.cause, WriteFailureCause::Panicked);
         let long = self.records == 1 && now.duration_since(self.since) >= ERROR_AFTER;
-        let alert = if draining {
+        let alert = if self.interrupted() {
+            Alert::Debug
+        } else if draining && self.retry.is_none() {
             Alert::Warn
         } else if self.retry.is_none()
             || (panicked && !self.panic_logged)
@@ -138,10 +146,30 @@ impl<E> LaneFailure<E> {
         alert
     }
 
-    pub(super) fn turn(&self, draining: bool, now: Instant) -> Turn {
+    fn interrupted(&self) -> bool {
+        matches!(
+            self.failure.cause,
+            WriteFailureCause::Cancelled | WriteFailureCause::NotAttempted
+        )
+    }
+
+    /// Ends the retries with the writer. Whether that is news: a blocked lane was reported when
+    /// it failed.
+    pub(super) fn end(&mut self) -> bool {
+        self.retry.take().is_some() || self.interrupted()
+    }
+
+    /// Makes a scheduled retry due now.
+    pub(super) fn hurry(&mut self) {
+        if let Some(retry) = &mut self.retry {
+            retry.next_attempt_at = retry.next_attempt_at.min(Instant::now());
+        }
+    }
+
+    pub(super) fn turn(&self, now: Instant) -> Turn {
         match self.retry {
             None => Turn::Idle,
-            Some(retry) if draining || retry.next_attempt_at <= now => Turn::Ready,
+            Some(retry) if retry.next_attempt_at <= now => Turn::Ready,
             Some(retry) => Turn::At(retry.next_attempt_at),
         }
     }

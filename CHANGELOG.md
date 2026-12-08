@@ -1725,7 +1725,10 @@ cutover: stop old instances before the new one migrates. (#139)
   repeated (250 ms, doubling to at most 5 s, with jitter) until it succeeds.
   - **Deployment: one more database connection per process.** On `PostgreSQL` and `MySQL`
     `AuditWriter` uses a connection of its own in addition to `pool_size`, opened by the first
-    write. Count it in the server's connection limit.
+    write. Count it in the server's connection limit. A write the server leaves unanswered keeps
+    that connection, and the next one waits for it; after five minutes the writer reconnects.
+  - **Shutdown:** a drain repeats a failed write every 250 ms until its deadline, so a stop during
+    a database outage takes the whole drain timeout.
   - **Schema:** `m20261204_000001_audit_logs` gains the nullable column `truncated`. The entry was
     never released; recreate a development database that already ran it.
   - `AuditWriter::new(store, &db_handles)` and `with_config(store, &db_handles, ..)` take the
@@ -1738,7 +1741,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `WriteFailure` adds `reason` and `native_code`, `WriteFailureCause` adds `TimedOut`, and
     `RecordError::Invalid`, which nothing returned, is removed.
   - `ManagedBatchWriter::new` takes a `SinkReplay`. `Idempotent` repeats an unknown commit too, and
-    drops an attempt after a minute; `NotIdempotent` never repeats one and blocks that lane.
+    gives an attempt up after a minute; `NotIdempotent` never repeats one and blocks that lane.
   - Client-controlled text no longer refuses a record, in the writer and in the atomic creates:
     entity name, IP and user agent are cut to 255, 128 and 512 characters, `details` over 65,535
     bytes become `{"truncated":true,"original_bytes":n}`, and a NUL becomes U+FFFD.
@@ -1751,14 +1754,16 @@ cutover: stop old instances before the new one migrates. (#139)
   - `flush(deadline)` waits for a retry while its deadline allows and then returns `Deadline`; it
     returns `Write` only for a failure that is not retried.
 - **Startup refuses a database that cannot store Forge's rows (breaking, #457)** — the schema check
-  returns `SchemaCheckError::NotUtf8` for a `MySQL` column that is not `utf8mb4` or a `PostgreSQL`
-  database that is not `UTF8`, naming it, in the same one query. `AuditLogStore::connect` refuses a
+  returns `SchemaCheckError::NotUtf8` for a `MySQL` column or session (a `charset` in the URL) that
+  is not `utf8mb4`, or a `PostgreSQL` database that is not `UTF8`, naming it, in the same one
+  query. For a column the error prints the statement that converts it; don't convert the whole
+  table, which would make its byte-exact keys case-insensitive. `AuditLogStore::connect` refuses a
   `MySQL` `max_allowed_packet` below about 72 KB (`ForgeStore::MIN_ALLOWED_PACKET`,
   `StoreNotReady::packet_too_small`). An exhaustive `match` on `SchemaCheckError` adds the arm.
 - **`DatabaseErrorKind::ReadOnly` and `DbHandles::open_dedicated` (#457)** — a server that refuses
   writes (`25006`, `1290`, `1836`, `SQLITE_READONLY`) has a kind of its own. `DbError::is_retryable`
   does not retry it (the audit writer holds its batch, as for any failure); an exhaustive `match` adds the arm. `open_dedicated` opens one more connection the way the writer
-  was opened, for work that may be dropped in the middle of a statement.
+  was opened, for work that may get stuck in the middle of a statement.
 
 - **`check_fence_in` returns its lock witness (breaking, #441)** —
   `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in(txn, &fence)` returns

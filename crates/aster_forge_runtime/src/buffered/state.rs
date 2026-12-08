@@ -6,6 +6,7 @@ use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 use super::retry::{BatchLimit, LaneFailure, Turn};
+use super::worker::Lane;
 use super::{
     BufferedBatchConfig, BufferedWriterState, RecordAdmission, RecordRefusals, WriteFailure,
 };
@@ -83,6 +84,15 @@ impl<T, E> State<T, E> {
         self.lifecycle == BufferedWriterState::Draining
     }
 
+    /// The failures of both lanes.
+    pub(super) fn failures(&mut self) -> impl Iterator<Item = (Lane, &mut LaneFailure<E>)> {
+        let direct = self.direct.as_mut().and_then(|d| d.failure.as_mut());
+        let batch = self.failure.as_mut().map(|failure| (Lane::Batch, failure));
+        batch
+            .into_iter()
+            .chain(direct.map(|failure| (Lane::Direct, failure)))
+    }
+
     pub(super) fn oldest_pending(&self) -> Option<Instant> {
         let direct = self.direct.as_ref().map(|direct| direct.record.at);
         let queued = self.queue.front().map(|record| record.at);
@@ -94,7 +104,7 @@ impl<T, E> State<T, E> {
             return Turn::Idle;
         };
         if let Some(failure) = &self.failure {
-            return failure.turn(self.draining(), now);
+            return failure.turn(now);
         }
         if self.batch_persisted() < self.flush_through
             || self.draining()
@@ -115,7 +125,7 @@ impl<T, E> State<T, E> {
             Some(direct) => direct
                 .failure
                 .as_ref()
-                .map_or(Turn::Ready, |failure| failure.turn(self.draining(), now)),
+                .map_or(Turn::Ready, |failure| failure.turn(now)),
         }
     }
 

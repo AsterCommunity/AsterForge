@@ -221,8 +221,8 @@ pub enum BufferFlushError<E> {
     NotStarted,
     /// The worker has stopped with records still awaiting reconciliation.
     Stopped,
-    /// A retained batch or direct write failed and is not retried: the writer is draining, or
-    /// the write may have committed and the sink is [`SinkReplay::NotIdempotent`].
+    /// A retained batch or direct write failed and is not retried: the writer stopped, or the
+    /// write may have committed and the sink is [`SinkReplay::NotIdempotent`].
     Write(WriteFailure<E>),
     /// The caller's deadline elapsed. No durability is implied.
     Deadline,
@@ -363,8 +363,9 @@ impl<T, E> Core<T, E> {
 /// batches in a row double it again. A hold logs one WARN, then, once it has lasted a minute and
 /// a single record failed too, an ERROR every five minutes. A sink panic is an ERROR at once.
 ///
-/// Draining ends the wait: each failed lane gets one more attempt, and a failure while draining
-/// is final, so `stop` never sits out a backoff.
+/// Draining makes every retry due at once and repeats a failed write every 250 ms, so `stop` uses
+/// the whole time up to its deadline while the storage fails. What is left then logs one WARN per
+/// lane.
 ///
 /// Admission keeps its bounds meanwhile: records queue up to the capacity, then follow the
 /// [`OverflowPolicy`]. A direct write reports its first failure to its caller and keeps the only
@@ -485,8 +486,12 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
     /// Atomically stops admission. Accepted records remain owned and can still flush.
     pub fn begin_drain(&self) {
         let mut state = self.core.state();
-        if state.lifecycle != BufferedWriterState::Stopped {
+        if !matches!(
+            state.lifecycle,
+            BufferedWriterState::Draining | BufferedWriterState::Stopped
+        ) {
             state.lifecycle = BufferedWriterState::Draining;
+            state.failures().for_each(|(_, failure)| failure.hurry());
         }
         self.core.wake.notify_one();
     }
@@ -565,7 +570,7 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
         }
     }
 
-    /// Stops admission, drains until deadline/failure, then cancels and joins the owned worker.
+    /// Stops admission, drains until the deadline, or until only blocked lanes are left, then cancels and joins the owned worker.
     /// Repeated/concurrent calls share the same handle; cancelling a stop caller leaves the handle
     /// available for another caller. Dependencies must close only after this future returns.
     pub async fn stop(&self, deadline: Instant) -> BufferStopReport<E> {

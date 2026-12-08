@@ -10,7 +10,7 @@ const FAILED_AGAIN: &str = "buffered writer write failed; retrying with backoff"
 const HELD: &str =
     "buffered writer lane is held; its records wait in memory until the write succeeds";
 const BLOCKED: &str = "buffered writer lane is blocked until the writer stops; its write may have committed and is not repeated";
-const DRAINING: &str = "buffered writer write failed while draining; its records stay unconfirmed";
+const STOPPED: &str = "buffered writer stopped with a failed write; its records stay unconfirmed";
 const RECOVERED: &str = "buffered writer lane recovered";
 
 /// The level and message of every event about a lane, in order.
@@ -312,7 +312,8 @@ async fn batch_failures_are_edge_triggered_with_an_info_on_recovery() {
     );
 }
 
-/// A lane that is never written again is an ERROR; a failure while draining is a WARN.
+/// A lane that is never written again is an ERROR. What a drain could not write is one WARN at its
+/// end, however often it tried.
 #[tokio::test(start_paused = true)]
 async fn a_blocked_lane_is_an_error_and_a_failed_drain_a_warning() {
     for (class, expected) in [
@@ -324,7 +325,7 @@ async fn a_blocked_lane_is_an_error_and_a_failed_drain_a_warning() {
             WriteFailureClass::NotCommitted,
             vec![
                 (Level::Warn, FAILED.to_owned()),
-                (Level::Warn, DRAINING.to_owned()),
+                (Level::Warn, STOPPED.to_owned()),
             ],
         ),
     ] {
@@ -339,7 +340,7 @@ async fn a_blocked_lane_is_an_error_and_a_failed_drain_a_warning() {
             writer.stop(deadline()).await;
         })
         .await;
-        assert_eq!(lane_events(&logs), expected, "{class:?}");
+        assert_eq!(alerts(&logs), expected, "{class:?}");
     }
 }
 

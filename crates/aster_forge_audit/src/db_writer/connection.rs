@@ -1,85 +1,175 @@
-//! The writer's own database connection.
+//! The writer's own database connection: one, however long the server leaves an attempt
+//! unanswered.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::panic::resume_unwind;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use aster_forge_db::{DbError, DbHandles};
-use sea_orm::DatabaseConnection;
+use aster_forge_db::DbHandles;
+use sea_orm::{DatabaseBackend, DatabaseConnection};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use tokio::task::AbortHandle;
+use tokio::time::Instant;
 
-/// How long [`WriterConnection::close`] waits for a server that does not answer.
+use crate::AuditLogStoreError;
+
+/// How long an attempt may stay unanswered before its connection is closed. A peer that vanished
+/// silently never answers, and the driver sets no TCP keepalive. Each close in a row doubles it:
+/// a server that is alive but stuck (a `COMMIT` waiting for a dead standby) may keep the closed
+/// session, so a day of that leaves about eight, not hundreds.
+const UNANSWERED_LIMIT: Duration = Duration::from_mins(5);
+
+/// How long a close waits for the attempt in flight.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 
-/// A connection the writer shares with no one, opened by the first write and replaced after an
-/// attempt that was dropped or panicked; the store's where [`DbHandles::open_dedicated`] has none
-/// to offer.
+/// Makes a statement that waits or runs too long fail by itself, well before the buffered writer
+/// gives the attempt up after a minute. Runs in each attempt's transaction; on `PostgreSQL` it
+/// ends with it, so a shared server connection behind a pooler keeps its own settings.
+const fn statement_limits(backend: DatabaseBackend) -> Option<&'static str> {
+    match backend {
+        DatabaseBackend::Postgres => Some(
+            "SELECT set_config('lock_timeout', '30s', true), \
+             set_config('statement_timeout', '30s', true)",
+        ),
+        DatabaseBackend::MySql => {
+            Some("SET SESSION innodb_lock_wait_timeout = 30, SESSION lock_wait_timeout = 30")
+        }
+        _ => None,
+    }
+}
+
+/// Runs the writer's attempts, one at a time, on a connection it shares with no one, or on the
+/// store's where [`DbHandles::open_dedicated`] has none to offer.
+///
+/// An attempt on its own connection is a task: when the buffered writer gives it up, it goes on,
+/// and the next attempt waits for it instead of opening another connection.
 pub(super) struct WriterConnection {
     store: DatabaseConnection,
     handles: DbHandles,
-    own: Mutex<Option<DatabaseConnection>>,
+    /// Locked by the attempt that uses it. Empty before the first and after a closed one.
+    own: Arc<AsyncMutex<Option<DatabaseConnection>>>,
+    /// The last attempt on the own connection.
+    last: Mutex<Option<Attempt>>,
+}
+
+#[derive(Clone)]
+struct Attempt {
+    database: DatabaseConnection,
+    task: AbortHandle,
+    /// When it may be closed, and after how long that is.
+    deadline: Instant,
+    limit: Duration,
+    /// Whether that close began. Its connection is not used again, even if an answer came.
+    closed: bool,
+}
+
+impl Attempt {
+    /// Closes the connection, whatever the server does. The pool is closed first: it then closes
+    /// the aborted attempt's connection instead of waiting for its answer.
+    async fn close(&self) {
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.database.close_by_ref()).await;
+        self.task.abort();
+    }
 }
 
 impl WriterConnection {
-    pub(super) const fn new(store: DatabaseConnection, handles: DbHandles) -> Self {
+    pub(super) fn new(store: DatabaseConnection, handles: DbHandles) -> Self {
         Self {
             store,
             handles,
-            own: Mutex::new(None),
+            own: Arc::default(),
+            last: Mutex::new(None),
         }
     }
 
-    fn own(&self) -> MutexGuard<'_, Option<DatabaseConnection>> {
-        self.own.lock().unwrap_or_else(PoisonError::into_inner)
+    fn last(&self) -> MutexGuard<'_, Option<Attempt>> {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The connection for one attempt; the writer runs one at a time.
-    pub(super) async fn lease(&self) -> Result<Lease<'_>, DbError> {
-        let own = self.own().clone();
-        let database = match own {
+    /// Runs `work` with the connection and the statement that limits its transactions, once the
+    /// attempt before it has ended.
+    pub(super) async fn run<T, F>(
+        &self,
+        work: impl FnOnce(DatabaseConnection, Option<&'static str>) -> F + Send,
+    ) -> Result<T, AuditLogStoreError>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, AuditLogStoreError>> + Send + 'static,
+    {
+        let (mut own, limit) = self.after_last().await;
+        let database = match own.take() {
             Some(database) => database,
             None => match self.handles.open_dedicated().await? {
-                Some(database) => self.own().insert(database).clone(),
-                None => self.store.clone(),
+                Some(database) => database,
+                None => return work(self.store.clone(), None).await,
             },
         };
-        Ok(Lease {
-            connection: self,
+        let attempt = work(
+            database.clone(),
+            statement_limits(database.get_database_backend()),
+        );
+        let used = database.clone();
+        let task = tokio::spawn(async move {
+            let result = attempt.await;
+            *own = Some(used);
+            result
+        });
+        *self.last() = Some(Attempt {
             database,
-            finished: false,
-        })
+            task: task.abort_handle(),
+            deadline: Instant::now() + limit,
+            limit,
+            closed: false,
+        });
+        match task.await {
+            Ok(result) => result,
+            Err(error) => match error.try_into_panic() {
+                Ok(panic) => resume_unwind(panic),
+                // Aborted by a close, which comes only after the buffered writer gave it up.
+                Err(_) => std::future::pending().await,
+            },
+        }
     }
 
-    /// Closes the writer's own connection once no attempt uses it any more.
+    /// Waits for the last attempt to end, closing its connection at its deadline. Returns the
+    /// next attempt's limit too. Dropped in the middle of a close, the next call completes it.
+    async fn after_last(&self) -> (OwnedMutexGuard<Option<DatabaseConnection>>, Duration) {
+        let last = self.last().clone();
+        let Some(last) = last else {
+            return (self.own.clone().lock_owned().await, UNANSWERED_LIMIT);
+        };
+        if !last.closed {
+            let ended = tokio::time::timeout_at(last.deadline, self.own.clone().lock_owned());
+            if let Ok(own) = ended.await {
+                return (own, UNANSWERED_LIMIT);
+            }
+            aster_forge_logging::warn!(
+                unanswered_ms = u64::try_from(last.limit.as_millis()).unwrap_or(u64::MAX),
+                "audit writer closes a connection whose server does not answer"
+            );
+            if let Some(last) = &mut *self.last() {
+                last.closed = true;
+            }
+        }
+        last.close().await;
+        let mut own = self.own.clone().lock_owned().await;
+        *own = None;
+        (own, last.limit.saturating_mul(2))
+    }
+
+    /// Closes the writer's own connection and ends an attempt still running on it.
     pub(super) async fn close(&self) {
-        let own = self.own().take();
-        if let Some(database) = own {
-            // A server that does not answer ends the session itself.
-            let _ = tokio::time::timeout(CLOSE_TIMEOUT, database.close()).await;
+        let last = self.last().clone();
+        if let Some(last) = last {
+            last.close().await;
         }
     }
 }
 
-/// One attempt's use of the connection. Dropped before [`Self::finish`], it gives the connection
-/// up: the statement in flight still occupies it.
-pub(super) struct Lease<'c> {
-    connection: &'c WriterConnection,
-    database: DatabaseConnection,
-    finished: bool,
-}
-
-impl Lease<'_> {
-    pub(super) const fn database(&self) -> &DatabaseConnection {
-        &self.database
-    }
-
-    pub(super) fn finish(mut self) {
-        self.finished = true;
-    }
-}
-
-impl Drop for Lease<'_> {
+impl Drop for WriterConnection {
     fn drop(&mut self) {
-        if !self.finished {
-            *self.connection.own() = None;
+        if let Some(last) = &*self.last() {
+            last.task.abort();
         }
     }
 }

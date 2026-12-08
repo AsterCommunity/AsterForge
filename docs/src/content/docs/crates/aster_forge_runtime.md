@@ -870,7 +870,7 @@ Sink future 必须协作式执行，不能在 poll 中执行不返回的阻塞�
 - **不隔离单条记录**：批量写入失败时存储说不出是哪条记录的问题，猜错就会在故障时把正常记录移走。所以某条记录的内容一直被存储拒绝时，batch lane 会一直停在它前面；记录要在 admission 之前校验。queue 满后，`OverflowPolicy::DirectWrite` 且 slot 空闲时，后面的记录仍能逐条走 overflow slot；否则返回 `Full`。
 - **批次大小**：每失败一次，下一次的条数减半，直到一条，用来排除批次大小这个原因；连续成功 8 批后翻倍，直到配置值。
 - **单次写入时限**：幂等 sink 的一次写入超过 60 s 就丢弃并重写，被丢弃的那次之后仍可能提交。慢存储靠减半脱困；只写一条记录也总要 60 s 以上的存储永远写不成功。非幂等 sink 没有时限。
-- **drain**：立即结束退避，每条失败的 lane 再尝试一次，drain 期间的失败不再重试，`stop` 不会等完退避。
+- **drain**：立即结束退避；之后的失败每 250 ms 重写一次（批次照常减半），直到写完或到 `stop` 的 deadline，所以存储故障期间 `stop` 会用满 deadline。结束时仍未写入的 lane 各记一条 WARN。
 - **sink 以外的 panic**（例如记录的 `Clone`）：两条 lane 按 `UnknownCommit` 处理，worker 以同样的退避继续运行。
 
 重试期间 admission 仍按容量和 overflow 策略执行；direct 写入第一次失败就返回给调用方，记录占住唯一的

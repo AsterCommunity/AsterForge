@@ -10,6 +10,7 @@ use std::num::NonZeroUsize;
 
 use aster_forge_crypto::Sha256Hasher;
 use aster_forge_db::DbError;
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
@@ -214,9 +215,11 @@ pub(super) enum Dating<'c> {
 }
 
 /// Validates `records`, then inserts and checks them in one transaction on `db`, in statements of
-/// at most `rows` rows: all of them or none. The writer stores each of its batches this way.
+/// at most `rows` rows: all of them or none. `limits` runs first in the transaction. The writer
+/// stores each of its batches this way.
 pub(crate) async fn create_rows(
     db: &DatabaseConnection,
+    limits: Option<&'static str>,
     rows: NonZeroUsize,
     records: &[AuditRecord],
 ) -> Result<AuditLogBatchOutcome> {
@@ -228,6 +231,9 @@ pub(crate) async fn create_rows(
             return Ok(outcome);
         }
         let stored = aster_forge_db::transaction::with_transaction(db, async move |txn| {
+            if let Some(limits) = limits {
+                txn.execute_sql(limits).await.map_err(DbError::from)?;
+            }
             store_chunks(txn, batch.into_chunks(rows), Dating::Recorded).await
         })
         .await;

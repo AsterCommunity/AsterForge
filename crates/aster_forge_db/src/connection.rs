@@ -548,9 +548,10 @@ impl DbHandles {
     /// own, the way [`DatabaseOpen::open`] connected the writer: the same URL, TLS and session
     /// settings, and the same metrics recorder. One attempt, no retries.
     ///
-    /// For work that may be dropped in the middle of a statement. The pool waits for the peer
-    /// before it reuses such a connection, without a limit when the peer is gone. Dropping this
-    /// pool with the work keeps that out of the pool the product uses.
+    /// For work that may get stuck in the middle of a statement: it keeps this connection, not
+    /// one of the product's pool. Dropping such work does not end its connection, since the pool
+    /// waits for the peer, without a limit when the peer is gone; close this pool first, then
+    /// drop the work.
     ///
     /// `None` when there is nothing to keep apart or nothing to connect with: `SQLite` has one
     /// writer connection, which runs a dropped statement to its end, and [`Self::single`] handles
