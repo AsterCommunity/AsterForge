@@ -38,7 +38,7 @@ impl MetricsRealm {
     pub const fn new(realm: &'static str) -> Self {
         match validate(realm.as_bytes()) {
             Ok(()) => Self(realm),
-            Err(rule) => panic!("{rule}"),
+            Err(problem) => panic!("{}", problem.rule()),
         }
     }
 
@@ -49,18 +49,34 @@ impl MetricsRealm {
     }
 }
 
+/// The rule a realm breaks.
+#[derive(Clone, Copy)]
+enum RealmProblem {
+    Empty,
+    NotPrintableAscii,
+}
+
+impl RealmProblem {
+    const fn rule(self) -> &'static str {
+        match self {
+            Self::Empty => "a metrics realm must not be empty",
+            Self::NotPrintableAscii => {
+                "a metrics realm must be printable ASCII without double quotes or backslashes"
+            }
+        }
+    }
+}
+
 /// The rule `realm` breaks, if any.
-const fn validate(realm: &[u8]) -> Result<(), &'static str> {
+const fn validate(realm: &[u8]) -> Result<(), RealmProblem> {
     if realm.is_empty() {
-        return Err("a metrics realm must not be empty");
+        return Err(RealmProblem::Empty);
     }
     let mut index = 0;
     while index < realm.len() {
         let byte = realm[index];
         if !matches!(byte, b' '..=b'~') || byte == b'"' || byte == b'\\' {
-            return Err(
-                "a metrics realm must be printable ASCII without double quotes or backslashes",
-            );
+            return Err(RealmProblem::NotPrintableAscii);
         }
         index += 1;
     }
