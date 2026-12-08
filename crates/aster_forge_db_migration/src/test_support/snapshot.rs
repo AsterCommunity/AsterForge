@@ -13,9 +13,7 @@ use std::sync::Arc;
 
 use aster_forge_db::schema::TableSpec;
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::{
-    ConnectionTrait as _, DatabaseBackend, DatabaseConnection, Statement,
-};
+use sea_orm_migration::sea_orm::{DatabaseBackend, DatabaseConnection, Statement};
 
 use super::capture::{SchemaCapture, capture_schema};
 use super::forge_tables;
