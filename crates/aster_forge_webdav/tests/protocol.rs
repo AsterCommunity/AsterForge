@@ -10,8 +10,7 @@ use aster_forge_webdav::{
     DavRequestOrigin, Depth, IfHeader, IfStateCondition, child_relative_path,
     destination_relative_path, enforce_if_header, href_for_relative, parent_relative_path,
     parse_copy_depth, parse_delete_depth, parse_if_header, parse_lock_depth, parse_lock_timeout,
-    parse_lock_token_header, parse_move_depth, parse_propfind_depth, submitted_lock_tokens,
-    submitted_lock_tokens_for_path,
+    parse_lock_token_header, parse_move_depth, parse_propfind_depth,
 };
 use async_trait::async_trait;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
@@ -604,77 +603,6 @@ fn if_evaluator_separates_protocol_and_backend_failures() {
         Err(DavIfEvaluationError::Backend(error))
             if error.kind == DavBackendErrorKind::Internal
     ));
-}
-
-#[test]
-fn submitted_tokens_apply_only_to_matching_tagged_resource() {
-    let headers = headers(
-        "If",
-        r"<http://localhost:8080/webdav/current.txt> (<urn:uuid:current>) <http://remote.example/webdav/current.txt> (<urn:uuid:remote>)",
-    );
-    assert_eq!(
-        submitted_lock_tokens_for_path(&headers, "/webdav/current.txt", "http", "localhost:8080"),
-        ["urn:uuid:current".to_string()]
-    );
-}
-
-#[test]
-fn submitted_tokens_are_decoded_deduplicated_and_include_negated_conditions() {
-    let headers = headers(
-        "If",
-        r"</webdav/current%20file.txt> (<urn:uuid:current>) (<urn:uuid:current>) (Not <urn:uuid:other>)",
-    );
-    assert_eq!(
-        submitted_lock_tokens_for_path(&headers, "/webdav/current file.txt", "http", "localhost"),
-        ["urn:uuid:current".to_string(), "urn:uuid:other".to_string()]
-    );
-}
-
-#[test]
-fn submitted_tokens_ignore_other_resources_and_lock_token_header() {
-    let mut headers = headers(
-        "If",
-        r"</webdav/other.txt> (<urn:uuid:other>) </webdav/current.txt> (<urn:uuid:current>)",
-    );
-    headers.insert(
-        HeaderName::from_static("lock-token"),
-        HeaderValue::from_static("<urn:uuid:header>"),
-    );
-    assert_eq!(
-        submitted_lock_tokens_for_path(&headers, "/webdav/current.txt", "http", "localhost"),
-        ["urn:uuid:current".to_string()]
-    );
-}
-
-#[test]
-fn submitted_tokens_from_parsed_if_header_preserve_scope_and_deduplicate() {
-    let untagged = parse_if_header(&headers("If", r"(<urn:uuid:untagged>)"))
-        .expect("untagged If header should parse")
-        .expect("If header should exist");
-    assert_eq!(
-        submitted_lock_tokens(
-            &untagged,
-            "/webdav/current file.txt",
-            "https",
-            "dav.example"
-        ),
-        ["urn:uuid:untagged".to_string()]
-    );
-
-    let tagged = parse_if_header(&headers(
-        "If",
-        r"</webdav/current%20file.txt> (<urn:uuid:current>) (<urn:uuid:current>) (Not <urn:uuid:negated>) </webdav/other.txt> (<urn:uuid:other>) <https://remote.example/webdav/current%20file.txt> (<urn:uuid:remote>)",
-    ))
-    .expect("If header should parse")
-    .expect("If header should exist");
-
-    assert_eq!(
-        submitted_lock_tokens(&tagged, "/webdav/current file.txt", "https", "dav.example"),
-        [
-            "urn:uuid:current".to_string(),
-            "urn:uuid:negated".to_string(),
-        ]
-    );
 }
 
 #[test]

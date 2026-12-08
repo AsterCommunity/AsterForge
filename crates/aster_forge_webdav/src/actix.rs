@@ -11,8 +11,8 @@ use crate::{
     DavBodyError, DavBodyPolicy, DavCapabilityContext, DavCapabilityProvider,
     DavCapabilitySnapshot, DavCapabilityTarget, DavConditionalPlan, DavConditionalResource,
     DavFileSystem, DavIfEvaluationError, DavLockEnforcementError, DavLockSystem, DavMethod,
-    DavMutationCredentials, DavParentCollectionError, DavPath, DavRequestHead, DavRequestOrigin,
-    DavRequestTarget, DavResponse, DavResponseBody, IfHeader,
+    DavParentCollectionError, DavPath, DavRequestHead, DavRequestOrigin, DavRequestTarget,
+    DavResponse, DavResponseBody, IfHeader,
 };
 
 /// Request body prepared according to the selected `WebDAV` method contract.
@@ -187,56 +187,6 @@ pub async fn enforce_if_header_with_backends(
     .await
 }
 
-/// Enforces resource lock submission and returns a compact typed failure.
-///
-/// # Errors
-///
-/// Returns [`DavLockEnforcementError`] when a conflicting lock exists or lock lookup fails.
-pub async fn enforce_unlocked(
-    lock_system: &dyn DavLockSystem,
-    path: &DavPath,
-    deep: bool,
-    prefix: &str,
-    if_header: Option<&IfHeader>,
-    request_scheme: &str,
-    request_host: &str,
-) -> Result<DavMutationCredentials, DavLockEnforcementError> {
-    crate::enforce_unlocked(
-        lock_system,
-        path,
-        deep,
-        prefix,
-        if_header,
-        request_scheme,
-        request_host,
-    )
-    .await
-}
-
-/// Enforces lock submission for the canonical parent and returns a compact typed failure.
-///
-/// # Errors
-///
-/// Returns [`DavLockEnforcementError`] when the parent is locked or lock lookup fails.
-pub async fn enforce_parent_unlocked(
-    lock_system: &dyn DavLockSystem,
-    path: &DavPath,
-    prefix: &str,
-    if_header: Option<&IfHeader>,
-    request_scheme: &str,
-    request_host: &str,
-) -> Result<DavMutationCredentials, DavLockEnforcementError> {
-    crate::enforce_parent_unlocked(
-        lock_system,
-        path,
-        prefix,
-        if_header,
-        request_scheme,
-        request_host,
-    )
-    .await
-}
-
 /// Converts Actix headers and runs the method-aware conditional request planner.
 ///
 /// # Errors
@@ -279,7 +229,11 @@ pub fn lock_enforcement_error_response(
         DavLockEnforcementError::Backend(error) => {
             into_response(crate::backend_error_response(&error))
         }
-        DavLockEnforcementError::Conflict { path } => into_response(
+        DavLockEnforcementError::Conflict {
+            token_submitted: true,
+            ..
+        } => into_response(crate::lock_unusable_response()),
+        DavLockEnforcementError::Conflict { path, .. } => into_response(
             crate::lock_conflict_response(prefix, &path)
                 .unwrap_or_else(|_| DavResponse::empty(http::StatusCode::INTERNAL_SERVER_ERROR)),
         ),
