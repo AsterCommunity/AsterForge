@@ -32,8 +32,10 @@ fn rows_sharing_a_key_within_a_scope_collide() {
         row(3, Some("REPORT.pdf"), &[Some(7), Some(1)]),
         // Another folder.
         row(4, Some("report.pdf"), &[Some(8), Some(1)]),
-        // Deleted: a NULL scope value conflicts with nothing.
+        // Deleted: a NULL scope value conflicts with nothing, not even another deleted row of the
+        // same name and folder.
         row(5, Some("report.pdf"), &[Some(7), None]),
+        row(13, Some("Report.PDF"), &[Some(7), None]),
         // Another name.
         row(6, Some("report.pdf.bak"), &[Some(7), Some(1)]),
         // No name: conflicts with nothing.
