@@ -2300,8 +2300,12 @@ cutover: stop old instances before the new one migrates. (#139)
   temporary file, atomic rename, directory sync), also when the environment supplies every
   secret. Missing directories on its path are created, and concurrent first starts all use one
   file. The new file is published with a hard link, so a file that something outside Forge
-  creates meanwhile is kept, and only the missing secrets are added to it; creating a file
-  therefore needs a filesystem with hard links. An existing file, even an empty one, takes
+  creates meanwhile is kept, and only the missing secrets are added to it. Where the filesystem
+  has no hard links (FAT, many SMB and FUSE mounts), the file is created in place, also never over
+  anything, with a `<file>.creating` marker until it is complete; a start that finds the marker
+  next to the file refuses with the new `ConfigFileError::Incomplete`, which says to delete the
+  file if it was never edited. A writer now also removes the temporary files an interrupted writer
+  left (`<file>.tmp-*`). An existing file, even an empty one, takes
   nothing from the template. `GeneratedSecretsReport::created()` says that this call created the
   file. The template must be valid TOML and leave the generated secrets out (or empty). It is
   checked on every call, also when the file exists, so a broken template fails every start.

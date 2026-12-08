@@ -168,7 +168,7 @@ fn the_file_that_was_read_is_changed_not_the_path() {
     let read = dir.join("read.toml");
     std::fs::rename(&path, &read).unwrap();
     write(&path, "", 0o644);
-    let owner = opened.metadata().unwrap().uid();
+    let owner = opened.file.metadata().unwrap().uid();
     super::super::file_access::restrict(&opened, owner).unwrap();
     assert_eq!(mode(&read), 0o600);
     assert_eq!(mode(&path), 0o644);
@@ -263,7 +263,7 @@ fn a_mode_changed_after_reading_is_never_widened() {
         write(&path, WITH_SECRET, 0o644);
         let opened = read_config(&path).unwrap().unwrap().opened;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(changed_to)).unwrap();
-        let owner = opened.metadata().unwrap().uid();
+        let owner = opened.file.metadata().unwrap().uid();
         assert_eq!(restrict(&opened, owner), expected);
         assert_eq!(mode(&path), 0o400);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();

@@ -28,9 +28,6 @@ pub enum FileAccess {
         /// Why it was not tightened.
         reason: OpenReason,
     },
-    /// The file's mode could not be read through the open file, so it was neither checked nor
-    /// changed: a warning for the operator.
-    Unchecked(std::io::ErrorKind),
 }
 
 /// Why a [`FileAccess::Open`] file was not tightened.
@@ -75,26 +72,33 @@ impl FileAccess {
                 "{file} holds secrets, but its mode {mode:04o} gives its group or other users \
                  access, and it could not be changed ({reason}); {advice}"
             )),
-            Self::Unchecked(kind) => Notice::Warning(format!(
-                "{file} holds secrets, and its mode could not be checked ({kind}); {advice}"
-            )),
         }
     }
 }
 
-/// Removes the permissions of the group and other users from `file` when `service_user` (the
-/// process's effective user id) owns it; `None` when it has none. The mode is read from the open
-/// file right before it is changed, so a mode the operator set after the file was read is never
-/// widened.
+/// Removes the permissions of the group and other users from the opened file when
+/// `service_user` (the process's effective user id) owns it; `None` when it has none. The mode is
+/// read from the open file right before it is changed, so a mode the operator set after the file
+/// was read is never widened; if that fails, nothing is changed, and the mode read with the
+/// content is reported.
 #[cfg(unix)]
-pub(super) fn restrict(file: &std::fs::File, service_user: u32) -> Option<FileAccess> {
+pub(super) fn restrict(
+    opened: &crate::config_file::OpenedFile,
+    service_user: u32,
+) -> Option<FileAccess> {
     use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
     const PERMISSIONS: u32 = 0o7777;
     const GROUP_AND_OTHERS: u32 = 0o077;
 
+    let file = &opened.file;
     let metadata = match file.metadata() {
         Ok(metadata) => metadata,
-        Err(error) => return Some(FileAccess::Unchecked(error.kind())),
+        Err(error) => {
+            return (opened.mode_when_read & GROUP_AND_OTHERS != 0).then_some(FileAccess::Open {
+                mode: opened.mode_when_read,
+                reason: OpenReason::Failed(error.kind()),
+            });
+        }
     };
     let mode = metadata.mode() & PERMISSIONS;
     if mode & GROUP_AND_OTHERS == 0 {

@@ -521,6 +521,7 @@ pub fn migrate_config_read_only(
 ) -> Result<Option<MigratedContent>, ConfigMigrationError> {
     check_declarations(plan)?;
     refuse_environment(plan, &env_sets_key)?;
+    config_file::refuse_interrupted_creation(path)?;
     let Some(config_file::ConfigFile { content, .. }) = config_file::read_config(path)? else {
         return Ok(None);
     };

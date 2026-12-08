@@ -33,8 +33,15 @@
 //!   then created too, with the process's default permissions, and (on Unix) synced into their
 //!   parents. A new file is published with a hard link, which never replaces anything: if
 //!   something outside Forge (a deployment script, an older binary) created the file meanwhile,
-//!   that file stays and the change is applied to it instead. Creating a file therefore needs a
-//!   filesystem with hard links, as `tempfile`'s `persist_noclobber` does on most platforms.
+//!   that file stays and the change is applied to it instead. Where the filesystem has no hard
+//!   links (FAT, many SMB and FUSE mounts), the file is created in place instead, also never over
+//!   anything, with a `<file>.creating` marker next to it until it is complete and durable: a
+//!   start that finds the marker and the file refuses with [`ConfigFileError::Incomplete`]. On
+//!   such a filesystem, a start that reads the file while another start creates it may also see
+//!   it incomplete and fail; it succeeds when restarted.
+//! - A writer removes the temporary files an interrupted writer left (`<file>.tmp-*`), under the
+//!   lock and before it checks the file, so a file a crash left with a second name is writable
+//!   again.
 //! - When something must be written, the configuration must be a regular file without other hard
 //!   links, and must not be read-only: replacing a symlink or a hard-linked file would silently
 //!   detach it, and a read-only file signals the operator does not want it changed. Each case is
@@ -101,6 +108,21 @@ pub enum ConfigFileError {
         /// The configuration file.
         path: PathBuf,
     },
+    /// A start was interrupted while creating the configuration where the filesystem has no hard
+    /// links, so the file may be incomplete. Delete it if it was never edited; if it is complete,
+    /// delete the marker instead.
+    #[error(
+        "{} may be incomplete, because a start was interrupted while creating it: delete it if \
+         it was never edited, or delete {} if it is complete",
+        path.display(),
+        marker.display()
+    )]
+    Incomplete {
+        /// The configuration file.
+        path: PathBuf,
+        /// The marker `<file>.creating`.
+        marker: PathBuf,
+    },
     /// The configuration was replaced, but syncing its directory failed: whether the new file
     /// survives a crash is unknown, so what it holds must not be used yet. Restarting retries the
     /// sync.
@@ -157,7 +179,16 @@ pub(crate) struct ConfigFile {
     /// rather than on whatever its path names by then. Not kept on Windows, where an open handle
     /// can make replacing the file fail.
     #[cfg(all(unix, feature = "generated-secrets"))]
-    pub(crate) opened: File,
+    pub(crate) opened: OpenedFile,
+}
+
+/// The open file and its mode when it was read.
+#[cfg(all(unix, feature = "generated-secrets"))]
+pub(crate) struct OpenedFile {
+    pub(crate) file: File,
+    /// Its permission bits when it was read: what is reported if the file cannot be inspected
+    /// again before its mode is changed.
+    pub(crate) mode_when_read: u32,
 }
 
 /// What [`rewrite`] did.
@@ -173,7 +204,7 @@ pub(crate) struct Rewritten<A> {
     pub(crate) content: String,
     /// The file `content` was read from; `None` when this call wrote it or there is no file.
     #[cfg(all(unix, feature = "generated-secrets"))]
-    pub(crate) opened: Option<File>,
+    pub(crate) opened: Option<OpenedFile>,
     /// What the change reported, when the file was written.
     pub(crate) applied: Option<A>,
     /// The backup of the previous content, when one was asked for and written.
@@ -258,8 +289,11 @@ pub(crate) fn rewrite<R: Rewrite>(
     // Fast path without the exclusive lock: when nothing is to be written, a read-only mount, a
     // symlinked file or an unwritable directory is fine. Renames are atomic, so this read sees a
     // whole file.
+    // A creation marker means a start is creating the file without hard links, or was
+    // interrupted doing so: the file may be incomplete, so this start decides under the lock.
+    let creating = exists(&creation_marker(path))?;
     let existing = read_config(path)?;
-    if !change.needed(parse_existing(path, existing.as_ref())?.as_ref(), path)? {
+    if !creating && !change.needed(parse_existing(path, existing.as_ref())?.as_ref(), path)? {
         // Absent and nothing to write: nothing was ever written, so there is nothing to wait for
         // and no lock to resolve.
         if existing.is_none() {
@@ -311,12 +345,17 @@ pub(crate) fn rewrite<R: Rewrite>(
     };
     lock.lock()
         .map_err(|source| io_error("lock", &lock_path, source))?;
+    // No other writer runs now: a marker next to a file is an interrupted creation, and any
+    // temporary file was left by an interrupted writer.
+    refuse_interrupted_creation(path)?;
+    remove_leftovers(path)?;
 
     // Under the lock: re-read, since another start may have written first. If it has, the
     // configuration is used as it is, even if it has become read-only or a link meanwhile; the
     // write preconditions apply only when this call must write. A file that appears while this
-    // call creates one was made outside the lock: it is kept, and this call starts over with it.
-    loop {
+    // call creates one was made outside the lock: it is kept, and this call starts over with it,
+    // once.
+    for _ in 0..2 {
         let existing = read_config(path)?;
         let document = parse_existing(path, existing.as_ref())?;
         if !change.needed(document.as_ref(), path)? {
@@ -352,6 +391,61 @@ pub(crate) fn rewrite<R: Rewrite>(
             unsynced_directory: None,
         });
     }
+    // Something outside the lock created the file twice and removed it in between.
+    Err(io_error("create", path, std::io::ErrorKind::AlreadyExists.into()).into())
+}
+
+/// The marker [`create_in_place`] keeps next to a file it is creating.
+fn creation_marker(path: &Path) -> PathBuf {
+    sidecar(path, ".creating")
+}
+
+fn exists(path: &Path) -> Result<bool, ConfigFileError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(io_error("inspect", path, source)),
+    }
+}
+
+/// Refuses a file that has a creation marker next to it: without the lock, a start may be
+/// creating it; under the lock, one was interrupted doing so.
+pub(crate) fn refuse_interrupted_creation(path: &Path) -> Result<(), ConfigFileError> {
+    let marker = creation_marker(path);
+    if exists(&marker)? && exists(path)? {
+        return Err(ConfigFileError::Incomplete {
+            path: path.to_path_buf(),
+            marker,
+        });
+    }
+    Ok(())
+}
+
+/// Removes what interrupted writers left next to `path`: temporary files (`<file>.tmp-*`) and a
+/// creation marker without a file. Only a writer holding the lock creates them, and the caller
+/// holds it, so none of them is in use.
+fn remove_leftovers(path: &Path) -> Result<(), ConfigFileError> {
+    let name = path.file_name().unwrap_or_default();
+    let mut temporary = name.to_os_string();
+    temporary.push(".tmp-");
+    let marker = creation_marker(path);
+    let directory = parent_dir(path);
+    let entries =
+        std::fs::read_dir(directory).map_err(|source| io_error("list", directory, source))?;
+    for entry in entries {
+        let entry = entry.map_err(|source| io_error("list", directory, source))?;
+        let file_name = entry.file_name();
+        let leftover = file_name
+            .as_encoded_bytes()
+            .starts_with(temporary.as_encoded_bytes())
+            || Some(file_name.as_os_str()) == marker.file_name();
+        if leftover && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            let leftover = entry.path();
+            std::fs::remove_file(&leftover)
+                .map_err(|source| io_error("remove", &leftover, source))?;
+        }
+    }
+    Ok(())
 }
 
 /// The lock file could not be opened (typically: the directory is not writable). If the
@@ -422,7 +516,13 @@ fn read_open(path: &Path) -> std::io::Result<ConfigFile> {
     Ok(ConfigFile {
         content,
         #[cfg(all(unix, feature = "generated-secrets"))]
-        opened: file,
+        opened: OpenedFile {
+            mode_when_read: {
+                use std::os::unix::fs::MetadataExt as _;
+                file.metadata()?.mode() & 0o7777
+            },
+            file,
+        },
     })
 }
 
@@ -624,15 +724,22 @@ fn persist(
             .map(|()| Published::InPlace)
             .map_err(|source| io_error("replace", path, source)),
         Publish::CreateNew => match std::fs::hard_link(&temporary, path) {
-            Ok(()) => std::fs::remove_file(&temporary)
-                .map(|()| Published::InPlace)
-                .map_err(|source| io_error("remove", &temporary, source)),
+            // The file is in place either way; a temporary name that could not be removed is
+            // removed by the next write (`remove_leftovers`).
+            Ok(()) => Ok(Published::InPlace),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 Ok(Published::PathTaken)
             }
-            Err(source) => Err(io_error("create", path, source)),
+            // No hard links here (or the link failed otherwise): create the file in place.
+            Err(_) => {
+                let _ = std::fs::remove_file(&temporary);
+                create_in_place(path, content, pauses)
+            }
         },
     };
+    if matches!(publish, Publish::CreateNew) {
+        let _ = std::fs::remove_file(&temporary);
+    }
     match published {
         Ok(Published::InPlace) => {}
         Ok(Published::PathTaken) => {
@@ -651,6 +758,55 @@ fn persist(
         source,
     })?;
     Pauses::run(&mut pauses.after_sync);
+    Ok(Published::InPlace)
+}
+
+/// Creates the file at `path` where hard links are unavailable: only if nothing is there, with a
+/// creation marker next to it until the file is complete and synced, so a crash in between is
+/// refused at the next start ([`refuse_interrupted_creation`]) instead of loading part of it. The
+/// marker's removal is made durable by the caller's directory sync.
+fn create_in_place(
+    path: &Path,
+    content: &str,
+    pauses: &Pauses<'_>,
+) -> Result<Published, ConfigFileError> {
+    let marker = creation_marker(path);
+    let directory = parent_dir(path);
+    open_private(&marker, true).map_err(|source| io_error("create", &marker, source))?;
+    let sync = || {
+        sync_directory(directory, pauses).map_err(|source| ConfigFileError::DirectorySync {
+            directory: directory.to_path_buf(),
+            source,
+        })
+    };
+    sync()?;
+    let remove_marker =
+        || std::fs::remove_file(&marker).map_err(|source| io_error("remove", &marker, source));
+    let mut file = match open_private(path, true) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            remove_marker()?;
+            sync()?;
+            return Ok(Published::PathTaken);
+        }
+        Err(source) => {
+            remove_marker()?;
+            return Err(io_error("create", path, source));
+        }
+    };
+    if let Err(source) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        // This call created the file, so the partial one is removed.
+        let _ = std::fs::remove_file(path);
+        remove_marker()?;
+        return Err(io_error("write", path, source));
+    }
+    // Until this sync, a crash may lose the file but keep the marker, which then reads as
+    // nothing created.
+    sync()?;
+    remove_marker()?;
     Ok(Published::InPlace)
 }
 

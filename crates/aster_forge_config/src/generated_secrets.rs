@@ -57,7 +57,7 @@ pub enum GeneratedSecretsError {
     File(#[from] ConfigFileError),
     /// The product's template is unusable: a bug in the product. It is checked on every call,
     /// whether or not the file exists, and nothing is read, created or written then.
-    #[error("the configuration template is unusable")]
+    #[error(transparent)]
     Template(#[from] TemplateError),
 }
 
@@ -323,7 +323,7 @@ fn ensure_with_pauses(
     let file_access = rewritten
         .opened
         .filter(|_| holds_a_secret(secrets, &rewritten.content, path))
-        .and_then(|file| file_access::restrict(&file, rustix::process::geteuid().as_raw()));
+        .and_then(|opened| file_access::restrict(&opened, rustix::process::geteuid().as_raw()));
     #[cfg(not(unix))]
     let file_access = None;
     let Applied { created, written } = rewritten.applied.unwrap_or_default();
