@@ -567,6 +567,10 @@ impl<R: BufRead> XmlStreamReader<R> {
     /// Takes the current element, a start tag with its content or an empty element, out of the
     /// stream. Only its text is kept. [`XmlFragment`] describes the form.
     ///
+    /// A declaration or `xml:lang` outside the element is copied into every fragment that uses it.
+    /// A caller that takes many elements out of one stream has to lower `max_bytes` by what it has
+    /// taken so far.
+    ///
     /// # Errors
     ///
     /// Returns an error when the most recently read event is not a start tag or an empty element,
@@ -619,7 +623,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                 }
             }
         }
-        builder.finish(language.as_deref())
+        builder.finish(|| language.as_deref())
     }
 
     /// Consumes the reader and returns the underlying bounded input.

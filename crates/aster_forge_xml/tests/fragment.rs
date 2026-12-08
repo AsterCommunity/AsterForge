@@ -135,6 +135,11 @@ fn a_binding_whose_prefix_begins_a_word_of_content_is_hoisted() {
             "<r xmlns:a='A' xmlns:b='B' xmlns:c='C'><p xmlns='u'>/a:x[<q/>b&#58;y<![CDATA[ c:z]]></p></r>",
             "<p xmlns=\"u\" xmlns:a=\"A\" xmlns:b=\"B\" xmlns:c=\"C\">/a:x[<q/>b:y<![CDATA[ c:z]]></p>",
         ),
+        // Text after an attribute, a word that goes on in CDATA, and an operator before a name.
+        (
+            "<r xmlns:a='A' xmlns:b='B' xmlns:c='C'><p xmlns='u' k='v'>a:x b<![CDATA[:y]]> -c:z</p></r>",
+            "<p xmlns=\"u\" k=\"v\" xmlns:a=\"A\" xmlns:b=\"B\" xmlns:c=\"C\">a:x b<![CDATA[:y]]> -c:z</p>",
+        ),
         // Not a prefix, not bound outside, or bound in the element itself.
         (
             "<r xmlns:a='A' xmlns:b='B'><p xmlns='u' xmlns:b='inner'>xa:y a : http://h b:x xmlns:q xml:q</p></r>",
@@ -267,8 +272,9 @@ fn forbidden_characters_are_refused() {
 
 #[test]
 fn the_policy_limits_the_result() {
-    let source = "<r xmlns:a='urn:a' xml:lang='en'><a:p k='1'><q/></a:p></r>";
-    let expected = "<a:p k=\"1\" xmlns:a=\"urn:a\" xmlns=\"\" xml:lang=\"en\"><q/></a:p>";
+    let source = "<r xmlns:a='urn:a' xml:lang='en'><a:p k='1'><q/>t<![CDATA[\r\n]]></a:p></r>";
+    let expected =
+        "<a:p k=\"1\" xmlns:a=\"urn:a\" xmlns=\"\" xml:lang=\"en\"><q/>t<![CDATA[\r\n]]></a:p>";
     let document = BorrowedDocument::parse(source.as_bytes()).expect("document");
     let element = document.root().child_elements().next().expect("child");
     let exact = XmlSafetyPolicy {
@@ -276,6 +282,9 @@ fn the_policy_limits_the_result() {
         max_depth: 2,
         max_attributes_per_element: 4,
         max_namespace_bindings: 2,
+        max_elements: 2,
+        max_text_bytes: 2,
+        max_events: 5,
         ..POLICY
     };
     let fragment = XmlFragment::from_element(element, exact).expect("exact limits");
@@ -312,6 +321,27 @@ fn the_policy_limits_the_result() {
                 ..exact
             },
             XmlSafetyError::TooManyNamespaces,
+        ),
+        (
+            XmlSafetyPolicy {
+                max_elements: 1,
+                ..exact
+            },
+            XmlSafetyError::TooManyElements,
+        ),
+        (
+            XmlSafetyPolicy {
+                max_text_bytes: 1,
+                ..exact
+            },
+            XmlSafetyError::TextTooLarge,
+        ),
+        (
+            XmlSafetyPolicy {
+                max_events: exact.max_events - 1,
+                ..exact
+            },
+            XmlSafetyError::TooManyEvents,
         ),
         (
             XmlSafetyPolicy {

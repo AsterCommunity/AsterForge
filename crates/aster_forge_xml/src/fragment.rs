@@ -98,7 +98,7 @@ impl XmlFragment {
                 Event::Decl(_) | Event::DocType(_) => {
                     return Err(XmlSafetyError::Malformed.into());
                 }
-                Event::Eof => return builder.finish(element.inherited_language()),
+                Event::Eof => return builder.finish(|| element.inherited_language()),
             }
         }
     }

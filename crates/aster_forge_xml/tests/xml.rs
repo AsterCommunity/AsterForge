@@ -488,25 +488,31 @@ fn active_namespace_limit_is_shared_by_scanner_dom_and_stream() {
         &ParseOptions::new().safety_policy(policy),
     )
     .unwrap();
-    let overflow = b"<r xmlns:a='urn:a'><a:x xmlns:b='urn:b' xmlns:c='urn:c'/></r>";
-    assert_eq!(
-        validate_xml_input(overflow, policy),
-        Err(XmlSafetyError::TooManyNamespaces)
-    );
-    assert!(matches!(
-        BorrowedDocument::parse_with_options(
-            overflow.as_slice(),
-            &ParseOptions::new().safety_policy(policy)
-        ),
-        Err(XmlError::Safety(XmlSafetyError::TooManyNamespaces))
-    ));
-    let mut reader = XmlStreamReader::new(Cursor::new(overflow), policy).unwrap();
-    loop {
-        match reader.read_event() {
-            Err(XmlError::Safety(XmlSafetyError::TooManyNamespaces)) => break,
-            Err(other) => panic!("wrong error: {other}"),
-            Ok(XmlStreamEvent::Eof) => panic!("namespace bound bypassed"),
-            Ok(_) => {}
+    for overflow in [
+        "<r xmlns:a='urn:a'><a:x xmlns:b='urn:b' xmlns:c='urn:c'/></r>",
+        // A declaration of `xml` is not needed, but it counts.
+        "<r xmlns:xml='http://www.w3.org/XML/1998/namespace' xmlns:a='urn:a' xmlns:b='urn:b'/>",
+    ] {
+        let overflow = overflow.as_bytes();
+        assert_eq!(
+            validate_xml_input(overflow, policy),
+            Err(XmlSafetyError::TooManyNamespaces)
+        );
+        assert!(matches!(
+            BorrowedDocument::parse_with_options(
+                overflow,
+                &ParseOptions::new().safety_policy(policy)
+            ),
+            Err(XmlError::Safety(XmlSafetyError::TooManyNamespaces))
+        ));
+        let mut reader = XmlStreamReader::new(Cursor::new(overflow), policy).unwrap();
+        loop {
+            match reader.read_event() {
+                Err(XmlError::Safety(XmlSafetyError::TooManyNamespaces)) => break,
+                Err(other) => panic!("wrong error: {other}"),
+                Ok(XmlStreamEvent::Eof) => panic!("namespace bound bypassed"),
+                Ok(_) => {}
+            }
         }
     }
     // Sibling declarations leave scope and do not consume a cumulative lifetime quota.

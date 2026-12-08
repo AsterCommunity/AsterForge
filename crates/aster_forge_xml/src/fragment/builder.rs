@@ -5,8 +5,8 @@ use quick_xml::events::BytesStart;
 
 use super::{FragmentShape, XmlFragment};
 use crate::syntax::{
-    is_name_char, namespace_declaration_prefix, split_qualified_name, unbound_prefix,
-    validate_xml_text,
+    is_name_char, is_name_start, namespace_declaration_prefix, split_qualified_name,
+    unbound_prefix, validate_xml_text,
 };
 use crate::{XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError};
 
@@ -141,6 +141,7 @@ impl FragmentBuilder {
                 self.hoist_word(character, &outer)?;
             }
         }
+        self.word.clear();
 
         self.shape.depth = self.shape.depth.max(self.depth);
         self.shape.attributes = self.shape.attributes.max(attributes);
@@ -208,13 +209,14 @@ impl FragmentBuilder {
     ) -> Result<(), XmlError> {
         validate_xml_text(content)?;
         self.close_start_tag();
-        self.end_run();
-        self.text_bytes = self.text_bytes.saturating_add(content.len());
+        self.end_literal();
+        // A reader counts a CRLF as the line feed it stands for (XML 1.0 §2.11).
+        let text_bytes = content.len() - content.matches("\r\n").count();
+        self.text_bytes = self.text_bytes.saturating_add(text_bytes);
         self.events += 1;
         for character in content.chars() {
             self.hoist_word(character, &outer)?;
         }
-        self.end_run();
         self.xml.push_str("<![CDATA[");
         self.xml.push_str(content);
         self.xml.push_str("]]>");
@@ -246,15 +248,21 @@ impl FragmentBuilder {
     }
 
     /// Completes the fragment. `language` is the `xml:lang` in scope at the root, which the root
-    /// takes over unless it has its own.
-    pub(crate) fn finish(mut self, language: Option<&str>) -> Result<XmlFragment, XmlError> {
+    /// takes over unless it has its own. Only then is it read: many elements can inherit one long
+    /// value.
+    pub(crate) fn finish<'l>(
+        mut self,
+        language: impl FnOnce() -> Option<&'l str>,
+    ) -> Result<XmlFragment, XmlError> {
         let root = self
             .root
             .take()
             .filter(|_| self.depth == 0)
             .ok_or(XmlSafetyError::Malformed)?;
         let mut root_attributes = root.attributes + self.hoisted_prefixes.len();
-        if let Some(language) = language.filter(|_| !root.has_language) {
+        if !root.has_language
+            && let Some(language) = language()
+        {
             push_attribute(&mut self.hoisted, "xml:lang", language)?;
             root_attributes += 1;
         }
@@ -317,7 +325,7 @@ impl FragmentBuilder {
         if !self.outer_bindings {
             return Ok(());
         }
-        if is_name_char(character) {
+        if is_name_start(character) || (!self.word.is_empty() && is_name_char(character)) {
             self.word.push(character);
         } else if character == ':' && !self.word.is_empty() {
             let mut name = std::mem::take(&mut self.word);
@@ -333,11 +341,16 @@ impl FragmentBuilder {
         Ok(())
     }
 
-    /// Ends the current run of character data.
+    /// Ends the current run of character data, because a tag follows.
     fn end_run(&mut self) {
+        self.end_literal();
+        self.word.clear();
+    }
+
+    /// Ends the current run of text outside CDATA sections. A word can go on inside one.
+    fn end_literal(&mut self) {
         self.brackets = 0;
         self.literal = false;
-        self.word.clear();
     }
 
     /// Ends the last start tag, because its element has content.

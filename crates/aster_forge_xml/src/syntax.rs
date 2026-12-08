@@ -150,7 +150,7 @@ pub fn is_valid_xml_local_name(name: &str) -> bool {
 /// [#xD8-#xF6] | [#xF8-#x2FF] | [#x370-#x37D] | [#x37F-#x1FFF] | [#x200C-#x200D] |
 /// [#x2070-#x218F] | [#x2C00-#x2FEF] | [#x3001-#xD7FF] | [#xF900-#xFDCF] | [#xFDF0-#xFFFD] |
 /// [#x10000-#xEFFFF]`, without `":"`, which an `NCName` excludes.
-fn is_name_start(character: char) -> bool {
+pub(crate) fn is_name_start(character: char) -> bool {
     matches!(
         character,
         'A'..='Z'
