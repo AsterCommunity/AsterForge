@@ -28,9 +28,11 @@ pub(crate) mod names;
 #[must_use]
 pub fn migrations() -> ForgeMigrationSet {
     ForgeMigrationSet::new(super::MFA_DOMAIN, super::MfaStore::tables())
+        .requires(crate::ACCOUNTS_DOMAIN)
         .entry(m20261203_000001_totp_factors::ENTRY)
         .entry(m20261203_000002_recovery_codes::ENTRY)
 }
 
-#[cfg(test)]
+// The tables reference the account table, so the tests need it.
+#[cfg(all(test, feature = "accounts"))]
 mod tests;

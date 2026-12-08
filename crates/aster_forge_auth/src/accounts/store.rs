@@ -7,8 +7,12 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::error::{AccountStoreError, Result};
-use super::held::{AccountLock, Created, Held, SessionLock, SignInLock};
+use super::held::{
+    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held, SessionLock,
+    SignInLock,
+};
 use super::model::{Account, LoginAccount, NewAccount};
+use super::proof::sealed::Proven as _;
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind};
 use super::rows;
 use crate::ACCOUNTS_DOMAIN;
@@ -130,6 +134,93 @@ impl AccountStore {
                     SessionLock::Held(held)
                 }
                 _ => SessionLock::SignInAgain,
+            },
+        )
+    }
+
+    /// Locks the target of an administrative change and the account acting on it, in ascending id
+    /// order (once when they are the same), as the first statements of the transaction, the
+    /// product's earlier locks aside. The actor is judged under its lock: it is
+    /// [`AdminLock::SignInAgain`] when [`Actor::Session`]'s sessions ended or the actor may no
+    /// longer sign in. A target that is not a live account is [`AdminLock::NotFound`]; a disabled
+    /// one is held.
+    ///
+    /// Every administrative write goes through the [`AdminHeld`] this returns; whether the actor
+    /// may make the change is the product's decision, made on the rows it holds.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lock`].
+    pub async fn lock_for_admin<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        by: &Actor<'_>,
+        target: AccountId,
+    ) -> Result<AdminLock<'t>> {
+        let txn = auth.transaction();
+        let session = match by {
+            Actor::Session(proof) => Some(proof.proven()),
+            Actor::Offline => None,
+        };
+        let (first, second) = match session.map(|session| session.account) {
+            Some(actor) if actor < target => (actor, Some(target)),
+            Some(actor) if actor > target => (target, Some(actor)),
+            _ => (target, None),
+        };
+        let first_row = rows::lock(&txn, &self.clock, first).await?;
+        let second_row = match second {
+            Some(id) => rows::lock(&txn, &self.clock, id).await?,
+            None => None,
+        };
+        let row_of = |id: AccountId| {
+            if id == first {
+                first_row.as_ref()
+            } else {
+                second_row.as_ref()
+            }
+        };
+        let (actor, actor_read) = match session {
+            None => (None, None),
+            Some(session) => match row_of(session.account) {
+                Some((actor, read))
+                    if actor.may_sign_in()
+                        && actor.session_version() == session.session_version =>
+                {
+                    (Some(actor.clone()), Some(*read))
+                }
+                _ => return Ok(AdminLock::SignInAgain),
+            },
+        };
+        let Some((account, target_read)) = row_of(target) else {
+            return Ok(AdminLock::NotFound);
+        };
+        // The later reading: after both locks.
+        let locked_at = actor_read.map_or(*target_read, |read| read.max(*target_read));
+        Ok(AdminLock::Held(AdminHeld::new(
+            Held::new(auth.account_locked(target), account.clone(), locked_at),
+            actor,
+        )))
+    }
+
+    /// Locks a deleted account, for one batch of the product's purge of its content. A live or
+    /// unknown id is [`DeletedLock::NotDeleted`]: a purge never runs for a live account.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::CorruptRow`] for a deleted row that still holds anything of a live
+    /// account, [`AccountStoreError::Clock`] or [`AccountStoreError::Database`]; nothing was
+    /// written.
+    pub async fn lock_deleted<'t>(
+        &self,
+        auth: AuthTxn<'t, Open, NoAccount>,
+        id: AccountId,
+    ) -> Result<DeletedLock<'t>> {
+        Ok(
+            match rows::lock_deleted(&auth.transaction(), &self.clock, id).await? {
+                Some((account, now)) => {
+                    DeletedLock::Held(DeletedHeld::new(auth.account_locked(id), account, now))
+                }
+                None => DeletedLock::NotDeleted,
             },
         )
     }

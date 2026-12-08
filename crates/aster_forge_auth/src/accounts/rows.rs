@@ -1,7 +1,7 @@
 //! Every statement on `aster_forge_auth_accounts`. The entity is private to this module, so no
 //! other code can read the table without going through [`live`]: a deleted account is invisible
-//! to every lookup and lock, and [`any_ever`] and the uniqueness check of [`insert`] are the only
-//! reads that see one.
+//! to every lookup and lock. [`any_ever`], the taken-key check of [`insert`] and [`deleted`] (the
+//! purge's lock, which sees deleted accounts only) are the only reads that see one.
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
@@ -16,7 +16,9 @@ use sea_orm::{
 };
 
 use super::error::{AccountStoreError, Result};
-use super::model::{Account, AccountStatus, EmailStanding, LoginAccount, NewAccount};
+use super::model::{
+    Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount,
+};
 use crate::{AccountId, AccountPublicId, PasswordHash, SessionVersion};
 
 mod entity;
@@ -104,6 +106,28 @@ pub(super) async fn lock(
     id: AccountId,
 ) -> Result<Option<(Account, DateTime<Utc>)>> {
     let LockedOne::Found(row) = live()
+        .filter(Column::Id.eq(id.get()))
+        .one_for_update(txn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let now = clock.now(&row).map_err(AccountStoreError::Clock)?;
+    Ok(Some((row.into_row().try_into()?, now)))
+}
+
+/// The deleted accounts: the start of the purge's lock, and of nothing else.
+fn deleted() -> Select<Entity> {
+    Entity::find().filter(Column::DeletedAt.is_not_null())
+}
+
+/// Locks the deleted account `id` and reads the clock after the lock.
+pub(super) async fn lock_deleted(
+    txn: &impl InTransaction,
+    clock: &Clock,
+    id: AccountId,
+) -> Result<Option<(DeletedAccount, DateTime<Utc>)>> {
+    let LockedOne::Found(row) = deleted()
         .filter(Column::Id.eq(id.get()))
         .one_for_update(txn)
         .await?
@@ -308,6 +332,38 @@ impl TryFrom<Model> for Account {
                 .map(SessionVersion::new)
                 .ok_or_else(|| corrupt("session_version"))?,
             created_at: row.created_at,
+        })
+    }
+}
+
+impl TryFrom<Model> for DeletedAccount {
+    type Error = AccountStoreError;
+
+    /// A deleted row as what is left of the account. A row that still holds anything of a live
+    /// account (an address, a standing, a hash, an active status) is refused, not guessed at.
+    fn try_from(row: Model) -> Result<Self> {
+        let id = AccountId::new(row.id);
+        let corrupt = |column| AccountStoreError::CorruptRow {
+            account: id,
+            column,
+        };
+        let cleared = [
+            (row.email.is_none(), "email"),
+            (row.email_standing.is_none(), "email_standing"),
+            (row.email_proven_at.is_none(), "email_proven_at"),
+            (row.pending_email.is_none(), "pending_email"),
+            (row.password_hash.is_none(), "password_hash"),
+            (row.status == AccountStatus::Disabled.as_str(), "status"),
+        ];
+        if let Some((_, column)) = cleared.into_iter().find(|(cleared, _)| !cleared) {
+            return Err(corrupt(column));
+        }
+        Ok(Self {
+            id,
+            public_id: row.public_id.parse().map_err(|_| corrupt("public_id"))?,
+            username: row.username,
+            created_at: row.created_at,
+            deleted_at: row.deleted_at.ok_or_else(|| corrupt("deleted_at"))?,
         })
     }
 }

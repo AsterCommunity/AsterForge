@@ -254,3 +254,57 @@ impl std::fmt::Debug for LoginAccount {
             .finish_non_exhaustive()
     }
 }
+
+/// A deleted account, as [`AccountStore::lock_deleted`](super::AccountStore::lock_deleted) read
+/// it: what is left of it. It has no address, standing, hash or session, and converts to nothing
+/// that signs in. `Debug` hides the username.
+#[derive(Clone, PartialEq, Eq)]
+pub struct DeletedAccount {
+    pub(super) id: AccountId,
+    pub(super) public_id: AccountPublicId,
+    pub(super) username: String,
+    pub(super) created_at: DateTime<Utc>,
+    pub(super) deleted_at: DateTime<Utc>,
+}
+
+impl DeletedAccount {
+    /// The internal id, never reused.
+    #[must_use]
+    pub const fn id(&self) -> AccountId {
+        self.id
+    }
+
+    /// The public id, never reused.
+    #[must_use]
+    pub const fn public_id(&self) -> AccountPublicId {
+        self.public_id
+    }
+
+    /// The username the account keeps, so nobody else can take it, or the released name.
+    #[must_use]
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    /// When the account was created.
+    #[must_use]
+    pub const fn created_at(&self) -> DateTime<Utc> {
+        self.created_at
+    }
+
+    /// When the account was deleted.
+    #[must_use]
+    pub const fn deleted_at(&self) -> DateTime<Utc> {
+        self.deleted_at
+    }
+}
+
+impl std::fmt::Debug for DeletedAccount {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeletedAccount")
+            .field("id", &self.id)
+            .field("deleted_at", &self.deleted_at)
+            .finish_non_exhaustive()
+    }
+}

@@ -2,7 +2,8 @@
 
 use chrono::{DateTime, Utc};
 
-use super::model::Account;
+use super::model::{Account, DeletedAccount};
+use super::proof::SessionProof;
 use crate::account::{AuthTxn, Precedes, stage};
 
 /// A live account this transaction locked, with the row as read under the lock, at stage `S` of
@@ -111,4 +112,131 @@ pub enum Created<'t> {
     UsernameTaken,
     /// A live account has the address. Nothing was written.
     EmailTaken,
+}
+
+/// Who administers an account: a signed-in administrator, or the server's own command line.
+/// Whether the actor may make a change is the product's decision; the lock only proves who acts.
+#[derive(Clone, Copy, Debug)]
+pub enum Actor<'a> {
+    /// A signed-in user, whose session is judged again under the lock.
+    Session(&'a SessionProof),
+    /// The command line on the server: access to the server's database is the authorization.
+    Offline,
+}
+
+/// What [`AccountStore::lock_for_admin`](super::AccountStore::lock_for_admin) found.
+#[derive(Debug)]
+#[must_use]
+pub enum AdminLock<'t> {
+    /// Both accounts, locked.
+    Held(AdminHeld<'t>),
+    /// The actor's session has ended, or the actor may no longer sign in. Nothing was written.
+    SignInAgain,
+    /// No live account has the target id. Nothing was written.
+    NotFound,
+}
+
+/// An administrative lock: the target account held (the witness names it), and the acting account
+/// as read under its own lock. The accounts were locked in ascending id order, once if they are
+/// the same. Only [`AccountStore`](super::AccountStore) makes one.
+#[derive(Debug)]
+#[must_use = "the accounts stay locked until the transaction ends"]
+pub struct AdminHeld<'t> {
+    target: Held<'t>,
+    actor: Option<Account>,
+}
+
+impl<'t> AdminHeld<'t> {
+    pub(super) const fn new(target: Held<'t>, actor: Option<Account>) -> Self {
+        Self { target, actor }
+    }
+
+    /// The account being administered, as read under its lock.
+    #[must_use]
+    pub const fn target(&self) -> &Account {
+        self.target.account()
+    }
+
+    /// The acting account, as read under its lock; `None` for [`Actor::Offline`].
+    #[must_use]
+    pub const fn actor(&self) -> Option<&Account> {
+        self.actor.as_ref()
+    }
+
+    /// The witness, holding the target, for the stores of this stage and the product's own SQL
+    /// (its profile rows, its guards).
+    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
+    pub const fn auth(&self) -> &AuthTxn<'t, stage::Account> {
+        self.target.auth()
+    }
+
+    /// The store's clock, read once, after both locks.
+    #[must_use]
+    pub const fn locked_at(&self) -> DateTime<Utc> {
+        self.target.locked_at()
+    }
+}
+
+/// What [`AccountStore::lock_deleted`](super::AccountStore::lock_deleted) found.
+#[derive(Debug)]
+#[must_use]
+pub enum DeletedLock<'t> {
+    /// The deleted account, locked.
+    Held(DeletedHeld<'t>),
+    /// The id is live or unknown. Nothing was written.
+    NotDeleted,
+}
+
+/// A deleted account this transaction locked: the only proof a product's purge of its content
+/// takes, so a purge never runs for a live account. Only
+/// [`AccountStore::lock_deleted`](super::AccountStore::lock_deleted) makes one:
+///
+/// ```compile_fail,E0451
+/// # use aster_forge_auth::{AuthTxn, accounts::{DeletedAccount, DeletedHeld}};
+/// # fn forge<'t>(
+///     auth: AuthTxn<'t, aster_forge_auth::stage::Account>,
+///     account: DeletedAccount,
+///     at: chrono::DateTime<chrono::Utc>,
+/// ) {
+/// let _ = DeletedHeld { auth, account, locked_at: at };
+/// # }
+/// ```
+#[derive(Debug)]
+#[must_use = "the account stays locked until the transaction ends"]
+pub struct DeletedHeld<'t> {
+    auth: AuthTxn<'t, stage::Account>,
+    account: DeletedAccount,
+    locked_at: DateTime<Utc>,
+}
+
+impl<'t> DeletedHeld<'t> {
+    pub(super) const fn new(
+        auth: AuthTxn<'t, stage::Account>,
+        account: DeletedAccount,
+        locked_at: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            auth,
+            account,
+            locked_at,
+        }
+    }
+
+    /// The deleted account, as read under the lock.
+    #[must_use]
+    pub const fn account(&self) -> &DeletedAccount {
+        &self.account
+    }
+
+    /// The witness, for the product's own SQL (its purge batch).
+    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
+    pub const fn auth(&self) -> &AuthTxn<'t, stage::Account> {
+        &self.auth
+    }
+
+    /// The store's clock, read once, after the lock.
+    #[must_use]
+    pub const fn locked_at(&self) -> DateTime<Utc> {
+        self.locked_at
+    }
 }

@@ -46,10 +46,15 @@ mod rows;
 mod store;
 
 pub use error::AccountStoreError;
-pub use held::{AccountLock, Created, Held, SessionLock, SignInLock};
+pub use held::{
+    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held, SessionLock,
+    SignInLock,
+};
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
-pub use model::{Account, AccountStatus, EmailStanding, LoginAccount, NewAccount, NewStanding};
+pub use model::{
+    Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
+};
 pub use proof::{
     AccessReviewProof, FirstFactor, PasswordChangeProof, RECENT_SIGN_IN, Recency, SessionKind,
     SessionProof, SessionProofError,

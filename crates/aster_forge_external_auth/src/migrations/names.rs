@@ -7,8 +7,10 @@ pub(crate) mod identities {
     pub(crate) const TABLE: &str = "aster_forge_external_auth_identities";
     /// Stable row id column.
     pub(crate) const ID: &str = "id";
-    /// Product account id column.
+    /// Account id column (a key to the account table).
     pub(crate) const ACCOUNT_ID: &str = "account_id";
+    /// The identity's key to the account table.
+    pub(crate) const ACCOUNT_KEY: &str = "fk_aster_forge_external_auth_identities_account_id";
     /// Product provider row id column.
     pub(crate) const PROVIDER_ID: &str = "provider_id";
     /// Identity namespace column.
