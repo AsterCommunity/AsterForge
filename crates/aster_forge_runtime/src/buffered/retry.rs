@@ -66,7 +66,8 @@ impl<E> LaneFailure<E> {
     /// writer never waits, so a failure there schedules nothing.
     ///
     /// The kept class covers every attempt: after a [`WriteFailureClass::Suspect`] one, which may
-    /// have committed, an attempt that committed nothing does not make the write `Retryable`.
+    /// have committed, a `Retryable` or `Permanent` failure decides only whether the write is
+    /// retried. The kept class stays `Suspect`.
     pub(super) fn after(
         previous: Option<&Self>,
         mut failure: WriteFailure<E>,
@@ -79,18 +80,16 @@ impl<E> LaneFailure<E> {
             .saturating_add(1);
         let mut suspect_failures = previous.map_or(0, |previous| previous.suspect_failures);
         let retried = match failure.class {
-            WriteFailureClass::Retryable => {
-                if suspect_failures > 0 {
-                    failure.class = WriteFailureClass::Suspect;
-                }
-                true
-            }
+            WriteFailureClass::Retryable => true,
             WriteFailureClass::Suspect => {
                 suspect_failures = suspect_failures.saturating_add(1);
                 suspect_failures < MAX_SUSPECT_FAILURES
             }
             WriteFailureClass::Permanent | WriteFailureClass::UnknownCommit => false,
         };
+        if suspect_failures > 0 && failure.class != WriteFailureClass::UnknownCommit {
+            failure.class = WriteFailureClass::Suspect;
+        }
         Self {
             failure,
             records,

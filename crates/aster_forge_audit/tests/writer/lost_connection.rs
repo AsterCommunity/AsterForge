@@ -8,9 +8,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
-/// Forwards connections to the database server. Once armed, it forwards the next client message
-/// containing `cut_at`, waits for the server's answer, and closes the connection instead of
-/// passing the answer on.
+/// Forwards connections to the database server. Once armed, it closes the connection instead of
+/// passing on the server's answer to the next client message containing `cut_at`.
 struct CuttingProxy {
     address: std::net::SocketAddr,
     armed: Arc<AtomicBool>,
@@ -50,24 +49,26 @@ async fn forward(
     armed: Arc<AtomicBool>,
 ) {
     let (mut request, mut answer) = (vec![0; 65536], vec![0; 65536]);
+    // What the client sent since the server last answered: a message may take several reads.
+    let mut message = Vec::new();
     loop {
         tokio::select! {
             read = client.read(&mut request) => {
                 let Ok(length @ 1..) = read else { return };
+                message.extend_from_slice(&request[..length]);
                 if server.write_all(&request[..length]).await.is_err() {
-                    return;
-                }
-                let cut = request[..length]
-                    .windows(cut_at.len())
-                    .any(|window| window == cut_at.as_bytes());
-                if cut && armed.swap(false, Ordering::SeqCst) {
-                    let answered = server.read(&mut answer).await.unwrap();
-                    assert!(answered > 0, "the server answers before the cut");
                     return;
                 }
             }
             read = server.read(&mut answer) => {
                 let Ok(length @ 1..) = read else { return };
+                let cut = message
+                    .windows(cut_at.len())
+                    .any(|window| window == cut_at.as_bytes());
+                if cut && armed.swap(false, Ordering::SeqCst) {
+                    return;
+                }
+                message.clear();
                 if client.write_all(&answer[..length]).await.is_err() {
                     return;
                 }

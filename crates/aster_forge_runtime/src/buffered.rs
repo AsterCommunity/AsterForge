@@ -62,7 +62,8 @@ pub enum WriteFailureClass {
     /// reachable and then failed on them. Some or all may have committed, so only a sink whose
     /// writes are idempotent returns this. The writer retries like [`Self::Retryable`], but gives
     /// up at the tenth such failure of one write, which then blocks its lane. A write that failed
-    /// this way once keeps this class when a later attempt fails as `Retryable`.
+    /// this way once keeps this class when a later attempt fails as `Retryable`, or as
+    /// `Permanent`, which still ends its retries.
     Suspect,
     /// Persistence rejected the records. Never retried.
     Permanent,

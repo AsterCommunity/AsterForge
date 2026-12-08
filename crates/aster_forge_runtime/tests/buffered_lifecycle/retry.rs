@@ -348,31 +348,43 @@ async fn a_retry_interrupted_by_stop_is_an_unknown_commit() {
     assert_eq!(writer.unconfirmed(), [1]);
 }
 
-/// The first attempt may have committed. The outage after it committed nothing, but the report
-/// must not claim that for the write as a whole.
+/// The first attempt may have committed. A later attempt that committed nothing decides whether
+/// the write is retried, but the report must not claim that for the write as a whole.
 #[tokio::test(start_paused = true)]
-async fn a_write_that_may_have_committed_stays_suspect_through_a_later_outage() {
-    let (writer, seen) = scripted(config(1, 1), OverflowPolicy::DirectWrite, |_, items| {
+async fn a_write_that_may_have_committed_stays_suspect() {
+    for later in [WriteFailureClass::Retryable, WriteFailureClass::Permanent] {
         // Both lanes: batch `[1]`, direct `[2]`.
-        static ATTEMPTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
-        let attempt = ATTEMPTS[items[0] - 1].fetch_add(1, Ordering::SeqCst);
-        Some(if attempt == 0 {
-            WriteFailureClass::Suspect
+        let calls = [AtomicUsize::new(0), AtomicUsize::new(0)];
+        let (writer, seen) = scripted(
+            config(1, 1),
+            OverflowPolicy::DirectWrite,
+            move |_, items| {
+                let attempt = calls[items[0] - 1].fetch_add(1, Ordering::SeqCst);
+                Some(if attempt == 0 {
+                    WriteFailureClass::Suspect
+                } else {
+                    later
+                })
+            },
+        );
+        writer.start().await.unwrap();
+        writer.record(1).await.unwrap();
+        assert!(writer.record(2).await.is_err());
+        tokio::time::sleep(Duration::from_mins(2)).await;
+        let retried = later == WriteFailureClass::Retryable;
+        assert_eq!(writer.snapshot().batch_retry.is_some(), retried);
+        assert_eq!(writer.snapshot().direct_retry.is_some(), retried);
+        if retried {
+            assert!(seen.count() > 2 * 10, "the outage is still retried");
         } else {
-            WriteFailureClass::Retryable
-        })
-    });
-    writer.start().await.unwrap();
-    writer.record(1).await.unwrap();
-    assert!(writer.record(2).await.is_err());
-    tokio::time::sleep(Duration::from_mins(2)).await;
-    assert!(seen.count() > 2 * 10, "the outage is still retried");
-    assert!(writer.snapshot().batch_retry.is_some());
-    let snapshot = writer.stop(deadline()).await.snapshot;
-    for failure in [snapshot.batch_failure, snapshot.direct_failure] {
-        assert_eq!(failure.unwrap().class, WriteFailureClass::Suspect);
+            assert_eq!(seen.count(), 2 * 2, "a rejection ends the retries");
+        }
+        let snapshot = writer.stop(deadline()).await.snapshot;
+        for failure in [snapshot.batch_failure, snapshot.direct_failure] {
+            assert_eq!(failure.unwrap().class, WriteFailureClass::Suspect);
+        }
+        assert_eq!(writer.unconfirmed(), [1, 2]);
     }
-    assert_eq!(writer.unconfirmed(), [1, 2]);
 }
 
 #[tokio::test(start_paused = true)]

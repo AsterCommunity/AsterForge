@@ -868,13 +868,14 @@ Sink future 必须协作式执行，不能在 poll 中执行不返回的阻塞�
 | `UnknownCommit` | 可能已提交，重写可能重复 | 不重试，lane 阻塞，必须先核对 |
 
 退避从 250 ms 起翻倍，最长 5 s，带抖动。重试永远是失败的那几条记录，后面的批次在它后面按原顺序等待。
-同一次写入出现过 `Suspect` 后，即使后来的失败是 `Retryable`，保留的分类仍是 `Suspect`：报告不会声称没有提交过。
+同一次写入出现过 `Suspect` 后，后来的 `Retryable` 或 `Permanent` 只决定是否继续重试，保留的分类仍是 `Suspect`：报告不会声称没有提交过。
 开始 drain 会立即结束退避：每条失败的 lane 再尝试一次，drain 期间的失败不再重试，`stop` 不会等完退避。
 重试期间 admission 仍按容量和 overflow 策略执行；direct 写入第一次失败就返回给调用方，记录占住唯一的
 overflow slot，在后台重试。`flush(deadline)` 在 deadline 内等待重试，超时返回 `Deadline`，原始失败在快照里。
 `snapshot()` 的 `batch_retry` / `direct_retry` 给出连续失败次数和下次尝试时间；有 failure 而没有 retry
-表示 lane 已阻塞，健康检查应报告它。日志只在边沿输出：一轮失败的第一次 WARN，重试失败 DEBUG，
-放弃重试再 WARN 一次，恢复 INFO。
+表示 lane 已阻塞，健康检查应报告它。日志只在边沿输出：batch 一轮失败的第一次 WARN，重试失败 DEBUG，
+放弃重试再 WARN 一次，恢复 INFO。direct 的第一次失败返回给调用方，writer 不记日志（调用方已取消等待时才 WARN），
+之后的重试、放弃和恢复与 batch 相同。
 
 未知提交、sink 构造/轮询 panic、在途 sink 取消均不盲目重放。worker 整体同样受监督，
 记录 Clone 等 sink 外部代码 panic 时会关闭 admission、保守隔离剩余记录并唤醒所有等待方，
