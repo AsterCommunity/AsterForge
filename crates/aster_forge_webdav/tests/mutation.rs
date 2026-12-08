@@ -8,11 +8,11 @@ use std::time::SystemTime;
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavCancellationToken, DavDirectoryEntry,
     DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageLimits, DavDirectoryPageRequest,
-    DavMetaData, DavMultiStatusLimits, DavMutationCommand, DavMutationExecutorLimits,
-    DavMutationOperation, DavMutationPort, DavMutationRequest, DavMutationStepError,
-    DavMutationStepKind, DavMutationStop, DavNeverCancelled, DavPath, DavResourceKind,
-    DavResponseBody, DavTraversalLimits, DavTreeTransfer, DavTreeTransferOutcome, FsError,
-    execute_recursive_mutation, mutation_outcome_response,
+    DavLockRefusal, DavMetaData, DavMultiStatusLimits, DavMutationCommand,
+    DavMutationExecutorLimits, DavMutationOperation, DavMutationPort, DavMutationRequest,
+    DavMutationStepError, DavMutationStepKind, DavMutationStop, DavNeverCancelled, DavPath,
+    DavResourceKind, DavResponseBody, DavTraversalLimits, DavTreeTransfer, DavTreeTransferOutcome,
+    FsError, execute_recursive_mutation, mutation_outcome_response,
 };
 use http::StatusCode;
 
@@ -474,8 +474,9 @@ fn delete_prunes_failed_collection_and_continues_sibling() {
             locked_path.as_str(),
             DavMutationStepError::locked(
                 locked_path.clone(),
-                DavPath::new("/source/failed/").unwrap(),
-                false,
+                DavLockRefusal::TokenNotSubmitted {
+                    lock_root: DavPath::new("/source/failed/").unwrap(),
+                },
             ),
         );
 
@@ -732,7 +733,10 @@ fn failed_collection_replacement_does_not_transfer_file() {
         let locked = DavPath::new(locked_path).unwrap();
         let port = Port::default().failing(
             locked_path,
-            DavMutationStepError::locked(locked.clone(), locked, false),
+            DavMutationStepError::locked(
+                locked.clone(),
+                DavLockRefusal::TokenNotSubmitted { lock_root: locked },
+            ),
         );
         let outcome = execute_recursive_mutation(
             DavMutationRequest {
@@ -844,8 +848,9 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
             destination.as_str(),
             DavMutationStepError::locked(
                 destination.clone(),
-                DavPath::new("/locked-root/").unwrap(),
-                false,
+                DavLockRefusal::TokenNotSubmitted {
+                    lock_root: DavPath::new("/locked-root/").unwrap(),
+                },
             ),
         );
         let outcome = execute_recursive_mutation(

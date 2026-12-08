@@ -8,8 +8,8 @@
 use std::time::SystemTime;
 
 use crate::{
-    DavFileSystem, DavIfEvaluationError, DavLock, DavLockSystem, DavRequestHead, IfHeader,
-    IfStateCondition, enforce_if_header_with_backends,
+    DavFileSystem, DavIfEvaluationError, DavLock, DavLockRefusal, DavLockSystem, DavRequestHead,
+    IfHeader, IfStateCondition, enforce_if_header_with_backends,
 };
 
 /// Opaque, stable identity of one principal.
@@ -160,7 +160,7 @@ impl DavMutationCredentials {
             })
             .map(|(index, lock)| DavBlockingLock {
                 index,
-                token_submitted: self.submitted(lock.token),
+                submitted: self.submitted(lock.token),
             })
     }
 
@@ -221,14 +221,33 @@ impl<'a, N> DavLockFacts<'a, N> {
     }
 }
 
-/// The lock that forbids an operation.
+/// The lock that forbids an operation, from [`DavMutationCredentials::blocking_lock`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DavBlockingLock {
-    /// Position in the locks that were passed in.
-    pub index: usize,
-    /// Whether the request submitted the token. If so, the principal may not use the lock, and
-    /// asking the client for the token (`DAV:lock-token-submitted`) would mislead it.
-    pub token_submitted: bool,
+    index: usize,
+    /// Whether the request submitted the lock's token.
+    submitted: bool,
+}
+
+impl DavBlockingLock {
+    /// Returns the position of the lock in the locks that were passed in.
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Returns the refusal to report for this lock, whose root is `lock_root`.
+    ///
+    /// If the request submitted the token, the principal may not use the lock, and asking the
+    /// client for the token (`DAV:lock-token-submitted`) would mislead it.
+    #[must_use]
+    pub const fn refusal(&self, lock_root: DavPath) -> DavLockRefusal {
+        if self.submitted {
+            DavLockRefusal::NotUsable { lock_root }
+        } else {
+            DavLockRefusal::TokenNotSubmitted { lock_root }
+        }
+    }
 }
 
 /// Reports whether a lock on `root` protects the resource at `target` (RFC 4918 §6.1 and §7.4).

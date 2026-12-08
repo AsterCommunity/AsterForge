@@ -1513,7 +1513,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `get_props_many(&paths, ..)`, `get_props`, `have_props` | Query by the resource ids the directory page already holds |
   | `discover_many(&paths)` per page | `member_locks(locks, &collection)` once per request, then `lock.covers(&child)` |
   | `impl DavMutationPort` | Add `transfer_tree`; `Ok(DavTreeTransferOutcome::Declined)` keeps today's per-node behavior. Before that, rename in place if a MOVE's destination resolves to the source itself, return 403 if the destination contains the source or is the source of a COPY, and 412 if `overwrite` is unset and the destination exists. Check `command.overwrite` in transfer steps. `DeleteCollection` removes only an empty collection, decided under the lock that creating a member takes |
-  | `DavMutationStepError::locked(path, lock_root)` | Pass `blocking.token_submitted` as the third argument |
+  | `DavMutationStepError::locked(path, lock_root)` | `locked(path, blocking.refusal(lock_root))`; see the #471 entry |
   | `DavMutationRequest { .. }` | Set `overwrite` from the request head |
   | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, deep, &credentials)`; the same for `enforce_parent_unlocked` |
   | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, deep, &facts, now)` in the writing transaction, once for each target and parent with that target's locks; its documentation lists them |
@@ -1525,6 +1525,13 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **`aster_forge_webdav`: a lock first seen in the writing transaction answers 423 like the check
   before it (breaking for backend implementers, #471)**
+  - **One value for a refused lock: `DavLockRefusal::{TokenNotSubmitted, NotUsable}`, each with
+    its `lock_root`.** `DavBlockingLock::refusal(lock_root)` makes it from the lock decision, and
+    every lock failure holds it unchanged: `DavWriteError::Locked(refusal)`,
+    `DavMutationStepError::Locked { affected_path, refusal }` and
+    `DavLockError::ParentLocked(refusal)`. `NotUsable` (the token was submitted, but the principal
+    may not use the lock) replaces the `token_submitted: bool` these used to carry, and
+    `DavBlockingLock`'s fields are private: `index()` and `refusal(..)` read it.
   - `DavWriteError::{Locked, Backend}` replaces `DavLockEnforcementError`. `enforce_unlocked` and
     `enforce_parent_unlocked` return it, and so do the backend methods that open or commit a change
     of one resource: `DavFileSystem::create_dir`, `open_write`, `open_random_write`, both `finish`
@@ -1534,7 +1541,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `actix::lock_enforcement_error_response`, `lock_conflict_response` and
     `lock_unusable_response`.
   - `DavBackendErrorKind::Locked` is removed: it named no lock.
-  - `DavLockError::ParentLocked` is new, for a LOCK that would create a resource in a collection
+  - `DavLockError::ParentLocked(DavLockRefusal)` is new, for a LOCK that would create a resource in a collection
     whose lock the request does not satisfy (RFC 4918 §7.4). `Conflict` would answer it with
     `DAV:no-conflicting-lock`.
   - **A destination inside the source is 403 by identity too.** `plan_copy_move_request` compares
@@ -1543,11 +1550,13 @@ cutover: stop old instances before the new one migrates. (#139)
 
   | Product code | Change |
   |---|---|
-  | `impl DavFileSystem`: `create_dir` | Return `DavWriteError`. Fill `Locked` from `blocking_lock`; other failures are `DavBackendError::from(fs_error).into()`. The MKCOL handler answers `AlreadyExists` with 405, `NotFound` with 409 and the rest with `write_error_response` |
+  | `impl DavFileSystem`: `create_dir` | Return `DavWriteError`: `blocking.refusal(lock_root).into()` for a lock; other failures are `DavBackendError::from(fs_error).into()`. The MKCOL handler answers `AlreadyExists` with 405, `NotFound` with 409 and the rest with `write_error_response` |
   | `open_write`, `finish`, `version_control` and their handlers | The same error; `write_error_response(prefix, &error)` instead of `backend_error_response(&error)`. `write_bytes` and `abort` keep `DavBackendError` |
-  | `DavLockEnforcementError::Conflict { path, .. }` | `DavWriteError::Locked { lock_root, .. }` |
+  | `DavLockEnforcementError::Conflict { path, token_submitted }` | `DavWriteError::Locked(refusal)`; `refusal.lock_root()`, and `NotUsable` for `token_submitted: true` |
+  | `blocking.index`, `blocking.token_submitted` | `blocking.index()`, `blocking.refusal(lock_root)` |
+  | `DavMutationStepError::locked(path, lock_root, token_submitted)` | `locked(path, blocking.refusal(lock_root))` |
   | `actix::lock_enforcement_error_response(error, prefix)` | `actix::into_response(write_error_response(prefix, &error))` |
-  | `DavLockSystem::lock` that creates a resource | Return `ParentLocked` for a lock on the parent; the LOCK handler answers it as `DavWriteError::Locked` with the same fields |
+  | `DavLockSystem::lock` that creates a resource | Return `ParentLocked(blocking.refusal(lock_root))` for a lock on the parent; the LOCK handler answers `write_error_response(prefix, &refusal.into())` |
   | `DavMutationPort::transfer_tree` | Return 403 if the destination's parent resolves to the source collection or anything below it, before any `Declined`. `PrepareCollection` of a MOVE checks the same, but not that of a COPY, which may have `Depth: 0` |
 
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default

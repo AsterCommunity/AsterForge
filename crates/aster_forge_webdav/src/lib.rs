@@ -48,8 +48,8 @@ pub use backend::{
     DavBackendError, DavBackendErrorKind, DavContentStream, DavDirectoryEntry,
     DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageRequest, DavDownloadOpenError,
     DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLock, DavLockAcquireRequest,
-    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
-    DavLockSystem, DavMetaData, DavOpenedDownload, DavProp, DavRandomWriteHandle,
+    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRefusal, DavLockRemoval,
+    DavLockRenewal, DavLockSystem, DavMetaData, DavOpenedDownload, DavProp, DavRandomWriteHandle,
     DavRandomWriteSystem, DavRepresentation, DavResourceKind, DavWriteError, DavWriteHandle,
     DavWriteOptions, DavWriteSystem, FsError, FsFuture, FsResult, LsFuture,
 };

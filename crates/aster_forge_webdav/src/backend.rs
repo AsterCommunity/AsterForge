@@ -118,17 +118,45 @@ impl DavBackendError {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DavWriteError {
     /// The request does not satisfy a lock that protects what it changes.
-    #[error("the request does not satisfy the lock on `{lock_root:?}`")]
-    Locked {
-        /// Root of that lock.
-        lock_root: DavPath,
-        /// Whether the request submitted the lock's token, as in
-        /// [`DavBlockingLock::token_submitted`](crate::DavBlockingLock::token_submitted).
-        token_submitted: bool,
-    },
+    #[error(transparent)]
+    Locked(#[from] DavLockRefusal),
     /// The backend failed or refused for a reason other than a lock.
     #[error(transparent)]
     Backend(#[from] DavBackendError),
+}
+
+/// Why a request may not change what a lock protects (RFC 4918 §6.4, §7.5).
+///
+/// [`DavBlockingLock::refusal`](crate::DavBlockingLock::refusal) makes one from the lock decision.
+/// A write ([`DavWriteError::Locked`]), a step of a COPY, MOVE or DELETE
+/// ([`DavMutationStepError::Locked`](crate::DavMutationStepError::Locked)) and a LOCK that creates a
+/// resource under a locked parent ([`DavLockError::ParentLocked`]) all carry it as it is.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DavLockRefusal {
+    /// The request did not submit the lock's token. The 423 names the lock root in
+    /// `DAV:lock-token-submitted` (§16).
+    #[error("the token of the lock on `{lock_root:?}` was not submitted")]
+    TokenNotSubmitted {
+        /// Root of the lock.
+        lock_root: DavPath,
+    },
+    /// The request submitted the token, but its principal may not use the lock: another principal
+    /// created it, or no `WebDAV` principal did (§6.4). The 423 does not ask for the token again.
+    #[error("the lock on `{lock_root:?}` cannot be used by this principal")]
+    NotUsable {
+        /// Root of the lock.
+        lock_root: DavPath,
+    },
+}
+
+impl DavLockRefusal {
+    /// Returns the root of the lock that refuses the request.
+    #[must_use]
+    pub const fn lock_root(&self) -> &DavPath {
+        match self {
+            Self::TokenNotSubmitted { lock_root } | Self::NotUsable { lock_root } => lock_root,
+        }
+    }
 }
 
 /// Low-level file-system failure exposed by the product adapter.
@@ -499,13 +527,8 @@ pub enum DavLockError {
     Conflict(Box<DavLock>),
     /// The lock would create a resource, and the request does not satisfy a lock on its parent
     /// (RFC 4918 §7.4). The client lacks a token here, not a compatible lock, so the response is
-    /// the one for [`DavWriteError::Locked`] with the same fields.
-    ParentLocked {
-        /// Root of the lock on the parent.
-        lock_root: DavPath,
-        /// As in [`DavWriteError::Locked`].
-        token_submitted: bool,
-    },
+    /// [`write_error_response`](crate::write_error_response) for the refusal, as for any write.
+    ParentLocked(DavLockRefusal),
     /// Parent collection required by the lock request does not exist.
     ParentMissing,
     /// Submitted token does not match the lock being modified.

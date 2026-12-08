@@ -1,7 +1,8 @@
 //! The whole-tree attempt: it runs once and first, and only `Declined` continues node by node.
 
 use aster_forge_webdav::{
-    DavCopyMoveMethod, DavMutationOutcome, DavMutationPlanError, Depth, plan_copy_move_request,
+    DavCopyMoveMethod, DavLockRefusal, DavMutationOutcome, DavMutationPlanError, Depth,
+    plan_copy_move_request,
 };
 
 use super::*;
@@ -152,7 +153,10 @@ fn no_step_runs_after_a_failed_tree_attempt() {
                     StatusCode::PRECONDITION_FAILED,
                 ),
                 (
-                    DavMutationStepError::locked(target.clone(), lock_root, false),
+                    DavMutationStepError::locked(
+                        target.clone(),
+                        DavLockRefusal::TokenNotSubmitted { lock_root },
+                    ),
                     StatusCode::LOCKED,
                 ),
                 // The member's non-collection path names the same request target.
@@ -262,7 +266,12 @@ fn declined_tree_continues_node_by_node() {
     for (operation, _) in TRANSFERS {
         for request in [request(operation), replacement(operation)] {
             let locked = DavPath::new("/destination/a.txt").unwrap();
-            let error = DavMutationStepError::locked(locked, lock_root.clone(), false);
+            let error = DavMutationStepError::locked(
+                locked,
+                DavLockRefusal::TokenNotSubmitted {
+                    lock_root: lock_root.clone(),
+                },
+            );
             let port = TreePort {
                 steps: Port::default().failing("/destination/a.txt", error.clone()),
                 ..TreePort::answering(Ok(DavTreeTransferOutcome::Declined))
@@ -551,13 +560,26 @@ fn rfc4918_9_6_1_a_collection_that_is_no_longer_empty_stays_with_its_ancestors()
 /// RFC 4918 §16: a member's 423 names the lock root, or asks for no token if it was submitted.
 #[test]
 fn rfc4918_16_member_lock_failures_ask_only_for_missing_tokens() {
-    for (token_submitted, asks) in [(false, true), (true, false)] {
+    let lock_root = || DavPath::new("/source/nested/").unwrap();
+    for (refusal, asks) in [
+        (
+            DavLockRefusal::TokenNotSubmitted {
+                lock_root: lock_root(),
+            },
+            true,
+        ),
+        (
+            DavLockRefusal::NotUsable {
+                lock_root: lock_root(),
+            },
+            false,
+        ),
+    ] {
         let port = Port::default().failing(
             "/destination/nested/b.txt",
             DavMutationStepError::locked(
                 DavPath::new("/destination/nested/b.txt").unwrap(),
-                DavPath::new("/source/nested/").unwrap(),
-                token_submitted,
+                refusal,
             ),
         );
         let outcome = run(request(DavMutationOperation::Move), &port);

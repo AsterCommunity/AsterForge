@@ -6,11 +6,11 @@ use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavFileSystem, DavIfEvaluationError, DavLock,
-    DavLockAcquireRequest, DavLockAcquireResult, DavLockError, DavLockRemoval, DavLockRenewal,
-    DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials, DavPath, DavPrincipal,
-    DavPrincipalId, DavProtocolErrorKind, DavRequestHead, DavRequestOrigin, DavWriteError, FsError,
-    FsFuture, LsFuture, enforce_parent_unlocked, enforce_unlocked, member_locks, parse_if_header,
-    refresh_lock, resolve_mutation_credentials, unlock,
+    DavLockAcquireRequest, DavLockAcquireResult, DavLockError, DavLockRefusal, DavLockRemoval,
+    DavLockRenewal, DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials, DavPath,
+    DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead, DavRequestOrigin,
+    DavWriteError, FsError, FsFuture, LsFuture, enforce_parent_unlocked, enforce_unlocked,
+    member_locks, parse_if_header, refresh_lock, resolve_mutation_credentials, unlock,
 };
 use futures::executor::block_on;
 use http::{HeaderMap, HeaderValue};
@@ -252,7 +252,7 @@ fn passes(locks: &Locks, method: DavMethod, if_header: Option<&str>, who: DavPri
     for result in [&target, &parent] {
         if let Err(error) = result {
             assert!(
-                matches!(error, DavWriteError::Locked { lock_root, .. } if lock_root.as_str() == "/locked/")
+                matches!(error, DavWriteError::Locked(refusal) if refusal.lock_root().as_str() == "/locked/")
             );
         }
     }
@@ -426,10 +426,9 @@ fn deep_operations_need_the_locks_of_members() {
     assert_eq!(check(false), Ok(()));
     assert_eq!(
         check(true),
-        Err(DavWriteError::Locked {
+        Err(DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/tree/member"),
-            token_submitted: false,
-        })
+        }))
     );
 }
 
@@ -438,7 +437,15 @@ fn deep_operations_need_the_locks_of_members() {
 fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
     let locks = Locks::new(vec![lock("/locked/", TOKEN, Some(ALICE))]);
     let submitted = format!("(<{TOKEN}>)");
-    for (if_header, token_submitted) in [(None, false), (Some(submitted.as_str()), true)] {
+    let refusals = [
+        DavLockRefusal::TokenNotSubmitted {
+            lock_root: path("/locked/"),
+        },
+        DavLockRefusal::NotUsable {
+            lock_root: path("/locked/"),
+        },
+    ];
+    for (if_header, refusal) in [None, Some(submitted.as_str())].into_iter().zip(refusals) {
         let request = request(DavMethod::Put, "/locked/member", if_header);
         let credentials = credentials(&locks, &request, principal(BOB)).expect("If is true");
         assert_eq!(
@@ -448,10 +455,7 @@ fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
                 false,
                 &credentials
             )),
-            Err(DavWriteError::Locked {
-                lock_root: path("/locked/"),
-                token_submitted,
-            })
+            Err(DavWriteError::Locked(refusal))
         );
     }
 }

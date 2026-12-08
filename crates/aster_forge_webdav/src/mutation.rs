@@ -4,10 +4,10 @@ use http::StatusCode;
 
 use crate::response::{no_store_empty_response, xml_document_response};
 use crate::{
-    DavBackendErrorKind, DavDirectoryPageLimits, DavErrorCondition, DavMultiStatusError,
-    DavMutationFailure, DavPath, DavResourceKind, DavResponse, DavTraversalLimits, DavXmlError,
-    dav_error_element, delete_success_response, mutation_multistatus_response_with_limits,
-    mutation_success_response, same_resource_path,
+    DavBackendErrorKind, DavDirectoryPageLimits, DavErrorCondition, DavLockRefusal,
+    DavMultiStatusError, DavMutationFailure, DavPath, DavResourceKind, DavResponse,
+    DavTraversalLimits, DavXmlError, dav_error_element, delete_success_response,
+    mutation_multistatus_response_with_limits, mutation_success_response, same_resource_path,
 };
 
 mod children;
@@ -115,12 +115,8 @@ pub enum DavMutationStepError {
     Locked {
         /// Path the failure status is reported against.
         affected_path: DavPath,
-        /// Root of that lock.
-        lock_root: DavPath,
-        /// Whether the request submitted the lock's token, as in
-        /// [`DavBlockingLock::token_submitted`](crate::DavBlockingLock::token_submitted). The
-        /// response then does not ask for it again.
-        token_submitted: bool,
+        /// Why the lock refuses the request.
+        refusal: DavLockRefusal,
     },
     /// The commit failed with a concrete resource status.
     Status {
@@ -132,13 +128,12 @@ pub enum DavMutationStepError {
 }
 
 impl DavMutationStepError {
-    /// Creates a lock failure referencing the blocking lock root.
+    /// Creates a lock failure of the resource at `affected_path`.
     #[must_use]
-    pub fn locked(affected_path: DavPath, lock_root: DavPath, token_submitted: bool) -> Self {
+    pub const fn locked(affected_path: DavPath, refusal: DavLockRefusal) -> Self {
         Self::Locked {
             affected_path,
-            lock_root,
-            token_submitted,
+            refusal,
         }
     }
 
@@ -179,12 +174,12 @@ impl DavMutationStepError {
         match self {
             Self::Locked {
                 affected_path,
-                lock_root,
-                token_submitted: false,
+                refusal: DavLockRefusal::TokenNotSubmitted { lock_root },
             } => DavMutationFailure::locked(affected_path, lock_root),
-            Self::Locked { affected_path, .. } => {
-                DavMutationFailure::status(affected_path, StatusCode::LOCKED.as_u16())
-            }
+            Self::Locked {
+                affected_path,
+                refusal: DavLockRefusal::NotUsable { .. },
+            } => DavMutationFailure::status(affected_path, StatusCode::LOCKED.as_u16()),
             Self::Status {
                 affected_path,
                 status,

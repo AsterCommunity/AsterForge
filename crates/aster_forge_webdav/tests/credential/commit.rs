@@ -27,10 +27,7 @@ impl DavFileSystem for Backend<'_> {
                 let root = lock.path.segments().collect::<Vec<_>>();
                 let facts = [DavLockFacts::new(lock, &root)];
                 if let Some(blocking) = credentials.blocking_lock(&parent, false, &facts, NOW) {
-                    return Err(DavWriteError::Locked {
-                        lock_root: (*lock.path).clone(),
-                        token_submitted: blocking.token_submitted,
-                    });
+                    return Err(blocking.refusal((*lock.path).clone()).into());
                 }
             }
             Ok(())

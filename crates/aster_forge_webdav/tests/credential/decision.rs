@@ -2,7 +2,7 @@
 //!
 //! The hierarchy here is made of numbers, as a product that identifies resources by id would use.
 
-use aster_forge_webdav::{DavBlockingLock, DavLockFacts};
+use aster_forge_webdav::{DavLockFacts, DavLockRefusal};
 
 use super::*;
 
@@ -13,6 +13,12 @@ const TOP: &[u32] = &[];
 
 const OWN: &str = "urn:uuid:own";
 const OTHER: &str = "urn:uuid:other";
+
+fn not_submitted(lock_root: &str) -> DavLockRefusal {
+    DavLockRefusal::TokenNotSubmitted {
+        lock_root: path(lock_root),
+    }
+}
 
 /// A lock's root and whether it has depth infinity.
 type Scope = (&'static [u32], bool);
@@ -177,8 +183,8 @@ fn rfc4918_6_2_a_shared_lock_clears_what_it_protects() {
             let blocking = credentials.blocking_lock(target, deep, &locks, NOW);
             assert_eq!(blocking.is_none(), allowed, "{case}");
             if let Some(blocking) = blocking {
-                assert_eq!(locks[blocking.index], bob, "{case}");
-                assert!(!blocking.token_submitted);
+                assert_eq!(locks[blocking.index()], bob, "{case}");
+                assert_eq!(blocking.refusal(path("/a/")), not_submitted("/a/"));
             }
         }
     }
@@ -202,12 +208,15 @@ fn only_shared_webdav_locks_are_cleared_by_another_lock() {
     ] {
         let other = facts(scope, shared, OTHER, creator);
         for deep in [false, true] {
+            let blocking = credentials.blocking_lock(A, deep, &[own, other], NOW);
             assert_eq!(
-                credentials.blocking_lock(A, deep, &[own, other], NOW),
-                (!allowed).then_some(DavBlockingLock {
-                    index: 1,
-                    token_submitted: true,
-                }),
+                blocking.map(|blocking| (blocking.index(), blocking.refusal(path("/a/")))),
+                (!allowed).then(|| (
+                    1,
+                    DavLockRefusal::NotUsable {
+                        lock_root: path("/a/")
+                    }
+                )),
                 "shared {shared}, creator {creator:?}"
             );
         }
@@ -312,12 +321,10 @@ fn every_lock_is_cleared_by_a_single_own_lock() {
     let bob = |scope| facts(scope, true, "urn:uuid:bob", Some(&bob_id));
 
     let one_left = [own((A_X, true)), bob((A_X, false)), bob((A, false))];
+    let blocking = credentials.blocking_lock(A, true, &one_left, NOW);
     assert_eq!(
-        credentials.blocking_lock(A, true, &one_left, NOW),
-        Some(DavBlockingLock {
-            index: 2,
-            token_submitted: false,
-        })
+        blocking.map(|blocking| (blocking.index(), blocking.refusal(path("/a/")))),
+        Some((2, not_submitted("/a/")))
     );
     let together = [own((A, false)), own((A_X, true)), bob((A, true))];
     assert!(credentials.blocking_lock(A, true, &together, NOW).is_some());

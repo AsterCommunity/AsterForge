@@ -11,10 +11,10 @@ use crate::response::{
 };
 use crate::{
     DavBackendError, DavBackendErrorKind, DavErrorCondition, DavLock, DavLockError, DavLockFacts,
-    DavLockRemoval, DavLockRenewal, DavLockSystem, DavLockXml, DavMutationCredentials, DavPath,
-    DavPrincipal, DavProtocolError, DavRequestHead, DavResponse, DavWriteError, DavXmlElement,
-    DavXmlError, dav_error_element, dav_lock_discovery_element, dav_lock_response_element,
-    href_for_dav_path, parse_lock_request, parse_lock_timeout,
+    DavLockRefusal, DavLockRemoval, DavLockRenewal, DavLockSystem, DavLockXml,
+    DavMutationCredentials, DavPath, DavPrincipal, DavProtocolError, DavRequestHead, DavResponse,
+    DavWriteError, DavXmlElement, DavXmlError, dav_error_element, dav_lock_discovery_element,
+    dav_lock_response_element, href_for_dav_path, parse_lock_request, parse_lock_timeout,
 };
 
 /// Backend operation selected from a LOCK request.
@@ -82,10 +82,9 @@ pub async fn enforce_unlocked(
         .collect::<Vec<_>>();
     let target = path.segments().collect::<Vec<_>>();
     match credentials.blocking_lock(&target, deep, &facts, now) {
-        Some(blocking) => Err(DavWriteError::Locked {
-            lock_root: (*conflicts[blocking.index].path).clone(),
-            token_submitted: blocking.token_submitted,
-        }),
+        Some(blocking) => Err(blocking
+            .refusal((*conflicts[blocking.index()].path).clone())
+            .into()),
         None => Ok(()),
     }
 }
@@ -347,17 +346,18 @@ pub fn lock_discovery_element(locks: &[DavLock], prefix: &str) -> DavXmlElement 
 #[must_use]
 pub fn write_error_response(prefix: &str, error: &DavWriteError) -> DavResponse {
     match error {
-        DavWriteError::Locked {
-            lock_root,
-            token_submitted: false,
-        } => lock_condition_response(
-            StatusCode::LOCKED,
-            &DavErrorCondition::LockTokenSubmitted {
-                href: href_for_dav_path(prefix, lock_root),
-            },
-        )
-        .unwrap_or_else(|_| no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR)),
-        DavWriteError::Locked { .. } => no_store_empty_response(StatusCode::LOCKED),
+        DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted { lock_root }) => {
+            lock_condition_response(
+                StatusCode::LOCKED,
+                &DavErrorCondition::LockTokenSubmitted {
+                    href: href_for_dav_path(prefix, lock_root),
+                },
+            )
+            .unwrap_or_else(|_| no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR))
+        }
+        DavWriteError::Locked(DavLockRefusal::NotUsable { .. }) => {
+            no_store_empty_response(StatusCode::LOCKED)
+        }
         DavWriteError::Backend(error) => backend_error_response(error),
     }
 }

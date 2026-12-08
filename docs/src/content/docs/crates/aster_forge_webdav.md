@@ -382,8 +382,11 @@ aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, false, &crede
 - 修改单个资源时，预检和写事务用同一个错误类型 `DavWriteError`，并都由 `write_error_response` 生成响应。`create_dir`、
   `open_write`、`open_random_write`、`finish` 和 `version_control` 在事务里才发现的锁，因此与预检得到同样的 423。
   token 已提交但锁不能用时，423 不带 `lock-token-submitted`，以免让客户端重复提交。
-- LOCK 会新建资源、而父集合的锁不满足时，`DavLockSystem::lock` 返回 `DavLockError::ParentLocked`。handler 用相同字段的
-  `DavWriteError::Locked` 回应，因为客户端缺的是 token，不是锁冲突（§7.4）。
+- 锁拒绝请求的原因只有一种表示：`DavLockRefusal`。`TokenNotSubmitted` 是没有提交 token，`NotUsable` 是提交了 token
+  但这个 principal 不能用这把锁。它由 `blocking_lock` 返回值的 `refusal(lock_root)` 生成，`DavWriteError::Locked`、
+  `DavMutationStepError::Locked` 和 `DavLockError::ParentLocked` 都原样持有它，不逐字段复制。
+- LOCK 会新建资源、而父集合的锁不满足时，`DavLockSystem::lock` 返回 `DavLockError::ParentLocked(refusal)`。handler 用
+  `write_error_response(prefix, &refusal.into())` 回应，因为客户端缺的是 token，不是锁冲突（§7.4）。
 - MKCOL 有两个自己的状态码：`AlreadyExists` 回 405，`NotFound`（缺少父集合）回 409（§9.3.1）。
 - `unlock` 只允许创建者，或者 `DavLockSystem::may_remove_lock` 认可的特权用户，否则 403（§9.11.1）。该特权默认没有人拥有，
   只对 UNLOCK 有效，也不适用于 `creator` 为 `None` 的锁。

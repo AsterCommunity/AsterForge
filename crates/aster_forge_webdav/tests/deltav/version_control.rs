@@ -137,10 +137,10 @@ fn version_control_executor_passes_the_plan_once_and_preserves_its_error() {
 
     for error in [
         DavBackendError::new(DavBackendErrorKind::Conflict).into(),
-        DavWriteError::Locked {
+        DavLockRefusal::TokenNotSubmitted {
             lock_root: DavPath::new("/locked/").expect("lock root"),
-            token_submitted: false,
-        },
+        }
+        .into(),
     ] {
         let failing = RecordingVersionControlPort {
             seen: Mutex::new(Vec::new()),

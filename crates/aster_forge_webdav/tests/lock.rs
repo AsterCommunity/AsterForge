@@ -3,9 +3,9 @@
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavLock, DavLockPlan, DavLockPlanError, DavMethod,
-    DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead, DavRequestOrigin,
-    DavResponseBody, DavWriteError, Depth, IfHeader, lock_acquire_conflict_response,
+    DavBackendError, DavBackendErrorKind, DavLock, DavLockPlan, DavLockPlanError, DavLockRefusal,
+    DavMethod, DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead,
+    DavRequestOrigin, DavResponseBody, Depth, IfHeader, lock_acquire_conflict_response,
     lock_acquire_success_response, lock_discovery_element, lock_forbidden_response,
     lock_limit_response, lock_refresh_success_response, lock_xml_error_response, parse_if_header,
     plan_lock_request, refresh_token_mismatch_response, unlock_success_response,
@@ -213,10 +213,10 @@ fn lock_and_unlock_failures_own_status_dav_error_and_cache_contract() {
     let path = DavPath::new("/folder/a b.txt").expect("path");
     let conflict = write_error_response(
         "/webdav",
-        &DavWriteError::Locked {
+        &DavLockRefusal::TokenNotSubmitted {
             lock_root: path.clone(),
-            token_submitted: false,
-        },
+        }
+        .into(),
     );
     assert_eq!(conflict.status, StatusCode::LOCKED);
     assert_eq!(conflict.headers.get("Cache-Control").unwrap(), "no-store");
@@ -230,10 +230,7 @@ fn lock_and_unlock_failures_own_status_dav_error_and_cache_contract() {
     // The client sent the token already, so the response does not ask for it.
     let unusable = write_error_response(
         "/webdav",
-        &DavWriteError::Locked {
-            lock_root: path,
-            token_submitted: true,
-        },
+        &DavLockRefusal::NotUsable { lock_root: path }.into(),
     );
     assert_eq!(unusable.status, StatusCode::LOCKED);
     assert_eq!(unusable.headers.get("Cache-Control").unwrap(), "no-store");
