@@ -4,8 +4,8 @@ use http::StatusCode;
 
 use crate::resource::is_inside;
 use crate::{
-    DavCancellation, DavDirectoryEnumerator, DavMutationFailure, DavResourceKind,
-    DavTraversalBudget, DavTraversalError,
+    DavCancellation, DavDirectoryEnumerator, DavMutationFailure, DavOverwrite, DavResourceKind,
+    DavTraversalBudget, DavTraversalError, DavTreeDepth,
 };
 
 use super::children::{
@@ -50,7 +50,7 @@ where
 {
     let operation = request.operation;
     let destination_existed = request.destination_existed;
-    let recurse_collections = request.recurse_collections;
+    let members = request.depth;
     let overwrite = request.overwrite;
     let request_target = request
         .destination
@@ -109,7 +109,7 @@ where
         request.destination_kind,
     ) {
         (DavMutationOperation::Move, DavResourceKind::Collection, Some(_), _)
-            if !recurse_collections =>
+            if members == DavTreeDepth::Zero =>
         {
             return DavMutationOutcome {
                 operation,
@@ -186,7 +186,7 @@ where
         }
     };
 
-    if let Some(transfer) = tree_transfer(operation, &root, recurse_collections, overwrite) {
+    if let Some(transfer) = tree_transfer(operation, &root, members, overwrite) {
         let mut outcome = DavMutationOutcome {
             operation,
             request_target: request_target.clone(),
@@ -355,7 +355,7 @@ where
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
-                if !recurse_collections {
+                if members == DavTreeDepth::Zero {
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
@@ -377,9 +377,9 @@ where
                             continue;
                         }
                     };
-                // Without `overwrite` this transfer created the destination, so whatever else is
+                // With `Overwrite: F` this transfer created the destination, so whatever else is
                 // in it now belongs to another request. It is neither read nor deleted.
-                let destination_children = if overwrite {
+                let destination_children = if overwrite == DavOverwrite::Allowed {
                     match read_children(enumerator, &destination, cancellation, limits).await {
                         Ok(children) => children,
                         Err(error) => {
@@ -637,7 +637,8 @@ fn refused_transfer(request: &DavMutationRequest) -> Option<StatusCode> {
     }
     // RFC 4918 §9.8.4: `Overwrite: F` protects an existing destination.
     let destination_exists = request.destination_existed || request.destination_kind.is_some();
-    (!request.overwrite && destination_exists).then_some(StatusCode::PRECONDITION_FAILED)
+    (request.overwrite == DavOverwrite::Forbidden && destination_exists)
+        .then_some(StatusCode::PRECONDITION_FAILED)
 }
 
 /// What the executor does next.

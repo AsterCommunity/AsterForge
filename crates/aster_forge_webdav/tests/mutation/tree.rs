@@ -1,6 +1,9 @@
 //! The whole-tree attempt: it runs once and first, and only `Declined` continues node by node.
 
-use aster_forge_webdav::{DavCopyMoveMethod, DavMutationOutcome};
+use aster_forge_webdav::{
+    DavCopyMoveMethod, DavLockRefusal, DavMutationOutcome, DavMutationPlanError, Depth,
+    plan_copy_move_request,
+};
 
 use super::*;
 
@@ -10,7 +13,7 @@ struct Attempt {
     method: DavCopyMoveMethod,
     source: String,
     destination: String,
-    overwrite: bool,
+    overwrite: DavOverwrite,
 }
 
 /// Answers every tree attempt with `result` and runs per-node steps on `steps`.
@@ -85,8 +88,8 @@ fn replacement(operation: DavMutationOperation) -> DavMutationRequest {
         destination: Some(DavPath::new("/to/").unwrap()),
         destination_kind: Some(DavResourceKind::Collection),
         destination_existed: true,
-        overwrite: true,
-        recurse_collections: true,
+        overwrite: DavOverwrite::Allowed,
+        depth: DavTreeDepth::Infinity,
     }
 }
 
@@ -150,7 +153,10 @@ fn no_step_runs_after_a_failed_tree_attempt() {
                     StatusCode::PRECONDITION_FAILED,
                 ),
                 (
-                    DavMutationStepError::locked(target.clone(), lock_root, false),
+                    DavMutationStepError::locked(
+                        target.clone(),
+                        DavLockRefusal::TokenNotSubmitted { lock_root },
+                    ),
                     StatusCode::LOCKED,
                 ),
                 // The member's non-collection path names the same request target.
@@ -178,6 +184,80 @@ fn no_step_runs_after_a_failed_tree_attempt() {
     }
 }
 
+/// RFC 4918 §9.8.3: `/source/` into itself is refused by the backend when only the backend knows
+/// that `/SOURCE/` is the same collection. The planner, which compares text, lets it pass.
+#[test]
+fn rfc4918_9_8_3_a_destination_inside_the_source_by_identity_is_403_and_runs_no_step() {
+    for (operation, method) in TRANSFERS {
+        let destination = DavPath::new("/SOURCE/nested/x/").unwrap();
+        let plan = |destination: &DavPath| {
+            plan_copy_move_request(
+                method,
+                Depth::Infinity,
+                DavResourceKind::Collection,
+                None,
+                "/source/",
+                destination.as_str(),
+                DavOverwrite::Allowed,
+            )
+        };
+        assert!(plan(&destination).is_ok());
+        assert_eq!(
+            plan(&DavPath::new("/source/nested/x/").unwrap()),
+            Err(DavMutationPlanError::Forbidden)
+        );
+
+        let refusal = DavMutationStepError::status(destination.clone(), 403);
+        let port = TreePort::answering(Err(refusal));
+        let outcome = run(
+            DavMutationRequest {
+                destination: Some(destination),
+                ..request(operation)
+            },
+            &port,
+        );
+
+        assert_eq!(port.attempts().len(), 1);
+        assert_eq!(port.steps.commands(), []);
+        assert_eq!(outcome.progress.completed_mutations, 0);
+        assert_eq!(status(&outcome), StatusCode::FORBIDDEN);
+    }
+}
+
+/// RFC 4918 §9.8.3: a `Depth: 0` COPY copies no members, so a collection may go into itself. The
+/// backend sees one `PrepareCollection` step and no tree transfer.
+#[test]
+fn rfc4918_9_8_3_depth_zero_copy_into_the_source_is_one_step() {
+    let destination = DavPath::new("/source/x/").unwrap();
+    assert!(
+        plan_copy_move_request(
+            DavCopyMoveMethod::Copy,
+            Depth::Zero,
+            DavResourceKind::Collection,
+            None,
+            "/source/",
+            destination.as_str(),
+            DavOverwrite::Allowed,
+        )
+        .is_ok()
+    );
+    let port = TreePort::answering(Ok(DavTreeTransferOutcome::Declined));
+    let outcome = run(
+        DavMutationRequest {
+            destination: Some(destination),
+            depth: DavTreeDepth::Zero,
+            ..request(DavMutationOperation::Copy)
+        },
+        &port,
+    );
+
+    assert_eq!(port.attempts(), []);
+    let steps = port.steps.commands();
+    assert_eq!(steps.len(), 1, "{steps:?}");
+    assert_eq!(steps[0].step, DavMutationStepKind::PrepareCollection);
+    assert_eq!(status(&outcome), StatusCode::CREATED);
+}
+
 /// A declined tree runs exactly the steps, and reports exactly the result, of the per-node
 /// execution, including its partial failures.
 #[test]
@@ -186,7 +266,12 @@ fn declined_tree_continues_node_by_node() {
     for (operation, _) in TRANSFERS {
         for request in [request(operation), replacement(operation)] {
             let locked = DavPath::new("/destination/a.txt").unwrap();
-            let error = DavMutationStepError::locked(locked, lock_root.clone(), false);
+            let error = DavMutationStepError::locked(
+                locked,
+                DavLockRefusal::TokenNotSubmitted {
+                    lock_root: lock_root.clone(),
+                },
+            );
             let port = TreePort {
                 steps: Port::default().failing("/destination/a.txt", error.clone()),
                 ..TreePort::answering(Ok(DavTreeTransferOutcome::Declined))
@@ -206,7 +291,7 @@ fn declined_tree_continues_node_by_node() {
 #[test]
 fn tree_attempt_carries_the_request() {
     for (operation, method) in TRANSFERS {
-        for overwrite in [false, true] {
+        for overwrite in [DavOverwrite::Forbidden, DavOverwrite::Allowed] {
             let port = TreePort::answering(Ok(DavTreeTransferOutcome::Declined));
             run(
                 DavMutationRequest {
@@ -235,7 +320,7 @@ fn tree_attempt_carries_the_request() {
                 method,
                 source: "/from.txt".to_owned(),
                 destination: "/to".to_owned(),
-                overwrite: true,
+                overwrite: DavOverwrite::Allowed,
             }]
         );
     }
@@ -245,7 +330,7 @@ fn tree_attempt_carries_the_request() {
 #[test]
 fn requests_without_a_tree_transfer_go_straight_to_their_steps() {
     let depth_zero = DavMutationRequest {
-        recurse_collections: false,
+        depth: DavTreeDepth::Zero,
         ..request(DavMutationOperation::Copy)
     };
     let file = |destination_kind| DavMutationRequest {
@@ -313,7 +398,7 @@ fn rfc4918_9_8_4_steps_carry_overwrite_and_delete_nothing_without_it() {
             vec![Entry::collection("a.txt"), Entry::file("foreign.txt")],
         );
     for (operation, _) in TRANSFERS {
-        for overwrite in [false, true] {
+        for overwrite in [DavOverwrite::Forbidden, DavOverwrite::Allowed] {
             let port = Port::default();
             let outcome = futures::executor::block_on(execute_recursive_mutation(
                 DavMutationRequest {
@@ -340,7 +425,14 @@ fn rfc4918_9_8_4_steps_carry_overwrite_and_delete_nothing_without_it() {
                         && command.source.as_str().starts_with("/destination/")
                 })
                 .count();
-            assert_eq!(deletes_in_destination, if overwrite { 2 } else { 0 });
+            assert_eq!(
+                deletes_in_destination,
+                if overwrite == DavOverwrite::Allowed {
+                    2
+                } else {
+                    0
+                }
+            );
         }
     }
 }
@@ -358,7 +450,7 @@ fn rfc4918_9_8_4_a_destination_created_after_the_decline_is_not_replaced() {
     };
     let outcome = run(
         DavMutationRequest {
-            overwrite: false,
+            overwrite: DavOverwrite::Forbidden,
             ..request(DavMutationOperation::Copy)
         },
         &port,
@@ -375,7 +467,7 @@ fn rfc4918_9_9_3_a_destination_containing_the_source_is_refused() {
     for (operation, _) in TRANSFERS {
         for source_kind in [DavResourceKind::File, DavResourceKind::Collection] {
             for destination in ["/a/", "/a", "/a/b/", "/"] {
-                for overwrite in [false, true] {
+                for overwrite in [DavOverwrite::Forbidden, DavOverwrite::Allowed] {
                     let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed {
                         replaced: true,
                     }));
@@ -411,7 +503,7 @@ fn rfc4918_9_8_4_overwrite_f_with_an_existing_destination_runs_nothing() {
             let port = TreePort::answering(Ok(DavTreeTransferOutcome::Declined));
             let outcome = run(
                 DavMutationRequest {
-                    overwrite: false,
+                    overwrite: DavOverwrite::Forbidden,
                     ..request
                 },
                 &port,
@@ -475,13 +567,26 @@ fn rfc4918_9_6_1_a_collection_that_is_no_longer_empty_stays_with_its_ancestors()
 /// RFC 4918 §16: a member's 423 names the lock root, or asks for no token if it was submitted.
 #[test]
 fn rfc4918_16_member_lock_failures_ask_only_for_missing_tokens() {
-    for (token_submitted, asks) in [(false, true), (true, false)] {
+    let lock_root = || DavPath::new("/source/nested/").unwrap();
+    for (refusal, asks) in [
+        (
+            DavLockRefusal::TokenNotSubmitted {
+                lock_root: lock_root(),
+            },
+            true,
+        ),
+        (
+            DavLockRefusal::NotUsable {
+                lock_root: lock_root(),
+            },
+            false,
+        ),
+    ] {
         let port = Port::default().failing(
             "/destination/nested/b.txt",
             DavMutationStepError::locked(
                 DavPath::new("/destination/nested/b.txt").unwrap(),
-                DavPath::new("/source/nested/").unwrap(),
-                token_submitted,
+                refusal,
             ),
         );
         let outcome = run(request(DavMutationOperation::Move), &port);

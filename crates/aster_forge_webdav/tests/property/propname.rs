@@ -113,8 +113,8 @@ fn sample_lock() -> aster_forge_webdav::DavLockXml {
         token: "urn:uuid:propname-lock".to_owned(),
         owner: None,
         timeout: Some(Duration::from_mins(2)),
-        shared: false,
-        deep: false,
+        scope: DavLockScope::Exclusive,
+        depth: DavTreeDepth::Zero,
         root_href: "/documents/".to_owned(),
     }
 }

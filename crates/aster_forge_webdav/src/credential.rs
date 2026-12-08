@@ -8,8 +8,9 @@
 use std::time::SystemTime;
 
 use crate::{
-    DavFileSystem, DavIfEvaluationError, DavLock, DavLockSystem, DavRequestHead, IfHeader,
-    IfStateCondition, enforce_if_header_with_backends,
+    DavFileSystem, DavIfEvaluationError, DavLock, DavLockRefusal, DavLockScope, DavLockSystem,
+    DavPath, DavRequestHead, DavTreeDepth, IfHeader, IfStateCondition,
+    enforce_if_header_with_backends,
 };
 
 /// Opaque, stable identity of one principal.
@@ -82,8 +83,9 @@ impl DavMutationCredentials {
 
     /// Decides whether the locks on one target allow this request.
     ///
-    /// The check before execution and the check in the writing transaction both use this function,
-    /// because the answer depends on the whole set of locks:
+    /// The check in the writing transaction and the one before execution, through
+    /// [`enforce_unlocked`](crate::enforce_unlocked), both use this function, because the answer
+    /// depends on the whole set of locks:
     ///
     /// 1. An expired lock counts for nothing (RFC 4918 §6.6). In a transaction, read `now` after
     ///    the row locks, or a lock can expire while the transaction waits and still count.
@@ -98,26 +100,34 @@ impl DavMutationCredentials {
     ///
     /// # One call for each target
     ///
-    /// `locks` holds every lock that protects `target` or, if `deep`, anything below it. `deep` is
-    /// set only for an existing collection whose members the operation changes too. **Each target
-    /// gets its own call with its own locks.** In one merged set, a lock on a member would clear
-    /// another principal's lock on the collection, although removing the member changes both.
+    /// `locks` holds every lock that protects `target` or, at [`DavTreeDepth::Infinity`], anything
+    /// below it. `depth` is `Infinity` only for an existing collection whose members the operation
+    /// changes too. **Each target gets its own call with its own locks.** In one merged set, a lock
+    /// on a member would clear another principal's lock on the collection, although removing the
+    /// member changes both.
+    ///
+    /// These are the targets in the writing transaction:
     ///
     /// | Operation | Targets |
     /// |---|---|
     /// | PUT, PATCH or PROPPATCH of an existing resource | the resource |
     /// | PUT, MKCOL or LOCK that creates a resource | its parent |
-    /// | DELETE | the resource, `deep` for a collection; its parent |
-    /// | COPY | an existing destination, `deep` for a collection; the destination's parent |
+    /// | DELETE | the resource, `Infinity` for a collection; its parent |
+    /// | COPY | an existing destination, `Infinity` for a collection; the destination's parent |
     /// | MOVE | source as for DELETE; destination as for COPY |
     ///
-    /// A parent is never `deep`. An unmapped URL is no target: creating it changes only its parent.
+    /// A parent is always `Zero`. An unmapped URL is no target: creating it changes only its parent.
     /// [`DavMutationStepKind`](crate::DavMutationStepKind) lists the targets of each step.
+    ///
+    /// The check before execution has the same targets, but a COPY or MOVE checks them all at
+    /// `Zero` there. A locked member must not stop it before it starts: the 207 names that member,
+    /// and the rest is still transferred (RFC 4918 §9.8.3, §9.9.2). A DELETE may check the
+    /// collection at `Infinity` and answer 423 for the whole request.
     ///
     /// # Conservative refusals
     ///
     /// Two requests are refused although each resource may have a satisfied lock. In the first,
-    /// only several satisfied locks together cover the other lock. In the second, a `deep` target
+    /// only several satisfied locks together cover the other lock. In the second, an `Infinity` target
     /// has another principal's depth-infinity lock and the request's own depth-0 lock on the same
     /// collection or member, which happens to have no members. A lock does not say whether there
     /// are any.
@@ -125,7 +135,7 @@ impl DavMutationCredentials {
     pub fn blocking_lock<N: PartialEq>(
         &self,
         target: &[N],
-        deep: bool,
+        depth: DavTreeDepth,
         locks: &[DavLockFacts<'_, N>],
         now: SystemTime,
     ) -> Option<DavBlockingLock> {
@@ -140,27 +150,30 @@ impl DavMutationCredentials {
                 if self.satisfies(lock.token, lock.creator) {
                     return false;
                 }
-                if lock.creator.is_none() || !lock.shared {
+                if lock.creator.is_none() || lock.scope == DavLockScope::Exclusive {
                     return true;
                 }
                 // What the lock protects within this operation. A backend may report a lock whose
                 // root is not related to `target` by name, such as a case-insensitive alias. Then
                 // all of it counts.
-                let (root, whole_tree) = if protects(lock.root, lock.deep, target) {
-                    (target, lock.deep && deep)
+                let (root, whole_tree) = if protects(lock.root, lock.depth, target) {
+                    (
+                        target,
+                        lock.depth == DavTreeDepth::Infinity && depth == DavTreeDepth::Infinity,
+                    )
                 } else {
-                    (lock.root, lock.deep)
+                    (lock.root, lock.depth == DavTreeDepth::Infinity)
                 };
                 !active().any(|(_, own)| {
-                    own.shared
-                        && (own.deep || !whole_tree)
-                        && protects(own.root, own.deep, root)
+                    own.scope == DavLockScope::Shared
+                        && (own.depth == DavTreeDepth::Infinity || !whole_tree)
+                        && protects(own.root, own.depth, root)
                         && self.satisfies(own.token, own.creator)
                 })
             })
             .map(|(index, lock)| DavBlockingLock {
                 index,
-                token_submitted: self.submitted(lock.token),
+                submitted: self.submitted(lock.token),
             })
     }
 
@@ -194,10 +207,10 @@ impl DavMutationCredentials {
 pub struct DavLockFacts<'a, N> {
     /// Nodes from the top of the hierarchy to the lock root.
     pub root: &'a [N],
-    /// Whether the lock protects everything below its root.
-    pub deep: bool,
-    /// Whether the lock is shared instead of exclusive.
-    pub shared: bool,
+    /// The lock root alone, or everything below it too.
+    pub depth: DavTreeDepth,
+    /// Exclusive or shared.
+    pub scope: DavLockScope,
     /// Lock token.
     pub token: &'a str,
     /// Principal that created the lock, as in [`DavLock::creator`].
@@ -212,8 +225,8 @@ impl<'a, N> DavLockFacts<'a, N> {
     pub fn new(lock: &'a DavLock, root: &'a [N]) -> Self {
         Self {
             root,
-            deep: lock.deep,
-            shared: lock.shared,
+            depth: lock.depth,
+            scope: lock.scope,
             token: &lock.token,
             creator: lock.creator.as_ref(),
             timeout_at: lock.timeout_at,
@@ -221,19 +234,39 @@ impl<'a, N> DavLockFacts<'a, N> {
     }
 }
 
-/// The lock that forbids an operation.
+/// The lock that forbids an operation, from [`DavMutationCredentials::blocking_lock`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DavBlockingLock {
-    /// Position in the locks that were passed in.
-    pub index: usize,
-    /// Whether the request submitted the token. If so, the principal may not use the lock, and
-    /// asking the client for the token (`DAV:lock-token-submitted`) would mislead it.
-    pub token_submitted: bool,
+    index: usize,
+    /// Whether the request submitted the lock's token.
+    submitted: bool,
+}
+
+impl DavBlockingLock {
+    /// Returns the position of the lock in the locks that were passed in.
+    #[must_use]
+    pub const fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Returns the refusal to report for this lock, whose root is `lock_root`.
+    ///
+    /// If the request submitted the token, the principal may not use the lock, and asking the
+    /// client for the token (`DAV:lock-token-submitted`) would mislead it.
+    #[must_use]
+    pub fn refusal(&self, lock_root: &DavPath) -> DavLockRefusal {
+        let lock_root = lock_root.clone();
+        if self.submitted {
+            DavLockRefusal::NotUsable { lock_root }
+        } else {
+            DavLockRefusal::TokenNotSubmitted { lock_root }
+        }
+    }
 }
 
 /// Reports whether a lock on `root` protects the resource at `target` (RFC 4918 §6.1 and §7.4).
-pub(crate) fn protects<N: PartialEq>(root: &[N], deep: bool, target: &[N]) -> bool {
-    target.starts_with(root) && (deep || target.len() == root.len())
+pub(crate) fn protects<N: PartialEq>(root: &[N], depth: DavTreeDepth, target: &[N]) -> bool {
+    target.starts_with(root) && (depth == DavTreeDepth::Infinity || target.len() == root.len())
 }
 
 /// Reports whether a lock has expired. A lock without a timeout does not expire.

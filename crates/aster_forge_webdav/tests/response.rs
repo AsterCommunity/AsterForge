@@ -10,14 +10,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavBodyError, DavCapabilityDeclaration,
     DavCompatibilityCapabilities, DavComplianceClasses, DavConditionalPlanError, DavDownloadBody,
-    DavDownloadOpenError, DavDownloadPlanError, DavLockingCapability, DavMetaData, DavMethod,
-    DavMethodSet, DavMultiRangeLimits, DavMultiRangePolicy, DavOpenedDownload, DavPatchBodyPolicy,
-    DavPatchCapability, DavPatchFormat, DavRangeLimitBehavior, DavRepresentation, DavRequestHead,
-    DavRequestOrigin, DavResourceState, DavResponseBody, DavSearchCapabilities,
-    DavWriteCapabilities, DavWritePrecondition, DavXmlError, backend_error_response,
-    body_error_response, conditional_plan_error_response, method_not_allowed_response,
-    options_response, plan_capabilities, propfind_xml_error_response, protocol_error_response,
-    range_not_satisfiable_response,
+    DavDownloadMethod, DavDownloadOpenError, DavDownloadPlanError, DavLockingCapability,
+    DavMetaData, DavMethod, DavMethodSet, DavMultiRangeLimits, DavMultiRangePolicy,
+    DavOpenedDownload, DavPatchBodyPolicy, DavPatchCapability, DavPatchFormat,
+    DavRangeLimitBehavior, DavRepresentation, DavRequestHead, DavRequestOrigin, DavResourceState,
+    DavResponseBody, DavSearchCapabilities, DavWriteCapabilities, DavWritePrecondition,
+    DavXmlError, backend_error_response, body_error_response, conditional_plan_error_response,
+    method_not_allowed_response, options_response, plan_capabilities, propfind_xml_error_response,
+    protocol_error_response, range_not_satisfiable_response,
 };
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
@@ -315,7 +315,7 @@ impl From<aster_forge_webdav::DavDownloadPlan<Metadata<'_>>> for Planned {
 
 fn plan_download_response(
     headers: &HeaderMap,
-    head_only: bool,
+    method: DavDownloadMethod,
     length: u64,
     content_type: &str,
     etag: Option<&str>,
@@ -327,13 +327,12 @@ fn plan_download_response(
         etag,
         modified,
     };
-    aster_forge_webdav::plan_download_response(headers, head_only, representation)
-        .map(Planned::from)
+    aster_forge_webdav::plan_download_response(headers, method, representation).map(Planned::from)
 }
 
 fn plan_download_response_with_multi_range(
     headers: &HeaderMap,
-    head_only: bool,
+    method: DavDownloadMethod,
     length: u64,
     content_type: &str,
     etag: Option<&str>,
@@ -348,7 +347,7 @@ fn plan_download_response_with_multi_range(
     };
     aster_forge_webdav::plan_download_response_with_multi_range(
         headers,
-        head_only,
+        method,
         representation,
         policy,
     )
@@ -366,7 +365,7 @@ fn plan_open<R: DavRepresentation>(
     }
     aster_forge_webdav::plan_download_response_with_multi_range(
         &headers,
-        false,
+        DavDownloadMethod::Get,
         representation,
         generous_multi_range_policy(),
     )

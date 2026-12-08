@@ -3,13 +3,14 @@
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    DavLock, DavLockPlan, DavLockPlanError, DavMethod, DavPath, DavPrincipal, DavPrincipalId,
-    DavProtocolErrorKind, DavRequestHead, DavRequestOrigin, DavResponseBody, Depth, IfHeader,
-    lock_acquire_conflict_response, lock_acquire_success_response, lock_conflict_response,
+    DavBackendError, DavBackendErrorKind, DavLock, DavLockPlan, DavLockPlanError, DavLockRefusal,
+    DavLockScope, DavMethod, DavOverwrite, DavPath, DavPrincipal, DavPrincipalId,
+    DavProtocolErrorKind, DavRequestHead, DavRequestOrigin, DavResponseBody, DavTreeDepth, Depth,
+    IfHeader, lock_acquire_conflict_response, lock_acquire_success_response,
     lock_discovery_element, lock_forbidden_response, lock_limit_response,
-    lock_refresh_success_response, lock_unusable_response, lock_xml_error_response,
-    parse_if_header, plan_lock_request, refresh_token_mismatch_response, unlock_success_response,
-    unlock_token_mismatch_response,
+    lock_refresh_success_response, lock_xml_error_response, parse_if_header, plan_lock_request,
+    refresh_token_mismatch_response, unlock_success_response, unlock_token_mismatch_response,
+    write_error_response,
 };
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderValue};
@@ -63,10 +64,6 @@ fn refused_lock_operations_have_their_own_responses() {
     assert!(body.contains("no-conflicting-lock"), "{body}");
     assert!(body.contains("/webdav/locked/"), "{body}");
 
-    let unusable = lock_unusable_response();
-    assert_eq!(unusable.status, StatusCode::LOCKED);
-    assert!(matches!(unusable.body, DavResponseBody::Empty));
-
     let response = lock_forbidden_response();
     assert_eq!(response.status, StatusCode::FORBIDDEN);
     assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
@@ -81,7 +78,7 @@ fn request_head(depth: Depth, if_header: Option<IfHeader>) -> DavRequestHead {
             host: "dav.example".to_owned(),
         },
         depth: Some(depth),
-        overwrite: None,
+        overwrite: DavOverwrite::Allowed,
         destination: None,
         if_header,
     }
@@ -90,22 +87,48 @@ fn request_head(depth: Depth, if_header: Option<IfHeader>) -> DavRequestHead {
 #[test]
 fn lock_plan_selects_acquire_with_parsed_body_depth_and_timeout() {
     let body = br#"<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner>owner</D:owner></D:lockinfo>"#;
-    let plan = plan_lock_request(
-        &headers("Timeout", "Second-60"),
+    // RFC 4918 §9.10.3: a LOCK has depth 0 or infinity.
+    for (depth, expected) in [
+        (Depth::Infinity, DavTreeDepth::Infinity),
+        (Depth::Zero, DavTreeDepth::Zero),
+    ] {
+        let plan = plan_lock_request(
+            &headers("Timeout", "Second-60"),
+            body,
+            &request_head(depth, None),
+            &principal(),
+            Duration::from_mins(10),
+        )
+        .expect("acquire plan");
+        assert!(matches!(
+            plan,
+            DavLockPlan::Acquire {
+                timeout,
+                scope: DavLockScope::Shared,
+                depth: planned,
+                owner: Some(_),
+            } if timeout == Duration::from_mins(1) && planned == expected
+        ));
+    }
+}
+
+/// RFC 4918 §9.10.3: `Depth: 1` is not a lock depth.
+#[test]
+fn rfc4918_9_10_3_a_lock_of_depth_one_is_refused() {
+    let body = br#"<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>"#;
+    let error = plan_lock_request(
+        &HeaderMap::new(),
         body,
-        &request_head(Depth::Infinity, None),
+        &request_head(Depth::One, None),
         &principal(),
         Duration::from_mins(10),
     )
-    .expect("acquire plan");
+    .expect_err("Depth: 1");
     assert!(matches!(
-        plan,
-        DavLockPlan::Acquire {
-            timeout,
-            shared: true,
-            deep: true,
-            owner: Some(_),
-        } if timeout == Duration::from_mins(1)
+        error,
+        DavLockPlanError::Protocol(error)
+            if error.kind() == DavProtocolErrorKind::BadRequest
+                && error.message() == "Invalid Depth header"
     ));
 }
 
@@ -177,8 +200,8 @@ fn lock_success_responses_own_status_xml_and_lock_token_header_contract() {
         owner: None,
         timeout_at: None,
         timeout: Some(Duration::from_mins(1)),
-        shared: false,
-        deep: false,
+        scope: DavLockScope::Exclusive,
+        depth: DavTreeDepth::Zero,
     };
     let response = lock_acquire_success_response(&lock, "/webdav", false).expect("LOCK response");
     assert_eq!(response.status, StatusCode::CREATED);
@@ -215,7 +238,13 @@ fn lock_success_responses_own_status_xml_and_lock_token_header_contract() {
 #[test]
 fn lock_and_unlock_failures_own_status_dav_error_and_cache_contract() {
     let path = DavPath::new("/folder/a b.txt").expect("path");
-    let conflict = lock_conflict_response("/webdav", &path).expect("conflict response");
+    let conflict = write_error_response(
+        "/webdav",
+        &DavLockRefusal::TokenNotSubmitted {
+            lock_root: path.clone(),
+        }
+        .into(),
+    );
     assert_eq!(conflict.status, StatusCode::LOCKED);
     assert_eq!(conflict.headers.get("Cache-Control").unwrap(), "no-store");
     let DavResponseBody::Bytes(body) = conflict.body else {
@@ -223,7 +252,20 @@ fn lock_and_unlock_failures_own_status_dav_error_and_cache_contract() {
     };
     let xml = String::from_utf8(body.to_vec()).expect("UTF-8 XML");
     assert!(xml.contains("lock-token-submitted"), "{xml}");
-    assert!(xml.contains("a%20b.txt"), "{xml}");
+    assert!(xml.contains("/webdav/folder/a%20b.txt"), "{xml}");
+
+    // The client sent the token already, so the response does not ask for it.
+    let unusable = write_error_response(
+        "/webdav",
+        &DavLockRefusal::NotUsable { lock_root: path }.into(),
+    );
+    assert_eq!(unusable.status, StatusCode::LOCKED);
+    assert_eq!(unusable.headers.get("Cache-Control").unwrap(), "no-store");
+    assert!(matches!(unusable.body, DavResponseBody::Empty));
+
+    let failed = DavBackendError::new(DavBackendErrorKind::InsufficientStorage).into();
+    let failed = write_error_response("/webdav", &failed);
+    assert_eq!(failed.status, StatusCode::INSUFFICIENT_STORAGE);
 
     let mismatch = unlock_token_mismatch_response().expect("mismatch response");
     assert_eq!(mismatch.status, StatusCode::CONFLICT);
@@ -276,22 +318,22 @@ fn lock_xml_errors_are_mapped_by_the_protocol_layer() {
 /// RFC 4918 §6.1 and §7.4: a lock covers its root, and a depth-infinity lock every descendant.
 #[test]
 fn rfc4918_7_4_lock_coverage_follows_depth_on_segment_boundaries() {
-    for (root, deep, path, covered) in [
-        ("/a/", false, "/a/", true),
-        ("/a/", false, "/a", true),
-        ("/a.txt", false, "/a.txt", true),
-        ("/a/", false, "/a/b", false),
-        ("/a/", true, "/a/b", true),
-        ("/a/", true, "/a/b/c/", true),
+    for (root, depth, path, covered) in [
+        ("/a/", DavTreeDepth::Zero, "/a/", true),
+        ("/a/", DavTreeDepth::Zero, "/a", true),
+        ("/a.txt", DavTreeDepth::Zero, "/a.txt", true),
+        ("/a/", DavTreeDepth::Zero, "/a/b", false),
+        ("/a/", DavTreeDepth::Infinity, "/a/b", true),
+        ("/a/", DavTreeDepth::Infinity, "/a/b/c/", true),
         // A collection lock stored without its slash covers the same members.
-        ("/a", true, "/a/b", true),
+        ("/a", DavTreeDepth::Infinity, "/a/b", true),
         // A name prefix is not an ancestor, and a lock never covers its parent.
-        ("/a", true, "/ab", false),
-        ("/a/", true, "/ab/c", false),
-        ("/a/b", true, "/a/", false),
-        ("/", false, "/", true),
-        ("/", false, "/a", false),
-        ("/", true, "/a/b", true),
+        ("/a", DavTreeDepth::Infinity, "/ab", false),
+        ("/a/", DavTreeDepth::Infinity, "/ab/c", false),
+        ("/a/b", DavTreeDepth::Infinity, "/a/", false),
+        ("/", DavTreeDepth::Zero, "/", true),
+        ("/", DavTreeDepth::Zero, "/a", false),
+        ("/", DavTreeDepth::Infinity, "/a/b", true),
     ] {
         let lock = DavLock {
             token: "urn:uuid:covers".to_owned(),
@@ -300,13 +342,13 @@ fn rfc4918_7_4_lock_coverage_follows_depth_on_segment_boundaries() {
             owner: None,
             timeout_at: None,
             timeout: None,
-            shared: false,
-            deep,
+            scope: DavLockScope::Exclusive,
+            depth,
         };
         assert_eq!(
             lock.covers(&DavPath::new(path).expect("path")),
             covered,
-            "lock on {root}, deep {deep}, against {path}"
+            "lock on {root}, {depth:?}, against {path}"
         );
     }
 }
