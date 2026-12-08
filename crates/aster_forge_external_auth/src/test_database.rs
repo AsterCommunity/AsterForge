@@ -131,15 +131,18 @@ pub(crate) async fn migrate(
     .await
 }
 
-/// The account ids the scenarios name, and the users the legacy rows reference.
+/// The account ids most scenarios name, and the users the legacy rows reference.
 pub(crate) const ACCOUNTS: std::ops::RangeInclusive<i64> = 1..=9;
 
-/// A live account for each of [`ACCOUNTS`] that has no row yet, written with its id as the
-/// account import writes it (`user<id>`), so the identities' key to the account table holds.
-pub(crate) async fn seed_accounts(db: &impl ConnectionTrait) -> Result<(), DbErr> {
+/// A live account for each of `ids` that has no row yet, written with its id as the account
+/// import writes it (`user<id>`), so the identities' key to the account table holds.
+pub(crate) async fn seed_accounts(
+    db: &impl ConnectionTrait,
+    ids: impl IntoIterator<Item = i64>,
+) -> Result<(), DbErr> {
     let backend = db.get_database_backend();
     let at = DateTime::from_timestamp(1_700_000_000, 0).unwrap_or(DateTime::<Utc>::MIN_UTC);
-    for id in ACCOUNTS {
+    for id in ids {
         let exists = db
             .query_one_raw(Statement::from_string(
                 backend,
@@ -212,7 +215,7 @@ pub(crate) async fn stores(
     clock: Arc<dyn TimeSource>,
 ) -> (ExternalIdentityStore, ExternalAuthFlowStore) {
     let ready = migrate(db, clock).await.expect("migrate");
-    seed_accounts(db).await.expect("accounts");
+    seed_accounts(db, ACCOUNTS).await.expect("accounts");
     (
         ExternalIdentityStore::connect(&ready).expect("identity store"),
         ExternalAuthFlowStore::connect(&ready).expect("flow store"),

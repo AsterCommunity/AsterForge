@@ -182,7 +182,7 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
     );
     // Found before the re-issue: the fence refuses it, and the new link is untouched.
     let fenced = as_account!(&db, ALICE, |_subject, token| store
-        .consume_link_in(&token, found_first))
+        .consume_link_in(token, found_first))
     .expect("consume");
     assert!(fenced.is_none(), "a found link does not consume a re-issue");
     assert!(
@@ -210,7 +210,7 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
 
     // A link and a code of one purpose and subject replace each other.
     let link = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
-        &token,
+        token,
         &EMAIL_CODE,
         &subject,
         None,
@@ -227,7 +227,7 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
         "a code replaced the link"
     );
     as_account!(&db, ALICE, |subject, token| store.issue_link_in(
-        &token,
+        token,
         &EMAIL_CODE,
         &subject,
         None,
@@ -286,7 +286,7 @@ pub(super) async fn purpose_and_subject_bind_tokens(backend: Backend) {
         "another subject"
     );
     let other_purpose = as_account!(&db, ALICE, |subject, token| store.consume_code_in(
-        &token,
+        token,
         &RESET,
         &subject,
         code.code()

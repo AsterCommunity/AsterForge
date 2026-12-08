@@ -215,9 +215,10 @@ pub(super) async fn administrators_lock_in_ascending_id_order(backend: Backend) 
         ))
         .await
         .expect("hold the lower id");
+    let target = alice.id();
     let mut acting = tokio::spawn({
         let (store, waiter) = (store.clone(), waiter.clone());
-        async move { administer(&waiter, &store, &Actor::Session(&bobs), alice.id()).await }
+        async move { administer(&waiter, &store, &Actor::Session(&bobs), target).await }
     });
     wait_for_lock_waiter(&db, &[observed], &mut acting, "the administrator waits").await;
     let probe = aster_forge_db::transaction::begin(&prober)

@@ -19,13 +19,15 @@ use sea_orm::{ConnectionTrait as _, DatabaseConnection};
 
 use super::super::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot, SignIn};
 use crate::test_database::{
-    Backend, NoProduct, SecondsClock, accounts_of, hold, lock, racing_connections, stores,
+    Backend, NoProduct, SecondsClock, accounts_of, hold, lock, racing_connections, seed_accounts,
+    stores,
 };
 use crate::{
     ExternalAuthField, ExternalAuthFieldProblem, ExternalAuthStoreError, ExternalIdentity,
     ExternalIdentityStore, IdentityId, IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE,
     ProviderId,
 };
+use aster_forge_auth::accounts::AccountStore;
 use aster_forge_db::clock::LockAwareClock;
 
 const TABLE: &str = "aster_forge_external_auth_identities";
@@ -52,10 +54,24 @@ fn at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
     DateTime::from_timestamp(seconds, 0).expect("time")
 }
 
-/// Links in its own auth transaction holding `account` (the product's account lock
-/// is omitted: Forge has no account table).
+/// Links in its own auth transaction that locks `account` first.
 async fn link(
     db: &DatabaseConnection,
+    store: &ExternalIdentityStore,
+    account: AccountId,
+    provider: ProviderId,
+    key: (&str, &str),
+    profile: ProfileSnapshot<'_>,
+) -> Outcome<LinkOutcome> {
+    let accounts = accounts_of(db).await;
+    link_with(db, &accounts, store, account, provider, key, profile).await
+}
+
+/// [`link`] with an account store made beforehand: for links that race, which must not migrate
+/// (to get the store) while another holds the database.
+async fn link_with(
+    db: &DatabaseConnection,
+    accounts: &AccountStore,
     store: &ExternalIdentityStore,
     account: AccountId,
     provider: ProviderId,
@@ -64,9 +80,8 @@ async fn link(
 ) -> Outcome<LinkOutcome> {
     let namespace = IdentityNamespace::new(namespace)?;
     let subject = IdentitySubject::new(subject)?;
-    let accounts = accounts_of(db).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let held = hold(&accounts, auth, account).await.advance::<Identity>();
+        let held = hold(accounts, auth, account).await.advance::<Identity>();
         store
             .link_in(
                 held.auth(),
@@ -567,18 +582,21 @@ async fn concurrent_links_of_one_identity(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = SecondsClock::at(T0);
     let (store, _) = stores(&db, clock.clone()).await;
+    seed_accounts(&db, 100..=107).await.expect("accounts");
+    let accounts = accounts_of(&db).await;
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
     let tasks: Vec<_> = racing_connections(&database, &db, 8)
         .await
         .into_iter()
         .enumerate()
         .map(|(index, db)| {
-            let (store, barrier) = (store.clone(), barrier.clone());
+            let (store, barrier, accounts) = (store.clone(), barrier.clone(), accounts.clone());
             tokio::spawn(async move {
                 barrier.wait().await;
                 let account = AccountId::new(100 + i64::try_from(index).expect("index"));
-                link(
+                link_with(
                     &db,
+                    &accounts,
                     &store,
                     account,
                     GITHUB,
@@ -619,15 +637,17 @@ async fn a_waiting_link_reads_the_winner(backend: Backend) {
         connections.pop().expect("one"),
         connections.pop().expect("two"),
     );
+    let accounts = accounts_of(&db).await;
     let scenario = Scenario::new();
     let inserted = scenario
         .arm("external_auth_identities.link.inserted")
         .expect("arm");
     let winner = scenario.spawn("first", {
-        let store = store.clone();
+        let (store, accounts) = (store.clone(), accounts.clone());
         async move {
-            link(
+            link_with(
                 &first,
+                &accounts,
                 &store,
                 ALICE,
                 GITHUB,
@@ -643,8 +663,9 @@ async fn a_waiting_link_reads_the_winner(backend: Backend) {
     let loser = scenario.spawn("second", {
         let store = store.clone();
         async move {
-            link(
+            link_with(
                 &second,
+                &accounts,
                 &store,
                 BOB,
                 MIRROR,

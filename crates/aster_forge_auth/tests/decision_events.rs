@@ -94,11 +94,11 @@ async fn issue_code_and_link(
         let held = held.advance::<Token>();
         let token = held.auth();
         let code = store
-            .issue_code_in(&token, &EMAIL_CODE, &subject, None, policy)
+            .issue_code_in(token, &EMAIL_CODE, &subject, None, policy)
             .await?;
         let link = store
             .issue_link_in(
-                &token,
+                token,
                 &RESET,
                 &subject,
                 None,

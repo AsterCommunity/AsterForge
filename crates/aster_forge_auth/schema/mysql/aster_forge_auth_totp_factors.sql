@@ -4,6 +4,7 @@
 -- entry com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors
 -- entry com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes
 -- current schema
+item CONSTRAINT `fk_aster_forge_auth_totp_factors_account_id` FOREIGN KEY (`account_id`) REFERENCES `aster_forge_auth_accounts` (`id`) ON DELETE RESTRICT
 item PRIMARY KEY (`account_id`)
 item `account_id` bigint NOT NULL
 item `enabled_at` datetime(6) DEFAULT NULL

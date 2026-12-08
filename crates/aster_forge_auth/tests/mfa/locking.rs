@@ -75,7 +75,7 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
         let (store, waiter) = (waiting, waiter.clone());
         async move {
             in_txn!(store, &waiter, ALICE, |auth| store
-                .confirm_totp_in(&auth, &budget, &code))
+                .confirm_totp_in(auth, &budget, &code))
         }
     });
     tokio::select! {
@@ -138,7 +138,7 @@ pub(super) async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: 
         let (store, waiter) = (store.clone(), waiter.clone());
         async move {
             in_txn!(store, &waiter, ALICE, |auth| store
-                .stage_totp_in(&auth, "Aster", "alice"))
+                .stage_totp_in(auth, "Aster", "alice"))
         }
     });
     wait_for_lock_waiter(&db, &[session], &mut staging, "stage waits").await;
@@ -170,7 +170,7 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<2>()))
+        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     assert_eq!(codes.codes().len(), 2);
     assert_eq!(
@@ -182,7 +182,7 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
         }
     );
     assert_eq!(
-        in_txn!(store, &db, ALICE, |auth| store.delete_account_in(&auth)).expect("delete"),
+        in_txn!(store, &db, ALICE, |auth| store.delete_account_in(auth)).expect("delete"),
         MfaRemoval {
             totp_factor: false,
             recovery_codes: 2
@@ -190,7 +190,7 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
     );
     stage(&db, &store, BOB).await;
     assert_eq!(
-        in_txn!(store, &db, BOB, |auth| store.delete_account_in(&auth)).expect("delete"),
+        in_txn!(store, &db, BOB, |auth| store.delete_account_in(auth)).expect("delete"),
         MfaRemoval {
             totp_factor: true,
             recovery_codes: 0
@@ -303,7 +303,7 @@ pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend)
                     paused.release();
                 };
                 let (outcome, ()) =
-                    tokio::join!(store.verify_totp_in(&auth, &budget, &code), replace);
+                    tokio::join!(store.verify_totp_in(auth, &budget, &code), replace);
                 outcome
             })
             .await

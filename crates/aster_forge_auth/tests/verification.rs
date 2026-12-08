@@ -193,7 +193,7 @@ async fn issue_link(
     target: Option<&VerificationTarget>,
 ) -> IssuedLink {
     as_account!(db, account, |subject, token| store.issue_link_in(
-        &token,
+        token,
         purpose,
         &subject,
         target,
@@ -209,7 +209,7 @@ async fn issue_code(
     attempts: u32,
 ) -> IssuedCode {
     as_account!(db, account, |subject, token| store.issue_code_in(
-        &token,
+        token,
         &EMAIL_CODE,
         &subject,
         None,
@@ -229,7 +229,7 @@ async fn confirm_link(
     let found = store.find_link(purpose, &secret).await.expect("find")?;
     let account = found.subject().account().expect("an account link");
     as_account!(db, account, |_subject, token| store
-        .consume_link_in(&token, found))
+        .consume_link_in(token, found))
     .expect("consume link")
 }
 
@@ -240,7 +240,7 @@ async fn consume_code(
     input: &str,
 ) -> CodeVerdict {
     as_account!(db, account, |subject, token| store.consume_code_in(
-        &token,
+        token,
         &EMAIL_CODE,
         &subject,
         input

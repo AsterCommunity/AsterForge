@@ -21,7 +21,7 @@ use super::{
 };
 use crate::ExternalIdentityStore;
 use crate::store::{identity, login_flow, pending_flow};
-use crate::test_database::{Backend, NoProduct, lock, seed_accounts};
+use crate::test_database::{ACCOUNTS, Backend, NoProduct, lock, seed_accounts};
 
 /// The entities carry their names as literals; the frozen entries use [`super::names`].
 #[test]
@@ -339,7 +339,7 @@ impl MigrationName for ImportAccounts {
 #[sea_orm_migration::async_trait::async_trait]
 impl MigrationTrait for ImportAccounts {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        seed_accounts(manager.get_connection()).await
+        seed_accounts(manager.get_connection(), ACCOUNTS).await
     }
 }
 
@@ -667,7 +667,7 @@ async fn adoption_refuses_conflicts_and_resumes(backend: Backend) {
     )
     .await
     .expect("forge tables");
-    seed_accounts(&db).await.expect("accounts");
+    seed_accounts(&db, ACCOUNTS).await.expect("accounts");
     let manager = SchemaManager::new(&db);
     // The identity of legacy row 3, linked again under id 900.
     insert_forge(&db, 900, 1, 2, "AbC").await;
@@ -809,7 +809,7 @@ async fn adoption_refuses_duplicates_on_a_derived_key(backend: Backend) {
     )
     .await
     .expect("forge tables");
-    seed_accounts(&db).await.expect("accounts");
+    seed_accounts(&db, ACCOUNTS).await.expect("accounts");
     let error = legacy::identities()
         .run(&SchemaManager::new(&db))
         .await

@@ -20,11 +20,11 @@ async fn race_consume(
         let held = held.advance::<Token>();
         let token = held.auth();
         match found {
-            Some(found) => Ok(store.consume_link_in(&token, found).await?.is_some()),
+            Some(found) => Ok(store.consume_link_in(token, found).await?.is_some()),
             None if secret.is_some() => Ok(false),
             None => Ok(matches!(
                 store
-                    .consume_code_in(&token, &EMAIL_CODE, &subject, &code)
+                    .consume_code_in(token, &EMAIL_CODE, &subject, &code)
                     .await?,
                 CodeVerdict::Accepted(_)
             )),
@@ -88,7 +88,7 @@ pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
             tokio::spawn(async move {
                 barrier.wait().await;
                 let issued = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
-                    &token,
+                    token,
                     &RESET,
                     &subject,
                     None,
@@ -123,7 +123,7 @@ pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
 /// The issue in `db`'s own transaction, holding ALICE, reading `store`'s clock.
 async fn issue_task(db: DatabaseConnection, store: VerificationTokenStore) -> Outcome<IssuedLink> {
     let issued = as_account!(&db, ALICE, |subject, token| store.issue_link_in(
-        &token,
+        token,
         &RESET,
         &subject,
         None,
@@ -212,7 +212,7 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
     let consumer_store = store.clone();
     let consumer = scenario.spawn("consumer", async move {
         let record = as_account!(&consumer_db, ALICE, |_subject, token| consumer_store
-            .consume_link_in(&token, found));
+            .consume_link_in(token, found));
         consumer_db.close().await.expect("close");
         record
     });
@@ -225,7 +225,7 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
     let issuer = scenario.spawn("issuer", async move {
         let issued = as_account!(&issuer_db, ALICE, |subject, token| issuer_store
             .issue_link_in(
-                &token,
+                token,
                 &EMAIL_CHANGE,
                 &subject,
                 Some(&issuer_target),
@@ -286,7 +286,7 @@ pub(super) async fn a_re_issue_fences_a_waiting_consumer(backend: Backend) {
     let consumer_store = store.clone();
     let consumer = scenario.spawn("consumer", async move {
         let record = as_account!(&consumer_db, ALICE, |_subject, token| consumer_store
-            .consume_link_in(&token, found));
+            .consume_link_in(token, found));
         consumer_db.close().await.expect("close");
         record
     });

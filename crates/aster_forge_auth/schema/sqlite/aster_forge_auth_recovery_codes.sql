@@ -10,4 +10,5 @@ table def "code_hash" "varchar" ( 64 ) NOT NULL
 table def "created_at" "timestamp_with_timezone_text" NOT NULL
 table def "id" "integer" NOT NULL PRIMARY KEY AUTOINCREMENT
 table def "used_at" "timestamp_with_timezone_text"
+table def FOREIGN KEY ( "account_id" ) REFERENCES "aster_forge_auth_accounts" ( "id" ) ON DELETE RESTRICT
 table options 

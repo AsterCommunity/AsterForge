@@ -10,6 +10,7 @@ column created_at timestamp with time zone NOT NULL
 column id bigint NOT NULL IDENTITY d
 column used_at timestamp with time zone
 constraint aster_forge_auth_recovery_codes_pkey PRIMARY KEY (id)
+constraint fk_aster_forge_auth_recovery_codes_account_id FOREIGN KEY (account_id) REFERENCES aster_forge_auth_accounts(id) ON DELETE RESTRICT
 index CREATE UNIQUE INDEX idx_aster_forge_auth_recovery_codes_account_hash ON public.aster_forge_auth_recovery_codes USING btree (account_id, code_hash)
 sequence id bigint start 1 increment 1 min 1 max 9223372036854775807 cache 1
 table r p 

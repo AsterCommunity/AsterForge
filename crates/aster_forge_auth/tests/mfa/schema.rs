@@ -117,36 +117,12 @@ mod auth_domain {
     }
 }
 
-/// MFA requires the accounts domain (its tables reference accounts): extended alone, it is refused
-/// before any database access. One product extends the accounts, auth and MFA domains: all run,
+/// One product extends the accounts, auth and MFA domains: all run,
 /// each is recorded under its own prefix, the store connects, and running again changes nothing.
 /// Dropping the auth or MFA domain from the build later (the `mfa` feature toggled off, say) is
 /// refused as unknown history naming exactly that domain's entries, before any change.
 pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
     let (database, db) = backend.open().await;
-    let alone = run_product_migrations::<NoProduct>(
-        &db,
-        ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations()),
-        &lock(),
-        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            aster_forge_utils::time::SystemClock,
-        )),
-    )
-    .await
-    .expect_err("mfa without accounts");
-    assert!(
-        matches!(
-            &alone,
-            ForgeMigrationsError::Assembly(
-                ForgeMigrationsAssemblyError::MissingRequiredDomain { domain, required }
-            ) if *domain == MFA_DOMAIN && *required == ACCOUNTS_DOMAIN
-        ),
-        "{alone:?}"
-    );
-    assert!(
-        !has_table(&db, "aster_forge_migrations").await,
-        "refused before any change"
-    );
     let accounts = || ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations());
     let both = || {
         accounts()
@@ -244,8 +220,8 @@ pub(super) async fn the_factor_tables_reference_accounts(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = ready_store(&db, TestClock::at(T0)).await;
     adopt_fixed(&db, &store, ALICE).await;
-    in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(&auth, RecoveryCodeCount::new::<1>()))
+    let _codes = in_txn!(store, &db, ALICE, |auth| store
+        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<1>()))
     .expect("codes");
     let unknown = 999;
     let at = "'2026-01-01 00:00:00'";
@@ -274,6 +250,37 @@ pub(super) async fn the_factor_tables_reference_accounts(backend: Backend) {
         "an account with factors is never deleted"
     );
     assert_eq!(count_rows(&db, TOTP_TABLE, ALICE).await, 1);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// MFA requires the accounts domain (its tables reference accounts): extended alone, it is refused
+/// before any database access.
+pub(super) async fn mfa_without_accounts_is_refused(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let alone = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("mfa without accounts");
+    assert!(
+        matches!(
+            &alone,
+            ForgeMigrationsError::Assembly(
+                ForgeMigrationsAssemblyError::MissingRequiredDomain { domain, required }
+            ) if *domain == MFA_DOMAIN && *required == ACCOUNTS_DOMAIN
+        ),
+        "{alone:?}"
+    );
+    assert!(
+        !has_table(&db, "aster_forge_migrations").await,
+        "refused before any change"
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }

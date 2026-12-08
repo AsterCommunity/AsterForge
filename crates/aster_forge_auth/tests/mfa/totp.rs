@@ -110,6 +110,15 @@ pub(super) async fn enrolment_expires_exactly_at_300_seconds(backend: Backend) {
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
+    seed_accounts(
+        &db,
+        &[
+            AccountId::new(399),
+            AccountId::new(400),
+            AccountId::new(401),
+        ],
+    )
+    .await;
     assert_eq!(TOTP_ENROLLMENT_TTL, Duration::from_mins(5));
     for (after, expected) in [
         (299, SecondFactorOutcome::Accepted),
@@ -249,7 +258,7 @@ pub(super) async fn secrets_are_bound_to_their_account_and_slot(backend: Backend
     .expect("copy alice's envelope to bob");
     clock.set(T0 + 2 * STEP);
     let error = in_txn!(store, &db, BOB, |auth| store.verify_totp_in(
-        &auth,
+        auth,
         &budget,
         &code_at(&secret, clock.now())
     ))
@@ -271,7 +280,7 @@ pub(super) async fn secrets_are_bound_to_their_account_and_slot(backend: Backend
     .await
     .expect("move the pending envelope");
     let error = in_txn!(store, &db, ALICE, |auth| store.verify_totp_in(
-        &auth,
+        auth,
         &budget,
         &code_at(pending.secret_base32(), clock.now())
     ))
@@ -304,7 +313,7 @@ pub(super) async fn key_rotation_reseals_on_acceptance(backend: Backend) {
     let new_only = with_keys(MfaSecretKeys::new(new_key.clone()));
     clock.set(T0 + 2 * STEP);
     let error = in_txn!(new_only, &db, ALICE, |auth| new_only.verify_totp_in(
-        &auth,
+        auth,
         &budget,
         &code_at(&secret, clock.now())
     ))

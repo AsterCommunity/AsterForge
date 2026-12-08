@@ -251,13 +251,13 @@ macro_rules! committed {
 async fn adopt_fixed(db: &DatabaseConnection, store: &Stores, account: AccountId) {
     let enabled = chrono::DateTime::from_timestamp(T0, 0).expect("time");
     in_txn!(store, db, account, |auth| store
-        .adopt_totp_secret_in(&auth, FIXED, enabled, None))
+        .adopt_totp_secret_in(auth, FIXED, enabled, None))
     .expect("adopt");
 }
 
 async fn stage(db: &DatabaseConnection, store: &Stores, account: AccountId) -> TotpEnrollment {
     in_txn!(store, db, account, |auth| store
-        .stage_totp_in(&auth, "Aster", "alice"))
+        .stage_totp_in(auth, "Aster", "alice"))
     .expect("stage")
 }
 
@@ -269,7 +269,7 @@ async fn confirm(
     code: &str,
 ) -> SecondFactorOutcome {
     in_txn!(store, db, account, |auth| store
-        .confirm_totp_in(&auth, budget, code))
+        .confirm_totp_in(auth, budget, code))
     .expect("confirm")
 }
 
@@ -281,7 +281,7 @@ async fn verify(
     code: &str,
 ) -> SecondFactorOutcome {
     in_txn!(store, db, account, |auth| store
-        .verify_totp_in(&auth, budget, code))
+        .verify_totp_in(auth, budget, code))
     .expect("verify")
 }
 
@@ -293,7 +293,7 @@ async fn use_code(
     code: &str,
 ) -> SecondFactorOutcome {
     in_txn!(store, db, account, |auth| store
-        .use_recovery_code_in(&auth, budget, code))
+        .use_recovery_code_in(auth, budget, code))
     .expect("use recovery code")
 }
 
@@ -331,9 +331,9 @@ async fn race(
         let held = hold(&store.accounts, auth, ALICE).await.advance::<Mfa>();
         let auth = held.auth();
         if recovery {
-            store.use_recovery_code_in(&auth, &budget, &code).await
+            store.use_recovery_code_in(auth, &budget, &code).await
         } else {
-            store.verify_totp_in(&auth, &budget, &code).await
+            store.verify_totp_in(auth, &budget, &code).await
         }
         .map_err(RaceError::Store)
     })
@@ -540,6 +540,7 @@ async fn contract(backend: Backend) {
     without_the_mfa_domain_the_store_names_both_tables(backend).await;
     the_auth_and_mfa_domains_extend_together(backend).await;
     the_factor_tables_reference_accounts(backend).await;
+    mfa_without_accounts_is_refused(backend).await;
     totp_window_edges_and_replay(backend).await;
     shared_digits_are_not_accepted_again_when_the_window_moves(backend).await;
     enrolment_expires_exactly_at_300_seconds(backend).await;
@@ -625,8 +626,9 @@ use recovery::{
     recovery_code_counts_are_1_to_32, recovery_codes_are_single_use_and_per_account,
 };
 use schema::{
-    the_auth_and_mfa_domains_extend_together, the_factor_tables_reference_accounts,
-    the_mfa_set_makes_the_store_ready, without_the_mfa_domain_the_store_names_both_tables,
+    mfa_without_accounts_is_refused, the_auth_and_mfa_domains_extend_together,
+    the_factor_tables_reference_accounts, the_mfa_set_makes_the_store_ready,
+    without_the_mfa_domain_the_store_names_both_tables,
 };
 use totp::{
     concurrent_verifications_of_one_code_have_one_winner, enrolment_expires_exactly_at_300_seconds,
