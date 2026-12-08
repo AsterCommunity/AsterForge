@@ -113,8 +113,8 @@ pub use extension::{
 };
 pub use lock::{
     DavLockEnforcementError, DavLockPlan, DavLockPlanError, enforce_parent_unlocked,
-    enforce_unlocked, lock_acquire_success_response, lock_conflict_response,
-    lock_discovery_element, lock_forbidden_response, lock_limit_response,
+    enforce_unlocked, lock_acquire_conflict_response, lock_acquire_success_response,
+    lock_conflict_response, lock_discovery_element, lock_forbidden_response, lock_limit_response,
     lock_refresh_success_response, lock_unusable_response, lock_xml_error_response, member_locks,
     plan_lock_request, refresh_lock, refresh_token_mismatch_response, unlock,
     unlock_success_response, unlock_token_mismatch_response,

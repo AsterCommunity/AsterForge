@@ -1,5 +1,8 @@
 //! The bounded, non-recursive work-stack executor for recursive mutations.
 
+use http::StatusCode;
+
+use crate::resource::is_inside;
 use crate::{
     DavCancellation, DavDirectoryEnumerator, DavMutationFailure, DavResourceKind,
     DavTraversalBudget, DavTraversalError,
@@ -83,6 +86,21 @@ where
             };
         }
     };
+
+    if let Some(status) = refused_transfer(&request) {
+        failures.push(DavMutationFailure::status(
+            request_target.clone(),
+            status.as_u16(),
+        ));
+        return DavMutationOutcome {
+            operation,
+            request_target,
+            destination_existed,
+            failures,
+            stop: None,
+            progress: budget.progress(),
+        };
+    }
 
     let root = match (
         operation,
@@ -602,6 +620,24 @@ where
         stop,
         progress: budget.progress(),
     }
+}
+
+/// Returns the status of a COPY or MOVE that must not start.
+///
+/// The planner refuses the same requests. They are checked again here because executing them
+/// deletes data.
+fn refused_transfer(request: &DavMutationRequest) -> Option<StatusCode> {
+    let destination = request.destination.as_ref()?;
+    if request.operation == DavMutationOperation::Delete {
+        return None;
+    }
+    // RFC 4918 §9.8.4 and §9.9.3: replacing the destination would delete the source inside it.
+    if is_inside(destination.as_str(), request.source.as_str()) {
+        return Some(StatusCode::FORBIDDEN);
+    }
+    // RFC 4918 §9.8.4: `Overwrite: F` protects an existing destination.
+    let destination_exists = request.destination_existed || request.destination_kind.is_some();
+    (!request.overwrite && destination_exists).then_some(StatusCode::PRECONDITION_FAILED)
 }
 
 /// What the executor does next.

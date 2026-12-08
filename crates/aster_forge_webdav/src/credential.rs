@@ -80,26 +80,47 @@ impl DavMutationCredentials {
         }
     }
 
-    /// Decides whether the locks on an operation's resources allow this request.
+    /// Decides whether the locks on one target allow this request.
     ///
-    /// The operation changes `target` and, if `deep`, everything below it. `locks` holds every
-    /// lock that protects any of these resources. The check before execution and the check in the
-    /// writing transaction both use this function, because the answer depends on the whole set:
+    /// The check before execution and the check in the writing transaction both use this function,
+    /// because the answer depends on the whole set of locks:
     ///
-    /// 1. An expired lock counts for nothing (RFC 4918 §6.6).
+    /// 1. An expired lock counts for nothing (RFC 4918 §6.6). In a transaction, read `now` after
+    ///    the row locks, or a lock can expire while the transaction waits and still count.
     /// 2. A lock without a creator blocks every request. No `WebDAV` principal made it, so §6.2,
     ///    which describes locks that principals create with LOCK, does not apply to it.
     /// 3. A lock is satisfied when the principal created it (§6.4) and its token was submitted
     ///    (§7.5).
     /// 4. An unsatisfied exclusive lock blocks.
     /// 5. An unsatisfied shared lock blocks unless a satisfied shared lock protects everything it
-    ///    protects within this operation. By §6.2 a principal with a valid shared lock may use the
+    ///    protects within this target. By §6.2 a principal with a valid shared lock may use the
     ///    locked resource although others share it, but only what its own lock covers (§7.4).
     ///
-    /// Rule 5 is conservative in two cases, which are refused although each resource may have a
-    /// satisfied lock: when only several satisfied locks together cover the other lock, and when a
-    /// depth-infinity lock on a member file meets a depth-0 one in a deep operation, because a
-    /// lock does not say whether its root is a collection.
+    /// # One call for each target
+    ///
+    /// `locks` holds every lock that protects `target` or, if `deep`, anything below it. `deep` is
+    /// set only for an existing collection whose members the operation changes too. **Each target
+    /// gets its own call with its own locks.** In one merged set, a lock on a member would clear
+    /// another principal's lock on the collection, although removing the member changes both.
+    ///
+    /// | Operation | Targets |
+    /// |---|---|
+    /// | PUT, PATCH or PROPPATCH of an existing resource | the resource |
+    /// | PUT, MKCOL or LOCK that creates a resource | its parent |
+    /// | DELETE | the resource, `deep` for a collection; its parent |
+    /// | COPY | an existing destination, `deep` for a collection; the destination's parent |
+    /// | MOVE | source as for DELETE; destination as for COPY |
+    ///
+    /// A parent is never `deep`. An unmapped URL is no target: creating it changes only its parent.
+    /// [`DavMutationStepKind`](crate::DavMutationStepKind) lists the targets of each step.
+    ///
+    /// # Conservative refusals
+    ///
+    /// Two requests are refused although each resource may have a satisfied lock. In the first,
+    /// only several satisfied locks together cover the other lock. In the second, a `deep` target
+    /// has another principal's depth-infinity lock and the request's own depth-0 lock on the same
+    /// collection or member, which happens to have no members. A lock does not say whether there
+    /// are any.
     #[must_use]
     pub fn blocking_lock<N: PartialEq>(
         &self,

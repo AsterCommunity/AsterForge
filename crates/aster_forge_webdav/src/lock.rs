@@ -354,7 +354,9 @@ pub fn lock_discovery_element(locks: &[DavLock], prefix: &str) -> DavXmlElement 
     dav_lock_discovery_element(&locks)
 }
 
-/// Builds a 423 response identifying the lock whose token must be submitted.
+/// Builds a 423 response identifying the lock whose token must be submitted to change a resource.
+///
+/// A refused LOCK gets [`lock_acquire_conflict_response`] instead.
 ///
 /// # Errors
 ///
@@ -364,6 +366,30 @@ pub fn lock_conflict_response(prefix: &str, path: &DavPath) -> Result<DavRespons
         StatusCode::LOCKED,
         &DavErrorCondition::LockTokenSubmitted {
             href: href_for_dav_path(prefix, path),
+        },
+    )
+}
+
+/// Builds the 423 response for a LOCK request that conflicts with the lock rooted at `lock_root`.
+///
+/// RFC 4918 §7.4: a depth-infinity LOCK on a collection with a conflicting lock on a member "MUST
+/// fail with a 423 (Locked) status code, and the response SHOULD contain the 'no-conflicting-lock'
+/// precondition". §9.10.3 asks for a Multi-Status when a lock cannot be granted to all resources.
+/// §7.4 is the specific rule for a conflicting lock, and the condition names the same resource, so
+/// 423 is the answer here. Members that cannot be locked for another reason, such as missing
+/// permission, remain a case for §9.10.3.
+///
+/// # Errors
+///
+/// Returns [`DavXmlError`] when the response cannot be encoded.
+pub fn lock_acquire_conflict_response(
+    prefix: &str,
+    lock_root: &DavPath,
+) -> Result<DavResponse, DavXmlError> {
+    lock_condition_response(
+        StatusCode::LOCKED,
+        &DavErrorCondition::NoConflictingLock {
+            href: href_for_dav_path(prefix, lock_root),
         },
     )
 }

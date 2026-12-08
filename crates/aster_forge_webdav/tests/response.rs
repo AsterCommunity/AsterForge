@@ -189,6 +189,10 @@ impl DavMetaData for &MultipartRepresentation {
         None
     }
 
+    fn content_type(&self) -> Option<&str> {
+        Some("text/plain")
+    }
+
     fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
         Ok(representation_time())
     }
@@ -254,6 +258,7 @@ impl DavRepresentation for &MultipartRepresentation {
 /// Metadata of a representation whose bytes no test opens.
 struct Metadata<'a> {
     length: u64,
+    content_type: &'a str,
     etag: Option<&'a str>,
     modified: SystemTime,
 }
@@ -273,6 +278,10 @@ impl DavMetaData for Metadata<'_> {
 
     fn etag(&self) -> Option<String> {
         self.etag.map(str::to_owned)
+    }
+
+    fn content_type(&self) -> Option<&str> {
+        Some(self.content_type)
     }
 
     fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
@@ -314,10 +323,11 @@ fn plan_download_response(
 ) -> Result<Planned, DavDownloadPlanError> {
     let representation = Metadata {
         length,
+        content_type,
         etag,
         modified,
     };
-    aster_forge_webdav::plan_download_response(headers, head_only, representation, content_type)
+    aster_forge_webdav::plan_download_response(headers, head_only, representation)
         .map(Planned::from)
 }
 
@@ -332,6 +342,7 @@ fn plan_download_response_with_multi_range(
 ) -> Result<Planned, DavDownloadPlanError> {
     let representation = Metadata {
         length,
+        content_type,
         etag,
         modified,
     };
@@ -339,7 +350,6 @@ fn plan_download_response_with_multi_range(
         headers,
         head_only,
         representation,
-        content_type,
         policy,
     )
     .map(Planned::from)
@@ -349,7 +359,6 @@ fn plan_download_response_with_multi_range(
 fn plan_open<R: DavRepresentation>(
     representation: R,
     range: Option<&'static str>,
-    content_type: &str,
 ) -> aster_forge_webdav::DavDownloadPlan<R> {
     let mut headers = HeaderMap::new();
     if let Some(range) = range {
@@ -359,7 +368,6 @@ fn plan_open<R: DavRepresentation>(
         &headers,
         false,
         representation,
-        content_type,
         generous_multi_range_policy(),
     )
     .expect("download plan")

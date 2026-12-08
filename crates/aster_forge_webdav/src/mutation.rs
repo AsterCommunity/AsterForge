@@ -29,6 +29,17 @@ pub enum DavMutationOperation {
 }
 
 /// Product mutation performed by one authoritative commit.
+///
+/// Each step checks the locks of its own targets in its transaction, with one
+/// [`blocking_lock`](crate::DavMutationCredentials::blocking_lock) call for each. None is `deep`,
+/// because members have their own steps:
+///
+/// | Step | Targets |
+/// |---|---|
+/// | `CopyFile` | an existing destination; the destination's parent |
+/// | `MoveFile` | the source; its parent; destination as for `CopyFile` |
+/// | `PrepareCollection` | destination as for `CopyFile`; for a MOVE also the source |
+/// | `DeleteFile`, `DeleteCollection` | the resource; its parent |
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DavMutationStepKind {
     /// Create or overwrite the destination file from the source file.
@@ -40,6 +51,9 @@ pub enum DavMutationStepKind {
     /// Remove one file resource.
     DeleteFile,
     /// Remove the collection itself after its children are gone.
+    ///
+    /// A member that another request added meanwhile had no step of its own, so nobody checked its
+    /// locks. The step then fails with 409 and removes nothing.
     DeleteCollection,
 }
 
@@ -88,8 +102,12 @@ pub enum DavMutationStepError {
     Locked {
         /// Path the failure status is reported against.
         affected_path: DavPath,
-        /// Lock root that must appear in the submitted-token error condition.
+        /// Root of that lock.
         lock_root: DavPath,
+        /// Whether the request submitted the lock's token, as in
+        /// [`DavBlockingLock::token_submitted`](crate::DavBlockingLock::token_submitted). The
+        /// response then does not ask for it again.
+        token_submitted: bool,
     },
     /// The commit failed with a concrete resource status.
     Status {
@@ -103,10 +121,11 @@ pub enum DavMutationStepError {
 impl DavMutationStepError {
     /// Creates a lock failure referencing the blocking lock root.
     #[must_use]
-    pub fn locked(affected_path: DavPath, lock_root: DavPath) -> Self {
+    pub fn locked(affected_path: DavPath, lock_root: DavPath, token_submitted: bool) -> Self {
         Self::Locked {
             affected_path,
             lock_root,
+            token_submitted,
         }
     }
 
@@ -149,7 +168,11 @@ impl DavMutationStepError {
             Self::Locked {
                 affected_path,
                 lock_root,
+                token_submitted: false,
             } => DavMutationFailure::locked(affected_path, lock_root),
+            Self::Locked { affected_path, .. } => {
+                DavMutationFailure::status(affected_path, StatusCode::LOCKED.as_u16())
+            }
             Self::Status {
                 affected_path,
                 status,
@@ -172,8 +195,14 @@ pub trait DavMutationPort: Send + Sync {
     /// everything the transfer needs, then either declines, rolling back, or performs the
     /// transfer.
     ///
-    /// First it checks `overwrite`: if that is unset and the destination exists, the result is a
-    /// 412 error, also when the transfer would be declined otherwise. Then it declines when:
+    /// The order matters. After its authorization checks (RFC 4918 §10.6), and before any reason to
+    /// decline, the implementation returns an error:
+    ///
+    /// - 403 if the destination contains the source or is the same resource, by the identities it
+    ///   resolved in the transaction. Replacing it would delete the source;
+    /// - 412 if `overwrite` is unset and the destination exists.
+    ///
+    /// Then it declines when:
     ///
     /// - the request does not satisfy a lock, or a member cannot be transferred for another reason. RFC 4918
     ///   §9.8.3 and §9.9.2 then require a 207 that names the member, and recommend finishing the

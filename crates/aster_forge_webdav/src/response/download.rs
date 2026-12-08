@@ -28,8 +28,8 @@ use super::{
 
 /// Plans the GET/HEAD response for `representation`, with at most one range.
 ///
-/// The plan keeps the representation, so the bytes it opens are those its headers describe.
-/// `content_type` is the type to send, which a product may derive from more than the metadata.
+/// The plan keeps the representation, so the bytes it opens are those its headers describe. The
+/// content type is the representation's too, or `application/octet-stream` if it has none.
 ///
 /// # Errors
 ///
@@ -38,13 +38,11 @@ pub fn plan_download_response<R: DavRepresentation>(
     headers: &HeaderMap,
     head_only: bool,
     representation: R,
-    content_type: &str,
 ) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
     plan_representation(
         headers,
         head_only,
         representation,
-        content_type,
         DavRangePlanningMode::SingleOnly,
     )
 }
@@ -61,14 +59,12 @@ pub fn plan_download_response_with_multi_range<R: DavRepresentation>(
     headers: &HeaderMap,
     head_only: bool,
     representation: R,
-    content_type: &str,
     policy: DavMultiRangePolicy,
 ) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
     plan_representation(
         headers,
         head_only,
         representation,
-        content_type,
         DavRangePlanningMode::Multi(policy),
     )
 }
@@ -77,7 +73,6 @@ fn plan_representation<R: DavRepresentation>(
     headers: &HeaderMap,
     head_only: bool,
     representation: R,
-    content_type: &str,
     range_mode: DavRangePlanningMode,
 ) -> Result<DavDownloadPlan<R>, DavDownloadPlanError> {
     let last_modified = representation
@@ -87,7 +82,10 @@ fn plan_representation<R: DavRepresentation>(
         headers,
         head_only,
         representation.len(),
-        content_type,
+        representation
+            .content_type()
+            .filter(|content_type| !content_type.is_empty())
+            .unwrap_or("application/octet-stream"),
         representation.etag().as_deref(),
         last_modified,
         range_mode,

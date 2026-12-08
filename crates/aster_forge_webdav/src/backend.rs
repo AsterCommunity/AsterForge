@@ -506,9 +506,51 @@ pub struct DavLockAcquireRequest<'a> {
     pub shared: bool,
     /// Whether the lock covers the subtree below `path`.
     pub deep: bool,
-    /// Credentials of the request. [`DavMutationCredentials::principal_id`] is the creator to store
-    /// with the lock (RFC 4918 §6.4).
-    pub credentials: DavMutationCredentials,
+    creator: DavPrincipalId,
+    credentials: DavMutationCredentials,
+}
+
+impl<'a> DavLockAcquireRequest<'a> {
+    /// Asks for a lock on `path` in the name of the principal in `credentials`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DavLockError::Forbidden`] for an anonymous principal, so that no lock is stored
+    /// without a creator (RFC 4918 §6.4).
+    pub fn new(
+        path: &'a DavPath,
+        owner: Option<&'a DavXmlElement>,
+        timeout: Option<Duration>,
+        shared: bool,
+        deep: bool,
+        credentials: DavMutationCredentials,
+    ) -> Result<Self, DavLockError> {
+        let creator = credentials
+            .principal_id()
+            .cloned()
+            .ok_or(DavLockError::Forbidden)?;
+        Ok(Self {
+            path,
+            owner,
+            timeout,
+            shared,
+            deep,
+            creator,
+            credentials,
+        })
+    }
+
+    /// Returns the creator to store with the lock.
+    #[must_use]
+    pub const fn creator(&self) -> &DavPrincipalId {
+        &self.creator
+    }
+
+    /// Returns the request's credentials, for the parent's locks when the lock creates a resource.
+    #[must_use]
+    pub const fn credentials(&self) -> &DavMutationCredentials {
+        &self.credentials
+    }
 }
 
 /// Permission to remove one lock, issued by [`crate::unlock`].
@@ -555,7 +597,8 @@ impl<'a> DavLockRenewal<'a> {
 
 /// Canonical lock persistence and conflict backend port.
 ///
-/// The methods that list locks may include expired ones. Forge drops them, by [`Self::now`].
+/// The methods that list locks may include expired ones, which Forge drops by [`Self::now`]. In
+/// their own transactions, `lock` and `refresh` check expiry themselves.
 pub trait DavLockSystem: Send + Sync {
     /// Reads the clock that lock timeouts are measured with.
     ///
@@ -575,6 +618,9 @@ pub trait DavLockSystem: Send + Sync {
 
     /// Acquires a new lock atomically after preflight succeeded.
     ///
+    /// In its transaction the backend ignores expired locks, whose time it compares after the row
+    /// locks (RFC 4918 §6.6).
+    ///
     /// The lock compatibility of RFC 4918 §9.10.5 applies to locks with a creator. A lock without
     /// one is somebody else's whatever its scope, so it conflicts with every new lock, shared or
     /// exclusive, that would protect a resource it protects.
@@ -591,6 +637,11 @@ pub trait DavLockSystem: Send + Sync {
     fn unlock<'a>(&'a self, removal: DavLockRemoval<'a>) -> LsFuture<'a, Result<(), DavLockError>>;
     /// Refreshes one lock, optionally negotiating a new timeout. Called through
     /// [`crate::refresh_lock`], which decides whether the request may refresh it.
+    ///
+    /// The lock can expire between that decision and the transaction, and another principal may
+    /// have changed the resource since. In its transaction, after the row locks, the backend
+    /// therefore checks again that the lock has not expired and covers the path, and returns
+    /// [`DavLockError::TokenMismatch`] if not. An expired lock never comes back.
     fn refresh<'a>(
         &'a self,
         renewal: DavLockRenewal<'a>,

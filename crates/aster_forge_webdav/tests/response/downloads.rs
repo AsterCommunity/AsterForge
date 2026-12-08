@@ -23,14 +23,11 @@ fn multipart_stream_yields_on_empty_chunks_instead_of_spinning() {
         Ok(MultipartStreamSpec::bytes(3, &first)),
         Ok(MultipartStreamSpec::bytes(2, &[b"", b"de"])),
     ]);
-    let mut stream = futures::executor::block_on(
-        plan_open(&source, Some("bytes=0-2,10-11"), "text/plain")
-            .download
-            .open(),
-    )
-    .expect("backend opens")
-    .expect("stream body")
-    .stream;
+    let mut stream =
+        futures::executor::block_on(plan_open(&source, Some("bytes=0-2,10-11")).download.open())
+            .expect("backend opens")
+            .expect("stream body")
+            .stream;
 
     let wake_count = Arc::new(CountingWaker(AtomicUsize::new(0)));
     let waker = futures::task::waker(Arc::clone(&wake_count));
@@ -64,7 +61,7 @@ fn planned_download_opens_full_and_range_sources_with_exact_lengths() {
             range: Ok(15),
             calls: AtomicUsize::new(0),
         };
-        let full = plan_open(&source, None, "video/mp4")
+        let full = plan_open(&source, None)
             .download
             .open()
             .await
@@ -72,7 +69,7 @@ fn planned_download_opens_full_and_range_sources_with_exact_lengths() {
             .expect("full response has a body");
         assert_eq!(full.expected_length, 20);
 
-        let ranged = plan_open(&source, Some("bytes=5-19"), "video/mp4")
+        let ranged = plan_open(&source, Some("bytes=5-19"))
             .download
             .open()
             .await
@@ -92,7 +89,7 @@ fn planned_download_rejects_backend_failures_and_length_drift_without_opening_em
             calls: AtomicUsize::new(0),
         };
         assert!(matches!(
-            plan_open(&backend, None, "video/mp4").download.open().await,
+            plan_open(&backend, None).download.open().await,
             Err(DavDownloadOpenError::Backend(DavBackendError {
                 kind: DavBackendErrorKind::Forbidden,
             }))
@@ -104,17 +101,14 @@ fn planned_download_rejects_backend_failures_and_length_drift_without_opening_em
             calls: AtomicUsize::new(0),
         };
         assert!(matches!(
-            plan_open(&mismatch, None, "video/mp4")
-                .download
-                .open()
-                .await,
+            plan_open(&mismatch, None).download.open().await,
             Err(DavDownloadOpenError::LengthMismatch {
                 planned: 20,
                 opened: 19,
             })
         ));
         assert!(matches!(
-            plan_open(&mismatch, Some("bytes=5-19"), "video/mp4")
+            plan_open(&mismatch, Some("bytes=5-19"))
                 .download
                 .open()
                 .await,
@@ -129,13 +123,8 @@ fn planned_download_rejects_backend_failures_and_length_drift_without_opening_em
             range: Err(DavBackendErrorKind::Internal),
             calls: AtomicUsize::new(0),
         };
-        let head = aster_forge_webdav::plan_download_response(
-            &HeaderMap::new(),
-            true,
-            &empty,
-            "video/mp4",
-        )
-        .expect("HEAD plan");
+        let head = aster_forge_webdav::plan_download_response(&HeaderMap::new(), true, &empty)
+            .expect("HEAD plan");
         assert_eq!(head.download.body(), &DavDownloadBody::Empty);
         assert!(
             head.download
@@ -158,7 +147,7 @@ fn multipart_download_opens_each_final_segment_once_and_streams_only_framing_and
             )),
             Ok(MultipartStreamSpec::bytes(2, &[b"de"])),
         ]);
-        let plan = plan_open(&source, Some("bytes=0-2,10-11"), "text/plain");
+        let plan = plan_open(&source, Some("bytes=0-2,10-11"));
         let content_type = plan
             .response
             .headers
@@ -232,7 +221,7 @@ fn multipart_backend_open_failures_happen_before_a_response_stream_is_returned()
             Err(DavBackendErrorKind::Forbidden),
         ]);
         assert!(matches!(
-            plan_open(&source, Some("bytes=0-1,10-11"), "application/octet-stream")
+            plan_open(&source, Some("bytes=0-1,10-11"))
                 .download
                 .open()
                 .await,
@@ -253,7 +242,7 @@ fn multipart_length_drift_and_stream_failures_never_pad_or_emit_a_closing_bounda
             Ok(MultipartStreamSpec::bytes(1, &[b"d"])),
         ]);
         assert!(matches!(
-            plan_open(&mismatch_source, Some("bytes=0-2,10-11"), "text/plain")
+            plan_open(&mismatch_source, Some("bytes=0-2,10-11"))
                 .download
                 .open()
                 .await,
@@ -279,7 +268,7 @@ fn multipart_length_drift_and_stream_failures_never_pad_or_emit_a_closing_bounda
                 Ok(spec),
                 Ok(MultipartStreamSpec::bytes(2, &[b"de"])),
             ]);
-            let opened = plan_open(&source, Some("bytes=0-2,10-11"), "text/plain")
+            let opened = plan_open(&source, Some("bytes=0-2,10-11"))
                 .download
                 .open()
                 .await
@@ -304,7 +293,7 @@ fn multipart_stream_drop_cancels_remaining_backend_streams_without_more_reads() 
             Ok(MultipartStreamSpec::bytes(3, &[b"abc"])),
             Ok(MultipartStreamSpec::bytes(2, &[b"de"])),
         ]);
-        let opened = plan_open(&source, Some("bytes=0-2,10-11"), "text/plain")
+        let opened = plan_open(&source, Some("bytes=0-2,10-11"))
             .download
             .open()
             .await

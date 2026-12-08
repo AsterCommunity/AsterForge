@@ -68,6 +68,11 @@ impl DavMetaData for Version<'_> {
         Some(self.etag.to_owned())
     }
 
+    /// Every version has its own type, so a response shows which version it describes.
+    fn content_type(&self) -> Option<&str> {
+        (self.etag == "v2").then_some("image/png")
+    }
+
     fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
         Ok(representation_time())
     }
@@ -108,7 +113,6 @@ fn plan<'a>(
         headers,
         false,
         version,
-        "text/plain",
         generous_multi_range_policy(),
     )
     .expect("download plan")
@@ -152,6 +156,10 @@ fn rfc9110_8_8_1_a_write_between_resolve_and_open_never_mixes_versions() {
 
             assert_eq!(plan.response.status, status);
             assert_eq!(plan.response.headers[ETAG], "\"v1\"");
+            assert_eq!(
+                plan.response.headers[CONTENT_TYPE],
+                "application/octet-stream"
+            );
             assert_eq!(plan.download.representation().etag, "v1");
             assert_eq!(text(open(plan.download)), expected);
         }
@@ -209,6 +217,10 @@ fn rfc4918_12_1_a_vanished_version_is_planned_again_from_the_current_one() {
         let second = plan(store.resolve(), &request);
         assert_eq!(second.response.status, status);
         assert_eq!(second.response.headers[ETAG], "\"v2\"");
+        if body.is_some() {
+            // RFC 9110 §8.3: the type describes the version that is sent.
+            assert_eq!(second.response.headers[CONTENT_TYPE], "image/png");
+        }
         match body {
             Some(body) => assert_eq!(text(open(second.download)), body),
             None => assert!(open(second.download).expect("no open").is_none()),
