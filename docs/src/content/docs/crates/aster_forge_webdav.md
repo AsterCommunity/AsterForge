@@ -582,7 +582,7 @@ queued work、failure、depth 和 completed mutation 计数。取消只在仍有
 
 backend 必须在第一次写入这棵树之前决定是否 `Declined`。缺少 lock token、destination 之下存在锁根（RFC 4918
 §7.6）、COPY 会覆盖已有 collection（RFC 3253 §1.7）、树对单个事务过大，或者 backend 不支持整树操作时，都应
-返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误，这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source，或者 COPY 的 destination 就是 source 时，同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。destination 在 source 之内，也就是它的父集合是 source 或 source 的后代时，也先返回 403：MOVE 会形成脱离根的环，COPY 会不断复制自己的结果（§9.8.3）。planner 只按文本比较路径，所以 backend 要在事务内按解析出的资源判断：不区分大小写或做 Unicode 归一化时，`/A/` 和 `/a/` 可能是同一个集合。判断所依据的祖先关系要锁住到 commit，否则两个并发的 MOVE 也能形成环。总是返回 `Declined` 的 backend 也必须做这些检查。
+返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误（destination 就是 source 自己的 MOVE 除外，见下文的原地改名），这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source，或者 COPY 的 destination 就是 source 时，同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。destination 在 source 之内，也就是它的父集合是 source 或 source 的后代时，也先返回 403：MOVE 会形成脱离根的环，COPY 会不断复制自己的结果（§9.8.3）。planner 只按文本比较路径，所以 backend 要在事务内按解析出的资源判断：不区分大小写或做 Unicode 归一化时，`/A/` 和 `/a/` 可能是同一个集合。判断所依据的祖先关系要锁住到 commit，否则两个并发的 MOVE 也能形成环。总是返回 `Declined` 的 backend 也必须做这些检查。
 
 逐节点执行时，MOVE 的 `PrepareCollection` 同样拒绝位于 source 之内的 destination。COPY 的不能拒绝：`Depth: 0` COPY 把 `/a/` 复制到 `/a/x/` 是合法的，而这个步骤不知道 depth。
 
