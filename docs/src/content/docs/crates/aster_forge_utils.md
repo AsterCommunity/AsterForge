@@ -293,7 +293,7 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 // 启动时建一次：测试换成 Arc::new(manual.clone())。
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
-let ready = run_product_migrations::<Migrator>(&db, forge, &lock).await?.with_clock(clock.clone());
+let ready = run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
 let backoff = LoginBackoff::new(cache.clone(), "auth:login-failure", policy, time_source.clone());
 let limiter = GcraLimiter::new(cache, cfg.rate_limit.redis_eviction, time_source.clone()).await?;
 let signer = JwtSigner::new(key.clone(), jwt_policy.clone(), time_source.clone(), Arc::new(RandomIdSource));

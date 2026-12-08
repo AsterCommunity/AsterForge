@@ -131,14 +131,14 @@ fn columns(backend: DatabaseBackend) -> Vec<AddedColumn> {
 2. Forge 先于产品运行，所以产品 migration 可以依赖 Forge 表已经存在，但只能通过 Forge 的 facade（store）和导入 helper（`legacy::LegacyImport`）使用它们：不建指向它们的外键、不对它们做 DDL、不直接写入。
 3. 产品保留原有的锁 namespace（以及 PostgreSQL advisory key）。它是部署契约，换成 `run_product_migrations` 时原样传入 `MigrationLockOptions`。
 4. 扩展过的领域一旦运行就保持扩展。去掉后历史里会出现本次构建不认识的条目，启动时按“unknown”拒绝。
-5. 产品的升级测试（迁移到某个数据迁移之前，写入旧形状的行，再跑完剩下的迁移并断言结果）用 `test_support::run_product_migrations_until::<Migrator>(&db, forge, &options, ProductMigrationStop::Before(name) | Through(name))`（feature `test-support`，只在 `[dev-dependencies]` 里开，它会启用 `aster_forge_db/test-support`，release profile 构建会被拒绝）。它就是 `run_product_migrations` 本身，不是第二条路径：同一个锁、Forge 条目先全部运行、锁内的历史校验和之后的 schema 校验，只是产品 migrator 停在指定 migration 之前（`Before`）或之后（`Through`）。按名字而不是按步数停，后来插入的 migration 不会悄悄改变测试的位置。名字不存在时在访问数据库之前返回 `MigrateUntilError::UnknownProductMigration`；这个 migration 已经运行过时返回 `AlreadyApplied`（Forge 条目已运行，产品 migration 一个都没运行）。之后用 `run_product_migrations` 跑完剩下的。没有回滚 API：产品自己 `down` 的测试不经过它。
+5. 产品的升级测试（迁移到某个数据迁移之前，写入旧形状的行，再跑完剩下的迁移并断言结果）用 `test_support::run_product_migrations_until::<Migrator>(&db, forge, &options, ProductMigrationStop::Before(name) | Through(name), clock)`（feature `test-support`，只在 `[dev-dependencies]` 里开，它会启用 `aster_forge_db/test-support`，release profile 构建会被拒绝）。它就是 `run_product_migrations` 本身，不是第二条路径：同一个锁、Forge 条目先全部运行、锁内的历史校验和之后的 schema 校验，只是产品 migrator 停在指定 migration 之前（`Before`）或之后（`Through`）。按名字而不是按步数停，后来插入的 migration 不会悄悄改变测试的位置。名字不存在时在访问数据库之前返回 `MigrateUntilError::UnknownProductMigration`；这个 migration 已经运行过时返回 `AlreadyApplied`（Forge 条目已运行，产品 migration 一个都没运行）。之后用 `run_product_migrations` 跑完剩下的。没有回滚 API：产品自己 `down` 的测试不经过它。
 
 ```rust
 use aster_forge_db_migration::test_support::{ProductMigrationStop, run_product_migrations_until};
 
 run_product_migrations_until::<Migrator>(&db, forge(), &lock(), ProductMigrationStop::Before(
     "m20261208_000001_import_forge_system_config",
-))
+), clock.clone())
 .await?;
 // 写入旧形状的行
 run_product_migrations::<Migrator>(&db, forge(), &lock(), clock.clone()).await?;

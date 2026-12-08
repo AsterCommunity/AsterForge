@@ -127,6 +127,7 @@ let ready = run_product_migrations::<Migrator>(
     &db,
     ForgeMigrations::new().extend(aster_forge_runtime::migrations()),
     &options,
+    clock.clone(),
 )
 .await?;
 let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;

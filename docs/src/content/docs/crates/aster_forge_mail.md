@@ -183,6 +183,7 @@ let ready = run_product_migrations::<Migrator>(
     &db,
     ForgeMigrations::new().extend(aster_forge_mail::migrations()),
     &options,
+    clock.clone(),
 )
 .await?;
 let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;

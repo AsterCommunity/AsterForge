@@ -1467,6 +1467,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `Clock::new(Arc::new(SystemClock))`, `src/db/forge_stores.rs:46`) takes the clock from its
     caller instead, so its tests can pass a `ManualClock`. Test helpers that set a clock with
     `with_clock` after migrating pass it to the migration instead.
+  - The Actix service template's `{crate}_migration::run(db, clock)` and `prepare_state(config,
+    clock)` take the clock; its entrypoint builds the one `Clock`.
 - **One way to validate a configuration: `ValidateConfig` derives `validate()` (breaking,
   #102)** — `#[derive(aster_forge_config::ValidateConfig)]` now implements
   `ValidatableConfig::validate` itself: every field's `validate()` in declaration order, then
