@@ -73,9 +73,15 @@ Gravatar 的全部 helper 都在这个模块；配置 key 由产品注册，产�
 
 产品侧仍然负责配置 key、用户头像来源策略、上传头像路由、缓存头、可用尺寸，以及是否启用 Gravatar。
 
-### bool_like
+### setting
 
-`parse_bool_like(value)` 支持常见布尔字符串。适合环境变量和兼容配置读取。
+规则写在类型里的设置（#475、#478）。配置值在加载或保存时解析成这个类型，不合规时返回 `SettingError`：`Display` 写明设置名和规则，从不包含被拒的文本；`is_for::<B>()` 按类型判断是哪个设置。
+
+- `Bounded<B: Bounds>`：范围内的整数。范围和名字由一个标记类型给出（`impl Bounds { MIN, MAX, NAME }`，再选 `DurationBounds` 或 `CountBounds`）。常量用 `secs::<N>()`（时长）或 `new::<N>()`（数量）构造，越界编译不过；配置值用 `FromStr`（十进制，忽略首尾空白）、`TryFrom<u64>` 或 serde（feature `serde`）。`as_secs()` 是 u64 秒数；`get::<T>()` 按任意装得下整个范围的整数类型读取，装不下的编译不过（compile_fail doctest）。Forge 自带 `Positive`（1 起）和 `NonNegative`（0 起）两个范围；auth 的 `TokenLifetime` 等是同一个类型加 auth 的标记。
+- `FiniteF32`：有限的 `f32`，拒绝无穷大和 NaN。
+- `Switch`：开关，接受 `true`/`1`/`yes`/`on` 和 `false`/`0`/`no`/`off`（不分大小写，忽略首尾空白），写回 `true` 或 `false`。只接受 `true`/`false` 的设置直接用 `bool`。原来的 `bool_like::parse_bool_like` 已删除，用 `Switch`。
+
+运行时配置用 `aster_forge_config::read_parsed` 读这些类型，`normalize_parsed` 在保存时检查并规范化。
 
 ### csv
 

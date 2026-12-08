@@ -105,7 +105,7 @@ impl PasswordHashRuntime {
         Self {
             policy,
             // At most 64: far below Tokio's semaphore capacity.
-            semaphore: Arc::new(Semaphore::new(max_concurrency.get() as usize)),
+            semaphore: Arc::new(Semaphore::new(max_concurrency.get::<usize>())),
             #[cfg(test)]
             permits_taken: Arc::default(),
         }

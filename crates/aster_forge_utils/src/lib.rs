@@ -1,7 +1,7 @@
 //! Shared low-level utility helpers for Aster services.
 //!
 //! This crate holds small, dependency-light helpers that do not belong to a single domain module:
-//! boolean-like string parsing, formula-safe CSV records, HTTP range/validator handling, checked
+//! settings whose rules are in their types (bounded numbers, on/off switches), formula-safe CSV records, HTTP range/validator handling, checked
 //! numeric conversions, path rendering helpers, loopback host detection, UUID/token helpers, RAII
 //! cleanup guards, and the one wall-clock source ([`time::TimeSource`]). The shared error type is intentionally simple so callers can map
 //! it into richer product errors.
@@ -19,7 +19,6 @@
 
 pub mod avatar;
 pub mod backoff;
-pub mod bool_like;
 pub mod csv;
 pub mod error;
 pub mod fs;
@@ -34,6 +33,7 @@ pub mod numbers;
 pub mod paths;
 pub mod raii;
 pub mod reverse_dns;
+pub mod setting;
 #[cfg(unix)]
 pub mod state_directory;
 pub mod text;

@@ -445,7 +445,7 @@ fn long_claims() -> Value {
 }
 
 fn verifier_with_budget(bytes: usize) -> JwtVerifier {
-    let budget = TokenBytes::try_from(u32::try_from(bytes).unwrap()).unwrap();
+    let budget = TokenBytes::try_from(u64::try_from(bytes).unwrap()).unwrap();
     JwtVerifier::new(
         JwtKey::hmac(KEY).unwrap(),
         domain().with_max_token_bytes(budget),
@@ -478,7 +478,7 @@ fn a_pair_over_the_size_budget_is_not_issued() {
     let pair = issue(long.clone()).unwrap();
     // The refresh token is the longer one: it carries the refresh identity.
     assert!(pair.refresh_token.len() > pair.access_token.len());
-    let budget = |bytes: usize| TokenBytes::try_from(u32::try_from(bytes).unwrap()).unwrap();
+    let budget = |bytes: usize| TokenBytes::try_from(u64::try_from(bytes).unwrap()).unwrap();
     let exact = budget(pair.refresh_token.len());
     assert_eq!(
         issue(long.clone().with_max_token_bytes(exact)),
@@ -496,7 +496,7 @@ fn a_pair_over_the_size_budget_is_not_issued() {
 fn lifetimes_are_chosen_per_issuance() {
     let signer = signer(NOW);
     for (access, refresh) in [(1, 31_536_000), (900, 604_800), (31_536_000, 1)] {
-        let lifetime = |secs: u32| TokenLifetime::try_from(secs).unwrap();
+        let lifetime = |secs: u64| TokenLifetime::try_from(secs).unwrap();
         let pair = signer
             .issue(
                 "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"

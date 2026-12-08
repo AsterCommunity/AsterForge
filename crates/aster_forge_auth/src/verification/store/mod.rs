@@ -833,19 +833,15 @@ struct Issue<'a> {
 }
 
 /// The attempts column of `policy`'s code.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "CodeAttempts is at most 20: it fits i16"
-)]
-const fn attempts(policy: CodePolicy) -> i16 {
-    policy.max_attempts().get() as i16
+fn attempts(policy: CodePolicy) -> i16 {
+    policy.max_attempts().get::<i16>()
 }
 
 /// `min(now + ttl, not_after)` as stored: the shared [`storable`] check truncates to
 /// microseconds. `now` is a stored reading, so `now + ttl` (at most 30 days later) never
 /// overflows chrono.
 pub(super) fn expiry(now: DateTime<Utc>, lifetime: Lifetime) -> Result<DateTime<Utc>> {
-    let by_ttl = now + TimeDelta::seconds(i64::from(lifetime.ttl().as_secs()));
+    let by_ttl = now + TimeDelta::seconds(lifetime.ttl().get::<i64>());
     let expires_at = lifetime.cap().map_or(by_ttl, |cap| by_ttl.min(cap));
     // A cap inside a leap second is the caller's time, which the store cannot place: refused
     // like any unstorable time it is handed. A cap before the year 1000 is in the past.

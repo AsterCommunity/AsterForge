@@ -249,7 +249,9 @@ aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
 # Every capability logs its decisions at DEBUG (#294).
 aster_forge_logging.workspace = true
-aster_forge_utils.workspace = true
+# Bounded settings are `aster_forge_utils::setting::Bounded` values, deserialized from product
+# configuration.
+aster_forge_utils = { workspace = true, features = ["serde"] }
 aster_forge_validation = { workspace = true, optional = true }
 async-trait = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
