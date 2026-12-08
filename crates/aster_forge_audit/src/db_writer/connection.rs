@@ -66,7 +66,9 @@ struct Attempt {
 
 impl Attempt {
     /// Closes the connection, whatever the server does. The pool is closed first: it then closes
-    /// the aborted attempt's connection instead of waiting for its answer.
+    /// the aborted attempt's connection instead of waiting for its answer. Only a `BEGIN` on
+    /// `MySQL`, a task of its own, keeps its socket until an answer or TCP ends it; it holds no
+    /// rows and writes none.
     async fn close(&self) {
         let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.database.close_by_ref()).await;
         self.task.abort();

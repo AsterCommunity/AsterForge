@@ -5,6 +5,7 @@
 use super::*;
 use aster_forge_db::statement_log::{LoggedStatement, StatementLog};
 use aster_forge_db::{Database, DatabaseConfig, DbQueryKind};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -15,15 +16,23 @@ use tokio::sync::Notify;
 struct Rules {
     /// Close new connections at once, as a server without a free one does.
     refusing: AtomicBool,
-    /// Hold the next `COMMIT` back until `release`.
-    stall_commit: AtomicBool,
+    /// Hold the next message with this statement back until `release`.
+    stall: Mutex<Option<&'static str>>,
     stalled: Notify,
     release: Notify,
     accepted: AtomicUsize,
-    /// Connections their client closed while their `COMMIT` was held back.
+    /// Connections their client closed while a statement was held back.
     closed: AtomicUsize,
+    /// Accepted connections that are gone.
+    ended: AtomicUsize,
     /// Inserts sent for execution, after the answer to their preparation.
     inserts: AtomicUsize,
+}
+
+impl Rules {
+    fn stall(&self, statement: &'static str) {
+        *self.stall.lock().unwrap() = Some(statement);
+    }
 }
 
 fn contains(message: &[u8], text: &str) -> bool {
@@ -58,29 +67,36 @@ async fn proxy(server: String, rules: Arc<Rules>) -> std::net::SocketAddr {
                     if std::mem::take(&mut prepared) {
                         rules.inserts.fetch_add(1, Ordering::SeqCst);
                     }
+                    let stalled = rules
+                        .stall
+                        .lock()
+                        .unwrap()
+                        .take_if(|statement| contains(&seen, statement))
+                        .is_some();
                     if contains(&seen, "INSERT INTO") {
                         prepared = true;
                         seen.clear();
-                    } else if contains(&seen, "COMMIT") {
+                    } else if stalled || contains(&seen, "COMMIT") {
                         seen.clear();
-                        if rules.stall_commit.swap(false, Ordering::SeqCst) {
-                            rules.stalled.notify_one();
-                            let mut rest = Vec::new();
-                            tokio::select! {
-                                () = rules.release.notified() => {}
-                                _ = client_read.read_to_end(&mut rest) => {
-                                    rules.closed.fetch_add(1, Ordering::SeqCst);
-                                    rules.release.notified().await;
-                                }
-                            }
-                        }
                     } else {
                         seen.drain(..seen.len().saturating_sub("INSERT INTO".len()));
                     }
+                    if stalled {
+                        rules.stalled.notify_one();
+                        let mut rest = Vec::new();
+                        tokio::select! {
+                            () = rules.release.notified() => {}
+                            _ = client_read.read_to_end(&mut rest) => {
+                                rules.closed.fetch_add(1, Ordering::SeqCst);
+                                rules.release.notified().await;
+                            }
+                        }
+                    }
                     if server_write.write_all(message).await.is_err() {
-                        return;
+                        break;
                     }
                 }
+                rules.ended.fetch_add(1, Ordering::SeqCst);
             });
         }
     });
@@ -109,6 +125,7 @@ async fn contract(db: &DatabaseConnection, url: &str) {
     waits_for_a_connection(&handles, &rules, &log).await;
     waits_for_an_unanswered_attempt(db, &handles, &rules).await;
     closes_a_connection_without_an_answer(db, &handles, &rules).await;
+    closes_a_connection_stuck_in_begin(db, &handles, &rules).await;
     assert_eq!(
         store(handles.writer())
             .await
@@ -186,7 +203,7 @@ async fn waits_for_an_unanswered_attempt(
         .await
         .unwrap();
     assert_eq!(rules.accepted.load(Ordering::SeqCst), 3);
-    rules.stall_commit.store(true, Ordering::SeqCst);
+    rules.stall("COMMIT");
     for id in 3..=6 {
         writer.record(request(id)).await.unwrap();
     }
@@ -225,7 +242,7 @@ async fn closes_a_connection_without_an_answer(
 ) {
     let writer = new_writer(handles).await;
     writer.start().await.unwrap();
-    rules.stall_commit.store(true, Ordering::SeqCst);
+    rules.stall("COMMIT");
     for id in 7..=10 {
         writer.record(request(id)).await.unwrap();
     }
@@ -251,6 +268,48 @@ async fn closes_a_connection_without_an_answer(
     assert_eq!(rules.accepted.load(Ordering::SeqCst), 6);
     assert_eq!(count(db).await, 10);
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 4);
+}
+
+/// The same for a `BEGIN`, which `MySQL` runs in a task of its own that outlives the attempt: the
+/// retry stores the records meanwhile, and the old connection is closed once its answer comes.
+async fn closes_a_connection_stuck_in_begin(
+    db: &DatabaseConnection,
+    handles: &DbHandles,
+    rules: &Rules,
+) {
+    let writer = new_writer(handles).await;
+    writer.start().await.unwrap();
+    rules.stall("BEGIN");
+    for id in 11..=14 {
+        writer.record(request(id)).await.unwrap();
+    }
+    stalled(rules).await;
+    for _ in 0..4 {
+        a_minute_passes().await;
+    }
+    assert!(matches!(
+        writer.snapshot().writer.batch_failure.unwrap().cause,
+        WriteFailureCause::TimedOut
+    ));
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 7, "no other one");
+    reconnects(rules, 8).await;
+    writer
+        .flush(Instant::now() + Duration::from_secs(30))
+        .await
+        .unwrap();
+    assert_eq!(count(db).await, 14, "the old BEGIN has no answer yet");
+    rules.release.notify_one();
+    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 4);
+    let closed = async {
+        while rules.ended.load(Ordering::SeqCst) < 7 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), closed)
+        .await
+        .expect("only the product's connection is left");
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), 8);
+    assert_eq!(count(db).await, 14);
 }
 
 /// The minute that ends the writer's patience passes: it opens connection number `accepted` and
