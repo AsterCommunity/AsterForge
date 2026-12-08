@@ -64,6 +64,10 @@ pub enum AuditRecordError {
     /// (`WriteFailureCause::Persistence`), which is a `DbError` only for
     /// [`AuditLogStoreError::Database`].
     DirectFailed(WriteFailure<AuditLogStoreError>),
+    /// The record was accepted for a direct write that had not ended after five seconds
+    /// ([`aster_forge_runtime::DIRECT_WAIT`]): a slow database. Nothing failed yet. The writer
+    /// keeps it and writes it in the background, as after [`Self::DirectFailed`].
+    DirectPending,
 }
 
 impl AuditRecordError {
@@ -73,6 +77,7 @@ impl AuditRecordError {
             RecordError::NotRunning(_) => Self::NotRunning,
             RecordError::Full(_) => Self::Full,
             RecordError::DirectFailed(failure) => Self::DirectFailed(failure),
+            RecordError::DirectPending => Self::DirectPending,
         }
     }
 }
@@ -92,6 +97,7 @@ impl std::fmt::Debug for AuditRecordError {
                 .debug_struct("DirectFailed")
                 .field("class", &failure.class)
                 .finish_non_exhaustive(),
+            Self::DirectPending => formatter.write_str("DirectPending"),
         }
     }
 }
@@ -114,6 +120,9 @@ impl std::fmt::Display for AuditRecordError {
                 "audit record direct write failed ({:?})",
                 failure.class
             ),
+            Self::DirectPending => {
+                formatter.write_str("audit record direct write not confirmed yet")
+            }
         }
     }
 }
@@ -122,7 +131,11 @@ impl std::error::Error for AuditRecordError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Clock(problem) => Some(problem),
-            Self::Invalid { .. } | Self::NotRunning | Self::Full | Self::DirectFailed(_) => None,
+            Self::Invalid { .. }
+            | Self::NotRunning
+            | Self::Full
+            | Self::DirectFailed(_)
+            | Self::DirectPending => None,
         }
     }
 }
@@ -366,22 +379,23 @@ impl AuditWriter {
     /// waiter does not revoke accepted admission.
     ///
     /// With a full queue and [`OverflowPolicy::DirectWrite`], the call that takes the free overflow
-    /// slot waits for the write in flight and then for its own first attempt, each up to a minute.
-    /// While the slot is taken, other calls return [`AuditRecordError::Full`] at once.
+    /// slot waits for its own first attempt at most five seconds, then returns
+    /// [`AuditRecordError::DirectPending`]. While the slot is taken, other calls return
+    /// [`AuditRecordError::Full`] at once. No call holds a request longer.
     ///
     /// Only what the product controls is refused as invalid; the optional text is fitted into its
     /// columns and the entry marked ([`crate::AuditLogTruncation`]).
     ///
     /// A rejected record is dropped: the error never carries (or prints) its contents. After
-    /// [`AuditRecordError::DirectFailed`] the writer still owns the record and may persist it
-    /// later; writing the same request (same key) another way is safe while its stored row exists,
+    /// [`AuditRecordError::DirectFailed`] or [`AuditRecordError::DirectPending`] the writer still
+    /// owns the record and may persist it later; writing the same request (same key) another way is safe while its stored row exists,
     /// since the store finds the entry instead of storing it twice. Callers that need such a retry
     /// clone the request before calling.
     ///
     /// # Errors
     /// [`AuditRecordError`] when the record is invalid, the store's clock reads an unstorable
-    /// time, the writer is not running or full, or an accepted direct write failed (the record
-    /// then stays unconfirmed in this writer).
+    /// time, the writer is not running or full, or an accepted direct write failed or had not
+    /// ended within five seconds (the record then stays unconfirmed in this writer).
     pub async fn record(
         &self,
         request: AuditLogCreate,

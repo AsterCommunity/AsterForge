@@ -36,6 +36,9 @@ impl<T, E: std::fmt::Display> std::fmt::Display for RecordError<T, E> {
             Self::DirectFailed(error) => {
                 write!(f, "accepted overflow record remains unconfirmed: {error}")
             }
+            Self::DirectPending => {
+                f.write_str("accepted overflow record is not confirmed yet; the writer keeps it")
+            }
         }
     }
 }

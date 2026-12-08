@@ -247,7 +247,8 @@ impl<T, E> Core<T, E> {
         }
     }
 
-    // Only the first attempt has a caller waiting for it; a retry runs in the background.
+    // Only the first attempt can have a caller waiting for it, for at most `DIRECT_WAIT`; a retry
+    // runs in the background.
     fn complete_direct(&self, result: &Result<(), WriteFailure<E>>) {
         let mut state = self.state();
         let Some(mut pending) = state.direct.take() else {

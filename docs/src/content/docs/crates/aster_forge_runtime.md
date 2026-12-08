@@ -855,7 +855,8 @@ Sink future 必须协作式执行，不能在 poll 中执行不返回的阻塞�
 
 - `OverflowPolicy::Reject`：返回 `RecordError::Full(record)`，记录未被接受。
 - `OverflowPolicy::DirectWrite`：使用额外一个有界 overflow slot，由同一 worker 执行
-  单条写入；slot 已占用时仍返回 Full，不创建额外 task 或无限等待队列。
+  单条写入；slot 已占用时仍返回 Full，不创建额外 task 或无限等待队列。调用方最多等 5 s
+  （`DIRECT_WAIT`），之后返回 `RecordError::DirectPending`，记录仍由 worker 写完。
 - `RecordAdmission::Queued` 仅确认内存接收；`DirectPersisted` 仅确认这一条 overflow
   记录，不能据此认为 queued batch 已持久化。取消 direct 等待方不会取消已接受的记录。
 
@@ -873,7 +874,7 @@ Sink future 必须协作式执行，不能在 poll 中执行不返回的阻塞�
 - **drain**：立即结束退避；之后的失败每 250 ms 重写一次（批次照常减半），直到写完或到 `stop` 的 deadline，所以存储故障期间 `stop` 会用满 deadline。结束时仍未写入的 lane 各记一条 WARN。
 - **sink 以外的 panic**（例如记录的 `Clone`）：两条 lane 按 `UnknownCommit` 处理，worker 以同样的退避继续运行。
 
-重试期间 admission 仍按容量和 overflow 策略执行；direct 写入第一次失败就返回给调用方，记录占住唯一的
+重试期间 admission 仍按容量和 overflow 策略执行；direct 写入第一次失败（5 s 内）就返回给调用方，记录占住唯一的
 overflow slot，在后台重试。`flush(deadline)` 在 deadline 内等待重试，超时返回 `Deadline`，原始失败在快照里。
 
 **告警**：主信号是 `snapshot().oldest_pending_age`，最老的未确认记录等了多久；不管卡在哪里它都会增长。快照还有

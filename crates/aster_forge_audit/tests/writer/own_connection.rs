@@ -456,6 +456,70 @@ async fn locked_table(db: &DatabaseConnection, url: &str) {
     assert_eq!(count(db).await, 5);
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 5);
     handles.close().await.unwrap();
+    a_locked_table_holds_no_request(db, url).await;
+}
+
+/// A request whose record takes the overflow slot returns after five seconds while the table
+/// stays locked, and the record is stored once the lock is gone.
+async fn a_locked_table_holds_no_request(db: &DatabaseConnection, url: &str) {
+    let handles = Database::connect(&DatabaseConfig {
+        url: url.into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .open()
+    .await
+    .unwrap();
+    let writer = AuditWriter::with_config(
+        store(handles.writer()).await,
+        &handles,
+        AuditLogBufferConfig::new(1, 1, Duration::from_secs(30)),
+        OverflowPolicy::DirectWrite,
+        None,
+    );
+    writer.start().await.unwrap();
+    let (lock, unlock) = if db.get_database_backend() == sea_orm::DatabaseBackend::Postgres {
+        (
+            "LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE",
+            "SELECT 1",
+        )
+    } else {
+        ("LOCK TABLES aster_forge_audit_logs WRITE", "UNLOCK TABLES")
+    };
+    let holder = aster_forge_db::transaction::begin(db).await.unwrap();
+    holder.execute_unprepared_sql(lock, None).await.unwrap();
+    assert_eq!(
+        writer.record(request(6)).await.unwrap(),
+        RecordAdmission::Queued
+    );
+    let started = Instant::now();
+    assert!(matches!(
+        writer.record(request(7)).await,
+        Err(AuditRecordError::DirectPending)
+    ));
+    let waited = started.elapsed();
+    assert!(
+        (Duration::from_secs(5)..Duration::from_secs(8)).contains(&waited),
+        "{waited:?}"
+    );
+    assert!(matches!(
+        writer.record(request(8)).await,
+        Err(AuditRecordError::Full)
+    ));
+    assert!(
+        started.elapsed() - waited < Duration::from_secs(1),
+        "Full at once"
+    );
+    holder.execute_unprepared_sql(unlock, None).await.unwrap();
+    aster_forge_db::transaction::rollback(holder).await.unwrap();
+    writer
+        .flush(Instant::now() + Duration::from_mins(1))
+        .await
+        .unwrap();
+    assert_eq!(count(db).await, 7);
+    let snapshot = writer.stop(deadline()).await.snapshot;
+    assert_eq!((snapshot.persisted, snapshot.direct_persisted), (2, 1));
+    handles.close().await.unwrap();
 }
 
 #[tokio::test]

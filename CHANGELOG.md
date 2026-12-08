@@ -1466,6 +1466,14 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Breaking: an audit request waits at most five seconds for its direct write (#457)** —
+  `AuditWriter::record` (and `ManagedBatchWriter::record`) could hold a request for about two
+  minutes when its record took the overflow slot: up to a minute for the write in flight, then up
+  to a minute for its own attempt. Now the caller waits at most `aster_forge_runtime::DIRECT_WAIT`
+  (5 s) and then gets the new `AuditRecordError::DirectPending` (`RecordError::DirectPending`):
+  accepted, not confirmed, still owned and written by the writer, as after `DirectFailed`.
+  Nothing failed yet, so it carries no `WriteFailure`. An exhaustive `match` adds the arm.
+
 - **`aster_forge_xml`: `XmlFragment` replaces `ValidatedXml`; character data follows XML 1.0
   (breaking)**
   - `XmlFragment` is one validated, self-contained element kept as text, for elements that a
