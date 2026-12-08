@@ -99,7 +99,7 @@ fn a_failed_directory_sync_before_reading_is_reported() {
         )
     );
     assert_eq!(report.warnings().len(), 1);
-    assert!(report.info().is_empty());
+    assert_eq!(report.info(), [] as [String; 0]);
     assert_eq!(logs.text(), "");
 
     // The same read without a sync failure has nothing to report.

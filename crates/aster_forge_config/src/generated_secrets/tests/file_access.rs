@@ -233,7 +233,7 @@ fn a_refused_change_is_one_warning_and_the_start_goes_on() {
 fn assert_one_warning(report: &GeneratedSecretsReport, mode: &str) {
     let text = report.to_string();
     assert!(!report.is_empty());
-    assert!(report.info().is_empty());
+    assert_eq!(report.info(), [] as [String; 0]);
     let warnings = report.warnings();
     assert_eq!(warnings.len(), 1);
     assert_eq!(text, format!("warning: {}", warnings[0]));
