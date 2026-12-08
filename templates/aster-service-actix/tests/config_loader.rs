@@ -262,7 +262,9 @@ fn a_config_sync_topic_from_the_environment_is_refused() {
 /// building the runtime never fails on it at startup.
 #[test]
 fn the_product_namespace_has_room_for_its_reload_topic() {
-    service::PRODUCT_NAMESPACE.join("config_reload").expect("the reload topic");
+    service::PRODUCT_NAMESPACE
+        .join("config_reload")
+        .expect("the reload topic");
 }
 
 const CONFIG_SYNC_TOPIC_ENV_VAR: &str = "ASTER__CONFIG_SYNC__TOPIC";
