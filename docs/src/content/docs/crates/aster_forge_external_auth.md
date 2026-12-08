@@ -272,11 +272,13 @@ registry.register(driver)?;
 
 | `ProviderFailureClass` | 何时 | 建议映射 |
 | --- | --- | --- |
-| `Unavailable` | 请求没有完成；provider 返回 `server_error`、`temporarily_unavailable`；或 HTTP 408、429、5xx 且没有能说明原因的 RFC 6749 错误码 | `503`，稍后重试 |
-| `Refused` | 本次登录被拒：`invalid_grant`、`access_denied`、`invalid_request`，其他状态下的非 RFC 6749 错误码，或返回的身份没有通过检查（ID token、claim、issuer、client_id） | `401`，重新登录 |
-| `Invalid` | provider 的回复或配置有误，要管理员处理：其余 discovery、JWKS 失败，`invalid_client`、`unauthorized_client`、`unsupported_grant_type`、`invalid_scope`，其他没有错误码的 HTTP 状态，以及不是预期文档的回复 | 登录中也是 `503`，但用单独的错误码、文案和日志级别：重试没有用，要管理员处理（例如 client secret 配错）；管理端测试 provider 时是校验错误 |
+| `Unavailable` | 请求没有完成；provider 返回 `server_error`、`temporarily_unavailable`；或 HTTP 408、429、5xx 且没有能说明原因的已知错误码 | `503`，稍后重试 |
+| `Refused` | 本次登录被拒：`invalid_grant`、`access_denied`、`invalid_request`，其他状态下的未知错误码（`OAuth2ErrorCode::Other`，例如 GitHub 的 `bad_verification_code`），或返回的身份没有通过检查（ID token、claim、issuer、client_id） | `401`，重新登录 |
+| `Invalid` | provider 的回复或配置有误，要管理员处理：其余 discovery、JWKS 失败，`invalid_client`、`unauthorized_client`、`unsupported_grant_type`、`invalid_scope`、`insufficient_scope`，provider 自己的配置类错误码（`OAuth2ErrorCode::Configuration`），其他没有错误码的 HTTP 状态，以及不是预期文档的回复 | 登录中也是 `503`，但用单独的错误码、文案和日志级别：重试没有用，要管理员处理（例如 client secret 配错）；管理端测试 provider 时是校验错误 |
 
-错误码优先于 HTTP 状态：有的 provider 用 5xx 拒绝已用过的 code，GitHub 用 200 返回错误文档。429 是 provider 对应用限流，没有对这次登录作出判断，所以归 `Unavailable`。OIDC 和 OAuth2 driver 对同一个回复给出同样的 `problem()` 和 `class()`。
+错误码优先于 HTTP 状态：有的 provider 用 5xx 拒绝已用过的 code，GitHub 用 200 返回错误文档。429 是 provider 对应用限流，没有对这次登录作出判断，所以归 `Unavailable`。OIDC 和 OAuth2 driver 对同一个失败的 token 回复给出同样的 `problem()` 和 `class()`；带 token 的回复 OIDC 更严格：只接受 HTTP 200、JSON 类型，并且 ID token 要通过校验。
+
+`OAuth2ErrorCode::Configuration` 的来源：`redirect_uri_mismatch` 和 GitHub 的 `incorrect_client_credentials`（GitHub Enterprise 走通用 driver，同样适用）；没有配置 client secret 的 Google provider 收到的 `invalid_request`（secret 仍是可选设置）；QQ 的错误码按 [QQ 互联公共返回码](https://wiki.connect.qq.com/公共返回码说明)分类，只有文档明确说是用户授权、code 或 access token 失效的算 `Refused`，过载、限频和内部错误算 `Unavailable`，其余都是 `Configuration`。`insufficient_scope` 从回复正文和 `WWW-Authenticate` 都会识别。
 
 `ProviderFailure` 的 `Display`、`Debug` 只给出步骤、问题、HTTP 状态码和 RFC 6749 错误码，`source()` 为空。provider 的回复文本（`error`、`error_description`、`WWW-Authenticate`）在 `reply()` 里，底层 HTTP / JSON / OpenID Connect 错误在 `raw()` 里：两者都不要写日志（reqwest 的错误文本带 URL，QQ 的 URL 里有 access token），回复文本只给配置该 provider 的管理员看。产品自己实现的 driver 用 `ProviderFailure::new(step, problem)`，可选 `with_reply`、`with_raw`，再 `.into()` 成 `ExternalAuthError`。
 

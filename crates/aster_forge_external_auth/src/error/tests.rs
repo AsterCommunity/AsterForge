@@ -141,6 +141,7 @@ fn oauth2_error_codes_round_trip_and_unknown_codes_are_other() {
         OAuth2ErrorCode::AccessDenied,
         OAuth2ErrorCode::ServerError,
         OAuth2ErrorCode::TemporarilyUnavailable,
+        OAuth2ErrorCode::InsufficientScope,
     ] {
         assert_eq!(OAuth2ErrorCode::parse(code.as_str()), code);
     }
@@ -218,7 +219,7 @@ fn provider_failures_are_classified_by_who_has_to_act() {
             Invalid,
         ),
     ];
-    // Every other RFC 6749 code has one class, whatever the status.
+    // Every known code has one class, whatever the status.
     for (code, class) in [
         (Code::InvalidGrant, Refused),
         (Code::AccessDenied, Refused),
@@ -227,6 +228,8 @@ fn provider_failures_are_classified_by_who_has_to_act() {
         (Code::UnauthorizedClient, Invalid),
         (Code::UnsupportedGrantType, Invalid),
         (Code::InvalidScope, Invalid),
+        (Code::InsufficientScope, Invalid),
+        (Code::Configuration, Invalid),
         (Code::ServerError, Unavailable),
         (Code::TemporarilyUnavailable, Unavailable),
     ] {

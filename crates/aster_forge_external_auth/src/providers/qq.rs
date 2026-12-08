@@ -38,13 +38,58 @@ const QQ_SNAPSHOT_MAX_LEN: usize = 255;
 #[derive(Default)]
 pub struct QqProviderDriver;
 
+/// The `error` of a QQ reply. QQ sends a number; a string is accepted too.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum QqCode {
+    Number(i64),
+    Text(String),
+}
+
+impl QqCode {
+    /// The code as text, or `None` for 0, which means success.
+    fn into_text(self) -> Option<String> {
+        let text = match self {
+            Self::Number(code) => code.to_string(),
+            Self::Text(code) => code,
+        };
+        (text.trim() != "0").then_some(text)
+    }
+}
+
+/// The meaning of a QQ Connect code, from its table of public return codes
+/// (<https://wiki.connect.qq.com/公共返回码说明>). Only a code the table ties to the user's grant
+/// refuses the sign-in, and only one it ties to load or an internal error is an outage; every
+/// other code, listed or not, is a configuration problem.
+fn qq_error_code(code: &str) -> OAuth2ErrorCode {
+    match code.trim() {
+        // The code is missing or wrong, used, expired or illegal.
+        "100005" | "100020" | "100067" | "100068"
+        // The access token was revoked, expired, withdrawn or not accepted, the user is not
+        // signed in, or changed the password.
+        | "100013" | "100014" | "100015" | "100016" | "100035" | "100045" => {
+            OAuth2ErrorCode::InvalidGrant
+        }
+        // The user did not authorize the API.
+        "100030" => OAuth2ErrorCode::AccessDenied,
+        // Overloaded, the application's rate limit, or sign-in limited for now.
+        "100032" | "100062" | "110405" => OAuth2ErrorCode::TemporarilyUnavailable,
+        // An internal error.
+        "110504" => OAuth2ErrorCode::ServerError,
+        code => match OAuth2ErrorCode::parse(code) {
+            OAuth2ErrorCode::Other => OAuth2ErrorCode::Configuration,
+            known => known,
+        },
+    }
+}
+
 /// No `Debug`: it holds the access token.
 #[derive(Deserialize)]
 struct QqTokenResponse {
     #[serde(default)]
     access_token: String,
     #[serde(default)]
-    error: Option<String>,
+    error: Option<QqCode>,
     #[serde(default)]
     error_description: Option<String>,
     #[serde(default)]
@@ -58,7 +103,7 @@ struct QqOpenIdResponse {
     #[serde(default)]
     openid: String,
     #[serde(default)]
-    error: Option<String>,
+    error: Option<QqCode>,
     #[serde(default)]
     error_description: Option<String>,
 }
@@ -251,7 +296,7 @@ async fn exchange_qq_code_for_token(
             return Err(qq_missing(
                 ProviderStep::TokenExchange,
                 "access_token",
-                token_response.error.as_deref(),
+                token_response.error.and_then(QqCode::into_text).as_deref(),
                 token_response
                     .error_description
                     .as_deref()
@@ -294,7 +339,7 @@ async fn fetch_qq_openid(
             return Err(qq_missing(
                 ProviderStep::OpenId,
                 "openid",
-                openid_response.error.as_deref(),
+                openid_response.error.and_then(QqCode::into_text).as_deref(),
                 openid_response.error_description.as_deref(),
             ));
         }
@@ -327,16 +372,10 @@ async fn fetch_qq_userinfo(
             .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
         let userinfo = read_json::<QqUserInfoResponse>(response, ProviderStep::Userinfo).await?;
         if userinfo.ret != 0 {
-            return Err(ProviderFailure::new(
-                ProviderStep::Userinfo,
-                ProviderProblem::Refused { error_code: None },
-            )
-            .with_reply(ProviderReply::new(
-                Some(&userinfo.ret.to_string()),
-                userinfo.msg.as_deref(),
-                None,
-            ))
-            .into());
+            let code = userinfo.ret.to_string();
+            return Err(
+                qq_refused(ProviderStep::Userinfo, Some(&code), userinfo.msg.as_deref()).into(),
+            );
         }
         Ok(userinfo)
     }
@@ -423,23 +462,36 @@ fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
     value[..end].to_string()
 }
 
-/// A QQ reply without `field`: refused when it carries an error, otherwise incomplete.
+/// A QQ error reply; one with a text but no code is a configuration problem.
+fn qq_refused(
+    step: ProviderStep,
+    error: Option<&str>,
+    description: Option<&str>,
+) -> ProviderFailure {
+    ProviderFailure::new(
+        step,
+        ProviderProblem::Refused {
+            error_code: Some(error.map_or(OAuth2ErrorCode::Configuration, qq_error_code)),
+        },
+    )
+    .with_reply(ProviderReply::new(error, description, None))
+}
+
+/// A QQ reply without `field`: an error reply when it carries an error, otherwise incomplete.
 fn qq_missing(
     step: ProviderStep,
     field: &'static str,
     error: Option<&str>,
     description: Option<&str>,
 ) -> ExternalAuthError {
-    let reply = ProviderReply::new(error, description, None);
-    let problem = if reply.error().is_some() || reply.description().is_some() {
-        ProviderProblem::Refused {
-            error_code: reply.error().map(OAuth2ErrorCode::parse),
-        }
-    } else {
-        ProviderProblem::MissingField { field }
-    };
-    ProviderFailure::new(step, problem).with_reply(reply).into()
+    if ProviderReply::new(error, description, None).is_empty() {
+        return ExternalAuthError::provider(step, ProviderProblem::MissingField { field });
+    }
+    qq_refused(step, error, description).into()
 }
+
+#[cfg(test)]
+mod reply_tests;
 
 #[cfg(test)]
 mod tests {

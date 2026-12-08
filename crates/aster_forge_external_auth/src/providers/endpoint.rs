@@ -1,6 +1,8 @@
 //! Reading provider replies: the one classification every driver's failures go through.
 
-use aster_forge_http::{BufferedHttpError, read_reqwest_body_limited};
+use aster_forge_http::{
+    BufferedHttpError, HttpTransportError, ResponseBodyError, read_reqwest_body_limited,
+};
 use reqwest::header;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -22,15 +24,16 @@ struct ErrorDocument {
     error_description: Option<String>,
 }
 
-/// A request that did not complete. The transport error is kept only for
-/// [`ProviderFailure::raw`] (reqwest's text names the URL, which can carry a token).
+/// A request that did not complete. The transport error is kept for [`ProviderFailure::raw`]
+/// without its URL, which can carry a token.
 pub(super) fn request_failed(step: ProviderStep, error: reqwest::Error) -> ProviderFailure {
-    ProviderFailure::new(step, ProviderProblem::Request).with_raw(error)
+    ProviderFailure::new(step, ProviderProblem::Request).with_raw(HttpTransportError::from(error))
 }
 
 /// The failure for a non-success response: its status, the `OAuth2` error code of its body, and
 /// the body's and `WWW-Authenticate`'s text for [`ProviderFailure::reply`]. A body that is too
-/// long, cut short or not an error document has no code; the status still counts.
+/// long or not an error document has no code. A body that is cut short is a request that did not
+/// complete: the missing part could have named the code.
 pub(super) async fn error_status(
     response: reqwest::Response,
     step: ProviderStep,
@@ -41,10 +44,19 @@ pub(super) async fn error_status(
         .get(header::WWW_AUTHENTICATE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let document = read_reqwest_body_limited(response, RESPONSE_MAX_BYTES)
-        .await
-        .ok()
-        .and_then(|body| serde_json::from_slice::<ErrorDocument>(&body).ok());
+    let insufficient_scope = response
+        .headers()
+        .get_all(header::WWW_AUTHENTICATE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(challenges_insufficient_scope);
+    let document = match read_reqwest_body_limited(response, RESPONSE_MAX_BYTES).await {
+        Ok(body) => serde_json::from_slice::<ErrorDocument>(&body).ok(),
+        Err(ResponseBodyError::TooLarge { .. }) => None,
+        Err(ResponseBodyError::Read(error)) => {
+            return ProviderFailure::new(step, ProviderProblem::Request).with_raw(error);
+        }
+    };
     let error = document
         .as_ref()
         .and_then(|body| body.error.as_deref())
@@ -56,7 +68,11 @@ pub(super) async fn error_status(
         step,
         ProviderProblem::Status {
             status,
-            error_code: error.map(OAuth2ErrorCode::parse),
+            error_code: if insufficient_scope {
+                Some(OAuth2ErrorCode::InsufficientScope)
+            } else {
+                error.map(OAuth2ErrorCode::parse)
+            },
         },
     )
     .with_reply(ProviderReply::new(
@@ -64,6 +80,29 @@ pub(super) async fn error_status(
         description,
         www_authenticate.as_deref(),
     ))
+}
+
+/// Whether a `WWW-Authenticate` value has the parameter `error="insufficient_scope"` (RFC 6750
+/// section 3). Commas and text inside quoted values do not count.
+fn challenges_insufficient_scope(value: &str) -> bool {
+    let (mut quoted, mut escaped) = (false, false);
+    value
+        .split(|ch| {
+            let separator = ch == ',' && !quoted;
+            if ch == '"' && !escaped {
+                quoted = !quoted;
+            }
+            escaped = ch == '\\' && quoted && !escaped;
+            separator
+        })
+        .filter_map(|parameter| parameter.split_once('='))
+        .any(|(name, value)| {
+            // The first parameter of a challenge follows its scheme: `Bearer error=...`.
+            name.split_whitespace()
+                .next_back()
+                .is_some_and(|name| name.eq_ignore_ascii_case("error"))
+                && value.trim().trim_matches('"') == "insufficient_scope"
+        })
 }
 
 /// The body of a success response.

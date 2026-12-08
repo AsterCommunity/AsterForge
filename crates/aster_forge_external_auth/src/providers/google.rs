@@ -5,13 +5,13 @@
 
 use async_trait::async_trait;
 
-use crate::Result;
 use crate::driver::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
     ExternalAuthProviderTestResult,
 };
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
+use crate::{ExternalAuthError, OAuth2ErrorCode, Result};
 
 use super::oidc::OidcProviderDriver;
 
@@ -75,6 +75,7 @@ impl ExternalAuthProviderDriver for GoogleProviderDriver {
         OidcProviderDriver::new()
             .exchange_callback(&google_oidc_config(provider), callback)
             .await
+            .map_err(|error| explain_missing_secret(provider, error))
     }
 
     async fn test_provider(
@@ -86,6 +87,31 @@ impl ExternalAuthProviderDriver for GoogleProviderDriver {
             .await?;
         result.provider = self.descriptor().display_name.to_string();
         Ok(result)
+    }
+}
+
+/// Google answers a web client's exchange without a client secret with `invalid_request`, for
+/// every user. The setting stays optional (Google's mobile client types have no secret), so the
+/// failure, not the validation, says that the configuration is wrong.
+fn explain_missing_secret(
+    provider: &ExternalAuthProviderConfig,
+    error: ExternalAuthError,
+) -> ExternalAuthError {
+    let has_secret = provider
+        .client_secret
+        .as_deref()
+        .is_some_and(|secret| !secret.is_empty());
+    match error {
+        ExternalAuthError::Provider(failure)
+            if !has_secret
+                && failure.problem().oauth2_error_code()
+                    == Some(OAuth2ErrorCode::InvalidRequest) =>
+        {
+            failure
+                .with_error_code(OAuth2ErrorCode::Configuration)
+                .into()
+        }
+        error => error,
     }
 }
 
@@ -167,6 +193,33 @@ mod tests {
             Some("email_verified")
         );
         assert_eq!(config.avatar_url_claim.as_deref(), Some("picture"));
+    }
+
+    #[test]
+    fn invalid_request_without_a_client_secret_is_a_configuration_failure() {
+        use crate::ProviderFailureClass::{Invalid, Refused};
+        for (secret, code, class) in [
+            (None, OAuth2ErrorCode::InvalidRequest, Invalid),
+            (Some(""), OAuth2ErrorCode::InvalidRequest, Invalid),
+            (Some("secret"), OAuth2ErrorCode::InvalidRequest, Refused),
+            (None, OAuth2ErrorCode::InvalidGrant, Refused),
+        ] {
+            let mut provider = provider();
+            provider.client_secret = secret.map(str::to_string);
+            let error = ExternalAuthError::provider(
+                crate::ProviderStep::TokenExchange,
+                crate::ProviderProblem::Status {
+                    status: 400,
+                    error_code: Some(code),
+                },
+            );
+            let ExternalAuthError::Provider(failure) = explain_missing_secret(&provider, error)
+            else {
+                panic!("expected a provider failure");
+            };
+            assert_eq!(failure.class(), class, "{secret:?} {code}");
+            assert_eq!(failure.problem().status(), Some(400));
+        }
     }
 
     #[test]

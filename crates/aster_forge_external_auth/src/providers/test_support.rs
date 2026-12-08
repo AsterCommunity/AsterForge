@@ -51,16 +51,17 @@ pub(crate) fn http_builder() -> aster_forge_http::HttpClientBuilder {
 
 /// Serves one connection with `response` (written after the request headers arrive) and
 /// returns the server's base URL.
-#[cfg(feature = "oidc")]
-pub(super) async fn serve_once(response: &'static [u8]) -> String {
+#[cfg(any(feature = "oidc", feature = "qq"))]
+pub(super) async fn serve_once(response: impl Into<Vec<u8>>) -> String {
     use tokio::io::AsyncWriteExt;
+    let response = response.into();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut bytes = [0; 4096];
         let _ = socket.read(&mut bytes).await.unwrap();
-        socket.write_all(response).await.unwrap();
+        socket.write_all(&response).await.unwrap();
     });
     url
 }

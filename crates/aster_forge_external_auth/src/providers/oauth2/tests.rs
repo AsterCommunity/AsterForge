@@ -214,7 +214,8 @@ async fn userinfo_error_includes_safe_provider_diagnostics() {
         failure.problem(),
         ProviderProblem::Status {
             status: 401,
-            error_code: Some(crate::OAuth2ErrorCode::Other),
+            // `WWW-Authenticate` is more precise than the body here.
+            error_code: Some(crate::OAuth2ErrorCode::InsufficientScope),
         }
     );
     // The reply text is kept for the administrator, behind the never-log accessor.
@@ -229,11 +230,12 @@ async fn userinfo_error_includes_safe_provider_diagnostics() {
     // Display and Debug show the step, the status and the code, never the provider's text.
     assert_eq!(
         error.to_string(),
-        "the external auth provider userinfo request failed: the provider answered HTTP 401 (other)"
+        "the external auth provider userinfo request failed: the provider answered HTTP 401 \
+         (insufficient_scope)"
     );
     let rendered = format!("{error} {error:?}");
     assert!(!rendered.contains("missing openid"), "{rendered}");
-    assert!(!rendered.contains("insufficient_scope"), "{rendered}");
+    assert!(!rendered.contains("invalid_token"), "{rendered}");
 
     handle.stop(true).await;
 }

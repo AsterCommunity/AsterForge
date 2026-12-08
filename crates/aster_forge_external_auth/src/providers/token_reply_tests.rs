@@ -1,132 +1,155 @@
-//! The `OAuth2` and OIDC drivers classify the same provider reply the same way (#462).
+//! The `OAuth2` and OIDC drivers classify the same failed provider reply the same way (#462), and
+//! the OIDC driver accepts only a verified ID token from a 200 JSON reply.
+
+use std::collections::HashMap;
 
 use actix_web::http::StatusCode;
-use actix_web::{App, HttpResponse, HttpServer, web};
+use actix_web::{App, HttpRequest, HttpResponse, HttpServer, web};
 use aster_forge_logging::test_support::CapturedLogs;
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use openidconnect::PrivateSigningKey as _;
+use openidconnect::core::{CoreEdDsaPrivateSigningKey, CoreJwsSigningAlgorithm};
+use serde_json::json;
 
+use super::endpoint::{RESPONSE_MAX_BYTES, read_token_reply};
 use super::oauth2::{OAuth2ProviderDriver, fetch_userinfo, oauth2_http_client};
 use super::oidc::OidcProviderDriver;
 use super::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, http_builder, serve_once};
 use crate::ProviderFailureClass::{Invalid, Refused, Unavailable};
 use crate::{
-    ExternalAuthCallback, ExternalAuthError, ExternalAuthProviderConfig,
-    ExternalAuthProviderDriver, OAuth2ErrorCode, ProviderFailureClass, ProviderProblem,
-    ProviderStep,
+    ExternalAuthCallback, ExternalAuthError, ExternalAuthProfile, ExternalAuthProviderConfig,
+    ExternalAuthProviderDriver, OAuth2ErrorCode, ProviderFailure, ProviderFailureClass,
+    ProviderProblem, ProviderStep, Result,
 };
 
+const REDIRECT_URI: &str = "http://localhost/callback";
+
+/// The provider's key, or another one with the same key ID.
+fn signing_key(seed: u8) -> CoreEdDsaPrivateSigningKey {
+    // An Ed25519 PKCS #8 document is this prefix and the 32-byte seed.
+    let mut der = vec![
+        0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x70, 4, 0x22, 4, 0x20,
+    ];
+    der.extend([seed; 32]);
+    let label = "PRIVATE KEY";
+    let pem = format!(
+        "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+        STANDARD.encode(der)
+    );
+    let kid = openidconnect::JsonWebKeyId::new("key".to_string());
+    CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, Some(kid)).unwrap()
+}
+
+/// An ID token for the test client, signed by `key`.
+fn id_token(key: &CoreEdDsaPrivateSigningKey, issuer: &str, nonce: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let claims = json!({
+        "iss": issuer,
+        "sub": "subject",
+        "aud": "client-id",
+        "iat": now,
+        "exp": now + 300,
+        "nonce": nonce,
+    });
+    let header = json!({ "alg": "EdDSA", "kid": "key" });
+    let message = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    let signature = key
+        .sign(&CoreJwsSigningAlgorithm::EdDsa, message.as_bytes())
+        .unwrap();
+    format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
+}
+
+/// The issuer whose path names the token reply: `/{status}/{body}`.
+fn issuer(request: &HttpRequest, path: &(u16, String)) -> String {
+    let origin = request.connection_info().host().to_string();
+    format!("http://{origin}/{}/{}", path.0, path.1)
+}
+
 /// The token endpoint: answers with the status and the body its path names.
-async fn token(path: web::Path<(u16, String)>) -> HttpResponse {
-    let (status, body) = path.into_inner();
+async fn token(
+    request: HttpRequest,
+    path: web::Path<(u16, String)>,
+    form: web::Form<HashMap<String, String>>,
+) -> HttpResponse {
+    let path = path.into_inner();
+    let field = |name: &str| form.get(name).map(String::as_str);
+    assert_eq!(field("grant_type"), Some("authorization_code"));
+    assert_eq!(field("code"), Some("canary-code"));
+    assert_eq!(field("code_verifier"), Some("canary-verifier"));
+    assert_eq!(field("redirect_uri"), Some(REDIRECT_URI));
+
+    let issuer = issuer(&request, &path);
+    let (status, body) = path;
     let mut reply = HttpResponse::build(StatusCode::from_u16(status).unwrap());
+    if status >= 400 {
+        reply.insert_header(("WWW-Authenticate", "Basic realm=\"canary-realm\""));
+    }
+    let tokens = |seed, nonce| {
+        json!({
+            "access_token": "canary-token",
+            "token_type": "Bearer",
+            "id_token": id_token(&signing_key(seed), &issuer, nonce),
+        })
+    };
     match body.as_str() {
         "empty" => reply.finish(),
         "html" => reply.content_type("text/html").body("<h1>canary-page</h1>"),
-        code => reply.json(serde_json::json!({
+        "tokens" => reply.json(tokens(1, "nonce")),
+        "tokens-as-html" => reply
+            .content_type("text/html")
+            .body(tokens(1, "nonce").to_string()),
+        "forged" => reply.json(tokens(2, "nonce")),
+        "replayed" => reply.json(tokens(1, "another-nonce")),
+        "no-id-token" => reply.json(json!({
+            "access_token": "canary-token",
+            "token_type": "Bearer",
+        })),
+        code => reply.json(json!({
             "error": code,
             "error_description": "canary-description",
         })),
     }
 }
 
-async fn discovery(
-    request: actix_web::HttpRequest,
-    path: web::Path<(u16, String)>,
-) -> HttpResponse {
-    let origin = format!("http://{}", request.connection_info().host());
-    let (status, body) = path.into_inner();
-    let issuer = format!("{origin}/{status}/{body}");
-    HttpResponse::Ok().json(serde_json::json!({
+async fn discovery(request: HttpRequest, path: web::Path<(u16, String)>) -> HttpResponse {
+    let issuer = issuer(&request, &path.into_inner());
+    HttpResponse::Ok().json(json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{issuer}/authorize"),
         "token_endpoint": format!("{issuer}/token"),
-        "jwks_uri": format!("{origin}/jwks"),
+        "jwks_uri": format!("{issuer}/jwks"),
         "response_types_supported": ["code"],
         "subject_types_supported": ["public"],
-        "id_token_signing_alg_values_supported": ["RS256"],
+        "id_token_signing_alg_values_supported": ["EdDSA"],
     }))
 }
 
 async fn jwks() -> HttpResponse {
-    HttpResponse::Ok().json(serde_json::json!({ "keys": [] }))
+    HttpResponse::Ok().json(json!({ "keys": [signing_key(1).as_verification_key()] }))
 }
 
-/// What both drivers report for a reply.
-fn expected(status: u16, body: &str) -> (ProviderProblem, ProviderFailureClass) {
-    let error_code = match body {
-        "invalid_grant" => Some(OAuth2ErrorCode::InvalidGrant),
-        "server_error" => Some(OAuth2ErrorCode::ServerError),
-        "bad_verification_code" => Some(OAuth2ErrorCode::Other),
-        _ => None,
-    };
-    let problem = match (status, error_code) {
-        (200, None) => ProviderProblem::InvalidResponse,
-        (200, error_code) => ProviderProblem::Refused { error_code },
-        _ => ProviderProblem::Status { status, error_code },
-    };
-    let class = match (body, status) {
-        ("invalid_grant", _) => Refused,
-        ("server_error", _) | (_, 429 | 500 | 502 | 503) => Unavailable,
-        ("bad_verification_code", _) => Refused,
-        _ => Invalid,
-    };
-    (problem, class)
-}
-
-async fn assert_exchange(
-    driver: Box<dyn ExternalAuthProviderDriver>,
-    provider: ExternalAuthProviderConfig,
-    status: u16,
-    body: &'static str,
-) {
-    let case = format!("{:?} {status} {body}", driver.kind());
-    let logs = CapturedLogs::new();
-    let error = logs
-        .capture_future(driver.exchange_callback(
-            &provider,
-            ExternalAuthCallback {
-                code: "canary-code".to_string(),
-                nonce: Some("nonce".to_string()),
-                pkce_verifier: Some("canary-verifier".to_string()),
-                redirect_uri: "http://localhost/callback".to_string(),
-            },
-        ))
-        .await
-        .expect_err("the exchange fails");
-    let ExternalAuthError::Provider(failure) = &error else {
-        panic!("{case}: expected a provider failure: {error:?}");
-    };
-    assert_eq!(failure.step(), ProviderStep::TokenExchange, "{case}");
-    assert_eq!(
-        (failure.problem(), failure.class()),
-        expected(status, body),
-        "{case}"
-    );
-    // The error document's text is in the never-log reply only; a page or an empty body has none.
-    let is_document = !matches!(body, "html" | "empty");
-    assert_eq!(
-        failure.reply().and_then(crate::ProviderReply::description),
-        is_document.then_some("canary-description"),
-        "{case}"
-    );
-    let rendered = format!("{error} {error:?} {}", logs.text());
-    assert!(rendered.contains("external auth provider step finished"));
-    assert!(!rendered.contains("canary"), "{case}: {rendered}");
-}
-
-/// Every reply, for both drivers, at the same time through one shared client: no sign-in reports
-/// another one's status.
-#[actix_web::test]
-async fn concurrent_exchanges_classify_each_reply_the_same_way_in_both_drivers() {
+/// Starts the provider and returns its origin.
+fn start_provider() -> (String, actix_web::dev::ServerHandle) {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = HttpServer::new(|| {
-        App::new()
-            .route("/jwks", web::get().to(jwks))
-            .route(
-                "/{status}/{body}/.well-known/openid-configuration",
-                web::get().to(discovery),
-            )
-            .route("/{status}/{body}/token", web::post().to(token))
+        App::new().service(
+            web::scope("/{status}/{body}")
+                .route(
+                    "/.well-known/openid-configuration",
+                    web::get().to(discovery),
+                )
+                .route("/jwks", web::get().to(jwks))
+                .route("/token", web::post().to(token)),
+        )
     })
     .workers(2)
     .listen(listener)
@@ -134,30 +157,149 @@ async fn concurrent_exchanges_classify_each_reply_the_same_way_in_both_drivers()
     .run();
     let handle = server.handle();
     tokio::spawn(server);
+    (origin, handle)
+}
 
+fn provider(
+    origin: &str,
+    client: &aster_forge_http::HttpClient,
+    status: u16,
+    body: &str,
+) -> ExternalAuthProviderConfig {
+    let base = format!("{origin}/{status}/{body}");
+    let mut provider = crate::registry::tests_for_transport_config();
+    provider.token_url = Some(format!("{base}/token"));
+    provider.issuer_url = Some(base);
+    provider.outbound_http_client = Some(client.clone());
+    provider
+}
+
+/// Every driver with its own token exchange (Google's is the OIDC driver's, GitHub's the `OAuth2`
+/// driver's).
+fn drivers() -> Vec<Box<dyn ExternalAuthProviderDriver>> {
+    let oidc: Box<dyn ExternalAuthProviderDriver> = Box::new(OidcProviderDriver::new());
+    let oauth2: Box<dyn ExternalAuthProviderDriver> = Box::new(OAuth2ProviderDriver::new());
+    #[cfg(feature = "microsoft")]
+    let microsoft: Box<dyn ExternalAuthProviderDriver> =
+        Box::new(super::microsoft::MicrosoftProviderDriver::new());
+    Vec::from([
+        oidc,
+        oauth2,
+        #[cfg(feature = "microsoft")]
+        microsoft,
+    ])
+}
+
+/// Exchanges the callback; whatever the outcome, no secret and no provider text is rendered.
+async fn exchange(
+    driver: &dyn ExternalAuthProviderDriver,
+    provider: &ExternalAuthProviderConfig,
+) -> Result<ExternalAuthProfile> {
+    let logs = CapturedLogs::new();
+    let result = logs
+        .capture_future(driver.exchange_callback(
+            provider,
+            ExternalAuthCallback {
+                code: "canary-code".to_string(),
+                nonce: Some("nonce".to_string()),
+                pkce_verifier: Some("canary-verifier".to_string()),
+                redirect_uri: REDIRECT_URI.to_string(),
+            },
+        ))
+        .await;
+    let rendered = format!("{result:?} {}", logs.text());
+    assert!(rendered.contains("external auth provider step finished"));
+    assert!(!rendered.contains("canary"), "{rendered}");
+    result
+}
+
+fn provider_failure<T: std::fmt::Debug>(result: Result<T>) -> ProviderFailure {
+    match result {
+        Err(ExternalAuthError::Provider(failure)) => failure,
+        other => panic!("expected a provider failure: {other:?}"),
+    }
+}
+
+/// What every driver reports for a failed reply.
+fn expected(status: u16, body: &str) -> (ProviderProblem, ProviderFailureClass) {
+    let error_code = match body {
+        "invalid_grant" => Some(OAuth2ErrorCode::InvalidGrant),
+        "server_error" => Some(OAuth2ErrorCode::ServerError),
+        "incorrect_client_credentials" | "redirect_uri_mismatch" => {
+            Some(OAuth2ErrorCode::Configuration)
+        }
+        "bad_verification_code" | "unverified_user_email" => Some(OAuth2ErrorCode::Other),
+        _ => None,
+    };
+    let problem = match (status, error_code) {
+        (200, None) => ProviderProblem::InvalidResponse,
+        (200, error_code) => ProviderProblem::Refused { error_code },
+        _ => ProviderProblem::Status { status, error_code },
+    };
+    let is_outage = matches!(status, 429 | 500 | 502 | 503);
+    let class = match error_code {
+        Some(OAuth2ErrorCode::InvalidGrant) => Refused,
+        Some(OAuth2ErrorCode::ServerError) => Unavailable,
+        Some(OAuth2ErrorCode::Configuration) => Invalid,
+        _ if is_outage => Unavailable,
+        Some(_) => Refused,
+        None => Invalid,
+    };
+    (problem, class)
+}
+
+async fn assert_failed_exchange(
+    driver: Box<dyn ExternalAuthProviderDriver>,
+    provider: ExternalAuthProviderConfig,
+    status: u16,
+    body: &'static str,
+) {
+    let case = format!("{:?} {status} {body}", driver.kind());
+    let failure = provider_failure(exchange(driver.as_ref(), &provider).await);
+    assert_eq!(failure.step(), ProviderStep::TokenExchange, "{case}");
+    assert_eq!(
+        (failure.problem(), failure.class()),
+        expected(status, body),
+        "{case}"
+    );
+    // The provider's text is in the never-log reply only.
+    assert!(!failure.to_string().contains("canary"), "{case}");
+    let is_document = !matches!(body, "html" | "empty");
+    let reply = failure.reply().cloned().unwrap_or_default();
+    assert_eq!(
+        reply.description(),
+        is_document.then_some("canary-description"),
+        "{case}"
+    );
+    assert_eq!(
+        reply.www_authenticate(),
+        (status >= 400).then_some("Basic realm=\"canary-realm\""),
+        "{case}"
+    );
+}
+
+/// Every failed reply, for every driver, at the same time through one shared client: no sign-in
+/// reports another one's status. The last four codes are GitHub's, which it sends with 200.
+#[actix_web::test]
+async fn concurrent_exchanges_classify_each_reply_the_same_way_in_every_driver() {
+    let (origin, handle) = start_provider();
     let client = http_builder().no_proxy().build().unwrap();
     let mut exchanges = Vec::new();
     for status in [200, 400, 401, 429, 500, 502, 503] {
         for body in [
-            "invalid_grant",
-            "server_error",
-            "bad_verification_code",
             "html",
             "empty",
+            "invalid_grant",
+            "server_error",
+            "incorrect_client_credentials",
+            "redirect_uri_mismatch",
+            "bad_verification_code",
+            "unverified_user_email",
         ] {
-            let base = format!("{origin}/{status}/{body}");
-            let mut provider = crate::registry::tests_for_transport_config();
-            provider.issuer_url = Some(base.clone());
-            provider.token_url = Some(format!("{base}/token"));
-            provider.outbound_http_client = Some(client.clone());
-            let drivers: [Box<dyn ExternalAuthProviderDriver>; 2] = [
-                Box::new(OidcProviderDriver::new()),
-                Box::new(OAuth2ProviderDriver::new()),
-            ];
-            for driver in drivers {
-                exchanges.push(actix_web::rt::spawn(assert_exchange(
+            for driver in drivers() {
+                exchanges.push(actix_web::rt::spawn(assert_failed_exchange(
                     driver,
-                    provider.clone(),
+                    provider(&origin, &client, status, body),
                     status,
                     body,
                 )));
@@ -170,34 +312,161 @@ async fn concurrent_exchanges_classify_each_reply_the_same_way_in_both_drivers()
     handle.stop(true).await;
 }
 
-/// An error status counts even when its body is too long or cut short; a success body that is
-/// cut short is a request that did not complete.
+/// The OIDC driver signs in only with a 200 JSON reply whose ID token passes verification.
+#[actix_web::test]
+async fn oidc_accepts_only_a_200_json_reply_with_a_verified_id_token() {
+    let (origin, handle) = start_provider();
+    let client = http_builder().no_proxy().build().unwrap();
+    let driver = OidcProviderDriver::new();
+
+    let accepted = provider(&origin, &client, 200, "tokens");
+    let profile = exchange(&driver, &accepted).await.unwrap();
+    assert_eq!(profile.subject, "subject");
+    assert_eq!(Some(profile.identity_namespace), accepted.issuer_url);
+
+    let invalid = ProviderProblem::InvalidResponse;
+    let missing = ProviderProblem::MissingField { field: "id_token" };
+    let rejected = ProviderProblem::IdTokenRejected;
+    for (status, body, problem, class) in [
+        (201, "tokens", invalid, Invalid),
+        (200, "tokens-as-html", invalid, Invalid),
+        (200, "no-id-token", missing, Invalid),
+        (200, "forged", rejected, Refused),
+        (200, "replayed", rejected, Refused),
+    ] {
+        let provider = provider(&origin, &client, status, body);
+        let failure = provider_failure(exchange(&driver, &provider).await);
+        assert_eq!(
+            (failure.problem(), failure.class()),
+            (problem, class),
+            "{status} {body}"
+        );
+    }
+    handle.stop(true).await;
+}
+
+/// A response as reqwest returns it, with an optional `WWW-Authenticate`.
+fn response(status: u16, challenge: Option<&str>, body: impl Into<Vec<u8>>) -> reqwest::Response {
+    let mut response = openidconnect::http::Response::builder().status(status);
+    if let Some(challenge) = challenge {
+        response = response.header("WWW-Authenticate", challenge);
+    }
+    response.body(body.into()).unwrap().into()
+}
+
+async fn token_reply_problem(response: reqwest::Response) -> Option<ProviderProblem> {
+    let failure = read_token_reply(response).await.err()?;
+    assert_eq!(failure.step(), ProviderStep::TokenExchange);
+    Some(failure.problem())
+}
+
+/// Only an error document without an access token is a refusal; anything else goes on to the
+/// driver's own parser.
 #[tokio::test]
-async fn an_unreadable_body_does_not_hide_the_status() {
+async fn a_success_reply_is_refused_only_by_an_error_without_a_token() {
+    let refused = ProviderProblem::Refused {
+        error_code: Some(OAuth2ErrorCode::InvalidGrant),
+    };
+    for (body, expected) in [
+        (r#"{"access_token":"t","error":"invalid_grant"}"#, None),
+        (
+            r#"{"access_token":null,"error":"invalid_grant"}"#,
+            Some(refused),
+        ),
+        (r#"{"error":"invalid_grant"}"#, Some(refused)),
+        (r#"{"error":""}"#, None),
+        (r#"{"error":" "}"#, None),
+    ] {
+        assert_eq!(
+            token_reply_problem(response(200, None, body)).await,
+            expected,
+            "{body}"
+        );
+    }
+    let blank = token_reply_problem(response(400, None, r#"{"error":" "}"#)).await;
+    assert_eq!(
+        blank,
+        Some(ProviderProblem::Status {
+            status: 400,
+            error_code: None
+        })
+    );
+}
+
+/// `insufficient_scope` counts from the body and from `WWW-Authenticate` alike.
+#[tokio::test]
+async fn insufficient_scope_is_read_from_the_body_and_the_challenge() {
+    let scope = Some(OAuth2ErrorCode::InsufficientScope);
+    for (challenge, body, error_code) in [
+        (None, r#"{"error":"insufficient_scope"}"#, scope),
+        (Some(r#"Bearer error="insufficient_scope""#), "", scope),
+        (
+            Some(r#"Basic realm="a, \"b", bearer realm="x", Error=insufficient_scope"#),
+            r#"{"error":"invalid_token"}"#,
+            scope,
+        ),
+        (
+            Some(r#"Bearer realm="a, error=insufficient_scope, b""#),
+            "",
+            None,
+        ),
+        (
+            Some(r#"Bearer realm="\", error=insufficient_scope, b""#),
+            "",
+            None,
+        ),
+        (
+            Some(r#"Bearer error_description="insufficient_scope""#),
+            "",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            token_reply_problem(response(403, challenge, body)).await,
+            Some(ProviderProblem::Status {
+                status: 403,
+                error_code
+            }),
+            "{challenge:?} {body}"
+        );
+    }
+}
+
+/// A body over the limit keeps an error status; a body that is cut short is a request that did
+/// not complete, whatever the status.
+#[tokio::test]
+async fn unreadable_bodies_are_classified_the_same_way_at_every_step() {
     const OVERSIZED_OUTAGE: &[u8] =
         b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 4194304\r\nConnection: close\r\n\r\n<";
     const INTERRUPTED_OUTAGE: &[u8] =
         b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 64\r\nConnection: close\r\n\r\n<";
+    const INTERRUPTED_REFUSAL: &[u8] =
+        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{";
     let outage = ProviderProblem::Status {
         status: 502,
         error_code: None,
     };
-    for (response, expected) in [
+    let mut provider = crate::registry::tests_for_transport_config();
+    provider.outbound_http_client = Some(http_builder().no_proxy().build().unwrap());
+    let client = oauth2_http_client(&provider).unwrap();
+    for (reply, expected) in [
         (OVERSIZED_OUTAGE, outage),
-        (INTERRUPTED_OUTAGE, outage),
+        (INTERRUPTED_OUTAGE, ProviderProblem::Request),
+        (INTERRUPTED_REFUSAL, ProviderProblem::Request),
         (OVERSIZED_RESPONSE, ProviderProblem::InvalidResponse),
         (INTERRUPTED_RESPONSE, ProviderProblem::Request),
     ] {
-        let mut provider = crate::registry::tests_for_transport_config();
-        provider.userinfo_url = Some(serve_once(response).await);
-        provider.outbound_http_client = Some(http_builder().no_proxy().build().unwrap());
-        let client = oauth2_http_client(&provider).unwrap();
-        let error = fetch_userinfo(&client, &provider, "token")
-            .await
-            .expect_err("userinfo fails");
-        let ExternalAuthError::Provider(failure) = &error else {
-            panic!("expected a provider failure: {error:?}");
-        };
+        let response = client.get(serve_once(reply).await).send().await.unwrap();
+        assert_eq!(token_reply_problem(response).await, Some(expected));
+
+        provider.userinfo_url = Some(serve_once(reply).await);
+        let failure = provider_failure(fetch_userinfo(&client, &provider, "token").await);
         assert_eq!(failure.problem(), expected);
     }
+    // The limit is exact.
+    let long = vec![b' '; RESPONSE_MAX_BYTES + 1];
+    assert_eq!(
+        token_reply_problem(response(200, None, long)).await,
+        Some(ProviderProblem::InvalidResponse)
+    );
 }
