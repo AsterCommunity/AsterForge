@@ -10,15 +10,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavBodyError, DavCapabilityDeclaration,
     DavCompatibilityCapabilities, DavComplianceClasses, DavConditionalPlanError, DavDownloadBody,
-    DavDownloadOpenError, DavDownloadPlanError, DavDownloadSource, DavLockingCapability,
-    DavMetaData, DavMethod, DavMethodSet, DavMultiRangeLimits, DavMultiRangePolicy,
-    DavOpenedDownload, DavPatchBodyPolicy, DavPatchCapability, DavPatchFormat, DavPath,
-    DavRangeLimitBehavior, DavRequestHead, DavRequestOrigin, DavResourceState, DavResponseBody,
-    DavSearchCapabilities, DavWriteCapabilities, DavWritePrecondition, DavXmlError,
-    backend_error_response, body_error_response, conditional_plan_error_response,
-    method_not_allowed_response, open_download, options_response, plan_capabilities,
-    plan_download_response, plan_download_response_with_multi_range, propfind_xml_error_response,
-    protocol_error_response, range_not_satisfiable_response,
+    DavDownloadOpenError, DavDownloadPlanError, DavLockingCapability, DavMetaData, DavMethod,
+    DavMethodSet, DavMultiRangeLimits, DavMultiRangePolicy, DavOpenedDownload, DavPatchBodyPolicy,
+    DavPatchCapability, DavPatchFormat, DavPath, DavRangeLimitBehavior, DavRepresentation,
+    DavRequestHead, DavRequestOrigin, DavResourceState, DavResponseBody, DavSearchCapabilities,
+    DavWriteCapabilities, DavWritePrecondition, DavXmlError, backend_error_response,
+    body_error_response, conditional_plan_error_response, method_not_allowed_response,
+    open_download, options_response, plan_capabilities, plan_download_response,
+    plan_download_response_with_multi_range, propfind_xml_error_response, protocol_error_response,
+    range_not_satisfiable_response,
 };
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
@@ -53,13 +53,11 @@ fn generous_multi_range_policy() -> DavMultiRangePolicy {
     )
 }
 
-struct TestDownloadSource {
+struct TestRepresentation {
     full: Result<u64, DavBackendErrorKind>,
     range: Result<u64, DavBackendErrorKind>,
     calls: AtomicUsize,
 }
-
-struct TestDownloadMetadata;
 
 struct MultipartStreamSpec {
     declared_length: u64,
@@ -99,14 +97,14 @@ impl MultipartStreamSpec {
     }
 }
 
-struct MultipartDownloadSource {
+struct MultipartRepresentation {
     opens: Mutex<VecDeque<Result<MultipartStreamSpec, DavBackendErrorKind>>>,
     ranges: Mutex<Vec<aster_forge_utils::http_range::HttpByteRange>>,
     dropped_streams: Arc<AtomicUsize>,
     polls: Arc<AtomicUsize>,
 }
 
-impl MultipartDownloadSource {
+impl MultipartRepresentation {
     fn new(opens: Vec<Result<MultipartStreamSpec, DavBackendErrorKind>>) -> Self {
         Self {
             opens: Mutex::new(opens.into()),
@@ -153,7 +151,7 @@ impl Drop for DropTrackedStream {
     }
 }
 
-impl DavMetaData for TestDownloadMetadata {
+impl DavMetaData for TestRepresentation {
     fn len(&self) -> u64 {
         0
     }
@@ -175,62 +173,57 @@ impl DavMetaData for TestDownloadMetadata {
     }
 }
 
-impl TestDownloadSource {
+impl DavMetaData for MultipartRepresentation {
+    fn len(&self) -> u64 {
+        0
+    }
+
+    fn modified(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+        Ok(UNIX_EPOCH)
+    }
+
+    fn is_dir(&self) -> bool {
+        false
+    }
+
+    fn etag(&self) -> Option<String> {
+        None
+    }
+
+    fn created(&self) -> Result<SystemTime, aster_forge_webdav::FsError> {
+        Ok(UNIX_EPOCH)
+    }
+}
+
+impl TestRepresentation {
     fn opened(length: u64) -> DavOpenedDownload {
         DavOpenedDownload::new(Box::pin(futures::stream::empty()), length)
     }
 }
 
-impl DavDownloadSource for TestDownloadSource {
-    type Metadata = TestDownloadMetadata;
-
-    fn metadata<'a>(
-        &'a self,
-        _path: &'a DavPath,
-    ) -> impl Future<Output = Result<Self::Metadata, DavBackendError>> {
-        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Internal)))
-    }
-
-    fn open_full<'a>(
-        &'a self,
-        _path: &'a DavPath,
+impl DavRepresentation for TestRepresentation {
+    fn open(
+        &self,
+        range: Option<aster_forge_utils::http_range::HttpByteRange>,
     ) -> impl Future<Output = Result<DavOpenedDownload, DavBackendError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(self.full.map(Self::opened).map_err(DavBackendError::new))
-    }
-
-    fn open_range<'a>(
-        &'a self,
-        _path: &'a DavPath,
-        _range: aster_forge_utils::http_range::HttpByteRange,
-    ) -> impl Future<Output = Result<DavOpenedDownload, DavBackendError>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(self.range.map(Self::opened).map_err(DavBackendError::new))
+        let length = if range.is_some() {
+            self.range
+        } else {
+            self.full
+        };
+        std::future::ready(length.map(Self::opened).map_err(DavBackendError::new))
     }
 }
 
-impl DavDownloadSource for MultipartDownloadSource {
-    type Metadata = TestDownloadMetadata;
-
-    fn metadata<'a>(
-        &'a self,
-        _path: &'a DavPath,
-    ) -> impl Future<Output = Result<Self::Metadata, DavBackendError>> {
-        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Internal)))
-    }
-
-    fn open_full<'a>(
-        &'a self,
-        _path: &'a DavPath,
+impl DavRepresentation for MultipartRepresentation {
+    fn open(
+        &self,
+        range: Option<aster_forge_utils::http_range::HttpByteRange>,
     ) -> impl Future<Output = Result<DavOpenedDownload, DavBackendError>> {
-        std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Unsupported)))
-    }
-
-    fn open_range<'a>(
-        &'a self,
-        _path: &'a DavPath,
-        range: aster_forge_utils::http_range::HttpByteRange,
-    ) -> impl Future<Output = Result<DavOpenedDownload, DavBackendError>> {
+        let Some(range) = range else {
+            return std::future::ready(Err(DavBackendError::new(DavBackendErrorKind::Unsupported)));
+        };
         self.ranges.lock().expect("range calls lock").push(range);
         let open = match self
             .opens
@@ -309,3 +302,5 @@ mod conditionals;
 mod downloads;
 #[path = "response/plans.rs"]
 mod plans;
+#[path = "response/representation.rs"]
+mod representation;

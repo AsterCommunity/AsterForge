@@ -38,19 +38,39 @@ impl DavOpenedDownload {
 }
 
 /// Failure while opening a planned representation stream.
+///
+/// No response bytes exist yet, so the caller is free to choose another response.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DavDownloadOpenError {
-    /// Backend failure reported while opening the planned source.
+    /// The bytes of the selected version no longer exist.
+    ///
+    /// The resource may well have a newer representation, so neither 404 (RFC 9110 §15.5.5) nor,
+    /// for a request without preconditions, 412 (RFC 4918 §12.1: MUST NOT) describes this. Resolve
+    /// the representation again and repeat the plan, which evaluates the preconditions, `If-Range`
+    /// and `Range` against what is current now. A second failure is a storage fault: 500.
+    #[error("the selected representation's bytes no longer exist")]
+    RepresentationGone,
+    /// Backend failure reported while opening the planned representation.
     #[error(transparent)]
-    Backend(#[from] DavBackendError),
-    /// Opened source disagrees with the length planned from current metadata.
-    #[error("download source length does not match the protocol plan")]
+    Backend(DavBackendError),
+    /// Opened bytes disagree with the length planned from the representation's metadata.
+    #[error("download length does not match the protocol plan")]
     LengthMismatch {
         /// Representation size planned from protocol-visible metadata.
         planned: u64,
-        /// Length actually reported by the opened source.
+        /// Length actually reported by the opened stream.
         opened: u64,
     },
+}
+
+impl From<DavBackendError> for DavDownloadOpenError {
+    /// Classifies a failure of [`DavRepresentation::open`].
+    fn from(error: DavBackendError) -> Self {
+        match error.kind {
+            DavBackendErrorKind::NotFound => Self::RepresentationGone,
+            _ => Self::Backend(error),
+        }
+    }
 }
 
 /// Stable backend failure categories mapped by the protocol layer.
@@ -298,27 +318,24 @@ pub trait DavDirectoryEnumerator: Send + Sync {
     + 'a;
 }
 
-/// Product adapter used by GET/HEAD after the protocol layer selects a representation.
-pub trait DavDownloadSource: Send + Sync {
-    /// Metadata type resolved by this source.
-    type Metadata: DavMetaData;
-
-    /// Resolves current protocol-visible metadata for one path.
-    fn metadata<'a>(
-        &'a self,
-        path: &'a DavPath,
-    ) -> impl Future<Output = Result<Self::Metadata, DavBackendError>> + Send + 'a;
-    /// Opens the complete representation stream selected by the protocol layer.
-    fn open_full<'a>(
-        &'a self,
-        path: &'a DavPath,
-    ) -> impl Future<Output = Result<DavOpenedDownload, DavBackendError>> + Send + 'a;
-    /// Opens one negotiated byte range of the representation as a fresh stream.
-    fn open_range<'a>(
-        &'a self,
-        path: &'a DavPath,
-        range: HttpByteRange,
-    ) -> impl Future<Output = Result<DavOpenedDownload, DavBackendError>> + Send + 'a;
+/// One selected representation: its metadata and its bytes belong to the same version.
+///
+/// GET and HEAD resolve the request path once into a representation, plan the response from its
+/// metadata, and open the planned bytes from the same value. [`Self::open`] takes no path, so the
+/// validators of a response always describe the bytes it sends (RFC 9110 §8.8.1, §15.3.7), also
+/// when every part of a `multipart/byteranges` response is opened separately.
+pub trait DavRepresentation: DavMetaData {
+    /// Opens the bytes of exactly this version: all of them, or one negotiated range.
+    ///
+    /// # Errors
+    ///
+    /// [`DavBackendErrorKind::NotFound`] means that this version's bytes no longer exist. An
+    /// implementation never substitutes a newer version, and reports any other storage failure
+    /// with another kind.
+    fn open(
+        &self,
+        range: Option<HttpByteRange>,
+    ) -> impl Future<Output = Result<DavOpenedDownload, DavBackendError>> + Send;
 }
 
 /// Sequential write handle. A successful `finish` is the product adapter's commit boundary.

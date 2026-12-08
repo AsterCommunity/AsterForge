@@ -15,8 +15,8 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 
 use crate::{
     DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError, DavConditionalResource,
-    DavDownloadOpenError, DavDownloadSource, DavMethod, DavOpenedDownload, DavPath,
-    DavRangeEvaluation, plan_http_conditionals,
+    DavDownloadOpenError, DavMethod, DavOpenedDownload, DavRangeEvaluation, DavRepresentation,
+    plan_http_conditionals,
 };
 
 use super::multipart::open_multipart_download;
@@ -217,37 +217,51 @@ fn plan_download_response_with_mode(
     Ok(DavDownloadPlan { response, body })
 }
 
-/// Opens the storage stream selected by a download plan and verifies its declared length.
+/// Opens the bytes selected by a download plan and verifies their declared length.
 ///
-/// Full, single-range, and every final multipart segment carry their exact selected length.
-/// Multipart segments are all opened and checked before the returned stream can emit bytes;
-/// empty plans never call the backend.
+/// `representation` must be the one whose metadata the plan was made from. Full, single-range, and
+/// every final multipart segment carry their exact selected length. Multipart segments are all
+/// opened and checked before the returned stream can emit bytes; empty plans never open anything.
 ///
 /// # Errors
 ///
-/// Returns [`DavDownloadOpenError`] when a backend open fails or its length is inconsistent.
-pub async fn open_download<Source: DavDownloadSource>(
-    source: &Source,
-    path: &DavPath,
+/// Returns [`DavDownloadOpenError::RepresentationGone`] when the selected version's bytes no longer
+/// exist, and another [`DavDownloadOpenError`] when an open fails or its length is inconsistent.
+pub async fn open_download<R: DavRepresentation>(
+    representation: &R,
     body: DavDownloadBody,
 ) -> Result<Option<DavOpenedDownload>, DavDownloadOpenError> {
-    let (opened, planned_length) = match body {
-        DavDownloadBody::Empty => return Ok(None),
+    match body {
+        DavDownloadBody::Empty => Ok(None),
         DavDownloadBody::Full { expected_length } => {
-            (source.open_full(path).await?, expected_length)
+            open_exact(representation, None, expected_length)
+                .await
+                .map(Some)
         }
-        DavDownloadBody::Range(range) => (source.open_range(path, range).await?, range.length()),
-        DavDownloadBody::Multipart(plan) => {
-            return open_multipart_download(source, path, plan).await;
-        }
-    };
-    if opened.expected_length != planned_length {
-        return Err(DavDownloadOpenError::LengthMismatch {
-            planned: planned_length,
-            opened: opened.expected_length,
-        });
+        DavDownloadBody::Range(range) => open_exact(representation, Some(range), range.length())
+            .await
+            .map(Some),
+        DavDownloadBody::Multipart(plan) => open_multipart_download(representation, plan)
+            .await
+            .map(Some),
     }
-    Ok(Some(opened))
+}
+
+/// Opens one body or part and checks that it declares exactly the planned length.
+pub(super) async fn open_exact<R: DavRepresentation>(
+    representation: &R,
+    range: Option<HttpByteRange>,
+    planned: u64,
+) -> Result<DavOpenedDownload, DavDownloadOpenError> {
+    let opened = representation.open(range).await?;
+    if opened.expected_length == planned {
+        Ok(opened)
+    } else {
+        Err(DavDownloadOpenError::LengthMismatch {
+            planned,
+            opened: opened.expected_length,
+        })
+    }
 }
 
 fn plan_requested_range(

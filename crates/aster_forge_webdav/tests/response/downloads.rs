@@ -31,12 +31,11 @@ fn multipart_stream_yields_on_empty_chunks_instead_of_spinning() {
     .expect("multipart plan");
     let mut first = vec![b"".as_slice(); EMPTY_CHUNKS];
     first.push(b"abc");
-    let source = MultipartDownloadSource::new(vec![
+    let source = MultipartRepresentation::new(vec![
         Ok(MultipartStreamSpec::bytes(3, &first)),
         Ok(MultipartStreamSpec::bytes(2, &[b"", b"de"])),
     ]);
-    let path = DavPath::new("/video.mp4").expect("path");
-    let mut stream = futures::executor::block_on(open_download(&source, &path, plan.body))
+    let mut stream = futures::executor::block_on(open_download(&source, plan.body))
         .expect("backend opens")
         .expect("stream body")
         .stream;
@@ -68,26 +67,19 @@ fn multipart_stream_yields_on_empty_chunks_instead_of_spinning() {
 #[test]
 fn planned_download_opens_full_and_range_sources_with_exact_lengths() {
     futures::executor::block_on(async {
-        let path = DavPath::new("/video.mp4").expect("path");
-        let source = TestDownloadSource {
+        let source = TestRepresentation {
             full: Ok(20),
             range: Ok(15),
             calls: AtomicUsize::new(0),
         };
-        assert!(matches!(
-            source.metadata(&path).await,
-            Err(DavBackendError {
-                kind: DavBackendErrorKind::Internal,
-            })
-        ));
-        let full = open_download(&source, &path, full_download_body(20))
+        let full = open_download(&source, full_download_body(20))
             .await
             .expect("full source should open")
             .expect("full response has a body");
         assert_eq!(full.expected_length, 20);
 
         let range = aster_forge_utils::http_range::HttpByteRange::new(5, 19, 20).expect("range");
-        let ranged = open_download(&source, &path, DavDownloadBody::Range(range))
+        let ranged = open_download(&source, DavDownloadBody::Range(range))
             .await
             .expect("range source should open")
             .expect("range response has a body");
@@ -99,26 +91,25 @@ fn planned_download_opens_full_and_range_sources_with_exact_lengths() {
 #[test]
 fn planned_download_rejects_backend_failures_and_length_drift_without_opening_empty_body() {
     futures::executor::block_on(async {
-        let path = DavPath::new("/video.mp4").expect("path");
-        let backend = TestDownloadSource {
+        let backend = TestRepresentation {
             full: Err(DavBackendErrorKind::Forbidden),
             range: Ok(15),
             calls: AtomicUsize::new(0),
         };
         assert!(matches!(
-            open_download(&backend, &path, full_download_body(20)).await,
+            open_download(&backend, full_download_body(20)).await,
             Err(DavDownloadOpenError::Backend(DavBackendError {
                 kind: DavBackendErrorKind::Forbidden,
             }))
         ));
 
-        let mismatch = TestDownloadSource {
+        let mismatch = TestRepresentation {
             full: Ok(19),
             range: Ok(14),
             calls: AtomicUsize::new(0),
         };
         assert!(matches!(
-            open_download(&mismatch, &path, full_download_body(20)).await,
+            open_download(&mismatch, full_download_body(20)).await,
             Err(DavDownloadOpenError::LengthMismatch {
                 planned: 20,
                 opened: 19,
@@ -126,20 +117,20 @@ fn planned_download_rejects_backend_failures_and_length_drift_without_opening_em
         ));
         let range = aster_forge_utils::http_range::HttpByteRange::new(5, 19, 20).expect("range");
         assert!(matches!(
-            open_download(&mismatch, &path, DavDownloadBody::Range(range)).await,
+            open_download(&mismatch, DavDownloadBody::Range(range)).await,
             Err(DavDownloadOpenError::LengthMismatch {
                 planned: 15,
                 opened: 14,
             })
         ));
 
-        let empty = TestDownloadSource {
+        let empty = TestRepresentation {
             full: Err(DavBackendErrorKind::Internal),
             range: Err(DavBackendErrorKind::Internal),
             calls: AtomicUsize::new(0),
         };
         assert!(
-            open_download(&empty, &path, DavDownloadBody::Empty)
+            open_download(&empty, DavDownloadBody::Empty)
                 .await
                 .expect("empty response should not open a source")
                 .is_none()
@@ -175,15 +166,14 @@ fn multipart_download_opens_each_final_segment_once_and_streams_only_framing_and
             .expect("boundary parameter");
         assert_ne!(boundary, "");
 
-        let source = MultipartDownloadSource::new(vec![
+        let source = MultipartRepresentation::new(vec![
             Ok(MultipartStreamSpec::pending_then_bytes(
                 3,
                 &[b"", b"a", b"", b"bc"],
             )),
             Ok(MultipartStreamSpec::bytes(2, &[b"de"])),
         ]);
-        let path = DavPath::new("/video.mp4").expect("path");
-        let opened = open_download(&source, &path, plan.body)
+        let opened = open_download(&source, plan.body)
             .await
             .expect("multipart backend opens")
             .expect("multipart body");
@@ -249,13 +239,12 @@ fn multipart_backend_open_failures_happen_before_a_response_stream_is_returned()
             generous_multi_range_policy(),
         )
         .expect("multipart plan");
-        let source = MultipartDownloadSource::new(vec![
+        let source = MultipartRepresentation::new(vec![
             Ok(MultipartStreamSpec::bytes(2, &[b"ab"])),
             Err(DavBackendErrorKind::Forbidden),
         ]);
-        let path = DavPath::new("/video.mp4").expect("path");
         assert!(matches!(
-            open_download(&source, &path, plan.body).await,
+            open_download(&source, plan.body).await,
             Err(DavDownloadOpenError::Backend(DavBackendError {
                 kind: DavBackendErrorKind::Forbidden,
             }))
@@ -268,7 +257,6 @@ fn multipart_backend_open_failures_happen_before_a_response_stream_is_returned()
 #[test]
 fn multipart_length_drift_and_stream_failures_never_pad_or_emit_a_closing_boundary() {
     futures::executor::block_on(async {
-        let path = DavPath::new("/video.mp4").expect("path");
         let mut headers = HeaderMap::new();
         headers.insert(RANGE, HeaderValue::from_static("bytes=0-2,10-11"));
 
@@ -282,12 +270,12 @@ fn multipart_length_drift_and_stream_failures_never_pad_or_emit_a_closing_bounda
             generous_multi_range_policy(),
         )
         .expect("multipart plan");
-        let mismatch_source = MultipartDownloadSource::new(vec![
+        let mismatch_source = MultipartRepresentation::new(vec![
             Ok(MultipartStreamSpec::bytes(3, &[b"abc"])),
             Ok(MultipartStreamSpec::bytes(1, &[b"d"])),
         ]);
         assert!(matches!(
-            open_download(&mismatch_source, &path, mismatch_plan.body).await,
+            open_download(&mismatch_source, mismatch_plan.body).await,
             Err(DavDownloadOpenError::LengthMismatch {
                 planned: 2,
                 opened: 1,
@@ -316,11 +304,11 @@ fn multipart_length_drift_and_stream_failures_never_pad_or_emit_a_closing_bounda
                 generous_multi_range_policy(),
             )
             .expect("multipart plan");
-            let source = MultipartDownloadSource::new(vec![
+            let source = MultipartRepresentation::new(vec![
                 Ok(spec),
                 Ok(MultipartStreamSpec::bytes(2, &[b"de"])),
             ]);
-            let opened = open_download(&source, &path, plan.body)
+            let opened = open_download(&source, plan.body)
                 .await
                 .expect("backend opens")
                 .expect("stream body");
@@ -351,12 +339,11 @@ fn multipart_stream_drop_cancels_remaining_backend_streams_without_more_reads() 
             generous_multi_range_policy(),
         )
         .expect("multipart plan");
-        let source = MultipartDownloadSource::new(vec![
+        let source = MultipartRepresentation::new(vec![
             Ok(MultipartStreamSpec::bytes(3, &[b"abc"])),
             Ok(MultipartStreamSpec::bytes(2, &[b"de"])),
         ]);
-        let path = DavPath::new("/video.mp4").expect("path");
-        let opened = open_download(&source, &path, plan.body)
+        let opened = open_download(&source, plan.body)
             .await
             .expect("backend opens")
             .expect("body");

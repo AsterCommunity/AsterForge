@@ -46,11 +46,11 @@ pub mod xml_response;
 pub use backend::{
     DavBackendError, DavBackendErrorKind, DavContentStream, DavDirectoryEntry,
     DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageRequest, DavDownloadOpenError,
-    DavDownloadSource, DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLock,
-    DavLockAcquireRequest, DavLockAcquireResult, DavLockError, DavLockPreflightError,
-    DavLockSystem, DavMetaData, DavMutationCredentials, DavOpenedDownload, DavProp,
-    DavRandomWriteHandle, DavRandomWriteSystem, DavResourceKind, DavWriteHandle, DavWriteOptions,
-    DavWriteSystem, FsError, FsFuture, FsResult, LsFuture,
+    DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLock, DavLockAcquireRequest,
+    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockSystem, DavMetaData,
+    DavMutationCredentials, DavOpenedDownload, DavProp, DavRandomWriteHandle, DavRandomWriteSystem,
+    DavRepresentation, DavResourceKind, DavWriteHandle, DavWriteOptions, DavWriteSystem, FsError,
+    FsFuture, FsResult, LsFuture,
 };
 pub use capability::{
     DavAccessControlExtension, DavAccessControlSupport, DavActivityExtension, DavActivitySupport,
