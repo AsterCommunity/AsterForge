@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use aster_forge_db::lock_wait::Session;
 use aster_forge_db::transaction::{self, begin};
 use aster_forge_db::{DatabaseErrorKind, DbError};
-use aster_forge_test::mysql::MysqlTestContainer;
+use aster_forge_test::mysql::{MysqlTestContainer, MysqlTestDatabase};
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
 use sea_orm::{ConnectOptions, Database, DatabaseConnection, DbErr, RuntimeErr};
@@ -170,42 +170,40 @@ async fn postgres_a_terminated_session_is_a_lost_connection() {
     database.cleanup().await;
 }
 
-/// The `MySQL` database for one test, created and dropped by its root connection.
+/// The `MySQL` database for one test (the container's registered lifecycle) and the root
+/// connection the test sends `KILL CONNECTION` on.
 struct MysqlDatabase {
-    container: MysqlTestContainer,
+    _container: MysqlTestContainer,
+    database: MysqlTestDatabase,
     root: DatabaseConnection,
-    name: String,
 }
 
 impl MysqlDatabase {
     async fn new() -> Self {
         let container = MysqlTestContainer::start(&suite()).await;
-        let name = format!("connection_lost_{}", uuid::Uuid::new_v4().simple());
-        container.remember_resource(&name);
+        let database = container
+            .create_database(&format!(
+                "connection_lost_{}",
+                uuid::Uuid::new_v4().simple()
+            ))
+            .await;
         let root = Database::connect(container.root_url())
             .await
             .expect("mysql root");
-        root.execute_sql(&format!("CREATE DATABASE `{name}`"))
-            .await
-            .expect("database");
         Self {
-            container,
+            _container: container,
+            database,
             root,
-            name,
         }
     }
 
-    fn url(&self) -> String {
-        self.container.database_url(&self.name)
+    fn url(&self) -> &str {
+        self.database.url()
     }
 
     async fn cleanup(self) {
-        self.root
-            .execute_sql(&format!("DROP DATABASE `{}`", self.name))
-            .await
-            .expect("drop");
         self.root.close().await.expect("close");
-        self.container.forget_resource(&self.name);
+        self.database.cleanup().await;
     }
 }
 
@@ -215,7 +213,7 @@ impl MysqlDatabase {
 #[tokio::test]
 async fn mysql_a_killed_session_is_a_lost_connection() {
     let database = MysqlDatabase::new().await;
-    let victim = one_connection(&database.url()).await;
+    let victim = one_connection(database.url()).await;
     let session = Session::of(&victim).await.expect("session").expect("mysql");
     let txn = begin(&victim).await.expect("begin");
     txn.execute_sql("SELECT 1").await.expect("alive");
@@ -256,7 +254,7 @@ async fn mysql_a_killed_session_is_a_lost_connection() {
 #[tokio::test]
 async fn mysql_an_idle_timeout_is_a_lost_connection() {
     let database = MysqlDatabase::new().await;
-    let victim = one_connection(&database.url()).await;
+    let victim = one_connection(database.url()).await;
     let session = Session::of(&victim).await.expect("session").expect("mysql");
     let txn = begin(&victim).await.expect("begin");
     txn.execute_sql("SET SESSION wait_timeout = 1")

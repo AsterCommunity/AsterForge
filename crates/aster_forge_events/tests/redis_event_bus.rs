@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use aster_forge_events::{
-    EventConnectionObservation, EventConnectionState, RedisEventBus, RedisEventReconnectPolicy,
+    EventConnectionObservation, EventConnectionState, EventReconnectPolicy, RedisEventBus,
 };
 use aster_forge_test::redis::{AuthenticatedRedisTestContainer, RedisTestContainer};
 use aster_forge_test::suite::TestContainerSuite;
@@ -21,8 +21,8 @@ fn redis_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-fn test_policy() -> RedisEventReconnectPolicy {
-    RedisEventReconnectPolicy {
+fn test_policy() -> EventReconnectPolicy {
+    EventReconnectPolicy {
         initial_delay: Duration::from_millis(25),
         max_delay: Duration::from_millis(100),
         stable_reset_after: Duration::from_millis(250),
@@ -199,7 +199,7 @@ async fn shutdown_interrupts_reconnect_backoff() {
     let topic = format!("asterforge.events.{}", uuid::Uuid::new_v4().simple());
     let bus = RedisEventBus::from_url(redis.url(), topic)
         .expect("create Redis event bus")
-        .with_reconnect_policy(RedisEventReconnectPolicy {
+        .with_reconnect_policy(EventReconnectPolicy {
             initial_delay: Duration::from_secs(30),
             max_delay: Duration::from_secs(30),
             stable_reset_after: Duration::from_secs(30),

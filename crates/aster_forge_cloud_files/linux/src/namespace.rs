@@ -352,6 +352,9 @@ impl LinuxNamespaceTombstone {
 }
 
 /// Restored local namespace state not represented by the legacy regular-file create list.
+///
+/// TODO(1.0): restored state from before the namespace overlay is read through this transition;
+/// remove when no persisted state predating the overlay can be restored (#399).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LinuxNamespaceOverlay {
     items: Vec<LinuxNamespaceItem>,

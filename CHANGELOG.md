@@ -1146,7 +1146,7 @@ cutover: stop old instances before the new one migrates. (#139)
     Forge table (#287).
   - `.discard(manager)` drops short-lived state (leases, login flows, pending
     tokens) without importing it.
-  The module is marked `TODO(v1.0.0)`: it is deleted once AsterDrive (0.9.0
+  The module is marked `TODO(1.0)`: it is deleted once AsterDrive (0.9.0
   or 1.0.0) and AsterYggdrasil (0.1.0) have squashed their migration
   histories.
 - **SQLite migration lock** — `with_migration_lock` starts the SQLite callback
@@ -1405,6 +1405,24 @@ cutover: stop old instances before the new one migrates. (#139)
     retention; store.delete_before(cutoff)` with
     `store.delete_expired(retention)`. Products that skip cleanup when
     retention is disabled keep skipping before the call.
+
+- **Old-name aliases removed; pre-1.0 compatibility paths marked `TODO(1.0)` (breaking,
+  #399)** — under "only the best API", two items that existed only to keep an old name are
+  removed, with no replacement alias: `aster_forge_utils::http_validators::format_http_date`
+  (deprecated; use `try_format_http_date`, which refuses a time outside the HTTP-date range) and
+  `aster_forge_events::RedisEventReconnectPolicy` (an alias of `EventReconnectPolicy`, which
+  `RedisEventBus::with_reconnect_policy` now names). Under "one best API",
+  `aster_forge_config::ConfigSyncConnectionState`, a second name for
+  `aster_forge_events::EventConnectionState`, is removed too:
+  `ConfigSyncConnectionObservation::state` is an `aster_forge_events::EventConnectionState`.
+  No AsterDrive, AsterYggdrasil or AsterACME branch uses any of the three; AsterDrive already
+  names `aster_forge_events::EventConnectionState`. The data, configuration and storage compatibility paths that 1.0 removes
+  or keeps in one sweep (the legacy table imports and their `legacy:` keys, the mail outbox's
+  imported claims, the `redis_url` and `oauth2` config values, the single-item array form of a
+  single-select config value, unlabelled test containers) carry `TODO(1.0): <what>; remove when
+  <condition> (#399)`; the legacy modules' `TODO(v1.0.0)` is respelled.
+  `scripts/ci/check-todo-markers.py` (Rust CI) lists them and fails a marker without a "remove
+  when" clause or an issue reference, or another spelling of the tag.
 
 - **Audit and mail stores date their rows from their own clock (breaking,
   #394)** — the stores read the clock set on `ForgeReady::with_clock` (D1,

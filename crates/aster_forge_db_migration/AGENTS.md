@@ -30,7 +30,7 @@ as authoritative for migration coordination and schema helpers.
   function per table it still has (`TODO(RFC-0001): moves to <crate>`); new tables go straight to
   their owning crate.
 - It owns `legacy`: the frozen pre-prefix builders products' shipped migrations call, and the
-  import helpers (`LegacyImport`) products use to adopt the Forge tables. TODO(v1.0.0): delete it
+  import helpers (`LegacyImport`) products use to adopt the Forge tables. TODO(1.0): delete it
   once the products have squashed their histories.
 - Product repositories own their migration names and ordering, application-schema detection,
   legacy-history compatibility, data backfills, product table definitions, their import

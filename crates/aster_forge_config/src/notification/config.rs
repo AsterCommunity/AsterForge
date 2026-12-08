@@ -36,8 +36,8 @@ pub const CONFIG_SYNC_BACKEND_REDIS: &str = "redis";
 
 /// Config-sync broker endpoint input.
 ///
-/// Existing string endpoints remain valid. The structured form carries a base URL without
-/// userinfo and raw credentials that the selected transport injects safely.
+/// Either form is a normal configuration: a complete broker URL as one string, or a base URL
+/// without userinfo plus raw credentials that the selected transport injects safely.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ConfigSyncEndpoint {

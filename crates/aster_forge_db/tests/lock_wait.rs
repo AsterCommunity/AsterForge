@@ -348,22 +348,11 @@ async fn postgres_lock_wait_probe() {
 #[tokio::test]
 async fn mysql_lock_wait_probe() {
     let container = MysqlTestContainer::start(&suite()).await;
-    let name = format!("lock_wait_{}", uuid::Uuid::new_v4().simple());
-    container.remember_resource(&name);
-    let root = Database::connect(container.root_url())
-        .await
-        .expect("mysql root");
-    root.execute_sql(&format!("CREATE DATABASE `{name}`"))
-        .await
-        .expect("database");
-    let url = container.database_url(&name);
-    let observer = Database::connect(&url).await.expect("mysql");
-    let fixture = Fixture::new(observer, url).await;
+    let database = container
+        .create_database(&format!("lock_wait_{}", uuid::Uuid::new_v4().simple()))
+        .await;
+    let fixture = Fixture::new(database.connect().await, database.url().to_owned()).await;
     probe(&fixture).await;
     fixture.observer.close().await.expect("close");
-    root.execute_sql(&format!("DROP DATABASE `{name}`"))
-        .await
-        .expect("drop");
-    root.close().await.expect("close");
-    container.forget_resource(&name);
+    database.cleanup().await;
 }

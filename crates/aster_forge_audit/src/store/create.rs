@@ -41,6 +41,10 @@ pub struct AuditLogCreate {
     /// at most one entry per action, and it covers only retries inside that request (a client's
     /// retry is a new request with a new id). Keys starting with `legacy:` are taken by imported
     /// legacy rows.
+    ///
+    /// TODO(1.0): the reserved `legacy:<id>` key keeps imported legacy rows apart from new
+    /// requests; remove when every product has squashed its migration history and no imported
+    /// row's key can still collide (#399).
     pub idempotency_key: IdempotencyKey,
     /// Actor user id. System events use `0`.
     pub user_id: i64,
