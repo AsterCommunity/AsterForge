@@ -25,6 +25,15 @@ pub fn clock_at(seconds: i64) -> ManualClock {
     ManualClock::new(at(seconds))
 }
 
+/// The Unix seconds `clock` reads: the time the test set on its own source.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test reads the time it set on its own ManualClock"
+)]
+pub fn seconds_of(clock: &ManualClock) -> i64 {
+    clock.now().timestamp()
+}
+
 /// `seconds` since the Unix epoch.
 fn at(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(seconds, 0).expect("in range")

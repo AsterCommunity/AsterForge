@@ -390,15 +390,15 @@ pub async fn default_policy_holds_a_persistent_source_at_the_cap(
         assert_eq!(guard.record_failure(&alice).await, backoff(expected));
         delay = i64::try_from(expected).unwrap();
     }
-    let end = clock.now().timestamp() + 3 * WINDOW;
-    while clock.now().timestamp() < end {
+    let end = seconds_of(&clock) + 3 * WINDOW;
+    while seconds_of(&clock) < end {
         clock.advance(TimeDelta::seconds(60));
         assert_eq!(guard.check(&alice).await, Allowed);
         assert_eq!(
             guard.record_failure(&alice).await,
             backoff(60),
             "{} s after the start",
-            clock.now().timestamp() - START
+            seconds_of(&clock) - START
         );
     }
 }

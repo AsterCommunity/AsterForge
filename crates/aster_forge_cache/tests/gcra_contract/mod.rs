@@ -27,12 +27,21 @@ pub fn at_micros(micros: u64) -> DateTime<Utc> {
     DateTime::from_timestamp_micros(i64::try_from(micros).unwrap()).unwrap()
 }
 
+/// A clock reading what `clock` reads now, which later moves of `clock` leave alone.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test copies the time it set on its own ManualClock"
+)]
+fn frozen_copy(clock: &ManualClock) -> ManualClock {
+    ManualClock::new(clock.now())
+}
+
 /// A limiter on `cache` reading `clock` as it is now.
 async fn limiter(cache: &Arc<dyn CacheBackend>, clock: &ManualClock) -> GcraLimiter {
     GcraLimiter::new(Arc::clone(cache), RedisEvictionPolicy::RequireNoEviction)
         .await
         .expect("the backend passes the GCRA startup checks")
-        .with_clock(Arc::new(ManualClock::new(clock.now())))
+        .with_clock(Arc::new(frozen_copy(clock)))
 }
 
 const T0: u64 = 1_800_000_000_000_000;
