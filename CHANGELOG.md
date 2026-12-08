@@ -387,8 +387,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_config`'s new `logging` feature implements `ValidatableConfig` with it, and the
     implementation in `aster_forge_logging` is gone.
   - `init_logging(&config) -> LoggingInitResult` is replaced by
-    `Logging::from_config(&config).init() -> Result<LoggingGuard, LoggingInitError>`, with no
-    alias. Startup now fails where it used to warn: an unopenable log file (no stdout fallback),
+    `Logging::from_config(&config).init(notes) -> Result<LoggingGuard, LoggingInitError>`, with no
+    alias (`notes`, the startup notes, since #495). Startup now fails where it used to warn: an unopenable log file (no stdout fallback),
     an invalid `RUST_LOG`, and an already-installed subscriber or `log` logger.
     `LoggingInitResult::warning` is removed; a valid `RUST_LOG` replaces `level` and `targets`
     and is reported once at INFO after start.
@@ -2296,11 +2296,14 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_logging::StartupNotes` collects notes for the operator from startup work that runs
   before logging is installed, each with a level (`info`, `warn`) and text that names keys and
   paths, never a value. `Logging::init` takes it as a required argument, `init(notes)`, and emits
-  every note at its level right after the subscriber is installed (message "noted before logging
-  started", the text in the `note` field), so no caller can forget them. Notes that never reach
-  logging (a refused `init`, or a command that never starts logging) are printed to stderr, one
-  per line as `<level>: <text>`, when the collector is dropped. `entries()` lists them, for
-  tests. `aster_forge_config`'s pre-logging helpers take `&mut StartupNotes` instead of returning
+  every note at its level right after the subscriber is installed (target
+  `aster_forge_logging::startup_notes`, message "noted before logging started", the text in the
+  `note` field), so no caller can forget them. Notes that do not reach the log (a refused
+  `init`, a command that never starts logging, or a note the configured filter drops, such as an
+  INFO note under `level = "warn"`) are printed to stderr, one per line as `<level>: <text>`,
+  when the collector is dropped; a failed write is ignored. `take()` hands them to a product
+  that reports them itself (a CLI's JSON output) or to a test. `std::process::exit` and
+  `panic = "abort"` skip the drop, so hand the collector on before such a path. `aster_forge_config`'s pre-logging helpers take `&mut StartupNotes` instead of returning
   operator text:
   - `generated_secrets::ensure_generated_secrets(path, secrets, template, env_sets_key, notes)`.
     `GeneratedSecretsReport` keeps `content()`, `created()` and `written()`; `info()`,

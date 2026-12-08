@@ -19,14 +19,6 @@ fn no_env(_: &[&str]) -> bool {
 
 const NO_NOTES: [(Level, String); 0] = [];
 
-/// The notes so far, with their levels, for assertions.
-fn noted(notes: &StartupNotes) -> Vec<(Level, String)> {
-    notes
-        .entries()
-        .map(|(level, text)| (level, text.to_owned()))
-        .collect()
-}
-
 fn mfa(generate: &dyn Fn() -> String) -> GeneratedSecret<'_> {
     GeneratedSecret {
         table: &["auth"],

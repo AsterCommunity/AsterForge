@@ -46,7 +46,7 @@ fn a_missing_file_is_created_from_the_template_with_its_directories() {
     let again =
         ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env, &mut notes).unwrap();
     assert!(!again.created());
-    assert_eq!(noted(&notes), NO_NOTES);
+    assert_eq!(notes.take(), NO_NOTES);
 }
 
 /// The file is created although there is no secret to write, and the overridden secret is neither
@@ -73,7 +73,7 @@ fn the_file_is_created_when_the_environment_supplies_every_secret() {
     assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
-        noted(&notes),
+        notes.take(),
         [(
             Level::Info,
             format!("created {} with the default configuration", path.display())

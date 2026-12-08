@@ -416,3 +416,44 @@ fn a_refused_initialization_prints_the_notes_to_stderr() {
         );
     }
 }
+
+/// A note the configured filter drops (INFO under `level = "warn"`) is not lost: it goes to
+/// stderr, and the note the filter keeps goes to the log only.
+#[cfg(feature = "fmt")]
+#[test]
+fn notes_the_filter_drops_go_to_stderr() {
+    let stderr = in_child("notes_the_filter_drops_go_to_stderr", None, || {
+        let temp = crate::output::fmt::tests::TempDir::new("init-notes-filtered");
+        let path = temp.path().join("aster.log");
+        let config = LoggingConfig {
+            level: crate::LevelFilter::Warn,
+            outputs: vec![OutputConfig::File {
+                path: path.clone(),
+                format: crate::LogFormat::Json,
+                rotation: crate::Rotation::Never,
+                retention: None,
+            }],
+            ..LoggingConfig::default()
+        };
+        let mut notes = StartupNotes::new();
+        notes.info("created config.toml");
+        notes.warn("config.toml is readable by other users");
+        let guard = Logging::from_config(&config).init(notes).expect("init");
+        drop(guard);
+        let text = std::fs::read_to_string(&path).expect("log file");
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON line"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert_eq!(lines[0]["level"], "WARN");
+        assert_eq!(
+            lines[0]["fields"]["note"],
+            "config.toml is readable by other users"
+        );
+    });
+    if std::env::var_os(CHILD).is_none() {
+        assert!(stderr.contains("info: created config.toml\n"), "{stderr}");
+        assert!(!stderr.contains("readable by other users"), "{stderr}");
+    }
+}

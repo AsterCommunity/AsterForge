@@ -160,7 +160,7 @@ let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(n
 - 空字符串视为缺失，原地生成替换；已有 key、注释和格式保留：`toml_edit` 修改解析后的文档再整体序列化，常见写法保持原样，但不承诺逐字节一致（例如交错的点分 key 可能被重新归组）。
 - 文件不存在时用 `template` 创建：模板原文加上生成的密钥，走下面同一条写入路径，权限 `0600`（Unix）。所有密钥都由环境变量提供时也会创建，文件就是模板本身。路径上缺失的目录一并创建（默认权限，Unix 上 fsync 到父目录）。并发的首次启动只有一个创建文件（`created()` 为真），其余的用同一个文件、同一组密钥。新文件用硬链接放到位，从不覆盖已有的东西：如果在这之间有锁外的程序（部署脚本、旧版本）建了这个文件，保留那个文件，只往里补缺失的密钥，`created()` 为假。文件系统不支持硬链接时（FAT、很多 SMB 和 FUSE 挂载），首次启动返回 `ConfigFileError::HardLinksUnsupported` 拒绝启动，提示运维用产品的默认配置自己创建文件，或者把它放到支持硬链接的文件系统上（在这类文件系统上创建见 #497）。写入前还会尽力删除中断的写入方留下的临时文件（只删 `<file>.tmp-<pid>-<uuid>`）。已存在的文件（包括空文件）从不取模板里的任何内容；悬空符号链接算已存在，返回 `NotARegularFile`。
 - 模板必须是合法 TOML，不能给要生成的密钥赋值（可以不写或写空字符串），密钥路径上的表在模板里必须是表，否则返回 `GeneratedSecretsError::Template`（`TemplateError::InvalidToml`、`SetsSecret`、`NotATable`）。这些都是产品的 bug，每次调用都检查（不论文件是否存在），出错时不读、不建、不写任何东西，所以坏模板在每次启动都会暴露，而不只是全新安装。
-- 已存在、且含有任一声明密钥（非空，即使被环境变量覆盖）的文件，如果组或其他用户可以访问（Unix），去掉组和其他用户的权限，属主的权限不变（`0644` → `0600`，`0440` → `0400`）。只通过读取内容的那个句柄修改，不再按路径打开；修改前通过句柄重新读取权限，所以读取之后运维改过的权限（例如 `0400`）不会被放宽。改的是文件而不是名字：有硬链接时所有名字都变私有。setuid、setgid、sticky 位保留。不检查 ACL（macOS 或 Linux 的 POSIX ACL）：ACL 条目仍可能让别人访问权限位已私有的文件。只改进程有效用户拥有的文件，root 也不改别人的文件；符号链接按它指向的文件算：自己拥有的会收紧，别人的不动。改不了（只读挂载、属主是别人、文件系统忽略 chmod）时报告里多一条警告（文件、权限、怎么处理），照常启动：Kubernetes ConfigMap/Secret 挂载常是 `0644` 或 `0440`，运维无法原地修改，应在挂载定义处（如 `defaultMode`）收紧。这是启动 fail-fast 的有意例外。结果在 `file_access()`。Windows 上不检查也不修改，文件继承目录 ACL，应限制目录。
+- 已存在、且含有任一声明密钥（非空，即使被环境变量覆盖）的文件，如果组或其他用户可以访问（Unix），去掉组和其他用户的权限，属主的权限不变（`0644` → `0600`，`0440` → `0400`）。只通过读取内容的那个句柄修改，不再按路径打开；修改前通过句柄重新读取权限，所以读取之后运维改过的权限（例如 `0400`）不会被放宽。改的是文件而不是名字：有硬链接时所有名字都变私有。setuid、setgid、sticky 位保留。不检查 ACL（macOS 或 Linux 的 POSIX ACL）：ACL 条目仍可能让别人访问权限位已私有的文件。只改进程有效用户拥有的文件，root 也不改别人的文件；符号链接按它指向的文件算：自己拥有的会收紧，别人的不动。改不了（只读挂载、属主是别人、文件系统忽略 chmod）时多一条 WARN 启动说明（文件、权限、怎么处理），照常启动：Kubernetes ConfigMap/Secret 挂载常是 `0644` 或 `0440`，运维无法原地修改，应在挂载定义处（如 `defaultMode`）收紧。这是启动 fail-fast 的有意例外。Windows 上不检查也不修改，文件继承目录 ACL，应限制目录。
 - 写入是原子且持久的，由同一个函数完成：同目录私有临时文件（Unix 上通过句柄显式设为 `0600`，不受 umask 影响）写入并 fsync，rename 覆盖，再 fsync 目录（**只在 Unix 上**；Windows 上 std 无法打开目录，只 fsync 文件本身）。旁路 `<file>.lock` 串行化并发启动，后来者在锁内重读并发现 key 已存在，因此并发启动恰好写一次、读到同一个 key。写入方持有锁直到目录 fsync 完成。
 - 没有缺失项的启动不取排他锁；但只要锁文件存在（有写入方运行过），它先取共享锁（被写入方占用时等待）、重读、再 fsync 目录（Unix），目录 fsync 成功时，不会用到另一个启动刚 rename 进来、尚未持久的 key，即使那个启动在 rename 与目录 fsync 之间崩溃。在排他锁内发现文件已完整时同样先 fsync 目录。读取方的这次目录 fsync 失败不会让启动失败，照常使用配置，原因作为 WARN 说明放进 `StartupNotes`，不记日志。这时没有上面的保证：如果另一个启动在 rename 后、目录 fsync 前崩溃，这次启动用的 key 可能在下一次崩溃后丢失（只读挂载上不可能有待持久的 rename，所以那里没有这个风险）。
 - 锁文件放在解析后的目标文件旁边（`canonicalize`），所以相对路径、绝对路径和符号链接等不同写法共用同一把锁。
@@ -211,7 +211,7 @@ migrate_config(
 语义：
 
 - 声明都是 `'static` 的（产品的 `const` 列表）：`ConfigMigration`、`SectionTransform`、`TransformRefusal` 只持有 `&'static` 数据，所以拒绝错误用类型化字段（`ConfigKeyPath`、`EnvironmentFix`、`&'static str`）指明 key，不复制文本。
-- 三种原语：`Rename`（连同上方注释把值搬到新 key，必要时创建新表；新旧 key 同时存在时拒绝启动，`Conflict`）、`Remove`（删除，报告里给出原因）、`Transform`（`SectionTransform`：表里出现任一旧 key 时，把这张表交给产品函数改写；函数必须移除它声明的所有旧 key，不能承接的值用 `TransformRefusal` 指明 key 拒绝，`Refused`）。
+- 三种原语：`Rename`（连同上方注释把值搬到新 key，必要时创建新表；新旧 key 同时存在时拒绝启动，`Conflict`）、`Remove`（删除，启动说明里给出原因）、`Transform`（`SectionTransform`：表里出现任一旧 key 时，把这张表交给产品函数改写；函数必须移除它声明的所有旧 key，不能承接的值用 `TransformRefusal` 指明 key 拒绝，`Refused`）。
 - 按声明顺序执行，每条作用于前面各条的结果；只在匹配时生效，已是新形状的文件只读不写，所以每次启动都可以调用。没有可迁移的内容时不取锁、不建锁文件、不备份，只读挂载照常启动。
 - 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `config_file` 的写入路径原子替换配置文件。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
 - 不记日志：`migrate_config` 在加载配置之前、也就是日志初始化之前运行，返回 `()`。给运维的说明放进调用方的 `StartupNotes`：INFO 是每条生效的迁移（`migrated <file>: renamed auth.mfa_secret_key to auth.master_key`，key 路径和原因，从不含值）和备份（`saved the previous <file> as <backup>`），WARN 是读取路径上目录 fsync 失败。
@@ -239,7 +239,7 @@ if let Some(collision) = environment.collisions().next() {
 - `LEGACY_LOGGING_OUTPUTS` 是 Forge 声明的迁移：把 AsterDrive / AsterYggdrasil 接入 `aster_forge_logging` 之前的 `[logging]` 键 `format`、`file`、`enable_rotation`、`max_backups` 换成一个 `[[logging.outputs]]`（空 `file` 为 console 输出，非空为 file 输出；`enable_rotation` 对应 `rotation = "daily"` / `"never"`，`max_backups` 对应轮转时的 `retention`）。同时出现 `outputs`、类型不对、`format` 不是 `text`/`json`、`max_backups = 0` 时拒绝，要求手工修改。
 - 迁移机制本身是常规功能；每条具体声明（产品的，以及 Forge 自己的 `LEGACY_LOGGING_OUTPUTS`）都是兼容旧配置的路径，标注 `TODO(1.0): ...; remove when ... (#399)`。
 - 内联表（`auth = { ... }`）与标准表一样读取和追加；缺失的表按标准表创建。
-- 报告只含 key 名、原因和路径，不含值；错误不含值和文件内容。
+- 启动说明只含 key 名、原因和路径，不含值；错误不含值和文件内容。
 - 阻塞等待锁，只在启动阶段调用。
 
 已知限制：

@@ -8,9 +8,17 @@ use crate::Level;
 ///
 /// Pass one collector through that work, then to [`Logging::init`](crate::Logging::init), which
 /// takes it as a required argument and emits every note at its level right after the subscriber
-/// is installed, so no caller can forget them. Notes that never reach logging (a refused
-/// initialization, or a command that never starts logging) are printed to stderr when the
-/// collector is dropped, one per line, as `<level>: <text>`.
+/// is installed (target `aster_forge_logging::startup_notes`), so no caller can forget them. A
+/// note that does not reach the log is printed to stderr when the collector is dropped, one per
+/// line as `<level>: <text>`: after a refused initialization, in a command that never starts
+/// logging, and for a note the configured filter would drop (an INFO note under
+/// `level = "warn"`), since these notes were never meant to be optional. A product that reports
+/// them itself (a CLI's JSON output) or a test takes them with [`take`](Self::take).
+///
+/// Dropping is the fallback, so a path that skips destructors loses the notes it still holds:
+/// `std::process::exit` and a `panic = "abort"` profile. Hand the collector to `init`, or take
+/// it, before such a path.
+
 ///
 /// ```no_run
 /// let mut notes = aster_forge_logging::StartupNotes::new();
@@ -58,32 +66,46 @@ impl StartupNotes {
         self.notes.push((Severity::Warn, text.into()));
     }
 
-    /// The notes so far, in the order they were added, with their levels.
-    pub fn entries(&self) -> impl Iterator<Item = (Level, &str)> {
-        self.notes
-            .iter()
-            .map(|(severity, text)| (severity.level(), text.as_str()))
+    /// Takes the notes out, in the order they were added, with their levels: for a product that
+    /// reports them itself, or a test. Taken notes are neither emitted nor printed.
+    #[must_use = "taken notes are reported nowhere else"]
+    pub fn take(&mut self) -> Vec<(Level, String)> {
+        std::mem::take(&mut self.notes)
+            .into_iter()
+            .map(|(severity, text)| (severity.level(), text))
+            .collect()
     }
 
-    /// Emits every note through the installed subscriber, at its level.
+    /// Emits every note the installed subscriber records, at its level; the others stay, for
+    /// stderr on drop.
     pub(crate) fn emit(mut self) {
+        let mut unlogged = Vec::new();
         for (severity, text) in std::mem::take(&mut self.notes) {
             match severity {
-                Severity::Info => crate::info!(note = %text, "noted before logging started"),
-                Severity::Warn => crate::warn!(note = %text, "noted before logging started"),
+                Severity::Info if crate::enabled!(INFO) => {
+                    crate::info!(note = %text, "noted before logging started");
+                }
+                Severity::Warn if crate::enabled!(WARN) => {
+                    crate::warn!(note = %text, "noted before logging started");
+                }
+                _ => unlogged.push((severity, text)),
             }
         }
+        self.notes = unlogged;
     }
 }
 
 impl Drop for StartupNotes {
-    #[expect(
-        clippy::print_stderr,
-        reason = "notes that never reached logging must not be lost, and there is no subscriber"
-    )]
+    /// Prints what is left to stderr. A failed write is ignored: a drop must not panic, which
+    /// during unwinding would abort the process.
     fn drop(&mut self) {
+        use std::io::Write as _;
+        if self.notes.is_empty() {
+            return;
+        }
+        let mut stderr = std::io::stderr().lock();
         for (severity, text) in &self.notes {
-            eprintln!("{}: {text}", severity.level());
+            let _ = writeln!(stderr, "{}: {text}", severity.level());
         }
     }
 }

@@ -114,7 +114,7 @@ fn the_notes_tell_the_operator_and_nothing_is_logged() {
     assert_eq!(report.written(), ["auth.jwt_secret"]);
     let file = path.display();
     assert_eq!(
-        noted(&notes),
+        notes.take(),
         [
             (
                 Level::Info,
@@ -131,7 +131,7 @@ fn the_notes_tell_the_operator_and_nothing_is_logged() {
     let mut again = StartupNotes::new();
     logs.capture(|| ensure_generated_secrets(&path, &secrets, "", |key| key == ENV, &mut again))
         .unwrap();
-    assert_eq!(noted(&again), NO_NOTES);
+    assert_eq!(again.take(), NO_NOTES);
     assert_eq!(logs.text(), "");
 }
 

@@ -11,14 +11,6 @@ use crate::environment::EnvironmentKeys;
 
 const NO_NOTES: [(Level, String); 0] = [];
 
-/// The notes so far, with their levels, for assertions.
-fn noted(notes: &StartupNotes) -> Vec<(Level, String)> {
-    notes
-        .entries()
-        .map(|(level, text)| (level, text.to_owned()))
-        .collect()
-}
-
 const BACKUP_SUFFIX: &str = ".bak-20261208T010203Z";
 
 const NONE: [String; 0] = [];
@@ -571,7 +563,7 @@ fn migrate_config_read_only_writes_nothing() {
 
     assert_eq!(migrated, "[auth]\nmaster_key = \"do-not-print\"\n");
     assert_eq!(
-        noted(&notes),
+        notes.take(),
         [(
             Level::Info,
             format!(
@@ -593,7 +585,7 @@ fn migrate_config_read_only_writes_nothing() {
     let unchanged = migrate_config_read_only(&path, &plan(&[RENAME]), no_env, &mut quiet)
         .unwrap()
         .unwrap();
-    assert_eq!(noted(&quiet), NO_NOTES);
+    assert_eq!(quiet.take(), NO_NOTES);
     assert_eq!(unchanged, current);
 }
 
@@ -692,7 +684,7 @@ fn the_notes_tell_the_operator_and_nothing_is_logged() {
     let file = path.display();
     let backup = directory.join(format!("config.toml{BACKUP_SUFFIX}"));
     assert_eq!(
-        noted(&notes),
+        notes.take(),
         [
             (
                 Level::Info,
@@ -712,10 +704,10 @@ fn the_notes_tell_the_operator_and_nothing_is_logged() {
 
     let mut again = StartupNotes::new();
     run(&path, &mut again);
-    assert_eq!(noted(&again), NO_NOTES);
+    assert_eq!(again.take(), NO_NOTES);
     // A missing file needs nothing and says nothing.
     let mut absent = StartupNotes::new();
     run(&directory.join("absent.toml"), &mut absent);
-    assert_eq!(noted(&absent), NO_NOTES);
+    assert_eq!(absent.take(), NO_NOTES);
     assert_eq!(logs.text(), "");
 }

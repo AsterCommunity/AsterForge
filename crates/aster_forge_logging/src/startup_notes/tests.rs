@@ -9,13 +9,18 @@ fn notes_keep_their_order_and_level() {
     notes.warn("config.toml is readable by other users");
     notes.info(String::from("generated auth.mfa_secret_key"));
     assert_eq!(
-        notes.entries().collect::<Vec<_>>(),
+        notes.take(),
         [
-            (Level::Info, "created config.toml"),
-            (Level::Warn, "config.toml is readable by other users"),
-            (Level::Info, "generated auth.mfa_secret_key"),
+            (Level::Info, "created config.toml".to_owned()),
+            (
+                Level::Warn,
+                "config.toml is readable by other users".to_owned()
+            ),
+            (Level::Info, "generated auth.mfa_secret_key".to_owned()),
         ]
     );
+    // Taken once: nothing is left to emit or to print.
+    assert_eq!(notes.take().len(), 0);
 }
 
 /// Emitted once each, at its level, in order; the collector is empty afterwards, so dropping it

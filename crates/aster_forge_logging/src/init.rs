@@ -134,7 +134,7 @@ impl<'config> Logging<'config> {
 
     /// Validates the section, resolves the filter, opens every output and installs them as the
     /// process's global subscriber, then emits `notes`, the startup notes from before logging,
-    /// each at its level.
+    /// each at its level; a note the filter drops is printed to stderr instead ([`StartupNotes`]).
     ///
     /// # Errors
     /// Returns a [`LoggingInitError`] and installs no subscriber when the section is invalid,

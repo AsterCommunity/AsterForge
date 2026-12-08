@@ -113,7 +113,7 @@ fn a_failed_directory_sync_before_reading_is_reported() {
         .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert!(report.content().contains("written"));
-    let notes = noted(&notes);
+    let notes = notes.take();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].0, Level::Warn);
     assert!(
@@ -136,7 +136,7 @@ fn a_failed_directory_sync_before_reading_is_reported() {
         &mut quiet,
     )
     .unwrap();
-    assert_eq!(noted(&quiet), NO_NOTES);
+    assert_eq!(quiet.take(), NO_NOTES);
 }
 
 /// Review regression: with a read-only configuration in a directory the
