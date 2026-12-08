@@ -577,7 +577,7 @@ async fn leased_scheduled_runtime_group_runs_worker_and_scheduled_task() {
     assert_eq!(released.load(Ordering::SeqCst), 1);
     let fences = fences.lock().expect("fences should lock");
     assert_eq!(fences.len(), 1);
-    assert_eq!(fences[0].lease_id, "com.astercosm.test.background");
+    assert_eq!(fences[0].lease_id.as_str(), "com.astercosm.test.background");
     assert_eq!(fences[0].generation, 1);
     assert_eq!(
         fences[0].owner_id, instance,

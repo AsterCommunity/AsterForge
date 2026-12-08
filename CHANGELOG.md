@@ -1406,6 +1406,104 @@ cutover: stop old instances before the new one migrates. (#139)
     `store.delete_expired(retention)`. Products that skip cleanup when
     retention is disabled keep skipping before the call.
 
+- **Reverse-DNS namespaces are typed (breaking, #392)** — the last public
+  APIs that took a product's reverse-DNS namespace as a string take
+  `aster_forge_utils::reverse_dns::ReverseDns`, like `ScheduledTaskKey`,
+  `LeasedScheduledRuntimeConfig` and the Forge domains already did; there are
+  no string overloads. Products pass their namespace constant instead of
+  `.as_str()`. **Upgrade with every instance stopped**: the values below
+  change for a product that moves from its old namespace (`aster_drive`) to
+  its reverse-DNS one (`com.astercosm.drive`), and old and new instances do
+  not interoperate.
+  - `aster_forge_tasks::scheduled_task_dedupe_key(namespace: &ReverseDns,
+    task_name, scheduled_at)`. The key's format is unchanged, but its value
+    changes with the namespace: a scheduled firing whose key an old instance
+    already recorded gets a different key from the new release, so a firing
+    that straddles the upgrade can insert a second row.
+  - `aster_forge_config` config sync: `build_config_sync_runtime(config,
+    namespace: ReverseDns)` and `build_config_sync_runtime_with_runtime_id`,
+    every `ConfigSyncRuntime` constructor, `ConfigSyncRuntime::namespace()`
+    (`&ReverseDns`), `ConfigReloadMessage.namespace` and
+    `ConfigReloadWorkerConfig.namespace`. The namespace on the wire changes
+    with the product's (`aster_drive` → `com.astercosm.drive`). Decoding
+    validates it: a reload hint from an old instance fails to decode and is
+    skipped with a WARN per message (`failed to parse Redis config reload
+    message`), not counted as `IgnoredNamespace`, and old instances ignore the
+    new instances' hints as another namespace's. Config sync is broken both
+    ways while old and new instances run together.
+  - `ConfigSyncConfig.topic` is removed, with `default_topic()`,
+    `default_config_sync_topic(&str)` and the "derive it" sentinel. The
+    reload topic is always `<namespace>.config_reload`, and the Redis
+    channel derives from it and the endpoint's logical database (below):
+    the endpoint URL is the one isolation setting. **A configuration that
+    still sets `[config_sync].topic`, from any source (the file, or a
+    product's environment mapping such as `ASTER__CONFIG_SYNC__TOPIC`; any
+    value, `aster.config_reload` and `null` included), fails to load** with
+    "remove [config_sync].topic from the configuration file and the
+    environment (such as ASTER__CONFIG_SYNC__TOPIC): the reload channel is
+    derived from the product namespace and the Redis database of
+    config_sync.endpoint". Operators remove that line or variable; two
+    deployments that shared one Redis and told apart by their topics now use
+    different database numbers in their endpoint URLs. A product namespace
+    too long for `<namespace>.config_reload` is the new
+    `ConfigCoreError::ReloadTopic`, a product-constant error: products assert
+    `PRODUCT_NAMESPACE.join("config_reload")` in a test.
+  - `aster_forge_events::RedisEventBus` takes its topic as a `ReverseDns`
+    (`from_url`, `from_credentials`, `from_client`; `topic()` returns
+    `&ReverseDns`, `RedisEventBusError::EmptyTopic` is gone) and publishes on
+    the channel `RedisEventBus::channel()` returns: the topic's segments
+    joined by `:`, then `:db<N>` for the endpoint's logical database
+    (`com:astercosm:drive:config_reload:db2`). Redis Pub/Sub is not scoped by
+    the database index while keys are, so two deployments sharing a Redis
+    server on different databases used to hear each other's events; now they
+    don't, as for the cache. An endpoint that selects a negative database is
+    refused at construction (`RedisEventBusError::NegativeDatabase`;
+    `from_client` and `RedisConfigChangeNotifier::new` now return `Result`).
+    Redis Cluster is not supported (Forge does not enable redis-rs's cluster
+    client). `RedisConfigChangeNotifier` takes a `ReverseDns` topic the same
+    way.
+    Products name every Pub/Sub topic with the new
+    `ReverseDns::join(&self, suffix)` (`PRODUCT_NAMESPACE.join("storage_events")`)
+    and hand it to `RedisEventBus`; they no longer build channel strings.
+    The channel names change, which is one more reason the upgrade stops
+    every instance first.
+  - `aster_forge_metrics`: `MetricsIdentity.profile_namespace` is a
+    `ReverseDns` (validated when deserialized; `MetricsIdentity` no longer
+    implements `Default`), and `MetricsProviderBuilder::with_profile(namespace:
+    &ReverseDns, version)` checks only the version.
+  - `aster_forge_runtime` lease ids: `RuntimeLeaseConfig::new(lease_id:
+    ReverseDns, owner_id)` (now `const`), `RuntimeLeaseConfig.lease_id`,
+    `RuntimeLeaseFence.lease_id` and `RuntimeLeaseClaim.lease_id`
+    (`&ReverseDns`), `RuntimeLeaseDbStore::current_holder(&ReverseDns)`, and
+    the test-support `RuntimeLeaseDbStore::find(&ReverseDns)`.
+    A lease row under an old name is short-lived and needs no migration, but
+    renaming a lease means instances on the old and new release contend for
+    different rows and each can lead: every instance must run one version.
+    This includes product leases built at run time, such as AsterDrive's
+    per-follower remote-tunnel owner leases.
+  - The service template declares `PRODUCT_NAMESPACE`
+    (`com.example.<crate>`), the namespace its config-sync reload topic
+    derives from.
+  `MigrationLockOptions::new(namespace)` stays a string: products keep their
+  existing lock namespaces, which are not reverse DNS.
+
+- **`assert_schema_equals_entities` checks products' databases too (breaking for domain tests,
+  #403)** — `aster_forge_db_migration::test_support::assert_schema_equals_entities(migrated,
+  expected, forge, tables)` takes the Forge domain sets the database was migrated with. Before, a
+  product could not declare the Forge tables its database holds (Forge entities are private), and
+  the check panicked with "[aster_forge_audit_logs, …] were migrated but not declared". The check
+  runs `forge` on `expected` through `run_product_migrations` and compares each of their tables
+  with the migrated one, so a product migration that changes a Forge table fails too. `tables`
+  holds the product's own entity tables, checked as before. A Forge table nobody declared is still
+  refused, and so is a table declared both by an `EntityTable` and by a set. No Forge entity
+  becomes public.
+  - **Migration (Forge domains):** pass `ForgeMigrations::new()` as the new third argument; each
+    domain keeps checking its tables against its entities.
+  - **Migration (products):** one check per backend, with the product's
+    `forge_migrations()` and its `EntityTable`s (AsterDrive's replacement for its deleted table
+    shape tests, `tests/platform/migrations.rs`; AsterYggdrasil's hand-written table checks in
+    `tests/test_database_backends.rs`). On SQLite, open `expected` with a one-connection pool.
+
 - **Old-name aliases removed; pre-1.0 compatibility paths marked `TODO(1.0)` (breaking,
   #399)** — under "only the best API", two items that existed only to keep an old name are
   removed, with no replacement alias: `aster_forge_utils::http_validators::format_http_date`
@@ -1530,6 +1628,19 @@ cutover: stop old instances before the new one migrates. (#139)
     `tests/test_login_backoff.rs`, `tests/test_rate_limit_outage.rs`).
   - The cache's unit tests moved from `lib.rs` to `src/tests.rs`.
 
+- **`aster_forge_test` registers test users (breaking, #410)** — the shared-state registry types
+  its entries: `TestResource::{Database, User}`. `SharedContainerState::{remember_resource,
+  remember_current_process_resource, forget_resource}` and `MysqlTestContainer::{remember_resource,
+  forget_resource, forget_resources}` take `TestResource` (was a database name), and
+  `live_resources` / `prune_stale*` return it. `MysqlTestContainer::create_user(name, password)`
+  returns a `MysqlTestUser` (`name`, `grant_all_on(&MysqlTestDatabase)`, `cleanup`) and
+  `PostgresTestContainer::create_user(name, password)` a `PostgresTestUser` (`name`, `cleanup`);
+  the name is registered before the user exists, and a later `start` drops a user an exited
+  process left (`DROP USER IF EXISTS`, which revokes its grants, or `DROP ROLE IF EXISTS` after
+  the databases). State files written before keep working: databases stay bare names in
+  `resources_by_pid`, users go to a new `users_by_pid` field that an older `aster_forge_test`
+  ignores. `aster_forge_db`'s credential and driver-error tests create their users this way, so a
+  panicking test no longer leaks one into the reusable container.
 - **`aster_forge_http` and URL errors: Forge-owned error types, no third-party error in the
   API (breaking, #389)** — `HttpClientBuildError` is an opaque struct (was an enum with
   `Transport(reqwest::Error)`). `BufferedHttpError::{Transport, ResponseBody}` and

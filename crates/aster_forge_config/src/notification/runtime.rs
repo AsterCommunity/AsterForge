@@ -1,3 +1,4 @@
+use aster_forge_utils::reverse_dns::ReverseDns;
 use std::future::Future;
 use tokio_util::sync::CancellationToken;
 
@@ -19,27 +20,30 @@ use super::supervisor::{
 /// reload callback.
 #[derive(Clone)]
 pub struct ConfigSyncRuntime {
-    namespace: String,
+    namespace: ReverseDns,
     runtime_id: String,
     notifier: Option<SharedConfigChangeNotifier>,
 }
 
 impl ConfigSyncRuntime {
-    /// Creates an enabled runtime from a namespace, runtime ID, and notifier.
+    /// Creates an enabled runtime from the product's reverse-DNS namespace, a runtime ID, and a
+    /// notifier.
+    #[must_use]
     pub fn new(
-        namespace: impl Into<String>,
+        namespace: ReverseDns,
         runtime_id: impl Into<String>,
         notifier: impl Into<SharedConfigChangeNotifier>,
     ) -> Self {
         Self {
-            namespace: namespace.into(),
+            namespace,
             runtime_id: runtime_id.into(),
             notifier: Some(notifier.into()),
         }
     }
 
     /// Creates a disabled runtime with a generated runtime ID.
-    pub fn disabled(namespace: impl Into<String>) -> Self {
+    #[must_use]
+    pub fn disabled(namespace: ReverseDns) -> Self {
         Self::disabled_with_runtime_id(
             namespace,
             aster_forge_utils::id::RuntimeId::generate().to_string(),
@@ -47,25 +51,25 @@ impl ConfigSyncRuntime {
     }
 
     /// Creates a disabled runtime with an explicit runtime ID.
-    pub fn disabled_with_runtime_id(
-        namespace: impl Into<String>,
-        runtime_id: impl Into<String>,
-    ) -> Self {
+    #[must_use]
+    pub fn disabled_with_runtime_id(namespace: ReverseDns, runtime_id: impl Into<String>) -> Self {
         Self {
-            namespace: namespace.into(),
+            namespace,
             runtime_id: runtime_id.into(),
             notifier: None,
         }
     }
 
     /// Creates a disabled runtime for tests and single-process defaults.
-    pub fn disabled_for_test(namespace: impl Into<String>) -> Self {
+    #[must_use]
+    pub fn disabled_for_test(namespace: ReverseDns) -> Self {
         Self::disabled_with_runtime_id(namespace, "test-runtime")
     }
 
     /// Creates an enabled runtime from an explicit notifier for tests.
+    #[must_use]
     pub fn with_notifier_for_test(
-        namespace: impl Into<String>,
+        namespace: ReverseDns,
         runtime_id: impl Into<String>,
         notifier: impl Into<SharedConfigChangeNotifier>,
     ) -> Self {
@@ -74,7 +78,7 @@ impl ConfigSyncRuntime {
 
     /// Returns the product namespace this runtime accepts and publishes.
     #[must_use]
-    pub fn namespace(&self) -> &str {
+    pub const fn namespace(&self) -> &ReverseDns {
         &self.namespace
     }
 
@@ -99,7 +103,7 @@ impl ConfigSyncRuntime {
     /// Converts this runtime into the reload-worker filter configuration.
     #[must_use]
     pub fn worker_config(&self) -> ConfigReloadWorkerConfig {
-        ConfigReloadWorkerConfig::new(self.namespace(), self.runtime_id())
+        ConfigReloadWorkerConfig::new(self.namespace.clone(), self.runtime_id())
     }
 
     /// Publishes a reload hint after a local config mutation.
@@ -119,7 +123,7 @@ impl ConfigSyncRuntime {
 
         notifier
             .publish_reload(ConfigReloadMessage::new(
-                self.namespace(),
+                self.namespace.clone(),
                 self.runtime_id(),
                 keys,
                 source,

@@ -171,6 +171,14 @@ impl ForgeMigrations {
         self
     }
 
+    /// The tables every extended set declares, unchecked (`plan` checks the sets).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn declared_tables(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.sets
+            .iter()
+            .flat_map(|set| set.tables.iter().map(TableSpec::table))
+    }
+
     /// Checks the sets and orders them by domain, so the order of `extend` calls never changes
     /// what runs or in which order.
     fn plan(&self) -> Result<ForgePlan, ForgeMigrationsAssemblyError> {

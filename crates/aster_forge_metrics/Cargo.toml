@@ -117,9 +117,14 @@ hashbrown.workspace = true
 aster_forge_alloc = { workspace = true, optional = true }
 aster_forge_crypto = { workspace = true, optional = true }
 aster_forge_cache = { workspace = true, optional = true }
+# Only `db` (src/db.rs) uses it. A command line that names one of its features (`--features
+# aster_forge_db/database-container-tests`, as a run over several crates does) enables the
+# optional dependency without `db`, and stable cargo's `unused dependency` lint is right to warn
+# there; `db`, the RFC 0002 test sets and `--all-features` use it and do not warn.
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_runtime = { workspace = true, optional = true }
-aster_forge_utils.workspace = true
+# `ReverseDns` deserializes in `MetricsIdentity`.
+aster_forge_utils = { workspace = true, features = ["serde"] }
 prometheus = { workspace = true, optional = true }
 sysinfo.workspace = true
 serde.workspace = true
@@ -130,6 +135,8 @@ tokio-util.workspace = true
 [dev-dependencies]
 # `CapturedLogs`, for the edge-triggered export and sampler failure reports.
 aster_forge_logging = { workspace = true, features = ["test-support"] }
+# Reads a `MetricsIdentity` as configuration does, to check its `ReverseDns` validation.
+serde_json.workspace = true
 
 [[test]]
 name = "cache_recorder"

@@ -2,8 +2,11 @@
 //! contract and explicit resource identity.
 #![cfg(feature = "backend-prometheus")]
 use aster_forge_metrics::*;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use std::fmt::Write;
 use std::time::Duration;
+
+const EXAMPLE: ReverseDns = ReverseDns::new("com.astercosm.example");
 
 #[tokio::test]
 async fn actual_export_matches_reviewed_wire_contract_and_resource() {
@@ -17,7 +20,7 @@ async fn actual_export_matches_reviewed_wire_contract_and_resource() {
             instance_id: "boot-1".into(),
         })
         .unwrap()
-        .with_profile("com.astercosm.example", METRICS_PROFILE_VERSION)
+        .with_profile(&EXAMPLE, METRICS_PROFILE_VERSION)
         .unwrap()
         .with_prometheus()
         .unwrap()

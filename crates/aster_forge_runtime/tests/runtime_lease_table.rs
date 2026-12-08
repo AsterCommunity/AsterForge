@@ -39,6 +39,7 @@ use aster_forge_runtime::{
     migrations,
 };
 use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::ManualClock;
 use chrono::{DateTime, Utc};
 use common::{Backend, NoProduct, lock, migrate_runtime, recorded_connection, second_connection};
@@ -47,6 +48,10 @@ use sea_orm_migration::prelude::*;
 
 const TABLE: &str = "aster_forge_runtime_leases";
 const LEASE: &str = "forge.lease.test";
+/// [`LEASE`] as the stores take it.
+const LEASE_ID: ReverseDns = ReverseDns::new(LEASE);
+/// Another lease, which one lease's holder does not affect.
+const OTHER_LEASE_ID: ReverseDns = ReverseDns::new("forge.lease.other");
 
 /// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
 /// digits (names up to 16 bytes), so distinct names are distinct ids.
@@ -62,7 +67,7 @@ fn owner(name: &str) -> RuntimeId {
 
 fn fence(owner_id: &str, generation: i64) -> RuntimeLeaseFence {
     RuntimeLeaseFence {
-        lease_id: LEASE.to_string(),
+        lease_id: LEASE_ID,
         owner_id: owner(owner_id),
         generation,
     }
@@ -98,12 +103,13 @@ impl Leases {
         at: DateTime<Utc>,
         ttl_secs: u64,
     ) -> Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
-        self.try_acquire_lease(LEASE, owner_id, at, ttl_secs).await
+        self.try_acquire_lease(&LEASE_ID, owner_id, at, ttl_secs)
+            .await
     }
 
     async fn try_acquire_lease(
         &self,
-        lease_id: &str,
+        lease_id: &ReverseDns,
         owner_id: &RuntimeId,
         at: DateTime<Utc>,
         ttl_secs: u64,
@@ -216,7 +222,7 @@ async fn store_reading(db: &DatabaseConnection, now: DateTime<Utc>) -> RuntimeLe
 /// Who holds `lease` when the store's clock reads `now`.
 async fn holder_at(
     db: &DatabaseConnection,
-    lease: &str,
+    lease: &ReverseDns,
     now: DateTime<Utc>,
 ) -> Option<RuntimeLeaseOwner> {
     store_reading(db, now)
@@ -445,7 +451,7 @@ async fn acquire_fence_takeover_release(backend: Backend) {
 async fn current_holder_follows_expiry_takeover_and_release(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = migrated(&db).await;
-    let holder = async |now: DateTime<Utc>| holder_at(&db, LEASE, now).await;
+    let holder = async |now: DateTime<Utc>| holder_at(&db, &LEASE_ID, now).await;
     let given = utc("2026-06-01T12:00:00.123456789Z");
     let stored = utc("2026-06-01T12:00:00.123456Z");
     assert_eq!(holder(given).await, None, "no row, no holder");
@@ -462,7 +468,7 @@ async fn current_holder_follows_expiry_takeover_and_release(backend: Backend) {
     };
     assert_eq!(holder(given).await, Some(node_a.clone()));
     assert_eq!(
-        holder_at(&db, "forge.lease.other", given).await,
+        holder_at(&db, &OTHER_LEASE_ID, given).await,
         None,
         "another lease id has no holder"
     );

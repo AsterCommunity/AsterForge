@@ -152,10 +152,9 @@ pub use notification::{
     ConfigSyncConfig, ConfigSyncConnectionObservation, ConfigSyncConnectionObserver,
     ConfigSyncEndpoint, ConfigSyncRuntime, InMemoryConfigNotifier, SharedConfigChangeNotifier,
     build_config_sync_runtime, build_config_sync_runtime_with_runtime_id,
-    decode_config_reload_transport_payload, default_config_sync_topic,
-    handle_config_reload_notification, run_config_reload_supervisor,
-    run_config_reload_supervisor_with_observers, run_config_reload_worker,
-    run_config_reload_worker_with_observer,
+    decode_config_reload_transport_payload, handle_config_reload_notification,
+    run_config_reload_supervisor, run_config_reload_supervisor_with_observers,
+    run_config_reload_worker, run_config_reload_worker_with_observer,
 };
 pub use registry::{
     ConfigDefinition, ConfigDependencyValidator, ConfigNormalizer, ConfigRegistry,

@@ -102,6 +102,12 @@ pub enum ConfigCoreError {
     /// ([`JsonCodecError::serde_error`] returns it, never to be logged).
     #[error("config JSON operation failed")]
     Json(#[source] JsonCodecError),
+    /// The product namespace leaves no room for its config reload topic:
+    /// `<namespace>.config_reload` is longer than a reverse-DNS name may be. A product constant,
+    /// not a setting: a product asserts `PRODUCT_NAMESPACE.join("config_reload")` in a test so
+    /// this never reaches startup.
+    #[error("the product namespace is too long for its config reload topic")]
+    ReloadTopic(#[source] aster_forge_utils::reverse_dns::ReverseDnsError),
 }
 
 /// The product loader's error inside [`ConfigCoreError::Load`], held so that no `Display`,

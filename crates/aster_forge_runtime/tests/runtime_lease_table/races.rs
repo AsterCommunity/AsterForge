@@ -379,7 +379,7 @@ pub(super) async fn assert_a_takeover_that_read_first_waits_for_the_guarded_tran
         }
     ));
     assert_eq!(
-        holder_at(db, LEASE, later).await,
+        holder_at(db, &LEASE_ID, later).await,
         Some(RuntimeLeaseOwner {
             owner_id: owner("node-b").to_string(),
             generation: 2,
@@ -414,7 +414,7 @@ pub(super) async fn assert_current_holder_does_not_wait_for_the_fence_lock(
     let reader = async {
         locked.notified().await;
         let read =
-            tokio::time::timeout(Duration::from_secs(5), reading.current_holder(LEASE)).await;
+            tokio::time::timeout(Duration::from_secs(5), reading.current_holder(&LEASE_ID)).await;
         release_holder.notify_one();
         read
     };

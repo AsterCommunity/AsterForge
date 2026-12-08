@@ -14,7 +14,7 @@ async fn reload_worker_reloads_matching_remote_messages_until_cancelled() {
     let worker = tokio::spawn(async move {
         run_config_reload_worker(
             worker_notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             worker_shutdown,
             move |_| {
                 let observed = observed.clone();
@@ -31,7 +31,7 @@ async fn reload_worker_reloads_matching_remote_messages_until_cancelled() {
 
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "node-a",
             ["local"],
             ConfigNotificationSource::Api,
@@ -40,7 +40,7 @@ async fn reload_worker_reloads_matching_remote_messages_until_cancelled() {
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "other",
+            OTHER_NAMESPACE,
             "node-b",
             ["foreign"],
             ConfigNotificationSource::Api,
@@ -49,7 +49,7 @@ async fn reload_worker_reloads_matching_remote_messages_until_cancelled() {
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "node-b",
             ["remote"],
             ConfigNotificationSource::Api,
@@ -82,7 +82,7 @@ async fn reload_worker_keeps_listening_after_reload_error() {
     let worker = tokio::spawn(async move {
         run_config_reload_worker(
             worker_notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             worker_shutdown,
             move |_| {
                 let observed = observed.clone();
@@ -105,7 +105,7 @@ async fn reload_worker_keeps_listening_after_reload_error() {
 
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "node-b",
             ["first"],
             ConfigNotificationSource::Api,
@@ -114,7 +114,7 @@ async fn reload_worker_keeps_listening_after_reload_error() {
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "node-c",
             ["second"],
             ConfigNotificationSource::Api,
@@ -149,7 +149,7 @@ async fn reload_worker_observes_decisions_and_reload_errors() {
     let worker = tokio::spawn(async move {
         run_config_reload_worker_with_observer(
             worker_notifier,
-            ConfigReloadWorkerConfig::new("aster_test", "node-a"),
+            ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "node-a"),
             worker_shutdown,
             move |_| {
                 let observed_attempts = observed_attempts.clone();
@@ -173,7 +173,7 @@ async fn reload_worker_observes_decisions_and_reload_errors() {
 
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "other",
+            OTHER_NAMESPACE,
             "node-b",
             ["foreign"],
             ConfigNotificationSource::Api,
@@ -182,7 +182,7 @@ async fn reload_worker_observes_decisions_and_reload_errors() {
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "node-a",
             ["local"],
             ConfigNotificationSource::Api,
@@ -191,7 +191,7 @@ async fn reload_worker_observes_decisions_and_reload_errors() {
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "node-b",
             ["first"],
             ConfigNotificationSource::Api,
@@ -200,7 +200,7 @@ async fn reload_worker_observes_decisions_and_reload_errors() {
         .unwrap();
     notifier
         .publish_reload(ConfigReloadMessage::new(
-            "aster_test",
+            TEST_NAMESPACE,
             "node-c",
             ["second", "third"],
             ConfigNotificationSource::Api,

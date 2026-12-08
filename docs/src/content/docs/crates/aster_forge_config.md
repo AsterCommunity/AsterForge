@@ -670,8 +670,10 @@ pub fn background_task_dispatch_interval_secs(runtime_config: &RuntimeConfig) ->
 `ConfigChangeNotifier` 只发布 reload 信号，不携带配置值：
 
 ```rust
+const PRODUCT_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.yggdrasil");
+
 let message = ConfigReloadMessage::new(
-    "aster_yggdrasil",
+    PRODUCT_NAMESPACE,
     runtime_id,
     ["site_name"],
     ConfigNotificationSource::Api,
@@ -712,7 +714,7 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 
 常规产品接入应该直接持有 `ConfigSyncRuntime`。它把 namespace、进程级 runtime ID、backend notifier、reload 发布和订阅 worker 绑定在一起，产品侧只需要：
 
-1. 启动时调用 `build_config_sync_runtime(&config.config_sync, "aster_product")`。
+1. 启动时调用 `build_config_sync_runtime(&config.config_sync, PRODUCT_NAMESPACE)`。namespace 是产品的反向域名 `ReverseDns`（产品的那个常量，例如 `com.astercosm.drive`），不接受字符串；`ConfigSyncRuntime::namespace()`、`ConfigReloadMessage.namespace` 和 `ConfigReloadWorkerConfig.namespace` 都是这个类型，解码 payload 时会校验，namespace 不合法的消息解码失败。
 2. 本地配置写入成功后调用 `runtime.publish_reload(keys, ConfigNotificationSource::Api).await`。
 3. 后台任务中优先调用 `runtime.run_reload_subscription_with_reconcile_and_observers(...)`。`reconcile` 从产品自己的权威存储全量加载 runtime snapshot，并清理所有派生缓存；`reload_callback` 继续处理真实 pub/sub 通知，并可以按 `message.keys` 做精细缓存失效。
 4. 如果产品启用了 metrics，分别把 `ConfigReloadObservation` 和 `ConfigSyncConnectionObservation` 映射到产品 recorder。
@@ -726,8 +728,9 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 [config_sync]
 backend = "redis"
 endpoint = { base_url = "redis://cache.example:6379/0", username = "app", password = "RAW_PASSWORD" }
-topic = "aster_product.config_reload"
 ```
+
+没有 `topic` 配置项。reload topic 是 `<namespace>.config_reload`（产品传给 `build_config_sync_runtime` 的 namespace），Redis channel 由它和 endpoint 的逻辑库号推导（`RedisEventBus::channel()`，例如 `com:astercosm:drive:config_reload:db2`）：Redis Pub/Sub 不按库号隔离而缓存按库隔离，所以共用一台 Redis 的两个部署靠各自的库号互不干扰，部署的隔离设置只有 endpoint URL。不支持 Redis Cluster（Forge 没有启用 redis-rs 的 cluster 客户端）。无论从哪个来源设置了 `[config_sync].topic`（配置文件，或产品的环境变量映射，例如 `ASTER__CONFIG_SYNC__TOPIC`；任何值，包括旧的默认值 `aster.config_reload` 和 `null`），读取配置都会失败，错误说明 `remove [config_sync].topic from the configuration file and the environment (such as ASTER__CONFIG_SYNC__TOPIC): the reload channel is derived from the product namespace and the Redis database of config_sync.endpoint`，不会被静默忽略。namespace 太长、使 `<namespace>.config_reload` 超过 128 字节时，构建 runtime 返回 `ConfigCoreError::ReloadTopic`：这是产品常量的错误，不是配置错误，产品在测试里断言 `PRODUCT_NAMESPACE.join("config_reload")` 成功，不让它留到启动时。产品的其他 Pub/Sub topic 用同一套命名：`PRODUCT_NAMESPACE.join("<name>")` 交给 `RedisEventBus`，不要自己拼 channel。消息里的 namespace 随产品的反向域名改变：旧版本实例发出的 `aster_drive` 消息解码失败，每条记一次 WARN（`failed to parse Redis config reload message`），不算作 `IgnoredNamespace`；旧实例也会把新实例的消息当作别的 namespace 忽略，而且 channel 名也变了。所以接入这一版要先停掉所有实例再升级。
 
 产品负责 TOML、环境变量和 Secret 的字段来源及优先级，然后映射为完整 URL 或结构化模式。
 Forge 不感知产品环境变量名。结构化模式最终调用

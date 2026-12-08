@@ -6,15 +6,45 @@ mod common;
 
 use aster_forge_test::{
     mysql::{MYSQL_TEST_MAX_CONNECTIONS, MYSQL_TEST_TABLE_DEFINITION_CACHE, MysqlTestContainer},
+    state::{ContainerStateLock, TestResource},
     suite::TestContainerSuite,
 };
 use common::execute;
-use sea_orm::{ConnectionTrait, Database, DbBackend, Statement};
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement};
 
 fn unique_database_name(role: &str) -> String {
     // Random, so names never repeat across runs whatever the clock reads.
     let nonce = aster_forge_utils::id::new_uuid().replace('-', "");
     format!("forge_{role}_{}_{nonce}", std::process::id())
+}
+
+/// A random user name within `MySQL`'s 32 characters.
+fn unique_user_name() -> String {
+    let nonce = aster_forge_utils::id::new_uuid().replace('-', "");
+    format!("forge_u_{}", &nonce[..24])
+}
+
+async fn count(root: &DatabaseConnection, sql: &str, name: &str) -> i64 {
+    root.query_one_raw(Statement::from_sql_and_values(
+        DbBackend::MySql,
+        sql,
+        [name.into()],
+    ))
+    .await
+    .expect("the count should be readable")
+    .expect("one row")
+    .try_get_by_index::<i64>(0)
+    .expect("count")
+}
+
+const SCHEMATA: &str = "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ?";
+const USERS: &str = "SELECT COUNT(*) FROM mysql.user WHERE user = ?";
+
+fn registered(suite: &TestContainerSuite, resource: &TestResource) -> bool {
+    ContainerStateLock::acquire(suite, "mysql")
+        .load()
+        .live_resources()
+        .contains(&resource)
 }
 
 #[tokio::test]
@@ -150,13 +180,62 @@ async fn mysql_schema_fixture_reuses_rebuilds_and_recovers_missing_database() {
     SuiteFixtureLock::acquire(&suite, spec.fixture).clear();
 }
 
-/// Starting the container drops the databases a process of an earlier run registered and then
-/// exited without dropping, and forgets them; a live process's database stays. A name `MySQL`
-/// cannot drop (longer than 64 characters) does not stop the start: it stays registered for the
-/// next run, and the other names are still handled.
+/// A test user connects with its password (a quote included) to the database it was granted, is
+/// registered while it exists, and `cleanup` drops it with its grant.
 #[tokio::test]
-async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
-    use aster_forge_test::state::ContainerStateLock;
+async fn mysql_test_user_connects_with_its_grant_and_cleanup_drops_it() {
+    let suite = TestContainerSuite::new("forge-test-mysql-user");
+    let container = MysqlTestContainer::start(&suite).await;
+    let database = container
+        .create_database(&unique_database_name("user"))
+        .await;
+    let password = "it's#[]{}@:/?%secret";
+    let user = container.create_user(&unique_user_name(), password).await;
+    let resource = TestResource::User(user.name().to_owned());
+    assert!(registered(&suite, &resource));
+    user.grant_all_on(&database).await;
+
+    let mut url = url::Url::parse(database.url()).expect("database URL");
+    url.set_username(user.name()).expect("user");
+    url.set_password(Some(password)).expect("password");
+    let connection = Database::connect(url.as_str())
+        .await
+        .expect("the test user should connect with its password");
+    execute(&connection, "CREATE TABLE granted (id BIGINT PRIMARY KEY)")
+        .await
+        .expect("the grant should cover the database");
+    connection.close().await.expect("close");
+
+    let root = Database::connect(container.root_url())
+        .await
+        .expect("MySQL root connection should open");
+    database.cleanup().await;
+    user.cleanup().await;
+    assert_eq!(
+        count(&root, USERS, user.name()).await,
+        0,
+        "the user is dropped"
+    );
+    assert_eq!(
+        count(
+            &root,
+            "SELECT COUNT(*) FROM mysql.db WHERE user = ?",
+            user.name()
+        )
+        .await,
+        0,
+        "with its grant"
+    );
+    assert!(!registered(&suite, &resource), "and forgotten");
+    root.close().await.expect("close root");
+}
+
+/// Starting the container drops the databases and users a process of an earlier run registered
+/// and then exited without dropping, and forgets them; a live process's database stays. A name
+/// `MySQL` cannot drop (longer than 64 characters) does not stop the start: it stays registered
+/// for the next run, and the other names are still handled.
+#[tokio::test]
+async fn start_drops_resources_left_by_exited_processes_and_keeps_live_ones() {
     let suite = TestContainerSuite::new("forge-test-mysql-stale");
     let container = MysqlTestContainer::start(&suite).await;
     let stale = unique_database_name("stale");
@@ -165,6 +244,7 @@ async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
     let undroppable = format!("{:x<65}", unique_database_name("undroppable"));
     assert_eq!(undroppable.len(), 65);
     let live = unique_database_name("live");
+    let stale_user = unique_user_name();
     let root = Database::connect(container.root_url())
         .await
         .expect("MySQL root connection should open");
@@ -173,55 +253,58 @@ async fn start_drops_databases_left_by_exited_processes_and_keeps_live_ones() {
             .await
             .expect("test database should be created");
     }
+    execute(&root, &format!("CREATE USER '{stale_user}'@'%'"))
+        .await
+        .expect("test user should be created");
+    execute(
+        &root,
+        &format!("GRANT ALL PRIVILEGES ON `{stale}`.* TO '{stale_user}'@'%'"),
+    )
+    .await
+    .expect("test user should be granted the stale database");
+    let live = TestResource::Database(live);
+    let undroppable = TestResource::Database(undroppable);
     container.remember_resource(&live);
     {
-        // A process that no longer exists (no pid reaches u32::MAX) registered `stale`.
+        // A process that no longer exists (no pid reaches u32::MAX) registered `stale` and
+        // `stale_user`.
         let lock = ContainerStateLock::acquire(&suite, "mysql");
         let mut registry = lock.load();
         registry.remember_resource(u32::MAX, &undroppable);
-        registry.remember_resource(u32::MAX, &stale);
+        registry.remember_resource(u32::MAX, &TestResource::Database(stale.clone()));
+        registry.remember_resource(u32::MAX, &TestResource::User(stale_user.clone()));
         lock.save(&registry);
     }
 
     let restarted = MysqlTestContainer::start(&suite).await;
 
-    let existing = |name: String| {
-        let root = &root;
-        async move {
-            root.query_one_raw(Statement::from_sql_and_values(
-                DbBackend::MySql,
-                "SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ?",
-                [name.into()],
-            ))
-            .await
-            .expect("schemata should be readable")
-            .expect("one row")
-            .try_get_by_index::<i64>(0)
-            .expect("count")
-        }
-    };
     assert_eq!(
-        existing(stale.clone()).await,
+        count(&root, SCHEMATA, &stale).await,
         0,
         "the stale database is dropped"
     );
     assert_eq!(
-        existing(live.clone()).await,
+        count(&root, USERS, &stale_user).await,
+        0,
+        "the stale user is dropped"
+    );
+    assert_eq!(
+        count(&root, SCHEMATA, live.name()).await,
         1,
         "a live process's database stays"
     );
-    let registry = ContainerStateLock::acquire(&suite, "mysql").load();
     assert!(
-        !registry.live_resources().contains(&stale.as_str()),
+        !registered(&suite, &TestResource::Database(stale)),
         "and forgotten"
     );
-    assert!(registry.live_resources().contains(&live.as_str()));
+    assert!(!registered(&suite, &TestResource::User(stale_user)));
+    assert!(registered(&suite, &live));
     assert!(
-        registry.live_resources().contains(&undroppable.as_str()),
+        registered(&suite, &undroppable),
         "a failed drop stays registered for the next run"
     );
 
-    execute(&root, &format!("DROP DATABASE `{live}`"))
+    execute(&root, &format!("DROP DATABASE `{}`", live.name()))
         .await
         .expect("drop the live database");
     restarted.forget_resource(&live);

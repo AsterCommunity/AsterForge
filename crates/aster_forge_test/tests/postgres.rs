@@ -4,9 +4,13 @@
 
 mod common;
 
-use aster_forge_test::{postgres::PostgresTestContainer, suite::TestContainerSuite};
+use aster_forge_test::{
+    postgres::PostgresTestContainer,
+    state::{ContainerStateLock, TestResource},
+    suite::TestContainerSuite,
+};
 use common::execute;
-use sea_orm::{ConnectionTrait, DbBackend, Statement};
+use sea_orm::{ConnectionTrait, Database, DatabaseConnection, DbBackend, Statement};
 
 fn unique_database_name(role: &str) -> String {
     // Random, so names never repeat across runs whatever the clock reads.
@@ -137,4 +141,116 @@ async fn postgres_schema_fixture_reuses_rebuilds_and_recovers_missing_database()
     assert_eq!(builds.load(Ordering::SeqCst), 4);
     container.drop_shared_database(&resource).await;
     SuiteFixtureLock::acquire(&suite, spec.fixture).clear();
+}
+
+async fn count(admin: &DatabaseConnection, sql: &str, name: &str) -> i64 {
+    admin
+        .query_one_raw(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            sql,
+            [name.into()],
+        ))
+        .await
+        .expect("the count should be readable")
+        .expect("one row")
+        .try_get_by_index::<i64>(0)
+        .expect("count")
+}
+
+const DATABASES: &str = "SELECT COUNT(*) FROM pg_database WHERE datname = $1";
+const ROLES: &str = "SELECT COUNT(*) FROM pg_roles WHERE rolname = $1";
+
+fn registered(suite: &TestContainerSuite, resource: &TestResource) -> bool {
+    ContainerStateLock::acquire(suite, "postgres")
+        .load()
+        .live_resources()
+        .contains(&resource)
+}
+
+/// A test role logs in with its password (a quote included), is registered while it exists, and
+/// `cleanup` drops it.
+#[tokio::test]
+async fn postgres_test_user_logs_in_and_cleanup_drops_it() {
+    let suite = TestContainerSuite::new("forge-test-postgres-user");
+    let container = PostgresTestContainer::start(&suite).await;
+    let database = container
+        .create_database(&unique_database_name("user"))
+        .await;
+    let password = "it's#[]{}@:/?%secret";
+    let user = container
+        .create_user(&unique_database_name("role"), password)
+        .await;
+    let resource = TestResource::User(user.name().to_owned());
+    assert!(registered(&suite, &resource));
+
+    let mut url = url::Url::parse(database.url()).expect("database URL");
+    url.set_username(user.name()).expect("user");
+    url.set_password(Some(password)).expect("password");
+    let connection = Database::connect(url.as_str())
+        .await
+        .expect("the test role should log in with its password");
+    execute(&connection, "SELECT 1")
+        .await
+        .expect("the role should query");
+    connection.close().await.expect("close");
+
+    let admin = Database::connect(container.admin_url())
+        .await
+        .expect("PostgreSQL admin connection should open");
+    database.cleanup().await;
+    user.cleanup().await;
+    assert_eq!(
+        count(&admin, ROLES, user.name()).await,
+        0,
+        "the role is dropped"
+    );
+    assert!(!registered(&suite, &resource), "and forgotten");
+    admin.close().await.expect("close admin");
+}
+
+/// Starting the container drops the databases and roles of exited processes and forgets them.
+#[tokio::test]
+async fn start_drops_databases_and_roles_left_by_exited_processes() {
+    let suite = TestContainerSuite::new("forge-test-postgres-stale");
+    let container = PostgresTestContainer::start(&suite).await;
+    let stale_database = unique_database_name("stale");
+    let stale_role = unique_database_name("stale_role");
+    let admin = Database::connect(container.admin_url())
+        .await
+        .expect("PostgreSQL admin connection should open");
+    execute(&admin, &format!("CREATE DATABASE \"{stale_database}\""))
+        .await
+        .expect("test database should be created");
+    execute(&admin, &format!("CREATE ROLE \"{stale_role}\" LOGIN"))
+        .await
+        .expect("test role should be created");
+    // The role's privilege on the database goes with the database, which is dropped first.
+    execute(
+        &admin,
+        &format!("GRANT ALL ON DATABASE \"{stale_database}\" TO \"{stale_role}\""),
+    )
+    .await
+    .expect("test role should be granted the database");
+    let stale = [
+        TestResource::Database(stale_database.clone()),
+        TestResource::User(stale_role.clone()),
+    ];
+    {
+        // A process that no longer exists (no pid reaches u32::MAX) registered both.
+        let lock = ContainerStateLock::acquire(&suite, "postgres");
+        let mut registry = lock.load();
+        for resource in &stale {
+            registry.remember_resource(u32::MAX, resource);
+        }
+        lock.save(&registry);
+    }
+
+    let _restarted = PostgresTestContainer::start(&suite).await;
+
+    assert_eq!(count(&admin, DATABASES, &stale_database).await, 0);
+    assert_eq!(count(&admin, ROLES, &stale_role).await, 0);
+    for resource in &stale {
+        assert!(!registered(&suite, resource), "{resource:?} is forgotten");
+    }
+    admin.close().await.expect("close admin");
 }

@@ -202,7 +202,7 @@ async fn acquire(db: &DatabaseConnection) -> RuntimeLeaseAcquire {
     RuntimeLeaseDbStore::connect(&ready)
         .expect("store")
         .try_acquire(RuntimeLeaseClaim {
-            lease_id: "forge.migration.test",
+            lease_id: &aster_forge_utils::reverse_dns::ReverseDns::new("forge.migration.test"),
             owner_id: &aster_forge_utils::id::RuntimeId::generate(),
             ttl: std::time::Duration::from_secs(30),
         })
