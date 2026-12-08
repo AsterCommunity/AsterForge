@@ -44,7 +44,8 @@ pub fn report_migration_failure(
 }
 
 /// Connects the writer, runs the migrations on it, builds the Forge stores from the verified
-/// result, then attaches the reader. `instance` is the process's runtime id.
+/// result, then attaches the reader. `instance` is the process's runtime id; `clock` is the
+/// process's one clock, which the stores read.
 ///
 /// DB metrics are recorded when the shared recorder has a provider (the `metrics` feature with
 /// Prometheus enabled); otherwise the handles record none.
@@ -52,6 +53,7 @@ pub async fn prepare_database_handles(
     database: &aster_forge_db::DatabaseConfig,
     metrics: aster_forge_metrics::SharedMetricsRecorder,
     instance: aster_forge_utils::id::RuntimeId,
+    clock: aster_forge_db::clock::Clock,
 ) -> Result<PreparedDatabase> {
     let mut open = aster_forge_db::Database::connect(database);
     if let Some(provider) = metrics.provider() {
@@ -61,7 +63,7 @@ pub async fn prepare_database_handles(
     }
     let mut db_handles = open.open().await?;
 
-    let ready = match {{crate_name}}_migration::run(db_handles.writer()).await {
+    let ready = match {{crate_name}}_migration::run(db_handles.writer(), clock).await {
         Ok(ready) => ready,
         Err(error) => {
             // The operator needs the migration's own message to act; it goes to stderr only.

@@ -22,7 +22,7 @@ mod names;
 ///
 /// ```ignore
 /// let forge = ForgeMigrations::new().extend(aster_forge_audit::migrations());
-/// let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
+/// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 /// let audit = AuditLogStore::connect(&ready)?;
 /// ```
 #[must_use]

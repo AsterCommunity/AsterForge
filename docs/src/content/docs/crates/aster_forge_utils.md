@@ -279,7 +279,7 @@ Unicode segmentation 策略。
 
 ### time
 
-Forge 唯一的墙钟来源（#219）。`TimeSource` 只被**实现**（`SystemClock`、测试的 `ManualClock`），不被直接读：Forge 和产品一律经 `aster_forge_db::clock::Clock` 读时间（#404）。`Clock` 只有两种读法：`now(&held)` 要求锁见证（锁之后读，D1），`now_unlocked(WaitBound)` 写明这次读数之前没有锁、之后的语句可能等什么。产品在启动时用 `Clock::new(Arc::new(SystemClock))` 建一个句柄，克隆一份交给 `ForgeReady::with_clock(clock)`（store 构造时经 `Verified::into_parts()` 拿到它），另一份留给自己读，整个进程读同一个来源。
+Forge 唯一的墙钟来源（#219）。`TimeSource` 只被**实现**（`SystemClock`、测试的 `ManualClock`），不被直接读：Forge 和产品一律经 `aster_forge_db::clock::Clock` 读时间（#404）。`Clock` 只有两种读法：`now(&held)` 要求锁见证（锁之后读，D1），`now_unlocked(WaitBound)` 写明这次读数之前没有锁、之后的语句可能等什么。产品在启动时用 `Clock::new(time_source.clone())` 建一个句柄，克隆一份传给生成 `ForgeReady` 的调用（`run_product_migrations` 或 `SchemaPreflight::new`；没有默认时钟，#445；store 构造时经 `Verified::into_parts()` 拿到它），另一份留给自己读，整个进程读同一个来源。
 
 - **store**（auth 的 MFA、验证 token、冷却，mail，audit，external_auth 的身份与登录流程表，config，runtime 租约，tasks 的 scheduled task 表）：方法不接收时钟参数，请求里也不带 `now`。
 - **产品实现的 trait**（tasks 的认领、heartbeat、重试/失败，auth 的 refresh 轮换）：Forge 只给时长（`LeaseTtl`、`retry_delay`），从不给读数；实现在自己的锁之后用自己的 `Clock` 读（见 `aster_forge_tasks`、`aster_forge_auth` 文档）。
@@ -293,7 +293,7 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 // 启动时建一次：测试换成 Arc::new(manual.clone())。
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
-let ready = run_product_migrations::<Migrator>(&db, forge, &lock).await?.with_clock(clock.clone());
+let ready = run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
 let backoff = LoginBackoff::new(cache.clone(), "auth:login-failure", policy, time_source.clone());
 let limiter = GcraLimiter::new(cache, cfg.rate_limit.redis_eviction, time_source.clone()).await?;
 let signer = JwtSigner::new(key.clone(), jwt_policy.clone(), time_source.clone(), Arc::new(RandomIdSource));

@@ -81,10 +81,19 @@ impl TableSpec {
 /// `aster_forge_db_migration::run_product_migrations`); stores are then built from it with
 /// [`ForgeStore::connect`], without querying the database again.
 ///
-/// It also carries the clock every store built from it reads, as a
-/// [`Clock`] (#286): [`SystemClock`](aster_forge_utils::time::SystemClock) unless [`Self::with_clock`]
-/// set the product's own. Set it once, before connecting any store; a clone keeps the clock it
-/// was cloned with.
+/// It also carries the clock every store built from it reads, as a [`Clock`] (#286): the
+/// process's own, which [`verify`], [`SchemaPreflight::new`] and `run_product_migrations` take as
+/// an argument. There is no default clock and no way to swap it afterwards (#445): the product
+/// builds one [`Clock`] at startup over its one time source (`SystemClock` in production, a
+/// test's `ManualClock`), passes a clone here and keeps another for its own reads, so stores and
+/// product read one source.
+///
+/// ```ignore
+/// let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
+/// let clock = Clock::new(time_source.clone());
+/// let ready = run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
+/// let tokens = VerificationTokenStore::connect_with(&ready, code_hash_key)?;
+/// ```
 ///
 /// Nothing outside this module can build it (its fields are private):
 ///
@@ -101,22 +110,6 @@ pub struct ForgeReady {
 }
 
 impl ForgeReady {
-    /// The same proof, with `clock` as the clock of every store built from it. The product builds
-    /// its [`Clock`] once at startup (over `SystemClock`, or a test's `ManualClock`), hands a
-    /// clone here and keeps another for its own reads, so stores and product read one source.
-    ///
-    /// ```ignore
-    /// let clock = Clock::new(Arc::new(SystemClock));
-    /// let ready = run_product_migrations::<Migrator>(&db, forge, &lock)
-    ///     .await?
-    ///     .with_clock(clock.clone());
-    /// let tokens = VerificationTokenStore::connect_with(&ready, code_hash_key)?;
-    /// ```
-    #[must_use]
-    pub fn with_clock(self, clock: Clock) -> Self {
-        Self { clock, ..self }
-    }
-
     /// The verified tables, in check order.
     #[must_use]
     pub fn tables(&self) -> &[TableSpec] {
@@ -437,9 +430,9 @@ pub enum SchemaCheckError {
     Catalog(#[source] crate::DbError),
 }
 
-/// Checks every table of `tables`, with every column, on `db` and returns the proof for `db`.
-/// This is the only way to build a [`ForgeReady`], and the proof is always for the pool that was
-/// checked.
+/// Checks every table of `tables`, with every column, on `db` and returns the proof for `db`,
+/// carrying `clock`, the process's [`Clock`], for every store built from it. This is the only way
+/// to build a [`ForgeReady`], and the proof is always for the pool that was checked.
 ///
 /// Specs of one table are merged and the table is read once, so the proof for it comes from one
 /// catalog observation. Tables resolve exactly as the stores' unqualified SQL resolves them. The
@@ -454,15 +447,17 @@ pub enum SchemaCheckError {
 pub async fn verify(
     db: &sea_orm::DatabaseConnection,
     tables: Vec<TableSpec>,
+    clock: Clock,
 ) -> Result<ForgeReady, SchemaCheckError> {
     let span = aster_forge_logging::span!(DEBUG, "schema_verify", tables = tables.len());
-    check(db, tables).instrument(span).await
+    check(db, tables, clock).instrument(span).await
 }
 
 /// [`verify`], inside its span.
 async fn check(
     db: &sea_orm::DatabaseConnection,
     tables: Vec<TableSpec>,
+    clock: Clock,
 ) -> Result<ForgeReady, SchemaCheckError> {
     let mut merged: Vec<TableSpec> = Vec::with_capacity(tables.len());
     for spec in tables {
@@ -490,7 +485,7 @@ async fn check(
         Ok(ForgeReady {
             db: db.clone(),
             tables: merged,
-            clock: Clock::system(),
+            clock,
         })
     } else {
         Err(SchemaOutdated { gaps }.into())
@@ -502,7 +497,7 @@ async fn check(
 /// run migrations get theirs from `aster_forge_db_migration::run_product_migrations`.
 ///
 /// ```ignore
-/// let ready = SchemaPreflight::new(&db)
+/// let ready = SchemaPreflight::new(&db, clock.clone())
 ///     .require::<MailOutboxStore>()
 ///     .require::<AuditLogStore>()
 ///     .run()
@@ -513,6 +508,7 @@ async fn check(
 #[must_use = "the check runs in `run`"]
 pub struct SchemaPreflight<'db> {
     db: &'db sea_orm::DatabaseConnection,
+    clock: Clock,
     stores: Vec<RequiredStore>,
 }
 
@@ -524,10 +520,12 @@ struct RequiredStore {
 }
 
 impl<'db> SchemaPreflight<'db> {
-    /// No store yet, on `db`.
-    pub const fn new(db: &'db sea_orm::DatabaseConnection) -> Self {
+    /// No store yet, on `db`; the [`ForgeReady`] it returns carries `clock`, the process's
+    /// [`Clock`].
+    pub const fn new(db: &'db sea_orm::DatabaseConnection, clock: Clock) -> Self {
         Self {
             db,
+            clock,
             stores: Vec::new(),
         }
     }
@@ -563,7 +561,7 @@ impl<'db> SchemaPreflight<'db> {
             .into_iter()
             .flat_map(|store| store.tables)
             .collect();
-        Ok(verify(self.db, tables).await?)
+        Ok(verify(self.db, tables, self.clock).await?)
     }
 }
 

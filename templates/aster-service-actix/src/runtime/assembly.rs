@@ -8,7 +8,14 @@ use actix_web::web;
 use crate::errors::Result;
 
 /// Prepares all resources needed by the runtime component graph.
-pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::runtime::AppState> {
+///
+/// `clock` is the process's one clock: the entrypoint builds it over `SystemClock`, and a test can
+/// pass one over a `ManualClock`. The Forge stores read it; when the service reads the time itself,
+/// keep a clone in `AppState` instead of building another clock.
+pub async fn prepare_state(
+    config: crate::config::AppConfig,
+    clock: aster_forge_db::clock::Clock,
+) -> Result<crate::runtime::AppState> {
     let metrics = crate::runtime::metrics::create_metrics_recorder(&config.observability)?;
     let metrics_auth = crate::runtime::metrics::create_metrics_auth(&config.observability);
     // This process's runtime id, generated once: the mail outbox records it as `claimed_by`, and
@@ -21,6 +28,7 @@ pub async fn prepare_state(config: crate::config::AppConfig) -> Result<crate::ru
             .resolve(crate::config::DEFAULT_DATABASE_URL)?,
         metrics.clone(),
         instance.clone(),
+        clock,
     )
     .await?;
     // Cache degradations are counted when the shared recorder has a provider (the `metrics`

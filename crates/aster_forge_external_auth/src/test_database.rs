@@ -108,12 +108,16 @@ pub(crate) fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-external-auth-test")
 }
 
-/// The product startup with the external auth domain extended.
-pub(crate) async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsError> {
+/// The product startup with the external auth domain extended, its stores reading `clock`.
+pub(crate) async fn migrate(
+    db: &DatabaseConnection,
+    clock: Arc<dyn TimeSource>,
+) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(crate::migrations()),
         &lock(),
+        aster_forge_db::clock::Clock::new(clock),
     )
     .await
 }
@@ -124,10 +128,7 @@ pub(crate) async fn stores(
     db: &DatabaseConnection,
     clock: Arc<dyn TimeSource>,
 ) -> (ExternalIdentityStore, ExternalAuthFlowStore) {
-    let ready = migrate(db)
-        .await
-        .expect("migrate")
-        .with_clock(aster_forge_db::clock::Clock::new(clock));
+    let ready = migrate(db, clock).await.expect("migrate");
     (
         ExternalIdentityStore::connect(&ready).expect("identity store"),
         ExternalAuthFlowStore::connect(&ready).expect("flow store"),

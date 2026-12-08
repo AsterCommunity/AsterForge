@@ -215,7 +215,7 @@ impl MigratorTrait for Migrator {
 }
 ```
 
-启动和测试统一调用 `aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &MigrationLockOptions::new("<product>:database_migrations"))`：它在同一个跨进程锁内先执行 Forge 的 migration、再执行产品的，并校验 Forge 历史；提交并释放锁之后，再在 `db` 上校验每个扩展领域的每张表、每一列（这一步不受迁移锁保护），全部通过才返回 store 构造所需的 `ForgeReady`。
+启动和测试统一调用 `aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &MigrationLockOptions::new("<product>:database_migrations"), clock.clone())`：它在同一个跨进程锁内先执行 Forge 的 migration、再执行产品的，并校验 Forge 历史；提交并释放锁之后，再在 `db` 上校验每个扩展领域的每张表、每一列（这一步不受迁移锁保护），全部通过才返回 store 构造所需的 `ForgeReady`。
 
 产品 migration 只维护产品实体表和产品专属索引。Forge 表先于产品 migration 存在，但产品只通过 Forge 的 store 和导入 helper 使用它们（不建外键、不做 DDL、不直接写入）。
 ## Audit 接入
@@ -245,7 +245,7 @@ state.audit_store.create_in(
         details: details.map(|value| value.to_string()),
         ip_address: ctx.ip_address.clone(),
         user_agent: ctx.user_agent.clone(),
-        // 不带时间：store 用 `ForgeReady::with_clock` 设置的时钟在插入后写 `created_at`（#394）。
+        // 不带时间：store 用生成 `ForgeReady` 时传入的时钟在插入后写 `created_at`（#394）。
     },
 )
 .await?;
@@ -313,9 +313,9 @@ pub async fn dispatch_due_with(
 数据库失败以这个类型交回（上例的 `Result` 依赖它）。产品其余的数据库操作仍需要 `From<DbError>`
 或 error module 里的等价映射。邮件发送失败仍然保持产品错误语义，不要包装成数据库错误。
 
-outbox store 读的是 `ForgeReady::with_clock` 设置的时钟：产品在启动时建一个 `aster_forge_db::clock::Clock`
-（`Clock::new(Arc::new(SystemClock))`，见 [`aster_forge_utils` 的 time 模块](/crates/aster_forge_utils/#time)），
-交给 `with_clock` 并留一份给自己读；测试换成包着 `ManualClock`（utils 的 `test-support` feature）的句柄，精确控制
+outbox store 读的是生成 `ForgeReady` 时传入的时钟（#445）：产品在启动时建一个 `aster_forge_db::clock::Clock`
+（`Clock::new(time_source.clone())`，`time_source` 是进程唯一的 `Arc<dyn TimeSource>`，见 [`aster_forge_utils` 的 time 模块](/crates/aster_forge_utils/#time)），
+传给 `run_product_migrations` 并留一份给自己读；测试换成包着 `ManualClock`（utils 的 `test-support` feature）的句柄，精确控制
 “到期”和“可接管”的时刻，也可以让时钟往回走。
 部署时的时钟要求（NTP、闰秒抹平、实例间偏差）见[部署时钟](/guide/deployment-clock/)。
 

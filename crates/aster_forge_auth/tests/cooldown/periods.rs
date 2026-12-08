@@ -6,9 +6,16 @@ use super::*;
 /// set the store refuses to connect, naming its table and the domain, and nothing is created.
 pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
-        .await
-        .expect("no domain");
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("no domain");
     let error = CooldownStore::connect_with(&ready, key()).expect_err("not extended");
     assert_eq!(error.domain(), &DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
@@ -20,7 +27,9 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     );
     assert!(!has_table(&db, TABLE).await);
 
-    let ready = migrate(&db).await.expect("migrate");
+    // One clock that does not move, so the rerun's answer does not depend on the run's speed.
+    let clock = ManualClock::at(T0);
+    let ready = migrate(&db, clock.clone()).await.expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -30,25 +39,15 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
         [TOKEN_TABLE, TABLE]
     );
     assert_eq!(<CooldownStore as ForgeStore>::DOMAIN, DOMAIN);
-    // One clock that does not move, so the rerun's answer does not depend on the run's speed.
-    let clock = ManualClock::at(T0);
-    let store = CooldownStore::connect_with(
-        &ready.with_clock(aster_forge_db::clock::Clock::new(clock.clone())),
-        key(),
-    )
-    .expect("store");
+    let store = CooldownStore::connect_with(&ready, key()).expect("store");
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
         CooldownDecision::Started
     );
-    let rerun = migrate(&db).await.expect("rerun");
-    let store = CooldownStore::connect_with(
-        &rerun.with_clock(aster_forge_db::clock::Clock::new(clock)),
-        key(),
-    )
-    .expect("store again");
+    let rerun = migrate(&db, clock).await.expect("rerun");
+    let store = CooldownStore::connect_with(&rerun, key()).expect("store again");
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
         cooling(60),

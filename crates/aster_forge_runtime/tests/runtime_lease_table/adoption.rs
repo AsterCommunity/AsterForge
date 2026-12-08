@@ -96,10 +96,12 @@ pub(super) async fn adoption_discards_the_legacy_leases(backend: Backend) {
     PreAdoption::up(&db, None).await.expect("legacy schema");
     let now = utc("2026-06-01T12:00:00Z");
     seed_legacy_lease(&db, now).await;
+    let (clock, process) = Leases::clock();
     let ready = run_product_migrations::<Adopted>(
         &db,
         ForgeMigrations::new().extend(migrations()),
         &lock(),
+        process,
     )
     .await
     .expect("adopt");
@@ -113,7 +115,7 @@ pub(super) async fn adoption_discards_the_legacy_leases(backend: Backend) {
         LegacyImportOutcome::NoLegacyTable,
         "a second discard finds nothing"
     );
-    let store = Leases::connect(&ready);
+    let store = Leases::connect(&ready, clock);
     assert_eq!(
         acquire(&store, "node-a", now, 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
@@ -134,10 +136,12 @@ pub(super) async fn adoption_can_import_a_lease_without_generation(backend: Back
     let now = utc("2026-06-01T12:00:00Z");
     seed_legacy_lease(&db, now).await;
     // The Forge table, with the product's history still holding only the legacy migration.
+    let (clock, process) = Leases::clock();
     let ready = run_product_migrations::<PreAdoption>(
         &db,
         ForgeMigrations::new().extend(migrations()),
         &lock(),
+        process,
     )
     .await
     .expect("forge table");
@@ -149,7 +153,7 @@ pub(super) async fn adoption_can_import_a_lease_without_generation(backend: Back
             already_present: 0
         }
     );
-    let store = Leases::connect(&ready);
+    let store = Leases::connect(&ready, clock);
     assert!(matches!(
         acquire(&store, "node-a", now, 30).await,
         RuntimeLeaseAcquire::Standby { owner: Some(owner) } if owner.owner_id == "old-runtime"
