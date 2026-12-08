@@ -93,7 +93,7 @@ Crate names use the `aster_forge_` prefix and match their crates.io names. They 
 
 | Crate | Role | Tables |
 | --- | --- | --- |
-| [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | Sessions and JWT, passwords, login backoff, MFA, one-time verification tokens and send cooldowns | `aster_forge_auth_totp_factors`, `aster_forge_auth_recovery_codes`, `aster_forge_auth_verification_tokens`, `aster_forge_auth_verification_cooldowns` |
+| [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | Sessions and JWT, passwords, login backoff, accounts, MFA, one-time verification tokens and send cooldowns | `aster_forge_auth_accounts`, `aster_forge_auth_totp_factors`, `aster_forge_auth_recovery_codes`, `aster_forge_auth_verification_tokens`, `aster_forge_auth_verification_cooldowns` |
 | [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | OIDC and OAuth2 provider drivers (GitHub, Google, Microsoft, QQ) and the external sign-in flow | external identities, login flows, pending flows |
 | [`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/) | Templates, SMTP, the transactional outbox and its dispatch | `aster_forge_mail_outbox` |
 | [`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/) | Buffered and transactional audit writes, filtered queries and retention | `aster_forge_audit_logs` |

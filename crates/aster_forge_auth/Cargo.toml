@@ -144,7 +144,7 @@ services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
 
-# `store` with `mfa` and `verification` builds without the migration crate, sea-orm-migration or a database TLS
+# `store` with `accounts`, `mfa` and `verification` builds without the migration crate, sea-orm-migration or a database TLS
 # backend (the script checks every domain crate's store; it runs here so auth changes trigger it).
 [[package.metadata.aster-forge.test]]
 name = "runtime-isolation"

@@ -93,7 +93,7 @@ crate 名统一使用 `aster_forge_` 前缀，与 crates.io 上的名字一致�
 
 | Crate | 职责 | 表 |
 | --- | --- | --- |
-| [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | 会话与 JWT、密码、登录退避、MFA、一次性验证 token 与发送冷却 | `aster_forge_auth_totp_factors`、`aster_forge_auth_recovery_codes`、`aster_forge_auth_verification_tokens`、`aster_forge_auth_verification_cooldowns` |
+| [`aster_forge_auth`](https://forge.docs.astercosm.com/crates/aster_forge_auth/) | 会话与 JWT、密码、登录退避、账号、MFA、一次性验证 token 与发送冷却 | `aster_forge_auth_accounts`、`aster_forge_auth_totp_factors`、`aster_forge_auth_recovery_codes`、`aster_forge_auth_verification_tokens`、`aster_forge_auth_verification_cooldowns` |
 | [`aster_forge_external_auth`](https://forge.docs.astercosm.com/crates/aster_forge_external_auth/) | OIDC 与 OAuth2 provider 驱动（GitHub、Google、Microsoft、QQ）和外部登录流程 | 外部身份、登录流程、待定流程 |
 | [`aster_forge_mail`](https://forge.docs.astercosm.com/crates/aster_forge_mail/) | 模板、SMTP、事务性 outbox 及其分发 | `aster_forge_mail_outbox` |
 | [`aster_forge_audit`](https://forge.docs.astercosm.com/crates/aster_forge_audit/) | 缓冲写入与事务内写入、条件查询和保留期清理 | `aster_forge_audit_logs` |
