@@ -445,6 +445,7 @@ prepared.apply(manager).await?;
 - **对查询的影响**：这些列上的 `=`、`IN`、`LIKE`、`ORDER BY` 和唯一索引按字节比较，`FULLTEXT` 的 `MATCH` 也变成区分大小写。需要不区分大小写的搜索要比较折叠后的形式（`LOWER(column) LIKE ?` 配上小写的模式，或者 `aster_forge_validation::name_key` 这样的键列）。
 - **锁表时间**：改索引列的排序规则会重建表（`ALGORITHM=COPY`），整个复制期间写入都要等待。按最大的那张表规划升级的停机时间。
 - **MariaDB** 不支持（没有 `utf8mb4_0900_bin`，Forge 只支持 MySQL，见 #174）。
+- **PostgreSQL** 不改：它的默认排序规则是确定性的，等值比较本来就按字节；产品列的排序（`ORDER BY`）跟随数据库的 locale，这由产品决定（比如文件列表按用户语言排序）。
 
 `test_support::assert_byte_exact_keys(db, allowed)`（feature `test-support`）是对应的检查：在 MySQL 上列出产品表里所有唯一索引和主键中还不是 `utf8mb4_0900_bin` 的字符串列，`allowed` 里显式列出的 `(表, 列)` 除外；`allowed` 里已经不是这种列的条目也报错，所以清单只会变短。Forge 自己的表（`aster_forge_*`）和 SeaORM 的 `seaql_migrations` 不在检查范围。在 SQLite 和 PostgreSQL 上什么都不做。产品在 MySQL 的 schema 测试里调用它，新加的键列就不会意外地按默认排序规则比较。
 

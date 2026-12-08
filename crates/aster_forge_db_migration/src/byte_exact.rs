@@ -63,6 +63,9 @@ const NAME_MAX_LEN: usize = 63;
 /// collation of an indexed column rebuilds the table (`ALGORITHM=COPY`), and writes wait for the
 /// whole copy: plan the upgrade's downtime by the size of the largest table. `MariaDB` is not
 /// supported (it has no `utf8mb4_0900_bin`).
+///
+/// `PostgreSQL` columns are left alone: their equality is byte-wise already, and how a product
+/// column sorts (by the database's locale or by bytes) is the product's choice.
 #[derive(Clone, Debug, Default)]
 pub struct ByteExactColumns {
     tables: Vec<(&'static str, Vec<&'static str>)>,
