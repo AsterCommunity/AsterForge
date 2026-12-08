@@ -5,6 +5,7 @@ use aster_forge_utils::time::ManualClock;
 use chrono::{TimeZone as _, Utc};
 
 use super::*;
+use crate::environment::EnvironmentKeys;
 
 const BACKUP_SUFFIX: &str = ".bak-20261208T010203Z";
 
@@ -496,10 +497,9 @@ fn a_renamed_secret_is_moved_before_secrets_are_generated() {
         &[GeneratedSecret {
             table: &["auth"],
             key: "master_key",
-            env_var: "ASTER__AUTH__MASTER_KEY",
             generate: &|| "generated".to_owned(),
         }],
-        |_: &str| false,
+        no_env,
     )
     .unwrap();
 

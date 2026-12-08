@@ -1,4 +1,6 @@
-//! Which configuration keys the environment sets, read as config-rs reads it.
+//! Which configuration keys the environment sets, read as config-rs reads it: the one answer to
+//! the `env_sets_key` question `generated_secrets::ensure_generated_secrets` and
+//! `config_migrations::migrate_config` ask.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -8,8 +10,8 @@ use std::ffi::OsString;
 pub const ENVIRONMENT_SEPARATOR: &str = "__";
 
 /// The configuration keys a set of environment variables sets through config-rs's
-/// `Environment::with_prefix(prefix).separator("__")` source, for [`super::migrate_config`]'s
-/// `env_sets_key`: `|path| keys.sets(path)`.
+/// `Environment::with_prefix(prefix).separator("__")` source, for the `env_sets_key` parameter
+/// of `ensure_generated_secrets` and `migrate_config`: `|path| keys.sets(path)`.
 ///
 /// It reads names exactly as config-rs 0.15 does (`Environment::collect` in `src/env.rs`, with
 /// the defaults products keep: no separate prefix separator, no kept prefix, empty values not

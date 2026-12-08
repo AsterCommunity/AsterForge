@@ -23,7 +23,7 @@
 //!
 //! Environment variables are never rewritten: a variable that sets an old key refuses startup with
 //! [`ConfigMigrationError::Environment`], which names what replaces it. Whether the environment
-//! sets a key is the product's question, answered by its own mapping; [`EnvironmentKeys`] answers
+//! sets a key is the product's question, answered by its own mapping; [`EnvironmentKeys`](crate::environment::EnvironmentKeys) answers
 //! it as config-rs's `Environment` source reads the variables. Every refusal names the
 //! keys that need a manual edit.
 //!
@@ -37,11 +37,11 @@ use toml_edit::{DocumentMut, Entry, Key, TableLike};
 
 use crate::config_file::{self, ConfigFileError, Pauses, Rewrite};
 
-mod environment;
 mod logging;
 
-pub use environment::{ENVIRONMENT_SEPARATOR, EnvironmentKeys};
 pub use logging::LEGACY_LOGGING_OUTPUTS;
+
+use crate::environment::ENVIRONMENT_SEPARATOR;
 
 /// One declared change to the configuration file. Key paths are table names then the key:
 /// `&["auth", "mfa_secret_key"]` is `mfa_secret_key` in `[auth]`. Declarations are `'static`
@@ -368,7 +368,7 @@ pub enum ConfigMigrationError {
 /// reports whether the environment sets the key at a path (`&["auth", "mfa_secret_key"]`) as the
 /// product reads it: a product that loads through config-rs's
 /// `Environment::with_prefix(prefix).separator("__")` passes
-/// `|path| keys.sets(path)` with `keys` an [`EnvironmentKeys::from_process`], and `|_| false`
+/// `|path| keys.sets(path)` with `keys` an [`EnvironmentKeys::from_process`](crate::environment::EnvironmentKeys::from_process), and `|_| false`
 /// when it reads no environment. It is a parameter so tests do not touch the process
 /// environment. `clock` names the backup. A missing
 /// file needs no migration. Blocks while another process holds the configuration's lock.

@@ -1417,13 +1417,15 @@ cutover: stop old instances before the new one migrates. (#139)
     product cases onto the new behavior; AsterYggdrasil drops the same logic from
     `coordination.rs`. An SQLite pool opened with more than one connection must be opened with
     one for migrations (`aster_forge_db` already opens SQLite with one).
-- **`config_migrations`: the environment probe asks the product about key paths (breaking,
-  #419)** — `migrate_config` and `migrate_config_content` take `env_sets_key: impl
+- **`config_migrations` and `generated_secrets`: one environment probe, asked about key paths
+  (breaking, #419)** — `migrate_config`, `migrate_config_content` and `ensure_generated_secrets` take `env_sets_key: impl
   Fn(&[&str]) -> bool`, asked about a key path (`["auth", "mfa_secret_key"]`), instead of
   `env_is_set: impl Fn(&str) -> bool` asked about one exact name Forge built
   (`ASTER__AUTH__MFA_SECRET_KEY`). Products read the environment through config-rs, which also
   reads `ASTER__AUTH.MFA_SECRET_KEY` and any case of it, so those spellings slipped past the probe
-  and the old key loaded silently. The new `config_migrations::EnvironmentKeys::from_process(prefix)`
+  and the old key loaded silently (and a secret overridden that way was still generated and
+  written). `GeneratedSecret` loses `env_var`: its `table` and `key` are the path asked about.
+  The new `environment::EnvironmentKeys::from_process(prefix)`
   answers it as config-rs 0.15's `Environment::with_prefix(prefix).separator("__")` reads the
   variables and places the keys (pass `|key| keys.sets(key)`; a variable below a table or an
   array subscript such as `ASTER__OLD[0]` sets `old`, and a key config-rs's path parser refuses

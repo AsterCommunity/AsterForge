@@ -118,18 +118,20 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 ```
 
 ```rust
+use aster_forge_config::environment::EnvironmentKeys;
 use aster_forge_config::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
 
 let generate_key = || aster_forge_crypto::MasterKey::generate().expose_secret().to_string();
+// 与产品用 config-rs `Environment::with_prefix("ASTER").separator("__")` 读取环境变量的方式一致。
+let environment = EnvironmentKeys::from_process("ASTER");
 let report = ensure_generated_secrets(
     &config_path,
     &[GeneratedSecret {
         table: &["auth"],
         key: "mfa_secret_key",
-        env_var: "ASTER__AUTH__MFA_SECRET_KEY",
         generate: &generate_key,
     }],
-    |name| std::env::var_os(name).is_some(),
+    |key| environment.sets(key),
 )?;
 // 从 report.content() 加载配置，再照常应用环境变量覆盖：
 // content 只含文件里的值，不含环境变量的值。
@@ -138,7 +140,7 @@ let report = ensure_generated_secrets(
 
 语义：
 
-- 环境变量覆盖时从不写回（也不生成）。
+- 环境变量覆盖时从不写回（也不生成）。是否覆盖由 `env_sets_key` 按 key 路径回答，规则与下文 `config-migrations` 相同（同一个 `environment::EnvironmentKeys`）。
 - 空字符串视为缺失，原地生成替换；已有 key、注释和格式保留：`toml_edit` 修改解析后的文档再整体序列化，常见写法保持原样，但不承诺逐字节一致（例如交错的点分 key 可能被重新归组）。文件不存在时创建只含生成值的文件。
 - 写入是原子且持久的，由同一个函数完成：同目录私有临时文件（Unix 上通过句柄显式设为 `0600`，不受 umask 影响）写入并 fsync，rename 覆盖，再 fsync 目录（**只在 Unix 上**；Windows 上 std 无法打开目录，只 fsync 文件本身）。旁路 `<file>.lock` 串行化并发启动，后来者在锁内重读并发现 key 已存在，因此并发启动恰好写一次、读到同一个 key。写入方持有锁直到目录 fsync 完成。
 - 没有缺失项的启动不取排他锁；但只要锁文件存在（有写入方运行过），它先取共享锁（被写入方占用时等待）、重读、再 fsync 目录（Unix），所以不会用到另一个启动刚 rename 进来、尚未持久的 key，即使那个启动在 rename 与目录 fsync 之间崩溃。在排他锁内发现文件已完整时同样先 fsync 目录。读取方的这次目录 fsync 失败只记录警告并继续使用配置（只读挂载上不可能有待持久的 rename）。配置文件不存在且没有需要生成的项时，直接返回，不解析锁路径。
@@ -158,8 +160,9 @@ aster_forge_config = { git = "https://github.com/AsterCommunity/AsterForge", fea
 
 ```rust
 use aster_forge_config::config_migrations::{
-    ConfigMigration, ConfigMigrations, EnvironmentKeys, LEGACY_LOGGING_OUTPUTS, migrate_config,
+    ConfigMigration, ConfigMigrations, LEGACY_LOGGING_OUTPUTS, migrate_config,
 };
+use aster_forge_config::environment::EnvironmentKeys;
 
 // TODO(1.0): config.toml keys of releases before the Forge adoption; remove when every supported
 // upgrade starts from a release that writes the new keys (#399).
@@ -189,7 +192,7 @@ let report = migrate_config(
 - 按声明顺序执行，每条作用于前面各条的结果；只在匹配时生效，已是新形状的文件只读不写，所以每次启动都可以调用。没有可迁移的内容时不取锁、不建锁文件、不备份，只读挂载照常启动。
 - 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `config_file` 的写入路径原子替换配置文件，并逐条记录 `info` 日志（只含 key 路径和原因，从不含值）。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
 - 不能写文件的加载（例如只读的 CLI 检查）用 `migrate_config_content(path, content, plan, env_sets_key)`：在内存里按同样规则迁移内容并返回，不备份、不写文件、不取锁。
-- 环境变量从不改写：环境变量设置了旧 key 时拒绝启动（`Environment`），错误里给出旧 key、它的规范变量名（`<env_prefix>__<表>__<KEY>`，大写）、新变量名、替代配置或删除原因。是否设置由产品回答：`env_sets_key` 收到 key 路径（`&["auth", "mfa_secret_key"]`），而不是 Forge 拼出的变量名。用 config-rs `Environment::with_prefix(prefix).separator("__")` 读环境变量的产品传 `EnvironmentKeys::from_process(prefix)` 的 `sets`：它按 config-rs 0.15 的规则匹配（整个变量名不区分大小写，`<prefix>__` 前缀，其余部分的 `__` 与 `.` 等价，空值也算设置，非 Unicode 变量名跳过），所以 `ASTER__AUTH.MFA_SECRET_KEY`、`aster__auth__mfa_secret_key` 都算设置了 `auth.mfa_secret_key`；设置表下的 key（`ASTER__OLD__X`）或数组元素（`ASTER__OLD[0]`）也算设置了 `old`；config-rs 的路径解析器解析不了的 key（含非 ASCII 字母、空段）按它的做法当作一个顶层字面 key。不读环境变量的加载传 `|_| false`。
+- 环境变量从不改写：环境变量设置了旧 key 时拒绝启动（`Environment`），错误里给出旧 key、它的规范变量名（`<env_prefix>__<表>__<KEY>`，大写）、新变量名、替代配置或删除原因。是否设置由产品回答：`env_sets_key` 收到 key 路径（`&["auth", "mfa_secret_key"]`），而不是 Forge 拼出的变量名。用 config-rs `Environment::with_prefix(prefix).separator("__")` 读环境变量的产品传 `environment::EnvironmentKeys::from_process(prefix)` 的 `sets`（`generated-secrets` 用同一个）：它按 config-rs 0.15 的规则匹配（整个变量名不区分大小写，`<prefix>__` 前缀，其余部分的 `__` 与 `.` 等价，空值也算设置，非 Unicode 变量名跳过），所以 `ASTER__AUTH.MFA_SECRET_KEY`、`aster__auth__mfa_secret_key` 都算设置了 `auth.mfa_secret_key`；设置表下的 key（`ASTER__OLD__X`）或数组元素（`ASTER__OLD[0]`）也算设置了 `old`；config-rs 的路径解析器解析不了的 key（含非 ASCII 字母、空段）按它的做法当作一个顶层字面 key。不读环境变量的加载传 `|_| false`。
 - `LEGACY_LOGGING_OUTPUTS` 是 Forge 声明的迁移：把 AsterDrive / AsterYggdrasil 接入 `aster_forge_logging` 之前的 `[logging]` 键 `format`、`file`、`enable_rotation`、`max_backups` 换成一个 `[[logging.outputs]]`（空 `file` 为 console 输出，非空为 file 输出；`enable_rotation` 对应 `rotation = "daily"` / `"never"`，`max_backups` 对应轮转时的 `retention`）。同时出现 `outputs`、类型不对、`format` 不是 `text`/`json`、`max_backups = 0` 时拒绝，要求手工修改。
 - 迁移机制本身是常规功能；每条具体声明（产品的，以及 Forge 自己的 `LEGACY_LOGGING_OUTPUTS`）都是兼容旧配置的路径，标注 `TODO(1.0): ...; remove when ... (#399)`。
 - 内联表（`auth = { ... }`）与标准表一样读取和追加；缺失的表按标准表创建。

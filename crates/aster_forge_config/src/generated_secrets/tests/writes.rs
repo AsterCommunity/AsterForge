@@ -29,7 +29,6 @@ fn existing_content_comments_and_keys_are_kept() {
             GeneratedSecret {
                 table: &["auth"],
                 key: "jwt_secret",
-                env_var: "ASTER__AUTH__JWT_SECRET",
                 generate: &jwt,
             },
             mfa(&generate),
@@ -64,7 +63,6 @@ fn nested_tables_are_created_and_dotted_names_reported() {
         &[GeneratedSecret {
             table: &["storage", "credentials"],
             key: "master_key",
-            env_var: "X",
             generate: &generate,
         }],
         no_env,
@@ -84,7 +82,7 @@ fn an_environment_override_is_never_written_back() {
         calls.fetch_add(1, Ordering::SeqCst);
         "generated".to_string()
     };
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], |name| name == ENV).unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], |key| key == ENV).unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(
         calls.load(Ordering::SeqCst),

@@ -11,7 +11,7 @@ fn the_report_holds_the_file_value_not_the_override() {
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\nmfa_secret_key = \"file-value\"\n").unwrap();
     let generate = fixed("generated");
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], |name| name == ENV).unwrap();
+    let report = ensure_generated_secrets(&path, &[mfa(&generate)], |key| key == ENV).unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(
         report.content(),
@@ -102,7 +102,7 @@ fn an_absent_configuration_with_nothing_to_generate_resolves_no_lock() {
     let dir = TestTempDir::new("generated-secrets-absent-dir");
     let path = dir.join("missing-directory").join("config.toml");
     let report =
-        ensure_generated_secrets(&path, &[mfa(&fixed("generated"))], |name| name == ENV).unwrap();
+        ensure_generated_secrets(&path, &[mfa(&fixed("generated"))], |key| key == ENV).unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert_eq!(report.content(), "");
     assert!(!dir.join("missing-directory").exists());
