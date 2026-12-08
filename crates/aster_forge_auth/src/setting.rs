@@ -1,30 +1,5 @@
-//! Bounded settings ([`Bounded`]): a duration or a count the auth APIs take from product
-//! configuration, with its range in its type.
-//!
-//! Every setting is [`Bounded<S>`] over a marker type `S` that names the setting and holds its
-//! range ([`BoundedSetting`]). A value exists only inside the range, so an API that takes one never
-//! checks it again, and a product can't hand Forge an unchecked number:
-//!
-//! - a constant is built with [`Bounded::secs`] (a duration) or [`Bounded::new`] (a count), and a
-//!   value out of range does not compile;
-//! - a configured value is parsed into the type where it is loaded or saved
-//!   ([`TryFrom<u32>`], [`FromStr`] for a stored string, and deserialization), and refused there
-//!   with a [`SettingError`] that names the setting.
-//!
-//! ```
-//! # #[cfg(feature = "jwt")]
-//! # fn main() -> Result<(), aster_forge_auth::SettingError> {
-//! use aster_forge_auth::TokenLifetime;
-//!
-//! const ACCESS: TokenLifetime = TokenLifetime::secs::<900>();
-//! let configured: TokenLifetime = "604800".parse()?;
-//! assert_eq!((ACCESS.as_secs(), configured.as_secs()), (900, 604_800));
-//! assert!("0".parse::<TokenLifetime>().is_err());
-//! # Ok(())
-//! # }
-//! # #[cfg(not(feature = "jwt"))]
-//! # fn main() {}
-//! ```
+//! Bounded settings ([`Bounded`]): the durations and counts the auth APIs take from product
+//! configuration, and their ranges.
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -54,7 +29,32 @@ pub(crate) mod sealed {
     pub trait Sealed {}
 }
 
-/// A value of the setting `S`, inside `S::MIN..=S::MAX`. See the [module](self) documentation.
+/// A duration or a count the auth APIs take from product configuration: a value of the setting
+/// `S`, inside `S::MIN..=S::MAX`.
+///
+/// `S` is a marker type that names the setting and holds its range ([`BoundedSetting`]). A value exists only inside the range, so an API that takes one never
+/// checks it again, and a product can't hand Forge an unchecked number:
+///
+/// - a constant is built with [`Bounded::secs`] (a duration) or [`Bounded::new`] (a count), and a
+///   value out of range does not compile;
+/// - a configured value is parsed into the type where it is loaded or saved
+///   ([`TryFrom<u32>`], [`FromStr`] for a stored string, and deserialization), and refused there
+///   with a [`SettingError`] that names the setting.
+///
+/// ```
+/// # #[cfg(feature = "jwt")]
+/// # fn main() -> Result<(), aster_forge_auth::SettingError> {
+/// use aster_forge_auth::TokenLifetime;
+///
+/// const ACCESS: TokenLifetime = TokenLifetime::secs::<900>();
+/// let configured: TokenLifetime = "604800".parse()?;
+/// assert_eq!((ACCESS.as_secs(), configured.as_secs()), (900, 604_800));
+/// assert!("0".parse::<TokenLifetime>().is_err());
+/// # Ok(())
+/// # }
+/// # #[cfg(not(feature = "jwt"))]
+/// # fn main() {}
+/// ```
 pub struct Bounded<S: BoundedSetting>(u32, PhantomData<fn() -> S>);
 
 impl<S: BoundedSetting> Bounded<S> {
