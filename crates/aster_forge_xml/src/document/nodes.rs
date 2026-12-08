@@ -82,35 +82,23 @@ impl<'document, S: AsRef<[u8]>> ElementRef<'document, S> {
         &self.document.source()[range]
     }
 
-    pub(crate) fn lexical_attribute_count(self) -> usize {
-        let Some(data) = self.document.element_data(self.id) else {
-            return 0;
-        };
-        let parent_scope = self
+    /// Resolves the prefix of `qualified_name`, or the default namespace for a name without one,
+    /// in the scope outside this element.
+    pub(crate) fn outer_namespace(self, qualified_name: &str) -> Option<&'document str> {
+        let scope = self
             .parent()
-            .and_then(|p| self.document.element_data(p.id))
-            .and_then(|p| p.namespace_scope);
-        let declarations = data
-            .namespace_scope
-            .filter(|scope| Some(*scope) != parent_scope)
-            .map_or(0, |scope| {
-                self.document.namespace_scopes[scope.index()].bindings.len()
-            });
-        data.attributes.len() + declarations
+            .and_then(|parent| self.document.element_data(parent.id))
+            .and_then(|data| data.namespace_scope);
+        let prefix = split_qualified_name(qualified_name).0.unwrap_or("");
+        self.document.resolve_namespace(scope, prefix)
     }
 
-    pub(crate) fn namespace_binding_count(self) -> usize {
-        let mut scope = self
-            .document
-            .element_data(self.id)
-            .and_then(|data| data.namespace_scope);
-        let mut count = 0;
-        while let Some(id) = scope {
-            let data = &self.document.namespace_scopes[id.index()];
-            count += data.bindings.len();
-            scope = data.parent;
-        }
-        count
+    /// Returns the `xml:lang` value this element inherits from its nearest ancestor that has one.
+    pub(crate) fn inherited_language(self) -> Option<&'document str> {
+        let index = self.document.element_data(self.parent()?.id)?.language?;
+        let index = stored_index(index.get() - 1, "XML attribute index");
+        let attribute = self.document.attributes.get(index)?;
+        Some(self.document.value(attribute.value))
     }
 
     /// Returns an iterator over this element's written attributes in source order.

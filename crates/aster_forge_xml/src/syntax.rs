@@ -1,9 +1,13 @@
 //! Shared XML syntax and parser error classification.
 
+use std::borrow::Cow;
+
+use quick_xml::events::{BytesRef, BytesStart};
 use quick_xml::reader::Config;
 
 use crate::{
-    XmlError, XmlNamespaceBindingProblem, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem,
+    XmlDataProblem, XmlError, XmlNamespaceBindingProblem, XmlSafetyError, XmlSyntaxError,
+    XmlSyntaxProblem,
 };
 
 pub(crate) const XML_NAMESPACE_URI: &str = "http://www.w3.org/XML/1998/namespace";
@@ -29,6 +33,107 @@ pub(crate) fn split_qualified_name(name: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// Returns whether `value` consists of XML white space only, which is what XML 1.0 §2.3 calls
+/// `S`: space, tab, carriage return and line feed. An empty `value` is white space too.
+///
+/// Other Unicode white space, such as U+00A0, is character data.
+#[must_use]
+pub fn is_xml_whitespace(value: &str) -> bool {
+    value.bytes().all(is_xml_whitespace_byte)
+}
+
+/// Removes leading and trailing XML white space (`S`, XML 1.0 §2.3).
+pub(crate) fn trim_xml_whitespace(value: &str) -> &str {
+    value.trim_matches(|character: char| u8::try_from(character).is_ok_and(is_xml_whitespace_byte))
+}
+
+const fn is_xml_whitespace_byte(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// Returns the prefix that an attribute named `name` declares (`""` for `xmlns`), or `None` when it
+/// is no namespace declaration.
+pub(crate) fn namespace_declaration_prefix(name: &str) -> Option<&str> {
+    if name == "xmlns" {
+        Some("")
+    } else {
+        name.strip_prefix("xmlns:")
+    }
+}
+
+/// Checks that `value` has only characters of XML 1.0 §2.2 `Char`.
+pub(crate) fn validate_xml_text(value: &str) -> Result<(), XmlError> {
+    if value.chars().all(|character| {
+        matches!(character, '\u{9}' | '\u{A}' | '\u{D}')
+            || ('\u{20}'..='\u{D7FF}').contains(&character)
+            || ('\u{E000}'..='\u{FFFD}').contains(&character)
+            || ('\u{10000}'..='\u{10FFFF}').contains(&character)
+    }) {
+        Ok(())
+    } else {
+        Err(XmlDataProblem::ForbiddenCharacter.into())
+    }
+}
+
+/// XML 1.0 §2.4: "The right angle bracket (>) [...] MUST, for compatibility, be escaped [...] when
+/// it appears in the string " ]]> " in content, when that string is not marking the end of a CDATA
+/// section." quick-xml does not check it. A reference ends a text event, so `raw` holds the whole
+/// string if it appears.
+pub(crate) fn check_character_data(raw: &str) -> Result<(), XmlError> {
+    if raw.contains("]]>") {
+        Err(XmlSyntaxError::new(XmlSyntaxProblem::CdataEndInText).into())
+    } else {
+        Ok(())
+    }
+}
+
+/// XML 1.0 §3.1 `STag ::= '<' Name (S Attribute)* S? '>'`: white space comes before every
+/// attribute; and Well-formedness constraint No < in Attribute Values: "The replacement text of any
+/// entity referred to directly or indirectly in an attribute value MUST NOT contain a <", nor does
+/// `AttValue` itself. quick-xml checks neither.
+pub(crate) fn check_attribute_text(start: &BytesStart<'_>) -> Result<(), XmlError> {
+    let mut quote = None;
+    let mut after_value = false;
+    for byte in start.attributes_raw().bytes() {
+        let valid = if let Some(open) = quote {
+            if byte == open {
+                quote = None;
+                after_value = true;
+            }
+            byte != b'<'
+        } else {
+            let separated = !after_value || is_xml_whitespace_byte(byte);
+            after_value = false;
+            if matches!(byte, b'"' | b'\'') {
+                quote = Some(byte);
+            }
+            separated
+        };
+        if !valid {
+            return Err(XmlSyntaxError::new(XmlSyntaxProblem::Attribute).into());
+        }
+    }
+    Ok(())
+}
+
+/// Resolves a character reference or one of the five predefined entities.
+pub(crate) fn decode_reference(reference: &BytesRef<'_>) -> Result<Cow<'static, str>, XmlError> {
+    if let Some(character) = reference
+        .resolve_char_ref()
+        .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?
+    {
+        return Ok(Cow::Owned(character.to_string()));
+    }
+    Ok(Cow::Borrowed(match reference.as_ref() {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "apos" => "'",
+        "quot" => "\"",
+        _ => return Err(XmlSafetyError::ExternalEntity.into()),
+    }))
+}
+
 /// Returns whether `name` is one XML Namespaces `NCName` local name.
 ///
 /// This validates the XML 1.0 name character ranges while excluding `:`, which separates a
@@ -45,7 +150,7 @@ pub fn is_valid_xml_local_name(name: &str) -> bool {
 /// [#xD8-#xF6] | [#xF8-#x2FF] | [#x370-#x37D] | [#x37F-#x1FFF] | [#x200C-#x200D] |
 /// [#x2070-#x218F] | [#x2C00-#x2FEF] | [#x3001-#xD7FF] | [#xF900-#xFDCF] | [#xFDF0-#xFFFD] |
 /// [#x10000-#xEFFFF]`, without `":"`, which an `NCName` excludes.
-fn is_name_start(character: char) -> bool {
+pub(crate) fn is_name_start(character: char) -> bool {
     matches!(
         character,
         'A'..='Z'
@@ -68,7 +173,7 @@ fn is_name_start(character: char) -> bool {
 
 /// XML 1.0 (Fifth Edition) §2.3 `[4a] NameChar ::= NameStartChar | "-" | "." | [0-9] | #xB7 |
 /// [#x0300-#x036F] | [#x203F-#x2040]`, again without `":"`.
-fn is_name_char(character: char) -> bool {
+pub(crate) fn is_name_char(character: char) -> bool {
     is_name_start(character)
         || character.is_ascii_digit()
         || matches!(character, '-' | '.' | '\u{B7}')
@@ -80,8 +185,7 @@ fn is_name_char(character: char) -> bool {
 /// with `uri` the attribute's normalized value.
 ///
 /// Every reader and the writer call this one rule for every declaration; each maps the problem to
-/// its own error. The checks run in the order of [`XmlNamespaceBindingProblem`]'s variants. The
-/// stream reader binds a declaration in quick-xml's resolver only after this rule accepts it.
+/// its own error. The checks run in the order of [`XmlNamespaceBindingProblem`]'s variants.
 pub(crate) fn check_namespace_binding(
     prefix: &str,
     uri: &str,
@@ -170,10 +274,7 @@ pub(crate) fn configure_reader(config: &mut Config) {
 /// §2.3 `S ::= (#x20 | #x9 | #xD | #xA)+`: outside the root element the only character data is
 /// literal whitespace. `char::is_whitespace` is wider than `S` and must not be used here.
 pub(crate) fn check_text_outside_root(raw: &str) -> Result<(), XmlError> {
-    if raw
-        .bytes()
-        .all(|byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-    {
+    if is_xml_whitespace(raw) {
         Ok(())
     } else {
         Err(content_outside_root())
@@ -212,27 +313,26 @@ pub(crate) fn check_declaration_is_first(is_first_event: bool) -> Result<(), Xml
 }
 
 /// Namespaces in XML 1.0 §6.3: no element has two attributes with the same expanded name.
-///
-/// `names` holds the `(namespace name, local name)` of each prefixed attribute, with the namespace
-/// name after attribute-value normalization (Namespaces in XML 1.0 §2.3 compares those strings).
-/// Unprefixed attributes are in no namespace, so they can only collide by qualified name, which
-/// quick-xml already rejects (XML 1.0 §3.1 Unique Att Spec).
-pub(crate) fn check_unique_expanded_names<N: Ord>(names: &mut [N]) -> Result<(), XmlError> {
-    names.sort_unstable();
-    if names.windows(2).any(|pair| pair[0] == pair[1]) {
-        Err(XmlSyntaxError::new(XmlSyntaxProblem::DuplicateAttribute).into())
-    } else {
-        Ok(())
-    }
+/// Attributes without a prefix are in no namespace, so they can only collide by qualified name,
+/// which quick-xml already rejects (XML 1.0 §3.1 Unique Att Spec).
+pub(crate) fn duplicate_attribute() -> XmlError {
+    XmlSyntaxError::new(XmlSyntaxProblem::DuplicateAttribute).into()
 }
 
 pub(crate) fn map_quick_xml_error(error: quick_xml::Error) -> XmlError {
     match error {
-        quick_xml::Error::Namespace(quick_xml::name::NamespaceError::TooManyBindings(_)) => {
-            XmlSafetyError::TooManyNamespaces.into()
-        }
         quick_xml::Error::Encoding(_) => XmlSafetyError::InvalidEncoding.into(),
         error => XmlSyntaxError::parser(error).into(),
+    }
+}
+
+/// Returns the length of the byte order mark at the start of `source`. quick-xml drops the mark
+/// without counting it, so this has to be added to every position it reports.
+pub(crate) fn byte_order_mark_length(source: &[u8]) -> u64 {
+    if source.starts_with("\u{feff}".as_bytes()) {
+        3
+    } else {
+        0
     }
 }
 
@@ -241,7 +341,7 @@ pub(crate) fn map_quick_xml_error(error: quick_xml::Error) -> XmlError {
 // contract so a quick-xml upgrade cannot silently downgrade the error to generic malformed XML.
 pub(crate) fn map_quick_xml_error_at(
     error: quick_xml::Error,
-    error_position: usize,
+    error_position: u64,
     input: &[u8],
     reject_doctype: bool,
 ) -> XmlError {
@@ -250,8 +350,9 @@ pub(crate) fn map_quick_xml_error_at(
             error,
             quick_xml::Error::Syntax(quick_xml::errors::SyntaxError::InvalidBangMarkup)
         )
-        && input
-            .get(error_position..)
+        && usize::try_from(error_position.saturating_add(byte_order_mark_length(input)))
+            .ok()
+            .and_then(|position| input.get(position..))
             .is_some_and(|input| input.starts_with(b"<!ENTITY"))
     {
         XmlSafetyError::ExternalEntity.into()

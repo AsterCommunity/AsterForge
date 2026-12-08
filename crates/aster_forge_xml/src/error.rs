@@ -169,7 +169,8 @@ pub enum XmlSyntaxProblem {
     Syntax,
     /// The elements are not well-formed (a missing or mismatched end tag).
     IllFormed,
-    /// An attribute is malformed.
+    /// An attribute is malformed, has `<` in its value, or has no white space before it (XML 1.0
+    /// §3.1).
     Attribute,
     /// Two attributes of one element have the same expanded name (XML 1.0 §3.1 Unique Att Spec,
     /// Namespaces in XML 1.0 §6.3), including two prefixes bound to one namespace name.
@@ -177,6 +178,8 @@ pub enum XmlSyntaxProblem {
     /// Text, CDATA or a reference appears before or after the root element, where XML 1.0 §2.1
     /// allows only comments, processing instructions and whitespace (`Misc`).
     ContentOutsideRoot,
+    /// Character data contains `]]>` outside a CDATA section (XML 1.0 §2.4).
+    CdataEndInText,
     /// An XML declaration is not the first thing in the document, or appears twice (XML 1.0
     /// §2.8 `prolog`).
     MisplacedDeclaration,
@@ -218,6 +221,7 @@ impl fmt::Display for XmlSyntaxProblem {
             Self::ContentOutsideRoot => {
                 f.write_str("character data appears outside the root element")
             }
+            Self::CdataEndInText => f.write_str("character data contains `]]>`"),
             Self::MisplacedDeclaration => {
                 f.write_str("the XML declaration is not at the start of the document")
             }
@@ -296,17 +300,15 @@ pub enum XmlDataProblem {
     ReservedProcessingInstruction,
     /// A processing instruction containing `?>`.
     ProcessingInstructionTerminator,
-    /// A validated subtree written without an open parent element.
-    SubtreeWithoutParent,
-    /// An unprefixed validated subtree element would inherit the writer's default namespace.
-    SubtreeInheritsDefaultNamespace,
+    /// A fragment written without an open parent element.
+    FragmentWithoutParent,
     /// The document has unclosed elements.
     UnclosedElements,
     /// The document has no complete root element.
     NoRoot,
     /// The document would have more than one root element.
     MultipleRoots,
-    /// A validated subtree has a malformed attribute.
+    /// An element has a malformed attribute.
     InvalidAttribute,
     /// Two attributes have the same expanded name.
     DuplicateAttribute,
@@ -328,7 +330,8 @@ pub enum XmlDataProblem {
     InvalidStatusCode,
     /// The stream reader's start buffer is incomplete.
     IncompleteStartBuffer,
-    /// The operation needs the most recently read event to be a start tag.
+    /// The operation needs the most recently read event to be a start tag. Capturing also accepts
+    /// an empty element.
     NotAtStart,
 }
 
@@ -342,14 +345,11 @@ impl fmt::Display for XmlDataProblem {
             Self::CommentHyphens => "comment contains an XML-forbidden hyphen sequence",
             Self::ReservedProcessingInstruction => "processing-instruction target cannot be `xml`",
             Self::ProcessingInstructionTerminator => "processing instruction contains `?>`",
-            Self::SubtreeWithoutParent => "validated subtree requires an open parent element",
-            Self::SubtreeInheritsDefaultNamespace => {
-                "unprefixed validated subtree element would inherit the writer default namespace"
-            }
+            Self::FragmentWithoutParent => "a fragment requires an open parent element",
             Self::UnclosedElements => "XML document has unclosed elements",
             Self::NoRoot => "XML document has no complete root",
             Self::MultipleRoots => "XML document cannot contain multiple roots",
-            Self::InvalidAttribute => "validated subtree has a malformed attribute",
+            Self::InvalidAttribute => "an element has a malformed attribute",
             Self::DuplicateAttribute => "duplicate expanded attribute",
             Self::UnboundElementPrefix => "element prefix has no namespace binding",
             Self::UnboundAttributePrefix => "attribute prefix has no namespace binding",

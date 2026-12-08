@@ -1470,6 +1470,36 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_xml`: `XmlFragment` replaces `ValidatedXml`; character data follows XML 1.0
+  (breaking)**
+  - `XmlFragment` is one validated, self-contained element kept as text, for elements that a
+    product stores and writes back (dead property values, LOCK owners, unknown extensions).
+    `from_element`, `from_stored` (one streaming pass, no arena) and
+    `XmlStreamReader::capture_current` give the same form: all character data is kept, CDATA byte
+    for byte; comments and processing instructions are dropped; the root declares the outer
+    namespaces the element uses, and only those, and carries the inherited `xml:lang`. A prefix
+    that begins a word of content, as in `xsi:type="xs:boolean"`, counts as used.
+    `ValidatedXml`, which kept the document's arena, is removed. Keep an `OwnedDocument` to query a
+    document.
+  - `capture_current` also takes an empty element.
+  - `XmlStreamWriter::write_fragment` replaces `validated_subtree`. A fragment no longer depends on
+    the writer's default namespace, so `XmlDataProblem::SubtreeInheritsDefaultNamespace` is
+    removed, and `SubtreeWithoutParent` is `FragmentWithoutParent`.
+  - Text and the references in it are one text node. `ParseOptions::trim_whitespace` trims that run
+    once, and only XML white space (§2.3), so `Tom &amp; Jerry` no longer becomes `Tom&Jerry`. The
+    new `is_xml_whitespace` is the same test.
+  - Line ends are normalized as §2.11 requires: a literal CRLF or CR in text or CDATA is read as
+    one line feed.
+  - Every reader refuses `]]>` in text (§2.4, the new `XmlSyntaxProblem::CdataEndInText`), and an
+    attribute without white space before it or with `<` in its value (§3.1,
+    `XmlSyntaxProblem::Attribute`). The scanner refuses invalid references in attribute values, as
+    the other readers did.
+  - Checking prefixes and attribute names takes linear time: a namespace name is compared where it
+    is declared and by number after that. `xmlns:xml` counts toward `max_namespace_bindings` in the
+    stream reader too.
+  - `ElementRef::raw_xml` is exact in a document that starts with a byte order mark. It was three
+    bytes off.
+
 - **`aster_forge_webdav`: one backend contract change for GET, PROPFIND and collection COPY/MOVE
   (breaking for backend implementers, #447, #448, #450)**
   - **GET and HEAD send validators and bytes of one version (#447).** The path used to be resolved
