@@ -260,6 +260,7 @@ impl SharedContainerState {
     /// Returns resources attributed to registered processes.
     ///
     /// This can include resources from processes that exited during the current nextest run.
+    #[must_use]
     pub fn live_resources(&self) -> Vec<&TestResource> {
         self.resources_by_pid.values().flatten().collect()
     }
@@ -571,6 +572,8 @@ mod tests {
     };
     use crate::suite::TestContainerSuite;
 
+    const NONE: [TestResource; 0] = [];
+
     fn database(name: &str) -> TestResource {
         TestResource::Database(name.to_owned())
     }
@@ -624,7 +627,7 @@ mod tests {
         state.forget_resource(42, &database("db_a"));
         assert_eq!(sorted_live(&state), [database("db_b")]);
         state.forget_resource(42, &database("db_b"));
-        assert!(sorted_live(&state).is_empty());
+        assert_eq!(sorted_live(&state), NONE);
     }
 
     #[test]
@@ -708,10 +711,9 @@ mod tests {
         state.register_pid_for_execution(u32::MAX, Some("run-a"));
         state.remember_registered_resource(u32::MAX, &database("db_run_a"));
 
-        assert!(
-            state
-                .prune_stale_for_execution(std::process::id(), Some("run-a"), true)
-                .is_empty()
+        assert_eq!(
+            state.prune_stale_for_execution(std::process::id(), Some("run-a"), true),
+            NONE
         );
         assert_eq!(sorted_live(&state), [database("db_run_a")]);
 
@@ -719,7 +721,7 @@ mod tests {
             state.prune_stale_for_execution(std::process::id(), Some("run-b"), true),
             [database("db_run_a")]
         );
-        assert!(sorted_live(&state).is_empty());
+        assert_eq!(sorted_live(&state), NONE);
     }
 
     #[test]
@@ -749,7 +751,7 @@ mod tests {
             state.prune_stale_for_execution(current_pid, Some("run-b"), true),
             [database("db_run_a")]
         );
-        assert!(sorted_live(&state).is_empty());
+        assert_eq!(sorted_live(&state), NONE);
     }
 
     #[test]
