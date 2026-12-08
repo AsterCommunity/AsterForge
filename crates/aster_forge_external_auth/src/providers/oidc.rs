@@ -9,7 +9,9 @@ use std::future::Future;
 use std::pin::Pin;
 
 use async_trait::async_trait;
-use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
+use openidconnect::core::{
+    CoreAuthenticationFlow, CoreClient, CoreProviderMetadata, CoreTokenResponse,
+};
 use openidconnect::{
     AsyncHttpClient, AuthorizationCode, ClientId, ClientSecret, CsrfToken, HttpRequest,
     HttpResponse, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
@@ -18,9 +20,11 @@ use openidconnect::{EndpointMaybeSet, EndpointNotSet, EndpointSet};
 
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{
-    ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderFailure, ProviderProblem,
-    ProviderReply, ProviderStep, Result,
+    ExternalAuthError, ExternalAuthFieldProblem, ProviderFailure, ProviderProblem, ProviderStep,
+    Result,
 };
+
+use super::endpoint::{RESPONSE_MAX_BYTES, read_token_reply, request_failed, transport_problem};
 
 use crate::driver::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
@@ -31,7 +35,6 @@ use crate::driver::{
 const OIDC_ISSUER_MAX_LEN: usize = 512;
 const OIDC_SUBJECT_MAX_LEN: usize = 255;
 const OIDC_SNAPSHOT_MAX_LEN: usize = 255;
-pub(super) const OIDC_RESPONSE_MAX_BYTES: usize = 1024 * 1024;
 
 pub(super) struct OidcHttpClient {
     client: aster_forge_http::HttpClient,
@@ -59,10 +62,49 @@ impl<'client> AsyncHttpClient<'client> for OidcHttpClient {
         Box::pin(aster_forge_http::execute_reqwest_buffered_limited(
             &self.client,
             request,
-            OIDC_RESPONSE_MAX_BYTES,
+            RESPONSE_MAX_BYTES,
         ))
     }
 }
+
+/// The HTTP client of a token exchange. It reads the reply itself, because `oauth2` drops the HTTP
+/// status of every failed one, and returns a failed reply as the call's error: the failure
+/// belongs to that one request, so concurrent sign-ins share no state.
+struct TokenEndpointClient(aster_forge_http::HttpClient);
+
+impl TokenEndpointClient {
+    async fn send(
+        &self,
+        request: HttpRequest,
+    ) -> std::result::Result<HttpResponse, ProviderFailure> {
+        let failed = |error| request_failed(ProviderStep::TokenExchange, error);
+        let request = reqwest::Request::try_from(request).map_err(failed)?;
+        let response = self.0.execute(request).await.map_err(failed)?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let mut reply = HttpResponse::new(read_token_reply(response).await?);
+        *reply.status_mut() = status;
+        *reply.headers_mut() = headers;
+        Ok(reply)
+    }
+}
+
+impl<'client> AsyncHttpClient<'client> for TokenEndpointClient {
+    type Error = ProviderFailure;
+    type Future = Pin<
+        Box<
+            dyn Future<Output = std::result::Result<HttpResponse, Self::Error>>
+                + Send
+                + Sync
+                + 'client,
+        >,
+    >;
+
+    fn call(&'client self, request: HttpRequest) -> Self::Future {
+        Box::pin(self.send(request))
+    }
+}
+
 pub(super) type OidcClient = CoreClient<
     EndpointSet,
     EndpointNotSet,
@@ -127,16 +169,14 @@ impl ExternalAuthProviderDriver for OidcProviderDriver {
             // The stored redirect URI is checked as stored state before it builds the client.
             let redirect_uri = stored_redirect_uri(&callback.redirect_uri)?;
             let client = build_client(provider, &callback.redirect_uri).await?;
-            let http_client = oidc_http_client(provider)?;
-            let token_request = client
-                .exchange_code(AuthorizationCode::new(callback.code))
-                .map_err(no_token_endpoint)?;
-            let token_response = token_request
-                .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
-                .set_redirect_uri(Cow::Owned(redirect_uri))
-                .request_async(&http_client)
-                .await
-                .map_err(token_exchange_failed)?;
+            let token_response = exchange_code(
+                provider,
+                &client,
+                callback.code,
+                pkce_verifier,
+                redirect_uri,
+            )
+            .await?;
 
             let id_token =
                 token_response
@@ -322,7 +362,7 @@ pub(super) fn redirect_url(redirect_uri: &str) -> Result<RedirectUrl> {
 }
 
 /// The provider metadata has no token endpoint.
-pub(super) fn no_token_endpoint(error: openidconnect::ConfigurationError) -> ExternalAuthError {
+fn no_token_endpoint(error: openidconnect::ConfigurationError) -> ExternalAuthError {
     ProviderFailure::new(
         ProviderStep::Discovery,
         ProviderProblem::MissingField {
@@ -355,50 +395,33 @@ pub(super) fn discovery_failed(
     ProviderFailure::new(step, problem).with_raw(error).into()
 }
 
-/// The one classification of a buffered-transport failure: a response over the driver's read
-/// limit is an invalid response; a request that did not complete (connection, TLS, timeout, an
-/// interrupted body) is a request failure.
-pub(super) fn transport_problem(error: &aster_forge_http::BufferedHttpError) -> ProviderProblem {
-    match error {
-        aster_forge_http::BufferedHttpError::ResponseTooLarge { .. } => {
-            ProviderProblem::InvalidResponse
-        }
-        aster_forge_http::BufferedHttpError::Transport(_)
-        | aster_forge_http::BufferedHttpError::ResponseBody(_) => ProviderProblem::Request,
-    }
-}
-
-/// A failed token exchange: an `OAuth2` error response keeps its code and text.
-pub(super) fn token_exchange_failed(
-    error: openidconnect::RequestTokenError<
-        aster_forge_http::BufferedHttpError,
-        openidconnect::StandardErrorResponse<openidconnect::core::CoreErrorResponseType>,
-    >,
-) -> ExternalAuthError {
-    let (problem, reply) = match &error {
-        openidconnect::RequestTokenError::ServerResponse(response) => {
-            let code = response.error().as_ref();
-            (
-                ProviderProblem::Refused {
-                    error_code: Some(OAuth2ErrorCode::parse(code)),
-                },
-                Some(ProviderReply::new(
-                    Some(code),
-                    response.error_description().map(String::as_str),
-                    None,
-                )),
+/// Exchanges the authorization code for tokens.
+pub(super) async fn exchange_code(
+    provider: &ExternalAuthProviderConfig,
+    client: &OidcClient,
+    code: String,
+    pkce_verifier: String,
+    redirect_uri: RedirectUrl,
+) -> Result<CoreTokenResponse> {
+    let http_client = TokenEndpointClient(oidc_http_client(provider)?.client);
+    client
+        .exchange_code(AuthorizationCode::new(code))
+        .map_err(no_token_endpoint)?
+        .set_pkce_verifier(PkceCodeVerifier::new(pkce_verifier))
+        .set_redirect_uri(Cow::Owned(redirect_uri))
+        .request_async(&http_client)
+        .await
+        .map_err(|error| match error {
+            openidconnect::RequestTokenError::Request(failure) => failure.into(),
+            // `TokenEndpointClient` passes on success replies only, so this one is not a token
+            // response.
+            error => ProviderFailure::new(
+                ProviderStep::TokenExchange,
+                ProviderProblem::InvalidResponse,
             )
-        }
-        openidconnect::RequestTokenError::Request(error) => (transport_problem(error), None),
-        openidconnect::RequestTokenError::Parse(..)
-        | openidconnect::RequestTokenError::Other(_) => (ProviderProblem::InvalidResponse, None),
-    };
-    let failure = ProviderFailure::new(ProviderStep::TokenExchange, problem);
-    let failure = match reply {
-        Some(reply) => failure.with_reply(reply),
-        None => failure,
-    };
-    failure.with_raw(error).into()
+            .with_raw(error)
+            .into(),
+        })
 }
 
 /// The ID token failed `openidconnect`'s signature, audience, expiry or nonce check.

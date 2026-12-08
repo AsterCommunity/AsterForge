@@ -165,3 +165,77 @@ fn discovery_steps_are_configuration_failures() {
         assert!(!step.is_discovery());
     }
 }
+
+/// The error code decides before the status; the status decides only without a known code.
+#[test]
+fn provider_failures_are_classified_by_who_has_to_act() {
+    use OAuth2ErrorCode as Code;
+    use ProviderFailureClass::{Invalid, Refused, Unavailable};
+    use ProviderStep::{Discovery, IdToken, Jwks, TokenExchange, Userinfo};
+
+    let status = |status, error_code| ProviderProblem::Status { status, error_code };
+    let refused = |error_code| ProviderProblem::Refused { error_code };
+    let mut cases = vec![
+        (Discovery, ProviderProblem::Request, Unavailable),
+        (TokenExchange, ProviderProblem::Request, Unavailable),
+        (Jwks, status(503, None), Unavailable),
+        (Userinfo, status(429, Some(Code::Other)), Unavailable),
+        (TokenExchange, status(408, None), Unavailable),
+        (TokenExchange, status(500, Some(Code::Other)), Unavailable),
+        (TokenExchange, refused(Some(Code::ServerError)), Unavailable),
+        (TokenExchange, refused(None), Refused),
+        (TokenExchange, refused(Some(Code::Other)), Refused),
+        (TokenExchange, status(400, Some(Code::Other)), Refused),
+        (IdToken, ProviderProblem::IdTokenRejected, Refused),
+        (IdToken, ProviderProblem::IssuerMismatch, Refused),
+        (IdToken, ProviderProblem::UntrustedIssuer, Refused),
+        (
+            Userinfo,
+            ProviderProblem::InvalidClaim { claim: "email" },
+            Refused,
+        ),
+        (
+            ProviderStep::OpenId,
+            ProviderProblem::ClientIdMismatch,
+            Refused,
+        ),
+        // A discovery failure is never the user's.
+        (Discovery, ProviderProblem::IssuerMismatch, Invalid),
+        (Discovery, status(500, Some(Code::InvalidRequest)), Invalid),
+        (Jwks, status(404, None), Invalid),
+        (TokenExchange, status(307, None), Invalid),
+        (TokenExchange, status(400, None), Invalid),
+        (TokenExchange, refused(Some(Code::InvalidClient)), Invalid),
+        (TokenExchange, ProviderProblem::InvalidResponse, Invalid),
+        (
+            TokenExchange,
+            ProviderProblem::UnsupportedTokenType,
+            Invalid,
+        ),
+        (
+            TokenExchange,
+            ProviderProblem::MissingField { field: "id_token" },
+            Invalid,
+        ),
+    ];
+    // Every other RFC 6749 code has one class, whatever the status.
+    for (code, class) in [
+        (Code::InvalidGrant, Refused),
+        (Code::AccessDenied, Refused),
+        (Code::InvalidRequest, Refused),
+        (Code::InvalidClient, Invalid),
+        (Code::UnauthorizedClient, Invalid),
+        (Code::UnsupportedGrantType, Invalid),
+        (Code::InvalidScope, Invalid),
+        (Code::ServerError, Unavailable),
+        (Code::TemporarilyUnavailable, Unavailable),
+    ] {
+        for http in [400, 401, 429, 500, 503] {
+            cases.push((TokenExchange, status(http, Some(code)), class));
+        }
+    }
+    for (step, problem, class) in cases {
+        let failure = ProviderFailure::new(step, problem);
+        assert_eq!(failure.class(), class, "{step:?} {problem:?}");
+    }
+}

@@ -1450,6 +1450,27 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_external_auth`: OIDC token exchanges keep the HTTP status, and
+  `ProviderFailure::class()` says who has to act (breaking behavior, #462)** — the `oauth2` crate
+  drops the status of a failed token reply, so an OIDC or Microsoft provider's outage could reach
+  the user as refused credentials. Both drivers now read the reply with the same code:
+  - A token reply with a status other than 2xx is `ProviderProblem::Status { status, error_code }`
+    for OIDC, Google and Microsoft too (was `Refused` or `InvalidResponse`), and its `reply()` has
+    the `WWW-Authenticate` text. An error document sent with a 2xx status (GitHub's
+    `bad_verification_code`) is `Refused` (was `InvalidResponse`).
+  - New `ProviderFailureClass`: `Unavailable` (the request did not complete, `server_error`,
+    `temporarily_unavailable`, or HTTP 408, 429 or 5xx without an RFC 6749 code that says
+    otherwise), `Refused` (the provider refused the grant, whatever the status, or the returned
+    identity failed a check) and `Invalid` (the provider's reply or the configuration is wrong;
+    every other discovery failure).
+  - The `OAuth2`, GitHub and QQ drivers read at most 1 MiB of a reply, as the OIDC driver does, and
+    a success body that is cut short is `Request` (was `InvalidResponse`).
+  - `aster_forge_crypto` is a dependency only with `oauth2` or `store`.
+  - **Migration (products):** replace the match on `failure.problem()` with one on
+    `failure.class()`: `Unavailable` is 503 and `Refused` is 401 in both products; `Invalid` is the
+    product's configuration error (AsterDrive keeps its validation error for
+    `failure.step().is_discovery()`). AsterDrive's `refuses_request` (`src/errors/forge.rs`) and
+    AsterYggdrasil's `provider_failure_error` (`src/errors.rs`) are deleted.
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
   (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,
   `SchemaPreflight::new(db, clock)`, `run_product_migrations::<M>(db, forge, options, clock)` and

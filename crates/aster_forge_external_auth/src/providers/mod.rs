@@ -17,8 +17,12 @@ pub mod oidc;
 #[cfg(feature = "qq")]
 pub mod qq;
 
+#[cfg(any(feature = "oauth2", feature = "oidc"))]
+mod endpoint;
 #[cfg(all(test, any(feature = "oauth2", feature = "oidc")))]
 mod test_support;
+#[cfg(all(test, feature = "oauth2", feature = "oidc"))]
+mod token_reply_tests;
 
 #[cfg(any(feature = "oauth2", feature = "oidc"))]
 use crate::{ExternalAuthError, ExternalAuthProviderKind, ProviderStep, Result};

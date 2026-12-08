@@ -20,9 +20,11 @@ use crate::driver::{
 };
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{
-    ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderFailure, ProviderProblem,
-    ProviderReply, ProviderStep, Result,
+    ExternalAuthError, ExternalAuthFieldProblem, ProviderFailure, ProviderProblem, ProviderStep,
+    Result,
 };
+
+use super::endpoint::{error_status, read_body, read_token_reply, request_failed};
 
 const OAUTH2_DEFAULT_SCOPES: &str = "openid email profile";
 const OAUTH2_NAMESPACE_MAX_LEN: usize = 512;
@@ -66,14 +68,6 @@ struct OAuth2TokenResponse {
     access_token: String,
     #[serde(default)]
     token_type: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct OAuth2ErrorResponse {
-    #[serde(default)]
-    error: Option<String>,
-    #[serde(default)]
-    error_description: Option<String>,
 }
 
 impl OAuth2ProviderDriver {
@@ -253,19 +247,24 @@ pub(super) fn require_client_id(provider: &ExternalAuthProviderConfig) -> Result
     Ok(())
 }
 
-/// A failed request: the step and the transport error, kept only for
-/// [`ProviderFailure::raw`] (reqwest's text names the URL, which can carry a token).
-pub(super) fn request_failed(step: ProviderStep, error: reqwest::Error) -> ExternalAuthError {
-    ProviderFailure::new(step, ProviderProblem::Request)
-        .with_raw(error)
-        .into()
+/// Decodes a reply body; one that is not the expected document is an invalid response.
+fn decode_json<T: serde::de::DeserializeOwned>(body: &[u8], step: ProviderStep) -> Result<T> {
+    serde_json::from_slice(body).map_err(|error| {
+        ProviderFailure::new(step, ProviderProblem::InvalidResponse)
+            .with_raw(error)
+            .into()
+    })
 }
 
-/// A response body that is not the expected document.
-pub(super) fn invalid_response(step: ProviderStep, error: reqwest::Error) -> ExternalAuthError {
-    ProviderFailure::new(step, ProviderProblem::InvalidResponse)
-        .with_raw(error)
-        .into()
+/// The JSON document of a userinfo-style response, or the failure it reports.
+pub(super) async fn read_json<T: serde::de::DeserializeOwned>(
+    response: reqwest::Response,
+    step: ProviderStep,
+) -> Result<T> {
+    if !response.status().is_success() {
+        return Err(error_status(response, step).await.into());
+    }
+    decode_json(&read_body(response, step).await?, step)
 }
 
 fn build_pkce_verifier() -> String {
@@ -315,13 +314,8 @@ pub(super) async fn exchange_code_for_token(
         } else {
             send_token_request(http_client, token_request).await?
         };
-        if !response.status().is_success() {
-            return Err(oauth2_endpoint_error(response, ProviderStep::TokenExchange).await);
-        }
-        let token_response = response
-            .json::<OAuth2TokenResponse>()
-            .await
-            .map_err(|error| invalid_response(ProviderStep::TokenExchange, error))?;
+        let body = read_token_reply(response).await?;
+        let token_response: OAuth2TokenResponse = decode_json(&body, ProviderStep::TokenExchange)?;
         if token_response.access_token.trim().is_empty() {
             return Err(ExternalAuthError::provider(
                 ProviderStep::TokenExchange,
@@ -377,39 +371,7 @@ async fn send_token_request(
     request
         .send()
         .await
-        .map_err(|error| request_failed(ProviderStep::TokenExchange, error))
-}
-
-/// The failure for a non-success response: its status, the `OAuth2` error code of its body, and
-/// the body's and `WWW-Authenticate`'s text for [`ProviderFailure::reply`].
-pub(super) async fn oauth2_endpoint_error(
-    response: reqwest::Response,
-    step: ProviderStep,
-) -> ExternalAuthError {
-    let status = response.status().as_u16();
-    let www_authenticate = response
-        .headers()
-        .get(header::WWW_AUTHENTICATE)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let body = response.json::<OAuth2ErrorResponse>().await.ok();
-    let error = body.as_ref().and_then(|body| body.error.as_deref());
-    let description = body
-        .as_ref()
-        .and_then(|body| body.error_description.as_deref());
-    ProviderFailure::new(
-        step,
-        ProviderProblem::Status {
-            status,
-            error_code: error.map(OAuth2ErrorCode::parse),
-        },
-    )
-    .with_reply(ProviderReply::new(
-        error,
-        description,
-        www_authenticate.as_deref(),
-    ))
-    .into()
+        .map_err(|error| request_failed(ProviderStep::TokenExchange, error).into())
 }
 
 pub(super) async fn fetch_userinfo(
@@ -427,13 +389,7 @@ pub(super) async fn fetch_userinfo(
             .send()
             .await
             .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
-        if !response.status().is_success() {
-            return Err(oauth2_endpoint_error(response, ProviderStep::Userinfo).await);
-        }
-        response
-            .json::<Value>()
-            .await
-            .map_err(|error| invalid_response(ProviderStep::Userinfo, error))
+        read_json(response, ProviderStep::Userinfo).await
     }
     .await;
     super::logged_step(provider.provider_kind, ProviderStep::Userinfo, result)

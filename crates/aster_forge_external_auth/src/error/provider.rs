@@ -53,6 +53,21 @@ impl ProviderFailure {
         self.problem
     }
 
+    /// Who has to act on the failure; products map their HTTP status and error code from it.
+    ///
+    /// The provider's `OAuth2` error code decides before the HTTP status, because some providers
+    /// refuse a used code with a 5xx, and others report an outage with a 400.
+    #[must_use]
+    pub const fn class(&self) -> ProviderFailureClass {
+        if self.problem.is_unavailable() {
+            ProviderFailureClass::Unavailable
+        } else if !self.step.is_discovery() && self.problem.refuses_sign_in() {
+            ProviderFailureClass::Refused
+        } else {
+            ProviderFailureClass::Invalid
+        }
+    }
+
     /// The provider's error reply (`error`, `error_description`, `WWW-Authenticate`), sanitized
     /// of control characters and cut to 128 characters per part.
     ///
@@ -96,6 +111,27 @@ impl fmt::Debug for ProviderFailure {
 }
 
 impl std::error::Error for ProviderFailure {}
+
+/// Who has to act on a [`ProviderFailure`]: see [`ProviderFailure::class`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProviderFailureClass {
+    /// The provider cannot answer now; trying again later can work, and neither the user nor the
+    /// configuration is at fault. The request did not complete, the provider sent `server_error`
+    /// or `temporarily_unavailable`, or it answered HTTP 408, 429 or 5xx without an RFC 6749 code
+    /// that says otherwise. 429 belongs here because the provider limits the application, not
+    /// this user, and has not judged the sign-in.
+    Unavailable,
+    /// This sign-in is refused, and the user has to start again: the provider refused the grant
+    /// (`invalid_grant`, `access_denied`, `invalid_request`, or a code outside RFC 6749 without
+    /// one of the statuses above), or the identity it returned failed a check. Never a discovery
+    /// step.
+    Refused,
+    /// The provider's reply or the provider configuration is wrong, for every user until an
+    /// administrator fixes it: any other discovery failure, `invalid_client`,
+    /// `unauthorized_client`, `unsupported_grant_type` or `invalid_scope`, any other HTTP status
+    /// without an error code, or a reply that is not the expected document.
+    Invalid,
+}
 
 /// The step of a sign-in or provider test that failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -159,15 +195,15 @@ impl fmt::Display for ProviderStep {
 pub enum ProviderProblem {
     /// The request did not complete (connection, timeout, TLS).
     Request,
-    /// The provider answered with an HTTP error status.
+    /// The provider answered with a status other than 2xx.
     Status {
         /// The HTTP status code.
         status: u16,
         /// The `OAuth2` error code of the reply body, when it has one.
         error_code: Option<OAuth2ErrorCode>,
     },
-    /// The provider answered with an error document (an `OAuth2` error response, or QQ's
-    /// `ret`/`error` fields) instead of a result.
+    /// The provider answered with a 2xx status and an error document (an `OAuth2` error response,
+    /// or QQ's `ret`/`error` fields) instead of a result.
     Refused {
         /// The `OAuth2` error code, when the reply has one.
         error_code: Option<OAuth2ErrorCode>,
@@ -213,6 +249,60 @@ impl ProviderProblem {
             Self::UntrustedIssuer => "untrusted_issuer",
             Self::ClientIdMismatch => "client_id_mismatch",
             Self::IdTokenRejected => "id_token_rejected",
+        }
+    }
+
+    /// Whether the provider could not answer ([`ProviderFailureClass::Unavailable`]).
+    const fn is_unavailable(self) -> bool {
+        match self {
+            Self::Request => true,
+            Self::Status { status, error_code } => match error_code {
+                Some(OAuth2ErrorCode::ServerError | OAuth2ErrorCode::TemporarilyUnavailable) => {
+                    true
+                }
+                None | Some(OAuth2ErrorCode::Other) => matches!(status, 408 | 429 | 500..),
+                Some(_) => false,
+            },
+            Self::Refused { error_code } => matches!(
+                error_code,
+                Some(OAuth2ErrorCode::ServerError | OAuth2ErrorCode::TemporarilyUnavailable)
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether an available provider refused this one sign-in, or returned an identity that
+    /// failed a check ([`ProviderFailureClass::Refused`]).
+    const fn refuses_sign_in(self) -> bool {
+        match self {
+            Self::Status { error_code, .. } | Self::Refused { error_code } => match error_code {
+                // The driver builds the request, so only the code differs between sign-ins: an
+                // `invalid_request` is about the code.
+                Some(
+                    OAuth2ErrorCode::InvalidGrant
+                    | OAuth2ErrorCode::AccessDenied
+                    | OAuth2ErrorCode::InvalidRequest
+                    | OAuth2ErrorCode::Other,
+                ) => true,
+                Some(
+                    OAuth2ErrorCode::InvalidClient
+                    | OAuth2ErrorCode::UnauthorizedClient
+                    | OAuth2ErrorCode::UnsupportedGrantType
+                    | OAuth2ErrorCode::InvalidScope
+                    | OAuth2ErrorCode::ServerError
+                    | OAuth2ErrorCode::TemporarilyUnavailable,
+                ) => false,
+                None => matches!(self, Self::Refused { .. }),
+            },
+            Self::InvalidClaim { .. }
+            | Self::IssuerMismatch
+            | Self::UntrustedIssuer
+            | Self::ClientIdMismatch
+            | Self::IdTokenRejected => true,
+            Self::Request
+            | Self::InvalidResponse
+            | Self::MissingField { .. }
+            | Self::UnsupportedTokenType => false,
         }
     }
 

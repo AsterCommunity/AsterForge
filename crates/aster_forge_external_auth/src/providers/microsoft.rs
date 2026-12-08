@@ -22,10 +22,11 @@ use crate::{
 };
 use aster_forge_utils::net::is_loopback_host;
 
+use super::endpoint::{read_body, request_failed};
 use super::oidc::{
-    OIDC_RESPONSE_MAX_BYTES, OidcClient, discovery_failed, id_token_rejected, no_token_endpoint,
-    oidc_http_client, profile_from_id_token, redirect_url, start_authorization_with_oidc_client,
-    stored_nonce_and_verifier, stored_redirect_uri, token_exchange_failed, transport_problem,
+    OidcClient, discovery_failed, exchange_code, id_token_rejected, oidc_http_client,
+    profile_from_id_token, redirect_url, start_authorization_with_oidc_client,
+    stored_nonce_and_verifier, stored_redirect_uri,
 };
 
 const MICROSOFT_DEFAULT_TENANT: &str = "common";
@@ -216,16 +217,14 @@ async fn exchange_microsoft_callback(
         let metadata = discover_microsoft_provider(provider).await?;
         let client =
             build_client_from_metadata(provider, &callback.redirect_uri, metadata.clone())?;
-        let http_client = oidc_http_client(provider)?;
-        let token_request = client
-            .exchange_code(openidconnect::AuthorizationCode::new(callback.code))
-            .map_err(no_token_endpoint)?;
-        let token_response = token_request
-            .set_pkce_verifier(openidconnect::PkceCodeVerifier::new(pkce_verifier))
-            .set_redirect_uri(std::borrow::Cow::Owned(redirect_uri))
-            .request_async(&http_client)
-            .await
-            .map_err(token_exchange_failed)?;
+        let token_response = exchange_code(
+            provider,
+            &client,
+            callback.code,
+            pkce_verifier,
+            redirect_uri,
+        )
+        .await?;
 
         let id_token =
             token_response
@@ -351,12 +350,7 @@ async fn discover_microsoft_provider(
             .get(discovery_url.as_str())
             .send()
             .await
-            .map_err(|error| {
-                ExternalAuthError::from(
-                    ProviderFailure::new(ProviderStep::Discovery, ProviderProblem::Request)
-                        .with_raw(error),
-                )
-            })?;
+            .map_err(|error| request_failed(ProviderStep::Discovery, error))?;
         let status = response.status();
         if !status.is_success() {
             return Err(ExternalAuthError::provider(
@@ -367,15 +361,7 @@ async fn discover_microsoft_provider(
                 },
             ));
         }
-        let body = aster_forge_http::read_reqwest_body_limited(response, OIDC_RESPONSE_MAX_BYTES)
-            .await
-            .map_err(|error| {
-                let error = aster_forge_http::BufferedHttpError::from(error);
-                ExternalAuthError::from(
-                    ProviderFailure::new(ProviderStep::Discovery, transport_problem(&error))
-                        .with_raw(error),
-                )
-            })?;
+        let body = read_body(response, ProviderStep::Discovery).await?;
         let metadata: CoreProviderMetadata = serde_json::from_slice(&body).map_err(|error| {
             ExternalAuthError::from(
                 ProviderFailure::new(ProviderStep::Discovery, ProviderProblem::InvalidResponse)

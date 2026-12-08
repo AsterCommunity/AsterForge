@@ -19,9 +19,10 @@ use crate::{
     ProviderReply, ProviderStep, Result,
 };
 
+use super::endpoint::request_failed;
 use super::oauth2::{
-    OAuth2ProviderDriver, invalid_response, oauth2_endpoint_error, oauth2_http_client,
-    request_failed, require_client_id, require_url, validate_url,
+    OAuth2ProviderDriver, oauth2_http_client, read_json, require_client_id, require_url,
+    validate_url,
 };
 
 const QQ_NAMESPACE_PREFIX: &str = "qq:";
@@ -244,13 +245,8 @@ async fn exchange_qq_code_for_token(
             .send()
             .await
             .map_err(|error| request_failed(ProviderStep::TokenExchange, error))?;
-        if !response.status().is_success() {
-            return Err(oauth2_endpoint_error(response, ProviderStep::TokenExchange).await);
-        }
-        let token_response = response
-            .json::<QqTokenResponse>()
-            .await
-            .map_err(|error| invalid_response(ProviderStep::TokenExchange, error))?;
+        let token_response =
+            read_json::<QqTokenResponse>(response, ProviderStep::TokenExchange).await?;
         if token_response.access_token.trim().is_empty() {
             return Err(qq_missing(
                 ProviderStep::TokenExchange,
@@ -286,13 +282,7 @@ async fn fetch_qq_openid(
             .send()
             .await
             .map_err(|error| request_failed(ProviderStep::OpenId, error))?;
-        if !response.status().is_success() {
-            return Err(oauth2_endpoint_error(response, ProviderStep::OpenId).await);
-        }
-        let openid_response = response
-            .json::<QqOpenIdResponse>()
-            .await
-            .map_err(|error| invalid_response(ProviderStep::OpenId, error))?;
+        let openid_response = read_json::<QqOpenIdResponse>(response, ProviderStep::OpenId).await?;
         if !openid_response.client_id.is_empty() && openid_response.client_id != provider.client_id
         {
             return Err(ExternalAuthError::provider(
@@ -335,13 +325,7 @@ async fn fetch_qq_userinfo(
             .send()
             .await
             .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
-        if !response.status().is_success() {
-            return Err(oauth2_endpoint_error(response, ProviderStep::Userinfo).await);
-        }
-        let userinfo = response
-            .json::<QqUserInfoResponse>()
-            .await
-            .map_err(|error| invalid_response(ProviderStep::Userinfo, error))?;
+        let userinfo = read_json::<QqUserInfoResponse>(response, ProviderStep::Userinfo).await?;
         if userinfo.ret != 0 {
             return Err(ProviderFailure::new(
                 ProviderStep::Userinfo,

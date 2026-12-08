@@ -137,7 +137,7 @@ with_auth_transaction(&db, async |auth| {
 
 - `ExternalAuthError`：变体按归属分类，`Display` 是固定文本，只含代码选定的字段名、provider kind、协议和 HTTP 状态码，不含提交的值、URL 或 provider 返回的文本。
 - `ExternalAuthFieldProblem`：被拒绝的设置、提交值、存储值和 store 条目共用的问题枚举。
-- `ProviderFailure`、`ProviderStep`、`ProviderProblem`、`OAuth2ErrorCode`、`ProviderReply`：与 provider 交互失败的脱敏包装。
+- `ProviderFailure`、`ProviderFailureClass`、`ProviderStep`、`ProviderProblem`、`OAuth2ErrorCode`、`ProviderReply`：与 provider 交互失败的脱敏包装。
 
 ## 最小接入流程
 
@@ -264,9 +264,19 @@ registry.register(driver)?;
 | `InvalidInput { field, problem }` | provider 设置或提交值（`return_path`、`flow_token`）被拒绝 | 提交值（`return_path`、`flow_token`）被拒绝是请求的校验错误，客户端改正后重新提交；provider 设置被拒绝时，管理端保存、测试中是校验错误，登录中说明已存的 provider 配置不可用，是配置错误 |
 | `DriverNotRegistered`、`DriverAlreadyRegistered`、`DriverDescriptorMismatch` | 产品的 registry 装配问题 | 配置错误 |
 | `ProtocolMismatch` | provider 行的协议与 driver 不符 | 校验错误 |
-| `Provider(ProviderFailure)` | provider 失败、拒绝或返回不可用的数据 | 先看 `problem()`：`Request`（连接、超时、TLS）是 provider 暂时不可达，不是凭据问题。其余问题再看 `step()`：`is_discovery()` 为真（discovery、JWKS）是配置问题，登录步骤是凭据被拒或 provider 返回了不可用的数据 |
+| `Provider(ProviderFailure)` | provider 失败、拒绝或返回不可用的数据 | 按 `class()` 映射，见下表 |
 | `InvalidStored { field, problem }` | 产品存的流程状态（`nonce`、`pkce_verifier`、`redirect_uri`）、provider `options` 或 `allowed_domains` 缺失或损坏 | 内部 / 存储错误 |
 | `HttpClient`、`Tls` | fallback HTTP client 构建失败、构建缺 TLS 后端 | 内部 / 配置错误 |
+
+`ProviderFailure::class()` 说明该由谁处理，是两个产品共用的唯一分类（#462）；HTTP 状态码和文案由产品决定：
+
+| `ProviderFailureClass` | 何时 | 建议映射 |
+| --- | --- | --- |
+| `Unavailable` | 请求没有完成；provider 返回 `server_error`、`temporarily_unavailable`；或 HTTP 408、429、5xx 且没有能说明原因的 RFC 6749 错误码 | `503`，稍后重试 |
+| `Refused` | 本次登录被拒：`invalid_grant`、`access_denied`、`invalid_request`，其他状态下的非 RFC 6749 错误码，或返回的身份没有通过检查（ID token、claim、issuer、client_id） | `401`，重新登录 |
+| `Invalid` | provider 的回复或配置有误，要管理员处理：其余 discovery、JWKS 失败，`invalid_client`、`unauthorized_client`、`unsupported_grant_type`、`invalid_scope`，其他没有错误码的 HTTP 状态，以及不是预期文档的回复 | 配置错误；管理端测试 provider 时是校验错误 |
+
+错误码优先于 HTTP 状态：有的 provider 用 5xx 拒绝已用过的 code，GitHub 用 200 返回错误文档。429 是 provider 对应用限流，没有对这次登录作出判断，所以归 `Unavailable`。OIDC 和 OAuth2 driver 对同一个回复给出同样的 `problem()` 和 `class()`。
 
 `ProviderFailure` 的 `Display`、`Debug` 只给出步骤、问题、HTTP 状态码和 RFC 6749 错误码，`source()` 为空。provider 的回复文本（`error`、`error_description`、`WWW-Authenticate`）在 `reply()` 里，底层 HTTP / JSON / OpenID Connect 错误在 `raw()` 里：两者都不要写日志（reqwest 的错误文本带 URL，QQ 的 URL 里有 access token），回复文本只给配置该 provider 的管理员看。产品自己实现的 driver 用 `ProviderFailure::new(step, problem)`，可选 `with_reply`、`with_raw`，再 `.into()` 成 `ExternalAuthError`。
 

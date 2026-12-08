@@ -12,8 +12,8 @@
 //!   and [`ExternalAuthError::DriverDescriptorMismatch`]: the product's registry setup.
 //! - [`ExternalAuthError::ProtocolMismatch`]: the stored provider row names the wrong protocol.
 //! - [`ExternalAuthError::Provider`]: the identity provider failed or refused; branch on
-//!   [`ProviderFailure::step`] (discovery is a configuration problem, the sign-in steps are
-//!   refused credentials).
+//!   [`ProviderFailure::class`] (unavailable, refused sign-in, or a wrong reply or
+//!   configuration).
 //! - [`ExternalAuthError::InvalidStored`]: the product's stored flow state or provider value is
 //!   missing or malformed.
 //! - [`ExternalAuthError::HttpClient`] and [`ExternalAuthError::Tls`]: the build or the HTTP
@@ -26,7 +26,8 @@ use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
 mod provider;
 
 pub use provider::{
-    OAuth2ErrorCode, ProviderFailure, ProviderProblem, ProviderReply, ProviderStep,
+    OAuth2ErrorCode, ProviderFailure, ProviderFailureClass, ProviderProblem, ProviderReply,
+    ProviderStep,
 };
 
 /// Result type returned by external authentication helpers.

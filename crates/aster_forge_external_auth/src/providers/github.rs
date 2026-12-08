@@ -16,10 +16,10 @@ use crate::driver::{
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{ExternalAuthError, ExternalAuthFieldProblem, ProviderProblem, ProviderStep, Result};
 
+use super::endpoint::request_failed;
 use super::oauth2::{
-    OAuth2ProviderDriver, exchange_code_for_token, fetch_userinfo, invalid_response,
-    oauth2_endpoint_error, oauth2_http_client, profile_from_userinfo, request_failed,
-    require_client_id, require_url, validate_url,
+    OAuth2ProviderDriver, exchange_code_for_token, fetch_userinfo, oauth2_http_client,
+    profile_from_userinfo, read_json, require_client_id, require_url, validate_url,
 };
 
 const GITHUB_AUTHORIZATION_URL: &str = "https://github.com/login/oauth/authorize";
@@ -189,14 +189,7 @@ async fn fetch_verified_primary_email(
             .send()
             .await
             .map_err(|error| request_failed(ProviderStep::Emails, error))?;
-        if !response.status().is_success() {
-            return Err(oauth2_endpoint_error(response, ProviderStep::Emails).await);
-        }
-
-        let emails = response
-            .json::<Vec<GitHubEmail>>()
-            .await
-            .map_err(|error| invalid_response(ProviderStep::Emails, error))?;
+        let emails = read_json::<Vec<GitHubEmail>>(response, ProviderStep::Emails).await?;
         select_verified_primary_email(emails)
     }
     .await;
