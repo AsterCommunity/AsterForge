@@ -10,6 +10,8 @@ use sea_orm_migration::sea_orm::{
     DbErr, SqliteTransactionMode, TransactionOptions, TransactionTrait,
 };
 
+use crate::forge::UpgradeFloor;
+
 // The network backends' lock sessions need their drivers (#293); a backend this build does not
 // compile is refused below like an unsupported one.
 #[cfg(feature = "mysql")]
@@ -135,6 +137,7 @@ pub struct MigrationLockOptions {
     postgres_advisory_key: i64,
     postgres_transaction: bool,
     mysql_timeout_seconds: u64,
+    upgrade_floor: Option<UpgradeFloor>,
 }
 
 impl MigrationLockOptions {
@@ -149,6 +152,7 @@ impl MigrationLockOptions {
             namespace,
             postgres_transaction: true,
             mysql_timeout_seconds: DEFAULT_MYSQL_LOCK_TIMEOUT_SECONDS,
+            upgrade_floor: None,
         }
     }
 
@@ -177,6 +181,25 @@ impl MigrationLockOptions {
     pub const fn with_mysql_timeout_seconds(mut self, seconds: u64) -> Self {
         self.mysql_timeout_seconds = seconds;
         self
+    }
+
+    /// Declares the product's upgrade floor: [`crate::run_product_migrations`] refuses, before
+    /// any migration runs, a database whose product history is not empty and lacks
+    /// `floor.migration()` ([`crate::ForgeMigrationsError::BelowUpgradeFloor`]), telling the
+    /// operator to upgrade to `floor.release()` first. A floor that names none of the product's
+    /// migrations is refused before any database access
+    /// ([`crate::ForgeMigrationsError::UnknownUpgradeFloor`]). [`with_migration_lock`] alone
+    /// does not read it.
+    #[must_use]
+    pub const fn with_upgrade_floor(mut self, floor: UpgradeFloor) -> Self {
+        self.upgrade_floor = Some(floor);
+        self
+    }
+
+    /// The product's upgrade floor, if it declared one.
+    #[must_use]
+    pub const fn upgrade_floor(&self) -> Option<UpgradeFloor> {
+        self.upgrade_floor
     }
 
     /// Returns the stable product namespace used for `MySQL` named locks.
