@@ -4,46 +4,47 @@ use tokio::sync::broadcast;
 
 use super::{ConfigChangeNotifier, InMemoryConfigNotifier};
 
-/// The Redis TLS backend is the product's choice on `aster_forge_redis`; without one, a
-/// `rediss://` config sync endpoint fails at construction naming the features to enable. Which
-/// branch runs depends on the build (no backend in this crate's own sets, one in workspace
-/// builds).
+/// With a Redis TLS backend a `rediss://` config sync endpoint is accepted; without one it
+/// fails at construction naming the features to enable. `redis-rustls` (a default feature)
+/// always compiles one; in a workspace build another crate may too, so the test probes
+/// `aster_forge_redis`'s client builder (#386).
 #[cfg(feature = "redis-pubsub")]
 #[test]
-fn a_tls_redis_endpoint_needs_the_products_redis_tls_backend() {
+fn a_tls_redis_endpoint_is_accepted_only_with_a_redis_tls_backend() {
     let endpoint = "rediss://cache.example:6380";
+    let compiled =
+        aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())).is_ok();
+    if cfg!(feature = "redis-rustls") {
+        assert!(compiled, "redis-rustls compiles a Redis TLS backend");
+    }
     let result = crate::RedisConfigChangeNotifier::from_url(endpoint, "aster:config");
-    match aster_forge_redis::client(&aster_forge_redis::RedisEndpoint::Url(endpoint.into())) {
-        Ok(_) => {
-            result.expect("a TLS backend is compiled in");
-        }
-        Err(aster_forge_redis::RedisClientError::Tls(_)) => {
-            let Err(error) = result else {
-                panic!("rediss:// without a TLS backend must be refused");
-            };
-            assert!(
-                matches!(
-                    &error,
-                    crate::ConfigCoreError::Notification(crate::ConfigNotificationError::Redis(
-                        aster_forge_events::RedisEventBusError::Open(
-                            aster_forge_redis::RedisClientError::Tls(_)
-                        )
-                    ))
-                ),
-                "{error:?}"
-            );
-            let message = error_chain(&error);
-            for needle in [
-                "requires TLS",
-                "`rediss://`",
-                "`rustls-aws-lc-rs`",
-                "`native-tls`",
-                "aster_forge_redis",
-            ] {
-                assert!(message.contains(needle), "{message}");
-            }
-        }
-        Err(other) => panic!("{other:?}"),
+    if compiled {
+        result.expect("a Redis TLS backend is compiled in");
+        return;
+    }
+    let Err(error) = result else {
+        panic!("rediss:// without a TLS backend must be refused");
+    };
+    assert!(
+        matches!(
+            &error,
+            crate::ConfigCoreError::Notification(crate::ConfigNotificationError::Redis(
+                aster_forge_events::RedisEventBusError::Open(
+                    aster_forge_redis::RedisClientError::Tls(_)
+                )
+            ))
+        ),
+        "{error:?}"
+    );
+    let message = error_chain(&error);
+    for needle in [
+        "requires TLS",
+        "`rediss://`",
+        "`rustls-aws-lc-rs`",
+        "`native-tls`",
+        "aster_forge_redis",
+    ] {
+        assert!(message.contains(needle), "{message}");
     }
 }
 

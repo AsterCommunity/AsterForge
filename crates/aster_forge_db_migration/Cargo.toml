@@ -41,6 +41,14 @@ features = ["test-support"]
 tests = ["add_columns"]
 checks = ["test", "doctest"]
 
+# The test-support stepper on SQLite (no services): an upgrade test stops before or through a
+# named product migration.
+[[package.metadata.aster-forge.test]]
+name = "migrate-until"
+features = ["test-support"]
+tests = ["migrate_until"]
+checks = ["test"]
+
 [[package.metadata.aster-forge.test]]
 name = "containers"
 features = ["database-container-tests"]
@@ -52,6 +60,7 @@ tests = [
     "add_columns",
     "legacy_derived_columns",
     "postgres_schemas",
+    "migrate_until",
 ]
 checks = ["test"]
 
@@ -140,9 +149,11 @@ mysql = ["aster_forge_db/mysql", "sea-orm-migration/sqlx-mysql"]
 # Forwarded to `aster_forge_db`, which selects sqlx's TLS backend for both crates.
 rustls-aws-lc-rs = ["aster_forge_db/rustls-aws-lc-rs"]
 native-tls = ["aster_forge_db/native-tls"]
-# Test support for crates that own Forge tables (`test_support`): the identifier
-# and schema-equals-entity checks. Dev-dependencies only.
-test-support = []
+# Test support (`test_support`): the identifier and schema-equals-entity checks for crates that
+# own Forge tables, and `run_product_migrations_until` for products' upgrade tests.
+# Dev-dependencies only: it enables `aster_forge_db/test-support`, whose build script fails a
+# release-profile build, so a shipping build that enables it does not compile.
+test-support = ["aster_forge_db/test-support"]
 # Test-only: the tests that start PostgreSQL and MySQL containers, with the drivers they use: each
 # suite runs its cases on SQLite too. Dev-dependencies only.
 database-container-tests = ["test-support", "sqlite", "postgres", "mysql"]
@@ -203,3 +214,8 @@ required-features = ["database-container-tests"]
 
 [lints]
 workspace = true
+
+[[test]]
+name = "migrate_until"
+path = "tests/migrate_until.rs"
+required-features = ["test-support", "sqlite"]

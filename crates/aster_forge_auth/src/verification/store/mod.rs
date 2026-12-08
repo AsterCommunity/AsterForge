@@ -30,6 +30,10 @@ use crate::AuthTxn;
 use crate::account::stage::{Holder, Token};
 
 pub(crate) mod entity;
+#[cfg(feature = "test-support")]
+mod test_support;
+#[cfg(feature = "test-support")]
+pub use test_support::VerificationTokenSnapshot;
 
 use entity as token;
 

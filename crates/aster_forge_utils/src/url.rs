@@ -48,10 +48,10 @@ pub enum UrlProblem {
     /// The value is empty or only whitespace.
     #[error("must not be empty")]
     Empty,
-    /// [`Url::parse`] refused the value. The parse error's kind names the syntax rule and holds
-    /// no part of the value.
+    /// [`Url::parse`] refused the value; the problem names the syntax rule and holds no part of
+    /// the value.
     #[error("must be an absolute URL ({0})")]
-    NotAbsolute(url::ParseError),
+    NotAbsolute(UrlParseProblem),
     /// The URL does not use `http` or `https`, or has no host.
     #[error("must use http or https and include a host")]
     NotHttp,
@@ -96,6 +96,50 @@ pub enum UrlProblem {
     NotOriginArray,
 }
 
+/// Why [`Url::parse`] refused a value: the syntax rule it broke, never the value. Forge's own
+/// type over the `url` crate's `ParseError`, so a `url` upgrade is not a Forge breaking change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum UrlParseProblem {
+    /// The value has no scheme, so it is relative, and there is no base to resolve it against.
+    #[error("relative URL without a base")]
+    RelativeWithoutBase,
+    /// The host is empty.
+    #[error("empty host")]
+    EmptyHost,
+    /// The host is not a valid domain name: a forbidden character, or an invalid international
+    /// domain name.
+    #[error("invalid domain")]
+    InvalidDomain,
+    /// The host is not a valid IPv4 or IPv6 address.
+    #[error("invalid IP address")]
+    InvalidIpAddress,
+    /// The port is not a number from 0 to 65535.
+    #[error("invalid port number")]
+    InvalidPort,
+    /// Any other rule of the URL standard.
+    #[error("invalid URL syntax")]
+    Other,
+}
+
+/// The rule `url`'s parser reports, without its text.
+impl From<url::ParseError> for UrlParseProblem {
+    fn from(error: url::ParseError) -> Self {
+        match error {
+            url::ParseError::RelativeUrlWithoutBase => Self::RelativeWithoutBase,
+            url::ParseError::EmptyHost => Self::EmptyHost,
+            url::ParseError::IdnaError | url::ParseError::InvalidDomainCharacter => {
+                Self::InvalidDomain
+            }
+            url::ParseError::InvalidIpv4Address | url::ParseError::InvalidIpv6Address => {
+                Self::InvalidIpAddress
+            }
+            url::ParseError::InvalidPort => Self::InvalidPort,
+            // `ParseError` is non-exhaustive: rules it adds later are `Other` until named here.
+            _ => Self::Other,
+        }
+    }
+}
+
 const fn invalid(field: &'static str, problem: UrlProblem) -> UtilsError {
     UtilsError::InvalidUrl { field, problem }
 }
@@ -117,7 +161,7 @@ pub fn has_http_scheme(url: &Url) -> bool {
 /// Returns [`UrlProblem::NotAbsolute`] when `value` is not an absolute URL accepted by
 /// [`Url::parse`].
 pub fn parse_url(value: &str, field: &'static str) -> Result<Url> {
-    Url::parse(value).map_err(|error| invalid(field, UrlProblem::NotAbsolute(error)))
+    Url::parse(value).map_err(|error| invalid(field, UrlProblem::NotAbsolute(error.into())))
 }
 
 /// Returns whether `url` is HTTPS or an HTTP loopback URL.
@@ -158,7 +202,7 @@ pub fn url_with_credentials(
     let mut url = Url::options()
         .syntax_violation_callback(Some(&record_syntax_violation))
         .parse(base_url)
-        .map_err(|error| invalid(field, UrlProblem::NotAbsolute(error)))?;
+        .map_err(|error| invalid(field, UrlProblem::NotAbsolute(error.into())))?;
     if url.host_str().is_none_or(str::is_empty) || url.cannot_be_a_base() {
         return Err(invalid(field, UrlProblem::NoCredentialHost));
     }

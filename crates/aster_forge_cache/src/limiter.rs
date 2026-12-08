@@ -259,11 +259,16 @@ impl GcraReady {
 /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 /// use std::num::{NonZeroU32, NonZeroU64};
 /// use aster_forge_cache::{
-///     CacheConfig, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, RedisEvictionPolicy,
-///     create_cache,
+///     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimitConfig,
+///     GcraLimiter, RedisEvictionPolicy, create_cache,
 /// };
 ///
-/// let cache = create_cache(&CacheConfig::default(), CacheMetrics::disabled()).await;
+/// let cache = create_cache(
+///     &CacheConfig::default(),
+///     CacheBackendFailurePolicy::ReturnError,
+///     CacheMetrics::disabled(),
+/// )
+/// .await?;
 /// // From the product's `[rate_limit]` configuration.
 /// let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction).await?;
 /// let limit = GcraLimitConfig::new(NonZeroU64::new(60).unwrap(), NonZeroU32::new(5).unwrap())?;

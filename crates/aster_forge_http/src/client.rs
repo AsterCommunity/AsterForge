@@ -7,12 +7,9 @@ use std::time::{Duration, Instant};
 pub enum HttpOutcome {
     /// The exchange reached response headers.
     Response,
-    /// A deadline elapsed before response headers arrived.
-    Timeout,
-    /// The connection or proxy handshake failed before the request was sent.
-    Connect,
-    /// A non-timeout transport error occurred mid-exchange.
-    Transport,
+    /// The exchange failed before response headers, classified like the transport error it
+    /// returned ([`HttpTransportError::kind`](crate::HttpTransportError::kind)).
+    Failed(crate::HttpTransportKind),
     /// The caller cancelled or dropped the request before completion.
     Cancelled,
 }
@@ -141,13 +138,8 @@ impl HttpClient {
                 guard.observation.outcome = HttpOutcome::Response;
             }
             Err(error) => {
-                guard.observation.outcome = if error.is_timeout() {
-                    HttpOutcome::Timeout
-                } else if error.is_connect() {
-                    HttpOutcome::Connect
-                } else {
-                    HttpOutcome::Transport
-                };
+                guard.observation.outcome =
+                    HttpOutcome::Failed(crate::HttpTransportKind::of(error));
             }
         }
         result

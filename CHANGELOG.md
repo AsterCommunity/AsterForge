@@ -49,6 +49,27 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Verification token and cooldown reads for product tests (#400)** — `aster_forge_auth`'s new
+  `test-support` feature (implies `verification`; it enables `aster_forge_db/test-support`, so a
+  release-profile build with it fails). `VerificationTokenStore::list(purpose)` returns every
+  stored token of a purpose as a `VerificationTokenSnapshot`: subject, kind, `issued_at`,
+  `expires_at`, `consumed_at`, `attempts_left` and `live` at the store's clock reading, by the
+  rule `find_link` and `find_pending` apply. A test counts the live ones after a supersede or
+  reads one subject's times. `CooldownStore::find(purpose, CooldownSubject)` returns when that
+  stored cooldown ends (`available_at`): `None` when none is stored, including the placeholder
+  a refused multi-subject start leaves for a subject that never started. Reads only: a test expires a token by
+  advancing the injected clock.
+- **Migration stepper for products' upgrade tests (#398)** — `aster_forge_db_migration`'s
+  `test-support` adds `test_support::run_product_migrations_until::<M>(db, forge, options,
+  stop)`. It is `run_product_migrations` itself: the same lock, the Forge entries first and in
+  full, the history check under the lock and the schema check after it. Only the product
+  migrator stops, before or through a named migration (`ProductMigrationStop::{Before,
+  Through}`), so an upgrade test writes rows in the old shape and then finishes with
+  `run_product_migrations`. A name that is not a product migration is
+  `MigrateUntilError::UnknownProductMigration` (before any database access). A name that is no
+  longer pending is `AlreadyApplied`. It replaces products' `MigratorTrait::up(Some(n))` calls,
+  which the clippy contract disallows. There is no rollback API. The crate's `test-support` now
+  enables `aster_forge_db/test-support`, so a release-profile build with it fails.
 - **`aster_forge_config`: reads inside the product's transaction (#377)** —
   `SystemConfigStore::find_in(txn, key)` and `list_all_in(txn)` take any
   `InTransaction`, like the other `_in` methods, and share one query each with
@@ -871,7 +892,7 @@ cutover: stop old instances before the new one migrates. (#139)
   dependency on `aster_forge_cache`) records them under `aster.cache.*`.
 
   Migration:
-  - Every cache constructor (`create_cache`, `create_cache_with_policy`,
+  - Every cache constructor (`create_cache`,
     `MemoryCache::new`, `RedisCache::new`, `RedisCache::from_credentials`)
     takes a `CacheMetrics`: `CacheMetrics::new(Arc::new(
     CacheClientMetrics::new(&provider)?))`, your own recorder, or
@@ -1371,6 +1392,87 @@ cutover: stop old instances before the new one migrates. (#139)
   `scripts/ci/check-todo-markers.py` (Rust CI) lists them and fails a marker without a "remove
   when" clause or an issue reference, or another spelling of the tag.
 
+- **Redis TLS by default through cache, events and config (breaking, #386, RFC 0003 amendment
+  2026-12-08)** — `aster_forge_cache`, `aster_forge_events` and `aster_forge_config` each have a
+  new default feature, `redis-rustls = ["aster_forge_redis?/rustls-aws-lc-rs"]`. It takes effect
+  only with their Redis feature (`redis`, `redis-pubsub`), so a product that keeps their defaults
+  accepts `rediss://` with no `aster_forge_redis` dependency. Before, it got `TlsNotCompiled`
+  unless it selected a backend on `aster_forge_redis` itself.
+  - **Migration (rustls):** delete the `aster_forge_redis` workspace entry and dependency that
+    only selected `rustls-aws-lc-rs`, and keep the defaults of at least one of the three crates
+    that has its Redis feature on.
+  - **AsterDrive** and **AsterYggdrasil:** delete `aster_forge_redis = { version = ..,
+    default-features = false }` and `aster_forge_redis = { workspace = true, features =
+    ["rustls-aws-lc-rs"] }`. Both keep `aster_forge_config`'s defaults with `redis-pubsub`, which
+    compiles rustls for the cache too; AsterYggdrasil's `default-features = false` on
+    `aster_forge_cache` can stay.
+  - **Migration (native-tls or no TLS):** set `default-features = false` on each of the three
+    crates you use (re-adding `memory` on cache if needed), and keep selecting on
+    `aster_forge_redis`. Keeping a default and selecting `native-tls` fails to compile with
+    `aster_forge_redis`'s two-backend error.
+  - Forge-internal edges stay neutral: the workspace entries for `aster_forge_config` and
+    `aster_forge_events` are now `default-features = false`, like cache's, and
+    `check-db-tls-selection.py` fails any other dependency on the three with default features or
+    `redis-rustls`.
+  - The `aster-service-actix` template drops its `aster_forge_redis` dependency, and its comment
+    states the opt-out.
+  - Tests: each of the three crates has the sets `redis-tls-default` and `redis-tls-none`, and
+    `aster_forge_redis`'s `tls-selection` set builds isolated consumers that keep the defaults.
+
+- **Cache construction falls back to memory only when the backend is unavailable; one
+  constructor, `create_cache`, with a policy (breaking, #388)** — `create_cache_with_policy` with
+  `CacheBackendFailurePolicy::FallbackToMemory` built a memory cache for every construction error,
+  so a typo in `[cache]`, an invalid Redis URL or endpoint, a `rediss://` endpoint without a
+  Redis TLS backend, or a certificate rustls refuses started the service on memory with only a
+  WARN. Configuration errors are now returned under either policy (fail fast). The fallback
+  covers only an unavailable backend: a first connection that failed because Redis is
+  unreachable. The new `CacheError::is_unavailable()` decides with an exhaustive match on the
+  error kinds, and uses `RedisDriverError::is_unavailable()` for the Redis cases, so a Redis that
+  refuses the credentials is a configuration error too. `RedisDriverError::is_unavailable()` no
+  longer counts rustls's handshake failures as unavailability: redis-rs reports them (and a host
+  name that is no DNS name) as I/O errors, and they are now recognized by their typed source,
+  as native-tls already reported them as client errors. The old `create_cache(config, metrics) ->
+  Arc<dyn CacheBackend>`, which fell back on any error, is removed, and
+  `create_cache_with_policy` takes its name: `create_cache(&config, policy, metrics) ->
+  Result<Arc<dyn CacheBackend>>`.
+  - **Migration:** a call to the old `create_cache(&config, metrics).await` becomes
+    `create_cache(&config, policy, metrics).await?`. Startup code picks the policy it means
+    (`FallbackToMemory` still degrades on an unreachable Redis); tests usually want
+    `ReturnError` and `.expect(..)`. A call to `create_cache_with_policy` is renamed. A
+    configuration that relied on an invalid `[cache]` falling back to memory now fails at
+    startup; fix the configuration.
+  - **AsterDrive:** rename every `create_cache_with_policy` to `create_cache`. A test that builds
+    the backend name `unknown-backend` with `ReturnError` and expects a cache configures `memory`
+    instead (`tests/platform/cache.rs`).
+  - **AsterYggdrasil:** each `create_cache(&config, metrics)` gains a policy argument and a `?` or
+    `.expect(..)` (`src/runtime/test_support.rs`, `src/services/auth/login_backoff.rs`,
+    `src/services/auth/captcha/tests.rs`, `src/services/yggdrasil/session_flow/cache.rs`,
+    `tests/common/mod.rs`, `tests/test_auth_ip_rate_limit.rs`, `tests/test_cache.rs`,
+    `tests/test_login_backoff.rs`, `tests/test_rate_limit_outage.rs`).
+  - The cache's unit tests moved from `lib.rs` to `src/tests.rs`.
+
+- **`aster_forge_http` and URL errors: Forge-owned error types, no third-party error in the
+  API (breaking, #389)** — `HttpClientBuildError` is an opaque struct (was an enum with
+  `Transport(reqwest::Error)`). `BufferedHttpError::{Transport, ResponseBody}` and
+  `ResponseBodyError::Read` carry the new `HttpTransportError` (was `reqwest::Error`), whose
+  `kind()` is `HttpTransportKind::{Timeout, Connect, Request, Exchange}`, the crate's one
+  classifier, from reqwest's flags. `HttpTransportError: From<reqwest::Error>` applies it to the
+  `reqwest::Error` that `HttpClient::execute` / `HttpRequestBuilder::send` return (they keep
+  reqwest's request, response and error types on purpose: the crate is a thin reqwest
+  wrapper). `HttpOutcome` is `Response | Failed(HttpTransportKind) | Cancelled` (was
+  `Response | Timeout | Connect | Transport | Cancelled`). `Display` is fixed per kind and
+  `Debug` shows only the kind. reqwest's error, with its URL removed, is the `source()` of both
+  error types (`&dyn Error`), so logged chains keep it. `BufferedHttpError::ResponseBuild` is
+  removed: the buffered response is assembled from typed parts and cannot fail.
+  `aster_forge_utils::url::UrlProblem::NotAbsolute` and `aster_forge_external_auth`'s
+  `ExternalAuthFieldProblem::NotUrl` carry the new `aster_forge_utils::url::UrlParseProblem`
+  (`RelativeWithoutBase`, `EmptyHost`, `InvalidDomain`, `InvalidIpAddress`, `InvalidPort`,
+  `Other`) instead of `url::ParseError`. Migration: map `HttpClientBuildError` as a whole (it is
+  a configuration error, not a transient one) instead of matching `Transport(reqwest_error)`.
+  Branch on `HttpTransportError::kind()` (`HttpTransportError::from(error).kind()` on a
+  `send()` error) instead of `reqwest::Error::is_timeout()` / `is_connect()`. Match
+  `HttpOutcome::Failed(kind)`, and drop `ResponseBuild` arms. A caller that walked the source
+  chain for an `io::Error` still can.
 - **Credential verification and login backoff take an identifier type
   (breaking, #379)** — both identifier kinds implement the sealed
   `CredentialIdentifier`, whose `login_key()` is the one value lookups use and
@@ -1772,7 +1874,7 @@ cutover: stop old instances before the new one migrates. (#139)
 - **`aster_forge_http`: an oversized response body is its own error (breaking, #307)** —
   `BufferedHttpError::ResponseBody(String)` covered both a body over the limit and an interrupted
   stream, as text. Now `ResponseTooLarge { limit }` is the oversized body and
-  `ResponseBody(reqwest::Error)` is only a read failure (the reqwest error, without its URL, is the
+  `ResponseBody` is only a read failure (reqwest's error, without its URL, is the
   source). `read_reqwest_body_limited(response, max_bytes)` drops its `context` and `map_error`
   parameters and returns the typed `ResponseBodyError` (`TooLarge { limit }`, `Read`), which
   converts into `BufferedHttpError`. `aster_forge_external_auth` classifies both paths the same
@@ -2496,7 +2598,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `rustls-aws-lc-rs`; `default-features = false, features = ["native-tls"]` for native TLS);
   remove `rustls-*` / `native-tls*` from `aster_forge_external_auth` and `aster_forge_metrics`
   dependencies (enable them on `aster_forge_http` instead); match
-  `HttpClientBuildError::Transport` only; add arms for `MetricError::Tls` and `ExternalAuthError::Tls`; drop any application
+  `HttpClientBuildError` as a whole (opaque since #389); add arms for `MetricError::Tls` and `ExternalAuthError::Tls`; drop any application
   provider installation (keeping it is harmless: an installed provider wins over the derived
   one). A crate of the product that depends on
   `aster_forge_http` with default features while another selects `native-tls` now fails to
@@ -2913,8 +3015,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - `aster_forge_http` keeps both as a legal build, because reqwest chooses per client. With both
     compiled in, `HttpClientBuilder::build()` / `build_blocking()` without `.tls_backend(..)` now
     fail with `HttpClientBuildError::TlsBackendNotChosen` instead of silently using native-tls.
-    Both return `Result<_, HttpClientBuildError>` (was `reqwest::Error`); the reqwest failure is
-    `HttpClientBuildError::Transport`, with the reqwest error as its source. `TlsBackend` and
+    Both return `Result<_, HttpClientBuildError>` (was `reqwest::Error`), an opaque error with
+    the reqwest error as its source (#389). `TlsBackend` and
     `tls_backend()` always exist (no variants without a TLS feature). New: `HttpClientBuilder`
     is `Clone`; `resolved_tls_backend()`; `settings()` → `HttpClientSettings` /
     `HttpProxySetting`. Migration: map the new error type; products that compile both backends

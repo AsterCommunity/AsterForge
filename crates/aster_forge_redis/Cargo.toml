@@ -41,7 +41,8 @@ no-default-features = true
 checks = ["test", "clippy"]
 
 # cache, events and config with every Redis feature resolve to the one backend the product picks
-# on this crate, whichever it is.
+# on this crate, whichever it is; with their defaults kept and no line here, to rustls through
+# their `redis-rustls` (#386), and native-tls on top of those is this crate's compile error.
 [[package.metadata.aster-forge.test]]
 name = "tls-selection"
 script = "scripts/test-redis-tls-selection.py"
@@ -65,7 +66,9 @@ default = ["rustls-aws-lc-rs"]
 # process default that rustls derives from its single compiled-in provider, so this feature
 # relies on that default instead of passing the provider; remove when redis-rs accepts a
 # caller-built rustls config (https://github.com/redis-rs/redis-rs/issues/2601, tracked in #249).
-rustls-aws-lc-rs = ["redis/tokio-rustls-comp", "aster_forge_tls/aws-lc-rs"]
+# `dep:rustls` only names `rustls::Error`, so a TLS rejection is not taken for an outage
+# (`RedisDriverError::is_unavailable`, #388); it selects no provider.
+rustls-aws-lc-rs = ["redis/tokio-rustls-comp", "aster_forge_tls/aws-lc-rs", "dep:rustls"]
 native-tls = ["redis/tokio-native-tls-comp"]
 
 [dependencies]
@@ -73,6 +76,7 @@ native-tls = ["redis/tokio-native-tls-comp"]
 aster_forge_tls.workspace = true
 aster_forge_utils.workspace = true
 redis.workspace = true
+rustls = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
@@ -85,6 +89,10 @@ tokio-rustls.workspace = true
 [[test]]
 name = "rediss_handshake"
 path = "tests/rediss_handshake.rs"
+
+[[test]]
+name = "tls_rejection"
+path = "tests/tls_rejection.rs"
 
 [lints]
 workspace = true

@@ -47,7 +47,7 @@ workspace 的 reqwest 关闭默认 features；下游 `default-features = false` 
 - 运行时没有人安装 provider，产品启动时也不用调用任何东西（RFC 0003 规则 5）。`rustls-aws-lc-rs` 下 reqwest 直接用 aws-lc-rs，不需要进程默认。
 - 不同驱动 crate 可以选不同后端，例如 http 用 rustls、mail 用 native-tls。
 - **中间 crate 不做选择**：`aster_forge_external_auth`、`aster_forge_metrics` 等依赖本 crate 时一律 `default-features = false`，不开任何 TLS feature，由产品选择；`scripts/ci/check-db-tls-selection.py` 在 CI 里检查。
-- `build()` / `build_blocking()` 的错误类型是 `HttpClientBuildError::Transport(reqwest::Error)`。
+- `build()` / `build_blocking()` 的错误类型是 `HttpClientBuildError`（#389）：固定文本 "the HTTP client could not be configured"，reqwest 的错误只作为它的 `source()`（`&dyn Error`），不出现在公开类型里。
 - 构造时就知道自己需要 TLS 的组件（例如 `https` 的 OTLP 端点）调用 `aster_forge_http::require_tls(what)`：编译了 TLS 后端时返回 `Ok(())`，否则返回共享错误 `aster_forge_tls::TlsNotCompiled`（写明这个 crate 和应开的 feature），组件用自己的一个变体包装它，让配置在启动时失败而不是每次请求失败。
 - 接收产品 builder 的组件可以用 `settings()`（`HttpClientSettings`：超时、proxy 选择）说明并测试自己改了什么。
 
@@ -69,7 +69,7 @@ let body = aster_forge_http::read_reqwest_body_limited(response, 1024 * 1024)
 ```
 
 错误是类型化的 `ResponseBodyError`（#307）：`TooLarge { limit }` 表示声明或实际的正文超过上限，
-`Read(reqwest::Error)` 表示读流中断（source 里的 reqwest 错误已去掉请求 URL）。`Display` 是固定文本，
+`Read(HttpTransportError)` 表示读流中断。`Display` 是固定文本，
 不包含响应正文；调用方按变体映射到自己的错误边界，不解析文本。
 
 ## 执行 buffered HTTP 请求
@@ -87,9 +87,18 @@ let response = aster_forge_http::execute_reqwest_buffered_limited(
 例如 `openidconnect::AsyncHttpClient`。调用方传入由 `HttpClient::builder()` 装配的
 `HttpClient`：factory 禁止自动 redirect，timeout 等其余策略由产品显式配置。
 
-失败是 `BufferedHttpError`：`Transport`（请求无法转换或发送）、`ResponseTooLarge { limit }`（正文超过上限）、
-`ResponseBody`（读流中断）、`ResponseBuild`（无法重建响应）。超限和读流中断是两个变体，调用方据此区分
-"响应不可用"和"请求没有完成"（#307）。
+失败是 `BufferedHttpError`：`Transport(HttpTransportError)`（请求无法转换或发送）、`ResponseTooLarge { limit }`（正文超过上限）、
+`ResponseBody(HttpTransportError)`（读流中断）。超限和读流中断是两个变体，调用方据此区分
+"响应不可用"和"请求没有完成"（#307）。响应由已类型化的状态、版本和头直接组装，不会失败，原来的 `ResponseBuild` 变体已删除（#389）。
+
+## 错误类型（#389）
+
+本 crate 包装 reqwest，所以请求和响应类型（`reqwest::Request`、`reqwest::Response`、`http::Request` / `Response`）就是 reqwest 和 `http` 的类型，这是有意的；`HttpClient::execute` / `HttpRequestBuilder::send` 仍返回 `reqwest::Error`（有意保留，见 #389）。**错误类型**是 Forge 自己的，reqwest 大版本升级不会因此变成 Forge 的 breaking change：
+
+- `HttpTransportError`：`kind()` 返回 `HttpTransportKind`——`Timeout`（连接、读或总超时）、`Connect`（DNS、TCP、TLS 或 proxy 握手失败，请求未发出）、`Request`（请求无法由各部分构造，未发送）、`Exchange`（其余所有失败：连接后断开或在响应完成前关闭、响应正文流失败等）。分类只看 reqwest 的标志（超时优先于连接失败），是本 crate 唯一的分类：observer 看到的 `HttpOutcome` 是 `Response`、`Failed(HttpTransportKind)` 或 `Cancelled`，失败时带的就是同一个 kind。`execute` / `send` 返回的 `reqwest::Error` 用 `HttpTransportError::from(error)` 转换，同样去掉 URL、按同一个分类器分类，调用方据 `kind()` 分支，而不是调用 reqwest 的 `is_timeout()` 等。`Display` 按 kind 是固定文本，`Debug` 只显示 kind；reqwest 的错误去掉请求 URL（URL 可能带凭据）后只作为 `source()`。
+- `HttpClientBuildError`：见上。
+
+调用方按 `kind()` 或变体分支，不解析文本，也不对 `source()` 向下转型成 reqwest 的类型（那会把 reqwest 版本重新变成自己的依赖）。
 
 ## 测试要求
 
@@ -203,7 +212,7 @@ ACME directory、nonce、账户 JWS、CA 重试和协议响应上限继续属于
 
 ## 观测与检查
 
-`HttpObserver` 只接收 method、status、outcome、duration，不接收 URL、header、响应正文。
+`HttpObserver` 只接收 method、status、outcome（`HttpOutcome::{Response, Failed(HttpTransportKind), Cancelled}`）、duration，不接收 URL、header、响应正文。
 观测边界是开始执行到响应头，不是响应体 EOF；future 被 drop 记录 Cancelled。
 文件传输的完整生命周期指标仍由产品负责，observer 不把短期响应头成功冒充传输完成。
 `HttpRequestBuilder::build` 保留签名入口，`send` 和 `execute` 都经过同一观测边界。
