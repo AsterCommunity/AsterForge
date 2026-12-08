@@ -698,6 +698,7 @@ async fn permanent_failure_racing_a_cancellation_acknowledges_without_failure() 
     assert_eq!(store.state().failed, 0);
     assert_eq!(store.state().transitions, vec!["canceled"]);
 }
+
 /// A confirmed success is one store call: no cancellation check before or after it (#449).
 #[tokio::test]
 async fn a_confirmed_success_checks_no_cancellation() {

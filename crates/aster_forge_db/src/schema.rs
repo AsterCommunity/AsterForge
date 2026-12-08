@@ -436,10 +436,11 @@ pub enum SchemaCheckError {
 /// carrying `clock`, the process's [`Clock`], for every store built from it. This is the only way
 /// to build a [`ForgeReady`], and the proof is always for the pool that was checked.
 ///
-/// Specs of one table are merged, and every table is read by one catalog query (#449), so the proof
-/// comes from one catalog observation. Tables resolve exactly as the stores' unqualified SQL resolves them. The
-/// check runs on one pooled session and stands for the whole pool, so every session must resolve
-/// unqualified table names alike: configure a `PostgreSQL` search path or a `MySQL` database for
+/// Specs of one table are merged, and every table is read by one catalog query (#449), so the
+/// proof comes from one catalog observation. Tables resolve exactly as the stores' unqualified SQL
+/// resolves them. The check runs on one pooled session and stands for the whole pool, so every
+/// session must resolve unqualified table names alike: configure a `PostgreSQL` search path or a
+/// `MySQL` database for
 /// the pool (connection URL or options), never with `SET` / `USE` on one session.
 ///
 /// # Errors
