@@ -1,8 +1,8 @@
 //! What a user signs in with: a username or an email address.
 
-use crate::Result;
 use crate::email::NormalizedEmail;
 use crate::username::{Username, UsernamePolicy};
+use crate::{Result, check_input_len};
 
 /// A parsed login identifier. Its [`canonical`](Self::canonical) key is the
 /// one form account lookup, login backoff and credential checks use, so
@@ -21,8 +21,11 @@ impl LoginIdentifier {
     ///
     /// # Errors
     ///
-    /// The username or email validation error.
+    /// A `TooLong` error for the `identifier` field for input over
+    /// [`MAX_INPUT_BYTES`](crate::MAX_INPUT_BYTES), without reading it; otherwise the username or
+    /// email validation error.
     pub fn parse(input: &str, usernames: &UsernamePolicy) -> Result<Self> {
+        check_input_len("identifier", input)?;
         if input.contains('@') {
             NormalizedEmail::parse(input).map(Self::Email)
         } else {

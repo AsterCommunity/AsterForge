@@ -11,7 +11,7 @@
 //! ASCII lowercasing, identical on every database backend when the value is
 //! stored in a binary-collated column.
 
-use crate::{Result, ValidationError, ValidationErrorKind};
+use crate::{MAX_INPUT_BYTES, Result, ValidationError, ValidationErrorKind, check_input_len};
 
 const FIELD: &str = "username";
 
@@ -47,7 +47,8 @@ impl UsernamePolicy {
     ///
     /// # Panics
     ///
-    /// Panics when `min_len` is zero, `min_len > max_len`, or `extra` holds
+    /// Panics when `min_len` is zero, `min_len > max_len`, `max_len` is over
+    /// [`MAX_INPUT_BYTES`], or `extra` holds
     /// anything but ASCII punctuation other than `@` (which marks an email
     /// address); in a `const` item that is a compile
     /// error.
@@ -56,6 +57,10 @@ impl UsernamePolicy {
         assert!(
             min_len >= 1 && min_len <= max_len,
             "username policy needs 1 <= min_len <= max_len"
+        );
+        assert!(
+            max_len <= MAX_INPUT_BYTES,
+            "username policy needs max_len <= MAX_INPUT_BYTES"
         );
         let bytes = extra.as_bytes();
         let mut index = 0;
@@ -89,8 +94,9 @@ impl UsernamePolicy {
         byte.is_ascii_alphanumeric() || self.extra.as_bytes().contains(&byte)
     }
 
-    /// Parses submitted text: rejects control characters, trims surrounding
-    /// whitespace, then applies the length and character rules.
+    /// Parses submitted text: refuses input over [`MAX_INPUT_BYTES`] without
+    /// reading it, rejects control characters, trims surrounding whitespace,
+    /// then applies the length and character rules.
     ///
     /// # Errors
     ///
@@ -98,6 +104,7 @@ impl UsernamePolicy {
     /// `Empty`, `TooShort`, `TooLong`, `NonAscii` or `ForbiddenChar`. The
     /// error never contains the input.
     pub fn parse(&self, input: &str) -> Result<Username> {
+        check_input_len(FIELD, input)?;
         if input.chars().any(char::is_control) {
             return Err(error(
                 ValidationErrorKind::ControlChar,
@@ -139,9 +146,11 @@ impl UsernamePolicy {
     /// or an email's local part: lowercases, keeps allowed characters, turns
     /// `.` and spaces into the policy's first extra character (dropped when
     /// it has none), trims extras from both ends and cuts to the maximum
-    /// length. `None` when fewer than the minimum characters remain.
+    /// length. `None` when fewer than the minimum characters remain, or the
+    /// hint is over [`MAX_INPUT_BYTES`].
     #[must_use]
     pub fn derive(&self, hint: &str) -> Option<Username> {
+        check_input_len(FIELD, hint).ok()?;
         let separator = self.extra.as_bytes().first().copied();
         let mapped: String = hint
             .bytes()
