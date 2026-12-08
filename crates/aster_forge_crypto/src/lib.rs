@@ -1,7 +1,8 @@
 //! Shared cryptographic helpers for Aster services.
 //!
-//! The crate exposes password hashing, digest utilities, and a versioned authenticated secret
-//! envelope shared by Aster products. It keeps the error surface narrow so services can map
+//! The crate exposes password hashing, digest utilities, constant-time comparison
+//! ([`constant_time_eq`], in every build) and a versioned authenticated secret envelope shared by
+//! Aster products. It keeps the error surface narrow so services can map
 //! cryptographic failures into their own API or domain errors without depending on
 //! implementation-specific error types.
 #![cfg_attr(
@@ -16,6 +17,7 @@
     )
 )]
 
+mod constant_time;
 mod error;
 pub mod hash;
 #[cfg(feature = "hmac")]
@@ -27,6 +29,7 @@ mod sealer;
 #[cfg(feature = "secret-envelope")]
 pub mod secret_envelope;
 
+pub use constant_time::constant_time_eq;
 pub use hash::bytes_to_hex;
 #[cfg(feature = "password")]
 pub use hash::{

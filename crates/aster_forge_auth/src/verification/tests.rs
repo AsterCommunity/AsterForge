@@ -13,7 +13,6 @@ use super::error::VerificationStoreError;
 use super::policy::{CodePolicy, Lifetime, MAX_LIFETIME_SECS};
 use super::secret::{
     CodeHashKey, IssueId, LinkSecret, MALFORMED_CODE, code_input, fresh_code, generate_code,
-    hashes_match,
 };
 use super::store::expiry;
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
@@ -396,16 +395,6 @@ fn issue_ids_are_32_lowercase_hex_and_distinct() {
         );
         assert_eq!(id.to_string(), id.as_str());
     }
-}
-
-#[test]
-fn hashes_match_only_when_equal() {
-    let hash = "ab".repeat(32);
-    assert!(hashes_match(&hash, &hash.clone()));
-    assert!(!hashes_match(&hash, &"ab".repeat(31)));
-    let mut last = hash.clone();
-    last.replace_range(63.., "c");
-    assert!(!hashes_match(&hash, &last));
 }
 
 fn at(seconds: i64) -> DateTime<Utc> {

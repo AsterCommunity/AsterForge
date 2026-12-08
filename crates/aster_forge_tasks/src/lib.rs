@@ -16,7 +16,8 @@
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): `ScheduledTaskDbStore::find`,
-//!   a catalogued task's state for product tests.
+//!   a catalogued task's state for product tests, and `TaskWakeup::observe`, a `WakeObserver`
+//!   that tells a product test whether its code woke consumers.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -143,3 +144,5 @@ pub use temp::{
 };
 #[cfg(feature = "runtime")]
 pub use wakeup::TaskWakeup;
+#[cfg(feature = "test-support")]
+pub use wakeup::WakeObserver;
