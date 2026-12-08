@@ -96,10 +96,11 @@ cutover: stop old instances before the new one migrates. (#139)
   holder and the failure paths.
 
 - **`aster_forge_config::DerivedConfig` (#449)** — a value computed from a `SyncRuntimeConfig` and
-  kept until that configuration changes. `DerivedConfig::new(config, build)` binds both;
-  `get() -> Arc<D>` compares revisions with the configuration, so it needs no notification and is
-  never older than the in-process values. Readers that meet a change together wait for one build,
-  so an invalid value is logged once per change.
+  kept until that configuration changes. `DerivedConfig::new(config, build)` binds both; `build`
+  is a plain function, `fn(&SyncConfigSnapshot<T>) -> D`, so the value depends only on the
+  configuration. `get() -> Arc<D>` compares revisions with the configuration, so it needs no
+  notification and is never older than the in-process values. Readers that meet a change
+  together wait for one build, so an invalid value is logged once per change.
 
 - **Declared `config.toml` migrations in `aster_forge_config` (#415, #419, #430)** — feature
   `config-migrations`, module `config_migrations`. A product declares, in order and as
@@ -1673,8 +1674,8 @@ cutover: stop old instances before the new one migrates. (#139)
 - **The runtime CORS resolver returns `Arc<RuntimeCorsPolicy>` (breaking, #449)** — on Actix and
   Axum. It still runs once per request that carries an `Origin` header outside the exempt paths.
   - **Migration (products):** put the `SyncRuntimeConfig` in an `Arc`, keep the policy in a
-    `DerivedConfig<RuntimeCorsPolicy>` built by the existing parse function (it takes the
-    `&SyncConfigSnapshot`), and return `cors.get()` from the resolver. Drop the raw `value` field
+    `DerivedConfig<RuntimeCorsPolicy>` built by the existing parse function (a plain function of
+    the `&SyncConfigSnapshot` that captures nothing), and return `cors.get()` from the resolver. Drop the raw `value` field
     from that function's warnings.
 
 - **`MetricsBasicAuth::new` is infallible; the realm is a const-validated `MetricsRealm`

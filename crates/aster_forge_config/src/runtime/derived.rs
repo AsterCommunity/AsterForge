@@ -5,8 +5,6 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use super::{RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig};
 use crate::SystemConfigEntry;
 
-type Build<D, T> = dyn Fn(&SyncConfigSnapshot<T>) -> D + Send + Sync;
-
 /// A value built from one [`SyncRuntimeConfig`] by one function, and built again only after that
 /// configuration changed: a parsed CORS policy or an authentication policy that request handlers
 /// read on every request.
@@ -24,12 +22,14 @@ type Build<D, T> = dyn Fn(&SyncConfigSnapshot<T>) -> D + Send + Sync;
 ///     fn new() -> Self {
 ///         let values = Arc::new(SyncRuntimeConfig::new());
 ///         Self {
-///             signup_open: DerivedConfig::new(values.clone(), |values: &SyncConfigSnapshot| {
-///                 read_bool(values, "signup_open", false)
-///             }),
+///             signup_open: DerivedConfig::new(values.clone(), signup_open),
 ///             values,
 ///         }
 ///     }
+/// }
+///
+/// fn signup_open(values: &SyncConfigSnapshot) -> bool {
+///     read_bool(values, "signup_open", false)
 /// }
 /// # let config = RuntimeConfig::new();
 /// # assert!(!*config.signup_open.get());
@@ -58,7 +58,7 @@ type Build<D, T> = dyn Fn(&SyncConfigSnapshot<T>) -> D + Send + Sync;
 /// logged once.
 pub struct DerivedConfig<D, T = SystemConfigEntry> {
     config: Arc<SyncRuntimeConfig<T>>,
-    build: Box<Build<D, T>>,
+    build: fn(&SyncConfigSnapshot<T>) -> D,
     /// Held only to copy the value out or to store a new one.
     built: RwLock<Option<Built<D>>>,
     /// Held while `build` runs.
@@ -77,10 +77,11 @@ where
     /// Derives a value from `config` with `build`. Nothing is built before the first
     /// [`Self::get`].
     ///
-    /// `build` reads only the snapshot it is given. It must not reach `get` of the value it
-    /// builds, directly or through another `DerivedConfig` whose function calls back: it would
-    /// wait for itself, and two values that get each other deadlock two readers. A shared
-    /// intermediate value is a function both call with the snapshot.
+    /// `build` is a function pointer: it captures nothing, so the value depends only on the
+    /// snapshot it is given. It must not reach `get` of the value it builds through a static,
+    /// directly or through another `DerivedConfig` whose function calls back: it would wait for
+    /// itself, and two values that get each other deadlock two readers. A shared intermediate
+    /// value is a function both call with the snapshot.
     ///
     /// A panic in `build` unwinds into the `get` that ran it. Nothing is stored, and every later
     /// or waiting `get` runs `build` again, so each one panics until the configuration or the
@@ -89,13 +90,10 @@ where
     /// `build` never logs a stored value: use the `read_*` helpers, or log the key behind
     /// [`ConfigValueLookup::first_refusal`](crate::ConfigValueLookup::first_refusal), which is
     /// `true` once until the value changes or the configuration is loaded again.
-    pub fn new(
-        config: Arc<SyncRuntimeConfig<T>>,
-        build: impl Fn(&SyncConfigSnapshot<T>) -> D + Send + Sync + 'static,
-    ) -> Self {
+    pub fn new(config: Arc<SyncRuntimeConfig<T>>, build: fn(&SyncConfigSnapshot<T>) -> D) -> Self {
         Self {
             config,
-            build: Box::new(build),
+            build,
             built: RwLock::new(None),
             building: Mutex::new(()),
         }
