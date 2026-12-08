@@ -41,10 +41,9 @@ async fn store_on(
     config: SystemConfigStoreConfig,
     clock: Arc<dyn TimeSource>,
 ) -> SystemConfigStore {
-    let ready = migrate_config(db)
+    let ready = migrate_config(db, aster_forge_db::clock::Clock::new(clock))
         .await
-        .expect("migrate")
-        .with_clock(aster_forge_db::clock::Clock::new(clock));
+        .expect("migrate");
     SystemConfigStore::connect_with(&ready, config).expect("store")
 }
 

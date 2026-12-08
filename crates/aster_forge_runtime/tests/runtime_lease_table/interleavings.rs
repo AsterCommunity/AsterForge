@@ -448,7 +448,14 @@ fn reader_lock(backend: Backend) -> (&'static [&'static str], &'static str) {
 /// returns generation 1, exactly one row exists, and it holds generation 1 for that owner.
 pub(super) async fn a_failure_after_the_insert_cannot_fail_the_acquisition(backend: Backend) {
     let (database, db) = backend.open().await;
-    migrate_runtime(&db).await.expect("migrate");
+    migrate_runtime(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate");
     // The store gets one connection whose lock waits end quickly, the locker another.
     let store_db = second_connection(&database).await;
     aster_forge_db::lock_wait::short_lock_waits(&store_db)

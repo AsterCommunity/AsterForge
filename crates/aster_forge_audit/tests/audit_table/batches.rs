@@ -94,10 +94,13 @@ pub(super) async fn a_batch_runs_the_fewest_statements(backend: Backend) {
     use aster_forge_db::statement_log::LoggedStatement::Succeeded;
 
     let (database, db) = backend.open().await;
-    migrate_audit(&db).await.expect("migrate");
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        aster_forge_utils::time::SystemClock,
+    ));
+    migrate_audit(&db, clock.clone()).await.expect("migrate");
     let log = std::sync::Arc::new(aster_forge_db::statement_log::StatementLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
-    let ready = SchemaPreflight::new(handles.writer())
+    let ready = SchemaPreflight::new(handles.writer(), clock)
         .require::<AuditLogStore>()
         .run()
         .await
@@ -331,7 +334,14 @@ pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) 
 pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
     const WRITERS: usize = 4;
     let (database, db) = backend.open().await;
-    migrate_audit(&db).await.expect("migrate");
+    migrate_audit(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate");
     let requests = accepted((0..5).map(|index| {
         (
             AuditLogCreate {
@@ -346,11 +356,16 @@ pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
     for _ in 0..WRITERS {
         let connection = second_connection(&database).await;
         let store = AuditLogStore::connect(
-            &SchemaPreflight::new(&connection)
-                .require::<AuditLogStore>()
-                .run()
-                .await
-                .expect("preflight"),
+            &SchemaPreflight::new(
+                &connection,
+                aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                    aster_forge_utils::time::SystemClock,
+                )),
+            )
+            .require::<AuditLogStore>()
+            .run()
+            .await
+            .expect("preflight"),
         )
         .expect("store");
         connections.push((connection, store));

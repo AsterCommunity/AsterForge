@@ -153,7 +153,13 @@ fn columns(table: &'static str, columns: &[&'static str]) -> SchemaGap {
 }
 
 async fn ready_for(db: &DatabaseConnection, tables: Vec<TableSpec>) -> ForgeReady {
-    verify(db, tables).await.expect("the tables match")
+    verify(
+        db,
+        tables,
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect("the tables match")
 }
 
 #[test]
@@ -180,9 +186,13 @@ async fn an_empty_verification_is_ready_but_connects_no_store() {
 #[tokio::test]
 async fn verification_reports_every_gap_in_check_order() {
     let db = memory().await;
-    let error = verify(&db, Cooldowns::tables())
-        .await
-        .expect_err("no tables");
+    let error = verify(
+        &db,
+        Cooldowns::tables(),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect_err("no tables");
     assert_eq!(
         check_gaps(error).gaps(),
         [
@@ -197,9 +207,13 @@ async fn verification_reports_every_gap_in_check_order() {
     )
     .await;
     execute(&db, "CREATE TABLE t_cooldowns (id integer PRIMARY KEY)").await;
-    let error = verify(&db, Cooldowns::tables())
-        .await
-        .expect_err("missing columns");
+    let error = verify(
+        &db,
+        Cooldowns::tables(),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect_err("missing columns");
     let outdated = check_gaps(error);
     assert_eq!(
         outdated.gaps(),
@@ -229,7 +243,13 @@ async fn specs_of_one_table_are_merged_into_one_check() {
             TableSpec::of::<tokens::Entity>(),
         ]
     };
-    let error = verify(&db, specs()).await.expect_err("no tables");
+    let error = verify(
+        &db,
+        specs(),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect_err("no tables");
     assert_eq!(
         check_gaps(error).gaps(),
         [
@@ -243,7 +263,13 @@ async fn specs_of_one_table_are_merged_into_one_check() {
     )
     .await;
     execute(&db, COOLDOWNS).await;
-    let error = verify(&db, specs()).await.expect_err("holder is missing");
+    let error = verify(
+        &db,
+        specs(),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect_err("holder is missing");
     assert_eq!(check_gaps(error).gaps(), [columns("t_tokens", &["holder"])]);
     execute(&db, "ALTER TABLE t_tokens ADD COLUMN holder text").await;
     let ready = ready_for(&db, specs()).await;
@@ -338,10 +364,13 @@ async fn columns_outside_the_verified_set_are_not_ready() {
 /// A preflight with no store verifies nothing, even on an empty database.
 #[tokio::test]
 async fn an_empty_preflight_is_ready() {
-    let ready = SchemaPreflight::new(&memory().await)
-        .run()
-        .await
-        .expect("nothing to check");
+    let ready = SchemaPreflight::new(
+        &memory().await,
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .run()
+    .await
+    .expect("nothing to check");
     assert_eq!(ready.tables(), []);
 }
 
@@ -349,18 +378,24 @@ async fn an_empty_preflight_is_ready() {
 #[tokio::test]
 async fn a_one_store_preflight_verifies_that_store() {
     let db = memory().await;
-    let error = SchemaPreflight::new(&db)
-        .require::<Tokens>()
-        .run()
-        .await
-        .expect_err("no table");
+    let error = SchemaPreflight::new(
+        &db,
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .require::<Tokens>()
+    .run()
+    .await
+    .expect_err("no table");
     assert_eq!(preflight_gaps(error).gaps(), [SchemaGap::Table("t_tokens")]);
     execute(&db, TOKENS).await;
-    let ready = SchemaPreflight::new(&db)
-        .require::<Tokens>()
-        .run()
-        .await
-        .expect("the table matches the entity");
+    let ready = SchemaPreflight::new(
+        &db,
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .require::<Tokens>()
+    .run()
+    .await
+    .expect("the table matches the entity");
     Tokens::connect_with(&ready, 1).expect("tokens");
     Cooldowns::connect(&ready).expect_err("cooldowns was not required");
 }
@@ -375,12 +410,15 @@ async fn the_gaps_of_every_required_store_land_in_one_error_in_require_order() {
         "CREATE TABLE t_tokens (id integer PRIMARY KEY, purpose text)",
     )
     .await;
-    let error = SchemaPreflight::new(&db)
-        .require::<Tokens>()
-        .require::<Cooldowns>()
-        .run()
-        .await
-        .expect_err("gaps in both stores");
+    let error = SchemaPreflight::new(
+        &db,
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .require::<Tokens>()
+    .require::<Cooldowns>()
+    .run()
+    .await
+    .expect_err("gaps in both stores");
     assert_eq!(
         preflight_gaps(error).gaps(),
         [
@@ -388,12 +426,15 @@ async fn the_gaps_of_every_required_store_land_in_one_error_in_require_order() {
             SchemaGap::Table("t_cooldowns"),
         ]
     );
-    let error = SchemaPreflight::new(&db)
-        .require::<Cooldowns>()
-        .require::<Tokens>()
-        .run()
-        .await
-        .expect_err("gaps in both stores");
+    let error = SchemaPreflight::new(
+        &db,
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .require::<Cooldowns>()
+    .require::<Tokens>()
+    .run()
+    .await
+    .expect_err("gaps in both stores");
     assert_eq!(
         preflight_gaps(error).gaps(),
         [
@@ -404,12 +445,15 @@ async fn the_gaps_of_every_required_store_land_in_one_error_in_require_order() {
 
     execute(&db, "ALTER TABLE t_tokens ADD COLUMN holder text").await;
     execute(&db, COOLDOWNS).await;
-    let ready = SchemaPreflight::new(&db)
-        .require::<Tokens>()
-        .require::<Cooldowns>()
-        .run()
-        .await
-        .expect("no gap left");
+    let ready = SchemaPreflight::new(
+        &db,
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .require::<Tokens>()
+    .require::<Cooldowns>()
+    .run()
+    .await
+    .expect("no gap left");
     Tokens::connect_with(&ready, 1).expect("tokens");
     Cooldowns::connect(&ready).expect("cooldowns");
 }
@@ -420,13 +464,16 @@ async fn the_gaps_of_every_required_store_land_in_one_error_in_require_order() {
 async fn requiring_a_store_twice_fails_before_reading_the_catalog() {
     let db = memory().await;
     db.clone().close().await.unwrap();
-    let error = SchemaPreflight::new(&db)
-        .require::<Tokens>()
-        .require::<Cooldowns>()
-        .require::<Tokens>()
-        .run()
-        .await
-        .expect_err("tokens twice");
+    let error = SchemaPreflight::new(
+        &db,
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .require::<Tokens>()
+    .require::<Cooldowns>()
+    .require::<Tokens>()
+    .run()
+    .await
+    .expect_err("tokens twice");
     assert!(
         matches!(error, SchemaPreflightError::DuplicateStore(name) if name.ends_with("Tokens")),
         "{error:?}"
@@ -439,9 +486,13 @@ async fn requiring_a_store_twice_fails_before_reading_the_catalog() {
 async fn a_failed_catalog_query_is_reported_without_driver_text() {
     let db = memory().await;
     db.clone().close().await.unwrap();
-    let error = verify(&db, Tokens::tables())
-        .await
-        .expect_err("closed pool");
+    let error = verify(
+        &db,
+        Tokens::tables(),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect_err("closed pool");
     assert!(matches!(error, SchemaCheckError::Catalog(_)), "{error:?}");
     assert_eq!(
         error.to_string(),
@@ -449,11 +500,14 @@ async fn a_failed_catalog_query_is_reported_without_driver_text() {
     );
     assert!(std::error::Error::source(&error).is_some());
 
-    let error = SchemaPreflight::new(&db)
-        .require::<Tokens>()
-        .run()
-        .await
-        .expect_err("closed pool");
+    let error = SchemaPreflight::new(
+        &db,
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .require::<Tokens>()
+    .run()
+    .await
+    .expect_err("closed pool");
     assert!(
         matches!(
             error,
@@ -482,9 +536,13 @@ async fn sqlite_table_check_rejects_a_view_of_the_same_name() {
              CREATE TEMP VIEW hidden AS SELECT id AS a, purpose AS b FROM backing;",
     )
     .await;
-    let error = verify(&db, Tokens::tables())
-        .await
-        .expect_err("a view is not the table");
+    let error = verify(
+        &db,
+        Tokens::tables(),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect_err("a view is not the table");
     assert_eq!(check_gaps(error).gaps(), [SchemaGap::NotATable("t_tokens")]);
     assert_eq!(gap_of(&db, "shadowed", &["a", "b"]).await, None);
     assert_eq!(
@@ -514,9 +572,13 @@ async fn sqlite_table_check_follows_the_attach_order() {
              FROM cooldown_backing;",
     )
     .await;
-    let error = verify(&db, Tokens::tables())
-        .await
-        .expect_err("the earlier attached view is what the store would read");
+    let error = verify(
+        &db,
+        Tokens::tables(),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect_err("the earlier attached view is what the store would read");
     assert_eq!(check_gaps(error).gaps(), [SchemaGap::NotATable("t_tokens")]);
     assert_eq!(
         gap_of(&db, "t_cooldowns", &["id", "available_at", "holder"]).await,
@@ -537,9 +599,13 @@ async fn a_shadowing_view_is_reported_as_such() {
     )
     .await;
     let outdated = check_gaps(
-        verify(&db, Tokens::tables())
-            .await
-            .expect_err("the temp view shadows the table"),
+        verify(
+            &db,
+            Tokens::tables(),
+            crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+        )
+        .await
+        .expect_err("the temp view shadows the table"),
     );
     assert_eq!(outdated.gaps(), [SchemaGap::NotATable("t_tokens")]);
     let message = outdated.to_string();
@@ -553,9 +619,13 @@ async fn a_shadowing_view_is_reported_as_such() {
 
     // Together with a real gap, both hints appear.
     let outdated = check_gaps(
-        verify(&db, Cooldowns::tables())
-            .await
-            .expect_err("cooldowns is missing too"),
+        verify(
+            &db,
+            Cooldowns::tables(),
+            crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+        )
+        .await
+        .expect_err("cooldowns is missing too"),
     );
     assert_eq!(
         outdated.gaps(),
@@ -586,9 +656,13 @@ async fn sqlite_generated_columns_count_as_present() {
              holder text GENERATED ALWAYS AS ('x') STORED)",
     )
     .await;
-    let error = verify(&db, Cooldowns::tables())
-        .await
-        .expect_err("available_at is missing");
+    let error = verify(
+        &db,
+        Cooldowns::tables(),
+        crate::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect_err("available_at is missing");
     assert_eq!(
         check_gaps(error).gaps(),
         [columns("t_cooldowns", &["available_at"])]

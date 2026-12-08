@@ -297,7 +297,7 @@ use aster_forge_auth::with_auth_transaction;
 
 // 启动时
 let forge = ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations());
-let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
+let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 let store = MfaStore::connect_with(&ready, MfaSecretKeys::new(master_key))?;
 let limiter = GcraLimiter::new(cache, config.rate_limit.redis_eviction, time_source.clone()).await?;
 let login_budget = SecondFactorBudget::new(
@@ -339,7 +339,7 @@ match outcome {
 - **替换恢复码**：先删旧码再插新码，都在 auth 事务里。出错时把错误从 `with_auth_transaction` 的回调返回，事务回滚，否则提交会留下"旧码已删、新码未插"。取消整个 `with_auth_transaction` 调用也会回滚；但只取消回调里这个方法的 future（比如单独给它套 `timeout`）不会结束事务，这个超时必须作为错误从回调返回，不能吞掉后返回 `Ok`。`with_auth_transaction` 返回 `Ok`（已提交）后再展示新码。
 - **恢复码**：默认 10 个（1 到 32 个），每个 16 个 base32 字符（80 位随机），显示为 `XXXX-XXXX-XXXX-XXXX`，只返回一次。存储的是带固定前缀的 SHA-256：80 位随机量离线无法暴力破解，所以快速哈希足够，按索引查找并用一条条件更新消费（`used_at IS NULL`）。每个码至多使用一次，并发时也一样，且不会被别的账号用掉；输入里的空白和 `-` 忽略、字母转大写。`replace_recovery_codes_in` 整组替换。
 - **尝试预算**：`SecondFactorBudget` 是 cache 的 `GcraLimiter` 上每个账号一个 GCRA 档位（产品 `[rate_limit]` 里的一个 `GcraLimitConfig`），用 `scope` 区分登录和敏感操作；Redis 不可用时的降级策略由产品在构造时传入 `GcraFallback`，没有默认值。**推荐 `GcraFallback::Local`**：运行中降级而不是失败（启动时 fail-fast，运行时降级），代价是 Redis 不可用期间预算变成每个实例各自一份（见下文 N × `burst_size`）。每次检查在任何 MFA store 操作**之前**扣一次尝试（产品在同一事务里自己的锁更早）：超出预算的尝试直接返回 `Limited { retry_after }`，不查询也不写入 MFA 表，所以用不掉账号主人当前的码。到达 store 的次数取决于 bucket 在哪：共享 Redis 时所有实例共用每个账号一个 bucket，并发突发最多 `burst_size` 次到达 store，之后每 `seconds_per_request` 一次；memory cache 下，以及 Redis 不可用且产品选了 `Local` 时，每个实例各有一个 bucket，N 个实例的突发最多 N × `burst_size` 次，回填也是每 `seconds_per_request` N 次；选了 `Refuse` 时，Redis 不可用期间每次检查都返回 `MfaStoreError::Budget`，没有人能通过二次验证，直到 Redis 恢复。通过的尝试同样消耗预算（GCRA 没有重置，靠时间回填）。bucket 表满或 cache 给不出判定时返回 `MfaStoreError::Budget`，按"不放行"处理，也不碰 store。
-- **时钟**：store 构造时从 `ForgeReady` 得到的时钟（`Clock`，#286；默认 `SystemClock`，测试用 `ready.with_clock(..)` 注入），方法不接收时钟参数。在 MFA 行锁之后读取（需要时间却还没有因子行的写入——第一次注册、导入、生成恢复码——先 ensure 一行空因子行再读，恢复码的使用按那一个码行的锁读），读数是`Clock` 读数的存储形式，一次读数同时用于步数计算（读数的整秒）和这次操作的所有时间戳（微秒）。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或晚到注册过期时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999，三种后端都能存的最晚时间）时返回 `MfaStoreError::Clock`（这一步最多已插入那行空因子行，回滚事务即可）；`adopt_totp_secret_in` 的 `enabled_at` 经共享的 `storable` 校验（截断到微秒；闰秒或超出 1000-01-01T00:00:00 到 `LATEST_STORABLE` 时 `InvalidEntry { AdoptedEnabledAt, Timestamp(TimestampProblem::…) }`）。上界对所有后端统一，取 MySQL 文档写明的 `DATETIME` 范围（最严格的那个）。
+- **时钟**：store 构造时从 `ForgeReady` 得到的时钟（`Clock`，#286；生成 `ForgeReady` 时传入，没有默认值，#445；测试传包着 `ManualClock` 的句柄），方法不接收时钟参数。在 MFA 行锁之后读取（需要时间却还没有因子行的写入——第一次注册、导入、生成恢复码——先 ensure 一行空因子行再读，恢复码的使用按那一个码行的锁读），读数是`Clock` 读数的存储形式，一次读数同时用于步数计算（读数的整秒）和这次操作的所有时间戳（微秒）。读数早于 epoch、落在闰秒内（违反 `Clock` 契约），或晚到注册过期时间会超过 `LATEST_STORABLE`（9999-12-31T23:59:59.499999，三种后端都能存的最晚时间）时返回 `MfaStoreError::Clock`（这一步最多已插入那行空因子行，回滚事务即可）；`adopt_totp_secret_in` 的 `enabled_at` 经共享的 `storable` 校验（截断到微秒；闰秒或超出 1000-01-01T00:00:00 到 `LATEST_STORABLE` 时 `InvalidEntry { AdoptedEnabledAt, Timestamp(TimestampProblem::…) }`）。上界对所有后端统一，取 MySQL 文档写明的 `DATETIME` 范围（最严格的那个）。
 - **事务**：所有写入都在产品的一次 `with_auth_transaction` 调用里（`*_in(&AuthTxn<'_, Mfa>, …)`）。产品的 flow 消费和 Forge 消费的码一起提交；回调返回错误时一起回滚，码（或步数）恢复可用，但已经在 cache 里扣掉的预算尝试不会退还。
 - **失败模型**：结果只有 `Accepted`、`Rejected`（格式不对、码错误、重放、已用、过期、没有因子，统一一个回答）和 `Limited`。错误是结构化的 `MfaStoreError::{InvalidEntry { field, problem }, SecretUnreadable, Sealing, Clock, AdoptedStepAfterTheWindow, Budget, Database}`。`InvalidEntry` 在任何写入之前拒绝，什么都没写；`Clock` 和 `AdoptedStepAfterTheWindow` 发生在因子行的锁之后，这把锁可能已插入一行空因子行（没有 secret、没有注册，不算因子），从 `with_auth_transaction` 回调返回错误让事务回滚即可。错误没有 `#[error(transparent)]`，`Display` 不带 secret、码或驱动文本。
 - **同一个数据库**：所有 `*_in` 调用拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务（连接或连接池不限）。写入落在事务所在的数据库，`status` 读的是验证过的那个；如果事务开在另一个（哪怕迁移相同的）数据库上，写入会落到 `status` 永远看不到的地方，而且不会报错。
@@ -364,7 +364,7 @@ const RESET: VerificationPurpose =
 
 // 启动时
 let forge = ForgeMigrations::new().extend(aster_forge_auth::verification::migrations());
-let ready = run_product_migrations::<Migrator>(&db, forge, &options).await?;
+let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 let tokens = VerificationTokenStore::connect_with(&ready, CodeHashKey::derive(&master_key))?;
 
 // 申请：锁账号行，再签发（覆盖之前的链接）

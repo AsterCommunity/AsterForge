@@ -231,7 +231,7 @@ payload/result schema。数据库里已有的旧 wire value 也可以继续反�
 
 Forge 不直接读系统时钟，也不直接读 `TimeSource`（共享 clippy 契约禁止）。原则是**store 自己管自己的时间**：产品实现的
 trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的锁之后用自己的 `aster_forge_db::clock::Clock` 读（产品启动时建的
-那一个句柄，也是交给 `ForgeReady::with_clock` 的那一个）。Forge 读时间的地方只剩 runtime runner 对任务体开始/结束时间的测量。
+那一个句柄，也是生成 `ForgeReady` 时传入的那一个）。Forge 读时间的地方只剩 runtime runner 对任务体开始/结束时间的测量。
 
 | 入口 | Forge 给什么 | 谁读时钟、读来做什么 |
 | --- | --- | --- |
@@ -687,13 +687,14 @@ let ready = run_product_migrations::<Migrator>(
         .extend(aster_forge_runtime::migrations())
         .extend(aster_forge_tasks::migrations()),
     &options,
+    clock.clone(),
 )
 .await?;
 let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;
 let schedule_store = aster_forge_tasks::ScheduledTaskDbStore::connect(&ready)?;
 ```
 
-不跑 migration 的运行时用 `SchemaPreflight::new(&db).require::<RuntimeLeaseDbStore>().require::<ScheduledTaskDbStore>().run().await?`，再从同一个 `ForgeReady` 分别建两个 store。store 在启动时建一次，clone 进 `LeasedScheduledRuntimeConfig`；没有别的构造函数，entity 不公开。
+不跑 migration 的运行时用 `SchemaPreflight::new(&db, clock.clone()).require::<RuntimeLeaseDbStore>().require::<ScheduledTaskDbStore>().run().await?`，再从同一个 `ForgeReady` 分别建两个 store。store 在启动时建一次，clone 进 `LeasedScheduledRuntimeConfig`；没有别的构造函数，entity 不公开。
 
 错误是 `ScheduledTaskStoreError`：`InvalidEntry { field, problem }`（只剩类型表达不了的值：display name 为空、超长，零 TTL；owner id 是 `RuntimeId`，由类型保证合法，completion 没有推进计划时间；key 由类型保证合法。请求没有触达数据库，原样重试结果相同）、`ClaimExpiryOverflow`、`Database(DbError)`。
 

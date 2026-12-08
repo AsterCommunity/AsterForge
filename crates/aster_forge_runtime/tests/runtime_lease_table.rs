@@ -78,7 +78,7 @@ fn start() -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
 }
 
-/// A store and the clock set on the `ForgeReady` it was connected from. Every lease write reads
+/// A store and the clock its `ForgeReady` was made with ([`Leases::clock`]). Every lease write reads
 /// that clock, so the helpers set it to the time the write happens at; clones share the store's
 /// pool and the clock, so concurrent writes of one scenario happen at one time.
 #[derive(Clone)]
@@ -88,16 +88,18 @@ struct Leases {
 }
 
 impl Leases {
-    fn connect(ready: &ForgeReady) -> Self {
+    /// A fresh test clock, and the process [`Clock`](aster_forge_db::clock::Clock) over it to
+    /// make the `ForgeReady` with; [`Self::connect`] takes the test clock back.
+    fn clock() -> (ManualClock, aster_forge_db::clock::Clock) {
         let clock = ManualClock::new(start());
-        let ready =
-            ready
-                .clone()
-                .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-                    clock.clone(),
-                )));
+        let process = aster_forge_db::clock::Clock::new(std::sync::Arc::new(clock.clone()));
+        (clock, process)
+    }
+
+    /// The store from `ready`, which was made with [`Self::clock`]'s `clock`.
+    fn connect(ready: &ForgeReady, clock: ManualClock) -> Self {
         Self {
-            store: RuntimeLeaseDbStore::connect(&ready).expect("store"),
+            store: RuntimeLeaseDbStore::connect(ready).expect("store"),
             clock,
         }
     }
@@ -215,14 +217,14 @@ async fn count_rows(db: &DatabaseConnection, table: &str) -> i64 {
 
 /// A store over `db` whose clock reads `now` (#286): what `current_holder` reads.
 async fn store_reading(db: &DatabaseConnection, now: DateTime<Utc>) -> RuntimeLeaseDbStore {
-    let ready = SchemaPreflight::new(db)
-        .require::<RuntimeLeaseDbStore>()
-        .run()
-        .await
-        .expect("preflight")
-        .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            ManualClock::new(now),
-        )));
+    let ready = SchemaPreflight::new(
+        db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(ManualClock::new(now))),
+    )
+    .require::<RuntimeLeaseDbStore>()
+    .run()
+    .await
+    .expect("preflight");
     RuntimeLeaseDbStore::connect(&ready).expect("store")
 }
 
@@ -241,7 +243,8 @@ async fn holder_at(
 
 /// The runtime set plus a product table for guarded writes.
 async fn migrated(db: &DatabaseConnection) -> Leases {
-    let store = Leases::connect(&migrate_runtime(db).await.expect("migrate"));
+    let (clock, process) = Leases::clock();
+    let store = Leases::connect(&migrate_runtime(db, process).await.expect("migrate"), clock);
     db.execute_sql("CREATE TABLE guarded_writes (id BIGINT PRIMARY KEY)")
         .await
         .expect("guarded writes table");
@@ -254,7 +257,8 @@ async fn migrated(db: &DatabaseConnection) -> Leases {
 /// store works; a runtime that runs no migrations gets the same proof from the preflight.
 async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = migrate_runtime(&db).await.expect("migrate");
+    let (clock, process) = Leases::clock();
+    let ready = migrate_runtime(&db, process).await.expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -263,16 +267,21 @@ async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
             .collect::<Vec<_>>(),
         [TABLE]
     );
-    let store = Leases::connect(&ready);
+    let store = Leases::connect(&ready, clock);
     assert_eq!(
         acquire(&store, "node-a", start(), 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
-    let preflight = SchemaPreflight::new(&db)
-        .require::<RuntimeLeaseDbStore>()
-        .run()
-        .await
-        .expect("preflight");
+    let preflight = SchemaPreflight::new(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .require::<RuntimeLeaseDbStore>()
+    .run()
+    .await
+    .expect("preflight");
     RuntimeLeaseDbStore::connect(&preflight).expect("store from the preflight");
     db.close().await.expect("close");
     database.cleanup().await;
@@ -282,9 +291,16 @@ async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
 /// the domain to extend; the preflight reports the same table missing on the database.
 async fn without_the_runtime_set_the_table_is_missing(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
-        .await
-        .expect("no domain");
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("no domain");
     let error = RuntimeLeaseDbStore::connect(&ready).expect_err("runtime not extended");
     assert_eq!(error.domain(), &DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
@@ -299,11 +315,16 @@ async fn without_the_runtime_set_the_table_is_missing(backend: Backend) {
             .contains("extend `com.astercosm.forge.runtime`'s migrations"),
         "{error}"
     );
-    let error = SchemaPreflight::new(&db)
-        .require::<RuntimeLeaseDbStore>()
-        .run()
-        .await
-        .expect_err("no table");
+    let error = SchemaPreflight::new(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .require::<RuntimeLeaseDbStore>()
+    .run()
+    .await
+    .expect_err("no table");
     let SchemaPreflightError::Check(SchemaCheckError::SchemaOutdated(outdated)) = error else {
         panic!("expected a schema gap, got {error:?}");
     };
@@ -315,11 +336,25 @@ async fn without_the_runtime_set_the_table_is_missing(backend: Backend) {
 /// A column dropped after the migrations ran fails the next startup with exactly that column.
 async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
     let (database, db) = backend.open().await;
-    migrate_runtime(&db).await.expect("migrate");
+    migrate_runtime(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate");
     db.execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN generation"))
         .await
         .expect("drop column");
-    let error = migrate_runtime(&db).await.expect_err("column gone");
+    let error = migrate_runtime(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("column gone");
     let ForgeMigrationsError::Schema(SchemaCheckError::SchemaOutdated(outdated)) = &error else {
         panic!("expected a schema gap, got {error:?}");
     };
@@ -343,6 +378,9 @@ async fn extending_runtime_twice_is_refused(backend: Backend) {
             .extend(migrations())
             .extend(migrations()),
         &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
     )
     .await
     .expect_err("runtime twice");
@@ -367,10 +405,24 @@ async fn extending_runtime_twice_is_refused(backend: Backend) {
 /// when the domain is no longer extended, and a runtime entry from a newer build.
 async fn unknown_runtime_history_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
-    migrate_runtime(&db).await.expect("migrate");
-    let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
-        .await
-        .expect_err("runtime dropped from the build");
+    migrate_runtime(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("migrate");
+    let error = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("runtime dropped from the build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
         panic!("expected unknown history, got {error:?}");
     };
@@ -391,9 +443,14 @@ async fn unknown_runtime_history_is_refused(backend: Backend) {
     ))
     .await
     .expect("record a future entry");
-    let error = migrate_runtime(&db)
-        .await
-        .expect_err("entry from a newer build");
+    let error = migrate_runtime(
+        &db,
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect_err("entry from a newer build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
         panic!("expected unknown history, got {error:?}");
     };
@@ -569,12 +626,14 @@ fn utc(text: &str) -> DateTime<Utc> {
 
 /// A store over `db`, verified by the preflight a runtime-only consumer runs.
 async fn store_on(db: &DatabaseConnection) -> Leases {
+    let (clock, process) = Leases::clock();
     Leases::connect(
-        &SchemaPreflight::new(db)
+        &SchemaPreflight::new(db, process)
             .require::<RuntimeLeaseDbStore>()
             .run()
             .await
             .expect("preflight"),
+        clock,
     )
 }
 
@@ -623,197 +682,10 @@ async fn stored_lease(db: &DatabaseConnection) -> StoredLease {
     }
 }
 
-/// Every timestamp the store writes is truncated to microseconds the same way on every backend,
-/// including just before 2000 (where `PostgreSQL`'s wire format counts from; its driver used to
-/// round sub-microsecond times there up): a fresh
-/// read on a connection the writes never used equals what each operation was given, truncated,
-/// after the first acquisition, a renewal, a release and a takeover, each a microsecond apart so
-/// that every written field moves and every kept one is seen to stay. A contender's standby
-/// reports the stored expiry. The contender has a pool of its own; `reader` only reads.
-async fn stored_timestamps_equal_a_fresh_read(backend: Backend) {
-    let (database, db) = backend.open().await;
-    let store = migrated(&db).await;
-    let reader = second_connection(&database).await;
-    let contender_db = second_connection(&database).await;
-    let contender = store_on(&contender_db).await;
-    let cases = [
-        (
-            utc("2026-06-01T12:00:00.123456789Z"),
-            utc("2026-06-01T12:00:00.123456Z"),
-        ),
-        (
-            utc("1999-12-31T23:59:59.999999999Z"),
-            utc("1999-12-31T23:59:59.999999Z"),
-        ),
-    ];
-    for (given, stored) in cases {
-        db.execute_sql("DELETE FROM aster_forge_runtime_leases")
-            .await
-            .expect("clear leases");
-        let ttl = chrono::Duration::seconds(30);
+#[path = "runtime_lease_table/stored_values.rs"]
+mod stored_values;
 
-        // The first acquisition: one insert.
-        assert_eq!(
-            acquire(&store, "node-a", given, 30).await,
-            RuntimeLeaseAcquire::Acquired { generation: 1 },
-            "{given}"
-        );
-        assert_eq!(
-            stored_lease(&reader).await,
-            StoredLease {
-                owner_id: owner("node-a").to_string(),
-                generation: 1,
-                expires_at: stored + ttl,
-                last_renewed_at: stored,
-                created_at: stored,
-                updated_at: stored,
-            },
-            "acquired at {given}"
-        );
-        // A contender sees the holder's stored expiry, through the store.
-        assert_eq!(
-            acquire(&contender, "node-b", given, 30).await,
-            RuntimeLeaseAcquire::Standby {
-                owner: Some(RuntimeLeaseOwner {
-                    owner_id: owner("node-a").to_string(),
-                    generation: 1,
-                    expires_at: stored + ttl,
-                }),
-            },
-            "standby at {given}"
-        );
-
-        assert_later_steps(&store, &contender, &reader, given, stored).await;
-    }
-    contender_db.close().await.expect("close");
-    reader.close().await.expect("close");
-    db.close().await.expect("close");
-    database.cleanup().await;
-}
-
-/// Renew, release and takeover of the lease acquired at `given` (stored as `stored`), each a
-/// microsecond after the previous step.
-async fn assert_later_steps(
-    store: &Leases,
-    contender: &Leases,
-    reader: &DatabaseConnection,
-    given: DateTime<Utc>,
-    stored: DateTime<Utc>,
-) {
-    let ttl = chrono::Duration::seconds(30);
-    // Each later step one microsecond on (and still sub-microsecond): every field it
-    // writes moves, every field it keeps stays.
-    let step = |micros: i64| given + chrono::Duration::microseconds(micros);
-    let stored_step = |micros: i64| stored + chrono::Duration::microseconds(micros);
-
-    // A renewal moves expiry, last renewal and update, never creation or generation.
-    assert!(
-        store
-            .renew(&fence("node-a", 1), step(1), step(1) + ttl)
-            .await
-            .expect("renew")
-    );
-    assert_eq!(
-        stored_lease(reader).await,
-        StoredLease {
-            owner_id: owner("node-a").to_string(),
-            generation: 1,
-            expires_at: stored_step(1) + ttl,
-            last_renewed_at: stored_step(1),
-            created_at: stored,
-            updated_at: stored_step(1),
-        },
-        "renewed at {given}"
-    );
-
-    // A release expires the row at the epoch and moves only the update.
-    store
-        .release(&fence("node-a", 1), step(2))
-        .await
-        .expect("release");
-    assert_eq!(
-        stored_lease(reader).await,
-        StoredLease {
-            owner_id: owner("node-a").to_string(),
-            generation: 1,
-            expires_at: DateTime::UNIX_EPOCH,
-            last_renewed_at: stored_step(1),
-            created_at: stored,
-            updated_at: stored_step(2),
-        },
-        "released at {given}"
-    );
-
-    // A takeover by the contender writes its own values under the next generation and keeps
-    // the creation time.
-    assert_eq!(
-        acquire(contender, "node-b", step(3), 60).await,
-        RuntimeLeaseAcquire::Acquired { generation: 2 }
-    );
-    assert_eq!(
-        stored_lease(reader).await,
-        StoredLease {
-            owner_id: owner("node-b").to_string(),
-            generation: 2,
-            expires_at: stored_step(3) + chrono::Duration::seconds(60),
-            last_renewed_at: stored_step(3),
-            created_at: stored,
-            updated_at: stored_step(3),
-        },
-        "taken over at {given}"
-    );
-}
-
-/// The statements of each acquisition, none of which fails (#449). The first reads, then inserts,
-/// and nothing follows the insert (#211): any statement after it could fail while the lease is
-/// already held; `interleavings` shows such a failure is reported, this shows none is issued. A
-/// takeover reads and updates. A standby, repeated every few seconds, is one read.
-async fn acquisitions_run_the_fewest_statements(backend: Backend) {
-    use aster_forge_db::DbQueryKind::{Insert, Select, Update};
-    use aster_forge_db::statement_log::LoggedStatement::Succeeded;
-    use aster_forge_db::statement_log::StatementLog;
-
-    let (database, db) = backend.open().await;
-    migrate_runtime(&db).await.expect("migrate");
-    let log = std::sync::Arc::new(StatementLog::default());
-    let handles = recorded_connection(&database, log.clone()).await;
-    let store = store_on(handles.writer()).await;
-    let later = start() + chrono::Duration::minutes(5);
-    for (case, owner_id, at, expected, statements) in [
-        (
-            "the first acquisition",
-            "node-a",
-            start(),
-            RuntimeLeaseAcquire::Acquired { generation: 1 },
-            [Succeeded(Select), Succeeded(Insert)].as_slice(),
-        ),
-        (
-            "a takeover",
-            "node-b",
-            later,
-            RuntimeLeaseAcquire::Acquired { generation: 2 },
-            &[Succeeded(Select), Succeeded(Update)],
-        ),
-        (
-            "a standby",
-            "node-a",
-            later,
-            standby("node-b", 2, claimed_until(later)),
-            &[Succeeded(Select)],
-        ),
-    ] {
-        log.clear();
-        assert_eq!(
-            acquire(&store, owner_id, at, TTL_SECS).await,
-            expected,
-            "{case}"
-        );
-        assert_eq!(log.take(), statements, "{case}");
-    }
-    handles.close().await.expect("close");
-    db.close().await.expect("close");
-    database.cleanup().await;
-}
+use stored_values::{acquisitions_run_the_fewest_statements, stored_timestamps_equal_a_fresh_read};
 
 // --- Test-support read -----------------------------------------------------------------------------
 

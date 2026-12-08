@@ -83,12 +83,16 @@ pub fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-audit-test")
 }
 
-/// The product startup with the audit domain extended.
-pub async fn migrate_audit(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsError> {
+/// The product startup with the audit domain extended, its stores reading `clock`.
+pub async fn migrate_audit(
+    db: &DatabaseConnection,
+    clock: aster_forge_db::clock::Clock,
+) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(aster_forge_audit::migrations()),
         &lock(),
+        clock,
     )
     .await
 }

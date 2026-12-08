@@ -82,12 +82,16 @@ pub fn lock() -> MigrationLockOptions {
     MigrationLockOptions::new("aster-forge-runtime-test")
 }
 
-/// The product startup with the runtime domain extended.
-pub async fn migrate_runtime(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsError> {
+/// The product startup with the runtime domain extended, its stores reading `clock`.
+pub async fn migrate_runtime(
+    db: &DatabaseConnection,
+    clock: aster_forge_db::clock::Clock,
+) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(aster_forge_runtime::migrations()),
         &lock(),
+        clock,
     )
     .await
 }
