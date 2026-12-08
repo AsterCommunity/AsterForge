@@ -56,13 +56,10 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
 pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    for (index, (username, email)) in [
-        ("Alice", "Alice@example.com"),
-        ("alice ", "alice@example.com "),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (rows, username, email) in [
+        (2_i64, "Alice", "Alice@example.com"),
+        (3, "alice ", "alice@example.com "),
+    ] {
         let public_id = aster_forge_auth::AccountPublicId::generate();
         execute(
             &db,
@@ -76,10 +73,7 @@ pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
             ),
         )
         .await;
-        assert_eq!(
-            row_count(&db).await,
-            2 + i64::try_from(index).expect("small")
-        );
+        assert_eq!(row_count(&db).await, rows);
     }
     for login in ["alice", "alice@example.com"] {
         let identifier =
