@@ -85,7 +85,7 @@ struct AuthConfig { password_hash_max_concurrency: PasswordHashConcurrency }
 let access: TokenLifetime = stored.parse()?; // SettingError：哪个设置、允许的范围，不带输入
 ```
 
-存储的值解析不了时：**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值并记 WARN。不要在启动时退回默认值。
+存储的值解析不了时：**启动时拒绝启动**，错误写明配置 key；**运行中重新加载时**保留上一个有效值并记 WARN。不要在启动时退回默认值。`aster_forge_config` 还没有这样的读取函数，见 #478。
 
 ## JWT 线格式
 

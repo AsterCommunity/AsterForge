@@ -1595,8 +1595,9 @@ cutover: stop old instances before the new one migrates. (#139)
   - **Migration (products):** give static configuration fields these types. For runtime settings,
     parse with `FromStr` both when a value is saved and when it is loaded. A stored value that does
     not parse is refused at startup with an error that names the key; on a runtime reload keep the
-    last good value and log a WARN. Do not clamp it or fall back to the default. Tokens, stored
-    rows and the JWT wire format are unchanged.
+    last good value and log a WARN. Do not clamp it or fall back to the default. A config reader
+    for this is tracked in #478. Tokens, stored rows and the JWT wire format
+    are unchanged.
 - **One time source per process: no constructor builds its own `SystemClock` (breaking,
   #443)** — the types that read an `aster_forge_utils::time::TimeSource` directly (#426's
   exemptions) take the process's one source in their one constructor, the same

@@ -513,12 +513,11 @@ fn lifetimes_are_chosen_per_issuance() {
             .unwrap();
         assert_eq!(pair.access_expires_at, NOW + i64::from(access));
         assert_eq!(pair.refresh_expires_at, NOW + i64::from(refresh));
-        let verifier = verifier(NOW);
         for (token, kind, secs) in [
             (&pair.access_token, AuthTokenType::Access, access),
             (&pair.refresh_token, AuthTokenType::Refresh, refresh),
         ] {
-            let verified = verifier.verify(token, kind).unwrap();
+            let verified = verifier(NOW).verify(token, kind).unwrap();
             assert_eq!(verified.claims().exp, NOW + i64::from(secs));
         }
     }

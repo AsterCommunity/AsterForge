@@ -187,7 +187,7 @@ async fn issue_code(
     db: &DatabaseConnection,
     store: &VerificationTokenStore,
     account: AccountId,
-    attempts: u8,
+    attempts: u32,
 ) -> IssuedCode {
     as_account!(db, account, |subject, token| store.issue_code_in(
         &token,
