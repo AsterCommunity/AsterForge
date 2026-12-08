@@ -1,59 +1,66 @@
 //! The stream reader's namespace scope and start-tag name checks.
-//!
-//! Namespaces in XML 1.0 §2.3 compares namespace names as strings: "In a namespace declaration,
-//! the URI reference is the normalized value of the attribute, so replacement of XML character and
-//! entity references has already been done before any comparison." quick-xml's `NsReader` binds
-//! every declaration to its raw attribute value, and checks the reserved bindings on that raw
-//! value, before the event reaches this crate. Its scope gives `DA&#x56;:` where the documents give
-//! `DAV:`, and it rejects the legal `xmlns:xml="http://www.w3.org/XML/1998/namespac&#x65;"`, which
-//! no later step can undo. The stream reader therefore drives quick-xml's own
-//! [`NamespaceResolver`] and binds each prefix to the normalized value, so everything that reads
-//! the scope (`StreamName::namespace`, the expanded-name duplicate check, `capture_current`'s
-//! inherited declarations) sees the value the documents see.
 
 use std::borrow::Cow;
 
 use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
-use quick_xml::name::{
-    Namespace, NamespaceError, NamespaceResolver, PrefixDeclaration, ResolveResult,
-};
 
 use super::CachedAttributeValue;
+use crate::namespaces::{NamespaceTable, has_duplicate_name};
 use crate::syntax::{
-    check_namespace_binding, check_unique_expanded_names, invalid_name, map_quick_xml_error,
-    qualified_name_parts, split_qualified_name, unbound_prefix,
+    check_attribute_text, check_namespace_binding, duplicate_attribute, invalid_name,
+    namespace_declaration_prefix, qualified_name_parts, split_qualified_name, unbound_prefix,
 };
 use crate::{XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
-/// The namespace bindings in scope at the current event, each bound to its normalized value.
+/// The namespace bindings and languages in scope at the current event.
 pub(super) struct StreamNamespaces {
-    resolver: NamespaceResolver,
+    table: NamespaceTable,
+    /// For each open element, how many bindings are in scope outside it.
+    outer: Vec<usize>,
     /// The last event was an empty element or an end tag, whose scope stays open while the caller
     /// inspects that event and closes when the next one is read.
     pending_pop: bool,
+    /// The `xml:lang` values in scope, each with the depth of its element.
+    languages: Vec<(usize, String)>,
 }
 
 impl StreamNamespaces {
-    pub(super) fn new(max_bindings: usize) -> Self {
-        let mut resolver = NamespaceResolver::default();
-        resolver.set_max_namespace_bindings(max_bindings);
+    pub(super) const fn new(max_bindings: usize) -> Self {
         Self {
-            resolver,
+            table: NamespaceTable::new(max_bindings),
+            outer: Vec::new(),
             pending_pop: false,
+            languages: Vec::new(),
         }
     }
 
-    pub(super) const fn resolver(&self) -> &NamespaceResolver {
-        &self.resolver
+    pub(super) const fn table(&self) -> &NamespaceTable {
+        &self.table
+    }
+
+    /// Returns whether a declaration outside the current element is in scope.
+    pub(super) fn has_outer_bindings(&self) -> bool {
+        self.outer.last().is_some_and(|bindings| *bindings > 0)
     }
 
     /// Closes the scope of the previous empty element or end tag.
     pub(super) fn close_pending(&mut self) {
         if self.pending_pop {
-            self.resolver.pop();
             self.pending_pop = false;
+            if let Some(outer) = self.outer.pop() {
+                self.table.close(outer);
+            }
+            let depth = self.outer.len();
+            while self.languages.last().is_some_and(|(of, _)| *of > depth) {
+                self.languages.pop();
+            }
         }
+    }
+
+    /// Returns the `xml:lang` value in scope.
+    pub(super) fn language(&self) -> Option<&str> {
+        self.languages.last().map(|(_, language)| language.as_str())
     }
 
     /// Closes the current element's scope when the next event is read.
@@ -76,39 +83,32 @@ impl StreamNamespaces {
         // QName" (§4 `QName ::= PrefixedName | UnprefixedName`, both parts `NCName`, an XML 1.0
         // §2.3 `Name` without `:`). quick-xml checks neither element nor attribute names.
         qualified_name_parts(start.name().into_inner()).ok_or_else(invalid_name)?;
-        let level = self.resolver.level().checked_add(1).ok_or_else(|| {
-            map_quick_xml_error(NamespaceError::TooDeeplyNested(usize::from(u16::MAX)).into())
-        })?;
-        self.resolver.set_level(level);
+        self.outer.push(self.table.len());
         for (index, attribute) in start.attributes().enumerate() {
             let attribute =
                 attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             if index >= max_attributes {
                 return Err(XmlSafetyError::TooManyAttributes.into());
             }
-            qualified_name_parts(attribute.key.into_inner()).ok_or_else(invalid_name)?;
-            let Some(declaration) = attribute.key.as_namespace_binding() else {
+            let name = attribute.key.into_inner();
+            qualified_name_parts(name).ok_or_else(invalid_name)?;
+            let Some(prefix) = namespace_declaration_prefix(name) else {
+                // `check_element` reports an invalid value, in the order it documents.
+                if name == "xml:lang"
+                    && let Ok(language) = attribute.normalized_value(XmlVersion::Explicit1_0)
+                {
+                    self.languages
+                        .push((self.outer.len(), language.into_owned()));
+                }
                 continue;
             };
-            // Namespaces in XML 1.0 §3: "The attribute's normalized value MUST be either a URI
-            // reference — the namespace name identifying the namespace — or an empty string."
-            // The scope holds that normalized value; it borrows the source when the value has
-            // no reference or whitespace to normalize.
             let value = attribute
                 .normalized_value(XmlVersion::Explicit1_0)
                 .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-            let prefix = match declaration {
-                PrefixDeclaration::Default => "",
-                PrefixDeclaration::Named(prefix) => prefix,
-            };
             check_namespace_binding(prefix, &value).map_err(|problem| {
                 XmlSyntaxError::new(XmlSyntaxProblem::NamespaceBinding(problem))
             })?;
-            // The shared rule has already rejected everything quick-xml's resolver rejects, so
-            // `add` fails only on the binding limit.
-            self.resolver
-                .add(declaration, Namespace(&value))
-                .map_err(|error| map_quick_xml_error(error.into()))?;
+            self.table.declare(prefix, &value)?;
         }
         Ok(())
     }
@@ -126,23 +126,22 @@ impl StreamNamespaces {
         start: &BytesStart<'_>,
         cached: &mut Vec<CachedAttributeValue>,
     ) -> Result<Option<&str>, XmlError> {
-        // Namespaces in XML 1.0 §3: "Element names MUST NOT have the prefix xmlns." quick-xml's
-        // resolver binds `xmlns` for its declarations; for an element it is unbound, as in the
-        // scanner and the documents.
-        if split_qualified_name(start.name().into_inner()).0 == Some("xmlns") {
-            return Err(unbound_prefix());
-        }
-        let namespace = resolved(&self.resolver.resolve_element(start.name()).0)?;
+        check_attribute_text(start)?;
+        let namespace = self
+            .table
+            .element_namespace(start.name().into_inner())
+            .map_err(|_| unbound_prefix())?;
         let mut expanded_names = Vec::new();
         for (index, attribute) in start.attributes().enumerate() {
             let attribute =
                 attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
-            if attribute.key.as_namespace_binding().is_some() {
+            let name = attribute.key.into_inner();
+            if namespace_declaration_prefix(name).is_some() {
                 continue;
             }
-            let (namespace, local_name) = self.resolver.resolve_attribute(attribute.key);
-            if let Some(namespace) = resolved(&namespace)? {
-                expanded_names.push((namespace, local_name.into_inner()));
+            if let (Some(prefix), local_name) = split_qualified_name(name) {
+                let (id, _) = self.table.lookup(prefix).ok_or_else(unbound_prefix)?;
+                expanded_names.push((id, local_name));
             }
             let value = attribute
                 .normalized_value(XmlVersion::Explicit1_0)
@@ -151,16 +150,9 @@ impl StreamNamespaces {
                 cached.push(CachedAttributeValue { index, value });
             }
         }
-        check_unique_expanded_names(&mut expanded_names)?;
+        if has_duplicate_name(&mut expanded_names) {
+            return Err(duplicate_attribute());
+        }
         Ok(namespace)
-    }
-}
-
-/// Maps a resolved prefix to its namespace name, or an unknown prefix to [`unbound_prefix`].
-pub(super) fn resolved<'a>(result: &ResolveResult<'a>) -> Result<Option<&'a str>, XmlError> {
-    match result {
-        ResolveResult::Unbound => Ok(None),
-        ResolveResult::Bound(namespace) => Ok(Some(namespace.into_inner())),
-        ResolveResult::Unknown(_) => Err(unbound_prefix()),
     }
 }

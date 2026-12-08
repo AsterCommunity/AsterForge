@@ -1,7 +1,9 @@
 //! `with_effects`: effects are applied exactly once with the real outcome.
 
 use super::super::test_support::fail_commit;
-use super::super::{TransactionEffects, TransactionOutcome, with_effects, with_effects_retry};
+use super::super::{
+    Attempt, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
+};
 use super::rollback_failure::{FAILING_COMMIT, FAILING_ROLLBACK};
 use super::{ProductError, count_rows, sqlite_db};
 use crate::DbError;
@@ -405,15 +407,18 @@ async fn retry_finishes_every_attempt_with_its_own_outcome() {
             items: Vec::new(),
             sink: Arc::clone(&sink),
         },
-        async |txn, effects| {
+        |Attempt { txn, effects, .. }| {
             next_id += 1;
-            insert_on(txn, effects, next_id).await?;
-            if next_id < 3 {
-                return Err(DbError::from(sea_orm::DbErr::Custom(
-                    "transient".to_owned(),
-                )));
-            }
-            Ok::<_, DbError>(next_id)
+            let id = next_id;
+            Box::pin(async move {
+                insert_on(txn, effects, id).await?;
+                if id < 3 {
+                    return Err(DbError::from(sea_orm::DbErr::Custom(
+                        "transient".to_owned(),
+                    )));
+                }
+                Ok::<_, DbError>(id)
+            })
         },
         |error| matches!(error, DbError::Driver(_)),
     )
@@ -459,12 +464,15 @@ async fn retry_exhausted_returns_the_last_error_after_finishing_each_attempt() {
             items: Vec::new(),
             sink: Arc::clone(&sink),
         },
-        async |txn, effects| {
+        |Attempt { txn, effects, .. }| {
             attempts += 1;
-            insert_on(txn, effects, attempts).await?;
-            Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(format!(
-                "attempt {attempts}"
-            ))))
+            let id = attempts;
+            Box::pin(async move {
+                insert_on(txn, effects, id).await?;
+                Err::<(), _>(DbError::from(sea_orm::DbErr::Custom(format!(
+                    "attempt {id}"
+                ))))
+            })
         },
         |_| true,
     )
@@ -499,9 +507,9 @@ async fn retry_does_not_rerun_errors_the_product_did_not_select() {
             items: Vec::new(),
             sink: Arc::clone(&sink),
         },
-        async |_txn, _effects| {
+        |_| {
             attempts += 1;
-            Err::<(), _>(ProductError::Validation("not retryable"))
+            Box::pin(async { Err::<(), _>(ProductError::Validation("not retryable")) })
         },
         |error| matches!(error, ProductError::Db(_)),
     )
@@ -526,10 +534,13 @@ async fn retry_never_replays_an_unknown_commit() {
             items: Vec::new(),
             sink: Arc::clone(&sink),
         },
-        async |txn, effects| {
+        |Attempt { txn, effects, .. }| {
             attempts += 1;
-            insert_on(txn, effects, attempts).await?;
-            fail_commit(txn).await
+            let id = attempts;
+            Box::pin(async move {
+                insert_on(txn, effects, id).await?;
+                fail_commit(txn).await
+            })
         },
         |_| true,
     )

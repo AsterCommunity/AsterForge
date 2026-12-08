@@ -302,7 +302,7 @@ let value = with_transaction(&AuthConnection::new(&db), async |auth| {
 .await?;
 ```
 
-- **唯一入口**：把 `AuthConnection::new(&db)` 传给 `aster_forge_db` 的事务边界（`with_transaction`、`with_effects`、`with_effects_retry`，#477），回调拿到的就是 `stage::Open` 的见证，提交、回滚、重试和错误语义都是那个边界自己的。需要提交副作用的 auth 写入（例如删账号时让缓存失效）直接用 `with_effects`；重试时每次尝试都是新的见证。见证只能从边界在连接上刚开的事务（`Fresh<'_, DatabaseConnection>`）打开一次，所以产品手里的事务、savepoint 或同一事务的第二份都建不了见证。
+- **唯一入口**：把 `AuthConnection::new(&db)` 传给 `aster_forge_db` 的事务边界（`with_transaction`、`with_effects` 和它们的 retry 形式，#477），回调拿到的就是 `stage::Open` 的见证，提交、回滚、重试和错误语义都是那个边界自己的。需要提交副作用的 auth 写入（例如删账号时让缓存失效）直接用 `with_effects`；重试时每次尝试都是新的见证。见证只能从边界在连接上刚开的事务（`Fresh<'_, DatabaseConnection>`）打开一次，所以产品手里的事务、savepoint 或同一事务的第二份都建不了见证。
 - **只往前**：产品先在 `auth.transaction()` 上锁账号行，再 `auth.account_locked(account)` 进入 `stage::Account`（holder 变为 `AccountHeld`）。匿名流程（例如按地址申请重置密码）从 `Open` 直接往后走，不持有账号。之后只能按值 `advance::<Next>()` 往后走（`Precedes` 每个正向阶段对一个 impl，sealed）。见证不是 `Clone`/`Copy`，留不住较早的阶段。每个 store 方法要求自己那一阶段，需要账号的还要求 `AccountHeld`。
 - **借出的事务**：`transaction()` 按值返回 `aster_forge_db::transaction::TransactionRef`（`Copy`，#404：先 `let txn = auth.transaction();` 再传 `&txn`，经它拿到的锁见证借用的是这个局部拷贝，`account_locked`/`advance` 之后仍可用），只能执行语句和查询，没有 `begin`（savepoint）、`commit`、`rollback`，也不是原始的 `DatabaseTransaction`。事务何时结束只由开启它的边界决定。它是 `InTransaction`，所以其他领域的 `_in` 方法（例如 `AuditLogStore::create_in`、`MailOutboxStore::create_in`）可以直接接收它，审计行和待发邮件随 auth 写入一起提交或回滚。
 - **生命周期**：见证借用回调的事务，离不开回调。

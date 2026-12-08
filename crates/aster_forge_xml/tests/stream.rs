@@ -55,11 +55,10 @@ fn reuses_validated_values_and_captures_equivalent_mixed_content() {
 
     assert!(matches!(reader.read_event(), Ok(XmlStreamEvent::Start(_))));
     let captured = reader.capture_current(1024).expect("captured target");
-    assert_eq!(captured.document().root().text().as_deref(), Some("x<yA&"));
-    let captured = String::from_utf8_lossy(captured.as_bytes());
-    assert!(captured.contains("<![CDATA[x<y]]>"));
-    assert!(captured.contains("<!--a &amp; b < c-->"));
-    assert!(captured.contains("A&amp;"));
+    assert_eq!(
+        captured.as_str(),
+        r#"<target xmlns=""><![CDATA[x<y]]>A&amp;</target>"#
+    );
 }
 
 /// A declaration's value is not kept with the normalized attribute values, so every value, the
@@ -126,7 +125,7 @@ fn skips_unselected_subtrees_without_a_token_stack() {
 }
 
 #[test]
-fn captures_only_selected_subtree_and_injects_in_scope_namespaces() {
+fn captures_only_the_selected_subtree_with_the_namespaces_it_uses() {
     let input = br#"<D:root xmlns:D="DAV:" xmlns:x="urn:property"><wrapper><x:color shade="dark">a&amp;b</x:color><tail/></wrapper></D:root>"#;
     let mut reader = reader(input);
     assert!(matches!(reader.read_event(), Ok(XmlStreamEvent::Start(_))));
@@ -137,13 +136,14 @@ fn captures_only_selected_subtree_and_injects_in_scope_namespaces() {
     assert!(color.name().matches("color", Some("urn:property")));
 
     let captured = reader.capture_current(1024).expect("captured subtree");
-    let root = captured.document().root();
-    assert_eq!(root.name(), "color");
-    assert_eq!(root.namespace(), Some("urn:property"));
-    assert_eq!(root.attribute("shade"), Some("dark"));
-    assert_eq!(root.text().as_deref(), Some("a&b"));
-    assert!(captured.as_bytes().starts_with(b"<x:color"));
-    assert!(String::from_utf8_lossy(captured.as_bytes()).contains("xmlns:x=\"urn:property\""));
+    assert_eq!(
+        captured.as_str(),
+        r#"<x:color shade="dark" xmlns:x="urn:property">a&amp;b</x:color>"#
+    );
+    let XmlStreamEvent::Empty(tail) = reader.read_event().expect("tail") else {
+        panic!("the reader continues after the captured element");
+    };
+    assert_eq!(tail.name().local(), "tail");
 }
 
 #[test]
@@ -155,9 +155,19 @@ fn stream_helpers_require_the_most_recent_start_event() {
         Err(XmlError::InvalidData(_))
     ));
     assert!(matches!(
+        reader.read_text_current(),
+        Err(XmlError::InvalidData(_))
+    ));
+    // An empty element is complete, so it can be captured, but only once.
+    assert_eq!(
+        reader.capture_current(128).expect("empty element").as_str(),
+        r#"<root xmlns=""/>"#
+    );
+    assert!(matches!(
         reader.capture_current(128),
         Err(XmlError::InvalidData(_))
     ));
+    assert!(matches!(reader.read_event(), Ok(XmlStreamEvent::Eof)));
 }
 
 #[test]
@@ -312,19 +322,12 @@ fn streams_and_selectively_captures_a_hundred_thousand_element_document() {
 
     assert_eq!(responses, items);
     let captured = captured.expect("selected response");
+    let selected = items / 2 - 1;
     assert_eq!(
-        captured.document().root().attribute("id"),
-        Some((items / 2 - 1).to_string().as_str())
-    );
-    assert_eq!(
-        captured
-            .document()
-            .root()
-            .get_child_ns("href", "DAV:")
-            .expect("captured href")
-            .text()
-            .as_deref(),
-        Some(format!("/files/{}", items / 2 - 1).as_str())
+        captured.as_str(),
+        format!(
+            "<D:response id=\"{selected}\" xmlns:D=\"DAV:\"><D:href>/files/{selected}</D:href></D:response>"
+        )
     );
 }
 

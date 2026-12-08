@@ -2,8 +2,7 @@
 use std::io::{self, Write};
 
 use aster_forge_xml::{
-    BorrowedDocument, ValidatedXml, XmlError, XmlSafetyError, XmlStreamWriter, XmlWriteAttribute,
-    XmlWriteOptions,
+    BorrowedDocument, XmlError, XmlSafetyError, XmlStreamWriter, XmlWriteAttribute, XmlWriteOptions,
 };
 
 fn finish(writer: XmlStreamWriter<Vec<u8>>) -> Vec<u8> {
@@ -213,38 +212,6 @@ fn rejects_duplicate_attributes_and_mismatched_writer_lifecycle() {
 }
 
 #[test]
-fn validated_subtree_does_not_inherit_the_writer_default_namespace() {
-    let unqualified = ValidatedXml::new(b"<child><leaf/></child>".to_vec()).expect("subtree");
-    let prefixed =
-        ValidatedXml::new(br#"<x:child xmlns:x="urn:child"><x:leaf/></x:child>"#.to_vec())
-            .expect("prefixed subtree");
-
-    let mut writer = XmlStreamWriter::new(Vec::new()).expect("writer");
-    writer
-        .start_element("root", [("xmlns", "urn:caller")])
-        .expect("root");
-    assert_invalid_data(writer.validated_subtree(&unqualified));
-    writer
-        .validated_subtree(&prefixed)
-        .expect("prefixed subtree remains self-contained");
-    writer.end_element().expect("root end");
-
-    let output = finish(writer);
-    let document = BorrowedDocument::parse(output.as_slice()).expect("parse output");
-    assert!(document.root().get_child_ns("child", "urn:child").is_some());
-
-    let mut writer = XmlStreamWriter::new(Vec::new()).expect("writer");
-    writer.start("root").expect("root");
-    writer
-        .validated_subtree(&unqualified)
-        .expect("no caller default namespace");
-    writer.end_element().expect("root end");
-    let output = finish(writer);
-    let document = BorrowedDocument::parse(output.as_slice()).expect("parse output");
-    assert!(document.root().get_child("child").is_some());
-}
-
-#[test]
 fn enforces_exact_depth_attribute_and_output_boundaries() {
     let options = XmlWriteOptions::new().max_depth(2);
     let mut writer = XmlStreamWriter::with_options(Vec::new(), options).expect("writer");
@@ -285,48 +252,6 @@ fn enforces_exact_depth_attribute_and_output_boundaries() {
     assert!(matches!(
         writer.end_element(),
         Err(XmlError::Safety(XmlSafetyError::OutputTooLarge))
-    ));
-}
-
-#[test]
-fn embeds_validated_subtree_without_building_an_output_dom() {
-    let subtree = ValidatedXml::new(
-        br#"<x:color xmlns:x="urn:property" shade="dark">blue</x:color>"#.to_vec(),
-    )
-    .expect("subtree");
-    let mut writer = XmlStreamWriter::new(Vec::new()).expect("writer");
-    assert_invalid_data(writer.validated_subtree(&subtree));
-    writer.start("root").expect("root");
-    writer.validated_subtree(&subtree).expect("subtree");
-    writer.end_element().expect("root end");
-
-    let output = finish(writer);
-    let document = BorrowedDocument::parse(output.as_slice()).expect("parse output");
-    let color = document
-        .root()
-        .get_child_ns("color", "urn:property")
-        .expect("embedded subtree");
-    assert_eq!(color.text().as_deref(), Some("blue"));
-}
-
-#[test]
-fn embedded_subtree_obeys_writer_depth_and_attribute_limits() {
-    let deep = ValidatedXml::new(b"<a><b/></a>".to_vec()).expect("subtree");
-    let options = XmlWriteOptions::new().max_depth(2);
-    let mut writer = XmlStreamWriter::with_options(Vec::new(), options).expect("writer");
-    writer.start("root").expect("root");
-    assert!(matches!(
-        writer.validated_subtree(&deep),
-        Err(XmlError::Safety(XmlSafetyError::TooDeep))
-    ));
-
-    let attributed = ValidatedXml::new(b"<a x='1' y='2'/>".to_vec()).expect("subtree");
-    let options = XmlWriteOptions::new().max_attributes_per_element(1);
-    let mut writer = XmlStreamWriter::with_options(Vec::new(), options).expect("writer");
-    writer.start("root").expect("root");
-    assert!(matches!(
-        writer.validated_subtree(&attributed),
-        Err(XmlError::Safety(XmlSafetyError::TooManyAttributes))
     ));
 }
 
@@ -385,18 +310,6 @@ fn writes_large_response_directly() {
 
     let document = BorrowedDocument::parse(output.as_slice()).expect("parse large output");
     assert_eq!(document.root().child_elements().count(), responses);
-}
-
-#[test]
-fn validated_subtree_counts_namespace_declarations_as_attributes() {
-    let subtree = ValidatedXml::new(b"<x xmlns:a='urn:a' xmlns:b='urn:b'/>".to_vec()).unwrap();
-    let options = XmlWriteOptions::new().max_attributes_per_element(1);
-    let mut writer = XmlStreamWriter::with_options(Vec::new(), options).unwrap();
-    writer.start("root").unwrap();
-    assert!(matches!(
-        writer.validated_subtree(&subtree),
-        Err(XmlError::Safety(XmlSafetyError::TooManyAttributes))
-    ));
 }
 
 #[test]

@@ -461,6 +461,12 @@ SQLite 上 `begin`、`with_transaction`、`with_transaction_retry`、`with_effec
   一个数据库文件时。
 - PostgreSQL/MySQL 忽略这个选项，行为不变。在已有事务上调用时仍是 savepoint，模式只作用于顶层 BEGIN。
 
+在连接上开始事务是取消安全的：`begin`、`begin_read_snapshot` 或任何事务边界的 future 在开始事务时被丢弃，这个事务会回滚。
+savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调返回；要取消就取消整个外层边界，不要只取消内层 begin。
+两个 retry 形式只在连接上运行，因为能重跑的只有整个外层事务。
+里面要开事务的泛型函数写 `C: ConnectionTrait + BeginTransaction`（`DatabaseConnection`、`DatabaseTransaction`、migration 的
+`DatabaseExecutor` 都实现了它）。
+
 错误边界规则：
 
 - begin、commit、rollback 失败是 Forge DB 边界错误，来源类型是 `DbError`。
@@ -482,7 +488,7 @@ use aster_forge_db::{DatabaseErrorKind, DbError};
 let file = transaction::with_transaction_retry(
     db,
     &config,
-    |txn| Box::pin(async move { file_repo::create(txn, input).await }),
+    |Attempt { txn, .. }| Box::pin(async move { file_repo::create(txn, input).await }),
     |error: &DbError| {
         error.database_error_kind() == Some(DatabaseErrorKind::Deadlock)
     },
@@ -574,8 +580,8 @@ let deleted = transaction::with_effects(db, Effects::new(state), async |txn, eff
   或 `RolledBack`。begin 失败、回调失败、已确认回滚的提交失败都是 `RolledBack`。
 - 收集器在事务闭包外部，回调在失败语句之前登记的副作用，仍会按真实结局执行。
 - 参与更大操作的代码接受 `(&txn, &mut effects)`，组合进调用方的事务，不自己开事务。
-- 第一个参数是 `TransactionSource`（#477），它决定回调拿到什么：连接给 `&DatabaseTransaction`，`aster_forge_auth::AuthConnection` 给锁序见证 `AuthTxn`。`with_transaction` 同样如此；`with_transaction_retry` 只接收连接。对连接泛型、里面调用 `with_transaction` 的函数写 `C: ConnectionTrait + TransactionTrait<Transaction: 'static>`。
-- `with_effects`、`with_effects_retry` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot`、`begin_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
+- 第一个参数是 `TransactionSource`（#477），它决定回调拿到什么：连接给 `&DatabaseTransaction`，`aster_forge_auth::AuthConnection` 给锁序见证 `AuthTxn`。`with_transaction` 和两个 retry 形式同样如此。对连接泛型、里面调用 `with_transaction` 的函数写 `C: ConnectionTrait + BeginTransaction`。
+- `with_effects`、`with_transaction_retry`、`with_effects_retry` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot`、`begin_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
 - `finish` 不能失败；问题写日志或持久化重试记录，因为事务结局已经确定。
 - 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。
 - 提交已确认、`finish` 正在执行（例如清理对象存储）时 future 被丢弃（请求超时），剩余副作用直接中止，只记录
@@ -589,6 +595,11 @@ let deleted = transaction::with_effects(db, Effects::new(state), async |txn, eff
 `make_effects` 新建收集器，并按**该次尝试**的结局 `finish` 一次：被回滚的尝试拿到 `RolledBack`，登记的
 副作用不会混进最终提交的那一次。重试规则与 `with_transaction_retry` 相同：只在已确认回滚、预算未用完且
 `should_retry` 接受时重跑；结果未知从不重放。
+
+回调有两种形状（#483）。只跑一次的 `with_transaction`、`with_effects` 收 async 闭包，最好读。重试的回调会跑多次，
+要把用到的状态借给每次尝试，而这样的 async 闭包不是 `Send`，放进 `tokio::spawn` 或 axum handler 编不过。所以两个
+retry 形式都收 `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`：future 可以直接借用调用方的状态，不用为
+每次尝试 clone；不是 `Copy` 的值先绑定成引用（`let store = &store;`）。
 
 测试「提交结果未知」时，开启 `test-support` feature，在事务回调里调用
 `transaction::test_support::fail_commit(txn)`：它写入一行违反 deferred 外键的临时表数据，让真实的 COMMIT

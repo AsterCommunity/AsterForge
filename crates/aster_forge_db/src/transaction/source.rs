@@ -1,9 +1,10 @@
 //! [`TransactionSource`]: what a transaction boundary runs on, and what its callback receives.
 
+use super::BeginTransaction;
 use sea_orm::TransactionTrait;
 
-/// What the transaction boundaries ([`super::with_transaction`], [`super::with_effects`] and
-/// [`super::with_effects_retry`]) begin a transaction on. It also decides what their callback receives
+/// What the transaction boundaries ([`super::with_transaction`], [`super::with_effects`] and their
+/// retry forms) begin a transaction on. It also decides what their callback receives
 /// ([`Self::Handle`]), so a domain that hands out its own view of the transaction needs no
 /// boundary of its own.
 ///
@@ -11,9 +12,8 @@ use sea_orm::TransactionTrait;
 /// - `aster_forge_auth::AuthConnection` is one over a `DatabaseConnection`: the callback receives
 ///   the lock-order witness `AuthTxn`.
 ///
-/// A function generic over the connection asks for
-/// `C: ConnectionTrait + TransactionTrait<Transaction: 'static>`, so its callback can use the
-/// transaction: with `C: TransactionSource` alone, the handle is an unknown type.
+/// A function generic over the connection asks for `C: ConnectionTrait + BeginTransaction`, so its
+/// callback can use the transaction: with `C: TransactionSource` alone, the handle is an unknown type.
 pub trait TransactionSource {
     /// The connection the transaction begins on. On a transaction, that is a savepoint.
     type Connection: TransactionTrait;
@@ -28,7 +28,7 @@ pub trait TransactionSource {
     fn open(fresh: Fresh<'_, Self::Connection>) -> Self::Handle<'_>;
 }
 
-impl<C: TransactionTrait<Transaction: 'static>> TransactionSource for C {
+impl<C: BeginTransaction> TransactionSource for C {
     type Connection = C;
     type Handle<'t> = &'t C::Transaction;
 

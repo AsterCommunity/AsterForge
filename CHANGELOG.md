@@ -1466,6 +1466,36 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_xml`: `XmlFragment` replaces `ValidatedXml`; character data follows XML 1.0
+  (breaking)**
+  - `XmlFragment` is one validated, self-contained element kept as text, for elements that a
+    product stores and writes back (dead property values, LOCK owners, unknown extensions).
+    `from_element`, `from_stored` (one streaming pass, no arena) and
+    `XmlStreamReader::capture_current` give the same form: all character data is kept, CDATA byte
+    for byte; comments and processing instructions are dropped; the root declares the outer
+    namespaces the element uses, and only those, and carries the inherited `xml:lang`. A prefix
+    that begins a word of content, as in `xsi:type="xs:boolean"`, counts as used.
+    `ValidatedXml`, which kept the document's arena, is removed. Keep an `OwnedDocument` to query a
+    document.
+  - `capture_current` also takes an empty element.
+  - `XmlStreamWriter::write_fragment` replaces `validated_subtree`. A fragment no longer depends on
+    the writer's default namespace, so `XmlDataProblem::SubtreeInheritsDefaultNamespace` is
+    removed, and `SubtreeWithoutParent` is `FragmentWithoutParent`.
+  - Text and the references in it are one text node. `ParseOptions::trim_whitespace` trims that run
+    once, and only XML white space (§2.3), so `Tom &amp; Jerry` no longer becomes `Tom&Jerry`. The
+    new `is_xml_whitespace` is the same test.
+  - Line ends are normalized as §2.11 requires: a literal CRLF or CR in text or CDATA is read as
+    one line feed.
+  - Every reader refuses `]]>` in text (§2.4, the new `XmlSyntaxProblem::CdataEndInText`), and an
+    attribute without white space before it or with `<` in its value (§3.1,
+    `XmlSyntaxProblem::Attribute`). The scanner refuses invalid references in attribute values, as
+    the other readers did.
+  - Checking prefixes and attribute names takes linear time: a namespace name is compared where it
+    is declared and by number after that. `xmlns:xml` counts toward `max_namespace_bindings` in the
+    stream reader too.
+  - `ElementRef::raw_xml` is exact in a document that starts with a byte order mark. It was three
+    bytes off.
+
 - **`aster_forge_webdav`: one backend contract change for GET, PROPFIND and collection COPY/MOVE
   (breaking for backend implementers, #447, #448, #450)**
   - **GET and HEAD send validators and bytes of one version (#447).** The path used to be resolved
@@ -1681,12 +1711,23 @@ cutover: stop old instances before the new one migrates. (#139)
     for this is tracked in #478. Tokens, stored rows and the JWT wire format
     are unchanged.
 - **Auth writes and commit effects in one transaction (breaking, #477, #476)** —
-  `with_transaction`, `with_effects` and `with_effects_retry` take a `TransactionSource`, which decides what the callback receives. A connection gives
+  `with_transaction`, `with_effects` and their retry forms take a `TransactionSource`, which decides what the callback receives. A connection gives
   `&DatabaseTransaction`, as before; `aster_forge_auth::AuthConnection` gives the lock-order
   witness `AuthTxn`, opened only from the `Fresh` transaction a boundary began on a connection.
   - `with_auth_transaction(&db, ..)` is removed: use
     `with_transaction(&AuthConnection::new(&db), ..)`, or `with_effects` when the operation has
     commit effects.
+  - `with_transaction_retry` and `with_effects_retry` take the same kind of callback (#483): a
+    closure that receives an `Attempt { txn, effects, .. }` and returns a boxed `Send` future. Both
+    are `Send` whatever the callback borrows, so they run in `tokio::spawn` and axum handlers.
+    Migration: `|txn| Box::pin(async move { .. })` becomes
+    `|Attempt { txn, .. }| Box::pin(async move { .. })`, and `async |txn, effects| { .. }` becomes
+    `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`. State can be borrowed instead of
+    cloned for every attempt: bind a reference first (`let store = &store;`).
+    `with_transaction_retry` runs only on a connection, as `with_effects_retry` already did: a
+    nested retry no longer compiles.
+  - Beginning a transaction on a connection is cancellation-safe. `transaction::BeginTransaction` is what a
+    transaction begins on (`DatabaseConnection`, `DatabaseTransaction`, `DatabaseExecutor`).
   - `CooldownStore::delete_account_in` is new, and `VerificationTokenStore::delete_account_in`
     replaces `revoke_subject_in`. An account's deletion calls `delete_account_in` of every auth
     store in the deleting transaction: a later account with the same id would inherit what is
@@ -1695,10 +1736,9 @@ cutover: stop old instances before the new one migrates. (#139)
     `(subject_digest, purpose)`. The entry was in no published version and is edited in place:
     recreate a development database that already ran it.
   - **Migration (products):** `async |txn|` call sites stay as they are. A function generic over
-    the connection that calls `with_transaction` inside asks for
-    `TransactionTrait<Transaction: 'static>` instead of `TransactionTrait` (AsterDrive
-    `upload_session_repo::try_create`). Move the revocation of a
-    deleted account's links into the deleting transaction.
+    the connection that calls `with_transaction` or `transaction::begin` inside asks for
+    `BeginTransaction` instead of `TransactionTrait`. Move the revocation of a deleted account's
+    links into the deleting transaction.
 - **`PasswordHashRuntime::hash_password` returns a `PasswordHash` (breaking, #230)** — only the
   hasher makes one, so an API that takes it can't be given a password or arbitrary text. `Debug`
   hides it. `SessionVersion` is available without the `jwt` feature, at the same path and with the
@@ -4388,6 +4428,10 @@ cutover: stop old instances before the new one migrates. (#139)
   only in `current_schema()`, like sea-orm-migration's probes; `test_support::capture_schema`
   captures the table there too. MySQL (`DATABASE()`) and SQLite (`main`) already looked in the
   one schema they create in. Single-schema deployments see no change.
+- **The migration run is boxed once (#486)** — `run_product_migrations` nested its whole run,
+  down to sqlx, into the caller's future, and a product's startup could exceed the compiler's
+  depth limit on Rust 1.95.0 ("queries overflow the depth limit!"). A product's startup future no
+  longer depends on how deep Forge and sqlx nest. No API change.
 - **`aster_forge_validation` refuses oversized input before normalizing it (#482)** —
   `NormalizedEmail::parse`, `LoginIdentifier::parse`, `UsernamePolicy::parse` and `ascii_domain`
   answer `TooLong` for input over the new `MAX_INPUT_BYTES` (2048) without reading it, and

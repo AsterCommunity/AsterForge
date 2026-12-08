@@ -197,12 +197,13 @@ tests = ["forge_store_backends"]
 checks = ["test"]
 
 # Read snapshots, row locking, commit outcomes and a `Scenario::spawn_local` task pausing inside a
-# transaction against real servers (`transaction_backends`; `SQLite` runs in the unit tests).
+# transaction against real servers (`transaction_backends`; `SQLite` runs in the unit tests), and a
+# caller dropped while it begins a transaction (`dropped_begin`).
 [[package.metadata.aster-forge.test]]
 name = "transaction-backends"
 features = ["database-container-tests"]
 services = ["postgres", "mysql"]
-tests = ["transaction_backends"]
+tests = ["transaction_backends", "dropped_begin"]
 checks = ["test"]
 
 # A read-only server is `ReadOnly` (`read_only`, #457).
@@ -323,6 +324,11 @@ required-features = ["database-container-tests"]
 [[test]]
 name = "transaction_backends"
 path = "tests/transaction_backends.rs"
+required-features = ["database-container-tests"]
+
+[[test]]
+name = "dropped_begin"
+path = "tests/dropped_begin.rs"
 required-features = ["database-container-tests"]
 
 [[test]]

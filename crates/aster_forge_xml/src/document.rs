@@ -7,10 +7,9 @@ use std::sync::Arc;
 
 use aster_forge_utils::numbers::{u32_to_usize, u64_to_usize, usize_to_u32, usize_to_u64};
 
+use crate::namespaces::NamespaceId;
 use crate::syntax::XML_NAMESPACE_URI;
-use crate::{
-    ParseOptions, XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError, XmlSyntaxProblem,
-};
+use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
 mod builder;
 mod nodes;
@@ -130,6 +129,9 @@ struct ElementData {
     qualified_name: ValueRef,
     attributes: Range<u32>,
     namespace_scope: Option<ScopeId>,
+    /// The attribute with the `xml:lang` in scope, this element's or an ancestor's: its index
+    /// plus one.
+    language: Option<NonZeroU32>,
     source: SourceSpan,
 }
 
@@ -148,7 +150,8 @@ struct NamespaceScope {
 #[derive(Debug)]
 struct NamespaceBinding {
     prefix: ValueRef,
-    uri: Option<ValueRef>,
+    /// [`NamespaceId::NONE`] for `xmlns=""`.
+    name: NamespaceId,
 }
 
 #[derive(Clone, Copy)]
@@ -156,6 +159,7 @@ struct ArenaView<'a> {
     source: &'a [u8],
     namespace_scopes: &'a [NamespaceScope],
     namespace_bindings: &'a [NamespaceBinding],
+    namespace_names: &'a [Box<str>],
     owned_values: &'a [Box<str>],
 }
 
@@ -179,7 +183,23 @@ impl<'a> ArenaView<'a> {
         std::str::from_utf8(self.source.get(start..end)?).ok()
     }
 
+    /// Returns the bytes of a value without decoding it.
+    fn value_bytes(self, value: ValueRef) -> Option<&'a [u8]> {
+        let length = u32_to_usize(value.length, "XML value length").ok()?;
+        if value.offset == OWNED_VALUE_OFFSET {
+            let index = u32_to_usize(value.owned_index, "owned XML value index").ok()?;
+            return Some(self.owned_values.get(index)?.as_bytes());
+        }
+        let start = u64_to_usize(value.offset, "XML value offset").ok()?;
+        self.source.get(start..start.checked_add(length)?)
+    }
+
     fn resolve_namespace(self, scope: Option<ScopeId>, prefix: &str) -> Option<&'a str> {
+        self.namespace_name(self.resolve_namespace_id(scope, prefix)?)
+    }
+
+    /// Returns the id of the namespace bound to `prefix`, or `None` when there is none.
+    fn resolve_namespace_id(self, scope: Option<ScopeId>, prefix: &str) -> Option<NamespaceId> {
         if let Ok(namespace) = self.checked_resolve_namespace(scope, prefix) {
             namespace
         } else {
@@ -188,28 +208,51 @@ impl<'a> ArenaView<'a> {
         }
     }
 
+    fn namespace_name(self, id: NamespaceId) -> Option<&'a str> {
+        if id == NamespaceId::XML {
+            return Some(XML_NAMESPACE_URI);
+        }
+        self.namespace_names
+            .get(id.0.checked_sub(NamespaceId::FIRST_DECLARED)?)
+            .map(AsRef::as_ref)
+    }
+
+    /// The bindings in `scope`, the innermost first.
+    fn bindings(
+        self,
+        scope: Option<ScopeId>,
+    ) -> impl Iterator<Item = Result<&'a NamespaceBinding, ()>> {
+        let scopes = std::iter::successors(
+            scope.map(|id| self.namespace_scopes.get(id.index()).ok_or(())),
+            move |scope| {
+                let parent = scope.as_ref().ok()?.parent?;
+                Some(self.namespace_scopes.get(parent.index()).ok_or(()))
+            },
+        );
+        scopes.flat_map(move |scope| {
+            let bindings = scope.map_or(0..1, |scope| scope.bindings.clone());
+            bindings.rev().map(move |index| {
+                scope?;
+                let index = u32_to_usize(index, "XML namespace binding index").map_err(|_| ())?;
+                self.namespace_bindings.get(index).ok_or(())
+            })
+        })
+    }
+
     fn checked_resolve_namespace(
         self,
-        mut scope: Option<ScopeId>,
+        scope: Option<ScopeId>,
         prefix: &str,
-    ) -> Result<Option<&'a str>, ()> {
+    ) -> Result<Option<NamespaceId>, ()> {
         if prefix == "xml" {
-            return Ok(Some(XML_NAMESPACE_URI));
+            return Ok(Some(NamespaceId::XML));
         }
-        while let Some(scope_id) = scope {
-            let scope_data = self.namespace_scopes.get(scope_id.index()).ok_or(())?;
-            for binding_index in scope_data.bindings.clone().rev() {
-                let binding_index =
-                    u32_to_usize(binding_index, "XML namespace binding index").map_err(|_| ())?;
-                let binding = self.namespace_bindings.get(binding_index).ok_or(())?;
-                if self.checked_value(binding.prefix).ok_or(())? == prefix {
-                    return binding
-                        .uri
-                        .map(|uri| self.checked_value(uri).ok_or(()))
-                        .transpose();
-                }
+        for binding in self.bindings(scope) {
+            let binding = binding?;
+            let bound = self.value_bytes(binding.prefix).ok_or(())?;
+            if bound == prefix.as_bytes() {
+                return Ok(Some(binding.name).filter(|name| *name != NamespaceId::NONE));
             }
-            scope = scope_data.parent;
         }
         Ok(None)
     }
@@ -217,7 +260,9 @@ impl<'a> ArenaView<'a> {
 
 /// An immutable XML tree whose nodes reference ranges in `source` whenever possible.
 ///
-/// `S` may be `&[u8]`, `Arc<[u8]>`, `Vec<u8>`, or another byte container.
+/// `S` may be `&[u8]`, `Arc<[u8]>`, `Vec<u8>`, or another byte container. Namespace names are the
+/// exception: each is copied once, where it is declared, so that resolving a name does not read it
+/// again.
 #[derive(Debug)]
 pub struct XmlDocument<S> {
     source: S,
@@ -225,6 +270,7 @@ pub struct XmlDocument<S> {
     attributes: Box<[AttributeData]>,
     namespace_scopes: Box<[NamespaceScope]>,
     namespace_bindings: Box<[NamespaceBinding]>,
+    namespace_names: Box<[Box<str>]>,
     owned_values: Box<[Box<str>]>,
     root: NodeId,
 }
@@ -258,7 +304,15 @@ impl<S: AsRef<[u8]>> XmlDocument<S> {
             return Err(XmlSafetyError::InputTooLarge.into());
         }
 
-        let (nodes, attributes, namespace_scopes, namespace_bindings, owned_values, root) = {
+        let (
+            nodes,
+            attributes,
+            namespace_scopes,
+            namespace_bindings,
+            namespace_names,
+            owned_values,
+            root,
+        ) = {
             let mut builder = DocumentBuilder::new(source.as_ref(), options);
             builder.parse()?;
             let root = builder.root.ok_or(XmlSafetyError::Malformed)?;
@@ -267,6 +321,7 @@ impl<S: AsRef<[u8]>> XmlDocument<S> {
                 builder.attributes.into_boxed_slice(),
                 builder.namespace_scopes.into_boxed_slice(),
                 builder.namespace_bindings.into_boxed_slice(),
+                builder.namespace_names.into_boxed_slice(),
                 builder.owned_values.into_boxed_slice(),
                 root,
             )
@@ -277,6 +332,7 @@ impl<S: AsRef<[u8]>> XmlDocument<S> {
             attributes,
             namespace_scopes,
             namespace_bindings,
+            namespace_names,
             owned_values,
             root,
         })
@@ -361,6 +417,7 @@ impl<S: AsRef<[u8]>> XmlDocument<S> {
             source: self.source.as_ref(),
             namespace_scopes: &self.namespace_scopes,
             namespace_bindings: &self.namespace_bindings,
+            namespace_names: &self.namespace_names,
             owned_values: &self.owned_values,
         }
     }
@@ -400,60 +457,6 @@ impl XmlDocument<Arc<[u8]>> {
     }
 }
 
-/// A cheap-to-clone, validated XML document retaining the exact original bytes.
-#[derive(Debug, Clone)]
-pub struct ValidatedXml(Arc<OwnedDocument>);
-
-impl ValidatedXml {
-    /// Validates and owns XML bytes under the default untrusted-input policy.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the bytes violate the default XML safety or well-formedness contract.
-    pub fn new(bytes: impl Into<Arc<[u8]>>) -> Result<Self, XmlError> {
-        Self::with_policy(bytes, XmlSafetyPolicy::untrusted())
-    }
-
-    /// Validates and owns XML bytes under `policy`.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when `policy` is invalid or the bytes violate a configured safety or
-    /// well-formedness rule.
-    pub fn with_policy(
-        bytes: impl Into<Arc<[u8]>>,
-        policy: XmlSafetyPolicy,
-    ) -> Result<Self, XmlError> {
-        let source = bytes.into();
-        let document =
-            XmlDocument::parse_with_options(source, &ParseOptions::new().safety_policy(policy))?;
-        Ok(Self(Arc::new(document)))
-    }
-
-    /// Reads, validates, and owns XML under the default untrusted-input policy.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when reading fails or the input violates the default XML safety or
-    /// well-formedness contract.
-    pub fn from_reader<R: Read>(reader: R) -> Result<Self, XmlError> {
-        let document = OwnedDocument::from_reader(reader)?;
-        Ok(Self(Arc::new(document)))
-    }
-
-    /// Returns the validated source bytes exactly as provided.
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        self.0.source()
-    }
-
-    /// Returns the validated owned document for traversal.
-    #[must_use]
-    pub fn document(&self) -> &OwnedDocument {
-        &self.0
-    }
-}
-
 fn stored_index(value: u32, label: &'static str) -> usize {
     // Rust's supported platforms can represent every u32 as usize. Keep the checked Forge
     // conversion at the representation boundary and make malformed internal state fail indexing.
@@ -472,10 +475,12 @@ mod layout_tests {
             + size_of_val(document.attributes.as_ref())
             + size_of_val(document.namespace_scopes.as_ref())
             + size_of_val(document.namespace_bindings.as_ref())
+            + size_of_val(document.namespace_names.as_ref())
             + size_of_val(document.owned_values.as_ref())
             + document
                 .owned_values
                 .iter()
+                .chain(&document.namespace_names)
                 .map(|value| value.len())
                 .sum::<usize>()
     }
@@ -493,6 +498,7 @@ mod layout_tests {
             source,
             namespace_scopes: &namespace_scopes,
             namespace_bindings: &[],
+            namespace_names: &[],
             owned_values: &owned_values,
         };
 
