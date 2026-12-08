@@ -1,15 +1,11 @@
 //! Product-neutral normalization helpers for external authentication settings.
 //!
 //! These helpers cover small validation rules that recur in Aster services: provider keys, scopes,
-//! claim names, provider URLs, allow-listed email domains, flow tokens, return paths, and hashed
-//! login-flow secrets. Product crates still own callback URL construction, local email validation,
+//! claim names, provider URLs, allow-listed email domains, flow tokens and return paths. Login-flow
+//! secrets are hashed with `aster_forge_crypto::TokenHash`. Product crates still own callback URL construction, local email validation,
 //! persisted provider rows, API error codes, and account-linking policy.
 
 use crate::{ExternalAuthError, ExternalAuthFieldProblem as Problem, ExternalAuthProtocol, Result};
-
-mod token_hash;
-
-pub use token_hash::TokenHash;
 
 /// Default scopes used when a provider or request does not specify its own scope list.
 pub const DEFAULT_SCOPES: &str = "openid email profile";
@@ -334,19 +330,6 @@ pub fn email_domain_allowed(allowed_domains: Option<&str>, email: &str) -> Resul
     };
     let domain = domain.to_ascii_lowercase();
     Ok(domains.iter().any(|allowed| allowed == &domain))
-}
-
-/// Hashes an OAuth/OIDC state value before persistence (SHA-256, lowercase hex).
-#[must_use]
-pub fn state_hash(state: &str) -> TokenHash {
-    TokenHash::of(state)
-}
-
-/// Hashes an external-auth flow token or browser-binding proof before persistence (SHA-256,
-/// lowercase hex).
-#[must_use]
-pub fn token_hash(token: &str) -> TokenHash {
-    TokenHash::of(token)
 }
 
 /// Normalizes a post-login return path.

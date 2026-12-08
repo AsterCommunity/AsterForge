@@ -4,10 +4,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert!(aster_forge_crypto::constant_time_eq(b"token", b"token"));
     assert!(!aster_forge_crypto::constant_time_eq(b"token", b"tokeN"));
     #[cfg(feature = "sha256")]
-    assert_eq!(
-        aster_forge_crypto::sha256_hex(b"abc"),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
+    {
+        assert_eq!(
+            aster_forge_crypto::sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let stored: String = aster_forge_crypto::TokenHash::of("abc").into();
+        assert!(aster_forge_crypto::TokenHash::of("abc") == stored.as_str());
+    }
     #[cfg(feature = "password")]
     {
         use aster_forge_crypto::{

@@ -1425,6 +1425,23 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`TokenHash` moves to `aster_forge_crypto` (breaking, #437)** — the stored-secret hash from
+  #427 is a general type, not an external-auth one: `aster_forge_crypto::TokenHash` (feature
+  `sha256`), built with the public `TokenHash::of(secret: &str)`. Same stored form (SHA-256,
+  64 lowercase hex characters), so no data migration, and the same comparison contract
+  (constant-time, the hash on the left, no constructor from a hash string).
+  `aster_forge_external_auth::normalize::{TokenHash, state_hash, token_hash}` are removed with
+  no re-export; external_auth calls `TokenHash::of` itself.
+  - **Migration (products):** replace `normalize::state_hash(x)` and `normalize::token_hash(x)`
+    with `aster_forge_crypto::TokenHash::of(x)` and the type path with
+    `aster_forge_crypto::TokenHash` (enable `aster_forge_crypto`'s `sha256` feature). A product
+    that used `aster_forge_external_auth` only for this type (AsterDrive's MFA login-flow proofs
+    and storage OAuth state) drops that dependency.
+  - `aster_forge_auth`'s verification and MFA stores keep their own hashes: a link token's
+    stored form is the SHA-256 of its 32 decoded bytes (not of its text), codes use a keyed HMAC
+    (short secrets need a key), and recovery codes hash a prefixed normalized code and are looked
+    up by the database. `TokenHash::of` would change each stored form.
+
 - **External-auth secret hashes are a `TokenHash` (breaking, #427)** —
   `aster_forge_external_auth::normalize::{state_hash, token_hash}` return
   `normalize::TokenHash` instead of `String`: the SHA-256 lowercase hex, compared in constant time
@@ -1433,9 +1450,10 @@ cutover: stop old instances before the new one migrates. (#139)
   `From<TokenHash> for String` give the persisted form. Only the two hash functions make one;
   there is no constructor from a string, so a stored value is compared as `&str` and never
   becomes a `TokenHash`.
-  - **Migration (products):** write `Set(token_hash(&token).into())`, query with
-    `token_hash(&token).as_str()`, and compare a stored hash as `token_hash(&proof) == stored`
-    (`stored: &str`) instead of `stored == token_hash(&proof)`. AsterDrive's
+  - **Migration (products):** write `Set(TokenHash::of(&token).into())`, query with
+    `TokenHash::of(&token).as_str()`, and compare a stored hash as `TokenHash::of(&proof) ==
+    stored` (`stored: &str`) instead of `stored == token_hash(&proof)` (the constructor and the
+    type's path are #437's). AsterDrive's
     `ensure_recovery_browser` and AsterYggdrasil's `proof_matches` are such comparisons.
 
 - **`MetricsBasicAuth::new` is infallible; the realm is a const-validated `MetricsRealm`

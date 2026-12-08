@@ -145,7 +145,28 @@ use aster_forge_crypto::constant_time_eq;
 let matches = constant_time_eq(presented_hash.as_bytes(), stored_hash.as_bytes());
 ```
 
-长度不是 secret：长度不同立即返回 `false`，所以比较的应是长度公开的值（定长摘要、固定格式的 token）。Forge 内部的 TOTP 码、验证 token/码的摘要、`MasterKey` 的 `PartialEq`、CSRF token 和 metrics Basic 用户名都走它；external-auth 的 `TokenHash`（`aster_forge_external_auth::normalize`）的比较也建在它上面。
+长度不是 secret：长度不同立即返回 `false`，所以比较的应是长度公开的值（定长摘要、固定格式的 token）。Forge 内部的 TOTP 码、验证 token/码的摘要、`MasterKey` 的 `PartialEq`、CSRF token 和 metrics Basic 用户名都走它；下面的 `TokenHash` 的比较也建在它上面。
+
+## 已存 secret 的摘要（`TokenHash`）
+
+feature `sha256`。`TokenHash::of(secret: &str)` 返回只以摘要保存、之后再次出示的 secret（OAuth/OIDC `state`、flow token、浏览器绑定 proof、登录流程 proof）的 SHA-256，64 位小写 hex（#437，从 `aster_forge_external_auth::normalize` 移来，存储形式不变）。它只能由 `of` 构造，没有从摘要字符串构造的入口：从数据库读出的列始终作为 `&str` 参与比较，不会变成 `TokenHash`，所以原始 token 或无关的列不会被当成摘要。
+
+- 持久化与查询：`as_str()`（查询参数）或 `String::from(hash)` / `.into()`（`Set(..)` 写入列）。
+- 比较一律常量时间（`constant_time_eq`）：`TokenHash == TokenHash`，以及与已存列比较的 `PartialEq<str>` / `PartialEq<&str>`，摘要写在左边。
+- 适用于高熵 secret（无 key 的摘要足以保护）；短或可猜的值（数字验证码）要用带 key 的摘要，例如 `aster_forge_auth` 的验证码（HMAC）。
+
+```rust
+use aster_forge_crypto::TokenHash;
+
+// 写入：只存摘要。
+browser_binding_hash: Set(Some(TokenHash::of(&proof).into())),
+// 查询：按摘要找行。
+find_active_by_flow_token_hash(db, TokenHash::of(&flow_token).as_str()).await?;
+// 比较：已存列（Option<String>）与本次请求出示的 proof。
+flow.browser_binding_hash.as_deref().is_some_and(|stored| TokenHash::of(&proof) == stored)
+```
+
+产品不要再用 `==` 比较这些字符串，也不要为此直接依赖 `subtle`，更不要只为这个类型依赖 `aster_forge_external_auth`。
 
 ## Versioned secret envelope
 

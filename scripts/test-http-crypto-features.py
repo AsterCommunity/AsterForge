@@ -324,6 +324,7 @@ def crypto_consumers(base):
             f"let _ = aster_forge_crypto::{function}({args})",
             f"cannot find function `{function}`",
         )
+    negative(crypto, crypto_source, 'let _ = aster_forge_crypto::TokenHash::of("t")', "TokenHash")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretContext::new("c")', "SecretContext")
 

@@ -11,7 +11,7 @@ pub(crate) struct StateHash(String);
 impl StateHash {
     /// The hash of the `state` the provider returned.
     pub(crate) fn of(state: &str) -> Self {
-        Self(crate::normalize::state_hash(state).into())
+        Self(aster_forge_crypto::TokenHash::of(state).into())
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -27,7 +27,7 @@ pub(crate) struct BrowserBinding(String);
 impl BrowserBinding {
     /// The hash of the browser secret from the request's cookie.
     pub(crate) fn of(browser_secret: &str) -> Self {
-        Self(crate::normalize::token_hash(browser_secret).into())
+        Self(aster_forge_crypto::TokenHash::of(browser_secret).into())
     }
 
     pub(crate) const fn stored(hash: String) -> Self {
@@ -46,7 +46,7 @@ pub(crate) struct FlowHash(String);
 impl FlowHash {
     /// The hash of the flow token the browser holds.
     pub(crate) fn of(flow_token: &str) -> Self {
-        Self(crate::normalize::token_hash(flow_token).into())
+        Self(aster_forge_crypto::TokenHash::of(flow_token).into())
     }
 
     pub(crate) const fn stored(hash: String) -> Self {
