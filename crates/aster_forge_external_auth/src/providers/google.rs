@@ -5,15 +5,16 @@
 
 use async_trait::async_trait;
 
-use crate::Result;
 use crate::driver::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
     ExternalAuthProviderTestResult,
 };
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
+use crate::{ProviderProblem, Result};
 
-use super::oidc::OidcProviderDriver;
+use super::endpoint::{ErrorReply, rfc_problem};
+use super::oidc::{OidcProviderDriver, exchange_profile};
 
 /// Google Accounts OIDC issuer advertised by the discovery document.
 const GOOGLE_ISSUER_URL: &str = "https://accounts.google.com";
@@ -72,9 +73,7 @@ impl ExternalAuthProviderDriver for GoogleProviderDriver {
         provider: &ExternalAuthProviderConfig,
         callback: ExternalAuthCallback,
     ) -> Result<ExternalAuthProfile> {
-        OidcProviderDriver::new()
-            .exchange_callback(&google_oidc_config(provider), callback)
-            .await
+        exchange_google(&google_oidc_config(provider), callback).await
     }
 
     async fn test_provider(
@@ -87,6 +86,31 @@ impl ExternalAuthProviderDriver for GoogleProviderDriver {
         result.provider = self.descriptor().display_name.to_string();
         Ok(result)
     }
+}
+
+/// The sign-in against `provider`, already set to Google's issuer.
+pub(super) async fn exchange_google(
+    provider: &ExternalAuthProviderConfig,
+    callback: ExternalAuthCallback,
+) -> Result<ExternalAuthProfile> {
+    exchange_profile(provider, callback, google_problem).await
+}
+
+/// How Google's replies read. Google answers a web client's exchange without a client secret with
+/// `invalid_request`, for every user. The setting stays optional (Google's mobile client types
+/// have no secret), so the reply, not the validation, says that the configuration is wrong. A
+/// client without a secret is one the OIDC driver sends none for: an empty one counts as absent.
+fn google_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
+    const MISSING_SECRET: &str = "invalid_request";
+    let has_secret = reply
+        .provider
+        .client_secret
+        .as_deref()
+        .is_some_and(|secret| !secret.is_empty());
+    if !has_secret && reply.error == Some(MISSING_SECRET) {
+        return reply.misconfigured(Some(MISSING_SECRET));
+    }
+    rfc_problem(reply)
 }
 
 /// Applies the fixed Google production issuer and claims preset.

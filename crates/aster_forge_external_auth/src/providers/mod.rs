@@ -17,16 +17,21 @@ pub mod oidc;
 #[cfg(feature = "qq")]
 pub mod qq;
 
+#[cfg(any(feature = "oauth2", feature = "oidc"))]
+mod endpoint;
 #[cfg(all(test, any(feature = "oauth2", feature = "oidc")))]
 mod test_support;
+#[cfg(all(test, feature = "oauth2", feature = "oidc"))]
+mod token_reply_tests;
 
 #[cfg(any(feature = "oauth2", feature = "oidc"))]
 use crate::{ExternalAuthError, ExternalAuthProviderKind, ProviderStep, Result};
 
 /// Logs one provider step at DEBUG and passes its result through (#294): the provider kind, the
 /// step, the outcome and, on failure, the structured classification only (the problem, the HTTP
-/// status and the `OAuth2` error code). Never a URL, a token, a code, a claim or the provider's
-/// reply text: [`ProviderFailure::raw`](crate::ProviderFailure::raw) and
+/// status, the `OAuth2` error code and a provider's own code from its driver's fixed set). Never
+/// a URL, a token, a code, a claim or the provider's reply text:
+/// [`ProviderFailure::raw`](crate::ProviderFailure::raw) and
 /// [`ProviderFailure::reply`](crate::ProviderFailure::reply) are never read here.
 #[cfg(any(feature = "oauth2", feature = "oidc"))]
 pub(crate) fn logged_step<T>(
@@ -52,6 +57,7 @@ pub(crate) fn logged_step<T>(
                 oauth2_error = problem
                     .oauth2_error_code()
                     .map(crate::OAuth2ErrorCode::as_str),
+                provider_code = problem.provider_code(),
                 "external auth provider step finished"
             );
         }

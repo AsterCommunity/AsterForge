@@ -15,13 +15,14 @@ use crate::driver::{
 };
 use crate::types::{ExternalAuthProtocol, ExternalAuthProviderKind};
 use crate::{
-    ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderFailure, ProviderProblem,
-    ProviderReply, ProviderStep, Result,
+    ExternalAuthError, ExternalAuthFieldProblem, OAuth2ErrorCode, ProviderProblem, ProviderReply,
+    ProviderStep, Result,
 };
 
+use super::endpoint::{ErrorReply, Replies, request_failed, rfc_problem};
 use super::oauth2::{
-    OAuth2ProviderDriver, invalid_response, oauth2_endpoint_error, oauth2_http_client,
-    request_failed, require_client_id, require_url, validate_url,
+    OAuth2ProviderDriver, oauth2_http_client, read_json, require_client_id, require_url,
+    validate_url,
 };
 
 const QQ_NAMESPACE_PREFIX: &str = "qq:";
@@ -37,13 +38,167 @@ const QQ_SNAPSHOT_MAX_LEN: usize = 255;
 #[derive(Default)]
 pub struct QqProviderDriver;
 
+/// The `error` of a QQ reply. QQ sends a number; a string is accepted too.
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum QqCode {
+    Number(i64),
+    Text(String),
+}
+
+impl QqCode {
+    /// The code as text, or `None` for 0, which means success.
+    fn into_text(self) -> Option<String> {
+        let text = match self {
+            Self::Number(code) => code.to_string(),
+            Self::Text(code) => code,
+        };
+        (text.trim() != "0").then_some(text)
+    }
+}
+
+/// What a QQ Connect code means.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum QqMeaning {
+    /// The `OAuth2` code with the same meaning.
+    Means(OAuth2ErrorCode),
+    /// The application's configuration or registration is wrong, or the code is one the table
+    /// ties neither to the user's grant nor to an outage.
+    Configuration,
+}
+
+/// QQ Connect's table of public return codes for `OAuth2`
+/// (<https://wiki.connect.qq.com/公共返回码说明>), every code it lists. Only a code the table
+/// ties to the user's grant refuses the sign-in, and only one it ties to load, a rate limit or an
+/// internal error is an outage; the others are the application's configuration. Matching a code
+/// here also makes it the loggable [`ProviderProblem::Misconfigured`] code.
+const QQ_CODES: &[(&str, QqMeaning)] = {
+    use OAuth2ErrorCode::{AccessDenied, InvalidGrant, ServerError, TemporarilyUnavailable};
+    use QqMeaning::{Configuration, Means};
+    &[
+        ("100000", Configuration),
+        ("100001", Configuration),
+        ("100002", Configuration),
+        ("100003", Configuration),
+        ("100004", Configuration),
+        // The code is missing.
+        ("100005", Means(InvalidGrant)),
+        ("100006", Configuration),
+        ("100007", Configuration),
+        ("100008", Configuration),
+        // The client secret (appkey) is wrong.
+        ("100009", Configuration),
+        // The callback address is not the registered one.
+        ("100010", Configuration),
+        ("100011", Configuration),
+        ("100012", Configuration),
+        // The access token was revoked, expired, withdrawn or not accepted.
+        ("100013", Means(InvalidGrant)),
+        ("100014", Means(InvalidGrant)),
+        ("100015", Means(InvalidGrant)),
+        ("100016", Means(InvalidGrant)),
+        ("100017", Configuration),
+        ("100018", Configuration),
+        // "Exchanging the code for an access token failed": no subject named.
+        ("100019", Configuration),
+        // The code was already used.
+        ("100020", Means(InvalidGrant)),
+        ("100021", Configuration),
+        ("100022", Configuration),
+        ("100023", Configuration),
+        ("100024", Configuration),
+        ("100025", Configuration),
+        ("100026", Configuration),
+        ("100027", Configuration),
+        ("100028", Configuration),
+        ("100029", Configuration),
+        // The user did not authorize the API, or removed the permission.
+        ("100030", Means(AccessDenied)),
+        ("100031", Configuration),
+        // Overloaded.
+        ("100032", Means(TemporarilyUnavailable)),
+        ("100033", Configuration),
+        ("100034", Configuration),
+        // The user is not signed in.
+        ("100035", Means(InvalidGrant)),
+        ("100036", Configuration),
+        ("100037", Configuration),
+        ("100038", Configuration),
+        ("100039", Configuration),
+        ("100040", Configuration),
+        ("100041", Configuration),
+        ("100042", Configuration),
+        ("100043", Configuration),
+        ("100044", Configuration),
+        // The user changed the password, which voided the token.
+        ("100045", Means(InvalidGrant)),
+        ("100046", Configuration),
+        ("100048", Configuration),
+        ("100049", Configuration),
+        ("100050", Configuration),
+        ("100051", Configuration),
+        ("100052", Configuration),
+        ("100053", Configuration),
+        ("100054", Configuration),
+        ("100055", Configuration),
+        ("100056", Configuration),
+        ("100057", Configuration),
+        ("100058", Configuration),
+        ("100059", Configuration),
+        // "Sign-in forbidden": the table names neither the user nor the application.
+        ("100060", Configuration),
+        ("100061", Configuration),
+        // The application's rate limit.
+        ("100062", Means(TemporarilyUnavailable)),
+        ("100063", Configuration),
+        ("100065", Configuration),
+        ("100066", Configuration),
+        // The code expired, or is not a valid code.
+        ("100067", Means(InvalidGrant)),
+        ("100068", Means(InvalidGrant)),
+        ("110401", Configuration),
+        ("110404", Configuration),
+        // Sign-in requests are limited for now.
+        ("110405", Means(TemporarilyUnavailable)),
+        ("110406", Configuration),
+        ("110500", Configuration),
+        ("110501", Configuration),
+        ("110502", Configuration),
+        ("110503", Configuration),
+        // An internal error.
+        ("110504", Means(ServerError)),
+        ("110505", Configuration),
+        ("110506", Configuration),
+        ("110507", Configuration),
+        ("110508", Configuration),
+        ("110509", Configuration),
+        ("110510", Configuration),
+    ]
+};
+
+/// How QQ's replies read: its table first, then RFC 6749 for a text code. A 2xx error reply with
+/// no code either knows is a configuration problem, like the codes the table does not tie to the
+/// user or to an outage.
+fn qq_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
+    match QQ_CODES.iter().find(|(code, _)| reply.error == Some(*code)) {
+        Some((_, QqMeaning::Means(error_code))) => reply.with_code(Some(*error_code)),
+        Some((code, QqMeaning::Configuration)) => reply.misconfigured(Some(*code)),
+        None => match rfc_problem(reply) {
+            ProviderProblem::Refused {
+                error_code: None | Some(OAuth2ErrorCode::Other),
+            } => reply.misconfigured(None),
+            problem => problem,
+        },
+    }
+}
+
 /// No `Debug`: it holds the access token.
 #[derive(Deserialize)]
 struct QqTokenResponse {
     #[serde(default)]
     access_token: String,
     #[serde(default)]
-    error: Option<String>,
+    error: Option<QqCode>,
     #[serde(default)]
     error_description: Option<String>,
     #[serde(default)]
@@ -57,7 +212,7 @@ struct QqOpenIdResponse {
     #[serde(default)]
     openid: String,
     #[serde(default)]
-    error: Option<String>,
+    error: Option<QqCode>,
     #[serde(default)]
     error_description: Option<String>,
 }
@@ -244,18 +399,20 @@ async fn exchange_qq_code_for_token(
             .send()
             .await
             .map_err(|error| request_failed(ProviderStep::TokenExchange, error))?;
-        if !response.status().is_success() {
-            return Err(oauth2_endpoint_error(response, ProviderStep::TokenExchange).await);
-        }
-        let token_response = response
-            .json::<QqTokenResponse>()
-            .await
-            .map_err(|error| invalid_response(ProviderStep::TokenExchange, error))?;
-        if token_response.access_token.trim().is_empty() {
+        let token_response = read_json::<QqTokenResponse>(
+            response,
+            ProviderStep::TokenExchange,
+            qq_replies(provider),
+        )
+        .await?;
+        // A non-zero code is an error even next to a token.
+        let error = token_response.error.and_then(QqCode::into_text);
+        if error.is_some() || token_response.access_token.trim().is_empty() {
             return Err(qq_missing(
+                provider,
                 ProviderStep::TokenExchange,
                 "access_token",
-                token_response.error.as_deref(),
+                error.as_deref(),
                 token_response
                     .error_description
                     .as_deref()
@@ -286,13 +443,9 @@ async fn fetch_qq_openid(
             .send()
             .await
             .map_err(|error| request_failed(ProviderStep::OpenId, error))?;
-        if !response.status().is_success() {
-            return Err(oauth2_endpoint_error(response, ProviderStep::OpenId).await);
-        }
-        let openid_response = response
-            .json::<QqOpenIdResponse>()
-            .await
-            .map_err(|error| invalid_response(ProviderStep::OpenId, error))?;
+        let openid_response =
+            read_json::<QqOpenIdResponse>(response, ProviderStep::OpenId, qq_replies(provider))
+                .await?;
         if !openid_response.client_id.is_empty() && openid_response.client_id != provider.client_id
         {
             return Err(ExternalAuthError::provider(
@@ -300,11 +453,14 @@ async fn fetch_qq_openid(
                 ProviderProblem::ClientIdMismatch,
             ));
         }
-        if openid_response.openid.trim().is_empty() {
+        // A non-zero code is an error even next to an openid.
+        let error = openid_response.error.and_then(QqCode::into_text);
+        if error.is_some() || openid_response.openid.trim().is_empty() {
             return Err(qq_missing(
+                provider,
                 ProviderStep::OpenId,
                 "openid",
-                openid_response.error.as_deref(),
+                error.as_deref(),
                 openid_response.error_description.as_deref(),
             ));
         }
@@ -335,24 +491,20 @@ async fn fetch_qq_userinfo(
             .send()
             .await
             .map_err(|error| request_failed(ProviderStep::Userinfo, error))?;
-        if !response.status().is_success() {
-            return Err(oauth2_endpoint_error(response, ProviderStep::Userinfo).await);
-        }
-        let userinfo = response
-            .json::<QqUserInfoResponse>()
-            .await
-            .map_err(|error| invalid_response(ProviderStep::Userinfo, error))?;
+        let userinfo =
+            read_json::<QqUserInfoResponse>(response, ProviderStep::Userinfo, qq_replies(provider))
+                .await?;
         if userinfo.ret != 0 {
-            return Err(ProviderFailure::new(
-                ProviderStep::Userinfo,
-                ProviderProblem::Refused { error_code: None },
-            )
-            .with_reply(ProviderReply::new(
-                Some(&userinfo.ret.to_string()),
-                userinfo.msg.as_deref(),
-                None,
-            ))
-            .into());
+            let code = userinfo.ret.to_string();
+            return Err(qq_replies(provider)
+                .failure(
+                    ProviderStep::Userinfo,
+                    None,
+                    Some(&code),
+                    userinfo.msg.as_deref(),
+                    &header::HeaderMap::new(),
+                )
+                .into());
         }
         Ok(userinfo)
     }
@@ -439,23 +591,30 @@ fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
     value[..end].to_string()
 }
 
-/// A QQ reply without `field`: refused when it carries an error, otherwise incomplete.
+/// QQ's provider configuration with its reply rules.
+const fn qq_replies(provider: &ExternalAuthProviderConfig) -> Replies<'_> {
+    Replies::new(provider, qq_problem)
+}
+
+/// A QQ reply with an error or without `field`: an error reply when it carries an error,
+/// otherwise incomplete.
 fn qq_missing(
+    provider: &ExternalAuthProviderConfig,
     step: ProviderStep,
     field: &'static str,
     error: Option<&str>,
     description: Option<&str>,
 ) -> ExternalAuthError {
-    let reply = ProviderReply::new(error, description, None);
-    let problem = if reply.error().is_some() || reply.description().is_some() {
-        ProviderProblem::Refused {
-            error_code: reply.error().map(OAuth2ErrorCode::parse),
-        }
-    } else {
-        ProviderProblem::MissingField { field }
-    };
-    ProviderFailure::new(step, problem).with_reply(reply).into()
+    if ProviderReply::new(error, description, None).is_empty() {
+        return ExternalAuthError::provider(step, ProviderProblem::MissingField { field });
+    }
+    qq_replies(provider)
+        .failure(step, None, error, description, &header::HeaderMap::new())
+        .into()
 }
+
+#[cfg(test)]
+mod reply_tests;
 
 #[cfg(test)]
 mod tests {

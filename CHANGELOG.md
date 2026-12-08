@@ -1606,6 +1606,63 @@ cutover: stop old instances before the new one migrates. (#139)
     entry points; a product reads its time after its own lock (the account row in an
     `AuthTxn`).
 
+- **`aster_forge_external_auth`: OIDC token exchanges keep the HTTP status, and
+  `ProviderFailure::class()` says who has to act (breaking, #462)** — the `oauth2` crate drops the
+  status of a failed token reply, so an OIDC or Microsoft provider's outage could reach the user as
+  refused credentials. Every driver now reads replies with the same code:
+  - A token reply with a status other than 2xx is `ProviderProblem::Status { status, error_code }`
+    for OIDC, Google and Microsoft too (was `Refused` or `InvalidResponse`), and its `reply()` has
+    the `WWW-Authenticate` text. An error document sent with a 2xx status (GitHub's
+    `bad_verification_code`) is `Refused` (was `InvalidResponse`).
+  - New `ProviderFailureClass`: `Unavailable` (the request did not complete, `server_error`,
+    `temporarily_unavailable`, or HTTP 408, 429 or 5xx without a known code that says otherwise),
+    `Refused` (the provider refused the grant, whatever the status, or the returned identity
+    failed a check) and `Invalid` (the provider's reply or the configuration is wrong; every other
+    discovery failure).
+  - `OAuth2ErrorCode` holds the RFC 6749 and RFC 6750 codes and `Other` only: new
+    `InsufficientScope` (`Invalid`) and `InvalidToken` (`Refused`), and `parse` reads no
+    provider's own code. An RFC 6750 code in the `WWW-Authenticate` challenge
+    (`invalid_request`, `invalid_token`, `insufficient_scope`) decides before the body's.
+  - Each built-in driver reads its provider's own codes itself, once, where the failure is built;
+    a failure is never rewritten afterwards. A provider saying in its own code that the client's
+    configuration is wrong is the new `ProviderProblem::Misconfigured { status, code }`
+    (`Invalid`); `code` comes from the fixed set the driver matched, so `Display` shows it and the
+    DEBUG step event logs it as `provider_code`. GitHub: `incorrect_client_credentials` and
+    `redirect_uri_mismatch`. Microsoft: `invalid_resource`. Google:
+    `invalid_request` when the provider has no client secret. The generic `OAuth2` and OIDC
+    drivers read RFC codes only, so GitHub Enterprise on the generic `OAuth2` driver reports
+    `incorrect_client_credentials` as a refusal.
+  - New `ProviderProblem::RateLimited { status }` (`Unavailable`): GitHub's 403 with
+    `x-ratelimit-remaining: 0` or `retry-after`, at the token, `/user` and `/user/emails` steps
+    (was `Invalid`).
+  - Products map `ProviderFailure::class()`, never `ProviderProblem`, whose new variants are the
+    breaking part of this change.
+  - QQ: numeric error codes, which QQ sends, are read (the reply was `InvalidResponse`) and
+    classified by QQ Connect's table of return codes, every code of which the driver lists. A code
+    the table does not tie to the user's grant or to an outage, and an unlisted one, is
+    `Misconfigured` (with the code when listed). A non-zero code is an error even when the reply
+    also has a token or an openid.
+  - The `OAuth2`, GitHub and QQ drivers read at most 1 MiB of a reply, as the OIDC driver does. A
+    body that is cut short is `Request`, and `raw()` of a failed request no longer has the URL.
+  - `aster_forge_crypto` is a dependency only with `oauth2` or `store`, and
+    `aster_forge_validation` only with `oauth2` or `oidc`.
+  - **Migration (products): take the Forge bump and this migration in one change.** Read
+    `failure.class()` only, never `failure.problem()`.
+    - AsterYggdrasil (`feat/forge-beta1-foundation`, `provider_failure_error` in `src/errors.rs`)
+      matches `ProviderProblem` exhaustively and stops compiling: delete the function and match
+      on `failure.class()`. Its status codes would otherwise change (an OIDC 429 with an HTML
+      body becomes 401, a 5xx with `invalid_grant` becomes 503).
+    - AsterDrive (`feat/forge-beta1-foundation`, `src/errors.rs`) reads only
+      `failure.step().is_discovery()` and keeps compiling, so its statuses would change silently;
+      replace it with a match on `failure.class()` (and delete `refuses_request` in
+      `src/errors/forge.rs` on `feat/forge-beta1-errors`).
+    - In a sign-in, `Unavailable` and `Invalid` are both 503 and only `Refused` is 401. Give
+      `Invalid` its own error code, `external_auth.provider_invalid`, with its own text and log
+      level: retrying does not fix a wrong client secret, an administrator has to act.
+    - When an administrator tests a provider, `Invalid` is a validation error (400) and
+      `Unavailable` is 503. Both products use one `From` for sign-in and test, so one of the two
+      maps `Invalid` itself.
+
 - **Hashing and MAC only through `aster_forge_crypto` (breaking for `aster_forge_crypto` only,
   RFC 0001 amendment, #440)** — `new_sha256()`, `sha256_digest_to_hex()` and `hmac_sha256_hex()`
   are removed, with no alias: `new_sha256()` returned `sha2::Sha256`, so a caller needed a hash

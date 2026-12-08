@@ -141,13 +141,25 @@ fn oauth2_error_codes_round_trip_and_unknown_codes_are_other() {
         OAuth2ErrorCode::AccessDenied,
         OAuth2ErrorCode::ServerError,
         OAuth2ErrorCode::TemporarilyUnavailable,
+        OAuth2ErrorCode::InvalidToken,
+        OAuth2ErrorCode::InsufficientScope,
     ] {
         assert_eq!(OAuth2ErrorCode::parse(code.as_str()), code);
     }
-    assert_eq!(
-        OAuth2ErrorCode::parse("canary-provider-code"),
-        OAuth2ErrorCode::Other
-    );
+    // Providers' own codes are their drivers' to read, never the RFC parser's.
+    for code in [
+        "canary-provider-code",
+        "incorrect_client_credentials",
+        "redirect_uri_mismatch",
+        "invalid_resource",
+        "100009",
+    ] {
+        assert_eq!(
+            OAuth2ErrorCode::parse(code),
+            OAuth2ErrorCode::Other,
+            "{code}"
+        );
+    }
     assert_eq!(OAuth2ErrorCode::Other.to_string(), "other");
 }
 
@@ -163,5 +175,139 @@ fn discovery_steps_are_configuration_failures() {
         ProviderStep::OpenId,
     ] {
         assert!(!step.is_discovery());
+    }
+}
+
+/// The error code decides before the status; the status decides only without a known code.
+#[test]
+fn provider_failures_are_classified_by_who_has_to_act() {
+    use OAuth2ErrorCode as Code;
+    use ProviderFailureClass::{Invalid, Refused, Unavailable};
+    use ProviderStep::{Discovery, IdToken, Jwks, TokenExchange, Userinfo};
+
+    let status = |status, error_code| ProviderProblem::Status { status, error_code };
+    let refused = |error_code| ProviderProblem::Refused { error_code };
+    let misconfigured = |status, code| ProviderProblem::Misconfigured { status, code };
+    let mut cases = vec![
+        (Discovery, ProviderProblem::Request, Unavailable),
+        (TokenExchange, ProviderProblem::Request, Unavailable),
+        (Jwks, status(503, None), Unavailable),
+        (Userinfo, status(429, Some(Code::Other)), Unavailable),
+        (TokenExchange, status(408, None), Unavailable),
+        (TokenExchange, status(500, Some(Code::Other)), Unavailable),
+        (TokenExchange, refused(Some(Code::ServerError)), Unavailable),
+        (TokenExchange, refused(None), Refused),
+        (TokenExchange, refused(Some(Code::Other)), Refused),
+        (TokenExchange, status(400, Some(Code::Other)), Refused),
+        (IdToken, ProviderProblem::IdTokenRejected, Refused),
+        (IdToken, ProviderProblem::IssuerMismatch, Refused),
+        (IdToken, ProviderProblem::UntrustedIssuer, Refused),
+        (
+            Userinfo,
+            ProviderProblem::InvalidClaim { claim: "email" },
+            Refused,
+        ),
+        (
+            ProviderStep::OpenId,
+            ProviderProblem::ClientIdMismatch,
+            Refused,
+        ),
+        // A discovery failure is never the user's.
+        (Discovery, ProviderProblem::IssuerMismatch, Invalid),
+        (Discovery, status(500, Some(Code::InvalidRequest)), Invalid),
+        (Jwks, status(404, None), Invalid),
+        (TokenExchange, status(307, None), Invalid),
+        (TokenExchange, status(400, None), Invalid),
+        (TokenExchange, refused(Some(Code::InvalidClient)), Invalid),
+        // A provider's own judgement: its configuration is wrong, or it limits the rate.
+        (TokenExchange, misconfigured(None, None), Invalid),
+        (
+            TokenExchange,
+            misconfigured(Some(400), Some("invalid_request")),
+            Invalid,
+        ),
+        (
+            ProviderStep::OpenId,
+            misconfigured(None, Some("100009")),
+            Invalid,
+        ),
+        (Discovery, misconfigured(Some(503), None), Invalid),
+        (
+            Userinfo,
+            ProviderProblem::RateLimited { status: 403 },
+            Unavailable,
+        ),
+        (
+            Discovery,
+            ProviderProblem::RateLimited { status: 403 },
+            Unavailable,
+        ),
+        (TokenExchange, ProviderProblem::InvalidResponse, Invalid),
+        (
+            TokenExchange,
+            ProviderProblem::UnsupportedTokenType,
+            Invalid,
+        ),
+        (
+            TokenExchange,
+            ProviderProblem::MissingField { field: "id_token" },
+            Invalid,
+        ),
+    ];
+    // Every known code has one class, whatever the status.
+    for (code, class) in [
+        (Code::InvalidGrant, Refused),
+        (Code::AccessDenied, Refused),
+        (Code::InvalidRequest, Refused),
+        (Code::InvalidToken, Refused),
+        (Code::InvalidClient, Invalid),
+        (Code::UnauthorizedClient, Invalid),
+        (Code::UnsupportedGrantType, Invalid),
+        (Code::InvalidScope, Invalid),
+        (Code::InsufficientScope, Invalid),
+        (Code::ServerError, Unavailable),
+        (Code::TemporarilyUnavailable, Unavailable),
+    ] {
+        for http in [400, 401, 429, 500, 503] {
+            cases.push((TokenExchange, status(http, Some(code)), class));
+        }
+    }
+    for (step, problem, class) in cases {
+        let failure = ProviderFailure::new(step, problem);
+        assert_eq!(failure.class(), class, "{step:?} {problem:?}");
+    }
+}
+
+/// A provider's own code is from the fixed set its driver matched, so it is shown and logged.
+#[test]
+fn provider_judgements_display_their_status_and_code() {
+    for (problem, text) in [
+        (
+            ProviderProblem::Misconfigured {
+                status: Some(400),
+                code: Some("invalid_request"),
+            },
+            "the provider reports a wrong client configuration with HTTP 400 (invalid_request)",
+        ),
+        (
+            ProviderProblem::Misconfigured {
+                status: None,
+                code: Some("100009"),
+            },
+            "the provider reports a wrong client configuration (100009)",
+        ),
+        (
+            ProviderProblem::Misconfigured {
+                status: None,
+                code: None,
+            },
+            "the provider reports a wrong client configuration",
+        ),
+        (
+            ProviderProblem::RateLimited { status: 403 },
+            "the provider rate-limited the request (HTTP 403)",
+        ),
+    ] {
+        assert_eq!(problem.to_string(), text);
     }
 }
