@@ -94,10 +94,12 @@ fn a_failed_directory_sync_before_reading_is_reported() {
     assert_eq!(
         report.to_string(),
         format!(
-            "could not sync the directory holding {} before using it ({kind}); it is used as it is",
+            "warning: could not sync the directory holding {} before using it ({kind}); it is used as it is",
             path.display()
         )
     );
+    assert_eq!(report.warnings().len(), 1);
+    assert!(report.info().is_empty());
     assert_eq!(logs.text(), "");
 
     // The same read without a sync failure has nothing to report.

@@ -66,13 +66,13 @@ fn the_file_is_created_when_the_environment_supplies_every_secret() {
     assert_private(&path);
 }
 
-/// Not its keys, and not even its validity, matter once a file exists; an empty file exists.
+/// None of its keys reach a file that exists; an empty file exists.
 #[test]
 fn an_existing_file_takes_nothing_from_the_template() {
     let dir = TestTempDir::new("generated-secrets-create-existing");
     let path = dir.join("config.toml");
     let generate = fixed("v");
-    for template in [TEMPLATE, "not toml ["] {
+    for template in [TEMPLATE] {
         for existing in ["", "[server]\n"] {
             std::fs::write(&path, existing).unwrap();
             let report =
@@ -142,16 +142,28 @@ fn an_unusable_template_is_refused_and_nothing_is_created() {
     assert!(
         matches!(
             invalid,
-            GeneratedSecretsError::InvalidTemplate { span: Some(_) }
+            GeneratedSecretsError::Template(TemplateError::InvalidToml { span: Some(_) })
         ),
         "{invalid:?}"
     );
     assert!(!format!("{invalid}{invalid:?}").contains("do-not-print"));
 
+    // The template's own path is named, not the configuration file, which does not exist.
+    let not_a_table = create("auth = \"do-not-print\"\n", false);
+    assert!(
+        matches!(&not_a_table, GeneratedSecretsError::Template(TemplateError::NotATable { name }) if name == "auth"),
+        "{not_a_table:?}"
+    );
+    assert!(!format!("{not_a_table}{not_a_table:?}").contains("do-not-print"));
+    assert_eq!(
+        std::error::Error::source(&not_a_table).unwrap().to_string(),
+        "`auth` in the template must be a table"
+    );
+
     for overridden in [false, true] {
         let error = create("[auth]\nmfa_secret_key = \"do-not-print\"\n", overridden);
         assert!(
-            matches!(&error, GeneratedSecretsError::TemplateSetsSecret { key } if key == "auth.mfa_secret_key"),
+            matches!(&error, GeneratedSecretsError::Template(TemplateError::SetsSecret { key }) if key == "auth.mfa_secret_key"),
             "{error:?}"
         );
         assert!(!format!("{error}{error:?}").contains("do-not-print"));
@@ -220,4 +232,79 @@ fn a_failed_sync_of_a_new_directory_is_an_error() {
     };
     assert_eq!(directory, dir.path());
     assert!(!path.exists());
+}
+
+/// A broken template fails every start, not only a fresh install, and the existing file is left
+/// as it is.
+#[test]
+fn an_unusable_template_is_refused_when_the_file_exists_too() {
+    let dir = TestTempDir::new("generated-secrets-template-every-start");
+    let path = dir.join("config.toml");
+    let generate = fixed("generated");
+    for existing in ["[server]\n", "[auth]\nmfa_secret_key = \"present\"\n"] {
+        std::fs::write(&path, existing).unwrap();
+        for template in [
+            "not toml [",
+            "[auth]\nmfa_secret_key = \"x\"\n",
+            "auth = 1\n",
+        ] {
+            let error =
+                ensure_generated_secrets(&path, &[mfa(&generate)], template, no_env).unwrap_err();
+            assert!(
+                matches!(error, GeneratedSecretsError::Template(_)),
+                "{error:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), existing);
+        }
+    }
+    assert_eq!(
+        file_names(dir.path()),
+        ["config.toml"],
+        "no lock file either"
+    );
+}
+
+/// A file something outside Forge creates while a start publishes a new one (a deployment script,
+/// an older binary) is never replaced: the start uses it and adds only the missing secrets.
+#[test]
+fn a_file_created_outside_the_lock_while_publishing_is_kept() {
+    let dir = TestTempDir::new("generated-secrets-create-outside");
+    for (name, operator, generated) in [
+        (
+            "complete.toml",
+            "[auth]\nmfa_secret_key = \"operator\"\n",
+            false,
+        ),
+        ("partial.toml", "[server]\nport = 1\n", true),
+    ] {
+        let path = dir.join(name);
+        let generate = fixed("generated-value");
+        let report = ensure_with_pauses(
+            &path,
+            &[mfa(&generate)],
+            TEMPLATE,
+            no_env,
+            &mut Pauses {
+                before_publish: Some(Box::new(|| std::fs::write(&path, operator).unwrap())),
+                ..Pauses::default()
+            },
+        )
+        .unwrap();
+        assert!(!report.created(), "{name}");
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(report.content(), on_disk);
+        assert!(on_disk.starts_with(operator), "{name}: {on_disk}");
+        assert!(!on_disk.contains("Product configuration"), "{name}");
+        assert_eq!(!report.written().is_empty(), generated, "{name}");
+        assert_eq!(
+            on_disk.contains("generated-value"),
+            generated,
+            "{name}: {on_disk}"
+        );
+    }
+    let leftovers: Vec<_> = file_names(dir.path())
+        .into_iter()
+        .filter(|name| name.contains(".tmp-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
 }

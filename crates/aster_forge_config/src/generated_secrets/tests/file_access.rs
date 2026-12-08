@@ -135,7 +135,16 @@ fn another_users_file_is_left_alone_and_warned_about() {
                 reason: OpenReason::OtherOwner
             }
         );
-        let notice = access.notice(path);
+        let report = GeneratedSecretsReport {
+            file: path.clone(),
+            content: String::new(),
+            created: false,
+            written: Vec::new(),
+            file_access: Some(access),
+            unsynced_directory: None,
+        };
+        assert_one_warning(&report, "0440");
+        let notice = report.to_string();
         assert!(
             notice.starts_with(&format!(
                 "warning: {} holds secrets, but its mode 0440 ",
@@ -159,7 +168,7 @@ fn the_file_that_was_read_is_changed_not_the_path() {
     let read = dir.join("read.toml");
     std::fs::rename(&path, &read).unwrap();
     write(&path, "", 0o644);
-    let owner = opened.metadata.uid();
+    let owner = opened.metadata().unwrap().uid();
     super::super::file_access::restrict(&opened, owner).unwrap();
     assert_eq!(mode(&read), 0o600);
     assert_eq!(mode(&path), 0o644);
@@ -187,7 +196,7 @@ fn a_refused_change_is_one_warning_and_the_start_goes_on() {
             reason: OpenReason::Failed(std::io::ErrorKind::PermissionDenied)
         })
     );
-    assert_one_warning(&report);
+    assert_one_warning(&report, "0644");
 }
 
 /// The same with macOS's immutable flag.
@@ -216,15 +225,63 @@ fn a_refused_change_is_one_warning_and_the_start_goes_on() {
             reason: OpenReason::Failed(std::io::ErrorKind::PermissionDenied)
         })
     );
-    assert_one_warning(&report);
+    assert_one_warning(&report, "0644");
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn assert_one_warning(report: &GeneratedSecretsReport) {
+/// Exactly one line, a warning, on its own in `warnings()` so a product can print it at its own
+/// level; never a value.
+fn assert_one_warning(report: &GeneratedSecretsReport, mode: &str) {
     let text = report.to_string();
     assert!(!report.is_empty());
-    assert_eq!(text.lines().count(), 1, "{text}");
-    assert!(text.starts_with("warning: "), "{text}");
-    assert!(text.contains("mode 0644"), "{text}");
-    assert!(!text.contains("'secret'"), "{text}");
+    assert!(report.info().is_empty());
+    let warnings = report.warnings();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(text, format!("warning: {}", warnings[0]));
+    assert!(text.contains(&format!("mode {mode}")), "{text}");
+    assert!(text.contains("mode 0600 or 0400"), "{text}");
+    assert!(!text.contains("secret'"), "{text}");
+    assert!(!text.contains("secret\""), "{text}");
+}
+
+/// The mode is read again right before it is changed: an operator's `chmod` after the file was
+/// read is never widened (0400 is not turned into 0600), only tightened further.
+#[test]
+fn a_mode_changed_after_reading_is_never_widened() {
+    let dir = TestTempDir::new("generated-secrets-access-reread");
+    let path = dir.join("config.toml");
+    let restrict = super::super::file_access::restrict;
+    for (changed_to, expected) in [
+        (0o400, None),
+        (
+            0o444,
+            Some(FileAccess::Tightened {
+                before: 0o444,
+                after: 0o400,
+            }),
+        ),
+    ] {
+        write(&path, WITH_SECRET, 0o644);
+        let opened = read_config(&path).unwrap().unwrap().opened;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(changed_to)).unwrap();
+        let owner = opened.metadata().unwrap().uid();
+        assert_eq!(restrict(&opened, owner), expected);
+        assert_eq!(mode(&path), 0o400);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+/// The file is changed, not a name: every hard link to it is private afterwards.
+#[test]
+fn a_hard_linked_file_is_tightened_under_every_name() {
+    let dir = TestTempDir::new("generated-secrets-access-hardlink");
+    let path = dir.join("config.toml");
+    write(&path, WITH_SECRET, 0o644);
+    let other = dir.join("other-name.toml");
+    std::fs::hard_link(&path, &other).unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().nlink(), 2);
+    assert!(matches!(
+        ensure(&path).file_access(),
+        Some(FileAccess::Tightened { .. })
+    ));
+    assert_eq!(mode(&other), 0o600);
 }

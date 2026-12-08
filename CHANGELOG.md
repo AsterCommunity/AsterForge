@@ -2299,29 +2299,37 @@ cutover: stop old instances before the new one migrates. (#139)
   from the template plus the generated secrets, through the existing write path (lock, private
   temporary file, atomic rename, directory sync), also when the environment supplies every
   secret. Missing directories on its path are created, and concurrent first starts all use one
-  file. An existing file, even an empty one, takes nothing from the template.
-  `GeneratedSecretsReport::created()` says that this call created the file. The template must
-  leave the generated secrets out, or empty.
+  file. The new file is published with a hard link, so a file that something outside Forge
+  creates meanwhile is kept, and only the missing secrets are added to it; creating a file
+  therefore needs a filesystem with hard links. An existing file, even an empty one, takes
+  nothing from the template. `GeneratedSecretsReport::created()` says that this call created the
+  file. The template must be valid TOML and leave the generated secrets out (or empty). It is
+  checked on every call, also when the file exists, so a broken template fails every start.
   - An existing file that holds one of the secrets and that its group or other users can access
-    loses those permissions on Unix (`0644` becomes `0600`, `0440` becomes `0400`). Only a file
-    the process's effective user owns is changed, also behind a symlink. When it cannot be
-    changed (a read-only mount, another owner), the report has one `warning:` line with the file,
-    its mode and what to do, and the start goes on. `GeneratedSecretsReport::file_access()`
-    returns either outcome. On Windows nothing is checked; restrict the directory.
-  - The error is `GeneratedSecretsError`: `File(ConfigFileError)`, `InvalidTemplate` and
-    `TemplateSetsSecret`.
+    loses those permissions on Unix (`0644` becomes `0600`, `0440` becomes `0400`), through the
+    open file, never widening a mode the operator set meanwhile. Only a file the process's
+    effective user owns is changed, also behind a symlink. ACLs are not inspected. When it
+    cannot be changed (a read-only mount, another owner), the report has one warning with the
+    file, its mode and what to do, and the start goes on. `GeneratedSecretsReport::file_access()`
+    returns the outcome. On Windows nothing is checked; restrict the directory.
+  - The report's lines come in two lists, `info()` and `warnings()` (no prefix), for products
+    that print with levels; `Display` is both, each warning prefixed `warning: `. The line about
+    an unsynced directory is now a warning.
+  - The error is `GeneratedSecretsError`: `File(ConfigFileError)` and
+    `Template(TemplateError)` (`InvalidToml`, `SetsSecret`, `NotATable`).
   - **Migration (AsterDrive, AsterYggdrasil):** pass the default file's text to
     `ensure_generated_secrets` and delete `create_default_config`, AsterDrive's
     `write_private_config`, the check for an existing file and the directory creation before it.
-    Take "default configuration created" from `report.created()`, and print the report
-    (AsterDrive does not yet), or the warning is lost. Deployments where another local user or a
+    Take "default configuration created" from `report.created()`, and print `info()` and
+    `warnings()` (AsterDrive does not print the report yet; its `ConfigLoadReport` keeps the two
+    lists), or the warning is lost. Deployments where another local user or a
     group reads `config.toml` lose that access when the service user owns the file.
 - **`aster_forge_config`: one error for the `config.toml` write path (breaking, #415)** —
-  `generated_secrets::GeneratedSecretsError` is replaced by `config_file::ConfigFileError`, with
-  the same variants (`Io`, `InvalidToml`, `NotATable`, `NotARegularFile`, `ReadOnly`,
-  `DirectorySync`), which `generated_secrets` and `config_migrations` wrap. The
+  the write path's failures are `config_file::ConfigFileError` (`Io`, `InvalidToml`,
+  `NotATable`, `NotARegularFile`, `ReadOnly`, `DirectorySync`), which
+  `generated_secrets::GeneratedSecretsError::File` and `config_migrations` wrap; the
   `ReadOnly` and `DirectorySync` messages no longer mention generated secrets. The write path
-  itself moved from `generated_secrets` to `config_file`, unchanged.
+  itself moved from `generated_secrets` to `config_file`.
 - **Old-name aliases removed; pre-1.0 compatibility paths marked `TODO(1.0)` (breaking,
   #399)** — under "only the best API", two items that existed only to keep an old name are
   removed, with no replacement alias: `aster_forge_utils::http_validators::format_http_date`

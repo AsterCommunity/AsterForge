@@ -157,9 +157,9 @@ if !report.is_empty() {
 
 - 环境变量覆盖时从不写回（也不生成）。是否覆盖由 `env_sets_key` 按 key 路径回答，规则与下文 `config-migrations` 相同（同一个 `environment::EnvironmentKeys`）。
 - 空字符串视为缺失，原地生成替换；已有 key、注释和格式保留：`toml_edit` 修改解析后的文档再整体序列化，常见写法保持原样，但不承诺逐字节一致（例如交错的点分 key 可能被重新归组）。
-- 文件不存在时用 `template` 创建：模板原文加上生成的密钥，走下面同一条写入路径，权限 `0600`（Unix）。所有密钥都由环境变量提供时也会创建，文件就是模板本身。路径上缺失的目录一并创建（默认权限，Unix 上 fsync 到父目录）。并发的首次启动只有一个创建文件（`created()` 为真），其余的用同一个文件、同一组密钥。已存在的文件（包括空文件）从不取模板里的任何内容；悬空符号链接算已存在，返回 `NotARegularFile`。
-- 模板不能给要生成的密钥赋值（可以不写或写空字符串），否则返回 `TemplateSetsSecret`；模板不是合法 TOML 返回 `InvalidTemplate`。两者都是产品的 bug，只在文件不存在时检查，出错时不创建任何文件或目录；产品应有一个首次启动的测试。
-- 已存在、且含有任一声明密钥（非空，即使被环境变量覆盖）的文件，如果组或其他用户可以访问（Unix），去掉组和其他用户的权限，属主的权限不变（`0644` → `0600`，`0440` → `0400`）。只通过读取内容的那个句柄修改，不再按路径打开。只改进程有效用户拥有的文件，root 也不改别人的文件；符号链接按它指向的文件算：自己拥有的会收紧，别人的不动。改不了（只读挂载、属主是别人、文件系统忽略 chmod）时报告里多一行 `warning:`（文件、权限、怎么处理），照常启动：Kubernetes ConfigMap/Secret 挂载常是 `0644` 或 `0440`，运维无法原地修改，应在挂载定义处（如 `defaultMode`）收紧。这是启动 fail-fast 的有意例外。结果在 `file_access()`。Windows 上不检查也不修改，文件继承目录 ACL，应限制目录。
+- 文件不存在时用 `template` 创建：模板原文加上生成的密钥，走下面同一条写入路径，权限 `0600`（Unix）。所有密钥都由环境变量提供时也会创建，文件就是模板本身。路径上缺失的目录一并创建（默认权限，Unix 上 fsync 到父目录）。并发的首次启动只有一个创建文件（`created()` 为真），其余的用同一个文件、同一组密钥。新文件用硬链接放到位，从不覆盖已有的东西：如果在这之间有锁外的程序（部署脚本、旧版本）建了这个文件，保留那个文件，只往里补缺失的密钥，`created()` 为假。因此创建文件需要支持硬链接的文件系统。已存在的文件（包括空文件）从不取模板里的任何内容；悬空符号链接算已存在，返回 `NotARegularFile`。
+- 模板必须是合法 TOML，不能给要生成的密钥赋值（可以不写或写空字符串），密钥路径上的表在模板里必须是表，否则返回 `GeneratedSecretsError::Template`（`TemplateError::InvalidToml`、`SetsSecret`、`NotATable`）。这些都是产品的 bug，每次调用都检查（不论文件是否存在），出错时不读、不建、不写任何东西，所以坏模板在每次启动都会暴露，而不只是全新安装。
+- 已存在、且含有任一声明密钥（非空，即使被环境变量覆盖）的文件，如果组或其他用户可以访问（Unix），去掉组和其他用户的权限，属主的权限不变（`0644` → `0600`，`0440` → `0400`）。只通过读取内容的那个句柄修改，不再按路径打开；修改前通过句柄重新读取权限，所以读取之后运维改过的权限（例如 `0400`）不会被放宽。改的是文件而不是名字：有硬链接时所有名字都变私有。setuid、setgid、sticky 位保留。不检查 ACL（macOS 或 Linux 的 POSIX ACL）：ACL 条目仍可能让别人访问权限位已私有的文件。只改进程有效用户拥有的文件，root 也不改别人的文件；符号链接按它指向的文件算：自己拥有的会收紧，别人的不动。改不了（只读挂载、属主是别人、文件系统忽略 chmod）时报告里多一条警告（文件、权限、怎么处理），照常启动：Kubernetes ConfigMap/Secret 挂载常是 `0644` 或 `0440`，运维无法原地修改，应在挂载定义处（如 `defaultMode`）收紧。这是启动 fail-fast 的有意例外。结果在 `file_access()`。Windows 上不检查也不修改，文件继承目录 ACL，应限制目录。
 - 写入是原子且持久的，由同一个函数完成：同目录私有临时文件（Unix 上通过句柄显式设为 `0600`，不受 umask 影响）写入并 fsync，rename 覆盖，再 fsync 目录（**只在 Unix 上**；Windows 上 std 无法打开目录，只 fsync 文件本身）。旁路 `<file>.lock` 串行化并发启动，后来者在锁内重读并发现 key 已存在，因此并发启动恰好写一次、读到同一个 key。写入方持有锁直到目录 fsync 完成。
 - 没有缺失项的启动不取排他锁；但只要锁文件存在（有写入方运行过），它先取共享锁（被写入方占用时等待）、重读、再 fsync 目录（Unix），目录 fsync 成功时，不会用到另一个启动刚 rename 进来、尚未持久的 key，即使那个启动在 rename 与目录 fsync 之间崩溃。在排他锁内发现文件已完整时同样先 fsync 目录。读取方的这次目录 fsync 失败不会让启动失败，照常使用配置，原因写进报告（`unsynced_directory()`，`Display` 多一行），不记日志。这时没有上面的保证：如果另一个启动在 rename 后、目录 fsync 前崩溃，这次启动用的 key 可能在下一次崩溃后丢失（只读挂载上不可能有待持久的 rename，所以那里没有这个风险）。
 - 锁文件放在解析后的目标文件旁边（`canonicalize`），所以相对路径、绝对路径和符号链接等不同写法共用同一把锁。
@@ -169,7 +169,8 @@ if !report.is_empty() {
 - 需要写入时：符号链接、存在其他硬链接或非普通文件（如 FIFO，不会阻塞）返回 `NotARegularFile`（rename 会静默断开链接）；只读文件返回 `ReadOnly`；目录不可写返回 `Io`，但配置文件本身也不可写（只读、链接）时报告配置文件的错误，不被目录权限错误掩盖；非表路径返回 `NotATable`；非法 TOML 返回只含字节位置的 `InvalidToml`。出错时配置文件不会被替换；旁路 `<file>.lock` 可能已经创建，会保留下来。
 - 写入方 rename 成功后目录 fsync 失败时返回 `DirectorySync`（指明目录）：文件已替换，但新生成的 key 能否在崩溃后保留未知，因此不能使用，启动应失败（fail-fast）。重启时 key 已在文件中，按读取路径再次 fsync 目录。
 - 不记日志：`ensure_generated_secrets` 在加载配置之前、也就是日志初始化之前运行，日志事件会无处可去。`GeneratedSecretsReport` 是唯一的记录：`created()` 表示文件由本次创建，`written()` 是生成的 key，`file_access()` 是权限处理结果；`Display` 创建文件一行，每个生成的 key 一行（`generated auth.mfa_secret_key and saved it in <file>`，只有 key 和文件，从不含值），收紧权限或收紧失败一行，目录 fsync 失败再加一行；什么都没发生时 `is_empty()` 为真、`Display` 为空。产品在初始化日志之前把它打到 stderr。
-- 错误类型是 `GeneratedSecretsError`：模板错误，以及 `File(ConfigFileError)`。上面的写入规则属于 `config_file` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
+- 报告分级：`info()` 是信息行（创建了文件、生成了密钥、收紧了权限），`warnings()` 是警告（权限改不了、使用前目录 fsync 失败），都不带前缀；`Display` 是两者，警告以 `warning: ` 开头。按级别打印的产品（如 AsterDrive 的 `[INFO]` 行）分别打印这两组，不要按文本前缀区分。
+- 错误类型是 `GeneratedSecretsError`：`Template(TemplateError)`，以及 `File(ConfigFileError)`。上面的写入规则属于 `config_file` 模块的唯一写入路径，`config-migrations` 也走同一条路径。
 
 - `config-migrations`：启动时把运维的 `config.toml` 迁移到改名、改形或删除后的 key，而不是拒绝启动、让每个实例手工改文件（#415）。产品按顺序声明迁移，在加载和校验配置之前、`ensure_generated_secrets` 之前调用 `migrate_config`（这样改名的密钥是被搬走，而不是重新生成）：
 
