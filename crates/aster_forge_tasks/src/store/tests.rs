@@ -76,11 +76,10 @@ async fn store_on(db: &DatabaseConnection) -> Tasks {
     let ready = run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(crate::migrations()),
-        &MigrationLockOptions::new("aster-forge-tasks-store-test"),
+        &MigrationLockOptions::new("aster-forge-tasks-store-test"), aster_forge_db::clock::Clock::new(Arc::new(clock.clone())),
     )
     .await
-    .expect("the tasks migrations run")
-    .with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock.clone())));
+    .expect("the tasks migrations run");
     let store = ScheduledTaskDbStore::connect(&ready).expect("the store connects");
     Tasks { store, clock }
 }

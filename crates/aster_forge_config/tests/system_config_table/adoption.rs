@@ -374,7 +374,7 @@ async fn forge_snapshot(db: &DatabaseConnection) -> Vec<Vec<Option<String>>> {
 /// drops it, and only the Forge table remains.
 async fn fresh_install(db: &DatabaseConnection) {
     reset(db).await;
-    run_product_migrations::<Adopted>(db, config_set(), &lock())
+    run_product_migrations::<Adopted>(db, config_set(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("fresh install");
     assert!(!has_table(db, LEGACY).await);
@@ -399,7 +399,7 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
         .expect("pre-adoption schema");
     seed_legacy(db).await;
     let before = legacy_snapshot(db).await;
-    run_product_migrations::<Adopted>(db, config_set(), &lock())
+    run_product_migrations::<Adopted>(db, config_set(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("adopt");
     assert_eq!(
@@ -410,7 +410,7 @@ async fn upgrade_then_rerun(db: &DatabaseConnection) {
     assert!(!has_table(db, LEGACY).await);
 
     let after = forge_snapshot(db).await;
-    run_product_migrations::<Adopted>(db, config_set(), &lock())
+    run_product_migrations::<Adopted>(db, config_set(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("rerun");
     assert_eq!(forge_snapshot(db).await, after, "a rerun changes nothing");
@@ -433,7 +433,7 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     seed_legacy(db).await;
     // A different Forge row already holds a legacy row's unique key.
     if !has_table(db, "aster_forge_system_config").await {
-        run_product_migrations::<PreAdoption>(db, config_set(), &lock())
+        run_product_migrations::<PreAdoption>(db, config_set(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
             .await
             .expect("forge tables");
     }
@@ -455,7 +455,7 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     .await
     .expect("conflicting Forge row");
     let config_before = rows(db, "system_config", COLUMNS, "id").await;
-    let error = run_product_migrations::<Adopted>(db, config_set(), &lock())
+    let error = run_product_migrations::<Adopted>(db, config_set(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect_err("unique conflict");
     // The import's refusal is the migration's own message: the operator reads it through
@@ -479,7 +479,7 @@ async fn precheck_failures_change_nothing(db: &DatabaseConnection) {
     db.execute_sql("DELETE FROM aster_forge_system_config WHERE id = 900")
         .await
         .expect("remove conflict");
-    run_product_migrations::<Adopted>(db, config_set(), &lock())
+    run_product_migrations::<Adopted>(db, config_set(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("adopt after fixing the causes");
     assert!(!has_table(db, "system_config").await);
@@ -498,7 +498,7 @@ async fn byte_duplicate_keys_are_refused(db: &DatabaseConnection) {
     PreAdoption::up(db, None)
         .await
         .expect("pre-adoption schema");
-    run_product_migrations::<PreAdoption>(db, config_set(), &lock())
+    run_product_migrations::<PreAdoption>(db, config_set(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("forge tables");
     let backend = db.get_database_backend();
@@ -570,7 +570,7 @@ async fn nocase_legacy_keys_import_as_distinct_rows(db: &DatabaseConnection) {
         return;
     }
     reset(db).await;
-    run_product_migrations::<NoLegacy>(db, config_set(), &lock())
+    run_product_migrations::<NoLegacy>(db, config_set(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("forge tables");
     let create = db
@@ -634,7 +634,7 @@ async fn import_outcomes(db: &DatabaseConnection) {
         .await
         .expect("pre-adoption schema");
     seed_legacy(db).await;
-    run_product_migrations::<PreAdoption>(db, config_set(), &lock())
+    run_product_migrations::<PreAdoption>(db, config_set(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("forge tables");
     let manager = SchemaManager::new(db);
@@ -734,7 +734,7 @@ async fn concurrent_starts(
     let start = |db: &DatabaseConnection| {
         let db = db.clone();
         let lock = lock.clone();
-        tokio::spawn(async move { run_product_migrations::<Gated>(&db, config_set(), &lock).await })
+        tokio::spawn(async move { run_product_migrations::<Gated>(&db, config_set(), &lock, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await })
     };
     let bound = std::time::Duration::from_mins(2);
     let one = start(first);
@@ -758,7 +758,7 @@ async fn concurrent_starts(
         // SQLite serializes writers at `BEGIN IMMEDIATE`: a starter whose busy timeout is short
         // gives up at that `BEGIN` with a retryable lock timeout while the first holds the
         // lock, before anything of its own runs (the gate count stays at one).
-        let error = run_product_migrations::<Gated>(impatient, config_set(), &lock)
+        let error = run_product_migrations::<Gated>(impatient, config_set(), &lock, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
             .await
             .expect_err("the first starter holds the SQLite writer lock");
         assert!(

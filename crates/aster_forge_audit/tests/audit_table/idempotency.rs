@@ -229,7 +229,7 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
     let store = clocked(&db).await;
     let other = second_connection(&database).await;
     let other_store = AuditLogStore::connect(
-        &SchemaPreflight::new(&other)
+        &SchemaPreflight::new(&other, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
             .require::<AuditLogStore>()
             .run()
             .await
@@ -368,7 +368,7 @@ async fn repeatable_read(db: &DatabaseConnection) -> sea_orm::DatabaseTransactio
 pub(super) async fn concurrent_creates_of_one_request_store_one_row(backend: Backend) {
     const WRITERS: usize = 8;
     let (database, db) = backend.open().await;
-    migrate_audit(&db).await.expect("migrate");
+    migrate_audit(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
     let entry = AuditLogCreate {
         idempotency_key: key("role.grant:request-3"),
         ..request("role.grant")
@@ -377,7 +377,7 @@ pub(super) async fn concurrent_creates_of_one_request_store_one_row(backend: Bac
     for _ in 0..WRITERS {
         let connection = second_connection(&database).await;
         let store = AuditLogStore::connect(
-            &SchemaPreflight::new(&connection)
+            &SchemaPreflight::new(&connection, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
                 .require::<AuditLogStore>()
                 .run()
                 .await

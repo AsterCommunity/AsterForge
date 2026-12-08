@@ -5,7 +5,7 @@ use super::*;
 /// The MFA set creates both tables and the store connects from its `ForgeReady`.
 pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = migrate_mfa(&db).await.expect("migrate");
+    let ready = migrate_mfa(&db, Arc::new(aster_forge_utils::time::SystemClock)).await.expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -31,7 +31,7 @@ pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
 /// the domain to extend; no MFA table exists.
 pub(super) async fn without_the_mfa_domain_the_store_names_both_tables(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
+    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("no domain");
     let error = MfaStore::connect_with(&ready, keys()).expect_err("mfa not extended");
@@ -119,7 +119,7 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
             .extend(auth_domain::set())
             .extend(aster_forge_auth::mfa::migrations())
     };
-    let ready = run_product_migrations::<NoProduct>(&db, both(), &lock())
+    let ready = run_product_migrations::<NoProduct>(&db, both(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("both domains");
     MfaStore::connect_with(&ready, keys()).expect("mfa store");
@@ -144,12 +144,12 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
             auth_domain::ENTRY,
         ]
     );
-    run_product_migrations::<NoProduct>(&db, both(), &lock())
+    run_product_migrations::<NoProduct>(&db, both(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("again: nothing to do");
 
     let without_mfa = ForgeMigrations::new().extend(auth_domain::set());
-    let error = run_product_migrations::<NoProduct>(&db, without_mfa, &lock())
+    let error = run_product_migrations::<NoProduct>(&db, without_mfa, &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect_err("mfa dropped from the build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
@@ -164,7 +164,7 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
     );
 
     let without_auth = ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations());
-    let error = run_product_migrations::<NoProduct>(&db, without_auth, &lock())
+    let error = run_product_migrations::<NoProduct>(&db, without_auth, &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect_err("auth dropped from the build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {

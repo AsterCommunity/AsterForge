@@ -312,7 +312,7 @@ pub(super) async fn keys_and_missing_schema_are_refused(backend: Backend) {
     aster_forge_db_migration::run_product_migrations::<super::database_support::NoProduct>(
         db,
         aster_forge_db_migration::ForgeMigrations::new(),
-        &super::database_support::lock(),
+        &super::database_support::lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("Forge's history");

@@ -120,14 +120,14 @@ async fn execute(db: &DatabaseConnection, sql: &str) {
 }
 
 async fn verify_gaps(db: &DatabaseConnection, tables: Vec<TableSpec>) -> Vec<SchemaGap> {
-    match verify(db, tables).await {
+    match verify(db, tables, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await {
         Err(SchemaCheckError::SchemaOutdated(outdated)) => outdated.gaps().to_vec(),
         other => panic!("schema gaps expected: {other:?}"),
     }
 }
 
 async fn preflight_gaps(db: &DatabaseConnection) -> Vec<SchemaGap> {
-    match SchemaPreflight::new(db)
+    match SchemaPreflight::new(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .require::<Tokens>()
         .require::<Cooldowns>()
         .run()
@@ -192,7 +192,7 @@ async fn assert_gaps_then_a_complete_schema(db: &DatabaseConnection) {
          ADD COLUMN holder VARCHAR(64) NOT NULL",
     )
     .await;
-    let ready = SchemaPreflight::new(db)
+    let ready = SchemaPreflight::new(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .require::<Tokens>()
         .require::<Cooldowns>()
         .run()
@@ -226,7 +226,7 @@ async fn assert_a_same_named_view_is_not_the_table(db: &DatabaseConnection) {
         "ALTER TABLE forge_store_tokens_backing RENAME TO forge_store_tokens",
     )
     .await;
-    verify(db, Tokens::tables()).await.expect("the table again");
+    verify(db, Tokens::tables(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("the table again");
 }
 
 /// A partitioned table is a table.
@@ -238,7 +238,7 @@ async fn assert_a_partitioned_table_is_a_table_postgres(db: &DatabaseConnection)
          holder VARCHAR(64) NOT NULL) PARTITION BY RANGE (id)",
     )
     .await;
-    verify(db, Cooldowns::tables())
+    verify(db, Cooldowns::tables(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("a partitioned table is a table");
 }
@@ -270,10 +270,10 @@ async fn assert_the_check_follows_the_search_path(db: &DatabaseConnection, url: 
 
     execute(db, &set_search_path("off_path, public")).await;
     let off_path_first = pool(url).await;
-    verify(&off_path_first, Tokens::tables())
+    verify(&off_path_first, Tokens::tables(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("found through the search path");
-    SchemaPreflight::new(&off_path_first)
+    SchemaPreflight::new(&off_path_first, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .require::<Tokens>()
         .require::<Cooldowns>()
         .run()
@@ -329,7 +329,7 @@ async fn assert_the_check_reads_the_current_database_mysql(
         "ALTER TABLE forge_store_tokens ADD COLUMN holder VARCHAR(64)",
     )
     .await;
-    verify(db, Tokens::tables())
+    verify(db, Tokens::tables(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("the current database's table is complete");
     other.cleanup().await;

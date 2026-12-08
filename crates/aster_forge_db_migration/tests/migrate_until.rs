@@ -156,7 +156,7 @@ async fn an_upgrade_test_stops_before_the_data_migration(db: &DatabaseConnection
         db,
         forge(),
         &lock(),
-        ProductMigrationStop::Before(SECOND),
+        ProductMigrationStop::Before(SECOND), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("migrate before the data migration");
@@ -170,7 +170,7 @@ async fn an_upgrade_test_stops_before_the_data_migration(db: &DatabaseConnection
     db.execute_sql("INSERT INTO product_old (id) VALUES (7), (8)")
         .await
         .expect("rows in the old shape");
-    run_product_migrations::<Product>(db, forge(), &lock())
+    run_product_migrations::<Product>(db, forge(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("finish with the production run");
     assert_eq!(product_tables(db).await, [true, true, true]);
@@ -188,7 +188,7 @@ async fn through_and_the_edges(db: &DatabaseConnection) {
         db,
         forge(),
         &lock(),
-        ProductMigrationStop::Before(FIRST),
+        ProductMigrationStop::Before(FIRST), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("before the first");
@@ -199,7 +199,7 @@ async fn through_and_the_edges(db: &DatabaseConnection) {
         db,
         forge(),
         &lock(),
-        ProductMigrationStop::Through(SECOND),
+        ProductMigrationStop::Through(SECOND), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("through the second");
@@ -209,7 +209,7 @@ async fn through_and_the_edges(db: &DatabaseConnection) {
         db,
         forge(),
         &lock(),
-        ProductMigrationStop::Through(THIRD),
+        ProductMigrationStop::Through(THIRD), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("through the last");
@@ -223,7 +223,7 @@ async fn unknown_and_applied_names_are_refused(db: &DatabaseConnection) {
         db,
         forge(),
         &lock(),
-        ProductMigrationStop::Before("m20260101_000009_missing"),
+        ProductMigrationStop::Before("m20260101_000009_missing"), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("an unknown migration");
@@ -245,7 +245,7 @@ async fn unknown_and_applied_names_are_refused(db: &DatabaseConnection) {
         db,
         forge(),
         &lock(),
-        ProductMigrationStop::Through(FIRST),
+        ProductMigrationStop::Through(FIRST), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("through the first");
@@ -253,7 +253,7 @@ async fn unknown_and_applied_names_are_refused(db: &DatabaseConnection) {
         ProductMigrationStop::Before(FIRST),
         ProductMigrationStop::Through(FIRST),
     ] {
-        let error = run_product_migrations_until::<Product>(db, forge(), &lock(), stop)
+        let error = run_product_migrations_until::<Product>(db, forge(), &lock(), stop, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
             .await
             .expect_err("already applied");
         assert!(

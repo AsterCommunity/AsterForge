@@ -237,12 +237,11 @@ async fn recovered_records_replay_with_their_accepted_times() {
     let clocked = |db: DatabaseConnection, clock: &ManualClock| {
         let clock = clock.clone();
         async move {
-            let ready = SchemaPreflight::new(&db)
+            let ready = SchemaPreflight::new(&db, aster_forge_db::clock::Clock::new(Arc::new(clock)))
                 .require::<AuditLogStore>()
                 .run()
                 .await
-                .unwrap()
-                .with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock)));
+                .unwrap();
             AuditLogStore::connect(&ready).unwrap()
         }
     };

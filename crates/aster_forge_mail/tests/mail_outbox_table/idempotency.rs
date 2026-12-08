@@ -59,7 +59,7 @@ pub(super) async fn the_same_request_twice_is_one_row(backend: Backend) {
 pub(super) async fn a_different_request_under_a_taken_key_conflicts(backend: Backend) {
     let (database, db) = backend.open().await;
     let store =
-        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+        MailOutboxStore::connect_with(&migrate_mail(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate"), instance())
             .expect("store");
     let first = MailOutboxCreate {
         idempotency_key: key("verify:7"),
@@ -151,7 +151,7 @@ pub(super) async fn a_request_rebuilt_at_another_time_is_already_present(backend
 pub(super) async fn keys_differing_in_case_are_distinct(backend: Backend) {
     let (database, db) = backend.open().await;
     let store =
-        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+        MailOutboxStore::connect_with(&migrate_mail(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate"), instance())
             .expect("store");
     for value in ["Key", "key", "KEY"] {
         enqueue(
@@ -293,7 +293,7 @@ pub(super) async fn a_create_cancelled_before_its_stamp_commits_an_epoch_row(bac
 pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend) {
     let (database, db) = backend.open().await;
     let store =
-        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+        MailOutboxStore::connect_with(&migrate_mail(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate"), instance())
             .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("snapshot:1"),
@@ -324,7 +324,7 @@ pub(super) async fn concurrent_creates_of_one_request_queue_one_row(backend: Bac
     const WRITERS: usize = 8;
     let (database, db) = backend.open().await;
     let store =
-        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+        MailOutboxStore::connect_with(&migrate_mail(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate"), instance())
             .expect("store");
     let mail = MailOutboxCreate {
         idempotency_key: key("invite:team-3:user-8"),

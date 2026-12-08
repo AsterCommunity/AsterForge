@@ -6,7 +6,7 @@ use super::*;
 /// store works.
 pub(super) async fn the_audit_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = migrate_audit(&db).await.expect("migrate");
+    let ready = migrate_audit(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -21,7 +21,7 @@ pub(super) async fn the_audit_set_makes_the_store_ready(backend: Backend) {
         .expect("write")
         .created();
     // A runtime that runs no migrations gets the same proof from the preflight.
-    let preflight = SchemaPreflight::new(&db)
+    let preflight = SchemaPreflight::new(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .require::<AuditLogStore>()
         .run()
         .await
@@ -35,7 +35,7 @@ pub(super) async fn the_audit_set_makes_the_store_ready(backend: Backend) {
 /// the domain to extend; the preflight reports the same table missing on the database.
 pub(super) async fn without_the_audit_set_the_table_is_missing(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
+    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("no domain");
     let error = AuditLogStore::connect(&ready).expect_err("audit not extended");
@@ -53,7 +53,7 @@ pub(super) async fn without_the_audit_set_the_table_is_missing(backend: Backend)
         "{error}"
     );
 
-    let error = SchemaPreflight::new(&db)
+    let error = SchemaPreflight::new(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .require::<AuditLogStore>()
         .run()
         .await
@@ -69,11 +69,11 @@ pub(super) async fn without_the_audit_set_the_table_is_missing(backend: Backend)
 /// A column dropped after the migrations ran fails the next startup with exactly that column.
 pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
     let (database, db) = backend.open().await;
-    migrate_audit(&db).await.expect("migrate");
+    migrate_audit(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
     db.execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN user_agent"))
         .await
         .expect("drop column");
-    let error = migrate_audit(&db).await.expect_err("column gone");
+    let error = migrate_audit(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect_err("column gone");
     let ForgeMigrationsError::Schema(SchemaCheckError::SchemaOutdated(outdated)) = &error else {
         panic!("expected a schema gap, got {error:?}");
     };
@@ -84,7 +84,7 @@ pub(super) async fn a_dropped_column_fails_startup_with_that_column(backend: Bac
             columns: vec!["user_agent"],
         }]
     );
-    let error = SchemaPreflight::new(&db)
+    let error = SchemaPreflight::new(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .require::<AuditLogStore>()
         .run()
         .await
@@ -112,7 +112,7 @@ pub(super) async fn extending_audit_twice_is_refused(backend: Backend) {
         ForgeMigrations::new()
             .extend(migrations())
             .extend(migrations()),
-        &lock(),
+        &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("audit twice");
@@ -137,9 +137,9 @@ pub(super) async fn extending_audit_twice_is_refused(backend: Backend) {
 /// a newer build, and the audit entries when the domain is no longer extended.
 pub(super) async fn unknown_audit_history_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
-    migrate_audit(&db).await.expect("migrate");
+    migrate_audit(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
 
-    let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
+    let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect_err("audit dropped from the build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
@@ -163,7 +163,7 @@ pub(super) async fn unknown_audit_history_is_refused(backend: Backend) {
     ))
     .await
     .expect("record a future entry");
-    let error = migrate_audit(&db)
+    let error = migrate_audit(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect_err("entry from a newer build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {

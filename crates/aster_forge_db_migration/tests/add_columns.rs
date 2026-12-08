@@ -136,7 +136,7 @@ impl MigratorTrait for NoProduct {
 }
 
 async fn migrate(db: &DatabaseConnection, forge: ForgeMigrations) {
-    run_product_migrations::<NoProduct>(db, forge, &MigrationLockOptions::new("add-columns-test"))
+    run_product_migrations::<NoProduct>(db, forge, &MigrationLockOptions::new("add-columns-test"), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("Forge migrations");
 }

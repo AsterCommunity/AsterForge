@@ -80,7 +80,7 @@ async fn store_on(db: &DatabaseConnection, config: SystemConfigStoreConfig) -> S
     let ready = run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(crate::migrations()),
-        &MigrationLockOptions::new("aster-forge-config-store-test"),
+        &MigrationLockOptions::new("aster-forge-config-store-test"), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("the config migrations run");
@@ -458,13 +458,12 @@ async fn ensure_system_value_if_missing_dates_the_row_with_the_store_clock() {
     let ready = run_product_migrations::<NoProduct>(
         &db,
         ForgeMigrations::new().extend(crate::migrations()),
-        &MigrationLockOptions::new("aster-forge-config-store-test"),
+        &MigrationLockOptions::new("aster-forge-config-store-test"), aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        clock.clone(),
+    )),
     )
     .await
-    .expect("the config migrations run")
-    .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-        clock.clone(),
-    )));
+    .expect("the config migrations run");
     let store = SystemConfigStore::connect_with(&ready, CONFIG).expect("the store connects");
 
     let refused = store

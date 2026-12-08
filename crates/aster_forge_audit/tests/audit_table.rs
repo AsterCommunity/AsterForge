@@ -128,12 +128,11 @@ impl Clocked {
 async fn clocked(db: &DatabaseConnection) -> Clocked {
     let clock = ManualClock::new(product_time());
     let ready =
-        migrate_audit(db)
-            .await
-            .expect("migrate")
-            .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+        migrate_audit(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(
                 clock.clone(),
-            )));
+            )))
+            .await
+            .expect("migrate");
     Clocked {
         store: AuditLogStore::connect(&ready).expect("store"),
         clock,

@@ -150,7 +150,7 @@ fn upsert<'a>(key: &'a str, value: &'a str) -> SystemConfigUpsert<'a> {
 
 /// The store over `database`, connected from the config set's startup.
 async fn migrated(db: &DatabaseConnection, config: SystemConfigStoreConfig) -> SystemConfigStore {
-    let ready = migrate_config(db).await.expect("migrate");
+    let ready = migrate_config(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
     SystemConfigStore::connect_with(&ready, config).expect("store")
 }
 

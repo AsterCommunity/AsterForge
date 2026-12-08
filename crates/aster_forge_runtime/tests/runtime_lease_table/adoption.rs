@@ -99,7 +99,7 @@ pub(super) async fn adoption_discards_the_legacy_leases(backend: Backend) {
     let ready = run_product_migrations::<Adopted>(
         &db,
         ForgeMigrations::new().extend(migrations()),
-        &lock(),
+        &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("adopt");
@@ -137,7 +137,7 @@ pub(super) async fn adoption_can_import_a_lease_without_generation(backend: Back
     let ready = run_product_migrations::<PreAdoption>(
         &db,
         ForgeMigrations::new().extend(migrations()),
-        &lock(),
+        &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("forge table");

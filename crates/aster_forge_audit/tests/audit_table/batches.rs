@@ -287,7 +287,7 @@ pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) 
 pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
     const WRITERS: usize = 4;
     let (database, db) = backend.open().await;
-    migrate_audit(&db).await.expect("migrate");
+    migrate_audit(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
     let requests = accepted((0..5).map(|index| {
         (
             AuditLogCreate {
@@ -302,7 +302,7 @@ pub(super) async fn concurrent_batches_store_each_entry_once(backend: Backend) {
     for _ in 0..WRITERS {
         let connection = second_connection(&database).await;
         let store = AuditLogStore::connect(
-            &SchemaPreflight::new(&connection)
+            &SchemaPreflight::new(&connection, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
                 .require::<AuditLogStore>()
                 .run()
                 .await

@@ -215,14 +215,13 @@ async fn count_rows(db: &DatabaseConnection, table: &str) -> i64 {
 
 /// A store over `db` whose clock reads `now` (#286): what `current_holder` reads.
 async fn store_reading(db: &DatabaseConnection, now: DateTime<Utc>) -> RuntimeLeaseDbStore {
-    let ready = SchemaPreflight::new(db)
+    let ready = SchemaPreflight::new(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            ManualClock::new(now),
+        )))
         .require::<RuntimeLeaseDbStore>()
         .run()
         .await
-        .expect("preflight")
-        .with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-            ManualClock::new(now),
-        )));
+        .expect("preflight");
     RuntimeLeaseDbStore::connect(&ready).expect("store")
 }
 
@@ -241,7 +240,7 @@ async fn holder_at(
 
 /// The runtime set plus a product table for guarded writes.
 async fn migrated(db: &DatabaseConnection) -> Leases {
-    let store = Leases::connect(&migrate_runtime(db).await.expect("migrate"));
+    let store = Leases::connect(&migrate_runtime(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate"));
     db.execute_sql("CREATE TABLE guarded_writes (id BIGINT PRIMARY KEY)")
         .await
         .expect("guarded writes table");
@@ -254,7 +253,7 @@ async fn migrated(db: &DatabaseConnection) -> Leases {
 /// store works; a runtime that runs no migrations gets the same proof from the preflight.
 async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = migrate_runtime(&db).await.expect("migrate");
+    let ready = migrate_runtime(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -268,7 +267,7 @@ async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
         acquire(&store, "node-a", start(), 30).await,
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
-    let preflight = SchemaPreflight::new(&db)
+    let preflight = SchemaPreflight::new(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .require::<RuntimeLeaseDbStore>()
         .run()
         .await
@@ -282,7 +281,7 @@ async fn the_runtime_set_makes_the_store_ready(backend: Backend) {
 /// the domain to extend; the preflight reports the same table missing on the database.
 async fn without_the_runtime_set_the_table_is_missing(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
+    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("no domain");
     let error = RuntimeLeaseDbStore::connect(&ready).expect_err("runtime not extended");
@@ -299,7 +298,7 @@ async fn without_the_runtime_set_the_table_is_missing(backend: Backend) {
             .contains("extend `com.astercosm.forge.runtime`'s migrations"),
         "{error}"
     );
-    let error = SchemaPreflight::new(&db)
+    let error = SchemaPreflight::new(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .require::<RuntimeLeaseDbStore>()
         .run()
         .await
@@ -315,11 +314,11 @@ async fn without_the_runtime_set_the_table_is_missing(backend: Backend) {
 /// A column dropped after the migrations ran fails the next startup with exactly that column.
 async fn a_dropped_column_fails_startup_with_that_column(backend: Backend) {
     let (database, db) = backend.open().await;
-    migrate_runtime(&db).await.expect("migrate");
+    migrate_runtime(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
     db.execute_sql(&format!("ALTER TABLE {TABLE} DROP COLUMN generation"))
         .await
         .expect("drop column");
-    let error = migrate_runtime(&db).await.expect_err("column gone");
+    let error = migrate_runtime(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect_err("column gone");
     let ForgeMigrationsError::Schema(SchemaCheckError::SchemaOutdated(outdated)) = &error else {
         panic!("expected a schema gap, got {error:?}");
     };
@@ -342,7 +341,7 @@ async fn extending_runtime_twice_is_refused(backend: Backend) {
         ForgeMigrations::new()
             .extend(migrations())
             .extend(migrations()),
-        &lock(),
+        &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect_err("runtime twice");
@@ -367,8 +366,8 @@ async fn extending_runtime_twice_is_refused(backend: Backend) {
 /// when the domain is no longer extended, and a runtime entry from a newer build.
 async fn unknown_runtime_history_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
-    migrate_runtime(&db).await.expect("migrate");
-    let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
+    migrate_runtime(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
+    let error = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect_err("runtime dropped from the build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
@@ -391,7 +390,7 @@ async fn unknown_runtime_history_is_refused(backend: Backend) {
     ))
     .await
     .expect("record a future entry");
-    let error = migrate_runtime(&db)
+    let error = migrate_runtime(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect_err("entry from a newer build");
     let ForgeMigrationsError::UnknownHistory(unknown) = &error else {
@@ -570,7 +569,7 @@ fn utc(text: &str) -> DateTime<Utc> {
 /// A store over `db`, verified by the preflight a runtime-only consumer runs.
 async fn store_on(db: &DatabaseConnection) -> Leases {
     Leases::connect(
-        &SchemaPreflight::new(db)
+        &SchemaPreflight::new(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
             .require::<RuntimeLeaseDbStore>()
             .run()
             .await
@@ -792,7 +791,7 @@ async fn the_first_acquisition_is_exactly_one_insert(backend: Backend) {
     use aster_forge_db::DbQueryKind;
 
     let (database, db) = backend.open().await;
-    migrate_runtime(&db).await.expect("migrate");
+    migrate_runtime(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate");
     let log = std::sync::Arc::new(QueryLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
     let store = store_on(handles.writer()).await;

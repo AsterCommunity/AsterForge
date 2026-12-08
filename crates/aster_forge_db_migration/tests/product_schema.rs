@@ -187,7 +187,7 @@ async fn migrate<M: MigratorTrait + 'static>(db: &DatabaseConnection) {
     run_product_migrations::<M>(
         db,
         forge(),
-        &MigrationLockOptions::new("product-schema-test"),
+        &MigrationLockOptions::new("product-schema-test"), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("the product migrates");

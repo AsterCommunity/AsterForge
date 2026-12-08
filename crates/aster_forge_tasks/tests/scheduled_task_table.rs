@@ -152,7 +152,7 @@ async fn column(db: &DatabaseConnection, task_id: &str, name: &str) -> Option<St
 }
 
 async fn store_on(db: &DatabaseConnection) -> Tasks {
-    Tasks::connect(&migrate_tasks(db).await.expect("migrate"))
+    Tasks::connect(&migrate_tasks(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate"))
 }
 
 // --- Startup contract -------------------------------------------------------------------------

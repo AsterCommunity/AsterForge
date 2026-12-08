@@ -8,10 +8,12 @@
 //! accept a row that expired while it waited.
 //!
 //! The rule is in the types, for Forge stores and products alike. A product wraps its
-//! [`TimeSource`] once at startup ([`Clock::new`]), hands a clone to
-//! [`ForgeReady::with_clock`](crate::schema::ForgeReady::with_clock) (every store built from it
-//! gets that clock from [`Verified::into_parts`](crate::schema::Verified::into_parts)) and keeps
-//! another for its own reads. A [`Clock`] reads only:
+//! [`TimeSource`] once at startup ([`Clock::new`]), passes a clone to the call that makes its
+//! [`ForgeReady`](crate::schema::ForgeReady) ([`verify`](crate::schema::verify),
+//! [`SchemaPreflight::new`](crate::schema::SchemaPreflight::new) or
+//! `run_product_migrations`; every store built from it gets that clock from
+//! [`Verified::into_parts`](crate::schema::Verified::into_parts)) and keeps another for its own
+//! reads. A [`Clock`] reads only:
 //!
 //! - [`Clock::now`], given a [`Held`] lock witness: a [`Locked`](crate::lock::Locked) row from a
 //!   locking read or an ensure-and-lock ([`ensure_locked`](crate::lock::ensure_locked)), also one a
@@ -53,7 +55,7 @@
 
 use std::sync::Arc;
 
-use aster_forge_utils::time::{SystemClock, TimeSource, TimestampProblem, storable};
+use aster_forge_utils::time::{TimeSource, TimestampProblem, storable};
 use chrono::{DateTime, Utc};
 
 use crate::lock::Held;
@@ -72,18 +74,13 @@ pub use lock_aware::LockAwareClock;
 pub struct Clock(Arc<dyn TimeSource>);
 
 impl Clock {
-    /// The clock reading `source`: [`SystemClock`] in production, `ManualClock` in tests. Build
-    /// it once at startup and share clones of it (with `ForgeReady::with_clock` and the product's
-    /// own state), so the whole process reads one source.
+    /// The clock reading `source`: [`SystemClock`](aster_forge_utils::time::SystemClock) in
+    /// production, `ManualClock` in tests. Build it once at startup and share clones of it (with
+    /// the call that makes the `ForgeReady` and the product's own state), so the whole process
+    /// reads one source.
     #[must_use]
     pub fn new(source: Arc<dyn TimeSource>) -> Self {
         Self(source)
-    }
-
-    /// The production clock, [`SystemClock`]: what a [`ForgeReady`](crate::schema::ForgeReady)
-    /// carries until `with_clock` replaces it.
-    pub(crate) fn system() -> Self {
-        Self(Arc::new(SystemClock))
     }
 
     /// The current time, read while `_held` proves a lock that was already taken: any wait for it

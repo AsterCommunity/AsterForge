@@ -6,7 +6,7 @@ use super::*;
 /// the store refuses to connect, naming the table and the domain, and nothing is created.
 pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock())
+    let ready = run_product_migrations::<NoProduct>(&db, ForgeMigrations::new(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("no domain");
     let error = VerificationTokenStore::connect_with(&ready, key()).expect_err("not extended");
@@ -20,7 +20,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     );
     assert!(!has_table(&db).await);
 
-    let ready = migrate(&db).await.expect("migrate");
+    let ready = migrate(&db, Arc::new(aster_forge_utils::time::SystemClock)).await.expect("migrate");
     assert_eq!(
         ready
             .tables()
@@ -32,7 +32,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     assert_eq!(<VerificationTokenStore as ForgeStore>::DOMAIN, DOMAIN);
     let store = VerificationTokenStore::connect_with(&ready, key()).expect("store");
     issue_link(&db, &store, ALICE, &RESET, None).await;
-    let rerun = migrate(&db).await.expect("rerun");
+    let rerun = migrate(&db, Arc::new(aster_forge_utils::time::SystemClock)).await.expect("rerun");
     VerificationTokenStore::connect_with(&rerun, key()).expect("store again");
     assert_eq!(row_count(&db).await, 1, "the rerun kept the data");
     db.close().await.expect("close");

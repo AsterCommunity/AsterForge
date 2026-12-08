@@ -64,14 +64,14 @@ async fn schema(db: &DatabaseConnection) {
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(aster_forge_audit::migrations()),
-        &MigrationLockOptions::new("aster-forge-audit-writer-test"),
+        &MigrationLockOptions::new("aster-forge-audit-writer-test"), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .unwrap();
 }
 /// The store over `db`, from the schema preflight a runtime-only consumer uses.
 async fn store(db: &DatabaseConnection) -> AuditLogStore {
-    let ready = SchemaPreflight::new(db)
+    let ready = SchemaPreflight::new(db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .require::<AuditLogStore>()
         .run()
         .await
@@ -227,12 +227,11 @@ async fn records_keep_the_time_they_were_accepted() {
         let db = db.clone();
         let clock = clock.clone();
         async move {
-            let ready = SchemaPreflight::new(&db)
+            let ready = SchemaPreflight::new(&db, aster_forge_db::clock::Clock::new(Arc::new(clock)))
                 .require::<AuditLogStore>()
                 .run()
                 .await
-                .unwrap()
-                .with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock)));
+                .unwrap();
             AuditLogStore::connect(&ready).unwrap()
         }
     };

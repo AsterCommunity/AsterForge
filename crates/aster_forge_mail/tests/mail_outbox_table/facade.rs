@@ -63,7 +63,7 @@ pub(super) async fn facade_round_trip(backend: Backend) {
 pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
     let store =
-        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+        MailOutboxStore::connect_with(&migrate_mail(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate"), instance())
             .expect("store");
     for (invalid, field, problem) in [
         (
@@ -143,7 +143,7 @@ impl std::fmt::Display for ProductError {
 pub(super) async fn create_in_follows_the_product_transaction(backend: Backend) {
     let (database, db) = backend.open().await;
     let store =
-        MailOutboxStore::connect_with(&migrate_mail(&db).await.expect("migrate"), instance())
+        MailOutboxStore::connect_with(&migrate_mail(&db, aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock))).await.expect("migrate"), instance())
             .expect("store");
     let rolled_back = request("rolled-back@example.com");
     let lent_rolled_back = request("lent-rolled-back@example.com");

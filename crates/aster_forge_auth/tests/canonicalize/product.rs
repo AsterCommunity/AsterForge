@@ -70,7 +70,7 @@ async fn recorded(db: &DatabaseConnection) -> i64 {
 pub(super) async fn a_product_migration_reports_every_row_to_the_operator(backend: Backend) {
     let database = Fixture::open(backend).await;
     let db = &database.db;
-    run_product_migrations::<Before>(db, ForgeMigrations::new(), &lock())
+    run_product_migrations::<Before>(db, ForgeMigrations::new(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("the release before adoption");
     add_user(db, 1, "Alice", "alice@example.com", None).await;
@@ -78,7 +78,7 @@ pub(super) async fn a_product_migration_reports_every_row_to_the_operator(backen
     add_user(db, 3, "Carol\u{7}", "carol@example.com", None).await;
     let snapshot = (users(db).await, claims(db).await);
 
-    let error = run_product_migrations::<Adoption>(db, ForgeMigrations::new(), &lock())
+    let error = run_product_migrations::<Adoption>(db, ForgeMigrations::new(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect_err("refused");
     assert!(
@@ -106,7 +106,7 @@ pub(super) async fn a_product_migration_reports_every_row_to_the_operator(backen
     db.execute_sql("UPDATE users SET username = 'carol' WHERE id = 3")
         .await
         .expect("correct");
-    run_product_migrations::<Adoption>(db, ForgeMigrations::new(), &lock())
+    run_product_migrations::<Adoption>(db, ForgeMigrations::new(), &lock(), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)))
         .await
         .expect("the adoption release");
     assert_eq!(recorded(db).await, 1);

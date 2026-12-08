@@ -97,7 +97,7 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
     run_product_migrations::<NoProduct>(
         &migrated_db,
         ForgeMigrations::new().extend(migrations()),
-        &MigrationLockOptions::new("aster-forge-auth-verification-schema-test"),
+        &MigrationLockOptions::new("aster-forge-auth-verification-schema-test"), aster_forge_db::clock::Clock::new(std::sync::Arc::new(aster_forge_utils::time::SystemClock)),
     )
     .await
     .expect("verification migrations");
