@@ -22,14 +22,19 @@ impl IdSource for FixedIds {
     }
 }
 
-fn policy(algorithm: JwtAlgorithm) -> JwtPolicy {
-    JwtPolicy::new("issuer", "local-web", 60, 600)
+const LIFETIMES: TokenLifetimes = TokenLifetimes {
+    access: TokenLifetime::secs::<60>(),
+    refresh: TokenLifetime::secs::<600>(),
+};
+
+fn domain(algorithm: JwtAlgorithm) -> JwtDomain {
+    JwtDomain::new("issuer", "local-web")
         .unwrap()
         .with_algorithm(algorithm)
 }
 
-fn signer(key: JwtKey, policy: JwtPolicy) -> JwtSigner {
-    JwtSigner::new(key, policy, Arc::new(fixed(NOW)), Arc::new(FixedIds))
+fn signer(key: JwtKey, domain: JwtDomain) -> JwtSigner {
+    JwtSigner::new(key, domain, Arc::new(fixed(NOW)), Arc::new(FixedIds))
 }
 
 fn issue(signer: &JwtSigner) -> Result<AuthTokenPair> {
@@ -40,6 +45,7 @@ fn issue(signer: &JwtSigner) -> Result<AuthTokenPair> {
         SessionId::new("session-1").unwrap(),
         SessionVersion::new(7),
         Restriction::None,
+        LIFETIMES,
     )
 }
 
@@ -65,16 +71,18 @@ fn every_runtime_algorithm_preserves_wire_format_and_rejects_wrong_keys_and_algo
             "krMOWvvNHLtRAm9ASCnkALALTOU263qMMcrPjtFWtNIzYzk90xQBULNwDm_fLyXx3WVpg44-lTOpgHB_cWPbqQ",
         ),
     ] {
-        let policy = policy(algorithm);
-        let pair = issue(&signer(JwtKey::hmac(KEY).unwrap(), policy.clone())).unwrap();
+        let domain = domain(algorithm);
+        let pair = issue(&signer(JwtKey::hmac(KEY).unwrap(), domain.clone())).unwrap();
         let validator = JwtVerifier::new(
             JwtKey::hmac(KEY).unwrap(),
-            policy.clone(),
+            domain.clone(),
+            JwtLeeway::secs::<0>(),
             Arc::new(fixed(NOW)),
         );
         let wrong_key = JwtVerifier::new(
             JwtKey::hmac([b'z'; 64]).unwrap(),
-            policy,
+            domain,
+            JwtLeeway::secs::<0>(),
             Arc::new(fixed(NOW)),
         );
         for (token, payload, signature, kind) in [
@@ -115,7 +123,8 @@ fn every_runtime_algorithm_preserves_wire_format_and_rejects_wrong_keys_and_algo
                 if other != algorithm {
                     let other = JwtVerifier::new(
                         JwtKey::hmac(KEY).unwrap(),
-                        self::policy(other),
+                        self::domain(other),
+                        JwtLeeway::secs::<0>(),
                         Arc::new(fixed(NOW)),
                     );
                     assert_eq!(other.verify(token, kind), Err(AuthError::AlgorithmMismatch));
@@ -144,18 +153,28 @@ fn runtime_algorithm_enforces_its_minimum_key_size_for_both_operations() {
         (JwtAlgorithm::Hs512, 64),
     ] {
         assert_eq!(algorithm.minimum_key_bytes(), minimum);
-        let policy = policy(algorithm);
+        let domain = domain(algorithm);
         let key = JwtKey::hmac(vec![42; minimum]).unwrap();
-        let pair = issue(&signer(key.clone(), policy.clone())).unwrap();
-        let verifier = JwtVerifier::new(key, policy.clone(), Arc::new(fixed(NOW)));
+        let pair = issue(&signer(key.clone(), domain.clone())).unwrap();
+        let verifier = JwtVerifier::new(
+            key,
+            domain.clone(),
+            JwtLeeway::secs::<0>(),
+            Arc::new(fixed(NOW)),
+        );
         assert!(
             verifier
                 .verify(&pair.access_token, AuthTokenType::Access)
                 .is_ok()
         );
         let longer = JwtKey::hmac(vec![42; minimum + 1]).unwrap();
-        let longer_pair = issue(&signer(longer.clone(), policy.clone())).unwrap();
-        let longer_verifier = JwtVerifier::new(longer, policy.clone(), Arc::new(fixed(NOW)));
+        let longer_pair = issue(&signer(longer.clone(), domain.clone())).unwrap();
+        let longer_verifier = JwtVerifier::new(
+            longer,
+            domain.clone(),
+            JwtLeeway::secs::<0>(),
+            Arc::new(fixed(NOW)),
+        );
         assert!(
             longer_verifier
                 .verify(&longer_pair.access_token, AuthTokenType::Access)
@@ -166,10 +185,11 @@ fn runtime_algorithm_enforces_its_minimum_key_size_for_both_operations() {
         } else {
             let key = JwtKey::hmac(vec![42; minimum - 1]).unwrap();
             assert_eq!(
-                issue(&signer(key.clone(), policy.clone())),
+                issue(&signer(key.clone(), domain.clone())),
                 Err(AuthError::KeyTooShort)
             );
-            let verifier = JwtVerifier::new(key, policy, Arc::new(fixed(NOW)));
+            let verifier =
+                JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), Arc::new(fixed(NOW)));
             assert_eq!(
                 verifier.verify(&pair.access_token, AuthTokenType::Access),
                 Err(AuthError::KeyTooShort)
@@ -191,8 +211,4 @@ fn hmac_key_construction_classifies_short_keys_without_exposing_them() {
             "JwtKey(<redacted>)"
         );
     }
-    assert_eq!(
-        JwtPolicy::new("issuer", "local-web", 0, 600).unwrap_err(),
-        AuthError::InvalidPolicy
-    );
 }

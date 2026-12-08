@@ -150,7 +150,6 @@ jwt = [
     "aster_forge_crypto/hmac",
     "dep:async-trait",
     "dep:base64",
-    "dep:serde",
     "dep:serde_json",
     "dep:tokio-util",
 ]
@@ -207,7 +206,6 @@ verification = [
     "dep:chrono",
     "dep:data-encoding",
     "dep:rand",
-    "dep:serde",
     "dep:zeroize",
 ]
 # Test-only: reads of the verification token and cooldown tables for product tests
@@ -237,7 +235,8 @@ percent-encoding = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
-serde = { workspace = true, optional = true }
+# Bounded settings deserialize from product configuration.
+serde.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "rt"] }

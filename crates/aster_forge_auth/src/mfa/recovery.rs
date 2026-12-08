@@ -2,12 +2,12 @@
 
 use zeroize::Zeroizing;
 
+use crate::setting::RecoveryCodeCount;
+
 /// Characters in a recovery code: 16 base32 characters, 80 random bits.
 pub const RECOVERY_CODE_CHARS: usize = 16;
-/// Recovery codes generated when the product asks for the default count.
-pub const DEFAULT_RECOVERY_CODES: usize = 10;
-/// Most recovery codes one generation may produce.
-pub const MAX_RECOVERY_CODES: usize = 32;
+/// The usual number of recovery codes: 10.
+pub const DEFAULT_RECOVERY_CODES: RecoveryCodeCount = RecoveryCodeCount::new::<10>();
 
 const BASE32_ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const GROUP: usize = 4;
@@ -89,8 +89,10 @@ impl RecoveryCodes {
     /// `count` distinct codes and their hashes, in the same order. Each code is drawn into a
     /// zeroed buffer and its display form written straight into a zeroed string: no plaintext
     /// copy outlives this call unzeroed.
-    pub(crate) fn generate(count: usize) -> (Self, Vec<RecoveryCodeHash>) {
+    pub(crate) fn generate(count: RecoveryCodeCount) -> (Self, Vec<RecoveryCodeHash>) {
         use rand::RngExt as _;
+        // At most 32: it fits `usize`.
+        let count = count.get() as usize;
         let mut rng = rand::rng();
         let mut codes: Vec<Zeroizing<String>> = Vec::with_capacity(count);
         let mut hashes: Vec<RecoveryCodeHash> = Vec::with_capacity(count);

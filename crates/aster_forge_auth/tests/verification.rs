@@ -22,9 +22,10 @@ use std::sync::Arc;
 
 use aster_forge_auth::stage::Token;
 use aster_forge_auth::verification::{
-    CodeHashKey, CodePolicy, CodeVerdict, IssuedCode, IssuedLink, Lifetime, LinkSecret,
-    VerificationField, VerificationFieldProblem, VerificationKind, VerificationPurpose,
-    VerificationStoreError, VerificationSubject, VerificationTarget, VerificationTokenStore,
+    CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, IssuedCode, IssuedLink,
+    Lifetime, LinkSecret, TokenTtl, VerificationField, VerificationFieldProblem, VerificationKind,
+    VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTarget,
+    VerificationTokenStore,
 };
 use aster_forge_auth::{AccountId, DOMAIN, with_auth_transaction};
 #[cfg(feature = "database-container-tests")]
@@ -91,11 +92,12 @@ fn at(seconds: i64) -> DateTime<Utc> {
 }
 
 fn ttl(seconds: u32) -> Lifetime {
-    Lifetime::from_secs(seconds).expect("lifetime")
+    Lifetime::new(TokenTtl::try_from(seconds).expect("ttl"))
 }
 
-fn policy(attempts: u8) -> CodePolicy {
-    CodePolicy::new(6, attempts, ttl(600)).expect("policy")
+fn policy(attempts: u32) -> CodePolicy {
+    let attempts = CodeAttempts::try_from(attempts).expect("attempts");
+    CodePolicy::new(CodeDigits::new::<6>(), attempts, ttl(600))
 }
 
 const KEY: [u8; 32] = [0x42; 32];
@@ -185,7 +187,7 @@ async fn issue_code(
     db: &DatabaseConnection,
     store: &VerificationTokenStore,
     account: AccountId,
-    attempts: u8,
+    attempts: u32,
 ) -> IssuedCode {
     as_account!(db, account, |subject, token| store.issue_code_in(
         &token,

@@ -99,7 +99,7 @@ aster_forge_xml = { git = "https://github.com/AsterCommunity/AsterForge", packag
 
 按需开启 feature：
 
-- 本地 JWT：`aster_forge_auth` 默认启用 `jwt`，产品通过 `JwtPolicy::with_algorithm` 选择算法。见 [auth 的 Cargo features](/crates/aster_forge_auth/#cargo-与-features)。
+- 本地 JWT：`aster_forge_auth` 默认启用 `jwt`，产品通过 `JwtDomain::with_algorithm` 选择算法。见 [auth 的 Cargo features](/crates/aster_forge_auth/#cargo-与-features)。
 - cache 后端：`aster_forge_cache` 默认只启用 `memory`；需要 Redis 时显式启用 `redis`，需要 runtime health 组件时显式启用 `runtime-component`。
 - config 同步：`aster_forge_config` 的 `redis-pubsub`。
 - task runtime：只用 retry、dedupe、steps、spec 时不需要 feature；需要 worker、scheduled task 或 runtime component 时启用 `aster_forge_tasks` 的 `runtime-component`。

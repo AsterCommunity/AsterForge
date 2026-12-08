@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aster_forge_auth::mfa::{
-    MAX_RECOVERY_CODES, MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys, MfaStatus, MfaStore,
-    MfaStoreError, SecondFactorBudget, SecondFactorBudgetError, SecondFactorOutcome,
+    MfaField, MfaFieldProblem, MfaRemoval, MfaSecretKeys, MfaStatus, MfaStore, MfaStoreError,
+    RecoveryCodeCount, SecondFactorBudget, SecondFactorBudgetError, SecondFactorOutcome,
     TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpStep,
 };
 use aster_forge_auth::stage::Mfa;

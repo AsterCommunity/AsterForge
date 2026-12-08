@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use aster_forge_webdav::{
     DavBackendErrorKind, DavEvent, DavEventOutcome, DavEventSink, DavMethod, DavObservationError,
-    DavOperation, DavOperationObservations, DavPath, DavProtocolFailureClass, DavRequestHead,
-    DavRequestOrigin, DavStreamOutcome, Destination, IfHeader, IfResourceGroup, IfStateCondition,
-    IfStateList, NoopDavEventSink, publish_non_authoritative,
+    DavOperation, DavOperationObservations, DavOverwrite, DavPath, DavProtocolFailureClass,
+    DavRequestHead, DavRequestOrigin, DavStreamOutcome, Destination, IfHeader, IfResourceGroup,
+    IfStateCondition, IfStateList, NoopDavEventSink, publish_non_authoritative,
 };
 
 #[test]
@@ -47,7 +47,7 @@ fn completed_event_copies_only_protocol_routing_data() {
             host: "dav.example".to_owned(),
         },
         depth: None,
-        overwrite: Some(true),
+        overwrite: DavOverwrite::Allowed,
         destination: Some(Destination {
             path: DavPath::new("/destination.txt").expect("destination path"),
             relative: "/destination.txt".to_owned(),
@@ -106,7 +106,7 @@ fn completed_event_preserves_every_typed_observation_without_string_payloads() {
             host: "dav.example".to_owned(),
         },
         depth: None,
-        overwrite: None,
+        overwrite: DavOverwrite::Allowed,
         destination: None,
         if_header: None,
     };
@@ -205,7 +205,7 @@ fn absent_and_failing_observers_do_not_change_authoritative_completion() {
             host: "dav.example".to_owned(),
         },
         depth: None,
-        overwrite: None,
+        overwrite: DavOverwrite::Allowed,
         destination: None,
         if_header: None,
     };

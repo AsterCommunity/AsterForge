@@ -12,6 +12,7 @@ use aster_forge_xml::{
     is_valid_xml_namespace_name,
 };
 
+use crate::DavLockScope;
 use crate::deltav::{DavExpandPropertySelection, DavParsedReport};
 
 const DAV_NAMESPACE: &str = "DAV:";
@@ -204,11 +205,20 @@ pub enum DavPropfindRequest {
     Prop(Vec<DavRequestedProperty>),
 }
 
+/// The instruction of one PROPPATCH operation (RFC 4918 §14.23, §14.26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavPropertyPatchAction {
+    /// `DAV:set`: store the value.
+    Set,
+    /// `DAV:remove`: remove the property. Its element carries the name only.
+    Remove,
+}
+
 /// One ordered PROPPATCH operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavPropertyPatchRequest {
-    /// Whether the operation sets rather than removes the property.
-    pub set: bool,
+    /// Set or remove.
+    pub action: DavPropertyPatchAction,
     /// Property value/name.
     pub property: DavPropertyPatchValue,
 }
@@ -229,8 +239,8 @@ pub struct DavPropertyPatchValue {
 /// Parsed LOCK creation body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavLockRequestBody {
-    /// Whether the requested lock scope is shared.
-    pub shared: bool,
+    /// Requested lock scope.
+    pub scope: DavLockScope,
     /// Optional owner element, preserved for discovery and persistence.
     pub owner: Option<DavXmlElement>,
 }
@@ -315,23 +325,23 @@ pub fn parse_proppatch_request(body: &[u8]) -> Result<Vec<DavPropertyPatchReques
     let root_lang = xml_lang_value(root);
     let mut patches = Vec::new();
     let mut remaining_bytes = XmlSafetyPolicy::untrusted().max_input_bytes;
-    for action in root.child_elements() {
-        let set = if is_dav_element(action, "set") {
-            true
-        } else if is_dav_element(action, "remove") {
-            false
+    for update in root.child_elements() {
+        let action = if is_dav_element(update, "set") {
+            DavPropertyPatchAction::Set
+        } else if is_dav_element(update, "remove") {
+            DavPropertyPatchAction::Remove
         } else {
             // RFC 4918 section 17: unknown extension elements are ignored with their subtree.
             continue;
         };
-        require_element_content(action)?;
-        let action_lang = xml_lang_value(action).or(root_lang);
+        require_element_content(update)?;
+        let update_lang = xml_lang_value(update).or(root_lang);
         let prop_container =
-            unique_dav_child(action, "prop")?.ok_or(DavXmlError::InvalidGrammar)?;
+            unique_dav_child(update, "prop")?.ok_or(DavXmlError::InvalidGrammar)?;
         require_element_content(prop_container)?;
-        let container_lang = xml_lang_value(prop_container).or(action_lang);
+        let container_lang = xml_lang_value(prop_container).or(update_lang);
         for property in prop_container.child_elements() {
-            if !set {
+            if action == DavPropertyPatchAction::Remove {
                 require_property_name(property)?;
             }
             let inherited_lang = xml_lang_value(property)
@@ -358,7 +368,7 @@ pub fn parse_proppatch_request(body: &[u8]) -> Result<Vec<DavPropertyPatchReques
                     .insert("xml:lang".to_owned(), lang.to_owned());
             }
             patches.push(DavPropertyPatchRequest {
-                set,
+                action,
                 property: DavPropertyPatchValue {
                     name: element.name.clone(),
                     namespace: element.namespace.clone(),
@@ -386,24 +396,24 @@ pub fn parse_lock_request(body: &[u8]) -> Result<DavLockRequestBody, DavXmlError
         return Err(DavXmlError::InvalidGrammar);
     }
     require_element_content(root)?;
-    let mut shared = None;
+    let mut scope = None;
     let mut write_lock = false;
     let mut owner = None;
     for child in root.child_elements() {
         if is_dav_element(child, "lockscope") {
-            if shared.is_some() {
+            if scope.is_some() {
                 return Err(DavXmlError::InvalidGrammar);
             }
             require_element_content(child)?;
             let exclusive_scope = unique_dav_child(child, "exclusive")?;
             let shared_scope = unique_dav_child(child, "shared")?;
-            let (selected_scope, is_shared) = match (exclusive_scope, shared_scope) {
-                (Some(scope), None) => (scope, false),
-                (None, Some(scope)) => (scope, true),
+            let (selected_scope, selected) = match (exclusive_scope, shared_scope) {
+                (Some(element), None) => (element, DavLockScope::Exclusive),
+                (None, Some(element)) => (element, DavLockScope::Shared),
                 (Some(_), Some(_)) | (None, None) => return Err(DavXmlError::InvalidGrammar),
             };
             require_element_content(selected_scope)?;
-            shared = Some(is_shared);
+            scope = Some(selected);
         } else if is_dav_element(child, "locktype") {
             if write_lock {
                 return Err(DavXmlError::InvalidGrammar);
@@ -422,8 +432,8 @@ pub fn parse_lock_request(body: &[u8]) -> Result<DavLockRequestBody, DavXmlError
             )?);
         }
     }
-    match (shared, write_lock) {
-        (Some(shared), true) => Ok(DavLockRequestBody { shared, owner }),
+    match (scope, write_lock) {
+        (Some(scope), true) => Ok(DavLockRequestBody { scope, owner }),
         _ => Err(DavXmlError::InvalidGrammar),
     }
 }

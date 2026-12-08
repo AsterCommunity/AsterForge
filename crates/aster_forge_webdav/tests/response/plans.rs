@@ -70,7 +70,7 @@ fn xml_and_conditional_representation_errors_have_stable_responses() {
 fn full_get_plan_contains_complete_response_and_storage_contract() {
     let plan = plan_download_response(
         &HeaderMap::new(),
-        false,
+        DavDownloadMethod::Get,
         20,
         "application/octet-stream",
         Some("etag-1"),
@@ -104,7 +104,7 @@ fn ranged_get_plan_selects_exact_storage_offset_and_response_headers() {
     headers.insert(RANGE, HeaderValue::from_static("  BYTES=5-99"));
     let plan = plan_download_response(
         &headers,
-        false,
+        DavDownloadMethod::Get,
         20,
         "video/mp4",
         None,
@@ -130,7 +130,7 @@ fn bounded_multi_range_plan_preserves_order_and_rfc_header_contract() {
     headers.insert(RANGE, HeaderValue::from_static("bytes=10-12, 50-, -5, 0-1"));
     let plan = plan_download_response_with_multi_range(
         &headers,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag-1"),
@@ -179,7 +179,7 @@ fn multi_range_policy_keeps_one_raw_range_on_the_single_part_path() {
     headers.insert(RANGE, HeaderValue::from_static("bytes=5-9"));
     let plan = plan_download_response_with_multi_range(
         &headers,
-        false,
+        DavDownloadMethod::Get,
         20,
         "application/octet-stream",
         None,
@@ -222,7 +222,7 @@ fn multi_range_coalescing_handles_overlap_adjacency_nearby_gaps_and_request_orde
         headers.insert(RANGE, HeaderValue::from_str(raw).expect("range header"));
         let plan = plan_download_response_with_multi_range(
             &headers,
-            false,
+            DavDownloadMethod::Get,
             300,
             "application/octet-stream",
             None,
@@ -260,7 +260,7 @@ fn multi_range_limits_are_exact_and_select_typed_ignore_or_reject_behavior() {
     let exact = DavMultiRangeLimits::new(raw.len(), 2, 2, 4, 2);
     let plan = plan_download_response_with_multi_range(
         &headers,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         None,
@@ -280,7 +280,7 @@ fn multi_range_limits_are_exact_and_select_typed_ignore_or_reject_behavior() {
     for limits in rejected_limits {
         let plan = plan_download_response_with_multi_range(
             &headers,
-            false,
+            DavDownloadMethod::Get,
             20,
             "text/plain",
             None,
@@ -294,7 +294,7 @@ fn multi_range_limits_are_exact_and_select_typed_ignore_or_reject_behavior() {
 
     let ignored = plan_download_response_with_multi_range(
         &headers,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         None,
@@ -314,7 +314,7 @@ fn multi_range_limits_are_exact_and_select_typed_ignore_or_reject_behavior() {
 fn multi_range_rejects_duplicate_or_malformed_fields_and_ignores_unknown_units() {
     let full = plan_download_response_with_multi_range(
         &HeaderMap::new(),
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         None,
@@ -330,7 +330,7 @@ fn multi_range_rejects_duplicate_or_malformed_fields_and_ignores_unknown_units()
     duplicate.append(RANGE, HeaderValue::from_static("bytes=10-11"));
     let duplicate = plan_download_response_with_multi_range(
         &duplicate,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         None,
@@ -349,7 +349,7 @@ fn multi_range_rejects_duplicate_or_malformed_fields_and_ignores_unknown_units()
         headers.insert(RANGE, HeaderValue::from_str(raw).expect("range header"));
         let plan = plan_download_response_with_multi_range(
             &headers,
-            false,
+            DavDownloadMethod::Get,
             20,
             "text/plain",
             None,

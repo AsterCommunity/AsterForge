@@ -1,6 +1,6 @@
 //! Bounded, instance-owned refresh serialization with cancellation-safe resource reclamation.
 
-use crate::{AuthError, RefreshJti, Result};
+use crate::{AuthError, RefreshConcurrency, RefreshJti, Result};
 use std::{
     collections::HashMap,
     fmt,
@@ -34,22 +34,19 @@ impl fmt::Debug for RefreshCoordinator {
 
 impl Default for RefreshCoordinator {
     fn default() -> Self {
-        Self::from_limit(1024)
+        Self::new(Self::DEFAULT_CONCURRENCY)
     }
 }
 
 impl RefreshCoordinator {
-    /// Creates a bounded instance resource.
-    ///
-    /// # Errors
-    /// Returns `InvalidPolicy` for zero or a limit beyond Tokio's semaphore capacity.
-    pub fn new(maximum: usize) -> Result<Self> {
-        if maximum == 0 || maximum > Semaphore::MAX_PERMITS {
-            return Err(AuthError::InvalidPolicy);
-        }
-        Ok(Self::from_limit(maximum))
-    }
-    fn from_limit(maximum: usize) -> Self {
+    /// The default budget: 1024 requests.
+    pub const DEFAULT_CONCURRENCY: RefreshConcurrency = RefreshConcurrency::new::<1024>();
+
+    /// Creates an instance resource that runs or queues at most `maximum` requests at once.
+    #[must_use]
+    pub fn new(maximum: RefreshConcurrency) -> Self {
+        // At most 65 536: far below Tokio's semaphore capacity.
+        let maximum = maximum.get() as usize;
         Self(Arc::new(Inner {
             locks: MapMutex::new(HashMap::new()),
             budget: Arc::new(Semaphore::new(maximum)),

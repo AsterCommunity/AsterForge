@@ -14,8 +14,8 @@ use crate::{
     DavCapabilitySnapshot, DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError,
     DavConditionalResource, DavMethod, DavPartialPutCapability, DavPath,
     DavPrivateUpdateRangeCapability, DavProtocolError, DavResponse, DavVersioningPrecondition,
-    DavWritePrecondition, href_for_dav_path, plan_http_conditionals, plan_versioning_method,
-    versioning_precondition_response,
+    DavWriteMode, DavWritePrecondition, href_for_dav_path, plan_http_conditionals,
+    plan_versioning_method, versioning_precondition_response,
 };
 
 /// Resolved state of the PUT request target.
@@ -48,11 +48,17 @@ pub struct DavPartialPutPlan {
 /// Product write operation selected from the declared PUT compatibility capabilities.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DavPutWritePlan {
-    /// Replace the complete representation using ordinary PUT semantics.
-    Replace,
-    /// Replace one byte range relative to the current selected representation.
+    /// Replace the complete representation using ordinary PUT semantics, with
+    /// [`DavWriteSystem::open_write`](crate::DavWriteSystem::open_write).
+    Replace {
+        /// Whether the write may create the target, replace it, or both.
+        mode: DavWriteMode,
+    },
+    /// Replace one byte range of the existing representation. A missing target is
+    /// [`DavPutPlanError::PartialTargetMissing`].
     Partial(DavPartialPutPlan),
-    /// Execute the explicitly enabled private header contract in the product adapter.
+    /// Execute the explicitly enabled private header contract in the product adapter. It updates
+    /// a range of the existing representation, like [`Self::Partial`], and never creates one.
     PrivateUpdateRange {
         /// Raw private header value the product adapter must interpret.
         value: HeaderValue,
@@ -64,10 +70,6 @@ pub enum DavPutWritePlan {
 pub struct DavPutPlan {
     /// Whether the target had a stored representation before this request.
     pub resource_existed: bool,
-    /// Whether the backend should create the target when it is absent.
-    pub create: bool,
-    /// Whether the contract requires the target to be absent, failing if it exists.
-    pub create_new: bool,
     /// Content-Length declared by the request, used only as a size hint.
     pub content_length_hint: Option<u64>,
     /// Write operation the product adapter must execute.
@@ -135,7 +137,7 @@ pub fn plan_put_request(
         DavPutResourceState::Collection => return Err(DavPutPlanError::CollectionTarget),
     };
     let (write, precondition) = plan_put_write(snapshot, headers)?;
-    if matches!(write, DavPutWritePlan::Partial(_)) && !resource.exists {
+    if !matches!(write, DavPutWritePlan::Replace { .. }) && !resource.exists {
         return Err(DavPutPlanError::PartialTargetMissing);
     }
     enforce_write_precondition(precondition, headers).map_err(|error| match error {
@@ -154,14 +156,12 @@ pub fn plan_put_request(
     }
     let content_length_hint = match &write {
         DavPutWritePlan::Partial(partial) => Some(partial.length),
-        DavPutWritePlan::Replace | DavPutWritePlan::PrivateUpdateRange { .. } => {
+        DavPutWritePlan::Replace { .. } | DavPutWritePlan::PrivateUpdateRange { .. } => {
             content_length_hint(headers)
         }
     };
     Ok(DavPutPlan {
         resource_existed: resource.exists,
-        create: !header_equals(headers, IF_MATCH, "*"),
-        create_new: header_equals(headers, IF_NONE_MATCH, "*"),
         content_length_hint,
         write,
     })
@@ -217,7 +217,26 @@ fn plan_put_write(
     if has_private_range {
         return plan_private_update_range(snapshot, headers);
     }
-    Ok((DavPutWritePlan::Replace, DavWritePrecondition::Optional))
+    Ok((
+        DavPutWritePlan::Replace {
+            mode: replace_mode(headers),
+        },
+        DavWritePrecondition::Optional,
+    ))
+}
+
+/// RFC 9110 §13.1.1 and §13.1.2: an `If-Match` of any form holds only for an existing
+/// representation, and `If-None-Match: *` only for a missing one. Both were evaluated already, but
+/// the target can appear or disappear before the backend opens the write, so the backend checks
+/// again. A request with both failed its conditions before this.
+fn replace_mode(headers: &HeaderMap) -> DavWriteMode {
+    if headers.contains_key(IF_MATCH) {
+        DavWriteMode::ReplaceOnly
+    } else if header_equals(headers, IF_NONE_MATCH, "*") {
+        DavWriteMode::CreateOnly
+    } else {
+        DavWriteMode::CreateOrReplace
+    }
 }
 
 fn plan_partial_put(

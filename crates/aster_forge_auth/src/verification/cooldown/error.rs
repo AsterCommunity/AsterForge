@@ -8,8 +8,6 @@ use crate::verification::VerificationFieldProblem;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum CooldownField {
-    /// A cooldown period.
-    Period,
     /// The subjects of one start.
     Subjects,
 }
@@ -17,7 +15,6 @@ pub enum CooldownField {
 impl std::fmt::Display for CooldownField {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::Period => "cooldown period",
             Self::Subjects => "cooldown subjects",
         })
     }

@@ -111,7 +111,7 @@ fn plan<'a>(
 ) -> aster_forge_webdav::DavDownloadPlan<Version<'a>> {
     aster_forge_webdav::plan_download_response_with_multi_range(
         headers,
-        false,
+        DavDownloadMethod::Get,
         version,
         generous_multi_range_policy(),
     )

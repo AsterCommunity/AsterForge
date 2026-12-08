@@ -281,7 +281,8 @@ let prepared = aster_forge_webdav::axum::prepare_request_body(
 读取、顺序写和随机写是三组独立能力：
 
 - `DavRepresentation` 是一个已选定的版本：实现 `DavMetaData`，并用 `open(range)` 打开这个版本的全部内容或一段 range。`open` 不接收路径，所以响应的 ETag、`Content-Range` 和实际字节总是来自同一版本（RFC 9110 §8.8.1、§15.3.7），multipart 的每一段也是如此。每次打开返回 `DavOpenedDownload`，同时携带 stream 与精确 `expected_length`。
-- `DavWriteSystem` 打开 `DavWriteHandle`。普通 writer 只接收顺序 `Bytes` chunk，并通过 `finish` 提交或通过 `abort` 清理；它不包含 read、seek 或虚假的随机写能力。
+- `DavWriteSystem` 打开 `DavWriteHandle`。普通 writer 只接收顺序 `Bytes` chunk，并通过 `finish` 提交或通过 `abort` 清理；它不包含 read、seek 或虚假的随机写能力。顺序写总是替换整个表示。
+- `DavPutWritePlan::Replace { mode }` 带一个 `DavWriteMode`，handler 把它传给 `DavWriteSystem::open_write(path, mode, options)`：`CreateOrReplace`（普通 PUT）、`CreateOnly`（`If-None-Match: *`，已存在时失败）、`ReplaceOnly`（任何形式的 `If-Match`，包括 entity tag；目标不存在时失败）。mode 不允许这次写入时，backend 返回 `DavWriteError::PreconditionFailed`，`write_error_response` 回答 412。条件头求值之后目标仍可能出现或消失（例如中间有一个 DELETE 提交），所以 backend 在 `open_write` 或 `finish` 里和写入一起原子地再判断一次（RFC 9110 §9.3.4、§13.1.1、§13.1.2）。部分写（`Partial`、`PrivateUpdateRange`）没有 mode：`DavRandomWriteSystem::open_random_write` 只修改已有的表示，从不新建；目标不存在时 planner 返回 `PartialTargetMissing`（409）。
 - `DavRandomWriteSystem` 是 partial-write adapter 才实现的独立 port。`DavRandomWriteHandle::write_at` 显式接收 offset，不把远端对象存储伪装成本地 seekable file。
 
 这三组新 port 使用 associated metadata/handle 和 `impl Future` 静态分发。Forge 不要求为 open、每个写入 chunk、finish 或 abort 分配 boxed future/handle；产品只有在自身需要运行时异构 backend 时才在自己的 adapter 边界做 type erasure。下载 body 最终保留一次现有 stream type erasure，用于把异构 storage stream 放入 transport-neutral response。
@@ -290,7 +291,7 @@ GET/HEAD handler 先把请求路径解析一次，把得到的 representation �
 
 ```rust
 let aster_forge_webdav::DavDownloadPlan { response, download } =
-    aster_forge_webdav::plan_download_response(&headers, false, representation)?;
+    aster_forge_webdav::plan_download_response(&headers, DavDownloadMethod::Get, representation)?;
 let opened = download.open().await?;
 ```
 
@@ -312,7 +313,7 @@ let limits = aster_forge_webdav::DavMultiRangeLimits::new(
 );
 let plan = aster_forge_webdav::plan_download_response_with_multi_range(
     &headers,
-    false,
+    DavDownloadMethod::Get,
     representation,
     aster_forge_webdav::DavMultiRangePolicy::new(
         limits,
@@ -350,7 +351,7 @@ PUT 的 `DavPutWritePlan::Replace` 使用 `DavWriteSystem`；`Partial` 只在声
 3. 已认证的 principal 就是锁的创建者（§6.4）。
 
 产品只提供事实：请求的 `DavPrincipal`，以及每把锁的 `DavLock::creator`。判断由 Forge 完成，没有跳过检查的开关。
-预检（`enforce_unlocked`）和 backend 在写事务内的复核使用同一个判断：`credentials.blocking_lock(target, deep, locks, now)`。
+预检（`enforce_unlocked`）和 backend 在写事务内的复核使用同一个判断：`credentials.blocking_lock(target, depth, locks, now)`。`depth` 和锁的深度都是 `DavTreeDepth::{Zero, Infinity}`，锁的范围是 `DavLockScope::{Exclusive, Shared}`。
 它针对整组锁作答，因为共享锁的规则无法逐把判断。`DavLockFacts::root` 是从层级顶端到锁根的节点，可以是 URL 路径的各段，
 也可以是产品自己的资源 id，只要与 `target` 用同一套层级，并且同级节点互不相同。
 
@@ -363,7 +364,7 @@ let credentials = aster_forge_webdav::resolve_mutation_credentials(
     prefix,
 )
 .await?;
-aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, false, &credentials).await?;
+aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, DavTreeDepth::Zero, &credentials).await?;
 ```
 
 - `DavPrincipalId` 是不透明的稳定标识，只用于比较，不会发给客户端。
@@ -379,7 +380,15 @@ aster_forge_webdav::enforce_unlocked(&locks, &request_head.target, false, &crede
 - `creator` 为 `None` 的锁无论是否共享，都会阻止请求，也与任何新的 WebDAV 锁冲突。
 - 列表中过期的锁由 Forge 按 `DavLockSystem::now` 排除。`lock` 和 `refresh` 在自己的事务里、拿到行锁之后检查过期：新锁忽略过期锁，过期的锁不能被刷新复活。
 - 加锁冲突用 `lock_acquire_conflict_response` 回 423 和 `no-conflicting-lock`（§7.4）。
-- token 已提交但锁不能用时，423 不带 `lock-token-submitted`（`lock_unusable_response`），以免让客户端重复提交。
+- 修改单个资源时，预检和写事务用同一个错误类型 `DavWriteError`，并都由 `write_error_response` 生成响应。`create_dir`、
+  `open_write`、`open_random_write`、`finish` 和 `version_control` 在事务里才发现的锁，因此与预检得到同样的 423。
+  token 已提交但锁不能用时，423 不带 `lock-token-submitted`，以免让客户端重复提交。
+- 锁拒绝请求的原因只有一种表示：`DavLockRefusal`。`TokenNotSubmitted` 是没有提交 token，`NotUsable` 是提交了 token
+  但这个 principal 不能用这把锁。它由 `blocking_lock` 返回值的 `refusal(&lock_root)` 生成，`DavWriteError::Locked`、
+  `DavMutationStepError::Locked` 和 `DavLockError::ParentLocked` 都原样持有它，不逐字段复制。
+- LOCK 会新建资源、而父集合的锁不满足时，`DavLockSystem::lock` 返回 `DavLockError::ParentLocked(refusal)`。handler 用
+  `write_error_response(prefix, &refusal.into())` 回应，因为客户端缺的是 token，不是锁冲突（§7.4）。
+- MKCOL 有两个自己的状态码：`AlreadyExists` 回 405，`NotFound`（缺少父集合）回 409（§9.3.1）。
 - `unlock` 只允许创建者，或者 `DavLockSystem::may_remove_lock` 认可的特权用户，否则 403（§9.11.1）。该特权默认没有人拥有，
   只对 UNLOCK 有效，也不适用于 `creator` 为 `None` 的锁。
 - `refresh_lock` 只允许创建者。
@@ -407,7 +416,7 @@ Forge 负责：
 - `DavConditionalPlan::apply_response_headers` 统一规划 `200`、`206`、`304`、`412`、
   `416` 的 `ETag` / `Last-Modified` validator contract。
 - GET/HEAD 的 200/206/304/416 response planning、单段 byte range 选择与读取区间。
-- PUT 的 `If-Match` / `If-None-Match` 前置条件、`create` / `create_new` 选择、`X-Expected-Entity-Length` 优先级、collection target 405 拒绝和 201/204 成功响应选择。
+- PUT 的 `If-Match` / `If-None-Match` 前置条件、`DavWriteMode` 选择、`X-Expected-Entity-Length` 优先级、collection target 405 拒绝和 201/204 成功响应选择。
 - `DavRequestHead`、`DavResponse`、`DavEvent` 等协议模型。
 - `DavEvent::completed` 从 request head 生成脱敏完成事件；`DavOperationObservations` 只携带可选 bytes、range/resource/backend count、failure class 和 stream outcome，不携带 `If` token、凭据、object key 或正文。
 - PROPFIND、PROPPATCH、LOCK、REPORT、VERSION-CONTROL 的 XML 安全校验、QName 语法和未知扩展处理。
@@ -577,14 +586,16 @@ queued work、failure、depth 和 completed mutation 计数。取消只在仍有
 
 backend 必须在第一次写入这棵树之前决定是否 `Declined`。缺少 lock token、destination 之下存在锁根（RFC 4918
 §7.6）、COPY 会覆盖已有 collection（RFC 3253 §1.7）、树对单个事务过大，或者 backend 不支持整树操作时，都应
-返回 `Declined`。`overwrite` 为 `false` 而事务内发现 destination 已存在时返回 412 错误，这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source，或者 COPY 的 destination 就是 source 时，同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。executor 只按文本比较路径，所以 backend 要在事务内按解析出的资源判断：不区分大小写或做 Unicode 归一化时，`/A/` 和 `/a/` 可能是同一个集合。总是返回 `Declined` 的 backend 也必须做这项检查。
+返回 `Declined`。`overwrite` 为 `DavOverwrite::Forbidden`（`Overwrite: F`）而事务内发现 destination 已存在时返回 412 错误（destination 就是 source 自己的 MOVE 除外，见下文的原地改名），这项检查在授权之后、所有 `Declined` 条件之前；destination 包含 source，或者 COPY 的 destination 就是 source 时，同样先返回 403，因为替换它会先删掉 source（§9.8.4、§9.9.3）。destination 在 source 之内，也就是它的父集合是 source 或 source 的后代时，也先返回 403：MOVE 会形成脱离根的环，COPY 会不断复制自己的结果（§9.8.3）。planner 只按文本比较路径，所以 backend 要在事务内按解析出的资源判断：不区分大小写或做 Unicode 归一化时，`/A/` 和 `/a/` 可能是同一个集合。判断所依据的祖先关系要锁住到 commit，否则两个并发的 MOVE 也能形成环。总是返回 `Declined` 的 backend 也必须做这些检查。
 
-唯一的例外是 MOVE 的 destination 用另一种写法（大小写或 Unicode 形式不同）指向 source 自己：这是原地改名，资源的 id、分享、版本和
+逐节点执行时，MOVE 的 `PrepareCollection` 同样拒绝位于 source 之内的 destination。COPY 的不能拒绝：`Depth: 0` COPY 把 `/a/` 复制到 `/a/x/` 是合法的，而这个步骤不知道 depth。
+
+这些 403 唯一的例外是 MOVE 的 destination 用另一种写法（大小写或 Unicode 形式不同）指向 source 自己：这是原地改名，资源的 id、分享、版本和
 属性都保留。handler 把这样的 destination 当作未映射（`destination_kind: None`、`destination_existed: false`），所以
 `Overwrite: F` 也会成功，响应为 201。source 及其父集合的锁照常检查，不满足就返回错误，不能 `Declined`；锁根在被移动资源
 之内的锁会被删除，因为锁不随 MOVE 移动（§7.6）。路径文本相同仍是 403，COPY 到自己也是 403。
 
-逐节点的每个 command 也带 `overwrite`。移动整棵树时，其中文件的
+逐节点的每个 command 也带 `overwrite: DavOverwrite`。移动整棵树时，其中文件的
 `Last-Modified` 也要更新，因为同一 URL 的值不能倒退（RFC 4918 §8.8）。`Depth: 0` COPY、DELETE 和不涉及
 collection 的文件操作不调用 `transfer_tree`。
 
@@ -611,9 +622,10 @@ impl DavMutationPort for ProductMutationPort {
         &self,
         transfer: DavTreeTransfer<'_>,
     ) -> Result<DavTreeTransferOutcome, DavMutationStepError> {
-        // This backend has no tree operation, but these two checks are still its job:
-        // 403 if the destination contains the source or is the source of a COPY (a MOVE renames it),
-        // 412 if `overwrite` is unset and the destination exists.
+        // This backend has no tree operation, but these checks are still its job:
+        // 403 if the destination contains the source, is inside it, or is the source of a COPY
+        // (a MOVE renames it),
+        // 412 if `overwrite` is `DavOverwrite::Forbidden` and the destination exists.
         product_refuse_unsafe_transfer(transfer).await?;
         Ok(DavTreeTransferOutcome::Declined)
     }

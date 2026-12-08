@@ -14,7 +14,7 @@ use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_utils::time::ManualClock;
 
 use super::*;
-use crate::LoginBackoffPolicy;
+use crate::{LoginBackoffPolicy, PasswordHashConcurrency};
 
 const PASSWORD: &str = "canary horse";
 
@@ -47,12 +47,18 @@ async fn verifier() -> CredentialVerifier<UsernamePolicy> {
     let backoff = LoginBackoff::new(
         cache,
         "test:login",
-        LoginBackoffPolicy::new(1, 900, 2, 60).unwrap(),
+        LoginBackoffPolicy::new(
+            crate::BackoffThreshold::new::<1>(),
+            crate::BackoffSeconds::secs::<900>(),
+            crate::BackoffSeconds::secs::<2>(),
+            crate::BackoffSeconds::secs::<60>(),
+        )
+        .unwrap(),
         Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
         )),
     );
-    let hasher = PasswordHashRuntime::with_policy(1, policy()).unwrap();
+    let hasher = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy());
     CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)
         .await
         .unwrap()
@@ -209,12 +215,18 @@ async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
     let backoff = LoginBackoff::new(
         cache,
         "test:login",
-        LoginBackoffPolicy::new(1, 900, 2, 60).unwrap(),
+        LoginBackoffPolicy::new(
+            crate::BackoffThreshold::new::<1>(),
+            crate::BackoffSeconds::secs::<900>(),
+            crate::BackoffSeconds::secs::<2>(),
+            crate::BackoffSeconds::secs::<60>(),
+        )
+        .unwrap(),
         Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap(),
         )),
     );
-    let hasher = PasswordHashRuntime::with_policy(1, policy()).unwrap();
+    let hasher = PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy());
     let verifier = CredentialVerifier::new(hasher, backoff, ExactAccounts)
         .await
         .unwrap();

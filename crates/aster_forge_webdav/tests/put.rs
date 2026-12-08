@@ -4,11 +4,12 @@ use aster_forge_webdav::{
     DavCapabilityDeclaration, DavCapabilitySnapshot, DavExtensionPackage, DavExtensionSet,
     DavMethod, DavMethodSet, DavPartialPutCapability, DavPath, DavPrivateUpdateRangeCapability,
     DavProtocolErrorKind, DavPutPlanError, DavPutResourceState, DavPutWritePlan, DavResourceState,
-    DavVersioningCapabilities, DavVersioningState, DavWriteCapabilities, DavWritePrecondition,
-    plan_capabilities, plan_put_request, put_plan_error_response, put_success_response,
+    DavVersioningCapabilities, DavVersioningState, DavWriteCapabilities, DavWriteError,
+    DavWriteMode, DavWritePrecondition, plan_capabilities, plan_put_request,
+    put_plan_error_response, put_success_response, write_error_response,
 };
 use http::header::{
-    CONTENT_LENGTH, CONTENT_LOCATION, CONTENT_RANGE, ETAG, IF_MATCH, IF_NONE_MATCH,
+    CACHE_CONTROL, CONTENT_LENGTH, CONTENT_LOCATION, CONTENT_RANGE, ETAG, IF_MATCH, IF_NONE_MATCH,
     IF_UNMODIFIED_SINCE,
 };
 use http::{HeaderMap, HeaderValue, StatusCode};
@@ -83,10 +84,13 @@ fn ordinary_put_selects_replace_create_modes_and_expected_length_precedence() {
     let plan =
         plan_put_request(&snapshot, &headers, DavPutResourceState::Missing).expect("PUT plan");
     assert!(!plan.resource_existed);
-    assert!(plan.create);
-    assert!(plan.create_new);
     assert_eq!(plan.content_length_hint, Some(8));
-    assert_eq!(plan.write, DavPutWritePlan::Replace);
+    assert_eq!(
+        plan.write,
+        DavPutWritePlan::Replace {
+            mode: DavWriteMode::CreateOnly
+        }
+    );
 
     headers.insert(
         "X-Expected-Entity-Length",
@@ -128,6 +132,106 @@ fn put_requires_the_method_and_rejects_undeclared_partial_write_headers() {
         let response = put_plan_error_response(&snapshot, &error);
         assert_eq!(response.status, StatusCode::BAD_REQUEST);
         assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
+    }
+}
+
+/// RFC 9110 §13.1.1 and §13.1.2: `If-Match` and `If-None-Match: *` decide whether the backend
+/// may create the target, replace it, or both. It decides again when it opens the write.
+#[test]
+fn rfc9110_13_1_put_selects_the_write_mode_from_its_conditions() {
+    let snapshot = ordinary_put_snapshot();
+    for (header, value, state, expected) in [
+        (
+            None,
+            "",
+            existing(Some("v1")),
+            DavWriteMode::CreateOrReplace,
+        ),
+        (
+            None,
+            "",
+            DavPutResourceState::Missing,
+            DavWriteMode::CreateOrReplace,
+        ),
+        (
+            Some(IF_MATCH),
+            "*",
+            existing(Some("v1")),
+            DavWriteMode::ReplaceOnly,
+        ),
+        (
+            Some(IF_MATCH),
+            "\"v1\"",
+            existing(Some("v1")),
+            DavWriteMode::ReplaceOnly,
+        ),
+        (
+            Some(IF_MATCH),
+            "\"v0\", \"v1\"",
+            existing(Some("v1")),
+            DavWriteMode::ReplaceOnly,
+        ),
+        (
+            Some(IF_NONE_MATCH),
+            "*",
+            DavPutResourceState::Missing,
+            DavWriteMode::CreateOnly,
+        ),
+        // An entity tag in `If-None-Match` does not exclude an existing target.
+        (
+            Some(IF_NONE_MATCH),
+            "\"v0\"",
+            existing(Some("v1")),
+            DavWriteMode::CreateOrReplace,
+        ),
+    ] {
+        let mut headers = HeaderMap::new();
+        if let Some(header) = &header {
+            headers.insert(header, HeaderValue::from_static(value));
+        }
+        let plan = plan_put_request(&snapshot, &headers, state).expect("PUT plan");
+        assert_eq!(
+            plan.write,
+            DavPutWritePlan::Replace { mode: expected },
+            "{header:?}: {value}"
+        );
+    }
+}
+
+/// Opens a write on a one-file store as [`DavWriteMode`] documents it, and commits it.
+fn write_file(file_exists: &mut bool, mode: DavWriteMode) -> Result<(), DavWriteError> {
+    match (mode, *file_exists) {
+        (DavWriteMode::CreateOnly, true) | (DavWriteMode::ReplaceOnly, false) => {
+            Err(DavWriteError::PreconditionFailed)
+        }
+        _ => {
+            *file_exists = true;
+            Ok(())
+        }
+    }
+}
+
+/// RFC 9110 §13.1.1: `If-Match: "v1"` holds only while v1 exists. A DELETE that commits between
+/// the plan and the write must not be undone by the write, and the answer is the 412 the client
+/// would have got had the DELETE come first.
+#[test]
+fn rfc9110_13_1_1_if_match_does_not_recreate_a_file_deleted_after_the_plan() {
+    for if_match in ["*", "\"v1\""] {
+        let mut headers = HeaderMap::new();
+        headers.insert(IF_MATCH, HeaderValue::from_static(if_match));
+        let plan = plan_put_request(&ordinary_put_snapshot(), &headers, existing(Some("v1")))
+            .expect("v1 matches when the request is planned");
+        let DavPutWritePlan::Replace { mode } = plan.write else {
+            panic!("a complete PUT plans a replacement: {:?}", plan.write);
+        };
+
+        // Another client's DELETE committed here.
+        let mut file_exists = false;
+        let error = write_file(&mut file_exists, mode).expect_err(if_match);
+        assert!(!file_exists, "{if_match}");
+        let response = write_error_response("/webdav", &error);
+        assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(response.headers.get(CACHE_CONTROL).unwrap(), "no-store");
     }
 }
 
@@ -292,6 +396,11 @@ fn private_update_range_is_separate_and_rejects_ambiguous_headers() {
     assert!(matches!(
         plan.write,
         DavPutWritePlan::PrivateUpdateRange { ref value } if value == "bytes=0-3"
+    ));
+    // A range update changes an existing representation and never creates one.
+    assert!(matches!(
+        plan_put_request(&snapshot, &headers, DavPutResourceState::Missing),
+        Err(DavPutPlanError::PartialTargetMissing)
     ));
 
     headers.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 0-3/10"));

@@ -8,7 +8,7 @@ fn head_ignores_even_an_unsatisfiable_range_and_never_selects_a_body() {
     headers.insert(RANGE, HeaderValue::from_static("bytes=20-99"));
     let plan = plan_download_response(
         &headers,
-        true,
+        DavDownloadMethod::Head,
         20,
         "text/plain",
         None,
@@ -29,7 +29,7 @@ fn malformed_unsatisfiable_and_empty_ranges_return_complete_416_shells() {
         headers.insert(RANGE, HeaderValue::from_static(raw));
         let plan = plan_download_response(
             &headers,
-            false,
+            DavDownloadMethod::Get,
             content_length,
             "application/octet-stream",
             None,
@@ -67,7 +67,7 @@ fn conditional_outcomes_skip_range_evaluation() {
     not_modified.insert(RANGE, HeaderValue::from_static("bytes=99-100"));
     let plan = plan_download_response(
         &not_modified,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag-1"),
@@ -82,7 +82,7 @@ fn conditional_outcomes_skip_range_evaluation() {
     failed.insert(RANGE, HeaderValue::from_static("bytes=99-100"));
     let plan = plan_download_response(
         &failed,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag-1"),
@@ -100,7 +100,7 @@ fn unsupported_and_multiple_ranges_fall_back_to_the_complete_representation() {
         headers.insert(RANGE, HeaderValue::from_static(raw));
         let plan = plan_download_response(
             &headers,
-            false,
+            DavDownloadMethod::Get,
             20,
             "application/octet-stream",
             None,
@@ -148,7 +148,7 @@ fn if_range_requires_a_matching_strong_validator() {
         );
         let plan = plan_download_response(
             &headers,
-            false,
+            DavDownloadMethod::Get,
             20,
             "application/octet-stream",
             Some("etag-1"),
@@ -176,7 +176,7 @@ fn rfc9110_13_1_5_if_range_date_is_weak_so_the_full_representation_is_sent() {
         );
         let plan = plan_download_response(
             &headers,
-            false,
+            DavDownloadMethod::Get,
             20,
             "application/octet-stream",
             etag,
@@ -196,7 +196,7 @@ fn conditional_downloads_plan_distinct_304_and_412_responses() {
     not_modified.insert(IF_NONE_MATCH, HeaderValue::from_static("\"etag-1\""));
     let plan = plan_download_response(
         &not_modified,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag-1"),
@@ -212,7 +212,7 @@ fn conditional_downloads_plan_distinct_304_and_412_responses() {
     failed.insert(IF_MATCH, HeaderValue::from_static("\"other\""));
     let plan = plan_download_response(
         &failed,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag-1"),
@@ -232,7 +232,7 @@ fn conditional_downloads_plan_distinct_304_and_412_responses() {
 fn invalid_product_metadata_is_not_misclassified_as_a_request_error() {
     let Err(error) = plan_download_response(
         &HeaderMap::new(),
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain\ninvalid",
         None,
@@ -244,7 +244,7 @@ fn invalid_product_metadata_is_not_misclassified_as_a_request_error() {
 
     let plan = plan_download_response(
         &HeaderMap::new(),
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag\ninvalid"),
@@ -258,7 +258,7 @@ fn invalid_product_metadata_is_not_misclassified_as_a_request_error() {
     conditional.insert(IF_MATCH, HeaderValue::from_static("\"current\""));
     let Err(error) = plan_download_response(
         &conditional,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag\ninvalid"),
@@ -275,7 +275,7 @@ fn malformed_download_conditionals_remain_protocol_errors() {
     headers.insert(IF_MATCH, HeaderValue::from_static("bare-etag"));
     let Err(error) = plan_download_response(
         &headers,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag-1"),
@@ -295,7 +295,7 @@ fn non_utf8_range_fields_and_strong_if_range_boundaries_are_explicit() {
     );
     let plan = plan_download_response(
         &non_utf8_range,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag-1"),
@@ -306,7 +306,7 @@ fn non_utf8_range_fields_and_strong_if_range_boundaries_are_explicit() {
 
     let plan = plan_download_response_with_multi_range(
         &non_utf8_range,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag-1"),
@@ -324,7 +324,7 @@ fn non_utf8_range_fields_and_strong_if_range_boundaries_are_explicit() {
     );
     let plan = plan_download_response(
         &non_utf8_if_range,
-        false,
+        DavDownloadMethod::Get,
         20,
         "text/plain",
         Some("etag-1"),
@@ -347,7 +347,7 @@ fn non_utf8_range_fields_and_strong_if_range_boundaries_are_explicit() {
         );
         let plan = plan_download_response(
             &headers,
-            false,
+            DavDownloadMethod::Get,
             20,
             "text/plain",
             current,
@@ -408,7 +408,6 @@ fn protocol_and_backend_failures_are_mapped_by_forge() {
             DavBackendErrorKind::PayloadTooLarge,
             StatusCode::PAYLOAD_TOO_LARGE,
         ),
-        (DavBackendErrorKind::Locked, StatusCode::LOCKED),
         (DavBackendErrorKind::InvalidInput, StatusCode::BAD_REQUEST),
         (
             DavBackendErrorKind::Unsupported,
