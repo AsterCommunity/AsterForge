@@ -1148,6 +1148,7 @@ name = "aster_forge_webdav"
 version = "0.1.0-beta.1"
 dependencies = [
  "actix-web",
+ "aster_forge_logging",
  "aster_forge_utils",
  "aster_forge_xml",
  "async-trait",

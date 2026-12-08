@@ -9,6 +9,7 @@
 //! contains the table (`run_product_migrations` with `aster_forge_audit::migrations()` extended, or a
 //! `SchemaPreflight` requiring the store). The entity is crate-private: products use the store.
 
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use aster_forge_db::DbError;
@@ -28,11 +29,12 @@ mod entry;
 mod export;
 mod order;
 mod query;
+mod truncation;
 
 #[cfg(test)]
 use batch::StoredBatch;
 pub(crate) use batch::create_rows;
-use batch::{create_rows_in, create_rows_in_chunks};
+use batch::{MIN_ALLOWED_PACKET, create_rows_in, create_rows_in_chunks, rows_per_statement};
 use create::create_row;
 pub use create::{AuditLogCreate, AuditRecord};
 use entity::{Column, Entity};
@@ -40,21 +42,26 @@ pub use entry::{AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreateOutcome,
 pub(crate) use export::ExportScan;
 pub use order::{AuditLogCursor, AuditLogOrder, AuditLogSortKey, AuditLogSortValue};
 pub use query::{AuditLogFilter, AuditLogPage, AuditLogQuery, AuditLogQueryError};
+pub use truncation::AuditLogTruncation;
 
 /// The audit domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.audit/<entry>`) and [`AuditLogStore`]'s `ForgeStore::DOMAIN`.
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.audit");
 
-const AUDIT_LOG_ACTION_MAX_BYTES: usize = 64;
-const AUDIT_LOG_ENTITY_TYPE_MAX_BYTES: usize = 64;
-const AUDIT_LOG_ENTITY_NAME_MAX_BYTES: usize = 255;
+/// The `VARCHAR(n)` lengths of the audit table, in characters: `PostgreSQL` and `MySQL`
+/// (`utf8mb4`, which the startup schema check requires) count characters, `SQLite` does not limit
+/// them. The migration's column definitions must match; `migrations::tests` compares them.
+pub(crate) const AUDIT_LOG_ACTION_MAX_CHARACTERS: usize = 64;
+pub(crate) const AUDIT_LOG_ENTITY_TYPE_MAX_CHARACTERS: usize = 64;
+pub(crate) const AUDIT_LOG_ENTITY_NAME_MAX_CHARACTERS: usize = 255;
+pub(crate) const AUDIT_LOG_IP_ADDRESS_MAX_CHARACTERS: usize = 128;
+pub(crate) const AUDIT_LOG_USER_AGENT_MAX_CHARACTERS: usize = 512;
+pub(crate) const AUDIT_LOG_TRUNCATED_MAX_CHARACTERS: usize = 255;
 /// `MySQL`'s `TEXT` holds 65,535 bytes. The limit applies on every backend, so all three accept
 /// the same records and `MySQL` never truncates one.
-const AUDIT_LOG_DETAILS_MAX_BYTES: usize = 65_535;
-const AUDIT_LOG_IP_ADDRESS_MAX_BYTES: usize = 128;
-const AUDIT_LOG_USER_AGENT_MAX_BYTES: usize = 512;
+pub(crate) const AUDIT_LOG_DETAILS_MAX_BYTES: usize = 65_535;
 
-/// The value of an [`AuditLogCreate`] that [`AuditLogStoreError::InvalidEntry`] refers to.
+/// The product-controlled value of an [`AuditLogCreate`] that [`AuditLogStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum AuditLogField {
@@ -64,14 +71,6 @@ pub enum AuditLogField {
     Action,
     /// The target entity type.
     EntityType,
-    /// The target entity display name.
-    EntityName,
-    /// The product-owned JSON detail payload.
-    Details,
-    /// The client IP.
-    IpAddress,
-    /// The user-agent.
-    UserAgent,
 }
 
 impl std::fmt::Display for AuditLogField {
@@ -80,10 +79,6 @@ impl std::fmt::Display for AuditLogField {
             Self::UserId => "audit log user id",
             Self::Action => "audit log action",
             Self::EntityType => "audit log entity type",
-            Self::EntityName => "audit log entity name",
-            Self::Details => "audit log details",
-            Self::IpAddress => "audit log ip address",
-            Self::UserAgent => "audit log user agent",
         })
     }
 }
@@ -93,10 +88,10 @@ impl std::fmt::Display for AuditLogField {
 pub enum AuditLogFieldProblem {
     /// The value is empty or only whitespace.
     Empty,
-    /// The value is longer than the column holds.
+    /// The value has more characters than its `VARCHAR` column holds.
     TooLong {
-        /// The maximum length in bytes.
-        max_bytes: usize,
+        /// The maximum length in characters (Unicode scalar values).
+        max_characters: usize,
     },
     /// The id is negative; system events use `0`.
     Negative,
@@ -108,7 +103,9 @@ impl std::fmt::Display for AuditLogFieldProblem {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Empty => formatter.write_str("must not be empty"),
-            Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
+            Self::TooLong { max_characters } => {
+                write!(formatter, "must be at most {max_characters} characters")
+            }
             Self::Negative => formatter.write_str("must be non-negative"),
             Self::ContainsNul => formatter.write_str("must not contain NUL characters"),
         }
@@ -133,13 +130,12 @@ pub enum AuditLogStoreError {
     },
     /// An idempotency key is already taken by a row created from a different request: another
     /// entry, or the same action with different content. In a batch, two requests sharing a key
-    /// with different content are the same error. A single create, and a batch refused for a key
-    /// repeated inside it, wrote nothing. A conflict in a chunk of
-    /// [`AuditLogStore::create_many`] undoes only that chunk: the chunks committed before it stay,
-    /// and [`AuditLogBatchError::unconfirmed`] names what is left. A conflict with a stored row in
-    /// [`AuditLogStore::create_many_in`] may leave the batch's other rows in the product's
-    /// transaction, which the product rolls back. Retrying the same request fails
-    /// the same way; the caller reused a key for two entries, a product bug.
+    /// with different content are the same error. Only the atomic creates return it: the writer
+    /// and [`AuditLogStore::create_many`] store such an entry under a key of its own. A single
+    /// create, and a batch refused for a key repeated inside it, wrote nothing. A conflict with a
+    /// stored row in [`AuditLogStore::create_many_in`] may leave the batch's other rows in the
+    /// product's transaction, which the product rolls back. Retrying the same request fails the
+    /// same way; the caller reused a key for two entries, a product bug.
     #[error("the audit log idempotency key is already used by a different request")]
     IdempotencyConflict,
     /// The store's clock, read to date an atomic batch ([`AuditLogStore::create_many_in`]) or to
@@ -223,10 +219,13 @@ pub struct AuditLogStore {
     /// The store's clock (the one set on the `ForgeReady` it was connected from): it dates every
     /// row a create stores and every record the writer accepts.
     clock: Clock,
+    /// The rows one insert may have on this server.
+    rows_per_statement: NonZeroUsize,
 }
 
 impl ForgeStore for AuditLogStore {
     const DOMAIN: ReverseDns = DOMAIN;
+    const MIN_ALLOWED_PACKET: u64 = MIN_ALLOWED_PACKET;
     type Config = ();
 
     fn tables() -> Vec<TableSpec> {
@@ -234,8 +233,13 @@ impl ForgeStore for AuditLogStore {
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
+        let max_allowed_packet = proof.max_allowed_packet();
         let (db, clock) = proof.into_parts();
-        Self { db, clock }
+        Self {
+            rows_per_statement: rows_per_statement(db.get_database_backend(), max_allowed_packet),
+            db,
+            clock,
+        }
     }
 }
 
@@ -243,6 +247,11 @@ impl AuditLogStore {
     /// The verified connection, for the writer's transactions.
     pub(crate) const fn connection(&self) -> &DatabaseConnection {
         &self.db
+    }
+
+    /// The rows one insert may have, the most the writer puts in a batch.
+    pub(crate) const fn rows_per_statement(&self) -> NonZeroUsize {
+        self.rows_per_statement
     }
 
     /// The time a record is accepted, for the writer: no lock precedes it, and nothing written
@@ -326,16 +335,13 @@ impl AuditLogStore {
     ///
     /// Every record is validated and its digest computed before the database is touched. Two
     /// records sharing a key are one entry when their content is the same (the first one's time
-    /// is stored) and [`AuditLogStoreError::IdempotencyConflict`] when it differs; either refusal
-    /// writes nothing. The entries are then split into chunks within the backend's
-    /// bind-parameter limit ([`aster_forge_db::bind_limit`]), in record order. Each chunk is one
-    /// transaction: one multi-row `INSERT` skips every idempotency key already taken
+    /// is stored). The entries are then split into chunks one statement can carry on this server
+    /// (its bind-parameter and packet limits), in record order. Each chunk is one transaction: one multi-row `INSERT` skips every idempotency key already taken
     /// (`ON CONFLICT (idempotency_key) DO NOTHING`, `ON DUPLICATE KEY UPDATE id = id` on
     /// `MySQL`), and one locking read fetches the digest stored under every
-    /// key of the chunk. Each must equal its record's, or the chunk rolls back with
-    /// [`AuditLogStoreError::IdempotencyConflict`]: a conflict found in the table undoes only the
-    /// failing chunk, unlike a key repeated inside the batch, which is refused before any write.
-    /// A failed chunk stops the batch; the chunks before it stay committed, and the caller learns
+    /// key of the chunk. An entry whose key belongs to a different one, in the batch or in the
+    /// table, is stored under the key `conflict:<hash of its key and content>` instead, the same
+    /// on every attempt, and counted ([`AuditLogBatchOutcome::key_conflicts`]). A failed chunk stops the batch; the chunks before it stay committed, and the caller learns
     /// what is left from [`AuditLogBatchError::unconfirmed`]. An empty batch does nothing.
     ///
     /// A retry of a replay, or of its unconfirmed records, after a failure or a lost response is
@@ -349,15 +355,14 @@ impl AuditLogStore {
     /// [`AuditLogBatchError`], whose `error` is [`AuditLogStoreError::InvalidEntry`] for the
     /// first invalid record (never for records the writer accepted, which it validated, nor for
     /// [`crate::recovered`] ones written by a writer of a build with the same field limits),
-    /// [`AuditLogStoreError::IdempotencyConflict`] as above, or
-    /// [`AuditLogStoreError::Database`] when a statement or a commit fails (a key that
+    /// or [`AuditLogStoreError::Database`] when a statement or a commit fails (a key that
     /// disappeared between a chunk's insert and its read is a retryable serialization failure),
     /// and whose `unconfirmed` holds the records to replay again.
     pub async fn create_many(
         &self,
         records: Vec<AuditRecord>,
     ) -> std::result::Result<AuditLogBatchOutcome, AuditLogBatchError> {
-        create_rows_in_chunks(&self.db, records).await
+        create_rows_in_chunks(&self.db, self.rows_per_statement, records).await
     }
 
     /// Records a batch in the product's transaction, so it commits or rolls back with the
@@ -389,7 +394,7 @@ impl AuditLogStore {
         txn: &impl InTransaction,
         requests: Vec<AuditLogCreate>,
     ) -> Result<AuditLogBatchOutcome> {
-        create_rows_in(txn, requests, &self.clock).await
+        create_rows_in(txn, self.rows_per_statement, requests, &self.clock).await
     }
 
     /// Deletes the rows older than `retention` by the store's clock (created before its reading

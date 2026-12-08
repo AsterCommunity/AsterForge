@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use aster_forge_db::schema::verify;
 use aster_forge_db::{
     DatabaseConfig, ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
-    TableSpec, Verified,
+    TableSpec, Utf8Gap, Verified,
 };
 use aster_forge_test::{
     mysql::{MysqlTestContainer, MysqlTestDatabase},
@@ -20,7 +20,7 @@ use aster_forge_test::{
     suite::TestContainerSuite,
 };
 use aster_forge_utils::reverse_dns::ReverseDns;
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait as _, DatabaseBackend, DatabaseConnection, Statement};
 
 mod tokens {
     use sea_orm::entity::prelude::*;
@@ -67,6 +67,25 @@ impl ForgeStore for Tokens {
 
     fn tables() -> Vec<TableSpec> {
         vec![TableSpec::of::<tokens::Entity>()]
+    }
+
+    fn assemble(proof: Verified<Self>, (): ()) -> Self {
+        drop(proof.into_parts());
+        Self
+    }
+}
+
+/// Needs a larger statement than any server accepts.
+#[derive(Debug)]
+struct Wide;
+
+impl ForgeStore for Wide {
+    const DOMAIN: ReverseDns = ReverseDns::new("com.example.wide");
+    const MIN_ALLOWED_PACKET: u64 = 1 << 40;
+    type Config = ();
+
+    fn tables() -> Vec<TableSpec> {
+        Tokens::tables()
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
@@ -435,6 +454,147 @@ async fn assert_the_check_reads_the_current_database_mysql(
     other.cleanup().await;
 }
 
+/// The check result for `Tokens` alone, expected to be that the database is not UTF-8.
+async fn not_utf8(db: &DatabaseConnection) -> Vec<Utf8Gap> {
+    match verify(
+        db,
+        Tokens::tables(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    {
+        Err(SchemaCheckError::NotUtf8(not_utf8)) => {
+            let shown = not_utf8.to_string();
+            assert!(shown.contains("cannot store all of UTF-8"), "{shown}");
+            not_utf8.gaps().to_vec()
+        }
+        other => panic!("not UTF-8 expected: {other:?}"),
+    }
+}
+
+/// A complete table with columns whose character set is not `utf8mb4` refuses the check, naming
+/// each. The statements the error prints convert those columns, keep a byte-exact one byte-exact
+/// and leave the others alone; then the check passes (#457).
+async fn assert_a_latin1_column_is_refused_mysql(db: &DatabaseConnection) {
+    execute(
+        db,
+        "CREATE TABLE forge_store_tokens (id BIGINT PRIMARY KEY, \
+         purpose VARCHAR(64) CHARACTER SET latin1 COLLATE latin1_bin, \
+         holder VARCHAR(64) CHARACTER SET latin1 NOT NULL DEFAULT 'it''s', \
+         other VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL)",
+    )
+    .await;
+    let gaps = not_utf8(db).await;
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    for (gap, name) in gaps.iter().zip(["purpose", "holder"]) {
+        let Utf8Gap::Column {
+            table: TOKENS,
+            column,
+            charset,
+            fix,
+        } = gap
+        else {
+            panic!("a column expected: {gap:?}");
+        };
+        assert_eq!((*column, charset.as_str()), (name, "latin1"));
+        assert!(gap.to_string().contains(fix), "{gap}");
+        execute(db, fix).await;
+    }
+    let columns = db
+        .query_all_raw(Statement::from_string(
+            DatabaseBackend::MySql,
+            "SELECT CONVERT(CONCAT_WS(' ', column_name, column_type, is_nullable, \
+             IFNULL(column_default, '-'), RIGHT(collation_name, 4)) USING utf8mb4) \
+             FROM information_schema.columns \
+             WHERE table_schema = DATABASE() AND table_name = 'forge_store_tokens' \
+             AND column_name <> 'id' ORDER BY column_name",
+        ))
+        .await
+        .expect("columns")
+        .iter()
+        .map(|row| row.try_get_by_index::<String>(0).expect("text"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        columns,
+        [
+            "holder varchar(64) NO it's i_ci",
+            "other varchar(64) NO - _bin",
+            "purpose varchar(64) YES - _bin",
+        ]
+    );
+    let ready = verify(
+        db,
+        Tokens::tables(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("utf8mb4 again");
+    // The check read the server's packet limit: only the store that needs more is refused.
+    Tokens::connect(&ready).expect("no minimum");
+    let refused = Wide::connect(&ready).expect_err("a minimum above the server's limit");
+    let packet = refused.packet_too_small().expect("the limit is the reason");
+    assert!(packet.max_allowed_packet >= 1024, "{packet:?}");
+    assert_eq!(packet.minimum, Wide::MIN_ALLOWED_PACKET);
+}
+
+/// A URL that asks for another character set refuses the check on the same complete table: the
+/// server would refuse or alter four-byte characters (#457).
+async fn assert_a_utf8mb3_session_is_refused_mysql(url: &str) {
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let db = pool(&format!("{url}{separator}charset=utf8mb3")).await;
+    assert_eq!(
+        not_utf8(&db).await,
+        [Utf8Gap::Session {
+            charset: "utf8mb3".to_owned(),
+        }]
+    );
+    db.close().await.expect("close");
+}
+
+/// A `LATIN1` database refuses the check, naming its encoding (#457).
+async fn assert_a_latin1_database_is_refused_postgres(container: &PostgresTestContainer) {
+    let name = format!("forge_latin1_{}", uuid::Uuid::new_v4().simple());
+    let admin = sea_orm::Database::connect(container.admin_url())
+        .await
+        .expect("admin");
+    execute(
+        &admin,
+        &format!(
+            "CREATE DATABASE {name} ENCODING 'LATIN1' TEMPLATE template0 \
+             LC_COLLATE 'C' LC_CTYPE 'C'"
+        ),
+    )
+    .await;
+    let url = format!(
+        "{}/{name}",
+        container
+            .admin_url()
+            .rsplit_once('/')
+            .expect("a database path")
+            .0
+    );
+    let db = pool(&url).await;
+    execute(
+        &db,
+        "CREATE TABLE forge_store_tokens (id BIGINT PRIMARY KEY, purpose VARCHAR(64) NOT NULL, \
+         holder VARCHAR(64))",
+    )
+    .await;
+    assert_eq!(
+        not_utf8(&db).await,
+        [Utf8Gap::Database {
+            encoding: "LATIN1".to_owned(),
+        }]
+    );
+    db.close().await.expect("close");
+    execute(&admin, &format!("DROP DATABASE {name}")).await;
+    admin.close().await.expect("close admin");
+}
+
 /// A database of its own on the shared container, registered until its `cleanup`.
 async fn create_mysql_database(container: &MysqlTestContainer) -> MysqlTestDatabase {
     container
@@ -453,6 +613,7 @@ async fn postgres_forge_store_schema_check() {
     assert_a_same_named_view_is_not_the_table(&db).await;
     assert_a_partitioned_table_is_a_table_postgres(&db).await;
     assert_the_check_follows_the_search_path(&db, database.url()).await;
+    assert_a_latin1_database_is_refused_postgres(&container).await;
 
     db.close().await.expect("close");
     database.cleanup().await;
@@ -469,6 +630,8 @@ async fn mysql_forge_store_schema_check() {
     assert_a_same_named_view_is_not_the_table(&db).await;
     assert_the_check_reads_the_current_database_mysql(&container, &db).await;
     assert_a_broken_view_is_not_the_table_mysql(&db).await;
+    assert_a_latin1_column_is_refused_mysql(&db).await;
+    assert_a_utf8mb3_session_is_refused_mysql(database.url()).await;
 
     db.close().await.expect("close");
     database.cleanup().await;

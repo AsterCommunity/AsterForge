@@ -260,9 +260,7 @@ fn subtree_uses_prefix(element: &DavXmlElement, prefix: &str) -> bool {
         })
         || element.children.iter().any(|child| match child {
             DavXmlNode::Element(child) => subtree_uses_prefix(child, prefix),
-            DavXmlNode::Text(_)
-            | DavXmlNode::CData(_)
-            | DavXmlNode::Comment(_)
-            | DavXmlNode::ProcessingInstruction(_, _) => false,
+            // A fragment declares every prefix it uses.
+            DavXmlNode::Text(_) | DavXmlNode::Fragment(_) => false,
         })
 }

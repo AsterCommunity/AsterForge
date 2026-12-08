@@ -45,6 +45,66 @@ fn database_error_kind_covers_sqlite_busy_and_locked_families() {
     }
 }
 
+/// Codes for a server that refuses writes. `PostgreSQL`'s ended sessions stay a lost connection.
+#[test]
+fn database_error_kind_classifies_read_only_servers() {
+    let read_only = Some(DatabaseErrorKind::ReadOnly);
+    for number in [1290, 1836] {
+        assert_eq!(
+            database_error_kind_from_signals(None, Some(number), None, None),
+            read_only
+        );
+    }
+    assert_eq!(
+        database_error_kind_from_signals(None, None, Some("25006"), None),
+        read_only
+    );
+    for code in [8, 264, 776, 1032] {
+        assert_eq!(
+            database_error_kind_from_signals(None, None, None, Some(code)),
+            read_only,
+            "sqlite {code}"
+        );
+    }
+    for code in ["57P01", "57P02", "57P03"] {
+        assert_eq!(
+            database_error_kind_from_signals(None, None, Some(code), None),
+            Some(DatabaseErrorKind::ConnectionLost)
+        );
+    }
+    assert!(!DatabaseErrorKind::ReadOnly.is_transient_locking());
+}
+
+/// A missing table, a full disk, a constraint other than unique and foreign key, and a trigger's
+/// refusal stay unclassified.
+#[test]
+fn database_error_kind_leaves_other_failures_alone() {
+    for code in [
+        "42P01", "53100", "08006", "XX000", "23514", "23502", "22001", "P0001",
+    ] {
+        assert_eq!(
+            database_error_kind_from_signals(None, None, Some(code), None),
+            None,
+            "sqlstate {code}"
+        );
+    }
+    for number in [1146, 1114, 1021, 3819, 1048, 1406, 1644] {
+        assert_eq!(
+            database_error_kind_from_signals(None, Some(number), None, None),
+            None,
+            "mysql {number}"
+        );
+    }
+    // SQLITE_FULL, SQLITE_IOERR and SQLITE_CONSTRAINT_CHECK.
+    for code in [13, 10, 275] {
+        assert_eq!(
+            database_error_kind_from_signals(None, None, None, Some(code)),
+            None,
+            "sqlite {code}"
+        );
+    }
+}
+
 #[test]
 fn database_error_kind_prefers_cross_backend_constraint_kind() {
     assert_eq!(
@@ -279,6 +339,7 @@ fn retryable_classification_matches_error_kind() {
     for kind in [
         DatabaseErrorKind::UniqueConstraint,
         DatabaseErrorKind::ForeignKeyConstraint,
+        DatabaseErrorKind::ReadOnly,
     ] {
         assert!(
             !inferred(kind).is_retryable(),

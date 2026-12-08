@@ -25,6 +25,8 @@ pub(crate) const DETAILS: &str = "details";
 pub(crate) const IP_ADDRESS: &str = "ip_address";
 /// Optional user-agent column.
 pub(crate) const USER_AGENT: &str = "user_agent";
+/// What the store changed to fit the row's free text (#457), `NULL` for nothing.
+pub(crate) const TRUNCATED: &str = "truncated";
 /// Row creation timestamp column.
 pub(crate) const CREATED_AT: &str = "created_at";
 /// Every column, in table order.
@@ -41,6 +43,7 @@ pub(crate) const COLUMNS: &[&str] = &[
     DETAILS,
     IP_ADDRESS,
     USER_AGENT,
+    TRUNCATED,
     CREATED_AT,
 ];
 /// Unique index name for the idempotency key.

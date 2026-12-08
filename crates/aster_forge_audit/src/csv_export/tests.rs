@@ -3,9 +3,9 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Utc};
 
 use super::AuditLogColumn;
-use crate::AuditLogEntry;
+use crate::{AuditLogEntry, AuditLogTruncation};
 
-const COLUMNS: [AuditLogColumn; 9] = [
+const COLUMNS: [AuditLogColumn; 10] = [
     AuditLogColumn::Id,
     AuditLogColumn::CreatedAt,
     AuditLogColumn::UserId,
@@ -15,6 +15,7 @@ const COLUMNS: [AuditLogColumn; 9] = [
     AuditLogColumn::EntityName,
     AuditLogColumn::IpAddress,
     AuditLogColumn::UserAgent,
+    AuditLogColumn::Truncated,
 ];
 
 fn entry() -> AuditLogEntry {
@@ -29,6 +30,10 @@ fn entry() -> AuditLogEntry {
         details: Some(r#"{"password":"hunter2"}"#.to_owned()),
         ip_address: Some("@SUM(1)".to_owned()),
         user_agent: Some("Mozilla/5.0 (X11; Linux x86_64)".to_owned()),
+        truncated: AuditLogTruncation {
+            user_agent: Some(2_048),
+            ..AuditLogTruncation::default()
+        },
         created_at: DateTime::<Utc>::from_timestamp(1_787_227_200, 123_456_000).expect("time"),
     }
 }
@@ -47,7 +52,7 @@ fn forge_columns_have_a_stable_format() {
     assert_eq!(
         row(&entry),
         "12,2026-08-20T12:00:00.123Z,0,user_login,user,-3,'=cmd|' /C calc'!A0,'@SUM(1),\
-         Mozilla/5.0 (X11; Linux x86_64)\r\n"
+         Mozilla/5.0 (X11; Linux x86_64),\"{\"\"user_agent\"\":2048}\"\r\n"
     );
     assert!(!row(&entry).contains("secret-key"));
     assert!(!row(&entry).contains("hunter2"));
@@ -61,6 +66,7 @@ fn absent_values_are_empty_cells() {
         entity_name: None,
         ip_address: None,
         user_agent: None,
+        truncated: AuditLogTruncation::default(),
         ..entry()
     };
     for column in [
@@ -68,6 +74,7 @@ fn absent_values_are_empty_cells() {
         AuditLogColumn::EntityName,
         AuditLogColumn::IpAddress,
         AuditLogColumn::UserAgent,
+        AuditLogColumn::Truncated,
     ] {
         assert_eq!(column.cell(&entry), CsvCell::Empty, "{column:?}");
     }

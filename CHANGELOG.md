@@ -380,10 +380,6 @@ cutover: stop old instances before the new one migrates. (#139)
   `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
   failure is known, with this kind. Products whose `match` on
   `DatabaseErrorKind` is exhaustive add the arm.
-- **The audit writer retries a lost connection (#288)** — `AuditWriter` classifies a
-  `ConnectionLost` batch failure as `WriteFailureClass::Retryable`: every entry carries its
-  idempotency key, so the replay stores what the lost statement did not and finds what it did. A
-  lost `COMMIT` stays `UnknownCommit`.
 - **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
   `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
   `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
@@ -1510,6 +1506,13 @@ cutover: stop old instances before the new one migrates. (#139)
 - **`Restriction::ReviewAccess` (breaking for exhaustive matches, #230)** — a session restricted
   to reviewing what keeps access to the account, and signing out. Serialized as
   `"review_access"`.
+- **Breaking: an audit request waits at most five seconds for its direct write (#457)** —
+  `AuditWriter::record` (and `ManagedBatchWriter::record`) could hold a request for about two
+  minutes when its record took the overflow slot: up to a minute for the write in flight, then up
+  to a minute for its own attempt. Now the caller waits at most `aster_forge_runtime::DIRECT_WAIT`
+  (5 s) and then gets the new `AuditRecordError::DirectPending` (`RecordError::DirectPending`):
+  accepted, not confirmed, still owned and written by the writer, as after `DirectFailed`.
+  Nothing failed yet, so it carries no `WriteFailure`. An exhaustive `match` adds the arm.
 - **`aster_forge_xml`: `XmlFragment` replaces `ValidatedXml`; character data follows XML 1.0
   (breaking)**
   - `XmlFragment` is one validated, self-contained element kept as text, for elements that a
@@ -1539,6 +1542,48 @@ cutover: stop old instances before the new one migrates. (#139)
     stream reader too.
   - `ElementRef::raw_xml` is exact in a document that starts with a byte order mark. It was three
     bytes off.
+
+- **`aster_forge_webdav`: LOCK owners and dead property values are `DavXmlFragment`s, not trees
+  (breaking)**
+  - **A property value keeps every character (RFC 4918 §4.3).** PROPPATCH trimmed the text of
+    values and owners. White space between the protocol elements around them is still formatting.
+    Comments and processing instructions are dropped. Values stored before are already trimmed.
+  - `DavXmlFragment` is validated, self-contained text: store `as_str()`, read it with
+    `from_stored(bytes)`. `DavPropertyElement::{Element, Fragment}` is a property in a response.
+    `DavXmlElement` is only for XML the server composes: `parse` and `parse_reader` are removed, and
+    `DavXmlNode` is `Element`, `Text` or `Fragment`.
+  - `DavPropertyElement::from_stored(&prop)` says how a stored value appears in a response: XML with
+    the property's own name is written as stored, with its own prefixes; any other value is text,
+    written escaped below the property's name. A character XML cannot express becomes U+FFFD. It
+    replaces `dav_dead_property_element`, which also renamed a `lang` attribute of the root to
+    `xml:lang`. That repaired values stored with `xmltree`, which lost the prefix, but changed a
+    client's own `lang`; such old values now lose their language tag.
+  - A dead property whose name or namespace is not valid XML, such as `my prop` stored through a
+    product's own API, is left out of `allprop` and `propname` with a warning. It used to make the
+    whole response fail. An invalid stored prefix is replaced, and an empty stored namespace means
+    none.
+  - Request bodies have at most 10,000 elements (more is `DavXmlError::TooLarge`) and 32 levels
+    (`DavReportLimits::maximum_xml_depth` defaults to 32). Stored values keep the earlier limits,
+    and a response has room for any of them.
+  - `expand-property` replaces the hrefs of a value in document order, reading it as a stream. The
+    properties that one report reads, hrefs included, are at most
+    `DavMultiStatusLimits::maximum_output_bytes` long together; a larger report stops
+    with 507. Values that nest too deeply in each other are a 507 too, no longer a 500.
+  - A property in the namespace of the `xml` prefix, such as `<xml:note/>`, can be set, listed and
+    reported as missing. Its name used to make the response fail.
+  - Serializing composed XML keeps one table of namespace bindings instead of a copy for each level.
+    `DavPropertyMaterializationLimits::maximum_bytes` counts names, attribute values, text and stored
+    XML, no longer an estimate of memory.
+  - `DavRequestedProperty::from(&prop)` is the name of a stored property.
+    `aster_forge_xml::{is_xml_char, XML_NAMESPACE_URI}` and `XmlStreamReader::position` are new.
+
+  | Product code | Change |
+  |---|---|
+  | `DavLock::owner: Option<Box<DavXmlElement>>`; `owner` of `DavLockAcquireRequest`, `DavLockPlan::Acquire`, `DavLockRequestBody` and `DavLockXml` | `DavXmlFragment`; store `owner.as_str()`, and leave out (and log) an owner that `from_stored` refuses |
+  | `patch.property.{name, namespace, prefix}`, `patch.property.element.to_bytes()?` | `patch.property.name()`, `namespace()`, `prefix()`, `as_str()` |
+  | `dav_dead_property_element(..)` | `DavPropertyElement::from_stored(&prop)`; `dav_property_name_element` in a PROPPATCH response |
+  | `DavPropStat { properties: vec![element] }`, `DavExpandPropertyValue::Element(element)` | `element.into()` |
+  | `DavXmlElement::parse` on a response in a test | `aster_forge_xml::BorrowedDocument` |
 
 - **`aster_forge_webdav`: one backend contract change for GET, PROPFIND and collection COPY/MOVE
   (breaking for backend implementers, #447, #448, #450)**
@@ -1810,6 +1855,53 @@ cutover: stop old instances before the new one migrates. (#139)
   - `ForgeReady` takes the `Clock` the same way (#445, the entry above). The OTLP exporter's
     last-success timestamp keeps reading `SystemClock` directly (exemption 4 of #404, an operator
     diagnostic).
+
+- **Breaking: the buffered writer and the audit writer ride out every write failure (#457)** — one
+  failed batch used to block `ManagedBatchWriter` (and `AuditWriter` over it) until the product
+  called `retry_failed()`, which neither product did, so a short database failure ended audit
+  persistence until the next restart. Now a failed write holds its records in memory and is
+  repeated (250 ms, doubling to at most 5 s, with jitter) until it succeeds.
+  - **Deployment: one more database connection per process.** On `PostgreSQL` and `MySQL`
+    `AuditWriter` uses a connection of its own in addition to `pool_size`, opened by the first
+    write. Count it in the server's connection limit. A write the server leaves unanswered keeps
+    that connection, and the next one waits for it; after five minutes the writer reconnects.
+  - **Shutdown:** a drain repeats a failed write every 250 ms until its deadline, so a stop during
+    a database outage takes the whole drain timeout.
+  - **Schema:** `m20261204_000001_audit_logs` gains the nullable column `truncated`. The entry was
+    never released; recreate a development database that already ran it.
+  - `AuditWriter::new(store, &db_handles)` and `with_config(store, &db_handles, ..)` take the
+    product's `DbHandles`. `retry_failed()` is removed; delete the call.
+  - `AuditWriter::snapshot()` returns `AuditWriterSnapshot`: read `.writer.persisted` instead of
+    `.persisted`. It adds `refused_invalid`, `refused_clock`, `truncated` and `key_conflicts`.
+    `BufferedWriterSnapshot` adds `oldest_pending_age` (the value to alert on), `retries`,
+    `refused`, the retries, hold times and possibly committed records of each lane.
+  - `WriteFailureClass` is `NotCommitted` or `UnknownCommit`; `Retryable` and `Permanent` are gone.
+    `WriteFailure` adds `reason` and `native_code`, `WriteFailureCause` adds `TimedOut`, and
+    `RecordError::Invalid`, which nothing returned, is removed.
+  - `ManagedBatchWriter::new` takes a `SinkReplay`. `Idempotent` repeats an unknown commit too, and
+    gives an attempt up after a minute; `NotIdempotent` never repeats one and blocks that lane.
+  - Client-controlled text no longer refuses a record, in the writer and in the atomic creates:
+    entity name, IP and user agent are cut to 255, 128 and 512 characters, `details` over 65,535
+    bytes become `{"truncated":true,"original_bytes":n}`, and a NUL becomes U+FFFD.
+    `AuditLogEntry::truncated` (and `AuditLogColumn::Truncated` in CSV exports) names the changed
+    fields. `AuditLogField` keeps `UserId`, `Action` and `EntityType`, and `TooLong` counts
+    `max_characters`. Code that reads `details` must accept the marker object.
+  - A key that belongs to a different entry no longer fails the writer or `create_many`: the entry
+    is stored under a key derived from its key and content, and counted
+    (`AuditLogBatchOutcome::key_conflicts`). Never build keys from values a client chooses.
+  - `flush(deadline)` waits for a retry while its deadline allows and then returns `Deadline`; it
+    returns `Write` only for a failure that is not retried.
+- **Startup refuses a database that cannot store Forge's rows (breaking, #457)** — the schema check
+  returns `SchemaCheckError::NotUtf8` for a `MySQL` column or session (a `charset` in the URL) that
+  is not `utf8mb4`, or a `PostgreSQL` database that is not `UTF8`, naming it, in the same one
+  query. For a column the error prints the statement that converts it; don't convert the whole
+  table, which would make its byte-exact keys case-insensitive. `AuditLogStore::connect` refuses a
+  `MySQL` `max_allowed_packet` below about 72 KB (`ForgeStore::MIN_ALLOWED_PACKET`,
+  `StoreNotReady::packet_too_small`). An exhaustive `match` on `SchemaCheckError` adds the arm.
+- **`DatabaseErrorKind::ReadOnly` and `DbHandles::open_dedicated` (#457)** — a server that refuses
+  writes (`25006`, `1290`, `1836`, `SQLITE_READONLY`) has a kind of its own. `DbError::is_retryable`
+  does not retry it (the audit writer holds its batch, as for any failure); an exhaustive `match` adds the arm. `open_dedicated` opens one more connection the way the writer
+  was opened, for work that may get stuck in the middle of a statement.
 
 - **`check_fence_in` returns its lock witness (breaking, #441)** —
   `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in(txn, &fence)` returns

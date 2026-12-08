@@ -37,7 +37,10 @@ pub use stream::{
     StreamAttribute, StreamAttributes, StreamCData, StreamComment, StreamEnd, StreamName,
     StreamProcessingInstruction, StreamStart, StreamText, XmlStreamEvent, XmlStreamReader,
 };
-pub use syntax::{is_valid_xml_local_name, is_valid_xml_namespace_name, is_xml_whitespace};
+pub use syntax::{
+    XML_NAMESPACE_URI, is_valid_xml_local_name, is_valid_xml_namespace_name, is_xml_char,
+    is_xml_whitespace,
+};
 pub use writer::{XmlStreamWriter, XmlWriteAttribute, XmlWriteOptions};
 
 /// The default maximum nesting depth accepted from untrusted XML.

@@ -103,7 +103,7 @@ sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["sync", "time"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 uuid = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -119,7 +119,9 @@ aster_forge_utils = { workspace = true, features = ["test-support"] }
 chrono = { workspace = true, features = ["clock"] }
 # An independent RFC 4180 reader for the CSV export tests.
 csv.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# `net` and `io-util`: the proxies on the writer's database connection. `test-util`: passing an
+# attempt's time limit without waiting for it.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }
 
 [[test]]
 name = "writer"

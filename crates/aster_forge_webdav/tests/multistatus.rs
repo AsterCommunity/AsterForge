@@ -6,10 +6,11 @@ use std::task::Poll;
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavCancellationToken, DavErrorCondition,
     DavMultiStatusErrorKind, DavMultiStatusItem, DavMultiStatusLimits, DavMultiStatusSourceError,
-    DavMultiStatusWriter, DavPropStat, DavResponseBody, DavXmlElement, DavXmlNode, dav_element,
+    DavMultiStatusWriter, DavPropStat, DavResponseBody, DavXmlNode, dav_element,
     dav_multistatus_bytes, multistatus_stream_response,
     multistatus_stream_response_with_cancellation,
 };
+use aster_forge_xml::BorrowedDocument;
 use bytes::Bytes;
 use futures::{StreamExt, stream};
 
@@ -19,7 +20,7 @@ fn property_item(href: &str, property_count: usize) -> DavMultiStatusItem {
         vec![DavPropStat {
             status: 200,
             properties: (0..property_count)
-                .map(|index| dav_element(&format!("property-{index}")))
+                .map(|index| dav_element(&format!("property-{index}")).into())
                 .collect(),
         }],
     )
@@ -119,7 +120,7 @@ fn complete_writer_preserves_item_and_property_order_with_one_grammar() {
         xml.find("/dav/a").expect("first href") < xml.find("/dav/b").expect("second href"),
         "{xml}"
     );
-    DavXmlElement::parse(xml.as_bytes()).expect("generated XML should reparse");
+    BorrowedDocument::parse(xml.as_bytes()).expect("generated XML should reparse");
 }
 
 #[test]
@@ -197,7 +198,7 @@ fn complete_writer_rejects_zero_limits_and_invalid_response_forms() {
             "",
             vec![DavPropStat {
                 status: 200,
-                properties: vec![dav_element("displayname")],
+                properties: vec![dav_element("displayname").into()],
             }],
         ),
         DavMultiStatusItem::properties("/dav/empty", Vec::new()),
@@ -206,7 +207,7 @@ fn complete_writer_rejects_zero_limits_and_invalid_response_forms() {
             status: Some(409),
             propstats: vec![DavPropStat {
                 status: 200,
-                properties: vec![dav_element("displayname")],
+                properties: vec![dav_element("displayname").into()],
             }],
             error: None,
         },
@@ -215,7 +216,7 @@ fn complete_writer_rejects_zero_limits_and_invalid_response_forms() {
             "/dav/invalid-propstat-status",
             vec![DavPropStat {
                 status: 1_000,
-                properties: vec![dav_element("displayname")],
+                properties: vec![dav_element("displayname").into()],
             }],
         ),
     ];
@@ -239,7 +240,7 @@ fn complete_writer_maps_real_xml_data_and_depth_failures() {
     assert_eq!(invalid_text.kind, DavMultiStatusErrorKind::Xml);
 
     let mut property = dav_element("leaf");
-    for _ in 0..130 {
+    for _ in 0..260 {
         let mut parent = dav_element("nested");
         parent.children.push(DavXmlNode::Element(property));
         property = parent;
@@ -249,7 +250,7 @@ fn complete_writer_maps_real_xml_data_and_depth_failures() {
             "/dav/deep",
             vec![DavPropStat {
                 status: 200,
-                properties: vec![property],
+                properties: vec![property.into()],
             }],
         )],
         DavMultiStatusLimits::default(),
@@ -349,7 +350,7 @@ fn stream_emits_bounded_chunks_and_valid_empty_or_populated_documents() {
             let xml = String::from_utf8(bytes).expect("UTF-8 XML");
             assert!(xml.starts_with("<D:multistatus"), "{xml}");
             assert!(xml.ends_with("</D:multistatus>"), "{xml}");
-            DavXmlElement::parse(xml.as_bytes()).expect("streamed XML should reparse");
+            BorrowedDocument::parse(xml.as_bytes()).expect("streamed XML should reparse");
         }
     });
 }

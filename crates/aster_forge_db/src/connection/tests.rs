@@ -795,3 +795,21 @@ fn the_busy_timeout_pragma_sets_the_logged_timeout() {
         format!("PRAGMA busy_timeout={};", super::SQLITE_BUSY_TIMEOUT_MS)
     );
 }
+
+/// `SQLite` keeps its one writer connection, and handles without a configuration have nothing to
+/// connect with. (`aster_forge_audit`'s `own_connection` tests open one on the other backends.)
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn sqlite_and_single_handles_have_no_dedicated_connection() {
+    let handles = crate::Database::connect(&crate::DatabaseConfig {
+        url: "sqlite::memory:".into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .open()
+    .await
+    .unwrap();
+    assert!(handles.open_dedicated().await.unwrap().is_none());
+    let single = crate::DbHandles::single(handles.writer().clone());
+    assert!(single.open_dedicated().await.unwrap().is_none());
+}

@@ -46,7 +46,10 @@ impl AppState {
     ) -> Self {
         Self {
             config: Arc::new(config),
-            audit_writer: Arc::new(aster_forge_audit::AuditWriter::new(database.audit)),
+            audit_writer: Arc::new(aster_forge_audit::AuditWriter::new(
+                database.audit,
+                &database.handles,
+            )),
             db_handles: database.handles,
             mail_outbox: database.mail_outbox,
             cache,

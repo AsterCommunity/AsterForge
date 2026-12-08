@@ -461,3 +461,61 @@ const GOLDEN_WITHOUT_CLASS1: &str = concat!(
     r#"<x:color xmlns:x="urn:test"/>"#,
     r#"</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>"#,
 );
+
+/// A product can store names through its own API that no XML document can contain. They are left
+/// out of `propname` and `allprop`, and the other properties still appear.
+#[test]
+fn dead_properties_with_names_that_xml_cannot_express_are_left_out() {
+    let dead = |name: &str, prefix: Option<&str>, namespace: Option<&str>| DavProp {
+        name: name.to_owned(),
+        prefix: prefix.map(str::to_owned),
+        namespace: namespace.map(str::to_owned),
+        xml: Some(b"value".to_vec()),
+    };
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    let values = Values {
+        dead: vec![
+            dead("my prop", None, None),
+            dead("1abc", None, Some("urn:test")),
+            dead("", None, None),
+            dead("a:b", None, None),
+            dead("secret", None, Some("not a uri")),
+            dead("reserved", None, Some("http://www.w3.org/2000/xmlns/")),
+            dead("plain", None, Some("")),
+            dead("note", None, Some("http://www.w3.org/XML/1998/namespace")),
+            dead("kept", Some("not a prefix"), Some("urn:test")),
+        ],
+        ..Values::default()
+    };
+    for request in [
+        DavPropfindRequest::PropName,
+        DavPropfindRequest::AllProp { include: vec![] },
+    ] {
+        let item = logs
+            .capture(|| {
+                build_live_propfind_item(
+                    "/documents/".to_owned(),
+                    &live_snapshot(),
+                    &request,
+                    &values,
+                    aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+                )
+            })
+            .expect("PROPFIND item");
+        let names = property_names(&item, 200);
+        for left_out in ["my prop", "1abc", "", "a:b", "secret", "reserved"] {
+            assert!(!names.contains(&left_out), "{request:?}: {left_out:?}");
+        }
+        for listed in ["displayname", "plain", "note", "kept"] {
+            assert!(names.contains(&listed), "{request:?}: {listed:?}");
+        }
+        assert!(property_multistatus_response(vec![item]).is_ok());
+    }
+    let logs = logs.text();
+    let warnings = logs.lines().filter(|line| line.starts_with("WARN "));
+    assert_eq!(warnings.count(), 1, "{logs}");
+    assert!(logs.contains("left out"), "{logs}");
+    for private in ["my prop", "1abc", "secret", "not a uri"] {
+        assert!(!logs.contains(private), "{logs}");
+    }
+}

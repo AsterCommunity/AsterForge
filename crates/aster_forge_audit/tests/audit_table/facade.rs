@@ -337,7 +337,7 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
             error,
             AuditLogStoreError::InvalidEntry {
                 field: AuditLogField::Action,
-                problem: AuditLogFieldProblem::TooLong { max_bytes: 64 }
+                problem: AuditLogFieldProblem::TooLong { max_characters: 64 }
             }
         ),
         "{error:?}"

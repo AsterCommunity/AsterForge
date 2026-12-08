@@ -216,6 +216,8 @@ retry loop 前返回不重试的 `DbError::Config(DbConfigProblem)`：`EmptyUrl`
 db_handles.close().await?;
 ```
 
+`DbHandles::open_dedicated()`（#457）按 writer 的连接方式（同一 URL、TLS、会话设置和指标 recorder）再开一个只有一条连接的池，给可能卡在语句中途的工作用，卡住时占的是这条连接，不是产品池里的。只丢弃工作不会结束连接（池会一直等对端应答）：先关闭这个池，再丢弃工作。SQLite 和 `DbHandles::single` 返回 `None`，用 `writer()`。目前只有 `AuditWriter` 使用。
+
 产品侧应把 `DbError` 映射到自己的启动错误或内部错误。不要吞掉 close 错误，至少要记录。`close()` 总是尝试关闭所有池：split SQLite 配置下即使 reader 关闭失败，writer 池也会被关闭（`close` 消费句柄，提前返回会让 writer 池泄漏且无法重试），返回的是首个失败。
 
 ## 健康检查
@@ -277,6 +279,11 @@ db_handles.close().await?;
   （服务器关闭中）和 `4031`（超过 `wait_timeout` 被断开）。每个 MySQL 错误号都由 `tests/connection_lost.rs`
   （测试集 `connection-lost`）真实触发，没触发过的错误号不加；PostgreSQL 的 `57P01` 也在那里触发，`57P02`/`57P03`
   按 SQLSTATE 定义归类。
+- `ReadOnly`（#457）：服务器拒绝写入，例如被故障切换降级的主库。PostgreSQL `25006`、MySQL `1290`
+  （`read_only`/`super_read_only`）和 `1836`、SQLite `SQLITE_READONLY` 家族。什么都没写入；是否重试由调用方
+  决定，`is_retryable()` 不重试。PostgreSQL 和 SQLite 上由 `tests/read_only.rs`（测试集 `read-only`）真实触发。
+
+CHECK、NOT NULL 和触发器拒绝、表不存在（PostgreSQL `42P01`、MySQL `1146`）、磁盘满（`53100`）等仍不分类。
 
 分类读取驱动提供的错误号、SQLSTATE 或 SQLx 的跨后端 `ErrorKind`，不匹配本地化的错误文本。`DbErr::sql_err()`
 只覆盖常见唯一键和外键约束；deadlock 等其他错误仍应通过 `RuntimeErr::SqlxError`
@@ -319,7 +326,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
   不论发生在连接、`transaction::begin` 还是 `rollback`。
 - `ConnectionLost` 不可重试（不在 `is_transient_locking()` 里，`DbError::is_retryable()` 也不算）：连接断在
   语句中途时，语句可能已经执行，`with_retry` 重放 autocommit 的非幂等写入会写两次。写入幂等的调用方自己决定
-  重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）把它归为 `Retryable`。`COMMIT` 已经发出
+  重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）在批次中途断线时保留整批、退避重写。`COMMIT` 已经发出
   后连接断开，两种后端都是结果未知：`CommitOutcomeUnknown`，其 `DriverError::kind()` 为 `ConnectionLost`（MySQL 上实测），
   服务器可能已经提交，调用方不能按已回滚处理。只有一种情况是已知失败：PostgreSQL 上 `transaction::commit`
   发出 `COMMIT` 前先探测事务是否已中止，会话在此之前已被结束时探测就失败，`COMMIT` 没有发出，返回
@@ -969,7 +976,9 @@ let others = OtherDbStore::connect(&ready)?;
   `SchemaGap::NotATable`（不是“缺表”）：错误提示去查当前数据库、search path 和同名的 view 或临时对象，而不是重跑迁移。检查在连接池的
   一个会话上进行，代表整个池，所以 search path 或 database 要在连接 URL 或连接选项里为整个池配置，不要在某个
   会话上 `SET` / `USE`。
-- `verify` 失败返回 `SchemaCheckError::{SchemaOutdated, Catalog}`；preflight 返回
+- 表和列都齐全后，还检查它们能否存下全部 UTF-8（#457）：MySQL 上每个 Forge 列的字符集必须是 `utf8mb4`（常见的是从库的默认字符集继承了 `latin1` 或 `utf8mb3`），PostgreSQL 上数据库的 `server_encoding` 必须是 `UTF8`，SQLite 总是 Unicode。不满足时返回 `SchemaCheckError::NotUtf8`，`NotUtf8::gaps()` 列出每个 `Utf8Gap::Column { table, column, charset, fix }`、`Utf8Gap::Session { charset }` 或 `Utf8Gap::Database { encoding }`，错误文本给出改法：执行 `fix` 里的 `ALTER TABLE ... MODIFY`，它只转换这一列；去掉 URL 里的 `charset` 参数（会话不是 `utf8mb4` 时，MySQL 会拒绝或改写四字节字符）；或用 `ENCODING 'UTF8'` 建库。**不要用 `CONVERT TO CHARACTER SET` 转换整张表**：它会把按字节比较的 key 列也改成不区分大小写的 collation。Forge 不替运维转换。这仍是同一条目录查询，不多发语句。
+- 同一条查询还读出 MySQL 的 `max_allowed_packet`（`Verified::max_allowed_packet()`，其他后端是 `None`）。store 用关联常量 `ForgeStore::MIN_ALLOWED_PACKET` 声明自己最大的一条不可拆语句要多少字节（默认 0，不要求），服务器的值更小时 `connect` 返回 `StoreNotReady`，错误里写明变量名、最小值和当前值，`packet_too_small()` 给出两个数。只有声明了下限的 store 受影响。
+- `verify` 失败返回 `SchemaCheckError::{SchemaOutdated, NotUtf8, Catalog}`；preflight 返回
   `SchemaPreflightError::{DuplicateStore, Check}`，同一个 store 被 require 两次时在任何 catalog 查询之前就报
   `DuplicateStore`。`SchemaOutdated::gaps()` 是 `SchemaGap` 列表；`Catalog` 的 `source()` 是 `DbError`，
   它的 `Display`、`Debug` 都不带驱动错误文本。

@@ -13,6 +13,7 @@ column id bigint NOT NULL IDENTITY d
 column idempotency_key character varying(191) NOT NULL
 column ip_address character varying(128)
 column request_digest bytea NOT NULL
+column truncated character varying(255)
 column user_agent character varying(512)
 column user_id bigint NOT NULL DEFAULT 0
 constraint aster_forge_audit_logs_pkey PRIMARY KEY (id)

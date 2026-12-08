@@ -4,27 +4,29 @@ use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 
+use aster_forge_xml::{XmlError, XmlSafetyError};
 use async_trait::async_trait;
 use http::header::CONTENT_TYPE;
 use http::{HeaderValue, StatusCode};
 
 use crate::{
     DavBackendError, DavBackendErrorKind, DavCancellation, DavMultiStatusError,
-    DavMultiStatusErrorKind, DavMultiStatusItem, DavPropStat, DavRequestedProperty, DavResponse,
-    DavXmlElement, DavXmlError, DavXmlNode, dav_element, dav_multistatus_bytes,
-    dav_property_name_element, dav_text_element,
+    DavMultiStatusErrorKind, DavMultiStatusItem, DavMultiStatusProgress, DavPropStat,
+    DavPropertyElement, DavRequestedProperty, DavResponse, DavXmlElement, DavXmlError, DavXmlNode,
+    dav_element, dav_multistatus_bytes, dav_property_name_element, dav_text_element,
 };
 
 use super::{
-    DavExpandPropertyRequest, DavExpandPropertySelection, DavReportLimits, property_element,
-    relexicalize, text_response,
+    DavExpandPropertyRequest, DavExpandPropertySelection, DavReportLimits,
+    hrefs::{dav_hrefs, fragment_of, replace_dav_hrefs},
+    property_element, response_property, text_response,
 };
 
 /// Value returned by an expand-property backend port.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DavExpandPropertyValue {
-    /// Property resolved to a complete XML element value.
-    Element(DavXmlElement),
+    /// The complete property, composed by the server or stored.
+    Element(DavPropertyElement),
     /// Property resolved to a list of target hrefs.
     Hrefs(Vec<String>),
 }
@@ -96,9 +98,11 @@ pub async fn execute_expand_property<P: DavExpandPropertyProvider, C: DavCancell
     if !limits.is_valid() {
         return Err(DavExpandPropertyError::InvalidLimits);
     }
+    limits.multistatus.validate()?;
     let mut state = DavExpandExecutionState {
         resources: 0,
         properties: 0,
+        remaining_bytes: limits.multistatus.maximum_output_bytes,
         active_hrefs: HashSet::new(),
     };
     let item = expand_response_item(
@@ -125,13 +129,23 @@ pub async fn execute_expand_property<P: DavExpandPropertyProvider, C: DavCancell
 struct DavExpandExecutionState {
     resources: usize,
     properties: usize,
+    /// How much more the report can read, starting at the output limit. Each property counts once,
+    /// with its name and its value. Nothing is given back for the content of an href, which a
+    /// response replaces, or for a resource that turns out to be missing: it was read.
+    remaining_bytes: usize,
     active_hrefs: HashSet<String>,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "The nested expand-property executor keeps one bounded traversal transaction and one canonical response grouping boundary."
-)]
+impl DavExpandExecutionState {
+    fn read(&mut self, bytes: usize) -> Result<(), DavExpandPropertyError> {
+        self.remaining_bytes = self
+            .remaining_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| response_error(DavMultiStatusErrorKind::OutputLimitExceeded))?;
+        Ok(())
+    }
+}
+
 fn expand_response_item<'a, P: DavExpandPropertyProvider, C: DavCancellation>(
     provider: &'a P,
     href: &'a str,
@@ -160,7 +174,7 @@ fn expand_response_item<'a, P: DavExpandPropertyProvider, C: DavCancellation>(
         }
 
         let result = async {
-            let mut groups: BTreeMap<u16, Vec<DavXmlElement>> = BTreeMap::new();
+            let mut groups: BTreeMap<u16, Vec<DavPropertyElement>> = BTreeMap::new();
             for selection in selections {
                 checkpoint(cancellation)?;
                 state.properties = state
@@ -170,85 +184,28 @@ fn expand_response_item<'a, P: DavExpandPropertyProvider, C: DavCancellation>(
                 if state.properties > limits.maximum_expanded_properties {
                     return Err(DavExpandPropertyError::PropertyLimitExceeded);
                 }
-                match provider.property(href, &selection.property).await? {
-                    None => groups
-                        .entry(StatusCode::NOT_FOUND.as_u16())
-                        .or_default()
-                        .push(dav_property_name_element(&selection.property)),
-                    Some(DavExpandPropertyValue::Element(element))
-                        if selection.nested.is_empty() =>
-                    {
-                        groups
-                            .entry(StatusCode::OK.as_u16())
-                            .or_default()
-                            .push(relexicalize(element, &selection.property));
+                let value = provider.property(href, &selection.property).await?;
+                let (status, property) = match value {
+                    None => {
+                        let property = dav_property_name_element(&selection.property);
+                        state.read(property.content_bytes())?;
+                        (StatusCode::NOT_FOUND, property.into())
                     }
-                    Some(DavExpandPropertyValue::Hrefs(hrefs)) if selection.nested.is_empty() => {
-                        let mut property = property_element(&selection.property);
-                        property.children.extend(
-                            hrefs
-                                .into_iter()
-                                .map(|href| DavXmlNode::Element(dav_text_element("href", href))),
-                        );
-                        groups
-                            .entry(StatusCode::OK.as_u16())
-                            .or_default()
-                            .push(property);
-                    }
-                    Some(DavExpandPropertyValue::Hrefs(hrefs)) => {
-                        let mut property = property_element(&selection.property);
-                        for nested_href in hrefs {
-                            let response = expand_nested_href(
-                                provider,
-                                nested_href,
-                                &selection.nested,
-                                depth + 1,
-                                limits,
-                                cancellation,
-                                state,
-                            )
-                            .await?;
-                            property.children.push(DavXmlNode::Element(response));
-                        }
-                        groups
-                            .entry(StatusCode::OK.as_u16())
-                            .or_default()
-                            .push(property);
-                    }
-                    // RFC 3253 §3.8: with nested DAV:property elements, "every DAV:href in the
-                    // value of the corresponding property is replaced by a DAV:response element".
-                    // Everything else in the value is kept; a value without hrefs is unchanged.
-                    Some(DavExpandPropertyValue::Element(element)) => {
-                        let mut property = relexicalize(element, &selection.property);
-                        let mut hrefs = Vec::new();
-                        for_each_dav_href(&mut property, |element| hrefs.push(href_text(element)));
-                        let mut responses = Vec::with_capacity(hrefs.len());
-                        for nested_href in hrefs {
-                            responses.push(
-                                expand_nested_href(
-                                    provider,
-                                    nested_href,
-                                    &selection.nested,
-                                    depth + 1,
-                                    limits,
-                                    cancellation,
-                                    state,
-                                )
-                                .await?,
-                            );
-                        }
-                        let mut responses = responses.into_iter();
-                        for_each_dav_href(&mut property, |element| {
-                            if let Some(response) = responses.next() {
-                                *element = response;
-                            }
-                        });
-                        groups
-                            .entry(StatusCode::OK.as_u16())
-                            .or_default()
-                            .push(property);
-                    }
-                }
+                    Some(value) => (
+                        StatusCode::OK,
+                        expand_selection(
+                            provider,
+                            value,
+                            selection,
+                            depth + 1,
+                            limits,
+                            cancellation,
+                            state,
+                        )
+                        .await?,
+                    ),
+                };
+                groups.entry(status.as_u16()).or_default().push(property);
             }
             if groups.is_empty() {
                 groups.insert(StatusCode::OK.as_u16(), Vec::new());
@@ -265,6 +222,92 @@ fn expand_response_item<'a, P: DavExpandPropertyProvider, C: DavCancellation>(
         state.active_hrefs.remove(href);
         result
     })
+}
+
+/// Composes one selected property. Nested selections apply to the resources it refers to, at
+/// `depth`.
+async fn expand_selection<P: DavExpandPropertyProvider, C: DavCancellation>(
+    provider: &P,
+    value: DavExpandPropertyValue,
+    selection: &DavExpandPropertySelection,
+    depth: usize,
+    limits: DavReportLimits,
+    cancellation: &C,
+    state: &mut DavExpandExecutionState,
+) -> Result<DavPropertyElement, DavExpandPropertyError> {
+    let nested = &selection.nested;
+    let value = match value {
+        DavExpandPropertyValue::Element(value) => response_property(value, &selection.property),
+        DavExpandPropertyValue::Hrefs(hrefs) => {
+            let mut property = property_element(&selection.property);
+            state.read(hrefs.iter().fold(property.content_bytes(), |bytes, href| {
+                bytes.saturating_add(href.len())
+            }))?;
+            let children = if nested.is_empty() {
+                hrefs
+                    .into_iter()
+                    .map(|href| dav_text_element("href", href))
+                    .collect()
+            } else {
+                expand_hrefs(provider, hrefs, nested, depth, limits, cancellation, state).await?
+            };
+            property.children = children.into_iter().map(DavXmlNode::Element).collect();
+            return Ok(property.into());
+        }
+    };
+    state.read(value.content_bytes())?;
+    if nested.is_empty() {
+        return Ok(value);
+    }
+
+    // RFC 3253 §3.8: with nested DAV:property elements, "every DAV:href in the value of the
+    // corresponding property is replaced by a DAV:response element". Everything else in the value
+    // is kept, and a value without hrefs is not copied.
+    let maximum_bytes = limits.multistatus.maximum_output_bytes;
+    let value = match value {
+        DavPropertyElement::Element(element) => {
+            fragment_of(&element, maximum_bytes).map_err(|error| value_error(&error))?
+        }
+        DavPropertyElement::Fragment(fragment) => fragment,
+    };
+    let hrefs = dav_hrefs(&value, maximum_bytes).map_err(|error| value_error(&error))?;
+    if hrefs.is_empty() {
+        return Ok(value.into());
+    }
+    let (places, hrefs): (Vec<_>, Vec<_>) = hrefs.into_iter().unzip();
+    let responses =
+        expand_hrefs(provider, hrefs, nested, depth, limits, cancellation, state).await?;
+    replace_dav_hrefs(&value, places.into_iter().zip(responses), maximum_bytes)
+        .map(Into::into)
+        .map_err(|error| value_error(&error))
+}
+
+/// Expands each href into the `DAV:response` that replaces it.
+async fn expand_hrefs<P: DavExpandPropertyProvider, C: DavCancellation>(
+    provider: &P,
+    hrefs: Vec<String>,
+    selections: &[DavExpandPropertySelection],
+    depth: usize,
+    limits: DavReportLimits,
+    cancellation: &C,
+    state: &mut DavExpandExecutionState,
+) -> Result<Vec<DavXmlElement>, DavExpandPropertyError> {
+    let mut responses = Vec::new();
+    for href in hrefs {
+        responses.push(
+            expand_nested_href(
+                provider,
+                href,
+                selections,
+                depth,
+                limits,
+                cancellation,
+                state,
+            )
+            .await?,
+        );
+    }
+    Ok(responses)
 }
 
 /// Expands one href into the DAV:response that replaces it; a missing resource becomes a 404
@@ -303,31 +346,22 @@ async fn expand_nested_href<P: DavExpandPropertyProvider, C: DavCancellation>(
     }
 }
 
-/// Calls `visit` on every DAV:href element of `value`, below its root, in one fixed order, without
-/// recursion; it does not look inside an href.
-fn for_each_dav_href(value: &mut DavXmlElement, mut visit: impl FnMut(&mut DavXmlElement)) {
-    let mut pending = vec![value];
-    while let Some(element) = pending.pop() {
-        for child in &mut element.children {
-            if let DavXmlNode::Element(child) = child {
-                if child.name == "href" && child.namespace.as_deref() == Some("DAV:") {
-                    visit(child);
-                } else {
-                    pending.push(child);
-                }
-            }
-        }
-    }
+/// A property value that cannot be written is a failure of the response that contains it.
+fn value_error(error: &XmlError) -> DavExpandPropertyError {
+    response_error(match error {
+        // Values nested in each other can exceed the limits of a response that has room for each.
+        XmlError::Safety(
+            XmlSafetyError::OutputTooLarge
+            | XmlSafetyError::InputTooLarge
+            | XmlSafetyError::TooDeep
+            | XmlSafetyError::TooManyNamespaces,
+        ) => DavMultiStatusErrorKind::OutputLimitExceeded,
+        _ => DavMultiStatusErrorKind::Xml,
+    })
 }
 
-fn href_text(href: &DavXmlElement) -> String {
-    let mut text = String::new();
-    for child in &href.children {
-        if let DavXmlNode::Text(value) | DavXmlNode::CData(value) = child {
-            text.push_str(value);
-        }
-    }
-    text.trim().to_owned()
+fn response_error(kind: DavMultiStatusErrorKind) -> DavExpandPropertyError {
+    DavMultiStatusError::new(kind, DavMultiStatusProgress::default()).into()
 }
 
 fn checkpoint(cancellation: &impl DavCancellation) -> Result<(), DavExpandPropertyError> {
@@ -352,8 +386,15 @@ fn nested_response_element(item: DavMultiStatusItem) -> DavXmlElement {
     for propstat in item.propstats {
         let mut element = dav_element("propstat");
         let mut prop = dav_element("prop");
-        prop.children
-            .extend(propstat.properties.into_iter().map(DavXmlNode::Element));
+        prop.children.extend(
+            propstat
+                .properties
+                .into_iter()
+                .map(|property| match property {
+                    DavPropertyElement::Element(element) => DavXmlNode::Element(element),
+                    DavPropertyElement::Fragment(fragment) => DavXmlNode::Fragment(fragment),
+                }),
+        );
         element.children.push(DavXmlNode::Element(prop));
         element.children.push(DavXmlNode::Element(dav_text_element(
             "status",

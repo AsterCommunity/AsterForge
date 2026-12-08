@@ -2,8 +2,8 @@
 //! comes from the audit migrations; the writer is built over an `AuditLogStore`.
 
 use aster_forge_audit::*;
-use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
+use aster_forge_db::{DbHandles, ExecuteSql as _};
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_runtime::*;
 use chrono::{DateTime, Utc};
@@ -112,6 +112,7 @@ async fn writer(
 ) -> AuditWriter {
     AuditWriter::with_config(
         store(db).await,
+        &DbHandles::single(db.clone()),
         AuditLogBufferConfig::new(capacity, batch, delay),
         OverflowPolicy::DirectWrite,
         None,
@@ -176,8 +177,7 @@ async fn full_queue_direct_write_does_not_flush_or_acknowledge_queued_records() 
 
 /// Records written again with their keys (a product replaying unconfirmed records after an
 /// unknown commit) store each entry once, whether they meet the stored rows in a later batch or
-/// in the same one; a key reused for a different entry fails its batch as a permanent
-/// `IdempotencyConflict` and writes nothing of it.
+/// in the same one; a key reused for a different entry stores that entry under a key of its own.
 #[tokio::test]
 async fn records_written_again_are_stored_once() {
     let db = sqlite().await;
@@ -202,25 +202,17 @@ async fn records_written_again_are_stored_once() {
 
     let mut reused = request(4);
     reused.idempotency_key = records[0].idempotency_key.clone();
-    writer.record(request(5)).await.unwrap();
-    writer.record(reused).await.unwrap();
-    let Err(BufferFlushError::Write(failure)) = writer.flush(deadline()).await else {
-        panic!("a key reused for another entry must fail its batch");
-    };
-    assert_eq!(failure.class, WriteFailureClass::Permanent);
-    let WriteFailureCause::Persistence(error) = failure.cause else {
-        panic!("lost the store error")
-    };
-    assert!(
-        matches!(&*error, AuditLogStoreError::IdempotencyConflict),
-        "{error:?}"
-    );
+    for record in [request(5), reused.clone(), reused] {
+        writer.record(record).await.unwrap();
+    }
+    writer.flush(deadline()).await.unwrap();
     assert_eq!(
         count(&db).await,
-        3,
-        "nothing of the failed batch was written"
+        5,
+        "both new entries, the reused key's once"
     );
-    assert_eq!(writer.stop(deadline()).await.snapshot.queued, 2);
+    assert_eq!(writer.snapshot().key_conflicts, 1);
+    assert_eq!(writer.stop(deadline()).await.snapshot.queued, 0);
     db.close().await.unwrap();
 }
 
@@ -246,6 +238,7 @@ async fn records_keep_the_time_they_were_accepted() {
     };
     let writer = AuditWriter::with_config(
         clocked(&db).await,
+        &DbHandles::single(db.clone()),
         AuditLogBufferConfig::new(8, 8, Duration::from_secs(30)),
         OverflowPolicy::DirectWrite,
         None,
@@ -305,8 +298,8 @@ async fn records_keep_the_time_they_were_accepted() {
     db.close().await.unwrap();
 }
 
-/// A writer chunk wider than one statement can bind (6,000 records, past `SQLite`'s 32,766
-/// values) is stored in several statements of one transaction.
+/// A configured batch wider than one statement can bind (6,000 records, past `SQLite`'s 32,766
+/// values) is capped at what one can.
 #[tokio::test]
 async fn a_chunk_above_the_bind_parameter_limit_is_stored() {
     let db = sqlite().await;
@@ -336,7 +329,7 @@ async fn invalid_batch_contract(db: &DatabaseConnection) {
         (field, problem),
         (
             AuditLogField::Action,
-            AuditLogFieldProblem::TooLong { max_bytes: 64 }
+            AuditLogFieldProblem::TooLong { max_characters: 64 }
         )
     );
     writer.flush(deadline()).await.unwrap();
@@ -391,7 +384,7 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
         .shutdown("database_close", None, move || {
             let (db, writer) = (db.clone(), close_writer.clone());
             async move {
-                assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
+                assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
                 if !fail {
                     assert_eq!(count(&db).await, 2);
                 }
@@ -400,7 +393,7 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
         });
     registry.validate().unwrap();
     assert!(!registry.startup().await.aborted());
-    assert_eq!(writer.snapshot().state, BufferedWriterState::Running);
+    assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Running);
     if fail {
         fault_db
             .execute_sql("DROP TABLE aster_forge_audit_logs")
@@ -430,7 +423,10 @@ async fn runtime_reports_drain_failure_and_retains_records_before_database_close
 
 async fn panic_cleanup_contract(db: DatabaseConnection, phase: &'static str) {
     let startup_panics = phase == "startup";
-    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let writer = Arc::new(AuditWriter::new(
+        store(&db).await,
+        &DbHandles::single(db.clone()),
+    ));
     let (close_writer, start_writer) = (writer.clone(), writer.clone());
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let close_flag = closed.clone();
@@ -473,7 +469,10 @@ async fn panic_cleanup_contract(db: DatabaseConnection, phase: &'static str) {
                         let (db, writer, flag) =
                             (db.clone(), close_writer.clone(), close_flag.clone());
                         async move {
-                            assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
+                            assert_eq!(
+                                writer.snapshot().writer.state,
+                                BufferedWriterState::Stopped
+                            );
                             assert_eq!(count(&db).await, 1);
                             db.close().await?;
                             flag.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -504,12 +503,15 @@ async fn panic_cleanup_contract(db: DatabaseConnection, phase: &'static str) {
     };
     assert!(!report.has_failures());
     assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(writer.snapshot().persisted, 1);
+    assert_eq!(writer.snapshot().writer.persisted, 1);
     assert_eq!(writer.unconfirmed(), []);
 }
 
 async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
-    let writer = Arc::new(AuditWriter::new(store(&db).await));
+    let writer = Arc::new(AuditWriter::new(
+        store(&db).await,
+        &DbHandles::single(db.clone()),
+    ));
     let (start_writer, shutdown_writer, close_writer) =
         (writer.clone(), writer.clone(), writer.clone());
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -559,7 +561,10 @@ async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
                         let (db, writer, flag) =
                             (db.clone(), close_writer.clone(), close_flag.clone());
                         async move {
-                            assert_eq!(writer.snapshot().state, BufferedWriterState::Stopped);
+                            assert_eq!(
+                                writer.snapshot().writer.state,
+                                BufferedWriterState::Stopped
+                            );
                             assert_eq!(count(&db).await, 2);
                             db.close().await?;
                             flag.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -584,7 +589,7 @@ async fn cancellation_panic_cleanup_contract(db: DatabaseConnection) {
     );
     assert_eq!(report.phases.last().unwrap().name, "database_close");
     assert!(closed.load(std::sync::atomic::Ordering::SeqCst));
-    assert_eq!(writer.snapshot().persisted, 2);
+    assert_eq!(writer.snapshot().writer.persisted, 2);
     assert_eq!(writer.unconfirmed(), []);
 }
 
@@ -596,8 +601,16 @@ impl Drop for PanickingCancellationGuard {
     }
 }
 
+#[path = "writer/holding.rs"]
+mod holding;
 #[path = "writer/lifecycle.rs"]
 mod lifecycle;
+#[cfg(feature = "database-container-tests")]
+#[path = "writer/lost_connection.rs"]
+mod lost_connection;
+#[cfg(feature = "database-container-tests")]
+#[path = "writer/own_connection.rs"]
+mod own_connection;
 #[cfg(feature = "database-container-tests")]
 #[path = "writer/postgres.rs"]
 mod postgres;

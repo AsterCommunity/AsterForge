@@ -2,10 +2,11 @@
 
 use super::*;
 
-/// `details` is limited to 65,535 bytes (`MySQL`'s `TEXT`) on every backend: exactly the limit
-/// is stored and read back whole, one byte more is `InvalidEntry` before any write. `MySQL` runs
-/// in strict mode, so an oversized value could not be truncated silently either.
-pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
+/// Free text, and the column that marks it, on every backend: values exactly at their limits in
+/// four-byte characters are stored whole and unmarked; longer ones, and NULs, are fitted, marked
+/// and read back the same. `MySQL` runs in strict mode, so a value too long for its column would
+/// fail the insert.
+pub(super) async fn free_text_is_fitted_on_every_backend(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
     if db.get_database_backend() == DatabaseBackend::MySql {
@@ -20,101 +21,104 @@ pub(super) async fn details_are_limited_on_every_backend(backend: Backend) {
             .unwrap_or_default();
         assert!(mode.contains("STRICT_TRANS_TABLES"), "{mode}");
     }
-    let at_limit = create(
-        &store,
-        &db,
-        AuditLogCreate {
-            details: Some("d".repeat(65_535)),
-            ..request("details.limit")
-        },
-    )
-    .await
-    .expect("exactly 65,535 bytes")
-    .created();
-    let read = store
-        .find_with_filters_cursor(by_action("details.limit", 1))
-        .await
-        .expect("read");
-    assert_eq!(read.items, std::slice::from_ref(&at_limit));
-    assert_eq!(at_limit.details.map(|details| details.len()), Some(65_535));
-
-    let error = create(
-        &store,
-        &db,
-        AuditLogCreate {
-            details: Some("d".repeat(65_536)),
-            ..request("details.over")
-        },
-    )
-    .await
-    .map(AuditLogCreateOutcome::into_entry)
-    .expect_err("one byte over is refused, never stored");
-    assert!(
-        matches!(
-            error,
-            AuditLogStoreError::InvalidEntry {
-                field: AuditLogField::Details,
-                problem: AuditLogFieldProblem::TooLong { max_bytes: 65_535 }
-            }
-        ),
-        "{error:?}"
+    let wide = |count: usize| Some("\u{1D11E}".repeat(count));
+    let sized = |extra: usize| AuditLogCreate {
+        action: "\u{1D11E}".repeat(64),
+        entity_type: "\u{1D11E}".repeat(64),
+        entity_name: wide(255 + extra),
+        details: Some("d".repeat(65_535 + extra)),
+        ip_address: wide(128 + extra),
+        user_agent: wide(512 + extra),
+        ..request("text")
+    };
+    let at_limit = create(&store, &db, sized(0)).await.expect("at the limit");
+    let at_limit = at_limit.created();
+    assert!(at_limit.truncated.is_empty());
+    assert_eq!(at_limit.details.as_ref().map(String::len), Some(65_535));
+    let over = create(&store, &db, sized(1)).await.expect("fitted");
+    let over = over.created();
+    assert_eq!(
+        over.truncated,
+        AuditLogTruncation {
+            entity_name: Some(256),
+            details: Some(65_536),
+            ip_address: Some(129),
+            user_agent: Some(513),
+        }
     );
-    assert_eq!(count_rows(&db, TABLE).await, 1, "nothing written");
+    assert_eq!(over.user_agent, at_limit.user_agent);
+    // The same for a replay, with NULs.
+    let nul = AuditLogCreate {
+        entity_name: Some("a\0b".to_owned()),
+        details: Some("\0".to_owned()),
+        ..request("nul")
+    };
+    store
+        .create_many(accepted([(nul, at(0, 0))]).await)
+        .await
+        .expect("replay");
+    let stored = stored_entries(&store).await;
+    assert_eq!(stored.len(), 3);
+    assert!(stored.contains(&at_limit) && stored.contains(&over));
+    let nul = stored
+        .iter()
+        .find(|entry| entry.action == "nul")
+        .expect("stored");
+    assert_eq!(nul.entity_name.as_deref(), Some("a\u{FFFD}b"));
+    assert_eq!(nul.details.as_deref(), Some("\u{FFFD}"));
+    assert_eq!(
+        (nul.truncated.entity_name, nul.truncated.details),
+        (Some(3), Some(1))
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }
 
-/// A string field and how to set it.
-type StringField = (AuditLogField, fn(&mut AuditLogCreate, String));
+/// A name field and how to set it.
+type NameField = (AuditLogField, fn(&mut AuditLogCreate, String));
 
-/// A NUL at the start, middle or end of any stored string is `InvalidEntry { field, ContainsNul }`
-/// on every backend (`PostgreSQL` cannot store it, so all three refuse it the same way), alone or
-/// inside an atomic batch, and nothing is written.
-pub(super) async fn a_nul_in_any_string_is_refused_on_every_backend(backend: Backend) {
+/// A name the product chose is refused over its limit or with a NUL, alone or inside an atomic
+/// batch, and nothing is written.
+pub(super) async fn invalid_names_are_refused_on_every_backend(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
-    let fields: [StringField; 6] = [
+    let names: [NameField; 2] = [
         (AuditLogField::Action, |r, v| r.action = v),
         (AuditLogField::EntityType, |r, v| r.entity_type = v),
-        (AuditLogField::EntityName, |r, v| r.entity_name = Some(v)),
-        (AuditLogField::Details, |r, v| r.details = Some(v)),
-        (AuditLogField::IpAddress, |r, v| r.ip_address = Some(v)),
-        (AuditLogField::UserAgent, |r, v| r.user_agent = Some(v)),
     ];
-    for (field, set) in fields {
-        for value in ["\0ab", "a\0b", "ab\0"] {
-            let mut record = request("nul");
-            set(&mut record, value.to_owned());
-            let error = create(&store, &db, record.clone())
+    for (field, set) in names {
+        for (value, problem) in [
+            (
+                "\u{1D11E}".repeat(65),
+                AuditLogFieldProblem::TooLong { max_characters: 64 },
+            ),
+            ("a\0b".to_owned(), AuditLogFieldProblem::ContainsNul),
+        ] {
+            let mut record = request("name");
+            set(&mut record, value);
+            let alone = create(&store, &db, record.clone())
                 .await
                 .map(AuditLogCreateOutcome::into_entry)
-                .expect_err("a NUL is refused");
-            assert!(
-                matches!(
-                    error,
-                    AuditLogStoreError::InvalidEntry { field: f, problem: AuditLogFieldProblem::ContainsNul }
-                        if f == field
-                ),
-                "{field:?} {value:?}: {error:?}"
-            );
+                .expect_err("refused");
             let txn = transaction::begin(&db).await.expect("begin");
-            let error = store
+            let batch = store
                 .create_many_in(&txn, vec![request("valid"), record])
                 .await
-                .expect_err("one NUL refuses the batch");
+                .expect_err("one invalid name refuses the batch");
             assert_eq!(count_rows(&txn, TABLE).await, 0, "refused before any write");
             transaction::rollback(txn).await.expect("rollback");
-            assert!(
-                matches!(
-                    error,
-                    AuditLogStoreError::InvalidEntry { field: f, problem: AuditLogFieldProblem::ContainsNul }
-                        if f == field
-                ),
-                "{field:?} {value:?}: {error:?}"
-            );
+            for error in [alone, batch] {
+                assert!(
+                    matches!(
+                        error,
+                        AuditLogStoreError::InvalidEntry { field: f, problem: p }
+                            if f == field && p == problem
+                    ),
+                    "{field:?} {problem:?}: {error:?}"
+                );
+            }
         }
     }
-    assert_eq!(count_rows(&db, TABLE).await, 0, "nothing written");
     db.close().await.expect("close");
     database.cleanup().await;
 }

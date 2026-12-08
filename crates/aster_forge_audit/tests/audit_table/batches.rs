@@ -135,12 +135,12 @@ pub(super) async fn a_batch_runs_the_fewest_statements(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A batch that conflicts, with a stored row or inside itself, writes nothing of the batch on
-/// the store's connection: its chunk's transaction rolls back. In a product transaction (here a
-/// lent `TransactionRef`) a conflict with a stored row may leave rows of the batch behind, so the
+/// A key that belongs to a different entry, stored or in the same batch. A replay stores its entry
+/// once under a derived key, however often it runs (a retry after a lost commit answer). In a
+/// product transaction (here a lent `TransactionRef`) it is an `IdempotencyConflict`: one with a stored row may leave rows of the batch behind, so the
 /// product rolls back; a key repeated inside the batch is refused before any write, so the
 /// product's own entry may still commit.
-pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
+pub(super) async fn a_conflicting_batch_is_refused_or_separated(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
     let stored = AuditLogCreate {
@@ -171,20 +171,7 @@ pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
         ],
     ];
     let mut expected = vec![first];
-    for (index, requests) in batches.into_iter().enumerate() {
-        let records = accepted(requests.iter().cloned().map(|request| (request, at(2, 0)))).await;
-        let failure = store
-            .create_many(records.clone())
-            .await
-            .expect_err("a conflict");
-        assert_eq!(failure.unconfirmed, records, "one chunk: nothing confirmed");
-        let error = failure.error;
-        assert!(
-            matches!(error, AuditLogStoreError::IdempotencyConflict),
-            "batch {index}: {error:?}"
-        );
-        assert_eq!(stored_entries(&store).await, expected, "batch {index}");
-
+    for (index, requests) in batches.iter().cloned().enumerate() {
         // In a product transaction, lent as a `TransactionRef` (no savepoint possible).
         let txn = transaction::begin(&db).await.expect("begin");
         let product = store
@@ -220,11 +207,35 @@ pub(super) async fn a_conflicting_batch_writes_nothing(backend: Backend) {
             "batch {index}: nothing of the batch committed"
         );
     }
+    for (index, requests) in batches.into_iter().enumerate() {
+        let before = stored_entries(&store).await.len();
+        let reused = &requests[if index == 0 { 1 } else { 2 }];
+        let records = accepted(requests.iter().cloned().map(|request| (request, at(2, 0)))).await;
+        for attempt in 0..3 {
+            let outcome = store.create_many(records.clone()).await.expect("a replay");
+            assert_eq!(
+                (outcome.entries, outcome.key_conflicts),
+                (3, 1),
+                "batch {index}, attempt {attempt}"
+            );
+            let stored = stored_entries(&store).await;
+            assert_eq!(stored.len(), before + 3, "batch {index}, attempt {attempt}");
+            let separated: Vec<_> = stored[before..]
+                .iter()
+                .filter(|entry| entry.idempotency_key.as_str().starts_with("conflict:"))
+                .collect();
+            assert_eq!(separated.len(), 1);
+            assert_eq!(
+                (separated[0].user_id, &separated[0].details),
+                (reused.user_id, &reused.details)
+            );
+        }
+    }
     db.close().await.expect("close");
     database.cleanup().await;
 }
 
-/// More requests than one statement can bind on any backend (6,000 rows of 12 columns, past
+/// More requests than one statement can bind on any backend (6,000 rows of 13 columns, past
 /// `PostgreSQL`'s and `MySQL`'s 65,535 values and twice past `SQLite`'s 32,766): small requests
 /// like a writer's recovery queue.
 fn above_every_bind_limit(prefix: &str) -> Vec<AuditLogCreate> {
@@ -281,34 +292,39 @@ pub(super) async fn a_batch_above_the_bind_parameter_limit_is_stored(backend: Ba
 
 /// A chunk that fails stops the batch but keeps every chunk committed before it: the error
 /// names exactly the requests left unconfirmed, a suffix of the batch here, and writing them
-/// again (without the conflicting one) completes it.
+/// again once the cause is gone completes it.
 pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
     let requests = replay_above_every_bind_limit("progress").await;
-    let last = requests.last().expect("a record").request().clone();
+    let last = requests.last().expect("a record").request().entity_id;
     create(
         &store,
         &db,
         AuditLogCreate {
-            details: Some("a different entry".to_owned()),
-            ..last.clone()
+            entity_id: last,
+            ..request("taken")
         },
     )
     .await
-    .expect("the key the last request needs")
+    .expect("the entity id the last request needs")
     .created();
+    db.execute_sql(&format!(
+        "CREATE UNIQUE INDEX audit_entity_unique ON {TABLE} (entity_id)"
+    ))
+    .await
+    .expect("index");
     let failure = store
         .create_many(requests.clone())
         .await
-        .expect_err("the last chunk conflicts");
+        .expect_err("the last chunk is refused");
     assert!(
-        matches!(failure.error, AuditLogStoreError::IdempotencyConflict),
+        matches!(failure.error, AuditLogStoreError::Database(_)),
         "{failure:?}"
     );
     let unconfirmed = failure.unconfirmed;
     let confirmed = requests.len() - unconfirmed.len();
-    assert!(confirmed > 0, "the chunks before the conflict committed");
+    assert!(confirmed > 0, "the chunks before the failure committed");
     assert_eq!(
         unconfirmed.as_slice(),
         &requests[confirmed..],
@@ -317,14 +333,18 @@ pub(super) async fn a_failed_chunk_keeps_the_chunks_before_it(backend: Backend) 
     assert_eq!(
         count_rows(&db, TABLE).await,
         <i64 as TryFrom<usize>>::try_from(confirmed + 1).expect("small"),
-        "the confirmed chunks and the conflicting row, nothing of the failed chunk"
+        "the confirmed chunks and the row in the way, nothing of the failed chunk"
     );
-    let retry: Vec<AuditRecord> = unconfirmed
-        .into_iter()
-        .filter(|record| record.request().idempotency_key != last.idempotency_key)
-        .collect();
-    store.create_many(retry).await.expect("the rest");
-    assert_eq!(count_rows(&db, TABLE).await, 6_000);
+    let on = if db.get_database_backend() == DatabaseBackend::MySql {
+        format!(" ON {TABLE}")
+    } else {
+        String::new()
+    };
+    db.execute_sql(&format!("DROP INDEX audit_entity_unique{on}"))
+        .await
+        .expect("drop the index");
+    store.create_many(unconfirmed).await.expect("the rest");
+    assert_eq!(count_rows(&db, TABLE).await, 6_001);
     db.close().await.expect("close");
     database.cleanup().await;
 }

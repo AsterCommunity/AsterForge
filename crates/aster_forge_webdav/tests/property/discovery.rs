@@ -84,9 +84,7 @@ fn report_discovery_covers_every_typed_report_once() {
     )
     .expect("complete report catalog");
     let property = property_element(&item, 200, "supported-report-set");
-    let parsed = DavXmlElement::parse(&property.to_bytes().expect("report XML"))
-        .expect("serialized report XML parses");
-    let mut actual = parsed
+    let mut actual = property
         .child_elements()
         .map(|supported| {
             assert_eq!(supported.name, "supported-report");

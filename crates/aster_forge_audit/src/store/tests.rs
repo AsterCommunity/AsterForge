@@ -5,11 +5,13 @@ use chrono::{TimeZone, Utc};
 
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 
-use super::entity::{KeyColumn, Model};
+use super::entity::{KeyColumn, Model, TruncationColumn};
 use super::{
     AuditLogCreate, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogStoreError,
-    AuditRecord, StoredBatch, retention_cutoff,
+    AuditLogTruncation, AuditRecord, StoredBatch, retention_cutoff,
 };
+use super::{MIN_ALLOWED_PACKET, rows_per_statement};
+use std::collections::HashSet;
 
 fn key(value: &str) -> IdempotencyKey {
     IdempotencyKey::parse(value).expect("a valid key")
@@ -28,6 +30,7 @@ fn model(id: i64) -> Model {
         details: None,
         ip_address: None,
         user_agent: None,
+        truncated: None,
         created_at: Utc.timestamp_opt(1_780_000_000, 0).single().expect("time"),
     }
 }
@@ -40,6 +43,11 @@ fn entries_carry_every_column_of_the_row() {
     row.details = Some("{}".to_owned());
     row.ip_address = Some("192.0.2.1".to_owned());
     row.user_agent = Some("agent".to_owned());
+    let truncated = AuditLogTruncation {
+        details: Some(70_000),
+        ..AuditLogTruncation::default()
+    };
+    row.truncated = TruncationColumn::of(truncated);
     let entry = AuditLogEntry::from(row.clone());
     assert_eq!(
         entry,
@@ -54,6 +62,7 @@ fn entries_carry_every_column_of_the_row() {
             details: Some("{}".to_owned()),
             ip_address: Some("192.0.2.1".to_owned()),
             user_agent: Some("agent".to_owned()),
+            truncated,
             created_at: row.created_at,
         }
     );
@@ -88,12 +97,12 @@ fn record(request: AuditLogCreate, seconds: i64) -> AuditRecord {
 /// A named change to a valid request, and the exact refusal it must produce.
 type Case = (fn(&mut AuditLogCreate), AuditLogField, AuditLogFieldProblem);
 
-fn too_long(max_bytes: usize) -> AuditLogFieldProblem {
-    AuditLogFieldProblem::TooLong { max_bytes }
+fn too_long(max_characters: usize) -> AuditLogFieldProblem {
+    AuditLogFieldProblem::TooLong { max_characters }
 }
 
-/// Every field at its limit is accepted; every field one byte over its limit, empty or blank,
-/// or negative is refused with exactly that field and problem, as `InvalidEntry` before any
+/// Every field at its limit is accepted; every product-controlled field one character over its
+/// limit, blank, with a NUL or negative is refused with exactly that field and problem, as `InvalidEntry` before any
 /// database access.
 #[test]
 fn validation_refuses_every_field_and_problem_exactly() {
@@ -101,7 +110,7 @@ fn validation_refuses_every_field_and_problem_exactly() {
     let mut system = request();
     system.user_id = 0;
     assert!(system.validate().is_ok(), "user 0 is the system actor");
-    let cases: [Case; 11] = [
+    let cases: [Case; 9] = [
         (
             |r| r.user_id = -1,
             AuditLogField::UserId,
@@ -134,24 +143,14 @@ fn validation_refuses_every_field_and_problem_exactly() {
             too_long(64),
         ),
         (
-            |r| r.entity_name.as_mut().expect("set").push('x'),
-            AuditLogField::EntityName,
-            too_long(255),
+            |r| r.action = "a\0b".to_owned(),
+            AuditLogField::Action,
+            AuditLogFieldProblem::ContainsNul,
         ),
         (
-            |r| r.details.as_mut().expect("set").push('x'),
-            AuditLogField::Details,
-            too_long(65_535),
-        ),
-        (
-            |r| r.ip_address.as_mut().expect("set").push('x'),
-            AuditLogField::IpAddress,
-            too_long(128),
-        ),
-        (
-            |r| r.user_agent.as_mut().expect("set").push('x'),
-            AuditLogField::UserAgent,
-            too_long(512),
+            |r| r.entity_type = "\0".to_owned(),
+            AuditLogField::EntityType,
+            AuditLogFieldProblem::ContainsNul,
         ),
     ];
     for (change, field, problem) in cases {
@@ -176,47 +175,117 @@ fn validation_refuses_every_field_and_problem_exactly() {
     );
 }
 
-/// A string field and how to set it.
-type StringField = (AuditLogField, fn(&mut AuditLogCreate, String));
+/// An optional text field, its limit in characters, and its original size once fitted.
+type TextField = (
+    usize,
+    fn(&mut AuditLogCreate) -> &mut Option<String>,
+    fn(&AuditLogTruncation) -> Option<u64>,
+);
 
-/// Puts a NUL at `position` (0 start, 1 middle, 2 end) of `value`.
-fn with_nul(value: &str, position: usize) -> String {
-    match position {
-        0 => format!("\0{value}"),
-        1 => format!("{}\0{}", &value[..1], &value[1..]),
-        _ => format!("{value}\0"),
+const TEXT_FIELDS: [TextField; 3] = [
+    (255, |r| &mut r.entity_name, |t| t.entity_name),
+    (128, |r| &mut r.ip_address, |t| t.ip_address),
+    (512, |r| &mut r.user_agent, |t| t.user_agent),
+];
+
+/// `request` as the writer accepts it, and what fitting changed.
+fn fitted(request: AuditLogCreate) -> (AuditLogCreate, AuditLogTruncation) {
+    let record = record(request, 0);
+    assert!(record.request().validate().is_ok());
+    let again = AuditRecord::accepted(record.request().clone(), accepted(0));
+    assert_eq!(again.request(), record.request(), "fitting is idempotent");
+    assert!(again.truncated().is_empty());
+    (record.request().clone(), record.truncated())
+}
+
+/// Text is cut after its limit in characters, never inside one, and marked with the size it had;
+/// at the limit it is stored whole, unmarked.
+#[test]
+fn long_text_is_cut_at_a_character_and_marked() {
+    for (limit, field, original) in TEXT_FIELDS {
+        for (characters, cut) in [(limit, false), (limit + 1, true), (3 * limit, true)] {
+            let mut long = request();
+            *field(&mut long) = Some("\u{1D11E}".repeat(characters));
+            let (mut fit, truncated) = fitted(long);
+            assert_eq!(*field(&mut fit), Some("\u{1D11E}".repeat(limit)));
+            assert_eq!(original(&truncated), cut.then_some(characters as u64));
+            assert_eq!(truncated.is_empty(), !cut);
+        }
     }
 }
 
-/// A NUL anywhere in any stored string is `ContainsNul` for that field, whatever its length.
+/// A cut text does not keep the memory of what was cut while the record waits.
 #[test]
-fn a_nul_in_any_string_field_is_refused() {
-    let fields: [StringField; 6] = [
-        (AuditLogField::Action, |r, v| r.action = v),
-        (AuditLogField::EntityType, |r, v| r.entity_type = v),
-        (AuditLogField::EntityName, |r, v| r.entity_name = Some(v)),
-        (AuditLogField::Details, |r, v| r.details = Some(v)),
-        (AuditLogField::IpAddress, |r, v| r.ip_address = Some(v)),
-        (AuditLogField::UserAgent, |r, v| r.user_agent = Some(v)),
-    ];
-    for (field, set) in fields {
-        for position in 0..3 {
-            let mut record = request();
-            set(&mut record, with_nul("ab", position));
-            assert_eq!(
-                record.invalid_field(),
-                Some((field, AuditLogFieldProblem::ContainsNul)),
-                "{field:?} at {position}"
-            );
+fn a_cut_text_gives_its_memory_back() {
+    let mut long = request();
+    long.user_agent = Some("u".repeat(1 << 20));
+    let record = record(long, 0);
+    let capacity = record.request().user_agent.as_ref().map(String::capacity);
+    assert!(capacity.is_some_and(|bytes| bytes < 4_096), "{capacity:?}");
+}
+
+/// A NUL in any free text becomes U+FFFD and marks the entry.
+#[test]
+fn a_nul_in_free_text_is_replaced_and_marked() {
+    for (_, field, original) in TEXT_FIELDS {
+        let mut with_nul = request();
+        *field(&mut with_nul) = Some("\0a\0".to_owned());
+        let (mut fit, truncated) = fitted(with_nul);
+        assert_eq!(field(&mut fit).as_deref(), Some("\u{FFFD}a\u{FFFD}"));
+        assert_eq!(original(&truncated), Some(3));
+    }
+    let (fit, truncated) = fitted(AuditLogCreate {
+        details: Some("\0".to_owned()),
+        ..request()
+    });
+    assert_eq!(fit.details.as_deref(), Some("\u{FFFD}"));
+    assert_eq!(truncated.details, Some(1));
+}
+
+/// Details over the limit, or grown over it by a replaced NUL, become a marker object.
+#[test]
+fn oversized_details_become_a_marker() {
+    for (details, marker) in [
+        ("d".repeat(65_535), None),
+        ("d".repeat(65_536), Some(65_536)),
+        (format!("\0{}", "d".repeat(65_534)), Some(65_535)),
+    ] {
+        let (fit, truncated) = fitted(AuditLogCreate {
+            details: Some(details.clone()),
+            ..request()
+        });
+        assert_eq!(truncated.details, marker);
+        let stored = fit.details.expect("set");
+        match marker {
+            None => assert_eq!(stored, details),
+            Some(bytes) => assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&stored).expect("JSON"),
+                serde_json::json!({ "truncated": true, "original_bytes": bytes })
+            ),
         }
     }
+}
+
+/// The stored form is a JSON object of the changed fields, and its largest value fits the column.
+#[test]
+fn the_truncation_column_holds_every_value() {
+    assert_eq!(AuditLogTruncation::default().to_json(), None);
+    let one = AuditLogTruncation {
+        user_agent: Some(2_048),
+        ..AuditLogTruncation::default()
+    };
+    assert_eq!(one.to_json().as_deref(), Some(r#"{"user_agent":2048}"#));
+    let all = AuditLogTruncation {
+        entity_name: Some(u64::MAX),
+        details: Some(u64::MAX),
+        ip_address: Some(u64::MAX),
+        user_agent: Some(u64::MAX),
+    };
+    let json = all.to_json().expect("changed");
+    assert!(json.len() <= super::AUDIT_LOG_TRUNCATED_MAX_CHARACTERS);
     assert_eq!(
-        format!(
-            "{} {}",
-            AuditLogField::Details,
-            AuditLogFieldProblem::ContainsNul
-        ),
-        "audit log details must not contain NUL characters"
+        serde_json::from_str::<AuditLogTruncation>(&json).unwrap(),
+        all
     );
 }
 
@@ -225,11 +294,11 @@ fn a_nul_in_any_string_field_is_refused() {
 fn error_texts_are_fixed() {
     assert_eq!(
         AuditLogStoreError::InvalidEntry {
-            field: AuditLogField::UserAgent,
-            problem: too_long(512)
+            field: AuditLogField::EntityType,
+            problem: too_long(64)
         }
         .to_string(),
-        "audit log user agent must be at most 512 bytes"
+        "audit log entity type must be at most 64 characters"
     );
     assert_eq!(
         format!(
@@ -265,10 +334,10 @@ fn error_texts_are_fixed() {
 }
 
 /// A replay folds records repeating a key with the same content into one entry, whatever the
-/// time each was accepted (the first one's is kept), and refuses a key repeated with any other
-/// content before the database is touched; distinct keys stay distinct, in record order.
+/// time each was accepted (the first one's is kept). A key repeated with any other content is
+/// refused in an atomic batch, before the database is touched, and gets a derived key in a replay; distinct keys stay distinct, in record order.
 #[test]
-fn a_batch_folds_repeated_keys_and_refuses_different_content() {
+fn a_batch_folds_repeated_keys_and_separates_different_content() {
     let first = AuditLogCreate {
         details: Some("{}".to_owned()),
         ..request()
@@ -278,12 +347,15 @@ fn a_batch_folds_repeated_keys_and_refuses_different_content() {
         idempotency_key: key("other"),
         ..base()
     };
-    let batch = StoredBatch::of_records(&[
-        record(base(), 0),
-        record(base(), 5),
-        record(other.clone(), 7),
-        record(base(), 9),
-    ])
+    let batch = StoredBatch::of_records(
+        &[
+            record(base(), 0),
+            record(base(), 5),
+            record(other.clone(), 7),
+            record(base(), 9),
+        ],
+        &HashSet::new(),
+    )
     .expect("one entry per key");
     assert_eq!(batch.outcome().entries, 2);
     let keys: Vec<&str> = batch
@@ -318,9 +390,35 @@ fn a_batch_folds_repeated_keys_and_refuses_different_content() {
         |r| r.ip_address = None,
         |r| r.user_agent = None,
     ];
+    let mut derived_keys = HashSet::new();
     for (index, change) in changes.into_iter().enumerate() {
         let mut different = base();
         change(&mut different);
+        let replay = [
+            record(base(), 0),
+            record(different.clone(), 1),
+            record(different.clone(), 2),
+        ];
+        let batch = StoredBatch::of_records(&replay, &HashSet::new()).expect("separated");
+        assert_eq!(
+            (batch.outcome().entries, batch.outcome().key_conflicts),
+            (2, 1)
+        );
+        let derived = batch.entries[1].request.idempotency_key.as_str();
+        assert!(
+            derived.starts_with("conflict:") && derived.len() == 73,
+            "{derived}"
+        );
+        assert!(
+            derived_keys.insert(derived.to_owned()),
+            "change {index} shares its derived key with another content"
+        );
+        let again = StoredBatch::of_records(&replay, &HashSet::new()).expect("separated");
+        assert_eq!(
+            again.entries[1].request.idempotency_key.as_str(),
+            derived,
+            "every attempt"
+        );
         let error = StoredBatch::of_requests(vec![base(), different])
             .err()
             .unwrap_or_else(|| panic!("change {index} was folded into the first request"));
@@ -330,7 +428,7 @@ fn a_batch_folds_repeated_keys_and_refuses_different_content() {
         );
     }
     assert_eq!(
-        StoredBatch::of_records(&[])
+        StoredBatch::of_records(&[], &HashSet::new())
             .expect("empty")
             .outcome()
             .entries,
@@ -374,7 +472,7 @@ fn chunks_stay_within_the_bind_parameter_limit() {
                 .collect();
             let chunks = StoredBatch::of_requests(requests.clone())
                 .expect("valid")
-                .into_chunks(backend);
+                .into_chunks(rows_per_statement(backend, None));
             assert_eq!(chunks.len(), count.div_ceil(rows), "{backend:?} {count}");
             for (index, chunk) in chunks.iter().enumerate() {
                 assert!(chunk.len() * columns <= limit, "{backend:?} {count}");
@@ -399,6 +497,24 @@ fn chunks_stay_within_the_bind_parameter_limit() {
     }
 }
 
+/// `MySQL`'s packet limit counts the largest possible row: the minimum fits one, the server's
+/// 64 MiB default many, and the bind-parameter limit still caps the rest.
+#[test]
+fn rows_per_statement_fit_the_packet_limit() {
+    use sea_orm::DatabaseBackend::MySql;
+
+    let rows = |packet| rows_per_statement(MySql, Some(packet)).get();
+    let unlimited = rows_per_statement(MySql, None).get();
+    let row = MIN_ALLOWED_PACKET - 1_024;
+    assert!((65_535..80_000).contains(&row), "{row}");
+    assert_eq!(rows(MIN_ALLOWED_PACKET), 1);
+    assert_eq!(rows(MIN_ALLOWED_PACKET + row - 1), 1);
+    assert_eq!(rows(MIN_ALLOWED_PACKET + row), 2);
+    assert_eq!(rows(0), 1, "refused at startup; never a batch of none");
+    assert!((500..unlimited).contains(&rows(64 << 20)));
+    assert_eq!(rows(u64::MAX), unlimited);
+}
+
 /// `AuditLogBatchError` shows no record value, key or driver text in `Debug` or `Display`, for
 /// every variant of its error; the driver error stays reachable through `error`.
 #[test]
@@ -419,7 +535,7 @@ fn batch_errors_show_no_values_or_driver_text() {
         }),
         AuditLogStoreError::IdempotencyConflict,
         AuditLogStoreError::InvalidEntry {
-            field: AuditLogField::Details,
+            field: AuditLogField::Action,
             problem: AuditLogFieldProblem::ContainsNul,
         },
     ];
@@ -427,7 +543,7 @@ fn batch_errors_show_no_values_or_driver_text() {
         "AuditLogBatchError { error: Database { kind: Some(UniqueConstraint), retryable: false, \
          commit_outcome_unknown: false, .. }, unconfirmed: 2 }",
         "AuditLogBatchError { error: IdempotencyConflict, unconfirmed: 2 }",
-        "AuditLogBatchError { error: InvalidEntry { field: Details, problem: ContainsNul }, \
+        "AuditLogBatchError { error: InvalidEntry { field: Action, problem: ContainsNul }, \
          unconfirmed: 2 }",
     ];
     for (error, expected) in errors.into_iter().zip(expected) {
