@@ -10,7 +10,9 @@
 //!
 //! - A missing file is created from the product's template, complete with the generated secrets,
 //!   also when the environment supplies every secret. Missing directories on its path are
-//!   created. An existing file, even an empty one, never takes anything from the template.
+//!   created. An existing file, even an empty one, never takes anything from the template. The
+//!   template is checked on every call all the same, so a broken one fails every start, not only
+//!   a fresh install.
 //! - An existing file that holds one of the secrets is kept private to the service user: on Unix
 //!   the permissions of its group and other users are removed. Where that is not possible (a
 //!   read-only mount, another owner) the report warns and the start goes on, a deliberate
@@ -31,8 +33,8 @@
 //!
 //! [`ensure_generated_secrets`] runs before the configuration is loaded, so before logging is set
 //! up from it, and it logs nothing: which secrets it generated comes back in the
-//! [`GeneratedSecretsReport`], whose `Display` the product prints to the operator (stderr) before
-//! it starts logging. The report names keys and the file, never a value.
+//! [`GeneratedSecretsReport`], which the product prints to the operator (stderr) before it starts
+//! logging. The report names keys and the file, never a value.
 
 use std::path::{Path, PathBuf};
 
@@ -44,6 +46,7 @@ use crate::config_file::{lock_path, parent_dir};
 
 mod file_access;
 
+use file_access::Notice;
 pub use file_access::{FileAccess, OpenReason};
 
 /// Why [`ensure_generated_secrets`] failed. Never contains values or file content.
@@ -52,19 +55,33 @@ pub enum GeneratedSecretsError {
     /// The configuration file could not be read, created or rewritten.
     #[error(transparent)]
     File(#[from] ConfigFileError),
-    /// The file is missing and the product's template is not valid TOML: a bug in the product.
-    #[error("the template for a new configuration is not valid TOML ({})", TomlPosition(span.as_ref()))]
-    InvalidTemplate {
+    /// The product's template is unusable: a bug in the product. It is checked on every call,
+    /// whether or not the file exists, and nothing is read, created or written then.
+    #[error("the configuration template is unusable")]
+    Template(#[from] TemplateError),
+}
+
+/// Why the product's template is unusable. Never contains values.
+#[derive(Debug, thiserror::Error)]
+pub enum TemplateError {
+    /// The template is not valid TOML.
+    #[error("the template is not valid TOML ({})", TomlPosition(span.as_ref()))]
+    InvalidToml {
         /// Byte range of the problem, when known.
         span: Option<std::ops::Range<usize>>,
     },
-    /// The file is missing and the product's template sets one of the secrets: a bug in the
-    /// product. The secret would not be generated, or would be written although the environment
-    /// supplies it.
-    #[error("the template for a new configuration sets {key}, which must be generated")]
-    TemplateSetsSecret {
+    /// The template sets one of the secrets, which would then not be generated, or would be
+    /// written although the environment supplies it.
+    #[error("the template sets {key}, which must be generated")]
+    SetsSecret {
         /// Dotted name of the secret.
         key: String,
+    },
+    /// A table on a secret's path is something else in the template.
+    #[error("`{name}` in the template must be a table")]
+    NotATable {
+        /// Dotted name of the offending item.
+        name: String,
     },
 }
 
@@ -93,12 +110,13 @@ impl std::fmt::Debug for GeneratedSecret<'_> {
 /// Outcome of [`ensure_generated_secrets`]: the only record of what it wrote, since it runs
 /// before logging exists.
 ///
-/// Its `Display` is the operator's message: one line when the file was created, one per generated
-/// secret (key and file, never the value), one when the file's mode was tightened or could not be
-/// (starting with `warning:`, see [`file_access`](Self::file_access)), and one when the directory
-/// could not be synced before using a file another start wrote (see
-/// [`unsynced_directory`](Self::unsynced_directory)). Print it to stderr at startup unless
-/// [`is_empty`](Self::is_empty):
+/// Its lines name keys and the file, never a value. [`info`](Self::info) has one line when the
+/// file was created, one per generated secret and one when the file's mode was tightened;
+/// [`warnings`](Self::warnings) has one when the mode could not be (see
+/// [`file_access`](Self::file_access)) and one when the directory could not be synced before using
+/// a file another start wrote (see [`unsynced_directory`](Self::unsynced_directory)). A product
+/// that prints with levels prints the two lists itself; `Display` is both, each warning starting
+/// with `warning: `. Print it to stderr at startup unless [`is_empty`](Self::is_empty):
 ///
 /// ```no_run
 /// # fn run(report: aster_forge_config::generated_secrets::GeneratedSecretsReport) {
@@ -154,6 +172,47 @@ impl GeneratedSecretsReport {
         self.file_access
     }
 
+    /// The operator's information lines: the file was created, a secret was generated, the
+    /// file's mode was tightened.
+    #[must_use]
+    pub fn info(&self) -> Vec<String> {
+        let file = self.file.display();
+        let mut lines: Vec<String> = self
+            .created
+            .then(|| format!("created {file} with the default configuration"))
+            .into_iter()
+            .chain(
+                self.written
+                    .iter()
+                    .map(|key| format!("generated {key} and saved it in {file}")),
+            )
+            .collect();
+        if let Some(Notice::Info(line)) = self.file_notice() {
+            lines.push(line);
+        }
+        lines
+    }
+
+    /// The operator's warnings, without a `warning: ` prefix: the file's mode gives others access
+    /// and could not be changed, or the directory could not be synced before use. The start goes
+    /// on in both cases.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some(Notice::Warning(line)) = self.file_notice() {
+            lines.push(line);
+        }
+        lines.extend(
+            self.unsynced_directory
+                .map(|kind| config_file::unsynced_directory_notice(&self.file, kind)),
+        );
+        lines
+    }
+
+    fn file_notice(&self) -> Option<Notice> {
+        self.file_access.map(|access| access.notice(&self.file))
+    }
+
     /// Whether there is nothing to tell the operator: the file existed and was private, no secret
     /// was generated, and the directory sync before use (if any) succeeded. `Display` is empty
     /// then.
@@ -189,22 +248,11 @@ impl std::fmt::Debug for GeneratedSecretsReport {
 
 impl std::fmt::Display for GeneratedSecretsReport {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let file = self.file.display();
-        let lines = self
-            .created
-            .then(|| format!("created {file} with the default configuration"))
+        let warnings = self
+            .warnings()
             .into_iter()
-            .chain(
-                self.written
-                    .iter()
-                    .map(|key| format!("generated {key} and saved it in {file}")),
-            )
-            .chain(self.file_access.map(|access| access.notice(&self.file)))
-            .chain(
-                self.unsynced_directory
-                    .map(|kind| config_file::unsynced_directory_notice(&self.file, kind)),
-            );
-        for (index, line) in lines.enumerate() {
+            .map(|line| format!("warning: {line}"));
+        for (index, line) in self.info().into_iter().chain(warnings).enumerate() {
             if index > 0 {
                 formatter.write_str("\n")?;
             }
@@ -219,8 +267,8 @@ impl std::fmt::Display for GeneratedSecretsReport {
 ///
 /// `template` is the text of the product's default configuration, with its comments. It is used
 /// only when there is no file at `path`: the file is then created from it, with the generated
-/// secrets added and the missing directories on its path created. It must leave the secrets out
-/// (or empty).
+/// secrets added and the missing directories on its path created. It must be valid TOML and leave
+/// the secrets out (or empty); that is checked on every call.
 ///
 /// `env_sets_key` reports whether the environment sets the key at a path
 /// (`&["auth", "mfa_secret_key"]`) as the product reads it, as
@@ -235,11 +283,12 @@ impl std::fmt::Display for GeneratedSecretsReport {
 ///
 /// # Errors
 ///
-/// Returns [`GeneratedSecretsError::File`] when the file cannot be read, locked,
+/// Returns [`GeneratedSecretsError::Template`] when the template is unusable, before anything is
+/// read or created, and [`GeneratedSecretsError::File`] when the file cannot be read, locked,
 /// parsed, created or replaced, is a link or read-only and has to be rewritten,
-/// or a table on a secret's path is not a table, and the template errors when the file is
-/// missing and the template is not usable. The configuration file is not replaced in that case; the
-/// sidecar `<file>.lock` may already have been created and is left in place.
+/// or a table on a secret's path is not a table. The configuration file is not replaced in that
+/// case; directories created for a new file and the sidecar `<file>.lock` may already exist and
+/// are left in place.
 /// The one exception is [`ConfigFileError::DirectorySync`]: the file was
 /// replaced, but its durability is unknown, so the secrets must not be used.
 pub fn ensure_generated_secrets(
@@ -266,7 +315,7 @@ fn ensure_with_pauses(
 ) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
     let missing = MissingSecrets {
         secrets,
-        template,
+        template: parse_template(template, secrets)?,
         env_sets_key,
     };
     let rewritten = config_file::rewrite(path, &missing, None, pauses)?;
@@ -274,7 +323,7 @@ fn ensure_with_pauses(
     let file_access = rewritten
         .opened
         .filter(|_| holds_a_secret(secrets, &rewritten.content, path))
-        .and_then(|opened| file_access::restrict(&opened, rustix::process::geteuid().as_raw()));
+        .and_then(|file| file_access::restrict(&file, rustix::process::geteuid().as_raw()));
     #[cfg(not(unix))]
     let file_access = None;
     let Applied { created, written } = rewritten.applied.unwrap_or_default();
@@ -302,6 +351,38 @@ fn holds_a_secret(secrets: &[GeneratedSecret<'_>], content: &str, file: &Path) -
     })
 }
 
+/// The product's template as the document of a new file: valid TOML, without a value for any of
+/// `secrets`, every table on their paths a table.
+fn parse_template(
+    template: &str,
+    secrets: &[GeneratedSecret<'_>],
+) -> Result<DocumentMut, TemplateError> {
+    let document = template
+        .parse::<DocumentMut>()
+        .map_err(|error| TemplateError::InvalidToml { span: error.span() })?;
+    for secret in secrets {
+        let mut table: &dyn toml_edit::TableLike = document.as_table();
+        let mut found = true;
+        for (depth, name) in secret.table.iter().enumerate() {
+            let Some(item) = table.get(name) else {
+                found = false;
+                break;
+            };
+            table = item
+                .as_table_like()
+                .ok_or_else(|| TemplateError::NotATable {
+                    name: secret.table[..=depth].join("."),
+                })?;
+        }
+        if found && is_present(table.get(secret.key)) {
+            return Err(TemplateError::SetsSecret {
+                key: dotted(secret),
+            });
+        }
+    }
+    Ok(document)
+}
+
 /// What [`MissingSecrets`] wrote.
 #[derive(Default)]
 struct Applied {
@@ -313,7 +394,8 @@ struct Applied {
 /// that are absent, and the template when there is no file.
 struct MissingSecrets<'s, 'a, F> {
     secrets: &'s [GeneratedSecret<'a>],
-    template: &'s str,
+    /// The document of a new file, checked by [`parse_template`].
+    template: DocumentMut,
     env_sets_key: F,
 }
 
@@ -327,23 +409,6 @@ impl<F: Fn(&[&str]) -> bool> MissingSecrets<'_, '_, F> {
             .iter()
             .filter(|secret| !self.overridden(secret))
     }
-
-    /// The document of a new file, before the secrets are generated.
-    fn new_document(&self, file: &Path) -> Result<DocumentMut, GeneratedSecretsError> {
-        let document = self
-            .template
-            .parse::<DocumentMut>()
-            .map_err(|error| GeneratedSecretsError::InvalidTemplate { span: error.span() })?;
-        for secret in self.secrets {
-            let table = config_file::table(&document, secret.table, file)?;
-            if is_present(table.and_then(|table| table.get(secret.key))) {
-                return Err(GeneratedSecretsError::TemplateSetsSecret {
-                    key: dotted(secret),
-                });
-            }
-        }
-        Ok(document)
-    }
 }
 
 impl<F: Fn(&[&str]) -> bool> Rewrite for MissingSecrets<'_, '_, F> {
@@ -356,8 +421,6 @@ impl<F: Fn(&[&str]) -> bool> Rewrite for MissingSecrets<'_, '_, F> {
         file: &Path,
     ) -> Result<bool, GeneratedSecretsError> {
         let Some(document) = document else {
-            // An unusable template is refused before a directory or a lock file is created.
-            self.new_document(file)?;
             return Ok(true);
         };
         for secret in self.to_write() {
@@ -377,7 +440,7 @@ impl<F: Fn(&[&str]) -> bool> Rewrite for MissingSecrets<'_, '_, F> {
         let created = document.is_none();
         let mut document = match document {
             Some(document) => document,
-            None => self.new_document(file)?,
+            None => self.template.clone(),
         };
         let mut written = Vec::new();
         for secret in self.to_write() {
