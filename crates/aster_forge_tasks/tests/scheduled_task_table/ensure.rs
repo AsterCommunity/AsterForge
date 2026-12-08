@@ -3,7 +3,7 @@
 use super::*;
 
 /// A store over `db`, verified by the preflight a runtime-only consumer runs.
-async fn preflight_store(db: &DatabaseConnection) -> Tasks {
+pub(super) async fn preflight_store(db: &DatabaseConnection) -> Tasks {
     let (clock, process) = Tasks::clock();
     Tasks::connect(
         &SchemaPreflight::new(db, process)

@@ -406,6 +406,8 @@ async fn claim_due(
         let Some(due) = due else {
             return Ok(None);
         };
+        // Test hook: the row was read as due, and the update has not run.
+        aster_forge_db::pause_point!("scheduled_task_claim.after_read");
         let claimed = update
             .filter(Column::NextRunAt.eq(due.next_run_at))
             .exec(db)

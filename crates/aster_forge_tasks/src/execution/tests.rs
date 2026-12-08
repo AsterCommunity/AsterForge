@@ -751,8 +751,9 @@ async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success(
     let store = TestStore::with_results(vec![Ok(())]);
     let gate = Arc::new(tokio::sync::Notify::new());
     store.state().cancellation_gate = Some(gate.clone());
-    // A takeover detected by the authoritative terminal-state/token read.
-    store.state().success_confirmation = Some(Ok(false));
+    // A cancellation was requested, so the success is not confirmed and the worker acknowledges
+    // the cancellation.
+    store.state().cancel_requested = true;
     // A one-second lease with 10 ms heartbeats: a one-second renewal timeout, which the
     // three-second wait outlasts.
     let configuration = ClaimedTaskExecutionConfig::new(
@@ -775,6 +776,9 @@ async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success(
         "heartbeat must continue while cancel acknowledgement is pending"
     );
     assert!(!worker.is_finished());
+    // Another worker takes the task over during the wait: the acknowledgement no longer matches
+    // this lease.
+    store.state().cancel_requested = false;
     store.state().cancellation_gate = None;
     gate.notify_one();
     assert_eq!(
@@ -782,6 +786,8 @@ async fn cancellation_ack_wait_keeps_heartbeats_alive_and_rejects_stale_success(
         crate::TaskDispatchOutcome::default()
     );
     assert_eq!(store.state().transitions, [] as [&str; 0]);
+    assert_eq!(store.state().canceled, 0);
+    assert_eq!(store.state().confirmations, 1, "no success after the wait");
     let touches = store.state().heartbeat_touches;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(store.state().heartbeat_touches, touches);
