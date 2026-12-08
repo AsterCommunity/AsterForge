@@ -52,6 +52,10 @@ type Build<D, T> = dyn Fn(&SyncConfigSnapshot<T>) -> D + Send + Sync;
 /// value meanwhile: a revoked setting must not outlive the change. No lock of the configuration
 /// is held while the function runs, so a long build never delays a reader or a writer of other
 /// values.
+///
+/// One invalid value may go unlogged: when it replaces another invalid value of the same key while
+/// the function still reads the old one, the old value's refusal counts for both, and the key is
+/// logged once.
 pub struct DerivedConfig<D, T = SystemConfigEntry> {
     config: Arc<SyncRuntimeConfig<T>>,
     build: Box<Build<D, T>>,

@@ -714,6 +714,7 @@ let policy: Arc<RuntimeCorsPolicy> = cors.get();
 - 只有这些调用报告的变更才算：只动了 `updated_at` / `updated_by` 的 row，和等待重启的变更，都不触发重建。
 - 值总是存在它所用快照的 revision 之下。构建期间又有变更时，下一次 `get()` 会再构建。
 - 同时遇到变更的读者等同一次构建，所以构建函数对非法值的日志每次变更只有一次。等待期间不返回旧值：被收紧的设置不能在变更之后继续生效。构建时不持有配置的锁，不影响其他读写。
+- 一个例外：构建函数还在读旧的非法值时，同一个 key 又换成另一个非法值，两个值合起来只记一次 WARN。
 - 构建函数只读传入的快照，不在里面 `get()` 自己，日志只写 key 不写值：用 `read_*` helper，或用 `ConfigValueLookup::first_refusal(key)` 控制自己的 WARN。
 
 ### Runtime 读取 helper
