@@ -253,22 +253,21 @@ async fn closes_a_connection_without_an_answer(
     assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 4);
 }
 
-/// Lets minutes pass until the writer opened connection number `accepted` and sent its insert.
+/// The minute that ends the writer's patience passes: it opens connection number `accepted` and
+/// sends its insert. The wait for that is real (a retry's backoff takes up to 5 s, the close 1 s):
+/// another jump of the clock could time out the new connection's handshake.
 async fn reconnects(rules: &Rules, accepted: usize) {
     let inserts = rules.inserts.load(Ordering::SeqCst);
-    for _ in 0..8 {
-        a_minute_passes().await;
-        // The close gives the attempt in flight a second.
-        for _ in 0..40 {
-            if rules.accepted.load(Ordering::SeqCst) == accepted
-                && rules.inserts.load(Ordering::SeqCst) > inserts
-            {
-                return;
-            }
+    a_minute_passes().await;
+    let reconnected = async {
+        while rules.inserts.load(Ordering::SeqCst) == inserts {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }
-    panic!("no connection number {accepted}");
+    };
+    tokio::time::timeout(Duration::from_secs(15), reconnected)
+        .await
+        .expect("an insert on a new connection");
+    assert_eq!(rules.accepted.load(Ordering::SeqCst), accepted);
 }
 
 async fn stalled(rules: &Rules) {
