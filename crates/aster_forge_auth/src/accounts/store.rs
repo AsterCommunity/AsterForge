@@ -9,7 +9,8 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 use super::error::{AccountStoreError, Result};
 use super::held::{AccountLock, Created, Held, SessionLock, SignInLock};
 use super::model::{Account, LoginAccount, NewAccount};
-use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionProof};
+use super::proof::sealed::Proven as _;
+use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind};
 use super::{ACCOUNTS_DOMAIN, rows};
 use crate::account::stage::{NoAccount, Open};
 use crate::{AccountId, AccountPublicId, AuthTxn, PasswordHash, SessionVersion};
@@ -99,19 +100,24 @@ impl AccountStore {
     /// the lock: it is [`SessionLock::SignInAgain`] when the account's sessions were ended, the
     /// account may no longer sign in, or the sign-in is not `recency`.
     ///
+    /// `by` is the proof the operation asks for ([`SessionKind`]): a
+    /// [`SessionProof`](super::SessionProof) for anything a signed-in user does, a
+    /// [`PasswordChangeProof`](super::PasswordChangeProof) for changing the own password, an
+    /// [`AccessReviewProof`](super::AccessReviewProof) for the access review. A restricted session makes only the last two.
+    ///
     /// Insert everything that gives access in this transaction: with [`Recency::Recent`] a passkey
     /// or an app password, with [`Recency::Any`] a share.
     ///
     /// # Errors
     ///
     /// As [`Self::lock`].
-    pub async fn lock_session<'t>(
+    pub async fn lock_session<'t, P: SessionKind>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
-        by: &SessionProof,
+        by: &P,
         recency: Recency,
     ) -> Result<SessionLock<'t>> {
-        let session = by.0;
+        let session = by.proven();
         Ok(
             match self
                 .hold_signed_in(auth, session.account, session.session_version)
@@ -128,15 +134,21 @@ impl AccountStore {
         )
     }
 
-    /// Creates an active account and returns it locked. It inserts without reading first, and a
-    /// taken name or address leaves the transaction usable. With both taken it reports the
-    /// username. A generated public id that is already taken is replaced once.
+    /// Creates an active account and returns it locked. It inserts without reading first. With
+    /// both the name and the address taken it reports the username. When neither is taken but the
+    /// insert was refused, a key the store generated was (the id behind a lagging sequence, or
+    /// the public id): it tries once more with new ones.
+    ///
+    /// One `create` per transaction: a refusal consumes the witness, and the transaction still
+    /// holds the row of the account that has the name or address. Only the product's own SQL can
+    /// run in it afterwards; end it promptly, and try another candidate in a new transaction.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`] when the insert failed,
-    /// [`AccountStoreError::PublicIdCollision`] when both public ids were taken, and
-    /// [`AccountStoreError::AfterInsert`] after it: return it, so the transaction rolls back.
+    /// [`AccountStoreError::GeneratedKeyTaken`] (retryable) when the generated keys were taken
+    /// twice, and [`AccountStoreError::AfterInsert`] after the insert: return it, so the
+    /// transaction rolls back.
     pub async fn create<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
@@ -271,8 +283,11 @@ impl AccountStore {
     }
 }
 
-/// Whether the sign-in lies within [`RECENT_SIGN_IN`] of `now`. Another instance's clock may run
-/// ahead of this one's by as much; a sign-in further in the future is not recent.
+/// Whether the sign-in lies within [`RECENT_SIGN_IN`] of `now`, either way: another instance's
+/// clock may run ahead of this one's by as much, and a sign-in further in the future is not
+/// recent. The window ends at `signed_in_at + RECENT_SIGN_IN` on this clock in every case, so a
+/// sign-in stamped by a clock that runs ahead stays recent for up to twice `RECENT_SIGN_IN` of
+/// real time.
 fn is_recent(signed_in_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     now.signed_duration_since(signed_in_at)
         .abs()

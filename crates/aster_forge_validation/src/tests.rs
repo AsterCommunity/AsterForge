@@ -445,6 +445,22 @@ mod usernames {
         let _ = UsernamePolicy::new(4, 16, extra);
     }
 
+    /// `~` is in no policy, so the released name of a deleted account (`~<id>`) never parses,
+    /// as a username or as a login.
+    #[test]
+    fn a_released_name_never_parses() {
+        assert_eq!(
+            POLICY.parse("~12").map_err(|error| error.kind()),
+            Err(ValidationErrorKind::ForbiddenChar)
+        );
+        assert!(LoginIdentifier::parse("~12", &POLICY).is_err());
+        assert_eq!(POLICY.derive("~12"), None, "too short without the `~`");
+        assert_eq!(
+            POLICY.derive("~1234").map(|name| name.as_str().to_owned()),
+            Some("1234".to_owned())
+        );
+    }
+
     #[test]
     fn login_identifiers_pick_email_or_username_and_share_canonical_keys() {
         let parse = |input: &str| LoginIdentifier::parse(input, &POLICY).unwrap();

@@ -56,14 +56,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **Accounts in a Forge-owned table: `aster_forge_auth::accounts` (#230)** — feature `accounts`
   (implies `store`, `credentials` and `jwt`), its own domain `ACCOUNTS_DOMAIN`
-  (`com.astercosm.forge.auth.accounts`), so a product that only uses MFA gets no token tables.
+  (`com.astercosm.forge.auth.accounts`), apart from `com.astercosm.forge.auth`: a product that
+  uses accounts gets no verification tables, and one that uses verification gets no account table.
   - `AccountStore` (`ForgeStore`, `connect`): `lock(auth, id)` (`Held` or `NotFound`),
     `lock_first_factor(auth, &FirstFactor)` (`Held` or `Refused`: the account may not sign in, or
-    its session version moved since the factor passed), `lock_session(auth, &SessionProof,
-    Recency)` (`Held` or `SignInAgain`, judged under the lock; `Recent` is a sign-in at most
-    `RECENT_SIGN_IN`, 10 minutes, from the clock read after the lock), and `create(auth,
-    NewAccount)` (`Held`, `UsernameTaken` or `EmailTaken`; it inserts without reading first and a
-    refusal leaves the transaction usable). Each takes an `AuthTxn<'_, Open, NoAccount>`, makes
+    its session version moved since the factor passed), `lock_session(auth, &proof, Recency)`
+    (`Held` or `SignInAgain`, judged under the lock; the proof is any `SessionKind`; `Recent` is a
+    sign-in at most `RECENT_SIGN_IN`, 10 minutes, from the clock read after the lock), and
+    `create(auth, NewAccount)` (`Held`, `UsernameTaken` or `EmailTaken`; it inserts without
+    reading first, tries once more with new generated keys when neither the name nor the address
+    was taken, and is one per transaction: a refusal consumes the witness). Each takes an `AuthTxn<'_, Open, NoAccount>`, makes
     its lock the first statement, and returns `Held`: the lock-order witness together with the
     row it locked and the clock read after the lock.
   - Writes: `bump_session_version(&mut Held)` at any later stage ("sign out everywhere"; an
@@ -74,11 +76,13 @@ cutover: stop old instances before the new one migrates. (#139)
   - Proofs: `FirstFactor` (`password`, `passkey`, `from_mfa_flow`) issues a session and nothing
     else; `SessionProof` (an unrestricted access token of the account at its current version),
     `PasswordChangeProof` (also `MustChangePassword`) and `AccessReviewProof` (also the new
-    `Restriction::ReviewAccess`) take the session's sign-in time, not the token's `iat`.
+    `Restriction::ReviewAccess`) take the session's sign-in time, not the token's `iat`, refuse an
+    account that may no longer sign in, and are the sealed `SessionKind`s `lock_session` takes.
   - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`, `AwaitingClaim`,
     `Unchecked`, `Assumed`, `Proven { at }`), `NewStanding` (only `AwaitingActivation` and
     `Assumed`), `AccountStoreError` (`CorruptRow`, `SessionVersionExhausted`,
-    `PublicIdCollision`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`).
+    `GeneratedKeyTaken`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`, true for
+    `GeneratedKeyTaken`).
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
     sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
     administrative locks, lists and counts follow in later #230 changes.

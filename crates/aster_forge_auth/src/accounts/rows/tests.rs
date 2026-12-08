@@ -208,7 +208,7 @@ async fn migrated_with_hash(
 
 /// A public id that is already taken is replaced once, through `insert`'s id source: a taken id
 /// then a fresh one creates the account under the fresh id; two taken ids are
-/// `PublicIdCollision`, never a taken name or address, and write nothing.
+/// `GeneratedKeyTaken` (retryable), never a taken name or address, and write nothing.
 async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
     let (db, clock, password) = migrated_with_hash(&database).await;
     let policy = aster_forge_validation::username::UsernamePolicy::ASCII_4_TO_16;
@@ -240,7 +240,7 @@ async fn a_taken_public_id_is_replaced_once(database: TestDatabase) {
     )
     .await;
     assert!(
-        matches!(collided, Err(AccountStoreError::PublicIdCollision)),
+        matches!(&collided, Err(error @ AccountStoreError::GeneratedKeyTaken) if error.is_retryable()),
         "two taken ids"
     );
     let fresh = AccountPublicId::generate();

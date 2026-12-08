@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use aster_forge_auth::accounts::{
     Account, AccountLock, AccountStore, AccountStoreError, Created, FirstFactor, NewAccount,
-    NewStanding, Recency, SessionLock, SessionProof, SignInLock,
+    NewStanding, Recency, SessionKind, SessionLock, SessionProof, SignInLock,
 };
 use aster_forge_auth::{
     ACCOUNTS_DOMAIN, AccountId, AuthConnection, AuthTokenPair, AuthTokenType, JwtDomain, JwtKey,
@@ -220,10 +220,10 @@ async fn signed_in(
 }
 
 /// [`AccountStore::lock_session`] in its own transaction.
-async fn in_session(
+async fn in_session<P: SessionKind>(
     db: &DatabaseConnection,
     store: &AccountStore,
-    by: &SessionProof,
+    by: &P,
     recency: Recency,
 ) -> Option<Account> {
     with_transaction(&AuthConnection::new(db), async |auth| {
@@ -254,8 +254,8 @@ async fn execute(db: &DatabaseConnection, sql: &str) {
     db.execute_sql(sql).await.expect("statement");
 }
 
-/// Marks `id` deleted the way the store will (K5): address, standing, hash cleared, disabled,
-/// sessions ended, name kept.
+/// Marks `id` deleted the way the store will once it deletes accounts (#230): address, standing
+/// and hash cleared, disabled, sessions ended, name kept.
 async fn mark_deleted(db: &DatabaseConnection, id: AccountId) {
     execute(
         db,
@@ -366,11 +366,14 @@ async fn contract(backend: Backend) {
     taken_names_and_addresses_are_outcomes(backend).await;
     a_refused_create_leaves_the_transaction_usable(backend).await;
     concurrent_creates_of_one_name_have_one_winner(backend).await;
+    concurrent_creates_of_one_address_have_one_winner(backend).await;
+    a_lagging_id_sequence_is_retried(backend).await;
     a_lock_finds_live_accounts_only(backend).await;
     a_first_factor_counts_only_at_its_version(backend).await;
     a_session_is_judged_under_the_lock(backend).await;
     session_proofs_take_only_what_they_allow(backend).await;
     a_refreshed_session_is_as_recent_as_its_sign_in(backend).await;
+    restricted_sessions_lock_through_their_own_proof(backend).await;
     a_password_passes_through_the_verifier(backend).await;
     bumping_the_session_version_ends_sessions(backend).await;
     an_exhausted_session_version_is_refused(backend).await;
@@ -389,6 +392,7 @@ async fn postgres_accounts() {
     contract(Backend::Postgres).await;
     recency_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::Postgres).await;
+    the_rehash_waits_for_a_password_change(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -397,6 +401,7 @@ async fn mysql_accounts() {
     contract(Backend::MySql).await;
     recency_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::MySql).await;
+    the_rehash_waits_for_a_password_change(Backend::MySql).await;
 }
 
 #[path = "accounts/create.rs"]
@@ -411,7 +416,9 @@ mod schema;
 mod writes;
 
 use create::{
-    a_new_account_is_returned_locked, a_refused_create_leaves_the_transaction_usable,
+    a_lagging_id_sequence_is_retried, a_new_account_is_returned_locked,
+    a_refused_create_leaves_the_transaction_usable,
+    concurrent_creates_of_one_address_have_one_winner,
     concurrent_creates_of_one_name_have_one_winner, taken_names_and_addresses_are_outcomes,
 };
 use locks::{
@@ -424,12 +431,14 @@ use locks::{
 };
 use proofs::{
     a_password_passes_through_the_verifier, a_refreshed_session_is_as_recent_as_its_sign_in,
-    session_proofs_take_only_what_they_allow,
+    restricted_sessions_lock_through_their_own_proof, session_proofs_take_only_what_they_allow,
 };
 use schema::{
     a_corrupt_row_is_refused_not_guessed, compared_columns_are_byte_exact,
     the_accounts_set_makes_the_store_ready, without_the_accounts_domain_the_store_names_its_table,
 };
+#[cfg(feature = "database-container-tests")]
+use writes::the_rehash_waits_for_a_password_change;
 use writes::{
     a_deleted_account_is_invisible_to_every_read, an_exhausted_session_version_is_refused,
     bumping_the_session_version_ends_sessions, the_rehash_compares_the_old_hash,

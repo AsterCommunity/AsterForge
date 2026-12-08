@@ -235,7 +235,7 @@ async fn hold_the_account(
     txn
 }
 
-/// D1, D3: `lock_session` judges recency on the clock read after the account lock. A session
+/// `lock_session` judges recency on the clock read after the account lock. A session
 /// that is recent (600 s) while another transaction holds the account and stale (601 s) once it
 /// is released is `SignInAgain` when the lock had to wait. The clock tells the two sides of the
 /// lock apart (`LockAwareClock`): a store that read it before the lock would read 600 s and hold
@@ -277,7 +277,7 @@ pub(super) async fn recency_reads_the_clock_after_the_lock_wait(backend: Backend
     close(database, db).await;
 }
 
-/// M5: the lock is the first statement, and the decision is made on what it read. A sign-in waits
+/// The lock is the first statement, and the decision is made on what it read. A sign-in waits
 /// while an administrator's transaction disables the account; once that commits, the first factor
 /// no longer counts, also on `MySQL`, where an earlier plain read would have fixed the snapshot.
 /// The same for a session whose account signed out everywhere meanwhile.

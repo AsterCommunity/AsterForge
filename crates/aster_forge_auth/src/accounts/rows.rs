@@ -125,9 +125,10 @@ pub(super) enum Insert {
 }
 
 /// Inserts `new` without reading first, so two registrations for one name or address cannot both
-/// pass a check. Only a refused insert reads, to say which key was taken. A generated public id
-/// that is already taken (a UUID v4 collision) is replaced once; a second one is
-/// [`AccountStoreError::PublicIdCollision`].
+/// pass a check. Only a refused insert reads, to say which key was taken. When neither the name nor
+/// the address is, a generated key was (the id behind a lagging `PostgreSQL` sequence, or the
+/// public id): it inserts once more with new ones, and a second refusal is
+/// [`AccountStoreError::GeneratedKeyTaken`].
 pub(super) async fn insert(
     txn: &impl InTransaction,
     clock: &Clock,
@@ -136,8 +137,8 @@ pub(super) async fn insert(
     insert_with_ids(txn, clock, new, AccountPublicId::generate).await
 }
 
-/// How many public ids [`insert`] tries.
-const PUBLIC_ID_ATTEMPTS: usize = 2;
+/// How many times [`insert`] tries, with new generated keys each time.
+const INSERT_ATTEMPTS: usize = 2;
 
 /// [`insert`], with the public ids drawn from `next_id`.
 async fn insert_with_ids(
@@ -146,18 +147,18 @@ async fn insert_with_ids(
     new: NewAccount<'_>,
     mut next_id: impl FnMut() -> AccountPublicId,
 ) -> Result<Insert> {
-    for _ in 0..PUBLIC_ID_ATTEMPTS {
+    for _ in 0..INSERT_ATTEMPTS {
         let public_id = next_id();
         let Some(inserted) = insert_locked(txn, new_row(new, public_id)).await? else {
             match taken_key(txn, new).await? {
                 Some(taken) => return Ok(taken),
-                // Neither the name nor the address: the public id was taken.
+                // Neither the name nor the address: a generated key (the id or the public id).
                 None => continue,
             }
         };
         return stamp_new(clock, new, public_id, inserted).await;
     }
-    Err(AccountStoreError::PublicIdCollision)
+    Err(AccountStoreError::GeneratedKeyTaken)
 }
 
 /// The row [`insert`] writes, with placeholder times.
@@ -300,9 +301,12 @@ impl TryFrom<Model> for Account {
             status,
             has_password: row.password_hash.is_some(),
             must_change_password: row.must_change_password,
+            // Versions start at 1 and only grow.
             session_version: u64::try_from(row.session_version)
+                .ok()
+                .filter(|version| *version >= 1)
                 .map(SessionVersion::new)
-                .map_err(|_| corrupt("session_version"))?,
+                .ok_or_else(|| corrupt("session_version"))?,
             created_at: row.created_at,
         })
     }

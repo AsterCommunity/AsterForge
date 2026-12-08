@@ -87,7 +87,7 @@ pub(super) async fn session_proofs_take_only_what_they_allow(backend: Backend) {
     close(database, db).await;
 }
 
-/// R2, M13: recency is the session's sign-in, not the token's issue time, which every refresh
+/// Recency is the session's sign-in, not the token's issue time, which every refresh
 /// renews. A token refreshed an hour after signing in proves a session, but not a recent one.
 pub(super) async fn a_refreshed_session_is_as_recent_as_its_sign_in(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
@@ -164,5 +164,73 @@ pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
             "{login}: a deleted account is unknown"
         );
     }
+    close(database, db).await;
+}
+
+/// A restricted session locks only through the proof its restriction allows: a password change
+/// through `PasswordChangeProof`, the access review through `AccessReviewProof`, and never through
+/// `SessionProof`. A disabled account makes no proof at all.
+pub(super) async fn restricted_sessions_lock_through_their_own_proof(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let token = |restriction| {
+        verified(
+            &tokens(&alice, restriction, T0).access_token,
+            AuthTokenType::Access,
+            T0,
+        )
+    };
+    let must_change = token(Restriction::MustChangePassword);
+    assert_eq!(
+        SessionProof::new(&must_change, &alice, at(T0)),
+        Err(SessionProofError::Restricted)
+    );
+    let change = PasswordChangeProof::new(&must_change, &alice, at(T0)).expect("a password change");
+    assert_eq!(
+        in_session(&db, &store, &change, Recency::Recent).await,
+        Some(alice.clone())
+    );
+    let review = token(Restriction::ReviewAccess);
+    assert_eq!(
+        SessionProof::new(&review, &alice, at(T0)),
+        Err(SessionProofError::Restricted)
+    );
+    let reviewing = AccessReviewProof::new(&review, &alice, at(T0)).expect("an access review");
+    assert_eq!(
+        in_session(&db, &store, &reviewing, Recency::Any).await,
+        Some(alice.clone())
+    );
+
+    execute(
+        &db,
+        &format!(
+            "UPDATE {TABLE} SET status = 'disabled' WHERE id = {}",
+            alice.id()
+        ),
+    )
+    .await;
+    assert_eq!(
+        in_session(&db, &store, &change, Recency::Any).await,
+        None,
+        "judged again under the lock"
+    );
+    let disabled = store
+        .find_in(&db, alice.id())
+        .await
+        .expect("find")
+        .expect("a live account");
+    let full = token(Restriction::None);
+    assert_eq!(
+        SessionProof::new(&full, &disabled, at(T0)),
+        Err(SessionProofError::Ended)
+    );
+    assert_eq!(
+        PasswordChangeProof::new(&must_change, &disabled, at(T0)),
+        Err(SessionProofError::Ended)
+    );
+    assert_eq!(
+        AccessReviewProof::new(&review, &disabled, at(T0)),
+        Err(SessionProofError::Ended)
+    );
     close(database, db).await;
 }

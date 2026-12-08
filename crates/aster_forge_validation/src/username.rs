@@ -40,6 +40,7 @@ impl UsernamePolicy {
     /// ```
     /// use aster_forge_validation::username::UsernamePolicy;
     /// const HANDLES: UsernamePolicy = UsernamePolicy::new(3, 32, "_.");
+    /// const LONGEST: UsernamePolicy = UsernamePolicy::new(4, 64, "-");
     /// ```
     ///
     /// An invalid policy in a `const` fails compilation:

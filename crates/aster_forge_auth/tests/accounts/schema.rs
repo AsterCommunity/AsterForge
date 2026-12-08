@@ -131,6 +131,9 @@ pub(super) async fn a_corrupt_row_is_refused_not_guessed(backend: Backend) {
         ),
         ("public_id = 'not-a-uuid'", "public_id"),
         ("session_version = -1", "session_version"),
+        ("session_version = 0", "session_version"),
+        ("email = NULL", "email"),
+        ("email_standing = NULL", "email_standing"),
     ] {
         execute(
             &db,
@@ -150,7 +153,8 @@ pub(super) async fn a_corrupt_row_is_refused_not_guessed(backend: Backend) {
         execute(
             &db,
             &format!(
-                "UPDATE {TABLE} SET status = 'active', email_standing = 'assumed', \
+                "UPDATE {TABLE} SET status = 'active', email = 'alice@example.com', \
+                 email_standing = 'assumed', \
                  email_proven_at = NULL, public_id = '{}', session_version = 1 WHERE id = {}",
                 alice.public_id(),
                 alice.id()

@@ -26,10 +26,12 @@ pub enum AccountStoreError {
         /// The account.
         account: AccountId,
     },
-    /// Every public id generated for a new account was already taken (UUID v4 collisions, which
-    /// no healthy random source produces). Nothing was written.
-    #[error("the public ids generated for a new account were taken")]
-    PublicIdCollision,
+    /// Twice, a new account's insert was refused although neither its username nor its address
+    /// was taken: a key the store generates was. That is the id when the table's sequence lags
+    /// behind ids written explicitly (`PostgreSQL`, after a copy that did not set it), or the
+    /// public id. Nothing was written. Retryable: each attempt draws new keys.
+    #[error("the generated keys of a new account were taken")]
+    GeneratedKeyTaken,
     /// The clock, read after the account's lock, gives a time the store cannot use.
     #[error("the clock is outside the range accounts can use")]
     Clock(#[source] TimestampProblem),
@@ -44,7 +46,8 @@ pub enum AccountStoreError {
 }
 
 impl AccountStoreError {
-    /// Whether running the whole transaction again may succeed (a deadlock or a lock timeout):
+    /// Whether running the whole transaction again may succeed (a deadlock, a lock timeout, or
+    /// generated keys that were taken):
     /// the predicate for `aster_forge_db`'s retrying boundaries.
     #[must_use]
     pub fn is_retryable(&self) -> bool {
@@ -52,6 +55,7 @@ impl AccountStoreError {
             Self::Database(error) | Self::AfterInsert(StampError::Database(error)) => {
                 error.is_retryable()
             }
+            Self::GeneratedKeyTaken => true,
             _ => false,
         }
     }

@@ -37,7 +37,8 @@ impl FirstFactor {
     }
 
     /// The product verified a passkey of `account`. Pass the account as read **before** the
-    /// assertion was verified: a passkey removed and sessions ended in between are then noticed.
+    /// assertion was verified: sessions ended in between are then noticed. Removing a passkey does
+    /// not end sessions, so check the passkey's row again under the account's lock.
     #[must_use]
     pub const fn passkey(account: &Account) -> Self {
         Self::of(account)
@@ -95,14 +96,15 @@ pub enum SessionProofError {
     /// The token belongs to another account.
     #[error("the token belongs to another account")]
     OtherAccount,
-    /// The account's sessions ended after the token was issued.
+    /// The account's sessions ended after the token was issued, or it may no longer sign in.
     #[error("the session has ended")]
     Ended,
 }
 
-/// What every proof of a session holds. Checked again under the account's lock.
+/// What every proof of a session holds. Checked again under the account's lock. Not reachable
+/// outside the crate: [`SessionKind`] is sealed through it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ProvenSession {
+pub struct ProvenSession {
     pub(super) account: AccountId,
     pub(super) session_version: SessionVersion,
     pub(super) signed_in_at: DateTime<Utc>,
@@ -122,7 +124,7 @@ impl ProvenSession {
         if claims.sub != account.public_id() {
             return Err(SessionProofError::OtherAccount);
         }
-        if claims.session_version != account.session_version() {
+        if claims.session_version != account.session_version() || !account.may_sign_in() {
             return Err(SessionProofError::Ended);
         }
         if !allows(claims.restriction) {
@@ -136,6 +138,47 @@ impl ProvenSession {
     }
 }
 
+/// A proof of a live session, which [`AccountStore::lock_session`](super::AccountStore::lock_session)
+/// checks again under the account's lock: [`SessionProof`], [`PasswordChangeProof`] or
+/// [`AccessReviewProof`]. Sealed:
+///
+/// ```compile_fail,E0277
+/// struct Forged;
+/// impl aster_forge_auth::accounts::SessionKind for Forged {}
+/// ```
+pub trait SessionKind: sealed::Proven {}
+
+/// The seal of [`SessionKind`].
+pub(super) mod sealed {
+    /// The session a proof holds.
+    pub trait Proven {
+        /// The account, version and sign-in time the proof was made with.
+        fn proven(&self) -> super::ProvenSession;
+    }
+}
+
+impl SessionKind for SessionProof {}
+impl SessionKind for PasswordChangeProof {}
+impl SessionKind for AccessReviewProof {}
+
+impl sealed::Proven for SessionProof {
+    fn proven(&self) -> ProvenSession {
+        self.0
+    }
+}
+
+impl sealed::Proven for PasswordChangeProof {
+    fn proven(&self) -> ProvenSession {
+        self.0
+    }
+}
+
+impl sealed::Proven for AccessReviewProof {
+    fn proven(&self) -> ProvenSession {
+        self.0
+    }
+}
+
 /// A full, unrestricted session: what everything a signed-in user does takes.
 ///
 /// Only a verified access token makes one:
@@ -146,7 +189,7 @@ impl ProvenSession {
 /// # }
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SessionProof(pub(super) ProvenSession);
+pub struct SessionProof(ProvenSession);
 
 impl SessionProof {
     /// The session of `token` on `account`, as the request read it.
@@ -156,8 +199,8 @@ impl SessionProof {
     ///
     /// # Errors
     ///
-    /// A [`SessionProofError`] for a refresh token, any restriction, another account's token, or a
-    /// session version that moved.
+    /// A [`SessionProofError`] for a refresh token, any restriction, another account's token, a
+    /// session version that moved, or an account that may no longer sign in.
     pub fn new(
         token: &VerifiedToken,
         account: &Account,

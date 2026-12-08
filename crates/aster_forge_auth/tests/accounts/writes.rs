@@ -295,3 +295,52 @@ pub(super) async fn a_deleted_account_is_invisible_to_every_read(backend: Backen
     );
     close(database, db).await;
 }
+
+/// The rehash waits for a password change that holds the account, then sees the committed hash and
+/// writes nothing: the new password is never undone. `PostgreSQL` and `MySQL` only, where the
+/// conditional update waits on the row lock, seen in their lock-wait views.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn the_rehash_waits_for_a_password_change(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let stale = store
+        .find_login_in(&db, &login("alice"))
+        .await
+        .expect("find")
+        .expect("alice");
+    let mut connections = independent_connections(&database, 2).await;
+    let waiter = connections.pop().expect("waiter");
+    let observed = Session::of(&waiter)
+        .await
+        .expect("session")
+        .expect("not SQLite");
+    let holder = connections.pop().expect("holder");
+    let waiting = ready_store(&waiter, Arc::new(ManualClock::new(at(T0)))).await;
+    let holding = aster_forge_db::transaction::begin(&holder)
+        .await
+        .expect("begin");
+    holding
+        .execute_sql(&format!(
+            "UPDATE {TABLE} SET password_hash = 'changed' WHERE id = {}",
+            alice.id()
+        ))
+        .await
+        .expect("an uncommitted password change");
+    let stronger = hash("pw").await;
+    let mut rehashing = tokio::spawn(async move { waiting.rehash(&stale, &stronger).await });
+    wait_for_lock_waiter(&db, &[observed], &mut rehashing, "the rehash waits").await;
+    aster_forge_db::transaction::commit(holding)
+        .await
+        .expect("commit the change");
+    assert!(
+        !rehashing.await.expect("task").expect("rehash"),
+        "the hash it read was replaced"
+    );
+    assert_eq!(
+        stored_hash(&db, alice.id()).await.as_deref(),
+        Some("changed")
+    );
+    holder.close().await.expect("close");
+    waiter.close().await.expect("close");
+    close(database, db).await;
+}

@@ -57,7 +57,7 @@ pub use held::{AccountLock, Created, Held, SessionLock, SignInLock};
 pub use migrations::migrations;
 pub use model::{Account, AccountStatus, EmailStanding, LoginAccount, NewAccount, NewStanding};
 pub use proof::{
-    AccessReviewProof, FirstFactor, PasswordChangeProof, RECENT_SIGN_IN, Recency, SessionProof,
-    SessionProofError,
+    AccessReviewProof, FirstFactor, PasswordChangeProof, RECENT_SIGN_IN, Recency, SessionKind,
+    SessionProof, SessionProofError,
 };
 pub use store::AccountStore;
