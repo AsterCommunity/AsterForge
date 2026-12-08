@@ -596,22 +596,6 @@ fn migrate_config_creates_nothing_for_a_missing_file() {
     assert!(!directory.join("data").exists());
 }
 
-/// A file with a creation marker next to it may be incomplete: the read-only load refuses it too.
-#[test]
-fn migrate_config_read_only_refuses_an_interrupted_creation() {
-    let directory = TestTempDir::new("config-migrations-interrupted");
-    let path = config(&directory, "[section]\nold = 1\n");
-    std::fs::write(directory.join("config.toml.creating"), "").unwrap();
-    let error = migrate_config_read_only(&path, &plan(&[RENAME]), no_env).unwrap_err();
-    assert!(
-        matches!(
-            error,
-            ConfigMigrationError::File(ConfigFileError::Incomplete { .. })
-        ),
-        "{error:?}"
-    );
-}
-
 /// No file is `None`, for the product to decide; anything but a regular file and invalid TOML
 /// are the typed file errors; the environment and declarations are refused first, file or no
 /// file.

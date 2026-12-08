@@ -318,13 +318,13 @@ fn remove_temporary_files(dir: &Path) {
 }
 
 /// Where the link fails for another reason than an existing file (no hard links on FAT, SMB and
-/// many FUSE mounts), the file is created in place: complete, private, and no marker is left.
+/// many FUSE mounts), the file is not created, and the error tells the operator what to do (#497).
 #[test]
-fn without_a_link_the_file_is_created_in_place() {
+fn without_a_link_a_new_file_is_refused_with_what_to_do() {
     let dir = TestTempDir::new("generated-secrets-create-no-link");
     let path = dir.join("config.toml");
     let generate = fixed("generated-value");
-    let report = ensure_with_pauses(
+    let error = ensure_with_pauses(
         &path,
         &[mfa(&generate)],
         TEMPLATE,
@@ -334,81 +334,56 @@ fn without_a_link_the_file_is_created_in_place() {
             ..Pauses::default()
         },
     )
-    .unwrap();
-    assert!(report.created());
-    assert_eq!(
-        std::fs::read_to_string(&path).unwrap(),
-        format!("{TEMPLATE}mfa_secret_key = \"generated-value\"\n")
-    );
-    assert_private(&path);
-    assert_eq!(file_names(dir.path()), ["config.toml", "config.toml.lock"]);
+    .unwrap_err();
+    let GeneratedSecretsError::File(ConfigFileError::HardLinksUnsupported { path: named, .. }) =
+        &error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(named, &path);
+    let text = error.to_string();
     assert!(
-        ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env)
-            .unwrap()
-            .is_empty()
+        text.contains("create it from the product's default configuration"),
+        "{text}"
     );
-}
-
-/// A creation marker next to the file means a start was interrupted while creating it in place:
-/// every start refuses, naming the file and the marker, even when what is there parses and holds
-/// every secret, until the operator deletes one of them.
-#[test]
-fn an_interrupted_creation_is_refused_until_the_operator_decides() {
-    let dir = TestTempDir::new("generated-secrets-create-interrupted");
-    let path = dir.join("config.toml");
-    let marker = dir.join("config.toml.creating");
-    let generate = fixed("generated-value");
-    for partial in ["[server]\nport =", "[auth]\nmfa_secret_key = \"present\"\n"] {
-        std::fs::write(&path, partial).unwrap();
-        std::fs::write(&marker, "").unwrap();
-        let error =
-            ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env).unwrap_err();
-        let GeneratedSecretsError::File(ConfigFileError::Incomplete {
-            path: named,
-            marker: named_marker,
-        }) = &error
-        else {
-            panic!("{error:?}");
-        };
-        assert_eq!((named, named_marker), (&path, &marker));
-        assert!(
-            error
-                .to_string()
-                .contains("delete it if it was never edited"),
-            "{error}"
-        );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), partial);
-    }
-
-    // The operator deleted the marker: the file is used.
-    std::fs::remove_file(&marker).unwrap();
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env).unwrap();
-    assert!(report.content().contains("present"));
-
-    // The operator deleted the file: it is created again, and the marker is removed.
-    std::fs::write(&marker, "").unwrap();
-    std::fs::remove_file(&path).unwrap();
-    let report = ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env).unwrap();
-    assert!(report.created());
-    assert!(!marker.exists());
+    assert!(text.contains("supports hard links"), "{text}");
+    assert!(std::error::Error::source(&error).is_some());
+    assert!(!text.contains("generated-value"), "{text}");
+    assert_eq!(file_names(dir.path()), ["config.toml.lock"]);
 }
 
 /// Temporary files an interrupted writer left are removed by the next write, so a file that a
-/// crash between linking and unlinking left with a second name is writable again. Only this
-/// file's temporary names are removed.
+/// crash between linking and unlinking left with a second name is writable again. Only names
+/// `<file>.tmp-<pid>-<uuid>` are removed.
 #[test]
 fn an_interrupted_writers_temporary_files_are_removed_before_writing() {
     let dir = TestTempDir::new("generated-secrets-leftovers");
     let path = dir.join("config.toml");
     std::fs::write(&path, "[server]\n").unwrap();
-    std::fs::hard_link(&path, dir.join("config.toml.tmp-1-linked")).unwrap();
-    std::fs::write(dir.join("config.toml.tmp-2-stale"), "secret").unwrap();
-    std::fs::write(dir.join("other.toml.tmp-3-kept"), "").unwrap();
+    let uuid = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    std::fs::hard_link(&path, dir.join(format!("config.toml.tmp-1-{uuid}"))).unwrap();
+    std::fs::write(dir.join(format!("config.toml.tmp-22-{uuid}")), "secret").unwrap();
+    // Not Forge's names: an operator's files are kept.
+    for kept in [
+        format!("other.toml.tmp-3-{uuid}"),
+        "config.toml.tmp-edit".to_owned(),
+        format!("config.toml.tmp--{uuid}"),
+        format!("config.toml.tmp-4-{uuid}x"),
+    ] {
+        std::fs::write(dir.join(kept), "").unwrap();
+    }
     let generate = fixed("generated-value");
     let report = ensure_generated_secrets(&path, &[mfa(&generate)], TEMPLATE, no_env).unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
     assert_eq!(
         file_names(dir.path()),
-        ["config.toml", "config.toml.lock", "other.toml.tmp-3-kept"]
+        [
+            "config.toml",
+            "config.toml.lock",
+            "config.toml.tmp--0f8fad5b-d9cb-469f-a165-70867728950e",
+            "config.toml.tmp-4-0f8fad5b-d9cb-469f-a165-70867728950ex",
+            "config.toml.tmp-edit",
+            "other.toml.tmp-3-0f8fad5b-d9cb-469f-a165-70867728950e",
+        ]
     );
 }
