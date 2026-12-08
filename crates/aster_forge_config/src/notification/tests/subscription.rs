@@ -12,8 +12,10 @@ async fn disabled_config_sync_publish_is_noop() {
         .unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn disabled_config_sync_waits_for_shutdown_without_invoking_callbacks() {
+    let table = Arc::new(crate::notification::check_tests::Table::default());
+    let worker_table = table.clone();
     let runtime = ConfigSyncRuntime::disabled_with_runtime_id(TEST_NAMESPACE, "runtime-a");
     let shutdown = CancellationToken::new();
     let worker_shutdown = shutdown.clone();
@@ -24,8 +26,8 @@ async fn disabled_config_sync_waits_for_shutdown_without_invoking_callbacks() {
 
     let worker = tokio::spawn(async move {
         runtime
-            .run_reload_subscription_with_reconcile(
-                worker_shutdown,
+            .reload_subscription(
+                worker_table.check(),
                 move || {
                     let worker_reconciles = worker_reconciles.clone();
                     async move {
@@ -41,11 +43,13 @@ async fn disabled_config_sync_waits_for_shutdown_without_invoking_callbacks() {
                     }
                 },
             )
+            .run(worker_shutdown)
             .await
     });
 
-    tokio::task::yield_now().await;
+    tokio::time::sleep(crate::CONFIG_CHECK_INTERVAL * 3).await;
     assert!(!worker.is_finished());
+    assert_eq!(table.reads(), 0);
     assert_eq!(reconciles.load(Ordering::SeqCst), 0);
     assert_eq!(reloads.load(Ordering::SeqCst), 0);
 
@@ -98,72 +102,6 @@ async fn config_sync_runtime_publishes_namespaced_reload_messages() {
     assert_eq!(message.origin_runtime_id, "runtime-a");
     assert_eq!(message.keys, vec!["a".to_string(), "b".to_string()]);
     assert_eq!(message.source, ConfigNotificationSource::Api);
-}
-
-#[tokio::test]
-async fn config_sync_runtime_runs_reload_subscription_with_runtime_filter() {
-    let notifier = Arc::new(InMemoryConfigNotifier::default());
-    let runtime = ConfigSyncRuntime::with_notifier_for_test(
-        TEST_NAMESPACE,
-        "runtime-a",
-        notifier.clone() as SharedConfigChangeNotifier,
-    );
-    let shutdown = CancellationToken::new();
-    let observed = Arc::new(AtomicUsize::new(0));
-    let observed_reload = observed.clone();
-    let worker_shutdown = shutdown.clone();
-
-    let worker = tokio::spawn(async move {
-        runtime
-            .run_reload_subscription(worker_shutdown, move |_| {
-                let observed_reload = observed_reload.clone();
-                async move {
-                    observed_reload.fetch_add(1, Ordering::SeqCst);
-                    Ok(())
-                }
-            })
-            .await
-            .unwrap();
-    });
-    wait_for_subscriber(&notifier).await;
-
-    notifier
-        .publish_reload(ConfigReloadMessage::new(
-            OTHER_NAMESPACE,
-            "runtime-b",
-            ["ignored"],
-            ConfigNotificationSource::Api,
-        ))
-        .await
-        .unwrap();
-    notifier
-        .publish_reload(ConfigReloadMessage::new(
-            TEST_NAMESPACE,
-            "runtime-a",
-            ["ignored"],
-            ConfigNotificationSource::Api,
-        ))
-        .await
-        .unwrap();
-    notifier
-        .publish_reload(ConfigReloadMessage::new(
-            TEST_NAMESPACE,
-            "runtime-b",
-            ["accepted"],
-            ConfigNotificationSource::Api,
-        ))
-        .await
-        .unwrap();
-
-    timeout(Duration::from_secs(1), async {
-        while observed.load(Ordering::SeqCst) != 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    shutdown.cancel();
-    worker.await.unwrap();
 }
 
 #[tokio::test]

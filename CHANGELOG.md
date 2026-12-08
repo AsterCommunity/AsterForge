@@ -1697,6 +1697,51 @@ cutover: stop old instances before the new one migrates. (#139)
     crate other than `aster_forge_crypto`. The one documented exception is
     `aster_forge_utils → md-5`, Gravatar's MD5 URL identifier.
 
+- **Breaking: config sync finds changes whose reload notification was lost, through one
+  subscription entry point (#455)** — it reconciled only after a (re)subscription, so a committed
+  change whose notification was never published (the publisher died, or every publish failed)
+  stayed unapplied on the other instances until the next change or reconnect.
+  - **One entry point:** `ConfigSyncRuntime::reload_subscription(check, reconcile, reload)` returns
+    a `ConfigReloadSubscription`; `.reload_observer(&o)` and `.connection_observer(&o)` are
+    optional, and `.run(shutdown)` runs it. The check and the reconcile are required, so no
+    subscription keeps stale configuration until a restart. Removed, with no alias:
+    `ConfigSyncRuntime::run_reload_subscription`, `.._with_observer`, `.._with_reconcile` and
+    `.._with_reconcile_and_observers`, and the free functions `run_config_reload_worker`,
+    `.._with_observer`, `run_config_reload_supervisor` and `.._with_observers`. The two worker
+    forms ran without a reconcile and without the check, and retried merged key hints instead;
+    that merging is gone with them.
+  - `check` is a `ConfigCheck { store, cache }`: the writer-connected `SystemConfigStore`, which
+    now implements `AsyncConfigStore`, and the `SyncRuntimeConfig` the callbacks load into.
+  - The two are compared after waits of at most `CONFIG_CHECK_INTERVAL` (180 s, jittered to
+    80-100%), with one query for all rows. A lost change is applied within that time plus the read
+    and the reload. Keys that differ go to the `reload` callback with the source
+    `Other("periodic_check")`. An unchanged table or a failed read calls nothing; after a failed
+    read only the check is retried, with backoff. A disabled runtime never reads.
+  - **Migration (products):** AsterDrive and AsterYggdrasil call the one removed form they use the
+    same way:
+
+    ```rust
+    // before
+    runtime
+        .run_reload_subscription_with_reconcile_and_observers(
+            shutdown, reconcile, reload, Some(&reload_observer), Some(&connection_observer),
+        )
+        .await
+    // after
+    runtime
+        .reload_subscription(ConfigCheck { store: &system_config_store, cache: &values }, reconcile, reload)
+        .reload_observer(&reload_observer)
+        .connection_observer(&connection_observer)
+        .run(shutdown)
+        .await
+    ```
+
+    Invalidate derived state by what `SyncRuntimeConfig::replace` returns, not by
+    `message.keys`. A notification for one key that reloads the whole table also applies another
+    key's lost change, and the check then finds nothing left to report. Every storage-topology
+    notification in AsterDrive does this.
+  - `ConfigReloadObservation::source` can be `periodic_check`.
+
 - **`TokenHash` moves to `aster_forge_crypto` (breaking, #437)** — the stored-secret hash from
   #427 is a general type, not an external-auth one: `aster_forge_crypto::TokenHash` (feature
   `sha256`), built with the public `TokenHash::of(secret: &str)`. Same stored form (SHA-256,

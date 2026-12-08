@@ -247,7 +247,7 @@ impl crate::ValidatableConfig for ConfigSyncConfig {
 ///
 /// This common backend factory owns backend dispatch, runtime ID generation, and the reload topic
 /// (`<namespace>.config_reload`). Product crates only pass their reverse-DNS namespace and provide
-/// their reload callback to [`ConfigSyncRuntime::run_reload_subscription`].
+/// their callbacks to [`ConfigSyncRuntime::reload_subscription`].
 ///
 /// # Errors
 ///
