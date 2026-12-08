@@ -77,21 +77,29 @@ fn every_reference_of_a_cursor_page_resolves() {
 /// `next_cursor` is the cursor's own schema or `null`, in the envelopes and in the composed pages.
 #[test]
 fn next_cursor_is_the_cursor_or_null_everywhere() {
-    let string = json!({"oneOf": [{"type": "string"}, {"type": "null"}]});
-    let id = json!({"oneOf": [{
+    let string = json!([{"type": "string"}, {"type": "null"}]);
+    let id = json!([{
         "type": "object",
         "description": "Numeric id cursor for resources sorted by id.",
         "required": ["id"],
         "properties": {"id": {"type": "integer", "format": "int64", "description": "Cursor id."}},
-    }, {"type": "null"}]});
+    }, {"type": "null"}]);
     let (mut cursors, mut references) = (Vec::new(), Vec::new());
     walk(&document(), "next_cursor", &mut cursors, &mut references);
     assert_eq!(cursors.len(), 4, "two envelopes, two pages: {cursors:?}");
-    assert_eq!(
-        cursors.iter().filter(|cursor| **cursor == string).count(),
-        2
-    );
-    assert_eq!(cursors.iter().filter(|cursor| **cursor == id).count(), 2);
+    for cursor in &cursors {
+        assert_eq!(
+            cursor["description"], "Cursor that can be sent back to fetch the next page.",
+            "{cursor}"
+        );
+    }
+    let one_of = |expected: &Value| {
+        cursors
+            .iter()
+            .filter(|cursor| cursor["oneOf"] == *expected)
+            .count()
+    };
+    assert_eq!((one_of(&string), one_of(&id)), (2, 2), "{cursors:?}");
     let page = CursorPage::new(vec![Item { name: "a".into() }], 1, 1, None::<String>);
     assert_eq!(
         serde_json::to_value(page).unwrap()["next_cursor"],
