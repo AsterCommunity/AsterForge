@@ -21,8 +21,10 @@
 //! durable replace, links and read-only files refused). Each applied migration is logged with its
 //! key paths, never a value.
 //!
-//! Environment variables are never rewritten: a set variable for an old key refuses startup with
-//! [`ConfigMigrationError::Environment`], which names what replaces it. Every refusal names the
+//! Environment variables are never rewritten: a variable that sets an old key refuses startup with
+//! [`ConfigMigrationError::Environment`], which names what replaces it. Whether the environment
+//! sets a key is the product's question, answered by its own mapping; [`EnvironmentKeys`] answers
+//! it as config-rs's `Environment` source reads the variables. Every refusal names the
 //! keys that need a manual edit.
 //!
 //! A product's declarations are compatibility paths for configurations older releases wrote, so
@@ -35,8 +37,10 @@ use toml_edit::{DocumentMut, Entry, Key, TableLike};
 
 use crate::config_file::{self, ConfigFileError, Pauses, Rewrite};
 
+mod environment;
 mod logging;
 
+pub use environment::{ENVIRONMENT_SEPARATOR, EnvironmentKeys};
 pub use logging::LEGACY_LOGGING_OUTPUTS;
 
 /// One declared change to the configuration file. Key paths are table names then the key:
@@ -144,9 +148,9 @@ impl TransformRefusal {
 /// A product's migrations and how its environment overrides are named.
 #[derive(Debug)]
 pub struct ConfigMigrations<'a> {
-    /// The prefix of the product's environment overrides: with `"ASTER"`, `auth.master_key` is
-    /// read from `ASTER__AUTH__MASTER_KEY` (the prefix, then each path segment in upper case,
-    /// joined by `__`).
+    /// The prefix of the product's environment overrides, for the canonical variable names in
+    /// refusals: with `"ASTER"`, `auth.master_key` is `ASTER__AUTH__MASTER_KEY` (the prefix, then
+    /// each path segment in upper case, joined by `__`).
     pub env_prefix: &'a str,
     /// The migrations, in the order they apply.
     pub migrations: &'a [ConfigMigration<'a>],
@@ -241,9 +245,13 @@ pub enum ConfigMigrationError {
         reason: String,
     },
     /// An environment variable sets an old key. Environment variables are never rewritten.
-    #[error("the environment variable {name} is no longer read: {fix}")]
+    #[error(
+        "the environment sets {key} ({name}, in any case and with `.` or `__`), which is no longer read: {fix}"
+    )]
     Environment {
-        /// The variable.
+        /// The old key, dotted.
+        key: String,
+        /// Its canonical variable name; the product may read other spellings of it.
         name: String,
         /// What to set instead, or why the key is gone.
         fix: String,
@@ -262,10 +270,13 @@ pub enum ConfigMigrationError {
 ///
 /// Call it at startup before anything else reads or writes the file (in particular before
 /// `generated_secrets::ensure_generated_secrets` (feature `generated-secrets`), so a renamed
-/// secret is moved, not generated anew), then load the configuration as usual. `env_is_set`
-/// reports whether an environment variable is set (pass
-/// `|name| std::env::var_os(name).is_some()`, or the product's case-insensitive lookup); it is a
-/// parameter so tests do not touch the process environment. `clock` names the backup. A missing
+/// secret is moved, not generated anew), then load the configuration as usual. `env_sets_key`
+/// reports whether the environment sets the key at a path (`&["auth", "mfa_secret_key"]`) as the
+/// product reads it: a product that loads through config-rs's
+/// `Environment::with_prefix(prefix).separator("__")` passes
+/// `|path| keys.sets(path)` with `keys` an [`EnvironmentKeys::from_process`], and `|_| false`
+/// when it reads no environment. It is a parameter so tests do not touch the process
+/// environment. `clock` names the backup. A missing
 /// file needs no migration. Blocks while another process holds the configuration's lock.
 ///
 /// # Errors
@@ -278,11 +289,11 @@ pub enum ConfigMigrationError {
 pub fn migrate_config(
     path: &Path,
     plan: &ConfigMigrations<'_>,
-    env_is_set: impl Fn(&str) -> bool,
+    env_sets_key: impl Fn(&[&str]) -> bool,
     clock: &dyn aster_forge_utils::time::Clock,
 ) -> Result<ConfigMigrationReport, ConfigMigrationError> {
     check_declarations(plan)?;
-    refuse_environment(plan, &env_is_set)?;
+    refuse_environment(plan, &env_sets_key)?;
     let rewritten =
         config_file::rewrite(path, &Migrations(plan), Some(clock), &mut Pauses::default())?;
     let applied = rewritten.applied.unwrap_or_default();
@@ -320,10 +331,10 @@ pub fn migrate_config_content(
     path: &Path,
     content: &str,
     plan: &ConfigMigrations<'_>,
-    env_is_set: impl Fn(&str) -> bool,
+    env_sets_key: impl Fn(&[&str]) -> bool,
 ) -> Result<MigratedContent, ConfigMigrationError> {
     check_declarations(plan)?;
-    refuse_environment(plan, &env_is_set)?;
+    refuse_environment(plan, &env_sets_key)?;
     let mut document = config_file::parse(path, content)?;
     let applied = Migrations(plan).apply(&mut document, path)?;
     let content = if applied.is_empty() {
@@ -506,67 +517,60 @@ fn check_declarations(plan: &ConfigMigrations<'_>) -> Result<(), ConfigMigration
     Ok(())
 }
 
-/// Refuses a set environment variable of an old key: environment variables are never rewritten.
+/// Refuses an environment variable that sets an old key: environment variables are never
+/// rewritten.
 fn refuse_environment(
     plan: &ConfigMigrations<'_>,
-    env_is_set: &impl Fn(&str) -> bool,
+    env_sets_key: &impl Fn(&[&str]) -> bool,
 ) -> Result<(), ConfigMigrationError> {
-    let refused = |name: String, fix: String| Err(ConfigMigrationError::Environment { name, fix });
+    let refused = |path: &[&str], fix: String| {
+        Err(ConfigMigrationError::Environment {
+            key: config_file::dotted(path),
+            name: env_name(plan.env_prefix, path),
+            fix,
+        })
+    };
     for migration in plan.migrations {
         match migration {
-            ConfigMigration::Rename { from, to } => {
-                let name = env_name(plan.env_prefix, from);
-                if env_is_set(&name) {
-                    return refused(
-                        name,
-                        format!(
-                            "{} was renamed to {}; set {} instead",
-                            config_file::dotted(from),
-                            config_file::dotted(to),
-                            env_name(plan.env_prefix, to)
-                        ),
-                    );
-                }
+            ConfigMigration::Rename { from, to } if env_sets_key(from) => {
+                return refused(
+                    from,
+                    format!(
+                        "it was renamed to {}; set {} instead",
+                        config_file::dotted(to),
+                        env_name(plan.env_prefix, to)
+                    ),
+                );
             }
-            ConfigMigration::Remove { key, reason } => {
-                let name = env_name(plan.env_prefix, key);
-                if env_is_set(&name) {
-                    return refused(
-                        name,
-                        format!(
-                            "{} was removed ({reason}); unset it",
-                            config_file::dotted(key)
-                        ),
-                    );
-                }
+            ConfigMigration::Remove { key, reason } if env_sets_key(key) => {
+                return refused(key, format!("it was removed ({reason}); unset it"));
             }
             ConfigMigration::Transform(transform) => {
                 for key in transform.keys {
                     let mut path = transform.table.to_vec();
                     path.push(key);
-                    let name = env_name(plan.env_prefix, &path);
-                    if env_is_set(&name) {
+                    if env_sets_key(&path) {
                         return refused(
-                            name,
+                            &path,
                             format!(
-                                "{} was replaced by {}; configure that instead",
-                                config_file::dotted(&path),
+                                "it was replaced by {}; configure that instead",
                                 transform.replacement
                             ),
                         );
                     }
                 }
             }
+            ConfigMigration::Rename { .. } | ConfigMigration::Remove { .. } => {}
         }
     }
     Ok(())
 }
 
-/// `<prefix>__<SEGMENT>__<SEGMENT>`, the variable a key is read from.
+/// `<prefix>__<SEGMENT>__<SEGMENT>`, the canonical variable of a key.
 fn env_name(prefix: &str, path: &[&str]) -> String {
     let mut name = prefix.to_owned();
     for segment in path {
-        name.push_str("__");
+        name.push_str(ENVIRONMENT_SEPARATOR);
         name.push_str(&segment.to_ascii_uppercase());
     }
     name

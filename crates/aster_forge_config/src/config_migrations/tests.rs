@@ -14,7 +14,7 @@ fn clock() -> ManualClock {
     ManualClock::new(Utc.with_ymd_and_hms(2026, 12, 8, 1, 2, 3).unwrap())
 }
 
-fn no_env(_: &str) -> bool {
+fn no_env(_: &[&str]) -> bool {
     false
 }
 
@@ -133,51 +133,80 @@ fn rename_refuses_when_both_keys_are_set() {
     assert_eq!(backups(&directory), NONE);
 }
 
-/// An old name set in the environment is refused with the new one, file or no file.
+/// A variable that sets an old key is refused with the fix, file or no file, in every spelling
+/// config-rs reads.
 #[test]
 fn environment_variables_of_old_keys_are_refused_with_the_fix() {
     let directory = TestTempDir::new("config-migrations-env");
     let path = directory.join("config.toml");
-    let only = |wanted: &'static str| move |name: &str| name == wanted;
+    let refuse = |migration: ConfigMigration<'static>, variable: &str| {
+        let environment = EnvironmentKeys::from_names("ASTER", [variable]);
+        migrate_config(
+            &path,
+            &plan(&[migration]),
+            |key| environment.sets(key),
+            &clock(),
+        )
+        .unwrap_err()
+    };
 
-    let error = migrate_config(
-        &path,
-        &plan(&[RENAME]),
-        only("ASTER__AUTH__MFA_SECRET_KEY"),
-        &clock(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "the environment variable ASTER__AUTH__MFA_SECRET_KEY is no longer read: \
-         auth.mfa_secret_key was renamed to auth.master_key; set ASTER__AUTH__MASTER_KEY instead"
-    );
+    for variable in [
+        "ASTER__AUTH__MFA_SECRET_KEY",
+        "ASTER__AUTH.MFA_SECRET_KEY",
+        "aster__auth__mfa_secret_key",
+    ] {
+        assert_eq!(
+            refuse(RENAME, variable).to_string(),
+            "the environment sets auth.mfa_secret_key (ASTER__AUTH__MFA_SECRET_KEY, in any case \
+             and with `.` or `__`), which is no longer read: it was renamed to auth.master_key; \
+             set ASTER__AUTH__MASTER_KEY instead",
+            "{variable}"
+        );
+    }
 
-    let error = migrate_config(
-        &path,
-        &plan(&[REMOVE_TOPIC]),
-        only("ASTER__CONFIG_SYNC__TOPIC"),
-        &clock(),
-    )
-    .unwrap_err();
+    let error = refuse(REMOVE_TOPIC, "Aster__Config_Sync__Topic");
     assert!(
-        matches!(&error, ConfigMigrationError::Environment { name, fix }
-            if name == "ASTER__CONFIG_SYNC__TOPIC" && fix.contains("derived from the namespace")),
+        matches!(&error, ConfigMigrationError::Environment { key, name, fix }
+            if key == "config_sync.topic"
+                && name == "ASTER__CONFIG_SYNC__TOPIC"
+                && fix.contains("derived from the namespace")),
         "{error:?}"
     );
 
-    let error = migrate_config(
-        &path,
-        &plan(&[LEGACY_LOGGING_OUTPUTS]),
-        only("ASTER__LOGGING__FILE"),
-        &clock(),
-    )
-    .unwrap_err();
+    let error = refuse(LEGACY_LOGGING_OUTPUTS, "aster__logging.file");
     assert!(
-        matches!(&error, ConfigMigrationError::Environment { name, fix }
-            if name == "ASTER__LOGGING__FILE" && fix.contains("[[logging.outputs]]")),
+        matches!(&error, ConfigMigrationError::Environment { key, name, fix }
+            if key == "logging.file"
+                && name == "ASTER__LOGGING__FILE"
+                && fix.contains("[[logging.outputs]]")),
         "{error:?}"
     );
+
+    // A variable below a renamed table sets it.
+    let error = refuse(
+        ConfigMigration::Rename {
+            from: &["log"],
+            to: &["logging"],
+        },
+        "ASTER__LOG__LEVEL",
+    );
+    assert!(
+        matches!(&error, ConfigMigrationError::Environment { key, .. } if key == "log"),
+        "{error:?}"
+    );
+
+    // The new names are not refused.
+    let environment = EnvironmentKeys::from_names(
+        "ASTER",
+        ["ASTER__AUTH__MASTER_KEY", "ASTER__LOGGING__LEVEL"],
+    );
+    migrate_config(
+        &path,
+        &plan(&[RENAME, REMOVE_TOPIC, LEGACY_LOGGING_OUTPUTS]),
+        |key| environment.sets(key),
+        &clock(),
+    )
+    .unwrap();
     assert!(!path.exists(), "nothing is written");
 }
 
@@ -465,7 +494,7 @@ fn a_renamed_secret_is_moved_before_secrets_are_generated() {
             env_var: "ASTER__AUTH__MASTER_KEY",
             generate: &|| "generated".to_owned(),
         }],
-        no_env,
+        |_: &str| false,
     )
     .unwrap();
 

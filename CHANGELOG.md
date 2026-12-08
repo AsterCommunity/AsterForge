@@ -1390,6 +1390,17 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`config_migrations`: the environment probe asks the product about key paths (breaking,
+  #419)** — `migrate_config` and `migrate_config_content` take `env_sets_key: impl
+  Fn(&[&str]) -> bool`, asked about a key path (`["auth", "mfa_secret_key"]`), instead of
+  `env_is_set: impl Fn(&str) -> bool` asked about one exact name Forge built
+  (`ASTER__AUTH__MFA_SECRET_KEY`). Products read the environment through config-rs, which also
+  reads `ASTER__AUTH.MFA_SECRET_KEY` and any case of it, so those spellings slipped past the probe
+  and the old key loaded silently. The new `config_migrations::EnvironmentKeys::from_process(prefix)`
+  answers it as config-rs 0.15's `Environment::with_prefix(prefix).separator("__")` reads the
+  variables (pass `|key| keys.sets(key)`; a variable below a table sets the table).
+  `ConfigMigrationError::Environment` gains `key` (the old key, dotted); `name` stays the canonical
+  variable, for operators.
 - **Scheduled task completion and audit retention read the store's clock
   (breaking, #412)** — two store calls no longer take a time the caller
   computed from its own clock.
