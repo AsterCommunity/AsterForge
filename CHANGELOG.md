@@ -1435,6 +1435,27 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`check_fence_in` returns its lock witness (breaking, #441)** —
+  `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in(txn, &fence)` returns
+  `Result<aster_forge_db::lock::Locked<'t, RuntimeLeaseFence>, RuntimeLeaseFenceError>` instead of
+  `Result<(), _>`: on success, the checked fence as the witness of the lock it took, borrowed from
+  `txn`. A fenced writer reads its clock with it after the wait for the lease row
+  (`clock.now(&fenced)`, #404), which it could not before (the lock was taken and its `Locked`
+  row dropped). The witness covers the reading on every backend: the row lock on PostgreSQL and
+  MySQL, the writer lock since BEGIN on SQLite. It is the one proof that the fence holds; there
+  is no second method.
+  - **Migration (products):** bind the result, `let fenced = lease_store.check_fence_in(txn,
+    &fence).await?;` (`Locked` is `#[must_use]`; a check that dates nothing binds `_fenced`),
+    and replace a `now_unlocked(WaitBound::RowLocksOf(..))` read after the check with
+    `clock.now(&fenced)` (AsterDrive's tunnel `persist_owner`, its FIXME). A closure that only
+    checks returns `.map(|_fenced| ())`: the witness cannot leave the transaction.
+  - Swept with it: the other lock entry points Forge hands to products already return their
+    witness (`SystemConfigStore::lock_key_in`, #404). The store methods that lock rows to write
+    them (config `upsert_in` / `delete_custom_in` / `rewrite_value_in`, and the auth, audit, mail
+    and external_auth `_in` writes) read their own clock after their locks and are not lock
+    entry points; a product reads its time after its own lock (the account row in an
+    `AuthTxn`).
+
 - **`TokenHash` moves to `aster_forge_crypto` (breaking, #437)** — the stored-secret hash from
   #427 is a general type, not an external-auth one: `aster_forge_crypto::TokenHash` (feature
   `sha256`), built with the public `TokenHash::of(secret: &str)`. Same stored form (SHA-256,

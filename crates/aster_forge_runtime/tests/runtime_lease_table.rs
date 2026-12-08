@@ -173,7 +173,7 @@ async fn guarded_write(
     id: i64,
 ) -> Result<(), RuntimeLeaseFenceError> {
     with_transaction(db, async |txn| {
-        store.store.check_fence_in(txn, fence).await?;
+        let _fenced = store.store.check_fence_in(txn, fence).await?;
         txn.execute_sql(&format!("INSERT INTO guarded_writes (id) VALUES ({id})"))
             .await
             .map_err(DbError::from)?;
@@ -403,6 +403,44 @@ async fn unknown_runtime_history_is_refused(backend: Backend) {
 }
 
 // --- Facade -----------------------------------------------------------------------------------
+
+/// The fence check returns its lock's witness (#441): the checked fence, borrowed from the
+/// transaction, which a guarded write reads its clock with after the wait for the lease row (the
+/// row lock on `PostgreSQL` and `MySQL`, the writer lock on `SQLite`).
+async fn a_guarded_write_reads_the_clock_with_the_fence_witness(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = migrated(&db).await;
+    let now = start();
+    assert_eq!(
+        acquire(&store, "node-a", now, 30).await,
+        RuntimeLeaseAcquire::Acquired { generation: 1 }
+    );
+    let written = now + chrono::Duration::seconds(7);
+    store.clock.set(written);
+    let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(store.clock.clone()));
+    let read = with_transaction(&db, async |txn| {
+        let fenced = store.store.check_fence_in(txn, &fence("node-a", 1)).await?;
+        assert_eq!(
+            *fenced,
+            fence("node-a", 1),
+            "the witness is the checked fence"
+        );
+        let at = clock.now(&fenced).expect("a storable reading");
+        txn.execute_sql(&format!(
+            "INSERT INTO guarded_writes (id) VALUES ({})",
+            at.timestamp()
+        ))
+        .await
+        .map_err(DbError::from)?;
+        Ok::<_, RuntimeLeaseFenceError>(at)
+    })
+    .await
+    .expect("the leader writes, dated after its fence");
+    assert_eq!(read, written);
+    assert_eq!(guarded_rows(&db).await, [written.timestamp()]);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
 
 /// Acquire, a guarded write, a takeover after expiry that rejects the stale leader's fence, then
 /// release: the new leader keeps writing until it releases, and the next owner gets the next
@@ -817,6 +855,7 @@ async fn contract(backend: Backend) {
     extending_runtime_twice_is_refused(backend).await;
     unknown_runtime_history_is_refused(backend).await;
     acquire_fence_takeover_release(backend).await;
+    a_guarded_write_reads_the_clock_with_the_fence_witness(backend).await;
     current_holder_follows_expiry_takeover_and_release(backend).await;
     find_reads_the_row_as_stored(backend).await;
     stored_timestamps_equal_a_fresh_read(backend).await;

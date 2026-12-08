@@ -438,7 +438,8 @@ where
     /// Capture it in task closures with destructive side effects and pass it
     /// to `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in` inside the
     /// transaction that commits them; a stale former leader's transaction is
-    /// then rejected. The group is rebuilt on every acquisition, so the fence
+    /// then rejected, and the returned witness dates the writes
+    /// (`clock.now(&fenced)`). The group is rebuilt on every acquisition, so the fence
     /// captured here always belongs to the workers it is handed to.
     pub fn lease_fence(&self) -> aster_forge_runtime::RuntimeLeaseFence {
         self.lease_fence.clone()
