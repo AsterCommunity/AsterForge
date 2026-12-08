@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use aster_forge_utils::numbers::{u32_to_usize, u64_to_usize, usize_to_u32, usize_to_u64};
 
-use crate::namespaces::{NamespaceId, same_name};
+use crate::namespaces::NamespaceId;
 use crate::syntax::XML_NAMESPACE_URI;
 use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
@@ -250,7 +250,7 @@ impl<'a> ArenaView<'a> {
         for binding in self.bindings(scope) {
             let binding = binding?;
             let bound = self.value_bytes(binding.prefix).ok_or(())?;
-            if same_name(bound, prefix.as_bytes()) {
+            if bound == prefix.as_bytes() {
                 return Ok(Some(binding.name).filter(|name| *name != NamespaceId::NONE));
             }
         }

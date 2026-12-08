@@ -8,7 +8,7 @@ use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
-use crate::namespaces::{NamespaceId, has_duplicate_name, same_name};
+use crate::namespaces::{NamespaceId, has_duplicate_name};
 use crate::syntax::{
     check_attribute_text, check_character_data, check_declaration_is_first,
     check_namespace_binding, check_text_outside_root, configure_reader, content_outside_root,
@@ -358,10 +358,7 @@ impl<'a> DocumentBuilder<'a> {
         let known = own
             .chain(view.bindings(parent_scope).filter_map(Result::ok))
             .map(|binding| binding.name)
-            .find(|id| {
-                view.namespace_name(*id)
-                    .is_some_and(|known| same_name(known.as_bytes(), name.as_bytes()))
-            });
+            .find(|id| view.namespace_name(*id) == Some(name));
         known.unwrap_or_else(|| {
             self.namespace_names.push(name.into());
             NamespaceId(self.namespace_names.len() - 1 + NamespaceId::FIRST_DECLARED)

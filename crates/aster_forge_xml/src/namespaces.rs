@@ -28,19 +28,9 @@ impl NamespaceId {
     pub(crate) const FIRST_DECLARED: usize = 3;
 }
 
-/// Compares two names, the lengths first.
-pub(crate) fn same_name(left: &[u8], right: &[u8]) -> bool {
-    #[cfg(test)]
-    work::add(if left.len() == right.len() {
-        left.len()
-    } else {
-        1
-    });
-    left == right
-}
-
 /// Returns whether one element has two attributes with the same expanded name (Namespaces in XML
-/// 1.0 §6.3). `names` holds the namespace and the local name of each.
+/// 1.0 §6.3). `names` holds the namespace and the local name of each. It takes ids, so no
+/// comparison here reads a namespace name.
 pub(crate) fn has_duplicate_name(names: &mut [(NamespaceId, &str)]) -> bool {
     names.sort_unstable();
     names.windows(2).any(|pair| pair[0] == pair[1])
@@ -92,10 +82,7 @@ impl NamespaceTable {
         if self.bindings.len() >= self.max_bindings {
             return Err(XmlSafetyError::TooManyNamespaces);
         }
-        let known = self
-            .bindings
-            .iter()
-            .find(|binding| same_name(binding.name.as_bytes(), name.as_bytes()));
+        let known = self.bindings.iter().find(|binding| binding.name == name);
         let id = if let Some(known) = known {
             known.id
         } else {
@@ -118,7 +105,7 @@ impl NamespaceTable {
         self.bindings
             .iter()
             .rev()
-            .find(|binding| same_name(binding.prefix.as_bytes(), prefix.as_bytes()))
+            .find(|binding| binding.prefix == prefix)
             .filter(|binding| !binding.name.is_empty())
             .map(|binding| (binding.id, binding.name.as_str()))
     }
@@ -144,28 +131,6 @@ impl NamespaceTable {
     fn prefix_namespace(&self, prefix: &str) -> Result<Option<&str>, UnboundPrefix> {
         let (_, namespace) = self.lookup(prefix).ok_or(UnboundPrefix)?;
         Ok(Some(namespace))
-    }
-}
-
-/// Counts the bytes that [`same_name`] may compare, so that tests can check the work instead of
-/// the time.
-#[cfg(test)]
-pub(crate) mod work {
-    use std::cell::Cell;
-
-    thread_local! {
-        static BYTES: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(crate) fn add(bytes: usize) {
-        BYTES.set(BYTES.get() + bytes);
-    }
-
-    /// Returns the bytes compared while `run` runs.
-    pub(crate) fn of(run: impl FnOnce()) -> usize {
-        let before = BYTES.get();
-        run();
-        BYTES.get() - before
     }
 }
 
