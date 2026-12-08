@@ -6,7 +6,7 @@
 use std::sync::Mutex;
 
 use aster_forge_auth::stage::{Flow, Mfa, Token};
-use aster_forge_auth::{AccountId, AuthConnection};
+use aster_forge_auth::{AccountId, AuthConnection, AuthTxn};
 use aster_forge_db::DbError;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::retry::RetryConfig;
@@ -184,13 +184,35 @@ async fn auth_writes_and_commit_effects_share_one_transaction() {
     );
 }
 
-/// Every attempt of the retry form opens a new witness at `Open`.
+/// A product hook a kernel calls at whatever stage it has reached.
+trait Hooks {
+    fn after_lock<S: Sync>(
+        &self,
+        auth: &AuthTxn<'_, S>,
+    ) -> impl Future<Output = Result<(), ProductError>> + Send;
+}
+
+struct ProductHooks;
+
+impl Hooks for ProductHooks {
+    async fn after_lock<S: Sync>(&self, auth: &AuthTxn<'_, S>) -> Result<(), ProductError> {
+        auth.transaction()
+            .execute_sql("UPDATE accounts SET note = 'hook' WHERE id = 7")
+            .await
+            .map_err(DbError::from)?;
+        Ok(())
+    }
+}
+
+/// Every attempt of the retry form opens a new witness at `Open`, and a hook generic over the
+/// stage takes it.
 #[tokio::test]
 async fn every_retry_attempt_opens_a_new_witness() {
     let db = database().await;
     let finished = Mutex::new(Vec::new());
     let config = RetryConfig::deadlock();
     let retryable = |error: &ProductError| matches!(error, ProductError::Refused);
+    let hooks = ProductHooks;
     let mut attempts = 0;
     with_effects_retry(
         &AuthConnection::new(&db),
@@ -205,7 +227,8 @@ async fn every_retry_attempt_opens_a_new_witness() {
                 .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'effects')")
                 .await
                 .map_err(DbError::from)?;
-            let _token = auth.account_locked(ALICE).advance::<Token>();
+            let token = auth.account_locked(ALICE).advance::<Token>();
+            hooks.after_lock(&token).await?;
             if attempts == 1 {
                 return Err(ProductError::Refused);
             }
@@ -217,7 +240,7 @@ async fn every_retry_attempt_opens_a_new_witness() {
     .expect("second attempt");
     assert_eq!(attempts, 2);
     assert_eq!(finished.lock().expect("lock").len(), 2);
-    assert_eq!(notes(&db).await, ["effects"]);
+    assert_eq!(notes(&db).await, ["hook"]);
 }
 
 /// Effects that own what they hold, as the products' do.
