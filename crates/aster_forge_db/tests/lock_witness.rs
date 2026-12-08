@@ -288,18 +288,11 @@ mod containers {
     #[tokio::test]
     async fn mysql_witnesses() {
         let container = MysqlTestContainer::start(&suite()).await;
-        let name = format!("lock_witness_{}", uuid::Uuid::new_v4().simple());
-        container.remember_resource(&name);
-        let root = sea_orm::Database::connect(container.root_url())
-            .await
-            .expect("mysql root");
-        root.execute_sql(&format!("CREATE DATABASE `{name}`"))
-            .await
-            .expect("database");
-        let db = sea_orm::Database::connect(container.database_url(&name))
-            .await
-            .expect("mysql");
-        let mut contender = sea_orm::ConnectOptions::new(container.database_url(&name));
+        let database = container
+            .create_database(&format!("lock_witness_{}", uuid::Uuid::new_v4().simple()))
+            .await;
+        let db = database.connect().await;
+        let mut contender = sea_orm::ConnectOptions::new(database.url());
         contender.max_connections(1);
         let contender = sea_orm::Database::connect(contender).await.expect("mysql");
         aster_forge_db::lock_wait::short_lock_waits(&contender)
@@ -311,10 +304,6 @@ mod containers {
         witnesses_are_locks(&db, &contender, None).await;
         contender.close().await.expect("close");
         db.close().await.expect("close");
-        root.execute_sql(&format!("DROP DATABASE `{name}`"))
-            .await
-            .expect("drop");
-        root.close().await.expect("close");
-        container.forget_resource(&name);
+        database.cleanup().await;
     }
 }

@@ -35,12 +35,7 @@ fn test_suite() -> &'static TestContainerSuite {
 }
 
 fn unique_database_name(prefix: &str) -> String {
-    static COUNTER: AtomicUsize = AtomicUsize::new(0);
-    format!(
-        "{prefix}_{}_{}",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
+    format!("{prefix}_{}", uuid::Uuid::new_v4().simple())
 }
 
 fn update_max(max_active: &AtomicUsize, active: usize) {
@@ -433,20 +428,13 @@ async fn postgres_serializes_migrations_and_releases_after_error() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_serializes_migrations_and_releases_after_error() {
     let container = MysqlTestContainer::start(test_suite()).await;
-    let database_name = unique_database_name("forge_migration_mysql");
-    container.remember_resource(&database_name);
-    let root = Database::connect(container.root_url()).await.unwrap();
-    root.execute_sql(&format!("CREATE DATABASE `{database_name}`"))
-        .await
-        .unwrap();
-    let database = Database::connect(container.database_url(&database_name))
-        .await
-        .unwrap();
+    let test_database = container
+        .create_database(&unique_database_name("forge_migration_mysql"))
+        .await;
+    let database = test_database.connect().await;
 
     assert_same_namespace_serializes(&database, "forge:mysql:migration-lock").await;
-    let waiter = Database::connect(container.database_url(&database_name))
-        .await
-        .unwrap();
+    let waiter = test_database.connect().await;
     assert_lock_wait_is_announced_once(&database, &waiter, "forge:mysql:lock-wait").await;
     waiter.close().await.unwrap();
     assert_different_namespaces_can_overlap(
@@ -462,11 +450,7 @@ async fn mysql_serializes_migrations_and_releases_after_error() {
     assert_mysql_index_helpers_are_idempotent(&database).await;
 
     database.close().await.unwrap();
-    root.execute_sql(&format!("DROP DATABASE `{database_name}`"))
-        .await
-        .unwrap();
-    root.close().await.unwrap();
-    container.forget_resource(&database_name);
+    test_database.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
