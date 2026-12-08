@@ -110,7 +110,7 @@ async fn start_in_two_calls(
     second: u16,
 ) -> Outcome<[CooldownDecision; 2]> {
     let (first, second) = (flow(first), flow(second));
-    let decided = with_auth_transaction(&db, async |auth| {
+    let decided = with_transaction(&AuthConnection::new(&db), async |auth| {
         let cooling = auth.advance::<Cooldown>();
         let mut decisions = [CooldownDecision::Started; 2];
         for (decision, subject) in decisions.iter_mut().zip([&first, &second]) {

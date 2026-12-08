@@ -7,7 +7,7 @@
 //! permissions, audit events, and error presentation. Refresh sessions are accessed through
 //! `RefreshSessionStore`, so the JWT, password, backoff and credentials code does not depend on
 //! `SeaORM` or a product schema. Feature `store` adds [`AccountId`] stores: the lock-order witness
-//! of auth writes (`AuthTxn`, `with_auth_transaction`) over a `SeaORM` transaction. Feature
+//! of auth writes (`AuthTxn`, `AuthConnection`) over a `SeaORM` transaction. Feature
 //! `migrations` adds the Forge migration sets of the enabled capabilities and
 //! `migrations::CanonicalColumns`, the one-time rewrite of stored usernames and email
 //! addresses to their canonical form that products run from their own migration.
@@ -81,9 +81,9 @@ mod setting;
 #[cfg(any(feature = "jwt", feature = "login-backoff"))]
 mod time;
 
-pub use account::{AccountId, AccountPublicId, AccountPublicIdError};
+pub use account::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion};
 #[cfg(feature = "store")]
-pub use account::{AuthTxn, Precedes, stage, with_auth_transaction};
+pub use account::{AuthConnection, AuthTxn, Precedes, stage};
 #[cfg(feature = "jwt")]
 pub use coordinator::RefreshCoordinator;
 pub use error::{AuthError, Result};
@@ -92,7 +92,7 @@ pub use ids::{IdSource, RandomIdSource, RefreshJti, SessionId};
 #[cfg(feature = "jwt")]
 pub use jwt::{
     AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtSigner, JwtVerifier,
-    Restriction, SessionVersion, TokenClaims, TokenLifetimes, VerifiedToken,
+    Restriction, TokenClaims, TokenLifetimes, VerifiedToken,
 };
 #[cfg(feature = "jwt")]
 pub use refresh::{
@@ -144,7 +144,9 @@ pub use login_backoff::{
 #[cfg(feature = "password")]
 mod password;
 #[cfg(feature = "password")]
-pub use password::{DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHashRuntime, PasswordWorkError};
+pub use password::{
+    DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHash, PasswordHashRuntime, PasswordWorkError,
+};
 
 #[cfg(feature = "credentials")]
 mod credentials;

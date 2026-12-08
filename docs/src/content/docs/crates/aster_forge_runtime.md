@@ -170,7 +170,7 @@ with_transaction(&writer_db, async |txn| {
 - 检查通过时返回 fence 的锁见证 `aster_forge_db::lock::Locked<'t, RuntimeLeaseFence>`（#441）：借用这个事务，解引用就是检查过的 fence，也是证明 fence 成立的唯一方式。受保护写入用它读时钟（`clock.now(&fenced)`），读数在等待 lease row 之后；PostgreSQL/MySQL 上它代表这次检查拿到的行锁，SQLite 上代表事务从 BEGIN 起持有的写锁。只做检查、不读时间的写入也要绑定它（`let _fenced = ..`），`Locked` 是 `#[must_use]`。
 
 - PostgreSQL/MySQL 上，检查用 `SELECT ... FOR UPDATE` 锁住 lease row：接管时更新同一行的 `UPDATE` 会等待这个事务结束，所以受保护的写入要么在接管前提交，要么在接管后被拒绝。SQLite 上 Forge 的写事务从 BEGIN 起持有数据库写锁（`BEGIN IMMEDIATE`，见 `aster_forge_db` 文档「事务」），来自本进程或其他进程的接管同样等待这个事务结束。
-- `txn` 是任何 `aster_forge_db::transaction::InTransaction`（事务本身，或 `with_auth_transaction` 里 `let txn = auth.transaction();` 之后的 `&txn`），传连接池编译不过：在池上 `FOR UPDATE` 什么也锁不住。
+- `txn` 是任何 `aster_forge_db::transaction::InTransaction`（事务本身，或 `AuthConnection` 的事务里 `let txn = auth.transaction();` 之后的 `&txn`），传连接池编译不过：在池上 `FOR UPDATE` 什么也锁不住。
 - 检查失败返回 `RuntimeLeaseFenceError::Superseded { held, current }`（`is_superseded()`），读不到 lease row 时 `current` 为 `None`；数据库错误为 `RuntimeLeaseFenceError::Database`。产品把它映射到自己的错误并让事务回滚，不要按消息字符串分类。
 - 只检查 generation 和 owner，不检查 `expires_at`：已过期但还没有人接管的 lease 仍然可以安全写入，也不依赖主机时钟。
 - 行锁也会阻塞本 leader 自己的续约，受保护事务要短；长时间批处理应分成多个小事务，每个事务各自检查 fence。

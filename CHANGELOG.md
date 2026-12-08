@@ -675,7 +675,7 @@ cutover: stop old instances before the new one migrates. (#139)
     an account subject in a transaction that does not hold that account is
     `AccountNotHeld`. Issuing locks with ensure-and-lock (no shared-to-exclusive
     upgrade). `Lifetime::not_after` caps an expiry at `min(now + ttl, cap)`.
-  - `revoke_in`, `revoke_subject_in` (account deletion, instead of a foreign
+  - `revoke_in`, `delete_account_in` (account deletion, instead of a foreign
     key), `find_pending` and the bounded `delete_expired`. Errors are
     `VerificationStoreError` with fixed `Display` texts.
   - `AuthTxn` stores generic over the holder bound `stage::Holder` (sealed).
@@ -743,7 +743,7 @@ cutover: stop old instances before the new one migrates. (#139)
     against per-instance buckets, `Refuse` fails every check with
     `MfaStoreError::Budget` until Redis is back.
   - Every write takes an `AuthTxn` at the `Mfa` stage inside the product's
-    `with_auth_transaction` call; an error the callback returns rolls back the
+    auth transaction; an error the callback returns rolls back the
     code or step, never the budget attempt (taken in the cache first). Errors
     are structured (`MfaStoreError`), with no secret, code or driver text in
     `Display`.
@@ -760,9 +760,8 @@ cutover: stop old instances before the new one migrates. (#139)
   is the product's account id. With feature `store` (no database TLS backend),
   `AuthTxn<'t, Stage>` witnesses the global lock order of auth writes: (open →)
   account → flow → mfa → cooldown → token → identity. Only
-  `with_auth_transaction(&db, async |auth| …)` makes one, at `stage::Open`, for
-  the transaction it begins through `aster_forge_db::transaction::with_transaction`
-  (`Ok` commits, `Err` rolls back and is returned unchanged). The witness borrows
+  a transaction boundary over `AuthConnection::new(&db)` makes one, at `stage::Open`, for
+  the transaction it begins (#477). The witness borrows
   that transaction for the callback, only moves forward by value
   (`account_locked`, `advance`), is neither `Clone` nor `Copy`, and lends the
   transaction as `&impl ConnectionTrait` (no savepoint, commit or rollback).
@@ -1672,6 +1671,31 @@ cutover: stop old instances before the new one migrates. (#139)
     last good value and log a WARN. Do not clamp it or fall back to the default. A config reader
     for this is tracked in #478. Tokens, stored rows and the JWT wire format
     are unchanged.
+- **Auth writes and commit effects in one transaction (breaking, #477, #476)** —
+  `with_transaction`, `with_effects` and `with_effects_retry` take a `TransactionSource`, which decides what the callback receives. A connection gives
+  `&DatabaseTransaction`, as before; `aster_forge_auth::AuthConnection` gives the lock-order
+  witness `AuthTxn`, opened only from the `Fresh` transaction a boundary began on a connection.
+  - `with_auth_transaction(&db, ..)` is removed: use
+    `with_transaction(&AuthConnection::new(&db), ..)`, or `with_effects` when the operation has
+    commit effects.
+  - `CooldownStore::delete_account_in` is new, and `VerificationTokenStore::delete_account_in`
+    replaces `revoke_subject_in`. An account's deletion calls `delete_account_in` of every auth
+    store in the deleting transaction: a later account with the same id would inherit what is
+    left.
+  - The primary key of `aster_forge_auth_verification_cooldowns` is now
+    `(subject_digest, purpose)`. The entry was in no published version and is edited in place:
+    recreate a development database that already ran it.
+  - **Migration (products):** `async |txn|` call sites stay as they are. A function generic over
+    the connection that calls `with_transaction` inside asks for
+    `TransactionTrait<Transaction: 'static>` instead of `TransactionTrait` (AsterDrive
+    `upload_session_repo::try_create`). Move the revocation of a
+    deleted account's links into the deleting transaction.
+- **`PasswordHashRuntime::hash_password` returns a `PasswordHash` (breaking, #230)** — only the
+  hasher makes one, so an API that takes it can't be given a password or arbitrary text. `Debug`
+  hides it. `SessionVersion` is available without the `jwt` feature, at the same path and with the
+  same behavior and JWT format.
+  - **Migration (products):** add `.into_string()` where the hash is stored and `.as_str()` where
+    it is compared or verified.
 - **One time source per process: no constructor builds its own `SystemClock` (breaking,
   #443)** — the types that read an `aster_forge_utils::time::TimeSource` directly (#426's
   exemptions) take the process's one source in their one constructor, the same
@@ -3509,12 +3533,12 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in` take `txn: &impl InTransaction` instead of `&DatabaseTransaction`,
   and `aster_forge_auth`'s `AuthTxn::transaction()` returns `&TransactionRef<'t>` instead of an
   opaque `&impl ConnectionTrait`, so other domains' `_in` methods run inside
-  `with_auth_transaction`. Migration: pass `&txn` for a transaction you own (`let txn =
+  an auth transaction. Migration: pass `&txn` for a transaction you own (`let txn =
   transaction::begin(..)`), and `txn` itself inside a `with_transaction` / `with_effects`
   callback, where it is already `&DatabaseTransaction`: `&txn` there is `&&DatabaseTransaction`,
   which the old concrete parameter accepted by deref coercion but `&impl InTransaction` does not
   (a reference to an `InTransaction` cannot be one, since sea-orm has no `ConnectionTrait` for
-  references and the orphan rule forbids adding it). Inside `with_auth_transaction` pass
+  references and the orphan rule forbids adding it). In an auth transaction pass
   `auth.transaction()` as is. A product
   helper that should accept both takes `&impl InTransaction`; a function pointer cannot use
   `impl Trait`, so one that named `&DatabaseTransaction` keeps that concrete type and the generic

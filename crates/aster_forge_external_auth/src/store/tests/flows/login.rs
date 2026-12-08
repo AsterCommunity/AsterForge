@@ -162,7 +162,7 @@ pub(super) async fn a_consumption_rolls_back_with_the_transaction(backend: Backe
     start(&db, &store, new_login(&state, &binding))
         .await
         .expect("start");
-    let result: Outcome<()> = with_auth_transaction(&db, async |auth| {
+    let result: Outcome<()> = with_transaction(&AuthConnection::new(&db), async |auth| {
         let flow_stage = auth.advance::<Flow>();
         let consumed = store
             .consume_login_in(&flow_stage, &state, &binding)

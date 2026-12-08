@@ -29,7 +29,7 @@ use aster_forge_auth::verification::{
     CooldownStoreError, CooldownSubject, VerificationFieldProblem, VerificationPurpose,
     VerificationSubject,
 };
-use aster_forge_auth::{AccountId, DOMAIN, with_auth_transaction};
+use aster_forge_auth::{AccountId, AuthConnection, DOMAIN};
 use aster_forge_crypto::MasterKey;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::DatabaseErrorKind;
@@ -38,6 +38,7 @@ use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::interleave::Scenario;
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
+use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
 use aster_forge_utils::time::TimeSource;
 use aster_forge_validation::email::NormalizedEmail;
@@ -147,7 +148,7 @@ async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Coo
 
 type Outcome<T> = Result<T, CooldownStoreError>;
 
-/// One start in its own `with_auth_transaction` call, holding `holder`'s account (the product's
+/// One start in its own auth transaction, holding `holder`'s account (the product's
 /// account lock is omitted: Forge has no account table) or none. `Ok` commits.
 async fn start_holding(
     db: &DatabaseConnection,
@@ -157,7 +158,7 @@ async fn start_holding(
     subjects: &[CooldownSubject<'_>],
     period: CooldownPeriod,
 ) -> Outcome<CooldownDecision> {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         if let Some(account) = holder {
             let cooling = auth.account_locked(account).advance::<Cooldown>();
             store
@@ -188,7 +189,7 @@ async fn start(
 
 /// The account subject of a transaction holding `account`.
 async fn account_subject(db: &DatabaseConnection, account: AccountId) -> VerificationSubject {
-    with_auth_transaction(db, async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         VerificationSubject::account_of(&auth.account_locked(account))
     })
     .await
@@ -277,6 +278,7 @@ async fn contract(backend: Backend) {
     // D1, the clock read after the lock wait, runs on PostgreSQL and MySQL only (see
     // `the_clock_is_read_after_the_lock`): on SQLite the order is structural.
     delete_expired_honours_the_limit(backend).await;
+    deleting_an_account_removes_its_cooldowns(backend).await;
     a_restart_during_cleanup_survives_clock_skew(backend).await;
     database_errors_hide_driver_text(backend).await;
     find_reads_when_a_cooldown_ends(backend).await;
@@ -316,7 +318,7 @@ mod subjects;
 
 use cleanup::{
     a_restart_during_cleanup_survives_clock_skew, database_errors_hide_driver_text,
-    delete_expired_honours_the_limit,
+    delete_expired_honours_the_limit, deleting_an_account_removes_its_cooldowns,
 };
 use ordering::{
     concurrent_starts_have_one_winner, overlapping_starts_in_opposite_orders_queue,

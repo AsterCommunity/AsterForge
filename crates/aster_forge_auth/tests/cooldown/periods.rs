@@ -199,7 +199,7 @@ pub(super) async fn a_rollback_leaves_no_cooldown(backend: Backend) {
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     let rolled_back: Result<(), aster_forge_db::DbError> =
-        with_auth_transaction(&db, async |auth| {
+        with_transaction(&AuthConnection::new(&db), async |auth| {
             let cooling = auth.advance::<Cooldown>();
             let decision = store
                 .try_start_in(&cooling, &RESET, &subjects, period(60))

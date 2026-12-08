@@ -43,7 +43,6 @@ pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
     assert!(matches!(error, VerificationStoreError::AccountNotHeld));
     for refused in [
         anonymous!(&db, |token| store.revoke_in(&token, &RESET, &alice)).map(|_| ()),
-        anonymous!(&db, |token| store.revoke_subject_in(&token, &alice)).map(|_| ()),
         anonymous!(&db, |token| store
             .consume_code_in(&token, &RESET, &alice, "123456"))
         .map(|_| ()),
@@ -282,7 +281,7 @@ pub(super) async fn codes_count_attempts(backend: Backend) {
     );
 
     let code = issue_code(&db, &store, ALICE, 1).await;
-    let rolled_back = with_auth_transaction(&db, async |auth| {
+    let rolled_back = with_transaction(&AuthConnection::new(&db), async |auth| {
         let held = auth.account_locked(ALICE);
         let subject = VerificationSubject::account_of(&held)?;
         let token = held.advance::<Token>();

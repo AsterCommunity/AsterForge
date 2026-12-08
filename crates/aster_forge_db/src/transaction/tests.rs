@@ -4,6 +4,7 @@ mod effects;
 mod immediate;
 mod in_transaction;
 pub(crate) mod rollback_failure;
+mod send;
 mod snapshot;
 use super::{
     RetryRefusal, TransactionOutcome, commit_outcome_known_rolled_back, retry_refusal, rollback,
