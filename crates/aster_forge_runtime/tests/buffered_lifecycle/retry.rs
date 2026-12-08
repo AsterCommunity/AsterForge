@@ -84,6 +84,25 @@ async fn an_outage_is_ridden_out_in_order_without_a_product_call() {
     writer.stop(deadline()).await;
 }
 
+/// Records admitted during the backoff have room in the failed batch, and still wait for their own.
+#[tokio::test(start_paused = true)]
+async fn a_retried_partial_batch_takes_no_later_records() {
+    let (writer, seen) = scripted(config(8, 4), OverflowPolicy::Reject, |attempt, _| {
+        (attempt < 2).then_some(WriteFailureClass::Retryable)
+    });
+    writer.start().await.unwrap();
+    writer.record(0).await.unwrap();
+    writer.record(1).await.unwrap();
+    // Past the batch delay, and before the first retry 200 ms later at the earliest.
+    tokio::time::sleep(Duration::from_millis(10_050)).await;
+    assert_eq!(seen.attempts(), [[0, 1]]);
+    writer.record(2).await.unwrap();
+    writer.record(3).await.unwrap();
+    writer.flush(minute()).await.unwrap();
+    assert_eq!(seen.attempts(), [[0, 1], [0, 1], [0, 1], [2, 3]]);
+    writer.stop(deadline()).await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_wait_doubles_with_jitter_up_to_five_seconds() {
     let (writer, seen) = scripted(config(1, 1), OverflowPolicy::Reject, |_, _| {
