@@ -221,7 +221,7 @@ fn is_present(item: Option<&toml_edit::Item>) -> bool {
 fn dotted(secret: &GeneratedSecret<'_>) -> String {
     let mut path = secret.table.to_vec();
     path.push(secret.key);
-    config_file::dotted(&path)
+    path.join(".")
 }
 
 #[cfg(test)]
