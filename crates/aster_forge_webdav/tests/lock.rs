@@ -3,13 +3,13 @@
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    DavBackendError, DavBackendErrorKind, DavLock, DavLockPlan, DavLockPlanError, DavLockRefusal,
-    DavMethod, DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead,
-    DavRequestOrigin, DavResponseBody, Depth, IfHeader, lock_acquire_conflict_response,
-    lock_acquire_success_response, lock_discovery_element, lock_forbidden_response,
-    lock_limit_response, lock_refresh_success_response, lock_xml_error_response, parse_if_header,
-    plan_lock_request, refresh_token_mismatch_response, unlock_success_response,
-    unlock_token_mismatch_response, write_error_response,
+    DavBackendError, DavBackendErrorKind, DavLock, DavLockDepth, DavLockPlan, DavLockPlanError,
+    DavLockRefusal, DavLockScope, DavMethod, DavPath, DavPrincipal, DavPrincipalId,
+    DavProtocolErrorKind, DavRequestHead, DavRequestOrigin, DavResponseBody, Depth, IfHeader,
+    lock_acquire_conflict_response, lock_acquire_success_response, lock_discovery_element,
+    lock_forbidden_response, lock_limit_response, lock_refresh_success_response,
+    lock_xml_error_response, parse_if_header, plan_lock_request, refresh_token_mismatch_response,
+    unlock_success_response, unlock_token_mismatch_response, write_error_response,
 };
 use http::StatusCode;
 use http::header::{HeaderMap, HeaderValue};
@@ -98,8 +98,8 @@ fn lock_plan_selects_acquire_with_parsed_body_depth_and_timeout() {
         plan,
         DavLockPlan::Acquire {
             timeout,
-            shared: true,
-            deep: true,
+            scope: DavLockScope::Shared,
+            depth: DavLockDepth::Infinity,
             owner: Some(_),
         } if timeout == Duration::from_mins(1)
     ));
@@ -173,8 +173,8 @@ fn lock_success_responses_own_status_xml_and_lock_token_header_contract() {
         owner: None,
         timeout_at: None,
         timeout: Some(Duration::from_mins(1)),
-        shared: false,
-        deep: false,
+        scope: DavLockScope::Exclusive,
+        depth: DavLockDepth::Zero,
     };
     let response = lock_acquire_success_response(&lock, "/webdav", false).expect("LOCK response");
     assert_eq!(response.status, StatusCode::CREATED);
@@ -291,22 +291,22 @@ fn lock_xml_errors_are_mapped_by_the_protocol_layer() {
 /// RFC 4918 §6.1 and §7.4: a lock covers its root, and a depth-infinity lock every descendant.
 #[test]
 fn rfc4918_7_4_lock_coverage_follows_depth_on_segment_boundaries() {
-    for (root, deep, path, covered) in [
-        ("/a/", false, "/a/", true),
-        ("/a/", false, "/a", true),
-        ("/a.txt", false, "/a.txt", true),
-        ("/a/", false, "/a/b", false),
-        ("/a/", true, "/a/b", true),
-        ("/a/", true, "/a/b/c/", true),
+    for (root, depth, path, covered) in [
+        ("/a/", DavLockDepth::Zero, "/a/", true),
+        ("/a/", DavLockDepth::Zero, "/a", true),
+        ("/a.txt", DavLockDepth::Zero, "/a.txt", true),
+        ("/a/", DavLockDepth::Zero, "/a/b", false),
+        ("/a/", DavLockDepth::Infinity, "/a/b", true),
+        ("/a/", DavLockDepth::Infinity, "/a/b/c/", true),
         // A collection lock stored without its slash covers the same members.
-        ("/a", true, "/a/b", true),
+        ("/a", DavLockDepth::Infinity, "/a/b", true),
         // A name prefix is not an ancestor, and a lock never covers its parent.
-        ("/a", true, "/ab", false),
-        ("/a/", true, "/ab/c", false),
-        ("/a/b", true, "/a/", false),
-        ("/", false, "/", true),
-        ("/", false, "/a", false),
-        ("/", true, "/a/b", true),
+        ("/a", DavLockDepth::Infinity, "/ab", false),
+        ("/a/", DavLockDepth::Infinity, "/ab/c", false),
+        ("/a/b", DavLockDepth::Infinity, "/a/", false),
+        ("/", DavLockDepth::Zero, "/", true),
+        ("/", DavLockDepth::Zero, "/a", false),
+        ("/", DavLockDepth::Infinity, "/a/b", true),
     ] {
         let lock = DavLock {
             token: "urn:uuid:covers".to_owned(),
@@ -315,13 +315,13 @@ fn rfc4918_7_4_lock_coverage_follows_depth_on_segment_boundaries() {
             owner: None,
             timeout_at: None,
             timeout: None,
-            shared: false,
-            deep,
+            scope: DavLockScope::Exclusive,
+            depth,
         };
         assert_eq!(
             lock.covers(&DavPath::new(path).expect("path")),
             covered,
-            "lock on {root}, deep {deep}, against {path}"
+            "lock on {root}, {depth:?}, against {path}"
         );
     }
 }

@@ -1,7 +1,9 @@
 //! A lock that appears after the check before a write is refused in the writing transaction, with
 //! the same response.
 
-use aster_forge_webdav::{DavLockFacts, DavResponse, DavResponseBody, write_error_response};
+use aster_forge_webdav::{
+    DavLockDepth, DavLockFacts, DavResponse, DavResponseBody, write_error_response,
+};
 
 use super::*;
 
@@ -26,7 +28,9 @@ impl DavFileSystem for Backend<'_> {
             for lock in self.locks {
                 let root = lock.path.segments().collect::<Vec<_>>();
                 let facts = [DavLockFacts::new(lock, &root)];
-                if let Some(blocking) = credentials.blocking_lock(&parent, false, &facts, NOW) {
+                if let Some(blocking) =
+                    credentials.blocking_lock(&parent, DavLockDepth::Zero, &facts, NOW)
+                {
                     return Err(blocking.refusal((*lock.path).clone()).into());
                 }
             }

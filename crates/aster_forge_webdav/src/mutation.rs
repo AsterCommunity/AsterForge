@@ -31,7 +31,8 @@ pub enum DavMutationOperation {
 /// Product mutation performed by one authoritative commit.
 ///
 /// Each step checks the locks of its own targets in its transaction, with one
-/// [`blocking_lock`](crate::DavMutationCredentials::blocking_lock) call for each. None is `deep`,
+/// [`blocking_lock`](crate::DavMutationCredentials::blocking_lock) call for each, at
+/// [`DavLockDepth::Zero`](crate::DavLockDepth::Zero),
 /// because members have their own steps:
 ///
 /// | Step | Targets |

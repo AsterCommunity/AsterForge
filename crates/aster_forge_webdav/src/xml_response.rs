@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use crate::{DavRequestedProperty, DavXmlElement, DavXmlNode, encode_href};
+use crate::{
+    DavLockDepth, DavLockScope, DavRequestedProperty, DavXmlElement, DavXmlNode, encode_href,
+};
 
 /// One `<D:propstat>` group in a multistatus response.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,10 +99,10 @@ pub struct DavLockXml {
     pub owner: Option<DavXmlElement>,
     /// Negotiated timeout, or `None` for `Infinite`.
     pub timeout: Option<Duration>,
-    /// Whether the lock is shared rather than exclusive.
-    pub shared: bool,
-    /// Whether the lock depth is infinity rather than zero.
-    pub deep: bool,
+    /// Exclusive or shared.
+    pub scope: DavLockScope,
+    /// `0` or `infinity`.
+    pub depth: DavLockDepth,
     /// Encoded href of the lock root.
     pub root_href: String,
 }
@@ -238,10 +240,9 @@ fn active_lock_element(lock: &DavLockXml) -> DavXmlElement {
     let mut lockscope = dav_element("lockscope");
     lockscope
         .children
-        .push(DavXmlNode::Element(dav_element(if lock.shared {
-            "shared"
-        } else {
-            "exclusive"
+        .push(DavXmlNode::Element(dav_element(match lock.scope {
+            DavLockScope::Shared => "shared",
+            DavLockScope::Exclusive => "exclusive",
         })));
     active.children.push(DavXmlNode::Element(lockscope));
 
@@ -252,7 +253,10 @@ fn active_lock_element(lock: &DavLockXml) -> DavXmlElement {
     active.children.push(DavXmlNode::Element(locktype));
     active.children.push(DavXmlNode::Element(dav_text_element(
         "depth",
-        if lock.deep { "Infinity" } else { "0" },
+        match lock.depth {
+            DavLockDepth::Infinity => "Infinity",
+            DavLockDepth::Zero => "0",
+        },
     )));
     if let Some(owner) = &lock.owner {
         active.children.push(DavXmlNode::Element(owner.clone()));

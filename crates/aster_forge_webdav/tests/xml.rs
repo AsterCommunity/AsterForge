@@ -4,7 +4,7 @@ use std::io::{self, Cursor, Read};
 
 use aster_forge_webdav::{
     DavCapabilityDeclaration, DavCapabilitySnapshot, DavExtensionPackage, DavExtensionSet,
-    DavMethod, DavMethodSet, DavPropfindRequest, DavReportPlanError, DavReportType,
+    DavLockScope, DavMethod, DavMethodSet, DavPropfindRequest, DavReportPlanError, DavReportType,
     DavResourceState, DavVersionControlPlanError, DavVersioningCapabilities, DavVersioningState,
     DavXmlElement, DavXmlError, DavXmlNode, parse_lock_request, parse_propfind_request,
     parse_proppatch_request, plan_capabilities, plan_report_request, plan_version_control_request,
@@ -544,7 +544,10 @@ fn proppatch_preserves_known_action_order_across_extensions() {
 
 #[test]
 fn lock_parses_exclusive_shared_owner_and_extensions() {
-    for (scope, shared) in [("exclusive", false), ("shared", true)] {
+    for (scope, expected) in [
+        ("exclusive", DavLockScope::Exclusive),
+        ("shared", DavLockScope::Shared),
+    ] {
         let xml = format!(
             r#"<D:lockinfo xmlns:D="DAV:" xmlns:X="urn:x">
                   <X:before><D:lockscope><D:shared/></D:lockscope></X:before>
@@ -554,7 +557,7 @@ fn lock_parses_exclusive_shared_owner_and_extensions() {
                 </D:lockinfo>"#
         );
         let request = parse_lock_request(xml.as_bytes()).unwrap();
-        assert_eq!(request.shared, shared);
+        assert_eq!(request.scope, expected);
         let owner = request.owner.unwrap();
         assert_eq!(owner.name, "owner");
         assert!(

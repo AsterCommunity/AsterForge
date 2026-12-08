@@ -10,11 +10,12 @@ use crate::response::{
     backend_error_response, no_store_empty_response, xml_request_error_response,
 };
 use crate::{
-    DavBackendError, DavBackendErrorKind, DavErrorCondition, DavLock, DavLockError, DavLockFacts,
-    DavLockRefusal, DavLockRemoval, DavLockRenewal, DavLockSystem, DavLockXml,
-    DavMutationCredentials, DavPath, DavPrincipal, DavProtocolError, DavRequestHead, DavResponse,
-    DavWriteError, DavXmlElement, DavXmlError, dav_error_element, dav_lock_discovery_element,
-    dav_lock_response_element, href_for_dav_path, parse_lock_request, parse_lock_timeout,
+    DavBackendError, DavBackendErrorKind, DavErrorCondition, DavLock, DavLockDepth, DavLockError,
+    DavLockFacts, DavLockRefusal, DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem,
+    DavLockXml, DavMutationCredentials, DavPath, DavPrincipal, DavProtocolError, DavRequestHead,
+    DavResponse, DavWriteError, DavXmlElement, DavXmlError, Depth, dav_error_element,
+    dav_lock_discovery_element, dav_lock_response_element, href_for_dav_path, parse_lock_request,
+    parse_lock_timeout,
 };
 
 /// Backend operation selected from a LOCK request.
@@ -26,10 +27,10 @@ pub enum DavLockPlan {
         owner: Option<DavXmlElement>,
         /// Negotiated lock lifetime after clamping the `Timeout` header.
         timeout: Duration,
-        /// Whether a shared lock was requested instead of an exclusive one.
-        shared: bool,
-        /// Whether the lock covers the complete collection subtree.
-        deep: bool,
+        /// Requested scope.
+        scope: DavLockScope,
+        /// Requested depth: `Depth: 0` or `infinity`, which is also the default (§9.10.3).
+        depth: DavLockDepth,
     },
     /// Refresh an existing lock submitted through an `If` header token.
     Refresh {
@@ -66,11 +67,11 @@ pub enum DavLockPlanError {
 pub async fn enforce_unlocked(
     lock_system: &dyn DavLockSystem,
     path: &DavPath,
-    deep: bool,
+    depth: DavLockDepth,
     credentials: &DavMutationCredentials,
 ) -> Result<(), DavWriteError> {
     let now = lock_system.now()?;
-    let conflicts = lock_system.conflicting_locks(path, deep).await?;
+    let conflicts = lock_system.conflicting_locks(path, depth).await?;
     let roots = conflicts
         .iter()
         .map(|lock| lock.path.segments().collect::<Vec<_>>())
@@ -81,7 +82,7 @@ pub async fn enforce_unlocked(
         .map(|(lock, root)| DavLockFacts::new(lock, root))
         .collect::<Vec<_>>();
     let target = path.segments().collect::<Vec<_>>();
-    match credentials.blocking_lock(&target, deep, &facts, now) {
+    match credentials.blocking_lock(&target, depth, &facts, now) {
         Some(blocking) => Err(blocking
             .refusal((*conflicts[blocking.index()].path).clone())
             .into()),
@@ -100,7 +101,9 @@ pub async fn enforce_parent_unlocked(
     credentials: &DavMutationCredentials,
 ) -> Result<(), DavWriteError> {
     match path.parent() {
-        Some(parent) => enforce_unlocked(lock_system, &parent, false, credentials).await,
+        Some(parent) => {
+            enforce_unlocked(lock_system, &parent, DavLockDepth::Zero, credentials).await
+        }
         None => Ok(()),
     }
 }
@@ -248,14 +251,18 @@ pub fn plan_lock_request(
     }
 
     let request = parse_lock_request(body)?;
-    let depth = request_head
-        .depth
-        .ok_or_else(|| DavProtocolError::bad_request("LOCK Depth was not parsed"))?;
+    let depth = match request_head.depth {
+        Some(Depth::Zero) => DavLockDepth::Zero,
+        Some(Depth::Infinity) => DavLockDepth::Infinity,
+        Some(Depth::One) | None => {
+            return Err(DavProtocolError::bad_request("LOCK Depth was not parsed").into());
+        }
+    };
     Ok(DavLockPlan::Acquire {
         owner: request.owner,
         timeout,
-        shared: request.shared,
-        deep: depth.is_infinity(),
+        scope: request.scope,
+        depth,
     })
 }
 
@@ -269,8 +276,8 @@ fn lock_success_response(
         token: lock.token.clone(),
         owner: lock.owner.as_deref().cloned(),
         timeout: lock.timeout,
-        shared: lock.shared,
-        deep: lock.deep,
+        scope: lock.scope,
+        depth: lock.depth,
         root_href: href_for_dav_path(prefix, &lock.path),
     }])
     .to_bytes()?;
@@ -330,8 +337,8 @@ pub fn lock_discovery_element(locks: &[DavLock], prefix: &str) -> DavXmlElement 
             token: lock.token.clone(),
             owner: lock.owner.as_deref().cloned(),
             timeout: lock.timeout,
-            shared: lock.shared,
-            deep: lock.deep,
+            scope: lock.scope,
+            depth: lock.depth,
             root_href: href_for_dav_path(prefix, &lock.path),
         })
         .collect::<Vec<_>>();

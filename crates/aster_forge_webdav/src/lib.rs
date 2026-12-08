@@ -48,10 +48,11 @@ pub use backend::{
     DavBackendError, DavBackendErrorKind, DavContentStream, DavDirectoryEntry,
     DavDirectoryEnumerator, DavDirectoryPage, DavDirectoryPageRequest, DavDownloadOpenError,
     DavFileSystem, DavIfResourceState, DavIfStateResolver, DavLock, DavLockAcquireRequest,
-    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRefusal, DavLockRemoval,
-    DavLockRenewal, DavLockSystem, DavMetaData, DavOpenedDownload, DavProp, DavRandomWriteHandle,
-    DavRandomWriteSystem, DavRepresentation, DavResourceKind, DavWriteError, DavWriteHandle,
-    DavWriteOptions, DavWriteSystem, FsError, FsFuture, FsResult, LsFuture,
+    DavLockAcquireResult, DavLockDepth, DavLockError, DavLockPreflightError, DavLockRefusal,
+    DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem, DavMetaData, DavOpenedDownload,
+    DavProp, DavRandomWriteHandle, DavRandomWriteSystem, DavRepresentation, DavResourceKind,
+    DavWriteError, DavWriteHandle, DavWriteOptions, DavWriteSystem, FsError, FsFuture, FsResult,
+    LsFuture,
 };
 pub use capability::{
     DavAccessControlExtension, DavAccessControlSupport, DavActivityExtension, DavActivitySupport,

@@ -488,10 +488,31 @@ pub struct DavLock {
     pub timeout_at: Option<SystemTime>,
     /// Remaining lifetime granted at creation or refresh.
     pub timeout: Option<Duration>,
-    /// Whether the lock is shared instead of exclusive.
-    pub shared: bool,
-    /// Whether the lock covers the whole subtree below `path`.
-    pub deep: bool,
+    /// Exclusive or shared.
+    pub scope: DavLockScope,
+    /// The lock root alone, or the whole subtree below it.
+    pub depth: DavLockDepth,
+}
+
+/// The scope of a lock (RFC 4918 §6.1, §14.13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavLockScope {
+    /// Only its creator may change what the lock protects.
+    Exclusive,
+    /// Other principals may hold shared locks on the same resources (§6.2).
+    Shared,
+}
+
+/// The depth of a lock, which RFC 4918 §9.10.3 limits to `0` and `infinity`.
+///
+/// It is also the depth of an operation in a lock check: `Infinity` for an existing collection
+/// whose members the operation changes too, so that the locks below it count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavLockDepth {
+    /// The resource itself.
+    Zero,
+    /// The resource and everything below it.
+    Infinity,
 }
 
 impl DavLock {
@@ -503,7 +524,7 @@ impl DavLock {
     pub fn covers(&self, path: &DavPath) -> bool {
         let root = self.path.segments().collect::<Vec<_>>();
         let path = path.segments().collect::<Vec<_>>();
-        protects(&root, self.deep, &path)
+        protects(&root, self.depth, &path)
     }
 }
 
@@ -561,10 +582,10 @@ pub struct DavLockAcquireRequest<'a> {
     pub owner: Option<&'a DavXmlElement>,
     /// Requested lifetime; the adapter may clamp it.
     pub timeout: Option<Duration>,
-    /// Whether the lock is shared instead of exclusive.
-    pub shared: bool,
-    /// Whether the lock covers the subtree below `path`.
-    pub deep: bool,
+    /// Exclusive or shared.
+    pub scope: DavLockScope,
+    /// The lock root alone, or the whole subtree below it.
+    pub depth: DavLockDepth,
     creator: DavPrincipalId,
     credentials: DavMutationCredentials,
 }
@@ -580,8 +601,8 @@ impl<'a> DavLockAcquireRequest<'a> {
         path: &'a DavPath,
         owner: Option<&'a DavXmlElement>,
         timeout: Option<Duration>,
-        shared: bool,
-        deep: bool,
+        scope: DavLockScope,
+        depth: DavLockDepth,
         credentials: DavMutationCredentials,
     ) -> Result<Self, DavLockError> {
         let creator = credentials
@@ -592,8 +613,8 @@ impl<'a> DavLockAcquireRequest<'a> {
             path,
             owner,
             timeout,
-            shared,
-            deep,
+            scope,
+            depth,
             creator,
             credentials,
         })
@@ -735,10 +756,10 @@ pub trait DavLockSystem: Send + Sync {
         &'a self,
         collection: &'a DavPath,
     ) -> LsFuture<'a, Result<Vec<DavLock>, DavBackendError>>;
-    /// Returns locks that would conflict with a mutation of the requested depth.
+    /// Returns the locks that protect `path` and, at [`DavLockDepth::Infinity`], anything below it.
     fn conflicting_locks(
         &self,
         path: &DavPath,
-        deep: bool,
+        depth: DavLockDepth,
     ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>>;
 }

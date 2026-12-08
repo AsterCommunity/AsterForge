@@ -6,9 +6,9 @@ use std::time::{Duration, SystemTime};
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavConditionalEvaluationError, DavConditionalOutcome,
     DavConditionalResource, DavFileSystem, DavIfEvaluationError, DavLock, DavLockAcquireRequest,
-    DavLockAcquireResult, DavLockError, DavLockPreflightError, DavLockRemoval, DavLockRenewal,
-    DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials, DavParentCollectionError,
-    DavPath, DavPrincipalId, DavWriteError, FsError, FsFuture, LsFuture,
+    DavLockAcquireResult, DavLockDepth, DavLockError, DavLockPreflightError, DavLockRemoval,
+    DavLockRenewal, DavLockScope, DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials,
+    DavParentCollectionError, DavPath, DavPrincipalId, DavWriteError, FsError, FsFuture, LsFuture,
     enforce_if_header_with_backends, enforce_parent_collection, parse_if_header,
     plan_conditionals_with_backends,
 };
@@ -134,7 +134,7 @@ impl DavLockSystem for TestLockSystem {
     fn conflicting_locks(
         &self,
         _path: &DavPath,
-        _deep: bool,
+        _depth: DavLockDepth,
     ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
         Box::pin(async { Err(DavBackendError::new(DavBackendErrorKind::Unsupported)) })
     }
@@ -148,8 +148,8 @@ fn lock(path: &str, token: &str) -> DavLock {
         owner: None,
         timeout_at: None,
         timeout: Some(Duration::from_mins(1)),
-        shared: false,
-        deep: true,
+        scope: DavLockScope::Exclusive,
+        depth: DavLockDepth::Infinity,
     }
 }
 

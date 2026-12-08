@@ -6,11 +6,12 @@ use std::time::{Duration, SystemTime};
 
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavFileSystem, DavIfEvaluationError, DavLock,
-    DavLockAcquireRequest, DavLockAcquireResult, DavLockError, DavLockRefusal, DavLockRemoval,
-    DavLockRenewal, DavLockSystem, DavMetaData, DavMethod, DavMutationCredentials, DavPath,
-    DavPrincipal, DavPrincipalId, DavProtocolErrorKind, DavRequestHead, DavRequestOrigin,
-    DavWriteError, FsError, FsFuture, LsFuture, enforce_parent_unlocked, enforce_unlocked,
-    member_locks, parse_if_header, refresh_lock, resolve_mutation_credentials, unlock,
+    DavLockAcquireRequest, DavLockAcquireResult, DavLockDepth, DavLockError, DavLockRefusal,
+    DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem, DavMetaData, DavMethod,
+    DavMutationCredentials, DavPath, DavPrincipal, DavPrincipalId, DavProtocolErrorKind,
+    DavRequestHead, DavRequestOrigin, DavWriteError, FsError, FsFuture, LsFuture,
+    enforce_parent_unlocked, enforce_unlocked, member_locks, parse_if_header, refresh_lock,
+    resolve_mutation_credentials, unlock,
 };
 use futures::executor::block_on;
 use http::{HeaderMap, HeaderValue};
@@ -57,7 +58,7 @@ struct Locks {
     /// The principal the product lets remove other principals' locks.
     administrator: Option<&'static str>,
     failure: Option<DavBackendErrorKind>,
-    queries: Mutex<Vec<(String, bool)>>,
+    queries: Mutex<Vec<(String, DavLockDepth)>>,
     removed: Mutex<Vec<String>>,
     refreshed: Mutex<Vec<String>>,
 }
@@ -70,19 +71,26 @@ impl Locks {
         }
     }
 
-    /// The locks on an operation's resources: those covering `path` and, if `deep`, those below.
-    fn touching(&self, path: &DavPath, deep: bool) -> Result<Vec<DavLock>, DavBackendError> {
+    /// The locks on an operation's resources: those covering `path` and, at `Infinity`, those below.
+    fn touching(
+        &self,
+        path: &DavPath,
+        depth: DavLockDepth,
+    ) -> Result<Vec<DavLock>, DavBackendError> {
         if let Some(kind) = self.failure {
             return Err(DavBackendError::new(kind));
         }
         let whole_tree = DavLock {
-            deep: true,
+            depth: DavLockDepth::Infinity,
             ..lock(path.as_str(), "", None)
         };
         Ok(self
             .held
             .iter()
-            .filter(|lock| lock.covers(path) || (deep && whole_tree.covers(&lock.path)))
+            .filter(|lock| {
+                lock.covers(path)
+                    || (depth == DavLockDepth::Infinity && whole_tree.covers(&lock.path))
+            })
             .cloned()
             .collect())
     }
@@ -142,7 +150,7 @@ impl DavLockSystem for Locks {
     }
 
     fn discover(&self, path: &DavPath) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
-        let locks = self.touching(path, false);
+        let locks = self.touching(path, DavLockDepth::Zero);
         Box::pin(async { locks })
     }
 
@@ -153,21 +161,21 @@ impl DavLockSystem for Locks {
         self.queries
             .lock()
             .unwrap()
-            .push((collection.as_str().to_owned(), true));
-        let locks = self.touching(collection, true);
+            .push((collection.as_str().to_owned(), DavLockDepth::Infinity));
+        let locks = self.touching(collection, DavLockDepth::Infinity);
         Box::pin(async { locks })
     }
 
     fn conflicting_locks(
         &self,
         path: &DavPath,
-        deep: bool,
+        depth: DavLockDepth,
     ) -> LsFuture<'_, Result<Vec<DavLock>, DavBackendError>> {
         self.queries
             .lock()
             .unwrap()
-            .push((path.as_str().to_owned(), deep));
-        let locks = self.touching(path, deep);
+            .push((path.as_str().to_owned(), depth));
+        let locks = self.touching(path, depth);
         Box::pin(async { locks })
     }
 }
@@ -192,14 +200,14 @@ fn lock(root: &str, token: &str, creator: Option<&str>) -> DavLock {
         owner: None,
         timeout_at: Some(NOW + Duration::from_secs(1)),
         timeout: None,
-        shared: false,
-        deep: true,
+        scope: DavLockScope::Exclusive,
+        depth: DavLockDepth::Infinity,
     }
 }
 
 fn shared(token: &str, creator: Option<&str>) -> DavLock {
     DavLock {
-        shared: true,
+        scope: DavLockScope::Shared,
         ..lock("/locked/", token, creator)
     }
 }
@@ -241,7 +249,7 @@ fn passes(locks: &Locks, method: DavMethod, if_header: Option<&str>, who: DavPri
     let target = block_on(enforce_unlocked(
         locks,
         &request.target,
-        false,
+        DavLockDepth::Zero,
         &credentials,
     ));
     let parent = block_on(enforce_parent_unlocked(
@@ -351,11 +359,11 @@ fn rfc4918_10_4_3_a_false_if_header_yields_no_credentials() {
 #[test]
 fn rfc4918_7_4_membership_and_member_content_need_their_own_locks() {
     let collection = DavLock {
-        deep: false,
+        depth: DavLockDepth::Zero,
         ..lock("/locked/", TOKEN, Some(ALICE))
     };
     let member = DavLock {
-        deep: false,
+        depth: DavLockDepth::Zero,
         ..lock("/locked/member", "urn:uuid:member", Some(ALICE))
     };
     let locks = Locks::new(vec![collection, member]);
@@ -369,7 +377,13 @@ fn rfc4918_7_4_membership_and_member_content_need_their_own_locks() {
         let credentials = credentials(&locks, &request, principal(ALICE)).expect("If is true");
         let target = &request.target;
         assert_eq!(
-            block_on(enforce_unlocked(&locks, target, false, &credentials)).is_ok(),
+            block_on(enforce_unlocked(
+                &locks,
+                target,
+                DavLockDepth::Zero,
+                &credentials
+            ))
+            .is_ok(),
             content,
             "{if_header}"
         );
@@ -386,9 +400,14 @@ fn rfc4918_7_4_membership_and_member_content_need_their_own_locks() {
 fn guards_pass_the_operation_scope_to_the_backend() {
     let locks = Locks::default();
     let credentials = DavMutationCredentials::without_tokens(principal(ALICE));
-    for deep in [false, true] {
+    for depth in [DavLockDepth::Zero, DavLockDepth::Infinity] {
         assert_eq!(
-            block_on(enforce_unlocked(&locks, &path("/a/b/"), deep, &credentials)),
+            block_on(enforce_unlocked(
+                &locks,
+                &path("/a/b/"),
+                depth,
+                &credentials
+            )),
             Ok(())
         );
     }
@@ -403,29 +422,29 @@ fn guards_pass_the_operation_scope_to_the_backend() {
     assert_eq!(
         *locks.queries.lock().unwrap(),
         [
-            ("/a/b/".to_owned(), false),
-            ("/a/b/".to_owned(), true),
-            ("/a/".to_owned(), false),
+            ("/a/b/".to_owned(), DavLockDepth::Zero),
+            ("/a/b/".to_owned(), DavLockDepth::Infinity),
+            ("/a/".to_owned(), DavLockDepth::Zero),
         ]
     );
 }
 
-/// A deep operation meets the locks below its target; a shallow one does not.
+/// An `Infinity` operation meets the locks below its target; a `Zero` one does not.
 #[test]
 fn deep_operations_need_the_locks_of_members() {
     let locks = Locks::new(vec![lock("/tree/member", TOKEN, Some(BOB))]);
     let credentials = DavMutationCredentials::without_tokens(principal(ALICE));
-    let check = |deep| {
+    let check = |depth| {
         block_on(enforce_unlocked(
             &locks,
             &path("/tree/"),
-            deep,
+            depth,
             &credentials,
         ))
     };
-    assert_eq!(check(false), Ok(()));
+    assert_eq!(check(DavLockDepth::Zero), Ok(()));
     assert_eq!(
-        check(true),
+        check(DavLockDepth::Infinity),
         Err(DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/tree/member"),
         }))
@@ -594,7 +613,12 @@ fn guards_skip_the_mount_root_parent_and_fail_closed() {
         Ok(())
     );
     for result in [
-        block_on(enforce_unlocked(&locks, &path("/a"), false, &credentials)),
+        block_on(enforce_unlocked(
+            &locks,
+            &path("/a"),
+            DavLockDepth::Zero,
+            &credentials,
+        )),
         block_on(enforce_parent_unlocked(&locks, &path("/a"), &credentials)),
     ] {
         assert!(matches!(result, Err(DavWriteError::Backend(_))));
@@ -690,8 +714,8 @@ fn rfc4918_6_4_a_lock_request_needs_an_authenticated_principal() {
             &target,
             None,
             None,
-            false,
-            false,
+            DavLockScope::Exclusive,
+            DavLockDepth::Zero,
             DavMutationCredentials::without_tokens(who),
         )
     };

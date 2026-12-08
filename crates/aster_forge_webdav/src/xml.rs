@@ -12,6 +12,7 @@ use aster_forge_xml::{
     is_valid_xml_namespace_name,
 };
 
+use crate::DavLockScope;
 use crate::deltav::{DavExpandPropertySelection, DavParsedReport};
 
 const DAV_NAMESPACE: &str = "DAV:";
@@ -229,8 +230,8 @@ pub struct DavPropertyPatchValue {
 /// Parsed LOCK creation body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavLockRequestBody {
-    /// Whether the requested lock scope is shared.
-    pub shared: bool,
+    /// Requested lock scope.
+    pub scope: DavLockScope,
     /// Optional owner element, preserved for discovery and persistence.
     pub owner: Option<DavXmlElement>,
 }
@@ -386,24 +387,24 @@ pub fn parse_lock_request(body: &[u8]) -> Result<DavLockRequestBody, DavXmlError
         return Err(DavXmlError::InvalidGrammar);
     }
     require_element_content(root)?;
-    let mut shared = None;
+    let mut scope = None;
     let mut write_lock = false;
     let mut owner = None;
     for child in root.child_elements() {
         if is_dav_element(child, "lockscope") {
-            if shared.is_some() {
+            if scope.is_some() {
                 return Err(DavXmlError::InvalidGrammar);
             }
             require_element_content(child)?;
             let exclusive_scope = unique_dav_child(child, "exclusive")?;
             let shared_scope = unique_dav_child(child, "shared")?;
-            let (selected_scope, is_shared) = match (exclusive_scope, shared_scope) {
-                (Some(scope), None) => (scope, false),
-                (None, Some(scope)) => (scope, true),
+            let (selected_scope, selected) = match (exclusive_scope, shared_scope) {
+                (Some(element), None) => (element, DavLockScope::Exclusive),
+                (None, Some(element)) => (element, DavLockScope::Shared),
                 (Some(_), Some(_)) | (None, None) => return Err(DavXmlError::InvalidGrammar),
             };
             require_element_content(selected_scope)?;
-            shared = Some(is_shared);
+            scope = Some(selected);
         } else if is_dav_element(child, "locktype") {
             if write_lock {
                 return Err(DavXmlError::InvalidGrammar);
@@ -422,8 +423,8 @@ pub fn parse_lock_request(body: &[u8]) -> Result<DavLockRequestBody, DavXmlError
             )?);
         }
     }
-    match (shared, write_lock) {
-        (Some(shared), true) => Ok(DavLockRequestBody { shared, owner }),
+    match (scope, write_lock) {
+        (Some(scope), true) => Ok(DavLockRequestBody { scope, owner }),
         _ => Err(DavXmlError::InvalidGrammar),
     }
 }

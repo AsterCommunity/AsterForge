@@ -3,11 +3,11 @@
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    DavErrorCondition, DavLockXml, DavMultiStatusItem, DavMultiStatusLimits, DavPropStat,
-    DavXmlElement, DavXmlNode, dav_dead_property_element, dav_element, dav_error_element,
-    dav_lock_discovery_element, dav_lock_response_element, dav_multistatus_bytes,
-    dav_property_child_element, dav_property_name_element, dav_property_text_element,
-    dav_supported_lock_element,
+    DavErrorCondition, DavLockDepth, DavLockScope, DavLockXml, DavMultiStatusItem,
+    DavMultiStatusLimits, DavPropStat, DavXmlElement, DavXmlNode, dav_dead_property_element,
+    dav_element, dav_error_element, dav_lock_discovery_element, dav_lock_response_element,
+    dav_multistatus_bytes, dav_property_child_element, dav_property_name_element,
+    dav_property_text_element, dav_supported_lock_element,
 };
 use http::StatusCode;
 
@@ -122,16 +122,16 @@ fn lockdiscovery_covers_owner_timeout_scope_depth_token_and_root() {
             token: "urn:uuid:a b".to_owned(),
             owner: Some(owner),
             timeout: Some(Duration::from_mins(2)),
-            shared: false,
-            deep: true,
+            scope: DavLockScope::Exclusive,
+            depth: DavLockDepth::Infinity,
             root_href: "/webdav/a%20b".to_owned(),
         },
         DavLockXml {
             token: "urn:uuid:shared".to_owned(),
             owner: None,
             timeout: None,
-            shared: true,
-            deep: false,
+            scope: DavLockScope::Shared,
+            depth: DavLockDepth::Zero,
             root_href: "/webdav/shared".to_owned(),
         },
     ];

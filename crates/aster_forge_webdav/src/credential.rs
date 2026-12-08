@@ -8,8 +8,9 @@
 use std::time::SystemTime;
 
 use crate::{
-    DavFileSystem, DavIfEvaluationError, DavLock, DavLockRefusal, DavLockSystem, DavPath,
-    DavRequestHead, IfHeader, IfStateCondition, enforce_if_header_with_backends,
+    DavFileSystem, DavIfEvaluationError, DavLock, DavLockDepth, DavLockRefusal, DavLockScope,
+    DavLockSystem, DavPath, DavRequestHead, IfHeader, IfStateCondition,
+    enforce_if_header_with_backends,
 };
 
 /// Opaque, stable identity of one principal.
@@ -98,8 +99,9 @@ impl DavMutationCredentials {
     ///
     /// # One call for each target
     ///
-    /// `locks` holds every lock that protects `target` or, if `deep`, anything below it. `deep` is
-    /// set only for an existing collection whose members the operation changes too. **Each target
+    /// `locks` holds every lock that protects `target` or, at [`DavLockDepth::Infinity`], anything
+    /// below it. `depth` is `Infinity` only for an existing collection whose members the operation
+    /// changes too. **Each target
     /// gets its own call with its own locks.** In one merged set, a lock on a member would clear
     /// another principal's lock on the collection, although removing the member changes both.
     ///
@@ -107,17 +109,17 @@ impl DavMutationCredentials {
     /// |---|---|
     /// | PUT, PATCH or PROPPATCH of an existing resource | the resource |
     /// | PUT, MKCOL or LOCK that creates a resource | its parent |
-    /// | DELETE | the resource, `deep` for a collection; its parent |
-    /// | COPY | an existing destination, `deep` for a collection; the destination's parent |
+    /// | DELETE | the resource, `Infinity` for a collection; its parent |
+    /// | COPY | an existing destination, `Infinity` for a collection; the destination's parent |
     /// | MOVE | source as for DELETE; destination as for COPY |
     ///
-    /// A parent is never `deep`. An unmapped URL is no target: creating it changes only its parent.
+    /// A parent is always `Zero`. An unmapped URL is no target: creating it changes only its parent.
     /// [`DavMutationStepKind`](crate::DavMutationStepKind) lists the targets of each step.
     ///
     /// # Conservative refusals
     ///
     /// Two requests are refused although each resource may have a satisfied lock. In the first,
-    /// only several satisfied locks together cover the other lock. In the second, a `deep` target
+    /// only several satisfied locks together cover the other lock. In the second, an `Infinity` target
     /// has another principal's depth-infinity lock and the request's own depth-0 lock on the same
     /// collection or member, which happens to have no members. A lock does not say whether there
     /// are any.
@@ -125,7 +127,7 @@ impl DavMutationCredentials {
     pub fn blocking_lock<N: PartialEq>(
         &self,
         target: &[N],
-        deep: bool,
+        depth: DavLockDepth,
         locks: &[DavLockFacts<'_, N>],
         now: SystemTime,
     ) -> Option<DavBlockingLock> {
@@ -140,21 +142,24 @@ impl DavMutationCredentials {
                 if self.satisfies(lock.token, lock.creator) {
                     return false;
                 }
-                if lock.creator.is_none() || !lock.shared {
+                if lock.creator.is_none() || lock.scope == DavLockScope::Exclusive {
                     return true;
                 }
                 // What the lock protects within this operation. A backend may report a lock whose
                 // root is not related to `target` by name, such as a case-insensitive alias. Then
                 // all of it counts.
-                let (root, whole_tree) = if protects(lock.root, lock.deep, target) {
-                    (target, lock.deep && deep)
+                let (root, whole_tree) = if protects(lock.root, lock.depth, target) {
+                    (
+                        target,
+                        lock.depth == DavLockDepth::Infinity && depth == DavLockDepth::Infinity,
+                    )
                 } else {
-                    (lock.root, lock.deep)
+                    (lock.root, lock.depth == DavLockDepth::Infinity)
                 };
                 !active().any(|(_, own)| {
-                    own.shared
-                        && (own.deep || !whole_tree)
-                        && protects(own.root, own.deep, root)
+                    own.scope == DavLockScope::Shared
+                        && (own.depth == DavLockDepth::Infinity || !whole_tree)
+                        && protects(own.root, own.depth, root)
                         && self.satisfies(own.token, own.creator)
                 })
             })
@@ -194,10 +199,10 @@ impl DavMutationCredentials {
 pub struct DavLockFacts<'a, N> {
     /// Nodes from the top of the hierarchy to the lock root.
     pub root: &'a [N],
-    /// Whether the lock protects everything below its root.
-    pub deep: bool,
-    /// Whether the lock is shared instead of exclusive.
-    pub shared: bool,
+    /// The lock root alone, or everything below it too.
+    pub depth: DavLockDepth,
+    /// Exclusive or shared.
+    pub scope: DavLockScope,
     /// Lock token.
     pub token: &'a str,
     /// Principal that created the lock, as in [`DavLock::creator`].
@@ -212,8 +217,8 @@ impl<'a, N> DavLockFacts<'a, N> {
     pub fn new(lock: &'a DavLock, root: &'a [N]) -> Self {
         Self {
             root,
-            deep: lock.deep,
-            shared: lock.shared,
+            depth: lock.depth,
+            scope: lock.scope,
             token: &lock.token,
             creator: lock.creator.as_ref(),
             timeout_at: lock.timeout_at,
@@ -251,8 +256,8 @@ impl DavBlockingLock {
 }
 
 /// Reports whether a lock on `root` protects the resource at `target` (RFC 4918 §6.1 and §7.4).
-pub(crate) fn protects<N: PartialEq>(root: &[N], deep: bool, target: &[N]) -> bool {
-    target.starts_with(root) && (deep || target.len() == root.len())
+pub(crate) fn protects<N: PartialEq>(root: &[N], depth: DavLockDepth, target: &[N]) -> bool {
+    target.starts_with(root) && (depth == DavLockDepth::Infinity || target.len() == root.len())
 }
 
 /// Reports whether a lock has expired. A lock without a timeout does not expire.

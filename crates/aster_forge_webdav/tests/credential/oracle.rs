@@ -17,7 +17,8 @@ const MISSING: &str = "urn:uuid:missing";
 type Facts<'a> = DavLockFacts<'a, u8>;
 
 fn protects(lock: &Facts<'_>, resource: &[u8]) -> bool {
-    resource == lock.root || (lock.deep && resource.starts_with(lock.root))
+    resource == lock.root
+        || (lock.depth == DavLockDepth::Infinity && resource.starts_with(lock.root))
 }
 
 /// Alice submits [`SUBMITTED`] and nothing else.
@@ -30,16 +31,16 @@ fn is_blocked(changed: &[Vec<u8>], locks: &[Facts<'_>]) -> bool {
     changed.iter().any(|resource| {
         let on_it = || locks.iter().filter(move |lock| protects(lock, resource));
         // §6.4, and a lock that no WebDAV principal created. §7.5: exclusive locks need their token.
-        on_it().any(|lock| lock.creator.is_none() || (!lock.shared && !satisfied(lock)))
+        on_it().any(|lock| lock.creator.is_none() || (lock.scope == DavLockScope::Exclusive && !satisfied(lock)))
             // §6.2: among shared locks, a valid one of her own is enough.
             || (on_it().any(|lock| !satisfied(lock))
-                && !on_it().any(|lock| lock.shared && satisfied(lock)))
+                && !on_it().any(|lock| lock.scope == DavLockScope::Shared && satisfied(lock)))
     })
 }
 
 struct Operation {
     target: &'static [u8],
-    deep: bool,
+    depth: DavLockDepth,
     /// Every resource the operation changes.
     changed: Vec<Vec<u8>>,
 }
@@ -58,18 +59,24 @@ impl Comparison {
             .collect::<Vec<_>>();
         let operations = ROOTS
             .iter()
-            .flat_map(|target| [(*target, false), (*target, true)])
-            .map(|(target, deep)| {
+            .flat_map(|target| {
+                [
+                    (*target, DavLockDepth::Zero),
+                    (*target, DavLockDepth::Infinity),
+                ]
+            })
+            .map(|(target, depth)| {
                 let changed = resources
                     .iter()
                     .filter(|resource| {
-                        resource.as_slice() == target || (deep && resource.starts_with(target))
+                        resource.as_slice() == target
+                            || (depth == DavLockDepth::Infinity && resource.starts_with(target))
                     })
                     .cloned()
                     .collect();
                 Operation {
                     target,
-                    deep,
+                    depth,
                     changed,
                 }
             })
@@ -90,7 +97,7 @@ impl Comparison {
     fn compare(&mut self, locks: &[Facts<'_>]) {
         for Operation {
             target,
-            deep,
+            depth,
             changed,
         } in &self.operations
         {
@@ -102,21 +109,21 @@ impl Comparison {
             }
             let refused = self
                 .credentials
-                .blocking_lock(target, *deep, locks, NOW)
+                .blocking_lock(target, *depth, locks, NOW)
                 .is_some();
             let blocked = is_blocked(changed, locks);
             assert!(
                 refused || !blocked,
-                "wrongly allowed: {target:?}, deep {deep}, {locks:#?}"
+                "wrongly allowed: {target:?}, {depth:?}, {locks:#?}"
             );
             // Only several own shared locks can cover another lock together.
             let own = locks
                 .iter()
-                .filter(|lock| lock.shared && satisfied(lock))
+                .filter(|lock| lock.scope == DavLockScope::Shared && satisfied(lock))
                 .count();
             assert!(
                 !refused || blocked || own > 1,
-                "wrongly refused: {target:?}, deep {deep}, {locks:#?}"
+                "wrongly refused: {target:?}, {depth:?}, {locks:#?}"
             );
             self.compared += 1;
         }
@@ -128,7 +135,12 @@ fn rfc4918_the_decision_agrees_with_a_check_of_every_resource() {
     let (alice, bob) = (id(ALICE), id(BOB));
     let mut locks = Vec::new();
     for root in ROOTS {
-        for (deep, shared) in [(false, false), (false, true), (true, false), (true, true)] {
+        for (depth, scope) in [
+            (DavLockDepth::Zero, DavLockScope::Exclusive),
+            (DavLockDepth::Zero, DavLockScope::Shared),
+            (DavLockDepth::Infinity, DavLockScope::Exclusive),
+            (DavLockDepth::Infinity, DavLockScope::Shared),
+        ] {
             for (creator, token) in [
                 (Some(&alice), SUBMITTED),
                 (Some(&bob), MISSING),
@@ -138,8 +150,8 @@ fn rfc4918_the_decision_agrees_with_a_check_of_every_resource() {
             ] {
                 locks.push(DavLockFacts {
                     root,
-                    deep,
-                    shared,
+                    depth,
+                    scope,
                     token,
                     creator,
                     timeout_at: None,
