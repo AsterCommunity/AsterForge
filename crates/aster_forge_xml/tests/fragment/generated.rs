@@ -25,13 +25,14 @@ enum Node {
     Element(Element),
 }
 
+/// A lone CR is left to `character_data_is_kept`: roxmltree 0.21 keeps it as a CR before a reference,
+/// where XML 1.0 §2.11 asks for a line feed.
 fn piece() -> impl Strategy<Value = Node> {
     select(vec![
         "x",
         " ",
         "\t",
         "\n",
-        "\r",
         "\r\n",
         "]",
         "]]",
