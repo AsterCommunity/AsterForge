@@ -92,8 +92,53 @@ fn a_change_during_the_build_is_built_again() {
     assert_eq!(derived.get().as_deref(), Some("new"));
 }
 
-/// An invalid value under load warns once per change of it, and the warning never holds the
-/// value.
+/// Readers that meet a change together share one build. The build's own WARN is not deduplicated
+/// by anything else, and the build ends only after every reader has started its `get`.
+#[test]
+fn readers_that_meet_a_change_share_one_build() {
+    const READERS: usize = 8;
+    let values = Arc::new(SyncRuntimeConfig::new());
+    let builds = Arc::new(AtomicUsize::new(0));
+    let reading = Arc::new(AtomicUsize::new(0));
+    let derived = {
+        let (builds, reading) = (builds.clone(), reading.clone());
+        DerivedConfig::new(values.clone(), move |values: &SyncConfigSnapshot| {
+            builds.fetch_add(1, Ordering::SeqCst);
+            aster_forge_logging::warn!("built");
+            while reading.load(Ordering::SeqCst) < READERS {
+                std::thread::yield_now();
+            }
+            // From just before its `get` to inside it, a reader needs a moment more.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            values.get("origins").map(str::to_owned)
+        })
+    };
+    let logs = CapturedLogs::new();
+    for (change, value) in ["a", "b", "c"].into_iter().enumerate() {
+        values.apply(config("origins", value, false));
+        reading.store(0, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            for _ in 0..READERS {
+                scope.spawn(|| {
+                    logs.capture(|| {
+                        reading.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(derived.get().as_deref(), Some(value));
+                    });
+                });
+            }
+        });
+        assert_eq!(builds.load(Ordering::SeqCst), change + 1, "{value}");
+        let warned = logs
+            .events()
+            .iter()
+            .filter(|event| event.level == Level::Warn)
+            .count();
+        assert_eq!(warned, change + 1, "{value}: {}", logs.text());
+    }
+}
+
+/// An invalid value under load warns once per change of it, also when an unrelated change builds
+/// the value again, and the warning never holds the value.
 #[test]
 fn an_invalid_value_warns_once_per_change_under_load() {
     const READERS: usize = 8;

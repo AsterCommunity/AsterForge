@@ -77,9 +77,16 @@ where
     /// Derives a value from `config` with `build`. Nothing is built before the first
     /// [`Self::get`].
     ///
-    /// `build` reads only the snapshot it is given. It must not call `get` of the value it
-    /// builds, which would wait for itself, and it never logs a stored value: use the `read_*`
-    /// helpers, or log the key behind
+    /// `build` reads only the snapshot it is given. It must not reach `get` of the value it
+    /// builds, directly or through another `DerivedConfig` whose function calls back: it would
+    /// wait for itself, and two values that get each other deadlock two readers. A shared
+    /// intermediate value is a function both call with the snapshot.
+    ///
+    /// A panic in `build` unwinds into the `get` that ran it. Nothing is stored, and every later
+    /// or waiting `get` runs `build` again, so each one panics until the configuration or the
+    /// cause changes: fall back to a default for an invalid value instead.
+    ///
+    /// `build` never logs a stored value: use the `read_*` helpers, or log the key behind
     /// [`ConfigValueLookup::first_refusal`](crate::ConfigValueLookup::first_refusal), which is
     /// `true` once until the value changes or the configuration is loaded again.
     pub fn new(
