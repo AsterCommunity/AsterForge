@@ -44,6 +44,9 @@ enum Verdict {
     Reap,
     /// An unlabelled container an older `aster_forge_test` created for this checkout. Starting
     /// the labelled replacement under the same name would conflict with it.
+    ///
+    /// TODO(1.0): this detects containers from before the suite labels; remove when no checkout
+    /// still has an unlabelled suite container (#399).
     UnlabelledInCurrentCheckout,
 }
 

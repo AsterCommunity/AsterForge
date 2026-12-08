@@ -32,6 +32,9 @@ pub enum ExternalAuthProviderKind {
     #[cfg_attr(feature = "sea-orm", sea_orm(string_value = "oidc"))]
     Oidc,
     /// Generic `OAuth2` authorization-code provider with manually configured endpoints.
+    // TODO(1.0): `oauth2` is the provider kind's earlier stored and wire value (provider rows and
+    // admin API bodies written before `generic_oauth2`), kept so they still deserialize; remove
+    // when every product has rewritten its stored values to `generic_oauth2` (#399).
     #[serde(rename = "generic_oauth2", alias = "oauth2")]
     #[cfg_attr(feature = "sea-orm", sea_orm(string_value = "generic_oauth2"))]
     GenericOAuth2,
@@ -82,6 +85,8 @@ impl ExternalAuthProviderKind {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "oidc" => Some(Self::Oidc),
+            // TODO(1.0): `oauth2` is the earlier stored value, as for the serde alias above;
+            // remove when every product has rewritten its stored values (#399).
             "oauth2" | "generic_oauth2" => Some(Self::GenericOAuth2),
             "github" => Some(Self::GitHub),
             "google" => Some(Self::Google),

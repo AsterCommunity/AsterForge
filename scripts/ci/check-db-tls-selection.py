@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tomllib
@@ -354,6 +355,8 @@ def root_workspace_dependencies(root: Path) -> dict:
 
 
 FIXME_TAG = "FIXME(TLS)"
+# Any tagged marker (`FIXME(TLS)`, `TODO(1.0)`, `TODO(AsterFS)`): one ends the marker before it.
+ANY_TAG = re.compile(r"\b(?:TODO|FIXME)\(")
 FIXME_SUFFIXES = (".rs", ".toml")
 
 
@@ -405,20 +408,21 @@ def comments_in(path: str, source: str) -> list[Comment]:
     return [comment_lines(node, lines) for node in sorted(found, key=lambda node: node.start_byte)]
 
 
-def fixmes_in(path: str, source: str) -> list[Fixme]:
-    """Every `FIXME(TLS)` comment in `source`: the rest of its comment from the tag, and, after a
-    line comment, the full-line comments on the lines right after it, up to an empty one or the
-    next tag."""
+def fixmes_in(path: str, source: str, tag: str = FIXME_TAG) -> list[Fixme]:
+    """Every `tag` comment (`FIXME(TLS)` by default) in `source`: the rest of its comment from
+    the tag, and, after a line comment, the full-line comments on the lines right after it, up to
+    an empty one or the next tagged marker of any kind. `scripts/ci/check-todo-markers.py` reads
+    `TODO(1.0)` with it."""
     comments = comments_in(path, source)
     found = []
     for index, comment in enumerate(comments):
         for offset, line in enumerate(comment.lines):
-            start = line.find(FIXME_TAG)
+            start = line.find(tag)
             if start < 0:
                 continue
             parts = [line[start:]]
             for text in comment.lines[offset + 1 :]:
-                if FIXME_TAG in text:
+                if ANY_TAG.search(text):
                     break
                 if text:
                     parts.append(text)
@@ -428,7 +432,7 @@ def fixmes_in(path: str, source: str) -> list[Fixme]:
                     text = successor.lines[0]
                     if successor.line != row + 1 or successor.block or not successor.full_line:
                         break
-                    if not text or FIXME_TAG in text:
+                    if not text or ANY_TAG.search(text):
                         break
                     parts.append(text)
                     row += 1
@@ -447,8 +451,9 @@ def fixme_errors(fixmes: list[Fixme]) -> list[str]:
     ]
 
 
-def tracked_fixmes(root: Path) -> list[Fixme]:
-    """`FIXME(TLS)` comments in the repository's tracked Rust sources and manifests."""
+def tracked_fixmes(root: Path, tag: str = FIXME_TAG) -> list[Fixme]:
+    """`tag` comments (`FIXME(TLS)` by default) in the repository's tracked Rust sources and
+    manifests."""
     files = subprocess.run(
         ["git", "ls-files", "-z", *(f"*{suffix}" for suffix in FIXME_SUFFIXES)],
         cwd=root,
@@ -459,8 +464,8 @@ def tracked_fixmes(root: Path) -> list[Fixme]:
     found: list[Fixme] = []
     for name in sorted(filter(None, files)):
         text = (root / name).read_text(encoding="utf-8", errors="replace")
-        if FIXME_TAG in text:
-            found += fixmes_in(name, text)
+        if tag in text:
+            found += fixmes_in(name, text, tag)
     return found
 
 

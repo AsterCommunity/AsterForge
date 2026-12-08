@@ -144,13 +144,19 @@ async fn postgres_driver_text_stays_inside_the_driver_error() {
 #[tokio::test]
 async fn mysql_driver_text_stays_inside_the_driver_error() {
     let container = MysqlTestContainer::start(test_suite()).await;
+    // The database is the container's registered lifecycle; the `forge_secret_` user below is
+    // not, and a panic before its DROP USER leaks it into the reusable container until
+    // aster_forge_test registers test users (#410).
+    let test_database = container
+        .create_database(&format!(
+            "forge_driver_error_{}",
+            uuid::Uuid::new_v4().simple()
+        ))
+        .await;
+    let schema = test_database.name().to_owned();
     let db = Database::connect(container.root_url())
         .await
         .expect("MySQL root connection");
-    let schema = format!("forge_driver_error_{}", uuid::Uuid::new_v4().simple());
-    db.execute_sql(&format!("CREATE DATABASE {schema}"))
-        .await
-        .expect("database");
 
     // A unique violation: `MySQL` quotes the rejected value in its message.
     db.execute_sql(&format!(
@@ -197,8 +203,6 @@ async fn mysql_driver_text_stays_inside_the_driver_error() {
     db.execute_sql(&format!("DROP USER '{user}'@'%'"))
         .await
         .expect("drop user");
-    db.execute_sql(&format!("DROP DATABASE {schema}"))
-        .await
-        .expect("drop database");
     db.close().await.expect("close");
+    test_database.cleanup().await;
 }

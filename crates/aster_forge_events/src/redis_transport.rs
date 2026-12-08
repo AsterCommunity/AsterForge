@@ -52,9 +52,6 @@ where
     }
 }
 
-/// Backwards-compatible name for the shared event reconnect policy.
-pub type RedisEventReconnectPolicy = EventReconnectPolicy;
-
 /// Redis-backed transient event publisher and reconnecting subscriber.
 #[derive(Clone)]
 pub struct RedisEventBus {
@@ -134,7 +131,7 @@ impl RedisEventBus {
 
     /// Overrides the reconnect policy.
     #[must_use]
-    pub fn with_reconnect_policy(mut self, policy: RedisEventReconnectPolicy) -> Self {
+    pub fn with_reconnect_policy(mut self, policy: EventReconnectPolicy) -> Self {
         self.reconnect_policy = policy;
         self
     }

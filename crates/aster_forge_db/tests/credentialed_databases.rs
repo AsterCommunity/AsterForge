@@ -104,11 +104,18 @@ async fn postgres_connects_with_raw_reserved_password() {
 #[tokio::test]
 async fn mysql_connects_with_raw_reserved_password() {
     let container = MysqlTestContainer::start(test_suite()).await;
+    // The database is the container's registered lifecycle; the user and its grant are not. A
+    // panic between CREATE USER and DROP USER leaks both (the grant stays in `mysql.db`) into the
+    // reusable container until aster_forge_test registers test users (#410). The name is random,
+    // so `DROP USER IF EXISTS` below never removes an earlier run's user.
+    let test_database = container
+        .create_database(&format!("forge_{}", uuid::Uuid::new_v4().simple()))
+        .await;
+    let database_name = test_database.name().to_owned();
     let admin = Database::connect(container.root_url())
         .await
         .expect("MySQL admin connection should open");
     let username = format!("forge_{}", &uuid::Uuid::new_v4().simple().to_string()[..20]);
-    let database_name = format!("forge_{}", uuid::Uuid::new_v4().simple());
     admin
         .execute_sql(&format!("DROP USER IF EXISTS '{username}'@'%'"))
         .await
@@ -119,10 +126,6 @@ async fn mysql_connects_with_raw_reserved_password() {
         ))
         .await
         .expect("MySQL test user should be created");
-    admin
-        .execute_sql(&format!("CREATE DATABASE {database_name}"))
-        .await
-        .expect("MySQL test database should be created");
     admin
         .execute_sql(&format!(
             "GRANT ALL PRIVILEGES ON {database_name}.* TO '{username}'@'%'"
@@ -159,10 +162,7 @@ async fn mysql_connects_with_raw_reserved_password() {
     assert!(!message.contains(wrong_password));
     assert!(!message.contains("wrong%23mysql-secret"));
 
-    admin
-        .execute_sql(&format!("DROP DATABASE {database_name}"))
-        .await
-        .expect("MySQL test database should be removed");
+    test_database.cleanup().await;
     admin
         .execute_sql(&format!("DROP USER '{username}'@'%'"))
         .await
