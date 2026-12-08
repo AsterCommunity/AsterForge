@@ -457,10 +457,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                     .table()
                     .element_namespace(end.name().into_inner())
                     .map_err(|_| unbound_prefix())?;
-                self.state.depth -= 1;
-                if self.state.depth == 0 {
-                    self.state.root_complete = true;
-                }
+                end_element(&mut self.state);
                 Ok(XmlStreamEvent::End(StreamEnd {
                     raw: end,
                     namespace,
@@ -706,6 +703,13 @@ fn begin_element<'a>(
         namespaces: namespaces.table(),
         cached_attribute_values,
     })
+}
+
+fn end_element(state: &mut StreamState) {
+    state.depth -= 1;
+    if state.depth == 0 {
+        state.root_complete = true;
+    }
 }
 
 fn text_event<'a>(
