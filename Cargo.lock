@@ -775,6 +775,7 @@ dependencies = [
  "aster_forge_logging",
  "aster_forge_test",
  "aster_forge_utils",
+ "aster_forge_validation",
  "chrono",
  "sea-orm",
  "sea-orm-migration",
@@ -1137,6 +1138,7 @@ version = "0.1.0-beta.1"
 dependencies = [
  "aster_forge_crypto",
  "icu_casemap",
+ "icu_locale_core",
  "icu_normalizer",
  "idna",
  "proptest",
