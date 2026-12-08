@@ -505,7 +505,11 @@ let mut runner = state.task_wakeup().observe();
 let outcome = ensure_texture_preview(&state, hash).await?;
 assert!(matches!(outcome, EnsuredTask::AlreadyActive(_)));
 assert!(runner.take());
-// 最新任务 Failed：PreviouslyFailed，不唤醒。
+
+// 最新任务是 Failed：PreviouslyFailed，不唤醒。
+let mut runner = state.task_wakeup().observe();
+let outcome = ensure_texture_preview(&state, failed_hash).await?;
+assert!(matches!(outcome, EnsuredTask::PreviouslyFailed(_)));
 assert!(!runner.take());
 ```
 
