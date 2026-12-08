@@ -184,7 +184,7 @@ impl ForgeMigrationSet {
 #[derive(Default)]
 #[must_use = "the migrations run in `run_product_migrations`"]
 pub struct ForgeMigrations {
-    sets: Vec<ForgeMigrationSet>,
+    pub(crate) sets: Vec<ForgeMigrationSet>,
 }
 
 impl ForgeMigrations {
@@ -197,12 +197,6 @@ impl ForgeMigrations {
     pub fn extend(mut self, set: ForgeMigrationSet) -> Self {
         self.sets.push(set);
         self
-    }
-
-    /// The extended sets, unchecked (`plan` checks them).
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn sets(&self) -> &[ForgeMigrationSet] {
-        &self.sets
     }
 
     /// The tables every extended set declares, unchecked (`plan` checks the sets).

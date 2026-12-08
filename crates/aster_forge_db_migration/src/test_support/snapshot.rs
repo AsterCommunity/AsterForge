@@ -93,7 +93,7 @@ async fn check(
         .collect();
     stray_files(&backend_directory, &declared);
     // The sets share the two databases, in the order a product runs them.
-    let ordered = run_order(required.sets().iter().chain(sets))
+    let ordered = run_order(required.sets.iter().chain(sets))
         .unwrap_or_else(|error| panic!("the sets do not assemble: {error}"));
     let mut failures = Vec::new();
     for set in ordered {
