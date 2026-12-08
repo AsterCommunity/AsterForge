@@ -9,7 +9,6 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 use super::error::{AccountStoreError, Result};
 use super::held::{AccountLock, Created, Held, SessionLock, SignInLock};
 use super::model::{Account, LoginAccount, NewAccount};
-use super::proof::sealed::Proven as _;
 use super::proof::{FirstFactor, RECENT_SIGN_IN, Recency, SessionKind};
 use super::{ACCOUNTS_DOMAIN, rows};
 use crate::account::stage::{NoAccount, Open};
