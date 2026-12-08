@@ -13,7 +13,7 @@ use sea_orm::{
 };
 
 use super::entity::{Column, Entity, Model};
-use super::{deleted, live};
+use super::live;
 use crate::AccountId;
 use crate::accounts::error::{AccountStoreError, Result};
 use crate::accounts::list::{
@@ -21,6 +21,11 @@ use crate::accounts::list::{
     AccountSortKey, AccountSortValue, DeletedCursor, DeletedPage, PAGE_LIMIT_MAX, SearchFields,
 };
 use crate::accounts::model::{Account, DeletedAccount};
+
+/// The deleted accounts: the start of their page, and of nothing else.
+fn deleted() -> Select<Entity> {
+    Entity::find().filter(Column::DeletedAt.is_not_null())
+}
 
 /// The filter's conditions over the account table (the live filter is the caller's).
 fn condition(filter: &AccountFilter) -> Condition {
