@@ -2,13 +2,13 @@
 
 use http::{HeaderMap, Method, Uri};
 
-use crate::DavPath;
 use crate::event::DavOperation;
 use crate::protocol::{
     DavProtocolError, Depth, Destination, IfHeader, destination_relative_path, parse_copy_depth,
     parse_delete_depth, parse_if_header, parse_lock_depth, parse_move_depth, parse_overwrite,
     parse_propfind_depth, strip_mount_prefix,
 };
+use crate::{DavOverwrite, DavPath};
 
 /// `WebDAV` method recognized by the protocol layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -443,8 +443,8 @@ pub struct DavRequestHead {
     pub origin: DavRequestOrigin,
     /// Parsed `Depth` header, when the method contract accepts one.
     pub depth: Option<Depth>,
-    /// Parsed `Overwrite` header as a boolean, when the method contract accepts one.
-    pub overwrite: Option<bool>,
+    /// Parsed `Overwrite` header, when the method contract accepts one.
+    pub overwrite: Option<DavOverwrite>,
     /// Parsed `Destination` header, when the method contract accepts one.
     pub destination: Option<Destination>,
     /// Parsed `If` header with tags and state tokens, when present.

@@ -1512,7 +1512,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | Matching on `DavDownloadOpenError` | On `RepresentationGone`, resolve and plan again once, then answer 500. Return `NotFound` from `open` only when that version's bytes no longer exist |
   | `get_props_many(&paths, ..)`, `get_props`, `have_props` | Query by the resource ids the directory page already holds |
   | `discover_many(&paths)` per page | `member_locks(locks, &collection)` once per request, then `lock.covers(&child)` |
-  | `impl DavMutationPort` | Add `transfer_tree`; `Ok(DavTreeTransferOutcome::Declined)` keeps today's per-node behavior. Before that, rename in place if a MOVE's destination resolves to the source itself, return 403 if the destination contains the source or is the source of a COPY, and 412 if `overwrite` is unset and the destination exists. Check `command.overwrite` in transfer steps. `DeleteCollection` removes only an empty collection, decided under the lock that creating a member takes |
+  | `impl DavMutationPort` | Add `transfer_tree`; `Ok(DavTreeTransferOutcome::Declined)` keeps today's per-node behavior. Before that, rename in place if a MOVE's destination resolves to the source itself, return 403 if the destination contains the source or is the source of a COPY, and 412 if `overwrite` is `DavOverwrite::Forbidden` and the destination exists. Check `command.overwrite` in transfer steps. `DeleteCollection` removes only an empty collection, decided under the lock that creating a member takes |
   | `DavMutationStepError::locked(path, lock_root)` | `locked(path, blocking.refusal(lock_root))`; see the #471 entry |
   | `DavMutationRequest { .. }` | Set `overwrite` from the request head |
   | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, deep, &credentials)`; the same for `enforce_parent_unlocked` |
@@ -1544,6 +1544,10 @@ cutover: stop old instances before the new one migrates. (#139)
   - `DavLockError::ParentLocked(DavLockRefusal)` is new, for a LOCK that would create a resource in a collection
     whose lock the request does not satisfy (RFC 4918 §7.4). `Conflict` would answer it with
     `DAV:no-conflicting-lock`.
+  - **`DavOverwrite::{Allowed, Forbidden}` replaces `overwrite: bool`** (RFC 4918 §10.6, `T` and
+    `F`) in `DavRequestHead`, `DavMutationRequest`, `DavMutationCommand`, `DavTreeTransfer`,
+    `plan_copy_move_request` and `parse_overwrite`, which still defaults to `Allowed` when the
+    header is absent.
   - **A destination inside the source is 403 by identity too.** `plan_copy_move_request` compares
     text, so `MOVE /a/` to `/A/x/` passes it on a backend that ignores case. The contract of
     `DavMutationPort` now requires the backend to refuse it.
@@ -1557,6 +1561,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `DavMutationStepError::locked(path, lock_root, token_submitted)` | `locked(path, blocking.refusal(lock_root))` |
   | `actix::lock_enforcement_error_response(error, prefix)` | `actix::into_response(write_error_response(prefix, &error))` |
   | `DavLockSystem::lock` that creates a resource | Return `ParentLocked(blocking.refusal(lock_root))` for a lock on the parent; the LOCK handler answers `write_error_response(prefix, &refusal.into())` |
+  | `overwrite: true` / `false`, `if overwrite`, `!overwrite` | `DavOverwrite::Allowed` / `Forbidden`, `== DavOverwrite::Allowed`, `== DavOverwrite::Forbidden`; `request_head.overwrite` is `Option<DavOverwrite>` |
   | `DavMutationPort::transfer_tree` | Return 403 if the destination's parent resolves to the source collection or anything below it, before any `Declined`. `PrepareCollection` of a MOVE checks the same, but not that of a COPY, which may have `Depth: 0` |
 
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default

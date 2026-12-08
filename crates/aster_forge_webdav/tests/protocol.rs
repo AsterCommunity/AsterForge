@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use aster_forge_webdav::{
     DavBackendError, DavBackendErrorKind, DavIfEvaluationError, DavIfResourceState,
-    DavIfStateResolver, DavMethod, DavPath, DavPathError, DavProtocolErrorKind, DavRequestHead,
-    DavRequestOrigin, Depth, IfHeader, IfStateCondition, child_relative_path,
+    DavIfStateResolver, DavMethod, DavOverwrite, DavPath, DavPathError, DavProtocolErrorKind,
+    DavRequestHead, DavRequestOrigin, Depth, IfHeader, IfStateCondition, child_relative_path,
     destination_relative_path, enforce_if_header, href_for_relative, parent_relative_path,
     parse_copy_depth, parse_delete_depth, parse_if_header, parse_lock_depth, parse_lock_timeout,
     parse_lock_token_header, parse_move_depth, parse_propfind_depth,
@@ -698,7 +698,7 @@ fn request_head_parses_method_specific_contract() {
     assert_eq!(request.origin.scheme, "https");
     assert_eq!(request.origin.host, "dav.example");
     assert_eq!(request.depth, Some(Depth::Zero));
-    assert_eq!(request.overwrite, Some(false));
+    assert_eq!(request.overwrite, Some(DavOverwrite::Forbidden));
     assert_eq!(
         request.destination.expect("destination").path.as_str(),
         "/destination.txt"

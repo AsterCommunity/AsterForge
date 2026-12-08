@@ -5,7 +5,7 @@ use http::StatusCode;
 use crate::response::{no_store_empty_response, xml_document_response};
 use crate::{
     DavBackendErrorKind, DavDirectoryPageLimits, DavErrorCondition, DavLockRefusal,
-    DavMultiStatusError, DavMutationFailure, DavPath, DavResourceKind, DavResponse,
+    DavMultiStatusError, DavMutationFailure, DavOverwrite, DavPath, DavResourceKind, DavResponse,
     DavTraversalLimits, DavXmlError, dav_error_element, delete_success_response,
     mutation_multistatus_response_with_limits, mutation_success_response, same_resource_path,
 };
@@ -95,9 +95,10 @@ pub struct DavMutationCommand {
     pub source: DavPath,
     /// Destination path for transfer steps; `None` for deletions.
     pub destination: Option<DavPath>,
-    /// Whether a transfer step may replace an existing destination. When `false` and the
-    /// destination exists in the transaction, the step fails with 412 (RFC 4918 §9.8.4).
-    pub overwrite: bool,
+    /// Whether a transfer step may replace an existing destination. With
+    /// [`DavOverwrite::Forbidden`] and a destination that exists in the transaction, the step fails
+    /// with 412 (RFC 4918 §9.8.4).
+    pub overwrite: DavOverwrite,
 }
 
 impl DavMutationCommand {
@@ -210,7 +211,7 @@ pub trait DavMutationPort: Send + Sync {
     /// - 403 if the destination is inside the source: its parent is the source collection or
     ///   anything below it. A MOVE would cut the tree off from the root, as a cycle of collections,
     ///   and a COPY would copy its own result (§9.8.3 warns of infinite recursion);
-    /// - 412 if `overwrite` is unset and the destination exists.
+    /// - 412 if `overwrite` is [`DavOverwrite::Forbidden`] and the destination exists.
     ///
     /// The planner has compared the two paths as text, which misses a backend that resolves `/A/`
     /// and `/a/`, or two Unicode forms of a name, to one resource. So the implementation decides
@@ -317,8 +318,8 @@ pub struct DavMutationRequest {
     pub destination_existed: bool,
     /// Whether the request may replace an existing destination (RFC 4918 §10.6). The planner has
     /// already rejected a destination it saw. Tree transfers and steps check again when they write,
-    /// and without `overwrite` no member of the destination is deleted.
-    pub overwrite: bool,
+    /// and with [`DavOverwrite::Forbidden`] no member of the destination is deleted.
+    pub overwrite: DavOverwrite,
     /// Whether collection children are recursed; `false` performs shallow transfers.
     pub recurse_collections: bool,
 }

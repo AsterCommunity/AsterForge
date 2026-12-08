@@ -13,7 +13,7 @@ struct Attempt {
     method: DavCopyMoveMethod,
     source: String,
     destination: String,
-    overwrite: bool,
+    overwrite: DavOverwrite,
 }
 
 /// Answers every tree attempt with `result` and runs per-node steps on `steps`.
@@ -88,7 +88,7 @@ fn replacement(operation: DavMutationOperation) -> DavMutationRequest {
         destination: Some(DavPath::new("/to/").unwrap()),
         destination_kind: Some(DavResourceKind::Collection),
         destination_existed: true,
-        overwrite: true,
+        overwrite: DavOverwrite::Allowed,
         recurse_collections: true,
     }
 }
@@ -198,7 +198,7 @@ fn rfc4918_9_8_3_a_destination_inside_the_source_by_identity_is_403_and_runs_no_
                 None,
                 "/source/",
                 destination.as_str(),
-                true,
+                DavOverwrite::Allowed,
             )
         };
         assert!(plan(&destination).is_ok());
@@ -237,7 +237,7 @@ fn rfc4918_9_8_3_depth_zero_copy_into_the_source_is_one_step() {
             None,
             "/source/",
             destination.as_str(),
-            true,
+            DavOverwrite::Allowed,
         )
         .is_ok()
     );
@@ -291,7 +291,7 @@ fn declined_tree_continues_node_by_node() {
 #[test]
 fn tree_attempt_carries_the_request() {
     for (operation, method) in TRANSFERS {
-        for overwrite in [false, true] {
+        for overwrite in [DavOverwrite::Forbidden, DavOverwrite::Allowed] {
             let port = TreePort::answering(Ok(DavTreeTransferOutcome::Declined));
             run(
                 DavMutationRequest {
@@ -320,7 +320,7 @@ fn tree_attempt_carries_the_request() {
                 method,
                 source: "/from.txt".to_owned(),
                 destination: "/to".to_owned(),
-                overwrite: true,
+                overwrite: DavOverwrite::Allowed,
             }]
         );
     }
@@ -398,7 +398,7 @@ fn rfc4918_9_8_4_steps_carry_overwrite_and_delete_nothing_without_it() {
             vec![Entry::collection("a.txt"), Entry::file("foreign.txt")],
         );
     for (operation, _) in TRANSFERS {
-        for overwrite in [false, true] {
+        for overwrite in [DavOverwrite::Forbidden, DavOverwrite::Allowed] {
             let port = Port::default();
             let outcome = futures::executor::block_on(execute_recursive_mutation(
                 DavMutationRequest {
@@ -425,7 +425,14 @@ fn rfc4918_9_8_4_steps_carry_overwrite_and_delete_nothing_without_it() {
                         && command.source.as_str().starts_with("/destination/")
                 })
                 .count();
-            assert_eq!(deletes_in_destination, if overwrite { 2 } else { 0 });
+            assert_eq!(
+                deletes_in_destination,
+                if overwrite == DavOverwrite::Allowed {
+                    2
+                } else {
+                    0
+                }
+            );
         }
     }
 }
@@ -443,7 +450,7 @@ fn rfc4918_9_8_4_a_destination_created_after_the_decline_is_not_replaced() {
     };
     let outcome = run(
         DavMutationRequest {
-            overwrite: false,
+            overwrite: DavOverwrite::Forbidden,
             ..request(DavMutationOperation::Copy)
         },
         &port,
@@ -460,7 +467,7 @@ fn rfc4918_9_9_3_a_destination_containing_the_source_is_refused() {
     for (operation, _) in TRANSFERS {
         for source_kind in [DavResourceKind::File, DavResourceKind::Collection] {
             for destination in ["/a/", "/a", "/a/b/", "/"] {
-                for overwrite in [false, true] {
+                for overwrite in [DavOverwrite::Forbidden, DavOverwrite::Allowed] {
                     let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed {
                         replaced: true,
                     }));
@@ -496,7 +503,7 @@ fn rfc4918_9_8_4_overwrite_f_with_an_existing_destination_runs_nothing() {
             let port = TreePort::answering(Ok(DavTreeTransferOutcome::Declined));
             let outcome = run(
                 DavMutationRequest {
-                    overwrite: false,
+                    overwrite: DavOverwrite::Forbidden,
                     ..request
                 },
                 &port,

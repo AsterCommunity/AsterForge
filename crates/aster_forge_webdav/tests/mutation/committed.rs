@@ -115,7 +115,7 @@ fn rfc4918_9_6_committed_last_delete_is_reported_as_deleted() {
         destination: None,
         destination_kind: None,
         destination_existed: false,
-        overwrite: true,
+        overwrite: DavOverwrite::Allowed,
         recurse_collections: true,
     };
     let (outcome, commands) = run_cancelled_after_commit(request, &Enumerator::default(), 1);
@@ -149,7 +149,7 @@ fn rfc4918_9_8_committed_last_copy_is_reported_as_created() {
         destination: Some(DavPath::new("/to.txt").unwrap()),
         destination_kind: None,
         destination_existed: false,
-        overwrite: true,
+        overwrite: DavOverwrite::Allowed,
         recurse_collections: true,
     };
     let (outcome, _) = run_cancelled_after_commit(request, &Enumerator::default(), 1);

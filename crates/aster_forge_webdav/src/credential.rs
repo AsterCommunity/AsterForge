@@ -8,8 +8,8 @@
 use std::time::SystemTime;
 
 use crate::{
-    DavFileSystem, DavIfEvaluationError, DavLock, DavLockRefusal, DavLockSystem, DavRequestHead,
-    IfHeader, IfStateCondition, enforce_if_header_with_backends,
+    DavFileSystem, DavIfEvaluationError, DavLock, DavLockRefusal, DavLockSystem, DavPath,
+    DavRequestHead, IfHeader, IfStateCondition, enforce_if_header_with_backends,
 };
 
 /// Opaque, stable identity of one principal.

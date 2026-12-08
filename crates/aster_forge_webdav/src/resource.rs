@@ -6,7 +6,7 @@ use http::{HeaderValue, StatusCode};
 use crate::response::no_store_empty_response;
 use crate::{
     DavBackendError, DavErrorCondition, DavFileSystem, DavMultiStatusError, DavMultiStatusItem,
-    DavMultiStatusLimits, DavPath, DavResourceKind, DavResponse, Depth, FsError,
+    DavMultiStatusLimits, DavOverwrite, DavPath, DavResourceKind, DavResponse, Depth, FsError,
     dav_multistatus_bytes, href_for_dav_path,
 };
 
@@ -206,7 +206,7 @@ pub fn plan_copy_move_request(
     destination_kind: Option<DavResourceKind>,
     source_path: &str,
     destination_path: &str,
-    overwrite: bool,
+    overwrite: DavOverwrite,
 ) -> Result<DavCopyMovePlan, DavMutationPlanError> {
     if same_resource_path(source_path, destination_path) || is_inside(destination_path, source_path)
     {
@@ -228,7 +228,7 @@ pub fn plan_copy_move_request(
     if recursive_collection && is_descendant_path(source_path, destination_path) {
         return Err(DavMutationPlanError::Forbidden);
     }
-    if !overwrite && destination_kind.is_some() {
+    if overwrite == DavOverwrite::Forbidden && destination_kind.is_some() {
         return Err(DavMutationPlanError::PreconditionFailed);
     }
     let destination_deep = destination_kind == Some(DavResourceKind::Collection)

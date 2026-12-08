@@ -4,7 +4,7 @@ use http::StatusCode;
 
 use crate::resource::is_inside;
 use crate::{
-    DavCancellation, DavDirectoryEnumerator, DavMutationFailure, DavResourceKind,
+    DavCancellation, DavDirectoryEnumerator, DavMutationFailure, DavOverwrite, DavResourceKind,
     DavTraversalBudget, DavTraversalError,
 };
 
@@ -377,9 +377,9 @@ where
                             continue;
                         }
                     };
-                // Without `overwrite` this transfer created the destination, so whatever else is
+                // With `Overwrite: F` this transfer created the destination, so whatever else is
                 // in it now belongs to another request. It is neither read nor deleted.
-                let destination_children = if overwrite {
+                let destination_children = if overwrite == DavOverwrite::Allowed {
                     match read_children(enumerator, &destination, cancellation, limits).await {
                         Ok(children) => children,
                         Err(error) => {
@@ -637,7 +637,8 @@ fn refused_transfer(request: &DavMutationRequest) -> Option<StatusCode> {
     }
     // RFC 4918 §9.8.4: `Overwrite: F` protects an existing destination.
     let destination_exists = request.destination_existed || request.destination_kind.is_some();
-    (!request.overwrite && destination_exists).then_some(StatusCode::PRECONDITION_FAILED)
+    (request.overwrite == DavOverwrite::Forbidden && destination_exists)
+        .then_some(StatusCode::PRECONDITION_FAILED)
 }
 
 /// What the executor does next.

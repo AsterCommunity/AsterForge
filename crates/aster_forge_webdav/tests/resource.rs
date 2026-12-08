@@ -1,8 +1,8 @@
 //! Contract tests for resource identity, descendant rules, and path boundaries.
 
 use aster_forge_webdav::{
-    DavCopyMoveMethod, DavMutationFailure, DavMutationPlanError, DavPath, DavResourceKind,
-    DavResponseBody, Depth, collection_created_response, delete_success_response,
+    DavCopyMoveMethod, DavMutationFailure, DavMutationPlanError, DavOverwrite, DavPath,
+    DavResourceKind, DavResponseBody, Depth, collection_created_response, delete_success_response,
     is_descendant_path, mutation_multistatus_response, mutation_plan_error_response,
     mutation_success_response, plan_copy_move_request, replace_relative_prefix,
     resource_identity_path, same_resource_path, validate_collection_create_target,
@@ -95,7 +95,7 @@ fn rfc4918_9_9_3_planner_refuses_a_destination_containing_the_source() {
             (DavResourceKind::Collection, Depth::Infinity),
             (DavResourceKind::Collection, Depth::Zero),
         ] {
-            for overwrite in [false, true] {
+            for overwrite in [DavOverwrite::Forbidden, DavOverwrite::Allowed] {
                 for destination in ["/a", "/a/", "/a/b/", "/"] {
                     assert_eq!(
                         plan_copy_move_request(
@@ -121,7 +121,7 @@ fn rfc4918_9_9_3_planner_refuses_a_destination_containing_the_source() {
             Some(DavResourceKind::Collection),
             "/ab/x",
             "/a",
-            true,
+            DavOverwrite::Allowed,
         )
         .expect("an unrelated destination");
     }
@@ -141,7 +141,7 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
             Depth::Zero,
             "/docs",
             "/archive",
-            true,
+            DavOverwrite::Allowed,
             DavMutationPlanError::BadRequest,
         ),
         (
@@ -149,7 +149,7 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
             Depth::One,
             "/docs",
             "/archive",
-            true,
+            DavOverwrite::Allowed,
             DavMutationPlanError::BadRequest,
         ),
         (
@@ -157,7 +157,7 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
             Depth::Infinity,
             "/docs",
             "/docs/sub",
-            true,
+            DavOverwrite::Allowed,
             DavMutationPlanError::Forbidden,
         ),
         (
@@ -165,7 +165,7 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
             Depth::Infinity,
             "/docs",
             "/archive",
-            false,
+            DavOverwrite::Forbidden,
             DavMutationPlanError::PreconditionFailed,
         ),
     ];
@@ -198,7 +198,7 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
         None,
         "/docs",
         "/archive",
-        true,
+        DavOverwrite::Allowed,
     )
     .expect("shallow copy");
     assert!(!shallow.recursive_collection);
