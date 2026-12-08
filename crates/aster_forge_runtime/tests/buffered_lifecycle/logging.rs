@@ -103,6 +103,43 @@ async fn a_long_hold_escalates_to_periodic_errors() {
     assert!(!logs.text().contains("SECRET-canary"), "{}", logs.text());
 }
 
+/// A hold of more than a minute that ends once the batch is small enough is no ERROR: only a
+/// failed write of one record rules out the batch's size.
+#[tokio::test(start_paused = true)]
+async fn a_long_hold_without_a_one_record_failure_is_no_error() {
+    let writer = Writer::new(
+        config(8, 4),
+        OverflowPolicy::Reject,
+        SinkReplay::Idempotent,
+        None,
+        |items| async move {
+            if items.len() > 1 {
+                // Until the attempt limit.
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        },
+    );
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        writer.start().await.unwrap();
+        for item in 0..4 {
+            writer.record(item).await.unwrap();
+        }
+        // Four records fail after a minute, two a minute after that.
+        tokio::time::sleep(Duration::from_mins(3)).await;
+    })
+    .await;
+    assert_eq!(writer.snapshot().persisted, 4);
+    assert_eq!(
+        alerts(&logs),
+        [
+            (Level::Warn, FAILED.to_owned()),
+            (Level::Info, RECOVERED.to_owned()),
+        ]
+    );
+}
+
 /// A sink panic is a bug to fix: an ERROR at once, not after a minute, and not per retry.
 #[tokio::test(start_paused = true)]
 async fn a_sink_panic_is_an_error_at_once() {

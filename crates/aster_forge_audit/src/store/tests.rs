@@ -390,6 +390,7 @@ fn a_batch_folds_repeated_keys_and_separates_different_content() {
         |r| r.ip_address = None,
         |r| r.user_agent = None,
     ];
+    let mut derived_keys = HashSet::new();
     for (index, change) in changes.into_iter().enumerate() {
         let mut different = base();
         change(&mut different);
@@ -407,6 +408,10 @@ fn a_batch_folds_repeated_keys_and_separates_different_content() {
         assert!(
             derived.starts_with("conflict:") && derived.len() == 73,
             "{derived}"
+        );
+        assert!(
+            derived_keys.insert(derived.to_owned()),
+            "change {index} shares its derived key with another content"
         );
         let again = StoredBatch::of_records(&replay, &HashSet::new()).expect("separated");
         assert_eq!(
