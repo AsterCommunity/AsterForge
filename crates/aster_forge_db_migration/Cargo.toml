@@ -57,6 +57,13 @@ features = ["test-support"]
 tests = ["migrate_until"]
 checks = ["test"]
 
+# The product step on SQLite (no services): the upgrade floor (#401) and the SQLite-safe run
+# for table rebuilds (#402).
+[[package.metadata.aster-forge.test]]
+name = "product-step"
+tests = ["upgrade_floor", "sqlite_product_step"]
+checks = ["test"]
+
 [[package.metadata.aster-forge.test]]
 name = "containers"
 features = ["database-container-tests"]
@@ -70,6 +77,7 @@ tests = [
     "postgres_schemas",
     "migrate_until",
     "product_schema",
+    "upgrade_floor",
 ]
 checks = ["test"]
 
@@ -235,3 +243,13 @@ workspace = true
 name = "migrate_until"
 path = "tests/migrate_until.rs"
 required-features = ["test-support", "sqlite"]
+
+[[test]]
+name = "upgrade_floor"
+path = "tests/upgrade_floor.rs"
+required-features = ["sqlite"]
+
+[[test]]
+name = "sqlite_product_step"
+path = "tests/sqlite_product_step.rs"
+required-features = ["sqlite"]
