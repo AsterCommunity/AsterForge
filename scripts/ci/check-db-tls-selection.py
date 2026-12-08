@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tomllib
@@ -321,6 +322,8 @@ def root_workspace_dependencies(root: Path) -> dict:
 
 
 FIXME_TAG = "FIXME(TLS)"
+# Any tagged marker (`FIXME(TLS)`, `TODO(1.0)`, `TODO(AsterFS)`): one ends the marker before it.
+ANY_TAG = re.compile(r"\b(?:TODO|FIXME)\(")
 FIXME_SUFFIXES = (".rs", ".toml")
 
 
@@ -375,7 +378,8 @@ def comments_in(path: str, source: str) -> list[Comment]:
 def fixmes_in(path: str, source: str, tag: str = FIXME_TAG) -> list[Fixme]:
     """Every `tag` comment (`FIXME(TLS)` by default) in `source`: the rest of its comment from
     the tag, and, after a line comment, the full-line comments on the lines right after it, up to
-    an empty one or the next tag. `scripts/ci/check-todo-markers.py` reads `TODO(1.0)` with it."""
+    an empty one or the next tagged marker of any kind. `scripts/ci/check-todo-markers.py` reads
+    `TODO(1.0)` with it."""
     comments = comments_in(path, source)
     found = []
     for index, comment in enumerate(comments):
@@ -385,7 +389,7 @@ def fixmes_in(path: str, source: str, tag: str = FIXME_TAG) -> list[Fixme]:
                 continue
             parts = [line[start:]]
             for text in comment.lines[offset + 1 :]:
-                if tag in text:
+                if ANY_TAG.search(text):
                     break
                 if text:
                     parts.append(text)
@@ -395,7 +399,7 @@ def fixmes_in(path: str, source: str, tag: str = FIXME_TAG) -> list[Fixme]:
                     text = successor.lines[0]
                     if successor.line != row + 1 or successor.block or not successor.full_line:
                         break
-                    if not text or tag in text:
+                    if not text or ANY_TAG.search(text):
                         break
                     parts.append(text)
                     row += 1

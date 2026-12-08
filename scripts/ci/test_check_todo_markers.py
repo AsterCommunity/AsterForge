@@ -46,3 +46,20 @@ class TestTodoMarkers:
         errors = guard.spelling_errors("a.rs", source)
         assert [error.split(": ", 1)[0] for error in errors] == ["a.rs:1", "a.rs:2", "a.rs:3"]
         assert "`TODO(v1.0.0)` is spelled `TODO(1.0)`" in errors[0]
+
+    def test_another_tagged_marker_ends_the_marker(self):
+        # A TODO(1.0) without its own condition must not borrow the next marker's.
+        source = "// TODO(1.0): retains an old field\n// FIXME(TLS): bypass; remove when upstream fixes it (#12)\n"
+        (todo,) = markers("a.rs", source)
+        assert todo.text == "TODO(1.0): retains an old field"
+        assert 'without a "remove when" clause or an issue reference;' in guard.marker_errors([todo])[0]
+        (fixme,) = guard._markers.fixmes_in("a.rs", source)
+        assert guard._markers.fixme_errors([fixme]) == []
+        # The same inside one block or doc comment.
+        block = "/* TODO(1.0): retains an old field\n * TODO(AsterFS): remove when x (#1) */\n"
+        (todo,) = markers("b.rs", block)
+        assert todo.text == "TODO(1.0): retains an old field"
+        # And the other way round: a FIXME(TLS) does not take a TODO's condition.
+        reverse = "// FIXME(TLS): bypass\n// TODO(1.0): keeps x; remove when y (#2)\n"
+        (fixme,) = guard._markers.fixmes_in("c.rs", reverse)
+        assert len(guard._markers.fixme_errors([fixme])) == 1
