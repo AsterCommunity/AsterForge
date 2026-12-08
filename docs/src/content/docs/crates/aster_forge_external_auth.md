@@ -309,6 +309,6 @@ observer 优先于 fallback UA。OAuth2 token/userinfo、GitHub/QQ 扩展请求�
 
 ## HTTP 编译能力与 TLS 后端
 
-alpha.1 之后，连接器显式请求 HTTP 的 `json` 和 crypto 的 `sha256`，不再引入 Argon2 或 secret-envelope 算法。默认 feature 是 `oidc`、`oauth2`。
+alpha.1 之后，连接器显式请求 HTTP 的 `json` 和 crypto 的 `sha256`（`aster_forge_crypto` 只由 `oauth2` 和 `store` 启用，只用 `oidc` 的构建不依赖它），不再引入 Argon2 或 secret-envelope 算法。默认 feature 是 `oidc`、`oauth2`。
 
 这个 crate 是中间 crate，不选 TLS（RFC 0003，#166）：没有 TLS feature，依赖 `aster_forge_http` 时 `default-features = false`。连接器（以及没有注入 `outbound_http_client` 时的 fallback client）使用产品在 `aster_forge_http` 上编译期选定的后端，例如产品直接依赖 `aster_forge_http`（默认 `rustls-aws-lc-rs`），或 `default-features = false, features = ["native-tls"]`。没有运行时选择，也没有「两个后端都编译」的配置错误。`aster_forge_http` 没有 TLS 后端时，配置了 `https` 端点（issuer、authorization、token、userinfo）的 provider 在 `validate_provider_config`（以及 `driver_for_provider`）就以 `ExternalAuthError::Tls` 失败，`source()` 是写明应开哪个 feature 的 `TlsNotCompiled`，不会等到第一次请求。`reqwest` 的 `default-features = false` 是刻意的。
