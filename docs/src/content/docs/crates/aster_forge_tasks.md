@@ -360,7 +360,7 @@ claim 的 consumer/lane/sequence 可与真实 caller/transaction ID、begin/call
 产品定义可取消状态、权限、取消 API 和持久化状态机。Forge 要求实现：
 
 - `ExecutableTaskRecord::cancellation_requested()`：接管时已取消的快照不调用 handler。
-- `ClaimedTaskExecutionStore::confirm_task_succeeded`：在权威数据库确认同 task ID、同 processing token 的 Succeeded；处理函数返回 Ok 本身不足以报告成功。心跳持续到取消确认和结果处理完成，成功终态无需继续允许 heartbeat 更新 Processing 行。
+- `ClaimedTaskExecutionStore::confirm_task_succeeded`：在权威数据库确认同 task ID、同 processing token 的 Succeeded；处理函数返回 Ok 本身不足以报告成功。心跳持续到取消确认和结果处理完成，成功终态无需继续允许 heartbeat 更新 Processing 行。处理函数返回 Ok 后 runtime 先调用它，`true` 就是最终结果，只有 `false` 才调用 `cancel_task_if_requested`（#449）；所以同一条语句必须排除已持久化的取消请求：在成功之前提交的取消要让它返回 `false`。状态只有一列、成功只从执行中状态写入、成功之后拒绝取消请求，就满足这一点；取消请求另存一列的 store 必须在这里同时检查两者。处理函数返回 Err 时仍然先检查取消。
 - `TaskHeartbeatStore` 返回 `TaskHeartbeatOutcome::{Renewed, Lost, CancellationRequested}`；它的 `Error` 实现 `std::error::Error + 'static`，heartbeat 失败时连同 source 链记录。
 - execution store 实现 typed cancellation 分类和同 token 的 `cancel_task_if_requested`。
 - `mark_task_retry`、`mark_task_failed` 和 `release_task_for_shutdown` 必须在**同一条 fenced CAS 或同一事务**中检查 task ID、processing token、可执行状态及没有持久化取消请求。事务方案必须通过共享行锁或等价机制串行化取消与结果写入；只检查 token，或读取取消后无条件写入，均不符合契约。产品用 `Canceling` 表达取消时，写入条件必须排除该状态；用独立取消字段时，必须同时检查该字段。

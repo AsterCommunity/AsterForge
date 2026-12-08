@@ -1455,6 +1455,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **A finished task is confirmed before its cancellation is checked (#449)** — when a handler
+  returns `Ok`, the runtime calls `ClaimedTaskExecutionStore::confirm_task_succeeded` first and
+  `cancel_task_if_requested` only when that returns `false`. AsterDrive saves a write transaction
+  per successful task. A cancellation that committed before the success still wins. A handler
+  error still checks cancellation first.
+  - **Contract:** `confirm_task_succeeded` must return `false` for a task with a persisted
+    cancellation request. AsterDrive meets it with its one status column; AsterYggdrasil has no
+    task cancellation.
+
 - **A standby's runtime lease attempt is one plain read (#449)** — `RuntimeLeaseDbStore` used to
   start every acquisition with an `INSERT`, which failed whenever the row existed: one ERROR line
   on PostgreSQL every 5 seconds per standby, and on MySQL a wait for the leader's fenced
