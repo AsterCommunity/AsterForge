@@ -341,10 +341,9 @@ pub(super) async fn each_budget_fallback_applies_while_redis_is_down(backend: Ba
             let cache: Arc<dyn CacheBackend> = Arc::new(RedisDown {
                 local: MemoryCache::new(60, CacheMetrics::disabled()),
             });
-            let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
+            let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction, clock)
                 .await
-                .expect("checks pass")
-                .with_clock(clock);
+                .expect("checks pass");
             SecondFactorBudget::new(
                 limiter,
                 GcraLimitConfig::new(NonZeroU64::new(60).expect("s"), NonZeroU32::MIN)

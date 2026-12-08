@@ -376,10 +376,13 @@ mod tests {
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         ));
-        let gcra = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction)
-            .await
-            .unwrap()
-            .with_clock(std::sync::Arc::new(manual.clone()));
+        let gcra = GcraLimiter::new(
+            cache,
+            RedisEvictionPolicy::RequireNoEviction,
+            std::sync::Arc::new(manual.clone()),
+        )
+        .await
+        .unwrap();
         // Elapsed milliseconds before each attempt: the burst, the boundary of one period, and a
         // long pause that refills the whole burst.
         for step in [0, 0, 0, 2_999, 1, 0, 2_999, 1, 30_000, 0, 0, 0] {

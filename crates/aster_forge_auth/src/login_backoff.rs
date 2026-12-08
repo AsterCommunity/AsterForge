@@ -56,7 +56,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use aster_forge_cache::CacheBackend;
 
-use aster_forge_utils::time::{SystemClock, TimeSource};
+use aster_forge_utils::time::TimeSource;
 
 use crate::{AuthError, CredentialIdentifier, Result};
 
@@ -277,7 +277,6 @@ pub enum LoginBackoffDecision {
 pub struct LoginBackoff {
     store: Option<Store>,
     policy: LoginBackoffPolicy,
-    clock: Arc<dyn TimeSource>,
     /// Whether a clock before the Unix epoch was already reported: it repeats on every attempt,
     /// so it warns once per backoff (clones share it) and repeats at DEBUG.
     pre_epoch_warned: Arc<AtomicBool>,
@@ -287,33 +286,17 @@ pub struct LoginBackoff {
 struct Store {
     cache: Arc<dyn CacheBackend>,
     namespace: Arc<str>,
+    /// The process's time source, the one its `aster_forge_db::clock::Clock` wraps (#443).
+    clock: Arc<dyn TimeSource>,
 }
 
 impl LoginBackoff {
-    /// An enabled backoff on `cache` under the `namespace` key prefix, using the system clock.
+    /// An enabled backoff on `cache` under the `namespace` key prefix, reading `clock`: the
+    /// process's one time source, the same `Arc<dyn TimeSource>` its
+    /// `aster_forge_db::clock::Clock` wraps (`SystemClock` in production, a test's `ManualClock`),
+    /// so a test moves the backoff's time with everything else (#443).
     #[must_use]
     pub fn new(
-        cache: Arc<dyn CacheBackend>,
-        namespace: impl Into<Arc<str>>,
-        policy: LoginBackoffPolicy,
-    ) -> Self {
-        Self::with_clock(cache, namespace, policy, Arc::new(SystemClock))
-    }
-
-    /// A backoff that always allows and records nothing, for deployments with rate limiting off.
-    #[must_use]
-    pub fn disabled() -> Self {
-        Self {
-            store: None,
-            policy: LoginBackoffPolicy::default(),
-            clock: Arc::new(SystemClock),
-            pre_epoch_warned: Arc::default(),
-        }
-    }
-
-    /// An enabled backoff reading `clock` instead of the system clock, for deterministic tests.
-    #[must_use]
-    pub fn with_clock(
         cache: Arc<dyn CacheBackend>,
         namespace: impl Into<Arc<str>>,
         policy: LoginBackoffPolicy,
@@ -323,9 +306,20 @@ impl LoginBackoff {
             store: Some(Store {
                 cache,
                 namespace: namespace.into(),
+                clock,
             }),
             policy,
-            clock,
+            pre_epoch_warned: Arc::default(),
+        }
+    }
+
+    /// A backoff that always allows and records nothing, for deployments with rate limiting off.
+    /// It reads no time.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            store: None,
+            policy: LoginBackoffPolicy::default(),
             pre_epoch_warned: Arc::default(),
         }
     }
@@ -479,7 +473,7 @@ impl LoginBackoff {
     fn store_and_now(&self) -> Option<(&Store, u64)> {
         let store = self.store.as_ref()?;
         // Whole seconds, rounded down: the backoff counts in seconds.
-        let Some(now) = crate::time::unix_seconds(&*self.clock)
+        let Some(now) = crate::time::unix_seconds(&*store.clock)
             .ok()
             .and_then(|seconds| u64::try_from(seconds).ok())
         else {

@@ -68,11 +68,11 @@ pub trait ConfigSections {
     fn validate_sections(&self) -> Result<()>;
 }
 
-/// Loads an already-deserialized configuration through the Forge validation pipeline.
+/// Loads an already-deserialized configuration through the Forge validation pipeline
+/// ([`validate_loaded`]).
 ///
-/// The loader runs generated section validation first and then the root value's
-/// cross-section validation. Applications should use this entry point after choosing
-/// their deserializer instead of duplicating that call sequence.
+/// Applications use this entry point after choosing their deserializer instead of duplicating
+/// the validation sequence.
 ///
 /// # Errors
 /// Returns [`ConfigCoreError::Load`] holding the loader's error (its text only through
@@ -84,9 +84,49 @@ where
     F: FnOnce() -> std::result::Result<T, E>,
 {
     let config = loader().map_err(|error| ConfigCoreError::Load(LoaderError::new(error)))?;
-    config.validate_sections()?;
-    config.validate()?;
+    validate_loaded(&config)?;
     Ok(config)
+}
+
+/// Runs the full validation pipeline on a configuration value: every section first
+/// ([`ConfigSections::validate_sections`]), then the root's cross-section rules
+/// ([`ValidatableConfig::validate`]) (#102).
+///
+/// [`load_config`] runs it after its loader. A runtime entry point that holds a configuration
+/// value it did not load (one built in memory, injected by a test, or kept in an `Arc<T>`)
+/// calls this, never the root `validate` alone: that skips every section's rules (a worker
+/// shutdown budget, a pool size) without a compile error.
+///
+/// ```
+/// use aster_forge_config::{ValidatableConfig, ValidateConfig, validate_loaded};
+///
+/// #[derive(ValidateConfig)]
+/// struct Config {
+///     logging: aster_forge_logging::LoggingConfig,
+/// }
+///
+/// impl ValidatableConfig for Config {
+///     fn validate(&self) -> aster_forge_config::Result<()> {
+///         Ok(())
+///     }
+/// }
+///
+/// // A configuration built in memory (a test, a CLI default) gets the same checks as a loaded one.
+/// let config = Config {
+///     logging: aster_forge_logging::LoggingConfig::default(),
+/// };
+/// validate_loaded(&config)?;
+/// # Ok::<(), aster_forge_config::ConfigCoreError>(())
+/// ```
+///
+/// # Errors
+/// Returns the first section's validation error, else the root's.
+pub fn validate_loaded<T>(config: &T) -> Result<()>
+where
+    T: ConfigSections + ValidatableConfig + ?Sized,
+{
+    config.validate_sections()?;
+    config.validate()
 }
 
 /// Generates unconditional field validation; every field must implement the contract.

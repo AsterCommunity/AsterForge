@@ -255,10 +255,10 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
     let limiter = GcraLimiter::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
         RedisEvictionPolicy::RequireNoEviction,
+        clock.clone(),
     )
     .await
-    .expect("limiter")
-    .with_clock(clock.clone());
+    .expect("limiter");
     // One attempt, then one every hour: the second check is limited.
     let budget = SecondFactorBudget::new(
         limiter,

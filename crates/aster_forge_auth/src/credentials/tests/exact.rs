@@ -49,7 +49,7 @@ struct Surfaces {
 }
 
 async fn surfaces(threshold: u32, cache: Arc<dyn CacheBackend>, hasher_policy: u32) -> Surfaces {
-    let backoff = LoginBackoff::with_clock(
+    let backoff = LoginBackoff::new(
         cache,
         "test:login",
         LoginBackoffPolicy::new(threshold, 900, 2, 60).unwrap(),

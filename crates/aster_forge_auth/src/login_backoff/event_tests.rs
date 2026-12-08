@@ -15,7 +15,7 @@ use super::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPol
 #[tokio::test]
 async fn a_clock_before_the_epoch_warns_once_then_debug() {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(60, CacheMetrics::disabled()));
-    let backoff = LoginBackoff::with_clock(
+    let backoff = LoginBackoff::new(
         cache,
         "test:login",
         LoginBackoffPolicy::default(),

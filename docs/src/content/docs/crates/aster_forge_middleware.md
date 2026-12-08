@@ -171,7 +171,7 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 
 ### 模式由构造出的 cache 决定
 
-每个限流配置都由产品启动时建好的那一个 `aster_forge_cache::GcraLimiter`（`GcraLimiter::new(cache, cfg.rate_limit.redis_eviction).await?`，与 MFA 预算等 GCRA 用户共用）和一个 `RateLimitTier` 构造。模式取自 `GcraLimiter::scope()`，也就是**实际构造出的** cache 的 `CacheBackend::scope()`，从不看配置字符串，也不比较 `backend_name()`：
+每个限流配置都由产品启动时建好的那一个 `aster_forge_cache::GcraLimiter`（`GcraLimiter::new(cache, cfg.rate_limit.redis_eviction, time_source.clone()).await?`，与 MFA 预算等 GCRA 用户共用）和一个 `RateLimitTier` 构造。模式取自 `GcraLimiter::scope()`，也就是**实际构造出的** cache 的 `CacheBackend::scope()`，从不看配置字符串，也不比较 `backend_name()`：
 
 | cache | `CacheScope` | 限流器 | 范围 |
 | --- | --- | --- | --- |
@@ -241,7 +241,7 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 const API_TIER: ReverseDns = ReverseDns::new("com.example.product.rate-limit.api");
 
 fn build_config(
-    // 启动时建好的那一个 GcraLimiter：`GcraLimiter::new(cache, cfg.rate_limit.redis_eviction).await?`。
+    // 启动时建好的那一个 GcraLimiter：`GcraLimiter::new(cache, cfg.rate_limit.redis_eviction, time_source.clone()).await?`。
     limiter: &GcraLimiter,
     // 产品 `[rate_limit]` 里的一个档位，例如 `api = { seconds_per_request = 1, burst_size = 20 }`。
     limit: GcraLimitConfig,

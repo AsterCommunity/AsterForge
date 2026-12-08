@@ -210,7 +210,7 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
     ));
     let verifier = CredentialVerifier::new(
         PasswordHashRuntime::with_policy(2, policy(8)).unwrap(),
-        LoginBackoff::with_clock(
+        LoginBackoff::new(
             cache,
             "test:login",
             LoginBackoffPolicy::new(3, 900, 2, 60).unwrap(),
@@ -295,7 +295,7 @@ async fn an_unparsable_identifier_touches_no_bucket() {
     let mut fixture = fixture(1, 1).await;
     fixture.verifier = CredentialVerifier::new(
         PasswordHashRuntime::with_policy(1, policy(8)).unwrap(),
-        LoginBackoff::with_clock(
+        LoginBackoff::new(
             cache,
             "test:login",
             LoginBackoffPolicy::new(1, 900, 2, 60).unwrap(),

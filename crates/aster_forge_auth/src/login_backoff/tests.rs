@@ -331,7 +331,7 @@ async fn foreign_values_are_ignored() {
         namespace: Arc::from("ns"),
     };
     let now = 1_800_000_000_u64;
-    let guard = LoginBackoff::with_clock(
+    let guard = LoginBackoff::new(
         Arc::clone(&store.cache),
         "ns",
         LoginBackoffPolicy::default(),

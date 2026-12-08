@@ -365,10 +365,10 @@ async fn limiter_on(cache: &std::sync::Arc<dyn CacheBackend>) -> aster_forge_cac
     aster_forge_cache::GcraLimiter::new(
         std::sync::Arc::clone(cache),
         aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+        std::sync::Arc::new(wrong_clock()),
     )
     .await
     .expect("the test container passes the GCRA startup checks")
-    .with_clock(std::sync::Arc::new(wrong_clock()))
 }
 
 /// Redis is shared by every instance, and so is a limiter built on it.
@@ -654,9 +654,13 @@ async fn the_limiter_checks_the_redis_version_and_eviction_setting() {
         RedisEvictionPolicy::RequireNoEviction,
         RedisEvictionPolicy::AcceptEvictionRisk,
     ] {
-        GcraLimiter::new(std::sync::Arc::clone(&cache), eviction)
-            .await
-            .expect("Redis 7 without maxmemory passes");
+        GcraLimiter::new(
+            std::sync::Arc::clone(&cache),
+            eviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .expect("Redis 7 without maxmemory passes");
     }
 }
 
@@ -718,7 +722,13 @@ async fn gcra_permission_errors_are_command_errors_and_refused_checks_stop_the_l
         RedisEvictionPolicy::RequireNoEviction,
         RedisEvictionPolicy::AcceptEvictionRisk,
     ] {
-        match GcraLimiter::new(std::sync::Arc::clone(&cache), eviction).await {
+        match GcraLimiter::new(
+            std::sync::Arc::clone(&cache),
+            eviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        {
             Err(GcraStartupError::RedisCheckRefused {
                 command: "INFO server",
                 error,
@@ -827,6 +837,7 @@ async fn the_redis_eviction_setting_is_checked_against_a_real_redis() {
     match GcraLimiter::new(
         std::sync::Arc::clone(&cache),
         RedisEvictionPolicy::default(),
+        std::sync::Arc::new(aster_forge_utils::time::SystemClock),
     )
     .await
     {
@@ -857,6 +868,7 @@ async fn the_redis_eviction_setting_is_checked_against_a_real_redis() {
         .capture_future(GcraLimiter::new(
             std::sync::Arc::clone(&cache),
             RedisEvictionPolicy::AcceptEvictionRisk,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
         ))
         .await;
     assert!(
@@ -896,6 +908,7 @@ async fn an_acl_denying_info_memory_stops_only_require_no_eviction() {
         .capture_future(GcraLimiter::new(
             std::sync::Arc::clone(&cache),
             RedisEvictionPolicy::AcceptEvictionRisk,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
         ))
         .await;
     assert!(
@@ -907,7 +920,13 @@ async fn an_acl_denying_info_memory_stops_only_require_no_eviction() {
     assert_eq!(warnings.len(), 1, "{text}");
     assert!(warnings[0].contains("INFO memory"), "{text}");
 
-    match GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction).await {
+    match GcraLimiter::new(
+        cache,
+        RedisEvictionPolicy::RequireNoEviction,
+        std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await
+    {
         Err(GcraStartupError::RedisCheckRefused {
             command: "INFO memory",
             error,

@@ -49,6 +49,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_config::validate_loaded` (#102)** — `validate_loaded(&config)` runs the full
+  validation pipeline on a configuration value: every section (`ConfigSections::validate_sections`),
+  then the root's cross-section rules (`ValidatableConfig::validate`). `load_config` runs it after
+  its loader, unchanged in behavior. A runtime entry point holding a value it did not load (built
+  in memory, injected by a test, kept in an `Arc<T>`) calls it instead of the root `validate`
+  alone, which skipped every section's rules without a compile error.
+  - **Migration (products):** AsterDrive's `prepare_common` and AsterYggdrasil's
+    `prepare_common_state` replace their hand-written `validate_sections()` then `validate()`
+    (or a root-only `validate()`) with `aster_forge_config::validate_loaded(&config)?`.
+
 - **Compile-time checked lease constant in `aster_forge_tasks` (#435)** — `LeaseTtl::secs::<N>()`
   is a `const fn` for a constant lease: `const LEASE: LeaseTtl = LeaseTtl::secs::<300>();`, and
   `LeaseTtl::secs::<0>()` does not compile (a `const` assertion). A product no longer writes
@@ -1434,6 +1444,29 @@ cutover: stop old instances before the new one migrates. (#139)
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **One time source per process: no constructor builds its own `SystemClock` (breaking,
+  #443)** — the types that read an `aster_forge_utils::time::TimeSource` directly (#426's
+  exemptions) take the process's one source in their one constructor, the same
+  `Arc<dyn TimeSource>` its `aster_forge_db::clock::Clock::new` wraps, so a test's `ManualClock`
+  drives them with everything else. `Clock` still has no accessor for its source: the product
+  builds the source once at startup and hands it to both.
+  - `aster_forge_auth::LoginBackoff::new(cache, namespace, policy, clock)` replaces the
+    system-clock `new(cache, namespace, policy)` and `with_clock(..)`; `disabled()` holds no
+    clock.
+  - `JwtSigner::with_system_clock` and `JwtVerifier::with_system_clock` are removed; use
+    `JwtSigner::new(key, policy, clock, Arc::new(RandomIdSource))` and
+    `JwtVerifier::new(key, policy, clock)`.
+  - `aster_forge_cache::GcraLimiter::new(cache, eviction, clock)` replaces
+    `new(cache, eviction)` plus `with_clock(clock)`.
+  - **Migration (products):** at startup, `let time_source: Arc<dyn TimeSource> =
+    Arc::new(SystemClock);`, then `Clock::new(time_source.clone())`, and pass `time_source.clone()`
+    to `LoginBackoff::new`, `GcraLimiter::new`, `JwtSigner::new` and `JwtVerifier::new`. Tests
+    build the source from their `ManualClock` (`Arc::new(manual.clone())`) the same way.
+  - Not changed: `ForgeReady` still defaults its stores' clock to `SystemClock` until
+    `with_clock(clock)` sets the product's (the stores are not built by a public constructor of
+    their own); the OTLP exporter's last-success timestamp reads `SystemClock` directly
+    (exemption 4 of #404, an operator diagnostic).
 
 - **`check_fence_in` returns its lock witness (breaking, #441)** —
   `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in(txn, &fence)` returns

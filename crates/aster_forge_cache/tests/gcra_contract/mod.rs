@@ -38,10 +38,13 @@ fn frozen_copy(clock: &ManualClock) -> ManualClock {
 
 /// A limiter on `cache` reading `clock` as it is now.
 async fn limiter(cache: &Arc<dyn CacheBackend>, clock: &ManualClock) -> GcraLimiter {
-    GcraLimiter::new(Arc::clone(cache), RedisEvictionPolicy::RequireNoEviction)
-        .await
-        .expect("the backend passes the GCRA startup checks")
-        .with_clock(Arc::new(frozen_copy(clock)))
+    GcraLimiter::new(
+        Arc::clone(cache),
+        RedisEvictionPolicy::RequireNoEviction,
+        Arc::new(frozen_copy(clock)),
+    )
+    .await
+    .expect("the backend passes the GCRA startup checks")
 }
 
 const T0: u64 = 1_800_000_000_000_000;

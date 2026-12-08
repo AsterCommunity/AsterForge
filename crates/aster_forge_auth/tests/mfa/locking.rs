@@ -50,13 +50,16 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
     let waiting = ready_store(&db, clock.clone()).await;
 
     let admitted = Arc::new(tokio::sync::Notify::new());
-    let limiter = GcraLimiter::new(memory(), RedisEvictionPolicy::RequireNoEviction)
-        .await
-        .expect("checks pass")
-        .with_clock(Arc::new(AdmittedSignal {
+    let limiter = GcraLimiter::new(
+        memory(),
+        RedisEvictionPolicy::RequireNoEviction,
+        Arc::new(AdmittedSignal {
             clock: staging,
             admitted: admitted.clone(),
-        }));
+        }),
+    )
+    .await
+    .expect("checks pass");
     let budget = SecondFactorBudget::new(
         limiter,
         GcraLimitConfig::new(NonZeroU64::MIN, NonZeroU32::new(1_000).expect("burst"))
