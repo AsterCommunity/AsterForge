@@ -158,6 +158,8 @@ pub(crate) struct Rewritten<A> {
         expect(dead_code, reason = "only migrations ask for a backup")
     )]
     pub(crate) backup: Option<PathBuf>,
+    /// Why syncing the directory before using a file another start wrote failed, if it did.
+    pub(crate) unsynced_directory: Option<std::io::ErrorKind>,
 }
 
 impl<A> Rewritten<A> {
@@ -166,8 +168,30 @@ impl<A> Rewritten<A> {
             content,
             applied: None,
             backup: None,
+            unsynced_directory: None,
         }
     }
+
+    /// Unchanged, after [`sync_before_use`].
+    const fn unchanged_after_sync(
+        content: String,
+        unsynced_directory: Option<std::io::ErrorKind>,
+    ) -> Self {
+        Self {
+            content,
+            applied: None,
+            backup: None,
+            unsynced_directory,
+        }
+    }
+}
+
+/// The operator's line for a failed [`sync_before_use`], shared by both reports.
+pub(crate) fn unsynced_directory_notice(file: &Path, kind: std::io::ErrorKind) -> String {
+    format!(
+        "could not sync the directory holding {} before using it ({kind}); it is used as it is",
+        file.display()
+    )
 }
 
 /// Test pause points of [`rewrite`], so tests can order concurrent starts deterministically.
@@ -245,8 +269,11 @@ pub(crate) fn rewrite<R: Rewrite>(
         }
         let content = read_config(path)?;
         if !change.needed(&parse(path, content.as_deref().unwrap_or_default())?, path)? {
-            sync_before_use(path, pauses);
-            return Ok(Rewritten::unchanged(content.unwrap_or_default()));
+            let unsynced = sync_before_use(path, pauses);
+            return Ok(Rewritten::unchanged_after_sync(
+                content.unwrap_or_default(),
+                unsynced,
+            ));
         }
         // The file changed under us (another start removed what was written): write it again.
     }
@@ -269,8 +296,11 @@ pub(crate) fn rewrite<R: Rewrite>(
     let existing = read_config(path)?;
     let mut document = parse(path, existing.as_deref().unwrap_or_default())?;
     if !change.needed(&document, path)? {
-        sync_before_use(path, pauses);
-        return Ok(Rewritten::unchanged(existing.unwrap_or_default()));
+        let unsynced = sync_before_use(path, pauses);
+        return Ok(Rewritten::unchanged_after_sync(
+            existing.unwrap_or_default(),
+            unsynced,
+        ));
     }
     check_writable(path)?;
 
@@ -288,6 +318,7 @@ pub(crate) fn rewrite<R: Rewrite>(
         content,
         applied: Some(applied),
         backup,
+        unsynced_directory: None,
     })
 }
 
@@ -328,22 +359,18 @@ pub(crate) fn lock_path(path: &Path) -> Result<PathBuf, ConfigFileError> {
 /// Before a start uses a configuration that another start may have written, syncs the directory
 /// holding its resolved target: a writer that crashed between its rename and its directory sync
 /// left the rename undurable. Unlike the writer's own sync, a failure here (for example on a
-/// read-only mount, where no rename can be pending) is logged and the configuration is still
-/// used.
-fn sync_before_use(path: &Path, pauses: &Pauses<'_>) {
-    let synced = std::fs::canonicalize(path)
-        .and_then(|resolved| sync_directory(parent_dir(&resolved), pauses));
-    if let Err(error) = synced {
-        aster_forge_logging::warn!(
-            error = &error as &dyn std::error::Error,
-            "could not sync the configuration directory before using it"
-        );
-    }
+/// read-only mount, where no rename can be pending) is returned for the caller's report, and the
+/// configuration is still used. Nothing is logged: this runs before logging is set up.
+fn sync_before_use(path: &Path, pauses: &Pauses<'_>) -> Option<std::io::ErrorKind> {
+    std::fs::canonicalize(path)
+        .and_then(|resolved| sync_directory(parent_dir(&resolved), pauses))
+        .err()
+        .map(|error| error.kind())
 }
 
 /// Reads the configuration when it is a regular file (or a symlink to one); `None` when it does
 /// not exist. Anything else is refused before it is opened: opening a FIFO would block startup.
-fn read_config(path: &Path) -> Result<Option<String>, ConfigFileError> {
+pub(crate) fn read_config(path: &Path) -> Result<Option<String>, ConfigFileError> {
     match std::fs::metadata(path) {
         Ok(metadata) if metadata.is_file() => std::fs::read_to_string(path)
             .map(Some)

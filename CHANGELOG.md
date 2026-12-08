@@ -49,22 +49,27 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
-- **Declared `config.toml` migrations in `aster_forge_config` (#415, #419)** — feature
+- **Declared `config.toml` migrations in `aster_forge_config` (#415, #419, #430)** — feature
   `config-migrations`, module `config_migrations`. A product declares, in order and as
   `'static` data (a `const` list), the keys it renamed (`ConfigMigration::Rename`, refused when
-  both names are set), removed (`ConfigMigration::Remove`, with a logged reason) or reshaped
+  both names are set), removed (`ConfigMigration::Remove`, with a reason) or reshaped
   (`ConfigMigration::Transform`, a `SectionTransform` running a product function over one table,
   which may refuse a value with a `TransformRefusal`), and
   `migrate_config(path, &ConfigMigrations { env_prefix, migrations }, env_sets_key, clock)`
   applies the ones that match at startup, before the configuration is loaded and before
   `ensure_generated_secrets`. It saves the previous file as `<file>.bak-<timestamp>`, rewrites it
   through the same write path as generated secrets (comments kept, lock, atomic and durable
-  replace, links and read-only files refused), logs each change by key path and never a value,
-  and refuses an environment variable that sets an old key. `env_sets_key` is asked about key
+  replace, links and read-only files refused), and refuses an environment variable that sets an
+  old key. It logs nothing, since it runs before logging is set up from the configuration: the
+  returned `ConfigMigrationReport` is the only record (`applied()` by key path, never a value;
+  `backup()`; `unsynced_directory()`), and its `Display` is the operator's message, which the
+  product prints to stderr unless `is_empty()`. `env_sets_key` is asked about key
   paths (`["auth", "mfa_secret_key"]`) and answers as the product reads its environment: pass
   `|key| keys.sets(key)` with `keys` an `environment::EnvironmentKeys` (see Changed).
-  `migrate_config_content` applies the same migrations to content in memory, without writing,
-  for a load that must not change the file (a read-only CLI check). The refusals
+  `migrate_config_read_only(path, plan, env_sets_key) -> Result<Option<MigratedContent>, _>`
+  reads the file and applies the same migrations to its content in memory, without writing,
+  locking or backing up, for a load that must not change the file (a read-only CLI check); a
+  missing file is `None`, for the product to decide. The refusals
   (`ConfigMigrationError`) are typed: `Conflict { from, to }`, `Refused { key, replacement,
   reason }` and `Environment { key, name, fix }` name keys as `ConfigKeyPath` (`table()`,
   `key()`, dotted `Display`), `fix` is an `EnvironmentFix` (`Renamed { to, name }`,
@@ -1095,6 +1100,11 @@ cutover: stop old instances before the new one migrates. (#139)
   apply their overrides after loading it), only reads the file when nothing
   is missing (read-only mounts work), and, when it must write, refuses
   symlinks, hard-linked files, FIFOs and read-only files with typed errors.
+  It logs nothing, since it runs before logging is set up (#430): the
+  returned `GeneratedSecretsReport` is the only record (`written()` keys,
+  `unsynced_directory()` when the reader's directory sync failed), and its
+  `Display` is the operator's message (keys and file, never a value), which
+  the product prints to stderr unless `is_empty()`.
   Known limitation: hard links are not detected on Windows, where std's link
   count is unstable. (#145)
 

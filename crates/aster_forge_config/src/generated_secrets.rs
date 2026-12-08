@@ -20,8 +20,13 @@
 //! - Inline tables (`auth = { ... }`) are read and extended like standard
 //!   ones; missing tables are created as standard tables.
 //! - Values never reach logs or errors.
+//!
+//! [`ensure_generated_secrets`] runs before the configuration is loaded, so before logging is set
+//! up from it, and it logs nothing: which secrets it generated comes back in the
+//! [`GeneratedSecretsReport`], whose `Display` the product prints to the operator (stderr) before
+//! it starts logging. The report names keys and the file, never a value.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use toml_edit::{DocumentMut, value};
 
@@ -51,11 +56,31 @@ impl std::fmt::Debug for GeneratedSecret<'_> {
     }
 }
 
-/// Outcome of [`ensure_generated_secrets`].
+/// Outcome of [`ensure_generated_secrets`]: the only record of what it wrote, since it runs
+/// before logging exists.
+///
+/// Its `Display` is the operator's message: one line per generated secret (key and file, never
+/// the value), and one when the directory could not be synced before using a file another start
+/// wrote (see [`unsynced_directory`](Self::unsynced_directory)). Print it to stderr at startup
+/// unless [`is_empty`](Self::is_empty):
+///
+/// ```no_run
+/// # fn run(report: aster_forge_config::generated_secrets::GeneratedSecretsReport) {
+/// if !report.is_empty() {
+///     eprintln!("{report}");
+/// }
+/// # }
+/// ```
+///
+/// ```text
+/// generated auth.mfa_secret_key and saved it in config.toml
+/// ```
 #[derive(Clone)]
 pub struct GeneratedSecretsReport {
+    file: PathBuf,
     content: String,
     written: Vec<String>,
+    unsynced_directory: Option<std::io::ErrorKind>,
 }
 
 impl GeneratedSecretsReport {
@@ -75,14 +100,52 @@ impl GeneratedSecretsReport {
     pub fn written(&self) -> &[String] {
         &self.written
     }
+
+    /// Whether there is nothing to tell the operator: no secret was generated, and the directory
+    /// sync before use (if any) succeeded. `Display` is empty then.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.written.is_empty() && self.unsynced_directory.is_none()
+    }
+
+    /// Why syncing the configuration's directory failed when this start used a file another
+    /// start had written, if it did (a read-only mount, for example). The file is used as it
+    /// is; a writer that crashed between its rename and its sync may have left the secrets
+    /// undurable.
+    #[must_use]
+    pub fn unsynced_directory(&self) -> Option<std::io::ErrorKind> {
+        self.unsynced_directory
+    }
 }
 
 impl std::fmt::Debug for GeneratedSecretsReport {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("GeneratedSecretsReport")
+            .field("file", &self.file)
             .field("written", &self.written)
             .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Display for GeneratedSecretsReport {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let file = self.file.display();
+        let lines = self
+            .written
+            .iter()
+            .map(|key| format!("generated {key} and saved it in {file}"))
+            .chain(
+                self.unsynced_directory
+                    .map(|kind| config_file::unsynced_directory_notice(&self.file, kind)),
+            );
+        for (index, line) in lines.enumerate() {
+            if index > 0 {
+                formatter.write_str("\n")?;
+            }
+            formatter.write_str(&line)?;
+        }
+        Ok(())
     }
 }
 
@@ -97,7 +160,8 @@ impl std::fmt::Debug for GeneratedSecretsReport {
 /// with `keys` an [`EnvironmentKeys::from_process`](crate::environment::EnvironmentKeys::from_process), and `|_| false` when it
 /// reads no environment. It is a parameter so tests do not touch the process
 /// environment. A missing file is created holding only
-/// the generated secrets. Blocks while another process holds the lock, so
+/// the generated secrets. It logs nothing (logging is not set up yet): print
+/// the returned report to the operator. Blocks while another process holds the lock, so
 /// call it at startup, before the async runtime serves requests.
 ///
 /// # Errors
@@ -126,25 +190,12 @@ fn ensure_with_pauses(
         secrets,
         env_sets_key,
     };
-    for secret in secrets.iter().filter(|secret| missing.overridden(secret)) {
-        aster_forge_logging::debug!(
-            key = %dotted(secret),
-            "generated secret skipped: its environment override supplies it"
-        );
-    }
     let rewritten = config_file::rewrite(path, &missing, None, pauses)?;
-    let written = rewritten.applied.unwrap_or_default();
-    if !written.is_empty() {
-        aster_forge_logging::info!(
-            generated = written.len(),
-            keys = ?written,
-            config_file = %path.display(),
-            "generated missing secrets and wrote them to the configuration"
-        );
-    }
     Ok(GeneratedSecretsReport {
+        file: path.to_path_buf(),
         content: rewritten.content,
-        written,
+        written: rewritten.applied.unwrap_or_default(),
+        unsynced_directory: rewritten.unsynced_directory,
     })
 }
 

@@ -62,9 +62,10 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
 }
 
 /// A start that only reads keys another start wrote keeps going when its own
-/// directory sync fails (read-only mounts), with a warning.
+/// directory sync fails (read-only mounts), and says so in its report, not in
+/// a log (logging is not set up yet).
 #[test]
-fn a_failed_directory_sync_before_reading_only_warns() {
+fn a_failed_directory_sync_before_reading_is_reported() {
     let dir = TestTempDir::new("generated-secrets-dir-sync-reader");
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\n").unwrap();
@@ -85,13 +86,23 @@ fn a_failed_directory_sync_before_reading_only_warns() {
         .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
     assert!(report.content().contains("written"));
-    assert!(
-        logs.text()
-            .lines()
-            .any(|line| line.contains("WARN") && line.contains("before using it")),
-        "{}",
-        logs.text()
+    let kind = report.unsynced_directory().unwrap();
+    assert!(!report.is_empty());
+    assert_eq!(
+        report.to_string(),
+        format!(
+            "could not sync the directory holding {} before using it ({kind}); it is used as it is",
+            path.display()
+        )
     );
+    assert_eq!(logs.text(), "");
+
+    // The same read without a sync failure has nothing to report.
+    let quiet =
+        ensure_generated_secrets(&path, &[mfa(&fixed("must-not-generate"))], no_env).unwrap();
+    assert!(quiet.is_empty());
+    assert_eq!(quiet.unsynced_directory(), None);
+    assert_eq!(quiet.to_string(), "");
 }
 
 /// Review regression: an absent configuration with nothing to generate

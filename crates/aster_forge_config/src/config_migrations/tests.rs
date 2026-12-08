@@ -549,15 +549,18 @@ fn make_read_only(path: &Path) {
     std::fs::set_permissions(path, permissions).unwrap();
 }
 
-/// The in-memory variant migrates the same way and writes nothing.
+/// The read-only entry point reads the file and migrates its content in memory: nothing is
+/// written, locked or backed up, so a read-only file is fine.
 #[test]
-fn migrate_config_content_writes_nothing() {
-    let directory = TestTempDir::new("config-migrations-content");
+fn migrate_config_read_only_writes_nothing() {
+    let directory = TestTempDir::new("config-migrations-read-only");
     let before = "[auth]\nmfa_secret_key = \"do-not-print\"\n";
     let path = config(&directory, before);
     make_read_only(&path);
 
-    let migrated = migrate_config_content(&path, before, &plan(&[RENAME]), no_env).unwrap();
+    let migrated = migrate_config_read_only(&path, &plan(&[RENAME]), no_env)
+        .unwrap()
+        .unwrap();
 
     assert_eq!(
         migrated.content(),
@@ -572,8 +575,98 @@ fn migrate_config_content_writes_nothing() {
     assert_eq!(backups(&directory), NONE);
     assert!(!directory.join("config.toml.lock").exists());
 
-    let current = "[auth]\nmaster_key = 1\n";
-    let unchanged = migrate_config_content(&path, current, &plan(&[RENAME]), no_env).unwrap();
+    // Already migrated: the content as it is, byte for byte.
+    let current = "[auth]\n# kept\nmaster_key = 1\n";
+    let path = config(&directory, current);
+    let unchanged = migrate_config_read_only(&path, &plan(&[RENAME]), no_env)
+        .unwrap()
+        .unwrap();
     assert_eq!(unchanged.applied(), NONE);
     assert_eq!(unchanged.content(), current);
+}
+
+/// No file is `None`, for the product to decide; anything but a regular file and invalid TOML
+/// are the typed file errors; the environment and declarations are refused first, file or no
+/// file.
+#[test]
+fn migrate_config_read_only_reports_missing_files_and_refusals() {
+    let directory = TestTempDir::new("config-migrations-read-only-errors");
+    let missing = directory.join("absent.toml");
+    assert!(
+        migrate_config_read_only(&missing, &plan(&[RENAME]), no_env)
+            .unwrap()
+            .is_none()
+    );
+
+    let error = migrate_config_read_only(directory.path(), &plan(&[RENAME]), no_env).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ConfigMigrationError::File(ConfigFileError::NotARegularFile { .. })
+        ),
+        "{error:?}"
+    );
+
+    let invalid = config(&directory, "[auth\nmfa_secret_key = \"do-not-print\"\n");
+    let error = migrate_config_read_only(&invalid, &plan(&[RENAME]), no_env).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ConfigMigrationError::File(ConfigFileError::InvalidToml { .. })
+        ),
+        "{error:?}"
+    );
+    assert!(!error.to_string().contains("do-not-print"));
+
+    let env_sets_old = |key: &[&str]| key == ["auth", "mfa_secret_key"];
+    for path in [&missing, &invalid] {
+        let error = migrate_config_read_only(path, &plan(&[RENAME]), env_sets_old).unwrap_err();
+        assert!(
+            matches!(error, ConfigMigrationError::Environment { .. }),
+            "{error:?}"
+        );
+    }
+}
+
+/// The report is the only channel: its `Display` names every change, the backup and the file,
+/// never a value, and `migrate_config` logs nothing (it runs before logging exists).
+#[test]
+fn the_report_is_the_operator_message_and_nothing_is_logged() {
+    let directory = TestTempDir::new("config-migrations-report");
+    let path = config(
+        &directory,
+        "[auth]\nmfa_secret_key = \"do-not-print\"\n\n[config_sync]\ntopic = \"do-not-print\"\n",
+    );
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+
+    let report = logs
+        .capture(|| migrate(&path, &[RENAME, REMOVE_TOPIC]))
+        .unwrap();
+
+    assert!(!report.is_empty());
+    let file = path.display();
+    let backup = directory.join(format!("config.toml{BACKUP_SUFFIX}"));
+    assert_eq!(
+        report.to_string(),
+        format!(
+            "migrated {file}: renamed auth.mfa_secret_key to auth.master_key\n\
+             migrated {file}: removed config_sync.topic ({REMOVE_TOPIC_REASON})\n\
+             saved the previous {file} as {}",
+            backup.display()
+        )
+    );
+    assert!(!format!("{report}{report:?}").contains("do-not-print"));
+    assert_eq!(report.unsynced_directory(), None);
+
+    let again = logs
+        .capture(|| migrate(&path, &[RENAME, REMOVE_TOPIC]))
+        .unwrap();
+    assert!(again.is_empty());
+    assert_eq!(again.to_string(), "");
+    // A missing file needs nothing and says nothing.
+    let absent = logs
+        .capture(|| migrate(&directory.join("absent.toml"), &[RENAME]))
+        .unwrap();
+    assert!(absent.is_empty());
+    assert_eq!(logs.text(), "");
 }
