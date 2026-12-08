@@ -129,7 +129,7 @@ with_auth_transaction(&db, async |auth| {
 - `normalize::normalize_allowed_domains(value)`
 - `normalize::parse_allowed_domains(raw)`
 - `normalize::email_domain_allowed(raw, email)`
-- `normalize::state_hash(state)`、`normalize::token_hash(token)`：返回 `normalize::TokenHash`（见下文「Secret 摘要」）
+- `state`、flow token 和浏览器绑定 proof 只存摘要：`aster_forge_crypto::TokenHash::of(..)`（#437；原来的 `normalize::{TokenHash, state_hash, token_hash}` 已删除，见下文「Secret 摘要」）
 - `normalize::normalize_return_path(value, max_len)`（拒绝非 `/` 开头、`//` 开头、反斜杠和任何控制字符，防止 redirect/log 注入）
 - `normalize::normalize_flow_token(value, max_len)`
 
@@ -242,23 +242,7 @@ JWKS 和 token 请求，并始终限制响应体。未注入 client 时，factor
 
 ### Secret 摘要（`TokenHash`）
 
-`state_hash` 和 `token_hash` 返回 `TokenHash`：外部认证 secret（OAuth/OIDC `state`、flow token、浏览器绑定 proof）的 SHA-256，64 位小写 hex。它只能由这两个函数构造，没有从字符串构造的入口：从数据库读出的列始终作为 `&str` 参与比较，不会变成 `TokenHash`，所以原始 token 或无关的列不会被当成摘要。
-
-- 持久化与查询：`as_str()`（查询参数）或 `String::from(hash)` / `.into()`（`Set(..)` 写入列）。
-- 比较一律常量时间（`aster_forge_crypto::constant_time_eq`）：`TokenHash == TokenHash`，以及与已存列比较的 `PartialEq<str>` / `PartialEq<&str>`，摘要写在左边。
-
-```rust
-use aster_forge_external_auth::normalize::token_hash;
-
-// 写入：只存摘要。
-browser_binding_hash: Set(Some(token_hash(&proof).into())),
-// 查询：按摘要找行。
-find_active_by_flow_token_hash(db, token_hash(&flow_token).as_str()).await?;
-// 比较：已存列（Option<String>）与本次请求出示的 proof。
-flow.browser_binding_hash.as_deref().is_some_and(|stored| token_hash(&proof) == stored)
-```
-
-产品不要再用 `==` 比较这些字符串，也不要为此直接依赖 `subtle`。
+外部认证 secret（OAuth/OIDC `state`、flow token、浏览器绑定 proof）只以 `aster_forge_crypto::TokenHash::of(..)` 的摘要保存和查询（SHA-256，64 位小写 hex，常量时间比较；用法见 [`aster_forge_crypto`](/crates/aster_forge_crypto/) 的「已存 secret 的摘要」一节）。#437 之前它在 `aster_forge_external_auth::normalize` 里，由 `state_hash`、`token_hash` 两个转发函数构造；这些路径已删除，没有 re-export，存储形式不变，不需要数据迁移。
 
 ## 自定义 provider
 
@@ -294,7 +278,7 @@ registry.register(driver)?;
 - 未启用 feature 的 provider 不应出现在默认 registry。
 - OIDC/OAuth2 配置缺字段时返回可诊断错误。
 - callback state/code verifier 的产品侧存取要有集成测试。
-- `TokenHash` 覆盖固定向量、持久化形式与已存列比较，以及原始 token、别的摘要、大写、截断、加长、空列都不相等。
+- `TokenHash` 的测试随类型移到 `aster_forge_crypto`（固定向量、持久化形式与已存列比较，以及原始 token、别的摘要、大写、截断、加长、空列都不相等）；本 crate 的 store 测试检查 `state` 和 flow token 按 `TokenHash::of` 存储。
 - 专用 provider 的 option 解析要覆盖默认值和非法值。
 
 ## 参考项目
