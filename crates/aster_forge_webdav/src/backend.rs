@@ -411,7 +411,11 @@ pub struct DavProp {
     pub xml: Option<Vec<u8>>,
 }
 
-/// Canonical resource and dead-property backend port.
+/// Resource port for metadata, MKCOL, quota and PROPPATCH.
+///
+/// COPY, MOVE and DELETE go through [`crate::DavMutationPort`], which revalidates locks in the
+/// transaction that writes. A product reads dead properties by its own resource identity, in one
+/// query for each directory page.
 pub trait DavFileSystem: Send + Sync {
     /// Reads protocol-visible metadata for one path.
     fn metadata<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, Box<dyn DavMetaData>>;
@@ -421,37 +425,10 @@ pub trait DavFileSystem: Send + Sync {
         path: &'a DavPath,
         credentials: DavMutationCredentials,
     ) -> FsFuture<'a, ()>;
-    /// Removes the empty collection at `path`.
-    fn remove_dir<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()>;
-    /// Removes the file resource at `path`.
-    fn remove_file<'a>(&'a self, path: &'a DavPath) -> FsFuture<'a, ()>;
-    /// Moves or renames the resource at `from` to `to`.
-    fn rename<'a>(&'a self, from: &'a DavPath, to: &'a DavPath) -> FsFuture<'a, ()>;
-    /// Duplicates the resource at `from` to `to` as a deep copy.
-    fn copy<'a>(&'a self, from: &'a DavPath, to: &'a DavPath) -> FsFuture<'a, ()>;
 
     /// Returns used bytes and the quota limit, when the adapter enforces one.
     fn get_quota(&self) -> FsFuture<'_, (u64, Option<u64>)> {
         Box::pin(async { Ok((0, None)) })
-    }
-
-    /// Reports whether the adapter can serve dead properties.
-    fn have_props<'a>(
-        &'a self,
-        _path: &'a DavPath,
-    ) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
-        Box::pin(async { false })
-    }
-
-    /// Returns stored dead properties for one path.
-    ///
-    /// When `do_content` is set, returned values include their XML content.
-    fn get_props<'a>(
-        &'a self,
-        _path: &'a DavPath,
-        _do_content: bool,
-    ) -> FsFuture<'a, Vec<DavProp>> {
-        Box::pin(async { Ok(Vec::new()) })
     }
 
     /// Applies one dead-property patch batch and reports a status per property.

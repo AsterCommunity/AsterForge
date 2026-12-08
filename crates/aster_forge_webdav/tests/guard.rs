@@ -73,22 +73,6 @@ impl DavFileSystem for TestFileSystem {
     ) -> FsFuture<'a, ()> {
         Box::pin(async { Err(FsError::GeneralFailure) })
     }
-
-    fn remove_dir<'a>(&'a self, _path: &'a DavPath) -> FsFuture<'a, ()> {
-        Box::pin(async { Err(FsError::GeneralFailure) })
-    }
-
-    fn remove_file<'a>(&'a self, _path: &'a DavPath) -> FsFuture<'a, ()> {
-        Box::pin(async { Err(FsError::GeneralFailure) })
-    }
-
-    fn rename<'a>(&'a self, _from: &'a DavPath, _to: &'a DavPath) -> FsFuture<'a, ()> {
-        Box::pin(async { Err(FsError::GeneralFailure) })
-    }
-
-    fn copy<'a>(&'a self, _from: &'a DavPath, _to: &'a DavPath) -> FsFuture<'a, ()> {
-        Box::pin(async { Err(FsError::GeneralFailure) })
-    }
 }
 
 #[derive(Default)]
