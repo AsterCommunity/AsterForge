@@ -32,8 +32,9 @@ pub(crate) mod sealed {
 /// A duration or a count the auth APIs take from product configuration: a value of the setting
 /// `S`, inside `S::MIN..=S::MAX`.
 ///
-/// `S` is a marker type that names the setting and holds its range ([`BoundedSetting`]). A value exists only inside the range, so an API that takes one never
-/// checks it again, and a product can't hand Forge an unchecked number:
+/// `S` is a marker type that names the setting and holds its range ([`BoundedSetting`]). A value
+/// exists only inside the range, so an API that takes one never checks it again, and a product
+/// can't hand Forge an unchecked number:
 ///
 /// - a constant is built with [`Bounded::secs`] (a duration) or [`Bounded::new`] (a count), and a
 ///   value out of range does not compile;
