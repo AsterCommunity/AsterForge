@@ -1,0 +1,486 @@
+use std::path::{Path, PathBuf};
+
+use aster_forge_test::temp::TestTempDir;
+use aster_forge_utils::time::ManualClock;
+use chrono::{TimeZone as _, Utc};
+
+use super::*;
+
+const BACKUP_SUFFIX: &str = ".bak-20261208T010203Z";
+
+fn clock() -> ManualClock {
+    ManualClock::new(Utc.with_ymd_and_hms(2026, 12, 8, 1, 2, 3).unwrap())
+}
+
+fn no_env(_: &str) -> bool {
+    false
+}
+
+const RENAME: ConfigMigration<'static> = ConfigMigration::Rename {
+    from: &["auth", "mfa_secret_key"],
+    to: &["auth", "master_key"],
+};
+
+const REMOVE_TOPIC: ConfigMigration<'static> = ConfigMigration::Remove {
+    key: &["config_sync", "topic"],
+    reason: "the reload channel is derived from the namespace",
+};
+
+fn plan<'a>(migrations: &'a [ConfigMigration<'a>]) -> ConfigMigrations<'a> {
+    ConfigMigrations {
+        env_prefix: "ASTER",
+        migrations,
+    }
+}
+
+fn config(directory: &TestTempDir, content: &str) -> PathBuf {
+    let path = directory.join("config.toml");
+    std::fs::write(&path, content).unwrap();
+    path
+}
+
+fn migrate(
+    path: &Path,
+    migrations: &[ConfigMigration<'_>],
+) -> Result<ConfigMigrationReport, ConfigMigrationError> {
+    migrate_config(path, &plan(migrations), no_env, &clock())
+}
+
+fn backups(directory: &TestTempDir) -> Vec<String> {
+    let mut names = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.contains(".bak-"))
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names
+}
+
+/// A rename moves the value with the comment above it, saves the old file first, and is not
+/// applied again.
+#[test]
+fn rename_moves_the_value_and_backs_up_the_file() {
+    let directory = TestTempDir::new("config-migrations-rename");
+    let before = "[server]\nport = 3000\n\n[auth]\n# Seals MFA secrets.\nmfa_secret_key = \"k\"\nother = 1\n";
+    let path = config(&directory, before);
+
+    let report = migrate(&path, &[RENAME]).unwrap();
+
+    assert_eq!(
+        report.applied(),
+        ["renamed auth.mfa_secret_key to auth.master_key"]
+    );
+    let after = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        after,
+        "[server]\nport = 3000\n\n[auth]\nother = 1\n# Seals MFA secrets.\nmaster_key = \"k\"\n"
+    );
+    let backup = report.backup().unwrap();
+    assert_eq!(
+        backup,
+        directory.join(format!("config.toml{BACKUP_SUFFIX}"))
+    );
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), before);
+    assert_private(backup);
+
+    let again = migrate(&path, &[RENAME]).unwrap();
+    assert!(again.applied().is_empty());
+    assert!(again.backup().is_none());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+}
+
+/// A rename creates the new key's tables, and moves a whole table.
+#[test]
+fn rename_moves_tables_and_creates_the_target_table() {
+    let directory = TestTempDir::new("config-migrations-rename-table");
+    let path = config(&directory, "[old]\nvalue = 1\n");
+
+    migrate(
+        &path,
+        &[ConfigMigration::Rename {
+            from: &["old"],
+            to: &["new", "nested"],
+        }],
+    )
+    .unwrap();
+
+    let document = std::fs::read_to_string(&path)
+        .unwrap()
+        .parse::<DocumentMut>()
+        .unwrap();
+    assert_eq!(document["new"]["nested"]["value"].as_integer(), Some(1));
+    assert!(document.get("old").is_none());
+}
+
+/// Both names set is refused and the file is left alone.
+#[test]
+fn rename_refuses_when_both_keys_are_set() {
+    let directory = TestTempDir::new("config-migrations-conflict");
+    let before = "[auth]\nmfa_secret_key = \"do-not-print-1\"\nmaster_key = \"do-not-print-2\"\n";
+    let path = config(&directory, before);
+
+    let error = migrate(&path, &[RENAME]).unwrap_err();
+
+    assert!(
+        matches!(&error, ConfigMigrationError::Conflict { from, to, .. }
+            if from == "auth.mfa_secret_key" && to == "auth.master_key"),
+        "{error:?}"
+    );
+    assert!(!error.to_string().contains("do-not-print"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(backups(&directory).is_empty());
+}
+
+/// An old name set in the environment is refused with the new one, file or no file.
+#[test]
+fn environment_variables_of_old_keys_are_refused_with_the_fix() {
+    let directory = TestTempDir::new("config-migrations-env");
+    let path = directory.join("config.toml");
+    let only = |wanted: &'static str| move |name: &str| name == wanted;
+
+    let error = migrate_config(
+        &path,
+        &plan(&[RENAME]),
+        only("ASTER__AUTH__MFA_SECRET_KEY"),
+        &clock(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the environment variable ASTER__AUTH__MFA_SECRET_KEY is no longer read: \
+         auth.mfa_secret_key was renamed to auth.master_key; set ASTER__AUTH__MASTER_KEY instead"
+    );
+
+    let error = migrate_config(
+        &path,
+        &plan(&[REMOVE_TOPIC]),
+        only("ASTER__CONFIG_SYNC__TOPIC"),
+        &clock(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, ConfigMigrationError::Environment { name, fix }
+            if name == "ASTER__CONFIG_SYNC__TOPIC" && fix.contains("derived from the namespace")),
+        "{error:?}"
+    );
+
+    let error = migrate_config(
+        &path,
+        &plan(&[LEGACY_LOGGING_OUTPUTS]),
+        only("ASTER__LOGGING__FILE"),
+        &clock(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, ConfigMigrationError::Environment { name, fix }
+            if name == "ASTER__LOGGING__FILE" && fix.contains("[[logging.outputs]]")),
+        "{error:?}"
+    );
+    assert!(!path.exists(), "nothing is written");
+}
+
+/// A removed key goes, with its reason in the report.
+#[test]
+fn remove_deletes_the_key() {
+    let directory = TestTempDir::new("config-migrations-remove");
+    let path = config(
+        &directory,
+        "[config_sync]\nbackend = \"redis\"\ntopic = \"aster.config_reload\"\n",
+    );
+
+    let report = migrate(&path, &[REMOVE_TOPIC]).unwrap();
+
+    assert_eq!(
+        report.applied(),
+        ["removed config_sync.topic (the reload channel is derived from the namespace)"]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[config_sync]\nbackend = \"redis\"\n"
+    );
+}
+
+/// A file without the old keys, or no file, is only read: no backup, no lock file.
+#[test]
+fn nothing_to_migrate_reads_only() {
+    let directory = TestTempDir::new("config-migrations-none");
+    let missing = directory.join("missing.toml");
+    assert!(
+        migrate(&missing, &[RENAME, REMOVE_TOPIC])
+            .unwrap()
+            .applied()
+            .is_empty()
+    );
+    assert!(!missing.exists());
+
+    let content = "[auth]\nmaster_key = \"k\"\n\n[logging]\nlevel = \"info\"\n";
+    let path = config(&directory, content);
+    make_read_only(&path);
+    let report = migrate(&path, &[RENAME, REMOVE_TOPIC, LEGACY_LOGGING_OUTPUTS]).unwrap();
+    assert!(report.applied().is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+    assert!(backups(&directory).is_empty());
+    assert!(!directory.join("config.toml.lock").exists());
+}
+
+/// A read-only file that needs a migration is refused, not changed.
+#[cfg(unix)]
+#[test]
+fn a_read_only_file_that_needs_a_migration_is_refused() {
+    let directory = TestTempDir::new("config-migrations-read-only");
+    let before = "[auth]\nmfa_secret_key = \"k\"\n";
+    let path = config(&directory, before);
+    make_read_only(&path);
+
+    let error = migrate(&path, &[RENAME]).unwrap_err();
+
+    assert!(
+        matches!(
+            error,
+            ConfigMigrationError::File(ConfigFileError::ReadOnly { .. })
+        ),
+        "{error:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(backups(&directory).is_empty());
+}
+
+/// Migrations apply in order, each to the result of the ones before it: a renamed table is then
+/// transformed.
+#[test]
+fn migrations_apply_in_order() {
+    let directory = TestTempDir::new("config-migrations-order");
+    let path = config(&directory, "[log]\nlevel = \"debug\"\nformat = \"json\"\n");
+
+    let report = migrate(
+        &path,
+        &[
+            ConfigMigration::Rename {
+                from: &["log"],
+                to: &["logging"],
+            },
+            LEGACY_LOGGING_OUTPUTS,
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        report.applied(),
+        [
+            "renamed log to logging",
+            "replaced logging.format with [[logging.outputs]]"
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[logging]\nlevel = \"debug\"\n\n[[logging.outputs]]\nkind = \"console\"\nformat = \"json\"\n"
+    );
+}
+
+fn logging(
+    old: &str,
+) -> (
+    TestTempDir,
+    PathBuf,
+    Result<ConfigMigrationReport, ConfigMigrationError>,
+) {
+    let directory = TestTempDir::new("config-migrations-logging");
+    let path = config(&directory, old);
+    let result = migrate(&path, &[LEGACY_LOGGING_OUTPUTS]);
+    (directory, path, result)
+}
+
+fn migrated_logging(old: &str) -> String {
+    let (_directory, path, result) = logging(old);
+    result.unwrap();
+    std::fs::read_to_string(&path).unwrap()
+}
+
+/// The section earlier releases generated (no file) becomes one console output.
+#[test]
+fn legacy_logging_without_a_file_becomes_a_console_output() {
+    assert_eq!(
+        migrated_logging(
+            "[logging]\nlevel = \"info\"\nformat = \"text\"\nfile = \"\"\nenable_rotation = true\nmax_backups = 5\n"
+        ),
+        "[logging]\nlevel = \"info\"\n\n[[logging.outputs]]\nkind = \"console\"\nformat = \"text\"\n"
+    );
+}
+
+/// A file becomes a file output: rotation and retention carried over, as the Drive docs map them.
+#[test]
+fn legacy_logging_with_a_file_becomes_a_file_output() {
+    assert_eq!(
+        migrated_logging(
+            "[logging]\nlevel = \"info\"\nformat = \"json\"\nfile = \"/var/log/asterdrive.log\"\nenable_rotation = true\nmax_backups = 7\n"
+        ),
+        "[logging]\nlevel = \"info\"\n\n[[logging.outputs]]\nkind = \"file\"\npath = \"/var/log/asterdrive.log\"\nformat = \"json\"\nrotation = \"daily\"\nretention = 7\n"
+    );
+    assert_eq!(
+        migrated_logging(
+            "[logging]\nfile = \"logs/aster.log\"\nenable_rotation = false\nmax_backups = 7\n"
+        ),
+        "[logging]\n\n[[logging.outputs]]\nkind = \"file\"\npath = \"logs/aster.log\"\nformat = \"text\"\nrotation = \"never\"\n"
+    );
+}
+
+/// An inline `[logging]` gets an inline output list.
+#[test]
+fn legacy_logging_in_an_inline_table() {
+    let migrated = migrated_logging("logging = { level = \"warn\", format = \"json\" }\n");
+    let document = migrated.parse::<DocumentMut>().unwrap();
+    let outputs = document["logging"]["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), 1);
+    let output = outputs.get(0).unwrap().as_inline_table().unwrap();
+    assert_eq!(
+        output.get("kind").and_then(|kind| kind.as_str()),
+        Some("console")
+    );
+    assert_eq!(
+        output.get("format").and_then(|format| format.as_str()),
+        Some("json")
+    );
+    assert_eq!(document["logging"]["level"].as_str(), Some("warn"));
+    assert!(document["logging"].get("format").is_none());
+}
+
+/// What the new shape cannot carry is refused, naming the key and not the value; the file stays.
+#[test]
+fn legacy_logging_refusals_name_the_key() {
+    for (old, key) in [
+        ("[logging]\nformat = \"do-not-print\"\n", "logging.format"),
+        ("[logging]\nfile = 7\n", "logging.file"),
+        (
+            "[logging]\nenable_rotation = \"yes\"\n",
+            "logging.enable_rotation",
+        ),
+        (
+            "[logging]\nfile = \"a.log\"\nmax_backups = 0\n",
+            "logging.max_backups",
+        ),
+        (
+            "[logging]\nformat = \"json\"\n\n[[logging.outputs]]\nkind = \"console\"\n",
+            "logging.outputs",
+        ),
+    ] {
+        let (directory, path, result) = logging(old);
+        let error = result.unwrap_err();
+        assert!(
+            matches!(&error, ConfigMigrationError::Refused { key: refused, replacement, .. }
+                if refused == key && replacement == "[[logging.outputs]]"),
+            "{old}: {error:?}"
+        );
+        assert!(!error.to_string().contains("do-not-print"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(backups(&directory).is_empty());
+    }
+}
+
+fn leaves_its_key(_: &mut dyn TableLike) -> Result<(), TransformRefusal> {
+    Ok(())
+}
+
+/// A transform that leaves its keys, or a migration without keys, is a declaration bug.
+#[test]
+fn wrong_declarations_are_refused() {
+    let directory = TestTempDir::new("config-migrations-declaration");
+    let path = config(&directory, "[section]\nold = 1\n");
+
+    let error = migrate(
+        &path,
+        &[ConfigMigration::Transform(SectionTransform {
+            table: &["section"],
+            keys: &["old"],
+            replacement: "new",
+            transform: &leaves_its_key,
+        })],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, ConfigMigrationError::Declaration { .. }),
+        "{error:?}"
+    );
+
+    for migration in [
+        ConfigMigration::Rename {
+            from: &[],
+            to: &["a"],
+        },
+        ConfigMigration::Rename {
+            from: &["a"],
+            to: &["a"],
+        },
+        ConfigMigration::Remove {
+            key: &[],
+            reason: "",
+        },
+    ] {
+        let error = migrate(&path, &[migration]).unwrap_err();
+        assert!(
+            matches!(error, ConfigMigrationError::Declaration { .. }),
+            "{error:?}"
+        );
+    }
+    let error = migrate_config(
+        &path,
+        &ConfigMigrations {
+            env_prefix: "",
+            migrations: &[RENAME],
+        },
+        no_env,
+        &clock(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, ConfigMigrationError::Declaration { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[section]\nold = 1\n"
+    );
+}
+
+/// The rename runs before generated secrets, so the existing key is moved, not generated anew.
+#[cfg(feature = "generated-secrets")]
+#[test]
+fn a_renamed_secret_is_moved_before_secrets_are_generated() {
+    use crate::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
+
+    let directory = TestTempDir::new("config-migrations-then-secrets");
+    let path = config(&directory, "[auth]\nmfa_secret_key = \"kept\"\n");
+
+    migrate(&path, &[RENAME]).unwrap();
+    let report = ensure_generated_secrets(
+        &path,
+        &[GeneratedSecret {
+            table: &["auth"],
+            key: "master_key",
+            env_var: "ASTER__AUTH__MASTER_KEY",
+            generate: &|| "generated".to_owned(),
+        }],
+        no_env,
+    )
+    .unwrap();
+
+    assert!(report.written().is_empty());
+    assert!(report.content().contains("master_key = \"kept\""));
+}
+
+#[cfg(unix)]
+fn assert_private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    assert_eq!(
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[cfg(not(unix))]
+fn assert_private(_path: &Path) {}
+
+fn make_read_only(path: &Path) {
+    let mut permissions = std::fs::metadata(path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(path, permissions).unwrap();
+}

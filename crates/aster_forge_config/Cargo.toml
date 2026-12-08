@@ -50,6 +50,15 @@ tests = ["lib"]
 test-args = ["generated_secrets"]
 checks = ["test"]
 
+# The config.toml migration tests, with generated secrets for the test that runs both in order;
+# `config-migrations` is off by default.
+[[package.metadata.aster-forge.test]]
+name = "config-migrations"
+features = ["config-migrations", "generated-secrets"]
+tests = ["lib"]
+test-args = ["config_migrations"]
+checks = ["test"]
+
 # `store` alone builds without the migration crate, sea-orm-migration or a database TLS backend
 # (the script checks every domain crate's `store`; it runs here so config changes trigger it).
 [[package.metadata.aster-forge.test]]
@@ -90,13 +99,16 @@ checks = ["test"]
 [package.metadata.docs.rs]
 # No database TLS backend: the product selects it once on `aster_forge_db`.
 # `database-container-tests` is test-only.
-features = ["db", "generated-secrets", "openapi", "redis-pubsub", "store", "migrations"]
+features = ["config-migrations", "db", "generated-secrets", "openapi", "redis-pubsub", "store", "migrations"]
 
 [features]
 default = ["redis-rustls"]
 openapi = ["dep:utoipa"]
 # Generated secret keys written back to `config.toml` (`generated_secrets`).
 generated-secrets = ["dep:toml_edit"]
+# Declared migrations of renamed, reshaped and removed `config.toml` keys (`config_migrations`),
+# through the same write path as `generated-secrets`.
+config-migrations = ["dep:toml_edit"]
 # Redis Pub/Sub config sync through aster_forge_events. Its TLS backend is `redis-rustls`
 # (default) or the product's choice on aster_forge_redis.
 redis-pubsub = ["dep:redis", "dep:aster_forge_redis", "aster_forge_events/redis"]

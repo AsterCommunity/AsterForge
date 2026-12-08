@@ -39,7 +39,7 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
         },
     )
     .unwrap_err();
-    let GeneratedSecretsError::DirectorySync { directory, .. } = &error else {
+    let ConfigFileError::DirectorySync { directory, .. } = &error else {
         panic!("{error:?}");
     };
     assert_eq!(directory, &dir.path().to_path_buf());
@@ -128,7 +128,7 @@ fn a_read_only_file_is_not_masked_by_an_unwritable_directory() {
     }
     let error = result.unwrap_err();
     assert!(
-        matches!(error, GeneratedSecretsError::ReadOnly { .. }),
+        matches!(error, ConfigFileError::ReadOnly { .. }),
         "{error:?}"
     );
 }

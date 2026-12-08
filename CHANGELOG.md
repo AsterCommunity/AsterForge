@@ -49,6 +49,20 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Declared `config.toml` migrations in `aster_forge_config` (#415)** — feature
+  `config-migrations`, module `config_migrations`. A product declares, in order, the keys it
+  renamed (`ConfigMigration::Rename`, refused when both names are set), removed
+  (`ConfigMigration::Remove`, with a logged reason) or reshaped (`ConfigMigration::Transform`, a
+  `SectionTransform` running a product function over one table, which may refuse a value with a
+  `TransformRefusal`), and `migrate_config(path, &ConfigMigrations { env_prefix, migrations },
+  env_is_set, clock)` applies the ones that match at startup, before the configuration is loaded
+  and before `ensure_generated_secrets`. It saves the previous file as `<file>.bak-<timestamp>`,
+  rewrites it through the same write path as generated secrets (comments kept, lock, atomic and
+  durable replace, links and read-only files refused), logs each change by key path and never a
+  value, and refuses an environment variable of an old key with what replaces it.
+  `config_migrations::LEGACY_LOGGING_OUTPUTS` declares the `[logging]` keys `format`, `file`,
+  `enable_rotation` and `max_backups` of AsterDrive and AsterYggdrasil before
+  `aster_forge_logging`, replaced by one `[[logging.outputs]]` entry.
 - **Verification token and cooldown reads for product tests (#400)** — `aster_forge_auth`'s new
   `test-support` feature (implies `verification`; it enables `aster_forge_db/test-support`, so a
   release-profile build with it fails). `VerificationTokenStore::list(purpose)` returns every
@@ -1374,6 +1388,12 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_config`: one error for the `config.toml` write path (breaking, #415)** —
+  `generated_secrets::GeneratedSecretsError` is replaced by `config_file::ConfigFileError`, with
+  the same variants (`Io`, `InvalidToml`, `NotATable`, `NotARegularFile`, `ReadOnly`,
+  `DirectorySync`), which `ensure_generated_secrets` returns and `config_migrations` wraps. The
+  `ReadOnly` and `DirectorySync` messages no longer mention generated secrets. The write path
+  itself moved from `generated_secrets` to `config_file`, unchanged.
 - **Old-name aliases removed; pre-1.0 compatibility paths marked `TODO(1.0)` (breaking,
   #399)** — under "only the best API", two items that existed only to keep an old name are
   removed, with no replacement alias: `aster_forge_utils::http_validators::format_http_date`
