@@ -200,7 +200,8 @@ impl ConfigSyncRuntime {
     /// `check` names the store the callbacks load from and the cache they load into. The two are
     /// compared after waits of at most [`CONFIG_CHECK_INTERVAL`](super::CONFIG_CHECK_INTERVAL),
     /// and `reload` is called with the keys that differ, so a change whose notification was lost
-    /// is applied within that time plus the read and the reload; a failed read is retried. See
+    /// is applied within that time plus the read and the reload. A failed read calls neither
+    /// callback; the check is retried with backoff. See
     /// [`run_config_reload_supervisor`]. A disabled runtime never reads the store.
     ///
     /// # Errors

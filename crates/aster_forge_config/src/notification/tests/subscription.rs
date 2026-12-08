@@ -47,8 +47,7 @@ async fn disabled_config_sync_waits_for_shutdown_without_invoking_callbacks() {
             .await
     });
 
-    tokio::time::advance(crate::CONFIG_CHECK_INTERVAL * 3).await;
-    tokio::task::yield_now().await;
+    tokio::time::sleep(crate::CONFIG_CHECK_INTERVAL * 3).await;
     assert!(!worker.is_finished());
     assert_eq!(table.reads(), 0);
     assert_eq!(reconciles.load(Ordering::SeqCst), 0);

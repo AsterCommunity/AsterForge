@@ -213,12 +213,15 @@ where
 /// after waits of at most [`CONFIG_CHECK_INTERVAL`](super::CONFIG_CHECK_INTERVAL), connected or
 /// not (one query for all rows), and compared with its cache. Keys that differ go to `reload` in
 /// one call, with this process's own runtime ID as the origin and the source
-/// `Other("periodic_check")`; when none differ, nothing is called. No check runs while a retry is
-/// pending, which covers it.
+/// `Other("periodic_check")`; when none differ, nothing is called. A failed read calls nothing
+/// either: the check alone is retried, with the delay bounds above. No check runs while a
+/// reconcile retry is pending, which covers it.
 ///
 /// A notified reload that loads every row also applies changes of keys its message does not
-/// name, and the check then finds no difference. State derived from the cache must follow what
-/// the cache reports as changed (the return value of `replace`), not only the message's keys.
+/// name, and the check then finds no difference. So invalidate derived state by what the cache
+/// reports as changed (the return value of `replace`), not by the message's keys. The check does
+/// not see derived state either: build it from the cache after `replace`, under one lock with it,
+/// or a concurrent local write can leave it older than the cache.
 ///
 /// Shutdown cancels both retry waits and in-flight callbacks. Callbacks must be
 /// safe to drop and repeat after partially completed work.
@@ -347,10 +350,9 @@ where
                 continue;
             }
             () = check.due(), if retry.deadline.is_none() => {
-                let checked = check.run(&config, reload, reload_observer);
-                let Some(result) = await_config_callback(&shutdown, checked).await else {
-                    return Ok(());
-                };
+                let checked =
+                    check.run(&config, reload, reload_observer, &reload_edge, reconnect_policy);
+                let Some(result) = await_config_callback(&shutdown, checked).await else { return Ok(()); };
                 if let Err(error) = result {
                     report_reload_failure(&reload_edge, &error, PERIODIC_CHECK);
                     retry.schedule(reconnect_policy);
@@ -592,7 +594,11 @@ fn observe_config_sync_connection(
 /// the subscription connected), `"periodic_check"` (the stored-configuration check) or
 /// `"reload_retry"` (the scheduled retry). The error is the product's store or callback error,
 /// whose text Forge does not control.
-fn report_reload_failure(edge: &FailureEdge, error: &ConfigCoreError, operation: &'static str) {
+pub(super) fn report_reload_failure(
+    edge: &FailureEdge,
+    error: &ConfigCoreError,
+    operation: &'static str,
+) {
     let chain = EscapedChain::new(error);
     if edge.failed() {
         aster_forge_logging::warn!(
@@ -609,8 +615,8 @@ fn report_reload_failure(edge: &FailureEdge, error: &ConfigCoreError, operation:
     }
 }
 
-/// A reload or reconcile succeeded: the end of a failure run is INFO.
-fn report_reload_success(edge: &FailureEdge) {
+/// A reload, reconcile or check succeeded: the end of a failure run is INFO.
+pub(super) fn report_reload_success(edge: &FailureEdge) {
     if edge.recovered() {
         aster_forge_logging::info!("runtime config reload recovered");
     }

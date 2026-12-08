@@ -10,6 +10,7 @@ use crate::{
     AsyncConfigStore, ConfigCoreError, ConfigSource, ConfigValueType, ConfigVisibility, Result,
     SyncRuntimeConfig, SystemConfigEntry,
 };
+use aster_forge_logging::test_support::CapturedLogs;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tokio::time::{Duration, sleep};
@@ -43,6 +44,7 @@ pub(super) struct Table {
     cache: SyncRuntimeConfig,
     reads: Mutex<usize>,
     failing_reads: Mutex<bool>,
+    failing_reconciles: Mutex<bool>,
     read_time: Mutex<Duration>,
     /// Committed by another instance right after the next load of a callback.
     late_commit: Mutex<Option<SystemConfigEntry>>,
@@ -55,6 +57,7 @@ impl Default for Table {
             cache: SyncRuntimeConfig::new(),
             reads: Mutex::default(),
             failing_reads: Mutex::default(),
+            failing_reconciles: Mutex::default(),
             read_time: Mutex::default(),
             late_commit: Mutex::default(),
         }
@@ -130,6 +133,7 @@ struct Subscriber {
     observer: Arc<TestReloadObserver>,
     notifications: broadcast::Sender<ConfigChangeEvent>,
     shutdown: CancellationToken,
+    logs: CapturedLogs,
     task: tokio::task::JoinHandle<Result<()>>,
 }
 
@@ -144,6 +148,7 @@ impl Subscriber {
             connected.then(|| SubscribeStep::Channel(notifications.clone())),
         ));
         let shutdown = CancellationToken::new();
+        let logs = CapturedLogs::new();
         let task = tokio::spawn({
             let (table, calls, observer, shutdown) = (
                 table.clone(),
@@ -151,7 +156,8 @@ impl Subscriber {
                 observer.clone(),
                 shutdown.clone(),
             );
-            async move {
+            let capture = logs.clone();
+            let supervisor = async move {
                 run_config_reload_supervisor_with_observers(
                     notifier,
                     ConfigReloadWorkerConfig::new(TEST_NAMESPACE, "local"),
@@ -159,8 +165,11 @@ impl Subscriber {
                     table.check(),
                     || {
                         calls.lock().unwrap().reconciles += 1;
-                        table.load_into_cache();
-                        async { Ok(()) }
+                        let failing = *table.failing_reconciles.lock().unwrap();
+                        if !failing {
+                            table.load_into_cache();
+                        }
+                        async move { if failing { Err(unavailable()) } else { Ok(()) } }
                     },
                     |message| {
                         let mut calls = calls.lock().unwrap();
@@ -175,7 +184,8 @@ impl Subscriber {
                     None,
                 )
                 .await
-            }
+            };
+            async move { capture.capture_future(supervisor).await }
         });
         sleep(Duration::from_millis(1)).await;
         Self {
@@ -184,6 +194,7 @@ impl Subscriber {
             observer,
             notifications,
             shutdown,
+            logs,
             task,
         }
     }
@@ -352,28 +363,86 @@ async fn a_change_committed_during_the_reconcile_is_found_by_the_next_check() {
     subscriber.stop().await;
 }
 
-/// A failed check, at the read or in the callback, becomes the pending full reconcile every
-/// other reload failure becomes, with its backoff.
+/// A failed read missed nothing, so no callback runs: the check alone is retried, with the
+/// supervisor's backoff, and logged as one failure run.
 #[tokio::test(start_paused = true)]
-async fn a_failed_check_is_retried_as_a_full_reconcile() {
-    for failing_read in [true, false] {
-        let subscriber = Subscriber::start(table(&[entry("cors", "*")]), true).await;
-        subscriber.table.commit(entry("cors", "https://a.example"));
-        *subscriber.table.failing_reads.lock().unwrap() = failing_read;
-        subscriber.calls.lock().unwrap().failing_reloads = !failing_read;
-        one_interval().await;
-        sleep(Duration::from_secs(1)).await;
-        assert_eq!(subscriber.reconciles(), 2, "failing read: {failing_read}");
-        *subscriber.table.failing_reads.lock().unwrap() = false;
-        sleep(CONFIG_CHECK_INTERVAL * 3).await;
-        assert_eq!(subscriber.reconciles(), 2);
-        assert_eq!(
-            subscriber.reloaded_keys().len(),
-            usize::from(!failing_read),
-            "the reconcile applied the change"
-        );
-        subscriber.stop().await;
-    }
+async fn a_failed_read_retries_only_the_check() {
+    use aster_forge_logging::Level;
+
+    let subscriber = Subscriber::start(table(&[entry("cors", "*")]), true).await;
+    subscriber.table.commit(entry("cors", "https://a.example"));
+    *subscriber.table.failing_reads.lock().unwrap() = true;
+    one_interval().await;
+    // The first 7 waits (at most 250 ms, doubling) end within 32 seconds, later ones take 15 to
+    // 30 seconds.
+    sleep(Duration::from_mins(10)).await;
+    let reads = subscriber.table.reads();
+    assert!((25..=60).contains(&reads), "{reads}");
+    assert_eq!(subscriber.reconciles(), 1, "only the one after connecting");
+    assert_eq!(subscriber.reloaded_keys(), NO_RELOADS);
+
+    *subscriber.table.failing_reads.lock().unwrap() = false;
+    sleep(Duration::from_secs(31)).await;
+    assert_eq!(subscriber.reloaded_keys(), [["cors"]]);
+    assert_eq!(subscriber.reconciles(), 1);
+
+    let events = subscriber.logs.events();
+    let failures: Vec<_> = events
+        .iter()
+        .filter(|event| event.field("operation") == Some("periodic_check"))
+        .map(|event| event.level)
+        .collect();
+    assert_eq!(failures[0], Level::Warn);
+    assert!(failures[1..].iter().all(|level| *level == Level::Debug));
+    let recovered = events
+        .iter()
+        .filter(|event| event.message == "runtime config reload recovered")
+        .count();
+    assert_eq!(recovered, 1, "{}", subscriber.logs.text());
+    subscriber.stop().await;
+}
+
+/// A failed callback may have applied a part, so it becomes the pending full reconcile.
+#[tokio::test(start_paused = true)]
+async fn a_failed_reload_is_retried_as_a_full_reconcile() {
+    let subscriber = Subscriber::start(table(&[entry("cors", "*")]), true).await;
+    subscriber.table.commit(entry("cors", "https://a.example"));
+    subscriber.calls.lock().unwrap().failing_reloads = true;
+    one_interval().await;
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(subscriber.reconciles(), 2);
+    sleep(CONFIG_CHECK_INTERVAL * 3).await;
+    assert_eq!(subscriber.reconciles(), 2);
+    assert_eq!(subscriber.reloaded_keys(), [["cors"]]);
+    subscriber.stop().await;
+}
+
+/// The pending full reconcile loads everything, so a check meanwhile would only add a read.
+#[tokio::test(start_paused = true)]
+async fn no_check_runs_while_a_reconcile_retry_is_pending() {
+    let table = table(&[entry("cors", "*")]);
+    *table.failing_reconciles.lock().unwrap() = true;
+    let subscriber = Subscriber::start(table, true).await;
+    sleep(CONFIG_CHECK_INTERVAL * 5).await;
+    assert!(subscriber.reconciles() > 5);
+    assert_eq!(subscriber.table.reads(), 0);
+
+    *subscriber.table.failing_reconciles.lock().unwrap() = false;
+    sleep(CONFIG_CHECK_INTERVAL * 2).await;
+    assert!(subscriber.table.reads() > 0, "checks resume");
+    subscriber.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_cancels_a_running_check() {
+    let table = table(&[entry("cors", "*")]);
+    *table.read_time.lock().unwrap() = Duration::from_hours(1);
+    let subscriber = Subscriber::start(table, true).await;
+    one_interval().await;
+    assert_eq!(subscriber.table.reads(), 1);
+    tokio::time::timeout(Duration::from_secs(1), subscriber.stop())
+        .await
+        .expect("the read is dropped");
 }
 
 /// The startup snapshot is checked too: no connection, so no reconcile.

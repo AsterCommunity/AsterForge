@@ -344,7 +344,7 @@ where
         let changes = diff_sync_snapshots(&guard, &next);
         *guard = next;
         drop(guard);
-        log_replaced(&changes, restart_required);
+        log_replaced(&changes, &restart_required);
         changes
     }
 
@@ -509,7 +509,7 @@ impl AsyncRuntimeConfig {
         let changes = diff_snapshots(&guard, &next);
         *guard = next;
         drop(guard);
-        log_replaced(&changes, restart_required);
+        log_replaced(&changes, &restart_required);
         Ok(changes)
     }
 
@@ -568,24 +568,23 @@ impl AsyncRuntimeConfig {
 /// replacement, mirroring the single-row guard in `apply`: when the incoming
 /// record is marked `requires_restart` and the key already exists, the stored
 /// record (value and flags) is kept until the process restarts. Removals are
-/// not guarded, matching `remove`. Returns how many kept records differ from
-/// the incoming ones: the changes held until a restart.
+/// not guarded, matching `remove`. Returns the keys whose kept record differs
+/// from the incoming one: the changes held until a restart.
 fn preserve_restart_only_records<T>(
     previous: &HashMap<String, T>,
     next: &mut HashMap<String, T>,
-) -> usize
+) -> Vec<String>
 where
     T: RuntimeConfigRecord,
 {
-    let mut held = 0;
+    let mut held = Vec::new();
     for (key, incoming) in next.iter_mut() {
         if !incoming.config_requires_restart() {
             continue;
         }
         if let Some(existing) = previous.get(key) {
             if config_changed(Some(existing), incoming) {
-                held += 1;
-                aster_forge_logging::trace!(key = %key, "runtime config change held until restart");
+                held.push(key.clone());
             }
             *incoming = existing.clone();
         }
@@ -597,8 +596,11 @@ where
 /// at DEBUG, each changed key's name at TRACE. Never a value.
 fn log_replaced<T: RuntimeConfigRecord>(
     changes: &[RuntimeConfigChange<T>],
-    restart_required: usize,
+    restart_required: &[String],
 ) {
+    for key in restart_required {
+        aster_forge_logging::trace!(key = %key, "runtime config change held until restart");
+    }
     for change in changes {
         let key = match change {
             RuntimeConfigChange::Upserted(config) => config.config_key(),
@@ -608,7 +610,7 @@ fn log_replaced<T: RuntimeConfigRecord>(
     }
     aster_forge_logging::debug!(
         changed = changes.len(),
-        restart_required,
+        restart_required = restart_required.len(),
         "runtime config replaced"
     );
 }

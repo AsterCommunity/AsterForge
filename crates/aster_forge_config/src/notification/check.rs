@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::time::{Duration, Instant};
 
+use aster_forge_logging::FailureEdge;
 use tokio::time::Instant as CheckInstant;
 
 use crate::{AsyncConfigStore, Result, SyncRuntimeConfig};
@@ -11,7 +12,10 @@ use crate::{AsyncConfigStore, Result, SyncRuntimeConfig};
 use super::message::{
     ConfigNotificationSource, ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig,
 };
-use super::supervisor::{ConfigReloadObserver, PERIODIC_CHECK, observe_config_reload};
+use super::supervisor::{
+    ConfigReloadObserver, ConfigReloadReconnectPolicy, PERIODIC_CHECK, observe_config_reload,
+    report_reload_failure, report_reload_success,
+};
 
 /// The longest wait between two periodic checks of a config-sync subscription ([`ConfigCheck`]).
 /// While the store is readable and the subscription is not busy with another callback, a
@@ -42,6 +46,8 @@ pub struct ConfigCheck<'a> {
 pub(super) struct PeriodicCheck<'a> {
     check: Option<ConfigCheck<'a>>,
     next: CheckInstant,
+    /// Reads that failed in a row.
+    failed_reads: u32,
 }
 
 impl<'a> PeriodicCheck<'a> {
@@ -49,6 +55,7 @@ impl<'a> PeriodicCheck<'a> {
         Self {
             check,
             next: next_check(),
+            failed_reads: 0,
         }
     }
 
@@ -62,66 +69,92 @@ impl<'a> PeriodicCheck<'a> {
     }
 
     /// Compares once and calls `reload` with the keys that differ, if any.
+    ///
+    /// A failed read is reported here and only the check is retried, after `policy`'s delay:
+    /// nothing was missed or half applied, and a product's full reconcile can be expensive or
+    /// disruptive while its database is failing.
+    ///
+    /// # Errors
+    ///
+    /// The `reload` callback's error: what it left undone needs the full reconcile.
     pub(super) async fn run<F, Fut>(
         &mut self,
         config: &ConfigReloadWorkerConfig,
         reload: &mut F,
         observer: Option<&dyn ConfigReloadObserver>,
+        edge: &FailureEdge,
+        policy: ConfigReloadReconnectPolicy,
     ) -> Result<()>
     where
         F: FnMut(ConfigReloadMessage) -> Fut,
         Fut: Future<Output = Result<()>>,
     {
-        let result = match self.check {
-            Some(check) => check.run(config, reload, observer).await,
-            None => Ok(()),
+        let Some(check) = self.check else {
+            return Ok(());
+        };
+        let rows = match check.store.load_all().await {
+            Ok(rows) => rows,
+            Err(error) => {
+                report_reload_failure(edge, &error, PERIODIC_CHECK);
+                self.failed_reads = self.failed_reads.saturating_add(1);
+                self.next = CheckInstant::now()
+                    + policy
+                        .reconnect_delay(self.failed_reads)
+                        .max(Duration::from_millis(1));
+                return Ok(());
+            }
+        };
+        self.failed_reads = 0;
+        let keys = check.cache.changed_keys(rows);
+        let result = if keys.is_empty() {
+            Ok(())
+        } else {
+            reload_changed(config, keys, reload, observer).await
         };
         // Counted from the end: a read slower than the interval must not make the next check due
         // at once, ahead of the notifications.
         self.next = next_check();
+        if result.is_ok() {
+            // No retry is pending while a check runs, so only failed reads can have opened a run.
+            report_reload_success(edge);
+        }
         result
     }
 }
 
-impl ConfigCheck<'_> {
-    async fn run<F, Fut>(
-        self,
-        config: &ConfigReloadWorkerConfig,
-        reload: &mut F,
-        observer: Option<&dyn ConfigReloadObserver>,
-    ) -> Result<()>
-    where
-        F: FnMut(ConfigReloadMessage) -> Fut,
-        Fut: Future<Output = Result<()>>,
-    {
-        let keys = self.cache.changed_keys(self.store.load_all().await?);
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let changed_keys = keys.len();
-        let started = Instant::now();
-        let result = reload(ConfigReloadMessage::new(
-            config.namespace.clone(),
-            config.runtime_id.as_str(),
-            keys,
-            ConfigNotificationSource::Other(PERIODIC_CHECK.to_string()),
-        ))
-        .await;
-        observe_config_reload(
-            observer,
-            PERIODIC_CHECK,
-            ConfigReloadDecision::Reloaded,
-            if result.is_ok() { "ok" } else { "error" },
-            changed_keys,
-            started,
-        );
-        result?;
-        aster_forge_logging::debug!(
-            changed_keys,
-            "runtime config reloaded after the periodic check found a change"
-        );
-        Ok(())
-    }
+async fn reload_changed<F, Fut>(
+    config: &ConfigReloadWorkerConfig,
+    keys: Vec<String>,
+    reload: &mut F,
+    observer: Option<&dyn ConfigReloadObserver>,
+) -> Result<()>
+where
+    F: FnMut(ConfigReloadMessage) -> Fut,
+    Fut: Future<Output = Result<()>>,
+{
+    let changed_keys = keys.len();
+    let started = Instant::now();
+    let result = reload(ConfigReloadMessage::new(
+        config.namespace.clone(),
+        config.runtime_id.as_str(),
+        keys,
+        ConfigNotificationSource::Other(PERIODIC_CHECK.to_string()),
+    ))
+    .await;
+    observe_config_reload(
+        observer,
+        PERIODIC_CHECK,
+        ConfigReloadDecision::Reloaded,
+        if result.is_ok() { "ok" } else { "error" },
+        changed_keys,
+        started,
+    );
+    result?;
+    aster_forge_logging::debug!(
+        changed_keys,
+        "runtime config reloaded after the periodic check found a change"
+    );
+    Ok(())
 }
 
 fn next_check() -> CheckInstant {

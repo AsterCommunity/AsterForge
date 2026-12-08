@@ -1638,9 +1638,13 @@ cutover: stop old instances before the new one migrates. (#139)
     `AsyncConfigStore`, and the `SyncRuntimeConfig` the callbacks load into.
   - The two are compared after waits of at most `CONFIG_CHECK_INTERVAL` (60 s, jittered to
     80-100%), with one query for all rows. A lost change is applied within that time plus the read
-    and the reload; a failed read is retried with backoff. Keys that differ go to the `reload`
-    callback with the source `Other("periodic_check")`. An unchanged table calls nothing, and a
-    disabled runtime never reads.
+    and the reload. Keys that differ go to the `reload` callback with the source
+    `Other("periodic_check")`. An unchanged table or a failed read calls nothing; after a failed
+    read only the check is retried, with backoff. A disabled runtime never reads.
+  - **Migration (products):** invalidate derived state by what `SyncRuntimeConfig::replace`
+    returns, not by `message.keys`. A notification for one key that reloads the whole table also
+    applies another key's lost change, and the check then finds nothing left to report. Every
+    storage-topology notification in AsterDrive does this.
   - `ConfigReloadObservation::source` can be `periodic_check`.
 
 - **`TokenHash` moves to `aster_forge_crypto` (breaking, #437)** — the stored-secret hash from

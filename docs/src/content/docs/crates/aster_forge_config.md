@@ -739,7 +739,7 @@ pub fn background_task_dispatch_interval_secs(runtime_config: &RuntimeConfig) ->
 
 值非法时，同一个 key 在一次加载内只记一条 WARN（带 `key`、`reason`，区间规则还带 `min`、`max`，从不记录值），之后每次读取记 DEBUG。runtime snapshot（`SyncConfigSnapshot`、`AsyncConfigSnapshot`）按加载记录被拒绝过的 key，同一次加载的所有克隆共享这份记录；`replace` / `reload` 开始新的一次加载，`apply` / `remove` 让对应 key 重新计数。这靠 `ConfigValueLookup::first_refusal(key)`：默认实现返回 `true`，所以 map、闭包这类没有“加载”概念的 lookup 每次拒绝都记 WARN；会重新加载的产品 lookup 可以自己实现它。
 
-`replace`、`reload` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
+`replace`、`reload` 和 `apply` 在 DEBUG 级记录 `changed` 和 `restart_required`（等重启才生效的变更数），在 TRACE 级记录 key 名，从不记录值。Reload / reconcile 失败按故障区间记录：第一次 WARN（`operation` 为 `reload`、`reconcile`、`periodic_check` 或 `reload_retry`，产品错误用 `EscapedChain` 转义），之后 DEBUG，清掉待办工作的那次成功（读取失败之后则是下一次成功的检查）记 INFO `runtime config reload recovered`。订阅断线由 `aster_forge_events` 在 `event_subscription{subscription="config_reload"}` span 里只记一条 WARN；config 自己的连接状态转换只记 DEBUG。
 
 这些 helper 接收 `ConfigValueLookup`，所以产品可以传 `RuntimeConfig`、`SyncConfigSnapshot`、`HashMap<String, String>`、`BTreeMap<String, String>`，或者一个 `Fn(&str) -> Option<String>` 闭包。闭包适合把“临时覆盖值 + runtime snapshot”叠在一起读取，例如管理 API 预览某个策略时不必写一次性 adapter struct。
 
@@ -850,7 +850,8 @@ Forge 不感知产品环境变量名。结构化模式最终调用
 - 有变化时用变化的 key 调用一次 `reload` 回调（`source` 是 `Other("periodic_check")`，origin 是本实例的 runtime ID），不调用全量 `reconcile`。没有变化时不调用任何回调。
 - `cache` 必须原样保存所有配置行；过滤或改写过的缓存每次检查都会有差异，每次都会 reload。
 - 收到某个 key 的通知后全量加载，也会让其他 key 丢失的修改生效，之后的检查就看不到差异。所以派生缓存要按 `replace` 返回的变更失效（或用会自己比较配置的派生值），不能只看 `message.keys`。
-- 检查失败与其他 reload 失败一样，转为待校准状态并退避重试全量 `reconcile`；待校准期间不另外检查。
+- 检查也看不到派生状态本身。要在 `replace` 之后从 `cache` 构建派生状态，并和 `replace` 放在同一把锁里；否则并发的本地写入可能让派生状态比 `cache` 更旧。
+- 读取失败时不调用任何回调，只退避重试检查本身（与下面的重试相同的延迟范围）：什么都没有漏掉，数据库不稳定时也不该触发产品的全量 `reconcile`。`reload` 回调失败则和其他 reload 失败一样，转为待校准状态并退避重试全量 `reconcile`；待校准期间不检查。
 - `config_sync` 关闭时不读取。产品自己的非配置表状态（例如 Drive 的存储拓扑）不在检查范围内。
 
 reload 或 reconcile 读取失败后，supervisor 保留一个待校准状态并重试全量 `reconcile`，无需新通知或重连。读取重试与 transport 重连分别计数，使用相同的 250ms 起始、30s 上限和 50%-100% 抖动；连续通知不会推迟既有重试或重置退避。只有全量 reconcile 成功才清除待校准状态，后续单个 key 的 reload 成功不能证明此前遗漏的配置和派生缓存全部恢复。恢复连接时成功的 reconcile 也会清除既有重试。
