@@ -11,8 +11,8 @@ use aster_forge_db::DbError;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{
-    InTransaction, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
-    with_transaction,
+    Attempt, InTransaction, TransactionEffects, TransactionOutcome, with_effects,
+    with_effects_retry, with_transaction, with_transaction_retry,
 };
 use sea_orm::{ConnectOptions, ConnectionTrait as _, Database, DatabaseConnection, Statement};
 
@@ -186,7 +186,7 @@ async fn auth_writes_and_commit_effects_share_one_transaction() {
 
 /// A product hook a kernel calls at whatever stage it has reached.
 trait Hooks {
-    fn after_lock<S: Sync>(
+    fn after_lock<S: Send + Sync>(
         &self,
         auth: &AuthTxn<'_, S>,
     ) -> impl Future<Output = Result<(), ProductError>> + Send;
@@ -195,7 +195,7 @@ trait Hooks {
 struct ProductHooks;
 
 impl Hooks for ProductHooks {
-    async fn after_lock<S: Sync>(&self, auth: &AuthTxn<'_, S>) -> Result<(), ProductError> {
+    async fn after_lock<S: Send + Sync>(&self, auth: &AuthTxn<'_, S>) -> Result<(), ProductError> {
         auth.transaction()
             .execute_sql("UPDATE accounts SET note = 'hook' WHERE id = 7")
             .await
@@ -212,7 +212,7 @@ async fn every_retry_attempt_opens_a_new_witness() {
     let finished = Mutex::new(Vec::new());
     let config = RetryConfig::deadlock();
     let retryable = |error: &ProductError| matches!(error, ProductError::Refused);
-    let hooks = ProductHooks;
+    let hooks = &ProductHooks;
     let mut attempts = 0;
     with_effects_retry(
         &AuthConnection::new(&db),
@@ -221,18 +221,21 @@ async fn every_retry_attempt_opens_a_new_witness() {
             notes: Vec::new(),
             finished: &finished,
         },
-        async |auth, _effects| {
+        |Attempt { txn: auth, .. }| {
             attempts += 1;
-            auth.transaction()
-                .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'effects')")
-                .await
-                .map_err(DbError::from)?;
-            let token = auth.account_locked(ALICE).advance::<Token>();
-            hooks.after_lock(&token).await?;
-            if attempts == 1 {
-                return Err(ProductError::Refused);
-            }
-            Ok(())
+            let first = attempts == 1;
+            Box::pin(async move {
+                auth.transaction()
+                    .execute_sql("INSERT INTO accounts (id, note) VALUES (7, 'effects')")
+                    .await
+                    .map_err(DbError::from)?;
+                let token = auth.account_locked(ALICE).advance::<Token>();
+                hooks.after_lock(&token).await?;
+                if first {
+                    return Err(ProductError::Refused);
+                }
+                Ok(())
+            })
         },
         retryable,
     )
@@ -274,6 +277,47 @@ async fn auth_transactions_are_send() {
     .expect("join")
     .expect("committed");
     assert_eq!(notes(&db).await, ["spawned", "spawned"]);
+}
+
+/// A kernel step in a background worker: both retry runners, with the hooks borrowed and generic.
+#[tokio::test]
+async fn retried_auth_transactions_borrow_their_hooks_and_are_send() {
+    async fn step<H: Hooks + Sync>(db: &DatabaseConnection, hooks: &H) -> Result<(), ProductError> {
+        let source = AuthConnection::new(db);
+        let config = RetryConfig::deadlock();
+        let label = &String::from("step");
+        with_transaction_retry(
+            &source,
+            &config,
+            |Attempt { txn: auth, .. }| {
+                Box::pin(async move { insert(&auth.transaction(), 7, label).await })
+            },
+            |_| false,
+        )
+        .await?;
+        with_effects_retry(
+            &source,
+            &config,
+            || Counted(0),
+            |Attempt {
+                 txn: auth, effects, ..
+             }| {
+                Box::pin(async move {
+                    effects.0 += 1;
+                    hooks.after_lock(&auth.account_locked(ALICE)).await
+                })
+            },
+            |_| false,
+        )
+        .await
+    }
+    let db = database().await;
+    let spawned = db.clone();
+    tokio::spawn(async move { step(&spawned, &ProductHooks).await })
+        .await
+        .expect("join")
+        .expect("committed");
+    assert_eq!(notes(&db).await, ["hook"]);
 }
 
 async fn insert(txn: &impl InTransaction, id: i64, note: &str) -> Result<(), ProductError> {

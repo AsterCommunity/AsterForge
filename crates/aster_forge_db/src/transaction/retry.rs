@@ -1,0 +1,190 @@
+//! The runners that repeat a transaction: [`with_transaction_retry`] and [`with_effects_retry`].
+
+use super::{
+    BoundaryKind, OpenBoundary, RootConnection, TransactionEffects, TransactionOutcome,
+    TransactionSource, boundary_span, effects::PendingEffects, retry_decision,
+};
+use crate::DbError;
+use crate::retry::RetryConfig;
+use aster_forge_logging::Instrument;
+use std::future::Future;
+use std::marker::PhantomData;
+use std::panic::Location;
+use std::pin::Pin;
+
+/// What a retry callback receives for one attempt. Take it apart in the parameter list:
+///
+/// ```ignore
+/// let (store, request) = (&store, &request);
+/// with_effects_retry(
+///     &db,
+///     &RetryConfig::deadlock(),
+///     || CommitEffects::new(state),
+///     |Attempt { txn, effects, .. }| {
+///         Box::pin(async move {
+///             effects.invalidate(request.key());
+///             store.write_in(txn, request).await
+///         })
+///     },
+///     AppError::is_retryable,
+/// )
+/// .await
+/// ```
+///
+/// The future borrows the attempt (`'t`) and whatever the caller has for at least as long as `db`
+/// (`'env`), so state is lent to every attempt instead of cloned for each. `async move` takes what
+/// it names: bind a reference first, as above, to anything that is not `Copy`.
+pub struct Attempt<'t, 'env: 't, S: TransactionSource, X = ()> {
+    /// The attempt's transaction, as `S` hands it out.
+    pub txn: S::Handle<'t>,
+    /// The attempt's own effects.
+    pub effects: &'t mut X,
+    /// `'env` outlives `'t`: what lets the callback's future borrow the caller's state.
+    env: PhantomData<&'t &'env ()>,
+}
+
+impl<S: TransactionSource, X> std::fmt::Debug for Attempt<'_, '_, S, X> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Attempt").finish_non_exhaustive()
+    }
+}
+
+/// The future a retry callback returns: `Box::pin(async move { .. })`.
+pub type AttemptFuture<'t, T> = Pin<Box<dyn Future<Output = T> + Send + 't>>;
+
+/// Runs a complete transaction boundary with bounded retries selected by the product.
+///
+/// The callback is rerun only after rollback or a commit failure known to have rolled back the
+/// transaction. Any commit error with an uncertain server-side outcome is returned as
+/// `DbError::CommitOutcomeUnknown`, because the server may have committed the transaction even
+/// though the client did not receive a success response.
+///
+/// `db` decides what the callback receives as [`Attempt::txn`] ([`TransactionSource`]); there are
+/// no effects. It is a connection, never a transaction ([`RootConnection`]).
+///
+/// Use [`RetryConfig::deadlock`] as the config profile: deadlock and serialization conflicts
+/// resolve inside short lock-wait windows, so the fast profile fits.
+///
+/// # Errors
+///
+/// Returns an error when transaction setup, execution, or finalization fails.
+#[track_caller]
+pub fn with_transaction_retry<'env, S, F, T, E, P>(
+    db: &'env S,
+    config: &RetryConfig,
+    operation: F,
+    should_retry: P,
+) -> impl Future<Output = Result<T, E>> + Send
+where
+    S: TransactionSource<Connection: RootConnection> + Sync,
+    F: for<'t> FnMut(Attempt<'t, 'env, S>) -> AttemptFuture<'t, Result<T, E>> + Send,
+    T: Send,
+    E: From<DbError> + std::fmt::Display + Send,
+    P: Fn(&E) -> bool + Send,
+{
+    let span = boundary_span(BoundaryKind::Retry, Location::caller());
+    run_attempts(
+        db,
+        config,
+        || (),
+        PendingEffects::none,
+        operation,
+        should_retry,
+    )
+    .instrument(span)
+}
+
+/// [`super::with_effects`] with the bounded retries of [`with_transaction_retry`].
+///
+/// Every attempt gets a fresh collector from `make_effects` and its own
+/// `finish` with that attempt's outcome, so effects recorded by an attempt
+/// that rolled back are applied as [`TransactionOutcome::RolledBack`] and
+/// never mixed into the attempt that commits. An attempt is retried only when
+/// it is known to have rolled back and `should_retry` accepts its error; an
+/// unknown commit outcome is never replayed.
+///
+/// # Errors
+///
+/// Returns the last attempt's error when it is not retried.
+#[track_caller]
+pub fn with_effects_retry<'env, S, X, M, F, T, E, P>(
+    db: &'env S,
+    config: &RetryConfig,
+    make_effects: M,
+    operation: F,
+    should_retry: P,
+) -> impl Future<Output = Result<T, E>> + Send
+where
+    S: TransactionSource<Connection: RootConnection> + Sync,
+    X: TransactionEffects + Send,
+    M: FnMut() -> X + Send,
+    F: for<'t> FnMut(Attempt<'t, 'env, S, X>) -> AttemptFuture<'t, Result<T, E>> + Send,
+    T: Send,
+    E: From<DbError> + std::fmt::Display + Send,
+    P: Fn(&E) -> bool + Send,
+{
+    let span = boundary_span(BoundaryKind::Retry, Location::caller());
+    run_attempts(
+        db,
+        config,
+        make_effects,
+        PendingEffects::new,
+        operation,
+        should_retry,
+    )
+    .instrument(span)
+}
+
+/// No effects, for [`with_transaction_retry`].
+impl TransactionEffects for () {
+    async fn finish(self, _outcome: TransactionOutcome) {}
+}
+
+async fn run_attempts<'env, S, X, M, F, T, E, P>(
+    db: &'env S,
+    config: &RetryConfig,
+    mut make_effects: M,
+    pending_effects: fn() -> PendingEffects,
+    mut operation: F,
+    should_retry: P,
+) -> Result<T, E>
+where
+    S: TransactionSource<Connection: RootConnection>,
+    X: TransactionEffects,
+    M: FnMut() -> X,
+    F: for<'t> FnMut(Attempt<'t, 'env, S, X>) -> AttemptFuture<'t, Result<T, E>>,
+    E: From<DbError>,
+    P: Fn(&E) -> bool,
+{
+    let mut attempt = 1;
+    loop {
+        let mut effects = make_effects();
+        let mut pending = pending_effects();
+        let (result, outcome) = match OpenBoundary::begin(db.connection(), attempt).await {
+            Ok(boundary) => {
+                let result = operation(Attempt {
+                    txn: boundary.open::<S>(),
+                    effects: &mut effects,
+                    env: PhantomData,
+                })
+                .await;
+                boundary.end(result).await
+            }
+            Err(error) => (Err(E::from(error)), TransactionOutcome::RolledBack),
+        };
+        pending.applying(outcome);
+        effects.finish(outcome).await;
+        pending.done();
+        match result {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                let Some(delay) = retry_decision(config, attempt, outcome, || should_retry(&error))
+                else {
+                    return Err(error);
+                };
+                tokio::time::sleep(delay).await;
+                attempt += 1;
+            }
+        }
+    }
+}

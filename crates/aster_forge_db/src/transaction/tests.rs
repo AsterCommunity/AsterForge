@@ -7,8 +7,8 @@ pub(crate) mod rollback_failure;
 mod send;
 mod snapshot;
 use super::{
-    RetryRefusal, TransactionOutcome, commit_outcome_known_rolled_back, retry_refusal, rollback,
-    transaction_delay, with_transaction,
+    Attempt, RetryRefusal, TransactionOutcome, commit_outcome_known_rolled_back, retry_refusal,
+    rollback, transaction_delay, with_transaction,
 };
 use crate::{DbError, connection::DatabaseConfig};
 use rollback_failure::FAILING_ROLLBACK;
@@ -147,7 +147,7 @@ async fn with_transaction_retry_restarts_after_callback_failure() {
         super::with_transaction_retry(
             &db,
             &config,
-            move |_txn| {
+            move |_| {
                 let attempts = Arc::clone(&attempts);
                 Box::pin(async move {
                     let attempt = attempts.fetch_add(1, Ordering::SeqCst);
@@ -230,7 +230,7 @@ async fn with_transaction_retry_zero_budget_runs_callback_once() {
         super::with_transaction_retry(
             &db,
             &config,
-            move |_txn| {
+            move |_| {
                 let attempts = attempts.clone();
                 Box::pin(async move {
                     attempts.fetch_add(1, Ordering::SeqCst);
@@ -472,7 +472,7 @@ async fn retry_begin_failure_records_every_attempt_without_invoking_callback() {
             super::with_transaction_retry(
                 &db,
                 &config,
-                |_txn| {
+                |_| {
                     callbacks.fetch_add(1, Ordering::SeqCst);
                     Box::pin(async { Ok::<_, DbError>(()) })
                 },
@@ -540,7 +540,7 @@ async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
             super::with_transaction_retry(
                 &db,
                 &config,
-                |txn| {
+                |Attempt { txn, .. }| {
                     callbacks.fetch_add(1, Ordering::SeqCst);
                     Box::pin(async move {
                         txn.execute_sql("INSERT INTO child VALUES (1,99)")
@@ -583,7 +583,7 @@ async fn retry_rollback_failure_retains_callback_error_and_attempt_identity() {
             super::with_transaction_retry(
                 &db,
                 &config,
-                |_txn| {
+                |_| {
                     Box::pin(async move {
                         Err::<(), _>(ProductError::Validation("secret-retry-canary"))
                     })
