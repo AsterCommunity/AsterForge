@@ -16,6 +16,7 @@ column provider_id bigint NOT NULL
 column subject character varying(255) NOT NULL
 column updated_at timestamp with time zone NOT NULL
 constraint aster_forge_external_auth_identities_pkey PRIMARY KEY (id)
+constraint fk_aster_forge_external_auth_identities_account_id FOREIGN KEY (account_id) REFERENCES aster_forge_auth_accounts(id) ON DELETE RESTRICT
 index CREATE INDEX idx_aster_forge_external_auth_identities_account_created_id ON public.aster_forge_external_auth_identities USING btree (account_id, created_at, id)
 index CREATE UNIQUE INDEX idx_aster_forge_external_auth_identities_account_provider ON public.aster_forge_external_auth_identities USING btree (account_id, provider_id)
 index CREATE UNIQUE INDEX idx_aster_forge_external_auth_identities_namespace_subject ON public.aster_forge_external_auth_identities USING btree (identity_namespace, subject)

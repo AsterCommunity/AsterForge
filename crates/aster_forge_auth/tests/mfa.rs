@@ -443,14 +443,19 @@ const ACCOUNTS: [AccountId; 8] = [
     AccountId::new(70),
 ];
 
-/// The stores over a migrated database with the scenarios' accounts, reading `clock` (each call
-/// migrates again, which finds nothing to run, so a test can have stores on several clocks).
+/// The stores over a migrated database with the scenarios' accounts, the MFA store reading
+/// `clock` (each call migrates again, which finds nothing to run, so a test can have stores on
+/// several clocks). The account store reads the system clock: the scenarios set `clock` to the
+/// edges of the stored range, which only the MFA store's reading is about.
 async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Stores {
     let ready = migrate_mfa(db, clock).await.expect("migrate");
     seed_accounts(db, &ACCOUNTS).await;
+    let system = migrate_mfa(db, Arc::new(aster_forge_utils::time::SystemClock))
+        .await
+        .expect("migrate");
     Stores {
         mfa: MfaStore::connect_with(&ready, keys()).expect("store"),
-        accounts: AccountStore::connect(&ready).expect("account store"),
+        accounts: AccountStore::connect(&system).expect("account store"),
     }
 }
 
