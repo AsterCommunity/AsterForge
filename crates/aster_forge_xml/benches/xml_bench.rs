@@ -193,5 +193,53 @@ fn bench_long_namespace_name(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_parse, bench_write, bench_long_namespace_name);
+/// Text in which every other character ends a possible prefix, below many declarations. Reading a
+/// stored element does not look the words up, because it has nothing outside it.
+fn bench_prefixes_in_text(c: &mut Criterion) {
+    let mut group = c.benchmark_group("xml/prefixes_in_text");
+    group
+        .warm_up_time(Duration::from_secs(1))
+        .measurement_time(Duration::from_secs(2))
+        .sample_size(10);
+    let mut declarations = String::new();
+    for prefix in ('\u{4e00}'..).take(127) {
+        let _ = write!(declarations, " xmlns:{prefix}=\"u\"");
+    }
+    for (name, unit) in [("plain", "\u{4e00}."), ("prefixes", "\u{4e00}:")] {
+        let text = unit.repeat(1024 * 1024 / unit.len());
+        group.throughput(Throughput::Bytes(
+            usize_to_u64(text.len(), "benchmark input length")
+                .expect("benchmark input length should fit in u64"),
+        ));
+        let stored = format!("<r{declarations}>{text}</r>");
+        group.bench_function(BenchmarkId::new("from_stored", name), |b| {
+            b.iter(|| {
+                black_box(
+                    XmlFragment::from_stored(stored.as_bytes(), XmlSafetyPolicy::untrusted())
+                        .expect("fixture should parse"),
+                )
+            });
+        });
+        let request = format!("<d{declarations}><r>{text}</r></d>");
+        let document = BorrowedDocument::parse(request.as_bytes()).expect("fixture should parse");
+        let element = document.root().child_elements().next().expect("child");
+        group.bench_function(BenchmarkId::new("from_element", name), |b| {
+            b.iter(|| {
+                black_box(
+                    XmlFragment::from_element(element, XmlSafetyPolicy::untrusted())
+                        .expect("fixture should fit"),
+                )
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    bench_parse,
+    bench_write,
+    bench_long_namespace_name,
+    bench_prefixes_in_text
+);
 criterion_main!(benches);

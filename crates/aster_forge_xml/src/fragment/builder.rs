@@ -17,6 +17,9 @@ use crate::{XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError};
 /// for it.
 pub(crate) struct FragmentBuilder {
     policy: XmlSafetyPolicy,
+    /// Whether a declaration outside the fragment is in scope. Without one, no word of content
+    /// needs to be looked up.
+    outer_bindings: bool,
     xml: String,
     /// Declarations that the root takes over from its ancestors, as attribute text.
     hoisted: String,
@@ -53,9 +56,10 @@ struct Root {
 }
 
 impl FragmentBuilder {
-    pub(crate) fn new(policy: XmlSafetyPolicy) -> Self {
+    pub(crate) fn new(policy: XmlSafetyPolicy, outer_bindings: bool) -> Self {
         Self {
             policy,
+            outer_bindings,
             xml: String::new(),
             hoisted: String::new(),
             hoisted_prefixes: Vec::new(),
@@ -310,6 +314,9 @@ impl FragmentBuilder {
         character: char,
         outer: impl Fn(&str) -> Option<&'n str>,
     ) -> Result<(), XmlError> {
+        if !self.outer_bindings {
+            return Ok(());
+        }
         if is_name_char(character) {
             self.word.push(character);
         } else if character == ':' && !self.word.is_empty() {

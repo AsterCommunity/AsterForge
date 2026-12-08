@@ -78,7 +78,7 @@ impl XmlFragment {
     ) -> Result<Self, XmlError> {
         policy.validate()?;
         let outer = |name: &str| element.outer_namespace(name);
-        let mut builder = FragmentBuilder::new(policy);
+        let mut builder = FragmentBuilder::new(policy, true);
         let mut reader = Reader::from_reader(element.raw_xml());
         configure_reader(reader.config_mut());
         loop {

@@ -581,10 +581,11 @@ impl<R: BufRead> XmlStreamReader<R> {
         if max_bytes == 0 {
             return Err(XmlSafetyError::InvalidPolicy.into());
         }
-        let mut builder = FragmentBuilder::new(XmlSafetyPolicy {
+        let policy = XmlSafetyPolicy {
             max_input_bytes: max_bytes,
             ..self.state.policy
-        });
+        };
+        let mut builder = FragmentBuilder::new(policy, self.namespaces.has_outer_bindings());
         let mut event_reader = Reader::from_reader(self.buffer.as_slice());
         let (Event::Start(start) | Event::Empty(start)) =
             event_reader.read_event().map_err(map_quick_xml_error)?

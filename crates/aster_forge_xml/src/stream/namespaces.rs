@@ -39,6 +39,11 @@ impl StreamNamespaces {
         &self.table
     }
 
+    /// Returns whether a declaration outside the current element is in scope.
+    pub(super) fn has_outer_bindings(&self) -> bool {
+        self.outer.last().is_some_and(|bindings| *bindings > 0)
+    }
+
     /// Closes the scope of the previous empty element or end tag.
     pub(super) fn close_pending(&mut self) {
         if self.pending_pop {
