@@ -86,23 +86,29 @@ fn request_head(depth: Depth, if_header: Option<IfHeader>) -> DavRequestHead {
 #[test]
 fn lock_plan_selects_acquire_with_parsed_body_depth_and_timeout() {
     let body = br#"<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:shared/></D:lockscope><D:locktype><D:write/></D:locktype><D:owner>owner</D:owner></D:lockinfo>"#;
-    let plan = plan_lock_request(
-        &headers("Timeout", "Second-60"),
-        body,
-        &request_head(Depth::Infinity, None),
-        &principal(),
-        Duration::from_mins(10),
-    )
-    .expect("acquire plan");
-    assert!(matches!(
-        plan,
-        DavLockPlan::Acquire {
-            timeout,
-            scope: DavLockScope::Shared,
-            depth: DavLockDepth::Infinity,
-            owner: Some(_),
-        } if timeout == Duration::from_mins(1)
-    ));
+    // RFC 4918 §9.10.3: a LOCK has depth 0 or infinity.
+    for (depth, expected) in [
+        (Depth::Infinity, DavLockDepth::Infinity),
+        (Depth::Zero, DavLockDepth::Zero),
+    ] {
+        let plan = plan_lock_request(
+            &headers("Timeout", "Second-60"),
+            body,
+            &request_head(depth, None),
+            &principal(),
+            Duration::from_mins(10),
+        )
+        .expect("acquire plan");
+        assert!(matches!(
+            plan,
+            DavLockPlan::Acquire {
+                timeout,
+                scope: DavLockScope::Shared,
+                depth: planned,
+                owner: Some(_),
+            } if timeout == Duration::from_mins(1) && planned == expected
+        ));
+    }
 }
 
 /// RFC 4918 §9.10.2: a refresh names its lock with a single token in `If`. Tags do not matter, and
