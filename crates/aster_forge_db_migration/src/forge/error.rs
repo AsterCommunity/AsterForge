@@ -1,0 +1,167 @@
+//! [`ForgeMigrationsError`], the failure of the migration runner and its read-only checks, and
+//! the payloads its variants carry.
+
+use aster_forge_db::DriverError;
+use aster_forge_db::schema::SchemaCheckError;
+use aster_forge_utils::error::OperatorDetail;
+
+use super::{
+    FORGE_MIGRATION_TABLE, ForeignKeyViolations, ForgeMigrationsAssemblyError, ProductHistoryGap,
+    UnanchoredProductHistory, UnknownProductMigrations, UpgradeFloor,
+};
+use crate::coordination::MigrationLockError;
+
+/// Forge entries not applied yet, from [`verify_forge_migrations_applied`](super::verify_forge_migrations_applied).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ForgeMigrationsPending {
+    /// Entries the history does not record yet, in run order.
+    pub not_applied: Vec<String>,
+}
+
+/// Forge entries the history records but this build does not know.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct UnknownForgeMigrations {
+    /// The unknown recorded entries, sorted.
+    pub unknown: Vec<String>,
+}
+
+/// Failure of [`run_product_migrations`](super::run_product_migrations),
+/// [`inspect_forge_history`](super::inspect_forge_history),
+/// [`inspect_product_history`](super::inspect_product_history) or
+/// [`verify_forge_migrations_applied`](super::verify_forge_migrations_applied); each variant
+/// names the step that failed, and the cause is its typed source. A migration's own error (a failed statement, a product migration's
+/// `DbErr`, a refused legacy import) is a [`DriverError`], which prints only its stage, codes and
+/// kind: its `driver()` returns the raw error for an operator console, never for a log or a
+/// client.
+#[derive(Debug, thiserror::Error)]
+pub enum ForgeMigrationsError {
+    /// Assembling the migration sets failed; nothing touched the database.
+    #[error("assembling the Forge migration sets failed")]
+    Assembly(#[from] ForgeMigrationsAssemblyError),
+    /// Inspecting the history found entries this build does not know. Nothing was migrated.
+    #[error(
+        "inspecting the Forge migration history ({FORGE_MIGRATION_TABLE}) found migrations this \
+         build does not know: {:?}. The database was migrated by a newer Forge, another release \
+         line, or with a domain this build does not extend; upgrade from a supported release \
+         line, extend the missing domain, or restore a backup taken before",
+        .0.unknown
+    )]
+    UnknownHistory(UnknownForgeMigrations),
+    /// Verifying the history found Forge entries that have not run.
+    #[error(
+        "verifying the Forge migration history found migrations not applied: {:?}; run the \
+         migrations through run_product_migrations",
+        .0.not_applied
+    )]
+    Pending(ForgeMigrationsPending),
+    /// Reading the Forge migration history failed.
+    #[error("reading the Forge migration history failed")]
+    History(#[source] DriverError),
+    /// Taking or releasing the migration lock, or committing the migrations, failed;
+    /// [`MigrationLockError::Timeout`] when another instance held the lock for the whole wait.
+    #[error("the migration lock or its transaction failed")]
+    Lock(#[source] MigrationLockError),
+    /// Running the extended Forge entries failed. The whole run is rolled back only when it runs
+    /// in one outer transaction (`SQLite`, and `PostgreSQL` unless
+    /// `MigrationLockOptions::with_postgres_transaction(false)`); otherwise, and on `MySQL`,
+    /// entries completed before the failure stay applied and recorded.
+    #[error("running the Forge migrations failed")]
+    ForgeEntries(#[source] DriverError),
+    /// Running the product's own migrations failed. Rolled back as for
+    /// [`Self::ForgeEntries`]: only inside one outer transaction.
+    #[error("running the product migrations failed")]
+    ProductMigrations(#[source] DriverError),
+    /// Verifying the extended domains' tables found gaps, or could not read the catalog.
+    #[error("verifying the Forge schema failed")]
+    Schema(#[source] SchemaCheckError),
+    /// The upgrade floor names none of the product's migrations: a product constant out of step
+    /// with its migration list. Refused before any database access.
+    #[error(
+        "the upgrade floor names {:?}, which is not one of the product's migrations",
+        .0.migration()
+    )]
+    UnknownUpgradeFloor(UpgradeFloor),
+    /// The product history is not empty and lacks the floor migration: the database was last
+    /// migrated by a release older than the floor. Nothing was migrated.
+    #[error(
+        "the database was migrated by a release older than {release}, the oldest this release \
+         upgrades from: upgrade to {release} and start it once, then upgrade to this release",
+        release = .0.release()
+    )]
+    BelowUpgradeFloor(UpgradeFloor),
+    /// Reading the product's migration history, or the catalog for its install markers,
+    /// failed.
+    #[error("reading the product migration history failed")]
+    ProductHistory(#[source] DriverError),
+    /// The product history is empty, but tables of an existing installation are present
+    /// (`MigrationLockOptions::with_existing_install_markers`): its history was lost or never
+    /// written, and the first migration would fail partway. Nothing was migrated.
+    #[error(
+        "the database has no product migration history but holds tables of an existing \
+         installation ({:?}): restore its migration history or a backup, or use an empty \
+         database",
+        .0.markers
+    )]
+    UnanchoredProductHistory(UnanchoredProductHistory),
+    /// The product history records versions the product's migrator does not know: a newer or
+    /// another build migrated the database. Nothing was migrated.
+    #[error(
+        "the product migration history records migrations this build does not know: {:?}. A \
+         newer or another build migrated the database; run that build, or restore a backup \
+         taken before",
+        .0.unknown
+    )]
+    UnknownProductHistory(UnknownProductMigrations),
+    /// The product history lacks migrations that come before one it records: not a history any
+    /// build of the product wrote. Nothing was migrated.
+    #[error(
+        "the product migration history lacks migrations before ones it records: {:?}; it is not \
+         a history this product writes, so restore a backup taken before",
+        .0.missing
+    )]
+    ProductHistoryGap(ProductHistoryGap),
+    /// `SQLite` migrations need a writer pool of exactly one connection: the foreign-key pragma
+    /// set before the run covers only the connection it ran on. `max_connections` is the pool's
+    /// limit, `None` when the connection is not a native `SQLite` pool. Refused before the
+    /// connection is touched.
+    #[error("SQLite migrations need a writer pool of exactly one connection")]
+    SqliteWriterPool {
+        /// The pool's connection limit.
+        max_connections: Option<u32>,
+    },
+    /// Reading or setting `SQLite`'s foreign-key pragma around the run, or running
+    /// `PRAGMA foreign_key_check`, failed.
+    #[error("reading, setting or checking SQLite foreign keys around the migrations failed")]
+    SqliteForeignKeys(#[source] DriverError),
+    /// `SQLite`'s foreign-key setting did not take the requested value.
+    #[error("the SQLite foreign-key setting stayed {actual} after requesting {requested}")]
+    SqliteForeignKeyState {
+        /// The requested setting.
+        requested: bool,
+        /// The setting the connection reports.
+        actual: bool,
+    },
+    /// `PRAGMA foreign_key_check` found child rows without a parent after the product
+    /// migrations: a table rebuild broke a reference, or the data already held one. The whole
+    /// run (Forge entries and product migrations) was rolled back; the foreign-key setting was
+    /// restored.
+    #[error(
+        "the SQLite foreign-key check after the product migrations found {} violation(s); the \
+         run was rolled back",
+        .0.violations.len()
+    )]
+    ForeignKeyViolations(ForeignKeyViolations),
+}
+
+impl ForgeMigrationsError {
+    /// The full diagnostic, with the migration's own message: the failed statement's error, a
+    /// product migration's `DbErr`, a refused legacy import. `Display` and `Debug` leave it out.
+    ///
+    /// **For the operator at startup only (the console or the startup log). Never return it to a
+    /// client, an HTTP response, an API error body or any user-facing surface: it may contain SQL
+    /// fragments, values and connection details.**
+    #[must_use]
+    pub fn operator_detail(&self) -> OperatorDetail<'_> {
+        crate::operator_detail::operator_detail(self)
+    }
+}

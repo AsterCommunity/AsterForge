@@ -43,8 +43,10 @@ pub use forge::{
     AddForgeColumns, AddedColumn, CreateForgeTable, FORGE_ENTRY_NAME_MAX_LEN,
     FORGE_MIGRATION_TABLE, ForeignKeyViolation, ForeignKeyViolations, ForgeHistory, ForgeIndex,
     ForgeMigrationSet, ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError,
-    ForgeMigrationsPending, ForgeTableName, UnknownForgeMigrations, UpgradeFloor,
-    inspect_forge_history, run_product_migrations, verify_forge_migrations_applied,
+    ForgeMigrationsPending, ForgeTableName, ProductHistory, ProductHistoryGap,
+    UnanchoredProductHistory, UnknownForgeMigrations, UnknownProductMigrations, UpgradeFloor,
+    inspect_forge_history, inspect_product_history, run_product_migrations,
+    verify_forge_migrations_applied,
 };
 pub use index::{drop_index_if_exists, rename_mysql_index_if_exists};
 pub use schema::{

@@ -1390,6 +1390,24 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Product history inspected read-only and refused before any change (breaking, #423)** —
+  `aster_forge_db_migration::inspect_product_history::<M, _>(&db, &options)` is the product
+  counterpart of `inspect_forge_history`: it returns `ProductHistory::Empty { pending }` or
+  `Current { pending }` and creates nothing, for a CLI preflight or `doctor`.
+  `run_product_migrations` runs the same classification under the lock **before** the Forge
+  entries (on MySQL their DDL would otherwise already be committed) and refuses, in this order:
+  an empty history over a table the product declared with
+  `MigrationLockOptions::with_existing_install_markers(&[...])` (`UnanchoredProductHistory`); a
+  history below the upgrade floor (`BelowUpgradeFloor`, as before); applied versions the
+  product's migrator does not know (`UnknownProductHistory`, which sea-orm used to report only
+  in the product step, after the Forge entries ran); and a history missing a migration before
+  one it records (`ProductHistoryGap`; sea-orm used to apply it out of order).
+  `ForgeMigrationsError::ProductHistory` now also covers reading the catalog for the markers.
+  - **Migration (products):** AsterDrive replaces `inspect_migration_history` and
+    `MigrationTrack` with `inspect_product_history` in its copy preflight and `doctor`, and
+    declares its sentinel tables (`users`, `storage_policies`, `folders`, `files`) as install
+    markers; AsterYggdrasil replaces its CLI `pending_migrations` history checks the same way.
+
 - **`run_product_migrations` declares an upgrade floor and runs the product step SQLite-safely
   (breaking on SQLite, #401, #402)** — two product-side guards move into the one startup call.
   - **Upgrade floor (#401):** `MigrationLockOptions::with_upgrade_floor(UpgradeFloor::new(

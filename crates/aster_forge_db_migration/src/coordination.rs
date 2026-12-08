@@ -138,6 +138,7 @@ pub struct MigrationLockOptions {
     postgres_transaction: bool,
     mysql_timeout_seconds: u64,
     upgrade_floor: Option<UpgradeFloor>,
+    existing_install_markers: &'static [&'static str],
 }
 
 impl MigrationLockOptions {
@@ -153,6 +154,7 @@ impl MigrationLockOptions {
             postgres_transaction: true,
             mysql_timeout_seconds: DEFAULT_MYSQL_LOCK_TIMEOUT_SECONDS,
             upgrade_floor: None,
+            existing_install_markers: &[],
         }
     }
 
@@ -194,6 +196,24 @@ impl MigrationLockOptions {
     pub const fn with_upgrade_floor(mut self, floor: UpgradeFloor) -> Self {
         self.upgrade_floor = Some(floor);
         self
+    }
+
+    /// Declares the tables whose presence proves an existing installation of the product (its
+    /// core tables, such as `users`): [`crate::run_product_migrations`] refuses, before any
+    /// migration runs, a database whose product history is empty while one of them exists
+    /// ([`crate::ForgeMigrationsError::UnanchoredProductHistory`]), instead of treating it as new
+    /// and failing partway through the first migration. A Forge table or the history table
+    /// itself is no marker: the run creates them. [`with_migration_lock`] alone does not read it.
+    #[must_use]
+    pub const fn with_existing_install_markers(mut self, tables: &'static [&'static str]) -> Self {
+        self.existing_install_markers = tables;
+        self
+    }
+
+    /// The tables that prove an existing installation; empty when the product declared none.
+    #[must_use]
+    pub const fn existing_install_markers(&self) -> &'static [&'static str] {
+        self.existing_install_markers
     }
 
     /// The product's upgrade floor, if it declared one.
