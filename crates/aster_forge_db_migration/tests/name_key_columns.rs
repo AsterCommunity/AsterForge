@@ -140,8 +140,8 @@ async fn all(db: &DatabaseConnection) -> Vec<probe::Model> {
         .expect("read the rows")
 }
 
-fn key(name: &str) -> Option<NameKey> {
-    Some(FoldedName::new(name).key())
+fn key(name: &str) -> NameKey {
+    FoldedName::new(name).key()
 }
 
 fn refused_groups(error: NameKeyColumnsError) -> Vec<(Vec<i64>, Vec<i64>, Vec<String>)> {
@@ -163,6 +163,15 @@ fn refused_groups(error: NameKeyColumnsError) -> Vec<(Vec<i64>, Vec<i64>, Vec<St
 
 /// The whole upgrade: preflight, key column, fill, rerun, repair and the unique index.
 async fn upgrade(db: &DatabaseConnection) {
+    preflight_and_refused_fill(db).await;
+    rename_and_fill(db).await;
+    rerun_and_repair(db).await;
+    the_key_holds_the_unique_index(db).await;
+}
+
+/// Rows sharing a key in a scope: the preflight lists them without a key column, and the fill
+/// refuses the same and writes no key.
+async fn preflight_and_refused_fill(db: &DatabaseConnection) {
     let manager = SchemaManager::new(db);
     create_old_table(db).await;
     insert_old(
@@ -215,8 +224,11 @@ async fn upgrade(db: &DatabaseConnection) {
     let error = names().fill(&manager).await.expect_err("duplicates");
     assert_eq!(refused_groups(error), expected);
     assert!(all(db).await.iter().all(|row| row.name_key.is_none()));
+}
 
-    // Renamed by the operator, the fill writes every key.
+/// Renamed by the operator, the fill writes every key.
+async fn rename_and_fill(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
     for (id, name) in [
         (2, "REPORT (2).PDF"),
         (6, "cafe\u{301} (2)"),
@@ -237,10 +249,13 @@ async fn upgrade(db: &DatabaseConnection) {
         NameKeyFill { written_rows: 10 }
     );
     for row in all(db).await {
-        assert_eq!(row.name_key, key(&row.name), "{row:?}");
+        assert_eq!(row.name_key, Some(key(&row.name)), "{row:?}");
     }
+}
 
-    // A rerun writes nothing; a key of another folding and a renamed row are repaired.
+/// A rerun writes nothing; a key of another folding and a row an old writer added are repaired.
+async fn rerun_and_repair(db: &DatabaseConnection) {
+    let manager = SchemaManager::new(db);
     assert_eq!(
         names().fill(&manager).await.expect("rerun"),
         NameKeyFill { written_rows: 0 }
@@ -261,17 +276,19 @@ async fn upgrade(db: &DatabaseConnection) {
         NameKeyFill { written_rows: 2 }
     );
     for row in all(db).await {
-        assert_eq!(row.name_key, key(&row.name), "{row:?}");
+        assert_eq!(row.name_key, Some(key(&row.name)), "{row:?}");
     }
+}
 
-    // The key holds the unique index: a case- or form-only duplicate is refused in the same
-    // folder among live rows, and allowed in another folder or deleted.
+/// The key holds the unique index: a case- or form-only duplicate is refused in the same folder
+/// among live rows, and allowed in another folder or deleted.
+async fn the_key_holds_the_unique_index(db: &DatabaseConnection) {
     create_unique_index(db).await.expect("the unique index");
     let insert = |name: &str, folder_id: i64, live: Option<i16>| probe::ActiveModel {
         name: Set(name.to_owned()),
         folder_id: Set(folder_id),
         live: Set(live),
-        name_key: Set(key(name)),
+        name_key: Set(Some(key(name))),
         ..Default::default()
     };
     for (name, folder, live) in [
@@ -322,7 +339,7 @@ async fn many_rows(db: &DatabaseConnection) {
     let stored = all(db).await;
     assert_eq!(stored.len(), 40_000);
     for row in stored {
-        assert_eq!(row.name_key, key(&row.name), "{}", row.id);
+        assert_eq!(row.name_key, Some(key(&row.name)), "{}", row.id);
     }
     create_unique_index(db).await.expect("the unique index");
 }

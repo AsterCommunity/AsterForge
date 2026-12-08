@@ -84,7 +84,7 @@ fn without_scope_the_whole_table_is_one_scope() {
         .plan(&rows, false, &mut collisions)
         .expect("ids are unique");
     assert_eq!(collisions.len(), 1);
-    assert!(collisions[0].scope.is_empty());
+    assert_eq!(collisions[0].scope, Vec::<i64>::new());
     assert_eq!(
         collisions[0]
             .rows
@@ -116,7 +116,7 @@ fn a_fill_writes_only_keys_that_differ() {
     let writes = files()
         .plan(&rows, true, &mut collisions)
         .expect("ids are unique");
-    assert!(collisions.is_empty());
+    assert_eq!(collisions, Vec::new());
     assert_eq!(
         writes,
         [
@@ -168,7 +168,7 @@ fn configuration_errors_come_before_any_database_access() {
                 "files",
                 "id",
                 "name",
-                "k23456789012345678901234567890123456789012345678901234567890123",
+                "kxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
             )),
             "InvalidName",
         ),
@@ -202,13 +202,13 @@ fn configuration_errors_come_before_any_database_access() {
         };
         assert_eq!(kind, expected);
     }
-    // 63 bytes is the limit.
+    // 63 bytes is the limit; 64 is refused above.
     NameKeyColumns::new()
         .table(NameKeyTable::new(
             "files",
             "id",
             "name",
-            "k2345678901234567890123456789012345678901234567890123456789012",
+            "kxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
         ))
         .check_names()
         .expect("63 bytes is allowed");
