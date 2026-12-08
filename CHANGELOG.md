@@ -113,7 +113,8 @@ cutover: stop old instances before the new one migrates. (#139)
     accounts the filter keeps)`. `AccountFilter { status, standing: StandingKind, search:
     AccountSearch }`; a search term is folded like a stored address. `find_many_in` (id order,
     split by the bind limit) returns `AccountsRead { items, unreadable }`. Deleted accounts:
-    `page_deleted_in` (newest deletion first, `DeletedPage { items, unreadable, total,
+    `page_deleted_in` (deleted accounts for an administrator's view, such as releasing a reserved
+    username; newest deletion first, `DeletedPage { items, unreadable, total,
     next_cursor }`) and `labels_in` (names for history, live or deleted, `AccountsRead`).
   - A row the store never writes (an unknown status or standing, a broken public id) is set aside
     from every list as `UnreadableAccount { account, column }` and logged with its id and column,

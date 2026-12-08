@@ -419,9 +419,11 @@ impl AccountStore {
         rows::page(conn, query).await
     }
 
-    /// One page of deleted accounts, newest deletion first, and how many accounts are deleted:
-    /// for an administrator's view of accounts whose content is being removed. Unreadable rows are
-    /// set aside.
+    /// Deleted accounts, newest deletion first, and how many there are: for an administrator's
+    /// view of deleted accounts, such as releasing a reserved username. A deleted row stays for
+    /// good, so this says nothing about a product's own work on an account; a product that shows
+    /// such work pages its own records of it and takes the names from [`Self::labels_in`].
+    /// Unreadable rows are set aside.
     ///
     /// # Errors
     ///
