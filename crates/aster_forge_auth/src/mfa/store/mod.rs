@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use aster_forge_crypto::{CryptoError, MasterKey, SecretContext, SecretSealer};
 use aster_forge_db::DbError;
-use aster_forge_db::clock::StoreClock;
+use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Locked, LockedOne, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
@@ -326,7 +326,7 @@ fn aad(account: AccountId, slot: Slot) -> String {
 /// read after the MFA row lock, and one reading is used for the step and every timestamp of the
 /// operation. The lock is the account's factor row: a write that needs the time and finds no row
 /// inserts an empty one first (ensure-and-lock), so the store holds the product's clock as an
-/// [`aster_forge_db::clock::StoreClock`], which reads only with a lock witness (#286). An account
+/// [`aster_forge_db::clock::Clock`], which reads only with a lock witness (#286). An account
 /// that only ever had recovery codes therefore has a factor row with neither secret nor
 /// enrolment.
 ///
@@ -339,7 +339,7 @@ fn aad(account: AccountId, slot: Slot) -> String {
 #[derive(Clone)]
 pub struct MfaStore {
     db: DatabaseConnection,
-    clock: StoreClock,
+    clock: Clock,
     keys: MfaSecretKeys,
 }
 
@@ -376,7 +376,7 @@ struct Now {
 
 impl Now {
     /// The reading after the lock `held`, or [`MfaStoreError::Clock`].
-    fn read(clock: &StoreClock, held: &impl lock::Held) -> Result<Self> {
+    fn read(clock: &Clock, held: &impl lock::Held) -> Result<Self> {
         let at = clock.now(held).map_err(|_| MfaStoreError::Clock)?;
         Ok(Self {
             unix: at.timestamp(),
@@ -483,7 +483,7 @@ impl MfaStore {
         check_label(MfaField::Issuer, issuer)?;
         check_label(MfaField::AccountLabel, account_label)?;
         let account = txn.account();
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let factor = ensure_factor(db, account).await?;
         let now = Now::read(&self.clock, &factor)?;
         let secret = TotpSecret::generate();
@@ -534,7 +534,7 @@ impl MfaStore {
             let Some(code) = parse_code(code) else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
-            let db = txn.transaction();
+            let db = &txn.transaction();
             let LockedOne::Found(row) = lock_factor(db, account).await? else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
@@ -615,11 +615,11 @@ impl MfaStore {
             let Some(code) = parse_code(code) else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
-            let db = txn.transaction();
+            let db = &txn.transaction();
             let LockedOne::Found(row) = lock_factor(db, account).await? else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
-            let Some(envelope) = row.row().secret_envelope.clone() else {
+            let Some(envelope) = row.secret_envelope.clone() else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
             let envelope = envelope.as_str();
@@ -689,7 +689,7 @@ impl MfaStore {
             });
         }
         let account = txn.account();
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let factor = ensure_factor(db, account).await?;
         let now = Now::read(&self.clock, &factor)?;
         let (codes, hashes) = RecoveryCodes::generate(count);
@@ -736,7 +736,7 @@ impl MfaStore {
             let Some(hash) = RecoveryCodeHash::from_input(input) else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
-            let db = txn.transaction();
+            let db = &txn.transaction();
             // The `Mfa` stage's lock first, then the code's own row: the reading follows both.
             let _ = lock_factor(db, account).await?;
             let unused = Condition::all()
@@ -815,7 +815,7 @@ impl MfaStore {
             problem: MfaFieldProblem::Timestamp(problem),
         })?;
         let account = txn.account();
-        let db = txn.transaction();
+        let db = &txn.transaction();
         let factor = ensure_factor(db, account).await?;
         let now = Now::read(&self.clock, &factor)?;
         if last_used_step.is_some_and(|step| {
@@ -857,12 +857,12 @@ impl MfaStore {
     /// [`MfaStoreError::Database`].
     pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Mfa>) -> Result<MfaRemoval> {
         let account = txn.account();
-        let db = txn.transaction();
+        let db = &txn.transaction();
         // A factor row can be empty (an account that only had recovery codes): what counts is
         // what the row held.
         let totp_factor = match lock_factor(db, account).await? {
             LockedOne::Found(row) => {
-                row.row().secret_envelope.is_some() || row.row().pending_envelope.is_some()
+                row.secret_envelope.is_some() || row.pending_envelope.is_some()
             }
             LockedOne::Absent => false,
         };

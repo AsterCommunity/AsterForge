@@ -15,7 +15,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
 #[cfg(feature = "memory")]
-use aster_forge_utils::time::Clock;
+use aster_forge_utils::time::TimeSource;
 #[cfg(feature = "memory")]
 use chrono::{DateTime, Utc};
 
@@ -260,7 +260,7 @@ pub(crate) const fn check_key(key: &str) -> Result<(), GcraError> {
 }
 
 #[cfg(feature = "memory")]
-/// `now` in whole microseconds since the Unix epoch (a [`Clock`] reading is already whole
+/// `now` in whole microseconds since the Unix epoch (a [`TimeSource`] reading is already whole
 /// microseconds), or `None` before the epoch or after [`MAX_GCRA_NOW_MICROS`].
 pub(crate) fn now_micros(now: DateTime<Utc>) -> Option<u64> {
     u64::try_from(now.timestamp_micros())
@@ -414,12 +414,17 @@ mod store {
             &self,
             key: &str,
             limit: GcraLimit,
-            clock: &dyn Clock,
+            clock: &dyn TimeSource,
         ) -> Result<GcraDecision, GcraError> {
             check_key(key)?;
             let mut buckets = self.lock();
             // Read after the lock wait: a time read before it could be stale and over-admit.
-            let now = now_micros(clock.now()).ok_or(GcraError::ClockOutOfRange)?;
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "exemption 3 of #404: read after the bucket mutex, which is this backend's own lock; aster_forge_cache has no aster_forge_db"
+            )]
+            let reading = clock.now();
+            let now = now_micros(reading).ok_or(GcraError::ClockOutOfRange)?;
             let stored = buckets.tats.get(key).copied().filter(|tat| *tat > now);
             let step = step(stored, now, limit).ok_or(GcraError::CorruptState)?;
             let Some(new_tat) = step.new_tat else {

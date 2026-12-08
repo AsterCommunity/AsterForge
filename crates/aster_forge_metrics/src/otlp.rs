@@ -319,8 +319,12 @@ impl HttpExporter {
                     .fetch_add(1, Ordering::Relaxed);
                 // A diagnostics timestamp for operators, never stored or compared by Forge; a
                 // clock before the Unix epoch reads as zero, like "no success yet".
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "exemption 4 of #404: an operator diagnostic, never stored or compared; aster_forge_metrics has no aster_forge_db outside its db feature"
+                )]
                 let now =
-                    aster_forge_utils::time::Clock::now(&aster_forge_utils::time::SystemClock);
+                    aster_forge_utils::time::TimeSource::now(&aster_forge_utils::time::SystemClock);
                 self.diagnostics.inner.last_success_unix_seconds.store(
                     u64::try_from(now.timestamp()).unwrap_or_default(),
                     Ordering::Relaxed,

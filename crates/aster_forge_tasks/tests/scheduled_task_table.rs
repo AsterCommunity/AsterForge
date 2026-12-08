@@ -62,7 +62,7 @@ struct Tasks {
 impl Tasks {
     fn connect(ready: &ForgeReady) -> Self {
         let clock = ManualClock::new(at(0, 0));
-        let ready = ready.clone().with_clock(std::sync::Arc::new(clock.clone()));
+        let ready = ready.clone().with_clock(aster_forge_db::clock::Clock::new(std::sync::Arc::new(clock.clone())));
         Self {
             store: ScheduledTaskDbStore::connect(&ready).expect("store"),
             clock,

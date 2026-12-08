@@ -258,8 +258,8 @@ fn test_start() -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000, 0).expect("a valid time")
 }
 
-fn test_clock() -> Arc<dyn aster_forge_utils::time::Clock> {
-    Arc::new(ManualClock::new(test_start()))
+fn test_clock() -> aster_forge_db::clock::Clock {
+    aster_forge_db::clock::Clock::new(Arc::new(ManualClock::new(test_start())))
 }
 
 /// The start and finish come from the injected clock, read before and after the body.
@@ -294,7 +294,7 @@ async fn recorded_iteration_records_success() {
                 }
             }
         },
-        &clock,
+        &aster_forge_db::clock::Clock::new(Arc::new(clock)),
     )
     .await;
 
@@ -328,7 +328,7 @@ async fn recorded_iteration_converts_panic_to_failure_outcome() {
                 }
             }
         },
-        &*test_clock(),
+        &test_clock(),
     )
     .await;
 

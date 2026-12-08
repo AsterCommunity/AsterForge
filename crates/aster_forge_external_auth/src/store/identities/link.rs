@@ -146,7 +146,7 @@ impl ExternalIdentityStore {
         let outcome = async {
             new.profile.check()?;
             let account = txn.account().get();
-            let db = txn.transaction();
+            let db = &txn.transaction();
             // Placeholder times, replaced after the clock is read below the row lock (D1).
             let row = identity::ActiveModel {
                 id: NotSet,
@@ -222,7 +222,7 @@ impl ExternalIdentityStore {
     ) -> Result<SignIn> {
         let outcome = async {
             profile.check()?;
-            let db = txn.transaction();
+            let db = &txn.transaction();
             let by_id = identity::Column::Id.eq(found.id.get());
             // `SQLite` has no row lock: the transaction took the writer lock at `BEGIN IMMEDIATE`.
             let row = identity::Entity::find()
@@ -237,7 +237,7 @@ impl ExternalIdentityStore {
             let LockedOne::Found(row) = row else {
                 return Ok(SignIn::NotLinked);
             };
-            if row.row().provider_id != provider.get() {
+            if row.provider_id != provider.get() {
                 return Ok(SignIn::ProviderMismatch);
             }
             let now = self

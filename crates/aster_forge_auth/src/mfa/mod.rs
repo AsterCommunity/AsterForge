@@ -35,13 +35,13 @@
 //! // Login, second step, in one auth transaction: the product locks the account row and its
 //! // login flow, then the MFA check runs.
 //! let outcome = with_auth_transaction(&db, async |auth| {
-//!     lock_account_row(auth.transaction(), account).await?; // the product's `SELECT … FOR UPDATE`
+//!     lock_account_row(&auth.transaction(), account).await?; // the product's `SELECT … FOR UPDATE`
 //!     let flow = auth.account_locked(account).advance::<Flow>();
-//!     lock_login_flow(flow.transaction(), &flow_token).await?; // the product's flow row
+//!     lock_login_flow(&flow.transaction(), &flow_token).await?; // the product's flow row
 //!     let mfa = flow.advance::<Mfa>();
 //!     let outcome = store.verify_totp_in(&mfa, &login_budget, &code).await?;
 //!     if outcome == SecondFactorOutcome::Accepted {
-//!         consume_login_flow(mfa.transaction(), &flow_token).await?;
+//!         consume_login_flow(&mfa.transaction(), &flow_token).await?;
 //!     }
 //!     Ok(outcome)
 //! })

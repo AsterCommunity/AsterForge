@@ -1,5 +1,6 @@
 //! Deterministic refresh concurrency, transaction, rejection and cancellation contracts.
 use aster_forge_auth::*;
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_utils::time::ManualClock;
 use async_trait::async_trait;
 use std::{
@@ -44,6 +45,8 @@ enum Failure {
 }
 struct Store {
     state: Mutex<State>,
+    /// The product's clock, read after the store's lock (its mutex here), as #404 requires.
+    clock: Clock,
     failure: Option<Failure>,
     gate: Option<Arc<Gate>>,
     barrier: Option<Arc<Barrier>>,
@@ -72,6 +75,11 @@ impl Store {
             return Err(Failure::Begin);
         }
         let mut original = self.state.lock().await;
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .expect("a storable reading")
+            .timestamp();
         let mut next = original.clone();
         let decision = if request.session_version.value() != next.version {
             RefreshDecision::Reject(RefreshRejection::Unavailable)
@@ -80,7 +88,7 @@ impl Store {
         } else if next.restricted || request.restriction != Restriction::None {
             RefreshDecision::Reject(RefreshRejection::Restricted)
         } else {
-            classify_refresh(request, next.session.as_ref())
+            classify_refresh(request, next.session.as_ref(), now)
         };
         let result = match decision {
             RefreshDecision::Rotate if rotate => {
@@ -91,7 +99,7 @@ impl Store {
                 session.previous_refresh_jti = Some(session.current_refresh_jti.clone());
                 session.current_refresh_jti = request.next_refresh_jti.clone();
                 session.refresh_expires_at = request.next_refresh_expires_at;
-                session.last_seen_at = request.now;
+                session.last_seen_at = now;
                 session.client = request.client.clone();
                 RefreshStoreOutcome::Rotated
             }
@@ -199,6 +207,7 @@ impl Fixture {
                 disabled: false,
                 restricted: false,
             }),
+            clock: Clock::new(clock.clone()),
             failure,
             gate,
             barrier,
@@ -220,7 +229,6 @@ impl Fixture {
             self.signer.clone(),
             self.verifier.clone(),
             self.store.clone(),
-            self.clock.clone(),
             policy,
             coordinator,
         ))
@@ -543,7 +551,6 @@ async fn lost_cas_rereads_committed_winner_and_only_rejects_without_reissuing() 
             f.signer.clone(),
             f.verifier.clone(),
             store.clone(),
-            f.clock.clone(),
             policy,
             coordinator.clone(),
         );
@@ -740,7 +747,6 @@ async fn pure_classifier_checks_window_owner_session_previous_jti_and_spoofable_
         next_refresh_jti: RefreshJti::new("next").unwrap(),
         next_refresh_expires_at: NOW + 600,
         client: client(),
-        now: NOW,
         policy: retry(),
     };
     session.previous_refresh_jti = Some(session.current_refresh_jti.clone());
@@ -751,12 +757,8 @@ async fn pure_classifier_checks_window_owner_session_previous_jti_and_spoofable_
         (15, RefreshRejection::Stale),
         (16, RefreshRejection::ReuseDetected),
     ] {
-        let request = RefreshRotationRequest {
-            now: NOW + age,
-            ..request.clone()
-        };
         assert_eq!(
-            classify_refresh(&request, Some(&session)),
+            classify_refresh(&request, Some(&session), NOW + age),
             RefreshDecision::Reject(expected)
         );
     }
@@ -767,7 +769,7 @@ async fn pure_classifier_checks_window_owner_session_previous_jti_and_spoofable_
         ..request.clone()
     };
     assert_eq!(
-        classify_refresh(&foreign, Some(&session)),
+        classify_refresh(&foreign, Some(&session), NOW),
         RefreshDecision::Reject(RefreshRejection::Unavailable)
     );
     let foreign = RefreshRotationRequest {
@@ -775,12 +777,12 @@ async fn pure_classifier_checks_window_owner_session_previous_jti_and_spoofable_
         ..request.clone()
     };
     assert_eq!(
-        classify_refresh(&foreign, Some(&session)),
+        classify_refresh(&foreign, Some(&session), NOW),
         RefreshDecision::Reject(RefreshRejection::Unavailable)
     );
     // Spoofed UA/IP can match; it only changes rejection severity, never authorizes rotation.
     assert_eq!(
-        classify_refresh(&request, Some(&session)),
+        classify_refresh(&request, Some(&session), NOW),
         RefreshDecision::Reject(RefreshRejection::Stale)
     );
     for (ip, ua, expected) in [
@@ -806,13 +808,13 @@ async fn pure_classifier_checks_window_owner_session_previous_jti_and_spoofable_
             ..request.clone()
         };
         assert_eq!(
-            classify_refresh(&request, Some(&session)),
+            classify_refresh(&request, Some(&session), NOW),
             RefreshDecision::Reject(expected)
         );
     }
     session.client.user_agent = Some(String::new());
     assert_eq!(
-        classify_refresh(&request, Some(&session)),
+        classify_refresh(&request, Some(&session), NOW),
         RefreshDecision::Reject(RefreshRejection::ReuseDetected)
     );
 }
@@ -832,31 +834,25 @@ async fn database_lock_wait_cannot_extend_presented_credential_validity() {
         next_refresh_jti: RefreshJti::new("candidate").unwrap(),
         next_refresh_expires_at: NOW + 601,
         client: client(),
-        now: NOW,
         policy: retry(),
     };
     assert_eq!(
-        classify_refresh(&request, Some(&session)),
+        classify_refresh(&request, Some(&session), NOW),
         RefreshDecision::Rotate
     );
     for now in [NOW + 1, NOW + 2] {
-        let delayed = RefreshRotationRequest {
-            now,
-            ..request.clone()
-        };
         assert_eq!(
-            classify_refresh(&delayed, Some(&session)),
+            classify_refresh(&request, Some(&session), now),
             RefreshDecision::Reject(RefreshRejection::Expired)
         );
     }
     // A verifier's accepted skew is part of the deadline, without narrowing or wrapping it.
     let skewed = RefreshRotationRequest {
-        now: NOW + 1,
         current_refresh_valid_until: i128::from(NOW + 2),
         ..request
     };
     assert_eq!(
-        classify_refresh(&skewed, Some(&session)),
+        classify_refresh(&skewed, Some(&session), NOW + 1),
         RefreshDecision::Rotate
     );
 }

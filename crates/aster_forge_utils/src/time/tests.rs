@@ -1,11 +1,16 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "tests of the time sources themselves read them directly"
+)]
+
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, NaiveDate, TimeDelta, Timelike, Utc};
 
 use super::{
-    Clock, LATEST_STORABLE, ManualClock, SystemClock, TimestampProblem, from_system_time, storable,
-    stored_now,
+    LATEST_STORABLE, ManualClock, SystemClock, TimeSource, TimestampProblem, from_system_time,
+    storable,
 };
 
 fn at(rfc3339: &str) -> DateTime<Utc> {
@@ -62,7 +67,7 @@ fn manual_clock_truncates_to_microseconds_and_holds_a_leap_second() {
 #[test]
 fn manual_clock_steps_forwards_and_backwards_and_clones_share_the_time() {
     let clock = ManualClock::new(at("2026-01-01T00:00:00Z"));
-    let shared: Arc<dyn Clock> = Arc::new(clock.clone());
+    let shared: Arc<dyn TimeSource> = Arc::new(clock.clone());
 
     clock.advance(TimeDelta::seconds(90));
     assert_eq!(shared.now(), at("2026-01-01T00:01:30Z"));
@@ -133,33 +138,4 @@ fn every_clock_reading_in_range_is_storable_unchanged() {
     let clock = ManualClock::new(leap_second());
     assert_eq!(storable(clock.now()), Ok(clock.now()));
     assert_eq!(storable(SystemClock.now()).map(|_| ()), Ok(()));
-}
-
-#[test]
-fn stored_now_is_a_storable_reading_from_the_epoch_on() {
-    let clock = ManualClock::new(at("2026-01-02T03:04:05.123456789Z"));
-    assert_eq!(stored_now(&clock), Ok(at("2026-01-02T03:04:05.123456Z")));
-
-    clock.set(DateTime::UNIX_EPOCH);
-    assert_eq!(stored_now(&clock), Ok(DateTime::UNIX_EPOCH));
-    clock.advance(TimeDelta::microseconds(-1));
-    assert_eq!(stored_now(&clock), Err(TimestampProblem::BeforeUnixEpoch));
-    clock.set(at("0999-12-31T23:59:59Z"));
-    assert_eq!(stored_now(&clock), Err(TimestampProblem::BeforeYear1000));
-
-    clock.set(LATEST_STORABLE);
-    assert_eq!(stored_now(&clock), Ok(LATEST_STORABLE));
-    clock.advance(TimeDelta::microseconds(1));
-    assert_eq!(stored_now(&clock), Err(TimestampProblem::AfterYear9999));
-}
-
-#[test]
-fn stored_now_refuses_a_clock_that_returns_a_leap_second() {
-    struct Broken;
-    impl Clock for Broken {
-        fn now(&self) -> DateTime<Utc> {
-            leap_second()
-        }
-    }
-    assert_eq!(stored_now(&Broken), Err(TimestampProblem::LeapSecond));
 }

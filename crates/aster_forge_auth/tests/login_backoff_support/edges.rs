@@ -163,7 +163,7 @@ impl CacheBackend for ParkFirstBackoffWrite {
         ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
-        clock: &dyn aster_forge_utils::time::Clock,
+        clock: &dyn aster_forge_utils::time::TimeSource,
         fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         self.inner

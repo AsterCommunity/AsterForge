@@ -3,7 +3,7 @@
 use crate::time::unix_seconds;
 use crate::{AccountPublicId, AuthError, IdSource, RandomIdSource, RefreshJti, Result, SessionId};
 use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};
-use aster_forge_utils::time::{Clock, SystemClock};
+use aster_forge_utils::time::{SystemClock, TimeSource};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use std::{fmt, sync::Arc};
@@ -283,7 +283,7 @@ impl fmt::Debug for AuthTokenPair {
 pub struct JwtSigner {
     key: JwtKey,
     policy: JwtPolicy,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn TimeSource>,
     ids: Arc<dyn IdSource>,
 }
 impl fmt::Debug for JwtSigner {
@@ -299,7 +299,7 @@ impl JwtSigner {
     pub fn new(
         key: JwtKey,
         policy: JwtPolicy,
-        clock: Arc<dyn Clock>,
+        clock: Arc<dyn TimeSource>,
         ids: Arc<dyn IdSource>,
     ) -> Self {
         Self {
@@ -373,7 +373,7 @@ impl JwtSigner {
 pub struct JwtVerifier {
     key: JwtKey,
     policy: JwtPolicy,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn TimeSource>,
 }
 impl fmt::Debug for JwtVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -388,7 +388,7 @@ impl JwtVerifier {
     }
     /// Creates a verifier with an injectable clock.
     #[must_use]
-    pub fn new(key: JwtKey, policy: JwtPolicy, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(key: JwtKey, policy: JwtPolicy, clock: Arc<dyn TimeSource>) -> Self {
         Self { key, policy, clock }
     }
     /// Creates a production verifier using system time.

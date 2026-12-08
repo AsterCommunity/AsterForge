@@ -11,14 +11,14 @@
 //!
 //! The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
 //! call, before the call's statements. Every write is one autocommitted statement that takes no
-//! lock first, so no lock witness precedes the reading: it is [`StoreClock::now_unlocked`] with
+//! lock first, so no lock witness precedes the reading: it is [`Clock::now_unlocked`] with
 //! [`WaitBound::RowLocksOf`] the other single-statement writes of the same row, which hold its
 //! lock only for their own statement.
 
 use std::time::Duration;
 
 use aster_forge_db::DbError;
-use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
 use chrono::{DateTime, Utc};
@@ -165,7 +165,7 @@ type Result<T> = std::result::Result<T, ScheduledTaskStoreError>;
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskDbStore {
     db: DatabaseConnection,
-    clock: StoreClock,
+    clock: Clock,
 }
 
 impl ForgeStore for ScheduledTaskDbStore {
@@ -185,6 +185,10 @@ impl ForgeStore for ScheduledTaskDbStore {
 #[async_trait::async_trait]
 impl ScheduledTaskStore for ScheduledTaskDbStore {
     type Error = ScheduledTaskStoreError;
+
+    fn clock(&self) -> &Clock {
+        &self.clock
+    }
 
     async fn ensure_scheduled_task(
         &self,

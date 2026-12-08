@@ -32,7 +32,7 @@
 //!
 //! # Counting window
 //!
-//! Failures are counted per window-long epoch of the injected [`Clock`] (`now / window`). A
+//! Failures are counted per window-long epoch of the injected [`TimeSource`] (`now / window`). A
 //! failure counts during its own epoch and the next one, so between one and two windows: a source
 //! that keeps failing at the cap stays at the cap across window boundaries, and a source that
 //! stops failing for two windows starts over.
@@ -56,7 +56,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use aster_forge_cache::CacheBackend;
 
-use aster_forge_utils::time::{Clock, SystemClock};
+use aster_forge_utils::time::{SystemClock, TimeSource};
 
 use crate::{AuthError, CredentialIdentifier, Result};
 
@@ -277,7 +277,7 @@ pub enum LoginBackoffDecision {
 pub struct LoginBackoff {
     store: Option<Store>,
     policy: LoginBackoffPolicy,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn TimeSource>,
     /// Whether a clock before the Unix epoch was already reported: it repeats on every attempt,
     /// so it warns once per backoff (clones share it) and repeats at DEBUG.
     pre_epoch_warned: Arc<AtomicBool>,
@@ -317,7 +317,7 @@ impl LoginBackoff {
         cache: Arc<dyn CacheBackend>,
         namespace: impl Into<Arc<str>>,
         policy: LoginBackoffPolicy,
-        clock: Arc<dyn Clock>,
+        clock: Arc<dyn TimeSource>,
     ) -> Self {
         Self {
             store: Some(Store {
@@ -479,7 +479,10 @@ impl LoginBackoff {
     fn store_and_now(&self) -> Option<(&Store, u64)> {
         let store = self.store.as_ref()?;
         // Whole seconds, rounded down: the backoff counts in seconds.
-        let Some(now) = u64::try_from(self.clock.now().timestamp()).ok() else {
+        let Some(now) = crate::time::unix_seconds(&*self.clock)
+            .ok()
+            .and_then(|seconds| u64::try_from(seconds).ok())
+        else {
             if self.pre_epoch_warned.swap(true, Ordering::Relaxed) {
                 aster_forge_logging::debug!(
                     "login failure backoff skipped: clock is before the Unix epoch"

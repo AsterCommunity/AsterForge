@@ -41,12 +41,9 @@ impl std::fmt::Display for SchemaGap {
 
 pub use aster_forge_utils::reverse_dns::ReverseDns;
 
-use std::sync::Arc;
-
 use aster_forge_logging::Instrument as _;
-use aster_forge_utils::time::Clock;
 
-use crate::clock::StoreClock;
+use crate::clock::Clock;
 
 /// Name and columns of one Forge table, read from its entity (never listed by hand).
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -85,7 +82,7 @@ impl TableSpec {
 /// [`ForgeStore::connect`], without querying the database again.
 ///
 /// It also carries the clock every store built from it reads, as a
-/// [`StoreClock`] (#286): [`SystemClock`](aster_forge_utils::time::SystemClock) unless [`Self::with_clock`]
+/// [`Clock`] (#286): [`SystemClock`](aster_forge_utils::time::SystemClock) unless [`Self::with_clock`]
 /// set the product's own. Set it once, before connecting any store; a clone keeps the clock it
 /// was cloned with.
 ///
@@ -100,27 +97,24 @@ impl TableSpec {
 pub struct ForgeReady {
     db: sea_orm::DatabaseConnection,
     tables: Vec<TableSpec>,
-    clock: StoreClock,
+    clock: Clock,
 }
 
 impl ForgeReady {
-    /// The same proof, with `clock` as the clock of every store built from it (a test's
-    /// `ManualClock`, or a product's own [`Clock`]). The stores read it only after their locks
-    /// ([`StoreClock`]); the product keeps its own handle for its own
-    /// reads.
+    /// The same proof, with `clock` as the clock of every store built from it. The product builds
+    /// its [`Clock`] once at startup (over `SystemClock`, or a test's `ManualClock`), hands a
+    /// clone here and keeps another for its own reads, so stores and product read one source.
     ///
     /// ```ignore
+    /// let clock = Clock::new(Arc::new(SystemClock));
     /// let ready = run_product_migrations::<Migrator>(&db, forge, &lock)
     ///     .await?
     ///     .with_clock(clock.clone());
     /// let tokens = VerificationTokenStore::connect_with(&ready, code_hash_key)?;
     /// ```
     #[must_use]
-    pub fn with_clock(self, clock: Arc<dyn Clock>) -> Self {
-        Self {
-            clock: StoreClock::new(clock),
-            ..self
-        }
+    pub fn with_clock(self, clock: Clock) -> Self {
+        Self { clock, ..self }
     }
 
     /// The verified tables, in check order.
@@ -176,12 +170,12 @@ impl ForgeReady {
 /// ```
 pub struct Verified<S> {
     db: sea_orm::DatabaseConnection,
-    clock: StoreClock,
+    clock: Clock,
     store: std::marker::PhantomData<fn() -> S>,
 }
 
 impl<S> Verified<S> {
-    const fn new(db: sea_orm::DatabaseConnection, clock: StoreClock) -> Self {
+    const fn new(db: sea_orm::DatabaseConnection, clock: Clock) -> Self {
         Self {
             db,
             clock,
@@ -191,10 +185,10 @@ impl<S> Verified<S> {
 
     /// The verified connection and the store's clock, for the store to keep. A store that reads
     /// no time drops the clock (`let (db, _clock) = proof.into_parts();`); one that does keeps
-    /// it and reads it only through [`StoreClock::now`] after a
+    /// it and reads it only through [`Clock::now`] after a
     /// lock, never through a clock parameter of its methods.
     #[must_use]
-    pub fn into_parts(self) -> (sea_orm::DatabaseConnection, StoreClock) {
+    pub fn into_parts(self) -> (sea_orm::DatabaseConnection, Clock) {
         (self.db, self.clock)
     }
 }
@@ -496,7 +490,7 @@ async fn check(
         Ok(ForgeReady {
             db: db.clone(),
             tables: merged,
-            clock: StoreClock::system(),
+            clock: Clock::system(),
         })
     } else {
         Err(SchemaOutdated { gaps }.into())

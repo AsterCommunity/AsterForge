@@ -8,21 +8,20 @@
 //! # Time
 //!
 //! The store dates catalog rows and claims from its own clock (`ScheduledTaskDbStore`: the clock
-//! set on its `ForgeReady`); requests carry no time. The runner reads the product's
-//! [`Clock`] it is given for what it measures itself: when a body started and finished, which
-//! the outcome hook records and the completion stores, and the next due time derived from the
-//! finish. Products pass the same clock to both.
+//! set on its `ForgeReady`); requests carry no time. The runner reads that same clock, through
+//! [`ScheduledTaskStore::clock`], for what it measures itself: when a body started and finished,
+//! which the outcome hook records and the completion stores. One handle serves both by
+//! construction (#404).
 
 mod observed_lease_store;
 
 use std::future::Future;
 use std::marker::PhantomData;
-use std::sync::Arc;
 use std::time::Duration;
 
 use aster_forge_logging::{FailureEdge, Instrument};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
-use aster_forge_utils::time::Clock;
+use aster_forge_db::clock::Clock;
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
 use tokio_util::sync::CancellationToken;
@@ -106,6 +105,11 @@ pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// Store error type.
     type Error: std::error::Error + Send + Sync + 'static;
 
+    /// The clock the store dates its rows with (for `ScheduledTaskDbStore`, the one set on its
+    /// `ForgeReady`). The runner reads it for a body's start and finish, so the runner's times
+    /// and the store's come from one source.
+    fn clock(&self) -> &Clock;
+
     /// Ensures one scheduled task is present in the catalog. A task the catalog does not hold
     /// yet is due at once: its first due time is the store's reading.
     async fn ensure_scheduled_task(
@@ -167,10 +171,8 @@ pub struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn
     pub shutdown_token: CancellationToken,
     /// Product runtime state passed to callbacks.
     pub state: State,
-    /// Scheduled task store.
+    /// Scheduled task store; its [`ScheduledTaskStore::clock`] dates the body's start and finish.
     pub store: Store,
-    /// The product's clock: when the body started and finished, and from that the next due time.
-    pub clock: Arc<dyn Clock>,
     /// Product callbacks for execution, panic conversion, and recording.
     pub hooks: RecordedTaskHooks<TaskFn, PanicFn, RecordFn>,
 }
@@ -198,7 +200,6 @@ pub struct LeasedScheduledRuntimeConfig<
     owner_id: RuntimeId,
     lease_store: LeaseStore,
     schedule_store: ScheduleStore,
-    clock: Arc<dyn Clock>,
     claim_ttl: Duration,
     lease_ttl: Duration,
     lease_renew_interval: Duration,
@@ -222,12 +223,12 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
     /// `com.astercosm.drive` and `com.astercosm.drive.background-tasks`, so a malformed value
     /// fails to compile. `owner_id` is the process's runtime id, generated once at startup
     /// ([`RuntimeId::generate`]) and shared with every store that records the instance (the mail
-    /// outbox's `claimed_by`): it owns the lease and every scheduled task claim. `clock` is the
-    /// product's clock, the one set on the `ForgeReady` the stores were connected from: the
-    /// runner dates each body's start and finish with it.
+    /// outbox's `claimed_by`): it owns the lease and every scheduled task claim. The runner dates
+    /// each body's start and finish with the schedule store's own clock
+    /// ([`ScheduledTaskStore::clock`]).
     #[expect(
         clippy::too_many_arguments,
-        reason = "every argument is required: the group's identity, its stores, its clock and its product callbacks"
+        reason = "every argument is required: the group's identity, its stores and its product callbacks"
     )]
     pub fn new<RecordFut>(
         namespace: ReverseDns,
@@ -235,7 +236,6 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
         owner_id: RuntimeId,
         lease_store: LeaseStore,
         schedule_store: ScheduleStore,
-        clock: Arc<dyn Clock>,
         state: State,
         panic_outcome: PanicFn,
         record_outcome: RecordFn,
@@ -253,7 +253,6 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
             owner_id,
             lease_store,
             schedule_store,
-            clock,
             claim_ttl: Duration::from_mins(2),
             lease_ttl: aster_forge_runtime::DEFAULT_RUNTIME_LEASE_TTL,
             lease_renew_interval: Duration::from_secs(10),
@@ -359,7 +358,6 @@ impl<Name, Outcome, State, LeaseStore, ScheduleStore, PanicFn, RecordFn>
             owner_id,
             lease_store: self.lease_store,
             schedule_store: self.schedule_store,
-            clock: self.clock,
             claim_ttl: self.claim_ttl,
             state: self.state,
             panic_outcome: self.panic_outcome,
@@ -374,7 +372,6 @@ struct LeasedScheduledRuntimeParts<State, LeaseStore, ScheduleStore, PanicFn, Re
     owner_id: RuntimeId,
     lease_store: LeaseStore,
     schedule_store: ScheduleStore,
-    clock: Arc<dyn Clock>,
     claim_ttl: Duration,
     state: State,
     panic_outcome: PanicFn,
@@ -398,7 +395,6 @@ pub struct ScheduledRuntimeTaskGroup<'a, Name, State, Store, PanicFn, RecordFn, 
     shutdown_token: CancellationToken,
     state: State,
     store: Store,
-    clock: Arc<dyn Clock>,
     panic_outcome: PanicFn,
     record_outcome: RecordFn,
     _name: std::marker::PhantomData<Name>,
@@ -489,7 +485,6 @@ where
                 shutdown_token: self.shutdown_token.clone(),
                 state: self.state.clone(),
                 store: self.store.clone(),
-                clock: self.clock.clone(),
                 hooks: RecordedTaskHooks::new(
                     task_fn,
                     self.panic_outcome.clone(),
@@ -555,7 +550,6 @@ async fn run_leased_scheduled_runtime_tasks<
         owner_id,
         lease_store,
         schedule_store,
-        clock,
         claim_ttl,
         state,
         panic_outcome,
@@ -582,7 +576,6 @@ async fn run_leased_scheduled_runtime_tasks<
                 shutdown_token: group_shutdown_token,
                 state: state.clone(),
                 store: schedule_store.clone(),
-                clock: clock.clone(),
                 panic_outcome: panic_outcome.clone(),
                 record_outcome: record_outcome.clone(),
                 _name: std::marker::PhantomData,
@@ -850,7 +843,7 @@ async fn run_scheduled_periodic_iteration<
         renewal_stop.clone(),
     ));
 
-    let started_at = task.clock.now();
+    let started_at = crate::runtime::measured(task.store.clock(), "start");
     let started = std::time::Instant::now();
     let outcome = match std::panic::AssertUnwindSafe((task.hooks.task_fn)(task.state.clone()))
         .catch_unwind()
@@ -863,7 +856,7 @@ async fn run_scheduled_periodic_iteration<
             (task.hooks.panic_outcome)(panic_message)
         }
     };
-    let finished_at = task.clock.now();
+    let finished_at = crate::runtime::measured(task.store.clock(), "finish");
 
     renewal_stop.cancel();
     if let Err(error) = renewal_handle.await {
@@ -872,6 +865,11 @@ async fn run_scheduled_periodic_iteration<
             "scheduled task claim renewal worker stopped unexpectedly"
         );
     }
+    // An unreadable clock is logged by `measured`; the firing is neither recorded nor completed,
+    // and its claim expires after its TTL.
+    let (Some(started_at), Some(finished_at)) = (started_at, finished_at) else {
+        return;
+    };
 
     let record_result = std::panic::AssertUnwindSafe((task.hooks.record_outcome)(
         task.state.clone(),

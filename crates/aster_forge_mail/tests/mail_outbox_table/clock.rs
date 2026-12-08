@@ -230,7 +230,7 @@ pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backen
         &migrate_mail(&db)
             .await
             .expect("migrate")
-            .with_clock(Arc::new(Broken)),
+            .with_clock(aster_forge_db::clock::Clock::new(Arc::new(Broken))),
         instance(),
     )
     .expect("store");

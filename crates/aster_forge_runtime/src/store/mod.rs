@@ -18,13 +18,13 @@
 //!
 //! The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
 //! write, before its statements. Each statement autocommits and none takes a lock first, so no
-//! lock witness precedes the reading: it is [`StoreClock::now_unlocked`] with
+//! lock witness precedes the reading: it is [`Clock::now_unlocked`] with
 //! [`WaitBound::RowLocksOf`] a fenced transaction, the only thing that holds a lease row
 //! ([`RuntimeLeaseDbStore::check_fence_in`]). A reading made stale by that wait only errs on the
 //! safe side: a takeover treats the holder's lease as live for longer, and an acquisition or
 //! renewal stores an earlier expiry than it could.
 
-use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{LockedOne, LockingSelect};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
@@ -114,7 +114,7 @@ pub enum RuntimeLeaseStoreError {
 #[derive(Clone, Debug)]
 pub struct RuntimeLeaseDbStore {
     db: DatabaseConnection,
-    clock: StoreClock,
+    clock: Clock,
 }
 
 impl ForgeStore for RuntimeLeaseDbStore {

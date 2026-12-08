@@ -35,8 +35,10 @@ pub(super) fn test_start() -> chrono::DateTime<Utc> {
         .expect("a valid time")
 }
 
-fn test_clock() -> Arc<dyn aster_forge_utils::time::Clock> {
-    Arc::new(aster_forge_utils::time::ManualClock::new(test_start()))
+fn test_clock() -> aster_forge_db::clock::Clock {
+    aster_forge_db::clock::Clock::new(Arc::new(aster_forge_utils::time::ManualClock::new(
+        test_start(),
+    )))
 }
 
 fn test_key() -> ScheduledTaskKey {
@@ -58,6 +60,8 @@ struct MemoryScheduleStore {
     cancel_during_ensure: Arc<Mutex<Option<CancellationToken>>>,
     /// Claims released because their body never started.
     released_claims: Arc<Mutex<Vec<ScheduledTaskClaim>>>,
+    /// The store's clock, which the runner also reads.
+    clock: aster_forge_db::clock::Clock,
 }
 
 #[expect(
@@ -137,6 +141,10 @@ impl RegisteredRuntimeTaskKind for TestRuntimeTask {
 #[async_trait]
 impl ScheduledTaskStore for MemoryScheduleStore {
     type Error = std::io::Error;
+
+    fn clock(&self) -> &aster_forge_db::clock::Clock {
+        &self.clock
+    }
 
     async fn ensure_scheduled_task(
         &self,
@@ -225,6 +233,7 @@ fn memory_store() -> MemoryScheduleStore {
         cancel_during_claim: Arc::new(Mutex::new(None)),
         cancel_during_ensure: Arc::new(Mutex::new(None)),
         released_claims: Arc::new(Mutex::new(Vec::new())),
+        clock: test_clock(),
     }
 }
 
@@ -251,7 +260,6 @@ async fn no_claim_is_taken_when_the_runtime_is_cancelled_during_catalog_ensure()
         shutdown_token: shutdown.clone(),
         state: (),
         store,
-        clock: test_clock(),
         hooks: RecordedTaskHooks::new(
             move |()| {
                 let ran = ran_for_task.clone();
@@ -301,7 +309,6 @@ async fn scheduled_body_does_not_start_when_the_runtime_is_cancelled_during_the_
         shutdown_token: shutdown.clone(),
         state: (),
         store,
-        clock: test_clock(),
         hooks: RecordedTaskHooks::new(
             move |()| {
                 let ran = ran_for_task.clone();
@@ -360,7 +367,6 @@ async fn scheduled_periodic_task_claims_records_and_completes_one_due_run() {
         shutdown_token: shutdown.clone(),
         state: (),
         store,
-        clock: test_clock(),
         hooks: RecordedTaskHooks::new(
             move |()| {
                 let ran = ran_for_task.clone();
@@ -414,7 +420,6 @@ async fn scheduled_periodic_task_records_panic_outcome_and_completes_claim() {
         shutdown_token: shutdown.clone(),
         state: (),
         store,
-        clock: test_clock(),
         hooks: RecordedTaskHooks::new(
             move |()| async move {
                 panic!("scheduled body failed");
@@ -467,7 +472,6 @@ async fn scheduled_periodic_task_does_not_complete_claim_when_recorder_panics() 
         shutdown_token: shutdown.clone(),
         state: (),
         store,
-        clock: test_clock(),
         hooks: RecordedTaskHooks::new(
             move |()| {
                 let shutdown = shutdown.clone();
@@ -506,7 +510,6 @@ async fn leased_scheduled_runtime_group_runs_worker_and_scheduled_task() {
         instance.clone(),
         lease_store,
         schedule_store,
-        test_clock(),
         (),
         |_| "panic",
         {
@@ -725,7 +728,6 @@ async fn scheduled_periodic_task_renews_claim_while_task_body_runs() {
         shutdown_token: shutdown.clone(),
         state: (),
         store,
-        clock: test_clock(),
         hooks: RecordedTaskHooks::new(
             move |()| {
                 let renewals = renewals_for_task.clone();

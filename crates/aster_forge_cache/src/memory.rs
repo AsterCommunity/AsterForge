@@ -11,7 +11,7 @@ use super::{
     parse_counter,
     reservation::{ReservationGuard, ReservationSet},
 };
-use aster_forge_utils::time::Clock;
+use aster_forge_utils::time::TimeSource;
 use async_trait::async_trait;
 use moka::future::Cache;
 use moka::ops::compute::{CompResult, Op};
@@ -149,7 +149,7 @@ impl MemoryCache {
         &self,
         key: &str,
         limit: GcraLimit,
-        clock: &dyn Clock,
+        clock: &dyn TimeSource,
     ) -> std::result::Result<crate::GcraDecision, GcraError> {
         self.gcra.acquire(key, limit, clock)
     }
@@ -351,7 +351,7 @@ impl CacheBackend for MemoryCache {
         _ready: &crate::GcraReady,
         key: &str,
         limit: GcraLimit,
-        clock: &dyn Clock,
+        clock: &dyn TimeSource,
         _fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError> {
         // No shared store, so the fallback never applies.

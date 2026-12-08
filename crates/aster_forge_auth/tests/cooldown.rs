@@ -39,7 +39,7 @@ use aster_forge_db::interleave::Scenario;
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
-use aster_forge_utils::time::Clock;
+use aster_forge_utils::time::TimeSource;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};
@@ -85,7 +85,7 @@ impl ManualClock {
     }
 }
 
-impl Clock for ManualClock {
+impl TimeSource for ManualClock {
     fn now(&self) -> DateTime<Utc> {
         self.0.now()
     }
@@ -133,8 +133,8 @@ async fn migrate(db: &DatabaseConnection) -> Result<ForgeReady, ForgeMigrationsE
 
 /// The store over a migrated database, reading `clock` (each call migrates again, which finds
 /// nothing to run, so a test can have stores on several clocks).
-async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn Clock>) -> CooldownStore {
-    let ready = migrate(db).await.expect("migrate").with_clock(clock);
+async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> CooldownStore {
+    let ready = migrate(db).await.expect("migrate").with_clock(aster_forge_db::clock::Clock::new(clock));
     CooldownStore::connect_with(&ready, key()).expect("store")
 }
 

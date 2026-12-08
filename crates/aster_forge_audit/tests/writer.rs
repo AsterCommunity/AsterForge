@@ -232,7 +232,7 @@ async fn records_keep_the_time_they_were_accepted() {
                 .run()
                 .await
                 .unwrap()
-                .with_clock(Arc::new(clock));
+                .with_clock(aster_forge_db::clock::Clock::new(Arc::new(clock)));
             AuditLogStore::connect(&ready).unwrap()
         }
     };

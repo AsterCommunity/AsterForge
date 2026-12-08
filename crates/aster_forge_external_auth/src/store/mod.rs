@@ -10,7 +10,7 @@
 //! Every write takes auth's [`AuthTxn`](aster_forge_auth::AuthTxn) witness at its stage of the
 //! global lock order (account → **flow** → mfa → cooldown → token → **identity**), locks its row
 //! first and reads the clock after the lock, so a write that waited records the time it ran at.
-//! The stores hold the product's clock as an [`aster_forge_db::clock::StoreClock`], which reads
+//! The stores hold the product's clock as an [`aster_forge_db::clock::Clock`], which reads
 //! only with a lock witness (#286). Stored times have microsecond precision, as in the other
 //! Forge tables: every reading and every time derived from one goes through the shared check of
 //! [`aster_forge_utils::time`], so all three backends hold and compare the same values. There are no foreign keys to the product's

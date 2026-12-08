@@ -33,7 +33,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     // One clock that does not move, so the rerun's answer does not depend on the run's speed.
     let clock = ManualClock::at(T0);
     let store =
-        CooldownStore::connect_with(&ready.with_clock(clock.clone()), key()).expect("store");
+        CooldownStore::connect_with(&ready.with_clock(aster_forge_db::clock::Clock::new(clock.clone())), key()).expect("store");
     let alice = address("alice@example.com");
     let subjects = [CooldownSubject::Address(&alice)];
     assert_eq!(
@@ -41,7 +41,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
         CooldownDecision::Started
     );
     let rerun = migrate(&db).await.expect("rerun");
-    let store = CooldownStore::connect_with(&rerun.with_clock(clock), key()).expect("store again");
+    let store = CooldownStore::connect_with(&rerun.with_clock(aster_forge_db::clock::Clock::new(clock)), key()).expect("store again");
     assert_eq!(
         start(&db, &store, &RESET, &subjects, period(60)).await,
         cooling(60),

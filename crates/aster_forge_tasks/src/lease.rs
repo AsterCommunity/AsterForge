@@ -4,10 +4,13 @@
 //! the database columns and compare-and-swap updates, but Forge owns the in-memory guard used by
 //! task code and heartbeat loops to decide whether the current worker may keep writing progress.
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use aster_forge_logging::FailureEdge;
+use aster_forge_utils::time::LATEST_STORABLE;
+use chrono::{DateTime, TimeDelta, Utc};
 use tokio::time::Instant;
 
 use tokio_util::sync::CancellationToken;
@@ -293,29 +296,66 @@ pub const fn task_worker_shutdown_requested(lease: TaskLease) -> TaskCoreError {
     }
 }
 
-/// Returns the persisted lease expiry timestamp for a claim or heartbeat update.
-#[must_use]
-pub fn task_lease_expires_at(
-    now: chrono::DateTime<chrono::Utc>,
-    processing_stale_secs: i64,
-) -> chrono::DateTime<chrono::Utc> {
-    now.checked_add_signed(
-        chrono::Duration::try_seconds(processing_stale_secs.max(1))
-            .unwrap_or(chrono::Duration::MAX),
-    )
-    .unwrap_or(chrono::DateTime::<chrono::Utc>::MAX_UTC)
-}
+/// How long a claimed task's processing lease lasts: the lifetime a claim or heartbeat writes
+/// (`expires_at`), the staleness after which another worker may reclaim the task
+/// (`stale_before`), and, with the heartbeat interval, the in-memory renewal deadline.
+///
+/// It is a duration, never a time: Forge hands it to the product's claim and heartbeat stores,
+/// which read their own `aster_forge_db::clock::Clock` after their locks and date the lease from
+/// that reading (#404). Whole seconds, at least one, so no lease is born expired:
+///
+/// ```
+/// use std::num::NonZeroU32;
+/// use aster_forge_tasks::LeaseTtl;
+/// const LEASE: LeaseTtl = LeaseTtl::from_secs(NonZeroU32::new(300).unwrap());
+/// assert_eq!(LEASE.as_duration().as_secs(), 300);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseTtl(NonZeroU32);
 
-/// Returns the in-memory renewal timeout used to stop unsafe workers.
-#[must_use]
-pub fn task_lease_renewal_timeout(processing_stale_secs: i64, heartbeat_secs: u64) -> Duration {
-    let stale_secs = i64_to_u64_saturating(processing_stale_secs.max(1));
-    let heartbeat_secs = heartbeat_secs.max(1);
-    Duration::from_secs(stale_secs.saturating_sub(heartbeat_secs).max(1))
-}
+impl LeaseTtl {
+    /// A lease of `secs` whole seconds.
+    #[must_use]
+    pub const fn from_secs(secs: NonZeroU32) -> Self {
+        Self(secs)
+    }
 
-fn i64_to_u64_saturating(value: i64) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
+    /// The lease length.
+    #[must_use]
+    pub fn as_duration(self) -> Duration {
+        Duration::from_secs(u64::from(self.0.get()))
+    }
+
+    fn delta(self) -> TimeDelta {
+        TimeDelta::seconds(i64::from(self.0.get()))
+    }
+
+    /// The expiry a claim or heartbeat at `now` writes: `now` plus the lease, capped at
+    /// [`LATEST_STORABLE`] so every backend stores it.
+    #[must_use]
+    pub fn expires_at(self, now: DateTime<Utc>) -> DateTime<Utc> {
+        now.checked_add_signed(self.delta())
+            .unwrap_or(LATEST_STORABLE)
+            .min(LATEST_STORABLE)
+    }
+
+    /// The heartbeat time before which a processing task counts as abandoned at `now`, and may be
+    /// reclaimed: `now` minus the lease, saturated at the earliest time chrono represents.
+    #[must_use]
+    pub fn stale_before(self, now: DateTime<Utc>) -> DateTime<Utc> {
+        now.checked_sub_signed(self.delta())
+            .unwrap_or(DateTime::<Utc>::MIN_UTC)
+    }
+
+    /// The in-memory renewal timeout that stops a worker whose heartbeats stopped landing: the
+    /// lease minus one heartbeat interval (at least one second), so the worker gives up before
+    /// another one can reclaim the task.
+    #[must_use]
+    pub fn renewal_timeout(self, heartbeat_interval: Duration) -> Duration {
+        self.as_duration()
+            .saturating_sub(heartbeat_interval.max(Duration::from_secs(1)))
+            .max(Duration::from_secs(1))
+    }
 }
 
 #[cfg(test)]
@@ -327,8 +367,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        TaskExecutionContext, TaskLease, TaskLeaseGuard, task_lease_expires_at,
-        task_lease_renewal_timeout,
+        LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard,
     };
 
     #[test]
@@ -391,19 +430,34 @@ mod tests {
     }
 
     #[test]
-    fn lease_timing_helpers_match_yggdrasil_and_drive_policy() {
+    fn lease_timing_matches_yggdrasil_and_drive_policy() {
         let now = chrono::DateTime::<Utc>::from_timestamp(1_800_000_000, 0).expect("a valid time");
+        let minute = LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap());
 
+        assert_eq!(minute.expires_at(now), now + chrono::Duration::seconds(60));
+        assert_eq!(minute.stale_before(now), now - chrono::Duration::seconds(60));
         assert_eq!(
-            task_lease_expires_at(now, 60),
-            now + chrono::Duration::seconds(60)
+            minute.renewal_timeout(Duration::from_secs(10)),
+            Duration::from_secs(50)
+        );
+        let second = LeaseTtl::from_secs(std::num::NonZeroU32::MIN);
+        assert_eq!(
+            second.renewal_timeout(Duration::from_secs(10)),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn lease_times_saturate_inside_the_stored_range() {
+        let longest = LeaseTtl::from_secs(std::num::NonZeroU32::MAX);
+        assert_eq!(
+            longest.expires_at(aster_forge_utils::time::LATEST_STORABLE),
+            aster_forge_utils::time::LATEST_STORABLE
         );
         assert_eq!(
-            task_lease_expires_at(now, 0),
-            now + chrono::Duration::seconds(1)
+            longest.stale_before(chrono::DateTime::<Utc>::MIN_UTC),
+            chrono::DateTime::<Utc>::MIN_UTC
         );
-        assert_eq!(task_lease_renewal_timeout(60, 10), Duration::from_secs(50));
-        assert_eq!(task_lease_renewal_timeout(1, 10), Duration::from_secs(1));
     }
     #[tokio::test]
     async fn user_cancellation_interrupts_sleep_and_pending_io_waits() {
@@ -565,8 +619,7 @@ mod tests {
             async fn touch_task_heartbeat(
                 &self,
                 _lease: TaskLease,
-                _now: chrono::DateTime<Utc>,
-                _expires: chrono::DateTime<Utc>,
+                _lease_ttl: LeaseTtl,
             ) -> crate::Result<crate::TaskHeartbeatOutcome> {
                 let _rpc_dropped = self.dropped.clone().drop_guard();
                 self.entered.notify_one();
@@ -589,10 +642,7 @@ mod tests {
             context.lease_guard().clone(),
             stop.clone(),
             Duration::from_millis(10),
-            |now| crate::task_lease_expires_at(now, 60),
-            std::sync::Arc::new(aster_forge_utils::time::ManualClock::new(
-                chrono::DateTime::UNIX_EPOCH,
-            )),
+            LeaseTtl::from_secs(std::num::NonZeroU32::new(60).unwrap()),
         );
         entered.notified().await;
         let error = tokio::time::timeout(Duration::from_secs(1), context.stop_requested())

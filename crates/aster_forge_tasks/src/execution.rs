@@ -8,17 +8,16 @@
 //! makes product task systems smaller while preserving the product-owned persistence boundary.
 
 use std::future::Future;
-use std::sync::Arc;
 use std::time::Duration;
 
 use aster_forge_logging::Instrument;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
-use aster_forge_utils::time::Clock;
+use aster_forge_utils::time::LATEST_STORABLE;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    TaskDispatchOutcome, TaskExecutionContext, TaskHeartbeatStore, TaskLease, TaskRecord,
+    LeaseTtl, TaskDispatchOutcome, TaskExecutionContext, TaskHeartbeatStore, TaskLease, TaskRecord,
     TaskRetryClass, run_claimed_task_batch, spawn_task_heartbeat_with_interval,
     stop_task_heartbeat,
 };
@@ -86,34 +85,47 @@ pub trait ExecutableTaskRecord<Kind>: TaskRecord<Kind> {
     fn max_attempts(&self) -> i32;
 }
 
-/// Failure update passed to product storage after a task exhausts automatic retry.
+/// Failure update passed to product storage after a task exhausts automatic retry. It carries no
+/// time: the store reads its own clock once, after its locks, and that one reading dates the
+/// failure (`finished_at`, `updated_at`, a retention expiry) and the failed step (#404).
 pub struct TaskPermanentFailure<'a> {
     /// Attempt count to persist for the just-finished execution.
     pub attempt_count: i32,
     /// Truncated/storable error string.
     pub storage_error: &'a str,
-    /// Human-facing error string used for product step details; never logged by Forge.
+    /// Human-facing error string for the product's step details (`mark_active_step_failed`);
+    /// never logged by Forge.
     pub display_error: &'a str,
-    /// Serialized task steps after marking the active step failed, if available.
-    pub failed_steps_json: Option<&'a str>,
     /// Whether a later manual retry should be allowed.
     pub failure_can_retry: bool,
-    /// Timestamp when the failure is recorded.
-    pub finished_at: DateTime<Utc>,
 }
 
-/// Retry update passed to product storage after an automatically retryable failure.
+/// Retry update passed to product storage after an automatically retryable failure. It carries
+/// the delay, not a time: the store reads its own clock once, after its locks, and dates the
+/// retry ([`Self::retry_at`]), `updated_at` and the failed step from that reading (#404).
 pub struct TaskRetryUpdate<'a> {
     /// Attempt count to persist for the just-finished execution.
     pub attempt_count: i32,
-    /// Timestamp when the next automatic retry should become due.
-    pub retry_at: DateTime<Utc>,
+    /// How long after the store's reading the next automatic retry becomes due.
+    pub retry_delay: Duration,
     /// Truncated/storable error string.
     pub storage_error: &'a str,
-    /// Human-facing error string used for product step details; never logged by Forge.
+    /// Human-facing error string for the product's step details (`mark_active_step_failed`);
+    /// never logged by Forge.
     pub display_error: &'a str,
-    /// Serialized task steps after marking the active step failed, if available.
-    pub failed_steps_json: Option<&'a str>,
+}
+
+impl TaskRetryUpdate<'_> {
+    /// The time the retry is due when the store read `now`: `now` plus [`Self::retry_delay`],
+    /// capped at [`LATEST_STORABLE`] so every backend stores it.
+    #[must_use]
+    pub fn retry_at(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+        chrono::TimeDelta::from_std(self.retry_delay)
+            .ok()
+            .and_then(|delay| now.checked_add_signed(delay))
+            .unwrap_or(LATEST_STORABLE)
+            .min(LATEST_STORABLE)
+    }
 }
 
 /// Product hooks required by the shared claimed-task execution lifecycle.
@@ -161,10 +173,8 @@ pub trait ClaimedTaskExecutionStore<Task, Kind>: TaskHeartbeatStore + Clone + Se
     /// Converts the stored error string into a human-facing display string.
     fn display_error(&self, storage_error: &str) -> String;
 
-    /// Builds serialized task steps for a failed task, if the product has step state.
-    async fn failed_steps_json(&self, task: &Task, display_error: &str) -> Option<String>;
-
-    /// Marks the claimed task permanently failed.
+    /// Marks the claimed task permanently failed, dated by one reading of the store's clock taken
+    /// after its locks (the failure time, its retention expiry and the failed step).
     ///
     /// The same atomic CAS or transaction must check the task ID, processing token,
     /// executable state, and absence of a persisted cancellation request. Transactions
@@ -182,7 +192,8 @@ pub trait ClaimedTaskExecutionStore<Task, Kind>: TaskHeartbeatStore + Clone + Se
         failure: TaskPermanentFailure<'_>,
     ) -> std::result::Result<bool, Self::Error>;
 
-    /// Marks the claimed task retryable at a future timestamp.
+    /// Marks the claimed task retryable after [`TaskRetryUpdate::retry_delay`], dated by one
+    /// reading of the store's clock taken after its locks ([`TaskRetryUpdate::retry_at`]).
     ///
     /// Atomically check the task ID, processing token, executable state, and absence of
     /// persisted cancellation in the same CAS or transaction as the retry update. Transactions
@@ -218,29 +229,25 @@ pub trait ClaimedTaskExecutionStore<Task, Kind>: TaskHeartbeatStore + Clone + Se
     fn wake_dispatcher(&self);
 }
 
-/// Configuration for the shared claimed-task execution lifecycle.
+/// Configuration for the shared claimed-task execution lifecycle. It holds no clock: the
+/// product's stores date heartbeats, retries and failures from their own clock (#404).
 #[derive(Clone)]
-pub struct ClaimedTaskExecutionConfig<LeaseExpiresFn, RetryDelayFn> {
-    /// In-memory timeout used by task code to stop unsafe stale workers.
-    pub renewal_timeout: Duration,
+pub struct ClaimedTaskExecutionConfig<RetryDelayFn> {
     /// Interval used by the heartbeat worker.
     pub heartbeat_interval: Duration,
-    /// Computes the persisted lease expiry for heartbeat writes.
-    pub lease_expires_at: LeaseExpiresFn,
+    /// The lease each heartbeat renews; with the interval it also sets the in-memory renewal
+    /// timeout that stops an unsafe stale worker ([`LeaseTtl::renewal_timeout`]).
+    pub lease_ttl: LeaseTtl,
     /// Computes automatic retry delay in seconds from the new attempt count.
     pub retry_delay_secs: RetryDelayFn,
-    /// The product's clock: it dates heartbeats, retry times and permanent failures.
-    pub clock: Arc<dyn Clock>,
 }
 
-impl<LeaseExpiresFn, RetryDelayFn> std::fmt::Debug
-    for ClaimedTaskExecutionConfig<LeaseExpiresFn, RetryDelayFn>
-{
+impl<RetryDelayFn> std::fmt::Debug for ClaimedTaskExecutionConfig<RetryDelayFn> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ClaimedTaskExecutionConfig")
-            .field("renewal_timeout", &self.renewal_timeout)
             .field("heartbeat_interval", &self.heartbeat_interval)
+            .field("lease_ttl", &self.lease_ttl)
             .finish_non_exhaustive()
     }
 }
@@ -256,14 +263,13 @@ pub async fn run_claimed_task_batch_with_store<
     Kind,
     SortKey,
     SortFn,
-    LeaseExpiresFn,
     RetryDelayFn,
 >(
     store: Store,
     claimed_tasks: Vec<(Task, TaskLease)>,
     sort_key: SortFn,
     shutdown_token: CancellationToken,
-    config: ClaimedTaskExecutionConfig<LeaseExpiresFn, RetryDelayFn>,
+    config: ClaimedTaskExecutionConfig<RetryDelayFn>,
 ) -> std::result::Result<crate::DispatchStats, Store::Error>
 where
     Store: ClaimedTaskExecutionStore<Task, Kind> + 'static,
@@ -271,7 +277,6 @@ where
     Kind: Copy + std::fmt::Display + Send + Sync + 'static,
     SortKey: Ord,
     SortFn: FnMut(&(Task, TaskLease)) -> SortKey,
-    LeaseExpiresFn: Fn(DateTime<Utc>) -> DateTime<Utc> + Copy + Send + Sync + 'static,
     RetryDelayFn: Fn(i32) -> i64 + Copy + Send + Sync + 'static,
 {
     run_claimed_task_batch(claimed_tasks, sort_key, |(task, lease)| {
@@ -288,18 +293,17 @@ where
 /// # Errors
 ///
 /// Returns a store error when heartbeat, processing, or fenced outcome persistence fails.
-pub async fn process_claimed_task<Store, Task, Kind, LeaseExpiresFn, RetryDelayFn>(
+pub async fn process_claimed_task<Store, Task, Kind, RetryDelayFn>(
     store: Store,
     task: Task,
     lease: TaskLease,
     shutdown_token: CancellationToken,
-    config: ClaimedTaskExecutionConfig<LeaseExpiresFn, RetryDelayFn>,
+    config: ClaimedTaskExecutionConfig<RetryDelayFn>,
 ) -> std::result::Result<TaskDispatchOutcome, Store::Error>
 where
     Store: ClaimedTaskExecutionStore<Task, Kind> + 'static,
     Task: ExecutableTaskRecord<Kind> + Send + Sync + 'static,
     Kind: Copy + std::fmt::Display + Send + Sync + 'static,
-    LeaseExpiresFn: Fn(DateTime<Utc>) -> DateTime<Utc> + Copy + Send + Sync + 'static,
     RetryDelayFn: Fn(i32) -> i64 + Copy + Send + Sync + 'static,
 {
     let span = aster_forge_logging::span!(
@@ -313,7 +317,11 @@ where
     );
     async move {
         let mut observation = ExecutionObservation::new();
-        let context = TaskExecutionContext::new(lease, config.renewal_timeout, shutdown_token);
+        let context = TaskExecutionContext::new(
+            lease,
+            config.lease_ttl.renewal_timeout(config.heartbeat_interval),
+            shutdown_token,
+        );
         let lease_guard = context.lease_guard().clone();
         let heartbeat_stop = CancellationToken::new();
         let heartbeat_handle = spawn_task_heartbeat_with_interval(
@@ -321,8 +329,7 @@ where
             lease_guard.clone(),
             heartbeat_stop.clone(),
             config.heartbeat_interval,
-            config.lease_expires_at,
-            config.clock.clone(),
+            config.lease_ttl,
         );
         let heartbeat_cancel_guard = heartbeat_stop.clone().drop_guard();
 
@@ -356,7 +363,6 @@ where
                 lease,
                 task_result,
                 config.retry_delay_secs,
-                &*config.clock,
             )
             .await
         }
@@ -387,7 +393,6 @@ async fn complete_claimed_task<Store, Task, Kind, RetryDelayFn>(
     lease: TaskLease,
     task_result: std::result::Result<(), Store::Error>,
     retry_delay_secs: RetryDelayFn,
-    clock: &dyn Clock,
 ) -> std::result::Result<TaskDispatchOutcome, Store::Error>
 where
     Store: ClaimedTaskExecutionStore<Task, Kind>,
@@ -450,7 +455,6 @@ where
             let attempt_count = task.attempt_count().saturating_add(1);
             let storage_error = store.storage_error(&error);
             let display_error = store.display_error(&storage_error);
-            let failed_steps_json = store.failed_steps_json(task, &display_error).await;
             let retry_class = store.retry_class(task, &error);
             let should_auto_retry =
                 retry_class.should_auto_retry() && attempt_count < task.max_attempts();
@@ -466,17 +470,15 @@ where
                     retry_delay_ms = retry_delay_ms(delay_secs),
                     "background task failure decided"
                 );
-                let retry_at = retry_at(clock.now(), delay_secs);
                 let retried = store
                     .mark_task_retry(
                         task,
                         lease,
                         TaskRetryUpdate {
                             attempt_count,
-                            retry_at,
+                            retry_delay: retry_delay(delay_secs),
                             storage_error: &storage_error,
                             display_error: &display_error,
-                            failed_steps_json: failed_steps_json.as_deref(),
                         },
                     )
                     .await?;
@@ -495,7 +497,7 @@ where
                 aster_forge_logging::warn!(
                     max_attempts,
                     retry_class = retry_class.as_str(),
-                    retry_at = %retry_at,
+                    retry_delay_ms = retry_delay_ms(delay_secs),
                     error_kind = "handler_error",
                     "background task failed; scheduled retry"
                 );
@@ -509,7 +511,6 @@ where
                     retry_class = retry_class.as_str(),
                     "background task failure decided"
                 );
-                let finished_at = clock.now();
                 let failed = store
                     .mark_task_failed(
                         task,
@@ -518,9 +519,7 @@ where
                             attempt_count,
                             storage_error: &storage_error,
                             display_error: &display_error,
-                            failed_steps_json: failed_steps_json.as_deref(),
                             failure_can_retry: retry_class.can_manual_retry(),
-                            finished_at,
                         },
                     )
                     .await?;
@@ -585,14 +584,11 @@ fn retry_delay_ms(delay_secs: i64) -> u64 {
         .saturating_mul(1_000)
 }
 
-/// `now + delay_secs`, the time an automatic retry is due. The delay comes from the product's
-/// function, so it is not trusted: a negative delay retries at once (never before `now`), and a
-/// delay past chrono's range saturates to [`DateTime::<Utc>::MAX_UTC`] like a lease expiry,
-/// instead of panicking inside chrono's `+`.
-fn retry_at(now: DateTime<Utc>, delay_secs: i64) -> DateTime<Utc> {
-    chrono::TimeDelta::try_seconds(delay_secs.max(0))
-        .and_then(|delay| now.checked_add_signed(delay))
-        .unwrap_or(DateTime::<Utc>::MAX_UTC)
+/// A product retry delay in seconds as a [`Duration`]. The delay comes from the product's
+/// function, so it is not trusted: a negative delay retries at once (never before the store's
+/// reading); [`TaskRetryUpdate::retry_at`] caps a huge one.
+fn retry_delay(delay_secs: i64) -> Duration {
+    Duration::from_secs(u64::try_from(delay_secs.max(0)).unwrap_or(0))
 }
 
 #[cfg(test)]

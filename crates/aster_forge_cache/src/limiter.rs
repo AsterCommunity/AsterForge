@@ -15,7 +15,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aster_forge_utils::time::{Clock, SystemClock};
+use aster_forge_utils::time::{TimeSource, SystemClock};
 
 use crate::{
     CacheBackend, CacheScope, GcraError, GcraFallback, GcraLimit, GcraLimitError, GcraOutcome,
@@ -280,7 +280,7 @@ impl GcraReady {
 #[derive(Clone)]
 pub struct GcraLimiter {
     cache: Arc<dyn CacheBackend>,
-    clock: Arc<dyn Clock>,
+    clock: Arc<dyn TimeSource>,
     ready: Arc<GcraReady>,
 }
 
@@ -308,7 +308,7 @@ impl GcraLimiter {
     /// Reads time from `clock` instead of the system clock, for the memory backend and the
     /// Redis fallback's local buckets (the Redis backend always uses the server's clock).
     #[must_use]
-    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+    pub fn with_clock(mut self, clock: Arc<dyn TimeSource>) -> Self {
         self.clock = clock;
         self
     }

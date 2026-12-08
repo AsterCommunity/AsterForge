@@ -1,5 +1,5 @@
 //! Backend-independent exclusive row locking inside write transactions, and the lock witnesses
-//! a [`StoreClock`](crate::clock::StoreClock) reads after (#286).
+//! a [`Clock`](crate::clock::Clock) reads after (#286, #404).
 //!
 //! A write that depends on a row it read must lock that row in the same
 //! transaction, otherwise a concurrent writer can change it between the read
@@ -50,9 +50,10 @@
 //!   transaction ends). It is read only through [`Inserted::stamp`], which reads the clock, sets
 //!   the row's times and reports a failure as a [`StampError`]: a row was written by then.
 //!
-//! [`Locked`] is [`Held`]: what
-//! [`StoreClock::now`](crate::clock::StoreClock::now) asks for. A witness cannot outlive its
-//! transaction:
+//! [`Locked`] is [`Held`]: what [`Clock::now`](crate::clock::Clock::now) asks for, in Forge
+//! stores and products alike. It dereferences to the row, like a lock guard, so a repository
+//! returns the witness and its callers read fields as before; a store that hands out its own type
+//! maps it ([`Locked::map`]) and keeps the witness. A witness cannot outlive its transaction:
 //!
 //! ```compile_fail,E0505
 //! use aster_forge_db::lock::{LockedOne, LockingSelect as _};
@@ -92,7 +93,7 @@ mod insert;
 
 pub use insert::{Inserted, StampError, ensure_locked, insert_locked};
 
-/// A lock this transaction holds: what [`StoreClock::now`](crate::clock::StoreClock::now) needs
+/// A lock this transaction holds: what [`Clock::now`](crate::clock::Clock::now) needs
 /// before it reads the clock.
 ///
 /// Sealed: implemented by [`Locked`] only, which only this module builds.
@@ -112,7 +113,7 @@ pub struct Locked<'t, M> {
     txn: PhantomData<&'t ()>,
 }
 
-impl<M> Locked<'_, M> {
+impl<'t, M> Locked<'t, M> {
     const fn new(row: M) -> Self {
         Self {
             row,
@@ -120,16 +121,28 @@ impl<M> Locked<'_, M> {
         }
     }
 
-    /// The row as read under the lock.
-    #[must_use]
-    pub const fn row(&self) -> &M {
-        &self.row
-    }
-
     /// The row, giving up the witness: read the clock first.
     #[must_use]
     pub fn into_row(self) -> M {
         self.row
+    }
+
+    /// The same lock, witnessing `f(row)`: for a store that hands out its own type (a decoded
+    /// entry, a projection) and keeps the witness for the caller's clock reading.
+    pub fn map<N>(self, f: impl FnOnce(M) -> N) -> Locked<'t, N> {
+        Locked {
+            row: f(self.row),
+            txn: PhantomData,
+        }
+    }
+}
+
+impl<M> std::ops::Deref for Locked<'_, M> {
+    type Target = M;
+
+    /// The row as read under the lock.
+    fn deref(&self) -> &M {
+        &self.row
     }
 }
 

@@ -13,7 +13,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use aster_forge_db::DbError;
-use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{LockedOne, LockingSelect as _, StampError};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
@@ -84,7 +84,7 @@ pub enum MailOutboxStoreError {
     #[error("the mail outbox idempotency key is already used by a different request")]
     IdempotencyConflict,
     /// The dispatch clock read a time no backend stores the same way (a
-    /// [`Clock`](aster_forge_utils::time::Clock) that breaks its contract, or a host clock
+    /// [`TimeSource`](aster_forge_utils::time::TimeSource) that breaks its contract, or a host clock
     /// outside the years 1000 to 9999). The step that read it wrote
     /// nothing; earlier steps of the same pass (claims, deliveries, marks) stand, so a claimed
     /// row may stay processing until it is taken over.
@@ -190,7 +190,7 @@ const MARK_WAIT: WaitBound = WaitBound::RowLocksOf("a dispatcher's claim of the 
 pub struct MailOutboxStore {
     db: DatabaseConnection,
     /// The dispatch clock: read after the claim's row lock, or with the wait it may precede.
-    clock: StoreClock,
+    clock: Clock,
     /// This process's runtime instance, written to `claimed_by` by every claim.
     instance: RuntimeId,
 }

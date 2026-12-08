@@ -219,7 +219,7 @@ impl Precedes<Identity> for Token {}
 /// # use aster_forge_db::transaction::InTransaction;
 /// # async fn create_in(_txn: &impl InTransaction) {}
 /// # async fn compose(token: AuthTxn<'_, Token>) {
-/// create_in(token.transaction()).await;
+/// create_in(&token.transaction()).await;
 /// # }
 /// ```
 ///
@@ -287,9 +287,14 @@ impl<'t, S, H> AuthTxn<'t, S, H> {
     /// queued mail that must commit with the auth writes): statements and queries only. It has
     /// no `begin` (savepoint), `commit` or `rollback`: [`with_auth_transaction`] ends the
     /// transaction.
+    ///
+    /// It is returned by value (a `TransactionRef` is `Copy`): bind it once
+    /// (`let txn = auth.transaction();`), so a lock witness taken through it borrows `txn`, not
+    /// this `AuthTxn`, and stays usable after [`Self::account_locked`] or [`Self::advance`] moves
+    /// the stage on.
     #[must_use]
-    pub const fn transaction(&self) -> &TransactionRef<'t> {
-        &self.txn
+    pub const fn transaction(&self) -> TransactionRef<'t> {
+        self.txn
     }
 }
 
@@ -322,7 +327,7 @@ impl<S> AuthTxn<'_, S, AccountHeld> {
 ///
 /// ```ignore
 /// let outcome = with_auth_transaction(&db, async |auth| {
-///     lock_account_row(auth.transaction(), account).await?;
+///     lock_account_row(&auth.transaction(), account).await?;
 ///     let mfa = auth.account_locked(account).advance::<Mfa>();
 ///     store.verify_totp_in(&mfa, &budget, &aster_forge_utils::time::SystemClock, &code).await
 /// })

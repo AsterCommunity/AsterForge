@@ -9,12 +9,11 @@
 use std::any::Any;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aster_forge_logging::Instrument;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
-use aster_forge_utils::time::Clock;
+use aster_forge_db::clock::{Clock, WaitBound};
 use chrono::{DateTime, Utc};
 use futures::FutureExt;
 use rand::RngExt;
@@ -341,8 +340,9 @@ pub struct PeriodicTask<Name, State, IntervalFn, TaskFn, PanicFn, RecordFn> {
     pub shutdown_token: CancellationToken,
     /// Product runtime state passed to callbacks.
     pub state: State,
-    /// The product's clock, which dates each iteration's start and finish.
-    pub clock: Arc<dyn Clock>,
+    /// The product's clock (the one handle it also sets on `ForgeReady`), which dates each
+    /// iteration's start and finish.
+    pub clock: Clock,
     /// Product callbacks for execution, panic conversion, and recording.
     pub hooks: RecordedTaskHooks<TaskFn, PanicFn, RecordFn>,
 }
@@ -403,7 +403,7 @@ pub async fn run_periodic_task<
         &task_fn,
         &panic_outcome,
         &record_outcome,
-        &*clock,
+        &clock,
     )
     .await;
 
@@ -426,14 +426,17 @@ pub async fn run_periodic_task<
             &task_fn,
             &panic_outcome,
             &record_outcome,
-            &*clock,
+            &clock,
         )
         .await;
     }
 }
 
 /// Runs one panic-protected task iteration and records its outcome, with its start and finish as
-/// `clock` reads them. The iteration runs inside a `periodic_task` span named by `task_name`.
+/// `clock` reads them: measurements of when the body ran, taken with no lock before them
+/// ([`WaitBound::NoLock`]). A reading no backend stores (a misconfigured host clock) is logged and
+/// the outcome is not recorded; the iteration itself still runs. The iteration runs inside a
+/// `periodic_task` span named by `task_name`.
 pub async fn run_recorded_task_iteration<
     Name,
     State,
@@ -450,7 +453,7 @@ pub async fn run_recorded_task_iteration<
     task_fn: &TaskFn,
     panic_outcome: &PanicFn,
     record_outcome: &RecordFn,
-    clock: &dyn Clock,
+    clock: &Clock,
 ) where
     Name: Copy + Send + 'static,
     State: Clone + Send + Sync + 'static,
@@ -463,7 +466,7 @@ pub async fn run_recorded_task_iteration<
     Outcome: Send + 'static,
 {
     async {
-        let started_at = clock.now();
+        let started_at = measured(clock, "start");
         let started = Instant::now();
         let (outcome, result) = match AssertUnwindSafe(task_fn(state.clone()))
             .catch_unwind()
@@ -476,14 +479,16 @@ pub async fn run_recorded_task_iteration<
                 (panic_outcome(panic_message), "panicked")
             }
         };
-        let finished_at = clock.now();
+        let finished_at = measured(clock, "finish");
         aster_forge_logging::debug!(
             outcome = result,
             elapsed_ms = duration_to_u64_millis_saturating(started.elapsed()),
             "periodic task iteration finished"
         );
 
-        record_outcome(state, name, started_at, finished_at, outcome).await;
+        if let (Some(started_at), Some(finished_at)) = (started_at, finished_at) {
+            record_outcome(state, name, started_at, finished_at, outcome).await;
+        }
     }
     .instrument(aster_forge_logging::span!(
         INFO,
@@ -664,6 +669,23 @@ pub(crate) fn panic_payload_message(panic: &Box<dyn Any + Send>) -> String {
 
 fn u128_to_u64_saturating(value: u128) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+/// A body's start or finish as `clock` reads it, with no lock before the reading; `None`, logged
+/// at ERROR, when the host clock reads outside the stored range (the outcome then goes
+/// unrecorded rather than recorded with an invented time).
+pub(crate) fn measured(clock: &Clock, which: &'static str) -> Option<DateTime<Utc>> {
+    match clock.now_unlocked(WaitBound::NoLock) {
+        Ok(reading) => Some(reading),
+        Err(problem) => {
+            aster_forge_logging::error!(
+                which,
+                error = &problem as &dyn std::error::Error,
+                "background task time unreadable; its outcome is not recorded"
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]

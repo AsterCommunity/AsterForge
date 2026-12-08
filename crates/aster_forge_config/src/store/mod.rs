@@ -22,7 +22,7 @@
 
 use aster_forge_api::CursorSlice;
 use aster_forge_db::DbError;
-use aster_forge_db::clock::StoreClock;
+use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Inserted, Locked, LockedOne, StampError};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::{self, InTransaction};
@@ -223,8 +223,8 @@ impl SystemConfigStoreConfig {
 #[derive(Clone, Debug)]
 pub struct SystemConfigStore {
     db: DatabaseConnection,
-    /// Read only after a lock ([`StoreClock`]): an inserted row's or a locked row's `updated_at`.
-    clock: StoreClock,
+    /// Read only after a lock ([`Clock`]): an inserted row's or a locked row's `updated_at`.
+    clock: Clock,
     config: SystemConfigStoreConfig,
 }
 
@@ -350,7 +350,9 @@ impl SystemConfigStore {
     }
 
     /// Locks the row with `key` until `txn` ends, on every backend, and returns it as read under
-    /// the lock.
+    /// the lock, as the lock's witness: it dereferences to the [`SystemConfigEntry`], and the
+    /// product reads its `aster_forge_db::clock::Clock` with it (`clock.now(&locked)`) for a
+    /// decision that depends on time as well (#404).
     ///
     /// Config rows are the lock carrier for decisions that depend on their value (registration,
     /// a signature key, a concurrency limit): the returned row is the value to decide on, current
@@ -365,13 +367,13 @@ impl SystemConfigStore {
     ///
     /// [`SystemConfigStoreError::KeyNotFound`] when no row has the key, and
     /// [`SystemConfigStoreError::Database`] when the lock fails (a lock wait timeout included).
-    pub async fn lock_key_in(
+    pub async fn lock_key_in<'t>(
         &self,
-        txn: &impl InTransaction,
+        txn: &'t impl InTransaction,
         key: &str,
-    ) -> Result<SystemConfigEntry> {
+    ) -> Result<Locked<'t, SystemConfigEntry>> {
         match lock_row(txn, key).await? {
-            LockedOne::Found(row) => Ok(row.into_row().into_entry()),
+            LockedOne::Found(row) => Ok(row.map(Model::into_entry)),
             LockedOne::Absent => Err(key_not_found(key)),
         }
     }
@@ -605,7 +607,7 @@ async fn insert_or_lock<'t>(
 
 /// Sets the `updated_at` of a row [`insert_or_lock`] inserted from a reading taken now, after
 /// the insert.
-async fn stamp(clock: &StoreClock, inserted: Inserted<'_, Entity>) -> Result<()> {
+async fn stamp(clock: &Clock, inserted: Inserted<'_, Entity>) -> Result<()> {
     inserted
         .stamp(clock, [(Column::UpdatedAt, TimeDelta::zero())])
         .await
@@ -615,7 +617,7 @@ async fn stamp(clock: &StoreClock, inserted: Inserted<'_, Entity>) -> Result<()>
 
 async fn upsert_row(
     txn: &impl InTransaction,
-    clock: &StoreClock,
+    clock: &Clock,
     registry: &'static ConfigRegistry,
     request: SystemConfigUpsert<'_>,
 ) -> Result<SystemConfigEntry> {
@@ -692,7 +694,7 @@ async fn upsert_row(
 
 async fn ensure_defaults_in(
     txn: &impl InTransaction,
-    clock: &StoreClock,
+    clock: &Clock,
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
 ) -> Result<(SeedReport, Vec<&'static str>)> {

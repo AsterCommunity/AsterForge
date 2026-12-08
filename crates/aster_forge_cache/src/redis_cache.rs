@@ -13,7 +13,7 @@ use super::{
 };
 use aster_forge_redis::RedisDriverError;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
-use aster_forge_utils::time::Clock;
+use aster_forge_utils::time::TimeSource;
 use async_trait::async_trait;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -541,7 +541,7 @@ where
         _ready: &GcraReady,
         key: &str,
         limit: GcraLimit,
-        clock: &dyn Clock,
+        clock: &dyn TimeSource,
         fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError> {
         crate::gcra::check_key(key)?;
@@ -697,7 +697,7 @@ impl CacheBackend for RedisCache {
         ready: &GcraReady,
         key: &str,
         limit: GcraLimit,
-        clock: &dyn Clock,
+        clock: &dyn TimeSource,
         fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError> {
         self.inner

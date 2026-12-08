@@ -389,6 +389,10 @@ struct CancelDuringClaim {
 impl ScheduledTaskStore for CancelDuringClaim {
     type Error = ScheduledTaskStoreError;
 
+    fn clock(&self) -> &aster_forge_db::clock::Clock {
+        self.inner.clock()
+    }
+
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
@@ -436,8 +440,7 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
     use tokio_util::sync::CancellationToken;
 
     let store = sqlite_store().await;
-    // The runners date bodies with the product's clock, the one the store reads.
-    let clock = store.clock.clone();
+    // The runners date bodies with the store's own clock (ScheduledTaskStore::clock).
     let runs: Arc<std::sync::Mutex<Vec<&'static str>>> = Arc::default();
 
     let task =
@@ -454,7 +457,6 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
                 shutdown_token: shutdown.clone(),
                 state: (),
                 store,
-                clock: Arc::new(clock.clone()),
                 hooks: RecordedTaskHooks::new(
                     move |()| {
                         let runs = runs.clone();

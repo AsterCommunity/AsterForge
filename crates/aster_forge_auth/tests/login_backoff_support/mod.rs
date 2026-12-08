@@ -13,7 +13,7 @@ use aster_forge_auth::{
     MAX_LOGIN_BACKOFF_SECONDS,
 };
 use aster_forge_cache::CacheBackend;
-use aster_forge_utils::time::{Clock, ManualClock};
+use aster_forge_utils::time::{TimeSource, ManualClock};
 use chrono::{DateTime, TimeDelta, Utc};
 
 const WINDOW: i64 = 15 * 60;
@@ -145,7 +145,7 @@ impl CacheBackend for CountingCache {
         ready: &aster_forge_cache::GcraReady,
         key: &str,
         limit: aster_forge_cache::GcraLimit,
-        clock: &dyn aster_forge_utils::time::Clock,
+        clock: &dyn aster_forge_utils::time::TimeSource,
         fallback: aster_forge_cache::GcraFallback,
     ) -> Result<aster_forge_cache::GcraOutcome, aster_forge_cache::GcraError> {
         self.inner

@@ -156,7 +156,11 @@ mod sealed {
 ///     let _ = aster_forge_db::transaction::TransactionRef::new(db);
 /// }
 /// ```
-#[derive(Debug)]
+///
+/// It is `Copy`: a copy lends the same transaction for the same lifetime `'t`, so a lock witness
+/// taken through a local copy (`let txn = auth.transaction();`) borrows that copy, not the value
+/// that handed it out, and outlives a move of that value (an auth stage advancing).
+#[derive(Debug, Clone, Copy)]
 pub struct TransactionRef<'t>(&'t DatabaseTransaction);
 
 impl<'t> TransactionRef<'t> {

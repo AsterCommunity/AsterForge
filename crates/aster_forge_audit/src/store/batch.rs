@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroUsize;
 
-use aster_forge_db::clock::{StoreClock, WaitBound};
+use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::transaction::InTransaction;
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Iterable,
@@ -95,7 +95,7 @@ impl StoredBatch {
 #[derive(Clone, Copy)]
 pub(super) enum Dating<'c> {
     Recorded,
-    Clock(&'c StoreClock),
+    Clock(&'c Clock),
 }
 
 /// Validates `records`, then inserts and checks them in one transaction on the store's
@@ -123,7 +123,7 @@ pub(crate) async fn create_rows(
 pub(super) async fn create_rows_in(
     txn: &impl InTransaction,
     requests: Vec<AuditLogCreate>,
-    clock: &StoreClock,
+    clock: &Clock,
 ) -> Result<AuditLogBatchOutcome> {
     let batch = StoredBatch::of_requests(requests)?;
     let outcome = batch.outcome();
