@@ -324,7 +324,8 @@ async fn contract(backend: Backend) {
     extending_audit_twice_is_refused(backend).await;
     unknown_audit_history_is_refused(backend).await;
     facade_round_trip(backend).await;
-    counts_and_deletes_at_their_bounds(backend).await;
+    counts_at_their_bounds(backend).await;
+    retention_deletes_strictly_older_rows(backend).await;
     cursor_pages_filter_and_clamp(backend).await;
     cursor_pages_follow_every_order(backend).await;
     a_rebuilt_cursor_continues_the_order(backend).await;
@@ -473,8 +474,8 @@ use csv_export::{
     csv_export_writes_product_columns,
 };
 use facade::{
-    a_create_is_stamped_after_its_insert, counts_and_deletes_at_their_bounds,
-    cursor_pages_filter_and_clamp, facade_round_trip, invalid_requests_write_nothing,
+    a_create_is_stamped_after_its_insert, counts_at_their_bounds, cursor_pages_filter_and_clamp,
+    facade_round_trip, invalid_requests_write_nothing, retention_deletes_strictly_older_rows,
     writes_follow_the_product_transaction,
 };
 #[cfg(feature = "database-container-tests")]

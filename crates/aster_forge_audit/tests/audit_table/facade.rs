@@ -1,4 +1,4 @@
-//! Round trips, counts and deletes, cursor pages, invalid requests and product transactions.
+//! Round trips, counts, retention, cursor pages, invalid requests and product transactions.
 
 use super::*;
 
@@ -63,11 +63,8 @@ pub(super) async fn facade_round_trip(backend: Backend) {
 }
 
 /// Counts are over `[start, end)`; action filters with no actions count nothing; distinct users
-/// leave out the system actor `0`; retention deletes strictly before the store's reading minus
-/// the retention.
-pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
-    use chrono::{TimeZone as _, Timelike as _};
-
+/// leave out the system actor `0`.
+pub(super) async fn counts_at_their_bounds(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
     let start = at(10, 0);
@@ -152,28 +149,45 @@ pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
             .expect("distinct, empty window"),
         0
     );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
 
-    // A reading no backend stores (inside a leap second) deletes nothing.
-    let leap = Utc
-        .with_ymd_and_hms(2016, 12, 31, 23, 59, 59)
-        .unwrap()
-        .with_nanosecond(1_500_000_000)
-        .expect("a leap second");
+/// Retention deletes the rows created strictly before the store's reading minus the retention,
+/// in one statement; a retention reaching back before the Unix epoch deletes nothing, and a
+/// reading no backend stores deletes nothing and is `Clock`.
+pub(super) async fn retention_deletes_strictly_older_rows(backend: Backend) {
+    use chrono::TimeZone as _;
+
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
+    let start = at(10, 0);
+    let rows = vec![
+        (request("login"), start - Duration::microseconds(1)),
+        (request("login"), start),
+    ];
+    store
+        .create_many(accepted(rows).await)
+        .await
+        .expect("fixtures");
+
+    // A reading before the Unix epoch, which no store accepts.
+    let before_epoch = Utc.with_ymd_and_hms(1969, 12, 31, 23, 59, 59).unwrap();
     assert!(matches!(
         store
-            .at(leap)
+            .at(before_epoch)
             .delete_expired(std::time::Duration::ZERO)
             .await,
         Err(AuditLogStoreError::Clock(_))
     ));
-    // A retention reaching back before the Unix epoch deletes nothing.
     assert_eq!(
         store
-            .at(end)
+            .at(start + Duration::days(1))
             .delete_expired(std::time::Duration::MAX)
             .await
             .expect("delete nothing"),
-        0
+        0,
+        "a retention reaching back before the Unix epoch"
     );
     // Ninety days after `start`, a ninety-day retention reaches back exactly to `start`.
     let retention = std::time::Duration::from_hours(90 * 24);
@@ -181,11 +195,8 @@ pub(super) async fn counts_and_deletes_at_their_bounds(backend: Backend) {
     assert_eq!(later.delete_expired(retention).await.expect("delete"), 1);
     assert_eq!(later.delete_expired(retention).await.expect("again"), 0);
     assert_eq!(
-        store
-            .count_created_between(start - Duration::days(1), end + Duration::days(1))
-            .await
-            .expect("remaining"),
-        5,
+        count_rows(&db, TABLE).await,
+        1,
         "the row exactly at the cutoff stays"
     );
     db.close().await.expect("close");
