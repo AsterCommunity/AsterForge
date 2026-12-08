@@ -5,9 +5,10 @@ use std::io::{self, Write};
 use quick_xml::events::{BytesCData, BytesDecl, BytesEnd, BytesPI, BytesStart, BytesText, Event};
 use quick_xml::writer::Writer;
 
+use crate::namespaces::{NamespaceId, NamespaceTable, has_duplicate_name};
 use crate::syntax::{
-    XML_NAMESPACE_URI, XMLNS_NAMESPACE_URI, check_namespace_binding, namespace_declaration_prefix,
-    qualified_name_parts, validate_xml_text,
+    check_namespace_binding, namespace_declaration_prefix, qualified_name_parts,
+    split_qualified_name, validate_xml_text,
 };
 use crate::{
     XmlDataProblem, XmlError, XmlFragment, XmlSafetyError, is_valid_xml_local_name,
@@ -123,11 +124,6 @@ impl<'a> From<(&'a str, &'a str)> for XmlWriteAttribute<'a> {
     }
 }
 
-struct NamespaceBinding {
-    prefix: String,
-    uri: Option<String>,
-}
-
 /// Direct XML event writer with bounded output and namespace/state validation.
 pub struct XmlStreamWriter<W: Write> {
     writer: Writer<LimitedWriter<W>>,
@@ -137,7 +133,7 @@ pub struct XmlStreamWriter<W: Write> {
     root_complete: bool,
     open_names: Vec<String>,
     binding_starts: Vec<usize>,
-    bindings: Vec<NamespaceBinding>,
+    bindings: NamespaceTable,
     instruction: String,
 }
 
@@ -167,7 +163,7 @@ impl<W: Write> XmlStreamWriter<W> {
             root_complete: false,
             open_names: Vec::new(),
             binding_starts: Vec::new(),
-            bindings: Vec::new(),
+            bindings: NamespaceTable::new(options.max_namespace_bindings),
             instruction: String::new(),
         };
         if options.write_document_declaration {
@@ -239,7 +235,7 @@ impl<W: Write> XmlStreamWriter<W> {
         }
         self.depth = index;
         let binding_start = self.binding_starts[index];
-        self.bindings.truncate(binding_start);
+        self.bindings.close(binding_start);
         if self.depth == 0 {
             self.root_complete = true;
         }
@@ -261,6 +257,9 @@ impl<W: Write> XmlStreamWriter<W> {
     }
 
     /// Writes one CDATA section.
+    ///
+    /// A reader turns a carriage return in it into a line feed (XML 1.0 §2.11), and CDATA cannot
+    /// escape one. [`Self::text`] can.
     ///
     /// # Errors
     ///
@@ -436,30 +435,29 @@ impl<W: Write> XmlStreamWriter<W> {
                 self.record_namespace_binding(attribute)?;
                 start.push_attribute((attribute.name, attribute.value));
             }
-            let mut expanded_names = std::collections::HashSet::new();
+            let mut expanded_names = Vec::with_capacity(attribute_count);
             for attribute in start.attributes().with_checks(false) {
                 let attribute = attribute.map_err(|_| XmlDataProblem::InvalidAttribute)?;
                 let name = attribute.key.into_inner();
-                self.validate_attribute_namespace(name)?;
-                let identity = if let Some(prefix) = namespace_declaration_prefix(name) {
-                    (Some(XMLNS_NAMESPACE_URI), prefix)
+                expanded_names.push(if let Some(prefix) = namespace_declaration_prefix(name) {
+                    (NamespaceId::XMLNS, prefix)
+                } else if let (Some(prefix), local) = split_qualified_name(name) {
+                    let (id, _) = self
+                        .bindings
+                        .lookup(prefix)
+                        .ok_or(XmlDataProblem::UnboundAttributePrefix)?;
+                    (id, local)
                 } else {
-                    let (prefix, local) = name.split_once(':').unwrap_or(("", name));
-                    let namespace = if prefix.is_empty() {
-                        None
-                    } else {
-                        self.resolve_namespace(prefix)
-                    };
-                    (namespace, local)
-                };
-                if !expanded_names.insert(identity) {
-                    return Err(XmlDataProblem::DuplicateAttribute.into());
-                }
+                    (NamespaceId::NONE, name)
+                });
+            }
+            if has_duplicate_name(&mut expanded_names) {
+                return Err(XmlDataProblem::DuplicateAttribute.into());
             }
             self.validate_element_namespace(name)
         })();
         if let Err(error) = result {
-            self.bindings.truncate(binding_start);
+            self.bindings.close(binding_start);
             return Err(error);
         }
 
@@ -469,12 +467,12 @@ impl<W: Write> XmlStreamWriter<W> {
             Event::Start(start)
         };
         if let Err(error) = self.write_event(event) {
-            self.bindings.truncate(binding_start);
+            self.bindings.close(binding_start);
             return Err(error);
         }
         self.root_seen = true;
         if empty {
-            self.bindings.truncate(binding_start);
+            self.bindings.close(binding_start);
             if self.depth == 0 {
                 self.root_complete = true;
             }
@@ -500,47 +498,15 @@ impl<W: Write> XmlStreamWriter<W> {
         };
         check_namespace_binding(prefix, attribute.value)
             .map_err(XmlDataProblem::InvalidNamespaceBinding)?;
-        if self.bindings.len() >= self.options.max_namespace_bindings {
-            return Err(XmlSafetyError::TooManyNamespaces.into());
-        }
-        self.bindings.push(NamespaceBinding {
-            prefix: prefix.to_owned(),
-            uri: (!attribute.value.is_empty()).then(|| attribute.value.to_owned()),
-        });
+        self.bindings.declare(prefix, attribute.value)?;
         Ok(())
     }
 
     fn validate_element_namespace(&self, qualified_name: &str) -> Result<(), XmlError> {
-        if let Some((prefix, _)) = qualified_name.split_once(':')
-            && self.resolve_namespace(prefix).is_none()
-        {
-            return Err(XmlDataProblem::UnboundElementPrefix.into());
+        match self.bindings.element_namespace(qualified_name) {
+            Some(_) => Ok(()),
+            None => Err(XmlDataProblem::UnboundElementPrefix.into()),
         }
-        Ok(())
-    }
-
-    fn validate_attribute_namespace(&self, qualified_name: &str) -> Result<(), XmlError> {
-        if namespace_declaration_prefix(qualified_name).is_some() {
-            return Ok(());
-        }
-        if let Some((prefix, _)) = qualified_name.split_once(':')
-            && prefix != "xml"
-            && self.resolve_namespace(prefix).is_none()
-        {
-            return Err(XmlDataProblem::UnboundAttributePrefix.into());
-        }
-        Ok(())
-    }
-
-    fn resolve_namespace(&self, prefix: &str) -> Option<&str> {
-        if prefix == "xml" {
-            return Some(XML_NAMESPACE_URI);
-        }
-        self.bindings
-            .iter()
-            .rev()
-            .find(|binding| binding.prefix == prefix)
-            .and_then(|binding| binding.uri.as_deref())
     }
 
     fn write_event(&mut self, event: Event<'_>) -> Result<(), XmlError> {

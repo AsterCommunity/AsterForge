@@ -4,6 +4,8 @@ use std::fmt::Write as _;
 use proptest::prelude::*;
 use proptest::sample::select;
 
+use aster_forge_xml::{BorrowedDocument, XmlFragment, XmlSafetyPolicy};
+
 use super::first_child;
 
 const OUTER: &str = " xmlns=\"urn:d\" xmlns:a=\"urn:a\" xmlns:b=\"urn:b\" xml:lang=\"en\"";
@@ -47,6 +49,8 @@ fn piece() -> impl Strategy<Value = Node> {
         "&#13;",
         "&#93;",
         "&#x9;",
+        "a:",
+        "(b:",
         "<!---->",
         "<!--]]>-->",
         "<?i?>",
@@ -65,7 +69,7 @@ fn element() -> impl Strategy<Value = Element> {
             prop::collection::vec(
                 select(vec![
                     "x", " ", "\t", "\r\n", "&#9;", "&#10;", "&#13;", "&amp;", "&lt;", ">",
-                    "&#34;", "&#39;", "&quot;", "&apos;", "'", "\"",
+                    "&#34;", "&#39;", "&quot;", "&apos;", "'", "\"", "a:x",
                 ]),
                 0..8,
             ),
@@ -176,7 +180,13 @@ proptest! {
         render(&element, &mut source);
         // `first_child` checks that every constructor agrees and that the text reads back as is.
         let fragment = first_child(&format!("<r{OUTER}>{source}</r>"));
-        prop_assert!(fragment.as_str().len() <= source.len() + OUTER.len());
+        // No generated element writes these itself, so they are what the root took over.
+        let added = [" xmlns=\"urn:d\"", " xmlns:a=\"urn:a\"", " xmlns:b=\"urn:b\"", " xml:lang=\"en\""]
+            .iter()
+            .filter(|declaration| fragment.as_str().contains(**declaration))
+            .map(|declaration| declaration.len())
+            .sum::<usize>();
+        prop_assert!(fragment.as_str().len() <= source.len() + added);
         // An element that uses nothing from outside does not grow at all.
         let alone = first_child(&format!("<r>{}</r>", fragment.as_str()));
         prop_assert_eq!(alone.as_str(), fragment.as_str());
@@ -203,5 +213,46 @@ proptest! {
             );
         }
         prop_assert_eq!(actual_items, expected_items);
+    }
+
+    /// A policy accepts the element if and only if it accepts the stored text of the fragment.
+    #[test]
+    fn from_element_and_from_stored_apply_the_same_limits(
+        element in element(),
+        (bytes, depth, elements) in (1usize..200, 1usize..5, 1usize..12),
+        (attributes, text, events, bindings) in (1usize..9, 1usize..60, 1usize..60, 1usize..8),
+    ) {
+        let mut source = String::new();
+        render(&element, &mut source);
+        let source = format!("<r{OUTER}>{source}</r>");
+        let document = BorrowedDocument::parse(source.as_bytes()).expect("generated document");
+        let element = document.root().child_elements().next().expect("element");
+        let wide = XmlSafetyPolicy::untrusted();
+        let fragment = XmlFragment::from_element(element, wide).expect("fragment");
+        // Each limit alone, so that one does not hide another, and then all of them.
+        let all = XmlSafetyPolicy {
+            max_input_bytes: bytes,
+            max_depth: depth,
+            max_elements: elements,
+            max_attributes_per_element: attributes,
+            max_text_bytes: text,
+            max_events: events,
+            max_namespace_bindings: bindings,
+            reject_doctype: true,
+        };
+        for policy in [
+            XmlSafetyPolicy { max_input_bytes: bytes, ..wide },
+            XmlSafetyPolicy { max_depth: depth, ..wide },
+            XmlSafetyPolicy { max_elements: elements, ..wide },
+            XmlSafetyPolicy { max_attributes_per_element: attributes, ..wide },
+            XmlSafetyPolicy { max_text_bytes: text, ..wide },
+            XmlSafetyPolicy { max_events: events, ..wide },
+            XmlSafetyPolicy { max_namespace_bindings: bindings, ..wide },
+            all,
+        ] {
+            let taken = XmlFragment::from_element(element, policy);
+            let stored = XmlFragment::from_stored(fragment.as_str().as_bytes(), policy);
+            prop_assert_eq!(taken.ok(), stored.ok(), "{:?}", policy);
+        }
     }
 }

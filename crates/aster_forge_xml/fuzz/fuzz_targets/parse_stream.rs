@@ -1,7 +1,7 @@
 #![no_main]
 
 use aster_forge_xml::{
-    BorrowedDocument, ParseOptions, XmlSafetyPolicy, XmlStreamEvent, XmlStreamReader,
+    BorrowedDocument, ParseOptions, XmlFragment, XmlSafetyPolicy, XmlStreamEvent, XmlStreamReader,
     validate_xml_input,
 };
 use libfuzzer_sys::fuzz_target;
@@ -36,7 +36,14 @@ fuzz_target!(|input: &[u8]| {
         match reader.read_event() {
             Ok(XmlStreamEvent::Start(_)) if capture => {
                 let capture_limit = max_input_bytes.saturating_add(4_096);
-                let _ = reader.capture_current(capture_limit);
+                if let Ok(fragment) = reader.capture_current(capture_limit) {
+                    let policy = XmlSafetyPolicy {
+                        max_input_bytes: capture_limit,
+                        ..policy
+                    };
+                    let stored = XmlFragment::from_stored(fragment.as_str().as_bytes(), policy);
+                    assert_eq!(stored.ok(), Some(fragment));
+                }
             }
             Ok(XmlStreamEvent::Eof) | Err(_) => break,
             Ok(_) => {}

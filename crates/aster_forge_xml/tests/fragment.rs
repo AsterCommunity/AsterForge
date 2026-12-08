@@ -123,6 +123,33 @@ fn only_used_bindings_are_hoisted() {
     }
 }
 
+/// XML Schema and XPath use prefixes in values. The first case is the example of RFC 4316 §4.
+#[test]
+fn a_binding_whose_prefix_begins_a_word_of_content_is_hoisted() {
+    for (source, expected) in [
+        (
+            "<r xmlns:xs='S' xmlns:xsi='I' xmlns:Z='Z'><Z:p xsi:type='xs:boolean'>false</Z:p></r>",
+            "<Z:p xsi:type=\"xs:boolean\" xmlns:Z=\"Z\" xmlns:xsi=\"I\" xmlns:xs=\"S\">false</Z:p>",
+        ),
+        (
+            "<r xmlns:a='A' xmlns:b='B' xmlns:c='C'><p xmlns='u'>/a:x[<q/>b&#58;y<![CDATA[ c:z]]></p></r>",
+            "<p xmlns=\"u\" xmlns:a=\"A\" xmlns:b=\"B\" xmlns:c=\"C\">/a:x[<q/>b:y<![CDATA[ c:z]]></p>",
+        ),
+        // Not a prefix, not bound outside, or bound in the element itself.
+        (
+            "<r xmlns:a='A' xmlns:b='B'><p xmlns='u' xmlns:b='inner'>xa:y a : http://h b:x xmlns:q xml:q</p></r>",
+            "<p xmlns=\"u\" xmlns:b=\"inner\">xa:y a : http://h b:x xmlns:q xml:q</p>",
+        ),
+        // One namespace name under two prefixes.
+        (
+            "<r xmlns:a='A' xmlns:b='A'><a:p b:k='1'><b:q/></a:p></r>",
+            "<a:p b:k=\"1\" xmlns:a=\"A\" xmlns:b=\"A\"><b:q/></a:p>",
+        ),
+    ] {
+        assert_eq!(first_child(source).as_str(), expected);
+    }
+}
+
 #[test]
 fn the_root_names_are_read_from_the_fragment() {
     for (source, prefix, name, namespace) in [
@@ -156,7 +183,11 @@ fn the_root_inherits_xml_lang() {
             "<r xml:lang='de'><p xmlns='u' xml:lang=''/></r>",
             "<p xmlns=\"u\" xml:lang=\"\"/>",
         ),
-        ("<r xml:lang=''><p xmlns='u'/></r>", "<p xmlns=\"u\"/>"),
+        // "No language" is inherited too.
+        (
+            "<r xml:lang=''><p xmlns='u'/></r>",
+            "<p xmlns=\"u\" xml:lang=\"\"/>",
+        ),
     ] {
         assert_eq!(first_child(source).as_str(), expected);
     }

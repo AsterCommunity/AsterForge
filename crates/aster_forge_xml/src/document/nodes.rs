@@ -95,8 +95,10 @@ impl<'document, S: AsRef<[u8]>> ElementRef<'document, S> {
 
     /// Returns the `xml:lang` value this element inherits from its nearest ancestor that has one.
     pub(crate) fn inherited_language(self) -> Option<&'document str> {
-        std::iter::successors(self.parent(), |element| element.parent())
-            .find_map(|element| element.attribute("xml:lang"))
+        let index = self.document.element_data(self.parent()?.id)?.language?;
+        let index = stored_index(index.get() - 1, "XML attribute index");
+        let attribute = self.document.attributes.get(index)?;
+        Some(self.document.value(attribute.value))
     }
 
     /// Returns an iterator over this element's written attributes in source order.

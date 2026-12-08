@@ -173,7 +173,7 @@ fn is_name_start(character: char) -> bool {
 
 /// XML 1.0 (Fifth Edition) §2.3 `[4a] NameChar ::= NameStartChar | "-" | "." | [0-9] | #xB7 |
 /// [#x0300-#x036F] | [#x203F-#x2040]`, again without `":"`.
-fn is_name_char(character: char) -> bool {
+pub(crate) fn is_name_char(character: char) -> bool {
     is_name_start(character)
         || character.is_ascii_digit()
         || matches!(character, '-' | '.' | '\u{B7}')
@@ -185,8 +185,7 @@ fn is_name_char(character: char) -> bool {
 /// with `uri` the attribute's normalized value.
 ///
 /// Every reader and the writer call this one rule for every declaration; each maps the problem to
-/// its own error. The checks run in the order of [`XmlNamespaceBindingProblem`]'s variants. The
-/// stream reader binds a declaration in quick-xml's resolver only after this rule accepts it.
+/// its own error. The checks run in the order of [`XmlNamespaceBindingProblem`]'s variants.
 pub(crate) fn check_namespace_binding(
     prefix: &str,
     uri: &str,
@@ -314,25 +313,14 @@ pub(crate) fn check_declaration_is_first(is_first_event: bool) -> Result<(), Xml
 }
 
 /// Namespaces in XML 1.0 §6.3: no element has two attributes with the same expanded name.
-///
-/// `names` holds the `(namespace name, local name)` of each prefixed attribute, with the namespace
-/// name after attribute-value normalization (Namespaces in XML 1.0 §2.3 compares those strings).
-/// Unprefixed attributes are in no namespace, so they can only collide by qualified name, which
-/// quick-xml already rejects (XML 1.0 §3.1 Unique Att Spec).
-pub(crate) fn check_unique_expanded_names<N: Ord>(names: &mut [N]) -> Result<(), XmlError> {
-    names.sort_unstable();
-    if names.windows(2).any(|pair| pair[0] == pair[1]) {
-        Err(XmlSyntaxError::new(XmlSyntaxProblem::DuplicateAttribute).into())
-    } else {
-        Ok(())
-    }
+/// Attributes without a prefix are in no namespace, so they can only collide by qualified name,
+/// which quick-xml already rejects (XML 1.0 §3.1 Unique Att Spec).
+pub(crate) fn duplicate_attribute() -> XmlError {
+    XmlSyntaxError::new(XmlSyntaxProblem::DuplicateAttribute).into()
 }
 
 pub(crate) fn map_quick_xml_error(error: quick_xml::Error) -> XmlError {
     match error {
-        quick_xml::Error::Namespace(quick_xml::name::NamespaceError::TooManyBindings(_)) => {
-            XmlSafetyError::TooManyNamespaces.into()
-        }
         quick_xml::Error::Encoding(_) => XmlSafetyError::InvalidEncoding.into(),
         error => XmlSyntaxError::parser(error).into(),
     }

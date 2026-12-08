@@ -1,23 +1,25 @@
 //! The single-pass builder that turns parser events into the document arena.
 
 use std::borrow::Cow;
+use std::num::NonZeroU32;
 
 use aster_forge_utils::numbers::{usize_to_u32, usize_to_u64};
 use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
+use crate::namespaces::{NamespaceId, has_duplicate_name, same_name};
 use crate::syntax::{
     check_attribute_text, check_character_data, check_declaration_is_first,
-    check_namespace_binding, check_text_outside_root, check_unique_expanded_names,
-    configure_reader, content_outside_root, decode_reference, invalid_name, map_quick_xml_error_at,
+    check_namespace_binding, check_text_outside_root, configure_reader, content_outside_root,
+    decode_reference, duplicate_attribute, invalid_name, map_quick_xml_error_at,
     qualified_name_parts, split_qualified_name, trim_xml_whitespace, unbound_prefix,
 };
 use crate::{ParseOptions, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
 
 use super::{
     ArenaNode, ArenaView, AttributeData, ElementData, NamespaceBinding, NamespaceScope, NodeId,
-    NodeKind, ScopeId, SourceSpan, ValueRef,
+    NodeKind, ScopeId, SourceSpan, ValueRef, stored_index,
 };
 
 pub(super) struct DocumentBuilder<'a> {
@@ -27,6 +29,7 @@ pub(super) struct DocumentBuilder<'a> {
     pub(super) attributes: Vec<AttributeData>,
     pub(super) namespace_scopes: Vec<NamespaceScope>,
     pub(super) namespace_bindings: Vec<NamespaceBinding>,
+    pub(super) namespace_names: Vec<Box<str>>,
     pub(super) owned_values: Vec<Box<str>>,
     open: Vec<NodeId>,
     pub(super) root: Option<NodeId>,
@@ -48,6 +51,7 @@ impl<'a> DocumentBuilder<'a> {
             attributes: Vec::new(),
             namespace_scopes: Vec::new(),
             namespace_bindings: Vec::new(),
+            namespace_names: Vec::new(),
             owned_values: Vec::new(),
             open: Vec::new(),
             root: None,
@@ -195,12 +199,14 @@ impl<'a> DocumentBuilder<'a> {
         let start_name = start.name();
         let qualified_name = start_name.as_ref();
         let (prefix, _) = qualified_name_parts(qualified_name).ok_or_else(invalid_name)?;
-        let parent_scope = self.open.last().and_then(|id| {
-            let NodeKind::Element(element) = &self.nodes[id.index()].kind else {
-                return None;
-            };
-            element.namespace_scope
-        });
+        let (parent_scope, mut language) = match self.open.last() {
+            Some(id) => match &self.nodes[id.index()].kind {
+                NodeKind::Element(element) => (element.namespace_scope, element.language),
+                _ => (None, None),
+            },
+            None => (None, None),
+        };
+        let mut active_bindings = self.arena_view().bindings(parent_scope).count();
         let binding_start = arena_len(self.namespace_bindings.len(), "namespace bindings")?;
         let mut attribute_count = 0usize;
         for attribute in start.attributes() {
@@ -227,14 +233,14 @@ impl<'a> DocumentBuilder<'a> {
                 } else {
                     self.source_value(namespace_prefix)?
                 };
-                let uri_value = if uri.is_empty() {
-                    None
-                } else {
-                    Some(self.cow_value(uri)?)
-                };
+                active_bindings += 1;
+                if active_bindings > self.options.safety.max_namespace_bindings {
+                    return Err(XmlSafetyError::TooManyNamespaces.into());
+                }
+                let name = self.namespace_id(&uri, binding_start, parent_scope);
                 self.namespace_bindings.push(NamespaceBinding {
                     prefix: prefix_value,
-                    uri: uri_value,
+                    name,
                 });
             }
         }
@@ -249,21 +255,11 @@ impl<'a> DocumentBuilder<'a> {
             });
             Some(id)
         };
-        let mut active_scope = namespace_scope;
-        let mut active_bindings = 0usize;
-        while let Some(id) = active_scope {
-            let scope = &self.namespace_scopes[id.index()];
-            active_bindings += scope.bindings.len();
-            if active_bindings > self.options.safety.max_namespace_bindings {
-                return Err(XmlSafetyError::TooManyNamespaces.into());
-            }
-            active_scope = scope.parent;
-        }
         check_attribute_text(start)?;
         if let Some(prefix) = prefix
             && self
                 .arena_view()
-                .resolve_namespace(namespace_scope, prefix)
+                .resolve_namespace_id(namespace_scope, prefix)
                 .is_none()
         {
             return Err(unbound_prefix());
@@ -283,7 +279,7 @@ impl<'a> DocumentBuilder<'a> {
                 && prefix != "xml"
                 && self
                     .arena_view()
-                    .resolve_namespace(namespace_scope, prefix)
+                    .resolve_namespace_id(namespace_scope, prefix)
                     .is_none()
             {
                 return Err(unbound_prefix());
@@ -291,6 +287,12 @@ impl<'a> DocumentBuilder<'a> {
             let value = attribute
                 .normalized_value(XmlVersion::Explicit1_0)
                 .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
+            if name == "xml:lang" {
+                // The attribute's own index, plus one.
+                language = NonZeroU32::new(
+                    arena_len(self.attributes.len(), "attributes")?.saturating_add(1),
+                );
+            }
             let qualified_name = self.source_value(name)?;
             let value = self.cow_value(value)?;
             self.attributes.push(AttributeData {
@@ -305,6 +307,7 @@ impl<'a> DocumentBuilder<'a> {
             qualified_name,
             attributes: attribute_start..attribute_end,
             namespace_scope,
+            language,
             source: SourceSpan {
                 start: source_start,
                 end: source_end,
@@ -326,13 +329,43 @@ impl<'a> DocumentBuilder<'a> {
         for attribute in &self.attributes[first_attribute..] {
             let (prefix, local_name) = split_qualified_name(view.value(attribute.qualified_name));
             if let Some(prefix) = prefix {
-                let namespace = view
-                    .resolve_namespace(scope, prefix)
+                let id = view
+                    .resolve_namespace_id(scope, prefix)
                     .ok_or_else(unbound_prefix)?;
-                expanded_names.push((namespace, local_name));
+                expanded_names.push((id, local_name));
             }
         }
-        check_unique_expanded_names(&mut expanded_names)
+        if has_duplicate_name(&mut expanded_names) {
+            return Err(duplicate_attribute());
+        }
+        Ok(())
+    }
+
+    /// Returns the id of a namespace name declared by the current start tag, whose earlier
+    /// declarations begin at `first_binding`. A name already in scope keeps its id.
+    fn namespace_id(
+        &mut self,
+        name: &str,
+        first_binding: u32,
+        parent_scope: Option<ScopeId>,
+    ) -> NamespaceId {
+        if name.is_empty() {
+            return NamespaceId::NONE;
+        }
+        let view = self.arena_view();
+        let first_binding = stored_index(first_binding, "XML namespace binding index");
+        let own = self.namespace_bindings.iter().skip(first_binding);
+        let known = own
+            .chain(view.bindings(parent_scope).filter_map(Result::ok))
+            .map(|binding| binding.name)
+            .find(|id| {
+                view.namespace_name(*id)
+                    .is_some_and(|known| same_name(known.as_bytes(), name.as_bytes()))
+            });
+        known.unwrap_or_else(|| {
+            self.namespace_names.push(name.into());
+            NamespaceId(self.namespace_names.len() - 1 + NamespaceId::FIRST_DECLARED)
+        })
     }
 
     fn check_element(&mut self) -> Result<(), XmlError> {
@@ -482,6 +515,7 @@ impl<'a> DocumentBuilder<'a> {
             source: self.source,
             namespace_scopes: &self.namespace_scopes,
             namespace_bindings: &self.namespace_bindings,
+            namespace_names: &self.namespace_names,
             owned_values: &self.owned_values,
         }
     }

@@ -5,7 +5,8 @@ use quick_xml::events::BytesStart;
 
 use super::{FragmentShape, XmlFragment};
 use crate::syntax::{
-    namespace_declaration_prefix, split_qualified_name, unbound_prefix, validate_xml_text,
+    is_name_char, namespace_declaration_prefix, split_qualified_name, unbound_prefix,
+    validate_xml_text,
 };
 use crate::{XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError};
 
@@ -28,6 +29,16 @@ pub(crate) struct FragmentBuilder {
     start_tag_open: bool,
     /// How many `]` the current run of character data ends with.
     brackets: usize,
+    /// The word that the current run of character data or attribute value ends with, if it can be
+    /// a prefix.
+    word: String,
+    /// The current run of character data ends with literal text, which a parser reports as one
+    /// event.
+    literal: bool,
+    elements: usize,
+    text_bytes: usize,
+    /// How many events a parser reports for the text written so far.
+    events: usize,
     root: Option<Root>,
     shape: FragmentShape,
 }
@@ -52,6 +63,11 @@ impl FragmentBuilder {
             depth: 0,
             start_tag_open: false,
             brackets: 0,
+            word: String::new(),
+            literal: false,
+            elements: 0,
+            text_bytes: 0,
+            events: 0,
             root: None,
             shape: FragmentShape::default(),
         }
@@ -71,8 +87,10 @@ impl FragmentBuilder {
         outer: impl Fn(&str) -> Option<&'n str>,
     ) -> Result<(), XmlError> {
         self.close_start_tag();
-        self.brackets = 0;
+        self.end_run();
         self.depth += 1;
+        self.elements += 1;
+        self.events += 1;
         let name = start.name().into_inner();
         let prefix = split_qualified_name(name).0.unwrap_or("");
         self.xml.push('<');
@@ -105,10 +123,18 @@ impl FragmentBuilder {
             let attribute =
                 attribute.map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             let attribute_name = attribute.key.into_inner();
-            if attribute_name.contains(':')
-                && namespace_declaration_prefix(attribute_name).is_none()
-            {
+            if namespace_declaration_prefix(attribute_name).is_some() {
+                continue;
+            }
+            if attribute_name.contains(':') {
                 self.hoist(attribute_name, &outer)?;
+            }
+            let value = attribute
+                .normalized_value(XmlVersion::Explicit1_0)
+                .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
+            self.word.clear();
+            for character in value.chars() {
+                self.hoist_word(character, &outer)?;
             }
         }
 
@@ -127,44 +153,68 @@ impl FragmentBuilder {
             });
         }
         self.start_tag_open = true;
-        self.check_size()
+        self.check_limits()
     }
 
     /// Adds decoded character data, with line ends normalized. Consecutive calls form one run.
-    pub(crate) fn text(&mut self, value: &str) -> Result<(), XmlError> {
+    pub(crate) fn text<'n>(
+        &mut self,
+        value: &str,
+        outer: impl Fn(&str) -> Option<&'n str>,
+    ) -> Result<(), XmlError> {
         if value.is_empty() {
             return Ok(());
         }
         validate_xml_text(value)?;
         self.close_start_tag();
+        self.text_bytes = self.text_bytes.saturating_add(value.len());
         for character in value.chars() {
-            match character {
-                '&' => self.xml.push_str("&amp;"),
-                '<' => self.xml.push_str("&lt;"),
+            let reference = match character {
+                '&' => Some("&amp;"),
+                '<' => Some("&lt;"),
                 // XML 1.0 §2.4: `]]>` must not appear in character data.
-                '>' if self.brackets >= 2 => self.xml.push_str("&gt;"),
+                '>' if self.brackets >= 2 => Some("&gt;"),
                 // XML 1.0 §2.11: a parser reads a literal carriage return as a line feed.
-                '\r' => self.xml.push_str("&#13;"),
-                character => self.xml.push(character),
+                '\r' => Some("&#13;"),
+                _ => None,
+            };
+            if let Some(reference) = reference {
+                self.xml.push_str(reference);
+                self.events += 1;
+            } else {
+                self.xml.push(character);
+                self.events += usize::from(!self.literal);
             }
+            self.literal = reference.is_none();
+            self.hoist_word(character, &outer)?;
             self.brackets = if character == ']' {
                 self.brackets + 1
             } else {
                 0
             };
         }
-        self.check_size()
+        self.check_limits()
     }
 
     /// Adds a CDATA section, with its content as the source has it.
-    pub(crate) fn cdata(&mut self, content: &str) -> Result<(), XmlError> {
+    pub(crate) fn cdata<'n>(
+        &mut self,
+        content: &str,
+        outer: impl Fn(&str) -> Option<&'n str>,
+    ) -> Result<(), XmlError> {
         validate_xml_text(content)?;
         self.close_start_tag();
+        self.end_run();
+        self.text_bytes = self.text_bytes.saturating_add(content.len());
+        self.events += 1;
+        for character in content.chars() {
+            self.hoist_word(character, &outer)?;
+        }
+        self.end_run();
         self.xml.push_str("<![CDATA[");
         self.xml.push_str(content);
         self.xml.push_str("]]>");
-        self.brackets = 0;
-        self.check_size()
+        self.check_limits()
     }
 
     /// Closes the innermost element, whose qualified name is `name`.
@@ -177,8 +227,9 @@ impl FragmentBuilder {
             self.xml.push_str("</");
             self.xml.push_str(name);
             self.xml.push('>');
+            self.events += 1;
         }
-        self.brackets = 0;
+        self.end_run();
         while self
             .declared
             .last()
@@ -187,7 +238,7 @@ impl FragmentBuilder {
             self.declared.pop();
         }
         self.depth = outer_depth;
-        self.check_size()
+        self.check_limits()
     }
 
     /// Completes the fragment. `language` is the `xml:lang` in scope at the root, which the root
@@ -199,14 +250,11 @@ impl FragmentBuilder {
             .filter(|_| self.depth == 0)
             .ok_or(XmlSafetyError::Malformed)?;
         let mut root_attributes = root.attributes + self.hoisted_prefixes.len();
-        // XML 1.0 §2.12: an empty `xml:lang` says that there is no language information.
-        if let Some(language) =
-            language.filter(|language| !root.has_language && !language.is_empty())
-        {
+        if let Some(language) = language.filter(|_| !root.has_language) {
             push_attribute(&mut self.hoisted, "xml:lang", language)?;
             root_attributes += 1;
         }
-        self.check_size()?;
+        self.check_limits()?;
         self.shape.attributes = self.shape.attributes.max(root_attributes);
         self.shape.namespace_bindings += self.hoisted_prefixes.len();
         if self.shape.depth > self.policy.max_depth {
@@ -252,7 +300,37 @@ impl FragmentBuilder {
             push_attribute(&mut self.hoisted, &format!("xmlns:{prefix}"), namespace)?;
         }
         self.hoisted_prefixes.push(prefix.to_owned());
-        self.check_size()
+        self.check_limits()
+    }
+
+    /// Reads the next character of text or of an attribute value, and declares the namespace of
+    /// `prefix` on the root when a word begins with `prefix:` and the binding comes from outside.
+    fn hoist_word<'n>(
+        &mut self,
+        character: char,
+        outer: impl Fn(&str) -> Option<&'n str>,
+    ) -> Result<(), XmlError> {
+        if is_name_char(character) {
+            self.word.push(character);
+        } else if character == ':' && !self.word.is_empty() {
+            let mut name = std::mem::take(&mut self.word);
+            name.push(':');
+            if outer(&name).is_some() {
+                self.hoist(&name, outer)?;
+            }
+            name.clear();
+            self.word = name;
+        } else {
+            self.word.clear();
+        }
+        Ok(())
+    }
+
+    /// Ends the current run of character data.
+    fn end_run(&mut self) {
+        self.brackets = 0;
+        self.literal = false;
+        self.word.clear();
     }
 
     /// Ends the last start tag, because its element has content.
@@ -263,12 +341,23 @@ impl FragmentBuilder {
         }
     }
 
-    fn check_size(&self) -> Result<(), XmlError> {
-        if self.xml.len().saturating_add(self.hoisted.len()) > self.policy.max_input_bytes {
-            Err(XmlSafetyError::InputTooLarge.into())
+    /// Checks every limit that [`XmlFragment::from_stored`] checks while it reads the result. The
+    /// limits that depend on the finished root are checked in [`Self::finish`].
+    fn check_limits(&self) -> Result<(), XmlError> {
+        let policy = &self.policy;
+        let problem = if self.xml.len().saturating_add(self.hoisted.len()) > policy.max_input_bytes
+        {
+            XmlSafetyError::InputTooLarge
+        } else if self.elements > policy.max_elements {
+            XmlSafetyError::TooManyElements
+        } else if self.text_bytes > policy.max_text_bytes {
+            XmlSafetyError::TextTooLarge
+        } else if self.events > policy.max_events {
+            XmlSafetyError::TooManyEvents
         } else {
-            Ok(())
-        }
+            return Ok(());
+        };
+        Err(problem.into())
     }
 }
 

@@ -7,16 +7,16 @@ use aster_forge_utils::numbers::usize_to_u64;
 use quick_xml::XmlVersion;
 use quick_xml::events::attributes::{Attribute, Attributes as QuickAttributes};
 use quick_xml::events::{BytesCData, BytesEnd, BytesPI, BytesStart, Event};
-use quick_xml::name::NamespaceResolver;
 use quick_xml::reader::Reader;
 
 mod namespaces;
 
-use self::namespaces::{StreamNamespaces, element_namespace, resolved};
+use self::namespaces::StreamNamespaces;
 use crate::fragment::FragmentBuilder;
+use crate::namespaces::NamespaceTable;
 use crate::syntax::{
     check_character_data, check_declaration_is_first, check_text_outside_root, configure_reader,
-    content_outside_root, decode_reference, map_quick_xml_error,
+    content_outside_root, decode_reference, map_quick_xml_error, unbound_prefix,
 };
 use crate::{
     XmlDataProblem, XmlError, XmlFragment, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError,
@@ -65,7 +65,7 @@ impl<'a> StreamName<'a> {
 pub struct StreamStart<'a> {
     raw: BytesStart<'a>,
     namespace: Option<&'a str>,
-    resolver: &'a NamespaceResolver,
+    namespaces: &'a NamespaceTable,
     cached_attribute_values: &'a [CachedAttributeValue],
 }
 
@@ -88,7 +88,7 @@ impl StreamStart<'_> {
     pub fn attributes(&self) -> StreamAttributes<'_> {
         StreamAttributes {
             inner: self.raw.attributes(),
-            resolver: self.resolver,
+            namespaces: self.namespaces,
             cached_values: self.cached_attribute_values,
             cached_index: 0,
             index: 0,
@@ -135,7 +135,7 @@ impl StreamStart<'_> {
 /// Iterator over attributes of a streaming start event.
 pub struct StreamAttributes<'a> {
     inner: QuickAttributes<'a>,
-    resolver: &'a NamespaceResolver,
+    namespaces: &'a NamespaceTable,
     cached_values: &'a [CachedAttributeValue],
     cached_index: usize,
     index: usize,
@@ -162,7 +162,7 @@ impl<'a> Iterator for StreamAttributes<'a> {
             attribute
                 .map(|raw| StreamAttribute {
                     raw,
-                    resolver: self.resolver,
+                    namespaces: self.namespaces,
                     cached_value,
                 })
                 .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))
@@ -173,7 +173,7 @@ impl<'a> Iterator for StreamAttributes<'a> {
 /// A namespace-resolved attribute borrowed from a streaming start event.
 pub struct StreamAttribute<'a> {
     raw: Attribute<'a>,
-    resolver: &'a NamespaceResolver,
+    namespaces: &'a NamespaceTable,
     cached_value: Option<&'a str>,
 }
 
@@ -186,7 +186,10 @@ impl<'a> StreamAttribute<'a> {
     pub fn name(&self) -> Result<StreamName<'_>, XmlError> {
         let qualified = self.raw.key.into_inner();
         let local = self.raw.key.local_name().into_inner();
-        let namespace = resolved(&self.resolver.resolve_attribute(self.raw.key).0)?;
+        let namespace = self
+            .namespaces
+            .attribute_namespace(qualified)
+            .ok_or_else(unbound_prefix)?;
         Ok(StreamName {
             qualified,
             local,
@@ -248,6 +251,7 @@ impl StreamEnd<'_> {
 /// Decoded and unescaped character data.
 pub struct StreamText<'a> {
     value: Cow<'a, str>,
+    namespaces: &'a NamespaceTable,
 }
 
 impl StreamText<'_> {
@@ -262,6 +266,7 @@ impl StreamText<'_> {
 pub struct StreamCData<'a> {
     raw: BytesCData<'a>,
     value: Cow<'a, str>,
+    namespaces: &'a NamespaceTable,
 }
 
 impl StreamCData<'_> {
@@ -447,8 +452,11 @@ impl<R: BufRead> XmlStreamReader<R> {
                 // The end tag is resolved in its element's scope, which closes with the next
                 // event.
                 self.namespaces.close_after_event();
-                let namespace =
-                    resolved(&self.namespaces.resolver().resolve_element(end.name()).0)?;
+                let namespace = self
+                    .namespaces
+                    .table()
+                    .element_namespace(end.name().into_inner())
+                    .ok_or_else(unbound_prefix)?;
                 self.state.depth -= 1;
                 if self.state.depth == 0 {
                     self.state.root_complete = true;
@@ -465,7 +473,10 @@ impl<R: BufRead> XmlStreamReader<R> {
                 check_character_data(&text)?;
                 let value = text.xml10_content();
                 count_text(&mut self.state, &value)?;
-                Ok(XmlStreamEvent::Text(StreamText { value }))
+                Ok(XmlStreamEvent::Text(StreamText {
+                    value,
+                    namespaces: self.namespaces.table(),
+                }))
             }
             Event::CData(_) | Event::GeneralRef(_) if self.state.depth == 0 => {
                 Err(content_outside_root())
@@ -473,7 +484,11 @@ impl<R: BufRead> XmlStreamReader<R> {
             Event::CData(cdata) => {
                 let value = cdata.xml10_content();
                 count_text(&mut self.state, &value)?;
-                Ok(XmlStreamEvent::CData(StreamCData { raw: cdata, value }))
+                Ok(XmlStreamEvent::CData(StreamCData {
+                    raw: cdata,
+                    value,
+                    namespaces: self.namespaces.table(),
+                }))
             }
             Event::Comment(comment) => {
                 let value = Cow::Owned(comment.as_ref().to_owned());
@@ -485,7 +500,10 @@ impl<R: BufRead> XmlStreamReader<R> {
             Event::GeneralRef(reference) => {
                 let value = decode_reference(&reference)?;
                 count_text(&mut self.state, &value)?;
-                Ok(XmlStreamEvent::Text(StreamText { value }))
+                Ok(XmlStreamEvent::Text(StreamText {
+                    value,
+                    namespaces: self.namespaces.table(),
+                }))
             }
             Event::Decl(_) => {
                 check_declaration_is_first(self.state.events == 1)?;
@@ -584,8 +602,7 @@ impl<R: BufRead> XmlStreamReader<R> {
         else {
             return Err(XmlDataProblem::IncompleteStartBuffer.into());
         };
-        let resolver = self.namespaces.resolver();
-        builder.start(&start, |name| element_namespace(resolver, name))?;
+        builder.start(&start, outer(self.namespaces.table()))?;
         if current == CurrentElement::Empty {
             builder.end(start.name().into_inner())?;
         }
@@ -593,15 +610,19 @@ impl<R: BufRead> XmlStreamReader<R> {
         while builder.depth() > 0 {
             match self.read_event()? {
                 XmlStreamEvent::Start(start) => {
-                    builder.start(&start.raw, |name| element_namespace(start.resolver, name))?;
+                    builder.start(&start.raw, outer(start.namespaces))?;
                 }
                 XmlStreamEvent::Empty(start) => {
-                    builder.start(&start.raw, |name| element_namespace(start.resolver, name))?;
+                    builder.start(&start.raw, outer(start.namespaces))?;
                     builder.end(start.raw.name().into_inner())?;
                 }
                 XmlStreamEvent::End(end) => builder.end(end.raw.name().into_inner())?,
-                XmlStreamEvent::Text(text) => builder.text(text.value())?,
-                XmlStreamEvent::CData(cdata) => builder.cdata(&cdata.raw)?,
+                XmlStreamEvent::Text(text) => {
+                    builder.text(text.value(), outer(text.namespaces))?;
+                }
+                XmlStreamEvent::CData(cdata) => {
+                    builder.cdata(&cdata.raw, outer(cdata.namespaces))?;
+                }
                 XmlStreamEvent::Comment(_) | XmlStreamEvent::ProcessingInstruction(_) => {}
                 XmlStreamEvent::Declaration | XmlStreamEvent::DocType | XmlStreamEvent::Eof => {
                     return Err(XmlSafetyError::Malformed.into());
@@ -623,6 +644,11 @@ impl<R: BufRead> XmlStreamReader<R> {
             Err(XmlDataProblem::NotAtStart.into())
         }
     }
+}
+
+/// Resolves names for a [`FragmentBuilder`].
+fn outer<'n>(namespaces: &'n NamespaceTable) -> impl Fn(&str) -> Option<&'n str> {
+    move |name: &str| namespaces.element_namespace(name).flatten()
 }
 
 fn check_stream_position<R: BufRead>(
@@ -685,7 +711,7 @@ fn begin_element<'a>(
     Ok(StreamStart {
         raw: start,
         namespace,
-        resolver: namespaces.resolver(),
+        namespaces: namespaces.table(),
         cached_attribute_values,
     })
 }

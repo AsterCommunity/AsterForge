@@ -199,6 +199,39 @@ fn xml_3_1_rejects_attributes_without_white_space_and_values_with_a_less_than_si
     assert_accepted(b"<a k = '\"' l\n=\n\"'>&lt;\"\tm='' ></a >");
 }
 
+/// XML 1.0 §4.1 and §3.1 `AttValue`: the references in an attribute value are valid in every entry
+/// point, also in the scanner, which does not keep the values.
+#[test]
+fn xml_4_1_rejects_invalid_references_in_attribute_values() {
+    for input in [
+        br#"<a k="&x;"/>"#.as_slice(),
+        br#"<a k="a & b"/>"#,
+        br#"<a k="&#0;"/>"#,
+        br#"<a k="&amp"></a>"#,
+    ] {
+        assert_rejected(input, XmlSyntaxProblem::Reference);
+    }
+    assert_accepted(br#"<a k="&amp;&lt;&gt;&quot;&apos;&#65;&#x42;"/>"#);
+}
+
+/// Action URLs of WOPI discovery documents have placeholders in angle brackets. These are the forms
+/// that Microsoft 365, Collabora Online and ONLYOFFICE servers send: `<` is always escaped.
+#[test]
+fn wopi_discovery_action_urls_are_accepted() {
+    for url in [
+        "https://excel.officeapps.live.com/x/_layouts/xlviewerinternal.aspx?&lt;ui=UI_LLCC&amp;&gt;&lt;rs=DC_LLCC&amp;&gt;",
+        "http://127.0.0.1:9980/loleaflet/d12ab86/loleaflet.html?",
+        "https://office.example/hosting/wopi/word/view?embed=1&amp;&lt;rs=DC_LLCC&amp;&gt;&lt;wopisrc=WOPI_SOURCE&amp;&gt;&amp;",
+    ] {
+        assert_accepted(
+            format!(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?><wopi-discovery><net-zone name=\"external-https\"><app name=\"Excel\" checkLicense=\"true\"><action name=\"view\" ext=\"ods\" default=\"true\" urlsrc=\"{url}\"/></app></net-zone></wopi-discovery>"
+            )
+            .as_bytes(),
+        );
+    }
+}
+
 /// XML 1.0 §2.11: a literal CRLF or CR is read as one line feed, in text and in CDATA. A carriage
 /// return written as a reference stays.
 #[test]

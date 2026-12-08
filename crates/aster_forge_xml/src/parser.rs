@@ -4,10 +4,11 @@ use quick_xml::Reader;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
 
+use crate::namespaces::{NamespaceTable, has_duplicate_name};
 use crate::syntax::{
-    XML_NAMESPACE_URI, check_attribute_text, check_character_data, check_declaration_is_first,
-    check_namespace_binding, check_text_outside_root, check_unique_expanded_names,
-    configure_reader, content_outside_root, decode_reference, invalid_name, map_quick_xml_error_at,
+    check_attribute_text, check_character_data, check_declaration_is_first,
+    check_namespace_binding, check_text_outside_root, configure_reader, content_outside_root,
+    decode_reference, duplicate_attribute, invalid_name, map_quick_xml_error_at,
     qualified_name_parts, split_qualified_name, unbound_prefix,
 };
 use crate::{DEFAULT_XML_MAX_DEPTH, XmlError, XmlSafetyError, XmlSyntaxError, XmlSyntaxProblem};
@@ -206,15 +207,9 @@ struct Frame {
 }
 
 #[derive(Debug)]
-struct NamespaceBinding {
-    prefix: String,
-    uri: Option<String>,
-}
-
-#[derive(Debug, Default)]
 struct ScanState {
     frames: Vec<Frame>,
-    bindings: Vec<NamespaceBinding>,
+    bindings: NamespaceTable,
     root_name: Option<String>,
     root_complete: bool,
     elements: usize,
@@ -223,6 +218,18 @@ struct ScanState {
 }
 
 impl ScanState {
+    const fn new(policy: XmlSafetyPolicy) -> Self {
+        Self {
+            frames: Vec::new(),
+            bindings: NamespaceTable::new(policy.max_namespace_bindings),
+            root_name: None,
+            root_complete: false,
+            elements: 0,
+            text_bytes: 0,
+            events: 0,
+        }
+    }
+
     fn count_event(&mut self, policy: XmlSafetyPolicy) -> Result<(), XmlError> {
         self.events = self
             .events
@@ -263,17 +270,6 @@ impl ScanState {
         }
         Ok(())
     }
-
-    fn namespace(&self, prefix: &str) -> Option<&str> {
-        if prefix == "xml" {
-            return Some(XML_NAMESPACE_URI);
-        }
-        self.bindings
-            .iter()
-            .rev()
-            .find(|binding| binding.prefix == prefix)
-            .and_then(|binding| binding.uri.as_deref())
-    }
 }
 
 fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlError> {
@@ -284,7 +280,7 @@ fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlE
 
     let mut reader = Reader::from_reader(bytes);
     configure_reader(reader.config_mut());
-    let mut state = ScanState::default();
+    let mut state = ScanState::new(options.safety);
 
     loop {
         let event = reader.read_event().map_err(|error| {
@@ -303,7 +299,7 @@ fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlE
             Event::Empty(start) => {
                 state.count_element(options.safety)?;
                 let frame = scan_element(&reader, &mut state, &start, options.safety)?;
-                state.bindings.truncate(frame.binding_start);
+                state.bindings.close(frame.binding_start);
                 if state.frames.is_empty() {
                     state.root_complete = true;
                 }
@@ -315,7 +311,7 @@ fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlE
                 if frame.qualified_name != qualified_name {
                     return Err(XmlSafetyError::Malformed.into());
                 }
-                state.bindings.truncate(frame.binding_start);
+                state.bindings.close(frame.binding_start);
                 if state.frames.is_empty() {
                     state.root_complete = true;
                 }
@@ -388,19 +384,13 @@ fn scan_element(
             check_namespace_binding(namespace_prefix, &uri).map_err(|problem| {
                 XmlSyntaxError::new(XmlSyntaxProblem::NamespaceBinding(problem))
             })?;
-            if state.bindings.len() >= policy.max_namespace_bindings {
-                return Err(XmlSafetyError::TooManyNamespaces.into());
-            }
-            state.bindings.push(NamespaceBinding {
-                prefix: namespace_prefix.to_owned(),
-                uri: (!uri.is_empty()).then(|| uri.into_owned()),
-            });
+            state.bindings.declare(namespace_prefix, &uri)?;
         }
     }
 
     check_attribute_text(start)?;
     if let Some(prefix) = prefix
-        && state.namespace(prefix).is_none()
+        && state.bindings.lookup(prefix).is_none()
     {
         return Err(unbound_prefix());
     }
@@ -413,11 +403,17 @@ fn scan_element(
         }
         let (prefix, local_name) = split_qualified_name(name);
         if let Some(prefix) = prefix {
-            let namespace = state.namespace(prefix).ok_or_else(unbound_prefix)?;
-            expanded_names.push((namespace, local_name));
+            let (id, _) = state.bindings.lookup(prefix).ok_or_else(unbound_prefix)?;
+            expanded_names.push((id, local_name));
         }
+        // The value is not kept, but its references have to be valid here too.
+        attribute
+            .normalized_value(XmlVersion::Explicit1_0)
+            .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
     }
-    check_unique_expanded_names(&mut expanded_names)?;
+    if has_duplicate_name(&mut expanded_names) {
+        return Err(duplicate_attribute());
+    }
 
     if state.root_name.is_none() {
         state.root_name = Some(local_name.to_owned());

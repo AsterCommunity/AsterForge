@@ -1469,7 +1469,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `from_element`, `from_stored` (one streaming pass, no arena) and
     `XmlStreamReader::capture_current` give the same form: all character data is kept, CDATA byte
     for byte; comments and processing instructions are dropped; the root declares the outer
-    namespaces the element uses, and only those, and carries the inherited `xml:lang`.
+    namespaces the element uses, and only those, and carries the inherited `xml:lang`. A prefix
+    that begins a word of content, as in `xsi:type="xs:boolean"`, counts as used.
     `ValidatedXml`, which kept the document's arena, is removed. Keep an `OwnedDocument` to query a
     document.
   - `capture_current` also takes an empty element.
@@ -1483,7 +1484,11 @@ cutover: stop old instances before the new one migrates. (#139)
     one line feed.
   - Every reader refuses `]]>` in text (§2.4, the new `XmlSyntaxProblem::CdataEndInText`), and an
     attribute without white space before it or with `<` in its value (§3.1,
-    `XmlSyntaxProblem::Attribute`).
+    `XmlSyntaxProblem::Attribute`). The scanner refuses invalid references in attribute values, as
+    the other readers did.
+  - Checking prefixes and attribute names takes linear time: a namespace name is compared where it
+    is declared and by number after that. `xmlns:xml` counts toward `max_namespace_bindings` in the
+    stream reader too.
 
 - **`aster_forge_webdav`: one backend contract change for GET, PROPFIND and collection COPY/MOVE
   (breaking for backend implementers, #447, #448, #450)**

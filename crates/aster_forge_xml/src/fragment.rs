@@ -32,6 +32,8 @@ pub(crate) use builder::FragmentBuilder;
 /// - The root declares each namespace that the element uses and an ancestor declared, and
 ///   `xmlns=""` if an unprefixed element is in no namespace. Other bindings of the ancestors are
 ///   left out. The element's own declarations stay, used or not.
+/// - A prefix counts as used in the name of an element or attribute, and also where `prefix:`
+///   begins a word of text or of an attribute value, as in `xsi:type="xs:boolean"`.
 /// - The root carries the `xml:lang` it inherits.
 ///
 /// For the same element, the text is never longer than the source plus the declarations and the
@@ -60,8 +62,7 @@ impl XmlFragment {
     /// Takes `element` out of its document.
     ///
     /// `policy` limits the result: [`XmlSafetyPolicy::max_input_bytes`] is the longest text
-    /// allowed. With the policy the document was parsed under, [`Self::from_stored`] accepts the
-    /// text again.
+    /// allowed. [`Self::from_stored`] accepts the text again under the same policy.
     ///
     /// A declaration of an ancestor is copied into every fragment that uses it. A caller that
     /// takes many elements out of one document has to lower `max_input_bytes` by what it has
@@ -88,9 +89,11 @@ impl XmlFragment {
                     builder.end(start.name().into_inner())?;
                 }
                 Event::End(end) => builder.end(end.name().into_inner())?,
-                Event::Text(text) => builder.text(&text.xml10_content())?,
-                Event::GeneralRef(reference) => builder.text(&decode_reference(&reference)?)?,
-                Event::CData(cdata) => builder.cdata(&cdata)?,
+                Event::Text(text) => builder.text(&text.xml10_content(), outer)?,
+                Event::GeneralRef(reference) => {
+                    builder.text(&decode_reference(&reference)?, outer)?;
+                }
+                Event::CData(cdata) => builder.cdata(&cdata, outer)?,
                 Event::Comment(_) | Event::PI(_) => {}
                 Event::Decl(_) | Event::DocType(_) => {
                     return Err(XmlSafetyError::Malformed.into());

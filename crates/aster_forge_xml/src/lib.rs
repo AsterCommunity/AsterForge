@@ -17,6 +17,7 @@
 mod document;
 mod error;
 mod fragment;
+mod namespaces;
 mod parser;
 mod stream;
 mod syntax;
