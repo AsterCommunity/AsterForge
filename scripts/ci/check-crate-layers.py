@@ -11,6 +11,12 @@ Each normal or build dependency on a workspace crate (optional ones included,
 dev-dependencies ignored) must point to a lower layer or to a listed same-layer
 crate, and `test` crates may only be dev-dependencies. The rules and the layer
 table live in docs/src/content/docs/rfcs/0001-crate-layers-and-domain-owned-tables.md.
+
+Hashing, MAC and constant-time primitives are used only through `aster_forge_crypto`
+(RFC 0001, amendment of 2026-12-08): no other workspace crate may depend on a crate in
+`PRIMITIVE_CRATES`, whatever the dependency kind (dev-dependencies included), except the
+permanent, documented edges in `PRIMITIVE_EXCEPTIONS`.
+
 This compares metadata only; it parses no source.
 
     check-crate-layers.py [--manifest-path Cargo.toml]
@@ -32,6 +38,41 @@ RFC = "RFC 0001"
 # entry, which names the phase or issue removing each part. Each must still match a violation:
 # a stale entry fails the check, so this list only shrinks.
 EXCEPTIONS: dict[tuple[str, str], str] = {}
+
+# The one crate that may depend on hash, MAC and constant-time implementations.
+CRYPTO = "aster_forge_crypto"
+# Hash, MAC, key-derivation, password-hashing and constant-time crates (package names, as
+# `cargo metadata` reports them). Every other crate calls aster_forge_crypto's API instead.
+PRIMITIVE_CRATES = frozenset(
+    {
+        "argon2",
+        "bcrypt",
+        "blake2",
+        "blake3",
+        "constant_time_eq",
+        "digest",
+        "hkdf",
+        "hmac",
+        "md-5",
+        "md4",
+        "md5",
+        "pbkdf2",
+        "ripemd",
+        "scrypt",
+        "sha1",
+        "sha2",
+        "sha3",
+        "subtle",
+    }
+)
+# Permanent edges the RFC 0001 amendment documents. Each must still match a dependency: a stale
+# entry fails the check.
+PRIMITIVE_EXCEPTIONS: dict[tuple[str, str], str] = {
+    ("aster_forge_utils", "md-5"): (
+        "Gravatar's avatar URL names the MD5 of the normalized email (a protocol identifier, not a "
+        "security hash); kept out of aster_forge_crypto so no one reaches for MD5 there"
+    ),
+}
 
 
 def declared(package: dict) -> dict:
@@ -108,6 +149,33 @@ def layer_errors(packages: list[dict], exceptions: dict = EXCEPTIONS) -> list[st
     return errors
 
 
+def primitive_errors(packages: list[dict], exceptions: dict = PRIMITIVE_EXCEPTIONS) -> list[str]:
+    """Return every hash/MAC/constant-time dependency of a workspace crate other than crypto."""
+    errors: list[str] = []
+    used: set[tuple[str, str]] = set()
+    for package in sorted(packages, key=lambda p: p["name"]):
+        name = package["name"]
+        if name == CRYPTO:
+            continue
+        deps = {dep["name"] for dep in package.get("dependencies", []) if dep["name"] in PRIMITIVE_CRATES}
+        for dep in sorted(deps):
+            if (name, dep) in exceptions:
+                used.add((name, dep))
+                continue
+            errors.append(
+                f"{name} -> {dep}: hashing, MAC and constant-time primitives are used only through "
+                f"{CRYPTO} ({RFC}, amendment of 2026-12-08); call its API (Sha256Hasher, sha256_hex, "
+                f"HmacSha256Key, hmac_sign, constant_time_eq, ...) or add what is missing to {CRYPTO}"
+            )
+    for (name, dep), reason in sorted(exceptions.items()):
+        if (name, dep) not in used:
+            errors.append(
+                f"{name} -> {dep}: primitive exception no longer needed ({reason}); delete it from "
+                "PRIMITIVE_EXCEPTIONS in scripts/ci/check-crate-layers.py and from the RFC 0001 amendment"
+            )
+    return errors
+
+
 def workspace_packages(manifest_path: str | None) -> list[dict]:
     command = ["cargo", "metadata", "--format-version", "1", "--no-deps"]
     if manifest_path:
@@ -122,13 +190,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--manifest-path")
     args = parser.parse_args(argv)
     packages = workspace_packages(args.manifest_path)
-    errors = layer_errors(packages)
+    errors = layer_errors(packages) + primitive_errors(packages)
     for error in errors:
         print(f"error: {error}", file=sys.stderr)
     if errors:
         print(f"{len(errors)} crate layer violation(s); see {RFC}", file=sys.stderr)
         return 1
-    print(f"crate layers: {len(packages)} crates follow {RFC} ({len(EXCEPTIONS)} TODO exceptions left)")
+    print(
+        f"crate layers: {len(packages)} crates follow {RFC} ({len(EXCEPTIONS)} TODO exceptions left; "
+        f"hash and MAC primitives only in {CRYPTO}, {len(PRIMITIVE_EXCEPTIONS)} documented exception)"
+    )
     return 0
 
 

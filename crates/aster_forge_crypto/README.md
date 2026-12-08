@@ -21,12 +21,14 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 No algorithms are enabled by default; lowercase `bytes_to_hex` and error classifications remain available.
 
 - `password`: Argon2id hashing, bounded verification and password policy.
-- `sha256`: SHA-256 digest and incremental hasher.
-- `hmac`: HMAC-SHA-256, -384 and -512 through one typed API (`HmacAlgorithm`, `hmac_sign` returning an `HmacTag`, `hmac_verify` returning `CryptoError::MacMismatch` for a wrong tag), the `hmac_sha256_hex` helper, and `sha256`.
+- `sha256`: SHA-256 digest (`sha256_hex`) and the incremental hasher `Sha256Hasher`, with length-framed fields for canonical encodings.
+- `hmac`: HMAC-SHA-1 (for TOTP/HOTP only), -256, -384 and -512 through one typed API (`HmacAlgorithm`, `hmac_sign` returning an `HmacTag`, `hmac_verify` returning `CryptoError::MacMismatch` for a wrong tag), `HmacSha256Key` for keyed stored hashes (derived from a `MasterKey` under a label with `master-key`), and `sha256`.
 - `master-key`: the validated `MasterKey`, its generation and HKDF-SHA256 subkeys (`derive_subkey`), including `sha256`; no AEAD.
 - `secret-envelope`: existing v1 AES-256-GCM/HKDF-SHA256 envelope and the purpose-bound `SecretSealer`, including `master-key`.
 
 Select only the algorithms your application needs. Algorithms, fixed vectors and persisted formats are unchanged.
+
+This is the only Forge crate that depends on hash, MAC and constant-time implementations (RFC 0001, amendment of 2026-12-08): other Forge crates hash through its API, and `scripts/ci/check-crate-layers.py` refuses a direct dependency.
 
 ## Documentation
 

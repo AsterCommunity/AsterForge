@@ -1,7 +1,6 @@
 //! TOTP (RFC 6238): secrets, codes, the skew window and the provisioning URI.
 
-use hmac::{Hmac, KeyInit as _, Mac as _};
-use sha1::Sha1;
+use aster_forge_crypto::{HmacAlgorithm, hmac_sign};
 use zeroize::Zeroizing;
 
 /// Seconds per TOTP step.
@@ -75,9 +74,8 @@ impl TotpSecret {
 
     /// The code of `step` (RFC 4226 dynamic truncation, six digits).
     fn code_at(&self, step: u64) -> Option<Zeroizing<String>> {
-        let mut mac = Hmac::<Sha1>::new_from_slice(&self.0).ok()?;
-        mac.update(&step.to_be_bytes());
-        let digest = mac.finalize().into_bytes();
+        let tag = hmac_sign(HmacAlgorithm::Sha1, &self.0, &step.to_be_bytes()).ok()?;
+        let digest = tag.as_bytes();
         let offset = usize::from(digest[digest.len() - 1] & 0x0f);
         let binary = u32::from_be_bytes([
             digest[offset] & 0x7f,

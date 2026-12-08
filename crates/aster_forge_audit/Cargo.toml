@@ -66,6 +66,7 @@ default = []
 # buffered `AuditWriter` over it. Runtime-only consumers enable this alone.
 store = [
     "dep:aster_forge_api",
+    "dep:aster_forge_crypto",
     "dep:aster_forge_db",
     "dep:aster_forge_logging",
     "dep:aster_forge_utils",
@@ -74,7 +75,6 @@ store = [
     "dep:serde",
     "dep:serde_json",
     "dep:rustix",
-    "dep:sha2",
     "dep:uuid",
 ]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
@@ -86,6 +86,9 @@ database-container-tests = ["migrations"]
 [dependencies]
 # `SortOrder`, the direction of `AuditLogOrder` and `AuditLogCursor`.
 aster_forge_api = { workspace = true, optional = true }
+# The request digest of an audit entry (#232), length-framed SHA-256 (RFC 0001: hashing only
+# through crypto).
+aster_forge_crypto = { workspace = true, optional = true, features = ["sha256"] }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
@@ -99,8 +102,6 @@ sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-# The request digest of an audit entry (#232).
-sha2 = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
 uuid = { workspace = true, optional = true }

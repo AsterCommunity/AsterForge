@@ -303,18 +303,17 @@ def crypto_consumers(base):
         cargo(crypto, ["run"], selected)
     print(f"PASS crypto: all {1 << len(CRYPTO)} feature combinations", flush=True)
     for feature, absent in [
-        ("password", {"aes-gcm", "hkdf", "hmac", "sha2"}),
-        ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac"}),
-        ("hmac", {"argon2", "aes-gcm", "hkdf"}),
-        ("master-key", {"argon2", "aes-gcm", "base64"}),
-        ("secret-envelope", {"argon2"}),
+        ("password", {"aes-gcm", "hkdf", "hmac", "sha1", "sha2"}),
+        ("sha256", {"argon2", "aes-gcm", "hkdf", "hmac", "sha1"}),
+        ("hmac", {"argon2", "aes-gcm", "hkdf", "rand"}),
+        ("master-key", {"argon2", "aes-gcm", "base64", "sha1"}),
+        ("secret-envelope", {"argon2", "sha1"}),
     ]:
         deps = resolved(crypto, [feature])
         assert not absent & deps.keys(), (feature, absent & deps.keys())
     for function, args in [
         ("sha256_hex", 'b"test"'),
         ("hash_password", '"test"'),
-        ("hmac_sha256_hex", 'b"key", b"test"'),
         ("hmac_sign", 'aster_forge_crypto::HmacAlgorithm::Sha256, b"key", b"test"'),
         ("encrypt_secret", 'b"key", b"context", b"aad", b"test"'),
     ]:
@@ -325,6 +324,8 @@ def crypto_consumers(base):
             f"cannot find function `{function}`",
         )
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::TokenHash::of("t")', "TokenHash")
+    negative(crypto, crypto_source, "let _ = aster_forge_crypto::Sha256Hasher::new()", "Sha256Hasher")
+    negative(crypto, crypto_source, "let _ = aster_forge_crypto::HmacSha256Key::new(&[0; 32])", "HmacSha256Key")
     negative(crypto, crypto_source, "let _ = aster_forge_crypto::MasterKey::generate()", "MasterKey")
     negative(crypto, crypto_source, 'let _ = aster_forge_crypto::SecretContext::new("c")', "SecretContext")
 

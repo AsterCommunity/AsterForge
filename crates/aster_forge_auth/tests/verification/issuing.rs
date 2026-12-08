@@ -113,10 +113,15 @@ pub(super) async fn codes_are_keyed_and_single_use(backend: Backend) {
         "Debug shows the fence and the expiry only"
     );
     let alice = account_subject(&db, ALICE).await;
-    let mut expected = Hmac::<Sha256>::new_from_slice(&KEY).expect("hmac");
-    expected
-        .update(format!("code\n{}\n{}\n{code}", EMAIL_CODE.as_str(), alice.as_str()).as_bytes());
-    let expected = aster_forge_crypto::bytes_to_hex(&expected.finalize().into_bytes());
+    let expected = aster_forge_crypto::bytes_to_hex(
+        aster_forge_crypto::hmac_sign(
+            aster_forge_crypto::HmacAlgorithm::Sha256,
+            &KEY,
+            format!("code\n{}\n{}\n{code}", EMAIL_CODE.as_str(), alice.as_str()).as_bytes(),
+        )
+        .expect("hmac")
+        .as_bytes(),
+    );
     assert_eq!(
         stored_hash(&db, &alice, &EMAIL_CODE).await,
         expected,

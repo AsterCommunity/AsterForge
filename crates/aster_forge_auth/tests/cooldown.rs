@@ -45,7 +45,6 @@ use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement};
 use sea_orm_migration::prelude::SchemaManager;
-use sha2::{Digest as _, Sha256};
 
 const TABLE: &str = "aster_forge_auth_verification_cooldowns";
 const TOKEN_TABLE: &str = "aster_forge_auth_verification_tokens";
