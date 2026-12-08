@@ -9,12 +9,33 @@ title: "RFC 0001：Crate 分层与领域自有表"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#178](https://github.com/AsterCommunity/AsterForge/issues/178) |
 | 相关 | #110、#165、#170、#172、#174、#175、#177、#180–#184 |
-| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决；确定 TLS 后端的选择方式（未决问题 1）；第 1 阶段完成（#185、#186）；未决问题 4 已解决（#197，排在 #172 之后）；第 3 阶段先搬 mail，这是 Cargo 的硬约束；#181 改到 mail 机械搬迁之后；补充迁移条目和 store 的命名规则；store 的领域错误用带类型的错误；登记 `metrics → cache` 同层依赖（#205）；未决问题 2 已解决：auth 的表归 `auth` 和 `external_auth`，不建拥有表的 L3 crate，登记 `external_auth → auth` 同层依赖；一个 crate 可以拥有多个领域（auth 的 MFA，#142）；middleware 依赖 `cache`（#209）；2026-12-04：补充改表结构时各情况用哪种迁移条目（`AddForgeColumns`，#207；发版快照，#169）；新增 L0 `aster_forge_redis`，Redis 的 TLS 只由它选择；TLS 规则扩展到 Redis、HTTP、SMTP：默认 rustls，native-tls 只能显式选择，同时编译两种时 db 和 redis 编译失败、http 和 mail 构造时必须显式选择（#166）；2026-12-05：第 3 阶段完成后的状态更新：所有 Forge 表都已在拥有它的 crate 中（#216、#222、#243、#251），所有 `_in` 方法都接收 `InTransaction`（#255），分层例外已清空；fence 检查放在哪里和 `current_holder` 移到 #280；第 4 阶段 auth 的表已合并（#226、#259、#260）；按 master 更新“现在的依赖”和表的归属；确定连接归属：读副本用单独的 store 实例，不提供显式传入连接的读变体；补充多领域 crate 的目录规则；背景中的表标明为接受时的状态；2026-12-06：`aster_forge_logging` 下移到 L0，成为日志门面，`config → logging`（feature `logging`）取代 `logging → config`（#295）；指向 `logging` 的 L0 同层依赖已规划，随依赖一起登记（#295 L2）；#295 L2：所有 Forge crate 都通过 `logging` 记日志，登记 `utils`、`alloc`、`db`、`db_migration → logging` 四条边，`config` 无条件依赖 `logging`（删除它的 `logging` feature） |
+| 修订 | 2026-12-03：采纳越界审查结论（#180–#183）；确定启动 API（`ForgeReady`）；确定连接归属（原 #172 D2）；领域名使用反向域名（#184）；L0 补上同层依赖一列，`db → metrics` 已经由 #187 解决；确定 TLS 后端的选择方式（未决问题 1）；第 1 阶段完成（#185、#186）；未决问题 4 已解决（#197，排在 #172 之后）；第 3 阶段先搬 mail，这是 Cargo 的硬约束；#181 改到 mail 机械搬迁之后；补充迁移条目和 store 的命名规则；store 的领域错误用带类型的错误；登记 `metrics → cache` 同层依赖（#205）；未决问题 2 已解决：auth 的表归 `auth` 和 `external_auth`，不建拥有表的 L3 crate，登记 `external_auth → auth` 同层依赖；一个 crate 可以拥有多个领域（auth 的 MFA，#142）；middleware 依赖 `cache`（#209）；2026-12-04：补充改表结构时各情况用哪种迁移条目（`AddForgeColumns`，#207；发版快照，#169）；新增 L0 `aster_forge_redis`，Redis 的 TLS 只由它选择；TLS 规则扩展到 Redis、HTTP、SMTP：默认 rustls，native-tls 只能显式选择，同时编译两种时 db 和 redis 编译失败、http 和 mail 构造时必须显式选择（#166）；2026-12-05：第 3 阶段完成后的状态更新：所有 Forge 表都已在拥有它的 crate 中（#216、#222、#243、#251），所有 `_in` 方法都接收 `InTransaction`（#255），分层例外已清空；fence 检查放在哪里和 `current_holder` 移到 #280；第 4 阶段 auth 的表已合并（#226、#259、#260）；按 master 更新“现在的依赖”和表的归属；确定连接归属：读副本用单独的 store 实例，不提供显式传入连接的读变体；补充多领域 crate 的目录规则；背景中的表标明为接受时的状态；2026-12-06：`aster_forge_logging` 下移到 L0，成为日志门面，`config → logging`（feature `logging`）取代 `logging → config`（#295）；指向 `logging` 的 L0 同层依赖已规划，随依赖一起登记（#295 L2）；#295 L2：所有 Forge crate 都通过 `logging` 记日志，登记 `utils`、`alloc`、`db`、`db_migration → logging` 四条边，`config` 无条件依赖 `logging`（删除它的 `logging` feature）；2026-12-08：哈希、MAC 和常量时间比较的原语只经 `aster_forge_crypto` 使用，见「修订（2026-12-08）：哈希与 MAC 原语只经 aster_forge_crypto」一节（#440） |
 
 ## 摘要
 
 1. **分层**：每个 crate 属于 L0–L3 中的某一层。依赖只能指向更低的层。同层依赖必须逐条登记。optional 依赖照样计入，dev-dependency 不计入。CI 用 `cargo metadata` 强制检查。
 2. **领域自有表**：`aster_forge_db` 和 `aster_forge_db_migration` 只提供机制，不认识任何具体的表。每张 Forge 表连同它的 entity、store/facade、迁移条目、旧表导入和容器测试，都放在拥有它的那个 crate 里，用显式的 `store` 和 `migrations` feature 开启。产品启动时显式传入各领域的迁移条目，迁移历史仍然沿用 #170 的独立 `aster_forge_migrations` 表。
+
+## 修订（2026-12-08）：哈希与 MAC 原语只经 aster_forge_crypto
+
+**哈希、MAC 和常量时间比较的原语只能经 `aster_forge_crypto` 使用**（#440）。只有 `aster_forge_crypto` 依赖实现它们的库，其他 Forge crate 一律调用 crypto 的 API。
+
+- **原因。** crypto 是负责哈希和 MAC 的 L0 crate，但有四个 crate 绕过它，自己依赖 `sha2`、`sha1`、`hmac`，各写了一份同样的原语：
+
+  | 重复的内容 | 位置 | 现在 |
+  | --- | --- | --- |
+  | 按长度分帧的 SHA-256（先写带版本的标签，每个字段再写成 `u64` 大端长度加字节） | `aster_forge_audit` 和 `aster_forge_mail` 的请求摘要（`write_str`，两份逐字相同），mail 的 `MailMessage::message_id`（内联了同样的分帧） | `Sha256Hasher`（`update`、`update_framed`） |
+  | 用 master key 派生的密钥算 HMAC-SHA-256（HKDF 标签、key 零填充到分组、清零、不会失败） | auth 的 `CodeHashKey` 和 `CooldownKey`；crypto 的 `hmac_sha256_hex` 返回 `Result`、只收一个切片，所以 auth 自己写了一份 | `HmacSha256Key`（`derive(master, label)`、`new(secret)`、`mac_hex(parts)`） |
+  | 手写 hex | mail 的 `HEX` 表，旁边就有 `bytes_to_hex` | `Sha256Hasher::finalize_hex` |
+  | 直接调用 `Sha256::digest` | auth 的 `LinkSecret::hash`、external_auth 的 PKCE S256 challenge | `sha256_hex`、`Sha256Hasher` |
+  | 直接用 HMAC-SHA-1，以及引入 `digest` trait | auth 的 TOTP 验证码（`hmac` + `sha1`）、恢复码摘要（引入 `sha1::Digest` 只为了调用 `new_sha256()` 返回值的方法） | `hmac_sign(HmacAlgorithm::Sha1, ..)`、`Sha256Hasher` |
+
+  `new_sha256()` 返回 `sha2::Sha256`，调用方必须引入 `digest` 的 trait，也就是自己再依赖一个哈希库。没有任何机制阻止下一个 crate 这样做。
+- **crypto 的 API。** 只加调用点需要的：`Sha256Hasher`（feature `sha256`）；`HmacSha256Key`（feature `hmac`，`derive` 还需要 `master-key`）；`HmacAlgorithm::Sha1`，只用于 TOTP 和 HOTP。它们取代 `new_sha256`、`sha256_digest_to_hex` 和 `hmac_sha256_hex`，后三者删除：一件事一个 API，crypto 也不再有需要另外依赖哈希库才能用的类型。PKCE 不需要新 API。
+- **存储形式不变。** 请求摘要、验证码、冷却、链接和恢复码的摘要、TOTP 验证码、`Message-ID` 和 PKCE challenge 逐字节不变。每一项都有钉在固定值上的测试，固定值在 Rust 之外独立算出；原来没有这种测试的，先在改动前的代码上补齐。
+- **强制检查。** 除 `aster_forge_crypto` 外，任何 crate 依赖 `PRIMITIVE_CRATES` 列表中的库（`sha1`、`sha2`、`sha3`、`md-5`、`md5`、`md4`、`blake2`、`blake3`、`ripemd`、`digest`、`hmac`、`hkdf`、`pbkdf2`、`argon2`、`scrypt`、`bcrypt`、`subtle`、`constant_time_eq`），`scripts/ci/check-crate-layers.py` 都报错，**不论依赖类型，dev-dependency 也算**：测试的期望值通过 crypto 的 API 计算，或者直接写成字面量。缺的功能加进 crypto，而不是直接依赖。
+- **唯一有记录的例外：`aster_forge_utils → md-5`。** `gravatar_hash` 用规范化邮箱的 MD5 命名头像，这是 Gravatar 的 URL 规定：它是协议标识，不是安全哈希，URL 也不能变。MD5 不放进 crypto，免得有人把它当安全原语去用；utils（L0）也不必为此新增一条到 crypto 的同层依赖。检查脚本的 `PRIMITIVE_EXCEPTIONS` 只放行这一条边，这条边不再需要时检查失败。
+- **对正文的补充。** 规则 4 的检查加上这条规则（这里 dev-dependency 也算，和分层规则不同）。分层表中 crypto 的职责写明 HMAC、常量时间比较，以及只有它依赖这些实现；`audit` 新增 `crypto?`（feature `store`），`mail` 新增 `crypto`。
 
 ## 背景：问题出在 crate 边界
 
@@ -74,7 +95,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_api_docs_macros` | OpenAPI 属性宏 | — | 不变 | — |
 | `aster_forge_macros` | 字符串协议枚举宏 | — | 不变 | — |
 | `aster_forge_alloc` | 分配器统计 | `logging?` | 只通过 `logging` 记日志，feature `jemalloc-stats`（#295） | `logging` |
-| `aster_forge_crypto` | 密码哈希、摘要、密文信封 | — | 不变 | — |
+| `aster_forge_crypto` | 密码哈希、摘要、HMAC、常量时间比较、密文信封；只有它依赖哈希、MAC 和常量时间比较的实现（2026-12-08 修订） | — | 不变 | — |
 | `aster_forge_validation` | 输入校验与规范化 | — | 不变 | — |
 | `aster_forge_http` | 出站 HTTP 客户端机制；编译期选自己的 TLS 后端（RFC 0003） | `tls` | 不变 | `tls` |
 | `aster_forge_xml` | 有界 XML 解析 | `utils` | 不变 | `utils` |
@@ -109,8 +130,8 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 
 | Crate | 职责 | 现在的依赖 | 拥有的表 |
 | --- | --- | --- | --- |
-| `aster_forge_audit` | 审计写入、导出 | `api?`、`db?`、`db_migration?`、`runtime`、`utils?` | `aster_forge_audit_logs` |
-| `aster_forge_mail` | 邮件发送、outbox 派发 | `db?`、`db_migration?`、`logging`、`runtime?`、`tasks?`、`tls`、`utils`、`validation` | `aster_forge_mail_outbox` |
+| `aster_forge_audit` | 审计写入、导出 | `api?`、`crypto?`、`db?`、`db_migration?`、`runtime`、`utils?` | `aster_forge_audit_logs` |
+| `aster_forge_mail` | 邮件发送、outbox 派发 | `crypto`、`db?`、`db_migration?`、`logging`、`runtime?`、`tasks?`、`tls`、`utils`、`validation` | `aster_forge_mail_outbox` |
 | `aster_forge_auth` | 会话、JWT、密码、登录退避、MFA；联系方式验证与账号找回的流程 kernel（#153） | `cache?`、`crypto?`、`db?`、`db_migration?`、`logging?`、`validation?` | 领域 `com.astercosm.forge.auth`：验证 token、冷却（P6、P7，feature `verification`）；领域 `com.astercosm.forge.auth.mfa`：TOTP 因子、恢复码（P4，feature `mfa`） |
 | `aster_forge_external_auth` | 外部认证 provider 驱动；外部登录流程 kernel（#148） | `auth?`（同层）、`crypto`、`db?`、`db_migration?`、`http?`、`logging`、`tls`、`utils`、`validation` | 领域 `com.astercosm.forge.external_auth`：外部身份、登录流程、待关联流程（P11，feature `store` 和 `migrations`） |
 | `aster_forge_webdav` | WebDAV 协议引擎 | `utils`、`xml` | — |

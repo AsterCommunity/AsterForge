@@ -124,6 +124,9 @@ runtime-component = [
 ]
 
 [dependencies]
+# The request digest of an outbox row (#232) and the Message-ID derived from its key (#239),
+# length-framed SHA-256 (RFC 0001: hashing only through crypto).
+aster_forge_crypto = { workspace = true, features = ["sha256"] }
 # Never a database TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
@@ -141,8 +144,6 @@ lettre = { workspace = true, features = ["tokio1"] }
 sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
-# The request digest of an outbox row (#232) and the Message-ID derived from its key (#239).
-sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
 # `std`: errors are logged as `&dyn std::error::Error` (#307).

@@ -1,12 +1,17 @@
-//! HMAC (RFC 2104) with SHA-256, SHA-384 or SHA-512: one typed API for every algorithm.
+//! HMAC (RFC 2104) with SHA-1, SHA-256, SHA-384 or SHA-512: one typed API for every algorithm.
 
 use crate::{CryptoError, Result, bytes_to_hex};
 use hmac::{Hmac, KeyInit, Mac};
+use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 
 /// The hash an HMAC is computed with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HmacAlgorithm {
+    /// HMAC-SHA-1: 20-byte tags. Only for protocols that fix it, such as TOTP and HOTP
+    /// (RFC 6238, RFC 4226), which authenticator apps implement with SHA-1; HMAC-SHA-1 remains a
+    /// sound MAC, but new designs use [`Self::Sha256`].
+    Sha1,
     /// HMAC-SHA-256: 32-byte tags.
     Sha256,
     /// HMAC-SHA-384: 48-byte tags.
@@ -21,16 +26,18 @@ pub struct HmacTag(TagBytes);
 
 #[derive(Clone, PartialEq, Eq)]
 enum TagBytes {
+    Sha1([u8; 20]),
     Sha256([u8; 32]),
     Sha384([u8; 48]),
     Sha512([u8; 64]),
 }
 
 impl HmacTag {
-    /// The tag's bytes (32, 48 or 64 of them).
+    /// The tag's bytes (20, 32, 48 or 64 of them).
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8] {
         match &self.0 {
+            TagBytes::Sha1(bytes) => bytes,
             TagBytes::Sha256(bytes) => bytes,
             TagBytes::Sha384(bytes) => bytes,
             TagBytes::Sha512(bytes) => bytes,
@@ -56,6 +63,7 @@ impl std::fmt::Debug for HmacTag {
 /// [`CryptoError::MessageAuthentication`] if the HMAC implementation rejects the key.
 pub fn hmac_sign(algorithm: HmacAlgorithm, key: &[u8], data: &[u8]) -> Result<HmacTag> {
     Ok(HmacTag(match algorithm {
+        HmacAlgorithm::Sha1 => TagBytes::Sha1(sign::<Hmac<Sha1>>(key, data)?.into()),
         HmacAlgorithm::Sha256 => TagBytes::Sha256(sign::<Hmac<Sha256>>(key, data)?.into()),
         HmacAlgorithm::Sha384 => TagBytes::Sha384(sign::<Hmac<Sha384>>(key, data)?.into()),
         HmacAlgorithm::Sha512 => TagBytes::Sha512(sign::<Hmac<Sha512>>(key, data)?.into()),
@@ -71,24 +79,11 @@ pub fn hmac_sign(algorithm: HmacAlgorithm, key: &[u8], data: &[u8]) -> Result<Hm
 /// [`CryptoError::MessageAuthentication`] if the HMAC implementation rejects the key.
 pub fn hmac_verify(algorithm: HmacAlgorithm, key: &[u8], data: &[u8], tag: &[u8]) -> Result<()> {
     match algorithm {
+        HmacAlgorithm::Sha1 => verify::<Hmac<Sha1>>(key, data, tag),
         HmacAlgorithm::Sha256 => verify::<Hmac<Sha256>>(key, data, tag),
         HmacAlgorithm::Sha384 => verify::<Hmac<Sha384>>(key, data, tag),
         HmacAlgorithm::Sha512 => verify::<Hmac<Sha512>>(key, data, tag),
     }
-}
-
-/// Computes HMAC-SHA-256 over `data` and returns lowercase hex.
-///
-/// For keyed cache components and lookup digests; it does not replace Argon2id for human
-/// passwords.
-///
-/// # Errors
-///
-/// [`CryptoError::MessageAuthentication`] if the HMAC implementation rejects the key.
-pub fn hmac_sha256_hex(key: &[u8], data: &[u8]) -> Result<String> {
-    Ok(bytes_to_hex(
-        hmac_sign(HmacAlgorithm::Sha256, key, data)?.as_bytes(),
-    ))
 }
 
 fn keyed<M: Mac + KeyInit>(key: &[u8], data: &[u8]) -> Result<M> {

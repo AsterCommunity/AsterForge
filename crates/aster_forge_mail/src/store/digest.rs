@@ -12,7 +12,7 @@
 //! by later builds: changing it needs a new version tag and a migration of the stored values. A
 //! test pins it.
 
-use sha2::{Digest, Sha256};
+use aster_forge_crypto::Sha256Hasher;
 
 /// The digest length in bytes: the width of the `request_digest` column.
 pub(crate) const REQUEST_DIGEST_BYTES: usize = 32;
@@ -33,25 +33,17 @@ pub(crate) struct RequestFields<'a> {
 /// its bytes, with the optional name as a presence byte (`0` absent, `1` present) before it.
 /// Length prefixes make the encoding injective: no two different contents share an input.
 pub(crate) fn request_digest(fields: &RequestFields<'_>) -> [u8; REQUEST_DIGEST_BYTES] {
-    let mut hasher = Sha256::new();
-    hasher.update(TAG);
-    write_str(&mut hasher, fields.template_code);
-    write_str(&mut hasher, fields.to_address);
+    let mut hasher = Sha256Hasher::new();
+    hasher
+        .update(TAG)
+        .update_framed(fields.template_code.as_bytes())
+        .update_framed(fields.to_address.as_bytes());
     match fields.to_name {
-        None => hasher.update([0]),
-        Some(name) => {
-            hasher.update([1]);
-            write_str(&mut hasher, name);
-        }
-    }
-    write_str(&mut hasher, fields.payload_json);
-    hasher.finalize().into()
-}
-
-fn write_str(hasher: &mut Sha256, value: &str) {
-    // A `usize` always fits a `u64` on the platforms Forge supports.
-    hasher.update((value.len() as u64).to_be_bytes());
-    hasher.update(value.as_bytes());
+        None => hasher.update(&[0]),
+        Some(name) => hasher.update(&[1]).update_framed(name.as_bytes()),
+    };
+    hasher.update_framed(fields.payload_json.as_bytes());
+    hasher.finalize()
 }
 
 #[cfg(test)]

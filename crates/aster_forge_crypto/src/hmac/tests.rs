@@ -1,7 +1,20 @@
 use super::*;
 
-/// RFC 4231 test case 1 (key 0x0b × 20, "Hi There") and case 2 ("Jefe") for every algorithm.
-const VECTORS: [(HmacAlgorithm, &[u8], &[u8], &str); 6] = [
+/// Test case 1 (key 0x0b × 20, "Hi There") and case 2 ("Jefe") for every algorithm: RFC 2202
+/// for SHA-1, RFC 4231 for the others.
+const VECTORS: [(HmacAlgorithm, &[u8], &[u8], &str); 8] = [
+    (
+        HmacAlgorithm::Sha1,
+        &[0x0b; 20],
+        b"Hi There",
+        "b617318655057264e28bc0b6fb378c8ef146be00",
+    ),
+    (
+        HmacAlgorithm::Sha1,
+        b"Jefe",
+        b"what do ya want for nothing?",
+        "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79",
+    ),
     (
         HmacAlgorithm::Sha256,
         &[0x0b; 20],
@@ -53,7 +66,7 @@ const VECTORS: [(HmacAlgorithm, &[u8], &[u8], &str); 6] = [
 ];
 
 #[test]
-fn every_algorithm_matches_rfc_4231() {
+fn every_algorithm_matches_rfc_2202_and_rfc_4231() {
     for (algorithm, key, data, expected) in VECTORS {
         let tag = hmac_sign(algorithm, key, data).unwrap();
         assert_eq!(bytes_to_hex(tag.as_bytes()), expected, "{algorithm:?}");
@@ -72,7 +85,7 @@ fn every_wrong_tag_is_a_mismatch() {
         let mut extended = bytes.to_vec();
         extended.push(0);
         let other = match algorithm {
-            HmacAlgorithm::Sha256 => HmacAlgorithm::Sha384,
+            HmacAlgorithm::Sha1 | HmacAlgorithm::Sha256 => HmacAlgorithm::Sha384,
             HmacAlgorithm::Sha384 | HmacAlgorithm::Sha512 => HmacAlgorithm::Sha256,
         };
         for (case, candidate) in [
@@ -100,18 +113,22 @@ fn every_wrong_tag_is_a_mismatch() {
     }
 }
 
+/// Each tag has its algorithm's output length.
 #[test]
-fn the_sha256_hex_helper_is_the_sha256_tag_in_hex() {
-    let data = b"Hi There";
-    let first = hmac_sha256_hex(&[0x0b; 20], data).unwrap();
-    assert_eq!(
-        first,
-        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-    );
-    assert_ne!(first, hmac_sha256_hex(&[0x0c; 20], data).unwrap());
-    assert_ne!(first, hmac_sha256_hex(&[0x0b; 20], b"Hi There!").unwrap());
-    assert_eq!(
-        hmac_sha256_hex(b"", b"").unwrap(),
-        "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
-    );
+fn tags_have_the_output_length_of_their_algorithm() {
+    for (algorithm, length) in [
+        (HmacAlgorithm::Sha1, 20),
+        (HmacAlgorithm::Sha256, 32),
+        (HmacAlgorithm::Sha384, 48),
+        (HmacAlgorithm::Sha512, 64),
+    ] {
+        assert_eq!(
+            hmac_sign(algorithm, b"key", b"data")
+                .unwrap()
+                .as_bytes()
+                .len(),
+            length,
+            "{algorithm:?}"
+        );
+    }
 }

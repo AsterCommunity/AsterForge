@@ -97,7 +97,7 @@ pub(super) async fn addresses_cool_down_without_an_account_and_are_never_stored(
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     );
-    let unkeyed = |text: &str| aster_forge_crypto::bytes_to_hex(&Sha256::digest(text.as_bytes()));
+    let unkeyed = |text: &str| aster_forge_crypto::sha256_hex(text.as_bytes());
     for text in &stored {
         for leaked in ["alice", "example", "@"] {
             assert!(!text.contains(leaked), "{leaked} in {text}");

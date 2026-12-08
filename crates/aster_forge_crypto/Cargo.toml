@@ -36,8 +36,8 @@ all-features = true
 default = []
 password = ["dep:argon2"]
 sha256 = ["dep:sha2"]
-# HMAC-SHA-256/384/512 (HmacAlgorithm, hmac_sign, hmac_verify, hmac_sha256_hex), including `sha256`.
-hmac = ["sha256", "dep:hmac"]
+# HMAC-SHA-1/256/384/512 (HmacAlgorithm, hmac_sign, hmac_verify) and HmacSha256Key, including `sha256`.
+hmac = ["sha256", "dep:hmac", "dep:sha1", "dep:zeroize"]
 # MasterKey: validation, generation and HKDF-SHA256 subkeys; no AEAD.
 master-key = ["dep:hkdf", "dep:rand", "dep:zeroize", "sha256"]
 # AES-GCM envelopes and SecretSealer on top of MasterKey.
@@ -50,6 +50,7 @@ base64 = { workspace = true, optional = true }
 hkdf = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
+sha1 = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 # `constant_time_eq`, in every build: the one constant-time comparison for products and Forge.
 subtle.workspace = true

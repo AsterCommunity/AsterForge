@@ -159,9 +159,53 @@ class TestLayerRule:
                 assert re.search(r"^TODO\(RFC-0001 (phase \d+|#\d+)(, (phase \d+|#\d+))*\): \S", reason)
 
 
+def primitive_errors(*packages, exceptions=None):
+    return layers.primitive_errors(list(packages), {} if exceptions is None else exceptions)
+
+
+class TestPrimitiveRule:
+    def test_crypto_may_depend_on_primitives(self):
+        assert primitive_errors(pkg("aster_forge_crypto", "L0", deps=["sha2", "hmac", "subtle"])) == []
+
+    def test_every_primitive_outside_crypto_fails_for_every_dependency_kind(self, subtests):
+        for dep in sorted(layers.PRIMITIVE_CRATES):
+            for kind, optional in ((None, False), (None, True), ("build", False), ("dev", False)):
+                with subtests.test(dep=dep, kind=kind, optional=optional):
+                    found = primitive_errors(pkg("aster_forge_mail", "L2", deps=[(dep, kind, optional)]))
+                    assert len(found) == 1, found
+                    assert f"aster_forge_mail -> {dep}" in found[0]
+                    assert "only through aster_forge_crypto" in found[0]
+
+    def test_other_dependencies_pass(self):
+        assert primitive_errors(pkg("aster_forge_mail", "L2", deps=["aster_forge_crypto", "serde", "base64"])) == []
+
+    def test_an_exception_excuses_only_its_edge(self):
+        exceptions = {("aster_forge_utils", "md-5"): "Gravatar"}
+        assert primitive_errors(pkg("aster_forge_utils", "L0", deps=["md-5"]), exceptions=exceptions) == []
+        found = primitive_errors(
+            pkg("aster_forge_utils", "L0", deps=["md-5", "sha1"]),
+            pkg("aster_forge_mail", "L2", deps=["md-5"]),
+            exceptions=exceptions,
+        )
+        assert len(found) == 2, found
+        assert any("aster_forge_utils -> sha1" in error for error in found)
+        assert any("aster_forge_mail -> md-5" in error for error in found)
+
+    def test_a_stale_exception_fails(self):
+        found = primitive_errors(pkg("aster_forge_utils", "L0"), exceptions={("aster_forge_utils", "md-5"): "Gravatar"})
+        assert len(found) == 1, found
+        assert "aster_forge_utils -> md-5" in found[0]
+        assert "no longer needed (Gravatar)" in found[0]
+
+    def test_the_documented_exceptions(self):
+        assert set(layers.PRIMITIVE_EXCEPTIONS) == {("aster_forge_utils", "md-5")}
+
+
 class TestWorkspace:
     def test_real_repository_passes(self):
-        assert layers.layer_errors(layers.workspace_packages(str(ROOT / "Cargo.toml"))) == []
+        packages = layers.workspace_packages(str(ROOT / "Cargo.toml"))
+        assert layers.layer_errors(packages) == []
+        assert layers.primitive_errors(packages) == []
 
     def test_real_repository_declares_test_support_as_test(self):
         packages = {p["name"]: p for p in layers.workspace_packages(str(ROOT / "Cargo.toml"))}
@@ -176,7 +220,7 @@ class TestWorkspace:
                     "L0",
                     '[dependencies]\nopt = { path = "../opt", optional = true }\n'
                     '[build-dependencies]\nbld = { path = "../bld" }\n'
-                    '[dev-dependencies]\ndev = { path = "../dev" }\n',
+                    '[dev-dependencies]\ndev = { path = "../dev" }\nsha2 = "0.11"\n',
                 ),
                 "opt": ("L1", ""),
                 "bld": ("L2", ""),
@@ -199,4 +243,8 @@ class TestWorkspace:
             assert "low (L0) -> opt (L1): depends on a higher layer" in output
             assert "low (L0) -> bld (L2): depends on a higher layer" in output
             assert "dev (L3)" not in output
-            assert len(re.findall(r"exception no longer needed", output)) == len(layers.EXCEPTIONS)
+            # A hash crate is refused even as a dev-dependency.
+            assert "low -> sha2: hashing, MAC and constant-time primitives" in output
+            assert len(re.findall(r"(?<!primitive )exception no longer needed", output)) == len(layers.EXCEPTIONS)
+            # The throwaway workspace has no aster_forge_utils, so the documented edges are stale.
+            assert len(re.findall(r"primitive exception no longer needed", output)) == len(layers.PRIMITIVE_EXCEPTIONS)

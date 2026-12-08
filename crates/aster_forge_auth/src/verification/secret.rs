@@ -1,13 +1,9 @@
 //! Secrets and their hashes: link secrets ([`LinkSecret`]), codes and the key they are hashed
 //! with ([`CodeHashKey`]), and the per-issue fence ([`IssueId`]).
 
-use std::sync::Arc;
-
-use aster_forge_crypto::{MasterKey, bytes_to_hex};
+use aster_forge_crypto::{HmacSha256Key, MasterKey, bytes_to_hex, sha256_hex};
 use data_encoding::BASE64URL_NOPAD;
-use hmac::{Hmac, KeyInit, Mac as _};
 use rand::RngExt as _;
-use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use super::error::{Result, VerificationField, VerificationFieldProblem, invalid};
@@ -22,9 +18,9 @@ pub const LINK_SECRET_CHARS: usize = 43;
 /// The HKDF label [`CodeHashKey::derive`] uses; versioned, so another derivation is a new label.
 pub const CODE_HASH_KEY_LABEL: &str = "aster-forge/verification-code-hash/v1";
 /// Fewest bytes of a key given to [`CodeHashKey::new`].
-pub const MIN_CODE_HASH_KEY_BYTES: usize = 32;
+pub const MIN_CODE_HASH_KEY_BYTES: usize = HmacSha256Key::MIN_BYTES;
 /// Most bytes of a key given to [`CodeHashKey::new`]: one SHA-256 block.
-pub const MAX_CODE_HASH_KEY_BYTES: usize = 64;
+pub const MAX_CODE_HASH_KEY_BYTES: usize = HmacSha256Key::MAX_BYTES;
 
 /// The secret of a link token: 256 random bits as 43 unpadded base64url characters, for the
 /// link the product mails. Only its SHA-256 is stored. `Debug` hides it, and it is zeroed on
@@ -70,7 +66,7 @@ impl LinkSecret {
 
     /// The stored form: lowercase hex SHA-256 of the 32 secret bytes.
     pub(super) fn hash(&self) -> String {
-        bytes_to_hex(&Sha256::digest(&self.bytes[..]))
+        sha256_hex(&self.bytes[..])
     }
 }
 
@@ -86,17 +82,16 @@ impl std::fmt::Debug for LinkSecret {
 /// [`Self::derive`] takes it from the product's master key (no extra secret to manage);
 /// [`Self::new`] takes a separate secret kept outside the database. Changing it (rotating the
 /// master key included) invalidates outstanding codes only, which live minutes. `Debug` hides
-/// it, and it is zeroed on drop.
+/// it, and it is zeroed on drop ([`HmacSha256Key`]).
 #[derive(Clone)]
-pub struct CodeHashKey(Arc<Zeroizing<[u8; MAX_CODE_HASH_KEY_BYTES]>>);
+pub struct CodeHashKey(HmacSha256Key);
 
 impl CodeHashKey {
     /// The key derived from `master`: HKDF-SHA256 with the fixed label [`CODE_HASH_KEY_LABEL`].
     /// Every instance of the product derives the same key.
     #[must_use]
     pub fn derive(master: &MasterKey) -> Self {
-        let subkey = master.derive_subkey(CODE_HASH_KEY_LABEL);
-        Self::padded(&subkey[..])
+        Self(HmacSha256Key::derive(master, CODE_HASH_KEY_LABEL))
     }
 
     /// A key from `secret`, [`MIN_CODE_HASH_KEY_BYTES`] to [`MAX_CODE_HASH_KEY_BYTES`] bytes.
@@ -105,24 +100,15 @@ impl CodeHashKey {
     ///
     /// [`super::VerificationStoreError::InvalidEntry`] for another length.
     pub fn new(secret: &[u8]) -> Result<Self> {
-        if !(MIN_CODE_HASH_KEY_BYTES..=MAX_CODE_HASH_KEY_BYTES).contains(&secret.len()) {
-            return Err(invalid(
+        HmacSha256Key::new(secret).map(Self).ok_or_else(|| {
+            invalid(
                 VerificationField::CodeHashKey,
                 VerificationFieldProblem::OutOfRange {
                     min: MIN_CODE_HASH_KEY_BYTES as u64,
                     max: MAX_CODE_HASH_KEY_BYTES as u64,
                 },
-            ));
-        }
-        Ok(Self::padded(secret))
-    }
-
-    /// The key zero-padded to SHA-256's block, which is how HMAC uses a key of at most one block:
-    /// the MAC equals HMAC under the unpadded key, and building it cannot fail.
-    fn padded(secret: &[u8]) -> Self {
-        let mut block = Zeroizing::new([0_u8; MAX_CODE_HASH_KEY_BYTES]);
-        block[..secret.len()].copy_from_slice(secret);
-        Self(Arc::new(block))
+            )
+        })
     }
 
     /// The stored form of `code` for `purpose` and `subject`: lowercase hex
@@ -133,14 +119,14 @@ impl CodeHashKey {
         subject: &VerificationSubject,
         code: &[u8],
     ) -> String {
-        let mut mac = <Hmac<Sha256> as KeyInit>::new((&**self.0).into());
-        mac.update(b"code\n");
-        mac.update(purpose.as_str().as_bytes());
-        mac.update(b"\n");
-        mac.update(subject.as_str().as_bytes());
-        mac.update(b"\n");
-        mac.update(code);
-        bytes_to_hex(&mac.finalize().into_bytes())
+        self.0.mac_hex(&[
+            b"code\n",
+            purpose.as_str().as_bytes(),
+            b"\n",
+            subject.as_str().as_bytes(),
+            b"\n",
+            code,
+        ])
     }
 }
 
