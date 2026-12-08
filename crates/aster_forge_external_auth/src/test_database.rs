@@ -161,6 +161,10 @@ impl SecondsClock {
 }
 
 impl TimeSource for SecondsClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test time source that delegates to ManualClock"
+    )]
     fn now(&self) -> DateTime<Utc> {
         self.0.now()
     }

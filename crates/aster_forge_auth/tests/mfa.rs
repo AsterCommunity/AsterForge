@@ -75,14 +75,22 @@ impl TestClock {
     }
 
     /// The reading in whole Unix seconds.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads the time it set on its own time source"
+    )]
     fn now(&self) -> i64 {
-        Clock::now(&self.0).timestamp()
+        TimeSource::now(&self.0).timestamp()
     }
 }
 
 impl TimeSource for TestClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test time source that delegates to ManualClock"
+    )]
     fn now(&self) -> DateTime<Utc> {
-        Clock::now(&self.0)
+        TimeSource::now(&self.0)
     }
 }
 

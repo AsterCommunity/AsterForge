@@ -219,7 +219,7 @@ pub(super) async fn leap_seconds_are_refused_or_held(backend: Backend) {
 /// reading with `MailOutboxStoreError::Clock` instead of holding it, and writes nothing.
 pub(super) async fn a_contract_breaking_clock_fails_the_dispatch(backend: Backend) {
     struct Broken;
-    impl Clock for Broken {
+    impl TimeSource for Broken {
         fn now(&self) -> DateTime<Utc> {
             leap_second(0)
         }

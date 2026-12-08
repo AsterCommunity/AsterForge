@@ -473,7 +473,7 @@ fn the_clock_is_read_after_the_lock_is_taken() {
         store: std::sync::OnceLock<Arc<GcraStore>>,
         read_under_lock: AtomicUsize,
     }
-    impl Clock for ProbingClock {
+    impl TimeSource for ProbingClock {
         fn now(&self) -> DateTime<Utc> {
             if self
                 .store
