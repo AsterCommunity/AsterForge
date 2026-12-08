@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn a_constant_lease_equals_the_run_time_one() {
         const MINUTE: LeaseTtl = LeaseTtl::secs::<60>();
-        assert_eq!(MINUTE.as_duration(), Duration::from_secs(60));
+        assert_eq!(MINUTE.as_duration(), Duration::from_mins(1));
         assert_eq!(
             LeaseTtl::secs::<1>(),
             LeaseTtl::from_secs(std::num::NonZeroU32::MIN)
