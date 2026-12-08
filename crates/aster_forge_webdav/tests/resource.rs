@@ -1,12 +1,12 @@
 //! Contract tests for resource identity, descendant rules, and path boundaries.
 
 use aster_forge_webdav::{
-    DavCopyMoveMethod, DavMutationFailure, DavMutationPlanError, DavPath, DavResourceKind,
-    DavResponseBody, Depth, collection_created_response, delete_success_response,
-    is_descendant_path, mutation_multistatus_response, mutation_plan_error_response,
-    mutation_success_response, plan_copy_move_request, replace_relative_prefix,
-    resource_identity_path, same_resource_path, validate_collection_create_target,
-    validate_delete_target,
+    DavCopyMoveMethod, DavMutationFailure, DavMutationPlanError, DavOverwrite, DavPath,
+    DavResourceKind, DavResponseBody, DavTreeDepth, Depth, collection_created_response,
+    delete_success_response, is_descendant_path, mutation_multistatus_response,
+    mutation_plan_error_response, mutation_success_response, plan_copy_move_request,
+    replace_relative_prefix, resource_identity_path, same_resource_path,
+    validate_collection_create_target, validate_delete_target,
 };
 use http::StatusCode;
 
@@ -95,7 +95,7 @@ fn rfc4918_9_9_3_planner_refuses_a_destination_containing_the_source() {
             (DavResourceKind::Collection, Depth::Infinity),
             (DavResourceKind::Collection, Depth::Zero),
         ] {
-            for overwrite in [false, true] {
+            for overwrite in [DavOverwrite::Forbidden, DavOverwrite::Allowed] {
                 for destination in ["/a", "/a/", "/a/b/", "/"] {
                     assert_eq!(
                         plan_copy_move_request(
@@ -121,7 +121,7 @@ fn rfc4918_9_9_3_planner_refuses_a_destination_containing_the_source() {
             Some(DavResourceKind::Collection),
             "/ab/x",
             "/a",
-            true,
+            DavOverwrite::Allowed,
         )
         .expect("an unrelated destination");
     }
@@ -141,7 +141,7 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
             Depth::Zero,
             "/docs",
             "/archive",
-            true,
+            DavOverwrite::Allowed,
             DavMutationPlanError::BadRequest,
         ),
         (
@@ -149,7 +149,7 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
             Depth::One,
             "/docs",
             "/archive",
-            true,
+            DavOverwrite::Allowed,
             DavMutationPlanError::BadRequest,
         ),
         (
@@ -157,7 +157,7 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
             Depth::Infinity,
             "/docs",
             "/docs/sub",
-            true,
+            DavOverwrite::Allowed,
             DavMutationPlanError::Forbidden,
         ),
         (
@@ -165,7 +165,7 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
             Depth::Infinity,
             "/docs",
             "/archive",
-            false,
+            DavOverwrite::Forbidden,
             DavMutationPlanError::PreconditionFailed,
         ),
     ];
@@ -190,19 +190,46 @@ fn resource_shape_planner_enforces_depth_path_and_overwrite_rules() {
             "no-store"
         );
     }
+}
 
-    let shallow = plan_copy_move_request(
-        DavCopyMoveMethod::Copy,
-        Depth::Zero,
-        DavResourceKind::Collection,
-        None,
-        "/docs",
-        "/archive",
-        true,
-    )
-    .expect("shallow copy");
-    assert!(!shallow.recursive_collection);
-    assert!(!shallow.destination_deep);
+/// RFC 4918 §9.8.3 and §9.9.2: whether the members go along, for every method, depth and kind of
+/// source. What the destination is does not matter.
+#[test]
+fn rfc4918_9_8_3_copy_and_move_plan_their_depth() {
+    use DavCopyMoveMethod::{Copy, Move};
+    use DavResourceKind::{Collection, File};
+    use DavTreeDepth::{Infinity, Zero};
+    for (method, depth, source, expected) in [
+        (Copy, Depth::Zero, File, Some(Zero)),
+        (Copy, Depth::One, File, Some(Zero)),
+        (Copy, Depth::Infinity, File, Some(Zero)),
+        (Copy, Depth::Zero, Collection, Some(Zero)),
+        (Copy, Depth::One, Collection, None),
+        (Copy, Depth::Infinity, Collection, Some(Infinity)),
+        (Move, Depth::Zero, File, Some(Zero)),
+        (Move, Depth::One, File, Some(Zero)),
+        (Move, Depth::Infinity, File, Some(Zero)),
+        (Move, Depth::Zero, Collection, None),
+        (Move, Depth::One, Collection, None),
+        (Move, Depth::Infinity, Collection, Some(Infinity)),
+    ] {
+        for destination in [None, Some(File), Some(Collection)] {
+            let plan = plan_copy_move_request(
+                method,
+                depth,
+                source,
+                destination,
+                "/docs",
+                "/archive",
+                DavOverwrite::Allowed,
+            );
+            assert_eq!(
+                plan.map(|plan| plan.depth),
+                expected.ok_or(DavMutationPlanError::BadRequest),
+                "{method:?} {depth:?} {source:?} onto {destination:?}"
+            );
+        }
+    }
 }
 
 #[test]

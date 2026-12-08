@@ -222,23 +222,61 @@ fn parse_depth_header(headers: &HeaderMap) -> Result<Option<Depth>, DavProtocolE
     }
 }
 
-/// Parses `Overwrite`, defaulting to `true` when the header is absent.
+/// The `Overwrite` header of a COPY or MOVE (RFC 4918 §10.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavOverwrite {
+    /// `Overwrite: T`, also when the header is absent: an existing destination is deleted first
+    /// (§9.8.4, §9.9.3).
+    Allowed,
+    /// `Overwrite: F`: an existing destination makes the request fail with 412.
+    Forbidden,
+}
+
+/// How much of a resource tree something covers or changes: the resource alone, or the resource
+/// and everything below it.
+///
+/// These are the two depths a lock can have (RFC 4918 §9.10.3) and the two a COPY, MOVE or
+/// DELETE can act on (§9.6.1, §9.8.3, §9.9.2). In a lock check, an operation is `Infinity` when it
+/// changes the members of an existing collection too, so that the locks below it count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DavTreeDepth {
+    /// The resource itself.
+    Zero,
+    /// The resource and everything below it.
+    Infinity,
+}
+
+impl TryFrom<Depth> for DavTreeDepth {
+    type Error = DavProtocolError;
+
+    /// `Depth: 1` names no tree depth; methods that accept it handle it before converting.
+    fn try_from(depth: Depth) -> Result<Self, Self::Error> {
+        match depth {
+            Depth::Zero => Ok(Self::Zero),
+            Depth::Infinity => Ok(Self::Infinity),
+            Depth::One => Err(DavProtocolError::bad_request("Invalid Depth header")),
+        }
+    }
+}
+
+/// Parses `Overwrite`, defaulting to [`DavOverwrite::Allowed`] when the header is absent
+/// (RFC 4918 §10.6).
 ///
 /// # Errors
 ///
 /// Returns an error when the `WebDAV` header is malformed or its condition fails.
-pub fn parse_overwrite(headers: &HeaderMap) -> Result<bool, DavProtocolError> {
+pub fn parse_overwrite(headers: &HeaderMap) -> Result<DavOverwrite, DavProtocolError> {
     let Some(value) = headers.get("Overwrite") else {
-        return Ok(true);
+        return Ok(DavOverwrite::Allowed);
     };
     let value = value
         .to_str()
         .map_err(|_| DavProtocolError::bad_request("Invalid Overwrite header"))?
         .trim();
     if value.eq_ignore_ascii_case("T") {
-        Ok(true)
+        Ok(DavOverwrite::Allowed)
     } else if value.eq_ignore_ascii_case("F") {
-        Ok(false)
+        Ok(DavOverwrite::Forbidden)
     } else {
         Err(DavProtocolError::bad_request("Invalid Overwrite header"))
     }

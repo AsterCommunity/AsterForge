@@ -198,7 +198,6 @@ fn backend_status(kind: DavBackendErrorKind) -> StatusCode {
         DavBackendErrorKind::Conflict | DavBackendErrorKind::AlreadyExists => StatusCode::CONFLICT,
         DavBackendErrorKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
         DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-        DavBackendErrorKind::Locked => StatusCode::LOCKED,
         DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
         DavBackendErrorKind::Unsupported => StatusCode::NOT_IMPLEMENTED,
         DavBackendErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,

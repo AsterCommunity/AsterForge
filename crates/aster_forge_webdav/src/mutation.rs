@@ -4,10 +4,10 @@ use http::StatusCode;
 
 use crate::response::{no_store_empty_response, xml_document_response};
 use crate::{
-    DavBackendErrorKind, DavDirectoryPageLimits, DavErrorCondition, DavMultiStatusError,
-    DavMutationFailure, DavPath, DavResourceKind, DavResponse, DavTraversalLimits, DavXmlError,
-    dav_error_element, delete_success_response, mutation_multistatus_response_with_limits,
-    mutation_success_response, same_resource_path,
+    DavBackendErrorKind, DavDirectoryPageLimits, DavErrorCondition, DavLockRefusal,
+    DavMultiStatusError, DavMutationFailure, DavOverwrite, DavPath, DavResourceKind, DavResponse,
+    DavTraversalLimits, DavTreeDepth, DavXmlError, dav_error_element, delete_success_response,
+    mutation_multistatus_response_with_limits, mutation_success_response, same_resource_path,
 };
 
 mod children;
@@ -31,8 +31,8 @@ pub enum DavMutationOperation {
 /// Product mutation performed by one authoritative commit.
 ///
 /// Each step checks the locks of its own targets in its transaction, with one
-/// [`blocking_lock`](crate::DavMutationCredentials::blocking_lock) call for each. None is `deep`,
-/// because members have their own steps:
+/// [`blocking_lock`](crate::DavMutationCredentials::blocking_lock) call for each, at
+/// [`DavTreeDepth::Zero`], because members have their own steps:
 ///
 /// | Step | Targets |
 /// |---|---|
@@ -45,6 +45,11 @@ pub enum DavMutationOperation {
 /// collection that contains it fails with 403 and writes nothing, however the two paths are
 /// spelled. The one exception is `MoveFile` onto the file itself under another spelling. It renames
 /// the file in place, by the rules for such a MOVE in [`DavMutationPort::transfer_tree`].
+///
+/// `PrepareCollection` of a MOVE fails the same way if its destination is inside its source. For a
+/// COPY it must not: a `Depth: 0` COPY of `/a/` to `/a/x/` is valid, because it copies no members
+/// (RFC 4918 §9.8.3), and the step does not know the depth. A COPY with members has already been
+/// through `transfer_tree`, which refuses it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DavMutationStepKind {
     /// Create or overwrite the destination file from the source file.
@@ -90,9 +95,10 @@ pub struct DavMutationCommand {
     pub source: DavPath,
     /// Destination path for transfer steps; `None` for deletions.
     pub destination: Option<DavPath>,
-    /// Whether a transfer step may replace an existing destination. When `false` and the
-    /// destination exists in the transaction, the step fails with 412 (RFC 4918 §9.8.4).
-    pub overwrite: bool,
+    /// Whether a transfer step may replace an existing destination. With
+    /// [`DavOverwrite::Forbidden`] and a destination that exists in the transaction, the step fails
+    /// with 412 (RFC 4918 §9.8.4).
+    pub overwrite: DavOverwrite,
 }
 
 impl DavMutationCommand {
@@ -110,12 +116,8 @@ pub enum DavMutationStepError {
     Locked {
         /// Path the failure status is reported against.
         affected_path: DavPath,
-        /// Root of that lock.
-        lock_root: DavPath,
-        /// Whether the request submitted the lock's token, as in
-        /// [`DavBlockingLock::token_submitted`](crate::DavBlockingLock::token_submitted). The
-        /// response then does not ask for it again.
-        token_submitted: bool,
+        /// Why the lock refuses the request.
+        refusal: DavLockRefusal,
     },
     /// The commit failed with a concrete resource status.
     Status {
@@ -127,13 +129,12 @@ pub enum DavMutationStepError {
 }
 
 impl DavMutationStepError {
-    /// Creates a lock failure referencing the blocking lock root.
+    /// Creates a lock failure of the resource at `affected_path`.
     #[must_use]
-    pub fn locked(affected_path: DavPath, lock_root: DavPath, token_submitted: bool) -> Self {
+    pub const fn locked(affected_path: DavPath, refusal: DavLockRefusal) -> Self {
         Self::Locked {
             affected_path,
-            lock_root,
-            token_submitted,
+            refusal,
         }
     }
 
@@ -163,7 +164,6 @@ impl DavMutationStepError {
             }
             DavBackendErrorKind::InsufficientStorage => StatusCode::INSUFFICIENT_STORAGE,
             DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            DavBackendErrorKind::Locked => StatusCode::LOCKED,
             DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
             DavBackendErrorKind::Unsupported => StatusCode::METHOD_NOT_ALLOWED,
             DavBackendErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
@@ -175,12 +175,12 @@ impl DavMutationStepError {
         match self {
             Self::Locked {
                 affected_path,
-                lock_root,
-                token_submitted: false,
+                refusal: DavLockRefusal::TokenNotSubmitted { lock_root },
             } => DavMutationFailure::locked(affected_path, lock_root),
-            Self::Locked { affected_path, .. } => {
-                DavMutationFailure::status(affected_path, StatusCode::LOCKED.as_u16())
-            }
+            Self::Locked {
+                affected_path,
+                refusal: DavLockRefusal::NotUsable { .. },
+            } => DavMutationFailure::status(affected_path, StatusCode::LOCKED.as_u16()),
             Self::Status {
                 affected_path,
                 status,
@@ -207,12 +207,18 @@ pub trait DavMutationPort: Send + Sync {
     /// decline, the implementation returns an error:
     ///
     /// - 403 if the destination contains the source, or if a COPY's destination is the source.
-    ///   Replacing it would delete the source. The executor has compared the two paths as text,
-    ///   which misses a backend that resolves `/A/` and `/a/`, or two Unicode forms of a name, to
-    ///   one resource. So the implementation decides this by the identities it resolved in the
-    ///   transaction. **This holds for a backend that declines every transfer too**: the steps that
-    ///   follow see one member at a time and cannot tell that they delete the source;
-    /// - 412 if `overwrite` is unset and the destination exists.
+    ///   Replacing it would delete the source;
+    /// - 403 if the destination is inside the source: its parent is the source collection or
+    ///   anything below it. A MOVE would cut the tree off from the root, as a cycle of collections,
+    ///   and a COPY would copy its own result (§9.8.3 warns of infinite recursion);
+    /// - 412 if `overwrite` is [`DavOverwrite::Forbidden`] and the destination exists.
+    ///
+    /// The planner has compared the two paths as text, which misses a backend that resolves `/A/`
+    /// and `/a/`, or two Unicode forms of a name, to one resource. So the implementation decides
+    /// the 403s by the identities it resolved in the transaction, under locks that keep the
+    /// ancestors of the destination in place until it commits. **This holds for a backend that
+    /// declines every transfer too**: the steps that follow see one member at a time and cannot
+    /// tell that they delete the source or copy into it.
     ///
     /// A MOVE whose destination is the source itself under another spelling, such as `/a/` to `/A/`
     /// where the backend ignores case, is a rename in place:
@@ -312,10 +318,13 @@ pub struct DavMutationRequest {
     pub destination_existed: bool,
     /// Whether the request may replace an existing destination (RFC 4918 §10.6). The planner has
     /// already rejected a destination it saw. Tree transfers and steps check again when they write,
-    /// and without `overwrite` no member of the destination is deleted.
-    pub overwrite: bool,
-    /// Whether collection children are recursed; `false` performs shallow transfers.
-    pub recurse_collections: bool,
+    /// and with [`DavOverwrite::Forbidden`] no member of the destination is deleted.
+    pub overwrite: DavOverwrite,
+    /// Whether a collection's members are transferred too. `Zero` is valid only for COPY, which
+    /// then creates the destination collection with the source's properties and none of its
+    /// members (RFC 4918 §9.8.3); a MOVE or DELETE of a collection is always `Infinity`. A file has
+    /// no members, and either value transfers it alone.
+    pub depth: DavTreeDepth,
 }
 
 /// Terminal reason when bounded execution stops before draining its work queue.

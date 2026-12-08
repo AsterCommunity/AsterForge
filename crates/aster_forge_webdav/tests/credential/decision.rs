@@ -2,7 +2,7 @@
 //!
 //! The hierarchy here is made of numbers, as a product that identifies resources by id would use.
 
-use aster_forge_webdav::{DavBlockingLock, DavLockFacts};
+use aster_forge_webdav::{DavLockFacts, DavLockRefusal, DavLockScope, DavTreeDepth};
 
 use super::*;
 
@@ -14,8 +14,19 @@ const TOP: &[u32] = &[];
 const OWN: &str = "urn:uuid:own";
 const OTHER: &str = "urn:uuid:other";
 
-/// A lock's root and whether it has depth infinity.
-type Scope = (&'static [u32], bool);
+fn not_submitted(lock_root: &str) -> DavLockRefusal {
+    DavLockRefusal::TokenNotSubmitted {
+        lock_root: path(lock_root),
+    }
+}
+
+/// A lock's root and its depth.
+type Root = (&'static [u32], DavTreeDepth);
+
+const ZERO: DavTreeDepth = DavTreeDepth::Zero;
+const INF: DavTreeDepth = DavTreeDepth::Infinity;
+const SHARED: DavLockScope = DavLockScope::Shared;
+const EXCLUSIVE: DavLockScope = DavLockScope::Exclusive;
 
 /// Alice's credentials, with both tokens submitted.
 fn alice() -> DavMutationCredentials {
@@ -25,141 +36,141 @@ fn alice() -> DavMutationCredentials {
 }
 
 fn facts<'a>(
-    (root, deep): Scope,
-    shared: bool,
+    (root, depth): Root,
+    scope: DavLockScope,
     token: &'a str,
     creator: Option<&'a DavPrincipalId>,
 ) -> DavLockFacts<'a, u32> {
     DavLockFacts {
         root,
-        deep,
-        shared,
+        depth,
+        scope,
         token,
         creator,
         timeout_at: None,
     }
 }
 
-const SHARED_CASES: &[(&str, Scope, Scope, Scope, bool)] = &[
+const SHARED_CASES: &[(&str, Root, Root, Root, bool)] = &[
     // (case, operation, Bob's lock, Alice's lock, allowed)
-    ("same file", (A_X, false), (A_X, false), (A_X, false), true),
+    ("same file", (A_X, ZERO), (A_X, ZERO), (A_X, ZERO), true),
     (
         "both depth 0, deep operation",
-        (A, true),
-        (A, false),
-        (A, false),
+        (A, INF),
+        (A, ZERO),
+        (A, ZERO),
         true,
     ),
     (
         "same deep root, deep operation",
-        (A, true),
-        (A, true),
-        (A, true),
+        (A, INF),
+        (A, INF),
+        (A, INF),
         true,
     ),
     // DELETE /a/: Alice's depth-0 lock does not protect /a/x, Bob's lock does.
     (
         "depth 0 against infinity, deep operation",
-        (A, true),
-        (A, true),
-        (A, false),
+        (A, INF),
+        (A, INF),
+        (A, ZERO),
         false,
     ),
     // PROPPATCH /a/ changes the collection alone, which both locks protect.
     (
         "depth 0 against infinity, shallow operation",
-        (A, false),
-        (A, true),
-        (A, false),
+        (A, ZERO),
+        (A, INF),
+        (A, ZERO),
         true,
     ),
     (
         "infinity against depth 0, deep operation",
-        (A, true),
-        (A, false),
-        (A, true),
+        (A, INF),
+        (A, ZERO),
+        (A, INF),
         true,
     ),
     // PUT /a/x: one lock on the collection, one on the file, in either role.
     (
         "ancestor clears member",
-        (A_X, false),
-        (A_X, false),
-        (A, true),
+        (A_X, ZERO),
+        (A_X, ZERO),
+        (A, INF),
         true,
     ),
     (
         "member clears ancestor",
-        (A_X, false),
-        (A, true),
-        (A_X, false),
+        (A_X, ZERO),
+        (A, INF),
+        (A_X, ZERO),
         true,
     ),
     (
         "top clears member",
-        (A_X, false),
-        (A_X, false),
-        (TOP, true),
+        (A_X, ZERO),
+        (A_X, ZERO),
+        (TOP, INF),
         true,
     ),
     // A depth-0 lock on the collection says nothing about the file.
     (
         "depth 0 ancestor",
-        (A_X, false),
-        (A_X, false),
-        (A, false),
+        (A_X, ZERO),
+        (A_X, ZERO),
+        (A, ZERO),
         false,
     ),
     // DELETE /a/ with a lock below it.
     (
         "deep ancestor clears a lock below the target",
-        (A, true),
-        (A_X, true),
-        (A, true),
+        (A, INF),
+        (A_X, INF),
+        (A, INF),
         true,
     ),
     (
         "same member lock below the target",
-        (A, true),
-        (A_X, false),
-        (A_X, false),
+        (A, INF),
+        (A_X, ZERO),
+        (A_X, ZERO),
         true,
     ),
     (
         "a lock below does not clear its ancestor",
-        (A, true),
-        (A, true),
-        (A_X, true),
+        (A, INF),
+        (A, INF),
+        (A_X, INF),
         false,
     ),
     (
         "a deeper lock does not clear its parent",
-        (A, true),
-        (A_X, false),
-        (A_X_Y, true),
+        (A, INF),
+        (A_X, ZERO),
+        (A_X_Y, INF),
         false,
     ),
     // Documented as conservative: a lock does not say whether its root is a collection.
     (
         "depth 0 against infinity on a member",
-        (A, true),
-        (A_X, true),
-        (A_X, false),
+        (A, INF),
+        (A_X, INF),
+        (A_X, ZERO),
         false,
     ),
     // The backend reports a lock that is unrelated by name: its whole scope counts.
     (
         "unrelated root, same lock root",
-        (A, false),
-        (A_X, false),
-        (A_X, false),
+        (A, ZERO),
+        (A_X, ZERO),
+        (A_X, ZERO),
         true,
     ),
     (
         "unrelated root, target lock",
-        (A, false),
-        (A_X, false),
-        (A, false),
+        (A, ZERO),
+        (A_X, ZERO),
+        (A, ZERO),
         false,
     ),
 ];
@@ -170,15 +181,15 @@ const SHARED_CASES: &[(&str, Scope, Scope, Scope, bool)] = &[
 fn rfc4918_6_2_a_shared_lock_clears_what_it_protects() {
     let (alice_id, bob_id) = (id(ALICE), id(BOB));
     let credentials = alice();
-    for &(case, (target, deep), bob, own, allowed) in SHARED_CASES {
-        let bob = facts(bob, true, "urn:uuid:bob", Some(&bob_id));
-        let own = facts(own, true, OWN, Some(&alice_id));
+    for &(case, (target, depth), bob, own, allowed) in SHARED_CASES {
+        let bob = facts(bob, SHARED, "urn:uuid:bob", Some(&bob_id));
+        let own = facts(own, SHARED, OWN, Some(&alice_id));
         for locks in [[bob, own], [own, bob]] {
-            let blocking = credentials.blocking_lock(target, deep, &locks, NOW);
+            let blocking = credentials.blocking_lock(target, depth, &locks, NOW);
             assert_eq!(blocking.is_none(), allowed, "{case}");
             if let Some(blocking) = blocking {
-                assert_eq!(locks[blocking.index], bob, "{case}");
-                assert!(!blocking.token_submitted);
+                assert_eq!(locks[blocking.index()], bob, "{case}");
+                assert_eq!(blocking.refusal(&path("/a/")), not_submitted("/a/"));
             }
         }
     }
@@ -189,26 +200,29 @@ fn rfc4918_6_2_a_shared_lock_clears_what_it_protects() {
 fn only_shared_webdav_locks_are_cleared_by_another_lock() {
     let (alice_id, bob_id) = (id(ALICE), id(BOB));
     let credentials = alice();
-    let scope: Scope = (A, true);
-    let own = facts(scope, true, OWN, Some(&alice_id));
-    for (shared, creator, allowed) in [
-        (true, Some(&bob_id), true),
-        (false, Some(&bob_id), false),
-        (true, None, false),
-        (false, None, false),
+    let root: Root = (A, INF);
+    let own = facts(root, SHARED, OWN, Some(&alice_id));
+    for (scope, creator, allowed) in [
+        (SHARED, Some(&bob_id), true),
+        (EXCLUSIVE, Some(&bob_id), false),
+        (SHARED, None, false),
+        (EXCLUSIVE, None, false),
         // Alice's second lock: its token was submitted, so it is satisfied by itself.
-        (true, Some(&alice_id), true),
-        (false, Some(&alice_id), true),
+        (SHARED, Some(&alice_id), true),
+        (EXCLUSIVE, Some(&alice_id), true),
     ] {
-        let other = facts(scope, shared, OTHER, creator);
-        for deep in [false, true] {
+        let other = facts(root, scope, OTHER, creator);
+        for depth in [ZERO, INF] {
+            let blocking = credentials.blocking_lock(A, depth, &[own, other], NOW);
             assert_eq!(
-                credentials.blocking_lock(A, deep, &[own, other], NOW),
-                (!allowed).then_some(DavBlockingLock {
-                    index: 1,
-                    token_submitted: true,
-                }),
-                "shared {shared}, creator {creator:?}"
+                blocking.map(|blocking| (blocking.index(), blocking.refusal(&path("/a/")))),
+                (!allowed).then(|| (
+                    1,
+                    DavLockRefusal::NotUsable {
+                        lock_root: path("/a/")
+                    }
+                )),
+                "{scope:?}, creator {creator:?}"
             );
         }
     }
@@ -219,9 +233,9 @@ fn only_shared_webdav_locks_are_cleared_by_another_lock() {
 fn only_a_satisfied_shared_lock_clears_another() {
     let (alice_id, bob_id) = (id(ALICE), id(BOB));
     let credentials = alice();
-    let scope: Scope = (A, true);
-    let bob = facts(scope, true, "urn:uuid:bob", Some(&bob_id));
-    let own = facts(scope, true, OWN, Some(&alice_id));
+    let root: Root = (A, INF);
+    let bob = facts(root, SHARED, "urn:uuid:bob", Some(&bob_id));
+    let own = facts(root, SHARED, OWN, Some(&alice_id));
     let expired = DavLockFacts {
         timeout_at: Some(NOW),
         ..own
@@ -236,7 +250,7 @@ fn only_a_satisfied_shared_lock_clears_another() {
         (expired, false),
         (
             DavLockFacts {
-                shared: false,
+                scope: EXCLUSIVE,
                 ..own
             },
             false,
@@ -244,7 +258,7 @@ fn only_a_satisfied_shared_lock_clears_another() {
     ] {
         assert_eq!(
             credentials
-                .blocking_lock(A, true, &[bob, own], NOW)
+                .blocking_lock(A, INF, &[bob, own], NOW)
                 .is_none(),
             allowed,
             "{own:?}"
@@ -266,7 +280,7 @@ fn only_a_satisfied_shared_lock_clears_another() {
     ] {
         assert!(
             credentials
-                .blocking_lock(A, true, &[bob, own], NOW)
+                .blocking_lock(A, INF, &[bob, own], NOW)
                 .is_some(),
             "{own:?}"
         );
@@ -278,11 +292,11 @@ fn only_a_satisfied_shared_lock_clears_another() {
 fn trailing_slashes_do_not_separate_lock_roots() {
     let locks = Locks::new(vec![
         DavLock {
-            shared: true,
+            scope: DavLockScope::Shared,
             ..lock("/locked/", "urn:uuid:bob", Some(BOB))
         },
         DavLock {
-            shared: true,
+            scope: DavLockScope::Shared,
             ..lock("/locked", TOKEN, Some(ALICE))
         },
     ]);
@@ -290,12 +304,7 @@ fn trailing_slashes_do_not_separate_lock_roots() {
     let request = request(DavMethod::Delete, "/locked/", Some(&if_header));
     let credentials = credentials(&locks, &request, principal(ALICE)).expect("If is true");
     assert_eq!(
-        block_on(enforce_unlocked(
-            &locks,
-            &request.target,
-            true,
-            &credentials
-        )),
+        block_on(enforce_unlocked(&locks, &request.target, INF, &credentials)),
         Ok(())
     );
     assert_eq!(path("/").segments().count(), 0);
@@ -308,17 +317,15 @@ fn trailing_slashes_do_not_separate_lock_roots() {
 fn every_lock_is_cleared_by_a_single_own_lock() {
     let (alice_id, bob_id) = (id(ALICE), id(BOB));
     let credentials = alice();
-    let own = |scope| facts(scope, true, OWN, Some(&alice_id));
-    let bob = |scope| facts(scope, true, "urn:uuid:bob", Some(&bob_id));
+    let own = |root| facts(root, SHARED, OWN, Some(&alice_id));
+    let bob = |root| facts(root, SHARED, "urn:uuid:bob", Some(&bob_id));
 
-    let one_left = [own((A_X, true)), bob((A_X, false)), bob((A, false))];
+    let one_left = [own((A_X, INF)), bob((A_X, ZERO)), bob((A, ZERO))];
+    let blocking = credentials.blocking_lock(A, INF, &one_left, NOW);
     assert_eq!(
-        credentials.blocking_lock(A, true, &one_left, NOW),
-        Some(DavBlockingLock {
-            index: 2,
-            token_submitted: false,
-        })
+        blocking.map(|blocking| (blocking.index(), blocking.refusal(&path("/a/")))),
+        Some((2, not_submitted("/a/")))
     );
-    let together = [own((A, false)), own((A_X, true)), bob((A, true))];
-    assert!(credentials.blocking_lock(A, true, &together, NOW).is_some());
+    let together = [own((A, ZERO)), own((A_X, INF)), bob((A, INF))];
+    assert!(credentials.blocking_lock(A, INF, &together, NOW).is_some());
 }

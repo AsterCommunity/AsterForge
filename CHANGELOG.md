@@ -1511,16 +1511,94 @@ cutover: stop old instances before the new one migrates. (#139)
   | Matching on `DavDownloadOpenError` | On `RepresentationGone`, resolve and plan again once, then answer 500. Return `NotFound` from `open` only when that version's bytes no longer exist |
   | `get_props_many(&paths, ..)`, `get_props`, `have_props` | Query by the resource ids the directory page already holds |
   | `discover_many(&paths)` per page | `member_locks(locks, &collection)` once per request, then `lock.covers(&child)` |
-  | `impl DavMutationPort` | Add `transfer_tree`; `Ok(DavTreeTransferOutcome::Declined)` keeps today's per-node behavior. Before that, rename in place if a MOVE's destination resolves to the source itself, return 403 if the destination contains the source or is the source of a COPY, and 412 if `overwrite` is unset and the destination exists. Check `command.overwrite` in transfer steps. `DeleteCollection` removes only an empty collection, decided under the lock that creating a member takes |
-  | `DavMutationStepError::locked(path, lock_root)` | Pass `blocking.token_submitted` as the third argument |
+  | `impl DavMutationPort` | Add `transfer_tree`; `Ok(DavTreeTransferOutcome::Declined)` keeps today's per-node behavior. Before that, rename in place if a MOVE's destination resolves to the source itself, return 403 if the destination contains the source or is the source of a COPY, and 412 if `overwrite` is `DavOverwrite::Forbidden` and the destination exists. Check `command.overwrite` in transfer steps. `DeleteCollection` removes only an empty collection, decided under the lock that creating a member takes |
+  | `DavMutationStepError::locked(path, lock_root)` | `locked(path, blocking.refusal(&lock_root))`; see the #471 entry |
   | `DavMutationRequest { .. }` | Set `overwrite` from the request head |
-  | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, deep, &credentials)`; the same for `enforce_parent_unlocked` |
-  | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, deep, &facts, now)` in the writing transaction, once for each target and parent with that target's locks; its documentation lists them |
+  | `enforce_unlocked(.., prefix, if_header, scheme, host)`, also under `actix` | `resolve_mutation_credentials(&request_head, principal, ..)` once, then `enforce_unlocked(locks, path, depth, &credentials)`; the same for `enforce_parent_unlocked` |
+  | `credentials.submitted_lock_tokens`, `submitted_lock_tokens*`, `DavLockSystem::check` | `credentials.blocking_lock(target, depth, &facts, now)` in the writing transaction, once for each target and parent with that target's locks; its documentation lists them |
   | `DavMutationCredentials::{default, merge}`, `DavWriteOptions::default` | One value for the whole request; `without_tokens(principal)` when there is no request |
   | `lock_system.unlock(..)`, `lock_system.refresh(..)` | `aster_forge_webdav::{unlock, refresh_lock}`; map `DavLockError::Forbidden` to `lock_forbidden_response()` |
   | `impl DavLockSystem` | Add `now`; fill `creator`; store `request.creator()` with a new lock; check expiry in the `lock` and `refresh` transactions; refuse a new lock that overlaps one without a creator; `unlock` and `refresh` take a `DavLockRemoval` or `DavLockRenewal` |
   | `plan_lock_request(.., prefix, ..)` | Pass `&principal` instead; handle `AnonymousPrincipal` |
   | `DavFileSystem::{remove_dir, remove_file, rename, copy, patch_props}`, `DavLockSystem::delete` | Remove the implementations; use `DavMutationPort` and the product's PROPPATCH transaction |
+
+- **`aster_forge_webdav`: a lock first seen in the writing transaction answers 423 like the check
+  before it (breaking for backend implementers, #471)**
+  - **One value for a refused lock: `DavLockRefusal::{TokenNotSubmitted, NotUsable}`, each with
+    its `lock_root`.** `DavBlockingLock::refusal(&lock_root)` makes it from the lock decision, and
+    every lock failure holds it unchanged: `DavWriteError::Locked(refusal)`,
+    `DavMutationStepError::Locked { affected_path, refusal }` and
+    `DavLockError::ParentLocked(refusal)`. `NotUsable` (the token was submitted, but the principal
+    may not use the lock) replaces the `token_submitted: bool` these used to carry, and
+    `DavBlockingLock`'s fields are private: `index()` and `refusal(..)` read it.
+  - `DavWriteError::{Locked, PreconditionFailed, Backend}` replaces `DavLockEnforcementError`. `enforce_unlocked` and
+    `enforce_parent_unlocked` return it, and so do the backend methods that open or commit a change
+    of one resource: `DavFileSystem::create_dir`, `open_write`, `open_random_write`, both `finish`
+    methods and `DavVersionControlPort::version_control`. `create_dir` could not report a lock at
+    all, and the others could not say which one, so their 423 had no `DAV:lock-token-submitted`.
+  - `write_error_response(prefix, &error)` answers all of them. It replaces
+    `actix::lock_enforcement_error_response`, `lock_conflict_response` and
+    `lock_unusable_response`.
+  - `DavBackendErrorKind::Locked` is removed: it named no lock.
+  - `DavLockError::ParentLocked(DavLockRefusal)` is new, for a LOCK that would create a resource in a collection
+    whose lock the request does not satisfy (RFC 4918 §7.4). `Conflict` would answer it with
+    `DAV:no-conflicting-lock`.
+  - **No `bool` in the public API selects a mode.** Each became an enum named after the protocol
+    value it carries:
+    - `DavOverwrite::{Allowed, Forbidden}` (RFC 4918 §10.6, `T` and `F`) in `DavRequestHead`,
+      `DavMutationRequest`, `DavMutationCommand`, `DavTreeTransfer`, `plan_copy_move_request` and
+      `parse_overwrite`, which still defaults to `Allowed` when the header is absent.
+      `DavRequestHead::overwrite` is no longer an `Option`: the default is already applied.
+    - `DavLockScope::{Exclusive, Shared}` (§14.13) replaces `shared` and `DavTreeDepth::{Zero,
+      Infinity}` (§9.10.3) replaces `deep` in `DavLock`, `DavLockAcquireRequest` (and `new`),
+      `DavLockFacts`, `DavLockPlan::Acquire`, `DavLockXml` and `DavLockRequestBody`. The depth of an
+      operation in a lock check is a `DavTreeDepth` too: `enforce_unlocked`,
+      `DavMutationCredentials::blocking_lock` and `DavLockSystem::conflicting_locks`.
+    - `DavWriteMode::{CreateOrReplace, CreateOnly, ReplaceOnly}` replaces `truncate`, `create` and
+      `create_new`. Three bools allowed combinations that mean nothing, such as `create_new`
+      without `create`. The mode is in `DavPutWritePlan::Replace { mode }` and an argument of
+      `DavWriteSystem::open_write`; `DavWriteOptions` has none. A partial write therefore cannot
+      create its target, and `X-Update-Range` on a missing target is now `PartialTargetMissing`
+      (409), like `Content-Range`. Every `If-Match` plans `ReplaceOnly`, entity tags included, so
+      a file deleted after the plan is not created again. A write that the mode does not allow is
+      `DavWriteError::PreconditionFailed`, which `write_error_response` answers with 412 (RFC 9110
+      §9.3.4, §13.1.1, §13.1.2).
+    - `DavDownloadMethod::{Get, Head}` replaces `head_only` in `plan_download_response` and
+      `plan_download_response_with_multi_range`.
+    - `DavTreeDepth::{Zero, Infinity}` replaces `DavMutationRequest::recurse_collections`
+      (now `depth`) and `DavCopyMovePlan::recursive_collection` (now `depth`).
+      `DavCopyMovePlan::destination_deep` is removed. Before execution, a COPY or MOVE checks the
+      locks of both roots and their parents at `DavTreeDepth::Zero`; a locked member is found in
+      the transactions and named in the 207 (RFC 4918 §9.8.3, §9.9.2).
+    - `DavPropertyPatchAction::{Set, Remove}` replaces `DavPropertyPatchRequest::set` (now
+      `action`).
+    - `DavReturnPreference::{Minimal, Representation}` replaces `DavPreferencePlan::return_minimal`
+      and `return_representation` with `return_preference: Option<DavReturnPreference>`. RFC 7240
+      §4.2 makes the two values exclude each other, so a request with both gets neither.
+    - The bools that remain state facts, such as `resource_existed`, or a planner's conclusion,
+      such as `DavProppatchAtomicPlan::apply`.
+  - `lockdiscovery` writes the depth `infinity` in lowercase (RFC 4918 §14.4).
+  - **A destination inside the source is 403 by identity too.** `plan_copy_move_request` compares
+    text, so `MOVE /a/` to `/A/x/` passes it on a backend that ignores case. The contract of
+    `DavMutationPort` now requires the backend to refuse it.
+
+  | Product code | Change |
+  |---|---|
+  | `impl DavFileSystem`: `create_dir` | Return `DavWriteError`: `blocking.refusal(&lock_root).into()` for a lock; other failures are `DavBackendError::from(fs_error).into()`. The MKCOL handler answers `AlreadyExists` with 405, `NotFound` with 409 and the rest with `write_error_response` |
+  | `open_write`, `finish`, `version_control` and their handlers | The same error; `write_error_response(prefix, &error)` instead of `backend_error_response(&error)`. `write_bytes` and `abort` keep `DavBackendError` |
+  | `DavLockEnforcementError::Conflict { path, token_submitted }` | `DavWriteError::Locked(refusal)`; `refusal.lock_root()`, and `NotUsable` for `token_submitted: true` |
+  | `blocking.index`, `blocking.token_submitted` | `blocking.index()`, `blocking.refusal(&lock_root)` |
+  | `DavMutationStepError::locked(path, lock_root, token_submitted)` | `locked(path, blocking.refusal(&lock_root))` |
+  | `actix::lock_enforcement_error_response(error, prefix)` | `actix::into_response(write_error_response(prefix, &error))` |
+  | `DavLockSystem::lock` that creates a resource | Return `ParentLocked(blocking.refusal(&lock_root))` for a lock on the parent; the LOCK handler answers `write_error_response(prefix, &refusal.into())` |
+  | `shared: bool`, `deep: bool` on locks; `deep` arguments | `scope: DavLockScope::{Exclusive, Shared}`, `depth: DavTreeDepth::{Zero, Infinity}`; `conflicting_locks(path, depth)`, `enforce_unlocked(locks, path, depth, ..)`, `blocking_lock(target, depth, ..)` |
+  | `DavWriteOptions { truncate, create, create_new, .. }`; `plan.create`, `plan.create_new` | `open_write(path, mode, options)` with the `mode` of `DavPutWritePlan::Replace { mode }`. In `open_write`: `CreateOnly` and the target exists, or `ReplaceOnly` and it is missing, is `DavWriteError::PreconditionFailed`, and so is an entity tag that changed since the plan |
+  | `plan_download_response*(headers, head_only, ..)` | `plan_download_response*(headers, DavDownloadMethod::Get` or `Head`, ..)` |
+  | `recurse_collections: plan.recursive_collection`, `plan.destination_deep` | `depth: plan.depth`; `enforce_unlocked(locks, &destination, DavTreeDepth::Zero, ..)`, and the same for the source of a MOVE |
+  | `patch.set` from `parse_proppatch_request` | `patch.action == DavPropertyPatchAction::Set` |
+  | `plan.return_minimal`, `plan.return_representation` | `plan.return_preference == Some(DavReturnPreference::Minimal)` or `Representation` |
+  | `overwrite: true` / `false`, `if overwrite`, `!overwrite` | `DavOverwrite::Allowed` / `Forbidden`, `== DavOverwrite::Allowed`, `== DavOverwrite::Forbidden`; `request_head.overwrite` is a plain `DavOverwrite` |
+  | `DavMutationPort::transfer_tree` | Return 403 if the destination's parent resolves to the source collection or anything below it, before any `Declined`. `PrepareCollection` of a MOVE checks the same, but not that of a COPY, which may have `Depth: 0` |
 
 - **`ForgeReady` takes the process's `Clock` where it is made; no `SystemClock` default
   (breaking, #445, the last part of #443)** — `schema::verify(db, tables, clock)`,

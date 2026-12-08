@@ -2,8 +2,8 @@
 
 use aster_forge_webdav::{
     DavCapabilityDeclaration, DavExtensionPackage, DavExtensionSet, DavLockingCapability,
-    DavMethod, DavMethodSet, DavPreferenceSet, DavResourceState, Depth, plan_capabilities,
-    plan_preferences,
+    DavMethod, DavMethodSet, DavPreferenceSet, DavResourceState, DavReturnPreference, Depth,
+    plan_capabilities, plan_preferences,
 };
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
@@ -198,7 +198,7 @@ fn return_minimal_applies_only_to_the_rfc_webdav_response_shapes() {
             method,
             None,
         );
-        assert!(plan.return_minimal);
+        assert_eq!(plan.return_preference, Some(DavReturnPreference::Minimal));
         assert_eq!(
             plan.preference_applied_header(DavPreferenceSet::RETURN_MINIMAL)
                 .expect("applied"),
@@ -207,7 +207,7 @@ fn return_minimal_applies_only_to_the_rfc_webdav_response_shapes() {
     }
 
     let ignored = plan_preferences(&snapshot, &prefer("return=minimal"), DavMethod::Get, None);
-    assert!(!ignored.return_minimal);
+    assert_eq!(ignored.return_preference, None);
     assert!(
         ignored
             .preference_applied_header(DavPreferenceSet::RETURN_MINIMAL)
@@ -223,8 +223,9 @@ fn extended_mkcol_uses_return_minimal_but_plain_mkcol_does_not() {
         &[DavExtensionPackage::Prefer],
     );
     assert!(
-        !plan_preferences(&plain, &prefer("return=minimal"), DavMethod::Mkcol, None,)
-            .return_minimal
+        plan_preferences(&plain, &prefer("return=minimal"), DavMethod::Mkcol, None,)
+            .return_preference
+            .is_none()
     );
 
     let extended = snapshot(
@@ -235,9 +236,10 @@ fn extended_mkcol_uses_return_minimal_but_plain_mkcol_does_not() {
             DavExtensionPackage::Prefer,
         ],
     );
-    assert!(
+    assert_eq!(
         plan_preferences(&extended, &prefer("return=minimal"), DavMethod::Mkcol, None,)
-            .return_minimal
+            .return_preference,
+        Some(DavReturnPreference::Minimal)
     );
 }
 
@@ -256,16 +258,20 @@ fn return_representation_is_limited_to_state_changing_representation_methods() {
     );
     for method in [DavMethod::Put, DavMethod::Copy, DavMethod::Move] {
         let plan = plan_preferences(&snapshot, &prefer("return=representation"), method, None);
-        assert!(plan.return_representation);
+        assert_eq!(
+            plan.return_preference,
+            Some(DavReturnPreference::Representation)
+        );
     }
     assert!(
-        !plan_preferences(
+        plan_preferences(
             &snapshot,
             &prefer("return=representation"),
             DavMethod::Get,
             None,
         )
-        .return_representation
+        .return_preference
+        .is_none()
     );
 }
 
@@ -311,7 +317,7 @@ fn depth_noroot_requires_depth_one_or_infinity_and_renders_canonically() {
             DavMethod::Propfind,
             depth,
         );
-        assert!(plan.return_minimal);
+        assert_eq!(plan.return_preference, Some(DavReturnPreference::Minimal));
         assert!(plan.depth_no_root);
         assert_eq!(
             plan.preference_applied_header(
@@ -441,8 +447,10 @@ fn multiple_prefer_fields_are_combined_without_preserving_unknown_tokens() {
         &name,
         HeaderValue::from_bytes(&[0xff]).expect("opaque header value"),
     );
-    assert!(
-        plan_preferences(&snapshot, &headers, DavMethod::Propfind, Some(Depth::One)).return_minimal,
+    assert_eq!(
+        plan_preferences(&snapshot, &headers, DavMethod::Propfind, Some(Depth::One))
+            .return_preference,
+        Some(DavReturnPreference::Minimal),
         "a non-text field must be ignored without discarding other Prefer fields"
     );
 
@@ -452,51 +460,108 @@ fn multiple_prefer_fields_are_combined_without_preserving_unknown_tokens() {
         DavMethod::Propfind,
         Some(Depth::One),
     );
-    assert!(!quoted.return_minimal);
+    assert_eq!(quoted.return_preference, None);
     let escaped_quote = plan_preferences(
         &snapshot,
         &prefer(r#"foo="x\",return=minimal, y""#),
         DavMethod::Propfind,
         Some(Depth::One),
     );
-    assert!(!escaped_quote.return_minimal);
+    assert_eq!(escaped_quote.return_preference, None);
+}
+
+/// RFC 7240 §4.2: `return=minimal` and `return=representation` exclude each other, and a request
+/// with both gets neither, whichever comes first and whether they share a `Prefer` field.
+#[test]
+fn rfc7240_4_2_conflicting_return_values_give_no_return_preference() {
+    let snapshot = snapshot(
+        DavResourceState::File,
+        &[DavMethod::Options, DavMethod::Propfind, DavMethod::Put],
+        &[DavExtensionPackage::Prefer],
+    );
+    let mut two_fields = HeaderMap::new();
+    two_fields.append("Prefer", HeaderValue::from_static("return=representation"));
+    two_fields.append("Prefer", HeaderValue::from_static("return=minimal"));
+    for headers in [
+        prefer("return=minimal, return=representation"),
+        prefer("return=representation, return=minimal"),
+        two_fields,
+    ] {
+        for method in [DavMethod::Propfind, DavMethod::Put] {
+            let plan = plan_preferences(&snapshot, &headers, method, None);
+            assert_eq!(plan.return_preference, None, "{method:?} {headers:?}");
+            assert!(
+                plan.preference_applied_header(DavPreferenceSet::all())
+                    .is_none()
+            );
+        }
+    }
+    // One value, repeated, still counts.
+    assert_eq!(
+        plan_preferences(
+            &snapshot,
+            &prefer("return=minimal, return=minimal"),
+            DavMethod::Propfind,
+            None
+        )
+        .return_preference,
+        Some(DavReturnPreference::Minimal)
+    );
 }
 
 #[test]
 fn preference_applied_uses_every_fixed_canonical_combination() {
-    let plan = aster_forge_webdav::DavPreferencePlan {
-        return_minimal: true,
-        return_representation: true,
-        depth_no_root: true,
-    };
-    for (applied, expected) in [
-        (DavPreferenceSet::RETURN_MINIMAL, "return=minimal"),
+    for (return_preference, depth_no_root, applied, expected) in [
         (
-            DavPreferenceSet::RETURN_REPRESENTATION,
-            "return=representation",
-        ),
-        (DavPreferenceSet::DEPTH_NO_ROOT, "depth-noroot"),
-        (
-            DavPreferenceSet::RETURN_MINIMAL.union(DavPreferenceSet::RETURN_REPRESENTATION),
-            "return=minimal, return=representation",
-        ),
-        (
-            DavPreferenceSet::RETURN_MINIMAL.union(DavPreferenceSet::DEPTH_NO_ROOT),
-            "return=minimal, depth-noroot",
-        ),
-        (
-            DavPreferenceSet::RETURN_REPRESENTATION.union(DavPreferenceSet::DEPTH_NO_ROOT),
-            "return=representation, depth-noroot",
-        ),
-        (
+            Some(DavReturnPreference::Minimal),
+            false,
             DavPreferenceSet::all(),
-            "return=minimal, return=representation, depth-noroot",
+            Some("return=minimal"),
         ),
+        (
+            Some(DavReturnPreference::Representation),
+            false,
+            DavPreferenceSet::all(),
+            Some("return=representation"),
+        ),
+        (None, true, DavPreferenceSet::all(), Some("depth-noroot")),
+        (
+            Some(DavReturnPreference::Minimal),
+            true,
+            DavPreferenceSet::all(),
+            Some("return=minimal, depth-noroot"),
+        ),
+        (
+            Some(DavReturnPreference::Representation),
+            true,
+            DavPreferenceSet::all(),
+            Some("return=representation, depth-noroot"),
+        ),
+        // Only what the response applied is named, and a value it did not apply is left out.
+        (
+            Some(DavReturnPreference::Minimal),
+            true,
+            DavPreferenceSet::RETURN_REPRESENTATION,
+            None,
+        ),
+        (
+            Some(DavReturnPreference::Representation),
+            true,
+            DavPreferenceSet::DEPTH_NO_ROOT,
+            Some("depth-noroot"),
+        ),
+        (None, false, DavPreferenceSet::all(), None),
     ] {
+        let plan = aster_forge_webdav::DavPreferencePlan {
+            return_preference,
+            depth_no_root,
+        };
         assert_eq!(
             plan.preference_applied_header(applied)
-                .expect("non-empty applied set"),
-            expected
+                .as_ref()
+                .map(|value| value.to_str().expect("ASCII header")),
+            expected,
+            "{plan:?}, {applied:?}"
         );
     }
 }

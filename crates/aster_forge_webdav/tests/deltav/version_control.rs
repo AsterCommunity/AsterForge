@@ -103,7 +103,7 @@ fn version_control_response_is_empty_without_extensions_and_structured_with_them
 #[derive(Debug)]
 struct RecordingVersionControlPort {
     seen: Mutex<Vec<DavVersionControlPlan>>,
-    result: Result<DavVersionControlResult, DavBackendError>,
+    result: Result<DavVersionControlResult, DavWriteError>,
 }
 
 #[async_trait]
@@ -111,14 +111,14 @@ impl DavVersionControlPort for RecordingVersionControlPort {
     async fn version_control(
         &self,
         plan: DavVersionControlPlan,
-    ) -> Result<DavVersionControlResult, DavBackendError> {
+    ) -> Result<DavVersionControlResult, DavWriteError> {
         self.seen.lock().expect("recording lock").push(plan);
         self.result.clone()
     }
 }
 
 #[test]
-fn version_control_executor_passes_the_plan_once_and_preserves_backend_classification() {
+fn version_control_executor_passes_the_plan_once_and_preserves_its_error() {
     let plan = DavVersionControlPlan {
         action: DavVersionControlAction::PutUnderVersionControl,
     };
@@ -135,15 +135,23 @@ fn version_control_executor_passes_the_plan_once_and_preserves_backend_classific
     );
     assert_eq!(*port.seen.lock().expect("recorded plan"), vec![plan]);
 
-    let failing = RecordingVersionControlPort {
-        seen: Mutex::new(Vec::new()),
-        result: Err(DavBackendError::new(DavBackendErrorKind::Conflict)),
-    };
-    assert_eq!(
-        block_on(execute_version_control(&failing, plan)),
-        Err(DavBackendError::new(DavBackendErrorKind::Conflict))
-    );
-    assert_eq!(*failing.seen.lock().expect("recorded plan"), vec![plan]);
+    for error in [
+        DavWriteError::from(DavBackendError::new(DavBackendErrorKind::Conflict)),
+        DavLockRefusal::TokenNotSubmitted {
+            lock_root: DavPath::new("/locked/").expect("lock root"),
+        }
+        .into(),
+    ] {
+        let failing = RecordingVersionControlPort {
+            seen: Mutex::new(Vec::new()),
+            result: Err(error.clone()),
+        };
+        assert_eq!(
+            block_on(execute_version_control(&failing, plan)),
+            Err(error)
+        );
+        assert_eq!(*failing.seen.lock().expect("recorded plan"), vec![plan]);
+    }
 }
 
 #[test]

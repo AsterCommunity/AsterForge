@@ -396,12 +396,14 @@ fn expand_property_failures_map_before_response_start() {
     }
 
     let multistatus_backend = DavExpandPropertyError::MultiStatus(DavMultiStatusError {
-        kind: DavMultiStatusErrorKind::Backend(DavBackendError::new(DavBackendErrorKind::Locked)),
+        kind: DavMultiStatusErrorKind::Backend(DavBackendError::new(
+            DavBackendErrorKind::Forbidden,
+        )),
         progress: DavMultiStatusProgress::default(),
     });
     let response = expand_property_error_response(&multistatus_backend)
         .expect("Multi-Status backend response");
-    assert_eq!(response.status, StatusCode::LOCKED);
+    assert_eq!(response.status, StatusCode::FORBIDDEN);
 }
 
 /// RFC 3253 §3.8: with nested DAV:property elements "every DAV:href in the value of the
