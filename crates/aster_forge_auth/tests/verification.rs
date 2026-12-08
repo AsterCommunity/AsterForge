@@ -331,6 +331,7 @@ async fn contract(backend: Backend) {
     delete_expired_honours_the_limit(backend).await;
     delete_expired_spares_a_re_issue_from_a_lagging_clock(backend).await;
     database_errors_hide_driver_text(backend).await;
+    list_reads_every_token_of_a_purpose(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -404,6 +405,8 @@ mod concurrency;
 mod expiry;
 #[path = "verification/issuing.rs"]
 mod issuing;
+#[path = "verification/snapshots.rs"]
+mod snapshots;
 
 use cleanup::{
     database_errors_hide_driver_text, delete_expired_honours_the_limit,
@@ -426,3 +429,4 @@ use issuing::{
     links_are_single_use_and_never_stored, purpose_and_subject_bind_tokens,
     the_set_makes_the_store_ready,
 };
+use snapshots::list_reads_every_token_of_a_purpose;

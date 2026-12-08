@@ -68,7 +68,7 @@ async fn recorded(db: &DatabaseConnection) -> i64 {
 /// the operator detail, changes nothing and leaves the migration unrecorded; after the fix the
 /// next start applies it.
 pub(super) async fn a_product_migration_reports_every_row_to_the_operator(backend: Backend) {
-    let database = TestDatabase::new(backend).await;
+    let database = Fixture::open(backend).await;
     let db = &database.db;
     run_product_migrations::<Before>(db, ForgeMigrations::new(), &lock())
         .await

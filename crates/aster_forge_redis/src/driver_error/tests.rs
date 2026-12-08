@@ -127,3 +127,42 @@ fn it_ends_the_chain() {
     assert!(error.source().is_none());
     assert!(!format!("{error} {error:?}").contains("cache.example"));
 }
+
+/// rustls's handshake failures and a host name that is no DNS name arrive as I/O errors, but
+/// they are TLS rejections, not unavailability: waiting cannot fix a certificate (#388). A plain
+/// I/O error, even one of the same `io::ErrorKind`, still is unavailability.
+#[cfg(feature = "rustls-aws-lc-rs")]
+#[test]
+fn tls_rejections_are_not_unavailability() {
+    let handshake = |error: rustls::Error| -> RedisDriverError {
+        redis::RedisError::from(std::io::Error::new(std::io::ErrorKind::InvalidData, error)).into()
+    };
+    for rejection in [
+        rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+        rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName),
+        rustls::Error::InvalidMessage(rustls::InvalidMessage::InvalidContentType),
+        rustls::Error::AlertReceived(rustls::AlertDescription::HandshakeFailure),
+    ] {
+        let error = handshake(rejection);
+        assert_eq!(error.kind(), ErrorKind::Io);
+        assert!(!error.is_unavailable(), "{error:?}");
+    }
+    let name =
+        rustls::pki_types::ServerName::try_from("not a host name!").expect_err("not a DNS name");
+    let name: RedisDriverError = redis::RedisError::from(name).into();
+    assert_eq!(name.kind(), ErrorKind::Io);
+    assert!(!name.is_unavailable());
+
+    let plain: RedisDriverError = redis::RedisError::from(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "not TLS",
+    ))
+    .into();
+    assert!(plain.is_unavailable());
+    let eof: RedisDriverError = redis::RedisError::from(std::io::Error::new(
+        std::io::ErrorKind::UnexpectedEof,
+        "tls handshake eof",
+    ))
+    .into();
+    assert!(eof.is_unavailable());
+}

@@ -16,6 +16,11 @@
 //!
 //! The functions panic on a mismatch, like assertions.
 //!
+//! For products' own upgrade tests: [`run_product_migrations_until`] runs the production migration
+//! path, stopping the product's migrations before or through a named one
+//! ([`ProductMigrationStop`]), so a test writes rows in the old shape and then finishes with
+//! `run_product_migrations`.
+//!
 //! The comparison never models a catalog by hand: both sides are created on the same server, the
 //! expected one from the entity, and each is captured from the server's own description of the
 //! table (`PostgreSQL`'s deparsers, `MySQL`'s `SHOW CREATE TABLE`, `SQLite`'s stored `CREATE`
@@ -38,6 +43,7 @@ mod capture;
 mod expand;
 mod expected;
 mod identifiers;
+mod migrate_until;
 mod snapshot;
 mod sqlite_sql;
 
@@ -48,10 +54,12 @@ use sea_orm_migration::sea_orm::{
     ConnectionTrait, DatabaseBackend, DatabaseConnection, QueryResult, Statement,
 };
 
+pub use crate::forge::product_steps::ProductMigrationStop;
 pub use capture::{SchemaCapture, capture_schema};
 pub use expand::assert_expand_only;
 pub use expected::EntityTable;
 pub use identifiers::{ForgeEntry, assert_forge_identifiers};
+pub use migrate_until::{MigrateUntilError, run_product_migrations_until};
 pub use snapshot::{UPDATE_VARIABLE as UPDATE_SCHEMA_SNAPSHOTS, assert_schema_snapshot};
 
 /// Asserts that every table of `tables`, as the migrations created it on `migrated`, has exactly

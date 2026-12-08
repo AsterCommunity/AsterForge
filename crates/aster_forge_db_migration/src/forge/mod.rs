@@ -68,6 +68,7 @@ use aster_forge_utils::error::OperatorDetail;
 mod add_columns;
 pub mod ddl;
 pub(crate) mod identifier;
+pub(crate) mod product_steps;
 
 pub use add_columns::{AddForgeColumns, AddedColumn};
 pub use identifier::{ForgeIndex, ForgeTableName};
@@ -537,20 +538,37 @@ pub async fn run_product_migrations<M>(
 where
     M: MigratorTrait + 'static,
 {
+    migrate::<M>(db, forge, options, product_steps::ProductSteps::All).await
+}
+
+/// [`run_product_migrations`], applying the product migrations `product` selects: all of them, or
+/// those up to a named one (`test_support::run_product_migrations_until`).
+pub(crate) async fn migrate<M>(
+    db: &DatabaseConnection,
+    forge: ForgeMigrations,
+    options: &MigrationLockOptions,
+    product: product_steps::ProductSteps,
+) -> Result<ForgeReady, ForgeMigrationsError>
+where
+    M: MigratorTrait + 'static,
+{
     let span = aster_forge_logging::span!(
         INFO,
         "migrations",
         backend = aster_forge_db::backend_name(db.get_database_backend()),
         namespace = options.namespace()
     );
-    migrate::<M>(db, forge, options).instrument(span).await
+    migrate_in_span::<M>(db, forge, options, product)
+        .instrument(span)
+        .await
 }
 
-/// [`run_product_migrations`], inside its span.
-async fn migrate<M>(
+/// [`migrate`], inside its span.
+async fn migrate_in_span<M>(
     db: &DatabaseConnection,
     forge: ForgeMigrations,
     options: &MigrationLockOptions,
+    product: product_steps::ProductSteps,
 ) -> Result<ForgeReady, ForgeMigrationsError>
 where
     M: MigratorTrait + 'static,
@@ -588,12 +606,12 @@ where
                 aster_forge_logging::debug!(applied = pending, "forge migrations applied");
             }
             reached.store(STEP_PRODUCT_MIGRATIONS, Ordering::Relaxed);
-            let pending = M::get_pending_migrations(&executor).await?.len();
+            let (steps, pending) = product.steps(&M::get_pending_migrations(&executor).await?);
             #[expect(
                 clippy::disallowed_methods,
                 reason = "the product migration step of the entry point that the lint redirects to"
             )]
-            M::up(reborrow(&executor), None)
+            M::up(reborrow(&executor), steps)
                 .instrument(aster_forge_logging::span!(
                     INFO,
                     "migrator",

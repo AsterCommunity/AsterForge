@@ -27,6 +27,8 @@ pub(crate) mod entity;
 mod error;
 mod key;
 mod period;
+#[cfg(feature = "test-support")]
+mod test_support;
 
 pub use error::{CooldownField, CooldownStoreError};
 pub use key::{COOLDOWN_KEY_LABEL, CooldownKey};

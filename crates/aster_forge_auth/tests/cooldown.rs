@@ -272,6 +272,7 @@ async fn contract(backend: Backend) {
     delete_expired_honours_the_limit(backend).await;
     a_restart_during_cleanup_survives_clock_skew(backend).await;
     database_errors_hide_driver_text(backend).await;
+    find_reads_when_a_cooldown_ends(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -301,6 +302,8 @@ mod cleanup;
 mod ordering;
 #[path = "cooldown/periods.rs"]
 mod periods;
+#[path = "cooldown/snapshots.rs"]
+mod snapshots;
 #[path = "cooldown/subjects.rs"]
 mod subjects;
 
@@ -319,6 +322,7 @@ use periods::{
     a_cooldown_refuses_until_the_period_ends, a_rollback_leaves_no_cooldown,
     retry_after_stays_within_the_period, the_set_makes_the_store_ready,
 };
+use snapshots::find_reads_when_a_cooldown_ends;
 use subjects::{
     account_subjects_need_their_account_held,
     addresses_cool_down_without_an_account_and_are_never_stored,

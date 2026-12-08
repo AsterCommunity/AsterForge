@@ -28,12 +28,19 @@ impl RedisDriverError {
     /// waiting cannot fix. A timeout imposed by the caller is not a `RedisDriverError` and is the
     /// caller's to classify.
     ///
+    /// A TLS rejection is not unavailability: redis-rs reports rustls's handshake failures (an
+    /// untrusted or mismatched certificate, a `rediss://` endpoint that answers in plaintext, a
+    /// host name that is no DNS name) as I/O errors, so those are recognized by their typed
+    /// source (`rustls::Error`, `InvalidDnsNameError`), the way native-tls already reports them
+    /// as client errors (#388).
+    ///
     /// This is the one Redis unavailability check in Forge. It states a fact; whether to fall
     /// back, retry or give up is the caller's decision.
     #[must_use]
     pub fn is_unavailable(&self) -> bool {
         match self.0.kind() {
-            redis::ErrorKind::Io | redis::ErrorKind::ClusterConnectionNotFound => true,
+            redis::ErrorKind::Io => !self.is_tls_rejection(),
+            redis::ErrorKind::ClusterConnectionNotFound => true,
             redis::ErrorKind::Server(kind) => matches!(
                 kind,
                 redis::ServerErrorKind::BusyLoading
@@ -44,6 +51,36 @@ impl RedisDriverError {
             ),
             _ => false,
         }
+    }
+
+    /// Whether this I/O error is rustls refusing the peer or the host name. redis-rs keeps the
+    /// cause as an `Arc<dyn Error>` source: an `io::Error` from tokio-rustls whose inner error is
+    /// a `rustls::Error`, or the `InvalidDnsNameError` of the server name.
+    #[cfg(feature = "rustls-aws-lc-rs")]
+    fn is_tls_rejection(&self) -> bool {
+        type Cause = std::sync::Arc<dyn std::error::Error + Send + Sync>;
+        let Some(cause) = std::error::Error::source(&self.0)
+            .and_then(|source| source.downcast_ref::<Cause>())
+            .map(AsRef::as_ref)
+        else {
+            return false;
+        };
+        cause.is::<rustls::pki_types::InvalidDnsNameError>()
+            || cause
+                .downcast_ref::<std::io::Error>()
+                .and_then(std::io::Error::get_ref)
+                .is_some_and(<dyn std::error::Error + Send + Sync>::is::<rustls::Error>)
+    }
+
+    /// Without rustls no I/O error is a TLS rejection: native-tls reports its handshake failures
+    /// as client errors.
+    #[cfg(not(feature = "rustls-aws-lc-rs"))]
+    #[expect(
+        clippy::unused_self,
+        reason = "the same method as the rustls build, which reads the error"
+    )]
+    const fn is_tls_rejection(&self) -> bool {
+        false
     }
 
     /// The raw redis-rs error.
