@@ -7,8 +7,9 @@ use super::*;
 
 /// `find` returns the row as each step left it: nothing before the first ensure, the catalog
 /// entry, the claim as the claim returned it (its expiry moved on by a renewal), the completion's
-/// `last_finished_at` and next run, and no claim after a release. Another task of the namespace
-/// is its own row. A claim owner written outside the store fails the read.
+/// `last_finished_at` (the runner's) and next run (the store's reading plus the interval), and no
+/// claim after a release. Another task of the namespace is its own row. A claim owner written
+/// outside the store fails the read.
 pub(super) async fn find_reads_each_step_of_a_task(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = store_on(&db).await;
@@ -75,13 +76,15 @@ pub(super) async fn find_reads_each_step_of_a_task(backend: Backend) {
     );
 
     let finished_at = start + chrono::Duration::seconds(20);
-    let next_run_at = start + chrono::Duration::hours(1);
+    let completed_at = start + chrono::Duration::seconds(25);
+    let next_run_at = completed_at + chrono::Duration::hours(1);
     assert!(
         store
+            .at(completed_at)
             .complete_scheduled_task(ScheduledTaskCompletion {
                 claim: claim.clone(),
                 finished_at,
-                next_run_at,
+                interval: std::time::Duration::from_hours(1),
             })
             .await
             .expect("complete")

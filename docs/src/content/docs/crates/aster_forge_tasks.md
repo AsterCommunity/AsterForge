@@ -236,7 +236,7 @@ Forge 不直接读系统时钟（`Utc::now`、`SystemTime::now` 被共享 clippy
 | `ClaimedTaskExecutionConfig.clock: Arc<dyn Clock>` | 执行生命周期 | heartbeat 的 `now`、自动重试的 `retry_at`、永久失败的 `finished_at` |
 | `claim_due_for_lane(.., clock: &dyn Clock)` | 认领请求 | `TaskClaimRequest` 的 `now`/`stale_before`/`lease_expires_at`；等过额度锁的 store 再用 `request.at(clock.now())` 刷新 |
 | `run_task_heartbeat_loop` / `spawn_task_heartbeat_with_interval`（`clock: Arc<dyn Clock>`） | heartbeat | 每次发送时读 |
-| `PeriodicTask.clock`、`ScheduledPeriodicTask.clock`、`run_recorded_task_iteration(.., clock: &dyn Clock)`、`LeasedScheduledRuntimeConfig::new(.., clock, ..)` | 周期任务 | 任务体的开始/结束时间（交给 record hook），scheduled task 的 `finished_at` 和由它算出的 `next_run_at` |
+| `PeriodicTask.clock`、`ScheduledPeriodicTask.clock`、`run_recorded_task_iteration(.., clock: &dyn Clock)`、`LeasedScheduledRuntimeConfig::new(.., clock, ..)` | 周期任务 | 任务体的开始/结束时间（交给 record hook），scheduled task completion 的 `finished_at`（存为 `last_finished_at`）；`next_run_at` 由 store 自己的读数算出 |
 | `initial_task_steps_from_specs`、`set_task_step_*`、`mark_active_step_failed`（最后一个参数 `clock: &dyn Clock`） | 步骤 | 步骤的 `started_at`/`finished_at` |
 
 `ScheduledTaskStore` 的实现自己读时钟：`ScheduledTaskDbStore` 用 `ForgeReady` 带来的 `StoreClock`（见下文“Scheduled task 表”），请求里不再带 `now`。
@@ -505,7 +505,7 @@ let outcome = aster_forge_tasks::ensure_active_task(
 - 用 `ScheduledTaskStore::claim_scheduled_task` 原子 claim 当前 due firing。
 - 只有 claim 成功的进程执行业务函数。
 - 业务函数执行期间，runner 按 `scheduled_claim_renew_interval(claim_ttl)`（TTL 的三分之一，下限 10ms）周期性调用 `renew_scheduled_task_claim` 延长 claim，任务运行超过 `claim_ttl` 也不会被其他实例重复认领执行。
-- 记录结果后用 `complete_scheduled_task` 推进 `next_run_at` 并释放 claim。
+- 记录结果后用 `complete_scheduled_task` 推进 `next_run_at`（store 完成时的读数加上任务的 interval）并释放 claim。
 - 如果进程在执行中崩溃，续约随之停止，其他进程会在 `claim_ttl` 过期后重新 claim——崩溃恢复语义不变。
 
 续约循环的错误语义和后台任务 heartbeat 对齐：
@@ -609,11 +609,11 @@ claim 生命周期有四个条件更新，分两类谓词：
 - `claim_scheduled_task`：原子认领 due firing，fresh claim 或未到期的 row 返回 `None`。
 - `renew_scheduled_task_claim`：任务体执行期间延长 `claim_expires_at`，谓词不匹配（firing 已被其他 runtime 认领）返回 `false`，不更新任何 row。
 - `release_scheduled_task_claim`：任务体没启动时释放 claim，保留 `next_run_at`，谓词不匹配返回 `false`。
-- `complete_scheduled_task`：推进 `next_run_at` 并释放 claim，谓词不匹配返回 `false`。
+- `complete_scheduled_task`：把 `next_run_at` 推进到 store 的读数加上 completion 的 `interval`，并释放 claim，谓词不匹配返回 `false`。
 
 这些 trait 方法就是这张表对产品的全部 facade。
 
-**时间**（#273）：请求不带时间。store 每次调用在语句之前读一次 `ForgeReady` 带来的 `StoreClock`（`now_unlocked(WaitBound::RowLocksOf(..))`：每个写都是一条自动提交语句，之前不持锁，可能等的只有同一行其他单语句写入的行锁），用它判断是否到期、claim 是否过期，并写 `last_claimed_at`、`claim_expires_at = now + claim_ttl`（TTL 向上取整到微秒，正的 TTL 不会让 claim 在读数当刻就过期）、`updated_at`；新任务以这个读数作为第一次到期时间。读数不可存返回 `ScheduledTaskStoreError::Clock`（什么都没写）；`now + claim_ttl` 超过 `LATEST_STORABLE` 返回 `ClaimExpiryOverflow`。completion 的 `finished_at`/`next_run_at` 由 runner 用产品时钟给出。
+**时间**（#273）：请求不带时间。store 每次调用在语句之前读一次 `ForgeReady` 带来的 `StoreClock`（`now_unlocked(WaitBound::RowLocksOf(..))`：每个写都是一条自动提交语句，之前不持锁，可能等的只有同一行其他单语句写入的行锁），用它判断是否到期、claim 是否过期，并写 `last_claimed_at`、`claim_expires_at = now + claim_ttl`（TTL 向上取整到微秒，正的 TTL 不会让 claim 在读数当刻就过期）、`updated_at`；新任务以这个读数作为第一次到期时间。读数不可存返回 `ScheduledTaskStoreError::Clock`（什么都没写）；`now + claim_ttl` 超过 `LATEST_STORABLE` 返回 `ClaimExpiryOverflow`。completion 同样由这个读数定时间（#412）：`updated_at` 是读数，`next_run_at` 是读数加上 completion 的 `interval`（同样向上取整到微秒），所以 record hook 跑多久都不会让这两个时间滞后；超过 `LATEST_STORABLE` 返回 `NextRunOverflow`；不晚于所认领的到期时间（store 的时钟比给 firing 定时的时钟慢出 interval 以上，或 interval 为零且读数没动）返回 `InvalidEntry { field: NextRunAt, problem: NotAfterScheduledAt }`，两种都什么都不写，claim 留到过期。completion 只带一个时间：runner 用产品时钟量出的任务体结束时间 `finished_at`，存为 `last_finished_at`，和交给 record hook 的 `finished_at` 相同。
 
 每个任务由 `ScheduledTaskKey { namespace: ReverseDns, name: ScheduledTaskName }` 标识。`ScheduledTaskName` 是一段反向域名的规则（小写字母开头，只含 `[a-z0-9_-]`，不以 `-` 结尾），最长 `SCHEDULED_TASK_NAME_MAX_LEN`（62）字节；两部分都不可能含 `:`，所以持久化的 id `<namespace>:<name>`（`ScheduledTaskKey::id()`）没有歧义：`("a:b", "c")` 和 `("a", "b:c")` 这样会撞在同一行的两个 key 根本构造不出来。长度按列宽定：namespace 最长 128（`REVERSE_DNS_MAX_LEN`）+ 1 + 62 = 191（`SCHEDULED_TASK_ID_MAX_LEN`，id 列宽）。常量 key 写错在编译期失败：
 
@@ -680,7 +680,7 @@ claim 语义：
 - row 已到期且没有 fresh claim：当前 runtime 写入 `claim_owner_id` 并执行。
 - row 被其他 runtime fresh claim：跳过本轮。
 - claim 过期：其他 runtime 可以接管，适合进程崩溃恢复。
-- completion 要求 claim owner 和 claim timestamp 匹配，然后推进 `next_run_at` 并清理 claim。
+- completion 要求 claim owner 和 claim timestamp 匹配，然后把 `next_run_at` 推进到 store 的读数加 interval，并清理 claim。
 
 推荐配合 `background_tasks.dedupe_key` 使用。`aster_forge_scheduled_tasks` 解决“谁跑这一次计划触发”，`background_tasks.dedupe_key` 解决“这一次触发最多写一条历史/业务任务 row”。
 

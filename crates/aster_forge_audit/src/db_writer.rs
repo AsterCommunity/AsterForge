@@ -334,7 +334,7 @@ impl AuditWriter {
     /// Writing them again through [`AuditLogStore::create_many`] stores each entry once only
     /// while the row an earlier, unconfirmed attempt stored still exists: the key is checked
     /// against the table, not remembered elsewhere. A record whose row retention
-    /// ([`AuditLogStore::delete_before`]) already purged is created again by the replay, and
+    /// ([`AuditLogStore::delete_expired`]) already purged is created again by the replay, and
     /// retention removes it again on its next pass.
     ///
     /// Two records with one key and different content make the whole replay batch an
