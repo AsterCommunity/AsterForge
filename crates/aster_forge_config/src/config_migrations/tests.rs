@@ -8,6 +8,8 @@ use super::*;
 
 const BACKUP_SUFFIX: &str = ".bak-20261208T010203Z";
 
+const NONE: [String; 0] = [];
+
 fn clock() -> ManualClock {
     ManualClock::new(Utc.with_ymd_and_hms(2026, 12, 8, 1, 2, 3).unwrap())
 }
@@ -84,7 +86,7 @@ fn rename_moves_the_value_and_backs_up_the_file() {
     assert_private(backup);
 
     let again = migrate(&path, &[RENAME]).unwrap();
-    assert!(again.applied().is_empty());
+    assert_eq!(again.applied(), NONE);
     assert!(again.backup().is_none());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
 }
@@ -128,7 +130,7 @@ fn rename_refuses_when_both_keys_are_set() {
     );
     assert!(!error.to_string().contains("do-not-print"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-    assert!(backups(&directory).is_empty());
+    assert_eq!(backups(&directory), NONE);
 }
 
 /// An old name set in the environment is refused with the new one, file or no file.
@@ -205,11 +207,11 @@ fn remove_deletes_the_key() {
 fn nothing_to_migrate_reads_only() {
     let directory = TestTempDir::new("config-migrations-none");
     let missing = directory.join("missing.toml");
-    assert!(
+    assert_eq!(
         migrate(&missing, &[RENAME, REMOVE_TOPIC])
             .unwrap()
-            .applied()
-            .is_empty()
+            .applied(),
+        NONE
     );
     assert!(!missing.exists());
 
@@ -217,9 +219,9 @@ fn nothing_to_migrate_reads_only() {
     let path = config(&directory, content);
     make_read_only(&path);
     let report = migrate(&path, &[RENAME, REMOVE_TOPIC, LEGACY_LOGGING_OUTPUTS]).unwrap();
-    assert!(report.applied().is_empty());
+    assert_eq!(report.applied(), NONE);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
-    assert!(backups(&directory).is_empty());
+    assert_eq!(backups(&directory), NONE);
     assert!(!directory.join("config.toml.lock").exists());
 }
 
@@ -242,7 +244,7 @@ fn a_read_only_file_that_needs_a_migration_is_refused() {
         "{error:?}"
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-    assert!(backups(&directory).is_empty());
+    assert_eq!(backups(&directory), NONE);
 }
 
 /// Migrations apply in order, each to the result of the ones before it: a renamed table is then
@@ -372,7 +374,7 @@ fn legacy_logging_refusals_name_the_key() {
         );
         assert!(!error.to_string().contains("do-not-print"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
-        assert!(backups(&directory).is_empty());
+        assert_eq!(backups(&directory), NONE);
     }
 }
 
@@ -467,7 +469,7 @@ fn a_renamed_secret_is_moved_before_secrets_are_generated() {
     )
     .unwrap();
 
-    assert!(report.written().is_empty());
+    assert_eq!(report.written(), NONE);
     assert!(report.content().contains("master_key = \"kept\""));
 }
 
@@ -509,11 +511,11 @@ fn migrate_config_content_writes_nothing() {
     );
     assert!(!format!("{migrated:?}").contains("do-not-print"));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-    assert!(backups(&directory).is_empty());
+    assert_eq!(backups(&directory), NONE);
     assert!(!directory.join("config.toml.lock").exists());
 
     let current = "[auth]\nmaster_key = 1\n";
     let unchanged = migrate_config_content(&path, current, &plan(&[RENAME]), no_env).unwrap();
-    assert!(unchanged.applied().is_empty());
+    assert_eq!(unchanged.applied(), NONE);
     assert_eq!(unchanged.content(), current);
 }
