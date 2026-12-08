@@ -24,7 +24,8 @@ pub struct VerificationTokenSnapshot {
     pub expires_at: DateTime<Utc>,
     /// When it was consumed; `None` until then.
     pub consumed_at: Option<DateTime<Utc>>,
-    /// Attempts left: 1 for an unused link, a code's remaining attempts; 0 once spent.
+    /// Attempts left, as stored: 1 for an unused link, a code's remaining attempts. A consumed
+    /// code can keep attempts above 0; whether the token still verifies is [`Self::live`].
     pub attempts_left: u8,
     /// Whether it verifies at the store's clock reading taken by the read: unconsumed, unexpired
     /// and with an attempt left, the rule `find_link` and `find_pending` apply.

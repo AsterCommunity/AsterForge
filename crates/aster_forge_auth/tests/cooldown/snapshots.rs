@@ -5,8 +5,9 @@ use super::*;
 
 /// `find` returns `None` before any start, then the end a start stamped from the clock reading
 /// after its locks (the reading plus the period), for every subject of that start (account and
-/// address alike). A refused start leaves it unchanged, a later start moves it, the end stays
-/// readable after it passed, and another purpose or subject is its own row.
+/// address alike). A refused start leaves it unchanged and the placeholder it leaves for another
+/// subject reads `None`, a later start moves it, the end stays readable after it passed, and
+/// another purpose or subject is its own row.
 pub(super) async fn find_reads_when_a_cooldown_ends(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
@@ -83,6 +84,33 @@ pub(super) async fn find_reads_when_a_cooldown_ends(backend: Backend) {
     assert_eq!(
         ends(&EMAIL_CHANGE).await,
         (Some(at(T0 + 65)), Some(at(T0 + 160)))
+    );
+
+    // A start refused because the address is cooling down leaves a placeholder for the other
+    // subject, which never started: still `None`.
+    let other = super::address("other@example.com");
+    clock.set(T0 + 110);
+    assert_eq!(
+        start(
+            &db,
+            &store,
+            &EMAIL_CHANGE,
+            &[
+                CooldownSubject::Address(&other),
+                CooldownSubject::Address(&address)
+            ],
+            period(60)
+        )
+        .await,
+        cooling(50)
+    );
+    assert_eq!(
+        store
+            .find(&EMAIL_CHANGE, CooldownSubject::Address(&other))
+            .await
+            .expect("find"),
+        None,
+        "a placeholder is not a cooldown"
     );
 
     // Another purpose and another address are their own rows.

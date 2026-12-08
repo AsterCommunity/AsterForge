@@ -56,7 +56,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `expires_at`, `consumed_at`, `attempts_left` and `live` at the store's clock reading, by the
   rule `find_link` and `find_pending` apply. A test counts the live ones after a supersede or
   reads one subject's times. `CooldownStore::find(purpose, CooldownSubject)` returns when that
-  cooldown ends (`available_at`), `None` before any start. Reads only: a test expires a token by
+  stored cooldown ends (`available_at`): `None` when none is stored, including the placeholder
+  a refused multi-subject start leaves for a subject that never started. Reads only: a test expires a token by
   advancing the injected clock.
 - **Migration stepper for products' upgrade tests (#398)** — `aster_forge_db_migration`'s
   `test-support` adds `test_support::run_product_migrations_until::<M>(db, forge, options,
