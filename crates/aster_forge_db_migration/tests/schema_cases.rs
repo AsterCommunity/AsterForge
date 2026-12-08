@@ -486,6 +486,81 @@ async fn mysql_binary_key_declaration() {
     assert!(!mysql_rejects(plain, keyed_with_index).await, "neither");
 }
 
+/// On `PostgreSQL` a byte-wise key has the `"C"` collation (byte order; the default collation
+/// orders by the database's locale), which the entity cannot express: `binary_key` declares it
+/// (#503).
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn postgres_binary_key_declaration() {
+    use aster_forge_db_migration::ddl;
+    use sea_orm_migration::prelude::{Alias, ColumnDef, Index, PostgresQueryBuilder, Table};
+    use sea_orm_migration::sea_orm::DatabaseBackend;
+
+    // The id the way the entity creates it, the key either way.
+    let create = |key: ColumnDef| {
+        let table = Table::create()
+            .table(Alias::new("aster_forge_keyed"))
+            .col(
+                ColumnDef::new(Alias::new("id"))
+                    .big_integer()
+                    .not_null()
+                    .auto_increment()
+                    .primary_key(),
+            )
+            .col(key.not_null().to_owned())
+            .to_string(PostgresQueryBuilder);
+        let index = Index::create()
+            .name(KEY_INDEX)
+            .table(Alias::new("aster_forge_keyed"))
+            .col(Alias::new("key"))
+            .unique()
+            .to_string(PostgresQueryBuilder);
+        format!("{table}; {index}")
+    };
+    let binary = create(ddl::binary_key(DatabaseBackend::Postgres, "key", 64));
+    let plain = create(ColumnDef::new(Alias::new("key")).string_len(64).to_owned());
+    let declared = || {
+        vec![
+            EntityTable::of::<keyed::Entity>()
+                .unique_index(KEY_INDEX, &["key"])
+                .binary_key("key"),
+        ]
+    };
+    assert!(
+        !postgres_rejects(&binary, declared).await,
+        "declared and migrated byte-wise"
+    );
+    assert!(
+        postgres_rejects(&binary, keyed_with_index).await,
+        "migrated byte-wise, not declared"
+    );
+    assert!(
+        postgres_rejects(&plain, declared).await,
+        "declared, migrated with the default collation"
+    );
+    assert!(!postgres_rejects(&plain, keyed_with_index).await, "neither");
+}
+
+/// Whether the check rejects a `PostgreSQL` database migrated by `sql` against `tables`.
+#[cfg(feature = "database-container-tests")]
+async fn postgres_rejects(sql: &str, tables: fn() -> Vec<EntityTable>) -> bool {
+    let suite = TestContainerSuite::new(SUITE);
+    let migrated_database = TestDatabase::postgres(&suite, "schema_entity").await;
+    let expected_database = TestDatabase::postgres(&suite, "schema_entity").await;
+    let migrated = migrated_database.connect().await;
+    let expected = expected_database.connect().await;
+    migrated
+        .execute_unprepared_sql(sql, None)
+        .await
+        .expect("migrated");
+    let refused = rejects(&migrated, &expected, tables).await;
+    migrated.close().await.expect("close");
+    expected.close().await.expect("close");
+    migrated_database.cleanup().await;
+    expected_database.cleanup().await;
+    refused
+}
+
 /// Whether the check rejects a `MySQL` database migrated by `sql` against `tables`.
 #[cfg(feature = "database-container-tests")]
 async fn mysql_rejects(sql: &str, tables: fn() -> Vec<EntityTable>) -> bool {

@@ -62,8 +62,9 @@ impl EntityTable {
         self.declare(name, true, columns)
     }
 
-    /// Declares that the migration creates `column` with [`crate::ddl::binary_key`]: compared byte
-    /// for byte, which on `MySQL` is the `utf8mb4_0900_bin` collation the entity cannot express.
+    /// Declares that the migration creates `column` with [`crate::ddl::binary_key`]: compared and
+    /// ordered byte for byte, which is the `utf8mb4_0900_bin` collation on `MySQL` and `"C"` on
+    /// `PostgreSQL`, neither of which the entity can express.
     /// The entity's column must be a `varchar` (`String(StringLen::N(_))`).
     pub fn binary_key(mut self, column: &'static str) -> Self {
         self.binary_keys.insert(column);
@@ -165,12 +166,12 @@ impl EntityTable {
             ) {
                 kind = Some(ColumnType::custom("datetime(6)"));
             }
-            if self.binary_keys.contains(name.as_str()) {
-                let Some(ColumnType::String(StringLen::N(length))) = kind else {
-                    panic!("{table}: binary_key({name}) is a {kind:?} column, not a varchar");
-                };
-                kind = Some(ColumnType::custom(crate::ddl::mysql_binary_key(length)));
-            }
+        }
+        if self.binary_keys.contains(name.as_str()) && backend != DatabaseBackend::Sqlite {
+            let Some(ColumnType::String(StringLen::N(length))) = kind else {
+                panic!("{table}: binary_key({name}) is a {kind:?} column, not a varchar");
+            };
+            kind = Some(crate::ddl::binary_key_type(backend, length));
         }
         let unique = column.get_column_spec().unique;
         if unique {

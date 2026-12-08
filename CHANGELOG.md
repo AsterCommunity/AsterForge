@@ -1520,6 +1520,13 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`ddl::binary_key` sorts by bytes on PostgreSQL too (#503):** the column gets `COLLATE "C"`
+  there (`utf8mb4_0900_bin` on MySQL and `BINARY` on SQLite as before), so `ORDER BY` and keyset
+  comparisons on these columns give the same order on all three backends; a `C` index also
+  serves prefix `LIKE`. The unreleased Forge entries that use it change in place, and the
+  PostgreSQL schema snapshots are regenerated; `EntityTable::binary_key` expects the collation on
+  PostgreSQL.
+
 - **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
   their writes for an account take a witness only the account store's locks give.
 - **Only `AccountStore` locks an account into an auth transaction (breaking, #230)** —

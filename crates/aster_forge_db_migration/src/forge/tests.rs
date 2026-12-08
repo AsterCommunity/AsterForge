@@ -1,4 +1,6 @@
-use sea_orm_migration::sea_orm::sea_query::{MysqlQueryBuilder, PostgresQueryBuilder};
+use sea_orm_migration::sea_orm::sea_query::{
+    MysqlQueryBuilder, PostgresQueryBuilder, SqliteQueryBuilder,
+};
 
 use super::*;
 
@@ -144,10 +146,11 @@ fn entry_names_follow_the_entry_name_rule() {
     }
 }
 
-/// On `MySQL` the binary collation of key columns is part of the column type, before
-/// `NOT NULL` and `PRIMARY KEY` (anywhere else it is a syntax error).
+/// On `MySQL` and `PostgreSQL` the binary collation of key columns is part of the column type,
+/// before `NOT NULL` and `PRIMARY KEY` (anywhere else it is a syntax error on `MySQL`); `SQLite`
+/// keeps its default `BINARY`.
 #[test]
-fn mysql_binary_keys_are_valid_column_definitions() {
+fn binary_keys_are_valid_column_definitions() {
     let table = |backend| {
         Table::create()
             .table(Alias::new("aster_forge_keys"))
@@ -168,7 +171,12 @@ fn mysql_binary_keys_are_valid_column_definitions() {
     );
     let postgres = table(DatabaseBackend::Postgres).to_string(PostgresQueryBuilder);
     assert!(
-        postgres.contains("\"lease_id\" varchar(191) NOT NULL PRIMARY KEY"),
+        postgres.contains("\"lease_id\" varchar(191) COLLATE \"C\" NOT NULL PRIMARY KEY"),
         "{postgres}"
+    );
+    let sqlite = table(DatabaseBackend::Sqlite).to_string(SqliteQueryBuilder);
+    assert!(
+        sqlite.contains("\"lease_id\" varchar(191) NOT NULL PRIMARY KEY"),
+        "{sqlite}"
     );
 }
