@@ -2,7 +2,7 @@
 //! for the run and the connection's own setting is restored on every path, `PRAGMA
 //! foreign_key_check` runs before the commit and any violation rolls the whole run back, and a
 //! pool that may hold more than one connection is refused before the connection is touched.
-//! Ported from AsterDrive's and AsterYggdrasil's own product steps.
+//! Ported from `AsterDrive`'s and `AsterYggdrasil`'s own product steps.
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ReverseDns, TableSpec};
