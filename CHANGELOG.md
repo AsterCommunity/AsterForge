@@ -1390,6 +1390,34 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`run_product_migrations` declares an upgrade floor and runs the product step SQLite-safely
+  (breaking on SQLite, #401, #402)** — two product-side guards move into the one startup call.
+  - **Upgrade floor (#401):** `MigrationLockOptions::with_upgrade_floor(UpgradeFloor::new(
+    migration, release))` names the last product migration of the oldest release a product
+    upgrades from. Under the lock and before any change (the Forge entries included), a product
+    history that is not empty and lacks that migration is refused with
+    `ForgeMigrationsError::BelowUpgradeFloor` ("upgrade to `<release>` and start it once, then
+    upgrade to this release"); a new database is unaffected. A floor that names none of
+    `M::migrations()` is `UnknownUpgradeFloor`, before any database access. Reading the product
+    history can fail as `ProductHistory`.
+  - **SQLite-safe product step (#402):** on SQLite, `run_product_migrations` (and the
+    test-support stepper, which shares its path) now refuses a pool that may hold more than one
+    connection (`SqliteWriterPool`, before the connection is touched), turns foreign keys off
+    before the lock's `BEGIN IMMEDIATE` (and refuses, before any change, a transaction whose
+    connection still enforces them: the pool replaced an expired or broken one), runs `PRAGMA foreign_key_check` before the commit when
+    product migrations ran (any violation rolls the whole run back, Forge entries included:
+    `ForeignKeyViolations` lists the rows), and restores the connection's own foreign-key setting
+    on every path (`SqliteForeignKeys`, `SqliteForeignKeyState`). A table rebuild of a referenced
+    parent therefore works without product code, and a violation already in the data stops an
+    upgrade until it is fixed. `ForeignKeyViolation`, `ForeignKeyViolations` and `UpgradeFloor`
+    are exported.
+  - **Migration (products):** AsterDrive drops its v0.7.3 history guard's floor part, its SQLite
+    foreign-key wrapper, `foreign_key_check` and single-writer check (`aster_drive_migration::run`
+    calls `run_product_migrations` directly) and moves its `production_sqlite_migrator_*` tests'
+    product cases onto the new behavior; AsterYggdrasil drops the same logic from
+    `coordination.rs`. An SQLite pool opened with more than one connection must be opened with
+    one for migrations (`aster_forge_db` already opens SQLite with one).
+
 - **Scheduled task completion and audit retention read the store's clock
   (breaking, #412)** — two store calls no longer take a time the caller
   computed from its own clock.

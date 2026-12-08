@@ -48,8 +48,8 @@
 //!   with older histories refused as unknown.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use aster_forge_db::schema::{ForgeReady, ReverseDns, SchemaCheckError, TableSpec, verify};
 use aster_forge_db::{DriverError, DriverStage};
@@ -67,11 +67,15 @@ use aster_forge_utils::error::OperatorDetail;
 
 mod add_columns;
 pub mod ddl;
+mod floor;
 pub(crate) mod identifier;
 pub(crate) mod product_steps;
+mod sqlite_step;
 
 pub use add_columns::{AddForgeColumns, AddedColumn};
+pub use floor::UpgradeFloor;
 pub use identifier::{ForgeIndex, ForgeTableName};
+pub use sqlite_step::{ForeignKeyViolation, ForeignKeyViolations};
 
 /// History table of the Forge migrations, next to the product's `seaql_migrations`.
 pub const FORGE_MIGRATION_TABLE: &str = "aster_forge_migrations";
@@ -393,6 +397,55 @@ pub enum ForgeMigrationsError {
     /// Verifying the extended domains' tables found gaps, or could not read the catalog.
     #[error("verifying the Forge schema failed")]
     Schema(#[source] SchemaCheckError),
+    /// The upgrade floor names none of the product's migrations: a product constant out of step
+    /// with its migration list. Refused before any database access.
+    #[error(
+        "the upgrade floor names {:?}, which is not one of the product's migrations",
+        .0.migration()
+    )]
+    UnknownUpgradeFloor(UpgradeFloor),
+    /// The product history is not empty and lacks the floor migration: the database was last
+    /// migrated by a release older than the floor. Nothing was migrated.
+    #[error(
+        "the database was migrated by a release older than {release}, the oldest this release \
+         upgrades from: upgrade to {release} and start it once, then upgrade to this release",
+        release = .0.release()
+    )]
+    BelowUpgradeFloor(UpgradeFloor),
+    /// Reading the product's migration history for the upgrade floor failed.
+    #[error("reading the product migration history failed")]
+    ProductHistory(#[source] DriverError),
+    /// `SQLite` migrations need a writer pool of exactly one connection: the foreign-key pragma
+    /// set before the run covers only the connection it ran on. `max_connections` is the pool's
+    /// limit, `None` when the connection is not a native `SQLite` pool. Refused before the
+    /// connection is touched.
+    #[error("SQLite migrations need a writer pool of exactly one connection")]
+    SqliteWriterPool {
+        /// The pool's connection limit.
+        max_connections: Option<u32>,
+    },
+    /// Reading or setting `SQLite`'s foreign-key pragma around the run, or running
+    /// `PRAGMA foreign_key_check`, failed.
+    #[error("reading, setting or checking SQLite foreign keys around the migrations failed")]
+    SqliteForeignKeys(#[source] DriverError),
+    /// `SQLite`'s foreign-key setting did not take the requested value.
+    #[error("the SQLite foreign-key setting stayed {actual} after requesting {requested}")]
+    SqliteForeignKeyState {
+        /// The requested setting.
+        requested: bool,
+        /// The setting the connection reports.
+        actual: bool,
+    },
+    /// `PRAGMA foreign_key_check` found child rows without a parent after the product
+    /// migrations: a table rebuild broke a reference, or the data already held one. The whole
+    /// run (Forge entries and product migrations) was rolled back; the foreign-key setting was
+    /// restored.
+    #[error(
+        "the SQLite foreign-key check after the product migrations found {} violation(s); the \
+         run was rolled back",
+        .0.violations.len()
+    )]
+    ForeignKeyViolations(ForeignKeyViolations),
 }
 
 impl ForgeMigrationsError {
@@ -430,9 +483,11 @@ async fn classify<C>(db: &C, plan: &ForgePlan) -> Result<ForgeHistory, ForgeMigr
 where
     C: ConnectionTrait,
 {
-    let recorded = recorded_forge_migrations(db).await.map_err(|error| {
-        ForgeMigrationsError::History(DriverError::new(DriverStage::Operation, error))
-    })?;
+    let recorded = recorded_versions(db, FORGE_MIGRATION_TABLE)
+        .await
+        .map_err(|error| {
+            ForgeMigrationsError::History(DriverError::new(DriverStage::Operation, error))
+        })?;
     if recorded.is_empty() {
         return Ok(ForgeHistory::Empty);
     }
@@ -458,10 +513,10 @@ where
     })
 }
 
-/// The entry names recorded in [`FORGE_MIGRATION_TABLE`]; empty when the table does not exist in
-/// the schema migrations create tables in (`current_schema()` on `PostgreSQL`, the current
+/// The versions recorded in the migration history `table`; empty when the table does not exist
+/// in the schema migrations create tables in (`current_schema()` on `PostgreSQL`, the current
 /// database on `MySQL`, `main` on `SQLite`).
-async fn recorded_forge_migrations<C>(db: &C) -> Result<Vec<String>, DbErr>
+async fn recorded_versions<C>(db: &C, table: &str) -> Result<Vec<String>, DbErr>
 where
     C: ConnectionTrait,
 {
@@ -484,11 +539,7 @@ where
         _ => "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?",
     };
     let exists = db
-        .query_one_raw(statement(
-            backend,
-            exists_sql,
-            vec![FORGE_MIGRATION_TABLE.into()],
-        ))
+        .query_one_raw(statement(backend, exists_sql, vec![table.into()]))
         .await?
         .map(|row| row.try_get_by_index::<i64>(0))
         .transpose()?
@@ -498,7 +549,7 @@ where
     }
     let select = Query::select()
         .column(Alias::new("version"))
-        .from(Alias::new(FORGE_MIGRATION_TABLE))
+        .from(Alias::new(table))
         .to_owned();
     db.query_all_raw(backend.build(&select))
         .await?
@@ -512,17 +563,32 @@ where
 const STEP_LOCK: u8 = 0;
 const STEP_FORGE_ENTRIES: u8 = 1;
 const STEP_PRODUCT_MIGRATIONS: u8 = 2;
-const STEP_FINISH: u8 = 3;
+const STEP_FOREIGN_KEY_CHECK: u8 = 3;
+const STEP_FINISH: u8 = 4;
 
 /// Migrates and verifies in one step, and returns the [`ForgeReady`] the stores are built from.
 ///
 /// Under one cross-process migration lock ([`with_migration_lock`]):
 ///
-/// 1. inspect the Forge history ([`ForgeMigrationsError::UnknownHistory`] stops here, before any
+/// 1. check the product's upgrade floor, when `options` declares one
+///    ([`MigrationLockOptions::with_upgrade_floor`]): a product history that is not empty and
+///    lacks the floor migration stops here, before any change
+///    ([`ForgeMigrationsError::BelowUpgradeFloor`]);
+/// 2. inspect the Forge history ([`ForgeMigrationsError::UnknownHistory`] stops here, before any
 ///    change);
-/// 2. run the pending entries of `forge`, in domain order;
-/// 3. run the product Migrator `M`;
-/// 4. verify the Forge history ([`ForgeMigrationsError::Pending`]).
+/// 3. run the pending entries of `forge`, in domain order;
+/// 4. run the product Migrator `M`;
+/// 5. on `SQLite`, when product migrations ran, run `PRAGMA foreign_key_check`: any violation
+///    rolls the whole run back ([`ForgeMigrationsError::ForeignKeyViolations`]);
+/// 6. verify the Forge history ([`ForgeMigrationsError::Pending`]).
+///
+/// On `SQLite` the run is `SQLite`-safe for table rebuilds: `db` must be a pool of exactly one
+/// connection ([`ForgeMigrationsError::SqliteWriterPool`], refused before the connection is
+/// touched), foreign keys are turned off on it before the lock's transaction begins (`SQLite`
+/// ignores the pragma inside one), and the connection's own setting is restored afterwards on
+/// every path. The transaction checks its own connection first: one the pool opened in the
+/// meantime (the old one expired or broke) still enforces foreign keys, and the run stops there,
+/// before any change ([`ForgeMigrationsError::SqliteForeignKeyState`]).
 ///
 /// Then, after the run committed and the lock is released, it verifies every table and column
 /// every extended domain declares, read-only, on `db` itself, reporting all gaps in one error
@@ -536,8 +602,8 @@ const STEP_FINISH: u8 = 3;
 ///
 /// # Errors
 ///
-/// [`ForgeMigrationsError::Assembly`] before any database access; otherwise the variant of the
-/// step that failed.
+/// [`ForgeMigrationsError::Assembly`] and [`ForgeMigrationsError::UnknownUpgradeFloor`] before
+/// any database access; otherwise the variant of the step that failed.
 pub async fn run_product_migrations<M>(
     db: &DatabaseConnection,
     forge: ForgeMigrations,
@@ -588,10 +654,52 @@ where
         tables = plan.tables.len(),
         "forge migrations assembled"
     );
+    let floor = options.upgrade_floor().map(floor::known::<M>).transpose()?;
+    let foreign_keys_off = if db.get_database_backend() == DatabaseBackend::Sqlite {
+        Some(sqlite_step::ForeignKeysOff::begin(db).await?)
+    } else {
+        None
+    };
+    let result = run_locked::<M>(db, plan, options, product, floor).await;
+    let tables = match foreign_keys_off {
+        Some(off) => off.restore(db, result).await?,
+        None => result?,
+    };
+    // After the commit, on the pool the stores use: the proof is for the pool that was checked.
+    // `verify` logs the result in its `schema_verify` span.
+    verify(db, tables)
+        .await
+        .map_err(ForgeMigrationsError::Schema)
+}
+
+/// The migrations under the lock; returns the declared tables to verify after the commit.
+async fn run_locked<M>(
+    db: &DatabaseConnection,
+    plan: ForgePlan,
+    options: &MigrationLockOptions,
+    product: product_steps::ProductSteps,
+    floor: Option<UpgradeFloor>,
+) -> Result<Vec<TableSpec>, ForgeMigrationsError>
+where
+    M: MigratorTrait + 'static,
+{
+    let sqlite = db.get_database_backend() == DatabaseBackend::Sqlite;
     let step = Arc::new(AtomicU8::new(STEP_LOCK));
     let reached = Arc::clone(&step);
+    let violations = Arc::new(OnceLock::new());
+    let found = Arc::clone(&violations);
     let result = with_migration_lock(db, options, move |executor| {
         Box::pin(async move {
+            // The connection the run holds must not enforce foreign keys (`SQLite`).
+            if sqlite && let Err(error) = sqlite_step::ensure_off(&executor).await {
+                return Ok(Err(error));
+            }
+            // A database older than the floor stops here, before any change.
+            if let Some(floor) = floor
+                && let Err(error) = floor::check::<M, _>(&executor, floor).await
+            {
+                return Ok(Err(error));
+            }
             // A history from another release line stops here, before any change.
             let (history, pending) = match classify(&executor, &plan).await {
                 Ok(ForgeHistory::Empty) => ("empty", plan.entries.len()),
@@ -629,6 +737,21 @@ where
                 .await?;
             // sea-orm-migration logs each applied product migration at INFO itself.
             aster_forge_logging::debug!(applied = pending, "product migrations applied");
+            // Before the commit, so a violation rolls the whole run back. Only when product
+            // migrations ran: an unrelated violation does not block a start that changes nothing.
+            if sqlite && pending > 0 {
+                reached.store(STEP_FOREIGN_KEY_CHECK, Ordering::Relaxed);
+                let rows = sqlite_step::foreign_key_violations(&executor).await?;
+                if !rows.is_empty() {
+                    let count = rows.len();
+                    // Set once: this callback runs once.
+                    let _ = found.set(ForeignKeyViolations { violations: rows });
+                    return Err(DbErr::Custom(format!(
+                        "{count} SQLite foreign-key violation(s) after the product migrations"
+                    )));
+                }
+                aster_forge_logging::debug!("sqlite foreign keys checked");
+            }
             reached.store(STEP_FINISH, Ordering::Relaxed);
             // Still under the lock: the history check sees exactly the state these runs produced.
             if let Err(error) = verify_applied(&executor, &plan).await {
@@ -639,23 +762,19 @@ where
         })
     })
     .await;
-    let tables = match result {
-        Ok(Ok(tables)) => tables,
-        Ok(Err(error)) => return Err(error),
-        Err(MigrationLockError::Migration(error)) => {
-            return Err(match step.load(Ordering::Relaxed) {
-                STEP_FORGE_ENTRIES => ForgeMigrationsError::ForgeEntries(error),
-                STEP_PRODUCT_MIGRATIONS => ForgeMigrationsError::ProductMigrations(error),
-                _ => ForgeMigrationsError::Lock(MigrationLockError::Migration(error)),
-            });
-        }
-        Err(error) => return Err(ForgeMigrationsError::Lock(error)),
-    };
-    // After the commit, on the pool the stores use: the proof is for the pool that was checked.
-    // `verify` logs the result in its `schema_verify` span.
-    verify(db, tables)
-        .await
-        .map_err(ForgeMigrationsError::Schema)
+    match result {
+        Ok(result) => result,
+        Err(MigrationLockError::Migration(error)) => Err(match step.load(Ordering::Relaxed) {
+            STEP_FORGE_ENTRIES => ForgeMigrationsError::ForgeEntries(error),
+            STEP_PRODUCT_MIGRATIONS => ForgeMigrationsError::ProductMigrations(error),
+            STEP_FOREIGN_KEY_CHECK => match violations.get() {
+                Some(violations) => ForgeMigrationsError::ForeignKeyViolations(violations.clone()),
+                None => ForgeMigrationsError::SqliteForeignKeys(error),
+            },
+            _ => ForgeMigrationsError::Lock(MigrationLockError::Migration(error)),
+        }),
+        Err(error) => Err(ForgeMigrationsError::Lock(error)),
+    }
 }
 
 /// The same connection or transaction, borrowed again, so one lock callback can run two
@@ -822,179 +941,4 @@ pub(crate) fn statement(
 }
 
 #[cfg(test)]
-mod tests {
-    use sea_orm_migration::sea_orm::sea_query::{MysqlQueryBuilder, PostgresQueryBuilder};
-
-    use super::*;
-
-    fn names(forge: &ForgeMigrations) -> Vec<String> {
-        forge
-            .plan()
-            .expect("assembled")
-            .names()
-            .map(str::to_owned)
-            .collect()
-    }
-
-    /// The Forge history table's name is a persistent contract.
-    #[test]
-    fn the_history_table_name_is_stable() {
-        assert_eq!(
-            ForgePlan {
-                entries: Vec::new(),
-                tables: Vec::new()
-            }
-            .migration_table_name()
-            .to_string(),
-            FORGE_MIGRATION_TABLE
-        );
-    }
-
-    struct Named(&'static str);
-
-    impl MigrationName for Named {
-        fn name(&self) -> &str {
-            self.0
-        }
-    }
-
-    #[async_trait]
-    impl MigrationTrait for Named {
-        async fn up(&self, _manager: &SchemaManager) -> Result<(), DbErr> {
-            Ok(())
-        }
-    }
-
-    const ONE: ReverseDns = ReverseDns::new("com.example.one");
-    const TWO: ReverseDns = ReverseDns::new("com.example.two");
-
-    #[test]
-    fn no_set_and_an_empty_set_plan_nothing() {
-        assert_eq!(names(&ForgeMigrations::new()), Vec::<String>::new());
-        let empty = ForgeMigrations::new().extend(ForgeMigrationSet::new(ONE, Vec::new()));
-        assert_eq!(names(&empty), Vec::<String>::new());
-        assert_eq!(empty.plan().expect("assembled").tables, []);
-    }
-
-    #[test]
-    fn the_order_of_extends_across_domains_does_not_matter() {
-        let one = || {
-            ForgeMigrationSet::new(ONE, Vec::new())
-                .entry(Named("m1"))
-                .entry(Named("m2"))
-        };
-        let two = || ForgeMigrationSet::new(TWO, Vec::new()).entry(Named("m1"));
-        let forward = names(&ForgeMigrations::new().extend(one()).extend(two()));
-        let backward = names(&ForgeMigrations::new().extend(two()).extend(one()));
-        assert_eq!(forward, backward);
-        assert_eq!(
-            forward,
-            [
-                "com.example.one/m1",
-                "com.example.one/m2",
-                "com.example.two/m1"
-            ],
-            "domain order, then entry order within a set"
-        );
-    }
-
-    #[test]
-    fn extending_a_domain_twice_is_an_error() {
-        let error = ForgeMigrations::new()
-            .extend(ForgeMigrationSet::new(ONE, Vec::new()))
-            .extend(ForgeMigrationSet::new(TWO, Vec::new()))
-            .extend(ForgeMigrationSet::new(ONE, Vec::new()).entry(Named("m1")))
-            .plan()
-            .err()
-            .expect("one twice");
-        assert_eq!(error, ForgeMigrationsAssemblyError::DuplicateDomain(ONE));
-        assert_eq!(
-            error.to_string(),
-            "the Forge migration domain `com.example.one` is extended twice"
-        );
-    }
-
-    /// Two entries of one set with one name would record one history row for two migrations.
-    #[test]
-    fn a_prefixed_name_collision_is_an_error() {
-        let error = ForgeMigrations::new()
-            .extend(
-                ForgeMigrationSet::new(ONE, Vec::new())
-                    .entry(Named("m1"))
-                    .entry(Named("m1")),
-            )
-            .plan()
-            .err()
-            .expect("m1 twice");
-        assert_eq!(
-            error,
-            ForgeMigrationsAssemblyError::DuplicateEntry {
-                domain: ONE,
-                entry: "m1".to_owned()
-            }
-        );
-        // The same entry name under two domains is two names.
-        let names = names(
-            &ForgeMigrations::new()
-                .extend(ForgeMigrationSet::new(ONE, Vec::new()).entry(Named("m1")))
-                .extend(ForgeMigrationSet::new(TWO, Vec::new()).entry(Named("m1"))),
-        );
-        assert_eq!(names, ["com.example.one/m1", "com.example.two/m1"]);
-    }
-
-    #[test]
-    fn entry_names_follow_the_entry_name_rule() {
-        let at_limit: &'static str = "m".repeat(FORGE_ENTRY_NAME_MAX_LEN).leak();
-        let over: &'static str = "m".repeat(FORGE_ENTRY_NAME_MAX_LEN + 1).leak();
-        assert!(
-            ForgeMigrations::new()
-                .extend(ForgeMigrationSet::new(ONE, Vec::new()).entry(Named(at_limit)))
-                .plan()
-                .is_ok()
-        );
-        for entry in ["", "M1", "1m", "_m", "m-1", "m/1", "m 1", "m.1", over] {
-            let error = ForgeMigrations::new()
-                .extend(ForgeMigrationSet::new(ONE, Vec::new()).entry(Named(entry)))
-                .plan()
-                .err()
-                .unwrap_or_else(|| panic!("{entry:?} accepted"));
-            assert_eq!(
-                error,
-                ForgeMigrationsAssemblyError::InvalidEntryName {
-                    domain: ONE,
-                    entry: entry.to_owned()
-                },
-                "{entry:?}"
-            );
-        }
-    }
-
-    /// On `MySQL` the binary collation of key columns is part of the column type, before
-    /// `NOT NULL` and `PRIMARY KEY` (anywhere else it is a syntax error).
-    #[test]
-    fn mysql_binary_keys_are_valid_column_definitions() {
-        let table = |backend| {
-            Table::create()
-                .table(Alias::new("aster_forge_keys"))
-                .col(
-                    ddl::binary_key(backend, "lease_id", 191)
-                        .not_null()
-                        .primary_key(),
-                )
-                .to_owned()
-        };
-        let leases = table(DatabaseBackend::MySql).to_string(MysqlQueryBuilder);
-        assert!(
-            leases.contains(
-                "`lease_id` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL \
-                 PRIMARY KEY"
-            ),
-            "{leases}"
-        );
-        let postgres = table(DatabaseBackend::Postgres).to_string(PostgresQueryBuilder);
-        assert!(
-            postgres.contains("\"lease_id\" varchar(191) NOT NULL PRIMARY KEY"),
-            "{postgres}"
-        );
-    }
-}
+mod tests;
