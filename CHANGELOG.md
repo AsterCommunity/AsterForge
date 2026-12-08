@@ -60,6 +60,8 @@ cutover: stop old instances before the new one migrates. (#139)
   rewrites it through the same write path as generated secrets (comments kept, lock, atomic and
   durable replace, links and read-only files refused), logs each change by key path and never a
   value, and refuses an environment variable of an old key with what replaces it.
+  `migrate_config_content` applies the same migrations to content in memory, without writing,
+  for a load that must not change the file (a read-only CLI check).
   `config_migrations::LEGACY_LOGGING_OUTPUTS` declares the `[logging]` keys `format`, `file`,
   `enable_rotation` and `max_backups` of AsterDrive and AsterYggdrasil before
   `aster_forge_logging`, replaced by one `[[logging.outputs]]` entry.

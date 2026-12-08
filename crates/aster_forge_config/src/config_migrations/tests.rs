@@ -484,3 +484,32 @@ fn make_read_only(path: &Path) {
     permissions.set_readonly(true);
     std::fs::set_permissions(path, permissions).unwrap();
 }
+
+/// The in-memory variant migrates the same way and writes nothing.
+#[test]
+fn migrate_config_content_writes_nothing() {
+    let directory = TestTempDir::new("config-migrations-content");
+    let before = "[auth]\nmfa_secret_key = \"do-not-print\"\n";
+    let path = config(&directory, before);
+    make_read_only(&path);
+
+    let migrated = migrate_config_content(&path, before, &plan(&[RENAME]), no_env).unwrap();
+
+    assert_eq!(
+        migrated.content(),
+        "[auth]\nmaster_key = \"do-not-print\"\n"
+    );
+    assert_eq!(
+        migrated.applied(),
+        ["renamed auth.mfa_secret_key to auth.master_key"]
+    );
+    assert!(!format!("{migrated:?}").contains("do-not-print"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert!(backups(&directory).is_empty());
+    assert!(!directory.join("config.toml.lock").exists());
+
+    let current = "[auth]\nmaster_key = 1\n";
+    let unchanged = migrate_config_content(&path, current, &plan(&[RENAME]), no_env).unwrap();
+    assert!(unchanged.applied().is_empty());
+    assert_eq!(unchanged.content(), current);
+}

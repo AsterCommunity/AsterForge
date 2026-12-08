@@ -174,7 +174,38 @@ impl ConfigMigrationReport {
     }
 }
 
-/// Why [`migrate_config`] refused. Never contains values or file content.
+/// What [`migrate_config_content`] produced: the migrated content, never written.
+#[derive(Clone)]
+pub struct MigratedContent {
+    content: String,
+    applied: Vec<String>,
+}
+
+impl MigratedContent {
+    /// The content with the matching migrations applied (the input when none matched).
+    #[must_use]
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+
+    /// The applied migrations, as [`ConfigMigrationReport::applied`] describes them.
+    #[must_use]
+    pub fn applied(&self) -> &[String] {
+        &self.applied
+    }
+}
+
+impl std::fmt::Debug for MigratedContent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MigratedContent")
+            .field("applied", &self.applied)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why [`migrate_config`] or [`migrate_config_content`] refused. Never contains values or file
+/// content.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigMigrationError {
     /// Reading or rewriting the file failed, or it is a link or read-only and a migration
@@ -273,6 +304,34 @@ pub fn migrate_config(
         applied,
         backup: rewritten.backup,
     })
+}
+
+/// Applies the migrations of `plan` to `content`, the configuration read from `path` (named in
+/// errors), without writing anything: for a load that must not change the file, such as a
+/// read-only CLI check, so it reads an old file as the next start will migrate it. The same
+/// refusals as [`migrate_config`] apply, except that nothing is backed up or replaced.
+///
+/// # Errors
+///
+/// Returns a [`ConfigMigrationError`] when an environment variable sets an old key, a renamed key
+/// and its new name are both set, a transform refuses a value, a migration is declared wrong, or
+/// `content` is not valid TOML.
+pub fn migrate_config_content(
+    path: &Path,
+    content: &str,
+    plan: &ConfigMigrations<'_>,
+    env_is_set: impl Fn(&str) -> bool,
+) -> Result<MigratedContent, ConfigMigrationError> {
+    check_declarations(plan)?;
+    refuse_environment(plan, &env_is_set)?;
+    let mut document = config_file::parse(path, content)?;
+    let applied = Migrations(plan).apply(&mut document, path)?;
+    let content = if applied.is_empty() {
+        content.to_owned()
+    } else {
+        document.to_string()
+    };
+    Ok(MigratedContent { content, applied })
 }
 
 /// The declared migrations as one [`Rewrite`].
