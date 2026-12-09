@@ -1526,6 +1526,8 @@ cutover: stop old instances before the new one migrates. (#139)
   serves prefix `LIKE`. The unreleased Forge entries that use it change in place, and the
   PostgreSQL schema snapshots are regenerated; `EntityTable::binary_key` expects the collation on
   PostgreSQL.
+  Comparing such a column with a default-collation column needs nothing (the non-default
+  implicit collation wins); only a column with another explicit collation needs `COLLATE "C"`.
 
 - **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
   their writes for an account take a witness only the account store's locks give.

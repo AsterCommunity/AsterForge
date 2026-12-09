@@ -497,7 +497,7 @@ async fn postgres_binary_key_declaration() {
     use sea_orm_migration::sea_orm::DatabaseBackend;
 
     // The id the way the entity creates it, the key either way.
-    let create = |key: ColumnDef| {
+    let create = |mut key: ColumnDef| {
         let table = Table::create()
             .table(Alias::new("aster_forge_keyed"))
             .col(
