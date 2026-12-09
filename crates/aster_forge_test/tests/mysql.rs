@@ -230,29 +230,53 @@ async fn mysql_test_user_connects_with_its_grant_and_cleanup_drops_it() {
     root.close().await.expect("close root");
 }
 
-/// Starting the container drops the databases and users a process of an earlier run registered
-/// and then exited without dropping, and forgets them; a live process's database stays. A name
-/// `MySQL` cannot drop (longer than 64 characters) does not stop the start: it stays registered
-/// for the next run, and the other names are still handled.
+/// Polls `sql` for `name` every 100 ms, for up to 30 s, until it counts nothing.
+async fn until_gone(root: &DatabaseConnection, sql: &str, name: &str) -> bool {
+    for _ in 0..300 {
+        if count(root, sql, name).await == 0 {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    false
+}
+
+/// Moves `resources` from this process to one that no longer exists (no pid reaches `u32::MAX`).
+fn hand_to_an_exited_process(suite: &TestContainerSuite, resources: &[TestResource]) {
+    let lock = ContainerStateLock::acquire(suite, "mysql");
+    let mut registry = lock.load();
+    for resource in resources {
+        registry.forget_resource(std::process::id(), resource);
+        registry.remember_resource(u32::MAX, resource);
+    }
+    lock.save(&registry);
+}
+
+/// Starting the container reclaims the databases and users an exited process registered, off the
+/// test's path (#484): `start` returns while a leftover's drop waits for a lock another session
+/// holds, and the server drops the leftovers once it is released. A live process's database
+/// stays. A name that no longer exists is forgotten at once; the dropped ones are forgotten by a
+/// later start that finds them gone.
 #[tokio::test]
-async fn start_drops_resources_left_by_exited_processes_and_keeps_live_ones() {
+async fn start_reclaims_exited_processes_resources_off_its_path_and_keeps_live_ones() {
     let suite = TestContainerSuite::new("forge-test-mysql-stale");
     let container = MysqlTestContainer::start(&suite).await;
+    let blocked = unique_database_name("blocked");
     let stale = unique_database_name("stale");
-    // Unique to this process, so concurrent runs never share the registration, and 65
-    // characters, one over MySQL's identifier limit.
-    let undroppable = format!("{:x<65}", unique_database_name("undroppable"));
-    assert_eq!(undroppable.len(), 65);
     let live = unique_database_name("live");
     let stale_user = unique_user_name();
+    let never_created = unique_database_name("never");
     let root = Database::connect(container.root_url())
         .await
         .expect("MySQL root connection should open");
-    for name in [&stale, &live] {
+    for name in [&blocked, &stale, &live] {
         execute(&root, &format!("CREATE DATABASE `{name}`"))
             .await
             .expect("test database should be created");
     }
+    execute(&root, &format!("CREATE TABLE `{blocked}`.t (id INT)"))
+        .await
+        .expect("a table to hold");
     execute(&root, &format!("CREATE USER '{stale_user}'@'%'"))
         .await
         .expect("test user should be created");
@@ -263,51 +287,71 @@ async fn start_drops_resources_left_by_exited_processes_and_keeps_live_ones() {
     .await
     .expect("test user should be granted the stale database");
     let live = TestResource::Database(live);
-    let undroppable = TestResource::Database(undroppable);
     container.remember_resource(&live);
-    {
-        // A process that no longer exists (no pid reaches u32::MAX) registered `stale` and
-        // `stale_user`.
-        let lock = ContainerStateLock::acquire(&suite, "mysql");
-        let mut registry = lock.load();
-        registry.remember_resource(u32::MAX, &undroppable);
-        registry.remember_resource(u32::MAX, &TestResource::Database(stale.clone()));
-        registry.remember_resource(u32::MAX, &TestResource::User(stale_user.clone()));
-        lock.save(&registry);
+    let leftovers = [
+        TestResource::Database(blocked.clone()),
+        TestResource::Database(stale.clone()),
+        TestResource::User(stale_user.clone()),
+        TestResource::Database(never_created.clone()),
+    ];
+    for resource in &leftovers {
+        container.remember_resource(resource);
     }
+    hand_to_an_exited_process(&suite, &leftovers);
+
+    // Another session holds `blocked`'s table, so its drop waits.
+    let mut holder = sea_orm::ConnectOptions::new(container.root_url());
+    holder.max_connections(1).min_connections(1);
+    let holder = Database::connect(holder).await.expect("holder");
+    execute(&holder, &format!("LOCK TABLES `{blocked}`.t READ"))
+        .await
+        .expect("hold the table");
 
     let restarted = MysqlTestContainer::start(&suite).await;
 
     assert_eq!(
-        count(&root, SCHEMATA, &stale).await,
-        0,
-        "the stale database is dropped"
+        count(&root, SCHEMATA, &blocked).await,
+        1,
+        "start returned while the blocked leftover's drop still waits"
     );
-    assert_eq!(
-        count(&root, USERS, &stale_user).await,
-        0,
-        "the stale user is dropped"
+    assert!(
+        registered(&suite, &TestResource::Database(blocked.clone())),
+        "a leftover stays registered until it is found gone"
     );
+    assert!(
+        !registered(&suite, &TestResource::Database(never_created)),
+        "a name that does not exist is forgotten at once"
+    );
+    execute(&holder, "UNLOCK TABLES").await.expect("release");
+    holder.close().await.expect("close holder");
+    for (sql, name) in [
+        (SCHEMATA, &blocked),
+        (SCHEMATA, &stale),
+        (USERS, &stale_user),
+    ] {
+        assert!(
+            until_gone(&root, sql, name).await,
+            "{name} is dropped by the server"
+        );
+    }
     assert_eq!(
         count(&root, SCHEMATA, live.name()).await,
         1,
         "a live process's database stays"
     );
-    assert!(
-        !registered(&suite, &TestResource::Database(stale)),
-        "and forgotten"
-    );
-    assert!(!registered(&suite, &TestResource::User(stale_user)));
     assert!(registered(&suite, &live));
-    assert!(
-        registered(&suite, &undroppable),
-        "a failed drop stays registered for the next run"
-    );
+
+    // Once their owner has exited, a later start finds them gone and forgets them.
+    hand_to_an_exited_process(&suite, &leftovers[..3]);
+    let again = MysqlTestContainer::start(&suite).await;
+    for resource in &leftovers[..3] {
+        assert!(!registered(&suite, resource), "{resource:?} is forgotten");
+    }
 
     execute(&root, &format!("DROP DATABASE `{}`", live.name()))
         .await
         .expect("drop the live database");
-    restarted.forget_resource(&live);
-    restarted.forget_resource(&undroppable);
+    again.forget_resource(&live);
+    drop(restarted);
     root.close().await.expect("close root");
 }

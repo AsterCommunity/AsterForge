@@ -283,10 +283,11 @@ impl SharedContainerState {
 
     /// Removes resources owned by exited processes, including processes from this nextest run.
     ///
-    /// `PostgreSQL` uses this rolling policy because retaining every isolated database until the
-    /// next run can exhaust ephemeral CI disks. Live processes and suite-scoped resources remain
-    /// registered, so concurrent tests and reusable templates are not disturbed.
-    #[cfg(feature = "postgres")]
+    /// `PostgreSQL` and `MySQL` use this rolling policy because retaining every isolated database
+    /// until the next run can exhaust ephemeral CI disks (`MySQL` drops them off the test's path,
+    /// #484). Live processes and suite-scoped resources remain registered, so concurrent tests and
+    /// reusable templates are not disturbed.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
     pub(crate) fn prune_stale_during_current_execution(&mut self) -> Vec<TestResource> {
         let execution_id = current_execution_id();
         self.prune_stale_for_execution(std::process::id(), execution_id.as_deref(), false)
