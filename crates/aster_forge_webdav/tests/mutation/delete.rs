@@ -116,7 +116,7 @@ fn delete_names_each_collection_once_however_many_pages_it_has() {
         .await;
 
         assert_eq!(outcome.stop, None);
-        assert!(outcome.failures.is_empty());
+        assert_eq!(outcome.failures.len(), 0);
         assert_eq!(enumerator.named(), ["/source/", "/source/big/"]);
         // One page of `/source/`, four of `/source/big/` (2 + 2 + 2 + 1).
         assert_eq!(enumerator.pages(), [0, 1, 1, 1, 1]);

@@ -1830,25 +1830,32 @@ cutover: stop old instances before the new one migrates. (#139)
   - New trait `ports::backend::DavTarget` (`fn path(&self) -> &DavPath`), implemented by the
     product's resolved type.
   - `DavFileSystem` gains `type Target: DavTarget` and `resolve(&DavPath) -> FsFuture<Target>`;
-    `metadata` takes `&Self::Target`. An unmapped path still resolves; its `metadata` is
-    `FsError::NotFound`.
+    `metadata` takes `&Self::Target`. Every path in the mount resolves: an unmapped one, also below
+    a missing collection, gives a target whose `metadata` is `FsError::NotFound`. `resolve` never
+    returns `NotFound`; an id-keyed adapter stops at the first missing segment with an unmapped
+    target, and the engine answers 412 and 409 as before.
+  - New `ports::backend::DavRequestResource<T>`: the request's own resource, built only by
+    `DavRequestResource::resolve(fs, &DavRequestTarget)`. `enforce_if_header_with_backends`,
+    `plan_conditionals_with_backends` and `resolve_mutation_credentials` take it, so a destination,
+    a parent or a tagged resource cannot stand in for it. Untagged lists and lists tagged with the
+    request's resource (either spelling of a collection) read it without resolving; every other
+    tagged resource is resolved and read once per evaluation.
   - `DavLockSystem` gains `type Target: DavTarget`, the same type as the file system's (the engine
     functions take `&dyn DavFileSystem<Target = T>` and `&dyn DavLockSystem<Target = T>`).
     `prepare_lock`, `discover`, `discover_members` and `conflicting_locks` take `&Self::Target`;
     `DavLockRemoval<'a, T>` and `DavLockRenewal<'a, T>` carry it, and `target()` replaces `path()`.
   - `DavIfStateResolver` gains `type Target`, `resolve(&DavPath)`, and `resolve_if_state` takes
-    `&Self::Target`.
-  - `DavDirectoryEnumerator` gains `type Collection: ?Sized + Sync`; `DavDirectoryPageRequest<'a, K,
-    C>` carries `collection: &K` instead of `path`, and `read_next_directory_page` takes
-    `&E::Collection`. `execute_recursive_mutation` requires `Collection = DavPath`.
-  - `wire::headers::{enforce_if_header, enforce_if_header_with_backends}`,
-    `methods::conditional::{plan_conditionals, plan_conditionals_with_backends}` and
-    `ports::credential::resolve_mutation_credentials` take the request's resolved target. Untagged
-    lists and lists tagged with the request URL read it without resolving; every other tagged
-    resource is resolved and read once per evaluation.
+    `&Self::Target`; `enforce_if_header` and `plan_conditionals` take the request's `&T`.
+  - `DavDirectoryEnumerator` gains `type Collection: Send + Sync` and
+    `collection_at(&DavPath) -> Collection`; `DavDirectoryPageRequest<'a, K, C>` carries
+    `collection: &K` instead of `path`, and `read_next_directory_page` takes `&E::Collection`. The
+    recursive executor names each collection it lists once through `collection_at`, so one
+    enumerator serves a listing and the executor. `DavDirectoryPageRequest`'s `Debug` no longer
+    shows the collection or the cursor, and needs neither to be `Debug`.
   - `methods::lock::{enforce_unlocked, unlock, refresh_lock, member_locks}` take `&T`.
-  - New `methods::resource::resolve_parent`; `enforce_parent_collection` takes the resolved parent
-    (`Option<&T>`, `None` for the mount root).
+  - New `methods::resource::{DavParent, resolve_parent}`: `resolve_parent` resolves a target's
+    parent once, and `enforce_parent_collection` and `methods::lock::enforce_parent_unlocked` take
+    only that `DavParent`.
   - Writes that commit (`create_dir`, `open_write`, `open_random_write`, `DavLockAcquireRequest`)
     still take a path and re-check in their transaction (LOCK acquisition follows in #579).
 
@@ -1856,11 +1863,11 @@ cutover: stop old instances before the new one migrates. (#139)
 
   | Before | After |
   |---|---|
-  | `fs.metadata(&path)` | `let target = fs.resolve(&path).await?;` once per request, then `fs.metadata(&target)` |
-  | `enforce_parent_unlocked(locks, &path, &credentials)` (removed) | `if let Some(parent) = resolve_parent(fs, &target).await? { enforce_unlocked(locks, &parent, DavTreeDepth::Zero, &credentials).await? }` |
-  | `enforce_parent_collection(fs, &path)` | `enforce_parent_collection(fs, parent.as_ref())`, with the same `parent` |
+  | `fs.metadata(&path)` | `let resource = DavRequestResource::resolve(fs, &request_target).await?;` once per request, then `fs.metadata(resource.target())`; other paths through `fs.resolve(&path)` |
+  | `enforce_parent_unlocked(locks, &path, &credentials)` | `let parent = resolve_parent(fs, &target).await?;` then `enforce_parent_unlocked(locks, &parent, &credentials)` |
+  | `enforce_parent_collection(fs, &path)` | `enforce_parent_collection(fs, &parent)`, with the same `parent` |
   | `transport::actix::enforce_if_header_with_backends` (removed, a forwarder) | `wire::headers::enforce_if_header_with_backends` |
-  | `resolve_mutation_credentials(head, principal, fs, locks, prefix)` | `resolve_mutation_credentials(head, principal, fs, locks, &target, prefix)` |
+  | `resolve_mutation_credentials(head, principal, fs, locks, prefix)` | `resolve_mutation_credentials(head, principal, fs, locks, &resource, prefix)` |
   | `read_next_directory_page(&enumerator, &path, …)` | `read_next_directory_page(&enumerator, &collection, …)`, `collection: &E::Collection` |
 
 - **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:

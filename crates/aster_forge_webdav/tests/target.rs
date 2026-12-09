@@ -186,11 +186,8 @@ impl DavDirectoryEnumerator for Namespace {
     type Cursor = usize;
     type Entry = Member;
 
-    fn collection_at<'a>(
-        &'a self,
-        path: &'a DavPath,
-    ) -> impl Future<Output = Result<Counted, DavBackendError>> + Send + 'a {
-        async move { Ok(self.resolve(path).await?) }
+    async fn collection_at(&self, path: &DavPath) -> Result<Counted, DavBackendError> {
+        Ok(self.resolve(path).await?)
     }
 
     fn read_directory_page<'a>(
