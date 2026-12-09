@@ -10,7 +10,7 @@ column entity_id bigint
 column entity_name character varying(255)
 column entity_type character varying(64) NOT NULL
 column id bigint NOT NULL IDENTITY d
-column idempotency_key character varying(191) NOT NULL
+column idempotency_key character varying(191) NOT NULL COLLATE "C"
 column ip_address character varying(128)
 column request_digest bytea NOT NULL
 column truncated character varying(255)

@@ -1592,6 +1592,20 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`ddl::binary_key` sorts by bytes on PostgreSQL too (#503):** the column gets `COLLATE "C"`
+  there (`utf8mb4_0900_bin` on MySQL and `BINARY` on SQLite as before), so `ORDER BY` and keyset
+  comparisons on these columns give the same order on all three backends (prefix queries use the
+  range form, `k >= 'ab' AND k < 'ac'`). The unreleased Forge entries that use it change in
+  place, and the PostgreSQL schema snapshots are regenerated; `EntityTable::binary_key` expects
+  the collation on PostgreSQL.
+  Comparing such a column with a default-collation column needs nothing (the non-default
+  implicit collation wins); only a column declared with another non-default collation needs
+  `COLLATE "C"` on one side. On PostgreSQL, `LOWER`, `ILIKE` and `~*` fold ASCII only on these
+  columns. `binary_key` is a frozen `ddl` helper changed in place: allowed because no entry using
+  it has been released; after the first release a new shape is a new helper. PostgreSQL databases
+  migrated from master before this change keep the default collation (entries do not rerun, and
+  the runtime schema check does not read collations): recreate them.
+
 - **Chunked reads with read-ahead on read-only Linux mounts (breaking, #453)** — every read of
   the read-only FUSE mount was one backend request (128 KiB kernel reads under
   `FOPEN_DIRECT_IO`), so a sequential read was bound by request latency.
