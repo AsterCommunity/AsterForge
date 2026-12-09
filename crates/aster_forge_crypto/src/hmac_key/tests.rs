@@ -9,6 +9,11 @@ fn the_tag_is_pinned() {
         key.mac_hex(&[b"code\n", b"com.example.email-code", b"\n", b"123456"]),
         "dfab4c9091f14b8da6aada5fca7beaa6a2f60655cc141739eaa51fc6a7f3ac74"
     );
+    assert_eq!(
+        bytes_to_hex(&key.mac(&[b"code\ncom.example.email-code\n123456"])[..]),
+        "dfab4c9091f14b8da6aada5fca7beaa6a2f60655cc141739eaa51fc6a7f3ac74",
+        "the raw tag is the same tag"
+    );
 }
 
 /// The zero-padded block gives HMAC under the unpadded key, for every accepted length, and the

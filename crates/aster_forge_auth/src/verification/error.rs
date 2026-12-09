@@ -20,6 +20,8 @@ pub enum VerificationField {
     NotAfter,
     /// A code hash key.
     CodeHashKey,
+    /// A link key.
+    LinkKey,
 }
 
 impl std::fmt::Display for VerificationField {
@@ -32,6 +34,7 @@ impl std::fmt::Display for VerificationField {
             Self::Binding => "verification target binding",
             Self::NotAfter => "verification not-after time",
             Self::CodeHashKey => "verification code hash key",
+            Self::LinkKey => "verification link key",
         })
     }
 }

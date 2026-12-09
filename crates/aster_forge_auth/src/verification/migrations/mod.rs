@@ -25,7 +25,7 @@ pub(crate) mod names;
 /// ```ignore
 /// let forge = ForgeMigrations::new().extend(aster_forge_auth::verification::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-/// let tokens = VerificationTokenStore::connect_with(&ready, CodeHashKey::derive(&master_key))?;
+/// let tokens = VerificationTokenStore::connect_with(&ready, TokenKeys::derive(&master_key))?;
 /// let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
 /// ```
 #[must_use]

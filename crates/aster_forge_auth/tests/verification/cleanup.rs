@@ -71,7 +71,8 @@ pub(super) async fn delete_expired_honours_the_limit(backend: Backend) {
     };
     for index in 0..260 {
         let flow = flow_of(index);
-        anonymous!(&db, |token| store.issue_link_in(
+        anonymous!(&db, |token| mail_link(
+            &store,
             &token,
             &RESET,
             &flow,
@@ -136,7 +137,8 @@ pub(super) async fn delete_expired_spares_a_re_issue_from_a_lagging_clock(backen
     let issue = || {
         let (store, flow) = (store.clone(), flow.clone());
         async move {
-            anonymous!(db_ref, |token| store.issue_link_in(
+            anonymous!(db_ref, |token| mail_link(
+                &store,
                 &token,
                 &RESET,
                 &flow,

@@ -10,7 +10,8 @@ use sea_orm::{ConnectOptions, Database};
 use super::error::VerificationStoreError;
 use super::policy::{CodePolicy, Lifetime};
 use super::secret::{
-    CodeHashKey, IssueId, LinkSecret, MALFORMED_CODE, code_input, fresh_code, generate_code,
+    CodeHashKey, IssueId, LinkKey, LinkSecret, MALFORMED_CODE, code_input, fresh_code,
+    generate_code,
 };
 use super::store::expiry;
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
@@ -112,7 +113,12 @@ async fn account_subjects_read_back_their_account() {
 
 #[test]
 fn link_secrets_parse_exactly_43_canonical_base64url_characters() {
-    let generated = LinkSecret::generate();
+    let generated = LinkSecret::derive(
+        &LinkKey::new(&[1; 32]).expect("key"),
+        &VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.password-reset")),
+        &VerificationSubject::flow(&[7; 32]),
+        &IssueId::generate(),
+    );
     assert_eq!(generated.expose().len(), super::LINK_SECRET_CHARS);
     let parsed = LinkSecret::parse(generated.expose()).expect("a generated secret parses");
     assert_eq!(parsed.hash(), generated.hash());
@@ -323,6 +329,87 @@ fn the_derived_code_key_is_pinned() {
         "aba2ccb61b3763c3266ad9e670f788f2803e63f2c751b14e5953a90d50f8a350",
         "HKDF-SHA256(master, label) then HMAC, cross-checked outside Rust"
     );
+}
+
+/// The derived link is pinned: changing the label, the message or the encoding would stop every
+/// live link from being mailed again (they would still verify by their stored hash).
+#[test]
+fn the_derived_link_is_pinned() {
+    let master = aster_forge_crypto::MasterKey::new("k".repeat(16) + &"0123456789abcdef".repeat(2))
+        .expect("master key");
+    let purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.password-reset"));
+    let subject = VerificationSubject::flow(&[7; 32]);
+    let issue = IssueId::stored("00112233445566778899aabbccddeeff".to_owned());
+    let link = LinkSecret::derive(&LinkKey::derive(&master), &purpose, &subject, &issue);
+    assert_eq!(super::LINK_KEY_LABEL, "aster-forge/verification-link/v1");
+    assert_eq!(
+        link.expose(),
+        "yyHreSgTt1R9osUu8gsSVyiRMrs4Jb3N5eJOduCcuxw",
+        "HKDF-SHA256(master, label), then HMAC over link, purpose, subject and issue id, \
+         cross-checked outside Rust"
+    );
+    assert_eq!(
+        link.hash(),
+        "28d792f1309eb44db9cedd5fa5bab1bb681ece5a822a70a60564c0471751b153",
+        "the stored form is the SHA-256 of the 32 tag bytes"
+    );
+    let subkey = master.derive_subkey(super::LINK_KEY_LABEL);
+    let given = LinkKey::new(&subkey[..]).expect("subkey");
+    assert_eq!(
+        LinkSecret::derive(&given, &purpose, &subject, &issue).hash(),
+        link.hash(),
+        "LinkKey::derive is LinkKey::new over the HKDF subkey"
+    );
+}
+
+/// Every input moves the link: another key, purpose, subject or issue gives another secret, and
+/// the same inputs give the same one (which is how a live link is mailed again).
+#[test]
+fn every_input_moves_the_link() {
+    let key = LinkKey::new(&[1; 32]).expect("key");
+    let purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.password-reset"));
+    let subject = VerificationSubject::flow(&[7; 32]);
+    let issue = IssueId::stored("00112233445566778899aabbccddeeff".to_owned());
+    let link = LinkSecret::derive(&key, &purpose, &subject, &issue).hash();
+    assert_eq!(
+        LinkSecret::derive(&key, &purpose, &subject, &issue).hash(),
+        link,
+        "the same inputs"
+    );
+    let other_key = LinkKey::new(&[2; 32]).expect("key");
+    let other_purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.activation"));
+    let other_subject = VerificationSubject::flow(&[8; 32]);
+    let other_issue = IssueId::stored("00112233445566778899aabbccddeef0".to_owned());
+    for (other, why) in [
+        (
+            LinkSecret::derive(&other_key, &purpose, &subject, &issue),
+            "key",
+        ),
+        (
+            LinkSecret::derive(&key, &other_purpose, &subject, &issue),
+            "purpose",
+        ),
+        (
+            LinkSecret::derive(&key, &purpose, &other_subject, &issue),
+            "subject",
+        ),
+        (
+            LinkSecret::derive(&key, &purpose, &subject, &other_issue),
+            "issue",
+        ),
+    ] {
+        assert_ne!(other.hash(), link, "{why}");
+    }
+    for length in [0, 31, 65] {
+        assert_eq!(
+            invalid(LinkKey::new(&vec![1; length])),
+            (
+                VerificationField::LinkKey,
+                VerificationFieldProblem::OutOfRange { min: 32, max: 64 }
+            )
+        );
+    }
+    assert_eq!(format!("{key:?}"), "LinkKey(..)");
 }
 
 /// A new code equal to the superseded one is drawn again; another code is kept at once.
