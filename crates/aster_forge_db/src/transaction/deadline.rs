@@ -27,10 +27,20 @@ pub(super) enum Session {
 /// Why a cancel did not reach its session.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum CancelError {
-    /// The fresh connection or the cancel statement failed.
+    /// The server had no free connection slot for the cancel (`PostgreSQL` `53300`
+    /// `too_many_connections`, `MySQL` `1040` `ER_CON_COUNT_ERROR`): leave headroom above the sum
+    /// of the pools' sizes.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[error("no free server connection slot for the cancel")]
+    NoServerSlot(#[source] sea_orm::sqlx::Error),
+    /// The fresh connection or the cancel statement failed otherwise.
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     #[error("the cancel connection or statement failed")]
     Driver(#[source] sea_orm::sqlx::Error),
+    /// The pool is of another backend than the session: nothing was sent.
+    #[cfg(any(feature = "postgres", feature = "mysql"))]
+    #[error("the cancel pool is of another backend")]
+    OtherBackend,
     /// `pg_cancel_backend` answered false: no such backend, or not one the role may signal.
     #[cfg(feature = "postgres")]
     #[error("the server did not signal the session")]
@@ -50,6 +60,32 @@ async fn first<T: sea_orm::TryGetable>(
         ))
         .await?;
     Ok(row.map(|row| row.try_get_by_index::<T>(0)).transpose()?)
+}
+
+/// A failed connect for a cancel: no free server slot, or another failure.
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn connect_error(error: sea_orm::sqlx::Error) -> CancelError {
+    let no_slot = match &error {
+        sea_orm::sqlx::Error::Database(database) => {
+            #[cfg(feature = "postgres")]
+            let postgres = database.code().as_deref() == Some("53300");
+            #[cfg(not(feature = "postgres"))]
+            let postgres = false;
+            #[cfg(feature = "mysql")]
+            let mysql = database
+                .try_downcast_ref::<sea_orm::sqlx::mysql::MySqlDatabaseError>()
+                .is_some_and(|error| error.number() == 1040);
+            #[cfg(not(feature = "mysql"))]
+            let mysql = false;
+            postgres || mysql
+        }
+        _ => false,
+    };
+    if no_slot {
+        CancelError::NoServerSlot(error)
+    } else {
+        CancelError::Driver(error)
+    }
 }
 
 impl Session {
@@ -99,7 +135,9 @@ impl Session {
     /// session idle does nothing: `PostgreSQL` discards it, and `KILL QUERY` has no statement to
     /// end. Behind a pooler, the cancel must reach the server session: `PgBouncer` passes it on;
     /// `ProxySQL` rewrites `KILL`, so the transaction is then dropped after the grace period
-    /// instead, which does not free its locks on the server.
+    /// instead, which does not free its locks on the server. Each cancel needs a free server
+    /// connection slot: with the pools' sizes summing to the server's limit, a pile-up's cancels
+    /// find none (`NoServerSlot`) and fall back to the drop.
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     pub(super) async fn cancel(self, pool: &DatabaseConnection) -> Result<(), CancelError> {
         match self {
@@ -107,10 +145,13 @@ impl Session {
             Self::Postgres(pid) => {
                 use sea_orm::sqlx::{Connection as _, Row as _};
 
+                if pool.get_database_backend() != sea_orm::DatabaseBackend::Postgres {
+                    return Err(CancelError::OtherBackend);
+                }
                 let options = pool.get_postgres_connection_pool().connect_options();
                 let mut connection = sea_orm::sqlx::PgConnection::connect_with(&options)
                     .await
-                    .map_err(CancelError::Driver)?;
+                    .map_err(connect_error)?;
                 let signalled = sea_orm::sqlx::raw_sql(sea_orm::sqlx::AssertSqlSafe(format!(
                     "SELECT pg_cancel_backend({pid})"
                 )))
@@ -118,7 +159,8 @@ impl Session {
                 .await
                 .and_then(|row| row.try_get::<bool, _>(0))
                 .map_err(CancelError::Driver);
-                let _ = connection.close().await;
+                // Closed in the background: the grace period is the rollback's, not the close's.
+                tokio::spawn(connection.close());
                 if signalled? {
                     Ok(())
                 } else {
@@ -129,10 +171,13 @@ impl Session {
             Self::MySql(id) => {
                 use sea_orm::sqlx::Connection as _;
 
+                if pool.get_database_backend() != sea_orm::DatabaseBackend::MySql {
+                    return Err(CancelError::OtherBackend);
+                }
                 let options = pool.get_mysql_connection_pool().connect_options();
                 let mut connection = sea_orm::sqlx::MySqlConnection::connect_with(&options)
                     .await
-                    .map_err(CancelError::Driver)?;
+                    .map_err(connect_error)?;
                 // `KILL` is outside the prepared-statement protocol on some servers.
                 let killed = sea_orm::sqlx::raw_sql(sea_orm::sqlx::AssertSqlSafe(format!(
                     "KILL QUERY {id}"
@@ -140,7 +185,7 @@ impl Session {
                 .execute(&mut connection)
                 .await
                 .map_err(CancelError::Driver);
-                let _ = connection.close().await;
+                tokio::spawn(connection.close());
                 killed.map(drop)
             }
         }
