@@ -17,6 +17,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use sea_orm::sqlx::{Executor as _, Row as _};
 use sea_orm::{ConnectOptions, DatabaseBackend};
 
 /// Whether the server refused writes at the last probe, for edge-triggered logging: the first
@@ -64,7 +65,9 @@ const POSTGRES_PROBE: &str = "SELECT current_setting('transaction_read_only')";
 const MYSQL_PROBE: &str = "SELECT CAST(@@global.read_only OR @@global.innodb_read_only AS SIGNED)";
 
 /// Replaces the ping before each acquire with the write probe on a `PostgreSQL` or `MySQL` pool.
-/// Other backends keep the ping.
+/// Other backends keep the ping. The probe is sent as plain text, without arguments, so sqlx runs
+/// it as a simple query (one round trip) and never prepares it, whatever the URL's statement
+/// cache says.
 pub(super) fn probe_before_acquire(options: &mut ConnectOptions, backend: DatabaseBackend) {
     let edge = Arc::new(WritableEdge::default());
     match backend {
@@ -75,9 +78,8 @@ pub(super) fn probe_before_acquire(options: &mut ConnectOptions, backend: Databa
                 .map_sqlx_postgres_before_acquire(move |connection, _meta| {
                     let edge = Arc::clone(&edge);
                     Box::pin(async move {
-                        let read_only: String = sea_orm::sqlx::query_scalar(POSTGRES_PROBE)
-                            .fetch_one(&mut *connection)
-                            .await?;
+                        let row = (&mut *connection).fetch_one(POSTGRES_PROBE).await?;
+                        let read_only: String = row.try_get(0)?;
                         Ok(edge.observe(read_only != "on", "postgres"))
                     })
                 });
@@ -89,9 +91,8 @@ pub(super) fn probe_before_acquire(options: &mut ConnectOptions, backend: Databa
                 .map_sqlx_mysql_before_acquire(move |connection, _meta| {
                     let edge = Arc::clone(&edge);
                     Box::pin(async move {
-                        let read_only: i64 = sea_orm::sqlx::query_scalar(MYSQL_PROBE)
-                            .fetch_one(&mut *connection)
-                            .await?;
+                        let row = (&mut *connection).fetch_one(MYSQL_PROBE).await?;
+                        let read_only: i64 = row.try_get(0)?;
                         Ok(edge.observe(read_only == 0, "mysql"))
                     })
                 });
