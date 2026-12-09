@@ -239,6 +239,85 @@ async fn assert_gaps_then_a_complete_schema(db: &DatabaseConnection) {
     Cooldowns::connect(&ready).expect("cooldowns");
 }
 
+/// `ForgeReady::missing_tables` asks the database, whatever the proof verified (#530): a table
+/// outside the verified set is not missing, nor is a view of that name; a name with nothing
+/// behind it is, in the order asked. Both tables exist here.
+async fn assert_missing_tables_reads_the_database(db: &DatabaseConnection) {
+    let ready = verify(
+        db,
+        Tokens::tables(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("the tokens table");
+    execute(
+        db,
+        "CREATE VIEW forge_store_viewed AS SELECT id FROM forge_store_tokens",
+    )
+    .await;
+    assert_eq!(
+        ready
+            .missing_tables(&[
+                "forge_store_absent",
+                COOLDOWNS,
+                "forge_store_viewed",
+                TOKENS,
+                "forge_store_gone",
+            ])
+            .await
+            .expect("the catalog"),
+        ["forge_store_absent", "forge_store_gone"]
+    );
+    execute(db, "DROP VIEW forge_store_viewed").await;
+    assert_eq!(
+        ready
+            .missing_tables(&["forge_store_viewed"])
+            .await
+            .expect("the catalog"),
+        ["forge_store_viewed"]
+    );
+
+    // Other objects follow each catalog: on `PostgreSQL` an index is a relation, so present; on
+    // `MySQL` `information_schema.tables` lists no `TEMPORARY` table, so it is missing whichever
+    // pool connection created it.
+    match db.get_database_backend() {
+        DatabaseBackend::Postgres => {
+            execute(
+                db,
+                "CREATE INDEX forge_store_indexed ON forge_store_tokens (id)",
+            )
+            .await;
+            assert_eq!(
+                ready
+                    .missing_tables(&["forge_store_indexed"])
+                    .await
+                    .expect("the catalog"),
+                Vec::<&str>::new(),
+                "an index is present on PostgreSQL"
+            );
+            execute(db, "DROP INDEX forge_store_indexed").await;
+        }
+        DatabaseBackend::MySql => {
+            execute(
+                db,
+                "CREATE TEMPORARY TABLE forge_store_temporary (id BIGINT)",
+            )
+            .await;
+            assert_eq!(
+                ready
+                    .missing_tables(&["forge_store_temporary"])
+                    .await
+                    .expect("the catalog"),
+                ["forge_store_temporary"],
+                "a TEMPORARY table is missing on MySQL"
+            );
+        }
+        _ => {}
+    }
+}
+
 /// The check of every required table is one query (#449).
 async fn assert_the_check_is_one_query(url: &str) {
     use aster_forge_db::DbQueryKind;
@@ -609,6 +688,7 @@ async fn postgres_forge_store_schema_check() {
     let db = pool(database.url()).await;
 
     assert_gaps_then_a_complete_schema(&db).await;
+    assert_missing_tables_reads_the_database(&db).await;
     assert_the_check_is_one_query(database.url()).await;
     assert_a_same_named_view_is_not_the_table(&db).await;
     assert_a_partitioned_table_is_a_table_postgres(&db).await;
@@ -626,6 +706,7 @@ async fn mysql_forge_store_schema_check() {
     let db = pool(database.url()).await;
 
     assert_gaps_then_a_complete_schema(&db).await;
+    assert_missing_tables_reads_the_database(&db).await;
     assert_the_check_is_one_query(database.url()).await;
     assert_a_same_named_view_is_not_the_table(&db).await;
     assert_the_check_reads_the_current_database_mysql(&container, &db).await;

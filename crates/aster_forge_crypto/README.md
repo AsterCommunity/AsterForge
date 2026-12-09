@@ -24,7 +24,8 @@ No algorithms are enabled by default; lowercase `bytes_to_hex` and error classif
 - `sha256`: SHA-256 digest (`sha256_hex`) and the incremental hasher `Sha256Hasher`, with length-framed fields for canonical encodings.
 - `hmac`: HMAC-SHA-1 (for TOTP/HOTP only), -256, -384 and -512 through one typed API (`HmacAlgorithm`, `hmac_sign` returning an `HmacTag`, `hmac_verify` returning `CryptoError::MacMismatch` for a wrong tag), `HmacSha256Key` for keyed stored hashes (derived from a `MasterKey` under a label with `master-key`), and `sha256`.
 - `master-key`: the validated `MasterKey`, its generation and HKDF-SHA256 subkeys (`derive_subkey`), including `sha256`; no AEAD.
-- `secret-envelope`: existing v1 AES-256-GCM/HKDF-SHA256 envelope and the purpose-bound `SecretSealer`, including `master-key`.
+- `secret-envelope-format`: `SecretEnvelope`, an envelope's format checked without a key (only `base64`).
+- `secret-envelope`: existing v1 AES-256-GCM/HKDF-SHA256 envelope and the purpose-bound `SecretSealer`, including `master-key` and `secret-envelope-format`.
 
 Select only the algorithms your application needs. Algorithms, fixed vectors and persisted formats are unchanged.
 
