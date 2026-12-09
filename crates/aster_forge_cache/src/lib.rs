@@ -20,6 +20,8 @@
     )
 )]
 
+use std::borrow::Cow;
+
 mod backend;
 #[cfg(feature = "bloom")]
 pub mod bloom;
