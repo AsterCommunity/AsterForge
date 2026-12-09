@@ -6,13 +6,19 @@ title: "aster_forge_macros"
 
 ## 用途边界
 
-`wire_enum!` 生成字符串协议枚举及其 Serde/owned String 转换。调用方声明已知变体及 wire 值；宏自动增加 `Unknown(String)`，不决定未知值是否可执行或成功。不包含 ACME、HTTP、数据库或产品业务状态机，也不需要 runtime component 注册。
+两个宏用同一种声明（`Variant => "value"`），区别只在于集合是开放还是封闭：
 
-适合需要向前兼容的协议状态及扩展类型。要求遇到未知值立即拒绝的封闭配置枚举，直接使用普通 enum 与 Serde derive 更合适。
+| | `wire_enum!` | `str_enum!`（#519） |
+| --- | --- | --- |
+| 集合 | 开放：协议值，未来版本会加新值 | 封闭：设置、存储列、CLI 参数 |
+| 未知字符串 | 保留为 `Unknown(String)`，原样写回 | 拒绝，`StrEnumError` 列出允许的值，不含输入 |
+| 生成 | Debug、Clone、PartialEq、Eq、Hash、Serde、两个方向的 `String` 转换 | Debug、Clone、Copy、PartialEq、Eq、Hash、`as_str`、`Display`、`FromStr`、`ALL`、Serde（经 `as_str` / `FromStr`） |
+
+不包含 ACME、HTTP、数据库或产品业务状态机，也不需要 runtime component 注册。遇到未知值必须拒绝的地方（一个设置要在启动时拒绝非法存储值，#478；一个 CLI 参数要拒绝拼写错误）用 `str_enum!`，不要用 `wire_enum!` 再手动把 `Unknown` 当错误。
 
 ## Cargo feature 与接入
 
-没有 feature 和生产依赖。调用方必须直接依赖名为 `serde` 且开启 `derive` 的 Serde。产品 workspace 统一维护依赖版本，成员只继承：
+没有 feature 和生产依赖。调用方必须直接依赖名为 `serde` 的 Serde：`wire_enum!` 需要它的 `derive` feature，`str_enum!` 不需要。产品 workspace 统一维护依赖版本，成员只继承：
 
 ```toml
 [workspace.dependencies]
@@ -48,9 +54,32 @@ assert_eq!(Status::from("future".to_owned()), Status::Unknown("future".into()));
 
 生成 Debug、Clone、PartialEq、Eq、Hash、Serialize、Deserialize，以及两个方向的 `From<String>` / `From<Enum> for String`。匹配严格区分大小写，不 trim、不改写未知字符串。非字符串输入返回 Serde 类型错误，不接受 enum 外部标签对象表示。
 
+封闭集合：
+
+```rust
+use aster_forge_macros::str_enum;
+
+str_enum! {
+    /// How an upload resolves a name conflict.
+    pub enum ConflictPolicy {
+        /// Keep both, renaming the new one.
+        Rename => "rename",
+        /// Replace the existing one.
+        Overwrite => "overwrite",
+    }
+}
+
+assert_eq!("rename".parse::<ConflictPolicy>().unwrap(), ConflictPolicy::Rename);
+assert_eq!(ConflictPolicy::Overwrite.as_str(), "overwrite");
+let refused = "skip".parse::<ConflictPolicy>().unwrap_err();
+assert_eq!(refused.to_string(), "ConflictPolicy must be one of: rename, overwrite");
+```
+
+`FromStr` 精确匹配、区分大小写、不 trim；其他字符串返回 `StrEnumError`，`type_name()` 和 `allowed()` 给出类型名和允许的值，`Display` 不含输入。`ALL` 按声明顺序列出所有变体，`as_str` 和 `ALL` 的可见性与 enum 相同。Serde 经 `as_str` / `FromStr` 读写字符串，非字符串和未知值都拒绝：未知字符串的错误是 `StrEnumError` 的文本，不含输入；非字符串（数字、布尔、null、数组、对象）得到反序列化器自己的类型错误，可能显示输入（serde_json 会写 ``invalid type: integer `1` ``）。用作运行时设置时再加一行 `impl aster_forge_config::SettingValue`（`VALUE_TYPE` 为 `StringEnum`），见 [aster_forge_config](/crates/aster_forge_config/)。
+
 ## 声明与错误边界
 
-至少需要一个已知变体。`Unknown` 是保留名称，wire 值重复会产生编译错误。已知变体元数据用于文档，不支持单变体 cfg 或自定义 Serde 表示；条件开关作用于整个宏调用。生成代码用明确的 std/core/serde 路径，避免调用方类型同名导致捕获。
+至少需要一个已知变体。`wire_enum!` 的 `Unknown` 是保留名称；两个宏里值重复都会产生编译错误，`str_enum!` 的空字符串值也是编译错误。已知变体元数据用于文档，不支持单变体 cfg 或自定义 Serde 表示；条件开关作用于整个宏调用。生成代码的 derive、类型和函数都用明确的 std/core/serde 路径（`Self::as_str` 而不是方法调用），避免调用方类型、trait 同名或缺少 prelude 导致捕获。
 
 未知字符串不代表可信、可执行或成功。响应体大小限制、协议状态判断、错误呈现及日志脱敏由调用方负责。手动构造 `Unknown("ready".into())` 序列化后再读取会得到已知变体 Ready；无损保证针对 wire 字符串，不保证人为构造的非规范 enum 变体身份。
 
@@ -58,8 +87,9 @@ assert_eq!(Status::from("future".to_owned()), Status::Unknown("future".into()));
 
 - 已知值及未知值的 String/JSON 往返；大小写、空值、Unicode、控制字符及长字符串。
 - 拒绝 null、数字、布尔、对象和数组；不静默转换类型。
-- 调用方遮蔽 String/From 时依然可展开。
-- 重复 wire 值、保留名称和空声明的 compile-fail 测试。
+- 调用方遮蔽 String/From（`wire_enum!`）或 String/FromStr/Display/Result、提供同名 `as_str(&self)` trait 方法、或在 `#[no_implicit_prelude]` 模块里调用（`str_enum!`）时依然可展开且行为不变。
+- 重复 wire 值、保留名称和空声明的 compile-fail 测试；`str_enum!` 另有空值的 compile-fail 测试。
+- `str_enum!`：每个值经 `as_str` / `Display` / `FromStr` / Serde 往返，其他字符串（大小写、空白、空串）都被拒绝且错误不含输入，非字符串 JSON 也被拒绝；`as_str` 和 `ALL` 在声明模块外按 enum 的可见性可用；用作设置时通过 `aster_forge_config::test_support::assert_setting_round_trips`。
 - 通过消费者测试验证实际协议枚举的已知值与执行策略。
 
 ```sh

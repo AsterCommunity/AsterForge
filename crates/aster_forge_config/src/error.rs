@@ -271,9 +271,15 @@ pub enum ConfigValueProblem {
         found: &'static str,
     },
     /// A single-select value given as a legacy JSON array without exactly one item.
+    // TODO(1.0): only `parse_single_string_enum_selection`'s legacy single-item array refuses
+    // with this; remove when every product has rewritten its stored single-select values to
+    // scalar strings and its settings are bare `str_enum!` types (#399).
     #[error("must select exactly one value")]
     NotExactlyOne,
     /// A single-select value that is not one of the allowed values.
+    // TODO(1.0): only `parse_single_string_enum_selection` refuses with this (a bare `str_enum!`
+    // type refuses with `StrEnumError`); remove when every product has rewritten its stored
+    // single-select values to scalar strings (#399).
     #[error("must be one of: {allowed}")]
     NotAllowed {
         /// The allowed values, as the product lists them.

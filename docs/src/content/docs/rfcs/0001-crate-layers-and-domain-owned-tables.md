@@ -107,7 +107,7 @@ mail outbox、scheduled task、runtime lease、system config 都是同样的拆�
 | `aster_forge_utils` | 通用小工具 | `logging` | 只通过 `logging` 记日志（#295） | `logging` |
 | `aster_forge_api` | API 响应、分页类型 | — | 不变 | — |
 | `aster_forge_api_docs_macros` | OpenAPI 属性宏 | — | 不变 | — |
-| `aster_forge_macros` | 字符串协议枚举宏 | — | 不变 | — |
+| `aster_forge_macros` | 字符串枚举宏（开放与封闭集合） | — | 不变 | — |
 | `aster_forge_alloc` | 分配器统计 | `logging?` | 只通过 `logging` 记日志，feature `jemalloc-stats`（#295） | `logging` |
 | `aster_forge_crypto` | 密码哈希、摘要、HMAC、常量时间比较、密文信封；只有它依赖哈希、MAC 和常量时间比较的实现（2026-12-08 修订） | — | 不变 | — |
 | `aster_forge_validation` | 输入校验与规范化；不区分大小写和 Unicode 形式的名称键（feature `name-key`，#474） | `crypto?` | 名称键通过 `crypto` 计算哈希（2026-12-08 修订） | `crypto` |
