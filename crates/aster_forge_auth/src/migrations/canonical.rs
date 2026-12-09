@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::transaction::with_transaction;
+use aster_forge_db_migration::{ByteExactColumns, PreparedByteExact};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::username::{Username, UsernamePolicy};
 use aster_forge_validation::{ValidationError, ValidationErrorKind};
@@ -15,13 +16,10 @@ use sea_orm_migration::prelude::{
 
 mod catalog;
 mod error;
-mod mysql;
 #[cfg(test)]
 mod tests;
 
-pub use error::{
-    CanonicalCollision, CanonicalColumnsError, MysqlColumnProblem, StoredValue, UnparsableValue,
-};
+pub use error::{CanonicalCollision, CanonicalColumnsError, StoredValue, UnparsableValue};
 
 /// The longest name accepted: `PostgreSQL`'s identifier limit in bytes (`MySQL`'s is 64).
 const NAME_MAX_LEN: usize = 63;
@@ -74,7 +72,8 @@ impl CanonicalForm {
 /// 1. Checks the names (plain identifiers, no table or column twice), that every table and
 ///    column exists, that every key is a single-column primary key or unique index (a key that
 ///    is not would make one rewrite touch several rows), and on `MySQL` that every column it must
-///    alter is a `varchar` it can alter without losing a default or another attribute.
+///    alter is one `ByteExactColumns` can alter (a `utf8mb4` string column outside any foreign
+///    key, listed with its `FULLTEXT` partners).
 /// 2. Reads every row of every table and canonicalizes every non-`NULL` value with its column's
 ///    [`CanonicalForm`]. When a value does not parse, its canonical form is longer than the
 ///    column holds (in characters, `PostgreSQL` and `MySQL`; NFC can lengthen an address), or two
@@ -82,9 +81,9 @@ impl CanonicalForm {
 ///    [`CanonicalColumnsError::Refused`], listing every such value with its table and row key, and
 ///    changes nothing. Nothing is renamed or fixed automatically: the operator corrects the listed
 ///    rows and starts again.
-/// 3. On `MySQL`, makes every column that is not yet byte-exact `utf8mb4_0900_bin` (the type of
-///    `aster_forge_db_migration::ddl::binary_key`: binary and `NO PAD`), keeping its length,
-///    nullability, comment and indexes, in one `ALTER TABLE` per table: every column of a
+/// 3. On `MySQL`, makes every column that is not yet byte-exact `utf8mb4_0900_bin` through
+///    `aster_forge_db_migration::ByteExactColumns` (binary and `NO PAD`, keeping the rest of the
+///    column's definition and its indexes, one `ALTER TABLE` per table): every column of a
 ///    `FULLTEXT` index must share one collation, so columns indexed together are listed together.
 ///    This DDL cannot be rolled back, so it runs only after step 2 found nothing to refuse, and
 ///    before the rewrite, so a rewritten value is never compared under the old case- and
@@ -349,10 +348,10 @@ struct Refusal {
 }
 
 /// What the catalog confirmed about every table, in configuration order: its shape, and on
-/// `MySQL` the columns not yet byte-exact (empty elsewhere).
+/// `MySQL` the columns not yet byte-exact (none elsewhere).
 struct Prepared {
     shapes: Vec<TableShape>,
-    pending: Vec<Vec<mysql::PendingColumn>>,
+    byte_exact: PreparedByteExact,
 }
 
 impl CanonicalColumns {
@@ -410,7 +409,7 @@ impl CanonicalColumns {
     /// [`CanonicalColumnsError::DuplicateTable`] and [`CanonicalColumnsError::DuplicateColumn`]
     /// before any database access; [`CanonicalColumnsError::TableMissing`],
     /// [`CanonicalColumnsError::ColumnMissing`], [`CanonicalColumnsError::KeyNotUnique`] and
-    /// [`CanonicalColumnsError::UnsupportedMysqlColumn`] from the catalog;
+    /// [`CanonicalColumnsError::ByteExact`] from the catalog;
     /// [`CanonicalColumnsError::Refused`] listing every value that does not parse, does not fit
     /// or collides; [`CanonicalColumnsError::Database`] when a statement fails. Only a refusal in
     /// step 4 on `MySQL` or a failed statement after step 3 can follow a collation change; no
@@ -421,18 +420,13 @@ impl CanonicalColumns {
     ) -> Result<CanonicalizeOutcome, CanonicalColumnsError> {
         let db = manager.get_connection();
         let backend = manager.get_database_backend();
-        let Prepared { shapes, pending } = self.prepare(manager).await?;
+        let Prepared { shapes, byte_exact } = self.prepare(manager).await?;
 
         let mut columns_made_byte_exact = 0;
-        if pending.iter().any(|columns| !columns.is_empty()) {
+        if byte_exact.pending_columns() > 0 {
             // Refuse before the DDL, which MySQL cannot roll back: the same check as `check`.
             self.check_rows(manager, &shapes).await?;
-            for (table, columns) in self.tables.iter().zip(&pending) {
-                if !columns.is_empty() {
-                    mysql::make_byte_exact(manager, table.name, columns).await?;
-                    columns_made_byte_exact += columns.len();
-                }
-            }
+            columns_made_byte_exact = byte_exact.apply(manager).await?;
         }
 
         let rewritten_rows = with_transaction(db, async |txn| {
@@ -490,20 +484,19 @@ impl CanonicalColumns {
         manager: &SchemaManager<'_>,
     ) -> Result<Prepared, CanonicalColumnsError> {
         self.check_names()?;
-        let db = manager.get_connection();
         let mut shapes = Vec::with_capacity(self.tables.len());
         for table in &self.tables {
             shapes.push(catalog::inspect(manager, table).await?);
         }
-        let mut pending = Vec::with_capacity(self.tables.len());
-        if manager.get_database_backend() == DatabaseBackend::MySql {
-            for table in &self.tables {
-                pending.push(
-                    mysql::columns_to_alter(db, table.name, table.column_names().collect()).await?,
-                );
-            }
-        }
-        Ok(Prepared { shapes, pending })
+        let byte_exact = self
+            .tables
+            .iter()
+            .fold(ByteExactColumns::new(), |columns, table| {
+                columns.table(table.name, &table.column_names().collect::<Vec<_>>())
+            })
+            .prepare(manager)
+            .await?;
+        Ok(Prepared { shapes, byte_exact })
     }
 
     /// Step 2 of the type's description: every row of every table, read without locks, and the

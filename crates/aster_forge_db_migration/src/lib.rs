@@ -21,6 +21,7 @@
     )
 )]
 
+mod byte_exact;
 mod coordination;
 mod forge;
 mod index;
@@ -28,6 +29,7 @@ pub mod legacy;
 #[cfg(feature = "name-key")]
 mod name_key;
 mod operator_detail;
+mod plain_identifier;
 mod schema;
 mod search;
 #[cfg(any(test, feature = "test-support"))]
@@ -36,6 +38,9 @@ pub mod test_support;
 /// The proof [`run_product_migrations`] returns, re-exported for products that build their
 /// stores from it.
 pub use aster_forge_db::schema::ForgeReady;
+pub use byte_exact::{
+    ByteExactColumns, ByteExactColumnsError, ByteExactProblem, PreparedByteExact,
+};
 pub use coordination::{
     MigrationFuture, MigrationLockError, MigrationLockOptions, MigrationLockOptionsProblem,
     MigrationLockStep, with_migration_lock,

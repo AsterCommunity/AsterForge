@@ -72,5 +72,9 @@ pub fn binary_key_type(backend: DatabaseBackend, length: u32) -> ColumnType {
 /// `MySQL`'s type for a [`binary_key`] of `length`; `test_support` declares the same type on the
 /// entity side (`EntityTable::binary_key`).
 pub(crate) fn mysql_binary_key(length: u32) -> String {
-    format!("varchar({length}) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin")
+    format!("varchar({length}) CHARACTER SET utf8mb4 COLLATE {MYSQL_BYTE_EXACT}")
 }
+
+/// `MySQL`'s byte-exact collation: binary and `NO PAD`. The one spelling of it in this crate
+/// (`binary_key`, `ByteExactColumns`, `test_support::assert_byte_exact_keys`).
+pub(crate) const MYSQL_BYTE_EXACT: &str = "utf8mb4_0900_bin";

@@ -426,6 +426,32 @@ manager
 
 `drop_index_if_exists` 在 PostgreSQL 和 SQLite 使用原生 `IF EXISTS`；MySQL 会先查询 `information_schema.statistics`。`rename_mysql_index_if_exists` 仅用于 MySQL，并在源索引不存在或目标索引已经存在时保持幂等。
 
+## 已有列改成逐字节比较（`ByteExactColumns`）
+
+MySQL 的默认排序规则 `utf8mb4_0900_ai_ci` 忽略大小写和重音，SQLite（`BINARY`）和 PostgreSQL（确定性的默认排序规则）按字节比较，所以同一个产品在 MySQL 上会把 `a.txt` 和 `A.txt` 当成重复、让令牌按大小写不敏感地匹配（#468）。新列用 `ddl::binary_key`；已有的列由产品 migration 交给这个 helper：
+
+```rust
+use aster_forge_db_migration::ByteExactColumns;
+
+let prepared = ByteExactColumns::new()
+    .table("shares", &["token"])
+    .table("files", &["name"])
+    .prepare(manager)
+    .await?;
+prepared.apply(manager).await?;
+```
+
+- `prepare` 不改任何东西：检查名称，在每种数据库上确认表和列存在（产品的 SQLite 测试也能发现拼错），在 MySQL 上读 catalog。已经是 `utf8mb4_0900_bin` 的列跳过，所以重跑是空操作；其余的列必须是 `utf8mb4` 的 `char`、`varchar` 或 `text` 列、不在任何外键的任一侧，所在 `FULLTEXT` 索引的其他列也要一起声明或已经逐字节比较。否则返回 `ByteExactColumnsError::Unsupported { table, column, problem }`（`NotAString`、`NotUtf8mb4`、`ForeignKey`、`FulltextPartner`、`DefinitionUnreadable`：会话的 `sql_mode` 有 `ANSI_QUOTES` 或关了 `sql_quote_show_create`，`SHOW CREATE TABLE` 不用反引号）。外键两侧必须同一个排序规则，单改一侧会失败，所以外键列由产品自己处理。
+- `apply` 每张表一条 `ALTER TABLE ... MODIFY COLUMN`。列定义取自 `SHOW CREATE TABLE`，只替换字符集和排序规则，长度、可空性、默认值、注释、生成列表达式和 invisible 原样保留，`MODIFY` 也保留索引。返回改了多少列；在 SQLite 和 PostgreSQL 上什么都不做。
+- 永远是 `utf8mb4_0900_bin`，不是 `utf8mb4_bin`：后者 `PAD SPACE`，会让默认排序规则下不同的 `"a"` 和 `"a "` 在唯一索引里冲突，`ALTER` 失败。
+- **中断**：MySQL 的 DDL 每条语句是原子的、不能回滚。中断后前面的表已改完，后面的表原样，重跑会补完。
+- **对查询的影响**：这些列上的 `=`、`IN`、`LIKE`、`ORDER BY` 和唯一索引按字节比较，`FULLTEXT` 的 `MATCH` 也变成区分大小写。已经改过的列和还是 `_ai_ci` 的列比较（`JOIN`、`IN (SELECT ...)`）时，MySQL 按 `_bin` 那一侧比较、不报错，所以这类比较也悄悄变成按字节。需要不区分大小写的搜索要比较折叠后的形式（`LOWER(column) LIKE ?` 配上小写的模式，或者 `aster_forge_validation::name_key` 这样的键列）。
+- **锁表时间**：改索引列的排序规则会重建表（`ALGORITHM=COPY`），整个复制期间写入都要等待。各表在同一个 migration 里依次 `ALTER`，所以升级要等所有列出的表加起来的时间，按总量规划停机。
+- **MariaDB** 不支持（没有 `utf8mb4_0900_bin`，Forge 只支持 MySQL，见 #174）。
+- **PostgreSQL** 不改：它的默认排序规则是确定性的，等值比较本来就按字节；产品列的排序（`ORDER BY`）跟随数据库的 locale，这由产品决定（比如文件列表按用户语言排序）。
+
+`test_support::assert_byte_exact_keys(db, allowed)`（feature `test-support`）是对应的检查：在 MySQL 上列出产品表里所有唯一索引和主键中还不是 `utf8mb4_0900_bin` 的字符串列（`char`、`varchar`、`text` 系列；`enum`、`set` 不算），`allowed` 里显式列出的 `(表, 列)` 除外；`allowed` 里已经不是这种列的条目也报错，所以清单只会变短。Forge 自己的表（`aster_forge_*`）和 SeaORM 的 `seaql_migrations` 不在检查范围。在 SQLite 和 PostgreSQL 上什么都不做。产品在 MySQL 的 schema 测试里调用它，新加的键列就不会意外地按默认排序规则比较。
+
 ## 名称键回填（`NameKeyColumns`）
 
 feature `name-key`（#474）。`aster_forge_validation::name_key` 的名称键让名称在同一作用域内不区分大小写和 Unicode 形式地唯一。已有数据的产品分三步接入，全部在产品自己的 migration 里：
