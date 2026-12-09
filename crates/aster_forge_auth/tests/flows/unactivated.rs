@@ -5,7 +5,6 @@
 use std::num::NonZeroU32;
 
 use aster_forge_auth::flows::{Activation, Removed};
-use aster_forge_db::ExecuteSql as _;
 
 use super::activation::confirm;
 use super::registration::{Answer, PASSWORD, answer, find, mails_of, registered};

@@ -300,11 +300,30 @@ pub(super) async fn a_taken_address_answers_as_a_free_one(backend: Backend) {
 /// allowance (one an hour): a flood mails one notice, and it never uses up the owner's own
 /// activation mail. The flood comes after the registration link expired, so the owner's resend
 /// needs a new link: had the notices taken the account's activation slots (one new link an
-/// hour), it would be refused.
+/// hour), it would be refused. Alice's registration window is moved a day out, so the resend
+/// comes before it ends.
 pub(super) async fn taken_address_notices_have_their_own_allowance(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     registered(&world, "alice").await;
+    let backend = world.db.get_database_backend();
+    let placeholder = if backend == DatabaseBackend::Postgres {
+        "$1"
+    } else {
+        "?"
+    };
+    world
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "UPDATE {ACCOUNTS_TABLE} SET registration_expires_at = {placeholder} \
+                 WHERE username = 'alice'"
+            ),
+            [at(T0 + 86_400).into()],
+        ))
+        .await
+        .expect("a window of a day");
     let registered_mails = world.hooks.mails().len();
     for minute in 0..5 {
         world.clock.set(at(T0 + 3600 + 60 * minute));

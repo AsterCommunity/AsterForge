@@ -1,6 +1,5 @@
 //! Races with the product's own writes (`PostgreSQL` and `MySQL`).
 
-use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use database_support::independent_connections;
 

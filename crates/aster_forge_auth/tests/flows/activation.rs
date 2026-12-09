@@ -3,7 +3,6 @@
 use std::net::IpAddr;
 
 use aster_forge_auth::flows::{Activation, FlowError};
-use aster_forge_db::ExecuteSql as _;
 
 use super::registration::{NotRegistered, PASSWORD, find, register_as, registered};
 use super::*;
