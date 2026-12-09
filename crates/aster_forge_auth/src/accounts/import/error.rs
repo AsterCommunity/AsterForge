@@ -66,10 +66,24 @@ pub enum AccountImportError {
     },
     /// The reshape found both the legacy users table and the profile table
     /// (`ACCOUNT_PROFILES_TABLE`): the product has a table of that name already. Nothing changed.
-    #[error(
-        "both the legacy users table and the profile table exist; rename or drop the other one"
-    )]
-    ProfilesTableExists,
+    #[error("both {users} and {profiles} exist; rename or drop {profiles}")]
+    ProfilesTableExists {
+        /// The legacy users table.
+        users: &'static str,
+        /// The profile table.
+        profiles: &'static str,
+    },
+    /// On `SQLite`, the legacy table or the schema around it has what the table rebuild would
+    /// lose or break: a `CHECK`, a column collation, a deferrable or several-column foreign key, a
+    /// generated column, or a view or another table's trigger that names the table. Each is listed
+    /// in words; the product moves or drops them first. Nothing changed.
+    #[error("the rebuild of {table} would lose {what:?}; move or drop them first")]
+    UnsupportedOnSqlite {
+        /// The legacy users table.
+        table: &'static str,
+        /// What it would lose, in words.
+        what: Vec<String>,
+    },
     /// Legacy ids without an account (at most 100 listed): the account import did not run, or
     /// the legacy table gained rows after it. The reshape's key to the account table would refuse
     /// them. Nothing changed.

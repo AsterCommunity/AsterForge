@@ -8,6 +8,7 @@ use aster_forge_auth::ACCOUNT_PROFILES_TABLE;
 use aster_forge_auth::accounts::import::ReshapeOutcome;
 
 use super::reshape::{create_children, seed_family};
+use super::reshape_edges::adopted_schema;
 use super::*;
 
 /// Every pause point of the adoption, in order, and whether it lies in the reshape (the account
@@ -82,6 +83,17 @@ async fn outcome(db: &DatabaseConnection) -> (Vec<(i64, String)>, Vec<(i64, Stri
 /// Killed at each step, then the old version (when it may start), then a second upgrade: the
 /// result is the uninterrupted one, with the old version's rename carried over when it ran.
 pub(super) async fn an_adoption_killed_at_any_step_completes(backend: Backend) {
+    let expected = {
+        let (database, db) = open(backend, Shape::Drive).await;
+        create_children(&db).await;
+        seed_family(&db).await;
+        let migration = migration_connection(&database).await;
+        adopt(&migration, false).await;
+        migration.close().await.expect("close");
+        let schema = adopted_schema(&db).await;
+        close(database, db).await;
+        schema
+    };
     for (step, in_reshape) in STEPS {
         let (database, db) = open(backend, Shape::Drive).await;
         if step == "account_reshape.checks_off"
@@ -135,6 +147,14 @@ pub(super) async fn an_adoption_killed_at_any_step_completes(backend: Backend) {
             ),
             "after a kill at {step}"
         );
+        for (expected, found) in expected.iter().zip(adopted_schema(&db).await.iter()) {
+            assert_eq!(
+                expected.diff(found),
+                "",
+                "{} after a kill at {step}",
+                expected.table()
+            );
+        }
         // The product's keys followed the rename: a new file of a profile is accepted.
         assert!(
             db.execute_sql("INSERT INTO files (id, owner_id) VALUES (11, 2)")

@@ -15,6 +15,8 @@ use crate::{ACCOUNT_PROFILES_TABLE, ACCOUNTS_TABLE};
 
 const BACKEND: DatabaseBackend = DatabaseBackend::Sqlite;
 
+mod preflight;
+
 /// The rebuilt table's name while it is built.
 const REBUILT: &str = "aster_reshape_users";
 
@@ -60,10 +62,14 @@ pub(super) async fn reshape(
             triggers,
         });
     }
+    let what = preflight::unsupported(conn, users, &pending.moved).await?;
+    if !what.is_empty() {
+        return Err(AccountImportError::UnsupportedOnSqlite { table: users, what });
+    }
     let legacy_alter = text(conn, "PRAGMA legacy_alter_table").await?;
     execute(conn, "PRAGMA legacy_alter_table = OFF").await?;
     let reshaped = with_transaction(conn, async |txn| {
-        if !pending.moved.is_empty() || autoincrement(txn, users).await? {
+        if !pending.moved.is_empty() || preflight::autoincrement(txn, users).await? {
             rebuild(txn, pending).await?;
         }
         aster_forge_db::pause_point!("account_reshape.counter_dropped");
@@ -88,24 +94,6 @@ pub(super) async fn reshape(
     restored
 }
 
-/// Whether the legacy table still declares `AUTOINCREMENT`.
-async fn autoincrement(
-    conn: &impl ConnectionTrait,
-    users: &'static str,
-) -> Result<bool, AccountImportError> {
-    let sql = conn
-        .query_one_raw(Statement::from_sql_and_values(
-            BACKEND,
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
-            [users.into()],
-        ))
-        .await?
-        .map(|row| row.try_get_by_index::<String>(0))
-        .transpose()?
-        .unwrap_or_default();
-    Ok(sql.to_ascii_uppercase().contains("AUTOINCREMENT"))
-}
-
 /// The rebuild: the kept columns, `id` a plain integer key, the kept foreign keys and the key to
 /// the account table; rows copied; the old table dropped and the new one renamed to it; the kept
 /// indexes created again.
@@ -115,6 +103,7 @@ async fn rebuild(conn: &impl ConnectionTrait, pending: &Pending) -> Result<(), A
     let kept = kept_columns(conn, users, &pending.moved).await?;
     let keys = kept_keys(conn, users, &pending.moved).await?;
     let indexes = kept_indexes(conn, users, &pending.moved).await?;
+    let uniques = kept_uniques(conn, users, &pending.moved).await?;
     let mut definitions: Vec<String> = kept
         .iter()
         .map(|column| {
@@ -140,6 +129,9 @@ async fn rebuild(conn: &impl ConnectionTrait, pending: &Pending) -> Result<(), A
             key.on_update,
             key.on_delete
         ));
+    }
+    for unique in &uniques {
+        definitions.push(format!("UNIQUE ({unique})"));
     }
     definitions.push(format!(
         "FOREIGN KEY ({id}) REFERENCES {accounts} ({id}) ON DELETE RESTRICT",
@@ -264,6 +256,46 @@ async fn kept_indexes(
         }
     }
     Ok(indexes)
+}
+
+/// The columns of each unique constraint (not an index created by name) over kept columns only,
+/// quoted and comma-separated; one over a moved column goes, as on the other backends.
+async fn kept_uniques(
+    conn: &impl ConnectionTrait,
+    users: &'static str,
+    moved: &[&'static str],
+) -> Result<Vec<String>, AccountImportError> {
+    let constraints = texts(
+        conn,
+        Statement::from_sql_and_values(
+            BACKEND,
+            "SELECT name FROM pragma_index_list(?) WHERE origin = 'u' ORDER BY name",
+            [users.into()],
+        ),
+    )
+    .await?;
+    let mut kept = Vec::new();
+    for name in constraints {
+        let columns = texts(
+            conn,
+            Statement::from_sql_and_values(
+                BACKEND,
+                "SELECT name FROM pragma_index_info(?) ORDER BY seqno",
+                [name.into()],
+            ),
+        )
+        .await?;
+        if !columns.iter().any(|column| is_moved(column, moved)) {
+            kept.push(
+                columns
+                    .iter()
+                    .map(|column| quoted(BACKEND, column))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+    }
+    Ok(kept)
 }
 
 /// Whether `column` is one of the moved columns (`SQLite` compares names without ASCII case).

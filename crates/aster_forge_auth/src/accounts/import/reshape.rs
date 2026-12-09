@@ -62,8 +62,11 @@ impl AccountImport {
     ///    the public id column) and adds the key from `id` to the account table's `id`,
     ///    `ON DELETE RESTRICT`, in one statement: until `password_hash` is gone the legacy table
     ///    is the truth, and [`Self::run`] copies it again;
-    /// 2. removes `id`'s own counter (the `PostgreSQL` sequence, `MySQL`'s `AUTO_INCREMENT`,
-    ///    `SQLite`'s `AUTOINCREMENT`): a profile's id is its account's;
+    /// 2. removes `id`'s own counter (the `PostgreSQL` identity, sequence or other default,
+    ///    `MySQL`'s `AUTO_INCREMENT`, `SQLite`'s `AUTOINCREMENT`): a profile's id is its
+    ///    account's. On `SQLite` an `INTEGER PRIMARY KEY` is the rowid, which `SQLite` still
+    ///    assigns to an insert without an id; the key to the account table refuses any such row
+    ///    that names no account;
     /// 3. renames the table to [`ACCOUNT_PROFILES_TABLE`]; the product's keys to it follow.
     ///
     /// The product moves its own profile columns into the legacy table before calling this (add
@@ -93,7 +96,8 @@ impl AccountImport {
     /// [`AccountImportError::MissingAccounts`] when a legacy id has no account (the copy did not
     /// run); [`AccountImportError::SequenceInUse`] on `PostgreSQL` when another column's default
     /// draws from `id`'s sequence; [`AccountImportError::ForeignKeysOn`] and
-    /// [`AccountImportError::TriggersOnUsers`] on `SQLite`; [`AccountImportError::Database`] when
+    /// [`AccountImportError::TriggersOnUsers`] and [`AccountImportError::UnsupportedOnSqlite`]
+    /// on `SQLite`; [`AccountImportError::Database`] when
     /// a statement fails. Nothing changed after a refusal.
     pub async fn reshape(
         &self,
@@ -108,7 +112,12 @@ impl AccountImport {
         ) {
             (false, true) => return Ok(ReshapeOutcome::AlreadyReshaped),
             (false, false) => return Err(AccountImportError::TableMissing { table: users }),
-            (true, true) => return Err(AccountImportError::ProfilesTableExists),
+            (true, true) => {
+                return Err(AccountImportError::ProfilesTableExists {
+                    users,
+                    profiles: ACCOUNT_PROFILES_TABLE,
+                });
+            }
             (true, false) => {}
         }
         if !manager.has_table(ACCOUNTS_TABLE).await? {

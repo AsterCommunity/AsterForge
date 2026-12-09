@@ -49,7 +49,8 @@ pub(super) async fn reshape(
 
 /// Removes `id`'s counter: an identity column loses its identity (and its sequence with it); a
 /// serial column loses its default and its sequence. Either is refused while another column's
-/// default draws from that sequence.
+/// default draws from that sequence. A default that draws from a sequence `id` does not own (or
+/// any other default) is dropped, and the sequence left alone.
 async fn drop_counter(
     txn: &impl ConnectionTrait,
     users: &'static str,
@@ -66,7 +67,13 @@ async fn drop_counter(
         .transpose()?
         .flatten()
     else {
-        return Ok(());
+        // No sequence of its own: a default (an unowned sequence's `nextval`, a constant) still
+        // hands out ids; drop it and leave whatever it read from to its owner.
+        return execute(
+            txn,
+            &format!("ALTER TABLE {table} ALTER COLUMN \"id\" DROP DEFAULT"),
+        )
+        .await;
     };
     // Column defaults that draw from the sequence (`nextval`), other than `id`'s own.
     let others = txn

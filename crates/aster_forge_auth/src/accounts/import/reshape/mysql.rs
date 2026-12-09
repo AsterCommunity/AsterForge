@@ -13,18 +13,25 @@ use crate::accounts::import::sequence::quoted;
 
 const BACKEND: DatabaseBackend = DatabaseBackend::MySql;
 
-/// Drops the moved columns and adds the key (one statement), removes `AUTO_INCREMENT` from `id`,
-/// and renames.
+/// Drops the moved columns, every index that holds one of them, and adds the key (one statement),
+/// removes `AUTO_INCREMENT` from `id`, and renames. `MySQL` keeps an index whose column is dropped
+/// with the rest of its columns (a unique one becomes unique on fewer columns); the other backends
+/// drop it, so this drops it too.
 pub(super) async fn reshape(
     conn: &SchemaManagerConnection<'_>,
     pending: &Pending,
 ) -> Result<(), AccountImportError> {
     let table = quoted(BACKEND, pending.users);
     if !pending.moved.is_empty() {
+        let drop_indexes: String = indexes_with(conn, pending)
+            .await?
+            .iter()
+            .map(|index| format!("DROP INDEX {}, ", quoted(BACKEND, index)))
+            .collect();
         execute(
             conn,
             &format!(
-                "ALTER TABLE {table} {}, {}",
+                "ALTER TABLE {table} {drop_indexes}{}, {}",
                 drop_columns(BACKEND, &pending.moved),
                 add_account_key(BACKEND)
             ),
@@ -44,6 +51,34 @@ pub(super) async fn reshape(
         ),
     )
     .await
+}
+
+/// The legacy table's indexes (not the primary key) that hold a moved column, by name.
+async fn indexes_with(
+    conn: &impl ConnectionTrait,
+    pending: &Pending,
+) -> Result<Vec<String>, AccountImportError> {
+    let rows = conn
+        .query_all_raw(Statement::from_sql_and_values(
+            BACKEND,
+            "SELECT DISTINCT INDEX_NAME, COLUMN_NAME FROM information_schema.STATISTICS \
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME <> 'PRIMARY'",
+            [pending.users.into()],
+        ))
+        .await?;
+    let mut indexes = std::collections::BTreeSet::new();
+    for row in rows {
+        let index: String = row.try_get_by_index(0)?;
+        let column: String = row.try_get_by_index(1)?;
+        if pending
+            .moved
+            .iter()
+            .any(|moved| moved.eq_ignore_ascii_case(&column))
+        {
+            indexes.insert(index);
+        }
+    }
+    Ok(indexes.into_iter().collect())
 }
 
 /// `id`'s column type when it still has `AUTO_INCREMENT`.
@@ -66,7 +101,7 @@ async fn auto_increment_type(
 
 /// `MODIFY id` without `AUTO_INCREMENT`. `MySQL` refuses to change a column a foreign key uses
 /// (error 1833) unless `foreign_key_checks` is off, so the statement runs with it off on one
-/// pinned connection, and the setting is turned back on whatever the statement did: the
+/// pinned connection, and the setting is put back to the value it had, whatever the statement did: the
 /// connection goes back to a pool.
 async fn drop_auto_increment(
     conn: &SchemaManagerConnection<'_>,
@@ -76,6 +111,15 @@ async fn drop_auto_increment(
     // A transaction only pins one connection; the `ALTER` commits it implicitly, which ends
     // nothing the setting depends on.
     with_transaction(conn, async |pinned| {
+        let found = pinned
+            .query_one_raw(Statement::from_string(
+                BACKEND,
+                "SELECT CAST(@@SESSION.foreign_key_checks AS SIGNED)",
+            ))
+            .await?
+            .map(|row| row.try_get_by_index::<i64>(0))
+            .transpose()?
+            .unwrap_or(1);
         pinned
             .execute_sql("SET SESSION foreign_key_checks = 0")
             .await?;
@@ -86,8 +130,9 @@ async fn drop_auto_increment(
                 quoted(BACKEND, "id")
             ))
             .await;
+        // The value it found, whatever the `MODIFY` did.
         let restored = pinned
-            .execute_sql("SET SESSION foreign_key_checks = 1")
+            .execute_sql(&format!("SET SESSION foreign_key_checks = {found}"))
             .await;
         modified?;
         restored?;

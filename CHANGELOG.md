@@ -161,8 +161,11 @@ cutover: stop old instances before the new one migrates. (#139)
     `id` made a key to the account table (one statement), `id`'s own counter removed, renamed;
     each step judged from the catalog, so a rerun continues after a crash on `MySQL`
     (`ReshapeOutcome::{Reshaped, AlreadyReshaped}`). Refused before any change:
-    `ProfilesTableExists`, `MissingAccounts`, `SequenceInUse` (`PostgreSQL`), `ForeignKeysOn` and
-    `TriggersOnUsers` (`SQLite`).
+    `ProfilesTableExists`, `MissingAccounts`, `SequenceInUse` (`PostgreSQL`), `ForeignKeysOn`,
+    `TriggersOnUsers` and `UnsupportedOnSqlite` (what the `SQLite` rebuild would lose: `CHECK`,
+    collations, deferrable or several-column keys, generated columns, views and other tables'
+    triggers naming the table). Indexes holding a moved column go on every backend (`MySQL`
+    included, which would narrow them); unique constraints on kept columns stay.
   - `ACCOUNTS_DOMAIN` and `ACCOUNTS_TABLE` (the parent of every key to an account) are at the crate
     root with feature `store`, for domains whose tables reference accounts.
 - **`aster_forge_validation::email::fold_like_email` (#230)** — the folding `NormalizedEmail::parse`

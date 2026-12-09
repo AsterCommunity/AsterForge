@@ -70,7 +70,7 @@ pub(super) async fn seed_family(db: &DatabaseConnection) {
 
 /// The product's adoption, each step its own recorded migration: the account import, then the
 /// reshape.
-struct Adopt;
+pub(super) struct Adopt;
 
 struct ImportAccounts;
 struct Reshape;
@@ -232,7 +232,7 @@ async fn keys_hold(db: &DatabaseConnection) {
 
 /// Whether the profile table's `id` still draws its own values: a sequence or identity
 /// (`PostgreSQL`), `AUTO_INCREMENT` (`MySQL`), `AUTOINCREMENT` (`SQLite`).
-async fn id_has_counter(db: &DatabaseConnection) -> bool {
+pub(super) async fn id_has_counter(db: &DatabaseConnection) -> bool {
     let sql = match db.get_database_backend() {
         DatabaseBackend::Postgres => format!(
             "SELECT CAST(COUNT(*) AS BIGINT) FROM pg_attribute \
@@ -280,7 +280,7 @@ pub(super) async fn a_reshape_refuses_what_it_cannot_carry(backend: Backend) {
     .await;
     assert!(matches!(
         reshape().await,
-        Err(AccountImportError::ProfilesTableExists)
+        Err(AccountImportError::ProfilesTableExists { .. })
     ));
     execute(&db, &format!("DROP TABLE {ACCOUNT_PROFILES_TABLE}")).await;
 
