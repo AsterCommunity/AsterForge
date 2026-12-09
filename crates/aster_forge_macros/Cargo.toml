@@ -35,6 +35,9 @@ name = "all-features"
 all-features = true
 checks = ["test", "doctest", "clippy"]
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = []
 # `str_enum!`'s `#[sea_orm(..)]` opt-in: sea-orm's `EnumIter` and `DeriveActiveEnum` from the

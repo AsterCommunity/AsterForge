@@ -5,7 +5,7 @@ Product-neutral declarative macros for string-valued enums, with one declaration
 - `wire_enum!`, for an **open** set (a protocol value): known-value mappings, an `Unknown(String)` variant, Serde support, and owned `String` conversions.
 - `str_enum!`, for a **closed** set (a setting, a stored column, a CLI argument): `as_str`, `Display`, `FromStr` that refuses any other string with a `StrEnumError` (it lists the allowed values, never the input), `ALL`, and Serde through `as_str`/`FromStr`.
 
-It does not define product status names, protocol decisions, validation methods, or runtime behavior. It is a declarative macro crate, not a procedural macro, and has no production dependencies. Consumers must depend directly on `serde` (with its `derive` feature for `wire_enum!`).
+It does not define product status names, protocol decisions, validation methods, or runtime behavior. It is a declarative macro crate, not a procedural macro, and has no production dependencies by default. Two opt-in features add one each for `str_enum!`: `sea-orm` (`#[sea_orm(..)]`: sea-orm's `EnumIter` and `DeriveActiveEnum` from the declared values) and `utoipa` (`#[schema_cfg(<predicate>)]`: the `PartialSchema`/`ToSchema` that `#[derive(ToSchema)]` writes, behind the caller's cfg predicate). Consumers must depend directly on `serde` (with its `derive` feature for `wire_enum!`).
 
 ```rust
 use aster_forge_macros::wire_enum;
@@ -25,7 +25,8 @@ Mappings are case-sensitive; empty strings, Unicode, and other unknown values ar
 
 ```sh
 cargo test -p aster_forge_macros --locked
-cargo clippy -p aster_forge_macros --all-targets --locked -- -D warnings
+cargo test -p aster_forge_macros --locked --all-features
+cargo clippy -p aster_forge_macros --all-targets --all-features --locked -- -D warnings
 ```
 
 Tests cover known and unknown string round-trips, case sensitivity, empty values, Unicode, long values, control characters, rejection of non-string inputs, path hygiene, and compile-fail contracts. See [`docs/src/content/docs/crates/aster_forge_macros.md`](../../docs/src/content/docs/crates/aster_forge_macros.md) for the full integration guide.
