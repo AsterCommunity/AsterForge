@@ -143,7 +143,7 @@ impl DavLockSystem for TestLockSystem {
 
     fn lock(
         &self,
-        _request: DavLockAcquireRequest<'_>,
+        _request: DavLockAcquireRequest<'_, PathTarget>,
     ) -> LsFuture<'_, Result<DavLockAcquireResult, DavLockError>> {
         Box::pin(async { Err(DavLockError::Backend) })
     }

@@ -712,10 +712,15 @@ pub struct DavLockAcquireResult {
 }
 
 /// Product backend input for acquiring a new `WebDAV` lock.
+///
+/// A LOCK always locks the request's own resource, so the request carries the
+/// [`DavRequestResource`] the request resolved once, not a path. The backend reads what it needs
+/// from that target before its transaction (does the resource exist, and where would a lock-null
+/// resource go), and checks it again in the transaction, where the resource may have appeared or
+/// gone since.
 #[derive(Debug)]
-pub struct DavLockAcquireRequest<'a> {
-    /// Resource path the lock root covers.
-    pub path: &'a DavPath,
+pub struct DavLockAcquireRequest<'a, T> {
+    resource: &'a DavRequestResource<T>,
     /// Client-supplied `owner` XML to persist with the lock.
     pub owner: Option<&'a DavXmlFragment>,
     /// Requested lifetime; the adapter may clamp it.
@@ -728,15 +733,15 @@ pub struct DavLockAcquireRequest<'a> {
     credentials: DavMutationCredentials,
 }
 
-impl<'a> DavLockAcquireRequest<'a> {
-    /// Asks for a lock on `path` in the name of the principal in `credentials`.
+impl<'a, T: DavTarget> DavLockAcquireRequest<'a, T> {
+    /// Asks for a lock on the request's `resource` in the name of the principal in `credentials`.
     ///
     /// # Errors
     ///
     /// Returns [`DavLockError::Forbidden`] for an anonymous principal, so that no lock is stored
     /// without a creator (RFC 4918 §6.4).
     pub fn new(
-        path: &'a DavPath,
+        resource: &'a DavRequestResource<T>,
         owner: Option<&'a DavXmlFragment>,
         timeout: Option<Duration>,
         scope: DavLockScope,
@@ -748,7 +753,7 @@ impl<'a> DavLockAcquireRequest<'a> {
             .cloned()
             .ok_or(DavLockError::Forbidden)?;
         Ok(Self {
-            path,
+            resource,
             owner,
             timeout,
             scope,
@@ -756,6 +761,13 @@ impl<'a> DavLockAcquireRequest<'a> {
             creator,
             credentials,
         })
+    }
+
+    /// Returns the request's resolved resource, which the lock root covers. Its path is the lock
+    /// root ([`DavTarget::path`]).
+    #[must_use]
+    pub const fn target(&self) -> &'a T {
+        self.resource.target()
     }
 
     /// Returns the creator to store with the lock.
@@ -872,7 +884,7 @@ pub trait DavLockSystem: Send + Sync {
     /// the same transaction, and returns [`DavLockError::ParentLocked`] if one blocks.
     fn lock<'a>(
         &'a self,
-        request: DavLockAcquireRequest<'a>,
+        request: DavLockAcquireRequest<'a, Self::Target>,
     ) -> LsFuture<'a, Result<DavLockAcquireResult, DavLockError>>;
 
     /// Removes one lock. Called through [`crate::methods::lock::unlock`], which decides whether it may go.

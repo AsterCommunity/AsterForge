@@ -1856,8 +1856,14 @@ cutover: stop old instances before the new one migrates. (#139)
   - New `methods::resource::{DavParent, resolve_parent}`: `resolve_parent` resolves a target's
     parent once, and `enforce_parent_collection` and `methods::lock::enforce_parent_unlocked` take
     only that `DavParent`.
-  - Writes that commit (`create_dir`, `open_write`, `open_random_write`, `DavLockAcquireRequest`)
-    still take a path and re-check in their transaction (LOCK acquisition follows in #579).
+  - Writes that commit (`create_dir`, `open_write`, `open_random_write`) still take a path and
+    re-check in their transaction.
+  - LOCK acquisition takes the request's resource (#579): `DavLockAcquireRequest<'a, T>::new`
+    takes `&DavRequestResource<T>` instead of `&DavPath`, the public field `path` is replaced by
+    `target()`, and `DavLockSystem::lock` takes `DavLockAcquireRequest<'a, Self::Target>`. A
+    backend reads before its transaction whether the resource exists, and where a lock-null
+    resource goes, from that target instead of resolving the path again; its transaction still
+    checks both.
 
   Migration:
 
@@ -1869,6 +1875,7 @@ cutover: stop old instances before the new one migrates. (#139)
   | `transport::actix::enforce_if_header_with_backends` (removed, a forwarder) | `wire::headers::enforce_if_header_with_backends` |
   | `resolve_mutation_credentials(head, principal, fs, locks, prefix)` | `resolve_mutation_credentials(head, principal, fs, locks, &resource, prefix)` |
   | `read_next_directory_page(&enumerator, &path, …)` | `read_next_directory_page(&enumerator, &collection, …)`, `collection: &E::Collection` |
+  | `DavLockAcquireRequest::new(&path, …)`, `request.path` | `DavLockAcquireRequest::new(&resource, …)`, `request.target()` |
 
 - **`aster_forge_crypto` laid out by domain (breaking, #555)** — the source is grouped by domain:
   `password`, `digest` (`hex`, `sha256`, `token_hash`), `hmac` (with `key`) and `envelope`
