@@ -2,27 +2,28 @@
 //! Exercises each capability without relying on features unified by the Forge workspace.
 
 fn main() {
-    #[cfg(feature = "jwt")]
+    #[cfg(feature = "tokens")]
     jwt::run();
     #[cfg(feature = "password")]
     {
-        let concurrency: aster_forge_auth::PasswordHashConcurrency = "2".parse().unwrap();
-        let _runtime = aster_forge_auth::PasswordHashRuntime::new(concurrency);
+        let concurrency: aster_forge_auth::credentials::PasswordHashConcurrency =
+            "2".parse().unwrap();
+        let _runtime = aster_forge_auth::credentials::PasswordHashRuntime::new(concurrency);
     }
-    #[cfg(feature = "login-backoff")]
-    assert!(!aster_forge_auth::LoginBackoff::disabled().is_enabled());
+    #[cfg(feature = "credentials")]
+    assert!(!aster_forge_auth::credentials::LoginBackoff::disabled().is_enabled());
     #[cfg(feature = "credentials")]
     assert_eq!(
-        aster_forge_auth::CredentialLimits::default().max_password_bytes(),
-        aster_forge_auth::DEFAULT_MAX_PASSWORD_BYTES
+        aster_forge_auth::credentials::CredentialLimits::default().max_password_bytes(),
+        aster_forge_auth::credentials::DEFAULT_MAX_PASSWORD_BYTES
     );
 }
 
-#[cfg(feature = "jwt")]
+#[cfg(feature = "tokens")]
 mod jwt {
-    // Tokens are issued by the account kernel's sessions (feature `accounts`), so `jwt` alone
+    // Tokens are issued by the account kernel's sessions (feature `accounts`), so `tokens` alone
     // verifies: construction works and a token it didn't sign is refused.
-    use aster_forge_auth::{
+    use aster_forge_auth::tokens::{
         AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtLeeway, JwtVerifier,
     };
     use aster_forge_utils::time::SystemClock;

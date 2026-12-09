@@ -41,7 +41,6 @@ from rust_syntax import (
 
 # crate directory (relative to the repository) -> the layout issue that removes its findings.
 PENDING: dict[str, int] = {
-    "crates/aster_forge_auth": 548,
 }
 
 HOW = "RFC 0004 (docs/src/content/docs/en/rfcs/0004-public-paths-and-module-layout.md)"

@@ -8,15 +8,19 @@ session tables, cookies, permissions, audit events, and error presentation. Pers
 accessed through `RefreshSessionStore`, so this crate does not depend on `SeaORM` or a product
 schema.
 
-The default `jwt` feature uses Forge HMAC for compact JWT signing and verification.
-`JwtDomain` selects HS256, HS384, or HS512 at runtime. Consumers that only need password,
-login backoff, or credential verification can disable default features. If you previously
-selected `aws-lc-rs` or `rust-crypto` explicitly, switch the dependency to `jwt`.
+The `tokens` feature uses Forge HMAC for compact JWT signing and verification.
+`JwtDomain` selects HS256, HS384, or HS512 at runtime. No feature is on by default: consumers
+name what they use, and consumers that only need password hashing or credential verification
+enable `password` or `credentials` alone. The crate-wide items (ids, `AuthError`, the lock-order witness, the table names) are at the
+root; everything else is public from its domain module (`credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification`, `flows`).
 
 ```
 use std::sync::Arc;
-use aster_forge_auth::{AccountPublicId, AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner,
-JwtVerifier, RandomIdSource, Restriction, SessionId, SessionVersion, TokenLifetime, TokenLifetimes};
+use aster_forge_auth::{AccountPublicId, SessionId, SessionVersion};
+use aster_forge_auth::tokens::{
+    AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
+    Restriction, TokenLifetime, TokenLifetimes,
+};
 use aster_forge_utils::time::{SystemClock, TimeSource};
 
 // The process's one time source, built once at startup: the same `Arc` goes to
@@ -48,16 +52,18 @@ This checkout targets `0.1.0-beta.1`. Check crates.io for published availability
 
 ```toml
 [dependencies]
-aster_forge_auth = "=0.1.0-beta.1"
+aster_forge_auth = { version = "=0.1.0-beta.1", features = ["tokens"] }
 # The time source in the example above comes from utils.
 aster_forge_utils = "=0.1.0-beta.1"
 ```
 
 ## Features
 
-Default feature: `jwt`.
+Default features: none.
 
-Available features: `jwt`, `credentials`, `login-backoff`, `login-backoff-redis-tests`, `password`, `store`.
+Available features: `tokens`, `password`, `credentials`, `accounts`, `migrations`, `mfa`,
+`verification`, `flows`, and for tests `test-support`, `database-container-tests` and
+`login-backoff-redis-tests`.
 
 ## Documentation
 

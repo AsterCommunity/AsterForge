@@ -3,10 +3,8 @@
 use chrono::{DateTime, Utc};
 
 use super::model::{Account, DeletedAccount};
-use super::proof::SessionProof;
-use super::sign_in::{Continued, InPlace, PendingSignIn};
-use crate::account::{AuthTxn, Precedes, stage};
-use crate::{AccountId, SessionId};
+use crate::AccountId;
+use crate::{AuthTxn, Precedes, stage};
 
 /// A live account this transaction locked, with the row as read under the lock, at stage `S` of
 /// the lock order. Decide on [`Self::account`], never on a copy read earlier.
@@ -58,45 +56,8 @@ impl<'t, S> Held<'t, S> {
     }
 }
 
-/// The account's lock taken for a live session
-/// ([`AccountStore::lock_session`](super::AccountStore::lock_session)): the lock, and the session
-/// whose row was found live under it, as one value, so the two can't belong to different
-/// accounts. The witness a product's insert of anything that gives access (a passkey, an app
-/// password, a share) takes, and what [`Sessions::revoke_others_in`](super::Sessions::revoke_others_in)
-/// and [`Sessions::sign_out_in`](super::Sessions::sign_out_in) act for. Only the kernel makes one,
-/// and it can't leave the transaction's callback.
-#[derive(Debug)]
-#[must_use = "the account stays locked until the transaction ends"]
-pub struct HeldSession<'t> {
-    held: Held<'t>,
-    session: SessionId,
-}
-
-impl<'t> HeldSession<'t> {
-    pub(super) const fn new(held: Held<'t>, session: SessionId) -> Self {
-        Self { held, session }
-    }
-
-    /// The account's lock.
-    #[must_use = "the lock is borrowed to act under it"]
-    pub const fn held(&self) -> &Held<'t> {
-        &self.held
-    }
-
-    /// The live session, of [`Self::held`]'s account.
-    #[must_use]
-    pub const fn session(&self) -> &SessionId {
-        &self.session
-    }
-
-    /// The lock alone, for a store method that takes it (a password change, a version bump).
-    pub fn into_held(self) -> Held<'t> {
-        self.held
-    }
-}
-
 impl<'t> Held<'t> {
-    pub(super) const fn new(
+    pub(crate) const fn new(
         auth: AuthTxn<'t, stage::Account>,
         account: Account,
         locked_at: DateTime<Utc>,
@@ -119,56 +80,6 @@ pub enum AccountLock<'t> {
     NotFound,
 }
 
-/// What [`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor) decided.
-#[derive(Debug)]
-#[must_use]
-pub enum SignInLock<'t> {
-    /// The factor still counts: the sign-in waits for the second-factor step in this
-    /// transaction, which alone completes it.
-    Pending(PendingSignIn<'t>),
-    /// The account is gone, disabled or awaiting activation or a claim, or its sessions were ended
-    /// after the factor passed. Nothing was written.
-    Refused,
-}
-
-/// What [`AccountStore::continue_sign_in`](super::AccountStore::continue_sign_in) decided.
-#[derive(Debug)]
-#[must_use]
-pub enum ContinuedLock<'t> {
-    /// The pending sign-in is current: it waits for its second factor in this transaction, at the
-    /// `Flow` stage, with its row locked.
-    Pending(PendingSignIn<'t, stage::Flow, Continued>),
-    /// The token is unknown or used, the sign-in expired, the account's sessions were ended since
-    /// the first factor passed, or it may no longer sign in: sign in again. Nothing was written.
-    SignInAgain,
-}
-
-/// What [`AccountStore::lock_session`](super::AccountStore::lock_session) decided.
-#[derive(Debug)]
-#[must_use]
-pub enum SessionLock<'t> {
-    /// The session is live (its row, read and locked under the account's lock), and recent if
-    /// that was asked: the lock with the live session, which the product's inserts of anything
-    /// that gives access take.
-    Held(HeldSession<'t>),
-    /// The session has ended, or the user signed in too long ago: ask them to sign in again.
-    /// Nothing was written.
-    SignInAgain,
-}
-
-/// What [`AccountStore::reverify`](super::AccountStore::reverify) decided.
-#[derive(Debug)]
-#[must_use]
-pub enum ReverifyLock<'t> {
-    /// The first factor still counts for this live session: the confirmation waits for the
-    /// second-factor step in this transaction, which alone completes it into a
-    /// [`Reverified`](super::Reverified).
-    Pending(PendingSignIn<'t, stage::Account, InPlace>),
-    /// The session has ended, the account may no longer sign in, the factor passed before its
-    /// sessions were ended, or it is another account's: ask them to sign in. Nothing was written.
-    SignInAgain,
-}
-
 /// What [`AccountStore::create`](super::AccountStore::create) did.
 #[derive(Debug)]
 #[must_use]
@@ -179,28 +90,6 @@ pub enum Created<'t> {
     UsernameTaken,
     /// A live account has the address. Nothing was written.
     EmailTaken,
-}
-
-/// Who administers an account: a signed-in administrator, or the server's own command line.
-/// Whether the actor may make a change is the product's decision; the lock only proves who acts.
-#[derive(Clone, Copy, Debug)]
-pub enum Actor<'a> {
-    /// A signed-in user, whose session is judged again under the lock.
-    Session(&'a SessionProof),
-    /// The command line on the server: access to the server's database is the authorization.
-    Offline,
-}
-
-/// What [`AccountStore::lock_for_admin`](super::AccountStore::lock_for_admin) found.
-#[derive(Debug)]
-#[must_use]
-pub enum AdminLock<'t> {
-    /// Both accounts, locked.
-    Held(AdminHeld<'t>),
-    /// The actor's session has ended, or the actor may no longer sign in. Nothing was written.
-    SignInAgain,
-    /// No live account has the target id. Nothing was written.
-    NotFound,
 }
 
 /// An administrative lock at stage `S` of the lock order: the target account held (the witness
@@ -219,7 +108,7 @@ pub struct AdminHeld<'t, S = stage::Account> {
 }
 
 impl<'t> AdminHeld<'t> {
-    pub(super) const fn new(target: Held<'t>, actor: Option<AccountId>) -> Self {
+    pub(crate) const fn new(target: Held<'t>, actor: Option<AccountId>) -> Self {
         Self { target, actor }
     }
 }
@@ -242,8 +131,9 @@ impl<'t, S> AdminHeld<'t, S> {
         self.target.account()
     }
 
-    /// The acting account, still locked; `None` for [`Actor::Offline`]. Read its profile (its
-    /// role) by this id in the same transaction.
+    /// The acting account, still locked; `None` for
+    /// [`Actor::Offline`](crate::sessions::Actor::Offline). Read its profile (its role) by this id
+    /// in the same transaction.
     #[must_use]
     pub const fn actor(&self) -> Option<AccountId> {
         self.actor
@@ -278,7 +168,8 @@ pub enum DeletedLock<'t> {
 /// [`AccountStore::lock_deleted`](super::AccountStore::lock_deleted) makes one:
 ///
 /// ```compile_fail,E0451
-/// # use aster_forge_auth::{AuthTxn, accounts::{DeletedAccount, DeletedHeld}};
+/// # use aster_forge_auth::accounts::{DeletedAccount, DeletedHeld};
+/// # use aster_forge_auth::AuthTxn;
 /// # fn forge<'t>(
 ///     auth: AuthTxn<'t, aster_forge_auth::stage::Account>,
 ///     account: DeletedAccount,
