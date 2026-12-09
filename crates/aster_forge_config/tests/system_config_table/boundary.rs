@@ -248,10 +248,9 @@ impl<'a> WriteFixture<'a> {
     }
 }
 
-/// The store writes the value it is given verbatim: values that skipped the registry's check
-/// (test support; a production value is the registry's), an opaque envelope and an empty
-/// string, on a sensitive system key. The registry supplies the row's
-/// metadata (custom visibility is ignored), and the actor is recorded.
+/// The store writes the checked value's text as it is, on a sensitive system key; a value the
+/// check refuses yields no `CheckedValue` to write. The registry supplies the row's metadata
+/// (custom visibility is ignored), and the actor is recorded.
 pub(super) async fn writes_are_verbatim(db: &DatabaseConnection, store: &SystemConfigStore) {
     let fixture = WriteFixture::new(db, store).await;
     let id = fixture
@@ -267,17 +266,19 @@ pub(super) async fn writes_are_verbatim(db: &DatabaseConnection, store: &SystemC
                 .normalize_value(&|_: &str| None, "ttl", value)
                 .is_err()
         );
+    }
+    for (value, stored) in [("1", "1"), (" 060 ", "60")] {
         let row = fixture
             .store
             .upsert(SystemConfigUpsert {
                 visibility: Some(ConfigVisibility::Public),
                 updated_by: Some(42),
-                ..upsert(&CheckedValue::unchecked("ttl", value).into())
+                ..upsert(&write_value("ttl", value))
             })
             .await
-            .expect("verbatim write");
+            .expect("checked write");
         assert_eq!(row.id, id);
-        assert_eq!(row.value, value);
+        assert_eq!(row.value, stored);
         assert_eq!(row.value_type, ConfigValueType::Number);
         assert!(row.is_sensitive);
         assert_eq!(row.source, ConfigSource::System);

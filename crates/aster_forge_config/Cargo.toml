@@ -128,7 +128,7 @@ store = ["dep:aster_forge_api", "dep:aster_forge_db", "dep:sea-orm"]
 # runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
 # Test-only: writes that bypass the store's rules, for product tests
-# (`SystemConfigStore::delete_any`, `CheckedValue::unchecked`). Enable it in `[dev-dependencies]`, never in `[dependencies]`:
+# (`SystemConfigStore::delete_any`). Enable it in `[dev-dependencies]`, never in `[dependencies]`:
 # it enables `aster_forge_db/test-support`, whose build script fails a release-profile build, so a
 # shipping build that enables it does not compile.
 test-support = ["store", "aster_forge_db/test-support"]

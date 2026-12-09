@@ -262,29 +262,25 @@ pub(super) async fn transactional_writes(backend: Backend) {
     store.ensure_defaults().await.expect("seed");
     seed_custom_rows(&store).await;
 
+    // A rewrite repairs a registered setting, here last edited by actor 7.
     let before = store
-        .find("custom.public")
+        .upsert(SystemConfigUpsert {
+            updated_by: Some(7),
+            ..upsert(&seed_value("site_name", "value"))
+        })
         .await
-        .expect("find")
-        .expect("row");
+        .expect("an edited system row");
     let rewritten = with_transaction(&db, async |txn| {
         store
-            .rewrite_value_in(txn, "custom.public", |value| {
-                Some(CheckedValue::unchecked(
-                    "custom.public",
-                    &value.to_uppercase(),
-                ))
+            .rewrite_value_in(txn, "site_name", |value| {
+                Some(seed_checked("site_name", &value.to_uppercase()))
             })
             .await
     })
     .await
     .expect("rewrite");
     assert!(rewritten);
-    let after = store
-        .find("custom.public")
-        .await
-        .expect("find")
-        .expect("row");
+    let after = store.find("site_name").await.expect("find").expect("row");
     assert_eq!(after.value, "VALUE");
     assert_eq!(
         (after.updated_at, after.updated_by),
@@ -309,8 +305,8 @@ pub(super) async fn transactional_writes(backend: Backend) {
         .expect("delete");
     assert!(
         store
-            .rewrite_value_in(&txn, "custom.signed_in", |_| {
-                Some(CheckedValue::unchecked("custom.signed_in", "rewritten"))
+            .rewrite_value_in(&txn, "site_secret", |_| {
+                Some(seed_checked("site_secret", "rewritten"))
             })
             .await
             .expect("rewrite")
@@ -341,6 +337,9 @@ pub(super) async fn transactional_writes(backend: Backend) {
 /// only in case or accent are distinct rows, each written, seeded, locked, rewritten and deleted
 /// on its own.
 pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
+    // A registry declaring `Foo`, whose checked value the rewrite below writes.
+    const CASED: ConfigKey<String> = ConfigKey::new("Foo", String::new);
+    static CASED_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[CASED.definition()]);
     let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     let upper = store
@@ -383,14 +382,19 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
             Some(row)
         );
     }
+    // The rewrite matches the checked value's key byte for byte.
+    let rewritten = CASED_REGISTRY
+        .normalize_value(
+            &std::collections::HashMap::<String, String>::new(),
+            "Foo",
+            "rewritten",
+        )
+        .expect("the write check takes the value");
     with_transaction(&db, async |txn| {
         assert_eq!(store.lock_key_in(txn, "foo").await?.value, "foo");
         assert!(
             store
-                .rewrite_value_in(txn, "Foo", |_| Some(CheckedValue::unchecked(
-                    "Foo",
-                    "rewritten"
-                )))
+                .rewrite_value_in(txn, "Foo", |_| Some(rewritten))
                 .await?
         );
         store.delete_custom_in(txn, "FOO").await

@@ -1611,8 +1611,8 @@ cutover: stop old instances before the new one migrates. (#139)
   - A secret stored sealed is checked in its sealed form (the setting type is the envelope's).
     Startup seeding and legacy repair check against the stored rows:
     `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)` is the lookup.
-  - `CheckedValue::unchecked` (feature `test-support`) builds a value that skipped the check, for
-    tests of stored values the check refuses.
+  - There is no bypass, not even behind `test-support`: a test that needs a stored value the
+    check refuses seeds the row with plain SQL.
   - **Migration (products):** build the value with the registry before the store call:
     `upsert_in(txn, SystemConfigUpsert { value: &registry.value_to_storage_for_key(&lookup, key,
     &value)?, .. })`, `ensure_system_value_if_missing(&registry.normalize_value(&lookup, key,

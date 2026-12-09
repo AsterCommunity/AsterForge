@@ -7,15 +7,17 @@
 use std::future::Future;
 
 use aster_forge_config::{
-    CheckedValue, ConfigKey, ConfigRegistry, ConfigSensitivity, ConfigSource, SeedReport,
-    SystemConfigStore, SystemConfigStoreConfig, SystemConfigUpsert,
+    ConfigKey, ConfigRegistry, ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore,
+    SystemConfigStoreConfig, SystemConfigUpsert,
 };
 use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db::transaction::with_transaction;
 
 use super::common::{Backend, second_connection};
-use super::{COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, migrated, seed_value, upsert};
+use super::{
+    COORDINATION_TIMEOUT, LOCKED_KEY, SEED_CONFIG, migrated, seed_checked, seed_value, upsert,
+};
 use sea_orm::DatabaseConnection;
 
 /// Row-lock interleavings, run on `PostgreSQL` and `MySQL` only. `SQLite` has no row locks:
@@ -205,10 +207,12 @@ async fn a_delete_decides_on_the_locked_row(backend: Backend) {
 /// the fix the upsert committed first and the rewrite wrote the rewritten older value over it,
 /// keeping the upsert's `updated_at` and `updated_by`.
 async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
+    // A rewrite repairs a registered setting: the seed registry's `site_name`.
+    const KEY: &str = "site_name";
     let (database, db) = backend.open().await;
     let store = migrated(&db, SEED_CONFIG).await;
     store
-        .upsert(upsert(&seed_value(LOCKED_KEY, "old")))
+        .upsert(upsert(&seed_value(KEY, "old")))
         .await
         .expect("row");
     let second = second_connection(&database).await;
@@ -221,8 +225,8 @@ async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
         move || async move {
             with_transaction(&operation_db, async |txn| {
                 rewriter
-                    .rewrite_value_in(txn, LOCKED_KEY, |value| {
-                        Some(CheckedValue::unchecked(LOCKED_KEY, &value.to_uppercase()))
+                    .rewrite_value_in(txn, KEY, |value| {
+                        Some(seed_checked(KEY, &value.to_uppercase()))
                     })
                     .await
             })
@@ -235,7 +239,7 @@ async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
                         txn,
                         SystemConfigUpsert {
                             updated_by: Some(7),
-                            ..upsert(&seed_value(LOCKED_KEY, "new"))
+                            ..upsert(&seed_value(KEY, "new"))
                         },
                     )
                     .await
@@ -246,7 +250,7 @@ async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
     .await;
     assert!(rewritten.expect("the rewrite ran"));
     written.expect("the upsert follows");
-    let row = store.find(LOCKED_KEY).await.expect("find").expect("row");
+    let row = store.find(KEY).await.expect("find").expect("row");
     assert_eq!((row.value.as_str(), row.updated_by), ("new", Some(7)));
     db.close().await.expect("close");
     database.cleanup().await;

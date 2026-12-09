@@ -135,15 +135,3 @@ impl From<CustomValue> for StorageValue {
         Self::Custom(value)
     }
 }
-
-/// Test support (feature `test-support`): enable the feature in `[dev-dependencies]` only.
-#[cfg(feature = "test-support")]
-impl CheckedValue {
-    /// A value of `key` that skipped the registry's check, for a test that needs a stored value
-    /// the check refuses, as an older release or a write outside the product left it.
-    /// Production values come from the registry.
-    #[must_use]
-    pub fn unchecked(key: &'static str, stored: &str) -> Self {
-        Self::new(key, stored.to_owned())
-    }
-}
