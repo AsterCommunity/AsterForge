@@ -297,16 +297,9 @@ async fn drive_totp_factors(db: &DatabaseConnection) -> Vec<ImportedTotp> {
     records
 }
 
-/// The import from `AsterDrive`'s own tables: its sealed secrets, decrypted with its key, become
-/// Forge factors that verify, its used steps become the replay mark, and its tables are left as
-/// they were for its own later migration to drop.
-pub(super) async fn drive_factors_are_imported_from_its_tables(backend: Backend) {
-    let (database, db) = backend.open().await;
-    let clock = TestClock::at(T0 + 7);
-    let store = ready_store(&db, clock.clone()).await;
-    create_drive_tables(&db).await;
-    let enabled = chrono::DateTime::from_timestamp(T0 - 86_400, 0).expect("time");
-    let current = TotpStep::containing(clock.now()).expect("after 1970");
+/// `AsterDrive`'s rows as it writes them: alice's and bob's factors sealed with its key, and the
+/// steps it accepted for alice, the latest `current`.
+async fn seed_drive_factors(db: &DatabaseConnection, enabled: DateTime<Utc>, current: TotpStep) {
     for (user_id, secret) in [(ALICE.get(), FIXED.to_vec()), (BOB.get(), vec![9_u8; 20])] {
         let sealed = aster_forge_crypto::encrypt_secret(
             DRIVE_KEY,
@@ -327,7 +320,7 @@ pub(super) async fn drive_factors_are_imported_from_its_tables(backend: Backend)
             updated_at: Set(enabled),
             ..Default::default()
         }
-        .insert(&db)
+        .insert(db)
         .await
         .expect("a Drive factor");
         if user_id == ALICE.get() {
@@ -338,12 +331,25 @@ pub(super) async fn drive_factors_are_imported_from_its_tables(backend: Backend)
                     used_at: Set(enabled),
                     ..Default::default()
                 }
-                .insert(&db)
+                .insert(db)
                 .await
                 .expect("a used step");
             }
         }
     }
+}
+
+/// The import from `AsterDrive`'s own tables: its sealed secrets, decrypted with its key, become
+/// Forge factors that verify, its used steps become the replay mark, and its tables are left as
+/// they were for its own later migration to drop.
+pub(super) async fn drive_factors_are_imported_from_its_tables(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = TestClock::at(T0 + 7);
+    let store = ready_store(&db, clock.clone()).await;
+    create_drive_tables(&db).await;
+    let enabled = chrono::DateTime::from_timestamp(T0 - 86_400, 0).expect("time");
+    let current = TotpStep::containing(clock.now()).expect("after 1970");
+    seed_drive_factors(&db, enabled, current).await;
 
     let records = drive_totp_factors(&db).await;
     assert_eq!(
