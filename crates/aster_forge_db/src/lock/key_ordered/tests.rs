@@ -36,6 +36,31 @@ mod pair {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+mod tag {
+    use sea_orm::entity::prelude::*;
+
+    /// Tags of an owner: joined to the pairs, they repeat each pair once per tag.
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "key_ordered_tags")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        pub owner: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {
+        #[sea_orm(
+            belongs_to = "super::pair::Entity",
+            from = "Column::Owner",
+            to = "super::pair::Column::Owner"
+        )]
+        Pair,
+    }
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 use pair::{Column, Entity};
 
 /// Six rows over two owners, and a trigger that records each row a statement writes, in order.
@@ -50,6 +75,8 @@ const PAIRS: &str = "CREATE TABLE key_ordered_pairs (
      CREATE TRIGGER key_ordered_updated AFTER UPDATE ON key_ordered_pairs BEGIN
          INSERT INTO key_ordered_log (op, owner, slot) VALUES ('update', old.owner, old.slot);
      END;
+     CREATE TABLE key_ordered_tags (id INTEGER PRIMARY KEY, owner TEXT NOT NULL);
+     INSERT INTO key_ordered_tags (id, owner) VALUES (1, 'a'), (2, 'a'), (3, 'b');
      INSERT INTO key_ordered_pairs (owner, slot, value) VALUES
          ('b', 2, 0), ('a', 3, 1), ('b', 1, 1), ('a', 1, 0), ('a', 2, 0), ('c', 1, 0);";
 
@@ -252,4 +279,49 @@ async fn nothing_selected_writes_nothing() {
         "no delete ran"
     );
     assert_eq!(remaining(&db).await.len(), 6);
+}
+
+/// A select that names a row more than once (a join) writes it once: each of owner `a`'s rows
+/// comes back twice through its two tags, and is incremented once, by one statement.
+#[tokio::test]
+async fn a_key_selected_twice_is_written_once() {
+    use sea_orm::{JoinType, RelationTrait as _};
+
+    let (db, log) = fixture().await;
+    let updated = with_transaction(&db, async |txn| {
+        KeyOrdered::rows(
+            Entity::find()
+                .join(JoinType::InnerJoin, tag::Relation::Pair.def().rev())
+                .filter(Column::Owner.eq("a")),
+        )
+        .update(txn, |update| {
+            update.col_expr(Column::Value, Expr::col(Column::Value).add(1))
+        })
+        .await
+        .map_err(DbError::from)
+    })
+    .await
+    .expect("update");
+    assert_eq!(updated, 3);
+    assert_eq!(
+        log.take()
+            .into_iter()
+            .filter(|statement| *statement == LoggedStatement::Succeeded(DbQueryKind::Update))
+            .count(),
+        3,
+        "one statement per row, not per selected repeat"
+    );
+    assert_eq!(
+        rows(&written(&db).await),
+        [("update", "a", 1), ("update", "a", 2), ("update", "a", 3)]
+    );
+    assert_eq!(
+        remaining(&db).await[..3],
+        [
+            ("a".to_owned(), 1, 1),
+            ("a".to_owned(), 2, 1),
+            ("a".to_owned(), 3, 2),
+        ],
+        "each row incremented once"
+    );
 }

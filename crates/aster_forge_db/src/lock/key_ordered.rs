@@ -31,6 +31,14 @@ type Key<E> = <<E as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::ValueType;
 ///    `FOR UPDATE SKIP LOCKED` and the recheck condition, and a row another transaction holds,
 ///    or that no longer matches, is left as it is.
 ///
+/// Without `skip_locked` there is no separate lock statement: the `UPDATE` or `DELETE` by the
+/// full key takes the same row lock a `FOR UPDATE` would, waits for it the same way, and decides
+/// the recheck on the row it waited for (`PostgreSQL` evaluates the condition again on the row's
+/// latest version once the lock is granted; `MySQL` writes with a current read, not the
+/// transaction's snapshot). Locking first would only add a statement per key. So a write is
+/// 1 + n statements, and 1 + 2n with `skip_locked` on `PostgreSQL` and `MySQL`, where `DELETE`
+/// and `UPDATE` have no `SKIP LOCKED` of their own.
+///
 /// A row deleted since step 1 is no longer written. On `MySQL` (repeatable read) the statement
 /// for such a key takes a gap lock there until the transaction ends.
 ///
