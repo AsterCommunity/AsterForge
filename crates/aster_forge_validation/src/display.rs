@@ -26,7 +26,7 @@ pub trait TextBounds: 'static {
 /// control characters. Empty is a value of its own, which a product may read as "use the
 /// default".
 ///
-/// A product declares it as an `aster_forge_config::ConfigKey<DisplayText<B>>`, which checks a
+/// A product declares it as an `aster_forge_config::system::ConfigKey<DisplayText<B>>`, which checks a
 /// saved value and reads the stored one (#512); the stored form is the trimmed text, as the
 /// earlier normalizer stored it.
 ///
@@ -72,7 +72,7 @@ impl<B: TextBounds> FromStr for DisplayText<B> {
 /// ([`is_public_asset_url`]). Empty is a value of its own, which a product may read as "use the
 /// default".
 ///
-/// A product declares it as an `aster_forge_config::ConfigKey<PublicAssetUrl<B>>` (#512); the
+/// A product declares it as an `aster_forge_config::system::ConfigKey<PublicAssetUrl<B>>` (#512); the
 /// stored form is the trimmed URL, as the earlier normalizer stored it.
 ///
 /// ```

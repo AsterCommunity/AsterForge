@@ -56,7 +56,7 @@ checks = ["test"]
 name = "config-migrations"
 features = ["config-migrations", "generated-secrets"]
 tests = ["lib"]
-test-args = ["config_migrations"]
+test-args = ["file::migrations"]
 checks = ["test"]
 
 # `store` alone builds without the migration crate, sea-orm-migration or a database TLS backend
@@ -106,7 +106,7 @@ default = ["redis-rustls"]
 openapi = ["dep:utoipa"]
 # Generated secret keys written back to `config.toml` (`generated_secrets`).
 generated-secrets = ["dep:rustix", "dep:toml_edit"]
-# Declared migrations of renamed, reshaped and removed `config.toml` keys (`config_migrations`),
+# Declared migrations of renamed, reshaped and removed `config.toml` keys (`file::migrations`),
 # through the same write path as `generated-secrets`.
 config-migrations = ["dep:toml_edit"]
 # Redis Pub/Sub config sync through aster_forge_events. Its TLS backend is `redis-rustls`

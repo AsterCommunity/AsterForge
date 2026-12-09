@@ -227,7 +227,7 @@ impl<'a> WriteFixture<'a> {
     async fn assert_unchanged(
         &self,
         rows: &[SystemConfigEntry],
-        snapshot: &aster_forge_config::SyncConfigSnapshot,
+        snapshot: &aster_forge_config::system::SyncConfigSnapshot,
         subscription: &mut ConfigNotification,
     ) {
         assert_eq!(self.store.list_all().await.expect("list"), rows);
