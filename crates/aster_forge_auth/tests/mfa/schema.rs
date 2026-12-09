@@ -14,7 +14,12 @@ pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [ACCOUNTS_TABLE, TOTP_TABLE, RECOVERY_TABLE]
+        [
+            ACCOUNTS_TABLE,
+            aster_forge_auth::SESSIONS_TABLE,
+            TOTP_TABLE,
+            RECOVERY_TABLE
+        ]
     );
     let store = MfaStore::connect_with(&ready, keys()).expect("store");
     assert_eq!(

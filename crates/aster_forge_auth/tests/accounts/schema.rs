@@ -2,7 +2,8 @@
 
 use super::*;
 
-/// The accounts set creates the table and the store connects from its `ForgeReady`.
+/// The accounts set creates the account and session tables, and the store connects from its
+/// `ForgeReady`.
 pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
     let (database, db) = backend.open().await;
     let ready = migrate(&db, Arc::new(ManualClock::new(at(T0))))
@@ -14,7 +15,7 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [TABLE]
+        [TABLE, aster_forge_auth::SESSIONS_TABLE]
     );
     let store = AccountStore::connect(&ready).expect("store");
     assert!(
