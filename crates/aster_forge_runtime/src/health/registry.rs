@@ -9,13 +9,8 @@ use std::time::{Duration, Instant};
 use futures::FutureExt;
 use futures::future::join_all;
 
-use super::{
-    HealthCheckDescriptor, HealthCheckOptions, HealthCheckRegistry, HealthCheckRegistryBuilder,
-    HealthCheckRequirement, HealthCheckScope, HealthCheckScopes, HealthComponentDetail,
-    HealthComponentDetailValue, HealthComponentReport, HealthMetricsRecorder, HealthStatus,
-    SystemHealthReport,
-};
-use super::{duration_millis_display_value, duration_seconds, saturating_duration_millis};
+use super::saturating_duration_millis;
+use super::{HealthComponentReport, HealthStatus, SystemHealthReport};
 
 type HealthCheckFuture = Pin<Box<dyn Future<Output = HealthComponentReport> + Send>>;
 type HealthCheckFn = dyn Fn() -> HealthCheckFuture + Send + Sync;

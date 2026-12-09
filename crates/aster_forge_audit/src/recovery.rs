@@ -1,6 +1,9 @@
 //! The recovery file: what [`preserve_unconfirmed`] writes when a stopped writer still holds
 //! records, and the one reader, [`recovered`], that turns it back into records an operator
-//! replays with [`AuditLogStore::create_many`].
+//! replays with [`AuditLogStore::create_many`]. Writing the file without exposing it to other
+//! users of the host, and publishing it atomically, is `publish`.
+
+mod publish;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -131,7 +134,7 @@ pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Resul
     };
     let payload = serde_json::to_vec_pretty(&envelope)
         .map_err(|error| io::Error::other(format!("serialize audit recovery: {error}")))?;
-    crate::recovery_file::write_private(directory, &payload).map(Some)
+    publish::write_private(directory, &payload).map(Some)
 }
 
 /// Why [`recovered`] refused a recovery file. `Display` names the problem and, for a record,

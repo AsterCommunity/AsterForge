@@ -1,20 +1,8 @@
 //! The report model: a component's status, details and report, and the aggregate
 //! [`SystemHealthReport`] with its metrics bridge.
 
-use std::future::Future;
-use std::panic::AssertUnwindSafe;
-use std::pin::Pin;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use futures::FutureExt;
-use futures::future::join_all;
-
-use super::{
-    HealthCheckDescriptor, HealthCheckOptions, HealthCheckRegistry, HealthCheckRegistryBuilder,
-    HealthCheckRequirement, HealthCheckScope, HealthCheckScopes, HealthComponentDetail,
-    HealthComponentDetailValue, HealthComponentReport, HealthMetricsRecorder, HealthStatus,
-    SystemHealthReport,
-};
 use super::{duration_millis_display_value, duration_seconds, saturating_duration_millis};
 
 /// Coarse status for a health component or an aggregate system report.

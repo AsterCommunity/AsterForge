@@ -18,7 +18,11 @@ use utoipa::ToSchema;
 use crate::{MailDeliveryError, MailSendTimeout, MailSender};
 
 mod delivery;
+#[cfg(feature = "migrations")]
+pub(super) mod migrations;
 mod retry;
+#[cfg(feature = "store")]
+pub(super) mod store;
 mod template_code;
 
 pub use delivery::MailOutboxDelivery;
