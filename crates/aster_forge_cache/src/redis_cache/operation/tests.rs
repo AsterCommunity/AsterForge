@@ -5,7 +5,7 @@ use super::{CommandErrorEdges, RedisOperation};
 fn operations_have_separate_edges() {
     let edges = CommandErrorEdges::default();
     assert!(edges.of(RedisOperation::Set).failed());
-    assert!(edges.of(RedisOperation::InvalidatePrefixDelete).failed());
+    assert!(edges.of(RedisOperation::GroupDelete).failed());
     assert!(!edges.of(RedisOperation::Set).failed());
     assert!(!edges.of(RedisOperation::Get).recovered());
     assert!(edges.of(RedisOperation::Set).recovered());

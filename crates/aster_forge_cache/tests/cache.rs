@@ -122,7 +122,7 @@ async fn test_memory_cache_round_trips_json_and_ignores_invalid_json() {
 }
 
 #[tokio::test]
-async fn test_memory_cache_delete_and_invalidate_prefix_remove_entries_and_reservations() {
+async fn test_memory_cache_delete_and_delete_many_remove_entries_and_reservations() {
     let cache = configured_cache(&cache_config("memory", 60)).await;
 
     cache.set_bytes("folder:1", b"one".to_vec(), Some(60)).await;
@@ -136,7 +136,13 @@ async fn test_memory_cache_delete_and_invalidate_prefix_remove_entries_and_reser
             .await
     );
 
-    cache.invalidate_prefix("folder:").await;
+    cache
+        .delete_many(&[
+            "folder:1".to_string(),
+            "folder:2".to_string(),
+            "folder:reserved".to_string(),
+        ])
+        .await;
 
     assert_eq!(cache.get_bytes("folder:1").await, None);
     assert_eq!(cache.get_bytes("folder:2").await, None);
@@ -299,20 +305,23 @@ async fn test_redis_cache_round_trips_against_real_redis_container() {
     );
     assert_eq!(cache.get_bytes(&nonce_key).await, Some(b"first".to_vec()));
 
-    let folder_prefix = format!("{prefix_base}:folder:");
+    let folders = aster_forge_cache::CacheGroup::new("folder").child(&prefix_base);
     let other_key = format!("{prefix_base}:other:1");
-    cache
-        .set_bytes(&format!("{folder_prefix}1"), b"one".to_vec(), Some(60))
-        .await;
-    cache
-        .set_bytes(&format!("{folder_prefix}2"), b"two".to_vec(), Some(60))
-        .await;
+    for (leaf, value) in [("1", "one"), ("2", "two")] {
+        let lookup = cache.lookup::<String>(&folders, leaf).await;
+        assert_eq!(lookup.value, None);
+        assert!(cache.fill(lookup.fill, &value, Some(60)).await);
+    }
     cache
         .set_bytes(&other_key, b"three".to_vec(), Some(60))
         .await;
-    cache.invalidate_prefix(&folder_prefix).await;
-    assert_eq!(cache.get_bytes(&format!("{folder_prefix}1")).await, None);
-    assert_eq!(cache.get_bytes(&format!("{folder_prefix}2")).await, None);
+    assert_eq!(
+        cache.lookup::<String>(&folders, "1").await.value.as_deref(),
+        Some("one")
+    );
+    cache.invalidate_group(&folders).await;
+    assert_eq!(cache.lookup::<String>(&folders, "1").await.value, None);
+    assert_eq!(cache.lookup::<String>(&folders, "2").await.value, None);
     assert_eq!(cache.get_bytes(&other_key).await, Some(b"three".to_vec()));
 
     cache.delete(&other_key).await;
@@ -340,6 +349,45 @@ async fn test_memory_cache_satisfies_the_increment_contract() {
             cache
         },
     )
+    .await;
+}
+
+mod group_contract;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_memory_cache_satisfies_the_group_contract() {
+    group_contract::run_all("memory-group", || async {
+        let cache: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(
+            aster_forge_cache::MemoryCache::new(3_600, aster_forge_cache::CacheMetrics::disabled()),
+        );
+        cache
+    })
+    .await;
+}
+
+#[cfg(feature = "redis")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_redis_cache_satisfies_the_group_contract() {
+    let container = RedisTestContainer::start(test_suite()).await;
+    let url = container.url().to_string();
+    group_contract::run_all(&unique_key("group"), || {
+        let url = url.clone();
+        async move { wait_for_redis_cache(url).await }
+    })
+    .await;
+}
+
+/// A forwarding wrapper keeps the group contract: every group call reaches the inner backend.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_a_forwarding_wrapper_satisfies_the_group_contract() {
+    group_contract::run_all("forwarding-group", || async {
+        let inner: std::sync::Arc<dyn aster_forge_cache::CacheBackend> = std::sync::Arc::new(
+            aster_forge_cache::MemoryCache::new(3_600, aster_forge_cache::CacheMetrics::disabled()),
+        );
+        let cache: std::sync::Arc<dyn aster_forge_cache::CacheBackend> =
+            std::sync::Arc::new(Forwarding(inner));
+        cache
+    })
     .await;
 }
 
@@ -407,8 +455,26 @@ impl aster_forge_cache::CacheBackend for Forwarding {
     async fn delete(&self, key: &str) {
         self.0.delete(key).await;
     }
-    async fn invalidate_prefix(&self, prefix: &str) {
-        self.0.invalidate_prefix(prefix).await;
+    async fn lookup_in_group(
+        &self,
+        group: &aster_forge_cache::CacheGroup,
+        leaf: &str,
+    ) -> aster_forge_cache::GroupLookup {
+        self.0.lookup_in_group(group, leaf).await
+    }
+    async fn fill_in_group(
+        &self,
+        fill: aster_forge_cache::GroupFill,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> bool {
+        self.0.fill_in_group(fill, value, ttl_secs).await
+    }
+    async fn delete_in_group(&self, group: &aster_forge_cache::CacheGroup, leaves: &[&str]) {
+        self.0.delete_in_group(group, leaves).await;
+    }
+    async fn invalidate_group(&self, group: &aster_forge_cache::CacheGroup) {
+        self.0.invalidate_group(group).await;
     }
 }
 
@@ -478,7 +544,23 @@ impl aster_forge_cache::CacheBackend for Noop {
         Err(aster_forge_cache::GcraError::Unsupported)
     }
     async fn delete(&self, _key: &str) {}
-    async fn invalidate_prefix(&self, _prefix: &str) {}
+    async fn lookup_in_group(
+        &self,
+        _group: &aster_forge_cache::CacheGroup,
+        _leaf: &str,
+    ) -> aster_forge_cache::GroupLookup {
+        aster_forge_cache::GroupLookup::uncached()
+    }
+    async fn fill_in_group(
+        &self,
+        _fill: aster_forge_cache::GroupFill,
+        _value: Vec<u8>,
+        _ttl_secs: Option<u64>,
+    ) -> bool {
+        false
+    }
+    async fn delete_in_group(&self, _group: &aster_forge_cache::CacheGroup, _leaves: &[&str]) {}
+    async fn invalidate_group(&self, _group: &aster_forge_cache::CacheGroup) {}
 }
 
 /// A backend that cannot run GCRA refuses to start a limiter under either eviction setting, and

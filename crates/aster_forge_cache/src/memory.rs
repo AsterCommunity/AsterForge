@@ -4,9 +4,11 @@
 //! required. It layers explicit per-entry expiration and a reservation set over `moka` so common
 //! cache operations keep the same semantics as the Redis backend.
 
+mod groups;
+
 use super::{
-    CacheBackend, CacheMetrics, DEFAULT_GCRA_BUCKET_CAPACITY, GcraError, GcraFallback, GcraLimit,
-    GcraOutcome, GcraSource, MAX_COUNTER_VALUE, Result,
+    CacheBackend, CacheGroup, CacheMetrics, DEFAULT_GCRA_BUCKET_CAPACITY, GcraError, GcraFallback,
+    GcraLimit, GcraOutcome, GcraSource, GroupFill, GroupLookup, MAX_COUNTER_VALUE, Result,
     gcra::GcraStore,
     parse_counter,
     reservation::{ReservationGuard, ReservationSet},
@@ -24,11 +26,13 @@ const MEMORY_CACHE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// In-process cache backend backed by `moka`.
 ///
 /// GCRA buckets live in their own map beside the byte cache (moka may evict or decline entries,
-/// which for a bucket would hand out a fresh budget), so no byte-API call can reach them.
+/// which for a bucket would hand out a fresh budget), so no byte-API call can reach them. Cache
+/// groups live in their own store too.
 pub struct MemoryCache {
     cache: Cache<String, MemoryCacheValue>,
     default_ttl: u64,
     reservations: ReservationSet,
+    groups: groups::GroupStore,
     gcra: GcraStore,
     gcra_role: GcraSource,
     metrics: CacheMetrics,
@@ -128,6 +132,7 @@ impl MemoryCache {
             cache,
             default_ttl,
             reservations: ReservationSet::new(default_ttl),
+            groups: groups::GroupStore::new(default_ttl),
             gcra: GcraStore::new(DEFAULT_GCRA_BUCKET_CAPACITY, source, metrics.clone()),
             gcra_role: source,
             metrics,
@@ -142,6 +147,13 @@ impl MemoryCache {
             GcraSource::LocalFallback => "local_fallback",
         };
         aster_forge_logging::trace!(operation, hit, source, "cache lookup");
+    }
+
+    /// Makes every group entry written so far invisible and every fill issued so far refuse: the
+    /// Redis backend calls it when Redis recovers, so no fallback entry outlives the outage.
+    #[cfg(feature = "redis")]
+    pub(crate) fn clear_groups(&self) {
+        self.groups.clear();
     }
 
     /// One acquisition from the bucket map, without the trait's outcome wrapping.
@@ -369,17 +381,22 @@ impl CacheBackend for MemoryCache {
         }
     }
 
-    async fn invalidate_prefix(&self, prefix: &str) {
-        self.reservations.invalidate_prefix(prefix);
-        let keys: Vec<Arc<String>> = self
-            .cache
-            .iter()
-            .filter(|(k, _)| k.starts_with(prefix))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for key in keys {
-            self.remove_serialized(key.as_ref()).await;
-        }
+    async fn lookup_in_group(&self, group: &CacheGroup, leaf: &str) -> GroupLookup {
+        let lookup = self.groups.lookup(group, leaf).await;
+        self.trace_lookup("group_lookup", lookup.value.is_some());
+        lookup
+    }
+
+    async fn fill_in_group(&self, fill: GroupFill, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+        self.groups.fill(fill, value, ttl_secs).await
+    }
+
+    async fn delete_in_group(&self, group: &CacheGroup, leaves: &[&str]) {
+        self.groups.delete(group, leaves).await;
+    }
+
+    async fn invalidate_group(&self, group: &CacheGroup) {
+        self.groups.invalidate(group).await;
     }
 }
 
@@ -728,7 +745,9 @@ mod tests {
         cache.set_bytes("bucket", b"1".to_vec(), Some(60)).await;
         cache.delete("bucket").await;
         cache.delete_many(&["bucket".to_string()]).await;
-        cache.invalidate_prefix("").await;
+        cache
+            .invalidate_group(&crate::CacheGroup::new("bucket"))
+            .await;
         assert_eq!(cache.increment("bucket", 1, Some(60)).await, Some(1));
         let after = acquire().await.unwrap();
         assert_eq!(

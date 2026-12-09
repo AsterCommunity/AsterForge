@@ -4,6 +4,10 @@
 //! `Arc<dyn CacheBackend>`. JSON convenience methods are provided as an extension trait for common
 //! application values, while concrete memory and Redis implementations live behind feature-gated
 //! modules.
+//!
+//! Entries that must be invalidated together belong to a [`CacheGroup`]: one
+//! [`CacheBackend::invalidate_group`] call invalidates all of them, at a cost independent of their
+//! number, and a [`GroupFill`] keeps a value loaded before a change from being cached after it.
 #![cfg_attr(
     not(test),
     deny(
@@ -19,6 +23,7 @@
 #[cfg(feature = "bloom")]
 pub mod bloom;
 mod gcra;
+mod group;
 #[cfg(feature = "runtime-component")]
 mod health;
 mod limiter;
@@ -40,6 +45,7 @@ pub use gcra::{
     DEFAULT_GCRA_BUCKET_CAPACITY, GcraDecision, GcraError, GcraFallback, GcraLimit, GcraLimitError,
     GcraOutcome, GcraRefusal, GcraSource, MAX_GCRA_KEY_BYTES, MAX_GCRA_SPAN,
 };
+pub use group::{CacheGroup, GroupFill, GroupLookup};
 #[cfg(feature = "runtime-component")]
 pub use health::{
     CACHE_COMPONENT, CACHE_HEALTH_CHECK, CACHE_HEALTH_CHECK_TIMEOUT, CacheHealthComponent,
@@ -455,7 +461,7 @@ pub trait CacheBackend: Send + Sync {
     /// admitted, with no window-boundary exception.
     ///
     /// - **Own namespace.** GCRA buckets are not byte-API keys: no `get_bytes`, `set_bytes`,
-    ///   `delete`, `take_bytes` or `invalidate_prefix` call can read, write or reset one, on any
+    ///   `delete`, `take_bytes` or group call can read, write or reset one, on any
     ///   backend. A bucket refills on its own, one attempt per period. (Redis keeps buckets
     ///   under a reserved binary prefix no `&str` key can produce; memory keeps them in a
     ///   separate map.)
@@ -505,8 +511,36 @@ pub trait CacheBackend: Send + Sync {
             self.delete(key).await;
         }
     }
-    /// Invalidates every key with the given prefix.
-    async fn invalidate_prefix(&self, prefix: &str);
+    /// Reads the entry `leaf` of `group`, returning the cached value, if any, and the
+    /// [`GroupFill`] that stores a fresh one.
+    ///
+    /// Group entries are a namespace of their own: no byte-API key names one. An entry is
+    /// visible only while no invalidation of its group, or of a group that contains it, and no
+    /// [`delete_in_group`](Self::delete_in_group) of it happened since it was filled. A lookup
+    /// that starts after [`invalidate_group`](Self::invalidate_group) returns never sees a value
+    /// filled before it.
+    ///
+    /// A miss leaves a marker for the entry (a cheap write, lasting about a minute) that the fill
+    /// checks; concurrent misses share it, so the first of their fills lands. Wrappers must
+    /// forward the call; there is deliberately no default implementation.
+    async fn lookup_in_group(&self, group: &CacheGroup, leaf: &str) -> GroupLookup;
+    /// Stores `value` for the entry `fill` came from, with the TTL of
+    /// [`set_bytes`](Self::set_bytes) (`None` the default, `Some(0)` removes the entry). Returns
+    /// whether it was stored.
+    ///
+    /// It is a compare-and-set: it stores nothing when, since the lookup, the entry's groups were
+    /// invalidated, the entry was deleted or filled by another fill, or about a minute passed
+    /// (the miss marker expired). So load the value *after* the lookup: a change committed
+    /// before the load is in the value, and a change committed after it is followed by its
+    /// invalidation, which voids the fill. A fill issued by another backend stores nothing.
+    async fn fill_in_group(&self, fill: GroupFill, value: Vec<u8>, ttl_secs: Option<u64>) -> bool;
+    /// Removes the entries `leaves` of `group`, and voids the fills of lookups that read them.
+    async fn delete_in_group(&self, group: &CacheGroup, leaves: &[&str]);
+    /// Invalidates every entry of `group` and of every group under it, at a cost independent of
+    /// how many there are: the group's generation is dropped, so lookups no longer match the
+    /// entries tagged with it, and fills of earlier lookups store nothing. The entries are not
+    /// touched; they expire by their own TTL.
+    async fn invalidate_group(&self, group: &CacheGroup);
 }
 
 /// Convenience methods for JSON serialization and deserialization.
@@ -530,6 +564,24 @@ pub trait CacheExt {
         &self,
         key: &str,
     ) -> impl std::future::Future<Output = Option<T>> + Send;
+
+    /// Reads and deserializes the entry `leaf` of `group`
+    /// ([`CacheBackend::lookup_in_group`]). A value that does not deserialize is a miss; its
+    /// fill replaces it.
+    fn lookup<T: DeserializeOwned + Send>(
+        &self,
+        group: &CacheGroup,
+        leaf: &str,
+    ) -> impl std::future::Future<Output = GroupLookup<T>> + Send;
+
+    /// Serializes and stores a value with a fill from [`lookup`](Self::lookup)
+    /// ([`CacheBackend::fill_in_group`]); `false` when it was not stored.
+    fn fill<T: Serialize + Send + Sync>(
+        &self,
+        fill: GroupFill,
+        value: &T,
+        ttl_secs: Option<u64>,
+    ) -> impl std::future::Future<Output = bool> + Send;
 }
 
 impl CacheExt for dyn CacheBackend {
@@ -547,6 +599,30 @@ impl CacheExt for dyn CacheBackend {
     async fn take<T: DeserializeOwned + Send>(&self, key: &str) -> Option<T> {
         let bytes = self.take_bytes(key).await?;
         serde_json::from_slice(&bytes).ok()
+    }
+
+    async fn lookup<T: DeserializeOwned + Send>(
+        &self,
+        group: &CacheGroup,
+        leaf: &str,
+    ) -> GroupLookup<T> {
+        let GroupLookup { value, fill } = self.lookup_in_group(group, leaf).await;
+        GroupLookup {
+            value: value.and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+            fill,
+        }
+    }
+
+    async fn fill<T: Serialize + Send + Sync>(
+        &self,
+        fill: GroupFill,
+        value: &T,
+        ttl_secs: Option<u64>,
+    ) -> bool {
+        match serde_json::to_vec(value) {
+            Ok(bytes) => self.fill_in_group(fill, bytes, ttl_secs).await,
+            Err(_) => false,
+        }
     }
 }
 

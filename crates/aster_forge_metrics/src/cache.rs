@@ -11,6 +11,7 @@ crate::product_metrics! {
         circuit_transitions: counter("", "aster.cache.redis.circuit.transitions", "aster.cache.redis.circuit.transitions under astercosm-metrics/v1.", &["state", "reason"]).with_unit("{transition}"),
         command_failures: counter("", "aster.cache.redis.command.failures", "aster.cache.redis.command.failures under astercosm-metrics/v1.", &["operation"]).with_unit("{failure}"),
         startup_fallbacks: counter("", "aster.cache.startup.fallbacks", "aster.cache.startup.fallbacks under astercosm-metrics/v1.", &[]).with_unit("{fallback}"),
+        group_delete_collapses: counter("", "aster.cache.group.delete.collapses", "aster.cache.group.delete.collapses under astercosm-metrics/v1.", &[]).with_unit("{collapse}"),
         gcra_events: counter("", "aster.cache.gcra.events", "aster.cache.gcra.events under astercosm-metrics/v1.", &["event", "source"]).with_unit("{event}"),
     }
 }
@@ -24,6 +25,7 @@ crate::product_metrics! {
 /// | `RedisCircuitClosed` | `aster.cache.redis.circuit.transitions` | `state="closed"` |
 /// | `RedisCommandFailed { operation }` | `aster.cache.redis.command.failures` | `operation` |
 /// | `StartupFellBackToMemory` | `aster.cache.startup.fallbacks` | none |
+/// | `GroupDeletesCollapsed` | `aster.cache.group.delete.collapses` | none |
 /// | `Gcra(..)` | `aster.cache.gcra.events` | `event="redis_unavailable"` / `"fallback_used"` / `"capacity_exhausted"`, and `source="backend"` / `"local_fallback"` for a full bucket map |
 ///
 /// Build it once per provider and pass it to the cache through
@@ -73,6 +75,7 @@ impl CacheMetricsRecorder for CacheClientMetrics {
                 metrics.command_failures.inc(&[operation], 1);
             }
             CacheEvent::StartupFellBackToMemory => metrics.startup_fallbacks.inc(&[], 1),
+            CacheEvent::GroupDeletesCollapsed => metrics.group_delete_collapses.inc(&[], 1),
             CacheEvent::Gcra(event) => {
                 let (event, source) = match event {
                     GcraEvent::RedisUnavailable => ("redis_unavailable", ""),
