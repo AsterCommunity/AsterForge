@@ -56,7 +56,7 @@ async fn gcra_local_fallback_decides_locally_reports_and_counts_while_redis_is_u
         .capture_future(async {
             let mut outcomes = Vec::new();
             for offset in [0, 0, 0, 999_999, 1_000_000] {
-                clock.set(crate::gcra::tests::at_micros(GCRA_T0 + offset));
+                clock.set(crate::rate::gcra::tests::at_micros(GCRA_T0 + offset));
                 outcomes.push(
                     cache
                         .gcra_acquire(
@@ -137,7 +137,7 @@ async fn gcra_local_fallback_without_a_decision_is_not_counted_as_used() {
     let (cache, redis, recorder) = cache_with_recorder();
     redis.set_fail_operations(true);
     let limit = gcra_limit(Duration::from_secs(1), 2);
-    let clock = manual_clock(crate::gcra::MAX_GCRA_NOW_MICROS + 1);
+    let clock = manual_clock(crate::rate::gcra::MAX_GCRA_NOW_MICROS + 1);
     assert_eq!(
         cache
             .gcra_acquire(
@@ -151,7 +151,7 @@ async fn gcra_local_fallback_without_a_decision_is_not_counted_as_used() {
         Err(crate::GcraError::ClockOutOfRange)
     );
     assert_eq!(events(&recorder), [crate::GcraEvent::RedisUnavailable]);
-    clock.set(crate::gcra::tests::at_micros(GCRA_T0));
+    clock.set(crate::rate::gcra::tests::at_micros(GCRA_T0));
     assert!(
         cache
             .gcra_acquire(
@@ -515,8 +515,8 @@ async fn the_lua_arithmetic_matches_gcra_step_exactly() {
         0_u64,
         1,
         GCRA_T0,
-        crate::gcra::MAX_GCRA_NOW_MICROS - 1,
-        crate::gcra::MAX_GCRA_NOW_MICROS,
+        crate::rate::gcra::MAX_GCRA_NOW_MICROS - 1,
+        crate::rate::gcra::MAX_GCRA_NOW_MICROS,
     ];
     let mut cases = 0;
     for period in periods {
@@ -529,7 +529,7 @@ async fn the_lua_arithmetic_matches_gcra_step_exactly() {
                     stored.push(now.checked_sub(offset));
                     stored.push(now.checked_add(offset));
                 }
-                stored.push(Some(crate::gcra::MAX_GCRA_TAT_MICROS));
+                stored.push(Some(crate::rate::gcra::MAX_GCRA_TAT_MICROS));
                 for stored in stored {
                     check_lua_case(
                         &observed,
@@ -548,8 +548,8 @@ async fn the_lua_arithmetic_matches_gcra_step_exactly() {
     // Review regression (round 5): the widest span at the top of the range, twice on one
     // bucket. The second attempt is limited, not "corrupt".
     let widest = crate::GcraLimit::new(crate::MAX_GCRA_SPAN, std::num::NonZeroU32::MIN).unwrap();
-    let top = crate::gcra::MAX_GCRA_NOW_MICROS;
-    let first = crate::gcra::step(None, top, widest).unwrap().new_tat;
+    let top = crate::rate::gcra::MAX_GCRA_NOW_MICROS;
+    let first = crate::rate::gcra::step(None, top, widest).unwrap().new_tat;
     for stored in [None, first] {
         check_lua_case(
             &observed,
@@ -567,7 +567,7 @@ async fn the_lua_arithmetic_matches_gcra_step_exactly() {
         .key(&key)
         .arg(1_000)
         .arg(1)
-        .arg(crate::gcra::MAX_GCRA_NOW_MICROS + 1)
+        .arg(crate::rate::gcra::MAX_GCRA_NOW_MICROS + 1)
         .invoke_async(&mut conn)
         .await
         .unwrap();
@@ -615,13 +615,13 @@ async fn check_lua_case(
     let reply = (kind != -1).then_some((kind, value));
     let after = (!after.is_empty()).then_some(after);
     let context = format!("{limit:?}, now {now}, stored {stored:?}");
-    match crate::gcra::step(stored, now, limit) {
+    match crate::rate::gcra::step(stored, now, limit) {
         None => {
             assert_eq!(reply, None, "{context}");
             assert_eq!(after, stored.map(|tat| tat.to_string()), "{context}");
             assert_eq!(expire_at, -1, "{context}: nothing written, no expiry set");
         }
-        Some(crate::gcra::GcraStep {
+        Some(crate::rate::gcra::GcraStep {
             decision: crate::GcraDecision::Allowed { remaining },
             new_tat: Some(new_tat),
         }) => {
@@ -634,7 +634,7 @@ async fn check_lua_case(
                 "{context}"
             );
         }
-        Some(crate::gcra::GcraStep {
+        Some(crate::rate::gcra::GcraStep {
             decision: crate::GcraDecision::Limited { retry_after },
             new_tat: None,
         }) => {

@@ -114,7 +114,7 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 
 ## Email Policy
 
-模块：`email_policy`
+模块：`email::policy`
 
 主要 API：
 

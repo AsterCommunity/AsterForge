@@ -126,7 +126,7 @@ mod tests {
     /// A recorder receives each event exactly once; `disabled` has nowhere to send one.
     #[test]
     fn events_reach_the_recorder_once_and_disabled_records_nothing() {
-        let recorder = std::sync::Arc::new(crate::gcra::tests::CountingRecorder::default());
+        let recorder = std::sync::Arc::new(crate::rate::gcra::tests::CountingRecorder::default());
         let metrics = CacheMetrics::new(recorder.clone());
         metrics.record(CacheEvent::RedisCircuitClosed);
         metrics.record_gcra(GcraEvent::FallbackUsed);
