@@ -386,6 +386,7 @@ async fn contract(backend: Backend) {
     a_refreshed_session_is_as_recent_as_its_sign_in(backend).await;
     restricted_sessions_lock_through_their_own_proof(backend).await;
     a_password_passes_through_the_verifier(backend).await;
+    an_account_that_may_not_sign_in_is_absent_at_sign_in(backend).await;
     bumping_the_session_version_ends_sessions(backend).await;
     an_exhausted_session_version_is_refused(backend).await;
     the_rehash_compares_the_old_hash(backend).await;
@@ -509,6 +510,7 @@ use locks::{
 };
 use proofs::{
     a_password_passes_through_the_verifier, a_refreshed_session_is_as_recent_as_its_sign_in,
+    an_account_that_may_not_sign_in_is_absent_at_sign_in,
     restricted_sessions_lock_through_their_own_proof, session_proofs_take_only_what_they_allow,
 };
 use schema::{

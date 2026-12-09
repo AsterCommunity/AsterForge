@@ -77,6 +77,12 @@ cutover: stop old instances before the new one migrates. (#139)
   names no account and holds no address. A refused `create` reads the taken keys with shared
   locks. Until never-activated accounts are removed after the same window, waiting out the
   window still tells a taken address from a free one.
+  - **Sign-in sees only accounts that may sign in (47, 2026-12-09):** `find_login_in`, the
+    verifier's lookup, leaves out an account awaiting activation or a claim, or disabled, as it
+    does an unknown name: the dummy hash runs, the failure counts toward the backoff, and the
+    answer is the same, so a right password never resets the backoff for such an account.
+    Products show a standing "Not activated yet? Send the activation link again" hint on the
+    sign-in page.
 
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`

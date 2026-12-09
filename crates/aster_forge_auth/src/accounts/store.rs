@@ -407,13 +407,32 @@ impl AccountStore {
         rows::find_public(conn, public_id).await
     }
 
-    /// The live account `identifier` names, with its hash: the lookup of
-    /// [`CredentialVerifier::verify`](crate::CredentialVerifier::verify).
+    /// The live account `identifier` names, with its hash, if it may sign in: the sign-in lookup
+    /// of [`CredentialVerifier::verify`](crate::CredentialVerifier::verify). An account that may
+    /// not sign in (awaiting activation or a claim, or disabled) is absent here, as an unknown
+    /// name is: the verifier runs its dummy hash, never the account's own, counts the failure
+    /// toward the backoff and answers alike, so a right password never resets the backoff for
+    /// it and sign-in does not tell such an account from none (47, 2026-12-09). Products show a
+    /// standing "Not activated yet? Send the activation link again" hint on the sign-in page.
     ///
     /// # Errors
     ///
     /// As [`Self::find_in`].
     pub async fn find_login_in(
+        &self,
+        conn: &impl ConnectionTrait,
+        identifier: &LoginIdentifier,
+    ) -> Result<Option<LoginAccount>> {
+        Ok(rows::find_login(conn, identifier)
+            .await?
+            .filter(|login| login.account().may_sign_in()))
+    }
+
+    /// The live account `identifier` names, with its hash, whatever its standing and status: the
+    /// account flows' lookup (a reset or an activation mail asked for, an activation's password
+    /// check), which decide on the account's state themselves.
+    #[cfg(feature = "account-flows")]
+    pub(crate) async fn find_any_login_in(
         &self,
         conn: &impl ConnectionTrait,
         identifier: &LoginIdentifier,
