@@ -5336,7 +5336,7 @@ cutover: stop old instances before the new one migrates. (#139)
   address. (#157)
 
 - **Axum WebDAV body limits classified by type (breaking for `axum` users)** —
-  `aster_forge_webdav::axum::prepare_request_body` no longer decides between
+  `aster_forge_webdav::transport::axum::prepare_request_body` no longer decides between
   `BodyTooLarge` and `ReadFailed` by searching the read error's text for
   "length limit", so a reworded axum or http-body-util message can no longer
   turn an oversized body (413) into a read failure (400), and a read error

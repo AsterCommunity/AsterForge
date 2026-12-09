@@ -20,7 +20,7 @@ repository await 边界检查同一个 token。
 aster_forge_webdav = { git = "https://github.com/AsterCommunity/AsterForge", features = ["actix"] }
 ```
 
-默认 feature 只包含 transport-neutral 协议内核。Actix 产品启用 `actix`，使用 `aster_forge_webdav::actix` 完成请求和响应类型转换；Axum 产品启用 `axum`，使用 `aster_forge_webdav::axum` 提供同一 transport contract：`request_head`/`request_target` 解析请求头和 mount-relative 目标，`prepare_request_body` 按方法的 `DavBodyPolicy` 收集有界请求体并返回 `DavPreparedBody`（`None`/`Xml`/`Bytes`），`into_response` 把 `DavResponse` 写回 Axum，`protocol_error_response` 输出协议错误响应。两个 adapter 只做类型转换和 body 边界执行，不持有产品路由、认证、workspace scope 或存储语义。
+默认 feature 只包含 transport-neutral 协议内核。Actix 产品启用 `actix`，使用 `aster_forge_webdav::transport::actix` 完成请求和响应类型转换；Axum 产品启用 `axum`，使用 `aster_forge_webdav::transport::axum` 提供同一 transport contract：`request_head`/`request_target` 解析请求头和 mount-relative 目标，`prepare_request_body` 按方法的 `DavBodyPolicy` 收集有界请求体并返回 `DavPreparedBody`（`None`/`Xml`/`Bytes`），`into_response` 把 `DavResponse` 写回 Axum，`protocol_error_response` 输出协议错误响应。两个 adapter 只做类型转换和 body 边界执行，不持有产品路由、认证、workspace scope 或存储语义。
 
 ## 能力声明与响应快照
 
@@ -260,7 +260,7 @@ PATCH handler 使用 `plan_patch_request` 按结构化 `Content-Type` 选择 `Da
 
 ```rust
 let plan = aster_forge_webdav::plan_patch_request(&snapshot, &headers, resource)?;
-let prepared = aster_forge_webdav::actix::prepare_request_body(
+let prepared = aster_forge_webdav::transport::actix::prepare_request_body(
     plan.body_policy,
     &mut payload,
 )
@@ -270,7 +270,7 @@ let prepared = aster_forge_webdav::actix::prepare_request_body(
 Axum adapter 的对应入口接收整个 `Request` 并按同一 policy 消费 body；policy 为 `Empty` 时第一个非空 chunk 即返回 `DavBodyError::BodyNotAllowed`，有界 policy 在读流过程中执行上限：恰好 `maximum` 字节通过，跨过上限的那个 chunk 立即返回 `DavBodyError::BodyTooLarge`，不会先缓冲整个 body。读取错误只按类型分类，不看错误文本：上游的 `http_body_util::Limited`（axum `DefaultBodyLimit` 下的 `with_limited_body`、tower-http `RequestBodyLimitLayer`）先截断 body 时，adapter 在错误的 source chain 中找到 `LengthLimitError`，返回 `BodyTooLarge`（`Empty` policy 下为 `BodyNotAllowed`）；其余读取错误一律是 `ReadFailed`。两个 adapter 返回同一个 `DavBodyError`，用 `body_error_response` 映射为 400/413/415：
 
 ```rust
-let prepared = aster_forge_webdav::axum::prepare_request_body(
+let prepared = aster_forge_webdav::transport::axum::prepare_request_body(
     plan.body_policy,
     request,
 )

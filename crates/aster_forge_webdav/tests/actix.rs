@@ -50,13 +50,13 @@ async fn payload_from_chunks(chunks: &[&'static [u8]]) -> web::Payload {
 #[actix_web::test]
 async fn empty_body_policy_accepts_empty_and_rejects_the_first_nonempty_chunk() {
     let mut empty = payload_from_bytes(Bytes::new()).await;
-    aster_forge_webdav::actix::ensure_empty_body(&mut empty)
+    aster_forge_webdav::transport::actix::ensure_empty_body(&mut empty)
         .await
         .expect("empty body should be accepted");
 
     let mut nonempty = payload_from_bytes(Bytes::from(vec![b'x'; 2 * 1024 * 1024])).await;
     assert_eq!(
-        aster_forge_webdav::actix::ensure_empty_body(&mut nonempty).await,
+        aster_forge_webdav::transport::actix::ensure_empty_body(&mut nonempty).await,
         Err(DavBodyError::BodyNotAllowed)
     );
 }
@@ -65,7 +65,7 @@ async fn empty_body_policy_accepts_empty_and_rejects_the_first_nonempty_chunk() 
 async fn bounded_body_accepts_the_exact_limit_and_rejects_one_byte_over() {
     let mut exact = payload_from_bytes(Bytes::from_static(b"1234")).await;
     assert_eq!(
-        aster_forge_webdav::actix::collect_bounded_body(&mut exact, 4)
+        aster_forge_webdav::transport::actix::collect_bounded_body(&mut exact, 4)
             .await
             .expect("exact body limit should be accepted"),
         b"1234"
@@ -73,24 +73,24 @@ async fn bounded_body_accepts_the_exact_limit_and_rejects_one_byte_over() {
 
     let mut over = payload_from_bytes(Bytes::from_static(b"12345")).await;
     assert_eq!(
-        aster_forge_webdav::actix::collect_bounded_body(&mut over, 4).await,
+        aster_forge_webdav::transport::actix::collect_bounded_body(&mut over, 4).await,
         Err(DavBodyError::BodyTooLarge)
     );
 
     let mut cumulative = payload_from_chunks(&[b"12", b"34", b"5"]).await;
     assert_eq!(
-        aster_forge_webdav::actix::collect_bounded_body(&mut cumulative, 4).await,
+        aster_forge_webdav::transport::actix::collect_bounded_body(&mut cumulative, 4).await,
         Err(DavBodyError::BodyTooLarge)
     );
 
     let mut zero_empty = payload_from_bytes(Bytes::new()).await;
     assert_eq!(
-        aster_forge_webdav::actix::collect_bounded_body(&mut zero_empty, 0).await,
+        aster_forge_webdav::transport::actix::collect_bounded_body(&mut zero_empty, 0).await,
         Ok(Vec::new())
     );
     let mut zero_nonempty = payload_from_bytes(Bytes::from_static(b"x")).await;
     assert_eq!(
-        aster_forge_webdav::actix::collect_bounded_body(&mut zero_nonempty, 0).await,
+        aster_forge_webdav::transport::actix::collect_bounded_body(&mut zero_nonempty, 0).await,
         Err(DavBodyError::BodyTooLarge)
     );
 }
@@ -110,7 +110,7 @@ async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves
             .body_policy(method, 64)
             .expect("allowed method")
             .expect("standard method body policy");
-        let prepared = aster_forge_webdav::actix::prepare_request_body(policy, &mut xml)
+        let prepared = aster_forge_webdav::transport::actix::prepare_request_body(policy, &mut xml)
             .await
             .expect("bounded XML body");
         assert_eq!(prepared.xml(), body);
@@ -119,7 +119,7 @@ async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves
 
     let mut forbidden = payload_from_bytes(Bytes::from_static(b"x")).await;
     assert!(matches!(
-        aster_forge_webdav::actix::prepare_request_body(
+        aster_forge_webdav::transport::actix::prepare_request_body(
             snapshot
                 .body_policy(DavMethod::Options, 64)
                 .expect("allowed method")
@@ -131,7 +131,7 @@ async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves
     ));
 
     let mut stream = payload_from_bytes(Bytes::from_static(b"payload")).await;
-    let prepared = aster_forge_webdav::actix::prepare_request_body(
+    let prepared = aster_forge_webdav::transport::actix::prepare_request_body(
         snapshot
             .body_policy(DavMethod::Put, 64)
             .expect("allowed method")
@@ -148,7 +148,7 @@ async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves
     );
 
     let mut bounded = payload_from_bytes(Bytes::from_static(b"patch")).await;
-    let prepared = aster_forge_webdav::actix::prepare_request_body(
+    let prepared = aster_forge_webdav::transport::actix::prepare_request_body(
         aster_forge_webdav::DavBodyPolicy::Bounded { maximum: 5 },
         &mut bounded,
     )
@@ -159,7 +159,7 @@ async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves
 
     let mut oversized = payload_from_bytes(Bytes::from_static(b"patch!")).await;
     assert!(matches!(
-        aster_forge_webdav::actix::prepare_request_body(
+        aster_forge_webdav::transport::actix::prepare_request_body(
             aster_forge_webdav::DavBodyPolicy::Bounded { maximum: 5 },
             &mut oversized,
         )
@@ -175,7 +175,7 @@ async fn actix_adapter_streams_multistatus_and_propagates_typed_stream_failures(
         DavMultiStatusLimits::new(4096, 2, 2, 8),
     )
     .expect("stream response");
-    let response = aster_forge_webdav::actix::into_response(response);
+    let response = aster_forge_webdav::transport::actix::into_response(response);
     assert_eq!(response.status(), StatusCode::MULTI_STATUS);
     assert_eq!(
         response
@@ -196,7 +196,7 @@ async fn actix_adapter_streams_multistatus_and_propagates_typed_stream_failures(
         DavMultiStatusLimits::default(),
     )
     .expect("failure response shell");
-    let response = aster_forge_webdav::actix::into_response(response);
+    let response = aster_forge_webdav::transport::actix::into_response(response);
     let error = actix_web::body::to_bytes(response.into_body())
         .await
         .expect_err("typed stream failure should terminate the Actix body");
@@ -206,7 +206,7 @@ async fn actix_adapter_streams_multistatus_and_propagates_typed_stream_failures(
     response.body = DavResponseBody::Stream(Box::pin(futures::stream::iter([Err(
         DavBackendError::new(DavBackendErrorKind::Forbidden),
     )])));
-    let response = aster_forge_webdav::actix::into_response(response);
+    let response = aster_forge_webdav::transport::actix::into_response(response);
     let error = actix_web::body::to_bytes(response.into_body())
         .await
         .expect_err("backend stream failure should terminate the Actix body");
@@ -231,7 +231,7 @@ async fn actix_adapter_preserves_bounded_deltav_status_headers_and_body() {
         }],
     )
     .expect("bounded DeltaV response");
-    let response = aster_forge_webdav::actix::into_response(response);
+    let response = aster_forge_webdav::transport::actix::into_response(response);
     assert_eq!(response.status(), StatusCode::MULTI_STATUS);
     assert_eq!(
         response
@@ -254,7 +254,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
         .insert_header(("If-None-Match", "\"etag-a\""))
         .to_http_request();
     assert_eq!(
-        aster_forge_webdav::actix::plan_http_conditionals(
+        aster_forge_webdav::transport::actix::plan_http_conditionals(
             matching_none_match.headers(),
             DavMethod::Get,
             DavConditionalResource {
@@ -272,7 +272,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
         .insert_header(("If-Match", "\"etag-b\""))
         .to_http_request();
     assert_eq!(
-        aster_forge_webdav::actix::plan_http_conditionals(
+        aster_forge_webdav::transport::actix::plan_http_conditionals(
             mismatching_if_match.headers(),
             DavMethod::Put,
             DavConditionalResource {
@@ -289,7 +289,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
     let malformed_if_match = actix_web::test::TestRequest::default()
         .insert_header(("If-Match", "bare-etag"))
         .to_http_request();
-    let error = aster_forge_webdav::actix::plan_http_conditionals(
+    let error = aster_forge_webdav::transport::actix::plan_http_conditionals(
         malformed_if_match.headers(),
         DavMethod::Put,
         DavConditionalResource {
@@ -299,11 +299,12 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
         },
     )
     .expect_err("malformed If-Match should return a typed error");
-    let response = aster_forge_webdav::actix::conditional_plan_error_response(&error);
+    let response = aster_forge_webdav::transport::actix::conditional_plan_error_response(&error);
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
-    let converted = aster_forge_webdav::actix::converted_headers(malformed_if_match.headers())
-        .expect("valid Actix headers should convert");
+    let converted =
+        aster_forge_webdav::transport::actix::converted_headers(malformed_if_match.headers())
+            .expect("valid Actix headers should convert");
     assert_eq!(converted.get("If-Match").expect("If-Match"), "bare-etag");
 }
 
@@ -313,11 +314,11 @@ fn unknown_methods_still_parse_and_validate_the_request_target_first() {
         .method(Method::from_bytes(b"TARGET-METHOD").expect("unknown method"))
         .uri("/webdav/folder/file.txt")
         .to_http_request();
-    let target = aster_forge_webdav::actix::request_target(&unknown, "/webdav")
+    let target = aster_forge_webdav::transport::actix::request_target(&unknown, "/webdav")
         .expect("unknown method target should parse");
     assert_eq!(target.target.as_str(), "/folder/file.txt");
     assert!(
-        aster_forge_webdav::actix::request_head(&unknown, "/webdav")
+        aster_forge_webdav::transport::actix::request_head(&unknown, "/webdav")
             .expect("target should parse")
             .is_none()
     );
@@ -326,7 +327,7 @@ fn unknown_methods_still_parse_and_validate_the_request_target_first() {
         .method(Method::from_bytes(b"TARGET-METHOD").expect("unknown method"))
         .uri("/outside/file.txt")
         .to_http_request();
-    assert!(aster_forge_webdav::actix::request_head(&outside, "/webdav").is_err());
+    assert!(aster_forge_webdav::transport::actix::request_head(&outside, "/webdav").is_err());
 }
 
 fn actix_snapshot() -> aster_forge_webdav::DavCapabilitySnapshot {
@@ -374,7 +375,7 @@ fn actix_dispatch_gate_uses_snapshot_allow_for_known_and_unknown_methods() {
         .uri("/webdav/file.txt")
         .to_http_request();
     assert_eq!(
-        aster_forge_webdav::actix::gate_request_method(&get, &snapshot)
+        aster_forge_webdav::transport::actix::gate_request_method(&get, &snapshot)
             .expect("GET should be allowed"),
         DavMethod::Get
     );
@@ -388,9 +389,9 @@ fn actix_dispatch_gate_uses_snapshot_allow_for_known_and_unknown_methods() {
             .uri("/webdav/file.txt")
             .to_http_request(),
     ] {
-        let error = aster_forge_webdav::actix::gate_request_method(&request, &snapshot)
+        let error = aster_forge_webdav::transport::actix::gate_request_method(&request, &snapshot)
             .expect_err("method should be rejected");
-        let response = aster_forge_webdav::actix::method_gate_error_response(&snapshot);
+        let response = aster_forge_webdav::transport::actix::method_gate_error_response(&snapshot);
         assert_eq!(
             error,
             aster_forge_webdav::DavMethodGateError::MethodNotAllowed
@@ -439,24 +440,24 @@ async fn actix_capability_adapter_distinguishes_invalid_declarations_and_backend
     let target = DavCapabilityTarget::new(DavPath::new("/file.txt").expect("path"), false);
     let context = DavCapabilityContext::default();
 
-    let invalid = aster_forge_webdav::actix::capability_snapshot(
+    let invalid = aster_forge_webdav::transport::actix::capability_snapshot(
         &InvalidCapabilityProvider,
         &target,
         &context,
     )
     .await
     .expect_err("invalid declaration should return a typed error");
-    let invalid = aster_forge_webdav::actix::capability_error_response(&invalid);
+    let invalid = aster_forge_webdav::transport::actix::capability_error_response(&invalid);
     assert_eq!(invalid.status(), StatusCode::INTERNAL_SERVER_ERROR);
 
-    let forbidden = aster_forge_webdav::actix::capability_snapshot(
+    let forbidden = aster_forge_webdav::transport::actix::capability_snapshot(
         &ForbiddenCapabilityProvider,
         &target,
         &context,
     )
     .await
     .expect_err("provider failure should return a typed error");
-    let forbidden = aster_forge_webdav::actix::capability_error_response(&forbidden);
+    let forbidden = aster_forge_webdav::transport::actix::capability_error_response(&forbidden);
     assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
 }
 
@@ -469,7 +470,7 @@ fn actix_response_drop_propagates_multistatus_cancellation() {
         cancellation.clone(),
     )
     .expect("stream response");
-    let response = aster_forge_webdav::actix::into_response(response);
+    let response = aster_forge_webdav::transport::actix::into_response(response);
     assert!(!cancellation.is_cancelled());
 
     drop(response);
