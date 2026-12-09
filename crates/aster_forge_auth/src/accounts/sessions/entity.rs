@@ -33,7 +33,7 @@ pub(in crate::accounts) struct Model {
     #[sea_orm(column_type = "String(StringLen::N(16))")]
     pub(in crate::accounts) kind: String,
     /// A bearer session's token, hashed.
-    #[sea_orm(column_type = "String(StringLen::N(64))")]
+    #[sea_orm(column_type = "String(StringLen::N(64))", unique)]
     pub(in crate::accounts) token_hash: Option<String>,
     /// A browser session's current refresh token id.
     #[sea_orm(column_type = "String(StringLen::N(128))")]

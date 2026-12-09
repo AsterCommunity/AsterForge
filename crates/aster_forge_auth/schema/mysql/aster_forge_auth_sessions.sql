@@ -8,12 +8,14 @@ item CONSTRAINT `fk_aster_forge_auth_sessions_account_id` FOREIGN KEY (`account_
 item KEY `idx_aster_forge_auth_sessions_account` (`account_id`,`revoked_at`)
 item KEY `idx_aster_forge_auth_sessions_expiry` (`refresh_expires_at`)
 item PRIMARY KEY (`id`)
+item UNIQUE KEY `idx_aster_forge_auth_sessions_token_hash` (`token_hash`)
 item `account_id` bigint NOT NULL
 item `created_at` datetime(6) NOT NULL
-item `current_access_expires_at` datetime(6) NOT NULL
-item `current_issued_at` datetime(6) NOT NULL
-item `current_refresh_jti` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
+item `current_access_expires_at` datetime(6) DEFAULT NULL
+item `current_issued_at` datetime(6) DEFAULT NULL
+item `current_refresh_jti` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
+item `kind` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `previous_refresh_jti` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `refresh_expires_at` datetime(6) NOT NULL
 item `restriction` varchar(32) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
@@ -21,4 +23,5 @@ item `revoked_at` datetime(6) DEFAULT NULL
 item `rotated_at` datetime(6) DEFAULT NULL
 item `session_version` bigint NOT NULL
 item `signed_in_at` datetime(6) NOT NULL
+item `token_hash` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 options ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci

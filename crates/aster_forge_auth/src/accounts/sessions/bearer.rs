@@ -65,6 +65,7 @@ impl IssuedBearer {
     }
 
     /// Its token.
+    #[must_use]
     pub fn into_token(self) -> BearerToken {
         self.token
     }

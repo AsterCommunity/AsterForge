@@ -236,11 +236,11 @@ pub(super) async fn bearer_and_browser_sessions_end_apart(backend: Backend) {
     })
     .await
     .expect("revoke others");
-    assert_eq!(others, 1, "the other browser session only");
     assert!(
         bearer_live(&db, &launcher, T0).await,
         "the launcher stays signed in"
     );
+    assert_eq!(others, 1, "the other browser session only");
     assert!(!is_live_request(&db, &other.access_token, T0).await);
 
     let revoked = with_transaction(&AuthConnection::new(&db), async |auth| {

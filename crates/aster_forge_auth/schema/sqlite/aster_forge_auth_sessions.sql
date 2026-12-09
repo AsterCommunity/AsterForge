@@ -6,12 +6,14 @@
 -- current schema
 index CREATE INDEX "idx_aster_forge_auth_sessions_account" ON "aster_forge_auth_sessions" ( "account_id" , "revoked_at" )
 index CREATE INDEX "idx_aster_forge_auth_sessions_expiry" ON "aster_forge_auth_sessions" ( "refresh_expires_at" )
+index CREATE UNIQUE INDEX "idx_aster_forge_auth_sessions_token_hash" ON "aster_forge_auth_sessions" ( "token_hash" )
 table def "account_id" "integer" NOT NULL
 table def "created_at" "timestamp_with_timezone_text" NOT NULL
-table def "current_access_expires_at" "timestamp_with_timezone_text" NOT NULL
-table def "current_issued_at" "timestamp_with_timezone_text" NOT NULL
-table def "current_refresh_jti" "varchar" ( 128 ) NOT NULL
+table def "current_access_expires_at" "timestamp_with_timezone_text"
+table def "current_issued_at" "timestamp_with_timezone_text"
+table def "current_refresh_jti" "varchar" ( 128 )
 table def "id" "varchar" ( 64 ) NOT NULL PRIMARY KEY
+table def "kind" "varchar" ( 16 ) NOT NULL
 table def "previous_refresh_jti" "varchar" ( 128 )
 table def "refresh_expires_at" "timestamp_with_timezone_text" NOT NULL
 table def "restriction" "varchar" ( 32 ) NOT NULL
@@ -19,5 +21,6 @@ table def "revoked_at" "timestamp_with_timezone_text"
 table def "rotated_at" "timestamp_with_timezone_text"
 table def "session_version" "integer" NOT NULL
 table def "signed_in_at" "timestamp_with_timezone_text" NOT NULL
+table def "token_hash" "varchar" ( 64 )
 table def FOREIGN KEY ( "account_id" ) REFERENCES "aster_forge_auth_accounts" ( "id" ) ON DELETE RESTRICT
 table options 
