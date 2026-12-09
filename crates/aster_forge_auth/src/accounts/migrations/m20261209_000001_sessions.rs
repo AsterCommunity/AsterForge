@@ -75,5 +75,28 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(timestamp(backend, names::SESSION_CURRENT_ACCESS_EXPIRES_AT).null())
         .col(binary_key(backend, names::SESSION_PREVIOUS_REFRESH_JTI, 128).null())
         .col(timestamp(backend, names::SESSION_ROTATED_AT).null())
+        .check(kind_check())
         .to_owned()
+}
+
+/// The two kinds' columns, kept apart by the database: a browser session has its current pair and
+/// no token hash; a bearer session has a token hash, no pair, no previous refresh id, and no
+/// restriction.
+pub(crate) fn kind_check() -> Check {
+    let column = |name: &str| Expr::col(Alias::new(name));
+    let browser = column(names::SESSION_KIND)
+        .eq("browser")
+        .and(column(names::SESSION_TOKEN_HASH).is_null())
+        .and(column(names::SESSION_CURRENT_REFRESH_JTI).is_not_null())
+        .and(column(names::SESSION_CURRENT_ISSUED_AT).is_not_null())
+        .and(column(names::SESSION_CURRENT_ACCESS_EXPIRES_AT).is_not_null());
+    let bearer = column(names::SESSION_KIND)
+        .eq("bearer")
+        .and(column(names::SESSION_TOKEN_HASH).is_not_null())
+        .and(column(names::SESSION_CURRENT_REFRESH_JTI).is_null())
+        .and(column(names::SESSION_CURRENT_ISSUED_AT).is_null())
+        .and(column(names::SESSION_CURRENT_ACCESS_EXPIRES_AT).is_null())
+        .and(column(names::SESSION_PREVIOUS_REFRESH_JTI).is_null())
+        .and(column(names::SESSION_RESTRICTION).eq("none"));
+    Check::named(Alias::new(names::SESSIONS_KIND_CHECK), browser.or(bearer))
 }

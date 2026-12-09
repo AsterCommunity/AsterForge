@@ -106,6 +106,7 @@ fn session_table() -> EntityTable {
             names::SESSIONS_TOKEN_HASH_INDEX,
             &[names::SESSION_TOKEN_HASH],
         )
+        .check(m20261209_000001_sessions::kind_check())
         .binary_key(names::SESSION_ID)
         .binary_key(names::SESSION_RESTRICTION)
         .binary_key(names::SESSION_KIND)

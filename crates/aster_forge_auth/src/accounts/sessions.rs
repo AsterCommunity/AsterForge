@@ -29,7 +29,7 @@ pub(super) mod entity;
 mod refresh;
 pub(super) mod rows;
 
-pub use bearer::{BearerRequest, BearerToken, IssuedBearer};
+pub use bearer::{BearerIssue, BearerRequest, BearerToken, IssuedBearer};
 pub use refresh::{REFRESH_REUSE_GRACE, Refresh, RefreshRefusal};
 
 use entity::Column;
@@ -119,7 +119,8 @@ fn probe_claims() -> std::result::Result<PairClaims, AuthError> {
 ///   this table that is `ON DELETE CASCADE`, which [`Self::connect`] checks.
 /// - **Of two kinds** ([`SessionCredential`]): a browser's signed pair, and a launcher's opaque
 ///   bearer token ([`Self::issue_bearer_in`], [`Self::bearer`], [`Self::rotate_bearer_in`],
-///   [`Self::revoke_bearers_in`]), which never acts as a signed-in user.
+///   [`Self::revoke_bearer_in`], [`Self::revoke_bearers_in`]), which never acts as a signed-in
+///   user.
 /// - **Cleaned** of ended rows ([`Self::delete_expired`]).
 ///
 /// It connects from the same `ForgeReady` as the [`AccountStore`](super::AccountStore).

@@ -80,5 +80,7 @@ pub(crate) const SESSIONS_ACCOUNT_INDEX: &str = "idx_aster_forge_auth_sessions_a
 pub(crate) const SESSIONS_EXPIRY_INDEX: &str = "idx_aster_forge_auth_sessions_expiry";
 /// The unique index on a bearer session's token hash.
 pub(crate) const SESSIONS_TOKEN_HASH_INDEX: &str = "idx_aster_forge_auth_sessions_token_hash";
+/// The check that keeps the two kinds' columns apart.
+pub(crate) const SESSIONS_KIND_CHECK: &str = "ck_aster_forge_auth_sessions_kind";
 /// The account a session belongs to.
 pub(crate) const SESSIONS_ACCOUNT_KEY: &str = "fk_aster_forge_auth_sessions_account_id";

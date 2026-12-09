@@ -1655,11 +1655,13 @@ cutover: stop old instances before the new one migrates. (#139)
   - `bump_session_version` revokes every live session row of the account.
   - Bearer sessions for launchers (`SessionCredential::Bearer`, in the same table):
     `issue_bearer_in(signed_in, lifetime, keep)` stores only the token's SHA-256 and revokes the
-    account's oldest live bearer sessions beyond `keep` (`BearerSessions`, 1 to 100);
-    `bearer(&token)` checks one on every request and makes no session proof;
-    `rotate_bearer_in(&held, &token, lifetime)` replaces the token on the same `sid`, once;
-    `revoke_bearers_in(&held)` signs the launchers out and leaves browser sessions and the version
-    alone. `revoke_others_in` ends other browser sessions only; `list_in` lists both kinds.
+    account's oldest live bearer sessions beyond `keep` (`BearerSessions`, 1 to 100), and refuses
+    an account that must change its password (`BearerIssue::Restricted`); `bearer(&token)` checks
+    one on every request and makes no session proof; `rotate_bearer_in(&held, &token, lifetime)`
+    replaces the token on the same `sid`, once, locking only the held account's row;
+    `revoke_bearer_in(&held, &token)` invalidates one, fenced on the token; `revoke_bearers_in(&held)`
+    signs the launchers out and leaves browser sessions and the version alone. A check constraint
+    keeps the two kinds' columns apart. `revoke_others_in` ends other browser sessions only; `list_in` lists both kinds.
   - The account import moves every `session_version` on by one, so every token issued before
     the upgrade ends (also those checking only the version); the largest version is refused
     (`ImportProblem::AtTheLargest`, fix `ResetSessionVersion`).

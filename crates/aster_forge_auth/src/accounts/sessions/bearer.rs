@@ -2,7 +2,7 @@
 //! ([`Sessions::issue_bearer_in`]).
 
 use aster_forge_db::clock::WaitBound;
-use aster_forge_db::lock::{LockedOne, LockingSelect as _};
+use aster_forge_db::lock::LockedOne;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QuerySelect as _, Set};
@@ -73,11 +73,12 @@ impl IssuedBearer {
 
 /// A bearer token checked against its live session row ([`Sessions::bearer`]). It makes no
 /// session proof: a launcher acts through the product's own protocol, never as a signed-in user.
+/// A bearer session has no restriction: an account that must change its password gets none
+/// ([`BearerIssue::Restricted`]).
 #[derive(Debug)]
 pub struct BearerRequest {
     account: Account,
     session: SessionId,
-    restriction: Restriction,
 }
 
 impl BearerRequest {
@@ -92,20 +93,25 @@ impl BearerRequest {
     pub const fn session(&self) -> &SessionId {
         &self.session
     }
+}
 
-    /// The session's restriction, fixed at issue.
-    #[must_use]
-    pub const fn restriction(&self) -> Restriction {
-        self.restriction
-    }
+/// What [`Sessions::issue_bearer_in`] did.
+#[derive(Debug)]
+#[must_use]
+pub enum BearerIssue<'t> {
+    /// The new session, and the lock, for the product's extras row.
+    Issued(Held<'t, stage::Mfa>, IssuedBearer),
+    /// The account's sessions would be restricted (it must change its password), which a launcher
+    /// can't act on: the user changes the password on the website first. Nothing was written.
+    Restricted(Held<'t, stage::Mfa>, Restriction),
 }
 
 impl Sessions {
     /// Issues a bearer session (a launcher's) for `signed_in`, in its transaction: inserts the
     /// session row with the hash of a new token, living `lifetime` (the clock read after the
-    /// account's lock; the restriction from the account), then revokes the account's oldest live
-    /// bearer sessions beyond `keep`, newest rotation or issue first. Hands back the lock, for the
-    /// product's extras row.
+    /// account's lock), then revokes the account's oldest live bearer sessions beyond `keep`,
+    /// newest rotation or issue first. An account whose sessions would be restricted gets none
+    /// ([`BearerIssue::Restricted`]).
     ///
     /// # Errors
     ///
@@ -116,8 +122,12 @@ impl Sessions {
         signed_in: SignedIn<'t>,
         lifetime: TokenLifetime,
         keep: BearerSessions,
-    ) -> Result<(Held<'t, stage::Mfa>, IssuedBearer)> {
+    ) -> Result<BearerIssue<'t>> {
         let held = signed_in.into_held();
+        let restriction = rows::restriction_for(held.account());
+        if restriction != Restriction::None {
+            return Ok(BearerIssue::Restricted(held, restriction));
+        }
         let now = held.locked_at();
         let account = held.account();
         let session = SessionId::new(
@@ -129,12 +139,11 @@ impl Sessions {
         )
         .map_err(AccountStoreError::Signing)?;
         let token = BearerToken::generate();
-        let restriction = rows::restriction_for(account);
         session::Entity::insert(session::ActiveModel {
             id: Set(session.as_str().to_owned()),
             account_id: Set(account.id().get()),
             session_version: Set(version_column(account)?),
-            restriction: Set(rows::restriction_name(restriction).to_owned()),
+            restriction: Set(rows::restriction_name(Restriction::None).to_owned()),
             signed_in_at: Set(now),
             created_at: Set(now),
             refresh_expires_at: Set(after(now, lifetime.get::<i64>())),
@@ -157,7 +166,7 @@ impl Sessions {
         )
         .await?;
         aster_forge_logging::debug!(revoked, "bearer session issued");
-        Ok((held, IssuedBearer { session, token }))
+        Ok(BearerIssue::Issued(held, IssuedBearer { session, token }))
     }
 
     /// The live bearer session of `token`: its row found by the token's hash, then its account.
@@ -192,24 +201,25 @@ impl Sessions {
         if rows::credential_of(&row.kind) != Some(SessionCredential::Bearer) {
             return Err(corrupt("kind"));
         }
-        let restriction =
-            rows::restriction_of(&row.restriction).ok_or_else(|| corrupt("restriction"))?;
+        if rows::restriction_of(&row.restriction) != Some(Restriction::None) {
+            return Err(corrupt("restriction"));
+        }
         if !rows::is_live(&row, &account, now) {
             return Ok(None);
         }
         let session = SessionId::new(row.id).map_err(|_| corrupt("id"))?;
-        Ok(Some(BearerRequest {
-            account,
-            session,
-            restriction,
-        }))
+        Ok(Some(BearerRequest { account, session }))
     }
 
     /// Rotates the bearer session of `token` of the account `held` locks (a launcher's refresh):
-    /// under the lock, the row found by the token's hash and locked (`FOR UPDATE`) gets a new
-    /// token living `lifetime` from now and keeps its `sid`; the old token stops. `None`, with
-    /// nothing written, when the token is unknown or already rotated (of two refreshes of one
-    /// token, the second), of another account, or its session is not live.
+    /// the row gets a new token living `lifetime` from now and keeps its `sid`; the old token
+    /// stops. `None`, with nothing written or locked, when the token is unknown or already rotated
+    /// (of two refreshes of one token, the second), of another account, or its session is not
+    /// live.
+    ///
+    /// The row is found by the token's hash without a lock, and locked by its key only once it is
+    /// `held`'s account's: the account's lock comes before its rows, and another account's row is
+    /// never locked.
     ///
     /// # Errors
     ///
@@ -221,22 +231,11 @@ impl Sessions {
         token: &str,
         lifetime: TokenLifetime,
     ) -> Result<Option<IssuedBearer>> {
-        let txn = held.auth().transaction();
         let presented = hash_of(token);
-        let LockedOne::Found(row) = session::Entity::find()
-            .filter(Column::TokenHash.eq(presented.as_str()))
-            .one_for_update(&txn)
-            .await?
-        else {
+        let Some(row) = own_live_row(held, &presented).await? else {
             return Ok(None);
         };
-        let row = row.into_row();
         let now = held.locked_at();
-        if rows::credential_of(&row.kind) != Some(SessionCredential::Bearer)
-            || !rows::is_live(&row, held.account(), now)
-        {
-            return Ok(None);
-        }
         let session =
             SessionId::new(row.id.as_str()).map_err(|_| AccountStoreError::CorruptRow {
                 account: held.account().id(),
@@ -252,13 +251,35 @@ impl Sessions {
             .col_expr(Column::RotatedAt, Expr::value(Some(now)))
             .filter(Column::Id.eq(row.id.as_str()))
             .filter(Column::TokenHash.eq(presented.as_str()))
-            .exec(&txn)
+            .exec(&held.auth().transaction())
             .await?;
         aster_forge_logging::debug!("bearer session rotated");
         Ok(Some(IssuedBearer {
             session,
             token: next,
         }))
+    }
+
+    /// Revokes the bearer session of `token` of the account `held` locks (a launcher's
+    /// invalidate): fenced on the token, so a token a concurrent refresh already replaced revokes
+    /// nothing, and the rotated session stays. Returns whether a live session was revoked.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`].
+    pub async fn revoke_bearer_in<S>(&self, held: &Held<'_, S>, token: &str) -> Result<bool> {
+        let presented = hash_of(token);
+        let Some(row) = own_live_row(held, &presented).await? else {
+            return Ok(false);
+        };
+        let revoked = session::Entity::update_many()
+            .col_expr(Column::RevokedAt, Expr::value(Some(held.locked_at())))
+            .filter(Column::Id.eq(row.id.as_str()))
+            .filter(Column::TokenHash.eq(presented.as_str()))
+            .filter(Column::RevokedAt.is_null())
+            .exec(&held.auth().transaction())
+            .await?;
+        Ok(revoked.rows_affected == 1)
     }
 
     /// Revokes every live bearer session of the account `held` locks (a launcher's sign out);
@@ -276,6 +297,35 @@ impl Sessions {
         )
         .await
     }
+}
+
+/// The live bearer session row of the token hashed `presented`, if it is `held`'s account's:
+/// read without a lock, then locked by its key (after the account's lock, like every path) and
+/// checked again, so another account's row is never locked.
+async fn own_live_row<S>(held: &Held<'_, S>, presented: &str) -> Result<Option<session::Model>> {
+    let txn = held.auth().transaction();
+    let Some(found) = session::Entity::find()
+        .filter(Column::TokenHash.eq(presented))
+        .one(&txn)
+        .await?
+    else {
+        return Ok(None);
+    };
+    if found.account_id != held.account().id().get() {
+        return Ok(None);
+    }
+    let id = SessionId::new(found.id).map_err(|_| AccountStoreError::CorruptRow {
+        account: held.account().id(),
+        column: "id",
+    })?;
+    let LockedOne::Found(row) = rows::lock(&txn, &id).await? else {
+        return Ok(None);
+    };
+    let row = row.into_row();
+    let own = row.token_hash.as_deref() == Some(presented)
+        && rows::credential_of(&row.kind) == Some(SessionCredential::Bearer)
+        && rows::is_live(&row, held.account(), held.locked_at());
+    Ok(own.then_some(row))
 }
 
 /// Revokes `account`'s live bearer sessions beyond the newest `keep`, by their latest rotation
