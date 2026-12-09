@@ -21,6 +21,11 @@ mod namespace_tests {
             Arc::new(backend),
             Arc::new(LinuxInodeTable::new(root, records).unwrap()),
             LinuxAttributePolicy::new(1000, 1000, 0o644, 0o755, Duration::ZERO).unwrap(),
+            aster_forge_cloud_files_core::ReadAhead::new(
+                aster_forge_cloud_files_core::ReadAheadPolicy::DEFAULT,
+                0,
+                aster_forge_cloud_files_linux::spawn_read_ahead,
+            ),
         );
         let engine = LinuxWritableEngine::activate_with_namespace(
             readonly,

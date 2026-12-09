@@ -471,6 +471,27 @@ range request offset 等于 EOF 时可以返回 empty bytes；offset 超过 EOF 
 
 上面的 API 仍是 Phase 1 executable model。`Bytes`、`async-trait`、stream、associated future 或 caller-owned buffer 的最终取舍会由平台热路径验证。
 
+## 分块读取与预读（#453）
+
+`ContentReader` 读一个文件的一个 `ContentRevision`，平台 adapter 用它把小块的 native read 变成整块的 backend 请求，并在顺序读时预读：
+
+```rust
+use aster_forge_cloud_files_core::{ContentReader, ReadAhead, ReadAheadPolicy};
+
+// 一个 provider 一个 ReadAhead：策略、所有读者共享的预读字节预算、后台执行预读的 spawner。
+let read_ahead = ReadAhead::new(ReadAheadPolicy::DEFAULT.within(&limits), 64 << 20, spawner);
+let reader = ContentReader::new(backend, key, revision, size, &read_ahead);
+let bytes = reader.read(offset, length).await?; // 只在文件末尾少于 length
+```
+
+- 块大小与预读块数：`ReadAheadPolicy::new(chunk_bytes, chunks_ahead)`，上限 `MAX_READ_AHEAD_CHUNK_BYTES`（64 MiB）与 `MAX_READ_AHEAD_CHUNKS`（64），超出返回 `CloudFilesCoreError::InvalidReadAheadPolicy`；`DEFAULT` 是 1 MiB × 4。`within(&limits)` 把块收紧到 `max_transfer_chunk`，把预读收紧到 `max_in_flight_requests - 1`。
+- 内存：一个读者只保留当前读需要的块和其后的预读块；预读块另外占用 `ReadAhead` 的共享预算，拿不到预算就少预读。读需要的块不等预算，由在途读数量约束。
+- 顺序判断：读从上一次读结束处开始，或落在窗口里已有的块上，才预读。随机读只取需要的块。
+- revision：每个请求都是 `ContentReadRequest::range` 加 `validate_response`，backend 返回别的 revision、偏移或长度时是 `ContentReadError::Contract`，backend 自身失败是 `ContentReadError::Backend`；失败的块被丢弃，下次读重新请求。
+- runtime：core 不持有 runtime。`ReadAheadSpawner` 是平台传入的函数指针（Linux：`spawn_read_ahead`，在当前 Tokio runtime 上执行）；不执行 future 的 spawner 只会关闭后台预读。
+
+Windows Cloud Files 与 Apple File Provider 不使用它：两者都把内容水合进本地文件，之后的读取是本地 I/O；CFAPI 的取数范围由系统给出，File Provider 的块大小由调用 `read_content_chunk` 的一方决定。
+
 ## Hydration coordinator
 
 `HydrationCoordinator` 固定绑定一个 product-owned `CloudContentBackend`，避免不同 adapter 实例意外共享同一 in-flight work：

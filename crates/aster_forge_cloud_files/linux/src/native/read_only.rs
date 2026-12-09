@@ -12,7 +12,8 @@ use tokio::runtime::Handle;
 
 use super::{errno, file_attr, file_type, rejection_errno, reply_entry, request_inode};
 use crate::{
-    LinuxDirectoryHandle, LinuxFileHandle, LinuxReadOnlyEngine, LinuxRequestDispatcher, Result,
+    LinuxDirectoryHandle, LinuxFileHandle, LinuxPageCache, LinuxReadOnlyEngine,
+    LinuxRequestDispatcher, Result,
 };
 
 /// Native FUSE filesystem that delegates all remote work to a bounded explicit runtime.
@@ -150,10 +151,19 @@ where
         let engine = self.engine.clone();
         reservation.spawn(async move {
             match engine.open_file(inode).await {
-                Ok(handle) => reply.opened(
-                    FileHandle(handle.get()),
-                    FopenFlags::FOPEN_DIRECT_IO | FopenFlags::FOPEN_NOFLUSH,
-                ),
+                Ok(opened) => {
+                    // Page cache and kernel read-ahead wherever the revision allows it; see
+                    // `LinuxPageCache`.
+                    let cache = match opened.page_cache() {
+                        LinuxPageCache::Keep => FopenFlags::FOPEN_KEEP_CACHE,
+                        LinuxPageCache::Replace => FopenFlags::empty(),
+                        LinuxPageCache::Bypass => FopenFlags::FOPEN_DIRECT_IO,
+                    };
+                    reply.opened(
+                        FileHandle(opened.handle().get()),
+                        cache | FopenFlags::FOPEN_NOFLUSH,
+                    );
+                }
                 Err(error) => reply.error(errno(error.error_code())),
             }
         });

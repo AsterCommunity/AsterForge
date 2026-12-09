@@ -37,6 +37,7 @@ pub mod identity;
 pub mod item;
 pub mod local_content;
 pub mod mutation;
+pub mod read_ahead;
 pub mod revision;
 pub mod store;
 pub mod upload;
@@ -80,6 +81,10 @@ pub use mutation::{
     MutationRunError, MutationRunOutcome, MutationRunResult, MutationRunner, MutationState,
     OperationId, PlatformRequestCorrelation, RemoteIdempotencyKey, RemoteReconciliationKey,
     SessionGeneration, SessionState,
+};
+pub use read_ahead::{
+    ContentReadError, ContentReadResult, ContentReader, MAX_READ_AHEAD_CHUNK_BYTES,
+    MAX_READ_AHEAD_CHUNKS, ReadAhead, ReadAheadPolicy, ReadAheadSpawner,
 };
 pub use revision::{ContentDigest, ContentDigestAlgorithm, ContentRevision, MetadataRevision};
 pub use store::{

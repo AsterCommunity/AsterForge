@@ -99,6 +99,11 @@ impl FaultBackend {
             ),
             LinuxAttributePolicy::new(1, 1, 0o444, 0o555, Duration::ZERO)
                 .expect("policy should be valid"),
+            aster_forge_cloud_files_core::ReadAhead::new(
+                aster_forge_cloud_files_core::ReadAheadPolicy::DEFAULT,
+                0,
+                aster_forge_cloud_files_linux::spawn_read_ahead,
+            ),
         )
     }
 }
@@ -266,7 +271,8 @@ async fn content_revision_substitution_is_rejected_after_open_fence() {
     let handle = engine
         .open_file(LinuxInode::new(2).expect("inode should be valid"))
         .await
-        .expect("file should open with the original metadata revision");
+        .expect("file should open with the original metadata revision")
+        .handle();
     assert!(matches!(
         engine
             .read_file(
