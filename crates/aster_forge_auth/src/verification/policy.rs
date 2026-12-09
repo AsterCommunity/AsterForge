@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::setting::{CodeAttempts, CodeDigits, TokenTtl};
+use crate::shared::setting::{CodeAttempts, CodeDigits, TokenTtl};
 
 /// How long a token is valid after the store issues it ([`TokenTtl`]), and optionally the
 /// latest expiry the caller allows ([`Self::not_after`]). The store reads its clock after its

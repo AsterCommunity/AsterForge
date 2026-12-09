@@ -28,13 +28,14 @@ use std::sync::Arc;
 use account_support::{hold, seed_accounts};
 use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::stage::Token;
+use aster_forge_auth::verification::VERIFICATION_DOMAIN;
 use aster_forge_auth::verification::{
     CodeAttempts, CodeDigits, CodeHashKey, CodePolicy, CodeVerdict, IssuedCode, IssuedLink,
     Lifetime, LinkKey, LinkSecret, TokenKeys, TokenTtl, VerificationField,
     VerificationFieldProblem, VerificationKind, VerificationPurpose, VerificationStoreError,
     VerificationSubject, VerificationTarget, VerificationTokenStore,
 };
-use aster_forge_auth::{AccountId, AuthConnection, DOMAIN};
+use aster_forge_auth::{AccountId, AuthConnection};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};

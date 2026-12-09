@@ -8,8 +8,8 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use chrono::{DateTime, Utc};
 
 use crate::AuthTxn;
-use crate::account::stage::Account as AccountStage;
 use crate::accounts::Account;
+use crate::stage::Account as AccountStage;
 use crate::verification::LinkSecret;
 
 /// The flow a deferred request runs.

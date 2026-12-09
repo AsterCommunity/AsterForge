@@ -17,7 +17,7 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     .await
     .expect("no domain");
     let error = VerificationTokenStore::connect_with(&ready, key()).expect_err("not extended");
-    assert_eq!(error.domain(), &DOMAIN);
+    assert_eq!(error.domain(), &VERIFICATION_DOMAIN);
     assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
     assert!(
         error
@@ -38,7 +38,10 @@ pub(super) async fn the_set_makes_the_store_ready(backend: Backend) {
     for table in [TABLE, "aster_forge_auth_verification_cooldowns"] {
         assert!(tables.contains(&table), "{table} in {tables:?}");
     }
-    assert_eq!(<VerificationTokenStore as ForgeStore>::DOMAIN, DOMAIN);
+    assert_eq!(
+        <VerificationTokenStore as ForgeStore>::DOMAIN,
+        VERIFICATION_DOMAIN
+    );
     let store = VerificationTokenStore::connect_with(&ready, key()).expect("store");
     seed_accounts(&db, &[ALICE]).await;
     issue_link(&db, &store, ALICE, &RESET, None).await;

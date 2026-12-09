@@ -74,7 +74,7 @@ cutover: stop old instances before the new one migrates. (#139)
   cancel and is dropped at the deadline. New `DatabaseErrorKind::QueryCancelled`: `PostgreSQL`
   `57014`, `MySQL` `1317` and `3024`. **Breaking:** `RetryConfig` gains the public `deadline`
   field, so struct literals add `deadline: None` or `..RetryConfig::deadlock()`.
-- **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
+- **Account flows that mail a link, delivered by a worker (#230)** — feature `flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;
   `DeferredMailWorker::run` delivers each request in one transaction (the account locked first,
@@ -1639,6 +1639,41 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_auth` laid out by domain, one path per item, its features named after the domains
+  (breaking for every import and every feature list, #548)** — `src/` is grouped into
+  `credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification` and `flows`,
+  and the crate root no longer re-exports their items: import each item from its domain module.
+  What every domain shares stays at the root (`AccountId`, `AccountPublicId`, `SessionVersion`,
+  `SessionId`, `RefreshJti`, `AuthError`, `AuthTxn`, `AuthConnection`, `stage`, the table names),
+  from a private `shared` module.
+  `accounts/` no longer holds the sessions, pending sign-ins and sign-in, and `account/` is gone.
+  Pure move: no behaviour change.
+
+  | Old path | New path |
+  |---|---|
+  | `aster_forge_auth::ACCOUNTS_DOMAIN` | `aster_forge_auth::accounts::ACCOUNTS_DOMAIN` |
+  | `aster_forge_auth::MFA_DOMAIN` | `aster_forge_auth::mfa::MFA_DOMAIN` |
+  | `aster_forge_auth::DOMAIN`, `aster_forge_auth::verification::DOMAIN` | `aster_forge_auth::verification::VERIFICATION_DOMAIN` |
+  | `aster_forge_auth::{JwtVerifier, JwtSigner, JwtDomain, JwtKey, JwtAlgorithm, TokenClaims, VerifiedToken, AuthTokenPair, AuthTokenType, Restriction, TokenLifetimes, IdSource, RandomIdSource}` | `aster_forge_auth::tokens::{…}` |
+  | `aster_forge_auth::{TokenLifetime, JwtLeeway, TokenBytes}` (and their `…Bounds`) | `aster_forge_auth::tokens::{…}` |
+  | `aster_forge_auth::{PasswordHashRuntime, PasswordHash, PasswordWorkError, DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHashConcurrency}` | `aster_forge_auth::credentials::{…}` |
+  | `aster_forge_auth::{CredentialVerifier, CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome, CredentialRejection, CredentialRejectionReason, IdentifierParser, VerifiedCredential, DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, InputBytes}` | `aster_forge_auth::credentials::{…}` |
+  | `aster_forge_auth::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy, MAX_LOGIN_BACKOFF_DOUBLINGS, login_backoff_source, CredentialIdentifier, ExactIdentifier, MAX_EXACT_IDENTIFIER_BYTES, BackoffThreshold, BackoffSeconds}` | `aster_forge_auth::credentials::{…}` |
+  | `aster_forge_auth::{BearerSessions, BearerSessionsBounds}` | `aster_forge_auth::sessions::{…}` |
+  | `aster_forge_auth::accounts::{Sessions, SessionTokens, SessionTokensError, SessionsConnectError, IssuedSession, LiveRequest, SessionCredential, SessionInfo, CatalogName, ForeignKeyAction, Refresh, RefreshRefusal, REFRESH_REUSE_GRACE, BearerIssue, BearerRequest, BearerToken, IssuedBearer}` | `aster_forge_auth::sessions::{…}` |
+  | `aster_forge_auth::accounts::{SessionProof, PasswordChangeProof, AccessReviewProof, SessionKind, SessionProofError, Recency, RECENT_SIGN_IN, SessionLock, HeldSession, SignedIn, Actor, AdminLock}` | `aster_forge_auth::sessions::{…}` |
+  | `aster_forge_auth::accounts::{PendingLookup, PendingToken, PENDING_SIGN_IN_LIFETIME, PENDING_SIGN_INS_KEPT}` | `aster_forge_auth::sessions::{…}` |
+  | `aster_forge_auth::accounts::{FirstFactor, PasskeyVerification, PendingSignIn, SignInPurpose, NewSession, Continued, InPlace, Reverified, ReverifyInput, SecondFactorInput, NoSecondFactors, NoSecondFactorsError, SignInLock, ContinuedLock, ReverifyLock}` | `aster_forge_auth::sign_in::{…}` |
+  | `aster_forge_auth::mfa::SignInDecision` | `aster_forge_auth::sign_in::SignInDecision` |
+
+  The sign-in locks of `AccountStore` (`lock_first_factor`, `continue_sign_in`, `reverify`), its
+  session locks (`lock_session`, `lock_for_admin`) and `bump_session_version` are defined in
+  `sign_in` and `sessions` now; they are still `AccountStore` methods, so the call sites stay.
+  The features follow the domains: `jwt` is `tokens`, `account-flows` is `flows`, `store` is part
+  of `accounts` and `login-backoff` is part of `credentials`. **No feature is on by default**:
+  name what you use (`features = ["tokens"]` for what `jwt` gave by default; `password` alone
+  stays for a consumer that only hashes). The test targets `account` and the sessions part of
+  `accounts` are now `txn` and `sessions`.
 - **`aster_forge_cloud_files_*` same-named modules untangled; core items have one path (breaking
   for core module paths, #556)** — `aster_forge_cloud_files_core` has one domain, so its items
   are public at the root only: its 17 modules are now private, and module paths such as

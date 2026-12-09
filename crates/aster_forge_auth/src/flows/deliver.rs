@@ -18,8 +18,8 @@ use super::error::FlowError;
 use super::hooks::{AccountHooks, LinkAudit, LinkMail, MailFlow};
 use super::policy::{MailPolicy, purpose};
 use super::queue::Request;
-use crate::account::stage::{Cooldown, NoAccount, Open, Token};
 use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding};
+use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
     AllowanceDecision, CooldownSubject, IssuedLink, VerificationSubject, VerificationTarget,
 };

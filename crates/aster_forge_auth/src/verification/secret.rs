@@ -12,7 +12,7 @@ use super::policy::CodePolicy;
 use super::subject::{VerificationPurpose, VerificationSubject};
 use aster_forge_utils::setting::Bounds as _;
 
-use crate::setting::CodeDigitsBounds;
+use crate::shared::setting::CodeDigitsBounds;
 
 /// The fewest digits of a code, for reading entered codes.
 #[expect(
