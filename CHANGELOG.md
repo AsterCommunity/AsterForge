@@ -60,6 +60,11 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
+  one test alone, for a test that changes a server-wide setting: a unique name per call, never
+  reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
+  crashed test left behind.
+
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
   argument, where an unknown string must be refused rather than kept. It generates `Debug`,

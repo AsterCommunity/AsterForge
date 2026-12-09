@@ -4,6 +4,7 @@ use crate::reap::{CHECKOUT_LABEL, SUITE_LABEL};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 use testcontainers::ReuseDirective;
 use testcontainers::core::{ContainerRequest, Image, ImageExt};
 
@@ -112,7 +113,7 @@ impl TestContainerSuite {
         &self.instance
     }
 
-    /// Labels recording which checkout and suite a reusable container belongs to.
+    /// Labels recording which checkout and suite a test container belongs to.
     ///
     /// # Panics
     ///
@@ -151,6 +152,31 @@ impl TestContainerSuite {
             .into()
             .with_container_name(self.container_name(service))
             .with_reuse(ReuseDirective::Always)
+            .with_labels(self.container_labels())
+    }
+
+    /// Turns `image` into a request for a container of one test alone, for a test that changes
+    /// what every session of the server sees (it turns the whole server read-only): named
+    /// `aster-test-<suite>-<instance>-<service>-<process>-<n>`, unique per call, never reused, so
+    /// `testcontainers` removes it when the test drops its handle. It carries the same checkout and
+    /// suite labels as [`Self::reusable_container`], so a container a crashed test left behind is
+    /// removed with its checkout by [`crate::reap::reap_orphaned_containers`], like every other
+    /// test container.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the checkout path is not valid UTF-8.
+    pub fn disposable_container<I: Image>(
+        &self,
+        image: impl Into<ContainerRequest<I>>,
+        service: &str,
+    ) -> ContainerRequest<I> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let unique = format!("{service}-{}-{n}", std::process::id());
+        image
+            .into()
+            .with_container_name(self.container_name(&unique))
             .with_labels(self.container_labels())
     }
 
@@ -275,5 +301,38 @@ mod tests {
             Some(suite.container_name("redis").as_str())
         );
         assert_eq!(request.reuse(), testcontainers::ReuseDirective::Always);
+    }
+
+    #[test]
+    fn disposable_containers_are_labelled_unique_and_not_reused() {
+        use crate::reap::{CHECKOUT_LABEL, SUITE_LABEL};
+        use testcontainers::GenericImage;
+
+        let suite = TestContainerSuite::new("forge-test-disposable");
+        let first = suite.disposable_container(GenericImage::new("postgres", "16"), "postgres");
+        let second = suite.disposable_container(GenericImage::new("postgres", "16"), "postgres");
+        for request in [&first, &second] {
+            let labels = request.labels();
+            assert_eq!(
+                labels.get(CHECKOUT_LABEL).map(String::as_str),
+                suite.checkout().to_str()
+            );
+            assert_eq!(
+                labels.get(SUITE_LABEL).map(String::as_str),
+                Some("forge-test-disposable")
+            );
+            assert_eq!(request.reuse(), testcontainers::ReuseDirective::Never);
+            // The reaper recognizes the name as one of the suite's containers.
+            let name = request.container_name().clone().unwrap_or_default();
+            assert!(
+                crate::reap::parse_container_name(&name, "forge-test-disposable").is_some(),
+                "{name}"
+            );
+            assert!(
+                name.starts_with(&suite.container_name("postgres-")),
+                "{name}"
+            );
+        }
+        assert_ne!(first.container_name(), second.container_name());
     }
 }

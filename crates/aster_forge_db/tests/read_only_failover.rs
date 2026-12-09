@@ -1,7 +1,8 @@
 //! A pool whose server turns read-only, the old primary after a failover, closes its idle
 //! connections to it instead of handing them out, and writes again once the server accepts
-//! writes (#467). Each backend runs on a throwaway server: the test changes server-wide
-//! settings, which a suite's shared server must never see.
+//! writes (#467). Each backend runs on a server of its own (`disposable_container`, labelled like
+//! every test container): the test changes server-wide settings, which a suite's shared server
+//! must never see.
 
 #![cfg(feature = "database-container-tests")]
 
@@ -11,10 +12,16 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::{Database, DatabaseConfig, DatabaseErrorKind, DbError, DbHandles};
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
+use aster_forge_test::reap::reap_orphaned_containers;
+use aster_forge_test::suite::TestContainerSuite;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DbErr, Statement};
 use testcontainers::core::{IntoContainerPort, WaitFor};
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+
+fn suite() -> TestContainerSuite {
+    TestContainerSuite::new("asterforge-db-read-only-failover")
+}
 
 const TABLE: &str = "CREATE TABLE rows_written (id INTEGER PRIMARY KEY)";
 
@@ -28,11 +35,15 @@ struct Server {
 
 impl Server {
     async fn postgres() -> Self {
-        let container = GenericImage::new("postgres", "16")
+        let suite = suite();
+        reap_orphaned_containers(&suite).await;
+        let image = GenericImage::new("postgres", "16")
             .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stderr(
                 "database system is ready to accept connections",
-            ))
+            ));
+        let container = suite
+            .disposable_container(image, "postgres")
             .with_env_var("POSTGRES_PASSWORD", "postgres")
             .start()
             .await
@@ -49,11 +60,15 @@ impl Server {
     }
 
     async fn mysql() -> Self {
-        let container = GenericImage::new("mysql", "8.4")
+        let suite = suite();
+        reap_orphaned_containers(&suite).await;
+        let image = GenericImage::new("mysql", "8.4")
             .with_exposed_port(3306.tcp())
             .with_wait_for(WaitFor::message_on_stderr(
                 "port: 3306  MySQL Community Server",
-            ))
+            ));
+        let container = suite
+            .disposable_container(image, "mysql")
             .with_env_var("MYSQL_ROOT_PASSWORD", "rootpass")
             .with_env_var("MYSQL_DATABASE", "failover")
             .start()
