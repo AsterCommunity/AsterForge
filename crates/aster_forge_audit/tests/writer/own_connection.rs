@@ -3,7 +3,7 @@
 //! attempt unanswered, and closed when the answer never comes.
 
 use super::*;
-use aster_forge_db::statement_log::{LoggedStatement, StatementLog};
+use aster_forge_db::testing::statement_log::{LoggedStatement, StatementLog};
 use aster_forge_db::{Database, DatabaseConfig, DbQueryKind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

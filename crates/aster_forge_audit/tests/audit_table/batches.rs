@@ -92,14 +92,14 @@ pub(super) async fn a_retried_batch_creates_nothing_new(backend: Backend) {
 /// `PostgreSQL` the last statement is the `SELECT 1` of `aster_forge_db::transaction::commit`.
 pub(super) async fn a_batch_runs_the_fewest_statements(backend: Backend) {
     use aster_forge_db::DbQueryKind::{Insert, Select};
-    use aster_forge_db::statement_log::LoggedStatement::Succeeded;
+    use aster_forge_db::testing::statement_log::LoggedStatement::Succeeded;
 
     let (database, db) = backend.open().await;
     let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
         aster_forge_utils::time::SystemClock,
     ));
     migrate_audit(&db, clock.clone()).await.expect("migrate");
-    let log = std::sync::Arc::new(aster_forge_db::statement_log::StatementLog::default());
+    let log = std::sync::Arc::new(aster_forge_db::testing::statement_log::StatementLog::default());
     let handles = recorded_connection(&database, log.clone()).await;
     let ready = SchemaPreflight::new(handles.writer(), clock)
         .require::<AuditLogStore>()

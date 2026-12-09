@@ -32,12 +32,7 @@ pub mod bind_limit;
 pub mod clock;
 pub mod connection;
 mod driver;
-
-#[cfg(any(test, feature = "test-support"))]
-pub mod interleave;
 pub mod lock;
-#[cfg(any(test, feature = "test-support"))]
-pub mod lock_wait;
 pub mod metrics;
 pub mod pagination;
 mod pause_point;
@@ -48,7 +43,7 @@ pub mod search_query;
 pub mod sort;
 pub mod sql;
 #[cfg(any(test, feature = "test-support"))]
-pub mod statement_log;
+pub mod testing;
 pub mod transaction;
 
 pub use connection::{

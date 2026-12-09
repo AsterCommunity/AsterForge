@@ -5,7 +5,7 @@
 //! the `PostgreSQL`/`MySQL` paths against real servers.
 
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_db::interleave::Scenario;
+use aster_forge_db::testing::interleave::Scenario;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -255,7 +255,7 @@ async fn mysql_read_snapshot_and_row_locks() {
     })
     .await
     .expect("contender");
-    aster_forge_db::lock_wait::short_lock_waits(&contender)
+    aster_forge_db::testing::lock_wait::short_lock_waits(&contender)
         .await
         .expect("short lock waits");
     assert_locked_reads_serialize(&db, &contender, None).await;

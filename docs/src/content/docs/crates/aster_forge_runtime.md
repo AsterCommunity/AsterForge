@@ -1155,7 +1155,7 @@ phase 失败，原因在 `source()` 里。
   停住 claimant，按脚本顺序执行另一方，每种顺序单独断言：多个接管者读到同一 generation 后按不同顺序放行、
   同一 owner 的重获读到同一 generation 与下一 generation、接管对续约和对释放的各个先后、接管读与写之间的
   受保护写入。两个 compare-and-set 排在同一行锁后、由数据库决定先后的情形在 `races.rs`（PostgreSQL、
-  MySQL）里用 `aster_forge_db::lock_wait` 确认两个 session 都在等锁后再放行持锁事务。
+  MySQL）里用 `aster_forge_db::testing::lock_wait` 确认两个 session 都在等锁后再放行持锁事务。
 
 产品测试仍然应该覆盖自己的 startup 资源初始化、health probe 和 component graph。产品入口如果使用 `AsterRuntime`，建议至少有一个测试覆盖注册出的 component 名称和关键依赖。
 

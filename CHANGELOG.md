@@ -265,7 +265,7 @@ cutover: stop old instances before the new one migrates. (#139)
   one-second lease. `LeaseTtl::from_secs(NonZeroU32)` stays for a lease known only at run time
   (a deserialized setting). Forge's own examples, tests and docs use `secs::<N>()`.
 
-- **Statement counter for tests (#449)** — `aster_forge_db::statement_log::StatementLog` (feature
+- **Statement counter for tests (#449)** — `aster_forge_db::testing::statement_log::StatementLog` (feature
   `test-support`) is a metrics recorder that keeps the kind and outcome of every statement its
   handles run, so a test can assert what a store call sends. It counts statements, not round
   trips: `BEGIN`/`COMMIT`, unprepared SQL without a recorder and the pool's ping are not in it.
@@ -533,7 +533,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `transaction::commit`'s aborted-transaction probe fail first, so `COMMIT` is never sent and the
   failure is known, with this kind. Products whose `match` on
   `DatabaseErrorKind` is exhaustive add the arm.
-- **One lock-wait probe for tests: `aster_forge_db::lock_wait` (`test-support`, #270)** —
+- **One lock-wait probe for tests: `aster_forge_db::testing::lock_wait` (`test-support`, #270)** —
   `Session::of` (the session of a pool of exactly one connection; `None` on `SQLite`),
   `is_waiting`, `wait_for_lock_waiter` (polls every 20 ms for up to 30 s while it drives the
   contender, and panics with `LockEvidence` if the contender finishes first or never waits),
@@ -1454,7 +1454,7 @@ cutover: stop old instances before the new one migrates. (#139)
   marks a step in async production code where a race test can stop an
   operation. Without the `test-support` feature it expands to a compile-time
   name check only, so release builds contain no code and gain no dependency.
-  With the feature, `interleave::Scenario` arms points, spawns labelled tasks, waits until a task
+  With the feature, `testing::interleave::Scenario` arms points, spawns labelled tasks, waits until a task
   is paused at a point (`PausePoint::reached`), lets other hits through
   (`pass`) and releases the paused one, so a test can force "A reads, B writes,
   A writes" instead of relying on sleeps. `Scenario::spawn` takes a `Send`
@@ -1608,6 +1608,12 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_db`'s test support moves under `testing` (breaking, #549)** — the three
+  `test-support` modules leave the crate root, where `lock_wait` sat beside the production `lock`:
+  `aster_forge_db::interleave` → `aster_forge_db::testing::interleave`, `aster_forge_db::lock_wait`
+  → `aster_forge_db::testing::lock_wait` and `aster_forge_db::statement_log` →
+  `aster_forge_db::testing::statement_log`. The items in them keep their names; the old paths are
+  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are.
 - **A live verification link is mailed again, not replaced (breaking, #230)** — asking for a
   link again used to issue a new one, so anyone who knew an address could end the link already
   in its owner's mailbox, and slow mail arrived dead. `VerificationTokenStore::issue_link_in`
@@ -3894,7 +3900,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `Cycle { cycle: Vec<&'static str> }`, the component names in order (same `Display`).
   - `aster_forge_db_migration::ForgeMigrationsAssemblyError::DuplicateEntry(String)` →
     `DuplicateEntry { domain, entry }`, like `InvalidEntryName`.
-  - `aster_forge_db::interleave::InterleaveError::TaskPanicked` drops `message`: the panic hook
+  - `aster_forge_db::testing::interleave::InterleaveError::TaskPanicked` drops `message`: the panic hook
     already prints the message and location, as `aster_forge_runtime::PhasePanicked` does.
   - No longer `#[non_exhaustive]` (R7): `AuditRecordError`, `AuditLogFieldProblem`,
     `AuditLogStoreError`, `GcraLimitError`, `GcraError`, `InterleaveError`,

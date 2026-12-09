@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use super::{SchemaGap, TableSpec, inspect};
-use crate::statement_log::{LoggedStatement, StatementLog};
+use crate::testing::statement_log::{LoggedStatement, StatementLog};
 use crate::{Database, DatabaseConfig, DbHandles, DbQueryKind, ExecuteSql as _};
 
 async fn logged() -> (DbHandles, Arc<StatementLog>) {
