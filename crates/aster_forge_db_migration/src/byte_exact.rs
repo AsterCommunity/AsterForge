@@ -16,8 +16,8 @@ pub use error::{ByteExactColumnsError, ByteExactProblem};
 
 use definition::modify_clause;
 
-/// The collation a byte-exact column gets, the type of [`crate::ddl::binary_key`]
-/// (`utf8mb4_bin` pads trailing spaces, so `"a"` and `"a "` would collide in a unique index).
+// The collation a byte-exact column gets, the type of `ddl::binary_key` (`utf8mb4_bin` pads
+// trailing spaces, so `"a"` and `"a "` would collide in a unique index).
 use crate::forge::ddl::MYSQL_BYTE_EXACT as BYTE_EXACT;
 
 /// The longest name accepted: `PostgreSQL`'s identifier limit in bytes (`MySQL`'s is 64).
