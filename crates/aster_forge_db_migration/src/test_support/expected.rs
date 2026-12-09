@@ -167,7 +167,7 @@ impl EntityTable {
                 kind = Some(ColumnType::custom("datetime(6)"));
             }
         }
-        if self.binary_keys.contains(name.as_str()) && backend != DatabaseBackend::Sqlite {
+        if self.binary_keys.contains(name.as_str()) {
             let Some(ColumnType::String(StringLen::N(length))) = kind else {
                 panic!("{table}: binary_key({name}) is a {kind:?} column, not a varchar");
             };

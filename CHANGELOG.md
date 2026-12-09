@@ -1527,7 +1527,12 @@ cutover: stop old instances before the new one migrates. (#139)
   PostgreSQL schema snapshots are regenerated; `EntityTable::binary_key` expects the collation on
   PostgreSQL.
   Comparing such a column with a default-collation column needs nothing (the non-default
-  implicit collation wins); only a column with another explicit collation needs `COLLATE "C"`.
+  implicit collation wins); only a column declared with another non-default collation needs
+  `COLLATE "C"` on one side. On PostgreSQL, `LOWER`, `ILIKE` and `~*` fold ASCII only on these
+  columns. `binary_key` is a frozen `ddl` helper changed in place: allowed because no entry using
+  it has been released; after the first release a new shape is a new helper. PostgreSQL databases
+  migrated from master before this change keep the default collation (entries do not rerun, and
+  the runtime schema check does not read collations): recreate them.
 
 - **`mfa`, `verification` and `aster_forge_external_auth`'s `store` imply `accounts` (#230)** —
   their writes for an account take a witness only the account store's locks give.

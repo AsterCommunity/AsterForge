@@ -97,8 +97,8 @@ async fn byte_order(db: &DatabaseConnection) {
 }
 
 /// On `PostgreSQL` a `"C"` key compares with a column of the default collation (a product's
-/// plain `varchar`) without an explicit collation: the non-default implicit collation wins, so
-/// the comparison is by bytes. What `LegacyImport` relies on when it matches a Forge key with a
+/// plain `varchar`) without naming a collation: the non-default implicit collation wins, so the
+/// comparison runs under `"C"`. What `LegacyImport` relies on when it matches a Forge key with a
 /// legacy product table.
 async fn postgres_compares_with_a_default_collation_column(db: &DatabaseConnection) {
     for sql in [
@@ -124,6 +124,42 @@ async fn postgres_compares_with_a_default_collation_column(db: &DatabaseConnecti
         .await,
         Vec::<String>::new()
     );
+    // An ordering comparison tells the collations apart: under "C" every key whose bytes sort
+    // before `abc` (upper case first), under the default only those its locale puts first.
+    let mut before_abc: Vec<String> = VALUES
+        .iter()
+        .filter(|value| **value < "abc")
+        .map(|value| (*value).to_owned())
+        .collect();
+    before_abc.sort();
+    assert!(before_abc.iter().any(|value| value == "ABC"));
+    assert_eq!(
+        sorted(
+            db,
+            "SELECT b.k FROM binary_key_order b JOIN plain_names p ON b.k < p.k \
+             WHERE p.k = 'abc' ORDER BY b.k"
+        )
+        .await,
+        before_abc,
+        "the comparison runs under \"C\""
+    );
+}
+
+/// The `PostgreSQL` tests prove something only when the database's default collation is not byte
+/// order (the test image's `en_US.utf8`): under it `a` sorts before `B`. Fails loudly if a
+/// future image makes them vacuous.
+async fn postgres_default_collation_is_not_byte_order(db: &DatabaseConnection) {
+    assert_eq!(
+        sorted(
+            db,
+            "SELECT CASE WHEN CAST('a' AS varchar) < CAST('B' AS varchar) THEN 'locale' \
+             ELSE 'bytes' END"
+        )
+        .await,
+        ["locale"],
+        "the test database's default collation orders by bytes, so these tests prove nothing; \
+         run them on a database with a linguistic default collation"
+    );
 }
 
 async fn on(handle: TestDatabase) {
@@ -142,6 +178,7 @@ async fn sqlite_binary_keys_order_by_bytes() {
 async fn postgres_binary_keys_order_by_bytes() {
     let handle = TestDatabase::postgres(&TestContainerSuite::new(SUITE), "binary_key_order").await;
     let db = handle.connect().await;
+    postgres_default_collation_is_not_byte_order(&db).await;
     byte_order(&db).await;
     postgres_compares_with_a_default_collation_column(&db).await;
     db.close().await.expect("close");
