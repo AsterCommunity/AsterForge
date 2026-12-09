@@ -85,6 +85,14 @@ pub(super) async fn the_activation_needs_the_password(backend: Backend) {
         "the right password activates: {activated:?}"
     );
     assert_eq!(standing(&world, "alice").await, "proven");
+    assert_eq!(
+        find(&world, "alice")
+            .await
+            .expect("alice")
+            .registration_expires_at(),
+        None,
+        "activated: its registration is no longer pending"
+    );
     assert!(
         world
             .hooks

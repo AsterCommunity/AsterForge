@@ -521,6 +521,7 @@ async fn contract(backend: Backend) {
     unactivated::a_referenced_account_is_skipped(backend).await;
     unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend).await;
     unactivated::an_imported_account_is_never_removed(backend).await;
+    unactivated::a_store_error_ends_the_run(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

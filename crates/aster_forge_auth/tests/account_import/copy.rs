@@ -79,6 +79,11 @@ pub(super) async fn every_row_becomes_its_account(backend: Backend) {
         (EmailStanding::AwaitingActivation, true),
         "unconfirmed without one: the password stays, activation opens it"
     );
+    assert_eq!(
+        dora.registration_expires_at(),
+        None,
+        "an imported account is never removed for not activating (47, 2026-12-10)"
+    );
     assert!(!account(&store, &db, 5).await.has_password(), "empty hash");
     assert_eq!(
         scalar::<i64>(

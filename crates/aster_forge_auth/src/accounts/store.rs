@@ -517,7 +517,9 @@ impl AccountStore {
     pub(crate) async fn prove_address_in(&self, held: &mut Held<'_>) -> Result<()> {
         let (id, at) = (held.account().id(), held.locked_at());
         rows::set_proven(&held.auth().transaction(), id, at).await?;
-        held.account_mut().standing = EmailStanding::Proven { at };
+        let account = held.account_mut();
+        account.standing = EmailStanding::Proven { at };
+        account.registration_expires_at = None;
         Ok(())
     }
 

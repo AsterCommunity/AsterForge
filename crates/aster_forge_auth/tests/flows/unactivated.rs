@@ -297,6 +297,28 @@ pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
     database.cleanup().await;
 }
 
+/// A failure that is not one account's (the database) ends the run with the error, instead of
+/// being skipped account after account.
+pub(super) async fn a_store_error_ends_the_run(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    registered(&world, "alice").await;
+    world
+        .db
+        .execute_sql("DROP TABLE aster_forge_auth_verification_cooldowns")
+        .await
+        .expect("drop");
+    world.clock.set(at(T0 + 3600));
+    let (flows, _worker) = world.flows();
+    assert!(
+        flows.delete_unactivated(limit()).await.is_err(),
+        "the run ends with the store's error"
+    );
+    assert!(find(&world, "alice").await.is_some(), "nothing was removed");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A key into the account table the product's hook leaves refuses one account's removal: it is
 /// skipped, and the rest of the run goes on.
 pub(super) async fn a_referenced_account_is_skipped(backend: Backend) {

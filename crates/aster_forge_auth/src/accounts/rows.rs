@@ -384,7 +384,8 @@ pub(super) async fn set_session_version(
     Ok(())
 }
 
-/// Marks the address of an account the transaction holds as proven at `now`.
+/// Marks the address of an account the transaction holds as proven at `now`; its registration is
+/// no longer pending, so its window end goes.
 #[cfg(feature = "account-flows")]
 pub(super) async fn set_proven(
     txn: &impl InTransaction,
@@ -397,6 +398,10 @@ pub(super) async fn set_proven(
             Expr::value(super::list::StandingKind::Proven.as_str()),
         )
         .col_expr(Column::EmailProvenAt, Expr::value(now))
+        .col_expr(
+            Column::RegistrationExpiresAt,
+            Expr::value(Option::<DateTime<Utc>>::None),
+        )
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::Id.eq(id.get()))
         .exec(txn)

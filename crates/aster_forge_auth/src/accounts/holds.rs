@@ -126,6 +126,16 @@ impl AccountStore {
                 "a registration that claimed the name before its hold expired",
             ))
             .map_err(AccountStoreError::Clock)?;
+        self.delete_holds_expired_by(now, limit).await
+    }
+
+    /// [`Self::delete_expired_holds`], judging expiry by `now`: the removal of accounts that never
+    /// activated reads one time for the holds and the accounts of its run.
+    pub(crate) async fn delete_holds_expired_by(
+        &self,
+        now: DateTime<Utc>,
+        limit: NonZeroU32,
+    ) -> Result<u64> {
         let mut deleted = 0_u64;
         let mut left = limit.get();
         while left > 0 {
