@@ -131,15 +131,13 @@ impl<C> Queue<C> {
         Some(request)
     }
 
-    /// Marks the worker running and returns how many requests were refused before; `None` when
-    /// one already ran.
-    pub(super) fn start(&self) -> Option<u64> {
+    /// Marks the worker running and returns how many requests were refused before. Called once:
+    /// a flows' one worker runs once (`run` takes it).
+    pub(super) fn start(&self) -> u64 {
         let mut state = self.state();
-        if state.worker != Worker::NotStarted {
-            return None;
-        }
+        debug_assert_eq!(state.worker, Worker::NotStarted, "a worker runs once");
         state.worker = Worker::Running;
-        Some(std::mem::take(&mut state.refused))
+        std::mem::take(&mut state.refused)
     }
 
     /// Marks the worker stopped: the request path refuses from now on.

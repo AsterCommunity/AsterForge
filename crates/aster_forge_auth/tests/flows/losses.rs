@@ -84,9 +84,14 @@ pub(super) async fn a_request_retried_once_mails_and_audits_once(backend: Backen
         2,
         "one retry"
     );
-    assert_eq!(world.hooks.mails().len(), 1, "one mail");
-    assert_eq!(world.hooks.audits().len(), 1, "one audit row");
-    assert_eq!(world.reset_slots(1).await, 1, "one slot");
+    // The hooks record in memory, after the failure point: these count the hook calls only.
+    assert_eq!(world.hooks.mails().len(), 1, "one mail handed over");
+    assert_eq!(world.hooks.audits().len(), 1, "one audit call");
+    assert_eq!(
+        world.reset_slots(1).await,
+        1,
+        "one slot: the failed attempt's slot and link rolled back"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

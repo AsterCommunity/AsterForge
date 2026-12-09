@@ -53,18 +53,10 @@ impl<H: AccountHooks> DeferredMailWorker<H> {
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> impl Future<Output = ()> + Send + 'static {
-        let started = self.inner.queue.start();
-        if let Some(refused_before) = started {
-            aster_forge_logging::info!(refused_before, "the deferred mail worker runs");
-        } else {
-            aster_forge_logging::error!("the deferred mail worker was already started");
-        }
-        // Only the one worker of its flows stops the queue (a worker runs once: `run` takes it).
-        let stop = started.is_some().then(|| StopOnDrop(self.inner));
+        let refused_before = self.inner.queue.start();
+        aster_forge_logging::info!(refused_before, "the deferred mail worker runs");
+        let stop = StopOnDrop(self.inner);
         async move {
-            let Some(stop) = stop else {
-                return;
-            };
             let inner = &stop.0;
             let mut shutdown = std::pin::pin!(shutdown);
             let mut running: JoinSet<()> = JoinSet::new();
