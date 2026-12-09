@@ -146,11 +146,15 @@ pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
     let clock = ManualClock::new(instant());
     let store =
         MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let mut ids = Vec::new();
     for to in ["a@example.com", "b@example.com", "c@example.com"] {
-        let _queued = enqueue(&store, &db, request(to))
-            .await
-            .expect("enqueue")
-            .created();
+        ids.push(
+            enqueue(&store, &db, request(to))
+                .await
+                .expect("enqueue")
+                .created()
+                .id,
+        );
     }
     let sender = memory_sender();
     let handler = GatedHandler::new(&sender, 2, false);
@@ -175,6 +179,20 @@ pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(in_flight.load(Ordering::SeqCst), 2);
     assert_eq!(status.active(), 2);
+    // The runner claimed only what it had slots for: the third row is still pending.
+    let mut statuses = Vec::new();
+    for id in &ids {
+        statuses.push(fresh_entry(&db, *id).await.status);
+    }
+    statuses.sort_by_key(|status| format!("{status:?}"));
+    assert_eq!(
+        statuses,
+        [
+            MailOutboxStatus::Pending,
+            MailOutboxStatus::Processing,
+            MailOutboxStatus::Processing
+        ]
+    );
     gate.add_permits(3);
     until("all three went out", || captured(&sender).len() == 3).await;
     stop.cancel();
