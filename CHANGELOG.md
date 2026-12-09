@@ -1673,6 +1673,27 @@ cutover: stop old instances before the new one migrates. (#139)
 
   Pure move: no behaviour change.
 
+- **`aster_forge_runtime`, `aster_forge_mail`, `aster_forge_audit` and `aster_forge_db_migration`
+  laid out by domain (breaking, #557)** — every public item has one path, at the crate root:
+  - `aster_forge_runtime`: the public modules `buffered`, `component`, `health`, `lease`,
+    `lifecycle`, `phase`, `shutdown` and `startup` become private, so
+    `aster_forge_runtime::health::HealthStatus` → `aster_forge_runtime::HealthStatus`,
+    `aster_forge_runtime::startup::StartupCoordinator` → `aster_forge_runtime::StartupCoordinator`
+    and so on (every item was already re-exported at the root). The lease table's store and
+    migrations move under `lease/` (`lease/{supervisor, store, migrations}`), and `health.rs` is
+    split into `health/{report, registry}`.
+  - `aster_forge_mail`: the public modules `config`, `message`, `outbox`, `sender` and `template`
+    become private; their items keep their root paths (`aster_forge_mail::outbox::MailOutboxStatus`
+    → `aster_forge_mail::MailOutboxStatus`). `aster_forge_mail::outbox::retry_delay_secs`, the one
+    item that had no root path, becomes `aster_forge_mail::retry_delay_secs`. The outbox table's
+    store and migrations move under `outbox/`, and `template.rs` is split into
+    `template/{catalog, render, text}`.
+  - `aster_forge_audit` (`recovery_file` becomes `recovery/publish`) and `aster_forge_db_migration`
+    (the product migration helpers move under `product/`, `schema.rs` is renamed `columns.rs`,
+    and `legacy/import.rs` is split by phase into `check`, `copy`, `derive` and `sql`) keep their
+    public paths.
+  - No `mod.rs` is left in these crates, and inline test modules of 200 lines or more moved to
+    `x/tests.rs`. Pure move: no behaviour change.
 - **`aster_forge_middleware` laid out by concern, one path per item (breaking for every import,
   #554)** — each concern is one module: its framework-neutral core at the module root and its
   adapters in `actix` and `axum` submodules behind the features of the same names. The

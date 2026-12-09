@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::lease::{
+use crate::lease::supervisor::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
     RuntimeLeaseOwner, RuntimeLeaseStore, run_runtime_lease_supervisor, runtime_lease_expires_at,
 };

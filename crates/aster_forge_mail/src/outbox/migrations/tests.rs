@@ -16,7 +16,7 @@ use sea_orm_migration::sea_orm::DatabaseBackend;
 
 use super::{legacy, m20261204_000001_mail_outbox, migrations, names};
 use crate::MailOutboxStore;
-use crate::store::entity;
+use crate::outbox::store::entity;
 
 /// The `claimed_by` column holds exactly a runtime id.
 #[test]
