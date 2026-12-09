@@ -39,6 +39,11 @@ as authoritative for migration coordination and schema helpers.
 
 ## Change Constraints
 
+- One name check and one refusal report (#514): every helper that takes a table, column or
+  index name from its caller checks it with `is_plain_identifier`, and a stricter rule of a
+  caller's own is written as `is_plain_identifier(name) && rule`, never as another check. A
+  refusal listed into `DbErr::Migration` goes through `RefusalReport` (cap, "and N more",
+  escaped items); do not build such a list by hand.
 - PostgreSQL and MySQL lock acquisition must remain connection-bound for the entire callback.
   SQLite takes its write lock up front (`BEGIN IMMEDIATE`); that lock is the migration lock.
 - Callback errors return unchanged when cleanup succeeds. Cleanup failures must be composed without
