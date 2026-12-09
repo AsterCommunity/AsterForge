@@ -540,6 +540,10 @@ async fn contract(backend: Backend) {
     a_takeover_waits_for_the_claimants_own_deadline(backend).await;
     a_delay_before_the_claim_shortens_its_window(backend).await;
     a_claim_without_a_send_timeout_left_is_released_unsent(backend).await;
+    consumer::an_enqueue_wakes_the_runner(backend).await;
+    consumer::the_runner_sends_at_most_its_concurrency(backend).await;
+    consumer::an_unstarted_claim_is_released(backend).await;
+    consumer::a_mail_costs_a_claim_and_a_mark(backend).await;
     for outcome in [
         FirstOutcome::Sent,
         FirstOutcome::Retry,
@@ -643,6 +647,8 @@ mod adoption;
 mod claims;
 #[path = "mail_outbox_table/clock.rs"]
 mod clock;
+#[path = "mail_outbox_table/consumer.rs"]
+mod consumer;
 #[path = "mail_outbox_table/delivery.rs"]
 mod delivery;
 #[path = "mail_outbox_table/facade.rs"]

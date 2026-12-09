@@ -181,10 +181,7 @@ async fn historical_rows_cannot_inject_retry_or_permanent_failure_log_records() 
         assert!(text.contains("transport\\nforged"), "{text}");
         // An invalid historical template code is escaped in the delivery span.
         assert!(text.contains("template\\nforged"), "{text}");
-        assert!(
-            text.contains("mail outbox rows processed"),
-            "{text}"
-        );
+        assert!(text.contains("mail outbox rows processed"), "{text}");
         assert!(!text.contains("template\nforged"), "{text}");
         assert!(!text.contains("transport\nforged"), "{text}");
         assert!(!text.contains('\u{1b}'));
