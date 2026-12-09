@@ -6,10 +6,12 @@ use aster_forge_utils::setting::{
 };
 
 use super::{
-    AsyncConfigStore, AsyncRuntimeConfig, RuntimeConfigChange, SyncRuntimeConfig,
-    SystemConfigEntry, normalize_parsed, read_parsed,
+    AsyncConfigStore, AsyncRuntimeConfig, RuntimeConfigChange, SyncRuntimeConfig, SystemConfigEntry,
 };
-use crate::{ConfigCoreError, ConfigSource, ConfigValueType, ConfigVisibility, Result};
+use crate::{
+    ConfigCoreError, ConfigKey, ConfigRegistry, ConfigSource, ConfigValueType, ConfigVisibility,
+    Result,
+};
 
 pub(super) fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
     SystemConfigEntry {
@@ -48,14 +50,12 @@ async fn reload_replaces_snapshot_and_reports_changes() {
         .unwrap();
 
     assert_eq!(changes.len(), 1);
+    const ENABLED: ConfigKey<Switch> = ConfigKey::new("enabled", || Switch::from(false));
     assert_eq!(
-        read_parsed(
-            &runtime_config.snapshot().await,
-            "enabled",
-            Switch::from(false)
-        )
-        .map(bool::from)
-        .ok(),
+        ENABLED
+            .read(&runtime_config.snapshot().await)
+            .map(bool::from)
+            .ok(),
         Some(true)
     );
 
@@ -214,10 +214,20 @@ impl Bounds for Supersampling {
 }
 impl CountBounds for Supersampling {}
 
+const POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("positive", || Bounded::new::<1>());
+const MISSING: ConfigKey<Bounded<Positive>> = ConfigKey::new("missing", || Bounded::new::<1>());
+const ZERO: ConfigKey<Bounded<NonNegative>> = ConfigKey::new("zero", || Bounded::new::<9>());
+const ZERO_POSITIVE: ConfigKey<Bounded<Positive>> = ConfigKey::new("zero", || Bounded::new::<1>());
+const SWITCH: ConfigKey<Switch> = ConfigKey::new("switch", || Switch::from(false));
+const SWITCH_STRICT: ConfigKey<bool> = ConfigKey::new("switch", || false);
+const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || false);
+const FINITE: ConfigKey<FiniteF32> = ConfigKey::new("finite", || FiniteF32::try_from(1.0).unwrap());
+const POSITIVE_TEXT: ConfigKey<String> = ConfigKey::new("positive", String::new);
+
 /// A stored value is parsed into its type; a missing key is the default; an invalid value is an
 /// error naming the key, with the type's rule as its source and never the stored text.
 #[test]
-fn read_parsed_returns_the_value_the_default_or_a_refusal_naming_the_key() {
+fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
     let lookup = std::collections::HashMap::from([
         ("positive".to_owned(), " 5 ".to_owned()),
         ("zero".to_owned(), "0".to_owned()),
@@ -227,44 +237,15 @@ fn read_parsed_returns_the_value_the_default_or_a_refusal_naming_the_key() {
         ("bounded".to_owned(), "secret-text".to_owned()),
         ("too_large".to_owned(), "9".to_owned()),
     ]);
-    let default = Bounded::<Positive>::new::<1>();
-    assert_eq!(
-        read_parsed(&lookup, "positive", default)
-            .map(u64::from)
-            .ok(),
-        Some(5)
-    );
-    assert_eq!(
-        read_parsed(&lookup, "missing", default).map(u64::from).ok(),
-        Some(1)
-    );
-    assert_eq!(
-        read_parsed(&lookup, "zero", Bounded::<NonNegative>::new::<9>())
-            .map(u64::from)
-            .ok(),
-        Some(0)
-    );
-    assert_eq!(
-        read_parsed(&lookup, "switch", Switch::from(false))
-            .map(bool::from)
-            .ok(),
-        Some(true)
-    );
-    assert_eq!(read_parsed(&lookup, "strict", false).ok(), Some(true));
-    assert_eq!(
-        read_parsed(&lookup, "finite", FiniteF32::try_from(1.0).unwrap())
-            .map(FiniteF32::get)
-            .ok(),
-        Some(2.5)
-    );
-    assert_eq!(
-        read_parsed(&lookup, "positive", String::new())
-            .ok()
-            .as_deref(),
-        Some(" 5 ")
-    );
+    assert_eq!(POSITIVE.read(&lookup).map(u64::from).ok(), Some(5));
+    assert_eq!(MISSING.read(&lookup).map(u64::from).ok(), Some(1));
+    assert_eq!(ZERO.read(&lookup).map(u64::from).ok(), Some(0));
+    assert_eq!(SWITCH.read(&lookup).map(bool::from).ok(), Some(true));
+    assert_eq!(STRICT.read(&lookup).ok(), Some(true));
+    assert_eq!(FINITE.read(&lookup).map(FiniteF32::get).ok(), Some(2.5));
+    assert_eq!(POSITIVE_TEXT.read(&lookup).ok().as_deref(), Some(" 5 "));
 
-    let refused = read_parsed(&lookup, "zero", default).unwrap_err();
+    let refused = ZERO_POSITIVE.read(&lookup).unwrap_err();
     assert_eq!(refused.key(), "zero");
     assert_eq!(refused.to_string(), "the stored value of zero is invalid");
     let rule = std::error::Error::source(&refused)
@@ -279,8 +260,12 @@ fn read_parsed_returns_the_value_the_default_or_a_refusal_naming_the_key() {
         }
     );
 
-    for key in ["bounded", "too_large"] {
-        let refused = read_parsed(&lookup, key, Bounded::<Supersampling>::new::<2>()).unwrap_err();
+    const BOUNDED: ConfigKey<Bounded<Supersampling>> =
+        ConfigKey::new("bounded", || Bounded::new::<2>());
+    const TOO_LARGE: ConfigKey<Bounded<Supersampling>> =
+        ConfigKey::new("too_large", || Bounded::new::<2>());
+    for setting in [BOUNDED, TOO_LARGE] {
+        let refused = setting.read(&lookup).unwrap_err();
         let chain = format!(
             "{refused}: {}; {refused:?}",
             std::error::Error::source(&refused).unwrap()
@@ -288,65 +273,61 @@ fn read_parsed_returns_the_value_the_default_or_a_refusal_naming_the_key() {
         assert!(!chain.contains("secret"), "{chain}");
         assert!(chain.contains("supersampling"), "{chain}");
     }
-    assert!(
-        read_parsed(&lookup, "switch", false).is_err(),
-        "bool is strict"
-    );
+    assert!(SWITCH_STRICT.read(&lookup).is_err(), "bool is strict");
 }
+
+const INTERVAL: ConfigKey<Bounded<Positive>> = ConfigKey::new("interval", || Bounded::new::<1>());
+const SUPERSAMPLING: ConfigKey<Bounded<Supersampling>> =
+    ConfigKey::new("supersampling", || Bounded::new::<2>());
+const SCALE: ConfigKey<FiniteF32> = ConfigKey::new("scale", || FiniteF32::try_from(1.0).unwrap());
+
+static WRITE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
+    SWITCH.definition(),
+    STRICT.definition(),
+    INTERVAL.definition(),
+    SUPERSAMPLING.definition(),
+    SCALE.definition(),
+]);
 
 /// The write path parses the value and stores it in its type's form; a refusal names the key and
 /// the rule, never the value.
 #[test]
-fn normalize_parsed_stores_the_canonical_form_and_refuses_with_the_key() {
+fn the_write_check_stores_the_canonical_form_and_refuses_with_the_key() {
     let lookup = std::collections::HashMap::<String, String>::new();
-    for (value, stored) in [(" yes ", "true"), ("OFF", "false"), ("1", "true")] {
-        assert_eq!(
-            normalize_parsed::<Switch>(&lookup, "enabled", value).unwrap(),
-            stored
-        );
+    let normalize = |key: &str, value: &str| WRITE_REGISTRY.normalize_value(&lookup, key, value);
+    for (value, stored) in [(" true ", "true"), ("false", "false")] {
+        assert_eq!(normalize("switch", value).unwrap(), stored);
     }
-    assert_eq!(
-        normalize_parsed::<Bounded<Positive>>(&lookup, "interval", " 60 ").unwrap(),
-        "60"
-    );
-    assert_eq!(
-        normalize_parsed::<Bounded<Supersampling>>(&lookup, "supersampling", "4").unwrap(),
-        "4"
-    );
-    assert_eq!(
-        normalize_parsed::<FiniteF32>(&lookup, "scale", " 11.5 ").unwrap(),
-        "11.5"
-    );
-    assert_eq!(
-        normalize_parsed::<bool>(&lookup, "strict", "true").unwrap(),
-        "true"
-    );
+    assert_eq!(normalize("interval", " 60 ").unwrap(), "60");
+    assert_eq!(normalize("supersampling", "4").unwrap(), "4");
+    assert_eq!(normalize("scale", " 11.5 ").unwrap(), "11.5");
+    assert_eq!(normalize("strict", "true").unwrap(), "true");
 
-    for (error, rule) in [
+    for (key, value, rule) in [
         (
-            normalize_parsed::<Bounded<Supersampling>>(&lookup, "supersampling", "secret-5"),
+            "supersampling",
+            "secret-5",
             "supersampling must be a whole number",
         ),
         (
-            normalize_parsed::<Bounded<Supersampling>>(&lookup, "supersampling", "5"),
+            "supersampling",
+            "5",
             "supersampling must be between 1 and 4",
         ),
-        (
-            normalize_parsed::<FiniteF32>(&lookup, "supersampling", "NaN"),
-            "number must be a finite number",
-        ),
+        ("scale", "NaN", "number must be a finite number"),
     ] {
-        let error = error.unwrap_err();
+        let error = normalize(key, value).unwrap_err();
         assert!(
-            matches!(&error, ConfigCoreError::RejectedValue { key, .. } if key == "supersampling"),
+            matches!(&error, ConfigCoreError::InvalidTypedValue { key: refused, .. } if refused == key),
             "{error:?}"
         );
-        assert_eq!(error.to_string(), "config supersampling was rejected");
+        assert_eq!(
+            error.to_string(),
+            format!("config {key} is not a valid value of its setting type")
+        );
         assert_eq!(std::error::Error::source(&error).unwrap().to_string(), rule);
         assert!(!format!("{error:?}").contains("secret"), "{error:?}");
     }
-    // The normalizer has the registry's shape.
-    let _: crate::ConfigNormalizer = normalize_parsed::<Bounded<Positive>>;
 }
 
 mod logging;

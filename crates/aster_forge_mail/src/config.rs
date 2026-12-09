@@ -198,10 +198,10 @@ impl Bounds for SmtpPortBounds {
 
 impl CountBounds for SmtpPortBounds {}
 
-/// An SMTP port: 1 to 65535, used as a `u16` with `get::<u16>()`. A product reads the stored
-/// value with `aster_forge_config::read_parsed::<SmtpPort>` and normalizes a saved one with
-/// `aster_forge_config::normalize_parsed::<SmtpPort>`, like any typed setting (#478, #505); a
-/// value that does not parse refuses startup instead of falling back to a default.
+/// An SMTP port: 1 to 65535, used as a `u16` with `get::<u16>()`. A product declares its port
+/// setting as an `aster_forge_config::ConfigKey<SmtpPort>`, which reads the stored value and
+/// checks a saved one, like any typed setting (#478, #505, #512); a value that does not parse
+/// refuses startup instead of falling back to a default.
 ///
 /// ```
 /// use aster_forge_mail::SmtpPort;

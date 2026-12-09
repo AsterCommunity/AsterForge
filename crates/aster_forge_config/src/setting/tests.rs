@@ -1,0 +1,295 @@
+use std::collections::HashMap;
+use std::error::Error;
+
+use aster_forge_utils::setting::{
+    Bounded, Bounds, CountBounds, FiniteF32, SettingError, SettingProblem, Switch,
+};
+
+use super::{ConfigKey, MultilineText, SettingValue, StringList};
+use crate::{
+    ConfigCoreError, ConfigDefinition, ConfigRegistry, ConfigValueProblem, ConfigValueType,
+};
+
+enum RetentionDays {}
+
+impl Bounds for RetentionDays {
+    const MIN: u64 = 1;
+    const MAX: u64 = 3650;
+    const NAME: &'static str = "retention (days)";
+}
+
+impl CountBounds for RetentionDays {}
+
+const RETENTION: ConfigKey<Bounded<RetentionDays>> =
+    ConfigKey::new("retention_days", || Bounded::new::<7>());
+const SIGNUP: ConfigKey<Switch> = ConfigKey::new("signup_open", || Switch::from(false));
+const STRICT: ConfigKey<bool> = ConfigKey::new("strict", || true);
+const RATIO: ConfigKey<FiniteF32> = ConfigKey::new("ratio", || FiniteF32::try_from(0.5).unwrap());
+const TITLE: ConfigKey<String> = ConfigKey::new("title", String::new);
+const FOOTER: ConfigKey<MultilineText> = ConfigKey::new("footer", MultilineText::default);
+const DOMAINS: ConfigKey<StringList> =
+    ConfigKey::new("domains", || StringList(vec!["example.com".to_owned()]));
+
+static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
+    RETENTION.definition(),
+    SIGNUP.definition(),
+    STRICT.definition(),
+    RATIO.definition(),
+    TITLE.definition(),
+    FOOTER.definition(),
+    DOMAINS.definition(),
+]);
+
+fn stored(key: &str, value: &str) -> HashMap<String, String> {
+    HashMap::from([(key.to_owned(), value.to_owned())])
+}
+
+/// Every message in the error's chain, joined.
+fn chain_text(error: &(dyn Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
+#[test]
+fn definition_value_type_comes_from_the_setting_type() {
+    let types = [
+        (RETENTION.definition(), ConfigValueType::Number),
+        (SIGNUP.definition(), ConfigValueType::Boolean),
+        (STRICT.definition(), ConfigValueType::Boolean),
+        (RATIO.definition(), ConfigValueType::Number),
+        (TITLE.definition(), ConfigValueType::String),
+        (FOOTER.definition(), ConfigValueType::Multiline),
+        (DOMAINS.definition(), ConfigValueType::StringArray),
+    ];
+    for (definition, value_type) in types {
+        assert_eq!(definition.value_type(), value_type, "{}", definition.key());
+    }
+    assert_eq!(
+        <Bounded<RetentionDays> as SettingValue>::VALUE_TYPE,
+        ConfigValueType::Number
+    );
+}
+
+#[test]
+fn defaults_are_stored_as_the_type_displays_them() {
+    let defaults: Vec<(&str, String)> = REGISTRY
+        .definitions()
+        .iter()
+        .map(|definition: &ConfigDefinition| (definition.key(), definition.default_storage()))
+        .collect();
+    assert_eq!(
+        defaults,
+        [
+            ("retention_days", "7".to_owned()),
+            ("signup_open", "false".to_owned()),
+            ("strict", "true".to_owned()),
+            ("ratio", "0.5".to_owned()),
+            ("title", String::new()),
+            ("footer", String::new()),
+            ("domains", r#"["example.com"]"#.to_owned()),
+        ]
+    );
+    // The seed rows pass the setting's own write check.
+    assert_eq!(REGISTRY.default_seed_records().unwrap().len(), 7);
+}
+
+#[test]
+fn read_returns_the_default_when_nothing_is_stored() {
+    let empty = HashMap::<String, String>::new();
+    assert_eq!(RETENTION.read(&empty).unwrap().get::<u32>(), 7);
+    assert!(!SIGNUP.read(&empty).unwrap().get());
+    assert_eq!(DOMAINS.read(&empty).unwrap().0, ["example.com"]);
+    assert_eq!(RETENTION.default_value().get::<u32>(), 7);
+    assert_eq!(RETENTION.key(), "retention_days");
+}
+
+#[test]
+fn read_parses_the_stored_value() {
+    assert_eq!(
+        RETENTION
+            .read(&stored("retention_days", " 30 "))
+            .unwrap()
+            .get::<u32>(),
+        30
+    );
+    assert!(SIGNUP.read(&stored("signup_open", "true")).unwrap().get());
+    assert_eq!(
+        FOOTER.read(&stored("footer", "a\n b ")).unwrap(),
+        MultilineText("a\n b ".to_owned())
+    );
+    assert_eq!(
+        DOMAINS
+            .read(&stored("domains", r#"["a.example", "b.example"]"#))
+            .unwrap()
+            .0,
+        ["a.example", "b.example"]
+    );
+}
+
+#[test]
+fn read_refusal_names_the_key_and_carries_the_typed_cause_without_the_value() {
+    let error = RETENTION
+        .read(&stored("retention_days", "secret-9999"))
+        .unwrap_err();
+    assert_eq!(error.key(), "retention_days");
+    assert_eq!(
+        error.to_string(),
+        "the stored value of retention_days is invalid"
+    );
+    let cause = error
+        .source()
+        .and_then(|source| source.downcast_ref::<SettingError>())
+        .expect("the cause is the type's parse error");
+    assert!(cause.is_for::<Bounded<RetentionDays>>());
+    assert_eq!(cause.problem(), SettingProblem::NotANumber);
+    let text = chain_text(&error);
+    assert!(!text.contains("secret"), "{text}");
+    let debug = format!("{error:?}");
+    assert!(!debug.contains("secret"), "{debug}");
+
+    let error = RETENTION.read(&stored("retention_days", "0")).unwrap_err();
+    let cause = error
+        .source()
+        .and_then(|source| source.downcast_ref::<SettingError>())
+        .expect("the cause is the type's parse error");
+    assert_eq!(
+        cause.problem(),
+        SettingProblem::OutOfRange { min: 1, max: 3650 }
+    );
+
+    let error = DOMAINS
+        .read(&stored("domains", r#"{"secret": 1}"#))
+        .unwrap_err();
+    assert_eq!(
+        error
+            .source()
+            .and_then(|source| source.downcast_ref::<ConfigValueProblem>()),
+        Some(&ConfigValueProblem::NotStringArray { found: "object" })
+    );
+    assert!(!chain_text(&error).contains("secret"));
+}
+
+#[test]
+fn write_check_stores_the_parsed_value_as_the_type_displays_it() {
+    let lookup = HashMap::<String, String>::new();
+    let normalize = |key: &str, value: &str| REGISTRY.normalize_value(&lookup, key, value);
+
+    assert_eq!(normalize("retention_days", " 30 ").unwrap(), "30");
+    assert_eq!(normalize("retention_days", "0030").unwrap(), "30");
+    assert_eq!(normalize("signup_open", " true ").unwrap(), "true");
+    assert_eq!(normalize("strict", "false").unwrap(), "false");
+    assert_eq!(normalize("ratio", " 0.25 ").unwrap(), "0.25");
+    assert_eq!(
+        normalize("title", " kept as given ").unwrap(),
+        " kept as given "
+    );
+    assert_eq!(normalize("footer", "a\n b ").unwrap(), "a\n b ");
+    assert_eq!(
+        normalize("domains", r#" [ "a.example" , "b.example" ] "#).unwrap(),
+        r#"["a.example","b.example"]"#
+    );
+    assert_eq!(normalize("domains", "[]").unwrap(), "[]");
+}
+
+#[test]
+fn write_check_refuses_with_the_key_and_the_typed_cause() {
+    let lookup = HashMap::<String, String>::new();
+
+    for refused in ["0", "3651", "-3", "secret"] {
+        let error = REGISTRY
+            .normalize_value(&lookup, "retention_days", refused)
+            .unwrap_err();
+        let ConfigCoreError::InvalidTypedValue { key, source } = &error else {
+            panic!("{refused}: unexpected {error:?}");
+        };
+        assert_eq!(key, "retention_days");
+        let cause = source
+            .downcast_ref::<SettingError>()
+            .expect("the cause is the type's parse error");
+        assert!(cause.is_for::<Bounded<RetentionDays>>(), "{refused}");
+        assert_eq!(
+            error.to_string(),
+            "config retention_days is not a valid value of its setting type"
+        );
+        let text = chain_text(&error);
+        assert!(!text.contains("secret"), "{text}");
+        assert!(text.starts_with("config retention_days"), "{text}");
+    }
+
+    // A refusal the storage shape already catches keeps its structural classification.
+    assert!(matches!(
+        REGISTRY.normalize_value(&lookup, "domains", r#""a.example""#),
+        Err(ConfigCoreError::InvalidValue {
+            problem: ConfigValueProblem::NotStringArray { found: "string" },
+            ..
+        })
+    ));
+    assert!(matches!(
+        REGISTRY.normalize_value(&lookup, "signup_open", "yes"),
+        Err(ConfigCoreError::InvalidValue {
+            problem: ConfigValueProblem::NotBoolean,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn what_the_write_check_stores_reads_back_as_the_same_value() {
+    let lookup = HashMap::<String, String>::new();
+    for (key, given) in [
+        ("retention_days", " 0042 "),
+        ("signup_open", "true"),
+        ("ratio", "1e-1"),
+        ("domains", r#"["z.example","a.example"]"#),
+        ("footer", "line\nline"),
+    ] {
+        let saved = REGISTRY.normalize_value(&lookup, key, given).unwrap();
+        // Saving what was saved changes nothing.
+        assert_eq!(
+            REGISTRY.normalize_value(&lookup, key, &saved).unwrap(),
+            saved,
+            "{key}"
+        );
+    }
+    let saved = REGISTRY
+        .normalize_value(&lookup, "retention_days", " 0042 ")
+        .unwrap();
+    assert_eq!(
+        RETENTION
+            .read(&stored("retention_days", &saved))
+            .unwrap()
+            .get::<u32>(),
+        42
+    );
+}
+
+#[test]
+fn string_list_and_multiline_text_round_trip() {
+    let list: StringList = r#"["a", "b\"quoted\""]"#.parse().unwrap();
+    assert_eq!(list.0, ["a", "b\"quoted\""]);
+    assert_eq!(list.to_string(), r#"["a","b\"quoted\""]"#);
+    assert_eq!(list.to_string().parse::<StringList>().unwrap(), list);
+    assert_eq!(
+        "[1]".parse::<StringList>(),
+        Err(ConfigValueProblem::NonStringItem {
+            index: 0,
+            found: "number"
+        })
+    );
+
+    let text: MultilineText = " a\r\nb ".parse().unwrap();
+    assert_eq!(text.to_string(), " a\r\nb ");
+}
+
+#[test]
+fn config_key_debug_shows_only_the_key() {
+    let debug = format!("{DOMAINS:?}");
+    assert!(debug.contains("\"domains\""), "{debug}");
+    assert!(!debug.contains("example.com"), "{debug}");
+}

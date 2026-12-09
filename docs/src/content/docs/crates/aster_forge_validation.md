@@ -115,7 +115,7 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 
 主要 API：
 
-- `EmailPolicyList::from_items(items)`：严格解析条目，适合配置写入 normalizer。
+- `EmailPolicyList::from_items(items)`：严格解析条目，适合配置设置类型的 `FromStr`。
 - `EmailPolicyList::from_items_lossy(items, on_invalid)`：跳过非法条目并回调，适合运行时读取时 fail-open。
 - `EmailPolicyList::matches(email, domain)`：检查规范化后的邮箱或域名是否精确命中。
 - `normalize_email_policy_items(items)`：规范化、去重并按稳定顺序输出配置值。
@@ -140,12 +140,11 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 - allowlist / blocklist 的优先级。
 - 命中策略后的 API 错误码和审计。
 
-典型配置 normalizer：
+典型用法是产品 email 策略设置类型的 `FromStr`（`Display` 写回 JSON 数组）：
 
 ```rust
-let raw_items = aster_forge_config::parse_string_array_config_value(value, key)?;
+let aster_forge_config::StringList(raw_items) = value.parse()?;
 let normalized = aster_forge_validation::email_policy::normalize_email_policy_items(raw_items)?;
-let stored = serde_json::to_string(&normalized)?;
 ```
 
 ## Filename

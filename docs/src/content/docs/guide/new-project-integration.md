@@ -346,7 +346,7 @@ Forge 承接：
 
 ## Config 和 Cache
 
-产品侧定义配置 key、默认值、展示 schema、normalizer、权限和审计语义。Forge 负责通用 `aster_forge_system_config` 表/store、runtime config snapshot、reload diff、配置同步消息、展示脱敏 helper、审计字符串 helper 和 cache backend。
+产品侧用 `ConfigKey` 定义配置 key、类型和默认值，以及展示 schema、权限和审计语义。Forge 负责通用 `aster_forge_system_config` 表/store、runtime config snapshot、reload diff、配置同步消息、展示脱敏 helper、审计字符串 helper 和 cache backend。
 
 新项目的系统配置边界建议长这样：
 

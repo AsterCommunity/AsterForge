@@ -29,7 +29,7 @@ title: "aster_forge_utils"
 不适合放在这里的内容：
 
 - 产品配置结构。
-- 配置值 normalizer 和运行时默认值读取，应该用 `aster_forge_config`。
+- 运行时设置的声明、写入检查和读取，应该用 `aster_forge_config::ConfigKey`。
 - 文件名校验，应该用 `aster_forge_validation`。
 - object key 校验，应该用 `aster_forge_storage_core`。
 - API pagination，应该用 `aster_forge_api`。
@@ -81,7 +81,7 @@ Gravatar 的全部 helper 都在这个模块；配置 key 由产品注册，产�
 - `FiniteF32`：有限的 `f32`，拒绝无穷大和 NaN。
 - `Switch`：开关，接受 `true`/`1`/`yes`/`on` 和 `false`/`0`/`no`/`off`（不分大小写，忽略首尾空白），写回 `true` 或 `false`。只接受 `true`/`false` 的设置直接用 `bool`。原来的 `bool_like::parse_bool_like` 已删除，用 `Switch`。
 
-运行时配置用 `aster_forge_config::read_parsed` 读这些类型，`normalize_parsed` 在保存时检查并规范化。
+运行时设置声明成 `aster_forge_config::ConfigKey<T>`，用这些类型读取，保存时按同一个类型检查并规范化（#512）。
 
 ### csv
 

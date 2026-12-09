@@ -4,7 +4,7 @@
 //! definitions, registry construction, storage value conversion, in-process
 //! runtime snapshots, reload diffing, and cross-process reload notifications.
 //! Product crates still own their config keys, localized labels, domain-specific
-//! normalizers, and any derived runtime state that is built from configuration values.
+//! setting types, and any derived runtime state that is built from configuration values.
 //!
 //! Features beyond the core:
 //!
@@ -185,6 +185,7 @@ mod migrations;
 mod notification;
 mod registry;
 mod runtime;
+mod setting;
 #[cfg(feature = "store")]
 mod store;
 mod system_config;
@@ -209,14 +210,14 @@ pub use notification::{
     decode_config_reload_transport_payload, handle_config_reload_notification,
 };
 pub use registry::{
-    ConfigDefinition, ConfigDependencyValidator, ConfigNormalizer, ConfigRegistry,
-    ConfigSeedRecord, ConfigValueLookup,
+    ConfigDefinition, ConfigDependencyValidator, ConfigRegistry, ConfigSeedRecord,
+    ConfigValueLookup,
 };
 pub use runtime::{
     AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigReadError, DerivedConfig,
     Loaded, RuntimeConfigChange, RuntimeConfigRecord, SyncConfigSnapshot, SyncRuntimeConfig,
-    normalize_parsed, read_parsed,
 };
+pub use setting::{ConfigKey, MultilineText, SettingValue, StringList};
 #[cfg(feature = "store")]
 pub use store::{
     ConfigAudience, ConfigSensitivity, DOMAIN, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded,
@@ -226,12 +227,12 @@ pub use store::{
 pub use system_config::{PresentedSystemConfig, SystemConfigEntry};
 pub use value::{
     ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, config_value_audit_string,
-    normalize_string_enum_set_selection, parse_single_string_enum_selection,
-    parse_string_array_config_value, parse_string_enum_set_selection, present_config_value,
+    parse_single_string_enum_selection, parse_string_enum_set_selection, present_config_value,
     validate_storage_value,
 };
 
-/// Builds a static [`ConfigRegistry`] from a list of [`ConfigDefinition`] items.
+/// Builds a static [`ConfigRegistry`] from a list of [`ConfigDefinition`] items, each built
+/// from its setting's [`ConfigKey`].
 ///
 /// Product crates normally wrap this macro in their own module that names
 /// product-specific keys and default functions. Keeping registration declarative
@@ -240,15 +241,12 @@ pub use value::{
 /// Duplicate and empty keys in the static list are rejected at compile time.
 ///
 /// ```
-/// use aster_forge_config::ConfigDefinition;
+/// use aster_forge_config::{ConfigKey, MultilineText};
 ///
-/// const FIRST: ConfigDefinition = ConfigDefinition {
-///     key: "first",
-///     ..ConfigDefinition::private_system()
-/// };
-/// const SECOND: ConfigDefinition = ConfigDefinition { key: "second", ..FIRST };
+/// const FIRST: ConfigKey<String> = ConfigKey::new("first", String::new);
+/// const SECOND: ConfigKey<MultilineText> = ConfigKey::new("second", MultilineText::default);
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY = [FIRST, SECOND];
+///     static REGISTRY = [FIRST.definition(), SECOND.definition().in_category("site")];
 /// }
 /// aster_forge_config::define_config_registry! {
 ///     static EMPTY_REGISTRY = [];
@@ -258,26 +256,21 @@ pub use value::{
 /// ```
 ///
 /// ```compile_fail,E0080
-/// use aster_forge_config::ConfigDefinition;
+/// use aster_forge_config::ConfigKey;
 ///
-/// const DEFINITION: ConfigDefinition = ConfigDefinition {
-///     key: "duplicate",
-///     ..ConfigDefinition::private_system()
-/// };
+/// const SETTING: ConfigKey<String> = ConfigKey::new("duplicate", String::new);
+/// const OTHER: ConfigKey<bool> = ConfigKey::new("duplicate", || false);
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY = [DEFINITION, DEFINITION];
+///     static REGISTRY = [SETTING.definition(), OTHER.definition()];
 /// }
 /// ```
 ///
 /// ```compile_fail,E0080
-/// use aster_forge_config::ConfigDefinition;
+/// use aster_forge_config::ConfigKey;
 ///
-/// const DEFINITION: ConfigDefinition = ConfigDefinition {
-///     key: "",
-///     ..ConfigDefinition::private_system()
-/// };
+/// const SETTING: ConfigKey<String> = ConfigKey::new("", String::new);
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY = [DEFINITION];
+///     static REGISTRY = [SETTING.definition()];
 /// }
 /// ```
 #[macro_export]
@@ -301,13 +294,13 @@ macro_rules! define_config_registry {
 pub const fn __assert_unique_config_definition_keys(definitions: &[ConfigDefinition]) {
     let mut index = 0;
     while index < definitions.len() {
-        let key = definitions[index].key;
+        let key = definitions[index].key();
         assert!(!key.is_empty(), "config definition key cannot be empty");
 
         let mut other = index + 1;
         while other < definitions.len() {
             assert!(
-                !const_str_eq(key, definitions[other].key),
+                !const_str_eq(key, definitions[other].key()),
                 "duplicate config definition key"
             );
             other += 1;

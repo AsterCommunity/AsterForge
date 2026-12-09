@@ -68,7 +68,7 @@ SMTP 的 TLS 后端在编译期选定（[RFC 0003](../../rfcs/0003-tls-backends-
 这些 helper 只处理产品无关的存储值规范化：
 
 - SMTP host 会 trim、转小写，空值表示未配置，非空值不能包含空白字符。
-- SMTP port 是类型化设置 `SmtpPort`（#505）：`1..=65535` 的整数，按 `get::<u16>()` 使用。产品用 `aster_forge_config::read_parsed::<SmtpPort>` 读、`normalize_parsed::<SmtpPort>` 规范化，和其他类型化设置一样：存储的值解析不了时拒绝启动，不会退回默认值。拒绝是 `aster_forge_utils::setting::SettingError`（`SMTP port must be between 1 and 65535`）。
+- SMTP port 是类型化设置 `SmtpPort`（#505）：`1..=65535` 的整数，按 `get::<u16>()` 使用。产品把端口设置声明成 `aster_forge_config::ConfigKey<SmtpPort>`（#512），读取和保存都按这个类型，和其他类型化设置一样：存储的值解析不了时拒绝启动，不会退回默认值。拒绝是 `aster_forge_utils::setting::SettingError`（`SMTP port must be between 1 and 65535`）。
 - sender address 会 trim、转小写，空值表示未配置，非空值必须符合 Aster 轻量 email 规则。
 - sender name 会 trim，最长 128 字节。
 - mail security 接受 `true/false`、`1/0`、`yes/no`、`on/off`，存储为 `true` / `false`。

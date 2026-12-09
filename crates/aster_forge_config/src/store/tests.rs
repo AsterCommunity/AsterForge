@@ -17,44 +17,33 @@ use super::{
     SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
 };
 use crate::{
-    ConfigDefinition, ConfigRegistry, ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility,
-    config_value_audit_string,
+    ConfigDefinition, ConfigKey, ConfigRegistry, ConfigSource, ConfigValue, ConfigValueType,
+    ConfigVisibility, StringList, config_value_audit_string,
 };
 
 const PRIMARY_KEY: &str = "primary_key";
 const ARRAY_KEY: &str = "array_key";
 const DEPRECATED_KEY: &str = "deprecated_key";
 
-fn primary_default() -> String {
-    "primary default".to_owned()
-}
+const PRIMARY_SETTING: ConfigKey<String> =
+    ConfigKey::new(PRIMARY_KEY, || "primary default".to_owned());
+const ARRAY_SETTING: ConfigKey<StringList> = ConfigKey::new(ARRAY_KEY, || {
+    StringList(vec!["https://example.com".to_owned()])
+});
 
-fn array_default() -> String {
-    "[\"https://example.com\"]".to_owned()
-}
+const PRIMARY: ConfigDefinition = PRIMARY_SETTING
+    .definition()
+    .in_category("site.branding")
+    .described("Primary config");
 
-const PRIMARY: ConfigDefinition = ConfigDefinition {
-    key: PRIMARY_KEY,
-    default_fn: primary_default,
-    value_type: ConfigValueType::String,
-    category: "site.branding",
-    description: "Primary config",
-    ..ConfigDefinition::private_system()
-};
-
-const ARRAY: ConfigDefinition = ConfigDefinition {
-    key: ARRAY_KEY,
-    default_fn: array_default,
-    value_type: ConfigValueType::StringArray,
-    category: "site.public",
-    description: "Array config",
-    visibility: ConfigVisibility::Public,
-    ..ConfigDefinition::private_system()
-};
+const ARRAY: ConfigDefinition = ARRAY_SETTING
+    .definition()
+    .in_category("site.public")
+    .described("Array config")
+    .visible_to(ConfigVisibility::Public);
 
 static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[PRIMARY, ARRAY]);
-static DUPLICATE_REGISTRY: ConfigRegistry =
-    ConfigRegistry::new(&[PRIMARY, ConfigDefinition { ..PRIMARY }]);
+static DUPLICATE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[PRIMARY, PRIMARY]);
 const CONFIG: SystemConfigStoreConfig = SystemConfigStoreConfig::new(&REGISTRY, &[DEPRECATED_KEY]);
 
 /// A product without migrations of its own.
