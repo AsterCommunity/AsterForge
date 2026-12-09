@@ -2,8 +2,8 @@
 //! needs on an account with and without TOTP, under the account's lock.
 
 use aster_forge_auth::accounts::{
-    Account, AccountStoreError, FirstFactor, NoSecondFactors, PasskeyVerification,
-    SecondFactorsMigrated, SignInLock,
+    Account, AccountStoreError, FirstFactor, NoSecondFactors, NoSecondFactorsError,
+    PasskeyVerification, SignInLock,
 };
 use aster_forge_auth::mfa::{SecondFactorInput, SignInDecision};
 
@@ -349,13 +349,34 @@ pub(super) async fn a_dropped_pending_sign_in_completes_nothing(backend: Backend
     database.cleanup().await;
 }
 
-/// A product with Forge's second-factor tables cannot complete sign-ins without them.
+/// A product with Forge's second-factor tables cannot complete sign-ins without them, whatever
+/// set its component verified: the catalog decides, not the `ForgeReady`.
 pub(super) async fn no_second_factors_is_refused_with_the_mfa_tables(backend: Backend) {
     let (database, db) = backend.open().await;
-    let ready = migrate_mfa(&db, TestClock::at(T0)).await.expect("migrate");
-    assert_eq!(
-        NoSecondFactors::connect(&ready).expect_err("has second factors"),
-        SecondFactorsMigrated
+    let clock = TestClock::at(T0);
+    let store = ready_store(&db, clock.clone()).await;
+    adopt_fixed(&db, &store, ALICE).await;
+    let ready = migrate_mfa(&db, clock.clone()).await.expect("migrate");
+    assert!(
+        matches!(
+            NoSecondFactors::connect(&ready).await,
+            Err(NoSecondFactorsError::SecondFactorsMigrated)
+        ),
+        "a ready with the MFA tables"
+    );
+    let accounts_only = aster_forge_db::schema::verify(
+        &db,
+        AccountStore::tables(),
+        aster_forge_db::clock::Clock::new(clock),
+    )
+    .await
+    .expect("the account table is there");
+    assert!(
+        matches!(
+            NoSecondFactors::connect(&accounts_only).await,
+            Err(NoSecondFactorsError::SecondFactorsMigrated)
+        ),
+        "a role that verified only the account table, on a database with TOTP"
     );
     db.close().await.expect("close");
     database.cleanup().await;

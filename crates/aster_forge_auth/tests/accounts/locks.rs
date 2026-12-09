@@ -355,6 +355,7 @@ pub(super) async fn without_second_factors_a_first_factor_signs_in(backend: Back
     let (database, db, store, clock) = open(backend).await;
     let alice = alice(&db, &store).await;
     let no_second = NoSecondFactors::connect(&migrate(&db, clock).await.expect("migrate"))
+        .await
         .expect("no second-factor tables");
     let complete = async |by: &FirstFactor| {
         with_transaction(&AuthConnection::new(&db), async |auth| {

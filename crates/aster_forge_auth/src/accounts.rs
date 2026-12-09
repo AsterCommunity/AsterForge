@@ -85,5 +85,5 @@ pub use proof::{
     AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
     Recency, SessionKind, SessionProof, SessionProofError,
 };
-pub use sign_in::{NoSecondFactors, PendingSignIn, SecondFactorsMigrated, SignedIn};
+pub use sign_in::{NoSecondFactors, NoSecondFactorsError, PendingSignIn, SignedIn};
 pub use store::AccountStore;

@@ -1,7 +1,8 @@
 //! A sign-in between its two steps: [`PendingSignIn`] from the account's lock, [`SignedIn`] once
 //! the second-factor step completed it, and [`NoSecondFactors`] for a product without them.
 
-use aster_forge_db::schema::ForgeReady;
+use aster_forge_db::DbError;
+use aster_forge_db::schema::{ForgeReady, SchemaCheckError, SchemaGap};
 use chrono::{DateTime, Utc};
 
 use super::held::Held;
@@ -9,12 +10,9 @@ use super::model::Account;
 use super::proof::Factors;
 use crate::account::{AuthTxn, Precedes, stage};
 
-/// Forge's second-factor tables (`mfa::migrations()`): a `ForgeReady` holding either has second
-/// factors, and [`NoSecondFactors::connect`] refuses it.
-const SECOND_FACTOR_TABLES: [&str; 2] = [
-    "aster_forge_auth_totp_factors",
-    "aster_forge_auth_recovery_codes",
-];
+mod probe;
+#[cfg(all(test, feature = "mfa"))]
+mod tests;
 
 /// A first factor that still counts, on its account locked by
 /// [`AccountStore::lock_first_factor`](super::AccountStore::lock_first_factor), at stage `S` of
@@ -121,32 +119,48 @@ impl<'t> SignedIn<'t> {
     }
 }
 
-/// The second-factor step of a product that has no second factors: it never ran
-/// `mfa::migrations()`, so no account has one. A product that has them uses `MfaStore` instead,
-/// and cannot make this ([`Self::connect`]).
+/// The second-factor step of a product that has no second factors: its database has none of
+/// Forge's second-factor tables (`mfa::migrations()`), so no account has one. A product that has
+/// them uses `MfaStore` instead, and cannot make this ([`Self::connect`]).
 #[derive(Clone, Debug)]
 pub struct NoSecondFactors(());
 
-/// Why [`NoSecondFactors::connect`] refused: the product has second factors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the product runs the second-factor migrations: complete sign-ins through MfaStore")]
-pub struct SecondFactorsMigrated;
+/// Why [`NoSecondFactors::connect`] refused.
+#[derive(Debug, thiserror::Error)]
+pub enum NoSecondFactorsError {
+    /// The database has a second-factor table: complete sign-ins through `MfaStore`.
+    #[error("the database has second-factor tables: complete sign-ins through MfaStore")]
+    SecondFactorsMigrated,
+    /// The catalog could not be read.
+    #[error("the second-factor tables could not be looked up")]
+    Catalog(#[source] DbError),
+}
 
 impl NoSecondFactors {
-    /// The step for the database `ready` verified.
+    /// The step for the database `ready` verified, once its catalog shows none of Forge's
+    /// second-factor tables. It asks the database itself, not `ready`'s verified set: a
+    /// component that verifies only the account table still sees the TOTP table another one
+    /// migrated.
     ///
     /// # Errors
     ///
-    /// [`SecondFactorsMigrated`] when `ready`'s verified set holds Forge's second-factor tables.
-    pub fn connect(ready: &ForgeReady) -> Result<Self, SecondFactorsMigrated> {
-        if ready
-            .tables()
-            .iter()
-            .any(|table| SECOND_FACTOR_TABLES.contains(&table.table()))
-        {
-            return Err(SecondFactorsMigrated);
+    /// [`NoSecondFactorsError::SecondFactorsMigrated`] when either table, or anything of that
+    /// name, exists; [`NoSecondFactorsError::Catalog`] when the catalog query failed.
+    pub async fn connect(ready: &ForgeReady) -> Result<Self, NoSecondFactorsError> {
+        let (db, clock) = ready.clone().into_parts();
+        match aster_forge_db::schema::verify(&db, probe::tables(), clock).await {
+            Err(SchemaCheckError::SchemaOutdated(outdated))
+                if outdated
+                    .gaps()
+                    .iter()
+                    .all(|gap| matches!(gap, SchemaGap::Table(_)))
+                    && outdated.gaps().len() == probe::tables().len() =>
+            {
+                Ok(Self(()))
+            }
+            Err(SchemaCheckError::Catalog(error)) => Err(NoSecondFactorsError::Catalog(error)),
+            _ => Err(NoSecondFactorsError::SecondFactorsMigrated),
         }
-        Ok(Self(()))
     }
 
     /// Completes `pending`: a password or a passkey signs in. A first factor recorded for a

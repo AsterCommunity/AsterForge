@@ -87,7 +87,8 @@ impl FirstFactor {
     /// The first factor a product recorded in its own second-factor flow row, with the session
     /// version it passed at ([`Self::session_version`]). It signs in only with a second factor
     /// passed in the same transaction (`MfaStore::second_factor_in`, feature `mfa`), never on its
-    /// own.
+    /// own. That the first factor passed is the product's word, as for a passkey: the product
+    /// keeps the flow row. Forge issuing the recorded first factor itself is a follow-up.
     #[must_use]
     pub const fn from_mfa_flow(account: AccountId, session_version: SessionVersion) -> Self {
         Self {

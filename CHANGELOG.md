@@ -124,11 +124,14 @@ cutover: stop old instances before the new one migrates. (#139)
     into a `SignedIn`: `MfaStore::second_factor_in(pending, SecondFactorInput, &budget)`
     (`SignInDecision`: `SignedIn`, `SecondFactorNeeded`, `Rejected`, `Limited`), or
     `NoSecondFactors::sign_in` in a product without second factors (`NoSecondFactors::connect`
-    refuses a `ForgeReady` with Forge's second-factor tables). An account with TOTP needs a code
+    asks the database catalog and refuses when Forge's second-factor tables exist, whatever set
+    the component verified). An account with TOTP needs a code
     or a recovery code after a password or a passkey with presence only; a passkey asserted with
     user verification (`PasskeyVerification::UserVerified`) counts as both factors, on the
     product's word: Forge does not verify WebAuthn assertions (#529). A first factor recorded for
-    a second-factor step (`from_mfa_flow`) signs in only with a second factor passed. The
+    a second-factor step (`from_mfa_flow`) signs in only with a second factor passed; that the
+    first factor passed is the product's word too, until Forge issues the recorded first factor
+    itself. The
     guarantee covers TOTP and recovery codes; an instance's email-code requirement stays the
     product's until Forge has email codes.
   - Types: `Account`, `AccountStatus`, `EmailStanding` (`AwaitingActivation`, `AwaitingClaim`,
