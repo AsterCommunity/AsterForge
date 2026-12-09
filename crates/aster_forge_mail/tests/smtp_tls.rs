@@ -18,7 +18,7 @@ use aster_forge_mail::{
 fn settings(port: u16, encryption_enabled: bool) -> impl Fn() -> MailRuntimeSettings {
     move || MailRuntimeSettings {
         smtp_host: "localhost".to_owned(),
-        smtp_port: port,
+        smtp_port: aster_forge_mail::SmtpPort::try_from(u64::from(port)).expect("a bound port"),
         smtp_username: String::new(),
         smtp_password: String::new(),
         from_address: "ops@example.com".to_owned(),

@@ -1845,6 +1845,26 @@ cutover: stop old instances before the new one migrates. (#139)
     `validate_sections()` then `validate()` pairs (AsterDrive `prepare_common`, AsterYggdrasil
     `prepare_common_state`, AsterDrive's CLI after its `database.url` override) with
     `config.validate()?`.
+- **`aster_forge_mail`: the SMTP port is a typed setting (breaking, #505)** — `SmtpPort`
+  (`aster_forge_utils::setting::Bounded<SmtpPortBounds>`, 1 to 65535) replaces the `u16` of
+  `MailRuntimeSettings::smtp_port` and of `DEFAULT_MAIL_SMTP_PORT`; read it as a number with
+  `get::<u16>()`. `parse_smtp_port` and `normalize_smtp_port_config_value` are removed with
+  `MailConfigField::SmtpPort` and `MailConfigProblem::NotAPort`: the port was read leniently,
+  each product deciding what a value that does not parse meant.
+  - **Migration (products):** read the stored port with
+    `aster_forge_config::read_parsed(values, KEY, DEFAULT_MAIL_SMTP_PORT)?` in the mail settings'
+    `DerivedConfig`, and give its definition `normalize_parsed::<SmtpPort>`; build
+    `MailRuntimeSettings { smtp_port, .. }` with the `SmtpPort` itself. A stored port that does
+    not parse now refuses startup, naming the key, instead of falling back. A dependency
+    validator that builds the settings from a `&dyn ConfigValueLookup` (AsterDrive's
+    `validate_email_code_mail_settings`) maps the read error into its result with
+    `.map_err(|error| ConfigCoreError::rejected_value(error.key(), error))`. Delete the product's
+    own port wrapper and its normalizer (AsterYggdrasil's `config/mail.rs` and
+    `definitions.rs`). `normalize_parsed` refuses with `ConfigCoreError::RejectedValue` whose
+    source is a `SettingError`, not the product's error: a product whose mapping of
+    `RejectedValue` treats a source it does not know as a server error (AsterYggdrasil's
+    `errors.rs`) maps `SettingError` to its validation error, or an administrator's mistyped
+    port becomes a 500.
 - **Typed runtime settings: refused at startup, last good value kept while running (breaking,
   #478)** — every runtime setting is read into a type, and a stored value that does not parse is
   never replaced by a default.
