@@ -4,6 +4,7 @@
 //! locale) and `MySQL` (`utf8mb4_0900_bin`). `LIKE` is left out: `SQLite`'s ignores ASCII case
 //! whatever the collation.
 
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::ddl;
 use aster_forge_test::database::TestDatabase;
 use aster_forge_test::suite::TestContainerSuite;
@@ -95,6 +96,36 @@ async fn byte_order(db: &DatabaseConnection) {
     );
 }
 
+/// On `PostgreSQL` a `"C"` key compares with a column of the default collation (a product's
+/// plain `varchar`) without an explicit collation: the non-default implicit collation wins, so
+/// the comparison is by bytes. What `LegacyImport` relies on when it matches a Forge key with a
+/// legacy product table.
+async fn postgres_compares_with_a_default_collation_column(db: &DatabaseConnection) {
+    for sql in [
+        "CREATE TABLE plain_names (k varchar(64) NOT NULL)",
+        "INSERT INTO plain_names (k) VALUES ('abc'), ('ABC'), ('a.b')",
+    ] {
+        db.execute_sql(sql).await.expect(sql);
+    }
+    assert_eq!(
+        sorted(
+            db,
+            "SELECT b.k FROM binary_key_order b JOIN plain_names p ON b.k = p.k ORDER BY b.k"
+        )
+        .await,
+        ["ABC", "a.b", "abc"]
+    );
+    assert_eq!(
+        sorted(
+            db,
+            "SELECT p.k FROM plain_names p WHERE NOT EXISTS \
+             (SELECT 1 FROM binary_key_order b WHERE b.k = p.k) ORDER BY p.k"
+        )
+        .await,
+        Vec::<String>::new()
+    );
+}
+
 async fn on(handle: TestDatabase) {
     let db = handle.connect().await;
     byte_order(&db).await;
@@ -109,7 +140,12 @@ async fn sqlite_binary_keys_order_by_bytes() {
 
 #[tokio::test]
 async fn postgres_binary_keys_order_by_bytes() {
-    on(TestDatabase::postgres(&TestContainerSuite::new(SUITE), "binary_key_order").await).await;
+    let handle = TestDatabase::postgres(&TestContainerSuite::new(SUITE), "binary_key_order").await;
+    let db = handle.connect().await;
+    byte_order(&db).await;
+    postgres_compares_with_a_default_collation_column(&db).await;
+    db.close().await.expect("close");
+    handle.cleanup().await;
 }
 
 #[tokio::test]
