@@ -1,32 +1,38 @@
-//! The MFA tables and their store.
+//! The MFA tables and their store ([`MfaStore`]): the factor row lock and what every operation
+//! shares here; TOTP in `totp`, recovery codes in `recovery`, the sealing keys in `keys`, the
+//! errors in `error`.
 
 use std::time::Duration;
 
-use aster_forge_crypto::{CryptoError, MasterKey, SecretContext, SecretSealer};
-use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Locked, LockedOne, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
-use aster_forge_utils::time::storable;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Asterisk, Expr, Func, Query};
 use sea_orm::{
-    ColumnTrait as _, Condition, ConnectionTrait as _, DatabaseConnection, DbErr, EntityTrait as _,
+    ColumnTrait as _, ConnectionTrait as _, DatabaseConnection, DbErr, EntityTrait as _,
     QueryFilter as _, Set,
 };
-use zeroize::Zeroizing;
 
-use super::budget::{Admission, SecondFactorBudget, SecondFactorBudgetError};
-use super::recovery::{RecoveryCodeHash, RecoveryCodes};
-use super::totp::{TotpSecret, matching_step, parse_code, provisioning_uri};
-use crate::shared::setting::RecoveryCodeCount;
+use super::budget::{Admission, SecondFactorBudget};
 use crate::shared::stage::Mfa;
 use crate::shared::{AccountId, AuthTxn};
 
 #[cfg(feature = "migrations")]
 pub(super) mod adopt;
 pub(crate) mod entity;
+mod error;
+mod keys;
+mod recovery;
+mod totp;
+
+use error::database;
+
+pub(crate) use error::Result;
+pub use error::{MfaField, MfaFieldProblem, MfaStoreError};
+pub use keys::MfaSecretKeys;
+pub use totp::TotpEnrollment;
 
 use entity::{recovery_code, totp_factor};
 
@@ -40,126 +46,8 @@ pub const MFA_DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.auth.mfa
 /// [`MfaStore::stage_totp_in`].
 pub const TOTP_ENROLLMENT_TTL: Duration = Duration::from_mins(5);
 
-/// The sealing purpose of TOTP secrets; a persistence contract.
-const SECRET_CONTEXT: SecretContext =
-    SecretContext::new("com.astercosm.forge.auth.mfa/totp-secret/v1");
-
 /// Longest issuer or account label of a provisioning URI, in bytes.
 pub const MAX_TOTP_LABEL_BYTES: usize = 255;
-
-/// The keys TOTP secrets are sealed with: the current master key, and optionally the previous
-/// one during a key rotation (secrets it opens are sealed again with the current key when next
-/// accepted).
-#[derive(Clone)]
-pub struct MfaSecretKeys {
-    sealer: SecretSealer,
-}
-
-impl MfaSecretKeys {
-    /// Seals with `current`.
-    #[must_use]
-    pub fn new(current: MasterKey) -> Self {
-        Self {
-            sealer: SecretSealer::new(SECRET_CONTEXT, current),
-        }
-    }
-
-    /// Also opens secrets sealed with `previous`.
-    #[must_use]
-    pub fn with_previous(self, previous: MasterKey) -> Self {
-        Self {
-            sealer: self.sealer.with_previous(previous),
-        }
-    }
-}
-
-impl std::fmt::Debug for MfaSecretKeys {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("MfaSecretKeys(..)")
-    }
-}
-
-/// The value an [`MfaStoreError::InvalidEntry`] refers to.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum MfaField {
-    /// The provisioning URI's issuer label.
-    Issuer,
-    /// The provisioning URI's account label.
-    AccountLabel,
-}
-
-impl std::fmt::Display for MfaField {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Issuer => "TOTP issuer label",
-            Self::AccountLabel => "TOTP account label",
-        })
-    }
-}
-
-/// Why an [`MfaField`] was refused.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MfaFieldProblem {
-    /// The value is empty.
-    Empty,
-    /// The label contains a colon, which the Key URI Format reserves as the label separator.
-    ContainsColon,
-    /// The value is longer than allowed.
-    TooLong {
-        /// The maximum length in bytes.
-        max_bytes: usize,
-    },
-}
-
-impl std::fmt::Display for MfaFieldProblem {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Empty => formatter.write_str("must not be empty"),
-            Self::ContainsColon => formatter.write_str("must not contain a colon"),
-            Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
-        }
-    }
-}
-
-/// Errors of [`MfaStore`]. `Display` never shows secrets, codes or driver text: the sources
-/// carry the details.
-#[derive(Debug, thiserror::Error)]
-pub enum MfaStoreError {
-    /// A request value was refused; nothing was written.
-    #[error("{field} {problem}")]
-    InvalidEntry {
-        /// The refused value.
-        field: MfaField,
-        /// Why it was refused.
-        problem: MfaFieldProblem,
-    },
-    /// A stored TOTP secret did not open (another key, a damaged envelope, or an envelope moved
-    /// to another account or slot) or is not a valid secret.
-    #[error("a stored TOTP secret could not be opened")]
-    SecretUnreadable(#[source] Option<CryptoError>),
-    /// Sealing a new TOTP secret failed.
-    #[error("a TOTP secret could not be sealed")]
-    Sealing(#[source] CryptoError),
-    /// The clock reads a time the store cannot use (a `Clock` reading:
-    /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap
-    /// second); or a timestamp derived from it (an enrolment's expiry) would pass that.
-    #[error("the clock is outside the range MFA can use")]
-    Clock,
-    /// The second-factor budget gave no decision; nothing was verified.
-    #[error("the second-factor budget gave no decision")]
-    Budget(#[source] SecondFactorBudgetError),
-    /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
-    /// classification.
-    #[error("the MFA database operation failed")]
-    Database(#[from] DbError),
-}
-
-pub(crate) type Result<T> = std::result::Result<T, MfaStoreError>;
-
-fn database(error: sea_orm::DbErr) -> MfaStoreError {
-    MfaStoreError::Database(DbError::from(error))
-}
 
 /// The result of a second-factor check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,43 +78,6 @@ impl SecondFactorOutcome {
     }
 }
 
-/// A staged TOTP enrolment, to show once: the secret for manual entry and the provisioning URI
-/// for a QR code. `Debug` hides both; they are zeroed on drop.
-pub struct TotpEnrollment {
-    secret_base32: Zeroizing<String>,
-    provisioning_uri: Zeroizing<String>,
-    expires_at: DateTime<Utc>,
-}
-
-impl TotpEnrollment {
-    /// The secret as unpadded base32, for manual entry.
-    #[must_use]
-    pub fn secret_base32(&self) -> &str {
-        &self.secret_base32
-    }
-
-    /// The `otpauth://totp/` URI, for a QR code.
-    #[must_use]
-    pub fn provisioning_uri(&self) -> &str {
-        &self.provisioning_uri
-    }
-
-    /// When the staged secret stops being confirmable.
-    #[must_use]
-    pub const fn expires_at(&self) -> DateTime<Utc> {
-        self.expires_at
-    }
-}
-
-impl std::fmt::Debug for TotpEnrollment {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("TotpEnrollment")
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
-    }
-}
-
 /// An account's second factors, for a status page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MfaStatus {
@@ -245,21 +96,6 @@ pub struct MfaRemoval {
     pub totp_factor: bool,
     /// Recovery codes removed, used or not.
     pub recovery_codes: u64,
-}
-
-/// The two slots a sealed secret is bound to, part of its AAD.
-#[derive(Clone, Copy)]
-enum Slot {
-    Active,
-    Pending,
-}
-
-fn aad(account: AccountId, slot: Slot) -> String {
-    let slot = match slot {
-        Slot::Active => "active",
-        Slot::Pending => "pending",
-    };
-    format!("totp:{account}:{slot}")
 }
 
 /// The `aster_forge_auth_totp_factors` and `aster_forge_auth_recovery_codes` tables (features
@@ -354,33 +190,6 @@ impl Now {
     }
 }
 
-/// A timestamp derived from a reading (an enrolment's expiry) as stored, or
-/// [`MfaStoreError::Clock`] past [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE).
-fn stored_after(now: DateTime<Utc>, lifetime: Duration) -> Result<DateTime<Utc>> {
-    chrono::TimeDelta::from_std(lifetime)
-        .ok()
-        .and_then(|lifetime| now.checked_add_signed(lifetime))
-        .and_then(|at| storable(at).ok())
-        .ok_or(MfaStoreError::Clock)
-}
-
-fn check_label(field: MfaField, label: &str) -> Result<()> {
-    let problem = if label.is_empty() {
-        Some(MfaFieldProblem::Empty)
-    } else if label.contains(':') {
-        Some(MfaFieldProblem::ContainsColon)
-    } else if label.len() > MAX_TOTP_LABEL_BYTES {
-        Some(MfaFieldProblem::TooLong {
-            max_bytes: MAX_TOTP_LABEL_BYTES,
-        })
-    } else {
-        None
-    };
-    problem.map_or(Ok(()), |problem| {
-        Err(MfaStoreError::InvalidEntry { field, problem })
-    })
-}
-
 /// Locks the account's factor row (the `Mfa` stage's lock), if there is one.
 pub(crate) async fn lock_factor(
     db: &impl InTransaction,
@@ -413,316 +222,6 @@ async fn ensure_factor(
 }
 
 impl MfaStore {
-    fn seal(&self, account: AccountId, slot: Slot, secret: &TotpSecret) -> Result<String> {
-        self.keys
-            .sealer
-            .seal(aad(account, slot).as_bytes(), secret.expose_bytes())
-            .map_err(MfaStoreError::Sealing)
-    }
-
-    /// Opens a stored secret; the flag says it was sealed with the previous key.
-    fn open(&self, account: AccountId, slot: Slot, envelope: &str) -> Result<(TotpSecret, bool)> {
-        let opened = self
-            .keys
-            .sealer
-            .open(aad(account, slot).as_bytes(), envelope)
-            .map_err(|error| MfaStoreError::SecretUnreadable(Some(error)))?;
-        let secret = TotpSecret::from_bytes(opened.plaintext())
-            .ok_or(MfaStoreError::SecretUnreadable(None))?;
-        Ok((secret, opened.needs_reseal()))
-    }
-
-    /// Stages a new TOTP secret for the account, confirmable for [`TOTP_ENROLLMENT_TTL`] with
-    /// [`Self::confirm_totp_in`]. A secret staged earlier is replaced; an active secret keeps
-    /// working until the new one is confirmed. `issuer` (the product or site) and
-    /// `account_label` (what the user recognizes, such as a username) label the
-    /// authenticator entry.
-    ///
-    /// # Errors
-    ///
-    /// [`MfaStoreError::InvalidEntry`] for an empty label, one with a colon or one over
-    /// [`MAX_TOTP_LABEL_BYTES`], checked before anything is read; [`MfaStoreError::Clock`],
-    /// [`MfaStoreError::Sealing`] and [`MfaStoreError::Database`].
-    pub async fn stage_totp_in(
-        &self,
-        txn: &AuthTxn<'_, Mfa>,
-        issuer: &str,
-        account_label: &str,
-    ) -> Result<TotpEnrollment> {
-        check_label(MfaField::Issuer, issuer)?;
-        check_label(MfaField::AccountLabel, account_label)?;
-        let account = txn.account();
-        let db = &txn.transaction();
-        let factor = ensure_factor(db, account).await?;
-        let now = Now::read(&self.clock, &factor)?;
-        let secret = TotpSecret::generate();
-        let envelope = self.seal(account, Slot::Pending, &secret)?;
-        let expires_at = stored_after(now.at, TOTP_ENROLLMENT_TTL)?;
-        totp_factor::Entity::update_many()
-            .col_expr(
-                totp_factor::Column::PendingEnvelope,
-                Expr::value(Some(envelope)),
-            )
-            .col_expr(
-                totp_factor::Column::PendingExpiresAt,
-                Expr::value(Some(expires_at)),
-            )
-            .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at))
-            .filter(totp_factor::Column::AccountId.eq(account.get()))
-            .exec(db)
-            .await
-            .map_err(database)?;
-        Ok(TotpEnrollment {
-            secret_base32: secret.to_base32(),
-            provisioning_uri: provisioning_uri(&secret, issuer, account_label),
-            expires_at,
-        })
-    }
-
-    /// Confirms the staged secret with a code from the authenticator: on
-    /// [`SecondFactorOutcome::Accepted`] it becomes the active secret (replacing any earlier
-    /// one) and the confirming step its last accepted step. A missing or expired staged secret
-    /// (expired exactly [`TOTP_ENROLLMENT_TTL`] after staging) is
-    /// [`SecondFactorOutcome::Rejected`].
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::verify_totp_in`].
-    pub async fn confirm_totp_in(
-        &self,
-        txn: &AuthTxn<'_, Mfa>,
-        budget: &SecondFactorBudget,
-        code: &str,
-    ) -> Result<SecondFactorOutcome> {
-        let account_id = txn.account().get();
-        let checked = async {
-            let account = txn.account();
-            if let Some(limited) = admit(budget, account).await? {
-                return Ok(limited);
-            }
-            let Some(code) = parse_code(code) else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            let db = &txn.transaction();
-            let LockedOne::Found(row) = lock_factor(db, account).await? else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            let now = Now::read(&self.clock, &row)?;
-            let row = row.into_row();
-            let (Some(pending), Some(expires_at)) =
-                (row.pending_envelope.clone(), row.pending_expires_at)
-            else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            if expires_at <= now.at {
-                return Ok(SecondFactorOutcome::Rejected);
-            }
-            let (secret, _) = self.open(account, Slot::Pending, &pending)?;
-            let Some(step) = matching_step(&secret, &code[..], now.unix) else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            let active = self.seal(account, Slot::Active, &secret)?;
-            let updated = totp_factor::Entity::update_many()
-                .col_expr(
-                    totp_factor::Column::SecretEnvelope,
-                    Expr::value(Some(active)),
-                )
-                .col_expr(totp_factor::Column::EnabledAt, Expr::value(Some(now.at)))
-                .col_expr(totp_factor::Column::LastUsedStep, Expr::value(Some(step)))
-                .col_expr(
-                    totp_factor::Column::PendingEnvelope,
-                    Expr::value(Option::<String>::None),
-                )
-                .col_expr(
-                    totp_factor::Column::PendingExpiresAt,
-                    Expr::value(Option::<DateTime<Utc>>::None),
-                )
-                .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at))
-                .filter(totp_factor::Column::AccountId.eq(account.get()))
-                .filter(totp_factor::Column::PendingEnvelope.eq(pending))
-                .exec(db)
-                .await
-                .map_err(database)?;
-            Ok(outcome(updated.rows_affected))
-        }
-        .await;
-        logged_outcome("confirm_totp", account_id, checked)
-    }
-
-    /// Checks a TOTP code against the account's active secret and spends its step.
-    ///
-    /// One attempt of `budget` is taken first. The code may belong to the current step or one
-    /// step either side (whitespace inside it is ignored); it is accepted only if its step is
-    /// later than the last accepted one, which it then becomes: the same code, or any code of
-    /// the same or an earlier step, never verifies again. When the code matches two steps of the
-    /// window, the later one is spent.
-    ///
-    /// Residual risk, accepted: when the code matches only the earlier of two steps that share six
-    /// digits, and the later one is outside the window, that earlier step is spent; once the window
-    /// reaches the later step, the same digits are accepted for it. Telling those digits apart from a
-    /// correct guess for the later step is impossible, and they are exactly as likely (one in a
-    /// million per attempt), so this is a guess, not a replay; the attempt budget bounds guesses.
-    ///
-    /// # Errors
-    ///
-    /// [`MfaStoreError::Budget`] when the budget gave no decision (nothing verified),
-    /// [`MfaStoreError::SecretUnreadable`], [`MfaStoreError::Clock`] and
-    /// [`MfaStoreError::Database`]. The attempt stays counted; return the error from the
-    /// transaction callback so the transaction rolls back.
-    pub async fn verify_totp_in(
-        &self,
-        txn: &AuthTxn<'_, Mfa>,
-        budget: &SecondFactorBudget,
-        code: &str,
-    ) -> Result<SecondFactorOutcome> {
-        let account_id = txn.account().get();
-        let checked = async {
-            let account = txn.account();
-            if let Some(limited) = admit(budget, account).await? {
-                return Ok(limited);
-            }
-            let Some(code) = parse_code(code) else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            let db = &txn.transaction();
-            let LockedOne::Found(row) = lock_factor(db, account).await? else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            let Some(envelope) = row.secret_envelope.clone() else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            let envelope = envelope.as_str();
-            let now = Now::read(&self.clock, &row)?;
-            let (secret, needs_reseal) = self.open(account, Slot::Active, envelope)?;
-            let Some(step) = matching_step(&secret, &code[..], now.unix) else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            aster_forge_db::pause_point!("mfa_totp.verify.matched");
-            let mut update = totp_factor::Entity::update_many()
-                .col_expr(totp_factor::Column::LastUsedStep, Expr::value(Some(step)))
-                .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at));
-            if needs_reseal {
-                // Opened with the previous key: seal it again with the current one.
-                let resealed = self.seal(account, Slot::Active, &secret)?;
-                update = update.col_expr(
-                    totp_factor::Column::SecretEnvelope,
-                    Expr::value(Some(resealed)),
-                );
-            }
-            // Bound to the secret read under the lock: a code of a replaced secret never spends a step
-            // of the new one, even if the row changed between the read and this update.
-            let updated = update
-                .filter(totp_factor::Column::AccountId.eq(account.get()))
-                .filter(totp_factor::Column::SecretEnvelope.eq(envelope))
-                .filter(
-                    Condition::any()
-                        .add(totp_factor::Column::LastUsedStep.is_null())
-                        .add(totp_factor::Column::LastUsedStep.lt(step)),
-                )
-                .exec(db)
-                .await
-                .map_err(database)?;
-            Ok(outcome(updated.rows_affected))
-        }
-        .await;
-        logged_outcome("verify_totp", account_id, checked)
-    }
-
-    /// Replaces the account's recovery codes with `count` new ones
-    /// ([`super::DEFAULT_RECOVERY_CODES`] is the usual count) and returns them, to show once.
-    ///
-    /// The old codes are deleted before the new ones are inserted, in the auth transaction. On
-    /// an error, return it from the transaction callback so the transaction rolls
-    /// back: committing could keep the deletion without the new codes. Cancelling the whole
-    /// transaction call rolls back too, but cancelling only this method's future
-    /// inside the callback (a `timeout` around it, say) does not end the transaction: return that
-    /// timeout from the callback as an error, never swallow it and return `Ok`. Show the codes only after the transaction call returned `Ok` (committed),
-    /// so the user never writes down codes that were not stored.
-    ///
-    /// # Errors
-    ///
-    /// [`MfaStoreError::Clock`] and [`MfaStoreError::Database`].
-    pub async fn replace_recovery_codes_in(
-        &self,
-        txn: &AuthTxn<'_, Mfa>,
-        count: RecoveryCodeCount,
-    ) -> Result<RecoveryCodes> {
-        let account = txn.account();
-        let db = &txn.transaction();
-        let factor = ensure_factor(db, account).await?;
-        let now = Now::read(&self.clock, &factor)?;
-        let (codes, hashes) = RecoveryCodes::generate(count);
-        recovery_code::Entity::delete_many()
-            .filter(recovery_code::Column::AccountId.eq(account.get()))
-            .exec(db)
-            .await
-            .map_err(database)?;
-        recovery_code::Entity::insert_many(hashes.into_iter().map(|hash| {
-            recovery_code::ActiveModel {
-                account_id: Set(account.get()),
-                code_hash: Set(hash.into_string()),
-                used_at: Set(None),
-                created_at: Set(now.at),
-                ..Default::default()
-            }
-        }))
-        .exec(db)
-        .await
-        .map_err(database)?;
-        Ok(codes)
-    }
-
-    /// Consumes one of the account's recovery codes. One attempt of `budget` is taken first.
-    /// Whitespace and `-` in the input are ignored and letters are uppercased; anything else
-    /// than [`super::RECOVERY_CODE_CHARS`] base32 characters is rejected without a query. A
-    /// code is accepted at most once, even concurrently, and never for another account.
-    ///
-    /// # Errors
-    ///
-    /// [`MfaStoreError::Budget`], [`MfaStoreError::Clock`] and [`MfaStoreError::Database`].
-    pub async fn use_recovery_code_in(
-        &self,
-        txn: &AuthTxn<'_, Mfa>,
-        budget: &SecondFactorBudget,
-        input: &str,
-    ) -> Result<SecondFactorOutcome> {
-        let account_id = txn.account().get();
-        let checked = async {
-            let account = txn.account();
-            if let Some(limited) = admit(budget, account).await? {
-                return Ok(limited);
-            }
-            let Some(hash) = RecoveryCodeHash::from_input(input) else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            let db = &txn.transaction();
-            // The `Mfa` stage's lock first, then the code's own row: the reading follows both.
-            let _ = lock_factor(db, account).await?;
-            let unused = Condition::all()
-                .add(recovery_code::Column::AccountId.eq(account.get()))
-                .add(recovery_code::Column::CodeHash.eq(hash.as_str()))
-                .add(recovery_code::Column::UsedAt.is_null());
-            let LockedOne::Found(code) = recovery_code::Entity::find()
-                .filter(unused.clone())
-                .one_for_update(db)
-                .await
-                .map_err(database)?
-            else {
-                return Ok(SecondFactorOutcome::Rejected);
-            };
-            let now = Now::read(&self.clock, &code)?;
-            let updated = recovery_code::Entity::update_many()
-                .col_expr(recovery_code::Column::UsedAt, Expr::value(Some(now.at)))
-                .filter(unused)
-                .exec(db)
-                .await
-                .map_err(database)?;
-            Ok(outcome(updated.rows_affected))
-        }
-        .await;
-        logged_outcome("use_recovery_code", account_id, checked)
-    }
-
     /// Removes every second factor of the account: its TOTP secret, any staged enrolment and
     /// every recovery code. For account deletion and for an administrator's reset; the product
     /// decides who may do either.

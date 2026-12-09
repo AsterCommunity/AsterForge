@@ -1,0 +1,88 @@
+//! [`MfaStoreError`]: why an MFA store operation failed, and the field an entry was refused for.
+
+use aster_forge_crypto::CryptoError;
+use aster_forge_db::DbError;
+
+use crate::mfa::budget::SecondFactorBudgetError;
+
+/// The value an [`MfaStoreError::InvalidEntry`] refers to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum MfaField {
+    /// The provisioning URI's issuer label.
+    Issuer,
+    /// The provisioning URI's account label.
+    AccountLabel,
+}
+
+impl std::fmt::Display for MfaField {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Issuer => "TOTP issuer label",
+            Self::AccountLabel => "TOTP account label",
+        })
+    }
+}
+
+/// Why an [`MfaField`] was refused.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MfaFieldProblem {
+    /// The value is empty.
+    Empty,
+    /// The label contains a colon, which the Key URI Format reserves as the label separator.
+    ContainsColon,
+    /// The value is longer than allowed.
+    TooLong {
+        /// The maximum length in bytes.
+        max_bytes: usize,
+    },
+}
+
+impl std::fmt::Display for MfaFieldProblem {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => formatter.write_str("must not be empty"),
+            Self::ContainsColon => formatter.write_str("must not contain a colon"),
+            Self::TooLong { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
+        }
+    }
+}
+
+/// Errors of [`MfaStore`]. `Display` never shows secrets, codes or driver text: the sources
+/// carry the details.
+#[derive(Debug, thiserror::Error)]
+pub enum MfaStoreError {
+    /// A request value was refused; nothing was written.
+    #[error("{field} {problem}")]
+    InvalidEntry {
+        /// The refused value.
+        field: MfaField,
+        /// Why it was refused.
+        problem: MfaFieldProblem,
+    },
+    /// A stored TOTP secret did not open (another key, a damaged envelope, or an envelope moved
+    /// to another account or slot) or is not a valid secret.
+    #[error("a stored TOTP secret could not be opened")]
+    SecretUnreadable(#[source] Option<CryptoError>),
+    /// Sealing a new TOTP secret failed.
+    #[error("a TOTP secret could not be sealed")]
+    Sealing(#[source] CryptoError),
+    /// The clock reads a time the store cannot use (a `Clock` reading:
+    /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap
+    /// second); or a timestamp derived from it (an enrolment's expiry) would pass that.
+    #[error("the clock is outside the range MFA can use")]
+    Clock,
+    /// The second-factor budget gave no decision; nothing was verified.
+    #[error("the second-factor budget gave no decision")]
+    Budget(#[source] SecondFactorBudgetError),
+    /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
+    /// classification.
+    #[error("the MFA database operation failed")]
+    Database(#[from] DbError),
+}
+
+pub(crate) type Result<T> = std::result::Result<T, MfaStoreError>;
+
+pub(super) fn database(error: sea_orm::DbErr) -> MfaStoreError {
+    MfaStoreError::Database(DbError::from(error))
+}
