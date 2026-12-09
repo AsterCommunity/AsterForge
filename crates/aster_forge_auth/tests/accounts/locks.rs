@@ -70,14 +70,6 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
     assert_eq!(passkey.account(), alice.id());
     assert_eq!(passkey.session_version(), alice.session_version());
     assert_eq!(signed_in(&db, &store, &passkey).await, Some(alice.clone()));
-    let from_flow = FirstFactor::from_mfa_flow(alice.id(), alice.session_version());
-    assert_eq!(
-        (from_flow.account(), from_flow.session_version()),
-        (passkey.account(), passkey.session_version()),
-        "the same account and version, recorded in a flow row"
-    );
-    assert_ne!(from_flow, passkey, "but awaiting its second factor");
-    assert!(signed_in(&db, &store, &from_flow).await.is_some());
 
     bump(&db, &store, alice.id()).await;
     assert_eq!(
@@ -162,7 +154,7 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
 pub(super) async fn a_session_is_judged_under_the_lock(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     assert_eq!(session.account(), alice.id());
     for (now, recent) in [
         (T0, true),
@@ -199,7 +191,7 @@ pub(super) async fn a_session_is_judged_under_the_lock(backend: Backend) {
     )
     .await
     .account();
-    let bobs = session_of(&bob, T0);
+    let bobs = session_of(&db, &bob, T0).await;
     execute(
         &db,
         &format!(
@@ -227,7 +219,7 @@ pub(super) async fn a_session_is_judged_under_the_lock(backend: Backend) {
 
 /// Holds the row lock on account `id` on `holder`: `FOR UPDATE` in an open transaction.
 #[cfg(feature = "database-container-tests")]
-async fn hold_the_account(
+pub(super) async fn hold_the_account(
     holder: &DatabaseConnection,
     id: AccountId,
 ) -> sea_orm::DatabaseTransaction {
@@ -252,7 +244,7 @@ async fn hold_the_account(
 pub(super) async fn recency_reads_the_clock_after_the_lock_wait(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
     let observed = Session::of(&waiter)
@@ -293,7 +285,7 @@ pub(super) async fn a_lock_decides_on_what_committed_while_it_waited(backend: Ba
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
     let factor = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     for (change, judge_session) in [
         ("status = 'disabled'", false),
         ("session_version = session_version + 1", true),
@@ -316,7 +308,7 @@ pub(super) async fn a_lock_decides_on_what_committed_while_it_waited(backend: Ba
             .await
             .expect("an uncommitted change");
         let mut deciding = tokio::spawn({
-            let (store, waiter) = (store.clone(), waiter.clone());
+            let (store, waiter, session) = (store.clone(), waiter.clone(), session.clone());
             async move {
                 if judge_session {
                     in_session(&waiter, &store, &session, Recency::Any).await
@@ -363,7 +355,8 @@ pub(super) async fn without_second_factors_a_first_factor_signs_in(backend: Back
                 return Ok::<_, AccountStoreError>(None);
             };
             Ok(no_second
-                .sign_in(pending.advance::<Mfa>())
+                .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
+                .await?
                 .map(|signed_in| signed_in.held().account().id()))
         })
         .await
@@ -377,15 +370,6 @@ pub(super) async fn without_second_factors_a_first_factor_signs_in(backend: Back
         .await,
         Some(alice.id()),
         "one factor is enough without second factors"
-    );
-    assert_eq!(
-        complete(&FirstFactor::from_mfa_flow(
-            alice.id(),
-            alice.session_version()
-        ))
-        .await,
-        None,
-        "a recorded first factor never signs in alone"
     );
     close(database, db).await;
 }

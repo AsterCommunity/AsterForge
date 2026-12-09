@@ -48,14 +48,6 @@ fn jwt_settings_have_their_documented_ranges() {
         range::<TokenBytesBounds>(),
         (1024, 65_536, "JWT size (bytes)")
     );
-    assert_eq!(
-        range::<ReuseWindowBounds>(),
-        (1, 300, "refresh reuse window (seconds)")
-    );
-    assert_eq!(
-        range::<RefreshConcurrencyBounds>(),
-        (1, 65_536, "refresh concurrency")
-    );
 }
 
 #[cfg(feature = "password")]
@@ -129,5 +121,14 @@ fn the_longest_token_lifetime_never_overflows_an_expiry() {
         latest
             .checked_add(i64::try_from(TokenLifetimeBounds::MAX).unwrap())
             .is_some()
+    );
+}
+
+#[cfg(feature = "accounts")]
+#[test]
+fn bearer_session_cap_has_its_documented_range() {
+    assert_eq!(
+        range::<BearerSessionsBounds>(),
+        (1, 100, "live bearer sessions per account")
     );
 }

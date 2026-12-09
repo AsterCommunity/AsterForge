@@ -29,7 +29,7 @@ pub(super) mod adopt;
 pub(crate) mod entity;
 mod sign_in;
 
-pub use sign_in::{SecondFactorInput, SignInDecision};
+pub use sign_in::SignInDecision;
 
 use entity::{recovery_code, totp_factor};
 

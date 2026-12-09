@@ -3,12 +3,10 @@
 use std::time::Duration;
 
 use aster_forge_validation::login::LoginIdentifier;
-use chrono::{DateTime, Utc};
 
 use super::model::{Account, LoginAccount};
-use crate::{
-    AccountId, AuthTokenType, Restriction, SessionVersion, VerifiedCredential, VerifiedToken,
-};
+use super::sessions::LiveRequest;
+use crate::{AccountId, Restriction, SessionId, SessionVersion, VerifiedCredential};
 
 /// How long after signing in a session counts as recent ([`Recency::Recent`]).
 pub const RECENT_SIGN_IN: Duration = Duration::from_mins(10);
@@ -21,9 +19,6 @@ pub(crate) enum Factors {
     FirstOnly,
     /// A passkey asserted with user verification: both factors at once.
     Both,
-    /// A first factor the product recorded for its second-factor step: signed in only with a
-    /// second factor passed.
-    AwaitsSecond,
 }
 
 /// Whether the product's `WebAuthn` verification of a passkey assertion required user
@@ -84,20 +79,6 @@ impl FirstFactor {
         )
     }
 
-    /// The first factor a product recorded in its own second-factor flow row, with the session
-    /// version it passed at ([`Self::session_version`]). It signs in only with a second factor
-    /// passed in the same transaction (`MfaStore::second_factor_in`, feature `mfa`), never on its
-    /// own. That the first factor passed is the product's word, as for a passkey: the product
-    /// keeps the flow row. Forge issuing the recorded first factor itself is a follow-up.
-    #[must_use]
-    pub const fn from_mfa_flow(account: AccountId, session_version: SessionVersion) -> Self {
-        Self {
-            account,
-            session_version,
-            factors: Factors::AwaitsSecond,
-        }
-    }
-
     const fn of(account: &Account, factors: Factors) -> Self {
         Self {
             account: account.id(),
@@ -112,7 +93,7 @@ impl FirstFactor {
         self.account
     }
 
-    /// The session version the factor passed at, for the product's second-factor flow row.
+    /// The session version the factor passed at.
     #[must_use]
     pub const fn session_version(&self) -> SessionVersion {
         self.session_version
@@ -132,53 +113,30 @@ pub enum Recency {
 /// Why a token is not the proof asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SessionProofError {
-    /// A refresh token: it only rotates a session.
-    #[error("a refresh token does not prove a session")]
-    NotAnAccessToken,
     /// The session's restriction does not allow this.
     #[error("the session is restricted")]
     Restricted,
-    /// The token belongs to another account.
-    #[error("the token belongs to another account")]
-    OtherAccount,
-    /// The account's sessions ended after the token was issued, or it may no longer sign in.
-    #[error("the session has ended")]
-    Ended,
 }
 
 /// What every proof of a session holds. Checked again under the account's lock. Not reachable
 /// outside the crate: [`SessionKind`] is sealed through it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProvenSession {
     pub(super) account: AccountId,
+    pub(super) session: SessionId,
     pub(super) session_version: SessionVersion,
-    pub(super) signed_in_at: DateTime<Utc>,
 }
 
 impl ProvenSession {
-    fn new(
-        token: &VerifiedToken,
-        account: &Account,
-        signed_in_at: DateTime<Utc>,
-        allows: fn(Restriction) -> bool,
-    ) -> Result<Self, SessionProofError> {
-        let claims = token.claims();
-        if claims.token_type != AuthTokenType::Access {
-            return Err(SessionProofError::NotAnAccessToken);
-        }
-        if claims.sub != account.public_id() {
-            return Err(SessionProofError::OtherAccount);
-        }
-        if claims.session_version != account.session_version() || !account.may_sign_in() {
-            return Err(SessionProofError::Ended);
-        }
-        if !allows(claims.restriction) {
+    fn new(live: &LiveRequest, allows: fn(Restriction) -> bool) -> Result<Self, SessionProofError> {
+        let (account, session, restriction) = live.parts();
+        if !allows(restriction) {
             return Err(SessionProofError::Restricted);
         }
         Ok(Self {
             account: account.id(),
+            session: session.clone(),
             session_version: account.session_version(),
-            signed_in_at,
         })
     }
 }
@@ -197,8 +155,8 @@ pub trait SessionKind: sealed::Proven {}
 pub(super) mod sealed {
     /// The session a proof holds.
     pub trait Proven {
-        /// The account, version and sign-in time the proof was made with.
-        fn proven(&self) -> super::ProvenSession;
+        /// The account, session, version and sign-in time the proof was made with.
+        fn proven(&self) -> &super::ProvenSession;
     }
 }
 
@@ -207,56 +165,44 @@ impl SessionKind for PasswordChangeProof {}
 impl SessionKind for AccessReviewProof {}
 
 impl sealed::Proven for SessionProof {
-    fn proven(&self) -> ProvenSession {
-        self.0
+    fn proven(&self) -> &ProvenSession {
+        &self.0
     }
 }
 
 impl sealed::Proven for PasswordChangeProof {
-    fn proven(&self) -> ProvenSession {
-        self.0
+    fn proven(&self) -> &ProvenSession {
+        &self.0
     }
 }
 
 impl sealed::Proven for AccessReviewProof {
-    fn proven(&self) -> ProvenSession {
-        self.0
+    fn proven(&self) -> &ProvenSession {
+        &self.0
     }
 }
 
 /// A full, unrestricted session: what everything a signed-in user does takes.
 ///
-/// Only a verified access token makes one:
+/// Only a request's live session makes one ([`Sessions::live`](super::Sessions::live), then
+/// [`Self::new`]), and the account's locks check its session row again:
 ///
 /// ```compile_fail,E0423
 /// # fn forge(inner: ()) {
 /// let _ = aster_forge_auth::accounts::SessionProof(inner);
 /// # }
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionProof(ProvenSession);
 
 impl SessionProof {
-    /// The session of `token` on `account`, as the request read it.
-    ///
-    /// `signed_in_at` is when the user last proved who they are in this session: the sign-in time
-    /// the product keeps in its session row, set when the session is issued and moved when the
-    /// user confirms it is them again in place (the session keeps its version and its tokens).
-    /// Not the token's `iat`, which every refresh renews.
+    /// The proof of the request's live session.
     ///
     /// # Errors
     ///
-    /// A [`SessionProofError`] for a refresh token, any restriction, another account's token, a
-    /// session version that moved, or an account that may no longer sign in.
-    pub fn new(
-        token: &VerifiedToken,
-        account: &Account,
-        signed_in_at: DateTime<Utc>,
-    ) -> Result<Self, SessionProofError> {
-        ProvenSession::new(token, account, signed_in_at, |restriction| {
-            restriction == Restriction::None
-        })
-        .map(Self)
+    /// [`SessionProofError::Restricted`] for a restricted session.
+    pub fn new(live: &LiveRequest) -> Result<Self, SessionProofError> {
+        ProvenSession::new(live, |restriction| restriction == Restriction::None).map(Self)
     }
 
     /// The account.
@@ -264,11 +210,17 @@ impl SessionProof {
     pub const fn account(&self) -> AccountId {
         self.0.account
     }
+
+    /// The session: the token's `sid`, the key of the product's per-session extras.
+    #[must_use]
+    pub const fn session(&self) -> &SessionId {
+        &self.0.session
+    }
 }
 
 /// A session that may change its own password: a full one, or one restricted to
 /// [`Restriction::MustChangePassword`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasswordChangeProof(ProvenSession);
 
 impl PasswordChangeProof {
@@ -276,13 +228,9 @@ impl PasswordChangeProof {
     ///
     /// # Errors
     ///
-    /// As [`SessionProof::new`], except for that restriction.
-    pub fn new(
-        token: &VerifiedToken,
-        account: &Account,
-        signed_in_at: DateTime<Utc>,
-    ) -> Result<Self, SessionProofError> {
-        ProvenSession::new(token, account, signed_in_at, |restriction| {
+    /// [`SessionProofError::Restricted`] for any other restriction.
+    pub fn new(live: &LiveRequest) -> Result<Self, SessionProofError> {
+        ProvenSession::new(live, |restriction| {
             matches!(
                 restriction,
                 Restriction::None | Restriction::MustChangePassword
@@ -300,7 +248,7 @@ impl PasswordChangeProof {
 
 /// A session that may review what keeps access to the account: a full one, or one restricted to
 /// [`Restriction::ReviewAccess`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccessReviewProof(ProvenSession);
 
 impl AccessReviewProof {
@@ -308,13 +256,9 @@ impl AccessReviewProof {
     ///
     /// # Errors
     ///
-    /// As [`SessionProof::new`], except for that restriction.
-    pub fn new(
-        token: &VerifiedToken,
-        account: &Account,
-        signed_in_at: DateTime<Utc>,
-    ) -> Result<Self, SessionProofError> {
-        ProvenSession::new(token, account, signed_in_at, |restriction| {
+    /// [`SessionProofError::Restricted`] for any other restriction.
+    pub fn new(live: &LiveRequest) -> Result<Self, SessionProofError> {
+        ProvenSession::new(live, |restriction| {
             matches!(restriction, Restriction::None | Restriction::ReviewAccess)
         })
         .map(Self)

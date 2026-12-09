@@ -5,14 +5,14 @@
 use std::collections::BTreeSet;
 
 use sea_orm_migration::prelude::*;
-use sea_orm_migration::sea_orm::sea_query::ColumnSpec;
+use sea_orm_migration::sea_orm::sea_query::{Check, ColumnSpec};
 use sea_orm_migration::sea_orm::{DatabaseBackend, EntityTrait, Schema};
 
 use crate::ForgeForeignKey;
 
 /// One table as its entity describes it, plus what the entity cannot express and its migration
-/// entries create: named indexes, byte-wise key columns, and foreign keys to tables whose entity
-/// another crate keeps private.
+/// entries create: named indexes, byte-wise key columns, foreign keys to tables whose entity
+/// another crate keeps private, and named check constraints.
 ///
 /// ```ignore
 /// EntityTable::of::<entity::Entity>()
@@ -31,6 +31,7 @@ pub struct EntityTable {
     pub(super) indexes: Vec<DeclaredIndex>,
     binary_keys: BTreeSet<&'static str>,
     foreign_keys: Vec<ForgeForeignKey>,
+    checks: Vec<Check>,
 }
 
 /// A named index a migration creates.
@@ -49,6 +50,7 @@ impl EntityTable {
             indexes: Vec::new(),
             binary_keys: BTreeSet::new(),
             foreign_keys: Vec::new(),
+            checks: Vec::new(),
         }
     }
 
@@ -75,6 +77,13 @@ impl EntityTable {
     /// the expected table is created: declare it first, or pass its domain's set as `forge`.
     pub fn foreign_key(mut self, key: ForgeForeignKey) -> Self {
         self.foreign_keys.push(key);
+        self
+    }
+
+    /// Declares that the migration creates the check constraint `check`: pass the migration's
+    /// own value (`Check::named`), so both sides render the same expression.
+    pub fn check(mut self, check: Check) -> Self {
+        self.checks.push(check);
         self
     }
 
@@ -141,6 +150,9 @@ impl EntityTable {
                 key.column()
             );
             statement.foreign_key(&mut key.statement(table));
+        }
+        for check in &self.checks {
+            statement.check(check.clone());
         }
         statement
     }
