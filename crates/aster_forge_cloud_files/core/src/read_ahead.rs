@@ -337,7 +337,7 @@ impl ContentReader {
     /// Finds or fetches the chunks a read of `[offset, end)` needs, and starts the read-ahead.
     fn plan(&self, offset: u64, end: u64, first: u64, last: u64) -> Vec<(u64, ChunkFuture)> {
         let (sequential, ahead) = self.advance(offset, end);
-        let last_chunk = (self.size - 1) / self.policy.chunk_bytes.get();
+        let last_chunk = (self.size - 1) / self.policy.chunk_bytes;
         let mut cache = self.cache.lock();
         let plan = cache.begin();
         if sequential {
