@@ -42,7 +42,8 @@ impl CheckedValue {
     }
 
     /// Whether this value was checked against `definition` itself (the same item, not an equal
-    /// one).
+    /// one). The store's check (feature `store`).
+    #[cfg(feature = "store")]
     pub(crate) fn checked_against(&self, definition: &ConfigDefinition) -> bool {
         std::ptr::eq(self.definition, definition)
     }
