@@ -16,6 +16,37 @@ publish = true
 layer = "L0"
 same-layer-deps = []
 
+# CI test sets (RFC 0002): the opt-ins against the real sea-orm and utoipa, each alone and both
+# together; the default run checks that writing one without its feature does not compile.
+[[package.metadata.aster-forge.test]]
+name = "sea-orm"
+features = ["sea-orm"]
+tests = ["lib"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "utoipa"
+features = ["utoipa"]
+tests = ["lib"]
+checks = ["test", "clippy"]
+
+[[package.metadata.aster-forge.test]]
+name = "all-features"
+all-features = true
+checks = ["test", "doctest", "clippy"]
+
+[features]
+default = []
+# `str_enum!`'s `#[sea_orm(..)]` opt-in: sea-orm's `EnumIter` and `DeriveActiveEnum` from the
+# declared values (#524). The consumer also depends on sea-orm and imports its prelude.
+sea-orm = ["dep:sea-orm"]
+# `str_enum!`'s `#[schema_cfg(..)]` opt-in: utoipa's `PartialSchema` and `ToSchema` (#524).
+utoipa = ["dep:utoipa"]
+
+[dependencies]
+sea-orm = { workspace = true, optional = true }
+utoipa = { workspace = true, optional = true }
+
 [dev-dependencies]
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

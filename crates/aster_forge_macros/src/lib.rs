@@ -224,14 +224,101 @@ impl std::error::Error for StrEnumError {}
 /// ```compile_fail
 /// aster_forge_macros::str_enum! { enum Empty {} }
 /// ```
+///
+/// # Stored columns and API schemas
+///
+/// Two opt-ins, written first, before the type's own attributes and doc comment, generate the
+/// sea-orm and utoipa parts from the same values, so a value is written once:
+///
+/// - `#[sea_orm(..)]` (feature `sea-orm`): sea-orm's `EnumIter` and `DeriveActiveEnum`, the
+///   attribute as written (`rs_type = "String"` and the column's `db_type`), and each value as
+///   its variant's `string_value`. `DeriveActiveEnum`'s expansion names `sea_orm` and the column
+///   type unqualified, so the consumer depends on sea-orm and imports
+///   `sea_orm::entity::prelude::*`.
+/// - `#[schema_cfg(<predicate>)]` (feature `utoipa`): utoipa's `PartialSchema` and `ToSchema`
+///   behind `#[cfg(<predicate>)]`, evaluated in the consumer (`all(debug_assertions, feature =
+///   "openapi")`, or `all()` for always). The schema is the one `#[derive(ToSchema)]` writes for
+///   the same enum: a string listing the values, described by the type's doc comment, under the
+///   type's name. The consumer needs no utoipa dependency of its own for it.
+///
+#[cfg_attr(all(feature = "sea-orm", feature = "utoipa"), doc = "```")]
+#[cfg_attr(not(all(feature = "sea-orm", feature = "utoipa")), doc = "```ignore")]
+/// use sea_orm::entity::prelude::*;
+/// use utoipa::PartialSchema;
+///
+/// aster_forge_macros::str_enum! {
+///     #[sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")]
+///     #[schema_cfg(all())]
+///     /// Media family a metadata record describes.
+///     pub enum MediaMetadataKind {
+///         Image => "image",
+///         Audio => "audio",
+///         Video => "video",
+///     }
+/// }
+///
+/// assert_eq!(MediaMetadataKind::Video.to_value(), "video");
+/// assert_eq!(
+///     serde_json::to_value(MediaMetadataKind::schema())?["enum"],
+///     serde_json::json!(["image", "audio", "video"])
+/// );
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+///
+/// Without its feature, an opt-in does not compile; the error names the feature:
+///
+#[cfg_attr(not(feature = "sea-orm"), doc = "```compile_fail")]
+#[cfg_attr(feature = "sea-orm", doc = "```ignore")]
+/// aster_forge_macros::str_enum! {
+///     #[sea_orm(rs_type = "String", db_type = "String(StringLen::N(16))")]
+///     enum Stored { Only => "only" }
+/// }
+/// ```
+///
+#[cfg_attr(not(feature = "utoipa"), doc = "```compile_fail")]
+#[cfg_attr(feature = "utoipa", doc = "```ignore")]
+/// aster_forge_macros::str_enum! {
+///     #[schema_cfg(all())]
+///     enum Documented { Only => "only" }
+/// }
+/// ```
 #[macro_export]
 macro_rules! str_enum {
+    (#[sea_orm($($sea_orm:tt)*)] #[schema_cfg($($schema_cfg:tt)*)] $($declaration:tt)*) => {
+        $crate::__str_enum_sea_orm! { [$($sea_orm)*] $($declaration)* }
+        $crate::__str_enum_schema! { [$($schema_cfg)*] $($declaration)* }
+        $crate::__str_enum_impls! { $($declaration)* }
+    };
+    (#[schema_cfg($($schema_cfg:tt)*)] #[sea_orm($($sea_orm:tt)*)] $($declaration:tt)*) => {
+        $crate::__str_enum_sea_orm! { [$($sea_orm)*] $($declaration)* }
+        $crate::__str_enum_schema! { [$($schema_cfg)*] $($declaration)* }
+        $crate::__str_enum_impls! { $($declaration)* }
+    };
+    (#[sea_orm($($sea_orm:tt)*)] $($declaration:tt)*) => {
+        $crate::__str_enum_sea_orm! { [$($sea_orm)*] $($declaration)* }
+        $crate::__str_enum_impls! { $($declaration)* }
+    };
+    (#[schema_cfg($($schema_cfg:tt)*)] $($declaration:tt)*) => {
+        $crate::__str_enum_definition! { $($declaration)* }
+        $crate::__str_enum_schema! { [$($schema_cfg)*] $($declaration)* }
+        $crate::__str_enum_impls! { $($declaration)* }
+    };
+    ($($declaration:tt)*) => {
+        $crate::__str_enum_definition! { $($declaration)* }
+        $crate::__str_enum_impls! { $($declaration)* }
+    };
+}
+
+/// The enum a [`str_enum!`] declares, without the sea-orm opt-in.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __str_enum_definition {
     (
-        $(#[$meta:meta])* $visibility:vis enum $name:ident {
-            $($(#[$variant_meta:meta])* $variant:ident => $value:literal),+ $(,)?
+        $(#[$($attribute:tt)*])* $visibility:vis enum $name:ident {
+            $($(#[$($variant_attribute:tt)*])* $variant:ident => $value:literal),+ $(,)?
         }
     ) => {
-        $(#[$meta])*
+        $(#[$($attribute)*])*
         #[derive(
             ::core::fmt::Debug,
             ::core::clone::Clone,
@@ -241,9 +328,127 @@ macro_rules! str_enum {
             ::core::hash::Hash,
         )]
         $visibility enum $name {
-            $($(#[$variant_meta])* $variant,)+
+            $($(#[$($variant_attribute)*])* $variant,)+
+        }
+    };
+}
+
+/// The enum a [`str_enum!`] declares with `#[sea_orm(..)]`: sea-orm's `EnumIter` and
+/// `DeriveActiveEnum`, the caller's `#[sea_orm(..)]`, and each value as its `string_value`.
+#[cfg(feature = "sea-orm")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __str_enum_sea_orm {
+    (
+        [$($sea_orm:tt)*]
+        $(#[$($attribute:tt)*])* $visibility:vis enum $name:ident {
+            $($(#[$($variant_attribute:tt)*])* $variant:ident => $value:literal),+ $(,)?
+        }
+    ) => {
+        #[derive(
+            ::core::fmt::Debug,
+            ::core::clone::Clone,
+            ::core::marker::Copy,
+            ::core::cmp::PartialEq,
+            ::core::cmp::Eq,
+            ::core::hash::Hash,
+            $crate::__private::sea_orm::EnumIter,
+            $crate::__private::sea_orm::DeriveActiveEnum,
+        )]
+        #[sea_orm($($sea_orm)*)]
+        $(#[$($attribute)*])*
+        $visibility enum $name {
+            $($(#[$($variant_attribute)*])* #[sea_orm(string_value = $value)] $variant,)+
+        }
+    };
+}
+
+/// Without the `sea-orm` feature: the enum, and an error naming the feature.
+#[cfg(not(feature = "sea-orm"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __str_enum_sea_orm {
+    ([$($sea_orm:tt)*] $($declaration:tt)*) => {
+        ::core::compile_error!(
+            "str_enum!'s #[sea_orm(..)] needs the `sea-orm` feature of aster_forge_macros"
+        );
+        $crate::__str_enum_definition! { $($declaration)* }
+    };
+}
+
+/// `utoipa`'s `PartialSchema` and `ToSchema` for a [`str_enum!`] declared with
+/// `#[schema_cfg(..)]`, behind the caller's predicate: a string schema listing the values, with
+/// the type's doc comment as its description, as `#[derive(ToSchema)]` writes it.
+#[cfg(feature = "utoipa")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __str_enum_schema {
+    (
+        [$($schema_cfg:tt)*]
+        $(#[$($attribute:tt)*])* $visibility:vis enum $name:ident {
+            $($(#[$($variant_attribute:tt)*])* $variant:ident => $value:literal),+ $(,)?
+        }
+    ) => {
+        #[cfg($($schema_cfg)*)]
+        impl $crate::__private::utoipa::PartialSchema for $name {
+            fn schema() -> $crate::__private::utoipa::openapi::RefOr<
+                $crate::__private::utoipa::openapi::schema::Schema,
+            > {
+                $crate::__private::string_enum_schema(
+                    $crate::__str_enum_docs!([] $([$($attribute)*])*),
+                    &[$($value),+],
+                )
+            }
         }
 
+        #[cfg($($schema_cfg)*)]
+        impl $crate::__private::utoipa::ToSchema for $name {
+            fn name() -> ::std::borrow::Cow<'static, ::core::primitive::str> {
+                ::std::borrow::Cow::Borrowed(::core::stringify!($name))
+            }
+        }
+    };
+}
+
+/// Without the `utoipa` feature: an error naming the feature.
+#[cfg(not(feature = "utoipa"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __str_enum_schema {
+    ([$($schema_cfg:tt)*] $($declaration:tt)*) => {
+        ::core::compile_error!(
+            "str_enum!'s #[schema_cfg(..)] needs the `utoipa` feature of aster_forge_macros"
+        );
+    };
+}
+
+/// The doc comment lines among a [`str_enum!`]'s attributes, as `&[&str]`: string literals only,
+/// as the derive reads them (a `#[doc = concat!(..)]` is not part of the description).
+#[cfg(feature = "utoipa")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __str_enum_docs {
+    ([$($line:expr),*]) => {
+        &[$($line),*]
+    };
+    ([$($line:expr),*] [doc = $doc:literal] $($rest:tt)*) => {
+        $crate::__str_enum_docs!([$($line,)* $doc] $($rest)*)
+    };
+    ([$($line:expr),*] [$($other:tt)*] $($rest:tt)*) => {
+        $crate::__str_enum_docs!([$($line),*] $($rest)*)
+    };
+}
+
+/// What every [`str_enum!`] generates besides the enum: the value checks, `ALL`, `as_str`,
+/// `Display`, `FromStr` and serde.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __str_enum_impls {
+    (
+        $(#[$($attribute:tt)*])* $visibility:vis enum $name:ident {
+            $($(#[$($variant_attribute:tt)*])* $variant:ident => $value:literal),+ $(,)?
+        }
+    ) => {
         const _: () = {
             $(
                 ::core::assert!(
@@ -315,6 +520,21 @@ macro_rules! str_enum {
             }
         }
     };
+}
+
+#[cfg(feature = "utoipa")]
+mod schema;
+
+/// What the code [`str_enum!`] generates names: the optional dependencies, so their versions are
+/// Forge's, and the schema builder. Not an API.
+#[doc(hidden)]
+pub mod __private {
+    #[cfg(feature = "utoipa")]
+    pub use crate::schema::string_enum_schema;
+    #[cfg(feature = "sea-orm")]
+    pub use sea_orm;
+    #[cfg(feature = "utoipa")]
+    pub use utoipa;
 }
 
 #[cfg(test)]

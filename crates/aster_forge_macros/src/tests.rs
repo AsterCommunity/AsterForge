@@ -79,3 +79,7 @@ mod shadowed {
 }
 
 mod str_enum;
+#[cfg(feature = "utoipa")]
+mod str_enum_schema;
+#[cfg(feature = "sea-orm")]
+mod str_enum_sea_orm;

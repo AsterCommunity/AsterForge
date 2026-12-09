@@ -882,8 +882,10 @@ dependencies = [
 name = "aster_forge_macros"
 version = "0.1.0-beta.1"
 dependencies = [
+ "sea-orm",
  "serde",
  "serde_json",
+ "utoipa",
 ]
 
 [[package]]
