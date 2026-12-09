@@ -53,6 +53,7 @@
 
 mod error;
 mod held;
+mod holds;
 #[cfg(feature = "migrations")]
 pub mod import;
 mod list;
@@ -67,7 +68,7 @@ mod store;
 pub use error::AccountStoreError;
 pub use held::{
     AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
-    HoldsAccount, SessionLock, SignInLock,
+    HoldsAccount, NewlyCreated, SessionLock, SignInLock, TakenAddress,
 };
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,

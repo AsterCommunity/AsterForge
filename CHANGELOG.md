@@ -60,6 +60,18 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Username holds (breaking, #230)** — a registration with a taken address can hold the name it
+  tried, so registering the name again answers "username taken" as it would after a registration
+  with a free address. `AccountStore::create` first claims the username in the new
+  `aster_forge_auth_username_holds` (accounts domain, a new migration entry: extend
+  `accounts::migrations()` again), one upsert whose row lock makes a concurrent `create` of the
+  name wait; a live hold answers `Created::UsernameTaken`. `Created::EmailTaken` carries a
+  `TakenAddress`, which `AccountStore::hold_in(taken, lifetime)` turns into a hold (one update),
+  and `Created::Held` a `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`), the
+  witness of a new account. `AccountStore::delete_expired_holds(limit)` is the upkeep (expired
+  holds and the placeholder every `create` leaves; `SKIP LOCKED`, fenced on the expiry). A hold
+  names no account and holds no address.
+
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;

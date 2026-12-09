@@ -14,7 +14,10 @@ use super::entity::Entity;
 use super::{Insert, insert, insert_with_ids};
 use crate::ACCOUNTS_DOMAIN;
 use crate::AccountPublicId;
-use crate::accounts::migrations::{m20261208_000001_accounts, migrations, names};
+use crate::accounts::holds;
+use crate::accounts::migrations::{
+    m20261208_000001_accounts, m20261209_000003_username_holds, migrations, names,
+};
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::username::Username;
@@ -43,6 +46,13 @@ fn the_entity_uses_the_migration_names() {
     let table = TableSpec::of::<Entity>();
     assert_eq!(table.table(), names::TABLE);
     assert_eq!(table.columns(), COLUMNS, "in table order");
+    let holds = &holds::tables()[0];
+    assert_eq!(holds.table(), names::HOLD_TABLE);
+    assert_eq!(
+        holds.columns(),
+        [names::HOLD_USERNAME, names::HELD_UNTIL],
+        "in table order"
+    );
 }
 
 /// The set is the accounts domain's, its own beside the auth domain, declares exactly the store's
@@ -65,18 +75,27 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [names::TABLE]
+        [names::TABLE, names::HOLD_TABLE]
     );
     assert_eq!(
         m20261208_000001_accounts::ENTRY.name(),
         "m20261208_000001_accounts"
     );
     assert_eq!(m20261208_000001_accounts::ENTRY.table(), names::TABLE);
+    assert_eq!(
+        m20261209_000003_username_holds::ENTRY.name(),
+        "m20261209_000003_username_holds"
+    );
+    assert_eq!(
+        m20261209_000003_username_holds::ENTRY.table(),
+        names::HOLD_TABLE
+    );
 }
 
 #[test]
 fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
+    assert_forge_identifiers(&m20261209_000003_username_holds::ENTRY);
 }
 
 fn account_table() -> EntityTable {
@@ -131,7 +150,7 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
         &migrated_db,
         &expected_db,
         ForgeMigrations::new(),
-        [account_table()],
+        [account_table(), holds::entity_table()],
     )
     .await;
     migrated_db.close().await.expect("close");

@@ -6,6 +6,7 @@
 //!   to connect, naming the table, and creates nothing.
 //! - **Creation**: inserts without reading first; a taken name (also a deleted account's) or a
 //!   live address is an outcome that leaves the transaction usable; one winner under concurrency.
+//!   A registration with a taken address holds its name, which answers as an account would.
 //! - **Locks**: every lock decides on the row it read under the lock and reads the clock after it;
 //!   a first factor and a session count only while the account may sign in at their version, and
 //!   recency is judged at the lock.
@@ -150,7 +151,7 @@ async fn create(db: &DatabaseConnection, store: &AccountStore, new: NewAccount<'
         Ok::<_, AccountStoreError>(match store.create(auth, new).await? {
             Created::Held(held) => Made::New(held.account().clone()),
             Created::UsernameTaken => Made::UsernameTaken,
-            Created::EmailTaken => Made::EmailTaken,
+            Created::EmailTaken(_) => Made::EmailTaken,
         })
     })
     .await
@@ -370,6 +371,7 @@ async fn contract(backend: Backend) {
     a_refused_create_leaves_the_transaction_usable(backend).await;
     concurrent_creates_of_one_name_have_one_winner(backend).await;
     concurrent_creates_of_one_address_have_one_winner(backend).await;
+    a_hold_answers_as_an_account_would(backend).await;
     a_lagging_id_sequence_is_retried(backend).await;
     a_lock_finds_live_accounts_only(backend).await;
     a_first_factor_counts_only_at_its_version(backend).await;
@@ -416,6 +418,7 @@ async fn postgres_accounts() {
     a_deletion_that_commits_while_the_purge_waits_is_held(Backend::Postgres).await;
     an_administrator_whose_sessions_end_while_waiting_signs_in_again(Backend::Postgres).await;
     the_administrator_reads_the_clock_after_both_locks(Backend::Postgres).await;
+    a_concurrent_create_of_a_held_name_waits(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -429,12 +432,15 @@ async fn mysql_accounts() {
     a_deletion_that_commits_while_the_purge_waits_is_held(Backend::MySql).await;
     an_administrator_whose_sessions_end_while_waiting_signs_in_again(Backend::MySql).await;
     the_administrator_reads_the_clock_after_both_locks(Backend::MySql).await;
+    a_concurrent_create_of_a_held_name_waits(Backend::MySql).await;
 }
 
 #[path = "accounts/admin.rs"]
 mod admin;
 #[path = "accounts/create.rs"]
 mod create;
+#[path = "accounts/holds.rs"]
+mod holds;
 #[path = "accounts/lists.rs"]
 mod lists;
 #[path = "accounts/lists_edges.rs"]
@@ -467,6 +473,9 @@ use create::{
     concurrent_creates_of_one_address_have_one_winner,
     concurrent_creates_of_one_name_have_one_winner, taken_names_and_addresses_are_outcomes,
 };
+#[cfg(feature = "database-container-tests")]
+use holds::a_concurrent_create_of_a_held_name_waits;
+use holds::a_hold_answers_as_an_account_would;
 use lists::{
     a_product_scope_and_restriction_meet_the_filter, deleted_accounts_page_and_label,
     filters_count_live_accounts, many_accounts_are_read_by_id, pages_walk_every_order,

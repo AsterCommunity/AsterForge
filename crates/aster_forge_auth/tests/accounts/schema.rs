@@ -1,5 +1,8 @@
 //! The accounts set, the table's byte-exact columns and rows the store never writes.
 
+/// The username hold table every `create` claims its name in.
+const HOLDS: &str = "aster_forge_auth_username_holds";
+
 use super::*;
 
 /// The accounts set creates the table and the store connects from its `ForgeReady`.
@@ -14,7 +17,7 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [TABLE]
+        [TABLE, HOLDS]
     );
     let store = AccountStore::connect(&ready).expect("store");
     assert!(
@@ -38,7 +41,10 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
     .expect("no domain");
     let error = AccountStore::connect(&ready).expect_err("accounts not extended");
     assert_eq!(error.domain(), &ACCOUNTS_DOMAIN);
-    assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
+    assert_eq!(
+        error.unverified(),
+        [SchemaGap::Table(TABLE), SchemaGap::Table(HOLDS)]
+    );
     assert!(
         error
             .to_string()
@@ -46,6 +52,7 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
         "{error}"
     );
     assert!(!has_table(&db, TABLE).await);
+    assert!(!has_table(&db, HOLDS).await);
     close(database, db).await;
 }
 

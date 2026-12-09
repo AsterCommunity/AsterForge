@@ -2,6 +2,7 @@
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::login::LoginIdentifier;
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
@@ -9,8 +10,9 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 use super::error::{AccountStoreError, Result};
 use super::held::{
     AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
-    HoldsAccount, SessionLock, SignInLock,
+    HoldsAccount, NewlyCreated, SessionLock, SignInLock, TakenAddress,
 };
+use super::holds::{self, Claim};
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,
@@ -49,7 +51,9 @@ impl ForgeStore for AccountStore {
     type Config = ();
 
     fn tables() -> Vec<TableSpec> {
-        rows::tables()
+        let mut tables = rows::tables();
+        tables.extend(holds::tables());
+        tables
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
@@ -59,12 +63,17 @@ impl ForgeStore for AccountStore {
 }
 
 impl AccountStore {
-    /// The database the store was connected to: what the account flows begin their transactions
-    /// on, so they cannot run on another one.
-    #[cfg(feature = "account-flows")]
+    /// The database the store was connected to: what the account flows and the upkeep begin
+    /// their transactions on, so they cannot run on another one.
     pub(crate) const fn connection(&self) -> &DatabaseConnection {
         &self.db
     }
+
+    /// The store's clock.
+    pub(super) const fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
     /// Locks the live account `id`, the first lock of the order. For work that no session
     /// authorises: a product's own token refresh (check the old token again under this lock), a
     /// system task. Call it before any other statement of the transaction, the product's earlier
@@ -257,33 +266,46 @@ impl AccountStore {
         )
     }
 
-    /// Creates an active account and returns it locked. It inserts without reading first. With
-    /// both the name and the address taken it reports the username. When neither is taken but the
-    /// insert was refused, a key the store generated was (the id behind a lagging sequence, or
-    /// the public id): it tries once more with new ones.
+    /// Creates an active account and returns it locked. First it claims the username in the
+    /// hold table (a placeholder row, locked: a concurrent `create` of the name waits for this
+    /// transaction), and a live hold answers [`Created::UsernameTaken`]; then it inserts the
+    /// account without reading first. With both the name and the address taken it reports the
+    /// username. When neither is taken but the insert was refused, a key the store generated was
+    /// (the id behind a lagging sequence, or the public id): it tries once more with new ones.
     ///
     /// One `create` per transaction: a refusal consumes the witness, and the transaction still
-    /// holds the row of the account that has the name or address. Only the product's own SQL can
-    /// run in it afterwards; end it promptly, and try another candidate in a new transaction.
+    /// holds the claim and the row of the account that has the name or address. Only the
+    /// product's own SQL, or the hold of a [`TakenAddress`], can run in it afterwards; end it
+    /// promptly, and try another candidate in a new transaction.
     ///
     /// # Errors
     ///
-    /// [`AccountStoreError::Database`] when the insert failed,
-    /// [`AccountStoreError::GeneratedKeyTaken`] (retryable) when the generated keys were taken
-    /// twice, and [`AccountStoreError::AfterInsert`] after the insert: return it, so the
-    /// transaction rolls back.
+    /// [`AccountStoreError::Clock`] and [`AccountStoreError::Database`] when the claim or the
+    /// insert failed, [`AccountStoreError::GeneratedKeyTaken`] (retryable) when the generated keys
+    /// were taken twice, and [`AccountStoreError::AfterInsert`] after the insert. Return every
+    /// error, so the transaction rolls back (the claim's placeholder too).
     pub async fn create<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
         new: NewAccount<'_>,
     ) -> Result<Created<'t>> {
+        let claimed_at =
+            match holds::claim(&auth.transaction(), &self.clock, new.username.as_str()).await? {
+                Claim::Free(at) => at,
+                Claim::Held => return Ok(Created::UsernameTaken),
+            };
         Ok(
             match rows::insert(&auth.transaction(), &self.clock, new).await? {
-                rows::Insert::Inserted(account, now) => {
-                    Created::Held(Held::new(auth.account_locked(account.id()), account, now))
-                }
+                rows::Insert::Inserted(account, now) => Created::Held(NewlyCreated::new(
+                    Held::new(auth.account_locked(account.id()), account, now),
+                )),
                 rows::Insert::UsernameTaken => Created::UsernameTaken,
-                rows::Insert::EmailTaken => Created::EmailTaken,
+                rows::Insert::EmailTaken => Created::EmailTaken(TakenAddress {
+                    auth,
+                    username: new.username.as_str().to_owned(),
+                    email: new.email.clone(),
+                    claimed_at,
+                }),
             },
         )
     }
@@ -310,6 +332,32 @@ impl AccountStore {
         rows::set_session_version(&held.transaction(), account, stored, held.read_at()).await?;
         held.held_mut().session_version = next;
         Ok(next)
+    }
+
+    /// Holds the username a registration with a taken address claimed, in its transaction, for
+    /// `lifetime` from the claim: until then `create` answers [`Created::UsernameTaken`] for it,
+    /// as it would after a registration with a free address. One update of the row the claim
+    /// locked. Returns the address, for a notice to its owner. The account flows hold it for the
+    /// activation link's lifetime (`AccountFlows::hold_taken_address_in`); a hold expires and
+    /// [`Self::delete_expired_holds`] removes it.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Clock`] when the claim plus `lifetime` is a time the store cannot
+    /// write, and [`AccountStoreError::Database`]. Return it, so the transaction rolls back.
+    pub async fn hold_in(
+        &self,
+        taken: TakenAddress<'_>,
+        lifetime: std::time::Duration,
+    ) -> Result<NormalizedEmail> {
+        let until = chrono::TimeDelta::from_std(lifetime)
+            .ok()
+            .and_then(|lifetime| taken.claimed_at.checked_add_signed(lifetime))
+            .ok_or(aster_forge_utils::time::TimestampProblem::AfterYear9999)
+            .and_then(aster_forge_utils::time::storable)
+            .map_err(AccountStoreError::Clock)?;
+        holds::hold(&taken.auth.transaction(), &taken.username, until).await?;
+        Ok(taken.email)
     }
 
     /// Stores a stronger hash of the password that just passed
