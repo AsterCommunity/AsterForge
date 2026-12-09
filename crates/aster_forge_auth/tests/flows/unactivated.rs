@@ -443,55 +443,7 @@ pub(super) async fn a_held_account_delays_the_release_without_skipping(backend: 
         ))
         .await
         .expect("hold alice");
-    let (resending, worker) = world.flows();
-    let running = start(worker);
-    resending
-        .request_activation("alice", "request")
-        .expect("queued");
-    tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
-        .await
-        .expect("a resend after the window does not wait for the account's lock");
-    // Nor an activation with her (ended) link, nor a sign-in: the link is refused before the
-    // lock, and sign-in never finds an account awaiting activation.
-    let link = super::activation::last_link(&world, "alice@example.com").await;
-    assert!(
-        matches!(
-            tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                confirm(&resending, &link, PASSWORD),
-            )
-            .await
-            .expect("an activation after the window does not wait for the account's lock"),
-            Activation::LinkNotValid
-        ),
-        "the link ended with the window"
-    );
-    let signed_in = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        world.credentials.verify(
-            aster_forge_auth::credentials::CredentialAttempt {
-                identifier: "alice",
-                password: PASSWORD,
-                source: "192.0.2.1".parse().expect("address"),
-            },
-            |identifier: &aster_forge_validation::identity::login::LoginIdentifier| {
-                let identifier = identifier.clone();
-                let accounts = world.accounts.clone();
-                let db = world.db.clone();
-                async move { accounts.find_login_in(&db, &identifier).await }
-            },
-        ),
-    )
-    .await
-    .expect("a sign-in after the window does not wait for the account's lock")
-    .expect("verified");
-    assert!(
-        !matches!(
-            signed_in,
-            aster_forge_auth::credentials::CredentialOutcome::Accepted(_)
-        ),
-        "an account awaiting activation does not sign in"
-    );
+    registrant_paths_do_not_wait(&world).await;
 
     let ready = ready_on(&removal_db, &world.clock).await;
     let (removing, _worker) = AccountFlows::new(
@@ -894,4 +846,58 @@ pub(super) async fn a_release_waits_no_longer_than_the_deadline(backend: Backend
     holder.close().await.expect("close");
     world.db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// A resend for alice, an activation with her (ended) link and a sign-in, each answered without
+/// waiting for her account's lock, which another transaction holds: the link is refused before the
+/// lock, and sign-in never finds an account awaiting activation.
+#[cfg(feature = "database-container-tests")]
+async fn registrant_paths_do_not_wait(world: &World) {
+    let (resending, worker) = world.flows();
+    let running = start(worker);
+    resending
+        .request_activation("alice", "request")
+        .expect("queued");
+    tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
+        .await
+        .expect("a resend after the window does not wait for the account's lock");
+    let link = super::activation::last_link(world, "alice@example.com").await;
+    assert!(
+        matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                confirm(&resending, &link, PASSWORD),
+            )
+            .await
+            .expect("an activation after the window does not wait for the account's lock"),
+            Activation::LinkNotValid
+        ),
+        "the link ended with the window"
+    );
+    let signed_in = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        world.credentials.verify(
+            aster_forge_auth::credentials::CredentialAttempt {
+                identifier: "alice",
+                password: PASSWORD,
+                source: "192.0.2.1".parse().expect("address"),
+            },
+            |identifier: &aster_forge_validation::identity::login::LoginIdentifier| {
+                let identifier = identifier.clone();
+                let accounts = world.accounts.clone();
+                let db = world.db.clone();
+                async move { accounts.find_login_in(&db, &identifier).await }
+            },
+        ),
+    )
+    .await
+    .expect("a sign-in after the window does not wait for the account's lock")
+    .expect("verified");
+    assert!(
+        !matches!(
+            signed_in,
+            aster_forge_auth::credentials::CredentialOutcome::Accepted(_)
+        ),
+        "an account awaiting activation does not sign in"
+    );
 }
