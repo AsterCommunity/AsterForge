@@ -11,11 +11,12 @@ use super::*;
 /// Rows with every kind of refused value (Yggdrasil's shape, so public ids are judged too).
 async fn seed_refused(db: &DatabaseConnection) {
     let mut unknown_status = Legacy::new(5, "emil");
-    unknown_status.status = "frozen".to_owned();
+    "frozen".clone_into(&mut unknown_status.status);
     let mut no_sessions = Legacy::new(6, "frida");
     no_sessions.session_version = 0;
     let mut bad_public_id = Legacy::new(7, "gina");
-    bad_public_id.public_uuid = Some(public_uuid(7).to_ascii_uppercase());
+    // Version 1, not 4.
+    bad_public_id.public_uuid = Some(public_uuid(7).replacen("4000", "1000", 1));
     seed(
         db,
         Shape::Yggdrasil,
@@ -103,7 +104,7 @@ pub(super) async fn a_refusal_lists_every_value_and_changes_nothing(backend: Bac
             refused(
                 7,
                 ImportField::PublicId,
-                &public_uuid(7).to_ascii_uppercase(),
+                &public_uuid(7).replacen("4000", "1000", 1),
                 ImportProblem::NotAPublicId,
                 Some(AccountFix::NewPublicId),
             ),

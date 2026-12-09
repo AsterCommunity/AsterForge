@@ -12,7 +12,7 @@ use super::*;
 pub(super) async fn every_row_becomes_its_account(backend: Backend) {
     let (database, db) = open(backend, Shape::Drive).await;
     let mut disabled = Legacy::new(2, "Bert");
-    disabled.status = "disabled".to_owned();
+    "disabled".clone_into(&mut disabled.status);
     disabled.must_change_password = true;
     disabled.session_version = 7;
     let mut without_password = Legacy::new(5, "emil");

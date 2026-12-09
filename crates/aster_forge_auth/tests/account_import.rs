@@ -11,6 +11,12 @@
 //! - **Reruns**: until the table is moved, every run copies it again; one interrupted at any step
 //!   leaves a state a rerun completes.
 
+// Every item of the shared support module is used here except `independent_connections`: the
+// import runs on one connection.
+#[expect(
+    dead_code,
+    reason = "independent_connections serves the race tests of other targets"
+)]
 mod database_support;
 
 use std::sync::Arc;
@@ -34,7 +40,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::username::UsernamePolicy;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, lock};
-use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
 
 #[path = "account_import/copy.rs"]
@@ -308,7 +314,20 @@ async fn seed(db: &DatabaseConnection, shape: Shape, rows: &[Legacy]) {
             .into_table(Alias::new(USERS))
             .columns(columns.into_iter().map(Alias::new))
             .values_panic(values);
-        db.execute(&insert).await.expect("a legacy user");
+        // An id of 0 stays 0 on MySQL too, as the product's rows have it.
+        let backend = db.get_database_backend();
+        let hint = if backend == DatabaseBackend::MySql {
+            aster_forge_db_migration::legacy::keep_zero_ids_hint(db)
+                .await
+                .expect("sql_mode")
+        } else {
+            String::new()
+        };
+        let mut statement = backend.build(&insert);
+        statement.sql = statement
+            .sql
+            .replacen("INSERT ", &format!("INSERT {hint}"), 1);
+        db.execute_raw(statement).await.expect("a legacy user");
     }
 }
 

@@ -913,7 +913,7 @@ async fn adoption_before_the_accounts_names_them(backend: Backend) {
         has_table(&db, legacy::IDENTITIES_TABLE).await,
         "nothing changed"
     );
-    assert!(imported(&db).await.is_empty());
+    assert_eq!(imported(&db).await, Vec::new());
     seed_accounts(&db, ACCOUNTS).await.expect("accounts");
     legacy::identities().run(&manager).await.expect("import");
     assert_eq!(imported(&db).await.len(), 3);
