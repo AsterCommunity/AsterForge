@@ -1,7 +1,7 @@
 //! Reads of the outbox for product tests (feature `test-support`).
 //!
 //! Production code reads the outbox only through its intent APIs (`create_in`'s outcome,
-//! `count_active`, the rows `dispatch_due` hands to delivery). A product test also needs to
+//! `count_active`, the rows the dispatcher hands to delivery). A product test also needs to
 //! inspect what a flow queued, or what a dispatch pass left behind, without reaching for the
 //! crate-private table. Both reads return the [`MailOutboxEntry`] every other path returns.
 

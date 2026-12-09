@@ -104,9 +104,17 @@ rustls-aws-lc-rs = [
 ]
 native-tls = ["lettre/tokio1-native-tls"]
 openapi = ["dep:utoipa"]
-# The `aster_forge_mail_outbox` table: `MailOutboxStore` (a `ForgeStore`). It never
-# selects a database TLS backend. Runtime-only consumers enable this alone.
-store = ["dep:aster_forge_db", "dep:chrono", "dep:sea-orm"]
+# The `aster_forge_mail_outbox` table: `MailOutboxStore` (a `ForgeStore`) and its dispatcher,
+# `MailOutboxConsumer` (an `aster_forge_tasks` consumer, #452). It never selects a database TLS
+# backend. Runtime-only consumers enable this alone.
+store = [
+    "dep:aster_forge_db",
+    "dep:aster_forge_tasks",
+    "dep:chrono",
+    "dep:sea-orm",
+    "dep:tokio-util",
+    "aster_forge_tasks/runtime",
+]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
@@ -148,6 +156,8 @@ sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["time"] }
+# The `CancellationToken` of `TaskConsumer::execute` (feature `store`).
+tokio-util = { workspace = true, optional = true }
 # `std`: errors are logged as `&dyn std::error::Error` (#307).
 utoipa = { workspace = true, optional = true }
 

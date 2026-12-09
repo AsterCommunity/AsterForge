@@ -1781,6 +1781,39 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
+  ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
+  about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,
+  and a poll every few seconds when idle. `MailOutboxConsumer` (feature `store`) is an
+  `aster_forge_tasks::TaskConsumer`: run it with `run_task_consumer` like a background task lane.
+  It sends up to `MailOutboxHandler::concurrency()` mails at once (default 4), wakes when the
+  product notifies its `TaskWakeup` after an enqueue commits, and otherwise polls with idle backoff
+  (`poll_interval()` up to `idle_max_interval()`, default 30 s and 5 min; cross-instance wakeups
+  stay #99). The product implements `MailOutboxHandler`: `sender()`, `deliver`, `on_sent`,
+  `on_failed` and optionally the pace. A claim is now one fenced `UPDATE`, dated by a clock reading
+  just before it. The claim carries its deadline, and right before the send the window left is
+  recomputed: a claim whose rest cannot cover the send timeout, the `mark_sent` retries and half
+  the takeover margin (now `MailOutboxDispatchConfig`'s budget, it was the send timeout alone) is
+  released unsent, so no delay between claim and send lets a takeover race it. A mail costs a claim
+  and a mark besides its share of one listing. A claim the runner never started, and a batch
+  whose claiming failed half way, are released at once, attempt count and last error unchanged.
+  `consumer.drain()` sends what is due at shutdown; `consumer.dispatch_pass()` (feature
+  `test-support`) is one deterministic pass for product tests.
+  - Removed: `MailOutboxStore::dispatch_due` (use the consumer), and the public generic engine
+    `dispatch_mail_outbox`, `drain_mail_outbox`, `retry_mark_sent`, `MailOutboxClaim` and
+    `MailOutboxMark`, which only a product without the shared table would use; none does; and
+    `MailOutboxDeliveryFailureDecision` with `MailOutboxRetryPolicy::delivery_failure_decision`.
+    `MailOutboxDelivery` now needs feature `store`. `store` now enables `aster_forge_tasks/runtime`.
+  - Logging (#100): no per-row "claimed" or "delivery succeeded" DEBUG lines; one DEBUG summary
+    `mail outbox rows processed` per pass or processed row with activity; idle polls stay TRACE;
+    WARN and ERROR lines per failure are unchanged.
+  - **Migration (products):** implement `MailOutboxHandler` on the type that held the
+    `dispatch_due` closures, build `MailOutboxConsumer::new(store, config, handler, wakeup)` once,
+    replace the `MailOutboxDispatch` scheduled task with `run_task_consumer`, call
+    `wakeup.notify()` after a transaction that enqueued mail commits, drain with
+    `consumer.drain()`, and step tests with `consumer.dispatch_pass()` (enable
+    `aster_forge_mail/test-support` in dev-dependencies).
+
 - **A deferred constraint that fails at `COMMIT` is a known rollback; `fail_commit` is PostgreSQL
   only (breaking, #575)** — `commit` (and every boundary built on it) now reports an integrity
   constraint at `COMMIT` (`DatabaseErrorKind::is_integrity_constraint`: a `DEFERRABLE INITIALLY
