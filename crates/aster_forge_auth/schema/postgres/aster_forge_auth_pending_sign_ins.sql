@@ -8,9 +8,9 @@
 column account_id bigint NOT NULL
 column created_at timestamp with time zone NOT NULL
 column expires_at timestamp with time zone NOT NULL
-column id character varying(64) NOT NULL
+column id character varying(64) NOT NULL COLLATE "C"
 column session_version bigint NOT NULL
-column token_hash character varying(64) NOT NULL
+column token_hash character varying(64) NOT NULL COLLATE "C"
 constraint aster_forge_auth_pending_sign_ins_pkey PRIMARY KEY (id)
 constraint fk_aster_forge_auth_pending_sign_ins_account_id FOREIGN KEY (account_id) REFERENCES aster_forge_auth_accounts(id) ON DELETE RESTRICT
 index CREATE INDEX idx_aster_forge_auth_pending_sign_ins_account ON public.aster_forge_auth_pending_sign_ins USING btree (account_id, created_at)
