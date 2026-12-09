@@ -1,0 +1,219 @@
+//! The statements of [`super::NameKeyTable`]: the rows read page by page, the id check, the
+//! names of the rows in a group and the batched key update. The configured names are plain
+//! identifiers (`is_plain_identifier`), so quoting them is enough.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+
+use aster_forge_db::bind_limit::items_per_statement;
+use sea_orm_migration::prelude::{Alias, Expr, ExprTrait as _, LockType, Order, Query};
+use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, Value};
+
+use super::plan::{KeyWrite, StoredRow, TablePlan};
+use super::{NameKeyColumnsError, NameKeyTable};
+
+/// Rows read per statement: bounds what one page holds in memory, names included.
+const PAGE_ROWS: u64 = 10_000;
+
+impl NameKeyTable {
+    /// Folds every row into a [`TablePlan`], reading them in pages ordered by id; with `key`, the
+    /// stored keys too (and the plan collects the writes); with `lock`, every page
+    /// `FOR UPDATE`.
+    pub(super) async fn plan<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        backend: DatabaseBackend,
+        key: bool,
+        lock: bool,
+    ) -> Result<TablePlan, NameKeyColumnsError> {
+        if let Some(id) = self.duplicate_id(db, backend).await? {
+            return Err(NameKeyColumnsError::IdNotUnique {
+                table: self.table,
+                id,
+            });
+        }
+        let mut plan = TablePlan::new(self.scope.len(), key);
+        let mut after = None;
+        loop {
+            let mut select = Query::select();
+            select
+                .expr(integer(backend, Expr::col(Alias::new(self.id))))
+                .column(Alias::new(self.name));
+            for expression in &self.scope {
+                select.expr(integer(backend, expression.clone()));
+            }
+            if key {
+                select.column(Alias::new(self.key));
+            }
+            select.from(Alias::new(self.table));
+            if let Some(after) = after {
+                select.and_where(Expr::col(Alias::new(self.id)).gt(after));
+            }
+            select
+                .order_by(Alias::new(self.id), Order::Asc)
+                .limit(PAGE_ROWS);
+            if lock {
+                select.lock(LockType::Update);
+            }
+            let rows = db.query_all_raw(backend.build(&select)).await?;
+            for row in &rows {
+                let row = self.stored_row(row, key)?;
+                plan.add(&row);
+                after = Some(row.id);
+            }
+            if u64::try_from(rows.len()).map_or(true, |read| read < PAGE_ROWS) {
+                return Ok(plan);
+            }
+        }
+    }
+
+    fn stored_row(&self, row: &QueryResult, key: bool) -> Result<StoredRow, NameKeyColumnsError> {
+        let scope_end = 2 + self.scope.len();
+        Ok(StoredRow {
+            id: row.try_get_by_index::<i64>(0)?,
+            name: row.try_get_by_index::<Option<String>>(1)?,
+            scope: (2..scope_end)
+                .map(|index| row.try_get_by_index::<Option<i64>>(index))
+                .collect::<Result<_, _>>()?,
+            key: if key {
+                row.try_get_by_index::<Option<Vec<u8>>>(scope_end)?
+            } else {
+                None
+            },
+        })
+    }
+
+    /// An id that more than one row holds, if any: the id column must identify one row, or the
+    /// pages and the writes by id would go wrong.
+    async fn duplicate_id<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        backend: DatabaseBackend,
+    ) -> Result<Option<i64>, NameKeyColumnsError> {
+        let id = quote(backend, self.id);
+        let cast = match backend {
+            DatabaseBackend::Postgres => format!("CAST({id} AS BIGINT)"),
+            DatabaseBackend::MySql => format!("CAST({id} AS SIGNED)"),
+            _ => id.clone(),
+        };
+        let sql = format!(
+            "SELECT {cast} FROM {table} GROUP BY {id} HAVING COUNT(*) > 1 ORDER BY {id} LIMIT 1",
+            table = quote(backend, self.table),
+        );
+        Ok(db
+            .query_one_raw(Statement::from_string(backend, sql))
+            .await?
+            .map(|row| row.try_get_by_index::<i64>(0))
+            .transpose()?)
+    }
+
+    /// The stored names of the rows `ids`, in statements of the backend's bind limit; with
+    /// `lock`, `FOR UPDATE` (`MySQL`'s plain reads see the transaction's first snapshot, not
+    /// the locked rows).
+    pub(super) async fn names<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        backend: DatabaseBackend,
+        ids: &[i64],
+        lock: bool,
+    ) -> Result<BTreeMap<i64, String>, NameKeyColumnsError> {
+        let mut names = BTreeMap::new();
+        for chunk in ids.chunks(items_per_statement(backend, NonZeroUsize::MIN).get()) {
+            let mut select = Query::select();
+            select
+                .expr(integer(backend, Expr::col(Alias::new(self.id))))
+                .column(Alias::new(self.name))
+                .from(Alias::new(self.table))
+                .and_where(Expr::col(Alias::new(self.id)).is_in(chunk.iter().copied()));
+            if lock {
+                select.lock(LockType::Update);
+            }
+            for row in db.query_all_raw(backend.build(&select)).await? {
+                names.insert(
+                    row.try_get_by_index::<i64>(0)?,
+                    row.try_get_by_index::<Option<String>>(1)?
+                        .unwrap_or_default(),
+                );
+            }
+        }
+        Ok(names)
+    }
+
+    /// Writes `writes` in statements of as many rows as the backend's bind limit allows, each
+    /// an update joined with a list of `(id, key)` rows, so a statement costs one lookup by id
+    /// per row (a `CASE` over the ids would cost one comparison per listed id per row).
+    pub(super) async fn write<C: ConnectionTrait>(
+        &self,
+        db: &C,
+        backend: DatabaseBackend,
+        writes: &[KeyWrite],
+    ) -> Result<(), NameKeyColumnsError> {
+        // Two values per row: the id and the key.
+        let per_statement = items_per_statement(backend, NonZeroUsize::MIN.saturating_add(1));
+        for chunk in writes.chunks(per_statement.get()) {
+            let mut values = Vec::with_capacity(chunk.len() * 2);
+            for write in chunk {
+                values.push(Value::from(write.id));
+                values.push(write.key.map_or(Value::Bytes(None), Value::from));
+            }
+            db.execute_raw(Statement::from_sql_and_values(
+                backend,
+                self.update_sql(backend, chunk.len()),
+                values,
+            ))
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// The update of [`Self::write`] for `rows` rows.
+    fn update_sql(&self, backend: DatabaseBackend, rows: usize) -> String {
+        let (table, id, key) = (self.table, self.id, self.key);
+        match backend {
+            DatabaseBackend::Postgres => {
+                let list = (0..rows)
+                    .map(|row| format!("(${}::bigint, ${}::bytea)", 2 * row + 1, 2 * row + 2))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "UPDATE \"{table}\" SET \"{key}\" = v.k FROM (VALUES {list}) AS v (id, k) \
+                     WHERE \"{table}\".\"{id}\" = v.id"
+                )
+            }
+            // Row constructors in a derived table: MySQL 8.0.19 and later.
+            DatabaseBackend::MySql => {
+                let list = vec!["ROW(?, ?)"; rows].join(", ");
+                format!(
+                    "UPDATE `{table}` JOIN (VALUES {list}) AS v ON `{table}`.`{id}` = v.column_0 \
+                     SET `{table}`.`{key}` = v.column_1"
+                )
+            }
+            // UPDATE ... FROM: SQLite 3.33 and later.
+            _ => {
+                let list = vec!["(?, ?)"; rows].join(", ");
+                format!(
+                    "UPDATE \"{table}\" SET \"{key}\" = v.column2 FROM (VALUES {list}) AS v \
+                     WHERE \"{table}\".\"{id}\" = v.column1"
+                )
+            }
+        }
+    }
+}
+
+/// `expression` as a 64-bit integer on every backend, so any integer column or expression reads
+/// back as `i64` (sqlx's `PostgreSQL` decoding is exact).
+fn integer(backend: DatabaseBackend, expression: Expr) -> Expr {
+    let target = match backend {
+        DatabaseBackend::Postgres => "BIGINT",
+        DatabaseBackend::MySql => "SIGNED",
+        _ => "INTEGER",
+    };
+    expression.cast_as(Alias::new(target))
+}
+
+fn quote(backend: DatabaseBackend, identifier: &str) -> String {
+    match backend {
+        DatabaseBackend::MySql => format!("`{identifier}`"),
+        _ => format!("\"{identifier}\""),
+    }
+}

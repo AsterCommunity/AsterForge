@@ -18,6 +18,7 @@ title: "aster_forge_validation"
 - 文件名 Unicode 规范化。
 - 文件/文件夹名非法字符和保留名检查。
 - copy name 生成。
+- 同一作用域内不区分大小写和 Unicode 形式的唯一名称：名称键（feature `name-key`）。
 - blob key 到存储路径转换。
 - UTF-8 安全截断。
 
@@ -37,7 +38,9 @@ title: "aster_forge_validation"
 aster_forge_validation = { git = "https://github.com/AsterCommunity/AsterForge" }
 ```
 
-当前没有 feature flag。
+feature：
+
+- `name-key`：`name_key` 模块（`NameKey`、`FoldedName`），以及 `NameKey` 作为 sea-orm 实体字段所需的 value trait 和 serde。哈希经由 `aster_forge_crypto`（`sha256`），折叠用 ICU4X（`icu_normalizer`、`icu_casemap` 及其数据 crate，全部精确钉在 `=2.4.0`）。
 
 ## Display
 
@@ -180,6 +183,70 @@ let stored = serde_json::to_string(&normalized)?;
 
 产品侧仍然负责在数据库里检查最终名称是否冲突。Forge 只生成候选名，不查询产品 repository。
 
+## 名称键
+
+模块：`name_key`（feature `name-key`，#474）
+
+规则和 Finder、Explorer 一样：同一个文件夹（或产品定义的其他作用域）里的名称不区分大小写和 Unicode 形式地唯一，名称本身保留用户写的拼写。三种数据库上行为一致，不依赖任何数据库排序规则（collation）。
+
+主要 API：
+
+- `FoldedName::new(name)`：名称的折叠形式及其键。
+- `FoldedName::key()`：`NameKey`，16 字节，写进键列、参与唯一索引。
+- `FoldedName::matches(stored)`：确认按键查到的行确实是同一个名称。
+- `NameKey::as_bytes()`；`NameKey` 实现 sea-orm 的 value trait（列类型 `Binary(16)`：MySQL `binary(16)`、PostgreSQL `bytea`、SQLite `blob(16)`）和 serde（32 个小写十六进制字符），读出或反序列化时不是恰好 16 字节就报错。产品不能自己构造键。
+- `Debug` 两者都不打印内容（`FoldedName(..)`、`NameKey(..)`）：键是没有加盐的哈希，常见名称（玩家名、常见文件名）可以用字典反推，所以键要像名称本身一样对待，不写进日志。
+
+产品实体都派生 `Serialize`、`Deserialize`（开 `openapi` 时还有 `ToSchema`），键列直接加进去，序列化后能原样读回；OpenAPI 里写成字符串：
+
+```rust
+/// `name` 的键：`FoldedName::new(&name).key()`。
+#[cfg_attr(all(debug_assertions, feature = "openapi"), schema(value_type = String))]
+pub name_key: NameKey,
+```
+
+响应里带上键，泄露的不会比旁边的名称更多。产品如果仍要用 `#[serde(skip_serializing)]` 把它挡在响应外，这个模型就读不回自己的输出（缺的字段没有 `Default` 可补），只能用在从不反序列化的模型上。
+
+写入时存 `name` 和 `FoldedName::new(&name).key()`；按名称查找时先按键查，再用 `matches` 确认：
+
+```rust
+use aster_forge_validation::name_key::FoldedName;
+
+let wanted = FoldedName::new(name);
+let candidates = File::find()
+    .filter(scope_condition)
+    .filter(file::Column::NameKey.eq(wanted.key()))
+    .all(db)
+    .await?;
+let hit = candidates.into_iter().find(|file| wanted.matches(&file.name));
+```
+
+### 折叠规则
+
+折叠形式是 Unicode 的 canonical caseless match（Unicode 3.13，D145），再加一条照顾 Windows 的映射：
+
+1. NFD。完全大小写折叠之前必须先分解：U+0345（希腊下写 iota）折叠成独立的 iota，会改变组合符号的顺序。
+2. Unicode 完全大小写折叠（`CaseFolding.txt` 的 C 和 F，不用土耳其语的 T）：`ß`、`ẞ` 折叠为 `ss`，`ﬁ` 为 `fi`，词尾 `ς` 为 `σ`，`İ` 为 `i` 加 U+0307。
+3. 无点 `ı`（U+0131）映射为 `i`。Windows（NTFS）把名称转成大写再比较，`ı` 的大写是 `I`，所以在 Windows 看来 `ı`、`i`、`I` 是同一个名称；Unicode 默认折叠不处理 `ı`，不加这一步就比 Windows 宽松。
+4. NFC。折叠可能产生非规范化的结果：小写 `ΐ`（U+0390）折叠为 `ι` U+0308 U+0301，大写 `Ϊ́`（U+03AA U+0301）折叠为 `ϊ` U+0301，是同一段文本的不同形式。只做“先 NFC 再折叠”，两者的键就不同。
+
+规范等价的名称（NFC 与 NFD、开尔文符号 `K` 与 `K`）键总是相同。原则是比客户端更严：`straße` 和 `strasse` 算同一个名称，Windows 不这样认为，所以产品可能拒绝某个客户端允许的组合。它不比 Windows（NTFS 逐字符转大写）或 macOS（规范分解加大小写折叠）更松，只有一个写明的例外：U+0345（希腊下写 iota）旁边还有别的组合符号时，大写映射会把它变成独立的大写 iota、改变组合符号的顺序，没有任何规则能同时跟上 Windows 和规范等价。例如 Windows 把 `α` U+0345 U+0301 和 `ΑΙ` U+0301 当成同一个名称，而它们的折叠形式分别是 `άι` 和 `αί`。兼容字符不合并（`Ａ` 不是 `A`），两个系统都是这样。
+
+### 为什么是哈希列，不是 collation
+
+- 三种数据库的 collation 能力不同：MySQL 的 `utf8mb4_0900_ai_ci` 同时忽略重音，PostgreSQL 的非确定性 collation 不能用于 `LIKE` 等操作，SQLite 只有 `NOCASE`（仅 ASCII）。同一个产品在不同数据库上会表现不同。
+- 键列是固定 16 字节：每行多 16 字节，唯一索引里放的是定长键，不是变长名称。名称列在 MySQL 上保持逐字节比较（#468）。
+
+### 碰撞上界
+
+键是 SHA-256 的前 16 字节，输入是固定标签 `com.astercosm.forge.name_key/v1`，后面跟长度分帧的折叠名称（`aster_forge_crypto::Sha256Hasher` 对持久化摘要的要求）。碰撞只会让两个不同的名称被当成一个、拒绝第二个；查找总会用 `matches` 确认，所以不会返回错误的行。同一作用域里有 10^6 个名称时，出现任何碰撞的概率约 10^-27。刻意构造一对碰撞约需 2^64 次运算，而且这一对名称都是构造者自己选的；要挡住别人已经在用的某个名称需要第二原像，约 2^128 次运算。玩家名这种全局唯一的作用域也是如此。
+
+### 折叠版本
+
+键是持久化的，折叠实现因此被钉死：`icu_normalizer`、`icu_casemap` 以及它们的数据 crate `icu_normalizer_data`、`icu_casemap_data`、`icu_properties_data` 都写精确版本 `=2.4.0`（feature `name-key` 之后），三步共用一份 Unicode 18.0.0 数据。ICU4X 会发数据的补丁版本，而代码 crate 接受任何 `~2.4` 的数据，所以数据也要钉；Unicode 的稳定性政策冻结了已分配字符的折叠，固定向量看不到数据更新，只有精确钉住能挡住。代价：产品的依赖图里不能有高于 2.4.x 的 `icu_normalizer`、`icu_casemap` 或其数据（`idna` 目前要求 `^2.2`）。`tests/name_key.rs` 里有固定向量（德语 ß、土耳其语 İ/ı、希腊词尾 σ、NFC 与 NFD、连字、上面的 ΐ 例子）。更换折叠规则或 Unicode 数据意味着新标签（`/v2`）加一次重新计算所有键的产品迁移（`aster_forge_db_migration::NameKeyColumns::fill` 会重写和当前折叠不一致的键），绝不能是一次悄悄的依赖升级。
+
+已有数据的迁移见 `aster_forge_db_migration` 的 `NameKeyColumns`：先做预检，有同一作用域内共享键的行就拒绝并列出全部；然后填充键列，最后产品自己把键列改成 `NOT NULL` 并换掉唯一索引。
+
 ## 错误边界
 
 `ValidationError` 的契约：
@@ -221,9 +288,10 @@ let stored = serde_json::to_string(&normalized)?;
 - 文件名空值、保留名、非法字符、长度限制。
 - copy name 对带扩展名、无扩展名、多字节字符的处理。
 - 产品侧唯一性检查要有独立测试。
+- 名称键：固定向量（键的十六进制值不能变）、规范等价和大小写变体共享键的属性测试、ASCII 名称等同于 ASCII 忽略大小写、sea-orm value trait 拒绝非 16 字节的值。
 - 错误 `Display` / `Debug` 不含输入（含 `@` 的邮箱、超长域名、非 ASCII、Windows 保留名、控制字符、超长字符串），`kind()` 闭集与序列化稳定。
 
 ## 参考项目
 
-- AsterDrive：文件名、复制文件、上传路径、邮箱字段和 branding 配置。
-- AsterYggdrasil：账号邮箱、用户输入校验和 branding 配置。
+- AsterDrive：文件名、复制文件、上传路径、邮箱字段和 branding 配置；文件和文件夹名称的名称键（AsterDrive#857，接入中）。
+- AsterYggdrasil：账号邮箱、用户输入校验和 branding 配置；玩家名可以用名称键或纯小写键（AsterYggdrasil#174，待定）。

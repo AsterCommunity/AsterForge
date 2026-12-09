@@ -317,6 +317,8 @@ aster_forge_db_migration = {
 }
 ```
 
+feature `name-key` 加上 `NameKeyColumns`（名称键的预检和回填，见下文），依赖 `aster_forge_validation` 的同名 feature。
+
 ### 数据库后端
 
 默认 feature 是三种数据库后端 `sqlite`、`postgres`、`mysql`，外加转发给 `aster_forge_db` 的 `rustls-aws-lc-rs`（[RFC 0003](../../rfcs/0003-tls-backends-and-crypto-provider/)「数据库后端」一节，#293）。
@@ -423,6 +425,59 @@ manager
 
 `drop_index_if_exists` 在 PostgreSQL 和 SQLite 使用原生 `IF EXISTS`；MySQL 会先查询 `information_schema.statistics`。`rename_mysql_index_if_exists` 仅用于 MySQL，并在源索引不存在或目标索引已经存在时保持幂等。
 
+## 名称键回填（`NameKeyColumns`）
+
+feature `name-key`（#474）。`aster_forge_validation::name_key` 的名称键让名称在同一作用域内不区分大小写和 Unicode 形式地唯一。已有数据的产品分三步接入，全部在产品自己的 migration 里：
+
+1. **预检**（升级的第一个 migration，任何 schema 改动之前）：`NameKeyColumns::check` 读出每一行、计算键，同一作用域里有共享键的行就返回 `NameKeyColumnsError::Refused`，列出每一组（表、作用域取值、id、存储的名称）。不需要键列，不做任何改动，不自动改名：管理员用旧版本改名后重新启动。
+2. **加列并回填**：`ddl::name_key("name_key").null()` 加一个可空的 16 字节列（MySQL `binary(16)`、PostgreSQL `bytea`、SQLite `blob(16)`，和 `NameKey` 的 sea-orm 列类型一致），然后 `NameKeyColumns::fill`。它在一个事务里挡住写入（PostgreSQL `LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE`，MySQL 逐行 `FOR UPDATE`，SQLite `BEGIN IMMEDIATE`），再检查一遍，只写和存储值不同的键；每条语句按 `bind_limit` 能容纳的行数，用 `VALUES` 列表按 id 关联更新（id 列需要索引；MySQL 需要 8.0.19 以上的行构造器）。拒绝或语句失败都整体回滚。重复运行不写任何东西，折叠版本变化后也用它重算键。
+3. **收紧**：产品把键列改成 `NOT NULL`，用键替换唯一索引里的名称列。
+
+```rust
+use aster_forge_db_migration::{NameKeyColumns, NameKeyTable};
+use sea_orm_migration::prelude::*;
+
+/// AsterDrive：文件和文件夹名称在个人或团队空间的同一个文件夹里、在未删除的行之间唯一。
+fn live_names() -> NameKeyColumns {
+    let space_kind = Expr::case(Expr::col(Alias::new("team_id")).is_null(), 0).finally(1);
+    let space = Expr::case(
+        Expr::col(Alias::new("team_id")).is_null(),
+        Expr::col(Alias::new("owner_user_id")),
+    )
+    .finally(Expr::col(Alias::new("team_id")));
+    let live = Expr::case(Expr::col(Alias::new("deleted_at")).is_null(), 1).finally(Expr::null());
+    NameKeyColumns::new()
+        .table(
+            NameKeyTable::new("files", "id", "name", "name_key")
+                .scope(space_kind.clone())
+                .scope(space.clone())
+                .scope(Expr::col(Alias::new("folder_id")).if_null(0))
+                .scope(live.clone()),
+        )
+        .table(
+            NameKeyTable::new("folders", "id", "name", "name_key")
+                .scope(space_kind)
+                .scope(space)
+                .scope(Expr::col(Alias::new("parent_id")).if_null(0))
+                .scope(live),
+        )
+}
+```
+
+**作用域**就是键所在唯一索引里除键以外的表达式：整数列或整数表达式（`CASE`、`COALESCE`），以 `BIGINT`/`SIGNED`/`INTEGER` 读出。两行冲突当且仅当键相同、作用域每一项都相同且都不是 `NULL`；作用域里有 `NULL` 或名称为 `NULL` 的行不和任何行冲突，与唯一索引里 `NULL` 互不相等一致。没有作用域表达式时整张表是一个作用域（AsterYggdrasil 的玩家名）。所有表放在同一次调用里，一次拒绝就列出全部冲突。
+
+两个方法都按 id 分页读取（每页 10,000 行，所以 id 列要有索引），每行只保留键、id 和作用域取值：约 `32 + 8 × 作用域项数` 字节，`fill` 另外为每个需要改写的行记 32 字节；一百万行、四个作用域表达式约 64 MB，向量扩容时最多到两倍。名称只为冲突组里的行再读一次。
+
+MySQL 上 `FOR UPDATE` 靠间隙锁挡住插入，而间隙锁只在默认的 `REPEATABLE READ` 下存在：设成 `READ COMMITTED` 时，停机产品之外的写入者在 `fill` 期间仍能插入。
+
+作用域必须和产品之后建的唯一索引里除键以外的部分含义完全一致：这里写 `folder_id`、索引里写 `COALESCE(folder_id, 0)`，`check` 就会放过根目录下的重名，等 schema 已经改了才在建索引时失败。作用域表达式必须是整数；文本或小数表达式会被强制转换，可能把不同的作用域合并，拒绝时列出并不冲突的行。所以产品的迁移测试要在根目录、文件夹和回收站里都放重名的夹具，依次跑 `check`、`fill` 和自己的建索引语句，并期望在任何改动之前就被拒绝、列出全部。
+
+同一次升级还要报告别的冲突时（比如 `aster_forge_auth` 的用户名和邮箱预检），每个检查都跑完、把每个拒绝都报告出来，不要在第一个拒绝处停下（AsterYggdrasil#174）。
+
+`fill` 之前不能建键的唯一索引；在那之前产品实例必须全部停止，旧实例写入的行没有键。
+
+错误：`InvalidName`、`NoTables`、`DuplicateTable`、`DuplicateColumn`（任何数据库访问之前）；`TableMissing`、`ColumnMissing`（目录）；`IdNotUnique`（id 列有重复值，在读行之前）、`Refused`（行）；`Database`。`Display` 不含名称；产品 migration 用 `?` 转成 `DbErr` 时，完整报告（每组的 id 和转义后的名称，最多 100 组、每组最多 20 行）写进 `DbErr::Migration`，只经由启动错误的 `operator_detail()` 给运维看。想给出路径而不是 id 的产品先匹配 `Refused` 自己组织报告。
+
 ## 搜索加速 helper
 
 SQLite FTS5 同步、PostgreSQL trigram extension/index 和 MySQL ngram full-text builder 也属于 migration 机械层。产品只保留具体表名、字段名、索引名和 trigger 名：
@@ -474,6 +529,8 @@ cargo test -p aster_forge_db_migration --lib
 # 容器测试（PostgreSQL、MySQL，需要 Docker）都在测试专用 feature `database-container-tests` 后面，
 # 由 Cargo.toml 里声明的 `containers` 测试集运行（RFC 0002）：
 uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration containers
+# NameKeyColumns（feature `name-key`）在三种数据库上：
+uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration name-key
 cargo clippy -p aster_forge_db_migration --all-targets --all-features -- -D warnings
 # 后端 feature（#293）：单一后端和无后端的测试与 Clippy、隔离构建，以及 `links` 检查的 fixture 构建：
 uv run scripts/ci/crate-test-plan.py --run aster_forge_db_migration backend-sqlite backend-postgres backend-mysql backend-none

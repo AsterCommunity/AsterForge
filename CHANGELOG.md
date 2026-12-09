@@ -60,6 +60,21 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Case- and form-insensitive name keys (#474)** — `aster_forge_validation::name_key` (feature
+  `name-key`): `FoldedName::new(name)` folds a name (NFD, Unicode full case folding, dotless `ı`
+  to `i` as Windows compares, NFC: Unicode's canonical caseless match) and gives its 16-byte
+  `NameKey` (SHA-256 of a versioned tag and the folded name, through `aster_forge_crypto`, cut to
+  16 bytes); `FoldedName::matches` confirms a row found by key. `NameKey` carries the sea-orm
+  value traits (column type `Binary(16)`) and serde (32 lowercase hex characters), so an entity
+  field is `name_key: NameKey`; `Debug` prints neither names nor keys. The folding is pinned:
+  `icu_normalizer`, `icu_casemap` and their data crates at exactly 2.4.0 (Unicode 18.0.0), with
+  fixed vectors.
+  `aster_forge_db_migration` gains `ddl::name_key` (the 16-byte column) and, with feature
+  `name-key`, `NameKeyColumns`: `check` refuses before any schema change and lists every group of
+  rows sharing a key within its scope, `fill` writes the keys in one locked transaction; both read
+  in pages and keep about `32 + 8 × scope` bytes per row.
+  New same-layer edges `validation → crypto` and `db_migration → validation` (RFC 0001).
+
 - **Accounts in a Forge-owned table: `aster_forge_auth::accounts` (#230)** — feature `accounts`
   (implies `store`, `credentials` and `jwt`), its own domain `ACCOUNTS_DOMAIN`
   (`com.astercosm.forge.auth.accounts`), apart from `com.astercosm.forge.auth`: a product that

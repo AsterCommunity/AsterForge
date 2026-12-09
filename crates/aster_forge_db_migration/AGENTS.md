@@ -142,6 +142,9 @@ as authoritative for migration coordination and schema helpers.
   naming the Forge migration; it never degrades to another schema.
 - Lock namespaces are persistent coordination contracts. Products performing rolling upgrades must
   keep stable MySQL lock names and PostgreSQL advisory keys.
+- `NameKeyColumns` (feature `name-key`, #474) is a product migration helper: it refuses before
+  anything changes and never renames rows; it writes keys only inside its one locked transaction.
+  Its container suite is the `name-key` set; its scope expressions are integers only.
 - Migration-only helpers belong here rather than in `aster_forge_db`; avoid compatibility facades
   that leave two public owners for the same API.
 
