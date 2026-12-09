@@ -63,6 +63,21 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **A transaction deadline that frees its locks on the server (#230)** —
+  `RetryConfig::within(deadline)` bounds a whole transaction, retries included, in
+  `with_transaction_retry` and `with_effects_retry`. When the deadline passes, the runner cancels
+  the statement in flight from a fresh connection outside the pool (`PostgreSQL`
+  `pg_cancel_backend`, `MySQL` `KILL QUERY`), so the transaction rolls back and its locks go at
+  once, even with every pool connection waiting; from the deadline on the attempt never commits,
+  whatever its callback returns. Each cancel opens its own connection, so the server needs connection headroom above
+  the sum of the pools' sizes; without it the cancel finds no slot (logged) and falls back to the
+  drop. Dropping the future
+  alone leaves the server statement running and the locks held. The runner then returns
+  `DbError::PastDeadline` (never retried; `commit_in_flight` when the cut hit the `COMMIT`). The
+  cancel reaches only that transaction's connection, read once after `BEGIN`. `SQLite` has no
+  cancel and is dropped at the deadline. New `DatabaseErrorKind::QueryCancelled`: `PostgreSQL`
+  `57014`, `MySQL` `1317` and `3024`. **Breaking:** `RetryConfig` gains the public `deadline`
+  field, so struct literals add `deadline: None` or `..RetryConfig::deadlock()`.
 - **Username holds and the registration window (breaking, #230)** — a registration with a taken
   address holds the name it tried, so registering the name again answers "username taken" as it
   would after a registration with a free address. `AccountStore` is built with the instance's

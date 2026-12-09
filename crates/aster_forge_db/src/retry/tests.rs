@@ -13,6 +13,7 @@ fn zero_delay_config(max_retries: u32) -> RetryConfig {
         max_retries,
         base_delay_ms: 0,
         max_delay_ms: 0,
+        deadline: None,
     }
 }
 
@@ -257,6 +258,7 @@ fn calculate_delay_applies_jitter_and_hard_caps_max_delay() {
         max_retries: 3,
         base_delay_ms: 100,
         max_delay_ms: 250,
+        deadline: None,
     };
 
     let expected_bounds = [(0, 50, 150), (1, 100, 250), (2, 200, 250), (8, 250, 250)];
@@ -278,16 +280,19 @@ fn calculate_delay_handles_zero_and_initial_above_max_boundaries() {
         max_retries: 1,
         base_delay_ms: 0,
         max_delay_ms: 100,
+        deadline: None,
     };
     let zero_max = RetryConfig {
         max_retries: 1,
         base_delay_ms: 100,
         max_delay_ms: 0,
+        deadline: None,
     };
     let initial_above_max = RetryConfig {
         max_retries: 1,
         base_delay_ms: 1_000,
         max_delay_ms: 250,
+        deadline: None,
     };
 
     for attempt in [0, 1, u32::MAX] {
