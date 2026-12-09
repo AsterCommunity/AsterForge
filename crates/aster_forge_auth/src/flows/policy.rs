@@ -48,10 +48,24 @@ impl MailPolicy {
     }
 }
 
-/// The account flows' policy: the mail of each flow, and how a submitted identifier is parsed.
+/// Whether the instance lets accounts sign in with a password. Without it there is nothing to
+/// reset: a reset request is refused on the request path, for every address alike, and a queued
+/// one is dropped by the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordSignIn {
+    /// Accounts may sign in with a password.
+    Enabled,
+    /// Password sign-in is off (an instance that signs in through providers only).
+    Disabled,
+}
+
+/// The account flows' policy: whether password sign-in is on, the mail of each flow, and how a
+/// submitted identifier is parsed. Change it at run time with
+/// [`super::AccountFlows::set_policy`].
 #[derive(Clone, Debug)]
 pub struct FlowPolicy {
     usernames: UsernamePolicy,
+    password_sign_in: PasswordSignIn,
     password_reset: MailPolicy,
     activation: MailPolicy,
 }
@@ -61,11 +75,13 @@ impl FlowPolicy {
     #[must_use]
     pub const fn new(
         usernames: UsernamePolicy,
+        password_sign_in: PasswordSignIn,
         password_reset: MailPolicy,
         activation: MailPolicy,
     ) -> Self {
         Self {
             usernames,
+            password_sign_in,
             password_reset,
             activation,
         }
@@ -73,6 +89,14 @@ impl FlowPolicy {
 
     pub(super) const fn usernames(&self) -> &UsernamePolicy {
         &self.usernames
+    }
+
+    /// Whether the policy takes `flow` at all: a password reset needs password sign-in.
+    pub(super) const fn takes(&self, flow: MailFlow) -> bool {
+        match flow {
+            MailFlow::PasswordReset => matches!(self.password_sign_in, PasswordSignIn::Enabled),
+            MailFlow::Activation => true,
+        }
     }
 
     pub(super) const fn mail(&self, flow: MailFlow) -> &MailPolicy {

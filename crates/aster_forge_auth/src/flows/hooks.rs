@@ -10,8 +10,9 @@ use crate::accounts::Account;
 use crate::verification::LinkSecret;
 
 /// The flow a deferred request runs.
+/// Exhaustive on purpose: a product's `send_mail_in` and `record_in` match every flow, so a new
+/// one is a compile error there rather than a wrong template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum MailFlow {
     /// A password reset link, to the account's address.
     PasswordReset,

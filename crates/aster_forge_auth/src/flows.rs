@@ -22,26 +22,30 @@
 //! | unchecked, assumed, proven | mailed | nothing |
 //! | awaiting a claim, or disabled | nothing | nothing |
 //! | no profile, not admitted, allowance used up | nothing | nothing |
+//! | password sign-in off | refused at once ([`RequestRefused::Disabled`]) | as above |
 //!
 //! ```ignore
-//! let (flows, worker) = AccountFlows::new(db.clone(), FlowStores { accounts, tokens, cooldowns }, hooks, policy);
+//! let stores = FlowStores::connect(&ready, TokenKeys::derive(&master_key), CooldownKey::derive(&master_key))?;
+//! let (flows, worker) = AccountFlows::new(stores, hooks, policy);
 //! tokio::spawn(worker.run(shutdown_signal()));
 //! // In the handler of POST /password/reset/request:
 //! match flows.request_password_reset(&body.email, request_info) {
 //!     Ok(()) => answer_accepted(),                      // the same for every address
+//!     Err(RequestRefused::Disabled) => answer_password_sign_in_off(),
 //!     Err(RequestRefused::Malformed) => answer_malformed(),
 //!     Err(RequestRefused::WorkerStopped) => answer_unavailable(),
 //! }
 //! ```
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
+use aster_forge_db::schema::{ForgeReady, StoreNotReady};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::login::LoginIdentifier;
 use sea_orm::DatabaseConnection;
 
 use crate::accounts::AccountStore;
-use crate::verification::{CooldownStore, VerificationTokenStore};
+use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTokenStore};
 
 mod deliver;
 mod error;
@@ -52,32 +56,67 @@ mod worker;
 
 pub use error::RequestRefused;
 pub use hooks::{AccountHooks, LinkMail, MailFlow};
-pub use policy::{ACTIVATION, FlowPolicy, MailPolicy, PASSWORD_RESET};
+pub use policy::{ACTIVATION, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use worker::DeferredMailWorker;
 
 use queue::{Pushed, Queue, Request};
 
-/// The stores the flows write: all connected from the same `ForgeReady`.
+/// The stores the flows write, connected from one `ForgeReady`, so the flows' transactions and
+/// every store are on the one database.
 #[derive(Clone, Debug)]
 pub struct FlowStores {
-    /// The accounts.
-    pub accounts: AccountStore,
-    /// The links.
-    pub tokens: VerificationTokenStore,
-    /// The allowances.
-    pub cooldowns: CooldownStore,
+    accounts: AccountStore,
+    tokens: VerificationTokenStore,
+    cooldowns: CooldownStore,
+}
+
+impl FlowStores {
+    /// The account, link and allowance stores of `ready`, with the link keys and the allowance
+    /// key ([`TokenKeys::derive`] and [`CooldownKey::derive`] from the master key, say).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreNotReady`] when `ready` lacks a store's tables: extend the account and
+    /// verification migration sets.
+    pub fn connect(
+        ready: &ForgeReady,
+        token_keys: TokenKeys,
+        cooldown_key: CooldownKey,
+    ) -> Result<Self, StoreNotReady> {
+        Ok(Self {
+            accounts: AccountStore::connect(ready)?,
+            tokens: VerificationTokenStore::connect_with(ready, token_keys)?,
+            cooldowns: CooldownStore::connect_with(ready, cooldown_key)?,
+        })
+    }
 }
 
 /// What the request path and the worker share.
 pub(crate) struct Inner<H: AccountHooks> {
-    db: DatabaseConnection,
     accounts: AccountStore,
     tokens: VerificationTokenStore,
     cooldowns: CooldownStore,
     hooks: H,
-    policy: FlowPolicy,
+    policy: RwLock<Arc<FlowPolicy>>,
     queue: Queue<H::Context>,
+}
+
+impl<H: AccountHooks> Inner<H> {
+    /// The database of every store.
+    const fn db(&self) -> &DatabaseConnection {
+        self.accounts.connection()
+    }
+
+    /// The policy as it is now.
+    fn policy(&self) -> Arc<FlowPolicy> {
+        Arc::clone(
+            &self
+                .policy
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
 }
 
 /// The account flows that mail a link. Cheap to clone; every clone queues for the one worker.
@@ -102,21 +141,15 @@ impl<H: AccountHooks> std::fmt::Debug for AccountFlows<H> {
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
-    /// The flows over `db` (the database the stores were connected to) and their worker, which
-    /// the product runs ([`DeferredMailWorker::run`]); requests are refused until it does.
-    pub fn new(
-        db: DatabaseConnection,
-        stores: FlowStores,
-        hooks: H,
-        policy: FlowPolicy,
-    ) -> (Self, DeferredMailWorker<H>) {
+    /// The flows over `stores` and their worker, which the product spawns at once
+    /// ([`DeferredMailWorker::run`]); requests are refused until it runs.
+    pub fn new(stores: FlowStores, hooks: H, policy: FlowPolicy) -> (Self, DeferredMailWorker<H>) {
         let inner = Arc::new(Inner {
-            db,
             accounts: stores.accounts,
             tokens: stores.tokens,
             cooldowns: stores.cooldowns,
             hooks,
-            policy,
+            policy: RwLock::new(Arc::new(policy)),
             queue: Queue::new(),
         });
         (
@@ -127,11 +160,22 @@ impl<H: AccountHooks> AccountFlows<H> {
         )
     }
 
+    /// Replaces the policy (a configuration reload). Requests queued before are delivered under
+    /// the new one: a reset queued before password sign-in was switched off is dropped.
+    pub fn set_policy(&self, policy: FlowPolicy) {
+        *self
+            .inner
+            .policy
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(policy);
+    }
+
     /// Queues a password reset for `email`: the worker mails a link to the account with that
     /// address, if there is one that may have it. No database work, no `await`.
     ///
     /// # Errors
     ///
+    /// [`RequestRefused::Disabled`] when password sign-in is off, before the address is read;
     /// [`RequestRefused::Malformed`] for an address that does not parse;
     /// [`RequestRefused::WorkerStopped`] when no worker runs.
     pub fn request_password_reset(
@@ -139,6 +183,9 @@ impl<H: AccountHooks> AccountFlows<H> {
         email: &str,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
+        if !self.inner.policy().takes(MailFlow::PasswordReset) {
+            return Err(RequestRefused::Disabled);
+        }
         let email = NormalizedEmail::parse(email).map_err(|_| RequestRefused::Malformed)?;
         self.queue(
             MailFlow::PasswordReset,
@@ -159,7 +206,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         identifier: &str,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
-        let identifier = LoginIdentifier::parse(identifier, self.inner.policy.usernames())
+        let identifier = LoginIdentifier::parse(identifier, self.inner.policy().usernames())
             .map_err(|_| RequestRefused::Malformed)?;
         self.queue(MailFlow::Activation, identifier, context)
     }
@@ -181,12 +228,14 @@ impl<H: AccountHooks> AccountFlows<H> {
             context,
         });
         match pushed {
-            Err(refused) => {
-                aster_forge_logging::error!(
-                    flow = flow.as_str(),
-                    "account flow request refused: the deferred mail worker is not running"
-                );
-                Err(refused)
+            Err(stopped) => {
+                if stopped.first {
+                    aster_forge_logging::error!(
+                        flow = flow.as_str(),
+                        "account flow requests refused: the deferred mail worker is not running"
+                    );
+                }
+                Err(RequestRefused::WorkerStopped)
             }
             Ok(Pushed::Full { first: true }) => {
                 aster_forge_logging::warn!(

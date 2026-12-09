@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use tokio::sync::Notify;
 
-use super::{MailFlow, RequestRefused};
+use super::MailFlow;
 
 /// The most requests waiting at once.
 pub const DEFERRED_QUEUE_CAPACITY: usize = 1024;
@@ -33,6 +33,9 @@ struct State<C> {
     worker: Worker,
     /// A full queue was answered since it last had room: one WARN per episode.
     full: bool,
+    /// Requests refused for want of a worker since the episode began: one ERROR when it begins,
+    /// an INFO with this count when the worker starts.
+    refused: u64,
 }
 
 /// The queue: a mutex over the waiting requests (never held across an `await`) and a signal for
@@ -40,6 +43,12 @@ struct State<C> {
 pub(super) struct Queue<C> {
     state: Mutex<State<C>>,
     pub(super) changed: Notify,
+}
+
+/// A request refused for want of a worker; `first` for the first refusal of the episode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Stopped {
+    pub(super) first: bool,
 }
 
 /// What [`Queue::push`] did, for the request path's log.
@@ -73,6 +82,7 @@ impl<C> Queue<C> {
                 keys: HashSet::new(),
                 worker: Worker::NotStarted,
                 full: false,
+                refused: 0,
             }),
             changed: Notify::new(),
         }
@@ -85,11 +95,15 @@ impl<C> Queue<C> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Queues `request` unless it already waits or the queue is full. Refuses when no worker runs.
-    pub(super) fn push(&self, request: Request<C>) -> Result<Pushed, RequestRefused> {
+    /// Queues `request` unless it already waits or the queue is full. Refuses when no worker
+    /// runs; `Stopped { first }` tells the first refusal of the episode.
+    pub(super) fn push(&self, request: Request<C>) -> Result<Pushed, Stopped> {
         let mut state = self.state();
         if state.worker != Worker::Running {
-            return Err(RequestRefused::WorkerStopped);
+            state.refused += 1;
+            return Err(Stopped {
+                first: state.refused == 1,
+            });
         }
         if state.keys.contains(&(request.flow, request.key.clone())) {
             return Ok(Pushed::AlreadyWaiting);
@@ -117,14 +131,15 @@ impl<C> Queue<C> {
         Some(request)
     }
 
-    /// Marks the worker running; `false` when one already ran.
-    pub(super) fn start(&self) -> bool {
+    /// Marks the worker running and returns how many requests were refused before; `None` when
+    /// one already ran.
+    pub(super) fn start(&self) -> Option<u64> {
         let mut state = self.state();
         if state.worker != Worker::NotStarted {
-            return false;
+            return None;
         }
         state.worker = Worker::Running;
-        true
+        Some(std::mem::take(&mut state.refused))
     }
 
     /// Marks the worker stopped: the request path refuses from now on.

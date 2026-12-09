@@ -8,7 +8,7 @@ use aster_forge_validation::login::LoginIdentifier;
 use super::Inner;
 use super::error::FlowError;
 use super::hooks::{AccountHooks, LinkMail, MailFlow};
-use super::policy::purpose;
+use super::policy::{MailPolicy, purpose};
 use super::queue::Request;
 use crate::account::stage::{Cooldown, NoAccount, Open, Token};
 use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding};
@@ -32,6 +32,9 @@ pub(super) enum Outcome {
     NotAdmitted,
     /// Its allowance is used up.
     AllowanceUsedUp,
+    /// The policy no longer takes the flow (password sign-in was switched off since it was
+    /// queued).
+    Disabled,
 }
 
 impl Outcome {
@@ -44,6 +47,7 @@ impl Outcome {
             Self::NoProfile => "no_profile",
             Self::NotAdmitted => "not_admitted",
             Self::AllowanceUsedUp => "allowance_used_up",
+            Self::Disabled => "disabled",
         }
     }
 }
@@ -90,19 +94,25 @@ impl<H: AccountHooks> Inner<H> {
     }
 
     async fn decide(&self, request: &Request<H::Context>) -> Result<Outcome, FlowError<H::Error>> {
+        let policy = self.policy();
+        if !policy.takes(request.flow) {
+            return Ok(Outcome::Disabled);
+        }
         // Look up outside, lock first inside.
         let Some(found) = self
             .accounts
-            .find_login_in(&self.db, &request.identifier)
+            .find_login_in(self.db(), &request.identifier)
             .await?
         else {
             return Ok(Outcome::Unknown);
         };
         let id = found.account().id();
         with_transaction_retry(
-            &AuthConnection::new(&self.db),
+            &AuthConnection::new(self.db()),
             &RetryConfig::deadlock(),
-            |Attempt { txn, .. }| Box::pin(self.attempt(txn, id, request)),
+            |Attempt { txn, .. }| {
+                Box::pin(self.attempt(txn, id, request, policy.mail(request.flow)))
+            },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
         )
         .await
@@ -113,6 +123,7 @@ impl<H: AccountHooks> Inner<H> {
         auth: AuthTxn<'_, Open, NoAccount>,
         id: AccountId,
         request: &Request<H::Context>,
+        mail: &MailPolicy,
     ) -> Result<Outcome, FlowError<H::Error>> {
         let flow = request.flow;
         let AccountLock::Held(held) = self.accounts.lock(auth, id).await? else {
@@ -141,7 +152,6 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(Outcome::NotAdmitted);
         }
         let purpose = purpose(flow);
-        let mail = self.policy.mail(flow);
         let subject = VerificationSubject::account_of(held.auth())?;
         let target = VerificationTarget::new(account.email())?;
         let plan = self

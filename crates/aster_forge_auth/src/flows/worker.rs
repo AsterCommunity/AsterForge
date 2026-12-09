@@ -37,8 +37,9 @@ impl<H: AccountHooks> Drop for StopOnDrop<H> {
 }
 
 impl<H: AccountHooks> DeferredMailWorker<H> {
-    /// The worker's future: spawn it. Requests are accepted from this call on (not from the
-    /// future's first poll), so a request right after the spawn is not refused. It delivers
+    /// The worker's future: spawn it at once. Requests are accepted from this call on (not from
+    /// the future's first poll), so a request right after the spawn is not refused, and a future
+    /// never polled would accept requests it never delivers. It delivers
     /// requests, two at a time, each in its own task and its own transaction, until `shutdown`
     /// completes; then it refuses new requests, delivers those still waiting, and ends. A request
     /// whose delivery panics is logged and dropped; the worker goes on. Dropping the future
@@ -47,17 +48,24 @@ impl<H: AccountHooks> DeferredMailWorker<H> {
     /// What is lost: a request refused because the queue was full, a request dropped after three
     /// retries (a deadlock) or an error, and the waiting requests when the process is killed.
     /// None of them wrote anything or took any allowance; the user asks again.
+    #[must_use = "spawn the worker's future at once: requests are accepted from this call on"]
     pub fn run(
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> impl Future<Output = ()> + Send + 'static {
         let started = self.inner.queue.start();
-        let stop = StopOnDrop(self.inner);
-        async move {
-            if !started {
-                aster_forge_logging::error!("the deferred mail worker was already started");
-                return;
+        match started {
+            Some(refused_before) => {
+                aster_forge_logging::info!(refused_before, "the deferred mail worker runs");
             }
+            None => aster_forge_logging::error!("the deferred mail worker was already started"),
+        }
+        // Only the one worker of its flows stops the queue (a worker runs once: `run` takes it).
+        let stop = started.is_some().then(|| StopOnDrop(self.inner));
+        async move {
+            let Some(stop) = stop else {
+                return;
+            };
             let inner = &stop.0;
             let mut shutdown = std::pin::pin!(shutdown);
             let mut running: JoinSet<()> = JoinSet::new();

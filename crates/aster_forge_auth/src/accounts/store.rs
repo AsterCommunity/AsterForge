@@ -59,6 +59,12 @@ impl ForgeStore for AccountStore {
 }
 
 impl AccountStore {
+    /// The database the store was connected to: what the account flows begin their transactions
+    /// on, so they cannot run on another one.
+    #[cfg(feature = "account-flows")]
+    pub(crate) const fn connection(&self) -> &DatabaseConnection {
+        &self.db
+    }
     /// Locks the live account `id`, the first lock of the order. For work that no session
     /// authorises: a product's own token refresh (check the old token again under this lock), a
     /// system task. Call it before any other statement of the transaction, the product's earlier

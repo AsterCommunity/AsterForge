@@ -220,3 +220,105 @@ pub(super) async fn the_request_path_does_no_store_work() {
     running.drain().await;
     database.cleanup().await;
 }
+
+/// With password sign-in off, a reset request is refused at once for every input, an address
+/// or not, worker or not; the activation mail is still taken.
+pub(super) async fn password_sign_in_off_refuses_resets_at_once() {
+    let (database, world) = sqlite_world().await;
+    let (flows, worker) = world.flows_with(policy(PasswordSignIn::Disabled));
+    for input in ["user1@example.com", "nobody@example.com", "not an address"] {
+        assert_eq!(
+            flows.request_password_reset(input, "request"),
+            Err(RequestRefused::Disabled),
+            "{input}, no worker"
+        );
+    }
+    let running = start(worker);
+    for input in ["user1@example.com", "nobody@example.com", "not an address"] {
+        assert_eq!(
+            flows.request_password_reset(input, "request"),
+            Err(RequestRefused::Disabled),
+            "{input}"
+        );
+    }
+    assert_eq!(flows.request_activation("user1", "request"), Ok(()));
+    running.drain().await;
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A reset queued before password sign-in is switched off is dropped by the worker; one already
+/// being delivered goes on. New requests are refused.
+pub(super) async fn a_queued_reset_is_dropped_once_password_sign_in_is_off() {
+    let (database, world) = sqlite_world().await;
+    for id in 1..=3 {
+        seed(&world.db, id, "assumed", "active").await;
+    }
+    let gate = Arc::new(Semaphore::new(0));
+    *world.hooks.0.gate.lock().expect("gate") = Some(gate.clone());
+    let (flows, worker) = world.flows();
+    let running = start(worker);
+    for id in 1..=3 {
+        flows
+            .request_password_reset(&format!("user{id}@example.com"), "request")
+            .expect("queued");
+    }
+    profile_locks_reach(&world.hooks, 1).await;
+    flows.set_policy(policy(PasswordSignIn::Disabled));
+    assert_eq!(
+        flows.request_password_reset("user1@example.com", "request"),
+        Err(RequestRefused::Disabled)
+    );
+    gate.add_permits(10);
+    running.drain().await;
+    let mailed: Vec<String> = world
+        .hooks
+        .mails()
+        .into_iter()
+        .map(|sent| sent.to)
+        .collect();
+    assert!(
+        !mailed.contains(&"user3@example.com".to_owned()),
+        "the queued reset was dropped: {mailed:?}"
+    );
+    assert!(
+        mailed.contains(&"user1@example.com".to_owned()),
+        "the one in delivery went on"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Requests refused for want of a worker log one ERROR when the refusals begin, not one each;
+/// the worker's start logs an INFO with how many were refused.
+pub(super) async fn refusals_log_once_per_episode() {
+    let (database, world) = sqlite_world().await;
+    let (flows, worker) = world.flows();
+    let logs = CapturedLogs::new();
+    let running = logs.capture(|| {
+        for _ in 0..3 {
+            assert_eq!(
+                flows.request_password_reset("a@example.com", "request"),
+                Err(RequestRefused::WorkerStopped)
+            );
+        }
+        start(worker)
+    });
+    let events = logs.events();
+    let errors = events
+        .iter()
+        .filter(|event| {
+            event.message
+                == "account flow requests refused: the deferred mail worker is not running"
+        })
+        .count();
+    assert_eq!(errors, 1, "one ERROR for the episode");
+    let started = events
+        .iter()
+        .find(|event| event.message == "the deferred mail worker runs")
+        .expect("the start is logged");
+    assert_eq!(started.field("refused_before"), Some("3"));
+    running.drain().await;
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

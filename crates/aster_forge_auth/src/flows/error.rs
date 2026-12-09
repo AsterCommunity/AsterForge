@@ -5,10 +5,15 @@ use aster_forge_db::DbError;
 use crate::accounts::AccountStoreError;
 use crate::verification::{CooldownStoreError, VerificationStoreError};
 
-/// Why a request was not queued. Answer [`Self::Malformed`] as any malformed input, and
-/// [`Self::WorkerStopped`] as a service failure (503) for everyone alike.
+/// Why a request was not queued. Answer [`Self::Disabled`] as the instance's public policy,
+/// [`Self::Malformed`] as any malformed input, and [`Self::WorkerStopped`] as a service failure
+/// (503) for everyone alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RequestRefused {
+    /// The policy does not take this flow (a password reset with password sign-in off): the
+    /// same answer for every address, without parsing it. Nothing was queued.
+    #[error("the flow is switched off")]
+    Disabled,
     /// The address or identifier does not parse; nothing was queued.
     #[error("the request is malformed")]
     Malformed,

@@ -60,6 +60,19 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
+  `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
+  parse, queue and return without database work, the same for every address;
+  `DeferredMailWorker::run` delivers each request in one transaction (the account locked first,
+  the product's profile and admission through `AccountHooks`, the allowance of a new link or the
+  live one again, the link, the mail and the audit), two at a time, retrying a deadlock three
+  times, isolating a panic and draining on shutdown. `FlowStores::connect` takes the three stores
+  from one `ForgeReady`; `FlowPolicy` holds the lifetimes, the allowances and `PasswordSignIn`
+  (with it off, a reset is refused on the request path, and a queued one dropped), and
+  `AccountFlows::set_policy` replaces it at run time. What can be lost (a full queue, a request
+  dropped after its retries, a killed process) wrote nothing and took no allowance; the user asks
+  again.
+
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
   argument, where an unknown string must be refused rather than kept. It generates `Debug`,

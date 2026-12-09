@@ -52,3 +52,6 @@ refresh store 必须证明 CAS 是跨实例事实源；`RefreshCoordinator` 由�
 产品配置里的时长和数量一律是 `aster_forge_utils::setting::Bounded<B>`（#475，#478 起与产品的有界设置同一个类型）：新设置在 `setting.rs` 加一个标记类型（`Bounds` 的范围和 `NAME`、越界常量的 compile_fail doctest、`setting/tests.rs` 里的范围断言），不要让公开 API 接收裸秒数或裸数量、加 `from_secs(u32) -> Result` 之类的第二个运行期入口，或用声明宏生成 newtype。签发时长只随每次签发传入（`TokenLifetimes`），不要放回 `JwtDomain`。
 
 禁止为了兼容旧 JWT 增加禁用 issuer/audience/sid 的开关或双来源 claims。公开 API 的注释应说明错误、提交、取消及授权边界，缺少文档会触发 `missing_docs`。
+
+`account-flows`（`src/flows/`）：请求路径（`request_password_reset`、`request_activation`）不能变成 `async`，也不能碰任何 store；查账号、锁、额度、链接、邮件、审计全在 worker 的一个事务里。不要给 `AccountHooks` 的方法加默认实现，也不要给 `MailFlow` 加 `#[non_exhaustive]`。`FlowStores` 只能由 `FlowStores::connect` 从一个 `ForgeReady` 得到，不要加接受单独 `DatabaseConnection` 的构造函数。`DeferredMailWorker::run` 在调用时（不是第一次 poll 时）开始接受请求；worker 不在时的 ERROR 和队列满时的 WARN 都是每段一次，不要改成每个请求一条。
+
