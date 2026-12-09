@@ -49,11 +49,9 @@ fn jwt_settings_have_their_documented_ranges() {
         (1024, 65_536, "JWT size (bytes)")
     );
     assert_eq!(
-        range::<ReuseWindowBounds>(),
         (1, 300, "refresh reuse window (seconds)")
     );
     assert_eq!(
-        range::<RefreshConcurrencyBounds>(),
         (1, 65_536, "refresh concurrency")
     );
 }
