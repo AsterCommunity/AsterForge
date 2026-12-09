@@ -404,9 +404,10 @@ async fn contract(backend: Backend) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sqlite_flows() {
+    // First: every later case delivers by draining the worker on shutdown.
+    worker::the_worker_drains_on_shutdown().await;
     contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
-    worker::the_worker_drains_on_shutdown().await;
     worker::one_entry_per_waiting_address().await;
     worker::a_full_queue_answers_alike_and_warns_once().await;
     worker::malformed_input_is_refused().await;
