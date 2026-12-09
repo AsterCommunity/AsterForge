@@ -1825,10 +1825,12 @@ cutover: stop old instances before the new one migrates. (#139)
     there is no separate check to forget. Later loads `replace` the cache
     (`Loaded::into_config`) and need no proof. `get()` keeps the last good value on a refused
     build, with one WARN per refused stored value (the key, never the value; the escaped chain at
-    DEBUG), one INFO per change the refused value holds back, and one INFO
+    DEBUG), one INFO per other change while the refused value keeps the last good one in use, and one INFO
     `runtime config accepted again` when a build succeeds again. A registry definition of type
-    boolean now stores its value trimmed, so the strict reader takes what the write path
-    accepted.
+    boolean now trims its value before the normalizer and stores it trimmed, so the strict reader
+    takes what the write path accepted. A boolean row that already holds surrounding whitespace
+    (only a raw edit of the table can do that) is refused at the next start by a strict `bool`
+    reader.
   - Removed, with no replacement under the old names: `read_bool`, `read_positive_u64`,
     `read_positive_u32`, `read_positive_i32`, `read_positive_usize`, `read_non_negative_u64`,
     `read_bounded_u64`, `read_bounded_u8`, `read_finite_f32` (they used the default for an invalid

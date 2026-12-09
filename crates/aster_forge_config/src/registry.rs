@@ -255,6 +255,13 @@ impl ConfigRegistry {
     ) -> Result<String> {
         let definition = self.require(key)?;
         validate_storage_value(definition.value_type, value).map_err(|error| error.for_key(key))?;
+        // A boolean is stored as exactly `true` or `false`, which every reader (`bool`, `Switch`)
+        // and normalizer takes as it is; the structure check accepts surrounding whitespace.
+        let value = if definition.value_type == ConfigValueType::Boolean {
+            value.trim()
+        } else {
+            value
+        };
 
         let normalized = match definition.normalize_fn {
             Some(normalize) => normalize(lookup, key, value)?,
@@ -262,13 +269,6 @@ impl ConfigRegistry {
         };
         validate_storage_value(definition.value_type, &normalized)
             .map_err(|error| error.for_key(key))?;
-        // A boolean is stored as exactly `true` or `false`, which every reader (`bool`, `Switch`)
-        // takes as it is; the structure check accepts surrounding whitespace.
-        let normalized = if definition.value_type == ConfigValueType::Boolean {
-            normalized.trim().to_owned()
-        } else {
-            normalized
-        };
 
         if let Some(validate) = definition.dependency_validator_fn {
             validate(lookup, key, &normalized)?;

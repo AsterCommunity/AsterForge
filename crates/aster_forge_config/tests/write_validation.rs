@@ -297,19 +297,32 @@ fn array_and_boolean_structure_boundaries_match_registered_types() {
 /// reader takes what the write path accepted: a saved value never refuses the next start.
 #[test]
 fn a_saved_boolean_is_stored_in_the_form_every_reader_takes() {
-    static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[ConfigDefinition {
-        key: "boolean",
-        value_type: ConfigValueType::Boolean,
-        ..ConfigDefinition::private_system()
-    }]);
+    static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
+        ConfigDefinition {
+            key: "boolean",
+            value_type: ConfigValueType::Boolean,
+            ..ConfigDefinition::private_system()
+        },
+        ConfigDefinition {
+            key: "strict",
+            value_type: ConfigValueType::Boolean,
+            normalize_fn: Some(normalize_parsed::<bool>),
+            ..ConfigDefinition::private_system()
+        },
+    ]);
     let lookup = |_: &str| -> Option<String> { None };
-    for (input, stored, on) in [(" true", "true", true), ("false \n", "false", false)] {
-        let normalized = REGISTRY.normalize_value(&lookup, "boolean", input).unwrap();
+    for (key, input, stored, on) in [
+        ("boolean", " true", "true", true),
+        ("boolean", "false \n", "false", false),
+        // The input is trimmed before a normalizer sees it.
+        ("strict", " true ", "true", true),
+    ] {
+        let normalized = REGISTRY.normalize_value(&lookup, key, input).unwrap();
         assert_eq!(normalized, stored);
-        let stored = std::collections::HashMap::from([("boolean".to_owned(), normalized)]);
-        assert_eq!(read_parsed(&stored, "boolean", !on).ok(), Some(on));
+        let stored = std::collections::HashMap::from([(key.to_owned(), normalized)]);
+        assert_eq!(read_parsed(&stored, key, !on).ok(), Some(on));
         assert_eq!(
-            read_parsed(&stored, "boolean", Switch::from(!on))
+            read_parsed(&stored, key, Switch::from(!on))
                 .map(bool::from)
                 .ok(),
             Some(on)

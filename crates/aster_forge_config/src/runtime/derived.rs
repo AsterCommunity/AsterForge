@@ -68,9 +68,9 @@ use crate::SystemConfigEntry;
 /// When a build is refused, the last good value stays in use, kept under the new configuration
 /// so the function does not run again until the next change. A refused stored value warns once,
 /// naming its key (never the value), with the error chain at DEBUG; another change that leaves the
-/// same value refused does not warn again, and a different refused value does. Such a change,
-/// valid on its own but held back with the last good value, is logged at INFO, naming the refused
-/// key. The first build that succeeds again logs once at INFO. A build stops at its first refused
+/// same value refused does not warn again, and a different refused value does. Another change
+/// while the refused value keeps the last good value in use (a change the build may read, or not)
+/// is logged at INFO, naming the refused key. The first build that succeeds again logs once at INFO. A build stops at its first refused
 /// value, so a second one is reported after the first is fixed. Each `DerivedConfig` reports for
 /// itself: a key two of them read warns in each.
 pub struct DerivedConfig<D, T = SystemConfigEntry> {
@@ -210,10 +210,11 @@ impl Report {
                          start is refused until it is fixed"
                     );
                 } else {
-                    // Another change, valid or not, that the refused value holds back.
+                    // Another change (the build may not even read it) while the refused value
+                    // keeps the last good value in use.
                     aster_forge_logging::info!(
                         key,
-                        "runtime config change held back by a refused value"
+                        "runtime config changed while a refused value keeps the last good one in use"
                     );
                 }
                 // The parse error is the setting type's, which may be a product's: escaped, and

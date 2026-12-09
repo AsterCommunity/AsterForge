@@ -207,7 +207,10 @@ fn a_change_held_back_by_a_refused_value_is_reported() {
     let held: Vec<_> = logs
         .events()
         .into_iter()
-        .filter(|event| event.message == "runtime config change held back by a refused value")
+        .filter(|event| {
+            event.message
+                == "runtime config changed while a refused value keeps the last good one in use"
+        })
         .map(|event| (event.level, event.field("key").map(str::to_owned)))
         .collect();
     assert_eq!(
@@ -269,7 +272,7 @@ fn a_refused_value_keeps_the_last_good_one_and_warns_once_per_value() {
     assert_eq!(
         at(&logs, Level::Info),
         [
-            "runtime config change held back by a refused value",
+            "runtime config changed while a refused value keeps the last good one in use",
             "runtime config accepted again"
         ],
         "{}",
