@@ -4,7 +4,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Before Making Changes
 
-- Read `Cargo.toml`, `src/lib.rs`, `src/hash.rs`, the crate documentation, and fixed-vector tests.
+- Read `Cargo.toml`, `src/lib.rs`, the domain modules (`src/password.rs`, `src/digest.rs`, `src/hmac.rs`, `src/envelope.rs`), the crate documentation, and fixed-vector tests.
 - Before adding a primitive, confirm that at least two products share the same mechanical contract. Key lifecycle and product policy do not enter this crate merely because they are also cryptography-related.
 
 ## Ownership Boundaries

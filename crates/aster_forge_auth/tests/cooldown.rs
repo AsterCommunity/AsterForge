@@ -32,20 +32,21 @@ use std::time::Duration;
 use account_support::{hold, seed_accounts};
 use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::stage::Cooldown;
+use aster_forge_auth::verification::VERIFICATION_DOMAIN;
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceDecision, AllowanceWindow, CooldownField, CooldownKey,
     CooldownPeriod, CooldownStore, CooldownStoreError, CooldownSubject, VerificationFieldProblem,
     VerificationPurpose, VerificationSubject,
 };
-use aster_forge_auth::{AccountId, AuthConnection, DOMAIN};
+use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_crypto::MasterKey;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::DatabaseErrorKind;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
-use aster_forge_db::interleave::Scenario;
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
+use aster_forge_db::testing::interleave::Scenario;
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
 use aster_forge_utils::time::TimeSource;

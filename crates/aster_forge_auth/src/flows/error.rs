@@ -2,8 +2,8 @@
 
 use aster_forge_db::DbError;
 
-use crate::PasswordWorkError;
 use crate::accounts::AccountStoreError;
+use crate::credentials::PasswordWorkError;
 use crate::verification::{CooldownStoreError, VerificationStoreError};
 
 /// Why a request was not queued. Answer [`Self::Disabled`] as the instance's public policy,

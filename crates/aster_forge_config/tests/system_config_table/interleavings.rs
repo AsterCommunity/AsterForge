@@ -6,12 +6,12 @@
 
 use std::future::Future;
 
-use aster_forge_config::{
+use aster_forge_config::system::{
     ConfigKey, ConfigRegistry, ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore,
     SystemConfigStoreConfig, SystemConfigUpsert,
 };
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 
 use super::common::{Backend, second_connection};
@@ -58,7 +58,7 @@ where
     BF: Future + Send + 'static,
     BF::Output: Send + std::fmt::Debug + 'static,
 {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
     let session = Session::of(contender)
         .await
         .expect("session")

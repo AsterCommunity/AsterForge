@@ -3,11 +3,16 @@
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    DavErrorCondition, DavLockScope, DavLockXml, DavMultiStatusItem, DavMultiStatusLimits,
-    DavPropStat, DavTreeDepth, DavXmlElement, DavXmlFragment, dav_element, dav_error_element,
-    dav_lock_discovery_element, dav_lock_response_element, dav_multistatus_bytes,
-    dav_property_child_element, dav_property_name_element, dav_property_text_element,
-    dav_supported_lock_element,
+    ports::backend::DavLockScope,
+    wire::headers::DavTreeDepth,
+    wire::multistatus::{DavMultiStatusLimits, dav_multistatus_bytes},
+    wire::xml::response::{
+        DavErrorCondition, DavLockXml, DavMultiStatusItem, DavPropStat, dav_element,
+        dav_error_element, dav_lock_discovery_element, dav_lock_response_element,
+        dav_property_child_element, dav_property_name_element, dav_property_text_element,
+        dav_supported_lock_element,
+    },
+    wire::xml::{DavXmlElement, DavXmlFragment},
 };
 use aster_forge_xml::{BorrowedDocument, ElementRef};
 use http::StatusCode;
@@ -184,17 +189,17 @@ fn lockdiscovery_covers_owner_timeout_scope_depth_token_and_root() {
 
 #[test]
 fn property_builders_preserve_qnames_values_and_namespace_declarations() {
-    let dav = aster_forge_webdav::DavRequestedProperty {
+    let dav = aster_forge_webdav::wire::xml::DavRequestedProperty {
         name: "getetag".to_owned(),
         namespace: Some("DAV:".to_owned()),
         prefix: Some("Z".to_owned()),
     };
-    let custom = aster_forge_webdav::DavRequestedProperty {
+    let custom = aster_forge_webdav::wire::xml::DavRequestedProperty {
         name: "color".to_owned(),
         namespace: Some("urn:custom".to_owned()),
         prefix: None,
     };
-    let plain = aster_forge_webdav::DavRequestedProperty {
+    let plain = aster_forge_webdav::wire::xml::DavRequestedProperty {
         name: "plain".to_owned(),
         namespace: None,
         prefix: None,
@@ -217,7 +222,7 @@ fn property_builders_preserve_qnames_values_and_namespace_declarations() {
     assert!(xml(&dav_property_name_element(&plain)).contains("<plain"));
 
     for (reserved, expected_prefix) in [("xml", "A"), ("xmlns", "A")] {
-        let requested = aster_forge_webdav::DavRequestedProperty {
+        let requested = aster_forge_webdav::wire::xml::DavRequestedProperty {
             name: "color".to_owned(),
             namespace: Some("urn:custom".to_owned()),
             prefix: Some(reserved.to_owned()),
@@ -234,7 +239,7 @@ fn property_builders_preserve_qnames_values_and_namespace_declarations() {
         assert!(!output.contains(&format!("<{reserved}:color")), "{output}");
     }
 
-    let reserved_dav = aster_forge_webdav::DavRequestedProperty {
+    let reserved_dav = aster_forge_webdav::wire::xml::DavRequestedProperty {
         name: "getetag".to_owned(),
         namespace: Some("DAV:".to_owned()),
         prefix: Some("xml".to_owned()),

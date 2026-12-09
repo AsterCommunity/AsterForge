@@ -3,6 +3,8 @@
 //! These traits intentionally cover Phase 1 metadata, enumeration, change discovery, and content
 //! reads. Resumable content mutation uses the separate upload port and durable journal model. The
 //! async dispatch shape remains provisional until synthetic and platform `PoCs` exercise hot paths.
+//!
+//! [`error`] holds the backend failure classification and retry advice the ports return.
 
 use std::num::NonZeroU64;
 
@@ -13,6 +15,8 @@ use crate::{
     BackendResult, ChangeCursor, ChangePage, CloudFilesCapabilities, CloudFilesCoreError,
     CloudItem, CloudItemKey, CloudItemPage, CloudScope, ContentRevision, PageCursor, Result,
 };
+
+pub(crate) mod error;
 
 /// Non-empty half-open byte range `[offset, end_exclusive)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

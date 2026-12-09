@@ -16,17 +16,18 @@ mod database_support;
 use std::sync::Arc;
 
 use aster_forge_auth::AccountId;
+use aster_forge_auth::AuthConnection;
 use aster_forge_auth::accounts::import::{AccountImport, PublicIdSource};
 use aster_forge_auth::accounts::{
     Account, AccountStore, AccountStoreError, Created, NewAccount, NewStanding,
 };
-use aster_forge_auth::{AuthConnection, PasswordHashConcurrency, PasswordHashRuntime};
+use aster_forge_auth::credentials::{PasswordHashConcurrency, PasswordHashRuntime};
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
 };
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_db::interleave::{InterleaveError, Scenario};
 use aster_forge_db::schema::ForgeStore as _;
+use aster_forge_db::testing::interleave::{InterleaveError, Scenario};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_test::database::TestDatabase;

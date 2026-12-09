@@ -24,10 +24,13 @@ pub(super) mod names;
 /// ```
 #[must_use]
 pub fn migrations() -> ForgeMigrationSet {
-    ForgeMigrationSet::new(crate::ACCOUNTS_DOMAIN, super::AccountStore::tables())
-        .entry(m20261208_000001_accounts::ENTRY)
-        .entry(m20261209_000001_sessions::ENTRY)
-        .entry(m20261209_000002_pending_sign_ins::ENTRY)
-        .entry(m20261209_000003_username_holds::ENTRY)
-        .entry(m20261210_000001_registration_expiry::ENTRY)
+    ForgeMigrationSet::new(
+        crate::accounts::ACCOUNTS_DOMAIN,
+        super::AccountStore::tables(),
+    )
+    .entry(m20261208_000001_accounts::ENTRY)
+    .entry(m20261209_000001_sessions::ENTRY)
+    .entry(m20261209_000002_pending_sign_ins::ENTRY)
+    .entry(m20261209_000003_username_holds::ENTRY)
+    .entry(m20261210_000001_registration_expiry::ENTRY)
 }

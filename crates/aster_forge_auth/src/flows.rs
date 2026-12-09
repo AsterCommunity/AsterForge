@@ -1,4 +1,4 @@
-//! The account flows that mail (feature `account-flows`): a password reset, registration's
+//! The account flows that mail (feature `flows`): a password reset, registration's
 //! activation mail (or the notice to the owner of a taken address) and the activation mail asked
 //! for again, answered at once and delivered by a worker; and the activation itself.
 //!
@@ -92,8 +92,8 @@ use aster_forge_validation::login::LoginIdentifier;
 use aster_forge_validation::username::UsernamePolicy;
 use sea_orm::DatabaseConnection;
 
-use crate::CredentialVerifier;
 use crate::accounts::{AccountStore, RegistrationWindow};
+use crate::credentials::CredentialVerifier;
 use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTokenStore};
 
 mod activation;

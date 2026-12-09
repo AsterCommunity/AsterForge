@@ -15,7 +15,7 @@ fn sync_token_accepts_absolute_uris_and_rejects_missing_or_invalid_values() {
             &snapshot,
             &DavPropfindRequest::Prop(vec![dav_property("sync-token")]),
             &urn_token,
-            aster_forge_webdav::DavPropertyMaterializationLimits::default()
+            aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
         )
         .is_ok(),
         "RFC 6578 sync tokens accept absolute non-HTTP URIs"
@@ -31,7 +31,7 @@ fn sync_token_accepts_absolute_uris_and_rejects_missing_or_invalid_values() {
             &snapshot,
             &DavPropfindRequest::Prop(vec![dav_property("sync-token")]),
             &missing,
-            aster_forge_webdav::DavPropertyMaterializationLimits::default()
+            aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
         ),
         Err(DavLivePropertyError::MissingRequiredValue {
             property: DavLiveProperty::SyncToken,
@@ -48,7 +48,7 @@ fn sync_token_accepts_absolute_uris_and_rejects_missing_or_invalid_values() {
             &snapshot,
             &DavPropfindRequest::Prop(vec![dav_property("sync-token")]),
             &invalid,
-            aster_forge_webdav::DavPropertyMaterializationLimits::default()
+            aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
         ),
         Err(DavLivePropertyError::InvalidRepresentation {
             property: DavLiveProperty::SyncToken,
@@ -74,7 +74,7 @@ fn current_principal_rejects_missing_or_invalid_urls() {
                 &snapshot,
                 &DavPropfindRequest::Prop(vec![dav_property("current-user-principal")]),
                 &invalid_principal,
-                aster_forge_webdav::DavPropertyMaterializationLimits::default()
+                aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
             ),
             Err(DavLivePropertyError::InvalidRepresentation {
                 property: DavLiveProperty::CurrentUserPrincipal,
@@ -93,7 +93,7 @@ fn current_principal_rejects_missing_or_invalid_urls() {
             &snapshot,
             &DavPropfindRequest::Prop(vec![dav_property("current-user-principal")]),
             &missing_principal,
-            aster_forge_webdav::DavPropertyMaterializationLimits::default()
+            aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
         ),
         Err(DavLivePropertyError::MissingRequiredValue {
             property: DavLiveProperty::CurrentUserPrincipal,
@@ -115,7 +115,7 @@ fn add_member_accepts_supported_uri_shapes_and_rejects_missing_or_invalid_values
                 &snapshot,
                 &DavPropfindRequest::Prop(vec![dav_property("add-member")]),
                 &invalid_add_member,
-                aster_forge_webdav::DavPropertyMaterializationLimits::default()
+                aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
             ),
             Err(DavLivePropertyError::InvalidRepresentation {
                 property: DavLiveProperty::AddMember,
@@ -134,7 +134,7 @@ fn add_member_accepts_supported_uri_shapes_and_rejects_missing_or_invalid_values
             &snapshot,
             &DavPropfindRequest::Prop(vec![dav_property("add-member")]),
             &missing_add_member,
-            aster_forge_webdav::DavPropertyMaterializationLimits::default()
+            aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
         ),
         Err(DavLivePropertyError::MissingRequiredValue {
             property: DavLiveProperty::AddMember,
@@ -150,7 +150,7 @@ fn add_member_accepts_supported_uri_shapes_and_rejects_missing_or_invalid_values
         &snapshot,
         &DavPropfindRequest::Prop(vec![dav_property("add-member")]),
         &absolute_add_member,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("absolute HTTP(S) Add-Member URI shape");
 }
@@ -168,7 +168,7 @@ fn quota_used_bytes_requires_a_snapshot_for_supported_collections() {
             &snapshot,
             &DavPropfindRequest::Prop(vec![dav_property("quota-used-bytes")]),
             &quota,
-            aster_forge_webdav::DavPropertyMaterializationLimits::default()
+            aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default()
         ),
         Err(DavLivePropertyError::MissingRequiredValue {
             property: DavLiveProperty::QuotaUsedBytes,
@@ -191,7 +191,7 @@ fn current_principal_and_add_member_render_typed_href_values() {
             dav_property("add-member"),
         ]),
         &values,
-        aster_forge_webdav::DavPropertyMaterializationLimits::default(),
+        aster_forge_webdav::methods::property::DavPropertyMaterializationLimits::default(),
     )
     .expect("principal and add-member");
     let principal = String::from_utf8(

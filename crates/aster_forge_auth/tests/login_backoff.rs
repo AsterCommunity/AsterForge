@@ -4,7 +4,9 @@ mod login_backoff_support;
 
 use std::sync::Arc;
 
-use aster_forge_auth::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy};
+use aster_forge_auth::credentials::{
+    LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
+};
 use aster_forge_cache::{CacheBackend, MemoryCache};
 use login_backoff_support::clock_at;
 

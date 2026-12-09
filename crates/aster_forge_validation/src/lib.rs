@@ -24,8 +24,6 @@ use std::borrow::Cow;
 pub mod display;
 /// Email validation and normalization helpers.
 pub mod email;
-/// Email allow/block list normalization and matching helpers.
-pub mod email_policy;
 /// File and folder name validation helpers.
 pub mod filename;
 /// Login identifiers: a username or an email address.

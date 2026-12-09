@@ -138,7 +138,7 @@ impl WindowsFetchDataProgressReporter {
         self.completion_authority.require_native()?;
         let updated = registry.report_progress_correlation(self.correlation, progress, now)?;
         if updated != 0 {
-            crate::native_connection::report_fetch_progress(self.correlation, progress)?;
+            crate::native::connection::report_fetch_progress(self.correlation, progress)?;
         }
         Ok(updated)
     }
@@ -330,7 +330,7 @@ impl WindowsFetchDataRequest {
         if !self.terminal.begin_native() {
             return Ok(());
         }
-        crate::native_connection::restart_fetch_hydration(&self.snapshot, replacement)
+        crate::native::connection::restart_fetch_hydration(&self.snapshot, replacement)
     }
 
     /// Builds the exact revision-bound core hydration request for this callback.
@@ -505,7 +505,7 @@ impl WindowsFetchDataRequest {
         if !self.terminal.begin_native() {
             return Ok(());
         }
-        crate::native_connection::complete_fetch_failure(&self.snapshot, failure)
+        crate::native::connection::complete_fetch_failure(&self.snapshot, failure)
     }
 
     #[cfg(windows)]
@@ -531,7 +531,7 @@ impl WindowsFetchDataRequest {
         if !self.terminal.begin_native() {
             return Ok(());
         }
-        crate::native_connection::complete_fetch_success(&self.snapshot, transfer)
+        crate::native::connection::complete_fetch_success(&self.snapshot, transfer)
     }
 
     #[cfg(windows)]

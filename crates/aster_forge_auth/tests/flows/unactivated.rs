@@ -163,7 +163,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
 /// An account activated between the removal's read and its lock is judged again under the lock
 /// and stays (on `SQLite` too).
 pub(super) async fn an_account_activated_meanwhile_stays(backend: Backend) {
-    use aster_forge_db::interleave::Scenario;
+    use aster_forge_db::testing::interleave::Scenario;
 
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -256,7 +256,7 @@ pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 9, "awaiting_activation", "active").await;
-    let hash: aster_forge_auth::PasswordHash =
+    let hash: aster_forge_auth::credentials::PasswordHash =
         hasher().hash_password(PASSWORD).await.expect("hash");
     world
         .db

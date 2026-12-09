@@ -1,6 +1,6 @@
 //! Races with the product's own writes (`PostgreSQL` and `MySQL`).
 
-use aster_forge_db::lock_wait::{Session, wait_for_lock_waiter};
+use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use database_support::independent_connections;
 
 use super::*;

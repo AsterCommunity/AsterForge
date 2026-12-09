@@ -5,7 +5,7 @@
 //! nothing, a legacy table whose keys collide byte for byte, the import outcomes, and two starters
 //! at once.
 
-use aster_forge_config::legacy;
+use aster_forge_config::system::legacy;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::legacy::{LegacyImport, LegacyImportError, LegacyImportOutcome};
 use aster_forge_db_migration::{
@@ -248,7 +248,8 @@ async fn history(db: &DatabaseConnection, table: &str) -> Vec<String> {
 
 /// The config domain's set, the only Forge set this product extends.
 fn config_set() -> aster_forge_db_migration::ForgeMigrations {
-    aster_forge_db_migration::ForgeMigrations::new().extend(aster_forge_config::migrations())
+    aster_forge_db_migration::ForgeMigrations::new()
+        .extend(aster_forge_config::system::migrations())
 }
 
 /// The recorded name of the config entry.

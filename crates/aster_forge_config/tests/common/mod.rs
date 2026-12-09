@@ -74,7 +74,7 @@ pub async fn migrate_config(
 ) -> Result<ForgeReady, ForgeMigrationsError> {
     run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new().extend(aster_forge_config::migrations()),
+        ForgeMigrations::new().extend(aster_forge_config::system::migrations()),
         &lock(),
         clock,
     )

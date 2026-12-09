@@ -10,7 +10,7 @@ use super::held::{AccountLock, Held};
 use super::model::EmailStanding;
 use super::rows;
 use super::store::AccountStore;
-use crate::account::stage::{NoAccount, Open, Token};
+use crate::stage::{NoAccount, Open, Token};
 use crate::{AccountId, AuthTxn};
 
 impl AccountStore {

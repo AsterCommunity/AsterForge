@@ -23,7 +23,8 @@ use super::error::{AccountStoreError, Result};
 use super::model::{
     Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
 };
-use crate::{AccountId, AccountPublicId, PasswordHash, SessionVersion};
+use crate::credentials::PasswordHash;
+use crate::{AccountId, AccountPublicId, SessionVersion};
 
 mod entity;
 #[cfg(feature = "migrations")]
@@ -32,11 +33,11 @@ mod import;
 use entity::{ActiveModel, Column, Entity, Model};
 
 /// The table, for the store's schema check.
-pub(super) fn tables() -> Vec<TableSpec> {
+pub(crate) fn tables() -> Vec<TableSpec> {
     vec![
         TableSpec::of::<Entity>(),
-        TableSpec::of::<super::sessions::entity::Entity>(),
-        TableSpec::of::<super::pending::entity::Entity>(),
+        TableSpec::of::<super::entity::session::Entity>(),
+        TableSpec::of::<super::entity::pending_sign_in::Entity>(),
     ]
 }
 
@@ -46,10 +47,7 @@ fn live() -> Select<Entity> {
 }
 
 /// The live account `id`.
-pub(in crate::accounts) async fn find(
-    conn: &impl ConnectionTrait,
-    id: AccountId,
-) -> Result<Option<Account>> {
+pub(crate) async fn find(conn: &impl ConnectionTrait, id: AccountId) -> Result<Option<Account>> {
     live()
         .filter(Column::Id.eq(id.get()))
         .one(conn)
@@ -113,7 +111,7 @@ pub(super) async fn any_ever(conn: &impl ConnectionTrait) -> Result<bool> {
 }
 
 /// Locks the live account `id` and reads the clock after the lock.
-pub(in crate::accounts) async fn lock(
+pub(crate) async fn lock(
     txn: &impl InTransaction,
     clock: &Clock,
     id: AccountId,
@@ -135,7 +133,7 @@ pub(in crate::accounts) async fn lock(
 /// lookup by the whole primary key takes a record lock only, whatever the optimizer makes of the
 /// table's size, so no other account is locked. The session cleanup's lock: an account's lock
 /// comes before its session rows on every path.
-pub(in crate::accounts) async fn lock_unheld(
+pub(crate) async fn lock_unheld(
     txn: &impl InTransaction,
     ids: impl IntoIterator<Item = i64>,
 ) -> Result<Vec<i64>> {
@@ -160,7 +158,7 @@ pub(in crate::accounts) async fn lock_unheld(
 /// `now`, after `after` in id order, at most `limit`: the candidates of the removal of accounts that
 /// never activated. A plain read. Accounts without a window end (imported ones) are never among
 /// them.
-#[cfg(feature = "account-flows")]
+#[cfg(feature = "flows")]
 pub(in crate::accounts) async fn unactivated(
     conn: &impl ConnectionTrait,
     now: DateTime<Utc>,
@@ -187,7 +185,7 @@ pub(in crate::accounts) async fn unactivated(
 
 /// Deletes the row of the live account `id` for good: the removal of an account that never
 /// activated, which holds its lock and judged it under the lock. Whether it deleted the row.
-#[cfg(feature = "account-flows")]
+#[cfg(feature = "flows")]
 pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId) -> Result<bool> {
     let removed = Entity::delete_many()
         .filter(Column::Id.eq(id.get()))
@@ -369,7 +367,7 @@ async fn stamp_new(
 }
 
 /// Writes the session version of an account the transaction holds.
-pub(super) async fn set_session_version(
+pub(crate) async fn set_session_version(
     txn: &impl InTransaction,
     id: AccountId,
     version: i64,
@@ -386,7 +384,7 @@ pub(super) async fn set_session_version(
 
 /// Marks the address of an account the transaction holds as proven at `now`; its registration is
 /// no longer pending, so its window end goes.
-#[cfg(feature = "account-flows")]
+#[cfg(feature = "flows")]
 pub(super) async fn set_proven(
     txn: &impl InTransaction,
     id: AccountId,
@@ -506,6 +504,8 @@ mod list;
 
 #[cfg(feature = "migrations")]
 pub(super) use import::{empty, insert_all};
+#[cfg(all(feature = "mfa", feature = "migrations"))]
+pub(crate) use list::live_ids;
 pub(super) use list::{count, find_many, labels, page, page_deleted, restrict};
 
 #[cfg(all(test, feature = "migrations"))]

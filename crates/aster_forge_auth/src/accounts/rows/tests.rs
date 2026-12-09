@@ -14,8 +14,8 @@ use sea_orm_migration::prelude::*;
 
 use super::entity::Entity;
 use super::{Insert, insert, insert_with_ids};
-use crate::ACCOUNTS_DOMAIN;
 use crate::AccountPublicId;
+use crate::accounts::ACCOUNTS_DOMAIN;
 use crate::accounts::holds;
 use crate::accounts::migrations::{
     m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
@@ -138,7 +138,7 @@ fn every_identifier_fits_the_postgres_limit() {
 }
 
 fn pending_table() -> EntityTable {
-    EntityTable::of::<crate::accounts::pending::entity::Entity>()
+    EntityTable::of::<crate::accounts::entity::pending_sign_in::Entity>()
         .unique_index(
             names::PENDING_TOKEN_HASH_INDEX,
             &[names::PENDING_TOKEN_HASH],
@@ -159,7 +159,7 @@ fn pending_table() -> EntityTable {
 }
 
 fn session_table() -> EntityTable {
-    EntityTable::of::<crate::accounts::sessions::entity::Entity>()
+    EntityTable::of::<crate::accounts::entity::session::Entity>()
         .index(
             names::SESSIONS_ACCOUNT_INDEX,
             &[names::SESSION_ACCOUNT_ID, names::SESSION_REVOKED_AT],
@@ -296,7 +296,7 @@ async fn mysql_schema_equals_entities() {
 fn new_account<'a>(
     username: &'a Username,
     email: &'a NormalizedEmail,
-    password: &'a crate::PasswordHash,
+    password: &'a crate::credentials::PasswordHash,
 ) -> NewAccount<'a> {
     NewAccount {
         username,
@@ -314,7 +314,7 @@ async fn migrated_with_hash(
 ) -> (
     sea_orm::DatabaseConnection,
     aster_forge_db::clock::Clock,
-    crate::PasswordHash,
+    crate::credentials::PasswordHash,
 ) {
     let db = database.connect().await;
     let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -328,8 +328,8 @@ async fn migrated_with_hash(
     )
     .await
     .expect("accounts migrations");
-    let password = crate::PasswordHashRuntime::with_policy(
-        crate::PasswordHashConcurrency::new::<1>(),
+    let password = crate::credentials::PasswordHashRuntime::with_policy(
+        crate::credentials::PasswordHashConcurrency::new::<1>(),
         aster_forge_crypto::PasswordHashPolicy::new(
             aster_forge_crypto::PasswordHashWorkFactor::new(8, 1, 1, 32).expect("work factor"),
             aster_forge_crypto::PasswordHashVerificationLimits::new(64, 1, 1, 32).expect("limits"),

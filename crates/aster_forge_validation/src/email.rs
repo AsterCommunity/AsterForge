@@ -5,6 +5,11 @@
 //! by it. [`validate_email`](crate::email::validate_email) only checks the structure of an
 //! already normalized value. The specification and its example table are frozen in
 //! AsterForge#157; the tests in this crate are driven from that table.
+//!
+//! The allow and block lists of addresses and domains are [`policy`](crate::email::policy).
+
+/// Email allow/block list normalization and matching helpers.
+pub mod policy;
 
 use crate::{Result, ValidationError, ValidationErrorKind, check_input_len};
 
@@ -214,3 +219,6 @@ fn is_format_char(c: char) -> bool {
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
     c.general_category() == GeneralCategory::Format
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,7 @@
 //! `lock_for_admin` and `lock_deleted`: who acts on whom, and the lock a purge takes.
 
-use aster_forge_auth::accounts::{Actor, AdminLock, DeletedLock};
+use aster_forge_auth::accounts::DeletedLock;
+use aster_forge_auth::sessions::{Actor, AdminLock};
 #[cfg(feature = "database-container-tests")]
 pub(super) use waits::{
     a_deletion_that_commits_while_the_purge_waits_is_held,

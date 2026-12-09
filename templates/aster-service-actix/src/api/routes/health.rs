@@ -22,7 +22,7 @@ pub fn routes(state: &crate::runtime::AppState) -> Scope {
     if state.config.observability.prometheus.enabled {
         return scope.service(
             aster_forge_observability::actix::prometheus_resource("/metrics")
-                .wrap(aster_forge_middleware::actix::metrics_auth::MetricsBasicAuthMiddleware),
+                .wrap(aster_forge_middleware::metrics_auth::actix::MetricsBasicAuthMiddleware),
         );
     }
     #[cfg(not(feature = "metrics"))]

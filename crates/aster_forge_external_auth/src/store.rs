@@ -1,0 +1,169 @@
+//! The external auth tables and their stores (feature `store`).
+//!
+//! - `aster_forge_external_auth_identities`: which product account an external identity
+//!   (namespace and subject) is linked to, through which provider. [`ExternalIdentityStore`] is
+//!   public for reads and deletes; linking and signing in happen only through the sign-in kernel
+//!   of this crate, so those methods are crate-private.
+//! - `aster_forge_external_auth_login_flows` and `aster_forge_external_auth_pending_flows`: the
+//!   short-lived state of a sign-in, used only by the kernel (crate-private).
+//!
+//! With feature `migrations`, the tables' Forge migration set is `migrations()` and the imports of
+//! the products' legacy tables are in `legacy`.
+//!
+//! Every write takes auth's [`AuthTxn`](aster_forge_auth::AuthTxn) witness at its stage of the
+//! global lock order (account → **flow** → mfa → cooldown → token → **identity**), locks its row
+//! first and reads the clock after the lock, so a write that waited records the time it ran at.
+//! The stores hold the product's clock as an [`aster_forge_db::clock::Clock`], which reads
+//! only with a lock witness (#286). Stored times have microsecond precision, as in the other
+//! Forge tables: every reading and every time derived from one goes through the shared check of
+//! [`aster_forge_utils::time`], so all three backends hold and compare the same values. There are no foreign keys to the product's
+//! accounts or providers (RFC 0001): the product calls the deletes its foreign-key cascades did
+//! before.
+
+use aster_forge_db::DbError;
+use aster_forge_db::lock::StampError;
+use aster_forge_db::schema::ReverseDns;
+
+use crate::ExternalAuthFieldProblem;
+
+mod entity;
+mod flows;
+mod identifiers;
+mod identities;
+#[cfg(feature = "migrations")]
+mod migrations;
+
+#[cfg(all(test, feature = "migrations"))]
+mod tests;
+
+pub use identifiers::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
+pub use identities::{
+    ExternalIdentity, ExternalIdentityStore, IdentityCursor, IdentityPage, MAX_IDENTITY_PAGE,
+};
+#[cfg(feature = "migrations")]
+pub use migrations::{legacy, migrations};
+
+pub(crate) use entity::{identity, login_flow, pending_flow};
+#[cfg(feature = "migrations")]
+pub(crate) use flows::ExternalAuthFlowStore;
+
+/// The external auth domain: the name of its migration set, the prefix of its migration entries
+/// (`com.astercosm.forge.external_auth/<entry>`) and the stores' `ForgeStore::DOMAIN`.
+pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.external_auth");
+
+/// The value an [`ExternalAuthStoreError::InvalidEntry`] refers to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ExternalAuthField {
+    /// An identity namespace (issuer, `qq:<client id>` or `OAuth2` origin).
+    IdentityNamespace,
+    /// An identity's subject at its provider.
+    IdentitySubject,
+    /// The email snapshot of an identity, or the email a provider asserted.
+    Email,
+    /// The display name snapshot of an identity, or the name a provider asserted.
+    DisplayName,
+    /// The username a provider suggested.
+    PreferredUsername,
+    /// An `OpenID` Connect nonce.
+    Nonce,
+    /// A PKCE code verifier.
+    PkceVerifier,
+    /// The redirect URI of a sign-in.
+    RedirectUri,
+    /// Where the browser returns after a sign-in.
+    ReturnPath,
+    /// The lifetime of a flow.
+    Lifetime,
+}
+
+impl std::fmt::Display for ExternalAuthField {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::IdentityNamespace => "external identity namespace",
+            Self::IdentitySubject => "external identity subject",
+            Self::Email => "external identity email",
+            Self::DisplayName => "external identity display name",
+            Self::PreferredUsername => "external identity preferred username",
+            Self::Nonce => "external sign-in nonce",
+            Self::PkceVerifier => "external sign-in PKCE verifier",
+            Self::RedirectUri => "external sign-in redirect URI",
+            Self::ReturnPath => "external sign-in return path",
+            Self::Lifetime => "external sign-in flow lifetime",
+        })
+    }
+}
+
+/// Errors of the external auth stores. `Display` never shows identities, secrets or driver text:
+/// [`Self::InvalidEntry`] names the field and the rule, and [`Self::Database`] keeps the driver
+/// error as its `source()`.
+///
+/// A refused flow or identity (unknown, expired, consumed, another browser, another provider) is
+/// never an error: it is an outcome of the method.
+#[derive(Debug, thiserror::Error)]
+pub enum ExternalAuthStoreError {
+    /// A request value was refused before the database was touched; nothing was written.
+    #[error("{field} {problem}")]
+    InvalidEntry {
+        /// The refused value.
+        field: ExternalAuthField,
+        /// Why it was refused.
+        problem: ExternalAuthFieldProblem,
+    },
+    /// The clock, read under a row lock, reads a time the stores cannot use
+    /// (a `Clock` reading: before the epoch, after
+    /// [`aster_forge_utils::time::LATEST_STORABLE`] (the last time every backend stores), or
+    /// inside a leap second). Nothing was written by the step that read it.
+    #[error("the clock is outside the range the external auth stores can use")]
+    Clock,
+    /// **A row was written**, then setting its times failed ([`StampError`]): the clock read
+    /// after the insert is unusable (as for [`Self::Clock`], or so late that a new sign-in flow's
+    /// expiry falls after [`aster_forge_utils::time::LATEST_STORABLE`]: a flow lifetime is at most
+    /// `u32::MAX` seconds, about 136 years, so only a clock past the year 9863 gets there), or the
+    /// update failed. The caller's transaction must roll back (its boundary does on
+    /// `Err`); a row committed anyway keeps its placeholder times (the epoch), so it is
+    /// epoch-dated and, for a flow, already expired.
+    #[error("an external auth row was written, then setting its times failed")]
+    AfterInsert(#[source] StampError),
+    /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
+    /// classification: retryable or not, commit outcome unknown, driver error kind.
+    #[error("the external auth database operation failed")]
+    Database(#[from] DbError),
+}
+
+/// The result type of the external auth stores.
+type Result<T> = std::result::Result<T, ExternalAuthStoreError>;
+
+const fn invalid(
+    field: ExternalAuthField,
+    problem: ExternalAuthFieldProblem,
+) -> ExternalAuthStoreError {
+    ExternalAuthStoreError::InvalidEntry { field, problem }
+}
+
+fn database(error: sea_orm::DbErr) -> ExternalAuthStoreError {
+    ExternalAuthStoreError::Database(DbError::from(error))
+}
+
+/// Checks a stored text: at most `max_bytes` bytes and no control character; empty only when
+/// `allow_empty`.
+fn check_text(
+    field: ExternalAuthField,
+    value: &str,
+    max_bytes: usize,
+    allow_empty: bool,
+) -> Result<()> {
+    if value.is_empty() && !allow_empty {
+        return Err(invalid(field, ExternalAuthFieldProblem::Empty));
+    }
+    if value.len() > max_bytes {
+        return Err(invalid(
+            field,
+            ExternalAuthFieldProblem::TooLong { max_bytes },
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(invalid(field, ExternalAuthFieldProblem::ContainsControl));
+    }
+    Ok(())
+}

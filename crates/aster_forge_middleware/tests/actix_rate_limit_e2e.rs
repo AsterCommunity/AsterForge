@@ -2,12 +2,13 @@
 #![cfg(feature = "actix")]
 
 use actix_web::{App, HttpResponse, HttpServer, web};
-use aster_forge_middleware::actix::{
-    cors::{CorsAllowedOrigins, RuntimeCors, RuntimeCorsConfig, RuntimeCorsPolicy},
-    rate_limit::{RateLimit, RateLimiterConfig, TrustedProxyIpKeyExtractor},
-    request_id::RequestIdMiddleware,
-    security_headers::default_headers,
+use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
+use aster_forge_middleware::cors::{CorsAllowedOrigins, RuntimeCorsPolicy};
+use aster_forge_middleware::rate_limit::actix::{
+    RateLimit, RateLimiterConfig, TrustedProxyIpKeyExtractor,
 };
+use aster_forge_middleware::request_id::actix::RequestIdMiddleware;
+use aster_forge_middleware::security_headers::actix::default_headers;
 use aster_forge_utils::net::TrustedProxies;
 use governor::clock::FakeRelativeClock;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -26,16 +27,16 @@ async fn memory_limiter() -> aster_forge_cache::GcraLimiter {
     .unwrap()
 }
 
-fn tier() -> aster_forge_middleware::shared::rate_limit::RateLimitTier {
-    aster_forge_middleware::shared::rate_limit::RateLimitTier::new(
+fn tier() -> aster_forge_middleware::rate_limit::RateLimitTier {
+    aster_forge_middleware::rate_limit::RateLimitTier::new(
         aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.test.e2e"),
-        aster_forge_middleware::shared::rate_limit::GcraLimitConfig::new(
+        aster_forge_middleware::rate_limit::GcraLimitConfig::new(
             NonZeroU64::new(60).unwrap(),
             NonZeroU32::new(1).unwrap(),
         )
         .unwrap(),
         aster_forge_cache::GcraFallback::Local,
-        aster_forge_middleware::shared::rate_limit::RateLimitMetrics::disabled(),
+        aster_forge_middleware::rate_limit::RateLimitMetrics::disabled(),
     )
 }
 
@@ -164,7 +165,7 @@ async fn rate_limit_wraps_body_transforming_cors_middleware() {
     let app = actix_web::test::init_service(
         App::new()
             .wrap(RuntimeCors::new(cors))
-            .wrap(aster_forge_middleware::actix::rate_limit::RateLimit::new(
+            .wrap(aster_forge_middleware::rate_limit::actix::RateLimit::new(
                 &limit,
             ))
             .route("/", web::get().to(|| async { HttpResponse::Ok().finish() })),

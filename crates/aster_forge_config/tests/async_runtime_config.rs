@@ -10,9 +10,11 @@ use std::sync::Mutex;
 use std::task::Poll;
 
 use aster_forge_config::{
-    AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigCoreError, ConfigSource,
-    ConfigValueType, ConfigVisibility, Result, RuntimeConfigChange, SyncRuntimeConfig,
-    SystemConfigEntry,
+    ConfigCoreError, Result,
+    system::{
+        AsyncConfigSnapshot, AsyncConfigStore, AsyncRuntimeConfig, ConfigSource, ConfigValueType,
+        ConfigVisibility, RuntimeConfigChange, SyncRuntimeConfig, SystemConfigEntry,
+    },
 };
 use async_trait::async_trait;
 use futures::poll;
@@ -111,7 +113,7 @@ async fn empty_and_unchanged_updates_have_empty_diffs() {
         assert_eq!(immediately(runtime.remove("missing")).await, None);
         assert_eq!(
             runtime.reload(&StaticStore(vec![])).await.unwrap(),
-            [] as [aster_forge_config::RuntimeConfigChange; 0]
+            [] as [aster_forge_config::system::RuntimeConfigChange; 0]
         );
 
         let existing = row("value", "same", false);
@@ -124,7 +126,7 @@ async fn empty_and_unchanged_updates_have_empty_diffs() {
         let store: &dyn AsyncConfigStore = &store;
         assert_eq!(
             runtime.reload(store).await.unwrap(),
-            [] as [aster_forge_config::RuntimeConfigChange; 0]
+            [] as [aster_forge_config::system::RuntimeConfigChange; 0]
         );
         assert_eq!(
             runtime.remove("value").await,
@@ -439,7 +441,7 @@ async fn restart_required_keys_can_be_removed_and_reinserted_in_queue_order() {
     release.send(Ok(())).unwrap();
     assert_eq!(
         immediately(first).await.unwrap(),
-        [] as [aster_forge_config::RuntimeConfigChange; 0]
+        [] as [aster_forge_config::system::RuntimeConfigChange; 0]
     );
     assert_eq!(runtime.get_model("value").await, Some(previous));
     assert_eq!(

@@ -116,7 +116,7 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     let mut options = sea_orm::ConnectOptions::new(url);
     options.max_connections(1);
     let writer_db = sea_orm::Database::connect(options).await.unwrap();
-    aster_forge_db::lock_wait::short_lock_waits(&writer_db)
+    aster_forge_db::testing::lock_wait::short_lock_waits(&writer_db)
         .await
         .unwrap();
     let lock = aster_forge_db::transaction::begin(db).await.unwrap();
