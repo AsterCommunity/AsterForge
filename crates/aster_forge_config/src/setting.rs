@@ -69,9 +69,10 @@ use crate::{
 /// (booleans; `bool` takes only `true` and `false`), `String` and [`MultilineText`] (stored as
 /// given), [`StringList`], and Forge's own settings: [`GravatarBaseUrl`], [`PublicSiteOrigins`],
 /// [`DisplayText`], [`PublicAssetUrl`] and [`EmailPolicyList`] here, the mail settings in
-/// `aster_forge_mail`. A setting with rules of its own (an origin list,
-/// an enum selection, a trimmed text) is a type of the product's with its own `FromStr`, `Display`
-/// and `VALUE_TYPE`.
+/// `aster_forge_mail`. A closed set of values is an `aster_forge_macros::str_enum!` type plus one
+/// `SettingValue` impl (`VALUE_TYPE` `StringEnum`). A setting with other rules of its own (an
+/// origin list, a trimmed text) is a type of the product's with its own `FromStr`, `Display` and
+/// `VALUE_TYPE`.
 pub trait SettingValue: FromStr<Err: Error + Send + Sync + 'static> + Display + 'static {
     /// How the value is stored and shown.
     const VALUE_TYPE: ConfigValueType;

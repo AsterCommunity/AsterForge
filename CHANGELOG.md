@@ -60,6 +60,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
+  declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
+  argument, where an unknown string must be refused rather than kept. It generates `Debug`,
+  `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash`, `as_str`, `Display`, `ALL` (declaration order),
+  `FromStr` (exact, case-sensitive; anything else is a `StrEnumError` naming the type and listing
+  the allowed values, never the input) and Serde through `as_str`/`FromStr` (consumers depend on
+  `serde`, without `derive`). Duplicate values, an empty value and an empty set do not compile. A
+  runtime setting adds one `impl aster_forge_config::SettingValue` line with
+  `ConfigValueType::StringEnum`; a setting that still accepts the legacy single-item array keeps a
+  wrapper over `parse_single_string_enum_selection` until #399.
 - **Existing MySQL string columns made byte-exact (#468)** — `aster_forge_db_migration::
   ByteExactColumns`: `prepare` checks the names, the tables and columns on every backend, and on
   `MySQL` the catalog (skipping columns already `utf8mb4_0900_bin`; refusing with

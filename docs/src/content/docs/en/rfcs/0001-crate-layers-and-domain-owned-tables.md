@@ -115,7 +115,7 @@ The mail outbox, scheduled tasks, runtime leases and system config are split the
 | `aster_forge_utils` | Small shared helpers | `logging` | logs only through `logging` (#295) | `logging` |
 | `aster_forge_api` | API response and pagination types | — | unchanged | — |
 | `aster_forge_api_docs_macros` | OpenAPI attribute macros | — | unchanged | — |
-| `aster_forge_macros` | String protocol enum macros | — | unchanged | — |
+| `aster_forge_macros` | String enum macros (open and closed sets) | — | unchanged | — |
 | `aster_forge_alloc` | Allocator statistics | `logging?` | logs only through `logging`, with feature `jemalloc-stats` (#295) | `logging` |
 | `aster_forge_crypto` | Password hashing, digests, HMAC, constant-time comparison, secret envelopes; the only crate that depends on hash, MAC and constant-time implementations (amendment of 2026-12-08) | — | unchanged | — |
 | `aster_forge_validation` | Input validation and normalization; the case- and form-insensitive name key (feature `name-key`, #474) | `crypto?` | hashes the name key through `crypto` (amendment of 2026-12-08) | `crypto` |

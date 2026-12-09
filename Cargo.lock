@@ -696,6 +696,7 @@ dependencies = [
  "aster_forge_db_migration",
  "aster_forge_events",
  "aster_forge_logging",
+ "aster_forge_macros",
  "aster_forge_redis",
  "aster_forge_test",
  "aster_forge_utils",

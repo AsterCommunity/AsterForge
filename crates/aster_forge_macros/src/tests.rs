@@ -1,4 +1,4 @@
-//! Wire representation and macro hygiene boundary tests.
+//! Wire representation and macro hygiene boundary tests; `str_enum!` in `tests/str_enum.rs`.
 
 wire_enum! {
     /// Test-only product state.
@@ -77,3 +77,5 @@ mod shadowed {
         );
     }
 }
+
+mod str_enum;
