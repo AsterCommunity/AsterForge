@@ -12,6 +12,7 @@ use super::proof::{Factors, FirstFactor};
 use crate::SessionId;
 use crate::account::{AuthTxn, Precedes, stage};
 use purpose::Plan;
+use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 mod probe;
 #[cfg(all(test, feature = "mfa"))]
@@ -90,9 +91,9 @@ impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
     }
 
     /// Completes the sign-in: only the second-factor step calls it, once the second factor
-    /// passed or the account needs none.
-    pub(crate) fn complete(self) -> P::Done<'t> {
-        purpose::Complete::complete(self.purpose, self.held)
+    /// passed or the account needs none. Confirming in place writes the session's sign-in time.
+    pub(crate) async fn complete(self) -> Result<P::Done<'t>, aster_forge_db::DbError> {
+        purpose::Complete::complete(self.purpose, self.held).await
     }
 }
 
@@ -194,7 +195,10 @@ pub(crate) mod purpose {
         fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a>;
 
         /// Completes the sign-in on `held`.
-        fn complete(self, held: Held<'_, stage::Mfa>) -> Self::Done<'_>;
+        fn complete(
+            self,
+            held: Held<'_, stage::Mfa>,
+        ) -> impl Future<Output = Result<Self::Done<'_>, aster_forge_db::DbError>> + Send;
     }
 }
 
@@ -231,8 +235,11 @@ impl purpose::Complete for NewSession {
         }
     }
 
-    fn complete(self, held: Held<'_, stage::Mfa>) -> SignedIn<'_> {
-        SignedIn { held }
+    fn complete(
+        self,
+        held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<SignedIn<'_>, aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(SignedIn { held }))
     }
 }
 
@@ -272,13 +279,27 @@ impl purpose::Complete for InPlace {
         }
     }
 
-    fn complete(self, held: Held<'_, stage::Mfa>) -> Reverified<'_> {
+    async fn complete(
+        self,
+        held: Held<'_, stage::Mfa>,
+    ) -> Result<Reverified<'_>, aster_forge_db::DbError> {
         let signed_in_at = held.locked_at();
-        Reverified {
+        // The session's row is locked (`reverify`): move only its sign-in time.
+        super::sessions::entity::Entity::update_many()
+            .col_expr(
+                super::sessions::entity::Column::SignedInAt,
+                sea_orm::sea_query::Expr::value(signed_in_at),
+            )
+            .filter(super::sessions::entity::Column::Id.eq(self.session.as_str()))
+            .filter(super::sessions::entity::Column::AccountId.eq(held.account().id().get()))
+            .exec(&held.auth().transaction())
+            .await
+            .map_err(aster_forge_db::DbError::from)?;
+        Ok(Reverified {
             held,
             session: self.session,
             signed_in_at,
-        }
+        })
     }
 }
 
@@ -312,13 +333,10 @@ impl<'t> SignedIn<'t> {
 }
 
 /// A signed-in user confirmed in place who they are, with what [`ReverifyInput`] accepts for the
-/// account, under its lock in this transaction, for the session it names. The session version did not move, so no session ends.
-///
-/// Move only this session's sign-in time, in this transaction, with what [`Self::into_parts`]
-/// gives: `UPDATE <sessions> SET signed_in_at = <signed_in_at> WHERE id = <session> AND
-/// account_id = <account> AND <not revoked>`, and roll back unless exactly one row changed (a
-/// session revoked on its own is gone). Only the second-factor step makes one; it can't leave the
-/// transaction's callback.
+/// account, under its lock in this transaction: the session's row now holds the new sign-in time,
+/// so it counts as just signed in. The session version did not move, so no session ends. Repeat
+/// the action that asked for a recent sign-in through [`Self::held`]. Only the second-factor step
+/// makes one; it can't leave the transaction's callback.
 ///
 /// ```compile_fail,E0277
 /// # fn copied<T: Clone>(_: &T) {}
@@ -327,7 +345,7 @@ impl<'t> SignedIn<'t> {
 /// # }
 /// ```
 #[derive(Debug)]
-#[must_use = "move the session's sign-in time in this transaction"]
+#[must_use = "repeat the action in this transaction"]
 pub struct Reverified<'t> {
     held: Held<'t, stage::Mfa>,
     session: SessionId,
@@ -335,10 +353,27 @@ pub struct Reverified<'t> {
 }
 
 impl<'t> Reverified<'t> {
-    /// The account's lock, the session and its new sign-in time (the clock read after the
-    /// account's lock), for the product's update of that one session row.
-    pub fn into_parts(self) -> (Held<'t, stage::Mfa>, SessionId, DateTime<Utc>) {
-        (self.held, self.session, self.signed_in_at)
+    /// The account's lock.
+    #[must_use]
+    pub const fn held(&self) -> &Held<'t, stage::Mfa> {
+        &self.held
+    }
+
+    /// The session.
+    #[must_use]
+    pub const fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// Its new sign-in time: the clock read after the account's lock.
+    #[must_use]
+    pub const fn signed_in_at(&self) -> DateTime<Utc> {
+        self.signed_in_at
+    }
+
+    /// The account's lock, to move on to later stages.
+    pub fn into_held(self) -> Held<'t, stage::Mfa> {
+        self.held
     }
 }
 
@@ -395,15 +430,19 @@ impl NoSecondFactors {
     /// or a passkey does. A first factor recorded for a second-factor step
     /// ([`FirstFactor::from_mfa_flow`]), a code, or a first factor of another account or version
     /// does not: there is no second factor to pass. Nothing is written either way.
-    #[must_use]
-    pub fn sign_in<'t, P: SignInPurpose>(
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`](super::AccountStoreError::Database) when confirming in
+    /// place could not write the sign-in time; return it so the transaction rolls back.
+    pub async fn sign_in<'t, P: SignInPurpose>(
         &self,
         pending: PendingSignIn<'t, stage::Mfa, P>,
         input: P::Input<'_>,
-    ) -> Option<P::Done<'t>> {
+    ) -> Result<Option<P::Done<'t>>, super::AccountStoreError> {
         match pending.plan(input) {
-            Plan::Accept | Plan::UnlessTotp => Some(pending.complete()),
-            Plan::AskForCode | Plan::Totp(_) | Plan::RecoveryCode(_) | Plan::Refuse => None,
+            Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
+            Plan::AskForCode | Plan::Totp(_) | Plan::RecoveryCode(_) | Plan::Refuse => Ok(None),
         }
     }
 }

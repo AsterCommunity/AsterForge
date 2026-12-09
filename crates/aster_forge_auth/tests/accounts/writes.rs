@@ -24,7 +24,7 @@ fn login(text: &str) -> LoginIdentifier {
 pub(super) async fn bumping_the_session_version_ends_sessions(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     let factor = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
 
     let rolled_back = with_transaction(&AuthConnection::new(&db), async |auth| {
@@ -47,7 +47,7 @@ pub(super) async fn bumping_the_session_version_ends_sessions(backend: Backend) 
         else {
             panic!("a live session");
         };
-        let mut held = held.advance::<aster_forge_auth::stage::Token>();
+        let mut held = held.into_held().advance::<aster_forge_auth::stage::Token>();
         let returned = store.bump_session_version(&mut held).await?;
         Ok::<_, AccountStoreError>((returned, held.account().session_version()))
     })
@@ -211,7 +211,7 @@ pub(super) async fn a_deleted_account_is_invisible_to_every_read(backend: Backen
     let (database, db, store, _clock) = open(backend).await;
     assert!(!store.any_ever_in(&db).await.expect("any"));
     let alice = alice(&db, &store).await;
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     let login_before = store
         .find_login_in(&db, &login("alice"))
         .await

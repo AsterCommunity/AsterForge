@@ -1,17 +1,26 @@
-//! Accounts in a Forge-owned table (feature `accounts`): who may sign in, with which address and
-//! password, and the first lock of every auth write.
+//! Accounts and their sessions in Forge-owned tables (feature `accounts`): who may sign in, with
+//! which address and password, every session they have, and the first lock of every auth write.
 //!
-//! [`AccountStore`] owns `aster_forge_auth_accounts` (domain [`ACCOUNTS_DOMAIN`](crate::ACCOUNTS_DOMAIN)). Products keep
-//! everything else about a user (role, quota, display name) in a profile table of their own whose
-//! key references the account's `id`.
+//! [`AccountStore`] owns `aster_forge_auth_accounts` and [`Sessions`] `aster_forge_auth_sessions`
+//! (domain [`ACCOUNTS_DOMAIN`](crate::ACCOUNTS_DOMAIN)). Products keep everything else about a
+//! user (role, quota, display name) in a profile table of their own whose key references the
+//! account's `id`, and their per-session extras (address, user agent, last seen) in a table keyed
+//! by the session's `sid`.
 //!
 //! - **Look up outside, lock first inside.** Find an account (`find_*_in`) before the transaction;
 //!   inside it, the store's lock is the first statement, and the decision is made on the row it
 //!   returns ([`Held::account`]). On `MySQL` an earlier plain read would fix the transaction's
 //!   snapshot, and later plain reads would not see what committed while it waited for the lock.
 //! - **A first factor is not a session.** [`FirstFactor`] (password, passkey) starts a sign-in
-//!   only; everything a signed-in user does takes a [`SessionProof`], which a refresh token or a
-//!   restricted session never gives.
+//!   only; everything a signed-in user does takes a [`SessionProof`], built only from the live
+//!   session [`Sessions::live`] finds for the request's access token, which a refresh token, a
+//!   revoked or expired session, an ended version or a restricted session never gives.
+//! - **Only the kernel writes sessions.** [`Sessions::issue_in`] takes the [`SignedIn`]; the
+//!   refresh rotates on the session row ([`Sessions::refresh`], [`REFRESH_REUSE_GRACE`]); a
+//!   version bump revokes every live session, and [`Sessions`] revokes one, the others or this one.
+//!   The locks read the session row again ([`SessionLock::Held`] gives the [`HeldSession`], the
+//!   lock with its live session, that the product's inserts of anything that gives access take),
+//!   and recency is judged on its sign-in time.
 //! - **The second factor is the kernel's.** The account's lock gives a [`PendingSignIn`] that signs
 //!   nobody in; only the second-factor step under the same lock makes a [`SignedIn`]
 //!   (`MfaStore::second_factor_in` with feature `mfa`, or [`NoSecondFactors`] for a product without
@@ -37,8 +46,8 @@
 //!     SignInDecision::Rejected => return Ok(SignIn::WrongCode),
 //!     SignInDecision::Limited { retry_after } => return Ok(SignIn::Limited(retry_after)),
 //! };
-//! let held = signed_in.held();
-//! insert_session(&held.auth().transaction(), held.account().id(), ..).await?;
+//! let (held, issued) = sessions.issue_in(signed_in, lifetimes).await?;
+//! insert_session_extras(&held.auth().transaction(), issued.session(), ..).await?;
 //! ```
 //!
 //! Anything that gives access (a passkey, an app password, a share) is inserted under the
@@ -48,7 +57,7 @@
 //! let SessionLock::Held(held) = accounts.lock_session(txn, &session, Recency::Recent).await? else {
 //!     return Ok(AddPasskey::SignInAgain);
 //! };
-//! insert_passkey(&held.auth().transaction(), held.account().id(), ..).await?;
+//! insert_passkey(&held, ..).await?; // the product's repository takes the held session
 //! ```
 
 mod error;
@@ -61,12 +70,13 @@ mod migrations;
 mod model;
 mod proof;
 mod rows;
+mod sessions;
 mod sign_in;
 mod store;
 
 pub use error::AccountStoreError;
 pub use held::{
-    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held,
+    AccountLock, Actor, AdminHeld, AdminLock, Created, DeletedHeld, DeletedLock, Held, HeldSession,
     HoldsAccount, ReverifyLock, SessionLock, SignInLock,
 };
 pub use list::{
@@ -82,6 +92,10 @@ pub use model::{
 pub use proof::{
     AccessReviewProof, FirstFactor, PasskeyVerification, PasswordChangeProof, RECENT_SIGN_IN,
     Recency, SessionKind, SessionProof, SessionProofError,
+};
+pub use sessions::{
+    CatalogName, ForeignKeyAction, IssuedSession, LiveRequest, REFRESH_REUSE_GRACE, Refresh,
+    RefreshRefusal, SessionInfo, SessionTokens, SessionTokensError, Sessions, SessionsConnectError,
 };
 #[cfg(feature = "mfa")]
 pub(crate) use sign_in::purpose::Plan;

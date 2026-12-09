@@ -19,15 +19,15 @@ mod database_support;
 use std::sync::Arc;
 
 use aster_forge_auth::accounts::{
-    Account, AccountLock, AccountStore, AccountStoreError, Created, FirstFactor, NewAccount,
-    NewStanding, NoSecondFactors, PasskeyVerification, Recency, SecondFactorInput, SessionKind,
-    SessionLock, SessionProof, SignInLock,
+    Account, AccountLock, AccountStore, AccountStoreError, Created, FirstFactor, LiveRequest,
+    NewAccount, NewStanding, NoSecondFactors, PasskeyVerification, Recency, SecondFactorInput,
+    SessionKind, SessionLock, SessionProof, SessionTokens, Sessions, SignInLock,
 };
 use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::{
-    ACCOUNTS_DOMAIN, AccountId, AuthConnection, AuthTokenPair, AuthTokenType, JwtDomain, JwtKey,
-    JwtLeeway, JwtSigner, JwtVerifier, PasswordHash, PasswordHashConcurrency, PasswordHashRuntime,
-    RandomIdSource, Restriction, SessionId, TokenLifetime, TokenLifetimes, VerifiedToken,
+    ACCOUNTS_DOMAIN, AccountId, AuthConnection, AuthTokenPair, JwtDomain, JwtKey, JwtLeeway,
+    JwtSigner, JwtVerifier, PasswordHash, PasswordHashConcurrency, PasswordHashRuntime,
+    RandomIdSource, Restriction, SessionId, TokenLifetime, TokenLifetimes,
 };
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
@@ -231,7 +231,7 @@ async fn in_session<P: SessionKind>(
 ) -> Option<Account> {
     with_transaction(&AuthConnection::new(db), async |auth| {
         Ok::<_, AccountStoreError>(match store.lock_session(auth, by, recency).await? {
-            SessionLock::Held(held) => Some(held.account().clone()),
+            SessionLock::Held(held) => Some(held.held().account().clone()),
             SessionLock::SignInAgain => None,
         })
     })
@@ -307,65 +307,86 @@ async fn has_table(db: &DatabaseConnection, table: &str) -> bool {
 // --- Tokens ---------------------------------------------------------------------------------------
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// A session lives a day unless refreshed, longer than every clock move of these tests.
 const LIFETIMES: TokenLifetimes = TokenLifetimes {
     access: TokenLifetime::secs::<60>(),
-    refresh: TokenLifetime::secs::<600>(),
+    refresh: TokenLifetime::secs::<86_400>(),
 };
 
 fn jwt_domain() -> JwtDomain {
     JwtDomain::new("issuer", "local-web").expect("domain")
 }
 
-/// A token pair for `account`'s current session version, issued at `issued`.
-fn tokens(account: &Account, restriction: Restriction, issued: i64) -> AuthTokenPair {
-    tokens_of(account, "session-1", restriction, issued)
+/// The signer and verifier of the tests' sessions, verifying at `now`.
+fn session_tokens(now: i64) -> SessionTokens {
+    SessionTokens::new(
+        JwtSigner::new(
+            JwtKey::hmac(KEY).expect("key"),
+            jwt_domain(),
+            Arc::new(RandomIdSource),
+        ),
+        JwtVerifier::new(
+            JwtKey::hmac(KEY).expect("key"),
+            jwt_domain(),
+            JwtLeeway::secs::<0>(),
+            Arc::new(ManualClock::new(at(now))),
+        ),
+    )
+    .expect("one key and domain")
 }
 
-/// The tokens of the session `session` of `account`.
-fn tokens_of(
+/// The session store over `db`, its rows dated by a clock at `now`, verifying tokens at `now`.
+async fn sessions_at(db: &DatabaseConnection, now: i64) -> Sessions {
+    let ready = migrate(db, Arc::new(ManualClock::new(at(now))))
+        .await
+        .expect("migrate");
+    Sessions::connect(&ready, session_tokens(now))
+        .await
+        .expect("session store")
+}
+
+/// A session of `account` issued the real way at `signed_in` (a passkey with user verification,
+/// no second factors): its tokens, and the live request its access token makes.
+async fn live_session(
+    db: &DatabaseConnection,
     account: &Account,
-    session: &str,
-    restriction: Restriction,
-    issued: i64,
-) -> AuthTokenPair {
-    JwtSigner::new(
-        JwtKey::hmac(KEY).expect("key"),
-        jwt_domain(),
-        Arc::new(ManualClock::new(at(issued))),
-        Arc::new(RandomIdSource),
-    )
-    .issue(
-        account.public_id(),
-        SessionId::new(session).expect("session id"),
-        account.session_version(),
-        restriction,
-        LIFETIMES,
-    )
-    .expect("issue")
+    signed_in: i64,
+) -> (AuthTokenPair, LiveRequest) {
+    let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
+        .await
+        .expect("migrate");
+    let accounts = AccountStore::connect(&ready).expect("store");
+    let sessions = sessions_at(db, signed_in).await;
+    let no_second = NoSecondFactors::connect(&ready)
+        .await
+        .expect("no second factors");
+    let factor = FirstFactor::passkey(account, PasskeyVerification::UserVerified);
+    let issued = with_transaction(&AuthConnection::new(db), async |auth| {
+        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
+            panic!("the account may sign in");
+        };
+        let signed_in = no_second
+            .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
+            .await?
+            .expect("signed in");
+        let (_, issued) = sessions.issue_in(signed_in, LIFETIMES).await?;
+        Ok::<_, AccountStoreError>(issued)
+    })
+    .await
+    .expect("issue");
+    let tokens = issued.into_tokens();
+    let live = sessions
+        .live(&tokens.access_token)
+        .await
+        .expect("live read")
+        .expect("live");
+    (tokens, live)
 }
 
-/// `token` verified as `kind` at `now`.
-fn verified(token: &str, kind: AuthTokenType, now: i64) -> VerifiedToken {
-    JwtVerifier::new(
-        JwtKey::hmac(KEY).expect("key"),
-        jwt_domain(),
-        JwtLeeway::secs::<0>(),
-        Arc::new(ManualClock::new(at(now))),
-    )
-    .verify(token, kind)
-    .expect("verify")
-}
-
-/// An unrestricted session of `account`, signed in at `signed_in`, with an access token issued
-/// then.
-fn session_of(account: &Account, signed_in: i64) -> SessionProof {
-    let pair = tokens(account, Restriction::None, signed_in);
-    SessionProof::new(
-        &verified(&pair.access_token, AuthTokenType::Access, signed_in),
-        account,
-        at(signed_in),
-    )
-    .expect("a session proof")
+/// An unrestricted session of `account`, signed in at `signed_in`, issued the real way.
+async fn session_of(db: &DatabaseConnection, account: &Account, signed_in: i64) -> SessionProof {
+    let (_, live) = live_session(db, account, signed_in).await;
+    SessionProof::new(&live).expect("a session proof")
 }
 
 // --- Backends -------------------------------------------------------------------------------------
@@ -391,6 +412,14 @@ async fn contract(backend: Backend) {
     a_reverified_session_counts_as_just_signed_in(backend).await;
     reverify_refuses_what_sign_in_would(backend).await;
     only_the_confirmed_session_moves(backend).await;
+    a_session_is_live_until_it_ends(backend).await;
+    refresh_rotates_with_one_grace_window(backend).await;
+    a_clock_behind_the_rotation_is_inside_the_window(backend).await;
+    revokes_end_one_the_others_or_this_one(backend).await;
+    the_cleanup_deletes_only_what_ended(backend).await;
+    #[cfg(feature = "test-support")]
+    a_refresh_during_the_cleanup_survives_clock_skew(backend).await;
+    extras_go_with_their_session(backend).await;
     a_password_passes_through_the_verifier(backend).await;
     bumping_the_session_version_ends_sessions(backend).await;
     an_exhausted_session_version_is_refused(backend).await;
@@ -424,6 +453,9 @@ async fn postgres_accounts() {
     contract(Backend::Postgres).await;
     recency_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
     reverify_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
+    concurrent_refreshes_get_one_pair(Backend::Postgres).await;
+    the_cleanup_and_a_bump_never_wait_for_each_other(Backend::Postgres).await;
+    a_cleanup_batch_holds_no_other_accounts_sessions(Backend::Postgres).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::Postgres).await;
     the_rehash_waits_for_a_password_change(Backend::Postgres).await;
     administrators_lock_in_ascending_id_order(Backend::Postgres).await;
@@ -438,6 +470,9 @@ async fn mysql_accounts() {
     contract(Backend::MySql).await;
     recency_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
     reverify_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
+    concurrent_refreshes_get_one_pair(Backend::MySql).await;
+    the_cleanup_and_a_bump_never_wait_for_each_other(Backend::MySql).await;
+    a_cleanup_batch_holds_no_other_accounts_sessions(Backend::MySql).await;
     a_lock_decides_on_what_committed_while_it_waited(Backend::MySql).await;
     the_rehash_waits_for_a_password_change(Backend::MySql).await;
     administrators_lock_in_ascending_id_order(Backend::MySql).await;
@@ -464,6 +499,8 @@ mod proofs;
 mod reverify;
 #[path = "accounts/schema.rs"]
 mod schema;
+#[path = "accounts/sessions.rs"]
+mod sessions;
 #[path = "accounts/writes.rs"]
 mod writes;
 
@@ -515,6 +552,18 @@ use reverify::{
 use schema::{
     a_corrupt_row_is_refused_not_guessed, compared_columns_are_byte_exact,
     the_accounts_set_makes_the_store_ready, without_the_accounts_domain_the_store_names_its_table,
+};
+#[cfg(feature = "test-support")]
+use sessions::a_refresh_during_the_cleanup_survives_clock_skew;
+#[cfg(feature = "database-container-tests")]
+use sessions::{
+    a_cleanup_batch_holds_no_other_accounts_sessions, concurrent_refreshes_get_one_pair,
+    the_cleanup_and_a_bump_never_wait_for_each_other,
+};
+use sessions::{
+    a_clock_behind_the_rotation_is_inside_the_window, a_session_is_live_until_it_ends,
+    extras_go_with_their_session, refresh_rotates_with_one_grace_window,
+    revokes_end_one_the_others_or_this_one, the_cleanup_deletes_only_what_ended,
 };
 #[cfg(feature = "database-container-tests")]
 use writes::the_rehash_waits_for_a_password_change;

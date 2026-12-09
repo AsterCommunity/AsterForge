@@ -162,7 +162,7 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
 pub(super) async fn a_session_is_judged_under_the_lock(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     assert_eq!(session.account(), alice.id());
     for (now, recent) in [
         (T0, true),
@@ -199,7 +199,7 @@ pub(super) async fn a_session_is_judged_under_the_lock(backend: Backend) {
     )
     .await
     .account();
-    let bobs = session_of(&bob, T0);
+    let bobs = session_of(&db, &bob, T0).await;
     execute(
         &db,
         &format!(
@@ -252,7 +252,7 @@ pub(super) async fn hold_the_account(
 pub(super) async fn recency_reads_the_clock_after_the_lock_wait(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     let mut connections = independent_connections(&database, 2).await;
     let waiter = connections.pop().expect("waiter");
     let observed = Session::of(&waiter)
@@ -293,7 +293,7 @@ pub(super) async fn a_lock_decides_on_what_committed_while_it_waited(backend: Ba
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
     let factor = FirstFactor::passkey(&alice, PasskeyVerification::UserVerified);
-    let session = session_of(&alice, T0);
+    let session = session_of(&db, &alice, T0).await;
     for (change, judge_session) in [
         ("status = 'disabled'", false),
         ("session_version = session_version + 1", true),
@@ -364,6 +364,7 @@ pub(super) async fn without_second_factors_a_first_factor_signs_in(backend: Back
             };
             Ok(no_second
                 .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
+                .await?
                 .map(|signed_in| signed_in.held().account().id()))
         })
         .await

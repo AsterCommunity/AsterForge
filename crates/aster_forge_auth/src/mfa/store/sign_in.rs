@@ -98,7 +98,12 @@ impl MfaStore {
             Plan::Refuse => SecondFactorOutcome::Rejected,
         };
         Ok(decided(match checked {
-            SecondFactorOutcome::Accepted => SignInDecision::Completed(pending.complete()),
+            SecondFactorOutcome::Accepted => SignInDecision::Completed(
+                pending
+                    .complete()
+                    .await
+                    .map_err(super::MfaStoreError::Database)?,
+            ),
             SecondFactorOutcome::Rejected => SignInDecision::Rejected,
             SecondFactorOutcome::Limited { retry_after } => SignInDecision::Limited { retry_after },
         }))

@@ -5,8 +5,8 @@ use chrono::{DateTime, Utc};
 use super::model::{Account, DeletedAccount};
 use super::proof::SessionProof;
 use super::sign_in::{InPlace, PendingSignIn};
-use crate::AccountId;
 use crate::account::{AuthTxn, Precedes, stage};
+use crate::{AccountId, SessionId};
 
 /// A live account this transaction locked, with the row as read under the lock, at stage `S` of
 /// the lock order. Decide on [`Self::account`], never on a copy read earlier.
@@ -58,6 +58,43 @@ impl<'t, S> Held<'t, S> {
     }
 }
 
+/// The account's lock taken for a live session
+/// ([`AccountStore::lock_session`](super::AccountStore::lock_session)): the lock, and the session
+/// whose row was found live under it, as one value, so the two can't belong to different
+/// accounts. The witness a product's insert of anything that gives access (a passkey, an app
+/// password, a share) takes, and what [`Sessions::revoke_others_in`](super::Sessions::revoke_others_in)
+/// and [`Sessions::sign_out_in`](super::Sessions::sign_out_in) act for. Only the kernel makes one,
+/// and it can't leave the transaction's callback.
+#[derive(Debug)]
+#[must_use = "the account stays locked until the transaction ends"]
+pub struct HeldSession<'t> {
+    held: Held<'t>,
+    session: SessionId,
+}
+
+impl<'t> HeldSession<'t> {
+    pub(super) const fn new(held: Held<'t>, session: SessionId) -> Self {
+        Self { held, session }
+    }
+
+    /// The account's lock.
+    #[must_use]
+    pub const fn held(&self) -> &Held<'t> {
+        &self.held
+    }
+
+    /// The live session, of [`Self::held`]'s account.
+    #[must_use]
+    pub const fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// The lock alone, for a store method that takes it (a password change, a version bump).
+    pub fn into_held(self) -> Held<'t> {
+        self.held
+    }
+}
+
 impl<'t> Held<'t> {
     pub(super) const fn new(
         auth: AuthTxn<'t, stage::Account>,
@@ -98,8 +135,10 @@ pub enum SignInLock<'t> {
 #[derive(Debug)]
 #[must_use]
 pub enum SessionLock<'t> {
-    /// The session is live, and recent if that was asked.
-    Held(Held<'t>),
+    /// The session is live (its row, read and locked under the account's lock), and recent if
+    /// that was asked: the lock with the live session, which the product's inserts of anything
+    /// that gives access take.
+    Held(HeldSession<'t>),
     /// The session has ended, or the user signed in too long ago: ask them to sign in again.
     /// Nothing was written.
     SignInAgain,

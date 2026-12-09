@@ -5,10 +5,11 @@ use aster_forge_auth::accounts::{
     Account, AccountStoreError, FirstFactor, InPlace, NoSecondFactors, NoSecondFactorsError,
     PasskeyVerification, ReverifyInput, ReverifyLock, SecondFactorInput, SessionProof, SignInLock,
 };
+use aster_forge_auth::accounts::{SessionTokens, Sessions};
 use aster_forge_auth::mfa::SignInDecision;
 use aster_forge_auth::{
-    AuthTokenType, JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource,
-    Restriction, SessionId, TokenLifetime, TokenLifetimes,
+    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, TokenLifetime,
+    TokenLifetimes,
 };
 
 use super::*;
@@ -386,37 +387,67 @@ pub(super) async fn no_second_factors_is_refused_with_the_mfa_tables(backend: Ba
     database.cleanup().await;
 }
 
-/// An unrestricted session of `account`, signed in at [`T0`].
-fn session_of(account: &Account) -> SessionProof {
+/// An unrestricted session of `account`, signed in now with a passkey with user verification
+/// (both factors), issued the real way.
+async fn session_of(db: &DatabaseConnection, store: &Stores, account: &Account) -> SessionProof {
     const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     let domain = || JwtDomain::new("issuer", "local-web").expect("domain");
-    let clock = || Arc::new(ManualClock::new(unix(T0)));
-    let pair = JwtSigner::new(
-        JwtKey::hmac(KEY).expect("key"),
-        domain(),
-        clock(),
-        Arc::new(RandomIdSource),
+    // The account store of these tests reads the system clock, so the session's rows and tokens
+    // do too.
+    let system: Arc<dyn TimeSource> = Arc::new(aster_forge_utils::time::SystemClock);
+    let ready = migrate_mfa(db, system.clone()).await.expect("migrate");
+    let sessions = Sessions::connect(
+        &ready,
+        SessionTokens::new(
+            JwtSigner::new(
+                JwtKey::hmac(KEY).expect("key"),
+                domain(),
+                Arc::new(RandomIdSource),
+            ),
+            JwtVerifier::new(
+                JwtKey::hmac(KEY).expect("key"),
+                domain(),
+                JwtLeeway::secs::<0>(),
+                system,
+            ),
+        )
+        .expect("one key and domain"),
     )
-    .issue(
-        account.public_id(),
-        SessionId::new("session-1").expect("session id"),
-        account.session_version(),
-        Restriction::None,
-        TokenLifetimes {
-            access: TokenLifetime::secs::<60>(),
-            refresh: TokenLifetime::secs::<600>(),
-        },
-    )
+    .await
+    .expect("session store");
+    let factor = FirstFactor::passkey(account, PasskeyVerification::UserVerified);
+    let budget = ample().await;
+    let issued = with_transaction(&AuthConnection::new(db), async |auth| {
+        let SignInLock::Pending(pending) = store.accounts.lock_first_factor(auth, &factor).await?
+        else {
+            panic!("the account may sign in");
+        };
+        let SignInDecision::Completed(signed_in) = store
+            .mfa
+            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .await?
+        else {
+            panic!("a passkey with user verification signs in");
+        };
+        let (_, issued) = sessions
+            .issue_in(
+                signed_in,
+                TokenLifetimes {
+                    access: TokenLifetime::secs::<60>(),
+                    refresh: TokenLifetime::secs::<600>(),
+                },
+            )
+            .await?;
+        Ok::<_, StepError>(issued)
+    })
+    .await
     .expect("issue");
-    let token = JwtVerifier::new(
-        JwtKey::hmac(KEY).expect("key"),
-        domain(),
-        JwtLeeway::secs::<0>(),
-        clock(),
-    )
-    .verify(&pair.access_token, AuthTokenType::Access)
-    .expect("verify");
-    SessionProof::new(&token, account, unix(T0)).expect("a session proof")
+    let live = sessions
+        .live(&issued.into_tokens().access_token)
+        .await
+        .expect("read")
+        .expect("live");
+    SessionProof::new(&live).expect("a session proof")
 }
 
 /// A confirmation in place with `input`, in one committed transaction on `budget`: the decision's
@@ -439,9 +470,16 @@ async fn reverify(
             .await?;
         Ok(match decision {
             SignInDecision::Completed(reverified) => {
-                let (held, confirmed, _) = reverified.into_parts();
-                assert_eq!(held.account().id(), session.account(), "the account locked");
-                assert_eq!(confirmed.as_str(), "session-1", "the proof's session");
+                assert_eq!(
+                    reverified.held().account().id(),
+                    session.account(),
+                    "the account locked"
+                );
+                assert_eq!(
+                    reverified.session(),
+                    session.session(),
+                    "the proof's session"
+                );
                 "reverified"
             }
             other => other.as_str(),
@@ -465,7 +503,7 @@ pub(super) async fn reverify_takes_the_code_on_a_totp_account(backend: Backend) 
     .expect("codes");
     let recovery = codes.codes()[0].to_owned();
     let alice = account(&store, &db, ALICE).await;
-    let session = session_of(&alice);
+    let session = session_of(&db, &store, &alice).await;
     let budget = ample().await;
     let one_factor = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
 
@@ -560,7 +598,7 @@ pub(super) async fn reverify_without_totp_takes_a_first_factor(backend: Backend)
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let bob = account(&store, &db, BOB).await;
-    let session = session_of(&bob);
+    let session = session_of(&db, &store, &bob).await;
     let budget = ample().await;
     let one_factor = FirstFactor::passkey(&bob, PasskeyVerification::PresenceOnly);
     assert_eq!(

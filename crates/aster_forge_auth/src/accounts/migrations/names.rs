@@ -41,3 +41,38 @@ pub(crate) const EMAIL_INDEX: &str = "idx_aster_forge_auth_accounts_email";
 pub(crate) const CREATED_INDEX: &str = "idx_aster_forge_auth_accounts_created";
 /// The same lists for one status.
 pub(crate) const STATUS_INDEX: &str = "idx_aster_forge_auth_accounts_status";
+
+/// Session table.
+pub(crate) const SESSIONS_TABLE: &str = crate::SESSIONS_TABLE;
+/// The `sid` (primary key).
+pub(crate) const SESSION_ID: &str = "id";
+/// The account the session belongs to.
+pub(crate) const SESSION_ACCOUNT_ID: &str = "account_id";
+/// The account's session version when the session was issued.
+pub(crate) const SESSION_VERSION_AT_ISSUE: &str = "session_version";
+/// The session's restriction, fixed at issue.
+pub(crate) const SESSION_RESTRICTION: &str = "restriction";
+/// When its user last proved who they are.
+pub(crate) const SESSION_SIGNED_IN_AT: &str = "signed_in_at";
+/// When the session was issued.
+pub(crate) const SESSION_CREATED_AT: &str = "created_at";
+/// When the current refresh token expires: the session's end unless rotated.
+pub(crate) const SESSION_REFRESH_EXPIRES_AT: &str = "refresh_expires_at";
+/// When the session was revoked.
+pub(crate) const SESSION_REVOKED_AT: &str = "revoked_at";
+/// The current refresh token's id.
+pub(crate) const SESSION_CURRENT_REFRESH_JTI: &str = "current_refresh_jti";
+/// When the current pair was issued.
+pub(crate) const SESSION_CURRENT_ISSUED_AT: &str = "current_issued_at";
+/// When the current access token expires.
+pub(crate) const SESSION_CURRENT_ACCESS_EXPIRES_AT: &str = "current_access_expires_at";
+/// The refresh token's id the last rotation replaced.
+pub(crate) const SESSION_PREVIOUS_REFRESH_JTI: &str = "previous_refresh_jti";
+/// When the last rotation happened.
+pub(crate) const SESSION_ROTATED_AT: &str = "rotated_at";
+/// A session's rows by account, live ones first.
+pub(crate) const SESSIONS_ACCOUNT_INDEX: &str = "idx_aster_forge_auth_sessions_account";
+/// Sessions by expiry, for the cleanup.
+pub(crate) const SESSIONS_EXPIRY_INDEX: &str = "idx_aster_forge_auth_sessions_expiry";
+/// The account a session belongs to.
+pub(crate) const SESSIONS_ACCOUNT_KEY: &str = "fk_aster_forge_auth_sessions_account_id";

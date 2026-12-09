@@ -1,11 +1,15 @@
 //! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
+#[cfg(feature = "accounts")]
+use crate::IdSource;
 use crate::time::unix_seconds;
 use crate::{
-    AccountPublicId, AuthError, IdSource, JwtLeeway, RefreshJti, Result, SessionId, SessionVersion,
+    AccountPublicId, AuthError, JwtLeeway, RefreshJti, Result, SessionId, SessionVersion,
     TokenBytes, TokenLifetime,
 };
-use aster_forge_crypto::{HmacAlgorithm, hmac_sign, hmac_verify};
+#[cfg(feature = "accounts")]
+use aster_forge_crypto::hmac_sign;
+use aster_forge_crypto::{HmacAlgorithm, hmac_verify};
 use aster_forge_utils::time::TimeSource;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -237,14 +241,41 @@ impl fmt::Debug for AuthTokenPair {
     }
 }
 
-/// Product-configured signer with injectable clock and ID source.
+/// The claims of one access and refresh pair, as a session row fixes them: signing the same
+/// claims again gives the same pair (the refresh grace window).
+#[cfg(feature = "accounts")]
+#[derive(Clone, Debug)]
+pub(crate) struct PairClaims {
+    /// The account's public id.
+    pub(crate) subject: AccountPublicId,
+    /// The session.
+    pub(crate) session: SessionId,
+    /// The account's session version the session was issued at.
+    pub(crate) version: SessionVersion,
+    /// The session's restriction.
+    pub(crate) restriction: Restriction,
+    /// The refresh token's id.
+    pub(crate) refresh_jti: RefreshJti,
+    /// Issue time, Unix seconds.
+    pub(crate) issued_at: i64,
+    /// Exclusive access expiry, Unix seconds.
+    pub(crate) access_expires_at: i64,
+    /// Exclusive refresh expiry, Unix seconds.
+    pub(crate) refresh_expires_at: i64,
+}
+
+/// The signer of session tokens (feature `accounts`): only the session store
+/// (`accounts::Sessions`) signs, from a session row it wrote, so a token always has a session
+/// behind it. Products construct it with their key, domain and ID source
+/// ([`RandomIdSource`](crate::RandomIdSource) in production) and hand it to the session store.
+#[cfg(feature = "accounts")]
 #[derive(Clone)]
 pub struct JwtSigner {
     key: JwtKey,
     domain: JwtDomain,
-    clock: Arc<dyn TimeSource>,
     ids: Arc<dyn IdSource>,
 }
+#[cfg(feature = "accounts")]
 impl fmt::Debug for JwtSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JwtSigner")
@@ -252,66 +283,47 @@ impl fmt::Debug for JwtSigner {
             .finish_non_exhaustive()
     }
 }
+#[cfg(feature = "accounts")]
 impl JwtSigner {
-    /// Creates an issuer with its domain, the process's time source (the one its
-    /// `aster_forge_db::clock::Clock` wraps, #443) and an ID source
-    /// ([`RandomIdSource`](crate::RandomIdSource) in production).
+    /// A signer with its key, domain and ID source.
     #[must_use]
-    pub fn new(
-        key: JwtKey,
-        domain: JwtDomain,
-        clock: Arc<dyn TimeSource>,
-        ids: Arc<dyn IdSource>,
-    ) -> Self {
-        Self {
-            key,
-            domain,
-            clock,
-            ids,
-        }
+    pub fn new(key: JwtKey, domain: JwtDomain, ids: Arc<dyn IdSource>) -> Self {
+        Self { key, domain, ids }
     }
-    /// Issues a pair bound to one subject, session, generation, and restriction, living
-    /// `lifetimes`.
+
+    /// The domain it signs for.
+    pub(crate) const fn domain(&self) -> &JwtDomain {
+        &self.domain
+    }
+
+    /// A new refresh token id.
+    pub(crate) fn next_refresh_jti(&self) -> Result<RefreshJti> {
+        self.ids.next_id()
+    }
+
+    /// Signs the pair of `claims`. HMAC is deterministic, so the same claims give the same tokens.
     ///
     /// # Errors
-    /// Returns a mechanism error for invalid key size, a clock before the Unix epoch, ID
-    /// generation, encoding, or token size. The lifetimes cannot fail it: a [`TokenLifetime`]
-    /// is at most a year, and the clock reads seconds far below `i64::MAX` minus that. Issuing
-    /// alone does not create a persisted session.
-    pub fn issue(
-        &self,
-        subject: AccountPublicId,
-        session: SessionId,
-        version: SessionVersion,
-        restriction: Restriction,
-        lifetimes: TokenLifetimes,
-    ) -> Result<AuthTokenPair> {
+    /// A mechanism error for an invalid key size, encoding, or token size.
+    pub(crate) fn sign_pair(&self, pair: &PairClaims) -> Result<AuthTokenPair> {
         self.key.check(self.domain.algorithm)?;
-        let now = unix_seconds(&*self.clock)?;
-        // `now` is a `chrono` time, at most about 8.2e12 seconds, so adding a lifetime of at most
-        // a year never saturates; saturating keeps the arithmetic total without an unreachable
-        // error.
-        let expiry = |lifetime: TokenLifetime| now.saturating_add(lifetime.get::<i64>());
-        let access_expires_at = expiry(lifetimes.access);
-        let refresh_expires_at = expiry(lifetimes.refresh);
-        let refresh_jti = self.ids.next_id()?;
         let mut claims = TokenClaims {
-            sub: subject,
-            sid: session,
-            session_version: version,
+            sub: pair.subject,
+            sid: pair.session.clone(),
+            session_version: pair.version,
             token_type: AuthTokenType::Access,
             jti: None,
-            restriction,
-            iat: now,
-            exp: access_expires_at,
+            restriction: pair.restriction,
+            iat: pair.issued_at,
+            exp: pair.access_expires_at,
             nbf: None,
             iss: self.domain.issuer.clone(),
             aud: self.domain.audience.clone(),
         };
         let access_token = encode_token(&claims, &self.key, self.domain.algorithm)?;
         claims.token_type = AuthTokenType::Refresh;
-        claims.jti = Some(refresh_jti.clone());
-        claims.exp = refresh_expires_at;
+        claims.jti = Some(pair.refresh_jti.clone());
+        claims.exp = pair.refresh_expires_at;
         let refresh_token = encode_token(&claims, &self.key, self.domain.algorithm)?;
         if self.domain.exceeds_budget(&access_token) || self.domain.exceeds_budget(&refresh_token) {
             return Err(AuthError::TokenTooLarge);
@@ -319,9 +331,9 @@ impl JwtSigner {
         Ok(AuthTokenPair {
             access_token,
             refresh_token,
-            refresh_jti,
-            access_expires_at,
-            refresh_expires_at,
+            refresh_jti: pair.refresh_jti.clone(),
+            access_expires_at: pair.access_expires_at,
+            refresh_expires_at: pair.refresh_expires_at,
         })
     }
 }
@@ -343,9 +355,6 @@ impl fmt::Debug for JwtVerifier {
     }
 }
 impl JwtVerifier {
-    pub(crate) const fn leeway(&self) -> JwtLeeway {
-        self.leeway
-    }
     /// Creates a verifier of `domain`'s tokens that accepts `leeway` of clock skew, reading the
     /// process's time source (the one its `aster_forge_db::clock::Clock` wraps, #443).
     #[must_use]
@@ -362,6 +371,12 @@ impl JwtVerifier {
             clock,
         }
     }
+    /// The domain it verifies for.
+    #[cfg(feature = "accounts")]
+    pub(crate) const fn domain(&self) -> &JwtDomain {
+        &self.domain
+    }
+
     /// Verifies signature, namespace, purpose, identifiers, and time boundaries.
     ///
     /// # Errors
@@ -481,6 +496,7 @@ impl From<JwtAlgorithm> for JwsAlgorithm {
     }
 }
 
+#[cfg(feature = "accounts")]
 fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<String> {
     let header = serde_json::to_vec(&JoseHeader {
         typ: JwtType::Jwt,
@@ -568,5 +584,9 @@ fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<
         .map_err(|_| AuthError::InvalidToken)
 }
 
+#[cfg(all(test, feature = "accounts"))]
+mod algorithm_tests;
+#[cfg(all(test, feature = "accounts"))]
+mod contract_tests;
 #[cfg(test)]
 mod tests;

@@ -54,6 +54,12 @@ pub const ACCOUNTS_DOMAIN: aster_forge_db::schema::ReverseDns =
 #[cfg(feature = "store")]
 pub const ACCOUNTS_TABLE: &str = "aster_forge_auth_accounts";
 
+/// The session table (feature `accounts`): every session of an account, browser or launcher,
+/// written only by the kernel. Products keep their per-session extras in a table of their own,
+/// keyed by the session's `sid` (this table's `id`).
+#[cfg(feature = "store")]
+pub const SESSIONS_TABLE: &str = "aster_forge_auth_sessions";
+
 /// The products' profile table (feature `store`): what remains of a product's legacy `users` once
 /// the account import moved the account columns out (`accounts::import::AccountImport::reshape`),
 /// keyed by the account's `id`. A product table, not a Forge one; products name it from here in

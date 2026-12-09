@@ -14,7 +14,12 @@ pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(TableSpec::table)
             .collect::<Vec<_>>(),
-        [ACCOUNTS_TABLE, TOTP_TABLE, RECOVERY_TABLE]
+        [
+            ACCOUNTS_TABLE,
+            aster_forge_auth::SESSIONS_TABLE,
+            TOTP_TABLE,
+            RECOVERY_TABLE
+        ]
     );
     let store = MfaStore::connect_with(&ready, keys()).expect("store");
     assert_eq!(
@@ -157,6 +162,7 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
         // Byte order: `.` sorts before `/`, so the accounts and MFA domains' entries come first.
         [
             "com.astercosm.forge.auth.accounts/m20261208_000001_accounts",
+            "com.astercosm.forge.auth.accounts/m20261209_000001_sessions",
             "com.astercosm.forge.auth.mfa/m20261203_000001_totp_factors",
             "com.astercosm.forge.auth.mfa/m20261203_000002_recovery_codes",
             auth_domain::ENTRY,
