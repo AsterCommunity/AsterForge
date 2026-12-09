@@ -5,6 +5,8 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
+-- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
+-- entry com.astercosm.forge.auth.accounts/m20261210_000002_first_account
 -- current schema
 item CONSTRAINT `ck_aster_forge_auth_sessions_kind` CHECK ((((`kind` = _utf8mb4'browser') and (`token_hash` is null) and (`current_refresh_jti` is not null) and (`current_issued_at` is not null) and (`current_access_expires_at` is not null)) or ((`kind` = _utf8mb4'bearer') and (`token_hash` is not null) and (`current_refresh_jti` is null) and (`current_issued_at` is null) and (`current_access_expires_at` is null) and (`previous_refresh_jti` is null) and (`restriction` = _utf8mb4'none'))))
 item CONSTRAINT `fk_aster_forge_auth_sessions_account_id` FOREIGN KEY (`account_id`) REFERENCES `aster_forge_auth_accounts` (`id`) ON DELETE RESTRICT

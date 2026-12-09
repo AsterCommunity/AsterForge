@@ -8,7 +8,7 @@ use aster_forge_utils::setting::{
 use super::{ConfigKey, MultilineText, SettingValue, StringList};
 use crate::{
     ConfigCoreError, ConfigValueProblem,
-    system::{ConfigDefinition, ConfigRegistry, ConfigValueType},
+    system::{CheckedValue, ConfigDefinition, ConfigValueType},
 };
 
 enum RetentionDays {}
@@ -31,15 +31,17 @@ const FOOTER: ConfigKey<MultilineText> = ConfigKey::new("footer", MultilineText:
 const DOMAINS: ConfigKey<StringList> =
     ConfigKey::new("domains", || StringList(vec!["example.com".to_owned()]));
 
-static REGISTRY: ConfigRegistry = ConfigRegistry::new(&[
-    RETENTION.definition(),
-    SIGNUP.definition(),
-    STRICT.definition(),
-    RATIO.definition(),
-    TITLE.definition(),
-    FOOTER.definition(),
-    DOMAINS.definition(),
-]);
+crate::define_config_registry! {
+    static REGISTRY = [
+        RETENTION.definition(),
+        SIGNUP.definition(),
+        STRICT.definition(),
+        RATIO.definition(),
+        TITLE.definition(),
+        FOOTER.definition(),
+        DOMAINS.definition(),
+    ];
+}
 
 fn stored(key: &str, value: &str) -> HashMap<String, String> {
     HashMap::from([(key.to_owned(), value.to_owned())])
@@ -179,7 +181,11 @@ fn read_refusal_names_the_key_and_carries_the_typed_cause_without_the_value() {
 #[test]
 fn write_check_stores_the_parsed_value_as_the_type_displays_it() {
     let lookup = HashMap::<String, String>::new();
-    let normalize = |key: &str, value: &str| REGISTRY.normalize_value(&lookup, key, value);
+    let normalize = |key: &str, value: &str| {
+        REGISTRY
+            .normalize_value(&lookup, key, value)
+            .map(CheckedValue::into_stored)
+    };
 
     assert_eq!(normalize("retention_days", " 30 ").unwrap(), "30");
     assert_eq!(normalize("retention_days", "0030").unwrap(), "30");
@@ -269,14 +275,17 @@ fn what_the_write_check_stores_reads_back_as_the_same_value() {
         let saved = REGISTRY.normalize_value(&lookup, key, given).unwrap();
         // Saving what was saved changes nothing.
         assert_eq!(
-            REGISTRY.normalize_value(&lookup, key, &saved).unwrap(),
+            REGISTRY
+                .normalize_value(&lookup, key, saved.as_str())
+                .unwrap(),
             saved,
             "{key}"
         );
     }
     let saved = REGISTRY
         .normalize_value(&lookup, "retention_days", " 0042 ")
-        .unwrap();
+        .unwrap()
+        .into_stored();
     assert_eq!(
         RETENTION
             .read(&stored("retention_days", &saved))
@@ -322,8 +331,9 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
         ConfigKey::new("gravatar_base_url", GravatarBaseUrl::default);
     const SITE: ConfigKey<PublicSiteOrigins> =
         ConfigKey::new("public_site_url", PublicSiteOrigins::default);
-    static FORGE_TEXT: ConfigRegistry =
-        ConfigRegistry::new(&[GRAVATAR.definition(), SITE.definition()]);
+    crate::define_config_registry! {
+        static FORGE_TEXT = [GRAVATAR.definition(), SITE.definition()];
+    }
 
     assert_eq!(GRAVATAR.definition().value_type(), ConfigValueType::String);
     assert_eq!(SITE.definition().value_type(), ConfigValueType::StringArray);
@@ -340,12 +350,14 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
             "public_site_url",
             r#"[" HTTPS://A.example/ ", ""]"#,
         )
-        .unwrap();
+        .unwrap()
+        .into_stored();
     assert_eq!(saved, r#"["https://a.example"]"#);
     assert_eq!(
         FORGE_TEXT
             .normalize_value(&lookup, "public_site_url", &saved)
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         saved
     );
     assert_eq!(
@@ -361,7 +373,8 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
     assert_eq!(
         FORGE_TEXT
             .normalize_value(&lookup, "gravatar_base_url", " https://m.example/avatar/ ")
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "https://m.example/avatar"
     );
 }
@@ -386,11 +399,13 @@ fn validation_text_settings_check_and_store_their_canonical_form() {
         ConfigKey::new("branding_favicon_url", PublicAssetUrl::default);
     const ALLOW: ConfigKey<EmailPolicyList> =
         ConfigKey::new("auth_local_email_allowlist", EmailPolicyList::default);
-    static VALIDATION_TEXT: ConfigRegistry = ConfigRegistry::new(&[
-        TITLE_TEXT.definition(),
-        FAVICON.definition(),
-        ALLOW.definition(),
-    ]);
+    crate::define_config_registry! {
+        static VALIDATION_TEXT = [
+            TITLE_TEXT.definition(),
+            FAVICON.definition(),
+            ALLOW.definition(),
+        ];
+    }
 
     assert_eq!(
         ALLOW.definition().value_type(),
@@ -398,7 +413,11 @@ fn validation_text_settings_check_and_store_their_canonical_form() {
     );
     assert_eq!(ALLOW.definition().default_storage(), "[]");
     let lookup = HashMap::<String, String>::new();
-    let normalize = |key: &str, value: &str| VALIDATION_TEXT.normalize_value(&lookup, key, value);
+    let normalize = |key: &str, value: &str| {
+        VALIDATION_TEXT
+            .normalize_value(&lookup, key, value)
+            .map(CheckedValue::into_stored)
+    };
 
     assert_eq!(normalize("branding_title", "  Aster  ").unwrap(), "Aster");
     assert_eq!(
@@ -533,7 +552,9 @@ fn a_str_enum_type_is_a_setting() {
 
     const ENGINE: ConfigKey<PreviewEngine> =
         ConfigKey::new("texture_preview_engine", || PreviewEngine::Skin3d);
-    static ENGINE_REGISTRY: ConfigRegistry = ConfigRegistry::new(&[ENGINE.definition()]);
+    crate::define_config_registry! {
+        static ENGINE_REGISTRY = [ENGINE.definition()];
+    }
 
     let values: Vec<&str> = PreviewEngine::ALL
         .iter()
@@ -551,7 +572,8 @@ fn a_str_enum_type_is_a_setting() {
     assert_eq!(
         ENGINE_REGISTRY
             .normalize_value(&lookup, "texture_preview_engine", "skin-2d")
-            .unwrap(),
+            .unwrap()
+            .as_str(),
         "skin-2d"
     );
     let error = ENGINE_REGISTRY
@@ -584,4 +606,24 @@ fn a_str_enum_type_is_a_setting() {
             .unwrap(),
         PreviewEngine::Skin2d
     );
+}
+
+#[test]
+fn a_sealed_secret_stores_what_it_reads() {
+    use crate::system::SealedSecret;
+
+    const SEALED: ConfigKey<SealedSecret> = ConfigKey::new("sealed", SealedSecret::default);
+    crate::testing::assert_setting_round_trips(
+        &SEALED,
+        &["", "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw"],
+    );
+    assert_eq!(
+        format!("{:?}", SealedSecret::default()),
+        "SealedSecret { set: false }"
+    );
+    let set: SealedSecret = "v1:AAECAwQFBgcICQoL:c2VhbGVkLCAxNiBieXRlcw"
+        .parse()
+        .unwrap();
+    assert_eq!(format!("{set:?}"), "SealedSecret { set: true }");
+    assert!(set.envelope().is_some());
 }

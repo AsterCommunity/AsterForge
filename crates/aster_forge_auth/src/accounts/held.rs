@@ -107,7 +107,11 @@ pub struct TakenAddress<'t> {
     pub(super) auth: AuthTxn<'t, stage::Open, stage::NoAccount>,
     pub(super) username: String,
     pub(super) email: NormalizedEmail,
-    pub(super) claimed_at: DateTime<Utc>,
+    /// The end of the registration window from the claim: until when [`AccountStore::hold_in`]
+    /// holds the name.
+    ///
+    /// [`AccountStore::hold_in`]: super::AccountStore::hold_in
+    pub(super) held_until: DateTime<Utc>,
 }
 
 impl<'t> TakenAddress<'t> {

@@ -2,10 +2,6 @@
 //! the name again answers as it would after a registration with a free address (design §5.1, 47
 //! 2026-12-09).
 
-use std::num::NonZeroU32;
-
-use aster_forge_db::testing::interleave::Scenario;
-
 use super::*;
 
 /// What a registration did: an account, a held name, or a taken name.
@@ -61,8 +57,7 @@ async fn register(
 
 /// The probe "register (name, an address), then the name again" answers alike whether the address
 /// was free (an account has the name) or taken (a hold has it). A claim alone holds nothing. An
-/// expired hold counts until the upkeep deletes it, with the placeholders every `create` leaves,
-/// keeping a live hold.
+/// expired hold counts until the upkeep deletes it.
 pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let _alice = alice(&db, &store).await;
@@ -98,92 +93,14 @@ pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
         "a claim alone holds nothing"
     );
 
-    // An expired hold counts until the upkeep deletes it, as an account that never activated
-    // keeps its name until the upkeep removes it.
+    // An expired hold counts until the upkeep deletes it (`AccountFlows::delete_unactivated`,
+    // tested with the flows), as an account that never activated keeps its name until the upkeep
+    // removes it.
     hours(1);
     assert_eq!(
         register(&db, &store, "bobby", "bobby@example.com", true).await,
         Registered::UsernameTaken,
         "an expired hold counts until the upkeep deletes it"
-    );
-    assert_eq!(
-        register(&db, &store, "erin", "alice@example.com", true).await,
-        Registered::NameHeld,
-        "a hold taken now"
-    );
-    let deleted = store
-        .delete_expired_holds(NonZeroU32::new(100).expect("limit"))
-        .await
-        .expect("upkeep");
-    assert_eq!(
-        deleted, 4,
-        "alice's, carol's and dave's placeholders and bobby's expired hold; erin's lives"
-    );
-    assert_eq!(
-        register(&db, &store, "erin", "erin@example.com", true).await,
-        Registered::UsernameTaken,
-        "a live hold survives the upkeep"
-    );
-    assert_eq!(
-        register(&db, &store, "bobby", "bobby@example.com", true).await,
-        Registered::Account,
-        "once the upkeep deleted the hold, the name is free"
-    );
-    hours(2);
-    assert_eq!(
-        store
-            .delete_expired_holds(NonZeroU32::new(1).expect("limit"))
-            .await
-            .expect("upkeep"),
-        1,
-        "the limit bounds a run: bobby's placeholder and erin's expired hold wait"
-    );
-    close(database, db).await;
-}
-
-/// A name held between the upkeep's select and its delete keeps its hold: the upkeep selected the
-/// name's placeholder, and the delete is fenced on the expiry it selected (on `SQLite` too, where
-/// nothing else protects it).
-pub(super) async fn a_hold_taken_during_upkeep_survives(backend: Backend) {
-    let (database, db, store, clock) = open(backend).await;
-    let _alice = alice(&db, &store).await;
-    assert_eq!(
-        register(&db, &store, "dave", "alice@example.com", false).await,
-        Registered::NameHeld,
-        "claimed, not held: dave's row is a placeholder"
-    );
-    clock.set(at(T0 + 3600));
-    let scenario = Scenario::new();
-    let selected = scenario
-        .arm("username_holds.expired_selected")
-        .expect("arm");
-    let upkeep = {
-        let store = store.clone();
-        scenario.spawn("upkeep", async move {
-            store
-                .delete_expired_holds(NonZeroU32::new(10).expect("limit"))
-                .await
-        })
-    };
-    let paused = selected
-        .reached()
-        .await
-        .expect("the upkeep selected dave's placeholder");
-    assert_eq!(
-        register(&db, &store, "dave", "alice@example.com", true).await,
-        Registered::NameHeld,
-        "held now, for an hour"
-    );
-    paused.release();
-    assert_eq!(
-        upkeep.join().await.expect("upkeep").expect("delete"),
-        1,
-        "alice's placeholder only: dave's row is not the one it selected"
-    );
-    assert_eq!(
-        register(&db, &store, "dave", "dave@example.com", true).await,
-        Registered::UsernameTaken,
-        "the hold survives"
     );
     close(database, db).await;
 }
@@ -274,59 +191,6 @@ pub(super) async fn a_concurrent_create_of_a_held_name_waits(backend: Backend) {
         task.await.expect("task"),
         Registered::UsernameTaken,
         "the held name answers \"username taken\""
-    );
-    close(database, db).await;
-}
-
-/// The upkeep waits for no registration (`PostgreSQL` and `MySQL`): with a placeholder claimed by
-/// an uncommitted registration, it returns at once, skipping that row and deleting the others.
-#[cfg(feature = "database-container-tests")]
-pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
-    let (database, db, store, clock) = open(backend).await;
-    let _alice = alice(&db, &store).await;
-    assert_eq!(
-        register(&db, &store, "dave", "alice@example.com", false).await,
-        Registered::NameHeld,
-        "claimed, not held: dave's row is a placeholder"
-    );
-    let first = independent_connections(&database, 1)
-        .await
-        .pop()
-        .expect("first");
-    let first_store = ready_store(&first, clock.clone()).await;
-    let (held, release) = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    let holding = hold_open(
-        first,
-        first_store,
-        "dave",
-        false,
-        held.clone(),
-        release.clone(),
-    );
-    held.notified().await;
-    let deleted = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        store.delete_expired_holds(NonZeroU32::new(10).expect("limit")),
-    )
-    .await
-    .expect("the upkeep does not wait for the claim")
-    .expect("upkeep");
-    assert_eq!(
-        deleted, 1,
-        "alice's placeholder; dave's claimed row is skipped"
-    );
-    release.notify_one();
-    holding.await.expect("holding");
-    assert_eq!(
-        store
-            .delete_expired_holds(NonZeroU32::new(10).expect("limit"))
-            .await
-            .expect("upkeep"),
-        1,
-        "once the claim committed, the next run deletes dave's placeholder"
     );
     close(database, db).await;
 }

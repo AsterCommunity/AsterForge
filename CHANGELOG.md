@@ -73,7 +73,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `scripts/ci/check-bulk-writes.py`, refuses sea-orm's bulk writes (`Entity::delete_many()`,
   `update_many()`, `Delete::many`, `Update::many`, sea-query's `Query::delete`/`update`) in every
   crate's non-test `src/` outside its `EXEMPT` table (one row by its full key under a held lock,
-  or migration time, each with a reason) and its `PENDING` table (today's 53 call sites:
+  or migration time, each with a reason) and its `PENDING` table (today's 56 scopes:
   `aster_forge_auth` in #543's second PR, the other crates in its third). Both tables only
   shrink, checked against the PR's base. Raw SQL and macro bodies stay review items.
 - **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
@@ -129,17 +129,73 @@ cutover: stop old instances before the new one migrates. (#139)
   a hold for the window (one update; `AccountStoreError::ClaimLost` if the claimed row is gone;
   a hold counts until the upkeep deletes it, not until it expires),
   and `Created::Held` a `NewlyCreated` (`account()`, `auth()`, `locked_at()`, `into_held()`), the
-  witness of a new account. `AccountStore::delete_expired_holds(limit)` is the upkeep (expired
-  holds and the placeholder every `create` leaves; `SKIP LOCKED`, fenced on the expiry). A hold
-  names no account and holds no address. A refused `create` reads the taken keys with shared
-  locks. Until never-activated accounts are removed after the same window, waiting out the
-  window still tells a taken address from a free one.
+  witness of a new account. The upkeep of holds is `AccountFlows::delete_unactivated` (below);
+  there is no separate `delete_expired_holds`, so a hold is never freed apart from its
+  registration's account. A hold names no account and holds no address. A refused `create` reads
+  the taken keys with shared locks.
   - **Sign-in sees only accounts that may sign in (47, 2026-12-09):** `find_login_in`, the
     verifier's lookup, leaves out an account awaiting activation or a claim, or disabled, as it
     does an unknown name: the dummy hash runs, the failure counts toward the backoff, and the
     answer is the same, so a right password never resets the backoff for such an account.
     Products show a standing "Not activated yet? Send the activation link again" hint on the
     sign-in page.
+
+- **Accounts that never activated are removed (#230)** — feature `flows`.
+  `AccountStore::create` gives an account created awaiting activation a window end, the claim
+  plus the `RegistrationWindow` (`Account::registration_expires_at`, a new nullable column
+  `registration_expires_at` in a new accounts-domain entry, `m20261210_000001_registration_expiry`),
+  and holds its name until the same end, exactly as `hold_in` holds the name of a registration
+  with a taken address. Every other account, imported ones included, has no window and is never
+  removed this way (47, 2026-12-10). The end only makes an account eligible: the next run of
+  `AccountFlows::delete_unactivated(limit)` removes it. That run is the products' one registration
+  upkeep and the one way a held name is freed: it deletes the placeholders (which hold nothing),
+  then reads the holds expired at its start in the order `(held_until, username)` and releases
+  them one transaction each until `limit` names are freed. A release locks the hold
+  (`SKIP LOCKED`, judged again under the lock), then the account with the name, if any
+  (waiting for an activation, a delivery or an administrator that holds it, so its owner cannot
+  delay the release; judged again); an account still awaiting activation past its window is removed
+  (the product's rows through the new `AccountHooks::remove_unactivated_in`, which may keep it,
+  rolling everything back; then its allowance slots, its links and the row itself, for good), an
+  activated one keeps the name; then the hold is deleted. A limit, a backlog or an interruption
+  cuts the order at one place, so a name registered with a free address and one registered with a
+  taken address are freed in the same run. A release whose hook fails, or whose account row's
+  delete the database refuses with an integrity error, is skipped with a WARN; any other error
+  ends the run. Returns `Removed { holds, accounts, placeholders, kept, skipped }`. An activation
+  link ends no later than its account's window, and none is mailed after it: a delivery for an
+  account past its window is refused before it locks the account.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_unactivated_in`.
+  Release notes for the product upgrade: accounts registered after it and not activated within
+  the window are removed; imported accounts awaiting activation stay until activated, reset or
+  opened by an administrator.
+  - **First-run setup stays closed (#230):** `AccountStore::any_ever_in` reads the one row of the
+    new `aster_forge_auth_first_account` (entry `m20261210_000002_first_account`), written in the
+    transaction of the first account's `create` or import and never deleted, instead of the
+    account rows, so removing the last account, one that never activated, does not offer
+    first-run setup again. The entry writes the row from the earliest account on a database
+    that already has account rows.
+
+- **Registration that doesn't reveal a taken address, and the activation with the password
+  (#230)** — feature `flows`. Both registrations have the same shape and answer alike:
+  `AccountStore::create` claims the username first; with a free address it inserts the account
+  and `AccountFlows::activation_mail(&created)` names the mail; with a taken one
+  (`Created::EmailTaken(TakenAddress)`) `hold_taken_address_in(taken)` holds the username for the
+  registration window, so registering it again answers "username taken" either way. After
+  the commit `queue_registration_mail(mail, ctx)` queues the activation mail or the owner's notice
+  (its own allowance, `ADDRESS_TAKEN_NOTICE`, by address) for the worker; a lost activation mail
+  leaves the account awaiting activation until "send the activation mail again" within the
+  window, and a lost notice is not sent again (there is no account to send it for). Residual: one small write
+  against another may differ in timing. `confirm_activation(link, password, source, ctx)`
+  activates only with the account's password (D1), checked with the product's verifier and its
+  backoff, and answers `Activation::{Activated(FirstFactor), ActivatedSignInAnotherWay,
+  LinkNotValid, WrongPassword, Backoff}`; a wrong password is audited
+  (`AccountEvent::ActivationFailed`). While password sign-in is off there is no local
+  registration and no activation mail; a link mailed before still activates.
+  - **Breaking for the unreleased account flows:** `AccountFlows::new` takes the
+    `CredentialVerifier`; `AccountHooks::send_mail_in` takes a `FlowMail` (`Link` or
+    `AddressTaken`) and `record_in` an `AccountEvent`; `MailFlow` gains `AddressTaken`;
+    `FlowPolicy::new` takes the notices' `Allowance`; `FlowError` is public.
+  - `FoundLink::target` gives what a found link carries, to compare with the account under its
+    lock.
 
 - **`DatabaseErrorKind::IntegrityConstraint` and `is_integrity_constraint` (#230)** — every
   other integrity error, by code alone: `PostgreSQL` SQLSTATE class 23, `MySQL` SQLSTATE class 23
@@ -150,6 +206,7 @@ cutover: stop old instances before the new one migrates. (#139)
   integrity error. Unique and foreign-key violations the driver names keep their kinds;
   `DatabaseErrorKind::is_integrity_constraint` is true for all three. A trigger that raises another
   class (`PostgreSQL` `P0001`, `MySQL` `45000`) stays unclassified.
+
 - **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;
@@ -167,13 +224,25 @@ cutover: stop old instances before the new one migrates. (#139)
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
   crashed test left behind.
 
+- **`str_enum!` derives `Serialize`, each variant renamed to its value (breaking, #524)** — a
+  closed string enum that is also an API type and a database column writes each value once.
+  `str_enum!` now derives `Serialize` with `#[serde(rename = "<value>")]` per variant, so
+  utoipa's `ToSchema` derive, written by the caller inside the macro
+  (`#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]`), lists exactly the declared
+  values. `Deserialize` stays a string through `FromStr` (`StrEnumError`, never the input).
+  Serialized output is unchanged. Breaking: consumers need serde's `derive` feature, and a
+  caller `#[serde(..)]` on the type or a variant (also in `cfg_attr`) no longer compiles. A value
+  is a string literal (raw strings included); a macro wrapping `str_enum!` forwards values as
+  tokens, since utoipa does not see a forwarded `literal` fragment. A column is sea-orm's own
+  `DeriveValueType` with `value_type = "String"` written inside the macro: it stores exactly the
+  values the `DeriveActiveEnum` form did, and has no `ActiveEnum`, so `Expr::value(kind)`
+  replaces `kind.to_value()`. `wire_enum!` is unchanged.
 - **`aster_forge_macros::str_enum!` for closed sets of string values (#519)** — the same
   declaration as `wire_enum!` (`Variant => "value"`), for a setting, a stored column or a CLI
   argument, where an unknown string must be refused rather than kept. It generates `Debug`,
   `Clone`, `Copy`, `PartialEq`, `Eq`, `Hash`, `as_str`, `Display`, `ALL` (declaration order),
   `FromStr` (exact, case-sensitive; anything else is a `StrEnumError` naming the type and listing
-  the allowed values, never the input) and Serde through `as_str`/`FromStr` (consumers depend on
-  `serde`, without `derive`). Duplicate values, an empty value and an empty set do not compile. A
+  the allowed values, never the input) and Serde (`Serialize` derived since #524, see above). Duplicate values, an empty value and an empty set do not compile. A
   runtime setting adds one `impl aster_forge_config::SettingValue` line with
   `ConfigValueType::StringEnum`; a setting that still accepts the legacy single-item array keeps a
   wrapper over `parse_single_string_enum_selection` until #399.
@@ -248,7 +317,7 @@ cutover: stop old instances before the new one migrates. (#139)
     `GeneratedKeyTaken`, `Clock`, `AfterInsert`, `Database`; `is_retryable()`, true for
     `GeneratedKeyTaken`).
   - Accounts are never removed: `deleted_at` marks a deleted one, which no lookup, lock or write
-    sees; only `any_ever_in` counts it. Its username stays taken and its address is free. Deleting,
+    sees; only `any_ever_in` counts it (it reads a record of the first account, not the rows). Its username stays taken and its address is free. Deleting,
     lists and counts follow in later #230 changes.
   - "Confirm it's you" in place: `reverify(auth, &SessionProof)` is `ReverifyLock::Pending` when,
     under the account's lock, the session is live; else `SignInAgain`. The second-factor step
@@ -2192,6 +2261,47 @@ cutover: stop old instances before the new one migrates. (#139)
     `RandomIdSource` need `accounts`. The JWT contract tests moved in-crate, and the
     `session_flow` example runs the whole path on SQLite.
 
+- **The config store takes only values the registry made (breaking, #522)** — a registered
+  setting could still be saved without its write check (`upsert` took a string), so a value its
+  type refuses could reach the table and refuse the next start. Every store write now takes a
+  value only `ConfigRegistry` makes, so an unchecked save of a registered key does not compile.
+  - New in `aster_forge_config::system`: `CheckedValue` (a registered setting's value that passed
+    `normalize_value`), `CustomValue` (a custom key's value) and
+    `StorageValue::{Registered, Custom}`. Their fields are private and only the registry builds
+    them. `normalize_value` and `value_to_normalized_storage` return `CheckedValue`,
+    `value_to_storage_for_key` returns `StorageValue` (still the one entry for a request), and
+    the new `ConfigRegistry::custom_value(key, value)` builds a `CustomValue` from a stored form,
+    refusing a registered key with the new `ConfigCoreError::RegisteredKeyAsCustom`.
+  - `SystemConfigUpsert` drops `key` (the value carries it) and its `value` is a
+    `&StorageValue`. `ensure_system_value_if_missing` takes a `&CheckedValue`, and the
+    `rewrite_value_in` closure returns `Option<CheckedValue>`; a rewrite returning another key's
+    value is refused with the new `SystemConfigStoreError::RewriteKeyMismatch` and writes
+    nothing. The store writes only what its own registry made: a `CheckedValue` carries the
+    `RegistryId` of the registry that checked it, and one from any other registry (even for the
+    same key) is the new `SystemConfigStoreError::ForeignCheckedValue`; a custom value of a key
+    the registry declares is the new `SystemConfigStoreError::RegisteredKeyAsCustom`.
+    `rewrite_value_in` now refuses a key the registry does not declare with
+    `UnregisteredSystemKey`, before any statement (it used to rewrite a custom row too).
+  - `ConfigRegistry::new` is gone: a registry is built only by `define_config_registry!`, which
+    gives it its new `RegistryId` (`ConfigRegistry::id`): the `TypeId` of a marker type private
+    to that invocation, so two registries never share one and no code can copy one. The macro also
+    takes a definitions slice: `define_config_registry! { pub static CONFIG_REGISTRY =
+    ALL_CONFIGS; }`, with the same compile-time key checks.
+  - Secrets: the new `SealedSecret` setting type (not set, or a well-formed secret envelope)
+    and `SettingValue::SEALED`. A sealed setting is sensitive, its check accepts only an
+    envelope (plaintext is `InvalidTypedValue`), and `value_to_storage_for_key` /
+    `value_to_normalized_storage` refuse it with the new `ConfigCoreError::SealedSetting`: the
+    product checks the plaintext, seals it and passes the envelope to `normalize_value`. The
+    check is `aster_forge_crypto::SecretEnvelope` (feature `secret-envelope-format`, under Added).
+  - Check against a lookup read in the writing transaction. Startup seeding and legacy repair
+    check against the stored rows (repair a setting others depend on first):
+    `SyncConfigSnapshot::from_configs(store.list_all_in(&txn).await?)` is the lookup.
+  - There is no bypass, not even behind `test-support`: a test that needs a stored value the
+    check refuses seeds the row with plain SQL.
+  - **Migration (products):** build the value with the registry before the store call:
+    `upsert_in(txn, SystemConfigUpsert { value: &registry.value_to_storage_for_key(&lookup, key,
+    &value)?, .. })`, `ensure_system_value_if_missing(&registry.normalize_value(&lookup, key,
+    value)?)`, and end a legacy repair with `normalize_value` on the repaired text.
 - **Chunked reads with read-ahead on read-only Linux mounts (breaking, #453)** — every read of
   the read-only FUSE mount was one backend request (128 KiB kernel reads under
   `FOPEN_DIRECT_IO`), so a sequential read was bound by request latency.

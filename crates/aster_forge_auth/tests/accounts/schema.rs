@@ -2,6 +2,8 @@
 
 /// The username hold table every `create` claims its name in.
 const HOLDS: &str = "aster_forge_auth_username_holds";
+/// The table whose one row says an account was created or imported once.
+const FIRST_ACCOUNT: &str = "aster_forge_auth_first_account";
 
 use super::*;
 
@@ -22,7 +24,8 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             TABLE,
             aster_forge_auth::SESSIONS_TABLE,
             aster_forge_auth::PENDING_SIGN_INS_TABLE,
-            HOLDS
+            HOLDS,
+            FIRST_ACCOUNT
         ]
     );
     let store = AccountStore::connect_with(
@@ -61,7 +64,8 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
             SchemaGap::Table(TABLE),
             SchemaGap::Table(aster_forge_auth::SESSIONS_TABLE),
             SchemaGap::Table(aster_forge_auth::PENDING_SIGN_INS_TABLE),
-            SchemaGap::Table(HOLDS)
+            SchemaGap::Table(HOLDS),
+            SchemaGap::Table(FIRST_ACCOUNT)
         ]
     );
     assert!(

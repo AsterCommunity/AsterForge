@@ -1,6 +1,5 @@
 //! Races with the product's own writes (`PostgreSQL` and `MySQL`).
 
-use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use database_support::independent_connections;
 
@@ -22,6 +21,7 @@ pub(super) async fn an_account_renamed_meanwhile_gets_nothing(backend: Backend) 
     let ready = ready_on(&worker_db, &world.clock).await;
     let (flows, worker) = AccountFlows::new(
         flow_stores(&ready),
+        world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
     );

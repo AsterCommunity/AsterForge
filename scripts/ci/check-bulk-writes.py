@@ -124,7 +124,22 @@ PENDING: dict[tuple[str, str], tuple[int, str]] = {
     ),
     # aster_forge_auth
     ("crates/aster_forge_auth/src/accounts/holds.rs", "hold"): (1, "auth store: #543 PR2"),
-    ("crates/aster_forge_auth/src/accounts/holds.rs", "delete_batch"): (1, "auth store: #543 PR2"),
+    ("crates/aster_forge_auth/src/accounts/holds/upkeep.rs", "delete"): (
+        1,
+        "auth store, #585: one hold by its username (the key) under the lock this transaction took: #543 PR2",
+    ),
+    ("crates/aster_forge_auth/src/accounts/holds/upkeep.rs", "delete_batch"): (
+        1,
+        "auth store, moved by #585: an expired hold by its username after its SKIP LOCKED lock: #543 PR2",
+    ),
+    ("crates/aster_forge_auth/src/accounts/rows.rs", "remove"): (
+        1,
+        "auth store, #585: the never-activated account's row by id under its account lock: #543 PR2",
+    ),
+    ("crates/aster_forge_auth/src/accounts/rows.rs", "set_proven"): (
+        1,
+        "auth store, #585: the held account's row by id, its address marked proven: #543 PR2",
+    ),
     ("crates/aster_forge_auth/src/accounts/rows.rs", "set_session_version"): (1, "auth store: #543 PR2"),
     ("crates/aster_forge_auth/src/accounts/rows.rs", "replace_hash"): (1, "auth store: #543 PR2"),
     ("crates/aster_forge_auth/src/mfa/store.rs", "MfaStore::delete_account_in"): (2, "auth store: #543 PR2"),

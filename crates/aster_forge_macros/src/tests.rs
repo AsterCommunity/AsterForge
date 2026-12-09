@@ -79,3 +79,5 @@ mod shadowed {
 }
 
 mod str_enum;
+mod str_enum_schema;
+mod str_enum_value_type;
