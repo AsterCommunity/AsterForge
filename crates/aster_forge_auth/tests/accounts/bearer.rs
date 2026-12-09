@@ -251,14 +251,14 @@ pub(super) async fn bearer_and_browser_sessions_end_apart(backend: Backend) {
     })
     .await
     .expect("sign out the launchers");
-    assert_eq!(revoked, 1);
-    assert!(
-        !bearer_live(&db, &launcher, T0).await,
-        "the launcher signed out"
-    );
     assert!(
         is_live_request(&db, &this.access_token, T0).await,
         "the browser stays signed in"
+    );
+    assert_eq!(revoked, 1, "the launcher session only");
+    assert!(
+        !bearer_live(&db, &launcher, T0).await,
+        "the launcher signed out"
     );
     assert_eq!(
         locked(&db, &store, alice.id())
