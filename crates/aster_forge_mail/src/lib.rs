@@ -82,10 +82,9 @@ pub use outbox::store::{
 };
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
-    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxDeliveryFailureDecision, MailOutboxDispatchConfig,
-    MailOutboxDispatchContext, MailOutboxDispatchRow, MailOutboxFieldProblem,
-    MailOutboxRetryPolicy, MailOutboxStatus, MailTemplateCode, StoredMailPayload, retry_delay_secs,
-    truncate_error,
+    MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxDispatchConfig, MailOutboxDispatchContext,
+    MailOutboxDispatchRow, MailOutboxFieldProblem, MailOutboxRetryPolicy, MailOutboxStatus,
+    MailTemplateCode, StoredMailPayload, retry_delay_secs, truncate_error,
 };
 pub use sender::{
     MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,

@@ -46,6 +46,11 @@ pub trait MailOutboxHandler: Send + Sync {
 
     /// The sender every delivery sends through. Its send timeout bounds each delivery and sets
     /// the takeover window ([`MailOutboxDispatchConfig::processing_stale`]).
+    ///
+    /// While mail is not configured (`MailDeliveryError::NotConfigured`), every claimed row fails
+    /// as a transient error: it is retried with the retry policy's backoff and fails for good once
+    /// its attempts run out. Keep the consumer paused (a [`Self::concurrency`] of zero) while the
+    /// product knows mail is off, so rows wait instead of spending their attempts.
     fn sender(&self) -> Arc<dyn MailSender>;
 
     /// Renders the claimed row's mail and sends it with [`MailOutboxDelivery::send`]. Only a

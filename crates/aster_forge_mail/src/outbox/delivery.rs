@@ -183,9 +183,9 @@ impl<R> MailOutboxDelivery<R> {
     /// Sends `rendered` to the row's recipient, from `settings`' sender address and name (as
     /// [`crate::send_rendered_with`] builds it), with the row's idempotency key, and records the
     /// outcome for the dispatcher. A success counts the attempt as sent and passes `rendered`'s
-    /// subject to `on_sent`; a failure is what the dispatcher's retry decision reads
-    /// ([`MailOutboxRetryPolicy::delivery_failure_decision`](super::MailOutboxRetryPolicy::delivery_failure_decision)),
-    /// whatever error `deliver` then returns.
+    /// subject to `on_sent`; a failure is what the dispatcher's retry decision reads (permanent
+    /// at once, otherwise retried until the retry policy's attempts run out), whatever error
+    /// `deliver` then returns.
     ///
     /// # Errors
     ///

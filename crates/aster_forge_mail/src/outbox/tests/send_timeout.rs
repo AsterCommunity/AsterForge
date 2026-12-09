@@ -368,7 +368,12 @@ async fn a_claim_whose_window_cannot_cover_a_send_and_its_marks_is_released_unse
     assert_eq!((stats.claimed, stats.sent, stats.retried), (1, 1, 0));
     assert_eq!(retried, Vec::<(i32, i64, String)>::new());
 
-    for short in [needed - Duration::from_nanos(1), Duration::from_millis(50)] {
+    for short in [
+        needed
+            .checked_sub(Duration::from_nanos(1))
+            .expect("a budget"),
+        Duration::from_millis(50),
+    ] {
         let (stats, delivered, retried) = claim_with_window_left(&config(), short).await;
         assert!(!delivered, "a window short of the budget never delivers");
         assert_eq!((stats.claimed, stats.sent, stats.retried), (1, 0, 1));

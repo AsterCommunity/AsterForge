@@ -551,6 +551,13 @@ async fn contract(backend: Backend) {
     consumer::the_runner_sends_at_most_its_concurrency(backend).await;
     consumer::an_unstarted_claim_is_released(backend).await;
     consumer::a_mail_costs_a_claim_and_a_mark(backend).await;
+    consumer::a_send_started_too_late_is_released_unsent(backend).await;
+    consumer::a_failed_claim_releases_the_batch_claimed_so_far(backend).await;
+    #[cfg(feature = "database-container-tests")]
+    if !matches!(backend, Backend::Sqlite) {
+        consumer::two_dispatchers_claim_a_row_once(backend).await;
+        consumer::a_claim_racing_a_mark_claims_nothing(backend).await;
+    }
     for outcome in [
         FirstOutcome::Sent,
         FirstOutcome::Retry,

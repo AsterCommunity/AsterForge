@@ -31,10 +31,9 @@ mod template_code;
 pub use delivery::MailOutboxDelivery;
 #[cfg(feature = "store")]
 pub(crate) use dispatch::{dispatch_mail_outbox, drain_mail_outbox, log_summary, process_claim};
-pub use retry::{
-    DEFAULT_ERROR_MAX_LEN, MailOutboxDeliveryFailureDecision, MailOutboxRetryPolicy,
-    retry_delay_secs, truncate_error,
-};
+#[cfg(feature = "store")]
+pub(crate) use retry::MailOutboxDeliveryFailureDecision;
+pub use retry::{DEFAULT_ERROR_MAX_LEN, MailOutboxRetryPolicy, retry_delay_secs, truncate_error};
 pub use template_code::MailTemplateCode;
 
 /// Default retry delays for persisting "sent" after successful delivery.

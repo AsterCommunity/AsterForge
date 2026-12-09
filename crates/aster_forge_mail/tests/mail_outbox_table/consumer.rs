@@ -303,3 +303,247 @@ pub(super) async fn a_mail_costs_a_claim_and_a_mark(backend: Backend) {
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// A claim whose send starts too late is released unsent (#452 review): the runner claims a
+/// batch, then starts each delivery, and any time in between counts against the claim's window.
+/// The delivery pauses right before the send (`mail_outbox_delivery.before_send`) while the clock
+/// moves to one tick past the point where the rest of the window still covers a send and its
+/// marks: the row is released, due again with its attempt count unchanged, and nothing is sent,
+/// so no takeover at the deadline can race a send.
+pub(super) async fn a_send_started_too_late_is_released_unsent(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = ManualClock::new(instant());
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let row = enqueue(&store, &db, request("late-send@example.com"))
+        .await
+        .expect("enqueue")
+        .created();
+    let sender = memory_sender();
+    let consumer = MailOutboxConsumer::new(
+        store.clone(),
+        threshold_config(),
+        GatedHandler::new(&sender, 4, true),
+        TaskWakeup::default(),
+    );
+    let mut claimed = consumer.claim(4).await.expect("claim");
+    assert_eq!(claimed.len(), 1);
+    let claim = claimed.pop().expect("a claim");
+
+    let scenario = aster_forge_db::testing::interleave::Scenario::new();
+    let before_send = scenario
+        .arm("mail_outbox_delivery.before_send")
+        .expect("arm");
+    let task = {
+        let consumer = consumer.clone();
+        scenario.spawn("execute", async move {
+            consumer.execute(claim, CancellationToken::new()).await
+        })
+    };
+    let paused = before_send
+        .reached()
+        .await
+        .expect("the delivery is about to send");
+    let late = instant() + takeover_window() - send_budget() + TICK;
+    clock.set(late);
+    paused.release();
+    let outcome = task.join().await.expect("execute task").expect("execute");
+    before_send.disarm();
+    assert_eq!((outcome.succeeded, outcome.retried), (0, 1));
+    assert!(captured(&sender).is_empty(), "nothing sent");
+    let released = fresh_entry(&db, row.id).await;
+    assert_eq!(
+        (
+            released.status,
+            released.attempt_count,
+            released.next_attempt_at,
+            released.claim_stale_at,
+        ),
+        (MailOutboxStatus::Retry, 0, late, None),
+        "due again at once, the attempt not counted"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A clock whose next reading can be made to break the `TimeSource` contract (a leap second),
+/// once, to fail one claim statement in the middle of a batch.
+#[derive(Clone)]
+struct Breakable {
+    clock: ManualClock,
+    broken: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl TimeSource for Breakable {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the wrapper reads the ManualClock the test sets"
+    )]
+    fn now(&self) -> DateTime<Utc> {
+        if self.broken.swap(false, Ordering::SeqCst) {
+            chrono::NaiveDate::from_ymd_opt(2016, 12, 31)
+                .and_then(|date| date.and_hms_nano_opt(23, 59, 59, 1_000_000_000))
+                .expect("leap second")
+                .and_utc()
+        } else {
+            self.clock.now()
+        }
+    }
+}
+
+/// A claim that fails in the middle of a batch releases the rows the batch already claimed
+/// (#452 review): the runner never sees them, so they would otherwise wait out their windows.
+/// The third claim's clock reading fails; the first two rows are due again at once, their attempt
+/// counts unchanged, and the third was never claimed.
+pub(super) async fn a_failed_claim_releases_the_batch_claimed_so_far(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = Breakable {
+        clock: ManualClock::new(instant()),
+        broken: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    };
+    let ready = migrate_mail(
+        &db,
+        aster_forge_db::clock::Clock::new(Arc::new(clock.clone())),
+    )
+    .await
+    .expect("migrate");
+    let store = MailOutboxStore::connect_with(&ready, instance()).expect("store");
+    let mut ids = Vec::new();
+    for to in ["one@example.com", "two@example.com", "three@example.com"] {
+        ids.push(
+            enqueue(&store, &db, request(to))
+                .await
+                .expect("enqueue")
+                .created()
+                .id,
+        );
+    }
+    let sender = memory_sender();
+    let consumer = MailOutboxConsumer::new(
+        store,
+        threshold_config(),
+        GatedHandler::new(&sender, 4, true),
+        TaskWakeup::default(),
+    );
+    let scenario = aster_forge_db::testing::interleave::Scenario::new();
+    let committed = scenario.arm("mail_outbox_claim.committed").expect("arm");
+    let task = {
+        let consumer = consumer.clone();
+        scenario.spawn("claim", async move { consumer.claim(4).await })
+    };
+    committed
+        .reached()
+        .await
+        .expect("the first claim")
+        .release();
+    let second = committed.reached().await.expect("the second claim");
+    clock.broken.store(true, Ordering::SeqCst);
+    second.release();
+    let error = task
+        .join()
+        .await
+        .expect("claim task")
+        .expect_err("the third claim's reading breaks the contract");
+    committed.disarm();
+    assert!(
+        matches!(
+            error,
+            MailOutboxStoreError::Clock(TimestampProblem::LeapSecond)
+        ),
+        "{error:?}"
+    );
+    let mut statuses = Vec::new();
+    for id in &ids {
+        let entry = fresh_entry(&db, *id).await;
+        statuses.push((entry.status, entry.attempt_count, entry.claim_stale_at));
+    }
+    assert_eq!(
+        statuses,
+        [
+            (MailOutboxStatus::Retry, 0, None),
+            (MailOutboxStatus::Retry, 0, None),
+            (MailOutboxStatus::Pending, 0, None),
+        ],
+        "the two claimed rows released, the third never claimed"
+    );
+    assert!(captured(&sender).is_empty(), "nothing sent");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+#[cfg(feature = "database-container-tests")]
+/// Another dispatcher's single-statement write of a listed row, held open, makes this
+/// dispatcher's claim of the same row wait for it; once it commits, the claim matches nothing
+/// (`state_version` moved) and nothing is sent twice (#452 review). `holder_sql` is the other
+/// dispatcher's statement: its claim, or a mark.
+async fn a_claim_waits_for_a_write_of_the_same_row(backend: Backend, holder_sql: &str, what: &str) {
+    let (database, db) = backend.open().await;
+    let clock = ManualClock::new(instant());
+    let store =
+        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+    let row = enqueue(&store, &db, request("raced@example.com"))
+        .await
+        .expect("enqueue")
+        .created();
+    let waiter_db = second_connection(&database).await;
+    let session = aster_forge_db::testing::lock_wait::Session::of(&waiter_db)
+        .await
+        .expect("session")
+        .expect("not SQLite");
+    let waiter = MailOutboxStore::connect_with(&ready_at(&waiter_db, &clock).await, instance())
+        .expect("store");
+    let sender = memory_sender();
+    let consumer = MailOutboxConsumer::new(
+        waiter,
+        threshold_config(),
+        GatedHandler::new(&sender, 4, true),
+        TaskWakeup::default(),
+    );
+
+    let holder_db = second_connection(&database).await;
+    let holder = transaction::begin(&holder_db).await.expect("begin");
+    holder
+        .execute_sql(&holder_sql.replace("{id}", &row.id.to_string()))
+        .await
+        .expect("the other dispatcher's statement");
+    let mut claiming = Box::pin(consumer.claim(4));
+    aster_forge_db::testing::lock_wait::wait_for_lock_waiter(&db, &[session], &mut claiming, what)
+        .await;
+    transaction::commit(holder).await.expect("commit");
+    let claimed = claiming.await.expect("claim");
+    assert!(claimed.is_empty(), "{what}: the claim matched nothing");
+    assert!(captured(&sender).is_empty(), "{what}: nothing sent here");
+    holder_db.close().await.expect("close");
+    waiter_db.close().await.expect("close");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+#[cfg(feature = "database-container-tests")]
+/// Two dispatchers claiming one listed row: exactly one claims it.
+pub(super) async fn two_dispatchers_claim_a_row_once(backend: Backend) {
+    a_claim_waits_for_a_write_of_the_same_row(
+        backend,
+        &format!(
+            "UPDATE {TABLE} SET status = 'processing', state_version = state_version + 1 \
+             WHERE id = {{id}} AND state_version = 0"
+        ),
+        "a claim racing another dispatcher's claim",
+    )
+    .await;
+}
+
+#[cfg(feature = "database-container-tests")]
+/// A claim racing a mark of the same row (another dispatcher's retry mark): the claim matches
+/// nothing once the mark commits.
+pub(super) async fn a_claim_racing_a_mark_claims_nothing(backend: Backend) {
+    a_claim_waits_for_a_write_of_the_same_row(
+        backend,
+        &format!(
+            "UPDATE {TABLE} SET status = 'sent', state_version = state_version + 1 \
+             WHERE id = {{id}} AND state_version = 0"
+        ),
+        "a claim racing a mark of the same row",
+    )
+    .await;
+}
